@@ -11,10 +11,16 @@ import { ArrowClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowClockwis
 import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
 import { SquaresFourIcon } from "@phosphor-icons/react/dist/csr/SquaresFour";
 import { WrenchIcon } from "@phosphor-icons/react/dist/csr/Wrench";
-import { keepPreviousData, useInfiniteQuery } from "@tanstack/react-query";
+import {
+  hashKey,
+  useInfiniteQuery,
+  useSuspenseInfiniteQuery,
+} from "@tanstack/react-query";
+import { CatchBoundary } from "@tanstack/react-router";
 import { cn } from "cn";
 import {
   type RefObject,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -41,7 +47,7 @@ import type { PickerOption } from "~/ui/combobox/picker-option";
 import { FieldRecordValue } from "~/ui/derived/record-value";
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
+import { QuerySection } from "~/ui/feedback/query-section";
 import { Image } from "~/ui/media/image";
 import { TileOverlay } from "~/ui/media/tile-overlay";
 import { Button } from "~/ui/primitives/button";
@@ -361,13 +367,11 @@ function GroupJumpBar({
   groups,
   activeGroupKey,
   onJump,
-  disabled,
 }: {
   groupBy: ToolGalleryGroupBy;
   groups: ToolGalleryGroupOut[];
   activeGroupKey?: string;
   onJump: (groupKey: string) => void;
-  disabled: boolean;
 }) {
   if (groups.length < 2) return null;
 
@@ -377,7 +381,7 @@ function GroupJumpBar({
     <nav
       aria-label="Tool gallery sections"
       data-tool-group-jump-bar
-      className="sticky top-[var(--app-chrome-top)] z-20 -mx-2 mb-4 border-y border-[var(--border)] bg-background px-2 py-2 md:-mx-6 md:px-6"
+      className="sticky top-[var(--app-chrome-top)] z-20 -mx-2 mb-4 border-y border-[var(--border)] bg-background px-2 py-2 md:-mx-6 md:px-6 xl:col-span-2"
     >
       <div className="flex min-w-0 items-center gap-2">
         <span className="shrink-0 eyebrow">Jump to</span>
@@ -393,7 +397,6 @@ function GroupJumpBar({
               onValueChange={(value) => {
                 if (value !== null) onJump(value);
               }}
-              disabled={disabled}
               placeholder={`Choose a ${noun}`}
               label={`Jump to ${noun}`}
               className="bg-card"
@@ -411,7 +414,6 @@ function GroupJumpBar({
                   size="sm"
                   aria-current={active ? "location" : undefined}
                   onClick={() => onJump(group.key)}
-                  disabled={disabled}
                   className={cn(
                     "h-9 shrink-0 rounded-sm border border-transparent px-2 max-sm:h-11",
                     active && "border-border bg-muted text-foreground",
@@ -438,7 +440,6 @@ function useToolGroupNavigation({
   groups,
   loadedPageCount,
   layoutKey,
-  ready,
   fetchNextPage,
   onSectionChange,
 }: {
@@ -448,7 +449,6 @@ function useToolGroupNavigation({
   groups: ToolGalleryGroupOut[];
   loadedPageCount: number;
   layoutKey: string;
-  ready: boolean;
   fetchNextPage: () => Promise<{ isError: boolean }>;
   onSectionChange: (section: string | undefined) => void;
 }) {
@@ -474,7 +474,7 @@ function useToolGroupNavigation({
       if (jumpingRef.current === requestKey) return;
       const target = groups.find((group) => group.key === groupKey);
       if (!target) {
-        if (ready) onSectionChange(undefined);
+        onSectionChange(undefined);
         return;
       }
 
@@ -503,15 +503,7 @@ function useToolGroupNavigation({
         if (jumpingRef.current === requestKey) jumpingRef.current = undefined;
       }
     },
-    [
-      fetchNextPage,
-      groupBy,
-      groups,
-      loadedPageCount,
-      onSectionChange,
-      query,
-      ready,
-    ],
+    [fetchNextPage, groupBy, groups, loadedPageCount, onSectionChange, query],
   );
 
   useEffect(() => {
@@ -523,7 +515,6 @@ function useToolGroupNavigation({
   }, [layoutKey, scrollToGroup, section]);
 
   useEffect(() => {
-    if (!ready) return;
     const sections = Array.from(
       document.querySelectorAll<HTMLElement>(
         "[data-tool-gallery-group], [data-grouped-flow-group], [data-grouped-flow-item-group]",
@@ -581,7 +572,7 @@ function useToolGroupNavigation({
       window.removeEventListener("resize", scheduleUpdate);
       if (frame !== undefined) cancelAnimationFrame(frame);
     };
-  }, [groups, layoutKey, loadedPageCount, ready]);
+  }, [groups, layoutKey, loadedPageCount]);
 
   const jumpToGroup = useCallback(
     (groupKey: string) => {
@@ -608,7 +599,6 @@ function GalleryGroups({
   groups,
   presentation,
   groupMetadata,
-  isPlaceholderData,
   error,
   isFetchingNextPage,
   sentinelRef,
@@ -621,7 +611,6 @@ function GalleryGroups({
   groups: Map<string, ToolGalleryItemOut[]>;
   presentation: ToolGalleryPresentation;
   groupMetadata: Map<string, ToolGalleryGroupOut>;
-  isPlaceholderData: boolean;
   error: Error | null;
   isFetchingNextPage: boolean;
   sentinelRef: RefObject<HTMLDivElement | null>;
@@ -661,13 +650,7 @@ function GalleryGroups({
   });
 
   return (
-    <div
-      aria-busy={isPlaceholderData}
-      className={cn(
-        "space-y-6 transition-opacity",
-        isPlaceholderData && "pointer-events-none opacity-55",
-      )}
-    >
+    <div className="space-y-6">
       {presentation === "flow" ? (
         <GroupedFlow
           groups={flowGroups}
@@ -733,6 +716,32 @@ function GalleryGroups({
   );
 }
 
+/** The gallery's first-page read for a search and grouping; the route loader starts it. */
+export function toolGalleryQueryOptions(
+  gallery: ToolGalleryPageOperations["gallery"],
+  { query, groupBy }: { query: string; groupBy: ToolGalleryGroupBy },
+) {
+  return gallery.infiniteQueryOptions(
+    {
+      search: query || undefined,
+      groupBy,
+      pagination: { pageIndex: 0, pageSize: PAGE_SIZE },
+    },
+    {
+      initialPageParam: 0,
+      pageParamSchema: z.number().int().nonnegative(),
+      page: (input, pageIndex) => ({
+        ...input,
+        pagination: { ...input.pagination, pageIndex },
+      }),
+      getNextPageParam: (lastPage) =>
+        lastPage.meta.hasNextPage ? lastPage.meta.pageIndex + 1 : undefined,
+    },
+  );
+}
+
+type ToolGalleryQueryOptions = ReturnType<typeof toolGalleryQueryOptions>;
+
 export function ToolGalleryPage({
   query,
   presentation = "cards",
@@ -753,9 +762,7 @@ export function ToolGalleryPage({
   operations?: ToolGalleryPageOperations;
 }) {
   const compact = presentation !== "cards";
-  const hydrated = useHydrated();
   const [draftQuery, setDraftQuery] = useState(query);
-  const sentinelRef = useRef<HTMLDivElement>(null);
   const [inspectedItem, setInspectedItem] = useState<ToolGalleryItemOut | null>(
     null,
   );
@@ -769,74 +776,20 @@ export function ToolGalleryPage({
     return () => clearTimeout(timeout);
   }, [draftQuery, onQueryChange, query]);
 
-  const infiniteOptions = useMemo(
-    () =>
-      operations.gallery.infiniteQueryOptions(
-        {
-          search: query || undefined,
-          groupBy,
-          pagination: { pageIndex: 0, pageSize: PAGE_SIZE },
-        },
-        {
-          initialPageParam: 0,
-          pageParamSchema: z.number().int().nonnegative(),
-          page: (input, pageIndex) => ({
-            ...input,
-            pagination: { ...input.pagination, pageIndex },
-          }),
-          getNextPageParam: (lastPage) => {
-            return lastPage.meta.hasNextPage
-              ? lastPage.meta.pageIndex + 1
-              : undefined;
-          },
-        },
-      ),
+  const options = useMemo(
+    () => toolGalleryQueryOptions(operations.gallery, { query, groupBy }),
     [groupBy, operations.gallery, query],
   );
-
-  const gallery = useInfiniteQuery({
-    ...infiniteOptions,
-    placeholderData: keepPreviousData,
-  });
-  const {
-    data,
-    error,
-    fetchNextPage,
-    hasNextPage,
-    isFetchingNextPage,
-    isLoading,
-    isPlaceholderData,
-    refetch,
-  } = gallery;
-
-  useEffect(() => {
-    const sentinel = sentinelRef.current;
-    if (!sentinel || !hasNextPage) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries[0]?.isIntersecting && !isFetchingNextPage) {
-          void fetchNextPage({ cancelRefetch: false });
-        }
-      },
-      { rootMargin: "500px" },
-    );
-    observer.observe(sentinel);
-    return () => observer.disconnect();
-  }, [fetchNextPage, hasNextPage, isFetchingNextPage]);
-
-  const pages = useMemo(() => data?.pages ?? [], [data?.pages]);
-  const items = useMemo(() => {
-    const seen = new Set<string>();
-    return pages
-      .flatMap((page) => page.items)
-      .filter((item) => {
-        if (seen.has(item.productId)) return false;
-        seen.add(item.productId);
-        return true;
-      });
-  }, [pages]);
+  // Query keys own search and grouping: a new scope mounts fresh boundaries,
+  // so the previous scope's tools never stand in for the new one.
+  const readKey = hashKey(options.queryKey);
+  // Cache-only: the inspector's latest copy of its tool, and the totals'
+  // re-arm after a retried read succeeds.
+  const cached = useInfiniteQuery({ ...options, enabled: false });
   const currentItem =
-    items.find((item) => item.productId === inspectedItem?.productId) ??
+    cached.data?.pages
+      .flatMap((page) => page.items)
+      .find((item) => item.productId === inspectedItem?.productId) ??
     inspectedItem;
   const renderInspector = useCallback(
     ({ preview, onClose }: EntityPreviewRendererProps) => (
@@ -865,79 +818,6 @@ export function ToolGalleryPage({
     responsiveInspector: true,
     renderInspector,
   });
-  const groups = useMemo(() => {
-    const result = new Map<string, ToolGalleryItemOut[]>();
-    for (const item of items) {
-      const current = result.get(item.groupKey) ?? [];
-      current.push(item);
-      result.set(item.groupKey, current);
-    }
-    return result;
-  }, [items]);
-  const groupOptions = useMemo(() => pages[0]?.groups ?? [], [pages]);
-  const groupMetadata = useMemo(
-    () => new Map(groupOptions.map((group) => [group.key, group])),
-    [groupOptions],
-  );
-  const totals = pages[0]?.totals;
-  const loadNextPage = useCallback(
-    () => fetchNextPage({ cancelRefetch: false }),
-    [fetchNextPage],
-  );
-  const { activeGroupKey, jumpToGroup } = useToolGroupNavigation({
-    groupBy,
-    query,
-    section,
-    groups: groupOptions,
-    loadedPageCount: pages.length,
-    layoutKey: presentation,
-    ready: hydrated && data !== undefined && !isPlaceholderData,
-    fetchNextPage: loadNextPage,
-    onSectionChange,
-  });
-
-  let content;
-  if (!hydrated || (isLoading && items.length === 0)) {
-    content = <GallerySkeleton compact={compact} />;
-  } else if (error && items.length === 0) {
-    content = (
-      <div className="space-y-3">
-        <ErrorDisplay error={error} />
-        <Button variant="outline" onClick={() => void refetch()}>
-          <ArrowClockwiseIcon /> Retry
-        </Button>
-      </div>
-    );
-  } else if (items.length === 0) {
-    content = <EmptyGallery query={query} onClear={() => setDraftQuery("")} />;
-  } else {
-    content = (
-      <GalleryGroups
-        groups={groups}
-        presentation={presentation}
-        groupMetadata={groupMetadata}
-        isPlaceholderData={isPlaceholderData}
-        error={error}
-        isFetchingNextPage={isFetchingNextPage}
-        sentinelRef={sentinelRef}
-        currentProductId={preview?.id}
-        onInspect={(item) => {
-          setInspectedItem(item);
-          inspectRow({ id: item.productId, original: { id: item.productId } });
-        }}
-        onHover={(item) =>
-          onRowHover({ id: item.productId, original: { id: item.productId } })
-        }
-        onHoverEnd={(item) =>
-          onRowHoverEnd({
-            id: item.productId,
-            original: { id: item.productId },
-          })
-        }
-        onRetryMore={() => void fetchNextPage()}
-      />
-    );
-  }
 
   return (
     <>
@@ -970,24 +850,17 @@ export function ToolGalleryPage({
             }
           />
         </div>
-        {totals ? (
-          <div className="flex items-center gap-1.5 text-xs text-muted-foreground sm:ml-auto">
-            <SquaresFourIcon className="size-3.5 text-muted-foreground" />
-            <span className="font-mono tabular-nums">
-              {totals.products} tools · {totals.placements} placements
-            </span>
-          </div>
-        ) : null}
+        <CatchBoundary
+          key={readKey}
+          getResetKey={() => cached.dataUpdatedAt}
+          errorComponent={NoTotals}
+        >
+          <Suspense fallback={null}>
+            <GalleryTotals options={options} />
+          </Suspense>
+        </CatchBoundary>
         {inspectorToggle}
       </div>
-
-      <GroupJumpBar
-        groupBy={groupBy}
-        groups={groupOptions}
-        activeGroupKey={activeGroupKey}
-        onJump={jumpToGroup}
-        disabled={isPlaceholderData}
-      />
 
       <div
         className={cn(
@@ -996,7 +869,45 @@ export function ToolGalleryPage({
             "xl:grid xl:grid-cols-[minmax(0,1fr)_var(--side-panel-width)]",
         )}
       >
-        <div className="min-w-0">{content}</div>
+        <QuerySection
+          key={readKey}
+          title="the tool gallery"
+          fallback={
+            <div className="min-w-0">
+              <GallerySkeleton compact={compact} />
+            </div>
+          }
+        >
+          <GalleryResults
+            options={options}
+            query={query}
+            groupBy={groupBy}
+            section={section}
+            presentation={presentation}
+            currentProductId={preview?.id}
+            onSectionChange={onSectionChange}
+            onClearQuery={() => setDraftQuery("")}
+            onInspect={(item) => {
+              setInspectedItem(item);
+              inspectRow({
+                id: item.productId,
+                original: { id: item.productId },
+              });
+            }}
+            onHover={(item) =>
+              onRowHover({
+                id: item.productId,
+                original: { id: item.productId },
+              })
+            }
+            onHoverEnd={(item) =>
+              onRowHoverEnd({
+                id: item.productId,
+                original: { id: item.productId },
+              })
+            }
+          />
+        </QuerySection>
         {dockedInspector ? (
           <aside className="hidden max-h-[calc(100vh-10rem)] overflow-y-auto border border-l-0 border-[var(--border)] bg-card xl:sticky xl:top-20 xl:block xl:self-start">
             {dockedInspector}
@@ -1004,6 +915,159 @@ export function ToolGalleryPage({
         ) : null}
       </div>
       <PreviewSheet />
+    </>
+  );
+}
+
+const NoTotals = () => null;
+
+/** The toolbar's totals; a failed read shows once, in the gallery's section. */
+function GalleryTotals({ options }: { options: ToolGalleryQueryOptions }) {
+  const totals = useSuspenseInfiniteQuery(options).data.pages[0]?.totals;
+  if (!totals) return null;
+  return (
+    <div className="flex items-center gap-1.5 text-xs text-muted-foreground sm:ml-auto">
+      <SquaresFourIcon className="size-3.5 text-muted-foreground" />
+      <span className="font-mono tabular-nums">
+        {totals.products} tools · {totals.placements} placements
+      </span>
+    </div>
+  );
+}
+
+/**
+ * The jump bar and the grouped tools of one scope. Both are items of the
+ * page's grid, so the jump bar spans the docked inspector's column.
+ */
+function GalleryResults({
+  options,
+  query,
+  groupBy,
+  section,
+  presentation,
+  currentProductId,
+  onSectionChange,
+  onClearQuery,
+  onInspect,
+  onHover,
+  onHoverEnd,
+}: {
+  options: ToolGalleryQueryOptions;
+  query: string;
+  groupBy: ToolGalleryGroupBy;
+  section?: string;
+  presentation: ToolGalleryPresentation;
+  currentProductId?: string;
+  onSectionChange: (section: string | undefined) => void;
+  onClearQuery: () => void;
+  onInspect: (item: ToolGalleryItemOut) => void;
+  onHover: (item: ToolGalleryItemOut) => void;
+  onHoverEnd: (item: ToolGalleryItemOut) => void;
+}) {
+  const sentinelRef = useRef<HTMLDivElement>(null);
+  const {
+    data,
+    error,
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+    refetch,
+  } = useSuspenseInfiniteQuery(options);
+
+  useEffect(() => {
+    const sentinel = sentinelRef.current;
+    if (!sentinel || !hasNextPage) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting && !isFetchingNextPage) {
+          void fetchNextPage({ cancelRefetch: false });
+        }
+      },
+      { rootMargin: "500px" },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [fetchNextPage, hasNextPage, isFetchingNextPage]);
+
+  const pages = data.pages;
+  const items = useMemo(() => {
+    const seen = new Set<string>();
+    return pages
+      .flatMap((page) => page.items)
+      .filter((item) => {
+        if (seen.has(item.productId)) return false;
+        seen.add(item.productId);
+        return true;
+      });
+  }, [pages]);
+  const groups = useMemo(() => {
+    const result = new Map<string, ToolGalleryItemOut[]>();
+    for (const item of items) {
+      const current = result.get(item.groupKey) ?? [];
+      current.push(item);
+      result.set(item.groupKey, current);
+    }
+    return result;
+  }, [items]);
+  const groupOptions = useMemo(() => pages[0]?.groups ?? [], [pages]);
+  const groupMetadata = useMemo(
+    () => new Map(groupOptions.map((group) => [group.key, group])),
+    [groupOptions],
+  );
+  const loadNextPage = useCallback(
+    () => fetchNextPage({ cancelRefetch: false }),
+    [fetchNextPage],
+  );
+  const { activeGroupKey, jumpToGroup } = useToolGroupNavigation({
+    groupBy,
+    query,
+    section,
+    groups: groupOptions,
+    loadedPageCount: pages.length,
+    layoutKey: presentation,
+    fetchNextPage: loadNextPage,
+    onSectionChange,
+  });
+
+  let content;
+  if (error && items.length === 0) {
+    content = (
+      <div className="space-y-3">
+        <ErrorDisplay error={error} />
+        <Button variant="outline" onClick={() => void refetch()}>
+          <ArrowClockwiseIcon /> Retry
+        </Button>
+      </div>
+    );
+  } else if (items.length === 0) {
+    content = <EmptyGallery query={query} onClear={onClearQuery} />;
+  } else {
+    content = (
+      <GalleryGroups
+        groups={groups}
+        presentation={presentation}
+        groupMetadata={groupMetadata}
+        error={error}
+        isFetchingNextPage={isFetchingNextPage}
+        sentinelRef={sentinelRef}
+        currentProductId={currentProductId}
+        onInspect={onInspect}
+        onHover={onHover}
+        onHoverEnd={onHoverEnd}
+        onRetryMore={() => void fetchNextPage()}
+      />
+    );
+  }
+
+  return (
+    <>
+      <GroupJumpBar
+        groupBy={groupBy}
+        groups={groupOptions}
+        activeGroupKey={activeGroupKey}
+        onJump={jumpToGroup}
+      />
+      <div className="min-w-0">{content}</div>
     </>
   );
 }

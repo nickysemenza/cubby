@@ -1,10 +1,12 @@
 import { createFileRoute, Link, notFound } from "@tanstack/react-router";
-import { Suspense, useId } from "react";
+import { cn } from "cn";
+import { useId } from "react";
 
 import { DEFAULT_DOC_SLUG, getDocSection } from "~/features/docs/docs-registry";
 import { pageTitle } from "~/lib/page-title";
-import { SimpleLoading } from "~/ui/feedback/loading-skeletons";
+import { QuerySection } from "~/ui/feedback/query-section";
 import { Button } from "~/ui/primitives/button";
+import { Skeleton } from "~/ui/primitives/skeleton";
 import { Description } from "~/ui/text/description";
 
 export const Route = createFileRoute("/docs/$section")({
@@ -57,12 +59,37 @@ function DocsSectionNotFound() {
   );
 }
 
+const PLACEHOLDER_LINES = ["w-full", "w-11/12", "w-5/6", "w-4/5", "w-2/3"];
+
+/** A guide's heading and paragraph lines while its section streams. */
+function DocsSectionPlaceholder() {
+  return (
+    <section aria-label="Loading documentation" aria-busy="true">
+      <Skeleton className="mb-4 h-8 w-64 max-w-full" />
+      <div className="max-w-prose space-y-3">
+        {PLACEHOLDER_LINES.map((width) => (
+          <Skeleton key={width} className={cn("h-3.5", width)} />
+        ))}
+      </div>
+    </section>
+  );
+}
+
 function DocsSectionRoute() {
   const { section } = Route.useParams();
   const entry = getDocSection(section);
 
   if (!entry) throw notFound();
 
-  // Sections are lazy (see docs-registry) — render under a Suspense boundary.
-  return <Suspense fallback={<SimpleLoading />}>{entry.render()}</Suspense>;
+  // Sections are lazy (see docs-registry) and guides read their text; each
+  // section gets its own boundary so another section's text never lingers.
+  return (
+    <QuerySection
+      key={section}
+      title="this documentation section"
+      fallback={<DocsSectionPlaceholder />}
+    >
+      {entry.render()}
+    </QuerySection>
+  );
 }

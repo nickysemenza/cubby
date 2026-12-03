@@ -1,11 +1,13 @@
 import type { CookbookShortcode } from "@cubby/schemas/identifiers";
 import type { IngredientUsageRow } from "@cubby/schemas/ingredient-usage";
-import { useQuery } from "@tanstack/react-query";
+import { hashKey, useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { StaticTable } from "~/ui/data-table/static-table";
+import { QuerySection } from "~/ui/feedback/query-section";
 import { Stack } from "~/ui/layout/stack";
+import { Skeleton } from "~/ui/primitives/skeleton";
 import { Description } from "~/ui/text/description";
 import {
   Visualization,
@@ -30,25 +32,71 @@ export function IngredientUsagePanel({
   /** Compact mode: cap the chart to `limit` bars, skip the table. */
   limit?: number;
 }) {
-  const { data, isError, error, isLoading, refetch } = useQuery(
-    recipe.getIngredientUsage.queryOptions({ cookbookId }),
+  const options = recipe.getIngredientUsage.queryOptions({ cookbookId });
+  return (
+    <QuerySection
+      key={hashKey(options.queryKey)}
+      title="ingredient usage"
+      fallback={<UsagePlaceholder compact={limit != null} />}
+    >
+      <UsageRead options={options} limit={limit} />
+    </QuerySection>
   );
+}
+
+function UsageRead({
+  options,
+  limit,
+}: {
+  options: ReturnType<typeof recipe.getIngredientUsage.queryOptions>;
+  limit?: number;
+}) {
+  const { data, error, refetch } = useSuspenseQuery(options);
 
   return (
     <Visualization
       state={visualizationState({
         data,
-        isLoading,
-        error: isError ? error : null,
-        empty: !data?.rows.length,
+        isLoading: false,
+        error,
+        empty: !data.rows.length,
         onRetry: () => void refetch(),
       })}
       message="No ingredient usage to show"
       subMessage="Add recipes with ingredients to see usage counts"
       height={400}
     >
-      {data && <UsageContent rows={data.rows} limit={limit} />}
+      <UsageContent rows={data.rows} limit={limit} />
     </Visualization>
+  );
+}
+
+/** The chart's box, then the top-ingredient links or the table's rows. */
+function UsagePlaceholder({ compact }: { compact: boolean }) {
+  return (
+    <Stack gap={compact ? "sm" : "lg"} aria-busy="true">
+      <Skeleton className="h-[300px] w-full" />
+      {compact ? (
+        <div className="flex gap-1 border border-[var(--border)] p-1">
+          {["w-24", "w-20", "w-28"].map((width) => (
+            <Skeleton key={width} className={`h-5 ${width}`} />
+          ))}
+        </div>
+      ) : (
+        <div className="border border-[var(--border)] px-3">
+          {Array.from({ length: 4 }, (_, row) => (
+            <div
+              key={row}
+              className="grid grid-cols-[minmax(0,1fr)_4rem_5rem] items-center gap-4 border-b border-border py-2.5 last:border-b-0"
+            >
+              <Skeleton className={row % 2 ? "h-3 w-2/5" : "h-3 w-3/5"} />
+              <Skeleton className="h-3 w-full" />
+              <Skeleton className="h-3 w-full" />
+            </div>
+          ))}
+        </div>
+      )}
+    </Stack>
   );
 }
 

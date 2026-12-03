@@ -1,63 +1,89 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import type { ReactNode } from "react";
 
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { formatCount } from "~/lib/number-format";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
+import { QuerySection } from "~/ui/feedback/query-section";
 import { Section } from "~/ui/layout/section";
 import { RecordList, RecordRow } from "~/ui/records/record-list";
 
 import { HomeCard, HomeRowsLoading } from "./home-list";
 
+const needsYouSummaryQueryOptions = () =>
+  machinery.needsYou.queryOptions({ summary: true });
+
 export function useNeedsYou() {
-  return useQuery(machinery.needsYou.queryOptions({ summary: true }));
+  return useQuery(needsYouSummaryQueryOptions());
 }
 
-export function NeedsYouDigest() {
-  const read = useNeedsYou();
+function NeedsYouCard({
+  count,
+  children,
+}: {
+  count?: string;
+  children: ReactNode;
+}) {
   return (
     <HomeCard>
       <Section
         headingAs="h2"
         title="Needs you"
-        count={read.data ? formatCount(read.data.count) : undefined}
+        count={count}
         actions={
           <Link to="/work" className="text-link hover:underline">
             Open Work
           </Link>
         }
       >
-        {read.isPending ? (
-          <HomeRowsLoading label="Loading Needs you" rows={2} />
-        ) : read.isError ? (
-          <ErrorDisplay
-            error={read.error}
-            title="Needs you"
-            onRetry={() => void read.refetch()}
-          />
-        ) : read.data.groups?.length ? (
-          <RecordList aria-label="Needs you groups">
-            {read.data.groups.map((group) => (
-              <RecordRow
-                key={group.key}
-                primary={
-                  <Link
-                    to="/work"
-                    search={{ cluster: group.key }}
-                    className="text-link hover:underline"
-                  >
-                    {group.firstGap.charAt(0).toUpperCase() +
-                      group.firstGap.slice(1)}
-                  </Link>
-                }
-                trailing={formatCount(group.count)}
-              />
-            ))}
-          </RecordList>
-        ) : (
-          <p className="text-sm text-muted-foreground">Nothing needs you.</p>
-        )}
+        {children}
       </Section>
     </HomeCard>
+  );
+}
+
+export function NeedsYouDigest() {
+  return (
+    <QuerySection
+      title="Needs you"
+      fallback={
+        <NeedsYouCard>
+          <HomeRowsLoading label="Loading Needs you" rows={2} />
+        </NeedsYouCard>
+      }
+      errorFallback={(display) => <NeedsYouCard>{display}</NeedsYouCard>}
+    >
+      <NeedsYouGroups />
+    </QuerySection>
+  );
+}
+
+function NeedsYouGroups() {
+  const { data } = useSuspenseQuery(needsYouSummaryQueryOptions());
+  return (
+    <NeedsYouCard count={formatCount(data.count)}>
+      {data.groups?.length ? (
+        <RecordList aria-label="Needs you groups">
+          {data.groups.map((group) => (
+            <RecordRow
+              key={group.key}
+              primary={
+                <Link
+                  to="/work"
+                  search={{ cluster: group.key }}
+                  className="text-link hover:underline"
+                >
+                  {group.firstGap.charAt(0).toUpperCase() +
+                    group.firstGap.slice(1)}
+                </Link>
+              }
+              trailing={formatCount(group.count)}
+            />
+          ))}
+        </RecordList>
+      ) : (
+        <p className="text-sm text-muted-foreground">Nothing needs you.</p>
+      )}
+    </NeedsYouCard>
   );
 }

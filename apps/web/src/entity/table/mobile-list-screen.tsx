@@ -77,10 +77,10 @@ export function MobileListScreen<TItem extends RowData>({
   toolbarVariant = "page",
 }: MobileListScreenProps<TItem>) {
   // `useIsMobile` reports false until hydration (its server snapshot has to, to
-  // keep SSR markup stable), so before that the only mobile-correct thing this
-  // component can render is the shape of the list to come — see the `md:hidden`
-  // gate below, which is what keeps it off desktop while JS is still catching
-  // up. Without it a phone's first paint is a clipped desktop table.
+  // keep SSR markup stable), so before that this renders beside the desktop
+  // pane on every viewport — see the `md:hidden` gate below, which is what
+  // keeps it off desktop while JS is still catching up. Without it a phone's
+  // first paint is a clipped desktop table.
   const hydrated = useHydrated();
 
   // The desktop table header doesn't render filter controls; this shared
@@ -127,7 +127,7 @@ export function MobileListScreen<TItem extends RowData>({
       ) : error ? (
         <ErrorDisplay error={error} onRetry={refreshControls?.onRefresh} />
       ) : null}
-      {isLoading || !hydrated ? (
+      {isLoading ? (
         <MobileCardSkeletonList {...mobileListLayout(table)} />
       ) : error && table.getRowModel().rows.length === 0 ? null : (
         <MobileCardView

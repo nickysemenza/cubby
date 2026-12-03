@@ -15,6 +15,7 @@ import {
   shoppingListSearchSchema,
 } from "~/features/meal/meal-search";
 import { ShoppingListPage } from "~/features/meal/shopping-list-page";
+import { shoppingListRead } from "~/features/meal/use-shopping-list";
 import { pageTitle } from "~/lib/page-title";
 import { Picker } from "~/ui/combobox/picker";
 import type { PickerOption } from "~/ui/combobox/picker-option";
@@ -31,6 +32,13 @@ const VIEW_OPTIONS: readonly (PickerOption & { value: ShoppingListView })[] = [
 export const Route = createFileRoute("/_authenticated/meals/shopping-list")({
   validateSearch: shoppingListSearchSchema,
   search: { middlewares: [stripSearchParams(shoppingListSearchDefaults)] },
+  loaderDeps: ({ search: { from, to, excluded } }) => ({ from, to, excluded }),
+  loader: ({ context, deps }) => {
+    void context.queryClient.prefetchQuery(
+      shoppingListRead(deps.from, deps.to, parseExcludedMeals(deps.excluded))
+        .options,
+    );
+  },
   component: ShoppingListRoute,
   head: () => ({ meta: [{ title: pageTitle("Shopping list") }] }),
 });

@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { ClusterRecords } from "~/entity/machinery/needs-you";
 import { Page } from "~/entity/page/page";
-import { WorkPage } from "~/features/activity/work-page";
+import { prefetchWorkPage, WorkPage } from "~/features/activity/work-page";
 import { pageTitle } from "~/lib/page-title";
 
 export const Route = createFileRoute("/_authenticated/work/")({
@@ -16,12 +16,18 @@ export const Route = createFileRoute("/_authenticated/work/")({
     /** Arrived from a retired Jobs link, which the page explains once. */
     from: z.literal("jobs").optional().catch(undefined),
   }),
+  loaderDeps: ({ search }) => ({ cluster: search.cluster }),
+  loader: ({ context, deps }) => {
+    if (!deps.cluster) void prefetchWorkPage(context.queryClient);
+    return { renderedAt: Date.now() };
+  },
   head: () => ({ meta: [{ title: pageTitle("Work") }] }),
   component: WorkRoute,
 });
 
 function WorkRoute() {
   const { from, cluster } = Route.useSearch();
+  const { renderedAt } = Route.useLoaderData();
   return (
     <Page
       variant="list"
@@ -37,7 +43,7 @@ function WorkRoute() {
           <ClusterRecords key={cluster} cluster={cluster} />
         </>
       ) : (
-        <WorkPage fromRetiredJobs={from === "jobs"} />
+        <WorkPage fromRetiredJobs={from === "jobs"} renderedAt={renderedAt} />
       )}
     </Page>
   );

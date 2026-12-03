@@ -127,11 +127,13 @@ export function useDataTableController<TItem extends RowData>({
 }) {
   const { isDebugEnabled } = useDebug();
   const isMobile = useIsMobile();
-  // List queries are non-suspense and pending at SSR (loaders only
-  // `void prefetchQuery`), so SSR always renders the loading row. If the query
-  // resolves before hydration, the first client render would flip to the
-  // empty/data state and mismatch SSR (CUBBY-3J / CUBBY-3). Keep showing the
-  // loading row until hydrated so the first client render matches SSR.
+  // Rows render from whatever the read holds on both sides: a page list's
+  // loader awaits its first page during SSR and a streamed section suspends
+  // on it, so the hydrating render sees the server's data. A caller whose read
+  // can settle between the server render and hydration passes
+  // `useHydratedLoading`. The server cannot see the viewport, so until
+  // hydration the desktop pane and the phone list both render (CSS shows one)
+  // and desktop-only measurement waits.
   const hydrated = useHydrated();
   const dConfig = useRowDensity({ lines: rowLines, embedded });
 
@@ -253,6 +255,7 @@ export function useDataTableController<TItem extends RowData>({
     paneRows,
     virtualRowCount,
     scrollOffset,
+    pagingOffset,
     virtualRows,
     lastRangeIndex,
     totalSize,
@@ -266,6 +269,7 @@ export function useDataTableController<TItem extends RowData>({
     rowKeys,
     groupedItems,
     rowHeight: dConfig.row,
+    headerHeight: dConfig.header,
     isMobile,
     trailingSentinel: hasDesktopInfiniteSentinel,
     initialOffset: restorationEntry?.scrollY,
@@ -278,7 +282,7 @@ export function useDataTableController<TItem extends RowData>({
     lastRenderedIndex: lastRangeIndex,
     rowCount: virtualRowCount,
     visibleRows: paneRows,
-    scrollOffset,
+    scrollOffset: pagingOffset,
   });
 
   // The table owns its horizontal scroll pane, so it is the only honest

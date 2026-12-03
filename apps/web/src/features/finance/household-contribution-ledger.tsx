@@ -3,9 +3,9 @@ import { countLabel } from "@cubby/shared/pluralize";
 import { ArrowsLeftRightIcon } from "@phosphor-icons/react/dist/csr/ArrowsLeftRight";
 import { CheckCircleIcon } from "@phosphor-icons/react/dist/csr/CheckCircle";
 import { XCircleIcon } from "@phosphor-icons/react/dist/csr/XCircle";
-import { useQuery } from "@tanstack/react-query";
+import { hashKey, useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useId, useMemo, useState } from "react";
+import { useId, useState } from "react";
 
 import { FieldEnumValue } from "~/features/fields/field-enum-value";
 import { ContributionGapsTable } from "~/features/finance/household-contribution-format";
@@ -14,6 +14,7 @@ import { formatCurrency } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-table/static-table";
 import { DatePickerInput } from "~/ui/dates/date-picker-input";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
+import { QuerySection } from "~/ui/feedback/query-section";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
@@ -284,15 +285,13 @@ function HouseholdContributionLedgerReport({
   );
 }
 
-/** Query boundary for the household-wide report and its as-of control. */
+/** The household-wide report, streamed beneath its as-of control. */
 export function HouseholdContributionLedger() {
   const asOfId = useId();
   const [asOf, setAsOf] = useState<string | null>(null);
-  const input = useMemo(() => (asOf ? { asOf } : {}), [asOf]);
-  const ledgerQuery = useQuery(
-    householdContribution.ledger.queryOptions(input),
+  const options = householdContribution.ledger.queryOptions(
+    asOf ? { asOf } : {},
   );
-  const data = ledgerQuery.data;
 
   return (
     <Stack gap="lg">
@@ -301,7 +300,7 @@ export function HouseholdContributionLedger() {
           <span className="eyebrow">As of</span>
           <DatePickerInput
             id={asOfId}
-            value={asOf ?? data?.asOf ?? null}
+            value={asOf}
             onChange={setAsOf}
             clearable={false}
             placeholder="Today"
@@ -317,36 +316,83 @@ export function HouseholdContributionLedger() {
           <ArrowsLeftRightIcon className="size-3" />
           Today
         </Button>
-        {data && (
-          <span className="pb-1 font-mono text-2xs text-muted-foreground">
-            Reporting through {data.asOf}
-          </span>
-        )}
       </Row>
 
-      {ledgerQuery.isLoading && <LedgerSkeleton />}
-      {ledgerQuery.isError && (
-        <ErrorDisplay
-          error={ledgerQuery.error}
-          title="the contribution ledger"
-          onRetry={() => void ledgerQuery.refetch()}
-        />
-      )}
-      {data && <HouseholdContributionLedgerReport data={data} />}
+      <QuerySection
+        key={hashKey(options.queryKey)}
+        title="the contribution ledger"
+        fallback={<LedgerSkeleton />}
+      >
+        <LedgerRead options={options} />
+      </QuerySection>
     </Stack>
   );
 }
 
+function LedgerRead({
+  options,
+}: {
+  options: ReturnType<typeof householdContribution.ledger.queryOptions>;
+}) {
+  const { data, isError, error, refetch } = useSuspenseQuery(options);
+  return (
+    <Stack gap="sm">
+      {isError && (
+        <ErrorDisplay
+          error={error}
+          title="the contribution ledger"
+          onRetry={() => void refetch()}
+        />
+      )}
+      <p className="my-0 font-mono text-2xs text-muted-foreground">
+        Reporting through {data.asOf}
+      </p>
+      <HouseholdContributionLedgerReport data={data} />
+    </Stack>
+  );
+}
+
+const LEDGER_SECTIONS = [
+  "Household contribution by party",
+  "Accounting checks",
+  "Reconciliation gaps",
+];
+
+/** The report's figures and section rules, with static boxes for its rows. */
 function LedgerSkeleton() {
   return (
-    <Stack gap="lg" aria-label="Loading household contribution ledger">
-      <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
-        {["cost", "consumption", "outlays", "position"].map((key) => (
-          <Skeleton key={key} className="h-14" />
+    <Stack
+      gap="sm"
+      aria-busy="true"
+      aria-label="Loading household contribution ledger"
+    >
+      <Skeleton className="h-3 w-40" />
+      <Stack gap="lg">
+        <KeyNumbers
+          layout="strip"
+          label="Contribution totals"
+          items={[]}
+          loadingCount={4}
+        />
+        {LEDGER_SECTIONS.map((title, index) => (
+          <section key={title} aria-label={title}>
+            <div className="mb-2 border-b border-foreground pb-1">
+              <h2 className="my-0 eyebrow">{title}</h2>
+            </div>
+            <div className="border border-border px-3">
+              {Array.from({ length: index === 1 ? 4 : 3 }, (_, row) => (
+                <div
+                  key={row}
+                  className="grid grid-cols-[minmax(0,1fr)_6rem] items-center gap-4 border-b border-border py-2.5 last:border-b-0"
+                >
+                  <Skeleton className={row % 2 ? "h-3 w-2/5" : "h-3 w-3/5"} />
+                  <Skeleton className="h-3 w-full" />
+                </div>
+              ))}
+            </div>
+          </section>
         ))}
-      </div>
-      <Skeleton className="h-64" />
-      <Skeleton className="h-40" />
+      </Stack>
     </Stack>
   );
 }

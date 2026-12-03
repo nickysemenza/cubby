@@ -5,7 +5,12 @@ import type {
 import { getErrorMessage } from "@cubby/shared";
 import { countLabel } from "@cubby/shared/pluralize";
 import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import {
+  hashKey,
+  useMutation,
+  useQuery,
+  useSuspenseQuery,
+} from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -48,11 +53,13 @@ import {
 } from "~/ui/data-table/table-features";
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { showErrorToast } from "~/ui/feedback/error-details";
+import { ListLoadingSkeleton } from "~/ui/feedback/loading-skeletons";
 import { ProgressMeter, countedProgress } from "~/ui/feedback/progress-meter";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
+import { QuerySection } from "~/ui/feedback/query-section";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
+import { Skeleton } from "~/ui/primitives/skeleton";
 import { Badge } from "~/ui/reui/badge";
 
 import {
@@ -221,6 +228,62 @@ export function EnrichmentWorkbench({
   recipeId?: string;
   initialConversion?: EquivalenceDraft;
 }) {
+  // Pass no input when unscoped so the query key matches the plain worklist.
+  const options = ingredient.enrichmentWorkbench.queryOptions(
+    enrichmentWorkbenchQueryInput({ focus, recipeId, initialConversion }),
+  );
+  // Recipe-scoped worklist: fetch the recipe name for the scope banner.
+  const { data: scopeRecipe } = useQuery({
+    ...entityDetailFor("recipe").queryOptions(recipeId ?? ""),
+    enabled: !!recipeId,
+  });
+  return (
+    <Stack>
+      <WorkbenchScopeBanner
+        recipeId={recipeId}
+        recipeName={scopeRecipe?.name}
+      />
+      {/* Keyed by the read: another scope shows its own placeholder, never
+          the previous scope's rows. */}
+      <QuerySection
+        key={hashKey(options.queryKey)}
+        title="the ingredient worklist"
+        fallback={<EnrichmentWorkbenchPlaceholder />}
+      >
+        <EnrichmentWorkbenchBody
+          options={options}
+          focus={focus}
+          initialConversion={initialConversion}
+        />
+      </QuerySection>
+    </Stack>
+  );
+}
+
+/** The filter chips, view switch and worklist rows as static boxes. */
+function EnrichmentWorkbenchPlaceholder() {
+  return (
+    <>
+      <Row align="center" wrap gap="sm" aria-hidden>
+        {WORKBENCH_FILTER_OPTIONS.map(([key]) => (
+          <Skeleton key={key} className="h-8 w-24" />
+        ))}
+        <Skeleton className="ml-auto h-8 w-36" />
+      </Row>
+      <ListLoadingSkeleton label="Loading ingredient worklist…" />
+    </>
+  );
+}
+
+function EnrichmentWorkbenchBody({
+  options,
+  focus,
+  initialConversion,
+}: {
+  options: ReturnType<typeof ingredient.enrichmentWorkbench.queryOptions>;
+  focus?: string;
+  initialConversion?: EquivalenceDraft;
+}) {
   const [filter, setFilter] = useState<FilterKey>("all");
   const [view, setView] = useState<WorkbenchView>("browse");
   // Layered on top of the chips: drop ingredients used only in imported cookbook
@@ -251,32 +314,7 @@ export function EnrichmentWorkbench({
     () => undefined,
   );
 
-  const {
-    data: worklist,
-    isLoading: worklistLoading,
-    error,
-    refetch,
-  } = useQuery(
-    // Pass no input when unscoped so the query key matches the plain worklist.
-    ingredient.enrichmentWorkbench.queryOptions(
-      enrichmentWorkbenchQueryInput({ focus, recipeId, initialConversion }),
-    ),
-  );
-  // Hydration-stable: the server renders this with no worklist, while the
-  // client's first render already has the streamed one — so both the spinner
-  // and the derived `rows`/`visible` have to ignore the data until hydration
-  // finishes, or React discards the tree. See useHydratedLoading.
-  const hydrated = useHydrated();
-  const data = hydrated ? worklist : undefined;
-  const isLoading = !hydrated || worklistLoading;
-
-  // Recipe-scoped worklist: fetch the recipe name for the scope banner.
-  const { data: scopeRecipe } = useQuery({
-    ...entityDetailFor("recipe").queryOptions(recipeId ?? ""),
-    enabled: !!recipeId,
-  });
-
-  const rows = useMemo(() => data ?? [], [data]);
+  const { data: rows, error, refetch } = useSuspenseQuery(options);
 
   const cookbookOnlyCount = useMemo(
     () => rows.filter((r) => isCookbookOnly(r)).length,
@@ -544,7 +582,7 @@ export function EnrichmentWorkbench({
 
   const handledFocusRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!focus || isLoading || handledFocusRef.current === focus) return;
+    if (!focus || handledFocusRef.current === focus) return;
     handledFocusRef.current = focus;
     const row = tableRows.find((candidate) => candidate.id === focus);
     if (!row) {
@@ -552,7 +590,7 @@ export function EnrichmentWorkbench({
       return;
     }
     onRowClick({ id: row.id, original: row });
-  }, [focus, isLoading, onRowClick, tableRows]);
+  }, [focus, onRowClick, tableRows]);
 
   const columnHelper = useMemo(
     () => createCubbyColumnHelper<EnrichmentTableRow>(),
@@ -726,7 +764,6 @@ export function EnrichmentWorkbench({
   const { workbench } = useClientEntityList<EnrichmentTableRow>({
     entity: "ingredient",
     data: tableRows,
-    isLoading,
     error,
     columns,
     bulkActions,
@@ -820,11 +857,7 @@ export function EnrichmentWorkbench({
   ) : null;
 
   return (
-    <Stack>
-      <WorkbenchScopeBanner
-        recipeId={recipeId}
-        recipeName={scopeRecipe?.name}
-      />
+    <>
       <WorkbenchFilterToolbar
         filter={filter}
         counts={counts}
@@ -897,6 +930,6 @@ export function EnrichmentWorkbench({
           />
         </>
       )}
-    </Stack>
+    </>
   );
 }

@@ -1,5 +1,7 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import journey from "cubby/guide/product-identity-journey.md?raw";
+import { Suspense } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 
@@ -14,10 +16,14 @@ it("renders the journey diagrams without clipping node labels", async () => {
   );
 
   render(
-    <GuideDoc
-      sourcePath="product-identity-journey.md"
-      sourceUrl="/assets/product-identity-journey.md"
-    />,
+    <QueryClientProvider client={new QueryClient()}>
+      <Suspense>
+        <GuideDoc
+          sourcePath="product-identity-journey.md"
+          sourceUrl="/assets/product-identity-journey.md"
+        />
+      </Suspense>
+    </QueryClientProvider>,
   );
 
   await waitFor(() =>

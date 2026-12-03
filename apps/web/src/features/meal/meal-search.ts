@@ -1,6 +1,8 @@
 import { addDays, format, startOfWeek } from "date-fns";
 import { z } from "zod";
 
+import { householdLocalDate } from "~/lib/household-date";
+import { parsePlainDate } from "~/lib/plain-date";
 import { urlStringParam } from "~/lib/search-params";
 
 const dateParamSchema = z
@@ -64,7 +66,13 @@ export const mealSuggestionsSearchDefaults = { filter: undefined } as const;
 const getCurrentWeekStart = (referenceDate = new Date()) =>
   startOfWeek(referenceDate, { weekStartsOn: 0 });
 
-export const getDefaultShoppingRange = (referenceDate = new Date()) => {
+/**
+ * The week holding `referenceDate`, by default the household's today, so the
+ * server's route loader and the client page pick the same range.
+ */
+export const getDefaultShoppingRange = (
+  referenceDate = parsePlainDate(householdLocalDate()),
+) => {
   const weekStart = getCurrentWeekStart(referenceDate);
   return {
     from: format(weekStart, "yyyy-MM-dd"),
