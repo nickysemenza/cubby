@@ -1,10 +1,7 @@
 import { buildActorContext } from "@cubby/schemas/context";
 import { STATEMENT_HISTORY_FAILURE_SCOPE } from "@cubby/schemas/kernel/background-work";
 import { getErrorMessage } from "@cubby/shared";
-import {
-  HISTORY_ROWS_PER_DAY,
-  QUIET_HOURS_END,
-} from "@cubby/shared/client-constants";
+import { QUIET_HOURS_END } from "@cubby/shared/client-constants";
 
 import {
   householdLocalDate,
@@ -21,7 +18,6 @@ import {
   nextHistoryOccurrence,
   publishHistoryFailures,
   historyBooking,
-  historyDayUsage,
   remainingHistoryWork,
 } from "~/server/domains/transaction-import/repo/statement-history";
 import {
@@ -135,10 +131,6 @@ export const historyPasses = [
         }
         cursor.evidenceWait = false;
         if (!cursor.active) {
-          if ((await historyDayUsage(db, day)) >= HISTORY_ROWS_PER_DAY)
-            return { done: false, cursor, availableAt: tomorrow };
-          cursor.used = cursor.day === day ? cursor.used + 1 : 1;
-          cursor.day = day;
           cursor.active = id;
           await claim.fenced((tx) => claim.checkpoint!(tx, cursor));
         }
