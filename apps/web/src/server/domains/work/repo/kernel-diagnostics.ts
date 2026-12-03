@@ -156,7 +156,7 @@ export async function readKernelDiagnostics(
       z.infer<typeof workDiagnostics>["retainedWriteFailures"][number]
     >(sql`WITH failures AS (
       SELECT ${retainedWriteFailureClass} AS class
-      FROM (${kernelWorkRows([])}) work
+      FROM (${work}) work
       WHERE "lastError" LIKE '{"writeFailure":%'
     ) SELECT class AS "failureClass", count(*)::int AS count FROM failures
       WHERE class IS NOT NULL GROUP BY class ORDER BY class`),
