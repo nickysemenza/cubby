@@ -378,12 +378,11 @@ call `createEntityFixture` and keep domain seeders in `tests/e2e/fixtures/*.ts`.
 `seedBaseWorld` seeds Home and the taxonomy roots for every lane.
 
 Faker fills only fields nothing asserts on, from a per-test seed (E2E title
-path, `testFaker()` in Vitest, seed 1 for dev). A name a locator or assertion
+path, seed 1 for dev). A name a locator or assertion
 uses is an override shaped `${label} ${deterministicToken(...)}` (`uniqueName`
 in E2E). Shortcodes come from `@cubby/shared`, UPCs are valid literals, and
 retailer corpora, statement CSVs, costing, nutrition and scenario states stay
-literal. E2E records a `faker-seed` annotation; `testFaker()` prints its seed
-on failure. `build:cf` fails if Faker reaches the Worker bundle.
+literal. E2E records a `faker-seed` annotation. `build:cf` fails if Faker reaches the Worker bundle.
 
 Repository fixtures:
 

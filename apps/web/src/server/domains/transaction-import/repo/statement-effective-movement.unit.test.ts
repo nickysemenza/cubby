@@ -1,6 +1,7 @@
+import { moneyToMinor } from "@cubby/shared";
 import { describe, expect, it } from "vitest";
 
-import { statementEffectiveMovement } from "~/server/domains/transaction-import/repo/statement-policy-wire";
+import { statementEffectiveMovement } from "~/server/domains/transaction-import/policy/statement-effective-movement";
 
 describe("statement effective movement", () => {
   it("projects loan classes independently of provider sign", () => {
@@ -9,22 +10,22 @@ describe("statement effective movement", () => {
       proven: true,
     };
     const cases = [
-      [" INTEREST ON ESC ", -12, "escrow_interest", -12],
-      ["Escrow interest", 12, "escrow_interest", -12],
-      ["Escrow refund", -12, "escrow_refund", -12],
-      ["Automatic payment", 12, "loan_payment", -12],
-      ["Example Alias", -12, "loan_payment", -12],
-      ["County tax", -12, "escrow_disbursement", 12],
-      ["Homeowners insurance disbursement", 12, "escrow_disbursement", 12],
-      ["payment county tax", -12, "loan_unknown", 12],
-      ["generic refund", -12, "loan_unknown", 12],
-      ["payment", 0, "loan_unknown", -0],
-      ["Example Lender loan servicing", -12, "loan_unknown", 12],
+      [" INTEREST ON ESC ", -12, "escrow_interest", -1200n],
+      ["Escrow interest", 12, "escrow_interest", -1200n],
+      ["Escrow refund", -12, "escrow_refund", -1200n],
+      ["Automatic payment", 12, "loan_payment", -1200n],
+      ["Example Alias", -12, "loan_payment", -1200n],
+      ["County tax", -12, "escrow_disbursement", 1200n],
+      ["Homeowners insurance disbursement", 12, "escrow_disbursement", 1200n],
+      ["payment county tax", -12, "loan_unknown", 1200n],
+      ["generic refund", -12, "loan_unknown", 1200n],
+      ["payment", 0, "loan_unknown", 0n],
+      ["Example Lender loan servicing", -12, "loan_unknown", 1200n],
     ] as const;
     expect(
       cases.map(([description, providerAmount]) => {
         const result = statementEffectiveMovement({
-          providerAmount,
+          providerAmountMinor: moneyToMinor(providerAmount),
           description,
           merchant: null,
           sourceCategory: null,
@@ -32,34 +33,37 @@ describe("statement effective movement", () => {
         });
         return [
           result.movementClass,
-          result.effectiveAmount,
+          result.effectiveAmountMinor,
           Boolean(result.reviewReason),
         ];
       }),
     ).toEqual(
-      cases.map(([, , movementClass, amount]) => [
+      cases.map(([, , movementClass, amountMinor]) => [
         movementClass,
-        amount,
+        amountMinor,
         movementClass === "loan_unknown",
       ]),
     );
     expect(
       statementEffectiveMovement({
-        providerAmount: -12,
+        providerAmountMinor: -1200n,
         description: "payment",
         merchant: null,
         sourceCategory: null,
         loan: null,
-      }).effectiveAmount,
-    ).toBe(12);
+      }).effectiveAmountMinor,
+    ).toBe(1200n);
     expect(
       statementEffectiveMovement({
-        providerAmount: 100,
+        providerAmountMinor: 10000n,
         description: "Example deposit",
         merchant: null,
         sourceCategory: "Other Income",
         loan: { providerVendorNames: [], proven: false },
       }),
-    ).toMatchObject({ movementClass: "loan_unknown", effectiveAmount: -100 });
+    ).toMatchObject({
+      movementClass: "loan_unknown",
+      effectiveAmountMinor: -10000n,
+    });
   });
 });

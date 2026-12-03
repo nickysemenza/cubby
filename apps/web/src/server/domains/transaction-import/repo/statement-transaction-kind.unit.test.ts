@@ -1,15 +1,29 @@
 import { financialTransactionSettlementViolation } from "@cubby/schemas/financial-transaction";
+import { moneyToMinor } from "@cubby/shared";
 import { describe, expect, it } from "vitest";
 
 import {
+  decideStatementKind as decideStatementKindMinor,
   isLoanPayment,
   kindAgreed,
   ownAccountNamed,
+  statementTransactionKind as statementTransactionKindMinor,
 } from "~/server/domains/transaction-import/policy/statement-transaction-kind";
-import {
-  decideStatementKind,
-  statementTransactionKind,
-} from "~/server/domains/transaction-import/repo/statement-policy-wire";
+
+const statementTransactionKind = ({
+  amount,
+  ...rest
+}: Omit<Parameters<typeof statementTransactionKindMinor>[0], "amountMinor"> & {
+  amount: number;
+}) =>
+  statementTransactionKindMinor({ ...rest, amountMinor: moneyToMinor(amount) });
+
+const decideStatementKind = ({
+  amount,
+  ...rest
+}: Omit<Parameters<typeof decideStatementKindMinor>[0], "amountMinor"> & {
+  amount: number;
+}) => decideStatementKindMinor({ ...rest, amountMinor: moneyToMinor(amount) });
 
 describe("statementTransactionKind", () => {
   it("recognizes earned bank interest filed under a generic income category", () => {

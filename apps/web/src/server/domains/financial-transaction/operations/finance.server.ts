@@ -1,9 +1,4 @@
 import {
-  financialTransactionImportPreviewOut,
-  importPreviewExistingTransaction,
-} from "@cubby/schemas/financial-transaction";
-
-import {
   financialTransactionContract,
   ledgerPartyContract,
 } from "~/contracts/finance.contract";
@@ -18,7 +13,6 @@ import {
 } from "~/server/domains/financial-transaction/repo/financial-booking-correction";
 import { convergeFinancialEvidence } from "~/server/domains/financial-transaction/repo/financial-convergence";
 import { applyFinancialSettlementAllocation } from "~/server/domains/financial-transaction/repo/financial-settlement-allocation";
-import { previewFinancialTransactionImport } from "~/server/domains/financial-transaction/repo/financial-statement-preview";
 import { financialTransactionSourceOptions } from "~/server/domains/financial-transaction/repo/financial-transaction";
 import { acceptFinancialTransferPair } from "~/server/domains/financial-transaction/repo/financial-transfer-accept";
 import {
@@ -26,7 +20,6 @@ import {
   setMemberLoginParty,
 } from "~/server/domains/ledger-party/repo/member-login";
 import { merchantVendorInferenceFor } from "~/server/domains/vendor/repo/merchant-vendor-inference";
-import { publicFieldEnvelopeBatch } from "~/server/generic/derived/repo/public-read";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 export const ledgerPartyHandlers = implementOperationDomain(
@@ -68,31 +61,6 @@ export const financialTransactionHandlers = implementOperationDomain(
       previewFinancialBooking(context.db, input),
     commitBooking: (context, input) =>
       commitFinancialBooking(context.db, input, context.actorContext),
-    previewTransactionImport: async (context, input) => {
-      const preview = await previewFinancialTransactionImport(
-        context.db,
-        input,
-      );
-      const transactions = await publicFieldEnvelopeBatch({
-        db: context.db,
-        reads: preview.rows.flatMap((row) =>
-          row.existingTransactions.map((transaction) => ({
-            entity: "financialTransaction",
-            schema: importPreviewExistingTransaction,
-            row: transaction,
-          })),
-        ),
-      });
-      return financialTransactionImportPreviewOut.parse({
-        ...preview,
-        rows: preview.rows.map((row) => ({
-          ...row,
-          existingTransactions: row.existingTransactions.map(() =>
-            transactions.shift(),
-          ),
-        })),
-      });
-    },
     sourceOptions: (context) => financialTransactionSourceOptions(context.db),
     vendorInference: (context, input) =>
       merchantVendorInferenceFor(context.db, input.merchant),
