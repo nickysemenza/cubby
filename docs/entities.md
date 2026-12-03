@@ -2380,7 +2380,11 @@ Keep the write gate, scope sequence and revision fence together. Discover
 keys from both evidence and the owning declaration. Include predicate
 membership for empty reads: the first matching row changes the answer just
 as much as updating an existing one. An unrelated row with the same table
-name is insufficient reason to invalidate a scope.
+name is insufficient reason to invalidate a scope. A field question subscribes
+to the referenced records, their effective category ancestors and the lookup
+keys that can change a match. A candidate roster is an input to preparation
+and send-time validation. Edits to unrelated roster entries do not schedule
+field work.
 
 A scope that publishes from a load outside the transaction must still own its
 claim. Compare both the input revisions and the target columns it read. A

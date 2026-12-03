@@ -920,6 +920,21 @@ describe("fields scope", () => {
         data: { brandId: brand.output.id },
       });
     await kernel.reconcileNow(ctx.db, scopes);
+    const created = await dirtiedBy(() =>
+      createRepoEntity(ctx, "vendor", { name: "Synthetic Lantern Foundry" }),
+    );
+    expect(created.filter((key) => key.startsWith("product:"))).toEqual([]);
+    const renamed = await dirtiedBy(() =>
+      executeEntity(kernelCtx(ctx), {
+        action: "update",
+        entity: "vendor",
+        id: brand.output.id,
+        data: { name: "Synthetic Orchard Implements" },
+      }),
+    );
+    expect(renamed.filter((key) => key.startsWith("product:"))).toEqual(
+      [`product:${held.entityId}`, `product:${sibling.entityId}`].sort(),
+    );
     const [category] = await q
       .select({ shortcode: productCategory.shortcode })
       .from(productCategory)

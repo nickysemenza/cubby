@@ -38,7 +38,7 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 import { decision } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { auditLog } from "~/server/db/retained-tables";
-import { product } from "~/server/db/schema";
+import { product, productCategory, spendingCategory } from "~/server/db/schema";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 import { queryEmbeddingAsk } from "~/server/generic/embedding/module";
 import {
@@ -47,6 +47,8 @@ import {
   recordSubject,
   source,
   writes,
+  indexKey,
+  rowKey,
   type AskKind,
   type ColumnRef,
   type Reads,
@@ -54,6 +56,7 @@ import {
   type Pure,
   type Reconciler,
 } from "~/server/kernel/api";
+import { decisionKey } from "~/server/kernel/keys";
 import { WorkPausedError } from "~/server/kernel/work-errors";
 
 import { analysisSources, analysisAsk, loadAnalysis } from "./analysis";
@@ -141,86 +144,64 @@ const moneyHistoryTables = new Set<PgTable>([
   SHORTCODE_TABLE.email,
   SHORTCODE_TABLE.shipment,
 ]);
-/**
- * Columns of another record a field question renders: identity, names,
- * aliases, descriptions, hierarchy, date windows and liveness. Notes,
- * timestamps, rollups and integration settings never reach a roster or a
- * label, so writing them leaves every other record's question unchanged. A
- * question that reads a column missing here is still caught: the producer
- * re-derives it before sending and refuses a changed one.
+/** Candidate rosters are refreshed when their question is prepared. Only
+ * references actually named by the record or its precedents subscribe to row edits.
  */
-const QUESTION_COLUMNS = new Set([
-  "id",
-  "shortcode",
-  "name",
-  "title",
-  "aliases",
-  "description",
-  "emoji",
-  "kind",
-  "systemKey",
-  "feature",
-  "sortOrder",
-  "parentId",
-  "parentProjectId",
-  "startDate",
-  "endDate",
-  "deletedAt",
-]);
-
-const questionColumns = (
-  table: PgTable,
-  includeAliases = true,
-): SourceColumns => ({
-  table,
-  columns: Object.keys(getTableColumns(table)).filter(
-    (column) =>
-      QUESTION_COLUMNS.has(column) && (includeAliases || column !== "aliases"),
-  ),
-});
-
-type SourceColumns = { table: PgTable; columns: readonly string[] };
-
-/** The source columns one field's question reads, by table. */
-function fieldSources(plan: EntityFieldsPlan, field: FieldPlan, id: string) {
-  const sources: (
-    | { index: typeof productBrandAliases; values: string[] }
-    | SourceColumns
-  )[] = [];
-  const productBrand = plan.entity === "product" && field.key === "brandId";
-  if (field.reference) {
-    // Purchase sellers read aliases from the full Vendor roster. Product
-    // brands track matching aliases per Product, and provider names use labels.
-    const includeAliases =
-      field.reference !== "vendor" || plan.entity === "purchase";
-    sources.push(
-      questionColumns(SHORTCODE_TABLE[field.reference], includeAliases),
-    );
-  }
-  if (productBrand) sources.push({ index: productBrandAliases, values: [id] });
-  if (plan.entity === "productCategory" && field.key === "feature")
-    sources.push(questionColumns(plan.table));
-  for (const basis of field.basis) {
-    const model = entityFieldModels[plan.entity].fields.find(
-      (model) => model.key === basis,
-    );
-    const ref = model && "reference" in model ? model.reference : null;
+async function trackFieldReferences(
+  scoped: ScopeReads,
+  plan: EntityFieldsPlan,
+  input: FieldsInput,
+  row: Row,
+) {
+  const byTable = new Map<PgTable, Set<string>>();
+  const add = (entity: ShortcodeEntity, value: unknown) => {
+    const ids = byTable.get(SHORTCODE_TABLE[entity]) ?? new Set<string>();
+    for (const id of Array.isArray(value) ? value : [value])
+      if (typeof id === "string" && z.uuid().safeParse(id).success) ids.add(id);
+    if (ids.size) byTable.set(SHORTCODE_TABLE[entity], ids);
+  };
+  for (const field of entityFieldModels[plan.entity].fields) {
+    const ref = "reference" in field ? field.reference : null;
     if (
       ref &&
       "entity" in ref &&
       typeof ref.entity === "string" &&
       Object.hasOwn(SHORTCODE_TABLE, ref.entity)
     ) {
-      // SAFETY: Object.hasOwn above proves this target belongs to the generated table map.
-      sources.push(
-        questionColumns(
-          SHORTCODE_TABLE[ref.entity as keyof typeof SHORTCODE_TABLE],
-          ref.entity !== "vendor",
-        ),
-      );
+      // SAFETY: the generated table map proves this reference points at a shortcode entity.
+      add(ref.entity as ShortcodeEntity, row[field.key]);
     }
   }
-  return sources;
+  for (const field of plan.fields)
+    if (field.reference)
+      for (const precedent of input.precedents.get(field.key) ?? [])
+        add(field.reference, precedent.value);
+
+  await Promise.all(
+    [...byTable].map(async ([table, ids]) => {
+      if (table !== productCategory && table !== spendingCategory) {
+        await scoped.rows(table, [...ids]);
+        return;
+      }
+      // Effective category fields also read ancestor values.
+      let parents = [...ids];
+      const seen = new Set<string>();
+      while (parents.length) {
+        for (const id of parents) seen.add(id);
+        const rows =
+          table === productCategory
+            ? await scoped.rows(productCategory, parents)
+            : await scoped.rows(spendingCategory, parents);
+        parents = [
+          ...new Set(
+            [...rows.values()].flatMap(({ parentId }) =>
+              parentId && !seen.has(parentId) ? [parentId] : [],
+            ),
+          ),
+        ];
+      }
+    }),
+  );
 }
 function fieldInput(input: FieldsInput, field: FieldPlan): FieldAskInput {
   return {
@@ -262,14 +243,16 @@ const auditChanges = z.record(
 
 /** One statement per entity: the values each field held before a write replaced them. */
 async function loadReplaced(
-  reads: ScopeReads,
+  reads: Reads,
   plan: EntityFieldsPlan,
-  ids: readonly string[],
+  items: readonly { key: string; id: string }[],
 ): Promise<Map<string, Map<string, string[]>>> {
   const fields = plan.fields.map((field) => field.key);
-  const rows = await reads.select(
+  if (!fields.length) return new Map();
+  const ids = items.map(({ id }) => id);
+  const rows = await reads.selectEach(
     auditLog,
-    [],
+    new Map(items.map(({ key, id }) => [key, [rowKey(plan.tableName, id)]])),
     sql`${auditLog.entityKind} = ${plan.entity} AND ${auditLog.entityId} = ANY(${uuidArrayParam(ids)})
       AND ${auditLog.action} = ${auditLogActionSchema.enum.update} AND ${auditLog.changes} ?| ${sql`ARRAY[${sql.join(
         fields.map((field) => sql`${field}`),
@@ -297,26 +280,66 @@ async function loadReplaced(
  * correction rechecks the records where Cubby holds the corrected value; this
  * is the newer member evidence that releases the cutover's hold on them.
  */
+const fieldVetoKey = (entity: string, field: string, value: unknown) =>
+  JSON.stringify([entity, field, valueKey(value)]);
+
+const fieldVetoes = defineReadIndex(decision, {
+  name: "decision.fieldVeto",
+  values: (row) =>
+    row.channel === "veto" && row.kind === "veto" && row.field
+      ? [fieldVetoKey(row.subject.split(":")[0]!, row.field, row.value)]
+      : [],
+  where: (values) =>
+    sql`${decision.channel} = ${"veto"} AND ${decision.kind} = ${"veto"}
+      AND split_part(${decision.subject}, ':', 1) = ANY(${textArrayParam(
+        values.map(
+          (value) =>
+            z
+              .tuple([z.string(), z.string(), z.string()])
+              .parse(JSON.parse(value))[0],
+        ),
+      )})`,
+});
+
 async function loadRuledOutSince(
-  reads: ScopeReads,
+  reads: Reads,
   plan: EntityFieldsPlan,
-  ids: readonly string[],
+  items: readonly { key: string; id: string; row: Row | null }[],
 ): Promise<Map<string, Map<string, string[]>>> {
   const fields = plan.fields.map((field) => field.key);
   const byRecord = new Map<string, Map<string, string[]>>();
-  if (!fields.length || !ids.length) return byRecord;
+  if (!fields.length || !items.length) return byRecord;
+  const ids = items.map(({ id }) => id);
   const subjects = ids.map((id) => recordSubject(plan.entity, id));
   const [vetoes, assignments] = await Promise.all([
-    reads.select(
+    reads.selectEach(
       decision,
-      [],
+      new Map(
+        items.map(({ key, row }) => [
+          key,
+          row
+            ? fields.flatMap((field) =>
+                blank(row[field])
+                  ? []
+                  : [
+                      indexKey(
+                        fieldVetoes.name,
+                        fieldVetoKey(plan.entity, field, fieldJson(row[field])),
+                      ),
+                    ],
+              )
+            : [],
+        ]),
+      ),
       sql`${decision.channel} = ${"veto"} AND ${decision.kind} = ${"veto"}
         AND ${decision.field} = ANY(${textArrayParam(fields)})
         AND starts_with(${decision.subject}, ${`${plan.entity}:`})`,
     ),
-    reads.select(
+    reads.selectEach(
       decision,
-      [],
+      new Map(
+        items.map(({ key }, index) => [key, [decisionKey(subjects[index]!)]]),
+      ),
       sql`${decision.channel} = ${"assignment"} AND ${decision.subject} = ANY(${textArrayParam(subjects)})`,
     ),
   ]);
@@ -524,9 +547,14 @@ async function load(
       // shows these rows.
       const group = reads.for(items.map((item) => item.key));
       const held = prepare
-        ? await group.select(
+        ? await reads.selectEach(
             decision,
-            [],
+            new Map(
+              items.map(({ key, id }) => [
+                key,
+                [decisionKey(recordSubject(entity, id))],
+              ]),
+            ),
             sql`${decision.channel}=${"assignment"} AND ${decision.subject}=ANY(${textArrayParam(items.map((item) => `${entity}:${item.id}`))})`,
           )
         : [];
@@ -537,7 +565,7 @@ async function load(
       for (const row of held)
         if (!assignments.has(`${row.subject}:${row.field}`))
           assignments.set(`${row.subject}:${row.field}`, row.kind);
-      const [rows, replaced, ruledOutSince] = await Promise.all([
+      const [rows, replaced] = await Promise.all([
         Promise.all(
           items.map(
             async (item): Promise<Row | null> =>
@@ -546,9 +574,13 @@ async function load(
               ) ?? null,
           ),
         ),
-        loadReplaced(group, plan, ids),
-        loadRuledOutSince(group, plan, ids),
+        loadReplaced(reads, plan, items),
       ]);
+      const ruledOutSince = await loadRuledOutSince(
+        reads,
+        plan,
+        items.map((item, index) => ({ ...item, row: rows[index] ?? null })),
+      );
       const live: Row[] = rows.flatMap((row) =>
         row && !(plan.hasDeletedAt && row.deletedAt) ? [row] : [],
       );
@@ -590,22 +622,14 @@ async function load(
               ),
           )
         : [];
-      const [precedentsByField, inheritedByRecord] = await Promise.all([
-        loadFieldPrecedents(
-          reads,
-          plan,
-          items.flatMap((item, index) => {
-            const row = rows[index];
-            return row && live.includes(row) ? [{ key: item.key, row }] : [];
-          }),
-        ),
-        // An entity without inherited fill fields reads no other record here.
-        inheritedFillFields(plan).length
-          ? group.prepare([plan.table], (db) =>
-              loadInheritedFields(db, plan, ids),
-            )
-          : new Map<string, Set<string>>(),
-      ]);
+      const precedentsByField = await loadFieldPrecedents(
+        reads,
+        plan,
+        items.flatMap((item, index) => {
+          const row = rows[index];
+          return row && live.includes(row) ? [{ key: item.key, row }] : [];
+        }),
+      );
       for (const [index, item] of items.entries()) {
         const row = rows[index] ?? null;
         inputs.set(item.key, {
@@ -614,7 +638,7 @@ async function load(
           row: row && live.includes(row) ? row : null,
           replaced: replaced.get(item.id) ?? new Map(),
           ruledOutSince: ruledOutSince.get(item.id) ?? new Map(),
-          inherited: inheritedByRecord.get(item.id) ?? new Set(),
+          inherited: new Set(),
           analysis: row
             ? await loadAnalysis(
                 reads.for(item.key),
@@ -634,6 +658,25 @@ async function load(
           ),
         });
       }
+      await Promise.all(
+        items.map(async (item) => {
+          const loaded = inputs.get(item.key)!;
+          if (loaded.row)
+            await trackFieldReferences(
+              reads.for(item.key),
+              plan,
+              loaded,
+              loaded.row,
+            );
+        }),
+      );
+      if (inheritedFillFields(plan).length) {
+        const inherited = await group.prepare([], (db) =>
+          loadInheritedFields(db, plan, ids),
+        );
+        for (const item of items)
+          inputs.get(item.key)!.inherited = inherited.get(item.id) ?? new Set();
+      }
       if (!prepare || entity === "run") return;
       const requests: {
         field: string;
@@ -641,35 +684,41 @@ async function load(
         input: FieldAskInput;
         preparations: Map<string, PreparedFieldQuestions>;
       }[] = [];
-      for (const item of items) {
-        const loaded = inputs.get(item.key)!;
-        if (!loaded.row) continue;
-        const preparations = new Map<string, PreparedFieldQuestions>();
-        loaded.preparations = preparations;
-        const fields = plan.fields.filter(
-          (field) =>
-            (field.mode !== "prune" || !blank(loaded.row![field.key])) &&
-            (field.mode === "prune" ||
-              !assignments.has(`${entity}:${item.id}:${field.key}`) ||
-              assignments.get(`${entity}:${item.id}:${field.key}`) ===
-                "release") &&
-            (blank(loaded.row![field.key]) || !field.fillOnly) &&
-            field.basis.some((key) => !blank(loaded.row![key])),
-        );
-        // Capture before shared I/O; later scopes reuse already seen revisions.
-        await reads.for(item.key).prepare(
-          fields.flatMap((field) => fieldSources(plan, field, item.id)),
-          async () => {},
-        );
-        for (const field of fields)
-          requests.push({
-            field: field.key,
-            scopeKey: item.key,
-            input: fieldInput(loaded, field),
-            preparations,
-          });
-      }
-      // Capture each scope's roster revisions before the shared data read.
+      await Promise.all(
+        items.map(async (item) => {
+          const loaded = inputs.get(item.key)!;
+          if (!loaded.row) return;
+          const preparations = new Map<string, PreparedFieldQuestions>();
+          loaded.preparations = preparations;
+          const fields = plan.fields.filter(
+            (field) =>
+              (field.mode !== "prune" || !blank(loaded.row![field.key])) &&
+              (field.mode === "prune" ||
+                !assignments.has(`${entity}:${item.id}:${field.key}`) ||
+                assignments.get(`${entity}:${item.id}:${field.key}`) ===
+                  "release") &&
+              (blank(loaded.row![field.key]) || !field.fillOnly) &&
+              field.basis.some((key) => !blank(loaded.row![key])),
+          );
+          const scoped = reads.for(item.key);
+          if (
+            entity === "product" &&
+            fields.some((field) => field.key === "brandId")
+          )
+            await scoped.prepare(
+              [{ index: productBrandAliases, values: [item.id] }],
+              async () => {},
+            );
+          for (const field of fields)
+            requests.push({
+              field: field.key,
+              scopeKey: item.key,
+              input: fieldInput(loaded, field),
+              preparations,
+            });
+        }),
+      );
+      // Capture each scope's reference revisions before the shared data read.
       // A source write during preparation then fails the publication fence.
       if (!requests.length) return;
       const scopedReads = new Map(
@@ -793,7 +842,7 @@ export function fieldsReconciler(
       source.table(
         decision,
         ["subject", "slot", "field", "channel", "kind", "at"],
-        [fieldAssignments],
+        [fieldAssignments, fieldVetoes],
       ),
       ...analysisSources,
     ],
