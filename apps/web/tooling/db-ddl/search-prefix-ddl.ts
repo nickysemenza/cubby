@@ -4,7 +4,6 @@
  * retained identifiers. Overflow returns NULL and keeps the exhaustive matcher.
  * At most 1,024 prefixes of 200 characters fit below the 1 MB tsvector limit.
  */
-// oxlint-disable-next-line cubby/no-raw-deleted-at-predicate -- Partial-index DDL requires literal, unqualified predicates rather than a runtime query helper.
 export const searchPrefixDdl = (): string => `
 CREATE OR REPLACE FUNCTION search_name_prefixes(names text[]) RETURNS tsvector
 LANGUAGE sql IMMUTABLE PARALLEL SAFE STRICT AS $$

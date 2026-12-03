@@ -1710,8 +1710,7 @@ numbers (`amount`, `statedTotal`, `cost`), including the frozen
 reconciliation fingerprint shape. Source extracts and successful receipts are
 never rewritten. Expense writers accept a dollar value only when it resolves to
 a whole cent within binary float tolerance and refuse anything else. Foreign
-amounts stay in source evidence; Expense accounting is USD. Preimages of
-converted money tables are retained in the `archive` schema.
+amounts stay in source evidence; Expense accounting is USD.
 
 SQL money projections share `server/db/computed/money.ts`, with explicit numeric
 or float8 result types. Raw SQL dollar fields entering retained JavaScript

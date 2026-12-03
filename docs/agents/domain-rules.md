@@ -49,7 +49,7 @@ and unredirected stdout when Drizzle asks create/rename questions; inspect the
 snapshot graph and generated SQL before treating generation as complete.
 
 For functions, triggers, views, or other derived DDL, update the desired-state
-definition in `src/server/db/derived-ddl.ts` and its helpers, then handwrite only
+definition in `tooling/db-ddl/derived-ddl.ts` and its helpers, then handwrite only
 the changed objects in the new, unmerged migration. If there is no schema
 migration to extend, use `pnpm db:generate --custom --name=description`.
 Do not copy the entire desired-state script into another migration or add a

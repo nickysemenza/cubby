@@ -42,8 +42,3 @@ export const entityLinkNoSelfCheckSql = (): string => {
   if (noSelf.length === 0) return "true";
   return `"kind" NOT IN (${kindList(noSelf)}) OR "fromEntityId" <> "toEntityId"`;
 };
-
-/** Endpoint liveness is checked by the shared transactional link writer. */
-export const entityLinkDropLivenessTriggerSql = (): string => `
-DROP TRIGGER IF EXISTS "EntityLink_live_endpoints" ON "EntityLink";
-DROP FUNCTION IF EXISTS "entity_link_require_live_endpoints"();`;

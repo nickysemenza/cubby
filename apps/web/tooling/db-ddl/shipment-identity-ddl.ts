@@ -1,4 +1,3 @@
-/* oxlint-disable cubby/no-raw-deleted-at-predicate -- Desired-state PostgreSQL functions own live-row predicates. */
 import {
   SHIPMENT_IDENTITY_PERIOD_DAYS,
   SHIPMENT_TRACKING_KEY_SQL,

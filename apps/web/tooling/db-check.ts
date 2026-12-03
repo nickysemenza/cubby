@@ -8,7 +8,7 @@ import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Client } from "pg";
 
 import { renderDeclaredDerivedViews } from "../src/server/workflows/derived-views";
-import { renderDerivedDdl } from "../src/server/db/derived-ddl";
+import { renderDerivedDdl } from "./db-ddl/derived-ddl";
 import { drizzleSchema as schema } from "../src/server/db/drizzle-schema";
 import { diffSchemaCatalogs, readSchemaCatalog } from "./db-catalog";
 import { ensureDbExtensions } from "./db-extensions";
