@@ -92,6 +92,7 @@ export const currentQualityException = () => {
       WHERE own."entityId" = ${entityId} AND own."createdAt" = ${sql.identifier(row)}."createdAt"
         AND own.changes ?| ${textArrayParam(fields)}
         AND ${ownWrite(sql`own."createdAt"`, sql`own."runId"`)})`;
+  // This predicate only interpolates code-owned constants and SQL identifiers.
   return sql<boolean>`CASE WHEN ${dataExceptionRecord.reason} = ${researchDistinctReason} THEN EXISTS (
       SELECT FROM "Decision" answer JOIN "Product" peer ON
         'product:' || peer.id::text = CASE WHEN answer.subject = 'product:' || ${entityId}::text
@@ -156,7 +157,7 @@ export const currentQualityException = () => {
               AND source.kind = ${"purchaseProduct"}
               AND source."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
               AND ${notDeleted("source")})
-        ) ELSE true END`;
+        ) ELSE true END`.inlineParams();
 };
 
 /** Catalog Research is decided from the current record and evidence. */
