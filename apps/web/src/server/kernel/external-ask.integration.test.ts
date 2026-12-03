@@ -119,6 +119,31 @@ describe("external Ask lifecycle", () => {
     expect(
       await repositoryQueries(ctx.db).select().from(fixtureCharge),
     ).toHaveLength(1);
+
+    const orphan = await queueAsk(ctx.db, kind, {
+      revision: "synthetic-orphan",
+    });
+    const q = repositoryQueries(ctx.db);
+    await q.execute(sql`
+      UPDATE "Ask" SET state = ${"unknown"}, "sentAt" = now() - interval '1 hour'
+      WHERE id = ${orphan}::uuid
+    `);
+    await expireAsks(ctx.db, kernel.registry);
+    expect(
+      (
+        await q.execute<{ state: string }>(sql`
+      SELECT state FROM "Ask" WHERE id = ${orphan}::uuid AND "availableAt" = 'infinity'::timestamp
+    `)
+      ).rows,
+    ).toEqual([{ state: "queued" }]);
+    expect(
+      await claimExternalAsk(ctx.db, kind, {
+        id: orphan,
+        executor: "synthetic-device",
+        leaseMs: 60_000,
+        takeDeviceOpportunity: true,
+      }),
+    ).toBeNull();
   });
   it.each([null, "apple_device"] as const)(
     "can replace a lapsed reservation or included send (%s)",

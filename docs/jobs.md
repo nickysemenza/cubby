@@ -19,8 +19,8 @@ runner's own waiter test. When a recompute drops a scope's last link to a
 queued Ask that nothing started or names by id (no Answer, no image job), the
 same statement deletes that Stranded Ask rather than cancelling it, which
 would read as a member's abandonment once it is filed again. A remaining link
-keeps shared work. Mail classification requires an executable Run; a paused
-Run resuming releases its wait. A Pass claim lasts 90 seconds;
+keeps shared work. An Ask kind can require an executable Run to use its
+authority. A paused Run resuming releases that wait. A Pass claim lasts 90 seconds;
 Run execution renews every 30 seconds; the kernel arranges a recovery wake at
 each claim deadline. Expired claims admit another worker. A funding or provider wait
 keeps its deadline and cause without spending a failure attempt.
@@ -55,7 +55,9 @@ attempts on a content rejection is settled: it is not Stuck, not a member gap
 and not unfinished work, a Run that waited on it counts it failed, and the
 record shows the provider's reason with an action to ask again. A sent Ask
 whose claim lapses is `unknown` with a lapse error that replaces any earlier
-attempt's error. An Ask given up while still
+attempt's error. Recovery checks for a retained answer on an orphaned
+unknown or exhausted Ask. A busy response cache keeps a timed check because
+a failed cache read cannot establish that the answer is absent. An Ask given up while still
 `queued` with no spent attempt sent nothing: it is not a member gap, and a
 scope that still needs it re-queues it for its next eligible start. Any other given-up
 Ask is a member's decision: the record shows it with an action to ask again,

@@ -177,6 +177,13 @@ export const uncertainMailAsk = defineAsk({
   input: askInput,
   output: retainedMailDecision,
   claimLimit: { partition: "uncertain-mail", slots: 4 },
+  requiresActiveRun: true,
+  stopAfterAutomaticRetry: true,
+  async closeTerminalOffers(db, askIds) {
+    const { completeFinishedMailOffers } =
+      await import("~/server/domains/run/repo/paid-send");
+    await completeFinishedMailOffers(db, askIds);
+  },
   async admitRoute(db, _input, { runId, inputHash }) {
     if (!(await readOpenAiCreditRefusal())) return "openai_credit";
     if (runId) {

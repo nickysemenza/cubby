@@ -42,11 +42,12 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { findPgError } from "~/server/errors/db-errors";
 import {
-  MAIL_CLASSIFICATION_ASK,
+  askRecoveryPolicies,
+  askFeatureIn,
   askStuckSql,
-  classificationRunFinished,
   cohortAskFunding,
-  classificationRunPaused,
+  askRunFinished,
+  askRunPaused,
   settledWithoutAnswer,
   settledWithoutAnswerSql,
   storedContentRejection,
@@ -269,7 +270,7 @@ async function ensureAsk(
       "cancelledAt" IS NOT NULL AS cancelled`);
   let row = result.rows[0]!;
   if (
-    kind.feature === MAIL_CLASSIFICATION_ASK &&
+    kind.requiresActiveRun &&
     waiters.runId &&
     settledWithoutAnswer(row.lastError)
   ) {
@@ -309,7 +310,7 @@ function fileAsk(
       preferredId,
     );
   // Recovery must see the Run link in the same commit as its classification Ask.
-  return kind.feature === MAIL_CLASSIFICATION_ASK
+  return kind.requiresActiveRun
     ? repositoryTransactionDatabase(db, file)
     : file(db);
 }
@@ -514,6 +515,7 @@ export async function settleAskOutcome(
       : actor !== "member")
   )
     throw new KernelContractError("A member must authorize the retry charge.");
+  const { runOwned } = askRecoveryPolicies(registry.asks.values());
   const canRetryUnknown = Boolean(paidBatchAuthorized) || retry === "included";
   const q = repositoryQueries(tx);
   const updated = await q.execute<{ id: string }>(
@@ -532,8 +534,8 @@ export async function settleAskOutcome(
             AND ((state = ${ASK.unknown} AND (p."cancelledAt" IS NULL OR ${retry === "included"}) AND ${canRetryUnknown}) OR (state = ${ASK.queued}
               AND (p."cancelledAt" IS NOT NULL OR attempts >= "maxAttempts" OR ${settledWithoutAnswerSql(sql`a`)})))
             AND NOT coalesce("claimDeadline" > now(), false)
-            AND NOT ${classificationRunPaused(sql`a`)}
-            AND (${paidBatchAuthorized !== "automatic"} OR NOT ${classificationRunFinished(sql`a`)})
+            AND (NOT (${askFeatureIn(sql`a`, runOwned)}) OR (NOT ${askRunPaused(sql`a`)}
+              AND (${paidBatchAuthorized !== "automatic"} OR NOT ${askRunFinished(sql`a`)})))
           RETURNING a.id, p."cancelledAt"
         ), restored AS (
           UPDATE "AskScope" s SET "cancelledAt" = NULL
@@ -842,15 +844,15 @@ function includedRouteOf({ kind, input }: ClaimedEntry) {
 }
 
 /** A Run that lost authority before the handoff never consumes an attempt. */
-async function releaseClassificationClaim(db: Database, ask: ClaimedAsk) {
+async function releaseRunOwnedClaim(db: Database, ask: ClaimedAsk) {
   const { rows } = await repositoryQueries(db).execute<{
     finished: boolean;
   }>(sql`
     UPDATE "Ask" a SET "claimToken" = NULL, "claimDeadline" = NULL
     WHERE a.id = ${ask.id}::uuid AND a."claimToken" = ${ask.token}::uuid AND a.state = ${ASK.queued}
-    RETURNING ${classificationRunFinished(sql`a`)} AS finished`);
+    RETURNING ${askRunFinished(sql`a`)} AS finished`);
   if (rows[0]?.finished) await wakeAfterCommit(db);
-  return inFlight("Classification waits for its Run.");
+  return inFlight("The answer waits for its requesting Run.");
 }
 
 /**
@@ -958,7 +960,7 @@ async function executeClaimedCalls(
       const requester = owner?.runId ?? null;
       requesters.set(entry.ask.id, requester);
       const fundingRun =
-        entry.kind.feature !== MAIL_CLASSIFICATION_ASK &&
+        !entry.kind.requiresActiveRun &&
         (entry.kind.admit || entry.kind.admitRoute) &&
         requester
           ? await (
@@ -966,10 +968,10 @@ async function executeClaimedCalls(
             ).askFundingRun(db, runEntityId.parse(requester))
           : requester;
       fundingRuns.set(entry.ask.id, fundingRun);
-      if (entry.kind.feature === MAIL_CLASSIFICATION_ASK && !fundingRun) {
+      if (entry.kind.requiresActiveRun && !fundingRun) {
         results[index] = {
           status: "failed",
-          error: await releaseClassificationClaim(db, entry.ask),
+          error: await releaseRunOwnedClaim(db, entry.ask),
         };
         continue;
       }
@@ -1031,14 +1033,14 @@ async function executeClaimedCalls(
             : undefined,
       });
     } catch (error) {
-      if (entry.kind.feature === MAIL_CLASSIFICATION_ASK) {
+      if (entry.kind.requiresActiveRun) {
         const { rows } = await q.execute<{ waiting: boolean }>(sql`
-          SELECT (${classificationRunPaused(sql`a`)} OR ${classificationRunFinished(sql`a`)}) AS waiting
+          SELECT (${askRunPaused(sql`a`)} OR ${askRunFinished(sql`a`)}) AS waiting
           FROM "Ask" a WHERE a.id = ${entry.ask.id}::uuid`);
         if (rows[0]?.waiting) {
           results[index] = {
             status: "failed",
-            error: await releaseClassificationClaim(db, entry.ask),
+            error: await releaseRunOwnedClaim(db, entry.ask),
           };
           continue;
         }
@@ -1064,12 +1066,13 @@ async function executeClaimedCalls(
         token: entries[index]!.ask.token,
         route: noCostAskRoute(route),
         owner: fundingRuns.get(entries[index]!.ask.id) ?? null,
+        requires_run: entries[index]!.kind.requiresActiveRun === true,
       })),
-    )}::jsonb) AS r(id uuid, token uuid, route text, owner uuid)
+    )}::jsonb) AS r(id uuid, token uuid, route text, owner uuid, requires_run boolean)
     WHERE a.id = r.id AND a."claimToken" = r.token AND a.state = ${ASK.queued}
       AND a."claimDeadline" > now() AND a."cancelledAt" IS NULL
       AND (a."includedRoute" IS NULL OR a."includedRoute" = r.route)
-      AND (a.feature <> ${MAIL_CLASSIFICATION_ASK} OR EXISTS (
+      AND (NOT r.requires_run OR EXISTS (
         SELECT 1 FROM "Run" owner WHERE owner.id = r.owner AND owner.status = ${"running"}
           AND owner."retiredAt" IS NULL AND ${notDeleted("owner")}
       ))
@@ -1082,10 +1085,10 @@ async function executeClaimedCalls(
       const { ask, kind } = entry;
       if (!sent.has(ask.id)) {
         await askResponseClaims.release(ask.inputHash, cacheToken);
-        if (kind.feature === MAIL_CLASSIFICATION_ASK) {
+        if (kind.requiresActiveRun) {
           results[index] = {
             status: "failed",
-            error: await releaseClassificationClaim(db, ask),
+            error: await releaseRunOwnedClaim(db, ask),
           };
           return;
         }
@@ -1310,7 +1313,12 @@ export async function withAsk<I, O>(
         new Date(row.availableAt),
         "ai_funding_window",
       );
-    const held = await claimAsk(db, row.id, kind.claimLimit);
+    const held = await claimAsk(
+      db,
+      row.id,
+      kind.claimLimit,
+      kind.requiresActiveRun,
+    );
     if (!held)
       throw inFlight(
         new Date(row.availableAt) > new Date()
@@ -1556,6 +1564,7 @@ async function recoverTerminalAsks(
   rows: readonly TerminalAsk[],
 ) {
   if (!rows.length) return false;
+  const recovery = askRecoveryPolicies(registry.asks.values());
 
   const cache = await mapConcurrently(rows.slice(0, 64), 4, async (row) => {
     try {
@@ -1573,21 +1582,39 @@ async function recoverTerminalAsks(
       const out = repositoryQueries(tx);
       const ready = cache.filter(({ claim }) => claim.kind !== "busy");
       const waiting = cache.filter(({ claim }) => claim.kind === "busy");
-      await (
-        await import("~/server/domains/run/repo/paid-send")
-      ).completeFinishedMailOffers(
-        tx,
-        ready
-          .filter(({ row }) => row.feature === MAIL_CLASSIFICATION_ASK)
-          .map(({ row }) => row.id),
-      );
-      const { rows: locked } = await out.execute<{ id: string }>(sql`
-        SELECT a.id FROM "Ask" a
+      const { rows: locked } = await out.execute<{
+        id: string;
+        answered: boolean;
+      }>(sql`
+        SELECT a.id, EXISTS (SELECT FROM "Answer" ans WHERE ans."inputHash" = a."inputHash") AS answered
+        FROM "Ask" a
         JOIN jsonb_to_recordset(${JSON.stringify(cache.map(({ row }) => ({ id: row.id, token: row.token })))}::jsonb)
           AS chosen(id uuid, token uuid) ON a.id = chosen.id
-        WHERE ${terminalAskRecovery(sql`a`)} AND ${terminalAskRecoveryAt(sql`a`)} <= now() AND a."claimToken" IS NOT DISTINCT FROM chosen.token
+        WHERE ${terminalAskRecovery(sql`a`, recovery)} AND ${terminalAskRecoveryAt(sql`a`)} <= now() AND a."claimToken" IS NOT DISTINCT FROM chosen.token
         ORDER BY a.id FOR UPDATE OF a`);
       const eligible = new Set(locked.map(({ id }) => id));
+      const retained = locked
+        .filter(({ answered }) => answered)
+        .map(({ id }) => id);
+      if (retained.length) {
+        await out.execute(sql`
+          UPDATE "Ask" SET state = ${ASK.answered}, "answeredAt" = now(),
+            "claimToken" = NULL, "claimDeadline" = NULL, "waitCause" = NULL, "lastError" = NULL
+          WHERE id = ANY(${uuidArrayParam(retained)})
+        `);
+        await withdrawUnknownAsks(tx, retained);
+        if (await wakeWaitingPasses(out, retained)) await wakeAfterCommit(tx);
+        for (const id of retained) eligible.delete(id);
+      }
+      for (const kind of registry.asks.values()) {
+        if (!kind.closeTerminalOffers) continue;
+        const ids = ready
+          .filter(
+            ({ row }) => eligible.has(row.id) && row.feature === kind.feature,
+          )
+          .map(({ row }) => row.id);
+        if (ids.length) await kind.closeTerminalOffers(tx, ids);
+      }
       if (waiting.length) {
         const { rows } = await out.execute<{ wakeMs: string }>(sql`
           UPDATE "Ask" SET "waitCause" = ${"in_flight"},
@@ -1596,6 +1623,7 @@ async function recoverTerminalAsks(
                 THEN least(1800, greatest(15, 2 * extract(epoch FROM "availableAt" - "updatedAt")))
               ELSE 15 END)
           WHERE id IN (SELECT value::uuid FROM jsonb_array_elements_text(${JSON.stringify(waiting.filter(({ row }) => eligible.has(row.id)).map(({ row }) => row.id))}::jsonb))
+            AND "waitCause" IS DISTINCT FROM ${kernelWaitCause.enum.stopped}
           RETURNING extract(epoch FROM "availableAt" AT TIME ZONE 'UTC') * 1000 AS "wakeMs"`);
         cacheWake = Math.min(...rows.map(({ wakeMs }) => Number(wakeMs)));
       }
@@ -1656,16 +1684,26 @@ async function recoverTerminalAsks(
           WHERE a.id = failed.id RETURNING a.id, a."inputHash"`);
         const ids = ended.map(({ id }) => id);
         await withdrawUnknownAsks(tx, ids);
-        await markDirty(out, registry, {
-          keys: ended.map(({ inputHash }) => answerKey(inputHash)),
-          discovers: await waitingScopes(out, ids),
+        const keys = ended.map(({ inputHash }) => answerKey(inputHash));
+        const { rows: settledScopes } = await out.execute<ScopeRef>(sql`
+          SELECT DISTINCT d."scopeKind" AS kind, d."scopeKey" AS key
+          FROM "ScopeDep" d JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
+          WHERE d.key = ANY(${textArrayParam(keys)})
+            AND (s."mergedIntoKey" IS NOT NULL OR NOT s.gaps @> jsonb_build_array(
+              jsonb_build_object('inputHash', substr(d.key, length('answer:') + 1))))
+        `);
+        // Raise the answer revision to fence in-flight loads. Wake only scopes
+        // whose published question still depends on the terminal outcome.
+        const dirtied = await markDirty(out, registry, {
+          keys,
+          excludes: settledScopes,
           reason: "ask-producer-settled",
           routine: true,
         });
-        await wakeWaitingPasses(out, ids);
-        await wakeAfterCommit(tx);
+        if (dirtied.count) await wakeAfterCommit(tx, dirtied);
+        if (await wakeWaitingPasses(out, ids)) await wakeAfterCommit(tx);
       }
-      return eligible.size > 0;
+      return locked.length > 0;
     });
   } finally {
     await mapConcurrently(cache, 4, async ({ row, claim }) => {
@@ -1775,6 +1813,7 @@ export async function expireAsks(
   db: Database,
   registry: KernelRegistry,
 ): Promise<boolean> {
+  const recovery = askRecoveryPolicies(registry.asks.values());
   const [work] = (
     await repositoryQueries(db).execute<{
       lapsed: {
@@ -1789,16 +1828,17 @@ export async function expireAsks(
     SELECT coalesce((SELECT jsonb_agg(to_jsonb(lapsed)) FROM (
       SELECT id, "inputHash", feature, "promptVersion" FROM "Ask"
       WHERE state = ${ASK.sent} AND "claimDeadline" <= now() AND "cancelledAt" IS NULL
-        AND NOT ${terminalAskRecovery(sql`"Ask"`)}
+        AND NOT ${terminalAskRecovery(sql`"Ask"`, recovery)}
     ) lapsed), '[]'::jsonb) AS lapsed,
     coalesce((SELECT jsonb_agg(to_jsonb(terminal) ORDER BY terminal.id) FROM (
       SELECT a.id, a."inputHash", a.feature, a.state, a."promptVersion", a."lastError", a."claimToken" AS token
-      FROM "Ask" a WHERE ${terminalAskRecovery(sql`a`)}
+      FROM "Ask" a WHERE ${terminalAskRecovery(sql`a`, recovery)}
         AND ${terminalAskRecoveryAt(sql`a`)} <= now()
       ORDER BY a.id LIMIT 65
     ) terminal), '[]'::jsonb) AS terminal,
     EXISTS (SELECT FROM "Ask" a WHERE (${askStuckSql(sql`a`)})
       AND a."includedRoute" IS NULL
+      AND NOT (${terminalAskRecovery(sql`a`, recovery)} AND ${terminalAskRecoveryAt(sql`a`)} <= now())
       AND NOT coalesce(a."claimDeadline" > now(), false)) AS "retryCandidates"`)
   ).rows;
   const retired = await recoverTerminalAsks(
@@ -1835,7 +1875,7 @@ export async function expireAsks(
     settleUncertainSends(
       tx,
       registry,
-      sql`NOT (${terminalAskRecovery(sql`a`)}) AND (a.state = ${ASK.sent} AND a."claimDeadline" <= now()
+      sql`NOT (${terminalAskRecovery(sql`a`, recovery)}) AND (a.state = ${ASK.sent} AND a."claimDeadline" <= now()
         OR a.state = ${ASK.unknown} AND a."includedRoute" IS NOT NULL
           AND NOT coalesce(a."claimDeadline" > now(), false))`,
       LAPSED_SEND_ERROR,

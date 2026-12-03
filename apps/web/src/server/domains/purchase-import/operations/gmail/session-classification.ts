@@ -22,6 +22,7 @@ import { exactMemberEmail } from "~/server/domains/purchase-import/repo/gmail/re
 import { newestUnresolvedOutcome } from "~/server/domains/purchase-import/repo/mail-import-run";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
 import { ingestGmailMessages } from "~/server/domains/purchase-import/service/gmail/ingest";
+import { uncertainMailAsk } from "~/server/domains/purchase-import/service/gmail/uncertain-mail";
 import { assertMemberSessionAssignment } from "~/server/domains/run/repo/member-session";
 import {
   insertOperation,
@@ -30,7 +31,6 @@ import {
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { retireObsoleteAsks } from "~/server/kernel/api";
-import { MAIL_CLASSIFICATION_ASK } from "~/server/kernel/ask-rejection";
 
 const classificationPending = () => sql`
   ${email.provider} = 'gmail' AND ${notDeleted(email)}
@@ -260,7 +260,7 @@ export async function classifySessionMail(
           );
         await retireObsoleteAsks(
           tx,
-          MAIL_CLASSIFICATION_ASK,
+          uncertainMailAsk.feature,
           sql`
           a.input->'input'->'owner'->>'ledgerPartyId' = ${current.ledgerPartyId}
           AND a.input->'input'->'owner'->>'mailboxId' = ${current.mailboxId}

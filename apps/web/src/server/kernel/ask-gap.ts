@@ -25,12 +25,15 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   askAutomaticRetryRecorded,
   askStuckSql,
-  classificationRunFinished,
-  classificationRunPaused,
   cohortAskFunding,
+  askRecoveryPolicies,
+  askFeatureIn,
+  askRunFinished,
+  askRunPaused,
   settledWithoutAnswer,
   storedContentRejection,
-  terminalRetryFeatures,
+  terminalAskRecovery,
+  terminalAskRecoveryAt,
 } from "~/server/kernel/ask-rejection";
 import { isoText } from "~/server/kernel/sql-time";
 
@@ -347,6 +350,7 @@ export async function readAskRetryWork(
   recheckOnly = false,
   gatedFundingTx?: Database,
 ) {
+  const recovery = askRecoveryPolicies(registry.asks.values());
   const rows = await repositoryQueries(db).execute<{
     feature: string;
     inputHash: string;
@@ -386,8 +390,8 @@ export async function readAskRetryWork(
       SELECT * FROM "Ask" a
       WHERE ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}
         AND ${askStuckSql(sql`a`)}
-        AND NOT ${classificationRunPaused(sql`a`)} AND NOT ${classificationRunFinished(sql`a`)}
-        AND NOT (${terminalRetryFeatures(sql`a`)} AND ${askAutomaticRetryRecorded(sql`a`)})
+        AND NOT (${askFeatureIn(sql`a`, recovery.runOwned)} AND (${askRunPaused(sql`a`)} OR ${askRunFinished(sql`a`)}))
+        AND NOT (${terminalAskRecovery(sql`a`, recovery)} AND ${terminalAskRecoveryAt(sql`a`)} <= now())
         AND NOT coalesce(a."claimDeadline" > now(), false)
       OFFSET 0
     ) a
