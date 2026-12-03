@@ -1057,10 +1057,13 @@ and SQL projection batch share one materialized allocation relation, consumed by
 analyzer grids and facets in one statement (distinct date scopes stay separate). Ledger selection,
 search, related views, contributions and project rollups use the same owner rather than correlated
 per-row allocation. Selection limits purchases to resolve while every live principal sibling
-supplies the denominator. Stored Expense list predicates narrow the selection before allocation;
-quality and caller-supplied derived conditions stay outside; reads without stored constraints keep
-the whole-ledger path. Trade and cost-type scopes do not resolve spending categories unless needed;
-trade inheritance follows the canonical Project policy even when Project output is omitted.
+supplies the denominator. Stored Expense list predicates and explicit Project scopes narrow the
+selection before allocation. Project candidates include explicit assignments, Purchase defaults and
+the household food fallback. A Project presence filter can also admit rows outside the selected
+Projects, so a presence filter keeps candidates from the broader Expense selection. Quality and
+caller-supplied derived conditions apply to the result. Trade and cost-type scopes resolve spending
+categories only when needed. Trade inheritance follows the canonical Project policy even when Project
+output is omitted.
 Membership projects Expense ids without aggregating costs. Prepared selections stay SQL relations:
 analytical callers use `expenseSelectionForWhere`; batch contexts accept relational selections or
 literal ids, never `ARRAY(SELECT ...)`, which hides cardinality and repeats allocation scans. A
@@ -1070,9 +1073,9 @@ filters apply to rounded shares, unknown costs stay null, and unscoped totals su
 Unclassified receipt roles keep one unresolved allocation with the original signed amount and never
 enter adjustment weighting; role completeness is reported separately from amount completeness.
 
-Readers that need Project membership without amounts use `expenseProjectMembershipSql` for the
-allocation's Expense/Project pairs, including zero-cent shares, without calculating attributed cents
-or remainder rounding.
+Readers that need Project membership use `expenseProjectMembershipSql` for the allocation's
+Expense/Project pairs, including zero-cent shares. Bounded reads pass Expense or Project IDs as SQL
+relations. Membership resolves the same eligible principal lines and defaults as amount allocation.
 
 The full-filter Product price footer groups live sibling quantities and visited kit-ancestor
 Expenses; page-sized scalar pricing keeps its correlated path. Preserve values, signed money and full
@@ -3208,9 +3211,11 @@ context and named routes once. Only curated multi-step routes need entries (`cur
 in `connected-view-definitions.ts`); new entities inherit direct and inverse coverage.
 `relationship-paths.ts` supplies the directional relationships for table composition and graph
 expansion. The preview reader composes the same paged query as a full connection table into one
-statement for all requested groups, each keeping its count, limit and provenance. The count reads
-distinct target identities. The preview and full tables resolve routes from one source record and
-cap the database statement at five seconds. Path nodes and their labels are built for the selected page. Table cells,
+statement for all requested groups, each keeping its count, limit and provenance. Bounded
+relationship reads share derived first-hop ID pairs across routes with the same edge and direction.
+Connected tables use one set of matched record IDs per derived route for both the distinct target
+count and the page's path evidence. The preview and full tables resolve routes from one source record
+and cap the database statement at five seconds. Path nodes and their labels are built for the selected page. Table cells,
 summaries and context disclosures reuse `connection-paths.tsx` for linked trails and batched cover
 references. Distinct records with equal labels show their shortcodes; identity, never label
 equality, controls deduplication. Named routes compose any number of logical steps; physical joins

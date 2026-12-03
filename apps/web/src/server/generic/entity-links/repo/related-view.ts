@@ -39,7 +39,10 @@ import {
 } from "~/server/db/helpers/predicates";
 import { householdDaySqlText, textArrayParam } from "~/server/db/helpers/query";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import { expenseDerivedReadSql } from "~/server/domains/expense/repo/expense-derived-read";
+import {
+  expenseDerivedReadSql,
+  expenseProjectCandidateIdsSql,
+} from "~/server/domains/expense/repo/expense-derived-read";
 import { displayableImageSql } from "~/server/domains/image/repo/image-displayability";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
 import { createAppError } from "~/server/errors/app-error";
@@ -258,6 +261,7 @@ interface RelatedBranch {
 const compileRelatedBranches = (
   view: RelatedViewDefinition,
   materializePrincipalProjects: boolean,
+  scopedRoots = false,
 ): RelatedBranch[] => {
   const paths = relatedViewPaths(view);
   const primary = paths[0];
@@ -272,6 +276,7 @@ const compileRelatedBranches = (
           leaf: "t",
           to: view.target,
           materializePrincipalProjects,
+          scopedRoots,
         }).joins,
       },
     ];
@@ -283,6 +288,7 @@ const compileRelatedBranches = (
       leaf,
       to: view.target,
       materializePrincipalProjects,
+      scopedRoots,
     });
     return { root, leaf, joins: traversal.joins };
   });
@@ -292,8 +298,11 @@ const targetTableSql = (view: RelatedViewDefinition): SQL =>
   sql.raw(`"${entityManifest[view.target].dbTable}"`);
 
 /** Union named evidence sources once per source row so parallel paths do not multiply records. */
-const compileRelatedJoins = (view: RelatedViewDefinition): SQL => {
-  const branches = compileRelatedBranches(view, false);
+const compileRelatedJoins = (
+  view: RelatedViewDefinition,
+  scopedRoots = false,
+): SQL => {
+  const branches = compileRelatedBranches(view, false, scopedRoots);
   if (branches.length === 1 && branches[0]) return branches[0].joins;
   return sql`INNER JOIN LATERAL (
       SELECT DISTINCT candidates.id FROM (${sql.join(
@@ -309,10 +318,9 @@ const compileRelatedJoins = (view: RelatedViewDefinition): SQL => {
     INNER JOIN ${targetTableSql(view)} t
       ON t."id" = related_pairs.id`;
 };
-const COMPILED_RELATED_JOINS = new Map<RelatedViewKey, SQL>(
-  relatedViewRegistry.map((view) => [view.key, compileRelatedJoins(view)]),
-);
 // Cache SQL templates only; assignments are resolved afresh in each statement.
+const COMPILED_RELATED_JOINS = new Map<RelatedViewKey, SQL>();
+const SCOPED_RELATED_JOINS = new Map<RelatedViewKey, SQL>();
 const COMPILED_FILTER_BRANCHES = new Map<RelatedViewKey, RelatedBranch[]>();
 
 const relatedViewDefinition = (key: RelatedViewKey): RelatedViewDefinition => {
@@ -322,9 +330,15 @@ const relatedViewDefinition = (key: RelatedViewKey): RelatedViewDefinition => {
 };
 
 /** Per-row joins for previews, branches, options and sorts over one source row. */
-const compiledRelatedJoins = (key: RelatedViewKey): SQL => {
-  const joins = COMPILED_RELATED_JOINS.get(key);
-  if (!joins) throw new Error(`Missing compiled traversal for ${key}`);
+const compiledRelatedJoins = (
+  key: RelatedViewKey,
+  scopedRoots = false,
+): SQL => {
+  const cache = scopedRoots ? SCOPED_RELATED_JOINS : COMPILED_RELATED_JOINS;
+  const cached = cache.get(key);
+  if (cached) return cached;
+  const joins = compileRelatedJoins(relatedViewDefinition(key), scopedRoots);
+  cache.set(key, joins);
   return joins;
 };
 
@@ -467,7 +481,7 @@ async function loadOneRows(
         ${sql.raw(view.label)}::text AS "label",
         ${sql.raw(view.sort)} AS "sortValue"
       FROM ${sql.raw(`"${view.sourceTable}"`)} s
-      ${compiledRelatedJoins(relationKey)}
+      ${compiledRelatedJoins(relationKey, true)}
       WHERE s."shortcode" IN (${ids}) AND ${notDeleted("s")}
         ${viewWhere(view)}
     ), ranked AS (
@@ -559,7 +573,7 @@ export async function loadRelatedBranch(
         ${sql.raw(view.label)}::text AS "label",
         ${sql.raw(view.sort)} AS "sortValue"
       FROM ${sql.raw(`"${view.sourceTable}"`)} s
-      ${compiledRelatedJoins(input.relationKey)}
+      ${compiledRelatedJoins(input.relationKey, true)}
       WHERE s."shortcode" = ${input.sourceId} AND ${notDeleted("s")}
         ${viewWhere(view)}
     ), ranked AS (
@@ -779,24 +793,36 @@ export async function loadRelatedSummary(
 ): Promise<RelatedSummaryOutput> {
   const definition = SUMMARY_DEFINITIONS[input.relationKey];
   const scope = (() => {
+    if (
+      input.relationKey === "vendor.projects" ||
+      input.relationKey === "purchase.projects"
+    ) {
+      const purchases =
+        input.relationKey === "vendor.projects"
+          ? sql`"Vendor" s JOIN "Purchase" p ON p."vendorId" = s.id AND ${notDeleted("p")}`
+          : sql`"Purchase" p`;
+      const source = input.relationKey === "vendor.projects" ? "s" : "p";
+      const allocation = expenseDerivedReadSql("projects", {
+        expenseIds: { select: sql`SELECT id FROM expense_scope` },
+      });
+      return sql`expense_scope AS MATERIALIZED (
+        SELECT e.id FROM ${purchases}
+        JOIN "Expense" e ON e."purchaseId" = p.id AND ${notDeleted("e")}
+        WHERE ${sql.identifier(source)}.shortcode = ${input.sourceId} AND ${notDeleted(source)}
+      ), scoped_expenses AS (
+        SELECT e.id AS "expenseId",
+          (allocation."attributedCents"::bigint / 100.0) AS "cost",
+          CASE WHEN allocation.basis = ${principalLine} THEN ${itemCost} ELSE ${sharedCost} END AS "costComponent",
+          allocation.incomplete AS "allocationIncomplete",
+          e."productQuantity", e."future", e."date" AS "expenseDate",
+          e."purchaseId", allocation."projectId", e."productId",
+          p."date" AS "purchaseDate", p."vendorId"
+        FROM (${allocation}) allocation
+        JOIN "Expense" e ON e.id = allocation."expenseId" AND ${notDeleted("e")}
+        JOIN "Purchase" p ON p.id = e."purchaseId" AND ${notDeleted("p")}
+      )`;
+    }
     if (input.relationKey.startsWith("vendor.")) {
-      if (input.relationKey === "vendor.projects") {
-        return sql`scoped_expenses AS (
-          SELECT e."id" AS "expenseId",
-            (allocation."attributedCents"::bigint / 100.0) AS "cost",
-            CASE WHEN allocation.basis = ${principalLine} THEN ${itemCost} ELSE ${sharedCost} END AS "costComponent",
-            allocation.incomplete AS "allocationIncomplete",
-            e."productQuantity", e."future", e."date" AS "expenseDate",
-            e."purchaseId", allocation."projectId", e."productId",
-            p."date" AS "purchaseDate", p."vendorId"
-          FROM "Vendor" s
-          JOIN "Purchase" p ON p."vendorId" = s."id" AND ${notDeleted("p")}
-          JOIN "Expense" e ON e."purchaseId" = p."id" AND ${notDeleted("e")}
-          JOIN (${expenseDerivedReadSql("projects")}) allocation
-            ON allocation."expenseId" = e."id"
-          WHERE s."shortcode" = ${input.sourceId} AND ${notDeleted("s")}
-        )`;
-      }
       return sql`scoped_expenses AS (
         SELECT e."id" AS "expenseId", (e."costMinor" / 100.0) AS "cost",
           CASE WHEN e."lineKind" = ${principalLine} THEN ${itemCost} ELSE ${sharedCost} END AS "costComponent",
@@ -810,22 +836,6 @@ export async function loadRelatedSummary(
       )`;
     }
     if (input.relationKey.startsWith("purchase.")) {
-      if (input.relationKey === "purchase.projects") {
-        return sql`scoped_expenses AS (
-          SELECT e."id" AS "expenseId",
-            (allocation."attributedCents"::bigint / 100.0) AS "cost",
-            CASE WHEN allocation.basis = ${principalLine} THEN ${itemCost} ELSE ${sharedCost} END AS "costComponent",
-            allocation.incomplete AS "allocationIncomplete",
-            e."productQuantity", e."future", e."date" AS "expenseDate",
-            e."purchaseId", allocation."projectId", e."productId",
-            p."date" AS "purchaseDate", p."vendorId"
-          FROM "Purchase" p
-          JOIN "Expense" e ON e."purchaseId" = p."id" AND ${notDeleted("e")}
-          JOIN (${expenseDerivedReadSql("projects")}) allocation
-            ON allocation."expenseId" = e."id"
-          WHERE p."shortcode" = ${input.sourceId} AND ${notDeleted("p")}
-        )`;
-      }
       return sql`scoped_expenses AS (
         SELECT e."id" AS "expenseId", (e."costMinor" / 100.0) AS "cost",
           CASE WHEN e."lineKind" = ${principalLine} THEN ${itemCost} ELSE ${sharedCost} END AS "costComponent",
@@ -851,31 +861,21 @@ export async function loadRelatedSummary(
           AND (e."purchaseId" IS NULL OR p."id" IS NOT NULL)
       )`;
     }
-    if (input.includeSubProjects) {
-      return sql`project_scope AS (
-        SELECT "id" FROM "Project"
-        WHERE "shortcode" = ${input.sourceId} AND ${notDeleted("Project")}
-        UNION ALL
-        SELECT child."id" FROM "Project" child
-        JOIN project_scope parent ON child."parentProjectId" = parent."id"
-        WHERE ${notDeleted("child")}
-      ), scoped_expenses AS (
-        SELECT e."id" AS "expenseId",
-          (allocation."attributedCents"::bigint / 100.0) AS "cost",
-          CASE WHEN allocation.basis = ${principalLine} THEN ${itemCost} ELSE ${sharedCost} END AS "costComponent",
-          allocation.incomplete AS "allocationIncomplete",
-          e."productQuantity", e."future",
-          e."date" AS "expenseDate", e."purchaseId", allocation."projectId", e."productId",
-          p."date" AS "purchaseDate", p."vendorId"
-        FROM project_scope scope
-        JOIN (${expenseDerivedReadSql("projects")}) allocation
-          ON allocation."projectId" = scope."id"
-        JOIN "Expense" e ON e."id" = allocation."expenseId" AND ${notDeleted("e")}
-        LEFT JOIN "Purchase" p ON p."id" = e."purchaseId" AND ${notDeleted("p")}
-        WHERE e."purchaseId" IS NULL OR p."id" IS NOT NULL
-      )`;
-    }
-    return sql`scoped_expenses AS (
+    const projects = sql`SELECT id FROM "Project"
+      WHERE shortcode = ${input.sourceId} AND ${notDeleted("Project")}`;
+    const descendants = input.includeSubProjects
+      ? sql`UNION ALL SELECT child.id FROM "Project" child
+        JOIN project_scope parent ON child."parentProjectId" = parent.id
+        WHERE ${notDeleted("child")}`
+      : sql``;
+    const allocation = expenseDerivedReadSql("projects", {
+      expenseIds: {
+        select: expenseProjectCandidateIdsSql(
+          sql`SELECT id FROM project_scope`,
+        ),
+      },
+    });
+    return sql`project_scope AS (${projects} ${descendants}), scoped_expenses AS (
       SELECT e."id" AS "expenseId",
         (allocation."attributedCents"::bigint / 100.0) AS "cost",
         CASE WHEN allocation.basis = ${principalLine} THEN ${itemCost} ELSE ${sharedCost} END AS "costComponent",
@@ -883,13 +883,11 @@ export async function loadRelatedSummary(
         e."productQuantity", e."future",
         e."date" AS "expenseDate", e."purchaseId", allocation."projectId", e."productId",
         p."date" AS "purchaseDate", p."vendorId"
-      FROM "Project" s
-      JOIN (${expenseDerivedReadSql("projects")}) allocation
-        ON allocation."projectId" = s."id"
+      FROM project_scope scope
+      JOIN (${allocation}) allocation ON allocation."projectId" = scope.id
       JOIN "Expense" e ON e."id" = allocation."expenseId" AND ${notDeleted("e")}
       LEFT JOIN "Purchase" p ON p."id" = e."purchaseId" AND ${notDeleted("p")}
-      WHERE s."shortcode" = ${input.sourceId} AND ${notDeleted("s")}
-        AND (e."purchaseId" IS NULL OR p."id" IS NOT NULL)
+      WHERE e."purchaseId" IS NULL OR p."id" IS NOT NULL
     )`;
   })();
   // Gallery photos and a vendor logo are all attachments (ADR 0006).

@@ -16,15 +16,12 @@ import {
 import { drizzleSchema as schema } from "~/server/db/drizzle-schema";
 import { INCOMING_EDGES } from "~/server/db/entity-incoming-edges";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { expenseDerivedReadSql } from "~/server/domains/expense/repo/expense-derived-read";
+import { expenseProjectMembershipSql } from "~/server/domains/expense/repo/expense-derived-read";
 import {
   effectiveExpenseProjectSql,
   principalExpenseInheritanceSql,
 } from "~/server/domains/expense/repo/expense-inheritance";
-import {
-  relationshipQueryCondition,
-  relationshipQueryTargets,
-} from "~/server/generic/relatedness/repo/relationship-query";
+import { relationshipQueryTargets } from "~/server/generic/relatedness/repo/relationship-query";
 
 interface EdgeSpec {
   edgeKey: string;
@@ -43,7 +40,7 @@ interface EdgeSpec {
 
 interface TraversalHop {
   table: string;
-  candidateRows?: SQL;
+  candidate?: { key: string; rows: SQL };
   relation?: string;
   alias: string;
   fromAlias: string;
@@ -270,8 +267,8 @@ function edgeCondition(
   }
   if (edge.edgeKey === "Expense.projectId")
     return sql`(${sql.raw(`${sourceAlias}."id"`)}, ${target}) IN (
-      SELECT attributed."expenseId", attributed."projectId"
-      FROM (${expenseDerivedReadSql("projects")}) attributed
+      SELECT membership."expenseId", membership."projectId"
+      FROM (${expenseProjectMembershipSql()}) membership
     )`;
   const matches = sql`${sql.raw(`${sourceAlias}."${edge.sourceColumn}"`)} = ${target}`;
   return edge.scope
@@ -350,8 +347,8 @@ export const compileTraversal = (
     expenseProjectRelation?: string;
     /** Broad filters resolve each principal assignment once; narrow reads stay scalar. */
     materializePrincipalProjects?: boolean;
-    /** Resolve derived hops from the source row when enumerating one record's paths. */
-    singleRoot?: boolean;
+    /** Resolve derived hops from the source when the read already bounds its roots. */
+    scopedRoots?: boolean;
     /**
      * Names a caller-registered `InheritedRelation` for an incoming inherited
      * edge. Matching a target against each source row's effective value inline
@@ -369,6 +366,7 @@ export const compileTraversal = (
   const inheritedRelations: InheritedRelation[] = [];
 
   for (const [index, step] of steps.entries()) {
+    const candidateKey = `${step.direction}:${step.edge}`;
     if (step.edge.startsWith("Relationship.")) {
       const key = step.edge.slice("Relationship.".length);
       const query = relationshipQueryDefinition(key);
@@ -387,23 +385,22 @@ export const compileTraversal = (
           : `${aliasPrefix}${index + 1}`;
       const candidateRows = relationshipQueryTargets(
         key,
-        currentAlias,
+        sql.raw(currentAlias),
         outgoing,
       );
       hops.push({
         table: nextTable,
-        candidateRows,
+        candidate: { key: candidateKey, rows: candidateRows },
         alias,
         fromAlias: currentAlias,
         fromColumn: "id",
         toColumn: "id",
         softDelete: !query.history && softDeleteForTable(nextTable),
         // Keep the predicate for scalar consumers that select the first hop directly.
-        condition: relationshipQueryCondition(
-          key,
-          outgoing ? currentAlias : alias,
-          outgoing ? alias : currentAlias,
-        ),
+        condition: sql`EXISTS (
+          SELECT 1 FROM (${candidateRows}) related
+          WHERE related.id = ${sql.identifier(alias)}.id
+        )`,
       });
       currentTable = nextTable;
       currentAlias = alias;
@@ -437,7 +434,7 @@ export const compileTraversal = (
     );
     const currentId = sql`${sql.identifier(currentAlias)}.id`;
     const incomingField =
-      !outgoing && aliases?.singleRoot ? inheritedEdge(edge) : null;
+      !outgoing && aliases?.scopedRoots ? inheritedEdge(edge) : null;
     const inheritedRows = incomingField
       ? effectiveFieldMatchingRowsSql(
           incomingField.entity,
@@ -445,17 +442,24 @@ export const compileTraversal = (
           (value) => sql`${value} = ${currentId}`,
         )
       : null;
-    const candidateRows = inheritedRows
+    let candidateRows = inheritedRows
       ? sql`SELECT candidate.* FROM (${inheritedRows}) matched
           JOIN ${sql.identifier(nextTable)} candidate USING (id)`
-      : aliases?.singleRoot &&
-          outgoing &&
-          edge.edgeKey === "Expense.projectId" &&
-          !productScopedExpenseAt(steps, index)
-        ? sql`SELECT candidate.* FROM (${expenseDerivedReadSql("projects", {
-            expenseIds: { select: sql`SELECT ${currentId} AS id` },
-          })}) attributed JOIN "Project" candidate ON candidate.id = attributed."projectId"`
-        : undefined;
+      : undefined;
+    if (
+      aliases?.scopedRoots &&
+      edge.edgeKey === "Expense.projectId" &&
+      !mappedExpenseProject &&
+      (!outgoing || !productScopedExpenseAt(steps, index))
+    ) {
+      const select = sql`SELECT ${currentId} AS id`;
+      const membership = expenseProjectMembershipSql(
+        outgoing ? { expenseIds: { select } } : { projectIds: select },
+      );
+      const column = sql.identifier(outgoing ? "projectId" : "expenseId");
+      candidateRows = sql`SELECT candidate.* FROM (${membership}) membership
+        JOIN ${sql.identifier(nextTable)} candidate ON candidate.id = membership.${column}`;
+    }
     const inherited =
       !outgoing && !mappedExpenseProject && aliases?.inheritedRelation
         ? inheritedEdge(edge)
@@ -484,7 +488,9 @@ export const compileTraversal = (
     }
     hops.push({
       table: nextTable,
-      candidateRows,
+      candidate: candidateRows
+        ? { key: candidateKey, rows: candidateRows }
+        : undefined,
       relation: mappedExpenseProject
         ? aliases?.expenseProjectRelation
         : undefined,
@@ -525,7 +531,7 @@ export const renderJoins = (traversal: Pick<Traversal, "hops">): SQL =>
   sql.join(
     traversal.hops.map(
       (hop) =>
-        sql`JOIN ${hop.candidateRows ? sql`LATERAL (${hop.candidateRows})` : sql.raw(`"${hop.relation ?? hop.table}"`)} ${sql.raw(hop.alias)} ON (${hop.candidateRows ? sql`true` : hop.condition}${
+        sql`JOIN ${hop.candidate ? sql`LATERAL (${hop.candidate.rows})` : sql.raw(`"${hop.relation ?? hop.table}"`)} ${sql.raw(hop.alias)} ON (${hop.candidate ? sql`true` : hop.condition}${
           hop.softDelete
             ? sql` AND ${sql.raw(`${hop.alias}."deletedAt"`)} IS NULL`
             : sql``
@@ -533,3 +539,40 @@ export const renderJoins = (traversal: Pick<Traversal, "hops">): SQL =>
     ),
     sql` `,
   );
+
+interface TraversalScope {
+  joins: (traversal: Traversal) => SQL;
+  ctes: () => SQL[];
+}
+
+/** A bounded statement can share a derived first hop across every route that starts with it. */
+export function createTraversalScope(rootRelation: string): TraversalScope {
+  const pairsByEdge = new Map<string, { name: string; cte: SQL }>();
+  const roots = sql.identifier(rootRelation);
+  return {
+    joins(traversal) {
+      const [first, ...rest] = traversal.hops;
+      if (!first?.candidate) return traversal.joins;
+      const root = sql.identifier(traversal.rootAlias);
+      const target = sql.identifier(first.alias);
+      let pairs = pairsByEdge.get(first.candidate.key);
+      if (!pairs) {
+        const name = `scoped_edge_${pairsByEdge.size}`;
+        pairs = {
+          name,
+          cte: sql`${sql.identifier(name)} AS (
+            SELECT ${root}.id AS "sourceId", ${target}.id AS "targetId"
+            FROM ${roots} ${root} ${renderJoins({ hops: [first] })}
+          )`,
+        };
+        pairsByEdge.set(first.candidate.key, pairs);
+      }
+      const relation = sql.identifier(pairs.name);
+      const table = sql.identifier(first.table);
+      return sql`JOIN ${relation} edge ON edge."sourceId" = ${root}.id
+        JOIN ${table} ${target} ON ${target}.id = edge."targetId"
+        ${renderJoins({ hops: rest })}`;
+    },
+    ctes: () => [...pairsByEdge.values()].map((entry) => entry.cte),
+  };
+}

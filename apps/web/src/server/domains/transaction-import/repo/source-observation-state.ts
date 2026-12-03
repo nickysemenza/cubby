@@ -67,7 +67,10 @@ const assignmentChoices = (
 };
 
 /** Read projection only. Observation facts never inherit another observation's decisions. */
-const observationFacts = (scope: "point" | "population") => sql`(
+const observationFacts = (
+  scope: "point" | "population",
+  recordIds?: SQL,
+) => sql`(
   -- includes-deleted: immutable observations and original aliases retain tombstone evidence.
   SELECT r.id, r.shortcode, r."batchId", r.source, r."occurrenceId", r."factFingerprint",
     r."rowPosition", r."providerTransactionId", r."providerAccountId", r."providerData",
@@ -105,9 +108,13 @@ const observationFacts = (scope: "point" | "population") => sql`(
   LEFT JOIN "FinancialEvidenceAlias" own ON own."observationId" = r.id AND own.kind = 'externalId'
   LEFT JOIN "FinancialEvidenceAlias" legacy ON legacy."observationId" = r.id AND legacy.kind = 'legacyExternalId'
   LEFT JOIN "FinancialEvidenceAlias" reference ON reference."observationId" = r.id AND reference.kind = 'legacyReference'
+  ${recordIds ? sql`WHERE r.id IN (${recordIds})` : sql``}
 )`;
 
 export const sourceObservationFacts = observationFacts("point");
+export const sourceObservationFactsForRecords = (recordIds: SQL): SQL =>
+  observationFacts("point", recordIds);
+export const sourceObservationPopulationFacts = observationFacts("population");
 
 /** Identity and immutable facts only: no annotation, alias-history or accepted-money projection. */
 export const sourceObservationIdentities = sql`(

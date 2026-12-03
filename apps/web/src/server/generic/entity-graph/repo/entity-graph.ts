@@ -25,7 +25,10 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
 import { labelSql } from "~/server/generic/entity-graph/repo/record-label";
-import { compileTraversal } from "~/server/generic/relatedness/repo/traversal";
+import {
+  compileTraversal,
+  createTraversalScope,
+} from "~/server/generic/relatedness/repo/traversal";
 
 const rowSchema = z.object({
   rootShortcode: z.string(),
@@ -235,25 +238,37 @@ export async function readEntityGraph(
       ),
     );
     if (relationSources.length === 0) continue;
+    const scope = createTraversalScope("graph_source");
+    const graphSource = sql`graph_source AS MATERIALIZED (
+      SELECT * FROM ${sql.identifier(rootTable)} s
+      WHERE s."shortcode" = ANY(${textArrayParam(liveRoots.map((root) => root.ref.entityId))})
+        ${entityManifest[rootEntity].softDelete ? sql`AND ${notDeleted("s")}` : sql``}
+    )`;
     const sourceRows = await Promise.all(
       relationSources.map(async ({ relationship, source }) => {
         const traversal = compileTraversal(
           rootEntity,
           source.provenance.steps,
           `graph_${source.key.replaceAll(/[^a-zA-Z0-9]/g, "_")}`,
-          { root: "s", leaf: "t", to: relationship.target },
+          { root: "s", leaf: "t", to: relationship.target, scopedRoots: true },
         );
         return sql`
             SELECT s."shortcode" AS "rootShortcode", ${relationship.key}::text AS "relationshipKey", ${relationship.target}::text AS "targetEntity",
               t."id"::text AS "targetId", t."shortcode" AS "targetShortcode",
               ${countOnly ? sql`''` : await labelSql(relationship.target, "t")} AS "label",
               ${countOnly ? sql`'{}'::jsonb` : await metadataFor(relationship.target, "t")} AS "metadata", ${source.key}::text AS "sourceKey"
-            FROM ${sql.raw(`"${traversal.rootTable}"`)} s
-            ${traversal.joins}
-            WHERE s."shortcode" = ANY(${textArrayParam(liveRoots.map((root) => root.ref.entityId))})
-              ${entityManifest[rootEntity].softDelete ? sql`AND ${notDeleted("s")}` : sql``}
+            FROM graph_source s
+            ${scope.joins(traversal)}
         `;
       }),
+    );
+    const relatedCtes = sql.join(
+      [
+        graphSource,
+        ...scope.ctes(),
+        sql`raw_related AS (${sql.join(sourceRows, sql` UNION ALL `)})`,
+      ],
+      sql`, `,
     );
     await options.beforeQuery?.();
     const branchKeys = sql.join(
@@ -267,7 +282,7 @@ export async function readEntityGraph(
     const result = await unwrapDb(db).execute(
       countOnly
         ? sql`
-        WITH raw_related AS (${sql.join(sourceRows, sql` UNION ALL `)}), totals AS (
+        WITH ${relatedCtes}, totals AS (
           SELECT "rootShortcode", "relationshipKey",
             count(DISTINCT ("targetEntity", "targetId"))::int AS "totalCount"
           FROM raw_related GROUP BY "rootShortcode", "relationshipKey"
@@ -280,7 +295,7 @@ export async function readEntityGraph(
         ORDER BY branches."rootShortcode", branches."relationshipKey"
       `
         : sql`
-          WITH raw_related AS (${sql.join(sourceRows, sql` UNION ALL `)}), related AS (
+          WITH ${relatedCtes}, related AS (
             SELECT "rootShortcode", "relationshipKey", "targetEntity", "targetId", "targetShortcode", "label", "metadata",
               array_agg(DISTINCT "sourceKey") AS "sourceKeys"
             FROM raw_related

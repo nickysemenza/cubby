@@ -9,10 +9,15 @@ import { expenseAggregateFields } from "~/server/db/computed/expense-aggregate-s
 import { minorToDollarsSql } from "~/server/db/computed/money";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { expense } from "~/server/db/schema";
 import type { ExpenseSpendingCategoryResolutionDraft } from "~/server/domains/expense/repo/expense-category-resolution";
+import { requestedIdsSql } from "~/server/generic/list/repo/declared-filters";
 
-import { principalExpenseInheritanceSql } from "./expense-inheritance";
+import {
+  effectiveExpenseProjectSql,
+  principalExpenseInheritanceSql,
+} from "./expense-inheritance";
 import {
   expenseAllocationScopeConditionSql,
   eligiblePrincipalWeightSql,
@@ -80,15 +85,35 @@ export function expenseDerivedReadSql(
   const condition = scope
     ? expenseAllocationScopeConditionSql("allocation", scope)
     : undefined;
+  if (
+    read === "membership" &&
+    !categories &&
+    !productCategories &&
+    !trades &&
+    scope?.costTypes === undefined &&
+    scope?.costTypePresence === undefined &&
+    draft === undefined &&
+    preparedSource === undefined
+  ) {
+    const membership = expenseProjectMembershipSql({
+      expenseIds,
+      projectIds: expenseScopeProjectIds(scope),
+    });
+    return sql`SELECT "expenseId" FROM (${membership}) allocation WHERE ${condition ?? sql`true`}`;
+  }
   const source =
     preparedSource ??
-    expenseJointAllocationSql(expenseIds, draft, {
-      categories,
-      productCategories,
-      trades,
-      projects,
-      principals: derivedReads[read].principals,
-    });
+    expenseJointAllocationSql(
+      expenseAllocationSelection(expenseIds, scope),
+      draft,
+      {
+        categories,
+        productCategories,
+        trades,
+        projects,
+        principals: derivedReads[read].principals,
+      },
+    );
   const allocations = sql`SELECT allocation.* FROM (${source}) allocation WHERE ${condition ?? sql`true`}`;
   switch (read) {
     case "membership":
@@ -132,6 +157,57 @@ export function expenseDerivedReadSql(
   }
 }
 
+/** Project candidates retain whole Purchases before allocation. The final
+ * share filter decides membership after every live sibling supplies its weight. */
+export function expenseProjectCandidateIdsSql(projectIds: SQL): SQL {
+  const kind = expenseLineKindSchema.enum;
+  return sql`WITH selected_projects AS MATERIALIZED (${projectIds}),
+    project_candidates AS MATERIALIZED (
+    SELECT e.id, e."purchaseId" FROM "Expense" e
+    WHERE ${notDeleted("e")} AND e."projectId" IN (SELECT id FROM selected_projects)
+    UNION
+    SELECT e.id, e."purchaseId" FROM "Purchase" p JOIN "Expense" e ON e."purchaseId" = p.id
+    WHERE ${notDeleted("p")} AND ${notDeleted("e")}
+      AND p."defaultProjectId" IN (SELECT id FROM selected_projects)
+    UNION
+    SELECT e.id, e."purchaseId" FROM "Expense" e
+    WHERE ${notDeleted("e")} AND e."lineKind" = ${kind.principal}
+      AND e."productId" IS NOT NULL
+      AND EXISTS (SELECT 1 FROM "Project" household_project
+        JOIN selected_projects selected ON selected.id = household_project.id
+        WHERE household_project.shortcode = 'PRJ-HSHD'
+          AND ${notDeleted("household_project")})
+      AND ${effectiveExpenseProjectSql("e")} IN (SELECT id FROM selected_projects)
+    ) SELECT id FROM project_candidates
+    UNION
+    SELECT sibling.id FROM "Expense" sibling
+    WHERE ${notDeleted("sibling")}
+      AND sibling."purchaseId" IN (SELECT "purchaseId" FROM project_candidates)`;
+}
+
+const expenseScopeProjectIds = (
+  scope: ExpenseAllocationProjectScope | undefined,
+): SQL | undefined => {
+  if (scope?.projectIds === undefined || scope.presence !== undefined)
+    return undefined;
+  const projects = scope.projectIds;
+  return "codes" in projects
+    ? sql`SELECT id FROM ${requestedIdsSql("project", projects.codes, projects.includeDescendants)} selected_projects`
+    : sql`SELECT unnest(${uuidArrayParam(projects)}) AS id`;
+};
+
+const expenseAllocationSelection = (
+  expenseIds: ExpenseIdSelection | undefined,
+  scope: ExpenseAllocationProjectScope | undefined,
+): ExpenseIdSelection | undefined => {
+  const projectIds = expenseScopeProjectIds(scope);
+  if (projectIds === undefined) return expenseIds;
+  return {
+    select: sql`SELECT candidate.id FROM (${expenseProjectCandidateIdsSql(projectIds)}) candidate
+      ${expenseIds ? sql`WHERE ${expenseSelectionConditionSql(sql`candidate.id`, expenseIds)}` : sql``}`,
+  };
+};
+
 /** Every live Expense's `(expenseId, projectId)` share rows without attributed cents, for
  * readers that need Project membership but no amounts. It must yield the same
  * pairs as `expenseJointAllocationSql`: a principal follows its inherited
@@ -141,13 +217,37 @@ export function expenseDerivedReadSql(
  * live Purchase follows its own Project; an unclassified line has one share
  * with no Project. Shares count regardless of attributed cents, so zero-cent
  * shares remain members. */
-export function expenseProjectMembershipSql(): SQL {
+export function expenseProjectMembershipSql({
+  expenseIds,
+  projectIds,
+}: {
+  expenseIds?: ExpenseIdSelection;
+  projectIds?: SQL;
+} = {}): SQL {
+  const selected = expenseIds !== undefined || projectIds !== undefined;
+  const selectedRows = projectIds
+    ? sql`SELECT candidate.* FROM (${expenseProjectCandidateIdsSql(projectIds)}) selected
+        JOIN "Expense" candidate ON candidate.id = selected.id
+        ${expenseIds ? sql`WHERE ${expenseSelectionConditionSql(sql`candidate.id`, expenseIds)}` : sql``}`
+    : sql`SELECT candidate.* FROM "Expense" candidate
+        WHERE ${notDeleted("candidate")}
+          ${expenseIds ? sql`AND ${expenseSelectionConditionSql(sql`candidate.id`, expenseIds)}` : sql``}`;
+  const outputRows = selected ? sql`selected_expense` : sql`"Expense"`;
+  const principalRows = expenseIds
+    ? sql`(SELECT sibling.* FROM "Expense" sibling
+        WHERE ${notDeleted("sibling")}
+          AND sibling."purchaseId" IN (SELECT "purchaseId" FROM selected_expense)
+        UNION ALL
+        SELECT standalone.* FROM selected_expense standalone
+        WHERE standalone."purchaseId" IS NULL)`
+    : outputRows;
   const inherited = principalExpenseInheritanceSql("e", "live_purchase");
   const kind = expenseLineKindSchema.enum;
-  return sql`WITH principal AS MATERIALIZED (
+  const membership = sql`WITH ${selected ? sql`selected_expense AS MATERIALIZED (${selectedRows}),` : sql``}
+    principal AS MATERIALIZED (
     SELECT e."id", e."purchaseId", ${inherited.projectId} AS "projectId",
       e."costMinor" AS cost_cents, live_purchase."id" IS NOT NULL AS live_purchase
-    FROM "Expense" e
+    FROM ${principalRows} e
     LEFT JOIN "Purchase" live_purchase
       ON live_purchase."id" = e."purchaseId" AND ${notDeleted("live_purchase")}
     ${inherited.joins}
@@ -168,20 +268,26 @@ export function expenseProjectMembershipSql(): SQL {
     LEFT JOIN "Project" default_project
       ON default_project."id" = p."defaultProjectId" AND ${notDeleted("default_project")}
     WHERE ${notDeleted("p")}
+      ${selected ? sql`AND p.id IN (SELECT "purchaseId" FROM selected_expense)` : sql``}
       AND NOT EXISTS (SELECT 1 FROM weight_project w WHERE w."purchaseId" = p."id")
   )
   SELECT "id" AS "expenseId", "projectId" FROM principal
+  ${selected ? sql`WHERE id IN (SELECT id FROM selected_expense)` : sql``}
   UNION ALL
   SELECT e."id", CASE WHEN p."id" IS NULL THEN standalone_project."id" ELSE w."projectId" END
-  FROM "Expense" e
+  FROM ${outputRows} e
   LEFT JOIN "Purchase" p ON p."id" = e."purchaseId" AND ${notDeleted("p")}
   LEFT JOIN purchase_project w ON w."purchaseId" = p."id"
   LEFT JOIN "Project" standalone_project
     ON standalone_project."id" = e."projectId" AND ${notDeleted("standalone_project")}
   WHERE ${notDeleted("e")} AND e."lineKind" NOT IN (${kind.principal}, ${kind.unclassified})
   UNION ALL
-  SELECT e."id", NULL::uuid FROM "Expense" e
+  SELECT e."id", NULL::uuid FROM ${outputRows} e
   WHERE ${notDeleted("e")} AND e."lineKind" = ${kind.unclassified}`;
+  return projectIds
+    ? sql`SELECT membership.* FROM (${membership}) membership
+        WHERE membership."projectId" IN (${projectIds})`
+    : membership;
 }
 
 /** Plain-root list predicates need any matching share, including zero cents.
@@ -410,7 +516,10 @@ export function expenseDerivedBatchesSql<
       FROM ${rows}(${sql.join(names, sql`, `)})) AS ${sql.identifier(key)}`;
   });
   const selected = Object.values(contexts).map((context) =>
-    expenseSelectionIdsSql(context.expenseIds),
+    expenseSelectionIdsSql(
+      expenseAllocationSelection(context.expenseIds, context.scope) ??
+        context.expenseIds,
+    ),
   );
   const expenseIds = {
     select: sql`SELECT DISTINCT id FROM (${sql.join(selected, sql` UNION ALL `)}) selected_ids`,

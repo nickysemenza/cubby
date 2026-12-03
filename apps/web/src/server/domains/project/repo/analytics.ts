@@ -223,7 +223,11 @@ export async function projectContentDates(
       }>(sql`
       SELECT allocation."projectId",
         min(e."date") AS "contentStart", max(e."date") AS "contentEnd"
-      FROM (${expenseProjectMembershipSql()}) allocation
+      FROM (${expenseProjectMembershipSql({
+        projectIds: projectIds
+          ? sql`SELECT unnest(${uuidArrayParam(projectIds)}) AS id`
+          : undefined,
+      })}) allocation
       JOIN "Expense" e ON e."id" = allocation."expenseId"
       WHERE ${scope(sql`allocation."projectId"`)}
       GROUP BY allocation."projectId"

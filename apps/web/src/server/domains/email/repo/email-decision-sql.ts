@@ -247,13 +247,25 @@ export const emailReviewsRead = new QueryBuilder()
   .as("EmailReview");
 export const emailReviewsReadFields = emailReviewsRead._.selectedFields;
 
-const emailFinancialAssociationProjection = (emailId?: SQL) => sql`(
+const emailFinancialAssociationProjection = (
+  emailId?: SQL,
+  target?: { field: "transactionId" | "accountId"; id: SQL },
+) => sql`(
  SELECT d.id, substring(d.subject from 7)::uuid AS "emailId", r.*, coalesce(r."reviewedAccountId",r."matchedAccountId") AS "accountId", d."actorId" AS "decidedByUserId", d.at AS "createdAt"
  FROM "Decision" d CROSS JOIN LATERAL jsonb_to_record(
    CASE WHEN jsonb_typeof(d.value)='object' THEN d.value ELSE '{}'::jsonb END
  ) AS r("evidenceChecksum" text,"transactionId" uuid,"reviewedAccountId" uuid,"sourceAccountLabel" text,"reviewReason" text,"matchedAccountId" uuid,"fundingTransactionId" uuid,match jsonb)
  WHERE d.channel=${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)} AND d.field LIKE 'financial:%' AND d.kind=${sqlEnumConstant(decisionKind, decisionKind.enum.set)} AND d.subject LIKE 'email:%'
    ${emailId ? sql`AND d.subject='email:'||${emailId}` : sql``}
+   ${
+     target
+       ? sql`AND (${
+           target.field === "transactionId"
+             ? sql`d.value->>'transactionId'`
+             : sql`coalesce(d.value->>'reviewedAccountId',d.value->>'matchedAccountId')`
+         })::uuid=${target.id}`
+       : sql``
+   }
    -- A member's correction takes precedence over the session match for this original.
    AND (r.match IS NULL OR NOT EXISTS (
      SELECT 1 FROM "Decision" reviewed WHERE reviewed.subject=d.subject
@@ -262,11 +274,13 @@ const emailFinancialAssociationProjection = (emailId?: SQL) => sql`(
    ))
 )`;
 /** Reviewed account facts are durable decisions, separate from current settlement. */
-export const emailFinancialAssociationsSql =
-  emailFinancialAssociationProjection();
 export const emailFinancialAssociationsForEmailSql = (emailId: SQL) =>
   emailFinancialAssociationProjection(emailId);
-const emailFinancialAssociationsFrom = sql`${emailFinancialAssociationsSql} "EmailFinancialAssociation"`;
+export const emailFinancialAssociationsForTargetSql = (
+  field: "transactionId" | "accountId",
+  id: SQL,
+) => emailFinancialAssociationProjection(undefined, { field, id });
+const emailFinancialAssociationsFrom = sql`${emailFinancialAssociationProjection()} "EmailFinancialAssociation"`;
 export const emailFinancialAssociationsRead = new QueryBuilder()
   .select({
     ...decisionProjectionColumns(emailFinancialAssociation),
