@@ -12,13 +12,7 @@ import { setCfEnv } from "~/server/cf-env";
 import { account, user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
-import {
-  aiUsage,
-  kernelPass,
-  appSettings,
-  runControlEvent,
-  run as runTable,
-} from "~/server/db/schema";
+import { kernelPass, appSettings, run as runTable } from "~/server/db/schema";
 import { retainedMailFixture } from "~/server/domains/purchase-import/operations/order-import.fixtures";
 import { admitMailImport } from "~/server/domains/purchase-import/repo/mail-import-run";
 import {
@@ -153,72 +147,6 @@ describe("Run lifecycle through MCP", () => {
       },
     });
     expect(nextRow?.predecessorRunId).toBe(previous?.id);
-  });
-
-  // Failure modes: a waiting background Run cannot be released with paid
-  // models; the release pays past a spent paid budget without a named amount;
-  // the grant is not recorded against the member.
-  it("runs a waiting Mail import now with paid models, past a spent budget only by a named amount", async () => {
-    const original = await prepare();
-    await getDb(ctx.db)
-      .update(runTable)
-      .set({
-        trigger: "discovery",
-        status: "paused_auth",
-        failureCode: "execution_limit",
-      })
-      .where(eq(runTable.id, original.id));
-    const released = await call(original.shortcode, "run_now_paid");
-    expect(released.isError).not.toBe(true);
-    expect(released.structuredContent).toMatchObject({
-      run: { status: "running" },
-    });
-
-    await getDb(ctx.db)
-      .update(runTable)
-      .set({ status: "paused_auth", failureCode: "execution_limit" })
-      .where(eq(runTable.id, original.id));
-    await getDb(ctx.db).insert(aiUsage).values({
-      runId: original.id,
-      feature: "purchase_import_agent",
-      provider: "openai",
-      model: "gpt-6.1-sol",
-      operation: "agent.generation",
-      durationMs: 1,
-      chargedCost: 1.05,
-      standardCost: 1.05,
-    });
-    const refused = await call(original.shortcode, "run_now_paid");
-    expect(refused.isError).toBe(true);
-    expect(JSON.stringify(refused.content)).toContain(
-      "The paid AI budget is spent: $1.05 of $1.00",
-    );
-    const confirmed = await call(original.shortcode, "run_now_paid", {
-      paidOverBudgetUsd: 1,
-    });
-    expect(confirmed.isError).not.toBe(true);
-    expect(
-      await getDb(ctx.db)
-        .select({
-          action: runControlEvent.action,
-          paidOverBudgetUsd: runControlEvent.paidOverBudgetUsd,
-          controllerUserId: runControlEvent.controllerUserId,
-        })
-        .from(runControlEvent)
-        .where(eq(runControlEvent.runId, original.id))
-        .orderBy(runControlEvent.createdAt),
-    ).toEqual([
-      {
-        action: "run_now_paid",
-        paidOverBudgetUsd: null,
-        controllerUserId: ctx.actor.userId,
-      },
-      {
-        action: "run_now_paid",
-        paidOverBudgetUsd: 1,
-        controllerUserId: ctx.actor.userId,
-      },
-    ]);
   });
 
   it("refuses foreign ownership before changing a Run", async () => {
@@ -407,12 +335,10 @@ describe("Mail import switch and discovery through MCP", () => {
     });
   });
 
-  // Failure modes: household funding (budgets, a recorded credit refusal with
-  // its raw reason, the plan state) is missing from MCP; the plan and paid
-  // budgets cannot be changed; the refusal cannot be reset; "Run discovery
-  // now, paid allowed" starts
-  // discovery without recording the member's paid grant.
-  it("reports household funding, resets a credit refusal, sets the plan and paid budgets, and grants paid discovery", async () => {
+  // Failure modes: household funding (spend, a recorded credit refusal with
+  // its raw reason, the plan state) is missing from MCP; the refusal cannot
+  // be reset; member discovery does not start.
+  it("reports household funding, resets a credit refusal, and starts discovery", async () => {
     await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Synthetic MCP approval member",
       kind: "member",
@@ -435,16 +361,13 @@ describe("Mail import switch and discovery through MCP", () => {
         reason: CONSOLE_LIMIT,
         availability: { usable: false, blocker: "provider_refused" },
       },
-      // Within budget, yet unusable: the gateway has no balance.
       paid: {
-        limitUsd: 1,
         spentUsd: 0,
         state: "refused",
         reason: GATEWAY_EMPTY,
         availability: { usable: false, blocker: "gateway_balance_empty" },
       },
       plan: {
-        limitUsd: 2,
         spentUsd: 0,
         state: "disconnected",
         until: null,
@@ -468,41 +391,13 @@ describe("Mail import switch and discovery through MCP", () => {
       },
       paid: { state: "refused" },
     });
-    creditRefusal = { until, reason: CONSOLE_LIMIT };
-    const set = await call("ai_funding", {
-      action: "set_budget",
-      planLimitUsd: 4,
-      paidLimitUsd: 3,
-    });
-    expect(set.isError).not.toBe(true);
-    expect(set.structuredContent).toMatchObject({
-      plan: { limitUsd: 4 },
-      paid: { limitUsd: 3 },
-    });
-    // A budget change says nothing about provider refusals.
-    expect(creditRefusal).not.toBeNull();
-    expect(paidRefusal).not.toBeNull();
-    expect((await call("run", { action: "set_budget" })).isError).toBe(true);
     expect((await call("run", enable())).isError).not.toBe(true);
     const discovered = await call("run", {
       action: "discover_mail",
       mailboxId,
-      paidAllowed: true,
     });
     expect(discovered.isError).not.toBe(true);
-    // Paying now probes the gateway instead of replaying its refusal.
-    expect(paidRefusal).toBeNull();
     expect(discovered.structuredContent).toEqual({ started: 1, running: 0 });
-    const [discovery] = await getDb(ctx.db)
-      .select({ id: runTable.id })
-      .from(runTable)
-      .where(eq(runTable.purpose, "mail_discovery"));
-    expect(
-      await getDb(ctx.db)
-        .select({ action: runControlEvent.action })
-        .from(runControlEvent)
-        .where(eq(runControlEvent.runId, discovery!.id)),
-    ).toEqual([{ action: "run_now_paid" }]);
   });
 
   it("refuses a caller without a member link and a mailbox the member does not own", async () => {

@@ -46,32 +46,8 @@ export const fieldAsk = defineAsk({
     })
       ? "workers_ai"
       : null,
-  admit: async (db, context) =>
-    (await import("~/server/ai/model-asks")).admitModel(
-      db,
-      "decision",
-      context,
-    ),
   // Loaded on call: the producer's graph (rosters, domain readers) stays out
   // of the module list the kernel and the write boundary load.
-  retryMaximumUsd: async ({ questions }) => {
-    if (!questions?.length) return null;
-    const { decisionRetryMaximum } = await import("../decision-model");
-    let total = 0;
-    for (const question of questions) {
-      const model = supportedDecisionModelSchema.safeParse(question.model);
-      if (
-        !model.success ||
-        question.feature !== FIELD_SUGGESTION_FEATURE.feature ||
-        question.policy?.outputRevision !== "decision-choice.v1"
-      )
-        return null;
-      const ceiling = await decisionRetryMaximum(model.data, 1);
-      if (ceiling === null) return null;
-      total += ceiling;
-    }
-    return total;
-  },
   produce: async (input, context) =>
     (await import("./produce")).produceFieldAnswer(
       context.db,

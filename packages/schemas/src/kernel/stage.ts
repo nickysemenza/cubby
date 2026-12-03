@@ -43,7 +43,6 @@ export const memberHoldKind = z.enum([
   "duplicate",
   "settlement_conflict",
   "identity_ambiguity",
-  "paid_spend",
 ]);
 export type MemberHoldKind = z.infer<typeof memberHoldKind>;
 
@@ -83,7 +82,6 @@ export const decisionActorKind = z.enum(["member", "agent", "system"]);
 export type DecisionActorKind = z.infer<typeof decisionActorKind>;
 export type DecisionKind = z.infer<typeof decisionKind>;
 
-export const ASK_BATCH_FIELD = "askRetryBatch";
 export const GROUP_ANSWER_FIELD = "groupAnswer";
 export const groupAnswer = z.object({
   groupKey: z.string().regex(/^[a-f0-9]{64}$/u),

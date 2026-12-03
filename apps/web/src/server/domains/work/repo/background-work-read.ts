@@ -509,7 +509,6 @@ export async function readBackgroundWork(
           WHEN kind = ${"finding"}::text THEN 'Attempt limit reached · ' || "waitCause"
           WHEN label IN ('Accepted bank history', ${RESEARCH_WAIT_LABEL}, ${itemisationWaitLabel}) THEN "waitCause"
           WHEN NOT coalesce(${passesAttemptGate}, false) THEN 'Attempt limit reached'
-          WHEN "waitCause" = ${kernelWaitCause.enum.stopped} THEN 'Automatic AI work is stopped'
           WHEN kind=${"run"}::text THEN "waitCause"
           WHEN "waitCause" IS NOT NULL AND ("availableAt" IS NULL OR "availableAt">${observed}) THEN
             CASE "waitCause" WHEN 'statement_evidence' THEN 'Waiting for statement evidence or a duplicate decision'

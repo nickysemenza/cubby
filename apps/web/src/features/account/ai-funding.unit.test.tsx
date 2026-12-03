@@ -1,16 +1,11 @@
 import type { AiFundingStatus } from "@cubby/schemas/mail-import-settings";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
-import {
-  AiFundingLine,
-  AiFundingSettings,
-  FundingBudgetEditor,
-  PaidRunButton,
-} from "./ai-funding";
+import { AiFundingLine, AiFundingSettings } from "./ai-funding";
 
 const USABLE = { usable: true, blocker: null, until: null } as const;
 const AVAILABLE = {
@@ -29,8 +24,8 @@ const budget = (overrides: Partial<AiFundingStatus> = {}): AiFundingStatus => ({
   waiting: { resumeAt: null, runs: 0, work: 0 },
   credit: { spentUsd: 2.5, ...AVAILABLE },
   openaiCredit: { spentUsd: 0.25, ...AVAILABLE },
-  paid: { limitUsd: 1, spentUsd: 0.4, ...AVAILABLE },
-  plan: { limitUsd: 2, spentUsd: 0.75, ...AVAILABLE },
+  paid: { spentUsd: 0.4, ...AVAILABLE },
+  plan: { spentUsd: 0.75, ...AVAILABLE },
   ...overrides,
 });
 const refused = budget({
@@ -56,11 +51,8 @@ afterEach(() => {
   restore = undefined;
 });
 
-// Failure modes: the card hides a budget, whether a source is usable, or a
-// refusal with its raw reason; a refusal cannot be retried from its row;
-// window budgets cannot be edited; "paid allowed" pays without a
-// confirmation, or past a spent paid budget without a second confirmation
-// naming the amount.
+// Failure modes: the card hides a source's spend, whether it is usable, or a
+// refusal with its raw reason; a refusal cannot be retried from its row.
 describe("AI funding controls", () => {
   it("shows a credit refusal with its raw reason and retries Claude credit on request", async () => {
     harness = createBrowserTestHarness();
@@ -80,8 +72,7 @@ describe("AI funding controls", () => {
       screen.getByRole("button", { name: "Claude credit details" }),
     );
     expect(screen.getByText(CONSOLE_LIMIT)).toBeVisible();
-    expect(screen.getByText("$0.40 of $")).toBeVisible();
-    expect(screen.getByLabelText("Paid budget per window")).toHaveValue("1");
+    expect(screen.getByText("$0.40 spent")).toBeVisible();
     fireEvent.click(
       screen.getByRole("button", { name: "Retry Claude credit now" }),
     );
@@ -96,9 +87,7 @@ describe("AI funding controls", () => {
     harness = createBrowserTestHarness();
     render(<AiFundingLine budget={refused} />, { wrapper: harness.wrapper });
     expect(screen.getByText(/Claude credit \$2\.50, Refused/u)).toBeVisible();
-    expect(
-      screen.getByText(/ChatGPT plan \$0\.75 of \$2\.00, Usable/u),
-    ).toBeVisible();
+    expect(screen.getByText(/ChatGPT plan \$0\.75, Usable/u)).toBeVisible();
     expect(screen.getByRole("link", { name: "AI funding" })).toHaveAttribute(
       "href",
       "/settings#ai-funding",
@@ -106,14 +95,13 @@ describe("AI funding controls", () => {
   });
 
   // Unknown quota reset must still offer the provider's usage controls, and
-  // a paid row within budget must still say when the gateway has no balance.
+  // the paid row must say when the gateway has no balance.
   it("offers row actions for a plan limit and an empty gateway balance", async () => {
     harness = createBrowserTestHarness();
     restore = overrideOperationDispatch(async () => ({
       ok: true,
       data: budget({
         plan: {
-          limitUsd: 2,
           spentUsd: 0.5,
           state: "paused",
           until: null,
@@ -121,7 +109,6 @@ describe("AI funding controls", () => {
           availability: { usable: false, blocker: "plan_limit", until: null },
         },
         paid: {
-          limitUsd: 5,
           spentUsd: 0,
           state: "refused",
           until: "2026-10-01T06:00:00.000Z",
@@ -146,82 +133,4 @@ describe("AI funding controls", () => {
       screen.getByRole("button", { name: "Retry paid now" }),
     ).toBeVisible();
   });
-
-  // Provider credits have no window budget (ADR 0027): only the plan and paid
-  // budgets are editable, and the credits show their spend.
-  it("saves the plan and paid window budgets inline", () => {
-    const onSave = vi.fn();
-    render(
-      <FundingBudgetEditor budget={budget()} pending={false} onSave={onSave} />,
-    );
-    expect(
-      screen.queryByLabelText("Claude credit budget per window"),
-    ).toBeNull();
-    expect(screen.getByText("$2.50 spent")).toBeVisible();
-    fireEvent.change(screen.getByLabelText("ChatGPT plan budget per window"), {
-      target: { value: "4" },
-    });
-    fireEvent.change(screen.getByLabelText("Paid budget per window"), {
-      target: { value: "3" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Save budgets" }));
-    expect(onSave).toHaveBeenCalledWith({
-      planLimitUsd: 4,
-      paidLimitUsd: 3,
-    });
-  });
-
-  it("confirms paid funding within the paid budget once", async () => {
-    const onConfirm = vi.fn();
-    render(
-      <PaidRunButton
-        label="Run now, paid allowed"
-        budget={budget()}
-        pending={false}
-        onConfirm={onConfirm}
-      />,
-    );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Run now, paid allowed" }),
-    );
-    expect(await screen.findByText(/\$0\.40 of \$1\.00 used/u)).toBeVisible();
-    expect(onConfirm).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Allow paid models" }));
-    expect(onConfirm).toHaveBeenCalledWith(undefined);
-  });
-
-  it.each([
-    { limit: 0, spent: 0, grant: 1 },
-    { limit: 1, spent: 1.05, grant: 1 },
-    { limit: 100, spent: 100, grant: 10 },
-  ])(
-    "confirms a bounded grant past a spent $limit paid budget",
-    async ({ limit, spent, grant }) => {
-      const onConfirm = vi.fn();
-      render(
-        <PaidRunButton
-          label="Run now, paid allowed"
-          budget={budget({
-            paid: { limitUsd: limit, spentUsd: spent, ...AVAILABLE },
-          })}
-          pending={false}
-          onConfirm={onConfirm}
-        />,
-      );
-      fireEvent.click(
-        screen.getByRole("button", { name: "Run now, paid allowed" }),
-      );
-      fireEvent.click(
-        await screen.findByRole("button", { name: "Allow paid models" }),
-      );
-      expect(onConfirm).not.toHaveBeenCalled();
-      expect(await screen.findByText(/already spent/u)).toBeVisible();
-      fireEvent.click(
-        screen.getByRole("button", {
-          name: `Allow $${grant.toFixed(2)} over budget`,
-        }),
-      );
-      expect(onConfirm).toHaveBeenCalledWith(grant);
-    },
-  );
 });

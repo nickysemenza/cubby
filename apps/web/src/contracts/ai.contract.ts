@@ -27,7 +27,6 @@ import {
 import {
   aiFundingStatus,
   fundingRefusalSource,
-  aiBudgetSettings,
 } from "@cubby/schemas/mail-import-settings";
 import { z as zod } from "zod";
 
@@ -121,32 +120,6 @@ export const aiContract = defineContract(
       input: zod.undefined(),
       output: decisionCatalogOut,
     }),
-    automaticWork: query({
-      exposure: "capability",
-      description:
-        "Whether a member stopped automatic AI work (refresh and routine connection discovery), and when.",
-      input: zod.strictObject({}),
-      output: zod.object({ stoppedAt: zod.iso.datetime().nullable() }),
-      cache: { tags: [["run"]], profile: "live-status" },
-    }),
-    stopAutomaticWork: mutation({
-      exposure: "capability",
-      description:
-        "Stop automatic AI work until a member resumes it: queued automatic model Asks wait before send. Paid Answers already in flight are retained. Work a member or agent session owns is unaffected.",
-      command: { label: "Stop automatic AI work", confirmation: null },
-      input: zod.strictObject({}),
-      output: zod.object({ parked: zod.number().int().nonnegative() }),
-      invalidates: ["runOnly"],
-    }),
-    resumeAutomaticWork: mutation({
-      exposure: "capability",
-      description:
-        "Resume automatic AI work a member stopped, including everything the Stop parked.",
-      command: { label: "Resume automatic AI work", confirmation: null },
-      input: zod.strictObject({}),
-      output: zod.object({ resumed: zod.number().int().nonnegative() }),
-      invalidates: ["runOnly"],
-    }),
     suggestExternalIdKind: query({
       input: externalIdKindSuggestionInput,
       output: suggestExternalIdKindOut,
@@ -196,18 +169,11 @@ export const aiFundingContract = defineContract(
   {
     status: query({
       description:
-        "The current six-hour window's funding per source: credit (Claude subscriber credit spent at standard API cost, with no window budget, and state available or refused: a recorded Anthropic refusal such as a spent balance or Console spend limit, skipped until `until` with one probe per window, and its raw `reason`), openaiCredit (OpenAI API credit, the same shape), plan (ChatGPT plan standard-cost spend of the stored limitUsd, $2 when never set, available, paused until a quota reset, disconnected or needing reauthorization, with the raw reason) and paid (charged cost of the stored limitUsd, $1 when never set, with state refused when the AI Gateway reported an empty balance, until the window ends, with its raw reason). Each source's `availability` is the server's verdict for background work: usable, or a blocker (budget_spent, provider_refused, plan_limit, disconnected, needs_reauthorization, gateway_balance_empty) with `until` when it recovers by itself. Frontier calls use OpenAI credit, Claude credit, then the plan, then paid only where allowed; credits run until their provider refuses, and background work uses the plan and paid within their window budgets, then waits. Change it with ai_funding.",
+        "Frontier AI funding for the current six-hour window, per source in ladder order: openaiCredit (OpenAI API credit) and credit (Claude subscriber credit), each spent at standard API cost with state available or refused (a recorded provider refusal such as a spent balance, skipped until `until` with one probe per window, and its raw `reason`); plan (ChatGPT plan standard-cost spend, available, paused until a quota reset, disconnected or needing reauthorization, with the raw reason); and paid (charged cost, refused when the AI Gateway reported an empty balance, until the window ends, with its raw reason). No source has a spend limit; spentUsd is reported for visibility. Each source's `availability` is the server's verdict: usable, or a blocker (provider_refused, plan_limit, disconnected, needs_reauthorization, gateway_balance_empty) with `until` when it recovers by itself. Frontier calls use OpenAI credit, Claude credit, the plan, then paid, advancing only on a refusal; work waits only while every source refuses. Clear a refusal with ai_funding.reset_funding_refusal.",
       input: zod.strictObject({}),
       output: aiFundingStatus,
       // Spend and refusals move with model calls; Run writes refresh it.
       cache: { tags: [["run"]], profile: "live-status" },
-    }),
-    setBudget: mutation({
-      description:
-        "Set household AI budgets per six-hour window: planLimitUsd (ChatGPT plan standard API cost, default $2; the plan's quota is shared with the members' own use) and paidLimitUsd (charged cost, default $1). Provider credits have no window budget. Work paused for funding retries now. Returns ai_funding_read.status.",
-      input: aiBudgetSettings,
-      output: aiFundingStatus,
-      invalidates: ["runOnly"],
     }),
     resetFundingRefusal: mutation({
       description:

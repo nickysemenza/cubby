@@ -271,7 +271,6 @@ const PASS_GROUP_REASON = {
   funding: "ai_funding_window",
   provider_capacity: "provider_capacity",
   in_flight: "dependency",
-  stopped: "stopped",
   configuration: "configuration",
   rendition: "rendition",
   sweep_turn: "sweep_turn",

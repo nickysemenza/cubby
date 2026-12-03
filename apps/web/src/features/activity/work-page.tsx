@@ -12,7 +12,6 @@ import {
   NeedsYou,
   needsYouSummaryQueryOptions,
 } from "~/entity/machinery/needs-you";
-import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { copyTextWithToast } from "~/lib/clipboard";
 import { formatRelative } from "~/lib/date-format";
@@ -38,13 +37,11 @@ const statusQueryOptions = () => ({
   refetchInterval: false as const,
 });
 const diagnosticsQueryOptions = () => workQueue.diagnostics.queryOptions({});
-const automaticWorkQueryOptions = () => ai.automaticWork.queryOptions({});
 
 /** The overview's first-screen reads, started by the route loader. */
 export function prefetchWorkPage(queryClient: QueryClient) {
   return Promise.allSettled([
     queryClient.prefetchQuery(statusQueryOptions()),
-    queryClient.prefetchQuery(automaticWorkQueryOptions()),
     queryClient.prefetchQuery(needsYouSummaryQueryOptions()),
     queryClient.prefetchQuery(diagnosticsQueryOptions()),
   ]);
@@ -91,43 +88,22 @@ function healthSentence(status: WorkStatus, now: number) {
     : verdict;
 }
 
-/** Automatic AI work has no Run to stop, so its Stop lives on the health line. */
-function useAutomaticWork() {
-  const state = useSuspenseQuery(automaticWorkQueryOptions());
-  const options = {
-    onSuccess: () => void state.refetch(),
-    onError: (error: Error) =>
-      showErrorToast(error, "Automatic AI work didn't change"),
-  };
-  return {
-    stoppedAt: state.data?.stoppedAt,
-    stop: useMutation(ai.stopAutomaticWork.mutationOptions(options)),
-    resume: useMutation(ai.resumeAutomaticWork.mutationOptions(options)),
-  };
-}
-
 /**
- * One line: whether work is stuck or catching up, when it last finished, and
- * whether automatic AI refresh runs, with its Stop or Resume beside the words.
+ * One line: whether work is stuck or catching up and when it last finished.
  * A failed read never claims all clear.
  */
 function HealthLine({ now }: { now: number }) {
   return (
-    <Row wrap align="center" gap="sm" className="gap-y-1">
-      <QuerySection
-        title="background status"
-        fallback={
-          <p className="flex min-h-5.5 items-center" aria-busy="true">
-            <Skeleton className="h-4 w-96 max-w-full" />
-          </p>
-        }
-      >
-        <HealthSentence now={now} />
-      </QuerySection>
-      <QuerySection title="automatic AI work" fallback={null}>
-        <AutomaticWorkControl now={now} />
-      </QuerySection>
-    </Row>
+    <QuerySection
+      title="background status"
+      fallback={
+        <p className="flex min-h-5.5 items-center" aria-busy="true">
+          <Skeleton className="h-4 w-96 max-w-full" />
+        </p>
+      }
+    >
+      <HealthSentence now={now} />
+    </QuerySection>
   );
 }
 
@@ -144,38 +120,6 @@ function HealthSentence({ now }: { now: number }) {
     </p>
   );
   /* oxlint-enable jsx-a11y/prefer-tag-over-role */
-}
-
-function AutomaticWorkControl({ now }: { now: number }) {
-  const automatic = useAutomaticWork();
-  return automatic.stoppedAt ? (
-    <span
-      className="inline-flex flex-wrap items-center gap-x-2 gap-y-1"
-      data-testid="automatic-work-stopped"
-    >
-      <span className="text-foreground-strong">
-        Automatic AI work stopped {ago(automatic.stoppedAt, now)}. Refresh waits
-        until you resume.
-      </span>
-      <Button
-        variant="outline"
-        size="xs"
-        disabled={automatic.resume.isPending}
-        onClick={() => automatic.resume.mutate({})}
-      >
-        {automatic.resume.isPending ? "Resuming…" : "Resume"}
-      </Button>
-    </span>
-  ) : automatic.stoppedAt === null ? (
-    <Button
-      variant="ghost"
-      size="xs"
-      disabled={automatic.stop.isPending}
-      onClick={() => automatic.stop.mutate({})}
-    >
-      {automatic.stop.isPending ? "Stopping…" : "Stop automatic AI work"}
-    </Button>
-  ) : null;
 }
 
 /** One ledger line of stuck work: a kind, its full stuck count and its loaded items. */

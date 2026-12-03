@@ -1,5 +1,5 @@
 /** Run intent belongs to its requester link; shared Answers outlive a Run. */
-import { kernelWaitCause, askState } from "@cubby/schemas/kernel/machinery";
+import { askState } from "@cubby/schemas/kernel/machinery";
 import { sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
@@ -96,7 +96,7 @@ export async function runAnswerRecovery(
     at: string | null;
   }>(sql`
     WITH pending AS (
-      SELECT count(*)::int AS n, min(${askEligibleAt(sql`a`)}) FILTER (WHERE a."waitCause" IS DISTINCT FROM ${kernelWaitCause.enum.stopped}) AS earliest
+      SELECT count(*)::int AS n, min(${askEligibleAt(sql`a`)}) AS earliest
       FROM "Ask" a WHERE a.state IN (${ASK.queued}, ${ASK.sent}) AND a."cancelledAt" IS NULL
         AND a.attempts < a."maxAttempts" AND NOT ${settledWithoutAnswerSql(sql`a`)} AND EXISTS (SELECT 1 FROM "AskScope" s
           WHERE s."askId" = a.id AND s."runId" = ${pass.key}::uuid AND s."cancelledAt" IS NULL)

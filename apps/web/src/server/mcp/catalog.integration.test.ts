@@ -545,12 +545,8 @@ describe("MCP catalog", () => {
       reason: "MACHINERY_DECISION_NOT_OFFERED",
     });
     for (const [tool, action, input] of [
-      ["ai_funding", "set_budget", { paidLimitUsd: 5, planLimitUsd: 3 }],
-      [
-        "run",
-        "discover_mail",
-        { mailboxId: "synthetic@example.test", paidAllowed: true },
-      ],
+      ["ai_funding", "reset_funding_refusal", {}],
+      ["run", "discover_mail", { mailboxId: "synthetic@example.test" }],
       [
         "entity",
         "merge",

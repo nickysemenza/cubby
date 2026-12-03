@@ -118,8 +118,8 @@ scope next. Queued automatic coordinators retain their sources and Jobs while
 waiting; already-started work finishes. The controlled discovery Run owns the
 Vendor reference and selected search scope. No broad/new-mail search or
 foreign-Vendor Purchase writes are authorized by it. Normal attribution and
-evidence requirements still apply, and paid execution stays within the
-household budget. Mail coverage reports Vendor × mailbox combinations with
+evidence requirements still apply, and model calls run the household funding
+ladder. Mail coverage reports Vendor × mailbox combinations with
 existing Vendor Account context; reporting alone establishes no account.
 The pause records the previous automatic-import setting; resuming restores
 it rather than opting a disabled mailbox in. Settled and `unsettled` Emails
@@ -232,8 +232,8 @@ records a `member_review` conflict. The request always returns Run references;
 Cloudflare Workflows finishes the roster with bounded retries and exact publication
 receipts. Each target follows current evidence, with bounded restarts before a
 linked delayed continuation, so a changing Email cannot starve its roster.
-Reaching the household AI budget pauses the roster without consuming a target
-retry; recovery resumes it once a later budget window has room.
+When every AI funding source refuses, the roster pauses without consuming a
+target retry; the funding wake resumes it.
 
 Run reads expose per-Email receipts and linked continuation Run references.
 Discovery Run reads also page through handling receipts, including reused

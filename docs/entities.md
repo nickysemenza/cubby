@@ -1231,7 +1231,7 @@ cleanup. The Ask owns the claim: the device wire's `jobId` names the Ask and
 kernel lifecycle. Replacing a reservation before transport spends no attempt.
 A device or Workers AI included-allowance replay spends one attempt after backoff. Each token owns a distinct output key, and only the current token
 can adopt a result. An uncertain metered or credit-funded cloud send can receive a late result.
-Another send requires the kernel’s priced retry authorization.
+Another send follows the kernel’s stuck-Ask retry.
 
 `capabilities.images` is `false`, `"gallery"` (ordered `EntityAttachment` rows, bound by
 `galleryBinding(entity)` in `server/db/helpers/crud.ts`), `"cover"` (one `coverImageId`, Cookbook) or

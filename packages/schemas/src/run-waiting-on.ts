@@ -3,7 +3,6 @@ import { z } from "zod";
 /** What holds a Run back, in member words. */
 const runWaitReason = z.enum([
   "quiet_hours",
-  "stopped",
   "configuration",
   "dependency",
   "rendition",

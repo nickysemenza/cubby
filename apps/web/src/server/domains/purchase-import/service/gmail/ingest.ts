@@ -774,11 +774,7 @@ function isolateClassificationFor(
         !isIsolatedClassificationException(previous.classificationReason)))
   )
     return isolated;
-  const retry = classifyUncertainMailFor(
-    db,
-    { runId: input.runId },
-    input.historyFallback,
-  );
+  const retry = classifyUncertainMailFor(db, { runId: input.runId });
   return async (ref: { messageId: string; checksum: string }) => {
     const [result] = await retry(input, [ref]);
     if (!result)

@@ -214,23 +214,6 @@ export async function listWorkCauseKeys(
     .parse(rows);
 }
 
-export async function askRetryBatches(
-  db: Database,
-  memberPartyId: string | null,
-  recheckOnly = false,
-) {
-  const { readAskRetryWork } = await import("./ask-gap");
-  return (
-    await readAskRetryWork(
-      db,
-      (await productionKernel()).registry,
-      memberPartyId,
-      recheckOnly,
-      recheckOnly ? db : undefined,
-    )
-  ).paid;
-}
-
 /** Append evidence rows; returns the facts inserted (a duplicate inserts nothing). */
 export async function append(
   db: Database,

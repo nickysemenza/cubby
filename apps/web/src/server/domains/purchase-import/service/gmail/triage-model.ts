@@ -15,10 +15,7 @@ import {
 import { mailTriageChoices } from "~/server/ai/policy/prompts/mail";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import type { Database } from "~/server/db";
-import {
-  planRunPreflight,
-  paidRunPreflight,
-} from "~/server/domains/purchase-import/service/execution-transport";
+import { paidRunPreflight } from "~/server/domains/purchase-import/service/execution-transport";
 
 import { gmailRelevanceAllowed } from "../../repo/gmail/execution-policy";
 import type { MailRelevance } from "./relevance";
@@ -100,7 +97,6 @@ export const productionMailRelevance =
         subscriptionRequired: true,
         subscriptionFallback: "budgeted",
         beforePaidRequest: paidRunPreflight(db, runEntityId.parse(runId)),
-        beforePlanRequest: planRunPreflight(db, runEntityId.parse(runId)),
         onAnswered: (model) => {
           answeredModel = model;
         },

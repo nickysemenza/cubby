@@ -1,5 +1,5 @@
 import { executionWaitReason } from "@cubby/schemas/execution";
-import { type ImageJobId, type RunId } from "@cubby/schemas/identifiers";
+import { type ImageJobId } from "@cubby/schemas/identifiers";
 import { IMAGE_IDENTIFICATION_MODEL } from "@cubby/schemas/image-identification";
 import {
   IMAGE_DESCRIPTION_PROMPT_REVISION,
@@ -31,9 +31,7 @@ import {
   deferImageProcessingJob,
 } from "~/server/domains/image-processing/repo/image-processing-history";
 import { getVerifiedImageRendition } from "~/server/domains/image/repo/image-identification";
-import { readAutomaticAiStop } from "~/server/domains/run/repo/automatic-ai-stop";
 import { readImageWorkRequester } from "~/server/domains/run/repo/execution-context";
-import { readPaidGrant } from "~/server/domains/run/repo/paid-grant";
 import { AskUnknownError, markExternalAskSent } from "~/server/kernel/api";
 import {
   WorkDeferredError,
@@ -76,22 +74,14 @@ const cloudExecutor = (name: string) => ({
   osVersion: null,
 });
 
-async function descriptionFunding(
-  db: Database,
-  runId: RunId | null,
-): Promise<InferenceFunding> {
+async function descriptionFunding(db: Database): Promise<InferenceFunding> {
   const status = await readAiFundingStatus(db);
   if (status.openaiCredit.availability.usable) return "openai_credit";
   if (status.credit.availability.usable) return "subscriber_credit";
   if (status.plan.availability.usable) return "subscription";
-  if (
-    runId &&
-    status.paid.availability.usable &&
-    (await readPaidGrant(db, runId))
-  )
-    return "paid";
+  if (status.paid.availability.usable) return "paid";
   throw new WorkDeferredError(
-    "All included image description routes are unavailable",
+    "Every image description funding source is unavailable",
     fundingResumeAt(status.windowEnd),
     executionWaitReason.enum.ai_funding_window,
   );
@@ -125,22 +115,12 @@ export async function dispatchImageProcessingWakeup(
   const requester = async () => readImageWorkRequester(db, claimed.runId);
   let funding: InferenceFunding | null = null;
   let meteredSent = false;
-  const stopped = async () =>
-    !(await requester()).memberStarted && !!(await readAutomaticAiStop(db));
   const fence = {
     check: () => assertImageLeaseHeld(db, claimed),
     fence: (client: Database) => assertImageLeaseHeld(client, claimed),
     beforeSend: async () => {
-      if (await stopped())
-        throw new WorkPausedError("Automatic AI work is stopped");
       const owner = await requester();
-      if (owner.cancelled) throw new WorkSupersededError();
-      if (
-        meteredSent ||
-        (funding === "paid" &&
-          (!owner.activeRunId || !(await readPaidGrant(db, owner.activeRunId))))
-      )
-        throw new WorkSupersededError();
+      if (owner.cancelled || meteredSent) throw new WorkSupersededError();
       await markExternalAskSent(
         db,
         { id: claimed.id, token: claimed.attemptId },
@@ -165,8 +145,6 @@ export async function dispatchImageProcessingWakeup(
         );
         return "failed";
       }
-      if (await stopped())
-        throw new WorkPausedError("Automatic AI work is stopped");
       const rendition =
         claimed.originalContentType === "image/avif"
           ? await getVerifiedImageRendition(db, claimed.imageId)
@@ -195,7 +173,7 @@ export async function dispatchImageProcessingWakeup(
       }
       funding = options.describe
         ? "openai_credit"
-        : await descriptionFunding(db, owner.activeRunId);
+        : await descriptionFunding(db);
       return (await completeCloudImageDescription(
         db,
         {
@@ -266,7 +244,7 @@ export async function dispatchImageProcessingWakeup(
               : paused
                 ? "provider_capacity"
                 : "rate_limit"),
-          waitCause: paused ? "stopped" : deferred?.probe,
+          waitCause: deferred?.probe,
         });
         return "deferred";
       }

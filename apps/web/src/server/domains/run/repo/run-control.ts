@@ -12,10 +12,6 @@ import {
   importRunAgentIdentity,
 } from "@cubby/schemas/import-run-agent";
 import {
-  expectedPaidOffer,
-  paidOverBudgetUsd,
-} from "@cubby/schemas/mail-import-settings";
-import {
   type AgentFailureCode,
   type AgentProgressEvent,
   agentProgressEvent,
@@ -79,11 +75,7 @@ import {
   requestHostedTurnRetirement,
   stopRunExecution,
 } from "~/server/domains/run/repo/run-work-retirement";
-import {
-  isFundingStoppedForReview,
-  runControlRefusal,
-  statementHistoryControlRefusal,
-} from "~/server/domains/run/run-control-rules";
+import { runControlRefusal } from "~/server/domains/run/run-control-rules";
 import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
@@ -502,10 +494,7 @@ const runControlInput = z.object({
     "upload_evidence",
     "no_evidence_available",
     "escalate_sol",
-    "run_now_paid",
   ]),
-  expectedPaidOffer: expectedPaidOffer.optional(),
-  paidOverBudgetUsd: paidOverBudgetUsd.optional(),
 });
 
 const runControlAction = z.enum([
@@ -558,36 +547,6 @@ export async function recordRunControlEvent(
   return event;
 }
 
-function checkPaidControl(
-  locked: Pick<
-    typeof runTable.$inferSelect,
-    "purpose" | "dispatchError" | "actorUserId"
-  >,
-  input: { action: string },
-  actor: ActorContext,
-) {
-  const offeredPrice = expectedPaidOffer.safeParse(
-    locked.dispatchError,
-  ).success;
-  if (
-    offeredPrice &&
-    ["resume", "retry", "restart", "retry_dispatch"].includes(input.action)
-  )
-    throw createAppError(
-      "RUN_CONTROL_REFUSED",
-      "Confirm the quoted price before resuming this work.",
-    );
-  if (
-    input.action === "run_now_paid" &&
-    locked.purpose === "member_session" &&
-    (!offeredPrice || locked.actorUserId !== actor.userId)
-  )
-    throw createAppError(
-      "RUN_CONTROL_REFUSED",
-      "This session has no paid request for this member.",
-    );
-}
-
 export async function controlRun(
   db: Database,
   actor: ActorContext,
@@ -599,14 +558,8 @@ export async function controlRun(
   if (!controller)
     throw new Error("Purchase import run is not owned by this member");
   const policy = runPurposePolicy(runPurpose.parse(scope.purpose));
-  const ownSessionOffer =
-    input.action === "run_now_paid" &&
-    scope.purpose === "member_session" &&
-    scope.actorUserId === actor.userId &&
-    scope.clientKey?.startsWith("session-receipts:");
   if (
     policy.control === "owner" &&
-    !ownSessionOffer &&
     scope.ledgerPartyId !== controller.ledgerPartyId
   )
     throw new Error("Only the member this Run belongs to can control it");
@@ -647,7 +600,6 @@ export async function controlRun(
         dispatchEventId: runTable.dispatchEventId,
         coordinatorStartedAt: runTable.coordinatorStartedAt,
         decisionRevision: runTable.decisionRevision,
-        dispatchError: runTable.dispatchError,
       })
       .from(runTable)
       .where(eq(runTable.id, scope.runId))
@@ -660,7 +612,6 @@ export async function controlRun(
       throw new Error("Purchase import control account changed.");
     if (locked.ledgerPartyId !== scope.ledgerPartyId)
       throw new Error("Purchase import control owner changed.");
-    checkPaidControl(locked, input, actor);
     if (input.action === "restart") {
       const refusal = runControlRefusal("restart", {
         ...locked,
@@ -730,14 +681,6 @@ export async function controlRun(
         dispatchEventId,
       };
     }
-    const paidSend = await import("./paid-send");
-    const exactOffer = await paidSend.confirmOfferedPrice(
-      databaseForTransaction(tx),
-      scope.runId,
-      locked.dispatchError,
-      input,
-      actor,
-    );
     await tx.insert(runControlEvent).values({
       runId: scope.runId,
       action: input.action,
@@ -748,34 +691,8 @@ export async function controlRun(
       controllerLedgerPartyShortcode: controller.ledgerPartyShortcode,
       controllerLedgerPartyName: controller.ledgerPartyName,
       controllerLedgerPartyKind: controller.ledgerPartyKind,
-      paidOverBudgetUsd: input.paidOverBudgetUsd ?? null,
     });
     await recordChange(tx, { kind: "source", categories: ["run"] });
-    if (typeof exactOffer === "object") {
-      await paidSend.resumeStatementHistoryOffer(
-        databaseForTransaction(tx),
-        scope.runId,
-        exactOffer.selection,
-        exactOffer.askId,
-      );
-      return { publicId: input.runPublicId, status: "running" as const };
-    }
-    if (
-      input.action === "run_now_paid" &&
-      locked.purpose === "member_session"
-    ) {
-      await tx
-        .update(runTable)
-        .set({
-          status: "completed",
-          failureCode: null,
-          dispatchError: null,
-          endedAt: new Date(),
-          updatedAt: new Date(),
-        })
-        .where(eq(runTable.id, scope.runId));
-      return { publicId: input.runPublicId, status: "completed" as const };
-    }
     if (input.action === "retry_dispatch") {
       if (
         !new Set(["running", "dispatch_failed"]).has(locked.status) ||
@@ -907,11 +824,6 @@ export async function controlRun(
       };
     }
     if (input.action === "cancel" || input.action === "abort") {
-      const refusal = statementHistoryControlRefusal(
-        input.action,
-        locked.clientKey,
-      );
-      if (refusal) throw createAppError("RUN_CONTROL_REFUSED", refusal);
       const dispatchAbort = input.action === "abort";
       if (
         dispatchAbort
@@ -980,9 +892,7 @@ export async function controlRun(
         status: "paused" as const,
       };
     }
-    if (input.action === "resume" || input.action === "run_now_paid") {
-      // The recorded `run_now_paid` event is the paid grant
-      // (`readPaidGrant`); resuming is the same redispatch.
+    if (input.action === "resume") {
       const fenced = {
         ...locked,
         hasSuccessor:
@@ -994,13 +904,7 @@ export async function controlRun(
               .limit(1)
           ).length > 0,
       };
-      const refusal =
-        input.action === "resume"
-          ? runControlRefusal("resume", fenced)
-          : ["paused", "paused_auth"].includes(locked.status) ||
-              isFundingStoppedForReview(fenced)
-            ? null
-            : `Purchase import run is fenced in ${locked.status}`;
+      const refusal = runControlRefusal("resume", fenced);
       if (refusal) throw createAppError("RUN_CONTROL_REFUSED", refusal);
       const dispatchEventId = crypto.randomUUID();
       await tx

@@ -478,13 +478,16 @@ export async function remainingHistoryWork(db: Database, cursor: Scan) {
   return result.rows[0];
 }
 
-/** Live scopes may owe a question even after their row left the forward cursor. */
-export async function remainingHistoryScopes(db: Database, cursor: Scan) {
-  return (
-    await repositoryQueries(db).execute<{ id: string; charge: string | null }>(
-      openHistoryWork(cursor),
-    )
-  ).rows;
+/** A finished selection completes the Run its Pass carries, if any. */
+export async function finishStatementHistoryRun(
+  db: Database,
+  selection: string,
+) {
+  await repositoryQueries(db).execute(sql`
+    UPDATE "Run" r SET status=${"completed"}, "failureCode"=NULL, "dispatchError"=NULL,
+      "endedAt"=now(), "updatedAt"=now()
+    FROM "Pass" p WHERE p.name=${CLASSIFY_HISTORY} AND p.key=${selection} AND r.id=p."runId"
+      AND r.status IN (${"running"}, ${"paused_auth"})`);
 }
 
 /** A retained source reservation survives deletion, merge and replay. Only

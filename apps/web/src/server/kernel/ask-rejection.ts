@@ -167,18 +167,6 @@ export const askAutomaticRetryRecorded = (a: SQL): SQL =>
     WHERE d.subject = 'ask:' || ${a}."inputHash" AND d.slot = 'outcome'
       AND d."actorKind" = ${"system"} AND d.kind = ${"set"} AND d.value = '"retry"'::jsonb)`;
 
-/** includes-deleted: retiring the original cohort cannot authorize a paid call. */
-export const cohortAskFunding = (
-  askId: SQL,
-  requester: SQL = sql`NULL::uuid`,
-) => sql`EXISTS (
-  SELECT FROM "Run" r WHERE r.purpose = ${"agent_work"} AND r.id IN (
-    SELECT ${requester}
-    UNION ALL
-    SELECT s."runId" FROM "AskScope" s WHERE s."askId" = ${askId} AND s."runId" IS NOT NULL
-  )
-)`;
-
 const ownerEnded = (a: SQL, policies: AskRecoveryPolicies) => sql`
   (${askFeatureIn(a, policies.runOwned)} AND ${askRunFinished(a)}
     AND (${a}.state <> ${askState.enum.queued} OR EXISTS (
@@ -186,7 +174,7 @@ const ownerEnded = (a: SQL, policies: AskRecoveryPolicies) => sql`
     )))`;
 
 export const finalAskRetry = (a: SQL, policies: AskRecoveryPolicies) => sql`
-  (${askFeatureIn(a, policies.finalRetry)} AND NOT ${cohortAskFunding(sql`${a}.id`)} AND ${askAutomaticRetryRecorded(a)}
+  (${askFeatureIn(a, policies.finalRetry)} AND ${askAutomaticRetryRecorded(a)}
     AND (${a}.state IN (${askState.enum.sent}, ${askState.enum.unknown}) OR ${a}.attempts >= ${a}."maxAttempts"))`;
 
 const liveWaiter = (a: SQL) => sql`EXISTS (
@@ -200,7 +188,6 @@ export const terminalAskRecovery = (
 ) => sql`
   NOT ${a}.hosted AND ${askFeatureIn(a, policies.known)}
   AND ${openAskWorkWhere(sql`${a}.state`, sql`${a}."cancelledAt"`)}
-  AND ${a}."waitCause" IS DISTINCT FROM ${"stopped"}
   AND NOT ${settledWithoutAnswerSql(a)} AND NOT ${askRejectedSql(a)}
   AND NOT (${a}.executor IS NOT NULL AND ${a}."claimToken" IS NOT NULL AND ${liveWaiter(a)})
   AND (${ownerEnded(a, policies)} OR ${finalAskRetry(a, policies)}

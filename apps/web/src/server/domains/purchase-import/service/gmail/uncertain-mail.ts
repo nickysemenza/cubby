@@ -5,24 +5,12 @@ import {
   runEntityId,
   type RunId,
 } from "@cubby/schemas/identifiers";
-import {
-  MAIL_HISTORY_FALLBACK_LIMIT,
-  type MailboxClassificationDecision,
-} from "@cubby/schemas/mailbox-research";
-import { providerFor } from "@cubby/shared/ai/models";
-import { createLogger } from "@cubby/worker-tracing";
+import { type MailboxClassificationDecision } from "@cubby/schemas/mailbox-research";
 import { z } from "zod";
 
 import { mapConcurrently } from "~/lib/concurrency-limiter";
-import { AiBudgetExhaustedError, readAiBudget } from "~/server/ai/budget";
-import { aiBudgetWindow, fundingResumeAt } from "~/server/ai/budget-window";
-import {
-  AUTOMATIC_PAID_RETRY_LIMIT_CENTS,
-  readOpenAiCreditRefusal,
-  readPaidAllowance,
-} from "~/server/ai/funding";
-import { linkPricedResponse } from "~/server/ai/priced-cohort";
-import { quoteAiChatRequestUsd } from "~/server/ai/pricing";
+import { fundingResumeAt } from "~/server/ai/budget-window";
+import { readOpenAiCreditRefusal } from "~/server/ai/funding";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import type { Database } from "~/server/db";
 import {
@@ -46,17 +34,10 @@ import {
 } from "~/server/domains/purchase-import/service/gmail/triage";
 import { hasLiveMemberSessionAssignment } from "~/server/domains/run/repo/member-session";
 import {
-  authorizeMailClassificationBatch,
-  consumeMailClassificationTicket,
-  hasMailClassificationTicket,
-} from "~/server/domains/run/repo/paid-send";
-import {
   AskUnknownError,
   AskAbandonedError,
   AskExhaustedError,
-  askInputHash,
   defineAsk,
-  readAskAnswer,
   withAsk,
   type AskWaiters,
 } from "~/server/kernel/api";
@@ -69,7 +50,6 @@ import {
   WorkRetryableError,
 } from "~/server/kernel/work-errors";
 import { wasm } from "~/server/wasm";
-import { assertWorkflowEffect } from "~/server/workflows/runs/execution";
 
 import { mailRelevanceRule } from "./mail-relevance-rules";
 import {
@@ -168,28 +148,6 @@ function classificationEvidence(
   return { text: body, unavailableEvidence };
 }
 
-const missingPrice =
-  "Waiting for a verified price for the mail classification batch.";
-
-const classificationQuote = () =>
-  quoteAiChatRequestUsd({
-    model: uncertainMailFeature.model,
-    provider: providerFor(uncertainMailFeature.model),
-  });
-
-const classificationFundingPolicy = (retryOnly = false) => ({
-  automaticLimitCents: AUTOMATIC_PAID_RETRY_LIMIT_CENTS,
-  window: () => aiBudgetWindow().start.toISOString(),
-  retryOnly,
-  fence: assertWorkflowEffect,
-  async hasFunding(db: Database, reservedAndRequestedUsd: number) {
-    const budget = await readAiBudget(db, new Date(), true);
-    return (
-      reservedAndRequestedUsd <= budget.paid.limitUsd - budget.paid.spentUsd
-    );
-  },
-});
-
 function classificationWait(message: string) {
   return new WorkDeferredError(message, fundingResumeAt(), "ai_funding_window");
 }
@@ -205,11 +163,6 @@ export const uncertainMailAsk = defineAsk({
   claimLimit: { partition: "uncertain-mail", slots: 4 },
   runOwner: "retained_mail",
   stopAfterAutomaticRetry: true,
-  async closeTerminalOffers(db, askIds) {
-    const { completeFinishedMailOffers } =
-      await import("~/server/domains/run/repo/paid-send");
-    await completeFinishedMailOffers(db, askIds);
-  },
   async admitRoute(db, { owner }, { runId, inputHash }) {
     const ownerRun = await retainedClassificationOwner(
       db,
@@ -221,25 +174,7 @@ export const uncertainMailAsk = defineAsk({
       throw new WorkPausedError(
         "Waiting for the classification Run to resume.",
       );
-    if (!(await readOpenAiCreditRefusal())) return "openai_credit";
-    const policy = classificationFundingPolicy(true);
-    const hasTicket = () =>
-      hasMailClassificationTicket(db, ownerRun.id, inputHash, policy.window());
-    if (await hasTicket()) return null;
-    const quote = await classificationQuote();
-    if (!quote) throw classificationWait(missingPrice);
-    const refusal = await authorizeMailClassificationBatch(
-      db,
-      ownerRun.id,
-      [inputHash],
-      quote,
-      policy,
-    );
-    if (refusal) throw classificationWait(refusal);
-    if (await hasTicket()) return null;
-    throw classificationWait(
-      "Waiting for funding for the mail classification batch.",
-    );
+    return (await readOpenAiCreditRefusal()) ? null : "openai_credit";
   },
   async produce(
     { owner, message },
@@ -347,60 +282,12 @@ export const uncertainMailAsk = defineAsk({
             applicationCache: false,
             funding:
               includedRoute === "openai_credit" ? "openai_credit" : "paid",
-            beforePaidRequest: async (request) => {
+            beforePaidRequest: async () => {
               signal.throwIfAborted();
               if (includedRoute !== null)
                 throw classificationWait(
                   "Waiting for OpenAI credit for uncertain mail classification.",
                 );
-              const quote = await classificationQuote();
-              if (!quote) throw classificationWait(missingPrice);
-              const query = z
-                .object({ model: z.literal(quote.model) })
-                .safeParse(await request.query());
-              const owner = runEntityId.parse(runId);
-              const basis =
-                query.success &&
-                (await consumeMailClassificationTicket(
-                  db,
-                  owner,
-                  ask.inputHash,
-                  quote,
-                  {
-                    window: () => aiBudgetWindow().start.toISOString(),
-                    fence: assertWorkflowEffect,
-                    async checkFunding(tx, allowance, sendUsd) {
-                      const matched =
-                        allowance &&
-                        aiBudgetWindow(
-                          new Date(allowance.approvedAt),
-                        ).start.getTime() === aiBudgetWindow().start.getTime()
-                          ? allowance.usd
-                          : 0;
-                      const inherited = await readPaidAllowance(tx, owner);
-                      const budget = await readAiBudget(tx, new Date(), true);
-                      if (
-                        budget.paid.spentUsd + sendUsd >
-                        budget.paid.limitUsd + Math.max(matched, inherited ?? 0)
-                      )
-                        throw new AiBudgetExhaustedError(budget);
-                    },
-                  },
-                ));
-              if (!basis)
-                throw classificationWait(
-                  "Waiting for an unused authorisation for the mail classification batch.",
-                );
-              request.linkPaidUsage = async (logId) => {
-                try {
-                  await linkPricedResponse(db, basis, owner, logId);
-                } catch (error) {
-                  createLogger("ai/budget").error(
-                    "Failed to correlate paid response; retained the reserved ceiling",
-                    { error },
-                  );
-                }
-              };
             },
             entity: current
               ? { entityKind: "email", entityId: current.id }
@@ -416,48 +303,9 @@ export const uncertainMailAsk = defineAsk({
 type MessageRef = z.input<typeof messageRefSchema>;
 type PreparedMessageRef = MessageRef & { evidence?: ClassificationEvidence };
 
-/** Offers cover the frozen batch before any per-Email producer claims it. */
-export async function authorizeUncertainMailFallback(
-  db: Database,
-  runId: RunId,
-  owner: z.input<typeof ownerSchema>,
-  current: MessageRef,
-  remaining: () => readonly MessageRef[],
-) {
-  if (!(await readOpenAiCreditRefusal())) return;
-  const policy = classificationFundingPolicy();
-  const currentHash = await askInputHash(uncertainMailAsk, {
-    owner,
-    message: current,
-  });
-  if (
-    await hasMailClassificationTicket(db, runId, currentHash, policy.window())
-  )
-    return;
-  const quote = await classificationQuote();
-  if (!quote) throw classificationWait(missingPrice);
-  const hashes = await mapConcurrently(
-    messageRefSchema
-      .array()
-      .max(MAIL_HISTORY_FALLBACK_LIMIT)
-      .parse(remaining()),
-    8,
-    (message) => askInputHash(uncertainMailAsk, { owner, message }),
-  );
-  const refusal = await authorizeMailClassificationBatch(
-    db,
-    runId,
-    hashes,
-    quote,
-    policy,
-  );
-  if (refusal) throw classificationWait(refusal);
-}
-
 export function classifyUncertainMailFor(
   db: Database,
   waiters: AskWaiters & { runId: RunId },
-  wholeSelectionPriced = false,
 ) {
   return async function classifyUncertainMail(
     owner: z.input<typeof ownerSchema>,
@@ -467,29 +315,6 @@ export function classifyUncertainMailFor(
     const refs = batchRefs.parse(messageRefs);
     await gmailExecutionPolicy(db, waiters.runId, mailbox);
     const questions = refs.map((message) => ({ owner: mailbox, message }));
-    const cached = await mapConcurrently(questions, 4, (question) =>
-      readAskAnswer(db, uncertainMailAsk, question),
-    );
-    const fresh = questions.filter((_, index) => cached[index] === undefined);
-    if (
-      !wholeSelectionPriced &&
-      fresh.length &&
-      (await readOpenAiCreditRefusal())
-    ) {
-      const quote = await classificationQuote();
-      if (!quote) throw classificationWait(missingPrice);
-      const hashes = await Promise.all(
-        fresh.map((question) => askInputHash(uncertainMailAsk, question)),
-      );
-      const refusal = await authorizeMailClassificationBatch(
-        db,
-        waiters.runId,
-        hashes,
-        quote,
-        classificationFundingPolicy(),
-      );
-      if (refusal) throw classificationWait(refusal);
-    }
     const byOriginal = new Map(
       messageRefs.flatMap(({ messageId, checksum, evidence }) =>
         evidence

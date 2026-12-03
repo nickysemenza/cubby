@@ -392,10 +392,6 @@ export class PurchaseImportRunAgent
           ? COHORT_LIFETIME_MS + 15 * 60_000
           : undefined,
       fundingFallback: true,
-      allowPaidFallback: () => {
-        const purpose = this.identity()?.purpose;
-        return !!purpose && purpose !== "agent_work";
-      },
       fixedModel: this.agentEnv.fixedModel,
       // A harness override measures its named models, never tier substitutes.
       pinnedModel: this.agentEnv.coordinatorModels !== undefined,
@@ -424,10 +420,7 @@ export class PurchaseImportRunAgent
         return {
           subscriptionRequired: !photo,
           subscriptionFallback: photo ? undefined : "budgeted",
-          beforePaidRequest: (request) =>
-            this.services().admitPaidInference(request),
-          beforePlanRequest: (request) =>
-            this.services().admitPlanInference(request),
+          beforePaidRequest: () => this.services().admitPaidInference(),
         };
       },
       onTransport: (transport) => {
@@ -505,7 +498,6 @@ export class PurchaseImportRunAgent
         : [],
       ask: (model, request) =>
         this.askEscalation(model, request, attempts?.ordinaryEvidence()?.text),
-      unavailable: () => this.services().escalationUnavailable(),
     });
     const webResearch = coordinatorWebResearch({
       store: {
@@ -513,7 +505,6 @@ export class PurchaseImportRunAgent
         write: (key, value) => this.writeState(key, value),
       },
       ask: (request) => this.askWebResearch(request),
-      unavailable: () => this.services().escalationUnavailable(),
     });
     const reserveExtraction = async (
       call: Pick<
@@ -1009,22 +1000,11 @@ export class PurchaseImportRunAgent
     // Durable and bound to one submission, unlike the usage row below, which may
     // not be written: a later attempt must not inherit this turn's funding stop.
     const errorText = message.errorMessage ?? "";
-    // A funding refusal that survives the allowed ladder parks the Run.
-    const includedOnly = this.identity()?.purpose === "agent_work";
-    const includedRefused =
-      includedOnly &&
-      classifyFundingRefusal({
-        text: errorText,
-        funding:
-          message.provider === "anthropic"
-            ? "subscriber_credit"
-            : "subscription",
-      }) !== null;
+    // A funding refusal that survives the ladder parks the Run.
     this.writeState(
       STATE_KEYS.fundingUnavailable,
       message.stopReason === "error" &&
-        (includedRefused ||
-          paidFundingRefusal(errorText) !== null ||
+        (paidFundingRefusal(errorText) !== null ||
           (message.provider !== "anthropic" &&
             classifyFundingRefusal({
               text: errorText,

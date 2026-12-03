@@ -1,24 +1,16 @@
 import { backgroundWork } from "@cubby/schemas/kernel/background-work";
-import { needsYouPage } from "@cubby/schemas/kernel/work";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { beforeEach, afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 
-import { fieldAsk } from "~/server/ai/fields/ask";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { readResearchBasis } from "~/server/ai/fields/research-record";
 import { withConnection } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { run as runTable } from "~/server/db/schema";
 import { retainedMailFixture } from "~/server/domains/purchase-import/operations/order-import.fixtures";
-import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { requireActor } from "~/server/http/request-context";
-import { askRetryBatches } from "~/server/kernel/api";
-import { cancelExternalAsk } from "~/server/kernel/ask";
-import { publishOwedAskRetries } from "~/server/kernel/ask-retry-publication";
-import { productionKernel } from "~/server/kernel/kernel";
-import { ASK, RECORD_WAITER } from "~/server/kernel/vocab";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import { callMcpTool } from "~/server/testing/mcp-test-utils";
 import { createImageFixture } from "~/server/testing/repo.fixtures";
@@ -314,81 +306,6 @@ describe("MCP write connection budget", () => {
       ...commit,
     });
     expect(containsPreparation(await background())).toBe(false);
-    const vendor = await resolveOrThrow(ctx.db, "vendor", vendorId);
-    const { rows: addedAsks } = await getDb(ctx.db).execute<{
-      id: string;
-      hash: string;
-    }>(sql`WITH added AS (
-      INSERT INTO "Ask" ("inputHash",feature,producer,"promptVersion",input,state,attempts,"sentAt")
-      SELECT h,${fieldAsk.feature},${fieldAsk.producer},${fieldAsk.promptVersion},${JSON.stringify({ input: { entity: "vendor", field: "itemizationExpectation", recordId: vendor, row: {}, precedents: [] } })}::jsonb,${ASK.unknown},1,now()
-      FROM unnest(ARRAY['synthetic-paid-a','synthetic-paid-b','synthetic-paid-c']) h RETURNING id, "inputHash"
-    ), linked AS (
-      INSERT INTO "AskScope" ("askId","scopeKind","scopeKey")
-      SELECT id,${RECORD_WAITER},${"vendor:" + vendor} FROM added
-    ) SELECT id, "inputHash" AS hash FROM added`);
-    await getDb(ctx.db).execute(
-      sql`INSERT INTO "AiUsage" (feature,provider,model,operation,"standardCost","durationMs") VALUES (${fieldAsk.feature},'fixture','synthetic','test',0.50,1)`,
-    );
-    const [batch] = await askRetryBatches(ctx.db, party.id);
-    if (!batch) throw new Error("Missing paid retry batch");
-    expect(batch.inputHashes).toHaveLength(3);
-    await publishOwedAskRetries(ctx.db, (await productionKernel()).registry);
-    const paidHolds = async () => {
-      const member = { ...session.actorContext, agentId: null };
-      const summary = needsYouPage.parse(
-        await call(
-          "machinery_read",
-          { action: "needs_you", summary: true, resultDetail: "full" },
-          member,
-        ),
-      );
-      expect(
-        summary.groups?.some(({ holdKind }) => holdKind === "paid_spend"),
-      ).toBe(false);
-      const [group] = summary.paidRetryGroups ?? [];
-      if (!group) return [];
-      return needsYouPage.parse(
-        await call(
-          "machinery_read",
-          {
-            action: "needs_you",
-            cluster: group.key,
-            pageSize: 50,
-            resultDetail: "full",
-          },
-          member,
-        ),
-      ).items;
-    };
-    expect(await paidHolds()).toMatchObject([batch.item]);
-    const cancelled = addedAsks.find(({ hash }) => hash === "synthetic-paid-a");
-    if (!cancelled) throw new Error("Missing Ask to cancel");
-    await cancelExternalAsk(ctx.db, cancelled.id);
-    const [remaining] = await askRetryBatches(ctx.db, party.id);
-    if (!remaining) throw new Error("Missing remaining paid retry batch");
-    expect(remaining.inputHashes).toEqual([
-      "synthetic-paid-b",
-      "synthetic-paid-c",
-    ]);
-    const { item } = remaining;
-    expect(await paidHolds()).toMatchObject([item]);
-    const { label: _label, ...answer } = item.actions[0]!;
-    await call(
-      "machinery",
-      {
-        action: "decide",
-        entity: item.entity,
-        id: item.shortcode,
-        decisions: [answer],
-        basis: {
-          input: item.firstGap,
-          since: item.since,
-          actions: item.actions,
-        },
-      },
-      { ...session.actorContext, agentId: null },
-    );
-    expect(await paidHolds()).toEqual([]);
     const assignment = z.object({ run: z.string() }).parse(
       await call("run", {
         action: "member_session_start",

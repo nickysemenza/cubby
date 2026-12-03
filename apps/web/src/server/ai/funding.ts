@@ -1,4 +1,3 @@
-import type { RunId } from "@cubby/schemas/identifiers";
 import type {
   AiBudgetStatus,
   AiFundingStatus,
@@ -7,35 +6,25 @@ import type {
   FundingRefusalSource,
 } from "@cubby/schemas/mail-import-settings";
 import { CUBBY_AI_GATEWAY_ID } from "@cubby/shared/ai/gateway-metadata";
-import { eq } from "drizzle-orm";
 
 import { getAiGatewayEgress } from "~/server/cf-env";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers/core";
-import { run } from "~/server/db/schema";
-import { readPaidGrant } from "~/server/domains/run/repo/paid-grant";
 
-import { budgetUsd, readAiBudget } from "./budget";
-import { aiBudgetWindow, fundingResumeAt } from "./budget-window";
+import { readAiBudget } from "./budget";
+import { fundingResumeAt } from "./budget-window";
 import type { CreditRefusal } from "./gateway-egress-contract";
 
 /*
- * What decides how background work is funded (ADR 0027): Run origin, recorded
- * credit refusals and the plan window. Loaded on use by `budget.ts`
- * admissions, so the request-path bundle carries only the budget reads.
+ * What decides whether work can be funded now (ADR 0027): recorded provider
+ * refusals and the plan's connection. Loaded on use by `budget.ts`
+ * admissions, so the request-path bundle carries only the spend reads.
  */
 
-export const AUTOMATIC_PAID_RETRY_LIMIT_CENTS = 100;
-
-/** The refusal a background plan call receives once the plan's window budget is spent. */
-export async function planBudgetRefusal(db: Database): Promise<string | null> {
-  const status = await readAiBudget(db);
-  const { plan } = status;
-  if (plan.spentUsd >= plan.limitUsd)
-    return `ChatGPT plan budget reached: ${budgetUsd(plan.spentUsd)} of $${plan.limitUsd} standard cost since ${status.windowStart}; it resumes at ${status.windowEnd}.`;
+/** The refusal a plan call receives while the plan Durable Object holds a quota refusal. */
+export async function planPauseRefusal(): Promise<string | null> {
   // A quota refusal holds the plan until its probe deadline. Sending every
   // background request anyway made half of a coordinator's usage rows instant
-  // plan failures (2026-11-11).
+  // plan failures.
   const availability = await readChatGptPlanAvailability();
   return availability.state === "paused"
     ? `ChatGPT plan paused${availability.until ? ` until ${availability.until}` : " until the next window"}: ${availability.reason ?? "usage limit reached"}`
@@ -96,24 +85,14 @@ const blocked = (
   until: string | null,
 ): FundingAvailability => ({ usable: false, blocker, until });
 
-/**
- * One verdict per source for background work: a recorded refusal or
- * connection problem outranks a spent window budget, which resets at the
- * window end.
- */
+/** One verdict per source: a recorded refusal or connection problem blocks it. */
 function availability(
-  use: { spentUsd: number; limitUsd?: number },
-  windowEnd: string,
   refused: {
     blocker: NonNullable<FundingAvailability["blocker"]>;
     until: string | null;
   } | null,
 ): FundingAvailability {
-  if (refused) return blocked(refused.blocker, refused.until);
-  // A provider credit has no window budget; only its refusal stops it.
-  return use.limitUsd !== undefined && use.spentUsd >= use.limitUsd
-    ? blocked("budget_spent", windowEnd)
-    : USABLE;
+  return refused ? blocked(refused.blocker, refused.until) : USABLE;
 }
 
 const PLAN_BLOCKER = {
@@ -175,150 +154,24 @@ export async function readAiFundingStatus(
     credit: {
       ...budget.credit,
       ...credit,
-      availability: availability(
-        budget.credit,
-        budget.windowEnd,
-        refusedBy(credit, "provider_refused"),
-      ),
+      availability: availability(refusedBy(credit, "provider_refused")),
     },
     openaiCredit: {
       ...budget.openaiCredit,
       ...openaiCredit,
-      availability: availability(
-        budget.openaiCredit,
-        budget.windowEnd,
-        refusedBy(openaiCredit, "provider_refused"),
-      ),
+      availability: availability(refusedBy(openaiCredit, "provider_refused")),
     },
     plan: {
       ...budget.plan,
       ...plan,
       availability: availability(
-        budget.plan,
-        budget.windowEnd,
         planBlocker ? { blocker: planBlocker, until: plan.until } : null,
       ),
     },
     paid: {
       ...budget.paid,
       ...paid,
-      availability: availability(
-        budget.paid,
-        budget.windowEnd,
-        refusedBy(paid, "gateway_balance_empty"),
-      ),
+      availability: availability(refusedBy(paid, "gateway_balance_empty")),
     },
   };
-}
-
-/**
- * Why a background Run's escalation cannot be funded for free now, else null.
- * Every tier walks the same sources, so it depends only on them: both credits
- * are refused and the plan's window budget is spent, and the escalated Email
- * would only reach paid funding. Interactive Runs escalate through the ladder.
- */
-export async function escalationFundingRefusal(
-  db: Database,
-  runId: RunId,
-): Promise<string | null> {
-  if (!(await isBackgroundRun(db, runId))) return null;
-  const claude = await egress()?.creditRefusal();
-  if (!claude) return null;
-  const openai = await egress()?.creditRefusal(undefined, "openai");
-  if (!openai) return null;
-  const plan = await planBudgetRefusal(db);
-  return (
-    plan &&
-    `Claude credit refused until ${new Date(claude.until).toISOString()}; OpenAI credit refused until ${new Date(openai.until).toISOString()}; ${plan}`
-  );
-}
-
-/**
- * Whether this call stops at its window budget. It fails closed: a call with no Run
- * is automatic unless it says a member is waiting, so a caller that forgets the
- * signal can never spend past the budget.
- */
-export const isAutomaticAiCall = async (
-  db: Database,
-  call: { runId?: RunId; interactive?: boolean },
-) => (call.runId ? isBackgroundRun(db, call.runId) : !call.interactive);
-
-const BACKGROUND_TRIGGERS: readonly string[] = [
-  "scheduled",
-  "discovery",
-  "backfill",
-];
-const MAX_LINEAGE = 50;
-
-/**
- * Automatic feature Runs retain purpose background even with the default
- * ephemeral trigger. Other background roots are scheduled, discovered or
- * backfilled. Retries inherit their root's origin, as
- * `selectedCoordinatorExecution` does for member-selected Email Runs.
- */
-export async function isBackgroundRun(
-  db: Database,
-  runId: RunId,
-): Promise<boolean> {
-  const known = backgroundRuns.get(runId);
-  if (known) return (await known) ?? false;
-  const lookup = readBackgroundRun(db, runId);
-  if (backgroundRuns.size >= 1000) backgroundRuns.clear();
-  // Publish before awaiting so a page's simultaneous calls share the cold read.
-  // Only immutable origin is retained; budgets and grants still read fresh.
-  backgroundRuns.set(runId, lookup);
-  try {
-    const background = await lookup;
-    if (background === null && backgroundRuns.get(runId) === lookup)
-      backgroundRuns.delete(runId);
-    return background ?? false;
-  } catch (error) {
-    if (backgroundRuns.get(runId) === lookup) backgroundRuns.delete(runId);
-    throw error;
-  }
-}
-
-/**
- * Every frontier admission asks this, and each read competes for a pooled
- * connection (pool-slot timeouts failed Runs on 2026-10-19), so an isolate
- * remembers it.
- */
-const backgroundRuns = new Map<RunId, Promise<boolean | null>>();
-
-async function readBackgroundRun(
-  db: Database,
-  runId: RunId,
-): Promise<boolean | null> {
-  let current = runId;
-  const visited = new Set<RunId>();
-  for (let depth = 0; depth < MAX_LINEAGE; depth++) {
-    visited.add(current);
-    const [row] = await getDb(db)
-      .select({
-        purpose: run.purpose,
-        trigger: run.trigger,
-        predecessorRunId: run.predecessorRunId,
-      })
-      .from(run)
-      .where(eq(run.id, current))
-      .limit(1);
-    if (!row) return null;
-    if (!row.predecessorRunId || visited.has(row.predecessorRunId))
-      return (
-        row.purpose === "background" ||
-        BACKGROUND_TRIGGERS.includes(row.trigger)
-      );
-    current = row.predecessorRunId;
-  }
-  return null;
-}
-
-/** A grant allows paid fallback; its confirmed excess lapses with its window. */
-export async function readPaidAllowance(db: Database, runId: RunId) {
-  const grant = await readPaidGrant(db, runId);
-  if (!grant) return null;
-  return aiBudgetWindow(grant.createdAt).start.getTime() ===
-    aiBudgetWindow().start.getTime()
-    ? (grant.paidOverBudgetUsd ?? 0)
-    : 0;
 }

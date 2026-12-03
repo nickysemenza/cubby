@@ -40,13 +40,6 @@ import { expect, test } from "./support/e2e-test";
 // and the writer run in the Worker.
 test.use({ workerdProfile: "purchase-agent" });
 
-test.beforeEach(async ({ page }) => {
-  // The scripted model describes a member-requested mail import. Automatic
-  // cohorts can become eligible as that import creates records.
-  const stopped = await operationCall(page.request, "ai.stopAutomaticWork", {});
-  expect(stopped.ok(), await stopped.text()).toBe(true);
-});
-
 type Seed = Awaited<ReturnType<typeof seedUnimportedOrderMail>>;
 
 type Source = { mailboxId: string; messageId: string; orderId: string };

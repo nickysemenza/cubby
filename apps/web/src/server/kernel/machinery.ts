@@ -61,7 +61,7 @@ import { recordSubject } from "./keys";
 import { memberActionScopes } from "./projection";
 import { idColumn, KernelContractError } from "./reads";
 import { bindingWrites, type KernelRegistry } from "./registry";
-import { noCostAskRoute, ASK, RECORD_WAITER } from "./vocab";
+import { ASK, RECORD_WAITER } from "./vocab";
 import { loadRunPasses } from "./work";
 
 type Q = Pick<RepositoryQueryClient, "execute" | "select">;
@@ -287,7 +287,6 @@ export async function machinery(
             sentAt: string | null;
             answeredAt: string | null;
             feature: string;
-            includedRoute: string | null;
             state: string;
             attempts: number;
             maxAttempts: number;
@@ -306,7 +305,6 @@ export async function machinery(
             FROM "Ask" WHERE state = ${ASK.queued} AND "cancelledAt" IS NULL AND attempts < "maxAttempts"
           )
           SELECT s.kind, s.key, a.id::text AS "askId", a."inputHash", a.feature, a.state,
-            a."includedRoute",
             a.attempts, a."maxAttempts", (a."claimToken" IS NOT NULL AND a."claimDeadline" > now()) AS live,
             a."cancelledAt" IS NOT NULL AS cancelled, a.hosted,
             ${isoText(sql`a."availableAt"`)} AS "availableAt", ${isoText(sql`a."createdAt"`)} AS "createdAt",
@@ -531,7 +529,6 @@ export async function machinery(
           row,
           registry.asks.get(row.feature)?.label ?? row.feature,
           row.createdAt,
-          noCostAskRoute(row.includedRoute) !== null,
         );
         if (gap)
           settled.set(row.inputHash, {
@@ -551,7 +548,6 @@ export async function machinery(
               ask,
               registry.asks.get(ask.feature)?.label ?? gap.input,
               ask.sentAt ?? ask.createdAt,
-              noCostAskRoute(ask.includedRoute) !== null,
             )) ??
           gap
         );
@@ -566,12 +562,7 @@ export async function machinery(
           return [
             {
               scope: recordWaiter,
-              gap: askBlockedGap(
-                row,
-                label,
-                row.sentAt ?? row.createdAt,
-                noCostAskRoute(row.includedRoute) !== null,
-              ) ?? {
+              gap: askBlockedGap(row, label, row.sentAt ?? row.createdAt) ?? {
                 kind: "answer" as const,
                 input: label,
                 actor: "cubby" as const,

@@ -17,23 +17,10 @@ import {
 import type { GatewayProvider } from "@cubby/shared/ai/models";
 
 import { env } from "~/env";
-import { nextMailCheck } from "~/lib/household-date";
 import { chatGptInference } from "~/server/ai/chatgpt/client";
 import { getTestAiGateway, getAiGatewayEgress } from "~/server/cf-env";
-import {
-  producerPaidAdmission,
-  producerRequiresIncludedFunding,
-  refusedBeforeSending,
-} from "~/server/kernel/produce-ledger";
-import {
-  AskRetryPriceRequired,
-  WorkDeferredError,
-} from "~/server/kernel/work-errors";
+import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
 
-import {
-  checkAgentPaidSend,
-  hasAgentSpendContext,
-} from "./agent-spend-context";
 import {
   coordinatedGatewayRequest,
   failedGatewaySend,
@@ -190,36 +177,6 @@ export function gatewayFetch(
     requestTimeoutMs: opts.requestTimeoutMs,
     collectPayload: opts.collectPayload,
   };
-  const admittedRequests = new WeakSet<object>();
-  const admitProducerSpend = async (
-    request: Parameters<typeof checkAgentPaidSend>[0],
-  ) => {
-    if (!producerRequiresIncludedFunding()) return false;
-    if (admittedRequests.has(request)) return true;
-    const admit = producerPaidAdmission();
-    const decision =
-      provider === "workers-ai" &&
-      (request.endpoint === "run/typesafe/jev" ||
-        request.endpoint === "run/@cf/cloudflare/clef");
-    if (!admit && decision)
-      throw refusedBeforeSending(
-        new AskRetryPriceRequired(
-          "This decision model needs a priced approval.",
-        ),
-      );
-    if (!admit && provider === "workers-ai") return false;
-    if (!admit)
-      throw refusedBeforeSending(
-        new WorkDeferredError(
-          "The cohort's question waits for an included provider route.",
-          nextMailCheck(),
-          "provider_capacity",
-        ),
-      );
-    await admit(request);
-    admittedRequests.add(request);
-    return true;
-  };
   return gatewayFetchThrough({
     provider,
     funding: opts.funding,
@@ -244,23 +201,13 @@ export function gatewayFetch(
       ),
     subscriptionRequired: opts.subscriptionRequired,
     subscriptionFallback: opts.subscriptionFallback,
-    flex: hasAgentSpendContext() ? false : opts.flex,
-    beforeHostedSearchRequest:
-      producerRequiresIncludedFunding() || hasAgentSpendContext()
-        ? (request) =>
-            admission(async () => {
-              if (!(await admitProducerSpend(request)))
-                await checkAgentPaidSend(request);
-            })
-        : undefined,
+    flex: opts.flex,
     beforePaidRequest: (request) =>
       admission(async () => {
         await (
           await import("~/server/workflows/runs/execution")
         ).assertWorkflowCurrent();
         await opts.beforePaidRequest?.(request);
-        if (!(await admitProducerSpend(request)))
-          await checkAgentPaidSend(request);
       }),
     beforePlanRequest: (request) =>
       admission(async () => {

@@ -1,6 +1,6 @@
 // Guard the per-Email question budget: one answer per ladder model, kept across
 // re-claims of the same Email and across a recovered call, refused for
-// non-reasoning blockers and unfunded escalation, and a conversation an
+// non-reasoning blockers, and a conversation an
 // earlier coordinator switched to its escalation model returns to the primary.
 // Web research shares the per-Email shape: two calls, cited answers only.
 import type { SupportedChatModel } from "@cubby/shared/ai/models";
@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 import { coordinatorEscalation } from "./escalation";
 import { coordinatorWebResearch } from "./web-research";
 
-function harness(unavailable?: () => Promise<string | null>) {
+function harness() {
   const state = new Map<string, string>();
   const asked: SupportedChatModel[] = [];
   const escalation = coordinatorEscalation({
@@ -26,7 +26,6 @@ function harness(unavailable?: () => Promise<string | null>) {
       asked.push(model);
       return { text: `answer from ${model}` };
     },
-    unavailable,
   });
   const claim = (messageId: string) => {
     const result: ToolExecutionResult = {
@@ -89,23 +88,16 @@ describe("coordinator escalation", () => {
     expect(asked).toEqual(["gpt-6.1-terra", "gpt-6.1-sol", "gpt-6.1-terra"]);
   });
 
-  it("refuses non-reasoning blockers and unfunded escalation without asking", async () => {
-    const funded = harness();
-    await funded.claim("synthetic-1");
+  it("refuses non-reasoning blockers without asking", async () => {
+    const { escalation, asked, claim } = harness();
+    await claim("synthetic-1");
     expect(
-      await funded.escalation.escalate(
+      await escalation.escalate(
         { ...question, category: "missing_evidence" },
         "call-1",
       ),
     ).toMatchObject({ answered: false });
-    const unfunded = harness(async () => "No free source can fund it");
-    await unfunded.claim("synthetic-1");
-    expect(await unfunded.escalation.escalate(question, "call-1")).toEqual({
-      answered: false,
-      model: "gpt-6.1-terra",
-      unavailable: "No free source can fund it",
-    });
-    expect([...funded.asked, ...unfunded.asked]).toEqual([]);
+    expect(asked).toEqual([]);
   });
 });
 
@@ -134,7 +126,6 @@ describe("Mail import web research", () => {
         },
       },
       ask: async () => ({ text: replies[asked++] ?? "unexpected" }),
-      unavailable: async () => null,
     });
     web.afterTool(
       { id: "claim-1", name: "claim_next_import_work" },

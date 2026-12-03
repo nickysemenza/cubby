@@ -195,9 +195,10 @@ and its next page is due at once.
 
 A sent Ask with an uncertain outcome can replay within its attempt limit
 only when the saved route and the actual retry transport both guarantee zero
-marginal cost. Prepaid credit is metered. Priced retries use household funding
-and ask for any required approval.
-Missing price or funding is a named Evidence wait. A paused classification
+marginal cost. Prepaid credit is metered. Another uncertain send becomes
+`unknown`; the runner retries a stuck Ask without a pinned route once, then
+leaves it an answer gap with its own retry and give-up actions.
+Missing funding is a named funding wait. A paused classification
 waits. A terminal failure leaves the Email unclassified or the field error visible.
 A late Answer settles the original question once and wakes its consumers.
 Terminal recovery runs independently of model admission at the later of claim
@@ -258,12 +259,11 @@ ring. A verified retained JPEG permits cloud analysis
 of an AVIF image. Without one the affected cloud steps end with
 `format_unsupported`.
 
-An automatic AI stop parks automatic claims until resume. A cancelled
-requester stops its work. A budget stop prevents paid dispatch. Funding
-and capacity waits spend no attempts. Included sends can be retried on
-lease loss. Four failed cloud attempts end the job with a reason.
-Retrying included work belongs to Agent work. Paid approval is a priced
-Member decision.
+A cancelled requester stops its work. Cloud description takes the first
+usable funding source, paid included. Funding and capacity waits spend no
+attempts. Included sends can be retried on lease loss. Four failed cloud
+attempts end the job with a reason. Retrying included work belongs to Agent
+work.
 
 ## Wakes and progress
 
@@ -294,11 +294,9 @@ for up to four retries. Four failed recovery replays leave the work for daylight
 Ask expiry and cache recovery stop taking new rows when the slice expires.
 Rows whose cache checks started can finish settling. An ordinary delivery
 still offers one Pass page if recovery used the slice before its first claim
-round. Paid Ask retry admission and quote publication run after the first
-claim round.
-The outer runner owns this check for nested drains and shares each feature's
-price across admission and publication in that invocation. The quote uses the
-latest 25 positive usage samples for that feature. A failed check records its
+round. Automatic Ask retry admission and retry-gap publication run after the
+first claim round.
+The outer runner owns this check for nested drains. A failed check records its
 cause and offers a delayed wake while ordinary claims continue.
 
 Starting or retrying a Run with attempts left preserves its active transient
@@ -338,7 +336,7 @@ current live source account or member party. Source-free member Runs follow
 their actor. Source-free system Runs remain private. Mixed Ask requesters
 select an authorized Run and scope. Queued Asks use the kernel's scheduling
 class across all live requesters. Sent Asks await immediate settlement or claim
-recovery. Ask settlement stores the owed retry, and the runner publishes the member’s priced hold or the evidence it needs. No-cost retries keep their pinned route. The statement-history Pass and bank reconciler publish failure and stale acceptance gaps. Routine scope and retry
+recovery. Ask settlement stores the owed retry, and the runner publishes the stuck Ask as an answer gap with retry and give-up actions. No-cost retries keep their pinned route. The statement-history Pass and bank reconciler publish failure and stale acceptance gaps. Routine scope and retry
 eligibility includes admission and the stored retry deadline. A prepared file import awaiting its
 original commit appears as Agent work with the reason “Prepared, waiting to
 commit” when the preparation resolves its Product identities. Preparations with unresolved identities name that missing evidence. The read creates no work. The page
@@ -367,8 +365,7 @@ separate store. [Email owns its Purchase links](guide/entity-connections.md#emai
 Needs you contains only duplicates, settlement conflicts and identity
 ambiguity, each with an offered answer. Agent work requires an executable action
 and an accessible source. Evidence waits name a producer or prerequisite. Optional
-fields without either create no Work. [Priced approvals](adr/0031-member-sessions-answer-record-gaps.md#authority)
-have their own surface. See [Work](guide/work-queue.md) for reads and links.
+fields without either create no Work. See [Work](guide/work-queue.md) for reads and links.
 
 ## Background result alerts
 

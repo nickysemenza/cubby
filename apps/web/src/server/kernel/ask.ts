@@ -20,14 +20,12 @@ import {
   MACHINERY_RESPONSE_BYTES,
 } from "@cubby/schemas/kernel/machinery";
 import type { DecisionActorKind } from "@cubby/schemas/kernel/stage";
-import type { GatewayFetchRequest } from "@cubby/shared/ai/gateway-request";
 import { createLogger } from "@cubby/worker-tracing";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import { mapConcurrently } from "~/lib/concurrency-limiter";
 import type { UnparsedError } from "~/lib/error-utils";
-import { pricedCohort } from "~/server/ai/policy/priced-cohort";
 import { askResponseClaims } from "~/server/ai/response-cache";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -50,7 +48,6 @@ import {
   askFeatureIn,
   finalAskRetry,
   askStuckSql,
-  cohortAskFunding,
   askRunCanProduce,
   askRunFinished,
   askRunOwnerMode,
@@ -70,19 +67,13 @@ import {
 } from "~/server/kernel/pass-timing";
 import { isoText } from "~/server/kernel/sql-time";
 import {
-  AskRetryPriceRequired,
   WorkDeferredError,
   WorkEvidenceObsoleteError,
   WorkRetryableError,
 } from "~/server/kernel/work-errors";
 import { call, leased, runEffect } from "~/server/lib/effect-runtime";
 
-import {
-  ASK_OUTCOME_FIELD,
-  cohortRetryCeiling,
-  unknownAskRetry,
-  type AskOutcome,
-} from "./ask-gap";
+import { ASK_OUTCOME_FIELD, type AskOutcome } from "./ask-gap";
 import {
   requestAskRetryPublication,
   publishUnknownAsks,
@@ -492,40 +483,19 @@ export async function retireObsoleteAsks(
 }
 
 /**
- * Settle the Ask inside the Decision transaction. A retry of an unknown call
- * needs a pinned included route or the member's approval of the priced batch.
- * Waiting scopes and passes wake after settlement.
+ * Settle the Ask inside the Decision transaction. A system retry leaves an
+ * Ask whose Run finished alone. Waiting scopes and passes wake after
+ * settlement.
  */
 export async function settleAskOutcome(
   tx: Database,
   registry: KernelRegistry,
-  input: string | readonly string[],
+  inputHash: string,
   outcome: AskOutcome,
   actor: DecisionActorKind,
-  paidBatchAuthorized: boolean | "automatic" = false,
 ): Promise<void> {
-  const inputHashes = typeof input === "string" ? [input] : input;
-  if (!inputHashes.length) return;
-  if (typeof input !== "string" && !paidBatchAuthorized)
-    throw new KernelContractError("A retry batch requires a confirmed quote.");
-  const retry =
-    outcome === "retry" && !paidBatchAuthorized && typeof input === "string"
-      ? await unknownAskRetry(tx, input)
-      : null;
-  if (retry === "priced_batch")
-    throw new KernelContractError(
-      "Answer the priced retry batch in Work Overview.",
-    );
-  if (
-    outcome === "retry" &&
-    paidBatchAuthorized &&
-    (paidBatchAuthorized === "automatic"
-      ? actor !== "system"
-      : actor !== "member")
-  )
-    throw new KernelContractError("A member must authorize the retry charge.");
+  const inputHashes = [inputHash];
   const recovery = askRecoveryPolicies(registry.asks.values());
-  const canRetryUnknown = Boolean(paidBatchAuthorized) || retry === "included";
   const q = repositoryQueries(tx);
   const updated = await q.execute<{ id: string }>(
     outcome === "retry"
@@ -535,17 +505,16 @@ export async function settleAskOutcome(
           FOR UPDATE
         ), retried AS (
           UPDATE "Ask" a SET state = ${ASK.queued}, attempts = 0, "cancelledAt" = NULL, "sentAt" = NULL,
-            "includedRoute" = CASE WHEN ${!paidBatchAuthorized} THEN a."includedRoute" END,
             "lastError" = CASE WHEN NOT ${settledWithoutAnswerSql(sql`a`)} THEN a."lastError" END,
             "claimToken" = NULL, "claimDeadline" = NULL, "waitCause" = NULL, "availableAt" = now(),
             executor = CASE WHEN a.feature <> ALL(${textArrayParam(runnerAskKinds(registry).map((kind) => kind.feature))}) THEN a.executor END
           FROM previous p WHERE a.id = p.id
             AND (a.feature <> ${PURCHASE_AGENT_TURN_FEATURE} OR (p."cancelledAt" IS NULL AND NOT ${hostedTurnRetiringSql(sql`a.id`)}))
-            AND ((state = ${ASK.unknown} AND (p."cancelledAt" IS NULL OR ${retry === "included"}) AND ${canRetryUnknown}) OR (state = ${ASK.queued}
+            AND (state = ${ASK.unknown} OR (state = ${ASK.queued}
               AND (p."cancelledAt" IS NOT NULL OR attempts >= "maxAttempts" OR ${settledWithoutAnswerSql(sql`a`)})))
             AND NOT coalesce("claimDeadline" > now(), false)
             AND (NOT (${askFeatureIn(sql`a`, recovery.runOwned)}) OR (NOT ${askRunPaused(sql`a`, askRunOwnerMode(sql`a`, recovery))}
-              AND (${paidBatchAuthorized !== "automatic"} OR NOT ${askRunFinished(sql`a`)})))
+              AND (${actor !== "system"} OR NOT ${askRunFinished(sql`a`)})))
           RETURNING a.id, p."cancelledAt"
         ), restored AS (
           UPDATE "AskScope" s SET "cancelledAt" = NULL
@@ -805,7 +774,7 @@ const retryRouteAfterRefusal = sql`CASE WHEN "includedRoute" IS NOT NULL AND
  * whether another rung retries. Anything else, including a malformed
  * response, a timeout or a provider error that may have been billed, cannot
  * prove that the provider did no paid work. A pinned included send retries
- * within budget. An unpinned send becomes `unknown`.
+ * within its attempts. An unpinned send becomes `unknown`.
  */
 async function settleSent(
   db: Database,
@@ -823,20 +792,6 @@ async function settleSent(
     const q = repositoryQueries(tx);
     if (stale || final || (!unsent && !rejected))
       await enterHouseholdGate(tx, hosted ? "background" : "member");
-    if (unsent instanceof AskRetryPriceRequired) {
-      const { rows } = await q.execute<{ id: string }>(sql`
-        UPDATE "Ask" SET state=${ASK.queued}, "sentAt"=NULL, "includedRoute"=NULL,
-          "claimToken"=NULL, "claimDeadline"=NULL, "waitCause"=NULL,
-          attempts="maxAttempts", "lastError"=${rawError(unsent)}
-        WHERE id=${ask.id}::uuid AND "claimToken"=${ask.token}::uuid
-          AND "claimDeadline">clock_timestamp() AND "cancelledAt" IS NULL
-        RETURNING id`);
-      if (rows.length) {
-        await requestAskRetryPublication(tx, registry);
-        await wakeAfterCommit(tx);
-      }
-      return;
-    }
     if (unsent || rejected) {
       const requeued = await q.execute<{ id: string }>(sql`
         UPDATE "Ask" SET state = ${ASK.queued}, "sentAt" = NULL, "includedRoute" = ${retryRouteAfterRefusal}
@@ -946,34 +901,6 @@ async function executeClaimed(
   return results;
 }
 
-function cohortRetryAdmission(
-  db: Database,
-  ask: ClaimedEntry["ask"],
-  maximumMicros: number,
-) {
-  return async (request: GatewayFetchRequest) => {
-    const ledger = await import("~/server/ai/priced-cohort");
-    const reservation = await ledger.consumeCohortRetry(db, ask, maximumMicros);
-    request.linkPaidUsage = async (logId) => {
-      try {
-        await ledger.linkPricedResponse(
-          db,
-          reservation.basis,
-          reservation.runId,
-          logId,
-        );
-      } catch (error) {
-        log.error(
-          "Could not link paid retry usage; retained the reserved share",
-          {
-            error: rawError(error),
-          },
-        );
-      }
-    };
-  };
-}
-
 async function executeClaimedCalls(
   db: Database,
   registry: KernelRegistry,
@@ -990,8 +917,6 @@ async function executeClaimedCalls(
     index: number;
     cacheToken: string;
     route: IncludedAskRoute | null;
-    includedOnly: boolean;
-    paidAdmission?: (request: GatewayFetchRequest) => Promise<void>;
   }[] = [];
   const requesters = new Map<string, string | null>();
   const fundingRuns = new Map<string, string | null>();
@@ -1002,21 +927,13 @@ async function executeClaimedCalls(
         throw new Error(`Ask ${entry.kind.feature} declares no producer`);
       const {
         rows: [owner],
-      } = await q.execute<{
-        runId: string | null;
-        includedOnly: boolean;
-        pricedRetry: boolean;
-      }>(sql`
+      } = await q.execute<{ runId: string | null }>(sql`
         SELECT coalesce(${runId}::uuid, (
           SELECT s."runId" FROM "AskScope" s JOIN "Run" r ON r.id=s."runId"
           WHERE s."askId"=${entry.ask.id}::uuid AND s."cancelledAt" IS NULL
             AND ${askRunCanProduce("r", sql`${entry.kind.runOwner ?? "running"}`)}
           ORDER BY (r.status=${"running"}) DESC, s."createdAt", s."runId" LIMIT 1
-        )) AS "runId", ${cohortAskFunding(sql`${entry.ask.id}::uuid`, sql`${runId}::uuid`)} AS "includedOnly", EXISTS (
-          SELECT FROM "Decision" d
-          WHERE d.subject=${"ask:" + entry.ask.inputHash} AND d.channel=${"assignment"}
-            AND d.slot='pricedRetrySend' AND d."actorKind"=${"system"}
-        ) AS "pricedRetry"`);
+        )) AS "runId"`);
       const requester = owner?.runId ?? null;
       requesters.set(entry.ask.id, requester);
       const fundingRun =
@@ -1035,30 +952,13 @@ async function executeClaimedCalls(
         };
         continue;
       }
-      await entry.kind.admit?.(db, {
-        runId: fundingRun,
-        askId: entry.ask.id,
-        background: background || (requester !== null && fundingRun === null),
-      });
-      const route =
-        owner?.includedOnly && entry.kind.retryMaximumUsd
-          ? null
-          : entry.kind.admitRoute
-            ? await entry.kind.admitRoute(db, entry.input, {
-                runId: fundingRun,
-                inputHash: entry.ask.inputHash,
-              })
-            : includedRouteOf(entry);
-      const retryPrice =
-        owner?.includedOnly && owner.pricedRetry
-          ? pricedCohort(
-              await cohortRetryCeiling(registry, {
-                ...entry,
-                feature: entry.kind.feature,
-                inputHash: entry.ask.inputHash,
-              }),
-            )
-          : null;
+      await entry.kind.admit?.(db, { runId: fundingRun, askId: entry.ask.id });
+      const route = entry.kind.admitRoute
+        ? await entry.kind.admitRoute(db, entry.input, {
+            runId: fundingRun,
+            inputHash: entry.ask.inputHash,
+          })
+        : includedRouteOf(entry);
       const claim = await askResponseClaims.claim(entry.ask.inputHash);
       if (claim.kind === "hit") {
         const output = await (async () => {
@@ -1100,16 +1000,7 @@ async function executeClaimedCalls(
           "Another request holds this answer's call; no duplicate call was placed.",
           entry.kind.hosted ? Date.now() + CLAIM_LEASE_MS : 0,
         );
-      ready.push({
-        index,
-        cacheToken: claim.token,
-        route,
-        includedOnly: owner?.includedOnly === true,
-        paidAdmission:
-          retryPrice && retryPrice.kind !== "unknown"
-            ? cohortRetryAdmission(db, entry.ask, retryPrice.micros)
-            : undefined,
-      });
+      ready.push({ index, cacheToken: claim.token, route });
     } catch (error) {
       if (entry.kind.runOwner) {
         const { rows } = await q.execute<{ waiting: boolean }>(sql`
@@ -1160,7 +1051,7 @@ async function executeClaimedCalls(
   const sent = new Set(marked.rows.map((row) => row.id));
   await Promise.all(
     ready.map(async (sending) => {
-      const { index, cacheToken, route, includedOnly, paidAdmission } = sending;
+      const { index, cacheToken, route } = sending;
       const entry = entries[index]!;
       const { ask, kind } = entry;
       if (!sent.has(ask.id)) {
@@ -1173,15 +1064,15 @@ async function executeClaimedCalls(
           return;
         }
         // A declaration can change while an included replay is in backoff.
-        // Return its original uncertain send to pricing before any transport.
-        const repriced = await repriceUnavailableRoute(
+        // Its original uncertain send becomes unknown before any transport.
+        const unavailable = await settleUnavailableRoute(
           db,
           ask,
           noCostAskRoute(route),
           registry,
         );
-        if (repriced) {
-          results[index] = { status: "failed", error: repriced };
+        if (unavailable) {
+          results[index] = { status: "failed", error: unavailable };
           return;
         }
         results[index] = {
@@ -1193,22 +1084,19 @@ async function executeClaimedCalls(
       const lapsed = new AbortController();
       /** Send the request and publish its answer; returns a failed request. */
       const send = async () => {
-        const outcome = await runProduce(
-          () =>
-            kind.produce!(entry.input, {
-              db,
-              signal: lapsed.signal,
-              ask: {
-                id: ask.id,
-                inputHash: ask.inputHash,
-                promptVersion: kind.promptVersion,
-              },
-              runId: fundingRuns.get(ask.id) ?? null,
-              attributedRunId: requesters.get(ask.id) ?? null,
-              includedRoute: route,
-            }),
-          includedOnly,
-          paidAdmission,
+        const outcome = await runProduce(() =>
+          kind.produce!(entry.input, {
+            db,
+            signal: lapsed.signal,
+            ask: {
+              id: ask.id,
+              inputHash: ask.inputHash,
+              promptVersion: kind.promptVersion,
+            },
+            runId: fundingRuns.get(ask.id) ?? null,
+            attributedRunId: requesters.get(ask.id) ?? null,
+            includedRoute: route,
+          }),
         );
         let produced: Produced<unknown>;
         try {
@@ -1751,15 +1639,6 @@ async function recoverTerminalAsks(
           if (await wakeWaitingPasses(out, retained)) await wakeAfterCommit(tx);
           for (const id of retained) eligible.delete(id);
         }
-        for (const kind of registry.asks.values()) {
-          if (!kind.closeTerminalOffers) continue;
-          const ids = ready
-            .filter(
-              ({ row }) => eligible.has(row.id) && row.feature === kind.feature,
-            )
-            .map(({ row }) => row.id);
-          if (ids.length) await kind.closeTerminalOffers(tx, ids);
-        }
         if (waiting.length) {
           const { rows } = await out.execute<{ wakeMs: string }>(sql`
           UPDATE "Ask" SET "waitCause" = ${"in_flight"},
@@ -1768,7 +1647,6 @@ async function recoverTerminalAsks(
                 THEN least(1800, greatest(15, 2 * extract(epoch FROM "availableAt" - "updatedAt")))
               ELSE 15 END)
           WHERE id IN (SELECT value::uuid FROM jsonb_array_elements_text(${JSON.stringify(waiting.filter(({ row }) => eligible.has(row.id)).map(({ row }) => row.id))}::jsonb))
-            AND "waitCause" IS DISTINCT FROM ${kernelWaitCause.enum.stopped}
           RETURNING extract(epoch FROM "availableAt" AT TIME ZONE 'UTC') * 1000 AS "wakeMs"`);
           cacheWake = Math.min(
             cacheWake,
@@ -1895,8 +1773,8 @@ async function recoverTerminalAsks(
 }
 
 /** A returned ambiguous result and an expired transport claim spend the same
- * attempt. Its recorded route fences the next send until a priced decision
- * explicitly releases it. The winning transition records each admitted retry. */
+ * attempt. Its recorded route pins the next send to that route. The winning
+ * transition records each admitted retry. */
 async function settleUncertainSends(
   tx: Database,
   registry: KernelRegistry,
@@ -1980,7 +1858,7 @@ async function settleUncertainSends(
  * Claim expiry for asks: a `sent` ask whose claim lapsed becomes `answered`
  * when its Answer committed, retries a pinned included route, or becomes
  * `unknown`. Its waiting scopes rerun. The existing expiry scan also tells
- * the runner whether it should attempt to price a retry batch.
+ * the runner whether a stuck Ask may need its automatic retry.
  */
 export async function expireAsks(
   db: Database,
@@ -2202,8 +2080,8 @@ export async function activateExternalAsk(
   return result.rows.length > 0;
 }
 
-/** The replacement claim has not sent anything. Retire it before pricing the original send. */
-async function repriceUnavailableRoute(
+/** The replacement claim has not sent anything. Retire it and settle the original send as unknown. */
+async function settleUnavailableRoute(
   db: Database,
   claim: { id: string; token: string },
   route: IncludedAskRoute | null,
@@ -2257,7 +2135,7 @@ export async function markExternalAskSent(
     RETURNING id`);
   if (!result.rows.length) {
     throw (
-      (await repriceUnavailableRoute(db, claim, includedRoute)) ??
+      (await settleUnavailableRoute(db, claim, includedRoute)) ??
       new ClaimLapsedError()
     );
   }

@@ -1,6 +1,5 @@
 import { CHATGPT_USAGE_URL } from "@cubby/schemas/chatgpt";
 import type {
-  AiBudgetSettings,
   AiFundingStatus,
   FundingAvailability,
   FundingRefusalSource,
@@ -21,19 +20,8 @@ import { formatCurrency } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-table/static-table";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { QuerySection } from "~/ui/feedback/query-section";
-import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "~/ui/primitives/alert-dialog";
 import { Button } from "~/ui/primitives/button";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import {
@@ -57,10 +45,6 @@ const waitingText = ({ runs, work }: AiFundingStatus["waiting"]) =>
 const when = (iso: string) => formatInstant(iso, "monthDayTime");
 
 type SourceId = "credit" | "openaiCredit" | "plan" | "paid";
-/** The sources with a member-set window budget; credits have none (ADR 0027). */
-type BudgetedId = "plan" | "paid";
-const isBudgeted = (id: SourceId): id is BudgetedId =>
-  id === "plan" || id === "paid";
 type Blocker = NonNullable<FundingAvailability["blocker"]>;
 
 const SOURCES = [
@@ -91,11 +75,6 @@ function fundingVerdict(budget: AiFundingStatus, id: SourceId): Verdict {
   switch (blocker) {
     case null:
       return { tone: "positive", label: "Usable" };
-    case "budget_spent":
-      return {
-        tone: "warning",
-        label: `Budget spent · resets ${clock(until ?? budget.windowEnd)}`,
-      };
     case "provider_refused":
       return {
         tone: "destructive",
@@ -140,10 +119,7 @@ export function AiFundingLine({ budget }: { budget: AiFundingStatus }) {
     <p className="text-xs text-muted-foreground tabular-nums">
       {SOURCES.map(({ id, source }) => (
         <Fragment key={id}>
-          {source} {formatCurrency(budget[id].spentUsd)}
-          {isBudgeted(id)
-            ? ` of ${formatCurrency(budget[id].limitUsd)}`
-            : ""},{" "}
+          {source} {formatCurrency(budget[id].spentUsd)},{" "}
           {fundingVerdict(budget, id).label} ·{" "}
         </Fragment>
       ))}
@@ -158,7 +134,7 @@ export function AiFundingLine({ budget }: { budget: AiFundingStatus }) {
  * Background work spends credit and records refusals without touching this
  * query, so refresh when the member opens or returns to Settings.
  */
-export const aiFundingStatusQuery = () => ({
+const aiFundingStatusQuery = () => ({
   ...aiFunding.status.queryOptions({}),
   refetchOnMount: true,
   refetchOnWindowFocus: true,
@@ -166,18 +142,17 @@ export const aiFundingStatusQuery = () => ({
 
 /**
  * Household-wide frontier AI funding (ADR 0027): one row per source with its
- * window budget, whether background work can use it now, the raw refusal
- * behind a disclosure and the row's own recovery action.
+ * window spend, whether work can use it now, the raw refusal behind a
+ * disclosure and the row's own recovery action.
  */
 export function AiFundingSettings() {
   return (
     <div className="space-y-3">
       <Description size="xs">
         Every feature’s frontier AI calls use OpenAI credit first, then Claude
-        credit, then the ChatGPT plan, then paid models. Credits run until the
-        provider refuses. Background work stops drawing the plan at its window
-        budget (its quota is shared with your own use), then pays within the
-        paid budget.
+        credit, then the ChatGPT plan, then paid models. Cubby moves to the next
+        source only when one refuses, and work waits only while every source
+        refuses.
       </Description>
       <QuerySection title="AI funding" fallback={<FundingPlaceholder />}>
         <FundingSources />
@@ -221,7 +196,6 @@ function FundingPlaceholder() {
           },
         ]}
       />
-      <Skeleton className="h-7 w-28" />
     </div>
   );
 }
@@ -232,12 +206,6 @@ function FundingSources() {
   const replace = (data: AiFundingStatus) => {
     queryClient.setQueryData(aiFunding.status.queryOptions({}).queryKey, data);
   };
-  const setBudget = useActionMutation({
-    mutationFn: () => aiFunding.setBudget.mutationOptions(),
-    success: "AI budgets updated",
-    error: "Couldn't update AI budgets",
-    onSuccess: replace,
-  });
   const retry = useActionMutation({
     mutationFn: () => aiFunding.resetFundingRefusal.mutationOptions(),
     success: "Cubby will try it on the next call",
@@ -299,15 +267,9 @@ function FundingSources() {
     <Stack gap="md">
       {error ? <ErrorDisplay error={error} /> : null}
       <Stack gap="sm">
-        <FundingBudgetEditor
-          key={`${budget.plan.limitUsd}:${budget.paid.limitUsd}`}
-          budget={budget}
-          pending={setBudget.isPending}
-          onSave={(settings) => setBudget.mutate(settings)}
-          actions={actions(budget)}
-        />
+        <FundingTable budget={budget} actions={actions(budget)} />
         <p className="text-xs text-muted-foreground">
-          Budgets reset {clock(budget.windowEnd)}.
+          This window ends {clock(budget.windowEnd)}.
           {budget.waiting.resumeAt
             ? ` ${waitingText(budget.waiting)} retry ${clock(budget.waiting.resumeAt)}.`
             : null}
@@ -322,33 +284,15 @@ type FundingRow = (typeof SOURCES)[number] & {
   reason: string | null;
 };
 
-export function FundingBudgetEditor({
+function FundingTable({
   budget,
-  pending,
-  onSave,
   actions = {},
 }: {
   budget: AiFundingStatus;
-  pending: boolean;
-  onSave: (settings: AiBudgetSettings) => void;
   /** Each source's recovery action, shown on its own row. */
   actions?: Partial<Record<SourceId, ReactNode>>;
 }) {
-  const [draft, setDraft] = useState<Record<BudgetedId, string>>({
-    plan: String(budget.plan.limitUsd),
-    paid: String(budget.paid.limitUsd),
-  });
   const [open, setOpen] = useState<ReadonlySet<SourceId>>(new Set());
-  const valid = Object.values(draft).every(
-    (value) =>
-      value.trim() !== "" &&
-      Number.isFinite(Number(value)) &&
-      Number(value) >= 0 &&
-      Number(value) <= 100,
-  );
-  const changed =
-    draft.plan !== String(budget.plan.limitUsd) ||
-    draft.paid !== String(budget.paid.limitUsd);
   const rows: FundingRow[] = SOURCES.map((source) => ({
     ...source,
     verdict: fundingVerdict(budget, source.id),
@@ -364,237 +308,87 @@ export function FundingBudgetEditor({
     setOpen(next);
   };
   return (
-    <form
-      className="space-y-2"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (valid && changed && !pending)
-          onSave({
-            planLimitUsd: Number(draft.plan),
-            paidLimitUsd: Number(draft.paid),
-          });
-      }}
-    >
-      <StaticTable
-        rows={rows}
-        rowKey={(row) => row.id}
-        // Phones scroll the table sideways rather than crushing its controls.
-        className="min-w-3xl"
-        cellClassName="tabular-nums"
-        columns={[
-          {
-            id: "source",
-            header: "Funding",
-            headClassName: "w-28",
-            rowHeader: true,
-            cell: (row) => row.source,
-          },
-          {
-            id: "status",
-            header: "Status",
-            headClassName: "w-72",
-            cell: (row) => (
-              <Row align="center" gap="sm">
-                <FundingStatus verdict={row.verdict} />
-                {row.reason ? (
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    aria-expanded={open.has(row.id)}
-                    aria-controls={detailId(row.id)}
-                    aria-label={`${row.source} details`}
-                    onClick={() => toggle(row.id)}
-                    className="group/details text-muted-foreground"
-                    data-open={open.has(row.id) || undefined}
-                  >
-                    <CaretRightIcon
-                      aria-hidden
-                      className="transition-transform duration-(--brand-motion-fast) ease-cozy group-data-open/details:rotate-90"
-                    />
-                    Details
-                  </Button>
-                ) : null}
-              </Row>
-            ),
-          },
-          {
-            id: "window",
-            header: "This window",
-            headClassName: "w-44",
-            cell: (row) => {
-              const { id } = row;
-              // A credit has no window budget: it runs until the provider refuses.
-              if (!isBudgeted(id))
-                return <span>{formatCurrency(budget[id].spentUsd)} spent</span>;
-              return (
-                <Row align="center" gap="sm">
-                  <span>{formatCurrency(budget[id].spentUsd)} of $</span>
-                  <NumberInput
-                    aria-label={`${row.source} budget per window`}
-                    min={0}
-                    max={100}
-                    step={0.5}
-                    value={draftNumber(draft[id])}
-                    disabled={pending}
-                    onValueChange={(value) =>
-                      setDraft({ ...draft, [id]: numberDraft(value) })
-                    }
-                    className="h-7 w-20 shrink-0 tabular-nums"
+    <StaticTable
+      rows={rows}
+      rowKey={(row) => row.id}
+      // Phones scroll the table sideways rather than crushing its controls.
+      className="min-w-3xl"
+      cellClassName="tabular-nums"
+      columns={[
+        {
+          id: "source",
+          header: "Funding",
+          headClassName: "w-28",
+          rowHeader: true,
+          cell: (row) => row.source,
+        },
+        {
+          id: "status",
+          header: "Status",
+          headClassName: "w-72",
+          cell: (row) => (
+            <Row align="center" gap="sm">
+              <FundingStatus verdict={row.verdict} />
+              {row.reason ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  aria-expanded={open.has(row.id)}
+                  aria-controls={detailId(row.id)}
+                  aria-label={`${row.source} details`}
+                  onClick={() => toggle(row.id)}
+                  className="group/details text-muted-foreground"
+                  data-open={open.has(row.id) || undefined}
+                >
+                  <CaretRightIcon
+                    aria-hidden
+                    className="transition-transform duration-(--brand-motion-fast) ease-cozy group-data-open/details:rotate-90"
                   />
-                </Row>
-              );
-            },
-          },
-          {
-            id: "action",
-            header: <span className="sr-only">Action</span>,
-            cellClassName: "text-right",
-            cell: (row) => actions[row.id] ?? null,
-          },
-        ]}
-        rowDetail={(row) =>
-          row.reason && open.has(row.id) ? (
-            // Sticky and viewport-bounded: on a phone the table scrolls
-            // sideways, but the diagnostic stays readable in view.
-            <div
-              id={detailId(row.id)}
-              className="sticky left-2 max-w-[calc(100vw-3rem)] space-y-1.5 py-0.5"
-            >
-              {detailSentence(budget, row.id) ? (
-                <p className="max-w-prose text-muted-foreground">
-                  {detailSentence(budget, row.id)}
-                </p>
+                  Details
+                </Button>
               ) : null}
-              <CodeBlock>
-                <CodeBlockHeader
-                  label={`${row.provider} response`}
-                  value={row.reason}
-                />
-                <CodeBlockContent>{row.reason}</CodeBlockContent>
-              </CodeBlock>
-            </div>
-          ) : null
-        }
-      />
-      <Button
-        type="submit"
-        size="sm"
-        variant="outline"
-        disabled={pending || !valid || !changed}
-      >
-        Save budgets
-      </Button>
-    </form>
-  );
-}
-
-/**
- * The one-Run paid grant. Within the paid budget one confirmation resumes the
- * Run; once the window's paid budget is spent a second confirmation names the
- * amount past it (between $1 and $10). A recorded empty gateway balance is
- * named before confirming; the grant clears it so the Run probes the gateway.
- */
-export function PaidRunButton({
-  label,
-  offer,
-  budget,
-  pending,
-  onConfirm,
-}: {
-  label: string;
-  offer?: string;
-  budget: AiFundingStatus | undefined;
-  pending: boolean;
-  onConfirm: (paidOverBudgetUsd: number | undefined) => void;
-}) {
-  const [step, setStep] = useState<"closed" | "paid" | "over">("closed");
-  const paid = budget?.paid;
-  const spent = paid ? paid.spentUsd >= paid.limitUsd : false;
-  // One-Run grants must stay positive and within the command’s $10 cap.
-  const overAmount = Math.min(10, Math.max(1, paid?.limitUsd ?? 1));
-  return (
-    <>
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        disabled={pending || !budget}
-        onClick={() => setStep(offer && spent ? "over" : "paid")}
-      >
-        {label}
-      </Button>
-      <AlertDialog
-        open={step !== "closed"}
-        onOpenChange={(open) => !open && setStep("closed")}
-      >
-        <AlertDialogContent>
-          {step === "over" && paid ? (
-            <AlertDialogHeader>
-              <AlertDialogTitle>Spend past the paid budget?</AlertDialogTitle>
-              {offer && (
-                <AlertDialogDescription>{offer}</AlertDialogDescription>
-              )}
-              <AlertDialogDescription>
-                This window has already spent {formatCurrency(paid.spentUsd)} of{" "}
-                {formatCurrency(paid.limitUsd)} on paid models. Allow this Run
-                up to {formatCurrency(overAmount)} more until{" "}
-                {clock(budget.windowEnd)}.
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-          ) : (
-            <AlertDialogHeader>
-              <AlertDialogTitle>
-                Allow paid models for this Run?
-              </AlertDialogTitle>
-              <AlertDialogDescription>
-                It resumes now and spends from the paid budget
-                {paid
-                  ? ` (${formatCurrency(paid.spentUsd)} of ${formatCurrency(paid.limitUsd)} used this window)`
-                  : ""}
-                .
-              </AlertDialogDescription>
-              {offer && (
-                <AlertDialogDescription>{offer}</AlertDialogDescription>
-              )}
-              {paid?.state === "refused" ? (
-                <AlertDialogDescription className="text-destructive">
-                  The AI Gateway balance was empty
-                  {paid.until ? ` (held until ${clock(paid.until)})` : ""}.
-                  Allowing paid models tries the gateway again now; add balance
-                  first or the Run pauses again.
-                </AlertDialogDescription>
-              ) : null}
-            </AlertDialogHeader>
-          )}
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            {step === "over" ? (
-              <AlertDialogAction
-                onClick={() => {
-                  setStep("closed");
-                  onConfirm(overAmount);
-                }}
-              >
-                Allow {formatCurrency(overAmount)} over budget
-              </AlertDialogAction>
-            ) : (
-              <AlertDialogAction
-                onClick={() => {
-                  if (spent) {
-                    setStep("over");
-                    return;
-                  }
-                  setStep("closed");
-                  onConfirm(undefined);
-                }}
-              >
-                Allow paid models
-              </AlertDialogAction>
-            )}
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </>
+            </Row>
+          ),
+        },
+        {
+          id: "window",
+          header: "This window",
+          headClassName: "w-44",
+          cell: (row) => (
+            <span>{formatCurrency(budget[row.id].spentUsd)} spent</span>
+          ),
+        },
+        {
+          id: "action",
+          header: <span className="sr-only">Action</span>,
+          cellClassName: "text-right",
+          cell: (row) => actions[row.id] ?? null,
+        },
+      ]}
+      rowDetail={(row) =>
+        row.reason && open.has(row.id) ? (
+          // Sticky and viewport-bounded: on a phone the table scrolls
+          // sideways, but the diagnostic stays readable in view.
+          <div
+            id={detailId(row.id)}
+            className="sticky left-2 max-w-[calc(100vw-3rem)] space-y-1.5 py-0.5"
+          >
+            {detailSentence(budget, row.id) ? (
+              <p className="max-w-prose text-muted-foreground">
+                {detailSentence(budget, row.id)}
+              </p>
+            ) : null}
+            <CodeBlock>
+              <CodeBlockHeader
+                label={`${row.provider} response`}
+                value={row.reason}
+              />
+              <CodeBlockContent>{row.reason}</CodeBlockContent>
+            </CodeBlock>
+          </div>
+        ) : null
+      }
+    />
   );
 }

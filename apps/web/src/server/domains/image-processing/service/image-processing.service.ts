@@ -59,7 +59,6 @@ import {
 import { safeImageProcessingError } from "~/server/domains/image-processing/service/safe-error";
 import { inspectImageFile } from "~/server/domains/image/repo/image-integrity";
 import { hasMeaningfulPngTransparency } from "~/server/domains/image/service/image-transparency";
-import { readAutomaticAiStop } from "~/server/domains/run/repo/automatic-ai-stop";
 import { readImageWorkRequester } from "~/server/domains/run/repo/execution-context";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
@@ -481,12 +480,7 @@ export async function pullCompanionImageProcessing(
     commands: [],
     remotePaused: participation.remotePaused,
   };
-  if (
-    !participation.automaticWork ||
-    participation.remotePaused ||
-    (await readAutomaticAiStop(db))
-  )
-    return empty;
+  if (!participation.automaticWork || participation.remotePaused) return empty;
   const { commands, drained } = await claimCompanionImageCommands(db, {
     device: hello,
     userId,
@@ -590,10 +584,6 @@ export async function claimCompanionImageCommands(
             claimed.attemptId,
           );
           continue;
-        }
-        if (await readAutomaticAiStop(tx)) {
-          await release("Automatic AI work is stopped");
-          break;
         }
         // Keep the savepoint: failed output reservation must undo the assignment.
         const assigned = await withImageProcessingTransaction(

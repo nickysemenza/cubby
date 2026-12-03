@@ -13,7 +13,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
  */
 import { z } from "zod";
 
-import { setAiBudget } from "~/server/ai/budget";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { askResponseClaims } from "~/server/ai/response-cache";
 import type { Database } from "~/server/db/database";
@@ -52,10 +51,6 @@ import {
 } from "~/server/domains/financial-transaction/repo/money-read-indexes";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { mailOwnerUserIdSql } from "~/server/domains/purchase-import/repo/order-evidence";
-import {
-  resumeAutomaticAi,
-  stopAutomaticAi,
-} from "~/server/domains/run/repo/automatic-ai-stop";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import {
   readDuePassPositions,
@@ -73,13 +68,12 @@ import {
 } from "~/server/errors/db-errors";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { startPass } from "~/server/kernel/api";
-import * as askRetryQuote from "~/server/kernel/ask-gap";
+import * as askRetryWork from "~/server/kernel/ask-gap";
 import {
   askRejectedSql,
   askStuckSql,
   settledWithoutAnswer,
 } from "~/server/kernel/ask-rejection";
-import { publishOwedAskRetries } from "~/server/kernel/ask-retry-publication";
 import {
   withExplicitDrain,
   withPassPage,
@@ -3551,22 +3545,12 @@ describe("evidence-facts kernel", () => {
         sql`SELECT "inputHash" FROM "Ask" WHERE feature = ${ask.feature}`,
       )
     ).rows;
-    await expect(
-      settleAskOutcome(
-        ctx.db,
-        kernel.registry,
-        row!.inputHash,
-        "retry",
-        "member",
-      ),
-    ).rejects.toThrow("Answer the priced retry batch");
     await settleAskOutcome(
       ctx.db,
       kernel.registry,
       row!.inputHash,
       "retry",
       "member",
-      true,
     );
     expect(await kernel.withAsk(ctx.db, ask, "synthetic", options)).toBe(
       "Synthetic answer",
@@ -4307,7 +4291,7 @@ describe("evidence-facts kernel", () => {
         {
           ...fixture.categorize,
           admit: async (_db, context) => {
-            expect(context).toMatchObject({ runId: null, background: true });
+            expect(context).toMatchObject({ runId: null });
           },
         },
         { merchant: "Synthetic Funding Shop" },
@@ -4743,7 +4727,12 @@ describe("evidence-facts kernel", () => {
       clock.mockRestore();
       restore.mockRestore();
     }
-    expect(produce).not.toHaveBeenCalled();
+    // The live waiter's unknown outcome takes its one automatic retry.
+    expect(produce).toHaveBeenCalledExactlyOnceWith(
+      "Synthetic live waiter",
+      expect.anything(),
+    );
+    produce.mockClear();
     const states = (
       await q.execute<{
         id: string;
@@ -4770,7 +4759,7 @@ describe("evidence-facts kernel", () => {
           settledWithoutAnswer(row.lastError),
       ),
     ).toHaveLength(64);
-    for (const id of protectedAsks)
+    for (const id of protectedAsks.slice(1))
       expect(byId.get(id)).toMatchObject({ state: "unknown", lastError: null });
     const stranded = states.filter((row) =>
       row.inputHash.startsWith("synthetic-stranded-"),
@@ -4793,8 +4782,14 @@ describe("evidence-facts kernel", () => {
       sql`UPDATE "Run" SET status = ${"running"} WHERE id = ${paused}::uuid`,
     );
     await withExplicitDrain(() => kernel.run(ctx.db, RUN));
-    expect(produce).toHaveBeenCalledExactlyOnceWith(
+    // The resumed Run's queued mail sends, and its unknown Ask takes its automatic retry.
+    expect(produce).toHaveBeenCalledTimes(2);
+    expect(produce).toHaveBeenCalledWith(
       "Synthetic paused mail",
+      expect.anything(),
+    );
+    expect(produce).toHaveBeenCalledWith(
+      "Synthetic unknown paused Run",
       expect.anything(),
     );
     await kernel.decide(ctx.db, ctx.actor, [
@@ -4912,7 +4907,7 @@ describe("evidence-facts kernel", () => {
     ).toEqual([{ route: "workers_ai" }]);
   });
 
-  it("returns an included replay to pricing if its producer loses the pin", async () => {
+  it("settles an included replay as unknown if its producer loses the pin", async () => {
     const { kernel, fixture } = kernelWith({
       categorize: vi.fn().mockRejectedValue(new Error("Synthetic timeout")),
     });
@@ -5050,116 +5045,16 @@ describe("evidence-facts kernel", () => {
     ]);
     await settle(kernel);
     expect(await state()).toEqual({ nextActor: null, gaps: [] });
-
-    const metered = defineAsk({
-      feature: "fixture.paid-retry",
-      producer: "model",
-      promptVersion: "synthetic",
-      input: z.string(),
-      output: z.string(),
-    });
-    const meteredKernel = createKernel([
-      defineModule({ name: "paidRetry", asks: [metered] }),
-    ]);
-    const vendor = await insertWithShortcode(ctx.db, "vendor", {
-      name: "Synthetic batch target",
-    });
-    const hashes = ["synthetic-paid-a", "synthetic-paid-b"];
-    await q.execute(sql`
-      WITH filed AS (
-        INSERT INTO "Ask" ("inputHash", feature, producer, "promptVersion", input, state, attempts, "sentAt")
-        SELECT hash, ${metered.feature}, ${metered.producer}, 'synthetic',
-          jsonb_build_object('input', hash), ${ASK.unknown}, 1, now()
-        FROM jsonb_array_elements_text(${JSON.stringify(hashes)}::jsonb) hash
-        RETURNING id
-      )
-      INSERT INTO "AskScope" ("askId", "scopeKind", "scopeKey")
-      SELECT id, ${"record"}, ${`vendor:${vendor.id}`} FROM filed
-    `);
-    await publishOwedAskRetries(ctx.db, meteredKernel.registry);
-    expect(
-      (
-        await meteredKernel.needsYou(ctx.db, {
-          actor: "evidence",
-          memberPartyId: null,
-        })
-      ).items,
-    ).toMatchObject([
-      {
-        firstGap: `A retry price for ${metered.label}`,
-        workClass: "evidence_wait",
-        actions: [],
-      },
-    ]);
-    await q.execute(sql`
-      INSERT INTO "AiUsage" (feature, provider, model, operation, "standardCost", "durationMs")
-      VALUES (${metered.feature}, 'fixture', 'synthetic', 'test', 0.50, 1)
-    `);
-    await publishOwedAskRetries(ctx.db, meteredKernel.registry);
-    await withExplicitDrain(() => meteredKernel.run(ctx.db, RUN));
-    const paidSummary = await meteredKernel.needsYou(ctx.db, {
-      memberPartyId: null,
-      summary: true,
-    });
-    expect(paidSummary).toMatchObject({
-      count: 0,
-      groups: [],
-      paidRetryGroups: [{ holdKind: "paid_spend" }],
-    });
-    const paid = await meteredKernel.needsYou(ctx.db, {
-      memberPartyId: null,
-      cluster: paidSummary.paidRetryGroups![0]!.key,
-    });
-    expect(paid.items).toMatchObject([
-      {
-        shortcode: vendor.shortcode,
-        holdKind: "paid_spend",
-        gapKind: "answer",
-        since: expect.any(String),
-        actions: [
-          { label: "Retry batch (estimated $1.00)", value: "retry" },
-          { label: "Give up on batch", value: "abandoned" },
-        ],
-      },
-    ]);
-    const retries = hashes.map((hash) => ({
-      channel: "assignment" as const,
-      kind: "set" as const,
-      subject: `ask:${hash}`,
-      field: "outcome",
-      value: "retry",
-    }));
-    await expect(
-      meteredKernel.decide(ctx.db, ctx.actor, retries.slice(0, 1)),
-    ).rejects.toThrow("Answer the priced retry batch");
-    await expect(
-      meteredKernel.decide(
-        ctx.db,
-        {
-          ...ctx.actor,
-          channel: "mcp",
-          agentId: "member-session:synthetic-session",
-        },
-        retries,
-        { paidAskBatchAuthorized: true },
-      ),
-    ).rejects.toThrow("A member must authorize the retry charge");
-    await meteredKernel.decide(ctx.db, ctx.actor, retries, {
-      paidAskBatchAuthorized: true,
-    });
-    expect(
-      (await meteredKernel.needsYou(ctx.db, { memberPartyId: null })).items,
-    ).toEqual([]);
   });
 
-  it("records one 99 cent batch of three exhausted retries when funding and automatic work allow it", async () => {
+  it("retries three exhausted Asks once automatically, then leaves the uncertain one to an agent", async () => {
     const produce = vi.fn(async (input: string) => {
       if (input === "synthetic claim 2")
         throw new Error("Synthetic ambiguous replay");
       return { output: "synthetic answer" };
     });
     const metered = defineAsk({
-      feature: "fixture.paid-recovery",
+      feature: "fixture.automatic-retry",
       producer: "model",
       promptVersion: "synthetic",
       input: z.string(),
@@ -5169,13 +5064,13 @@ describe("evidence-facts kernel", () => {
     });
     const ordinaryPage = vi.fn(async () => ({ cursor: null, done: true }));
     const ordinary = definePass({
-      name: "fixture.paid-recovery-neighbor",
+      name: "fixture.automatic-retry-neighbor",
       continuation: true,
       run: ordinaryPage,
     });
-    const { registry, run, needsYou, startPass } = createKernel([
+    const { run, needsYou, startPass } = createKernel([
       defineModule({
-        name: "paidRecovery",
+        name: "automaticRetry",
         asks: [metered],
         passes: [ordinary],
       }),
@@ -5187,7 +5082,7 @@ describe("evidence-facts kernel", () => {
     await q.execute(sql`
       WITH filed AS (
         INSERT INTO "Ask" ("inputHash", feature, producer, "promptVersion", input, state, attempts)
-        SELECT 'synthetic-paid-exhausted-' || n, ${metered.feature}, ${metered.producer}, ${metered.promptVersion},
+        SELECT 'synthetic-exhausted-' || n, ${metered.feature}, ${metered.producer}, ${metered.promptVersion},
           jsonb_build_object('input', 'synthetic claim ' || n, 'promptVersion', 'synthetic'),
           ${ASK.queued}, 1 FROM generate_series(1, 3) n
         RETURNING id
@@ -5198,27 +5093,10 @@ describe("evidence-facts kernel", () => {
     await q.execute(sql`
       UPDATE "Ask" SET "maxAttempts" = 1 WHERE feature = ${metered.feature};
     `);
-    await q.execute(sql`
-      INSERT INTO "AiUsage" (feature, provider, model, operation, "standardCost", "durationMs")
-      VALUES (${metered.feature}, 'fixture', 'synthetic', 'test', 0.33, 1)
-    `);
     const drain = () => withExplicitDrain(() => run(ctx.db, RUN));
-    await setAiBudget(ctx.db, { paidLimitUsd: 0.5, planLimitUsd: 2 });
-    await drain();
-    expect(produce).not.toHaveBeenCalled();
-    await setAiBudget(ctx.db, { paidLimitUsd: 1, planLimitUsd: 2 });
-    await stopAutomaticAi(ctx.db, ctx.actor);
-    await drain();
-    expect(produce).not.toHaveBeenCalled();
-    expect((await needsYou(ctx.db, { memberPartyId: null })).items).toEqual([]);
-    expect(
-      (await q.select().from(auditLog).where(eq(auditLog.entityId, vendor.id)))
-        .length,
-    ).toBe(0);
-    await resumeAutomaticAi(ctx.db);
     await startPass(ctx.db, ordinary);
-    const quote = vi
-      .spyOn(askRetryQuote, "readAskRetryWork")
+    const read = vi
+      .spyOn(askRetryWork, "readAskRetryWork")
       .mockRejectedValueOnce(
         Object.assign(new Error("Synthetic origin disconnect"), {
           code: "08006",
@@ -5228,31 +5106,21 @@ describe("evidence-facts kernel", () => {
       await drain();
       expect(ordinaryPage).toHaveBeenCalledTimes(1);
       expect(produce).not.toHaveBeenCalled();
-      expect(quote).toHaveBeenCalledTimes(1);
+      expect(read).toHaveBeenCalledTimes(1);
     } finally {
-      quote.mockRestore();
+      read.mockRestore();
     }
     await drain();
-    expect(registry.asks.get(metered.feature)).toBeDefined();
     expect(produce).toHaveBeenCalledTimes(3);
     await drain();
     expect(produce).toHaveBeenCalledTimes(3);
     expect(
-      (await needsYou(ctx.db, { actor: "evidence", memberPartyId: null }))
-        .items,
+      (await needsYou(ctx.db, { actor: "agent", memberPartyId: null })).items,
     ).toContainEqual(
       expect.objectContaining({
-        firstGap: "A provider outcome after the automatic paid retry",
+        firstGap: `${metered.label}: the request was sent and its outcome is unknown`,
       }),
     );
-    expect(
-      await q.select().from(auditLog).where(eq(auditLog.entityId, vendor.id)),
-    ).toMatchObject([
-      {
-        provenance: { rule: "paid-retry-under-one-dollar" },
-        changes: { retryQuote: { to: 0.99 }, requests: { to: 3 } },
-      },
-    ]);
   });
 
   it("fences a shared decision first requested by another scope in an earlier round", async () => {

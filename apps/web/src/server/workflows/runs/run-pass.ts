@@ -10,7 +10,6 @@
  */
 import type { ExecutionWaitReason } from "@cubby/schemas/execution";
 import { runEntityId, type RunId } from "@cubby/schemas/identifiers";
-import { expectedPaidOffer } from "@cubby/schemas/mail-import-settings";
 import {
   MAIL_DISCOVERY_ADMISSION_WAIT,
   mailboxDiscoveryProgress,
@@ -153,8 +152,8 @@ const passLive = (runId: string, token: string) =>
     AND p."claimDeadline" > now() AND p."cancelledAt" IS NULL)`;
 
 /**
- * A step paused for member attention with no deadline (automatic AI turned
- * off) holds the Run paused with its reason until a member resumes it.
+ * A step paused for member attention with no deadline holds the Run paused
+ * with its reason until a member resumes it.
  */
 async function holdForMember(
   claim: Claim,
@@ -239,8 +238,6 @@ async function advance(
     before.status === "paused_auth" &&
     before.failureCode === "execution_limit"
   ) {
-    if (expectedPaidOffer.safeParse(before.dispatchError).success)
-      return { cursor, done: false, availableAt: null, waitCause: "funding" };
     // Only the funding window's end or a funding release lifts this pause.
     const pending = await pendingFundingResumeAt(db, runId);
     if (

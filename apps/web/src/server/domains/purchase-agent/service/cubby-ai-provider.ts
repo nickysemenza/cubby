@@ -211,7 +211,6 @@ interface AgentFetchOptions extends Pick<
   ) => Promise<Response>;
   funding?: InferenceFunding;
   fundingFallback?: boolean;
-  allowPaidFallback?: () => boolean;
   fixedModel?: PurchaseAgentEnvironment["fixedModel"];
   /**
    * An explicit coordinator model override (a harness or replay comparison):
@@ -366,7 +365,7 @@ const errorMessage = (error: unknown) =>
 /**
  * A fetch that throws reaches the coordinator as the provider SDK's bare
  * "Connection error.", hiding the cause from the transcript. Paid admission
- * (household AI budget, Run no longer executable) and a disconnected required
+ * (revoked grant, quiet hours, Run no longer executable) and a disconnected required
  * plan refuse with a final 403;
  * any other failure, including an admission check's database fault, is a 502,
  * which pi still retries and the funding ladder never mistakes for a funding
@@ -407,7 +406,7 @@ export function cubbyAgentProviders(
     input.fundingFallback && !input.fixedModel
       ? (fetchFor: GatewayFetchFor, onRefused?: FundingRefusal) =>
           fundedCubbyPiProviders(fetchFor, onRefused, {
-            paid: input.allowPaidFallback ?? true,
+            paid: true,
             pinned: input.pinnedModel,
           })
       : cubbyPiProviders;

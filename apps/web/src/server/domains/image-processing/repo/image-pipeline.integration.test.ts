@@ -9,10 +9,6 @@ import { aiAnalysis, imageProcessingJob } from "~/server/db/schema";
 import { imageProcessAsk } from "~/server/domains/image-processing/module";
 import { syntheticImageProviders } from "~/server/domains/image-processing/repo/image-pipeline.fixtures";
 import { createUploadedImageRecord } from "~/server/domains/image/repo/image";
-import {
-  resumeAutomaticAi,
-  stopAutomaticAi,
-} from "~/server/domains/run/repo/automatic-ai-stop";
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
 import {
   activateExternalAsk,
@@ -53,22 +49,11 @@ describe("work admitted by a verified image upload", () => {
       .from(imageProcessingJob)
       .where(eq(imageProcessingJob.imageId, id));
 
-  it("drains cloud work after resume while cutouts wait for a device", async () => {
+  it("drains cloud work while cutouts wait for a device", async () => {
     const ports = syntheticImageProviders(hash);
     const id = await upload();
     const { registry } = await productionKernel();
     expect(await runQueuedAsks(ctx.db, registry, 1)).toBe(1);
-    await stopAutomaticAi(ctx.db, ctx.actor);
-    await drain();
-    expect(
-      ports.identify.mock.calls.length + ports.describeImage.mock.calls.length,
-    ).toBe(1);
-    expect((await jobs(id)).map((row) => row.state).sort()).toEqual([
-      "pending",
-      "pending",
-      "ready",
-    ]);
-    await resumeAutomaticAi(ctx.db);
     expect(
       (await jobs(id)).find((job) => job.kind === "subject_lift"),
     ).toMatchObject({ askId: null, state: "pending" });
@@ -100,47 +85,8 @@ describe("work admitted by a verified image upload", () => {
     );
   });
 
-  it("does not fall through to paid while identification still runs on its approved route", async () => {
-    const ports = syntheticImageProviders(hash, false);
-    const id = await upload();
-    const identify = (await jobs(id)).find(
-      (job) => job.kind === "identify_image",
-    );
-    if (!identify?.askId) throw new Error("Missing identification Ask");
-    const [queued] = await getDb(ctx.db)
-      .select()
-      .from(ask)
-      .where(eq(ask.id, identify.askId));
-    expect(queued).toMatchObject({
-      state: "queued",
-      attempts: 0,
-      maxAttempts: 4,
-    });
-    await drain();
-    expect(ports.identify).toHaveBeenCalledOnce();
-    expect(ports.describeImage).not.toHaveBeenCalled();
-    expect(
-      (await jobs(id)).find((job) => job.id === identify.id),
-    ).toMatchObject({
-      state: "ready",
-      askId: identify.askId,
-    });
-    expect(
-      await getDb(ctx.db)
-        .select()
-        .from(answer)
-        .where(eq(answer.askId, identify.askId)),
-    ).toHaveLength(1);
-    const [held] = await getDb(ctx.db)
-      .select()
-      .from(ask)
-      .where(eq(ask.waitCause, "funding"));
-    expect(held?.attempts).toBe(0);
-    expect(held?.sentAt).toBeNull();
-  });
-
   it.each(["apple_device", "subscriber_credit", "openai_credit"] as const)(
-    "requires pricing when a lapsed %s description would spend credit",
+    "offers an automatic retry when a lapsed %s description may have spent credit",
     async (route) => {
       syntheticImageProviders(hash);
       const id = await upload();
@@ -186,20 +132,15 @@ describe("work admitted by a verified image upload", () => {
           .where(eq(answer.askId, claim.id)),
       ).toHaveLength(0);
       const disposition = await readAskRetryWork(ctx.db, registry, undefined);
-      expect(disposition.other).toContainEqual(
-        expect.objectContaining({
-          reconciler: imageProcessAsk.feature,
-          workClass: "evidence_wait",
-          firstGap: expect.stringContaining("retry price"),
-        }),
+      expect(disposition.automatic).toContainEqual(
+        expect.objectContaining({ feature: imageProcessAsk.feature }),
       );
       await settleAskOutcome(
         ctx.db,
         registry,
         held!.inputHash,
         "retry",
-        "member",
-        true,
+        "system",
       );
       await drain();
       const [settled] = await getDb(ctx.db)

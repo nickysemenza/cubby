@@ -160,7 +160,7 @@ Start streams   →  cancellable workflow streams
   Unified Billing traffic. Cooperative Run pages checkpoint and yield to the
   admission retry deadline (minimum one second), without a 15-second floor or
   polling inside the invocation. Provider cooldowns and request deadlines remain
-  enforced; increasing throughput does not change household funding budgets.
+  enforced; increasing throughput does not change funding admission.
   Text decisions always use Jev (`DECISION_MODEL`); only questions with images use Clef.
   Existing response caching, paid admission, usage accounting, Gateway
   observability and Run checkpoints remain shared. Install the Gateway BYOK

@@ -1271,26 +1271,23 @@ four to seven days away, including transactions owned by a different source by
 accepted link or live bank record key. The ledger comparison uses its transaction
 date, falling back to its posting date. These flags can overlap. Flagged heads are excluded
 from plain new bookings. An uncertain hosted send keeps the selected occurrence
-active. Its Ask names that occurrence for retry pricing and wakes the selection
+active. Its Ask names that occurrence for retry and wakes the selection
 when its outcome settles. A failed reconciliation appears with its occurrence and
 error in Background Work. The selection advances and the member can retry that
 occurrence by repeating the selector. Five consecutive row failures stop the
 selection. Background Work identifies each unprocessed occurrence with the
 last error. Repeating the selector retries failed and unprocessed heads.
 
-The budgeted fast tier supplies missing classification votes together and
+The fast tier supplies missing classification votes together and
 answers the spending questions a booking actually needs: merchant identity,
 support for a proposed business and escrow on a loan. A member-assigned kind
 or a stored pair of classification Answers avoids the combined call. One
 household slot drains all eligible rows in 32-row acceptance and single-row
-classification pages within each Pass time slice. Plan calls use their own
-budget. Mail classification, statement history and Pi cohorts share one
-household automatic paid allowance strictly below $1 per six-hour window.
-Beyond it, Cubby quotes the selection's unanswered questions. Each send
-reserves its verified maximum against the approval, including questions exposed
-by earlier Answers. Additional spend needs a new quote. **Run now, paid allowed**
-on the pricing Run resumes its exact selection. Household Automatic AI controls
-execution. Pricing Runs have no pause or cancel. Unsupported votes leave rows unbooked.
+classification pages within each Pass time slice. These calls admit only the
+ChatGPT plan and paid rungs of the
+[funding ladder](adr/0027-tier-routed-models-on-a-funding-first-ladder.md),
+with no member spend approval; when both refuse, the selection waits for
+funding. Unsupported votes leave rows unbooked.
 
 A unique cross-source candidate at the same amount on the resolved account
 within three days can attach when the dates match exactly or a normalized

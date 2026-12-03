@@ -20,7 +20,6 @@ import type {
   PublicOperationError,
   OperationResult,
 } from "~/lib/operation-result";
-import { withAgentSpendContext } from "~/server/ai/agent-spend-context";
 import { noteRequestOperation } from "~/server/db/db-observability";
 import {
   recordDatabaseWrite,
@@ -745,9 +744,7 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
           z.object({ dryRun: z.literal(true) }).safeParse(input).success;
         state.mutationStarted = options.type === "mutation" && !mailPreview;
         const run = (selected: typeof context) =>
-          withAgentSpendContext(selected.db, selected.actorContext, () =>
-            options.run(selected, input, signal),
-          );
+          options.run(selected, input, signal);
         const isSessionWrite =
           state.mutationStarted &&
           !context.actorContext.receiptRunId &&

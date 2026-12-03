@@ -7,7 +7,6 @@ import {
   repositoryQueries,
   repositoryTransactionDatabase,
 } from "~/server/db/repository-access.boundary";
-import { readAutomaticAiStop } from "~/server/domains/run/repo/automatic-ai-stop";
 import { requestDerivedRebuild } from "~/server/generic/derived/repo/rebuild";
 import { NEEDS_YOU_DECIDE, startPass } from "~/server/kernel/api";
 import { releaseParkedProbes } from "~/server/kernel/claim";
@@ -60,12 +59,11 @@ export async function startMailCheck(db: Database, check: MailCheck) {
         : true;
       if (started) {
         if (scheduled)
-          await releaseParkedProbes(
-            tx,
-            (await readAutomaticAiStop(tx))
-              ? ["configuration", "rendition", "sweep_turn"]
-              : ["configuration", "rendition", "stopped", "sweep_turn"],
-          );
+          await releaseParkedProbes(tx, [
+            "configuration",
+            "rendition",
+            "sweep_turn",
+          ]);
         await startPass(tx, agentAdmissionPass, { revive: scheduled });
         await startPass(tx, mailboxDiscoveryPass);
       }

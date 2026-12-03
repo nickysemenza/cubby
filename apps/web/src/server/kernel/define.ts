@@ -173,8 +173,6 @@ export const isIncludedAskRoute = (route: string | null) =>
 type AskClaim = { id: string; token: string; deadline: Date };
 
 type ClaimedProducer<I> = AskRecoveryPolicy & {
-  /** Close producer-owned offers for eligible terminal asks. */
-  closeTerminalOffers?(db: Database, askIds: readonly string[]): Promise<void>;
   /** The registry installs execution for a kind also used by external claimers. */
   queuedExternally?: boolean;
   /** Uses external settlement when the same result protocol accepts device receipts. */
@@ -205,15 +203,11 @@ export type AskKind<I = unknown, O = unknown> = ClaimedProducer<I> & {
   readonly label: string;
   /** The route fixed by this input for the entire send, with no paid fallback. */
   includedRoute?(input: I): IncludedAskRoute | null;
-  /** Enforceable maximum for all physical sends this replay can place; absent without a verified ceiling. */
-  retryMaximumUsd?(input: I): Promise<number | null>;
-  /** The usage feature to quote for an unpinned retry, if known. */
-  retryUsageFeature?(input: I): string | null;
   // Methods, so an AskKind<I, O> is an AskKind of the registry's shared shape.
   /** Funding admission before the ask is marked sent; throws a wait to refuse. */
   admit?(
     db: Database,
-    context: { runId: string | null; askId: string; background: boolean },
+    context: { runId: string | null; askId: string },
   ): Promise<void>;
   /** Select the transport after checking a fresh, bounded admission. */
   admitRoute?(
@@ -242,11 +236,9 @@ export function defineAsk<I, O>(
     includedRoute?: AskKind<I, O>["includedRoute"];
     label?: string;
     admitRoute?: AskKind<I, O>["admitRoute"];
-    retryUsageFeature?: AskKind<I, O>["retryUsageFeature"];
-    retryMaximumUsd?: AskKind<I, O>["retryMaximumUsd"];
     admit?(
       db: Database,
-      context: { runId: string | null; askId: string; background: boolean },
+      context: { runId: string | null; askId: string },
     ): Promise<void>;
     produce?(input: I, context: ProduceContext): Promise<Produced<O>>;
     estimateCostMicros?(input: I): number;

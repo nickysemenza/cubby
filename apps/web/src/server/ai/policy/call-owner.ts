@@ -3,14 +3,13 @@ import type { RunId } from "@cubby/schemas/identifiers";
 
 /**
  * Who an AI call answers to. A call in a member or agent session names its Run. Any
- * other call says whether a member is waiting on it: that decides whether it stops at
- * its window budget (`isAutomaticAiCall`).
+ * other call says whether a member is waiting on it: automatic work takes the flex tier.
  */
 export type AiCallOwner =
   | { runId: RunId; interactive?: undefined }
   | { runId?: undefined; interactive: boolean };
 
-/** Nobody is waiting: the call stops at its window budget. */
+/** Nobody is waiting on the call. */
 const AUTOMATIC_AI_CALL: AiCallOwner = { interactive: false };
 
 /** The session this work already belongs to, else automatic work. */

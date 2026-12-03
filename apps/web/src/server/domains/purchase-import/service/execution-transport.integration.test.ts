@@ -1,35 +1,26 @@
-import { parseEntityId, type RunId } from "@cubby/schemas/identifiers";
-import { aiBudgetSettings } from "@cubby/schemas/mail-import-settings";
+import type { RunId } from "@cubby/schemas/identifiers";
 import type { GatewayFetchRequest } from "@cubby/shared/ai/gateway-request";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { afterEach, describe, expect, it } from "vitest";
 
-import {
-  AI_BUDGET_LIMIT_USD,
-  AiBudgetExhaustedError,
-  readAiBudget,
-  withAiBudget,
-  withPlanBudget,
-} from "~/server/ai/budget";
+import { AiBudgetExhaustedError, readAiBudget } from "~/server/ai/budget";
 import { aiBudgetWindow } from "~/server/ai/budget-window";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { resumeFundingPausedRuns } from "~/server/ai/funding-wait";
 import { setCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
 import { kernelPass } from "~/server/db/kernel-schema";
-import { aiUsage, run, runControlEvent } from "~/server/db/schema";
+import { aiUsage, run } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
+import { pauseForFunding } from "~/server/domains/run/repo/execution-context";
 import { readRunPass } from "~/server/domains/run/repo/run-execution";
 import { startPass } from "~/server/kernel/api";
 import { runExecutePass } from "~/server/workflows/runs/run-pass";
 
-import { planRunPreflight, paidRunPreflight } from "./execution-transport";
-
-const PLAN_BUDGET_LIMIT_USD = aiBudgetSettings.parse({}).planLimitUsd;
+import { paidRunPreflight } from "./execution-transport";
 
 const chatRequest = (model = "gpt-6.1-sol"): GatewayFetchRequest => ({
-  // pi-ai's Anthropic SDK sends the beta query; budget checks must see past it.
   endpoint: model.startsWith("claude") ? "v1/messages?beta=true" : "responses",
   headers: new Headers(),
   input: "https://gateway.invalid/openai/responses",
@@ -37,30 +28,16 @@ const chatRequest = (model = "gpt-6.1-sol"): GatewayFetchRequest => ({
   signal: undefined,
   query: async () => ({ model }),
 });
-const decisionRequest = (): GatewayFetchRequest => ({
-  endpoint: "run/typesafe/jev",
-  headers: new Headers(),
-  input: "https://gateway.invalid/workers-ai/typesafe/jev",
-  init: undefined,
-  signal: undefined,
-  query: async () => ({ questions: {} }),
-});
 const previousWindow = () => new Date(aiBudgetWindow().start.getTime() - 1);
 
 // Failure modes: Claude credit spend counted as paid (or not at all); a
-// background Run paying when free capacity returns within six hours, or
-// paying silently when none can; interactive work losing today's paid
-// fallback; an override paying past the paid budget without a confirmed
-// amount, or keeping that amount past its window; a paused Run never resuming.
+// funding-paused Run never resuming, or resuming twice; paid work sent for a
+// Run that stopped.
 describe("household AI funding at the paid transport boundary", () => {
   const ctx = withTestDb();
   afterEach(() => setCfEnv(undefined));
 
-  async function setup(
-    purpose: "mail_import" | "mail_reclassify" | "mail_discovery",
-    trigger: "scheduled" | "manual" = "scheduled",
-    parentRunId?: RunId,
-  ) {
+  async function setup(purpose: "mail_import" | "mail_discovery") {
     if (!(await getDb(ctx.db).query.ledgerParty.findFirst()))
       await insertWithShortcode(ctx.db, "ledgerParty", {
         name: "Synthetic budget member",
@@ -69,37 +46,25 @@ describe("household AI funding at the paid transport boundary", () => {
       });
     const id = await ensureRun(ctx.db, ctx.actor, {
       purpose,
-      trigger,
+      trigger: "scheduled",
       status: "running",
       input:
-        purpose === "mail_reclassify"
+        purpose === "mail_discovery"
           ? {
-              kind: "mail_reclassify",
-              mode: "relevance",
-              mailboxId: "synthetic-budget-mailbox",
-              emails: [
+              emailAuditVersion: 1,
+              mailboxId: `synthetic-budget-mailbox-${crypto.randomUUID()}`,
+              scopedQueries: [],
+              executionPolicy: "import",
+            }
+          : {
+              kind: "mail_research",
+              sources: [
                 {
-                  emailId: parseEntityId("email", crypto.randomUUID()),
-                  checksum: "synthetic",
+                  orderMailId: crypto.randomUUID(),
+                  checksum: "a".repeat(64),
                 },
               ],
-            }
-          : purpose === "mail_discovery"
-            ? {
-                emailAuditVersion: 1,
-                mailboxId: `synthetic-budget-mailbox-${crypto.randomUUID()}`,
-                scopedQueries: [],
-                executionPolicy: "import",
-              }
-            : {
-                kind: "mail_research",
-                sources: [
-                  {
-                    orderMailId: crypto.randomUUID(),
-                    checksum: "a".repeat(64),
-                  },
-                ],
-              },
+            },
       ...(purpose === "mail_discovery" && {
         progress: {
           attempt: 0,
@@ -113,7 +78,6 @@ describe("household AI funding at the paid transport boundary", () => {
           droppedEvents: 0,
         },
       }),
-      ...(parentRunId && { parentRunId }),
     });
     if (purpose === "mail_import")
       await startPass(ctx.db, runExecutePass, {
@@ -172,33 +136,6 @@ describe("household AI funding at the paid transport boundary", () => {
       });
   }
 
-  async function grant(
-    runId: RunId,
-    options: {
-      paidOverBudgetUsd?: number;
-      createdAt?: Date;
-      action?: "run_now_paid" | "resume";
-    } = {},
-  ) {
-    const party = await getDb(ctx.db).query.ledgerParty.findFirst();
-    if (!party) throw new Error("Synthetic member party is missing");
-    await getDb(ctx.db)
-      .insert(runControlEvent)
-      .values({
-        runId,
-        action: options.action ?? "run_now_paid",
-        controllerUserId: ctx.actor.userId,
-        controllerName: "Synthetic member",
-        controllerEmail: "member@example.test",
-        controllerLedgerPartyId: party.id,
-        controllerLedgerPartyShortcode: party.shortcode,
-        controllerLedgerPartyName: party.name,
-        controllerLedgerPartyKind: "member",
-        paidOverBudgetUsd: options.paidOverBudgetUsd ?? null,
-        createdAt: options.createdAt ?? new Date(),
-      });
-  }
-
   const status = async (runId: RunId) =>
     (
       await getDb(ctx.db)
@@ -215,111 +152,6 @@ describe("household AI funding at the paid transport boundary", () => {
       .update(run)
       .set({ updatedAt: previousWindow() })
       .where(eq(run.id, runId));
-
-  // Automatic feature refreshes have purpose background but the default
-  // ephemeral trigger; interactive ephemeral Runs must retain their ladder.
-  it("caps the plan for ephemeral background work only and lets both pay within the paid budget", async () => {
-    const automatic = await ensureRun(ctx.db, ctx.actor, {
-      purpose: "background",
-    });
-    const interactive = await ensureRun(ctx.db, ctx.actor, {
-      purpose: "ai_suggest",
-    });
-    await spend(automatic, PLAN_BUDGET_LIMIT_USD, { plan: true });
-    const automaticPlan = withPlanBudget(
-      ctx.db,
-      { model: "claude-sonnet-5-5", runId: automatic },
-      undefined,
-    );
-    const interactivePlan = withPlanBudget(
-      ctx.db,
-      { model: "claude-sonnet-5-5", runId: interactive },
-      undefined,
-    );
-    const automaticPaid = withAiBudget(
-      ctx.db,
-      { model: "gpt-6.1-sol", runId: automatic },
-      undefined,
-    );
-    const interactivePaid = withAiBudget(
-      ctx.db,
-      { model: "gpt-6.1-sol", runId: interactive },
-      undefined,
-    );
-    if (
-      !automaticPlan ||
-      !interactivePlan ||
-      !automaticPaid ||
-      !interactivePaid
-    )
-      throw new Error("Synthetic frontier admissions missing");
-    expect(await automaticPlan(chatRequest())).toContain(
-      "ChatGPT plan budget reached",
-    );
-    expect(await interactivePlan(chatRequest())).toBeNull();
-    await expect(automaticPaid(chatRequest())).resolves.toBeUndefined();
-    await expect(interactivePaid(chatRequest())).resolves.toBeUndefined();
-  });
-
-  // With no Run there is no origin to read, so the signal has to fail closed.
-  it("refuses an automatic call with no Run at an exhausted window, but not a waiting member", async () => {
-    await spend(null, PLAN_BUDGET_LIMIT_USD, { plan: true });
-    const automatic = withPlanBudget(
-      ctx.db,
-      { model: "claude-sonnet-5-5" },
-      undefined,
-    );
-    const interactive = withPlanBudget(
-      ctx.db,
-      { model: "claude-sonnet-5-5", interactive: true },
-      undefined,
-    );
-    if (!automatic || !interactive)
-      throw new Error("Synthetic plan admissions missing");
-    expect(await automatic(chatRequest())).toContain(
-      "ChatGPT plan budget reached",
-    );
-    expect(await interactive(chatRequest())).toBeNull();
-  });
-
-  // Storage refuses a paid amount that is not a positive run_now_paid grant.
-  it("stores an over-budget amount only on a positive paid grant", async () => {
-    const runId = await setup("mail_import");
-    await grant(runId);
-    await grant(runId, { paidOverBudgetUsd: 2 });
-    for (const options of [
-      { paidOverBudgetUsd: 0 },
-      { paidOverBudgetUsd: -1 },
-      { paidOverBudgetUsd: 2, action: "resume" as const },
-    ])
-      await expect(grant(runId, options)).rejects.toMatchObject({
-        cause: { constraint: "RunControlEvent_paid_over_budget_check" },
-      });
-    const stored = await getDb(ctx.db)
-      .select({ paid: runControlEvent.paidOverBudgetUsd })
-      .from(runControlEvent)
-      .where(eq(runControlEvent.runId, runId));
-    expect(stored.map(({ paid }) => paid).sort()).toEqual([2, null]);
-  });
-
-  // Non-agent background features use the generic funding wrapper rather
-  // than the agent preflight; a member grant must work at both boundaries.
-  it("holds generic background feature admission to the paid limit unless a grant confirms more", async () => {
-    const runId = await setup("mail_discovery");
-    const preflight = withAiBudget(
-      ctx.db,
-      { model: "gpt-6.1-sol", runId },
-      undefined,
-    );
-    if (!preflight) throw new Error("Synthetic frontier call has no preflight");
-    await expect(preflight(chatRequest())).resolves.toBeUndefined();
-    await spend(runId, AI_BUDGET_LIMIT_USD);
-    await expect(preflight(chatRequest())).rejects.toBeInstanceOf(
-      AiBudgetExhaustedError,
-    );
-    await grant(runId, { paidOverBudgetUsd: 1 });
-    await expect(preflight(chatRequest())).resolves.toBeUndefined();
-  });
 
   it("counts Claude credit at standard cost and never as paid", async () => {
     const runId = await setup("mail_import");
@@ -340,142 +172,9 @@ describe("household AI funding at the paid transport boundary", () => {
       model: "text-embedding-3-small",
     });
     const budget = await readAiBudget(ctx.db);
-    expect(budget.paid).toEqual({
-      limitUsd: AI_BUDGET_LIMIT_USD,
-      spentUsd: expect.closeTo(0.75),
-    });
+    expect(budget.paid).toEqual({ spentUsd: expect.closeTo(0.75) });
     expect(budget.credit).toEqual({ spentUsd: expect.closeTo(3) });
-    expect(budget.plan).toEqual({
-      limitUsd: PLAN_BUDGET_LIMIT_USD,
-      spentUsd: expect.closeTo(3),
-    });
-  });
-
-  // Provider credits have no window budget (ADR 0027); only the plan's stops
-  // background work, and interactive work never.
-  it("refuses background plan once its window budget is spent, but not interactive work", async () => {
-    const background = await setup("mail_import");
-    const interactive = await setup("mail_import", "manual");
-    await spend(background, 50, { credit: true });
-    expect(
-      await planRunPreflight(ctx.db, background)(chatRequest()),
-    ).toBeNull();
-    await spend(background, PLAN_BUDGET_LIMIT_USD, { plan: true });
-    expect(await planRunPreflight(ctx.db, background)(chatRequest())).toMatch(
-      /^ChatGPT plan budget reached: \$2 of \$2 standard cost/u,
-    );
-    expect(
-      await planRunPreflight(ctx.db, interactive)(chatRequest()),
-    ).toBeNull();
-    expect(
-      await planRunPreflight(ctx.db, background)(decisionRequest()),
-    ).toBeNull();
-  });
-
-  it("pays for background work within the paid budget once the plan budget is spent, then pauses it", async () => {
-    const runId = await setup("mail_import");
-    await spend(runId, PLAN_BUDGET_LIMIT_USD, { plan: true });
-    await paidRunPreflight(ctx.db, runId)(chatRequest());
-    await spend(runId, AI_BUDGET_LIMIT_USD);
-    await expect(
-      paidRunPreflight(ctx.db, runId)(chatRequest()),
-    ).rejects.toBeInstanceOf(AiBudgetExhaustedError);
-    expect(await status(runId)).toMatchObject({
-      status: "paused_auth",
-      failureCode: "execution_limit",
-      dispatchError: expect.stringMatching(/^AI budget reached: \$1 of \$1/u),
-    });
-  });
-
-  it("keeps paying within the paid budget for interactive work", async () => {
-    const runId = await setup("mail_import", "manual");
-    await paidRunPreflight(ctx.db, runId)(chatRequest());
-    await spend(runId, AI_BUDGET_LIMIT_USD);
-    const refusal = await paidRunPreflight(
-      ctx.db,
-      runId,
-    )(chatRequest()).catch((error: unknown) => error);
-    expect(refusal).toBeInstanceOf(AiBudgetExhaustedError);
-  });
-
-  it("lets a member's override pay within the paid budget, past it only by a confirmed amount this window", async () => {
-    const parent = await setup("mail_discovery");
-    const child = await setup("mail_import", "scheduled", parent);
-    await grant(parent);
-    // The override covers the Mail import Runs its discovery starts.
-    await paidRunPreflight(ctx.db, child)(chatRequest());
-    await spend(child, AI_BUDGET_LIMIT_USD);
-    const over = await paidRunPreflight(
-      ctx.db,
-      child,
-    )(chatRequest()).catch((error: unknown) => error);
-    expect(over).toBeInstanceOf(AiBudgetExhaustedError);
-
-    const confirmed = await setup("mail_import");
-    await grant(confirmed, { paidOverBudgetUsd: 1 });
-    await paidRunPreflight(ctx.db, confirmed)(chatRequest());
-    await spend(confirmed, 1);
-    await expect(
-      paidRunPreflight(ctx.db, confirmed)(chatRequest()),
-    ).rejects.toBeInstanceOf(AiBudgetExhaustedError);
-
-    // An amount confirmed in an earlier window no longer stretches this one.
-    const stale = await setup("mail_import");
-    await grant(stale, { paidOverBudgetUsd: 5, createdAt: previousWindow() });
-    await expect(
-      paidRunPreflight(ctx.db, stale)(chatRequest()),
-    ).rejects.toBeInstanceOf(AiBudgetExhaustedError);
-  });
-
-  // Review finding: a retry successor inherited background status through
-  // its predecessor but not the member's paid grant, so it waited again.
-  it("carries a paid grant to a retry successor", async () => {
-    const original = await setup("mail_import");
-    await spend(original, AI_BUDGET_LIMIT_USD);
-    await grant(original, { paidOverBudgetUsd: 1 });
-    // A retry follows a stopped Run and carries its frozen sources.
-    const [stopped] = await getDb(ctx.db)
-      .update(run)
-      .set({ status: "failed", failureCode: "execution_limit" })
-      .where(eq(run.id, original))
-      .returning({ input: run.input });
-    const retry = await setup("mail_import");
-    expect(retry).not.toBe(original);
-    await expect(
-      paidRunPreflight(ctx.db, retry)(chatRequest()),
-    ).rejects.toBeInstanceOf(AiBudgetExhaustedError);
-    await getDb(ctx.db)
-      .update(run)
-      // The ungranted attempt paused it; resume it as the retry of `original`.
-      .set({
-        predecessorRunId: original,
-        input: stopped?.input,
-        status: "running",
-        failureCode: null,
-        dispatchError: null,
-      })
-      .where(eq(run.id, retry));
-    await paidRunPreflight(ctx.db, retry)(chatRequest());
-  });
-
-  // Review finding: a Run-bound call without the agent preflight (gateway
-  // forward, purchase audit) threw the stop but left its Run running, so the
-  // Run failed instead of resuming in the next window.
-  it("pauses a background Run when generic paid admission stops it", async () => {
-    const runId = await setup("mail_import");
-    await spend(runId, AI_BUDGET_LIMIT_USD);
-    const admit = withAiBudget<GatewayFetchRequest>(
-      ctx.db,
-      { model: "gpt-6.1-sol", runId },
-      undefined,
-    );
-    await expect(admit?.(chatRequest())).rejects.toBeInstanceOf(
-      AiBudgetExhaustedError,
-    );
-    expect(await status(runId)).toMatchObject({
-      status: "paused_auth",
-      failureCode: "execution_limit",
-    });
+    expect(budget.plan).toEqual({ spentUsd: expect.closeTo(3) });
   });
 
   it("resumes expired imports and releases discovery's retained funding Pass on an explicit reset", async () => {
@@ -485,14 +184,10 @@ describe("household AI funding at the paid transport boundary", () => {
       .update(kernelPass)
       .set({ cursor: { coordinator: true, runId, events: [], legacyJobs } })
       .where(eq(kernelPass.key, runId));
-    await spend(runId, AI_BUDGET_LIMIT_USD);
-    await expect(
-      paidRunPreflight(ctx.db, runId)(chatRequest()),
-    ).rejects.toBeInstanceOf(AiBudgetExhaustedError);
+    const refused = new AiBudgetExhaustedError(await readAiBudget(ctx.db));
+    await pauseForFunding(ctx.db, runId, refused);
     const discovery = await setup("mail_discovery");
-    await expect(
-      paidRunPreflight(ctx.db, discovery)(chatRequest()),
-    ).rejects.toBeInstanceOf(AiBudgetExhaustedError);
+    await pauseForFunding(ctx.db, discovery, refused);
     expect(await readRunPass(ctx.db, discovery)).toMatchObject({
       state: "waiting",
       waitCause: "funding",
@@ -548,25 +243,6 @@ describe("household AI funding at the paid transport boundary", () => {
         .from(kernelPass)
         .where(eq(kernelPass.name, "run.execute")),
     ).toHaveLength(1);
-  });
-
-  it("pauses a reclassification Run for recovery in a later window", async () => {
-    const runId = await setup("mail_reclassify");
-    await spend(runId, AI_BUDGET_LIMIT_USD);
-    await expect(
-      paidRunPreflight(ctx.db, runId)(chatRequest()),
-    ).rejects.toBeInstanceOf(AiBudgetExhaustedError);
-    expect(await status(runId)).toMatchObject({
-      status: "paused_auth",
-      failureCode: "execution_limit",
-    });
-  });
-
-  it("never budgets closed-set decision models", async () => {
-    const runId = await setup("mail_import");
-    await spend(runId, AI_BUDGET_LIMIT_USD * 3);
-    await paidRunPreflight(ctx.db, runId)(decisionRequest());
-    expect((await status(runId))?.status).toBe("running");
   });
 
   it("refuses paid work for a Run that is no longer executable", async () => {

@@ -7,7 +7,6 @@ import {
 } from "@cubby/schemas/agent-conversation";
 import type { ReportRowState } from "@cubby/schemas/entity-report";
 import { agentImportRunPurpose } from "@cubby/schemas/import-run-agent";
-import { expectedPaidOffer } from "@cubby/schemas/mail-import-settings";
 import { runInputsErased } from "@cubby/schemas/run-fields";
 import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -40,7 +39,6 @@ import {
 import { useRun } from "~/features/run/run-lineage";
 import { runPollInterval } from "~/features/run/run-polling";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
-import { aiFunding } from "~/integrations/tanstack-query/generated/domains/aiFunding.gen";
 import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { formatDuration } from "~/lib/format-duration";
@@ -63,7 +61,6 @@ import { Description } from "~/ui/text/description";
 import { StatusText } from "~/ui/text/status-text";
 import { AiCost } from "~/ui/values/ai-cost";
 
-import { PaidRunButton } from "../account/ai-funding";
 import {
   AgentContextPerCall,
   AgentTokenAccounting,
@@ -182,57 +179,35 @@ function RunActionButtons({
   );
 }
 
-/** Paused by a funding stop (`pauseExecutionRun`): waiting for free capacity or the paid budget. */
-const waitsForFunding = (
+/**
+ * Why a Run paused by a funding stop (`pauseExecutionRun`) waits: every
+ * funding source refused. It resumes on its own once one answers again.
+ */
+const fundingWait = (
   run: Pick<RunDetail, "status" | "failureCode" | "dispatch">,
 ) =>
-  run.failureCode === "execution_limit" &&
-  (run.status === "paused_auth" ||
-    (run.status === "paused" &&
-      expectedPaidOffer.safeParse(run.dispatch.error).success));
+  run.failureCode === "execution_limit" && run.status === "paused_auth"
+    ? run.dispatch.error
+    : null;
 
-/** The member's one-Run override: resume now with paid models allowed. */
-function PaidRunControl({ run }: { run: RunDetail }) {
-  const funding = useQuery(aiFunding.status.queryOptions({}));
-  const control = useMutation(runOperations.control.mutationOptions());
-  const offer = expectedPaidOffer.safeParse(run.dispatch.error).data;
+function FundingWaitNote({ reason }: { reason: string }) {
   return (
-    <Stack gap="sm" className="items-end">
-      <PaidRunButton
-        label="Run now, paid allowed"
-        offer={offer}
-        budget={funding.data}
-        pending={control.isPending}
-        onConfirm={(paidOverBudgetUsd) =>
-          control.mutate({
-            runId: run.publicId,
-            action: "run_now_paid",
-            expectedPaidOffer: offer,
-            ...(paidOverBudgetUsd !== undefined && { paidOverBudgetUsd }),
-          })
-        }
-      />
-      {run.dispatch.error ? (
-        <p className="max-w-md text-right text-xs break-words text-muted-foreground">
-          {run.dispatch.error}{" "}
-          <Link to="/settings" hash="ai-funding" className="underline">
-            AI funding
-          </Link>
-        </p>
-      ) : null}
-      {control.isError ? (
-        <StatusText tone="destructive">{control.error.message}</StatusText>
-      ) : null}
-    </Stack>
+    <p className="max-w-md text-right text-xs break-words text-muted-foreground">
+      {reason}{" "}
+      <Link to="/settings" hash="ai-funding" className="underline">
+        AI funding
+      </Link>
+    </p>
   );
 }
 
 function RunControls({ run }: { run: RunDetail }) {
+  const waiting = fundingWait(run);
   return (
     <Stack gap="sm">
-      {waitsForFunding(run) ? (
+      {waiting ? (
         <DetailAction>
-          <PaidRunControl run={run} />
+          <FundingWaitNote reason={waiting} />
         </DetailAction>
       ) : null}
       <DetailAction>
@@ -822,7 +797,7 @@ const isStoppedRun = (run: RunDetail) => !isActiveRun(run);
 function hasRunControls(run: RunDetail): boolean {
   return (
     runActions(run).length > 0 ||
-    waitsForFunding(run) ||
+    Boolean(fundingWait(run)) ||
     runInputsErased(run.retirementReason) ||
     Boolean(run.restartInputs)
   );
@@ -864,18 +839,6 @@ function ImportRunSlot({
 export function RunImportControls({ record }: { record: RunOut }) {
   if (record.purpose === "member_session")
     return <MemberSessionPanel code={record.id} />;
-  if (record.purpose === "background")
-    return (
-      <ImportRunSlot
-        record={record}
-        visible={(run) =>
-          waitsForFunding(run) &&
-          expectedPaidOffer.safeParse(run.dispatch.error).success
-        }
-      >
-        {(run) => <PaidRunControl run={run} />}
-      </ImportRunSlot>
-    );
   return (
     <ImportRunSlot record={record} visible={hasRunControls}>
       {(run) => <RunControls run={run} />}
@@ -937,30 +900,23 @@ export function RunPhotoBatch({ record }: { record: RunOut }) {
   );
 }
 
-/** Funding controls apply to every Run; agent commands stay with imports. */
+/** The import agent's commands in the Run header. */
 export function RunAgentActions({ record }: { record: RunOut }) {
-  return agentImportRunPurpose.safeParse(record.purpose).success ||
-    (record.failureCode === "execution_limit" &&
-      (record.status === "paused" || record.status === "paused_auth")) ? (
+  return agentImportRunPurpose.safeParse(record.purpose).success ? (
     <RunAgentActionRead record={record} />
   ) : null;
 }
 function RunAgentActionRead({ record }: { record: RunOut }) {
   const query = useSyncedRun(record, true);
-  const agentRun =
-    query.data && agentImportRunPurpose.safeParse(query.data.purpose).success;
   return query.data ? (
     <>
-      {waitsForFunding(query.data) ? <PaidRunControl run={query.data} /> : null}
       {query.data.purpose === "photo_inventory" ? (
         <PhotoRunGroupingAction run={query.data} />
       ) : null}
-      {agentRun ? (
-        <RunActionButtons
-          runId={query.data.publicId}
-          actions={runActions(query.data)}
-        />
-      ) : null}
+      <RunActionButtons
+        runId={query.data.publicId}
+        actions={runActions(query.data)}
+      />
     </>
   ) : null;
 }

@@ -5,7 +5,6 @@ import {
   statementMerchantSupportInput,
 } from "@cubby/schemas/statement-answers";
 import { statementDecisionInput } from "@cubby/schemas/statement-decision";
-import type { GatewayFetchRequest } from "@cubby/shared/ai/gateway-request";
 import { eq, inArray, sql } from "drizzle-orm";
 import { createEntity } from "tooling/factories/create";
 import { createRepoIdentity } from "tooling/factories/repo";
@@ -15,17 +14,12 @@ import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it, vi } from "vitest";
 
 import { shiftPlainDate } from "~/lib/household-date";
-import { readAiBudget, setAiBudget } from "~/server/ai/budget";
-import { aiBudgetWindow } from "~/server/ai/budget-window";
 import { modelInput } from "~/server/ai/model-asks";
-import { authorizePaidModelAsk } from "~/server/ai/model-asks";
 import {
   MERCHANT_IDENTITY_SUPPORT_FEATURE,
   STATEMENT_TRANSACTION_KIND_FEATURE,
   STATEMENT_COUNTERPARTY_FEATURE,
 } from "~/server/ai/policy/features";
-import * as pricing from "~/server/ai/pricing";
-import { recordFeatureUsage } from "~/server/ai/usage";
 import {
   withDatabaseOperationMetrics,
   withDatabaseOperationPhase,
@@ -47,7 +41,6 @@ import {
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   expense,
-  aiUsage,
   auditLog,
   financialTransaction,
   financialAccount,
@@ -59,8 +52,6 @@ import {
   sourceTransactionRecord,
   sourceOccurrence,
   vendor as vendorTable,
-  run,
-  runOperation,
 } from "~/server/db/schema";
 import { updateExpense } from "~/server/domains/expense/repo/crud";
 import {
@@ -83,9 +74,6 @@ import {
   statementAsks,
 } from "~/server/domains/financial-transaction/service/purchase-asks";
 import { deletePurchases } from "~/server/domains/purchase/repo/purchase";
-import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import { authorizeMailClassificationBatch } from "~/server/domains/run/repo/paid-send";
-import { controlRun } from "~/server/domains/run/repo/run-control";
 import { decideStatement } from "~/server/domains/transaction-import/repo/statement-decisions";
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
 import {
@@ -106,7 +94,6 @@ import { readAskRetryWork } from "~/server/kernel/ask-gap";
 import { askEnvelope, inputHashOf } from "~/server/kernel/envelope";
 import { productionKernel } from "~/server/kernel/kernel";
 import { runOnePass } from "~/server/kernel/pass";
-import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
 import { createReads, KeyLedger } from "~/server/kernel/reads";
 import { updateThroughKernel } from "~/server/testing/entity-kernel";
 
@@ -946,161 +933,30 @@ describe("statement spending review and re-import", () => {
         model: "synthetic",
       },
     });
-  it("prices one remaining history selection and reserves every paid send against it", async ({
-    onTestFinished,
-  }) => {
-    const history = await retainedHistory("priced", 3, null, "2026-05-05");
-    await insertWithShortcode(ctx.db, "ledgerParty", {
-      kind: "member",
-      name: "Synthetic history approver",
-      userId: ctx.actor.userId,
-    });
-    const price = vi.spyOn(pricing, "quoteAiChatRequestUsd").mockResolvedValue({
-      provider: "openai",
-      model: "gpt-6-luna",
-      inputTokens: 1,
-      outputTokens: 1,
-      maxCostUsd: 0.4,
-    });
-    const paidRequest: GatewayFetchRequest = {
-      endpoint: "/responses",
-      headers: new Headers(),
-      input: "https://example.test/responses",
-      init: undefined,
-      signal: undefined,
-      query: async () => ({ model: "gpt-6-luna" }),
-    };
-    let sends = 0;
-    const classify = answerHistory("person").mockImplementation(
-      async (_input, { signal, ask }) => {
-        const request = { ...paidRequest };
-        await authorizePaidModelAsk(request, signal, ask.id).catch(
-          (error: unknown) => {
-            throw refusedBeforeSending(error);
-          },
-        );
-        sends++;
-        const gatewayLogId = `synthetic-history-log-${sends}`;
-        await request.linkPaidUsage?.(gatewayLogId);
-        await recordFeatureUsage(
-          { feature: statementAsks.historyAsk.feature, model: "gpt-6-luna" },
-          { db: ctx.db, operation: statementAsks.historyAsk.feature },
-          {
-            transport: "gateway",
-            durationMs: 1,
-            gatewayLogId,
-            chargedCost: 0.4,
-          },
-        );
-        return {
-          output: {
-            value: { kind: "purchase", counterparty: "person" },
-            model: "synthetic",
-          },
-        };
-      },
-    );
-    onTestFinished(() => {
-      classify.mockRestore();
-      price.mockRestore();
-    });
-    await setAiBudget(ctx.db, { planLimitUsd: 0, paidLimitUsd: 15 });
-    const mail = await ensureRun(ctx.db, ctx.actor, {
-      purpose: "mail_reclassify",
-    });
-    await expect(
-      authorizeMailClassificationBatch(
-        ctx.db,
-        mail,
-        ["synthetic-mail-ask"],
-        { model: "gpt-test", maxCostUsd: 0.4 },
-        {
-          automaticLimitCents: 100,
-          window: () => aiBudgetWindow().start.toISOString(),
-          fence: async () => undefined,
-          hasFunding: async () => true,
-        },
-      ),
-    ).resolves.toBeNull();
-    expect(await history.accept()).toMatchObject({ accepted: 1 });
-    while (await history.page()) {
-      /* Settle the wake from the first selection before offering the next. */
-    }
-    expect(sends).toBe(1);
-    expect(
-      (await readAiBudget(ctx.db, new Date(), true)).paid.spentUsd,
-    ).toBeCloseTo(0.4);
-    expect(await history.accept("2026-05-05")).toMatchObject({ accepted: 2 });
-    while (await history.page()) {
-      /* Advance until the remaining selection reaches its offer. */
-    }
-    expect(sends).toBe(1);
-    const [owner] = await getDb(ctx.db)
-      .select()
-      .from(run)
-      .where(eq(run.status, "paused_auth"));
-    expect(owner?.dispatchError).toEqual(
-      expect.stringMatching(
-        /remaining statement-history selection for up to \$0\.80/,
-      ),
-    );
-    const anotherMail = await ensureRun(ctx.db, ctx.actor, {
-      purpose: "mail_reclassify",
-    });
-    await expect(
-      authorizeMailClassificationBatch(
-        ctx.db,
-        anotherMail,
-        ["synthetic-other-mail-ask"],
-        { model: "gpt-test", maxCostUsd: 0.3 },
-        {
-          automaticLimitCents: 100,
-          window: () => aiBudgetWindow().start.toISOString(),
-          fence: async () => undefined,
-          hasFunding: async () => true,
-        },
-      ),
-    ).resolves.toContain("$0.30");
-    const confirm = {
-      runPublicId: owner!.shortcode,
-      action: "run_now_paid" as const,
-      expectedPaidOffer: owner!.dispatchError!,
-    };
-    await expect(
-      controlRun(
-        ctx.db,
-        { ...ctx.actor, agentId: "member-session:synthetic-pi" },
-        confirm,
-      ),
-    ).rejects.toThrow(/member must approve/);
-    for (const action of ["pause", "cancel", "abort"] as const)
-      await expect(
-        controlRun(ctx.db, ctx.actor, {
-          runPublicId: owner!.shortcode,
-          action,
-        }),
-      ).rejects.toThrow(/Automatic AI setting/);
-    expect(sends).toBe(1);
-    await controlRun(ctx.db, ctx.actor, confirm);
-    while (await history.page()) {
-      /* Drain the same accepted selection after the member's answer. */
-    }
-    expect(sends).toBe(3);
-    const offers = await getDb(ctx.db)
-      .select()
-      .from(runOperation)
-      .where(eq(runOperation.runId, owner!.id));
-    expect(offers).toEqual([
-      expect.objectContaining({
-        state: "completed",
-        result: expect.objectContaining({
-          approvedBy: ctx.actor.userId,
-          maxCostUsd: 0.8,
-          selection: expect.objectContaining({ spentMicros: 800_000 }),
-        }),
-      }),
-    ]);
-  });
+  /** While `refused` is set, the plan and paid rungs history may use both refuse. */
+  async function refuseHistoryFunding() {
+    const funding = await import("~/server/ai/funding");
+    const read = funding.readAiFundingStatus;
+    const unavailable = {
+      usable: false,
+      blocker: "provider_refused",
+      until: null,
+    } as const;
+    const state = { refused: false };
+    const spy = vi
+      .spyOn(funding, "readAiFundingStatus")
+      .mockImplementation(async (...args) => {
+        const status = await read(...args);
+        return state.refused
+          ? {
+              ...status,
+              plan: { ...status.plan, availability: unavailable },
+              paid: { ...status.paid, availability: unavailable },
+            }
+          : status;
+      });
+    return Object.assign(state, { restore: () => spy.mockRestore() });
+  }
   it("continues the interrupted selection on its late Answer, retaining an unrelated failure and a duplicate decision", async ({
     onTestFinished,
   }) => {
@@ -1163,12 +1019,11 @@ describe("statement spending review and re-import", () => {
       ).rows,
     ).toHaveLength(1);
     expect(
-      (await readAskRetryWork(ctx.db, registry, undefined)).other,
+      (await readAskRetryWork(ctx.db, registry, undefined)).automatic,
     ).toContainEqual(
       expect.objectContaining({
         entity: "sourceOccurrence",
         shortcode: first.shortcode,
-        workClass: "evidence_wait",
       }),
     );
     // The old host advanced past the uncertain send and finished its selection.
@@ -1254,20 +1109,12 @@ describe("statement spending review and re-import", () => {
     expect(call).toHaveBeenCalledTimes(1);
     expect((await ledgerRows()).transactions).toHaveLength(0);
   });
-  it("paces new history rows during daylight and stops filing classifications when funding is spent", async () => {
+  it("paces new history rows during daylight and stops filing classifications when funding refuses", async () => {
     const history = await retainedHistory("pacing", 2);
     const clock = Symbol.for("cubby.test.admission-clock-offset");
+    const funding = await refuseHistoryFunding();
     const call = answerHistory().mockImplementation(async () => {
-      await recordFeatureUsage(
-        { model: "gpt-6-luna", feature: statementAsks.historyAsk.feature },
-        { db: ctx.db, operation: "synthetic", planAndPaidOnly: true },
-        {
-          transport: "gateway",
-          durationMs: 1,
-          standardCost: 0.1,
-          chargedCost: 0.1,
-        },
-      );
+      funding.refused = true;
       return {
         output: {
           value: { kind: "purchase", counterparty: "business" },
@@ -1277,7 +1124,6 @@ describe("statement spending review and re-import", () => {
     });
     try {
       vi.stubGlobal(clock, Date.parse("2026-01-15T10:00:00Z") - Date.now());
-      await setAiBudget(ctx.db, { planLimitUsd: 0, paidLimitUsd: 0.1 });
       expect(await history.accept()).toMatchObject({ accepted: 2 });
       expect(await history.page()).toBe(false);
       await reconcileNow(
@@ -1310,10 +1156,8 @@ describe("statement spending review and re-import", () => {
           workClass: "immediate",
         }),
       );
-      // Move the synthetic usage and its wait into the previous funding period.
-      await getDb(ctx.db)
-        .update(aiUsage)
-        .set({ createdAt: new Date("2000-01-01T00:00:00Z") });
+      // Funding returns and the funding wait comes due.
+      funding.refused = false;
       await getDb(ctx.db).execute(
         sql`UPDATE "Pass" SET "availableAt"=now() WHERE name=${CLASSIFY_HISTORY} AND "waitCause"=${"funding"}`,
       );
@@ -1335,6 +1179,7 @@ describe("statement spending review and re-import", () => {
     } finally {
       vi.unstubAllGlobals();
       call.mockRestore();
+      funding.restore();
     }
   });
   it("accepts a retained head only once and requires both funded votes", async () => {
@@ -1630,24 +1475,12 @@ describe("statement spending review and re-import", () => {
       transactionDate: "2026-05-04",
       merchant: "Synthetic other store",
     });
-    await setAiBudget(ctx.db, { planLimitUsd: 0, paidLimitUsd: 0.1 });
+    const funding = await refuseHistoryFunding();
     const call = answerHistory();
     const merchant = vi
       .spyOn(purchaseAsks.historyMerchant, "produce")
       .mockImplementation(async () => {
-        await recordFeatureUsage(
-          {
-            model: "gpt-6-luna",
-            feature: purchaseAsks.historyMerchant.feature,
-          },
-          { db: ctx.db, operation: "synthetic", planAndPaidOnly: true },
-          {
-            transport: "gateway",
-            durationMs: 1,
-            standardCost: 0.1,
-            chargedCost: 0.1,
-          },
-        );
+        funding.refused = true;
         return {
           output: {
             value: {
@@ -1710,9 +1543,7 @@ describe("statement spending review and re-import", () => {
           purchaseAsks.historyMerchant.feature,
         ].sort(),
       );
-      await getDb(ctx.db)
-        .update(aiUsage)
-        .set({ createdAt: new Date("2000-01-01T00:00:00Z") });
+      funding.refused = false;
       await getDb(ctx.db).execute(
         sql`UPDATE "Pass" SET "availableAt"=now() WHERE name=${CLASSIFY_HISTORY}`,
       );
@@ -1728,6 +1559,7 @@ describe("statement spending review and re-import", () => {
       call.mockRestore();
       merchant.mockRestore();
       support.mockRestore();
+      funding.restore();
     }
   });
   it("files the two immediate Asks for a single member acceptance during quiet hours", async () => {

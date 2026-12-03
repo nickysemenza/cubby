@@ -398,12 +398,9 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
               cell: (item) => (
                 <Checkbox
                   aria-label={`Select ${item.shortcode}`}
-                  disabled={
-                    item.holdKind === "paid_spend" ||
-                    item.actions.some(
-                      (action) => action.field === GROUP_ANSWER_FIELD,
-                    )
-                  }
+                  disabled={item.actions.some(
+                    (action) => action.field === GROUP_ANSWER_FIELD,
+                  )}
                   checked={selected.some(
                     (row) => row.shortcode === item.shortcode,
                   )}
@@ -555,49 +552,38 @@ function NeedsYouGroups() {
     }),
   );
   return (
-    <>
-      <Section headingAs="h2" title="Needs you" count={formatCount(data.count)}>
-        {data.count === 0 ? (
-          <EmptyState size="inline">Nothing needs you.</EmptyState>
-        ) : (
-          <Stack gap="xs">
-            <ul>
-              {data.groups?.map((group) => (
-                <GapLine key={group.key} group={group} />
-              ))}
-            </ul>
-            {data.clusterCount > 5 || offset > 0 ? (
-              <Row gap="sm">
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={offset === 0}
-                  onClick={() => page(Math.max(0, offset - 5))}
-                >
-                  Previous groups
-                </Button>
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={offset + 5 >= data.clusterCount}
-                  onClick={() => page(offset + 5)}
-                >
-                  Next groups
-                </Button>
-              </Row>
-            ) : null}
-          </Stack>
-        )}
-      </Section>
-      {data.paidRetryGroups?.length ? (
-        <Section headingAs="h2" title="Paid retry approvals">
+    <Section headingAs="h2" title="Needs you" count={formatCount(data.count)}>
+      {data.count === 0 ? (
+        <EmptyState size="inline">Nothing needs you.</EmptyState>
+      ) : (
+        <Stack gap="xs">
           <ul>
-            {data.paidRetryGroups.map((group) => (
+            {data.groups?.map((group) => (
               <GapLine key={group.key} group={group} />
             ))}
           </ul>
-        </Section>
-      ) : null}
-    </>
+          {data.clusterCount > 5 || offset > 0 ? (
+            <Row gap="sm">
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={offset === 0}
+                onClick={() => page(Math.max(0, offset - 5))}
+              >
+                Previous groups
+              </Button>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={offset + 5 >= data.clusterCount}
+                onClick={() => page(offset + 5)}
+              >
+                Next groups
+              </Button>
+            </Row>
+          ) : null}
+        </Stack>
+      )}
+    </Section>
   );
 }

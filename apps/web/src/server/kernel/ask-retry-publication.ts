@@ -24,7 +24,7 @@ import { ASK, STAGE } from "~/server/kernel/vocab";
 const scopeKind = "askRetry";
 const unassignedParty = "unassigned";
 
-type QuotedGap = KernelGap & {
+type RetryGap = KernelGap & {
   entity: string;
   entityId: string;
   feature: string;
@@ -53,7 +53,7 @@ export async function requestAskRetryPublication(
   else await publishOwedAskRetries(db, registry);
 }
 
-/** The runner publishes the same member-scoped quotes it can offer to the decision writer. */
+/** Publish each member's stuck Asks that are past their automatic retry. */
 export async function publishOwedAskRetries(
   db: RepositoryQueryInput,
   registry: KernelRegistry,
@@ -68,75 +68,19 @@ export async function publishOwedAskRetries(
   `);
     for (const memberPartyId of [null, ...members.map(({ id }) => id)]) {
       const key = memberPartyId ?? unassignedParty;
-      const work = await readAskRetryWork(q, registry, memberPartyId, true);
-      const unpriced = new Set(work.unpricedCohortHashes);
-      const preserved = unpriced.size
-        ? (
-            await q.execute<{ gap: QuotedGap }>(sql`
-            SELECT gap.value AS gap FROM "ScopeState" s
-            CROSS JOIN LATERAL jsonb_array_elements(s.gaps) gap(value)
-            WHERE s."scopeKind"=${scopeKind} AND s."scopeKey"=${key}
-              AND gap.value->>'holdKind'=${"paid_spend"}`)
-          ).rows
-            .map(({ gap }) => gap)
-            .filter((gap) =>
-              gap.inputHashes.every((hash) => unpriced.has(hash)),
-            )
-        : [];
-      const alreadyQuoted = new Set(
-        preserved.flatMap((gap) => gap.inputHashes),
-      );
-      const gaps: QuotedGap[] = [
-        ...work.paid.map(({ item, entityId, inputHashes, targets }) => ({
-          ...item,
-          entityId,
-          inputHashes,
-          targets,
-          actor: "you" as const,
-        })),
-        ...work.other
-          .filter(
-            (row) => !row.inputHashes.every((hash) => alreadyQuoted.has(hash)),
-          )
-          .map((item) => ({
-            ...item,
-            actions: [],
-            actor:
-              item.workClass === "agent_work"
-                ? ("agent" as const)
-                : ("source:retry price or funding" as const),
-          })),
-      ].map(
-        ({
+      const { held } = await readAskRetryWork(q, registry, memberPartyId);
+      const gaps: RetryGap[] = held.map(
+        ({ gap, entity, entityId, feature, inputHash }) => ({
+          ...gap,
           entity,
           entityId,
-          inputHashes,
-          targets,
-          reconciler,
-          firstGap,
-          since,
-          actor,
-          workClass,
-          holdKind,
-          actions,
-        }) => ({
-          entity,
-          entityId,
-          inputHashes,
-          targets,
-          feature: reconciler,
-          kind: "answer",
-          input: firstGap,
-          since,
-          actor,
-          workClass,
-          holdKind,
-          actions,
+          feature,
+          inputHashes: [inputHash],
+          targets: [{ hash: inputHash, id: entityId }],
           inputHash: null,
-          until: null,
+          askState: null,
         }),
       );
-      gaps.unshift(...preserved);
       if (!gaps.length) {
         await q.execute(sql`DELETE FROM "ScopeState" WHERE "scopeKind" = ${scopeKind}
         AND "scopeKey" = ${key} AND rules = 'work-publication'`);
@@ -145,8 +89,7 @@ export async function publishOwedAskRetries(
       await q.execute(sql`
       INSERT INTO "ScopeState"
         ("scopeKind", "scopeKey", version, rules, stage, "nextActor", "firstGap", gaps, "reconciledAt")
-      VALUES (${scopeKind}, ${key}, 1, 'work-publication',
-        ${gaps[0]?.actor === "you" ? STAGE.needsYou : STAGE.waiting},
+      VALUES (${scopeKind}, ${key}, 1, 'work-publication', ${STAGE.waiting},
         ${gaps[0]?.actor}, ${gaps[0]?.input}, ${JSON.stringify(gaps)}::jsonb, now())
       ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET stage = excluded.stage,
         "nextActor" = excluded."nextActor", "firstGap" = excluded."firstGap", gaps = excluded.gaps,
@@ -157,7 +100,7 @@ export async function publishOwedAskRetries(
   });
 }
 
-/** A quote with a settled request is stale. Recheck record authority and freshness by key. */
+/** A published retry whose Ask settled is stale. Recheck record authority and freshness by key. */
 export const memberAskRetryGaps = (memberPartyId: string | null) => sql`
   SELECT gap.value AS gap, e.kind AS entity, e.shortcode, e.id
   FROM "ScopeState" s
@@ -189,7 +132,7 @@ export const askRetryScope = scopeKind;
 
 export const unknownAskScope = "unknownAsk";
 
-/** Called by settlement and expiry to retain the owed outcome until a quote is available. */
+/** Called by settlement and expiry to retain the owed outcome until its retry state is published. */
 export function publishUnknownAsks(db: Database, filter: SQL) {
   return repositoryQueries(db).execute(sql`
     INSERT INTO "ScopeState"
@@ -207,7 +150,7 @@ export function publishUnknownAsks(db: Database, filter: SQL) {
   `);
 }
 
-/** Keep the remaining members of a quote visible in the withdrawal transaction. */
+/** Republish retry state in the withdrawal transaction. */
 export async function withdrawUnknownAsks(
   db: RepositoryQueryInput,
   ids: readonly string[],

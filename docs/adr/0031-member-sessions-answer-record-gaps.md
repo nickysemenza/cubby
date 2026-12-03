@@ -9,14 +9,14 @@ including settlement and merges. They work owned and ownerless records within
 current source access, apply proved outcomes and leave receipts. A merge retains
 the retired record's evidence. Use the owning writer and verify its result.
 
-Three decisions require the member's instruction:
+Two decisions require the member's instruction:
 
-- **Spend beyond the [automatic allowance](../import-evidence-convergence.md#acceptance-and-corrections).**
-  The priced question shows the selection cost. Cohort turns use included
-  inference. Separate Ask retries share the allowance. Metered reads and paid
-  web search require a Member session.
 - **Delete household data**, including marking a kept Email unrelated.
-- **Resume AI work** the member stopped.
+- **Resume a Run** the member paused or stopped.
+
+Model spend needs no approval: cohort turns and Asks run the
+[funding ladder](0027-tier-routed-models-on-a-funding-first-ladder.md).
+Metered reads and paid web search require a Member session.
 
 ## Assignments
 
