@@ -1785,7 +1785,8 @@ describe("scheduled Gmail discovery", () => {
       ledgerPartyId: state.party.id,
       mailboxId: source.mailboxId,
       messageIds: [piMessage],
-      historyAcquisition: true,
+      triage: async () => "uncertain",
+      relevance: async () => ({ classification: "uncertain" }),
     });
     const [piSource] = await getDb(ctx.db)
       .select()

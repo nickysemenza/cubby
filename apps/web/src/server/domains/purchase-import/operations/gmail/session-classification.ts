@@ -19,6 +19,7 @@ import { gmailProviderForUser } from "~/server/domains/purchase-import/repo/gmai
 import { exactMemberEmail } from "~/server/domains/purchase-import/repo/gmail/real-time";
 import {
   classificationPending,
+  cohortMailClassificationAvailable,
   hasMailClassificationWork,
   heldByActiveImport,
   ownedPendingMail,
@@ -99,7 +100,13 @@ export async function classifySessionMail(
     await checkPiWriteScope(db);
   }
   const [candidate] = await ownedPendingMail(db, actor)
-    .where(and(classificationPending(), eq(email.shortcode, input.id)))
+    .where(
+      and(
+        classificationPending(),
+        eq(email.shortcode, input.id),
+        pi ? cohortMailClassificationAvailable() : undefined,
+      ),
+    )
     .limit(1);
   if (!candidate)
     throw createAppError(

@@ -51,7 +51,9 @@ export const emailWorkSources: WorkSource[] = [
         where: and(baseWhere, recordScope(scope, sql`${email.shortcode}`)),
         columns: {
           entity: "email",
-          executor: route(readGap.failed("email_relevance_undecided")),
+          executor: route(
+            sql`${readGap.failed("email_relevance_undecided")} AND NOT ${readGap.failed("email_original_missing")}`,
+          ),
           id: sql`${email.shortcode}`,
           name: sql`coalesce("Email".subject, 'Email')`,
           owners: sql`ARRAY["Email"."ledgerPartyId"]`,

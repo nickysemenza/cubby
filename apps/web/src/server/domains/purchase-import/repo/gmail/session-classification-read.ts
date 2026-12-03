@@ -42,7 +42,9 @@ const classificationAssignable = () =>
   );
 
 export const cohortMailClassificationAvailable = () => sql`
-  ${classificationAssignable()} AND EXISTS (
+  ${classificationAssignable()}
+  AND ${email.orderMailId} IS NOT NULL AND ${email.contentClearedAt} IS NULL
+  AND EXISTS (
     SELECT FROM "LedgerParty" owner
     JOIN ${account} connected ON connected.user_id=owner."userId"
       AND connected.provider_id=${"google"} AND connected.account_id=${email.mailboxId}
