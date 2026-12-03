@@ -784,6 +784,7 @@ describe("MCP catalog schemas", () => {
       "run.commit_prepared.resolutions[].stableLineId",
       "run.commit_prepared.operationId",
       "run.discover_mail.mailboxId",
+      "run.crawl_mail_history.mailboxId",
       "run.controlled_mail_import.mailboxId",
       "run_read.mail_match_preview.mailboxId",
       "run.resume_controlled_mail_import.mailboxId",
