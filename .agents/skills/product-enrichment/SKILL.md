@@ -5,10 +5,8 @@ description: Research missing Product identity, identifiers, metadata or a repre
 
 # Enrich Cubby products
 
-Research the exact variant and record the evidence supporting each write.
-A Member session can inspect the member's signed-in browser; the Pi can work
-from its leased records and authorized sources. Read back stored results and
-provenance before reporting completion.
+Research the exact variant and use [session authority](../../../docs/adr/0031-member-sessions-answer-record-gaps.md#authority).
+Read back stored results and provenance.
 
 ## Worklist and read shape
 
@@ -19,10 +17,7 @@ or mutating queue members.
 For member-input triage, `machinery_read.needs_you` pages the kernel's record
 gaps with `pageSize` and `cursor`; `machinery_read.read` shows a record's complete
 evidence and actions. Research backlog uses the entity's `research-queue` saved
-view. Public Product facts are shared work; private original/order/account work
-follows current source ownership. Record supported values and their sources.
-Keep uncertain Product facts in Agent work while another source can clarify
-them. Name a missing fact in its Evidence wait.
+view. Use the [open work rules](../../../docs/jobs.md#open-work) for unsettled facts.
 
 Use supplied `PRD-` identifiers regardless of inventory. Enrichment never
 decides whether an import line becomes a Product and never receives inventory.
@@ -114,8 +109,7 @@ relevant text, not the page; screenshots and full HTML are optional. Structured
 Product data is useful evidence; visible content and selected-variant state can
 also establish facts when JSON-LD is missing or describes a group. A quotation
 establishes what was observed, not which purchased variant it belongs to. Preserve
-identifier kinds and issuer ownership. An identifier another Product owns
-requires review, never reassignment.
+identifier kinds and issuer ownership.
 
 Your writes are the member's: a supported value may replace an existing one, and
 preserve useful prior research in notes with enough context to distinguish it. A
@@ -155,8 +149,8 @@ replacement. Check `product_enrichment_read.external_id_collisions` before each 
 exact-variant part number goes in as `manufacturer_part` under its registered
 issuer source; a family/style number stays in `model`. Brand renaming never
 relabels an existing identifier tuple.
-A collision needs the identity reference's proven merge or human review,
-never a silent identifier reassignment.
+Use the [identity merge proof](references/product-identity.md#either-side-first)
+for collisions. Preserve the identifier's owner until that proof passes.
 
 Research individually, then batch settled writes: collision checks up to 100,
 metadata/identifier/image writes up to 50, image verification up to 20. Each

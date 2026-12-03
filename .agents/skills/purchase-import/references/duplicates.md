@@ -1,16 +1,10 @@
 # Duplicate bookkeeping
 
-A Member session working an import may resolve an obvious
-duplicate without another confirmation. This permission covers source-proven
-duplicates, not financial guesses. Pi and other agent Runs keep their approval
-and audit restrictions; use public writers and honor their refusals.
-
-Before changing anything, read both full records, their original evidence,
-linked expenses, source claims, settlement allocations and delete/merge
-connections. Establish the exact survivor and the expected changes. Shared
-amounts, dates, merchant names, thread membership or similar descriptions alone
-do not establish duplicate money. Conflicting evidence or an unknown project,
-owner, tender, quantity or net amount needs a concrete member decision.
+Apply a source-proved duplicate through its owning merge under
+[session authority](../../../../docs/adr/0031-member-sessions-answer-record-gaps.md#authority).
+Read both originals, expenses, claims, allocations and merge impact. Identify
+the survivor and preserve both evidence trails. Research ambiguous candidates
+and route unresolved facts through [open work](../../../../docs/jobs.md#open-work).
 
 ## Purchases
 
@@ -62,8 +56,8 @@ identity; the maintenance exception alone does not supply those guarantees.
 
 ## Expenses
 
-Expense has no merge operation. Direct `entity.delete expense` cleanup is
-limited to redundant Expenses with no ledger source claims and no other
+For an explicitly instructed deletion under [session authority](../../../../docs/adr/0031-member-sessions-answer-record-gaps.md#authority),
+`entity.delete` on Expense is limited to redundant lines with no ledger claims or
 source-owned references requiring transfer. Read the full record and incoming
 delete connections first, and establish from original evidence that the same
 money is fully represented by the survivor's line or itemized lines. A legacy lump and
@@ -76,9 +70,8 @@ For a claimed or otherwise source-owned Expense, use an atomic reviewed
 reconciliation or transfer that preserves the claim and survivor linkage in
 the same transaction. `entity.delete expense` retires its ledger source claims;
 deleting first and reattaching later leaves an interruption window. If no
-supported writer can preserve the required evidence atomically, leave the
-duplicate open and report the missing operation. Never clear a claim, delete
-and recreate it in separate requests, or bypass a refusal to force cleanup.
+supported writer can preserve the required evidence atomically, record the
+duplicate and the missing operation.
 
 Afterward, read back every affected record. Verify the intended duplicate is
 retired or redirects to its survivor, retained sources and links survive,

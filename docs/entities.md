@@ -2350,18 +2350,12 @@ declared relationship arrays to public shortcodes, including tombstones.
 
 ## Background derived data
 
-A stored result declaring `reconciler` is published by that kernel scope; the scheduled derived pass excludes it. Its declared snapshot source remains the shared read contract.
-
-ADR 0025 replaces per-value admission with SQL views for read-computable values and one scheduled
-deterministic pass for stored results. A declaration names its compute adapter, typed result storage
-and upstream `dependsOn` values; dependencies order phases and self-dependencies describe domain
-hierarchies the computation handles. The data-quality and search capabilities declare their phases,
-and `rebuildPhase` orders facts, quality, search and household diagnostics. A sink prepares outside
-publication and commits its own typed storage with the coarse cursor. The snapshot runtime reads only
-entity declarations. Before advancing search, the pass catches up missing Email, Expense, and Product
-quality, Product prices and conversion coverage for records created during
-the pass. It uses the declared publishers and keeps the search position. Missing records
-create no placeholders.
+A declared `reconciler` owns publication under the [accepted-history rule](adr/0032-accepted-history-stands.md).
+SQL views serve immediate derivations. One scheduled pass publishes rebuildable
+results from entity declarations. Each sink names typed storage and `dependsOn`,
+prepares outside publication, and commits with the page cursor. `rebuildPhase`
+orders facts, quality, search and diagnostics. The pass catches up missing
+quality, prices and conversions before search without advancing its cursor.
 
 ### Views
 
@@ -2484,8 +2478,7 @@ independent. `importOutcome` folds selected accepted flags with the newest retai
 for the current checksum (an unresolved gap maps through `MAIL_IMPORT_GAP_OUTCOME`) and, only when
 that holder recorded none, the holding Mail import Run (`importing` while active, `failed` once
 ended); `importOutcomeDetail` adds the gap category, its executor, reason, awaited source and Run by
-public code. A `missing_evidence` gap is an Evidence wait (executor automatic, outcome Waiting) whose
-awaited source is an Email, an order, a bank charge, a Purchase or a receipt identity; discovery's
+public code. See [Work routing](guide/work-queue.md#choose-the-executor). For a named wait, discovery's
 stage 2 re-admits it when that evidence is accepted, deduplicated by evidence identity and revision
 (the accepted observation, allocation or statement record that made it match). Stage 2 reads the
 Email's newest outcome from any Run, including a Member session's receipt Run, while no live Mail
@@ -2497,10 +2490,10 @@ pass links their undecided exact order events, each in its own transaction, so o
 writers that do not link inline (removal, merge, reconciliation) converge within the hour.
 
 Home and Work queue diagnostic sources read the latest scheduled publication on the reserved household Project.
-Canonical detectors, including private financial findings, run only in background preparation;
-display reads fetch compact counts and status, and private finding arrays stay in SQL through
+Canonical detectors run in background preparation. Display reads fetch compact counts and status,
+and private diagnostic arrays stay in SQL through
 ownership fences, search, totals and pagination. Missing counts stay unavailable, stale or failed
-publications keep their last successful findings, and current actions validate authoritative
+publications keep their last successful diagnostics, and current actions validate authoritative
 evidence. The declaration names the physical graph, canonical source tables and quality/rollup
 dependencies; new source tables must be read by the owning detector. Project attention still combines
 stored rollups with current Task/Expense checks. Project dashboard cards read the same stored rollups
@@ -2798,7 +2791,7 @@ Child read consumers opt into the shared list workbench explicitly with their sc
 read handle, navigation and named workflow commands; physical storage does not opt them in.
 Suggestions use immutable Suggestion handles, so republishing evidence replaces review identity.
 SourceTransactionRecord and TransactionImport are manifest entities with shortcodes and generic
-reads; their intake stays workflow-owned. Run findings and photo reviews keep parent-scoped commands
+reads; their intake stays workflow-owned. Source-order and photo reviews keep parent-scoped commands
 and specialized editors. Photo review's selected-Product evidence read supplies canonical notes,
 tags, category and structured identifiers beside purchase and image evidence; comparison panels
 share it, and category summaries are bounded to the selected Products.
@@ -2956,13 +2949,8 @@ The Research queue ([terminology](guide/terminology.md#purchase-research)) is no
 checks research can close, sorted by `dataQuality` ascending. A `DataException` closes a gap until
 cleared.
 
-Needs you reads member-supplied kernel gaps. The broader browser work list routes
-merge, delete, money, stock, contradiction and personal decisions to a member; every
-work reason declares its decision. Reasons without a member decision are agent work.
-The Agent saved view is the agent backlog.
-
-The `/work/queue` page composes those predicates with Problems, Email attention, findings,
-Suggestions and account work as Work sources ([work queue](guide/work-queue.md)). Each domain exports
+See [open work](jobs.md#open-work) for routing and [Work](guide/work-queue.md)
+for its surfaces. Each domain exports
 its sources from `server/domains/<domain>/repo/work-sources.ts`; `server/domains/work` composes them
 explicitly (ADR 0019 forbids a registry), and `server/generic/work-queue` imports no domain module. A
 source's candidate select projects the shared row shape through `selectWorkCandidates` (`source`,
@@ -2971,13 +2959,6 @@ source's candidate select projects the shared row shape through `selectWorkCandi
 assignment ledger. The browser Owner filter grants no private-source access; source
 operations still enforce current ownership.
 
-Work Overview, Today in web and Apple, navigation and MCP share
-`machinery.needsYou`. The kernel filters visible member gaps and groups by
-cause before paging. The summary defaults to the first five groups in server
-order and returns the full accessible count. Each digest row opens its
-cluster in Work Overview. Work pages the same summary and loads a cluster’s
-records and offered actions when it opens. Task and shelf triage use their
-own destinations. Optional Suggestions use their record or Run scope.
 Record machinery holds the complete inputs and actions. A record with no scope
 memberships reads null and retains its declared state badge. Declared needs, header
 facts and open quality checks remain visible alongside machinery.
@@ -2989,8 +2970,7 @@ totals count only completed categories.
 The browser's separate `/work/queue` list evaluates the composed source union live.
 Filters, search, sorting, groups, counts, summaries and hydration operate over that
 read projection. `workQueue.forRecord` scopes the same sources to one record.
-No queue publication or stored Work rows carry member decisions; source evidence,
-quality snapshots, findings and kernel decisions remain their authorities.
+Source evidence, quality snapshots and kernel Decisions retain their authority.
 
 `workQueueList` is the queue's [relation list](#declared-lists-over-a-relation): Type, Owner,
 Family, Executor and Reason filter and group it; Date and Amount carry unsupported reasons. Group
@@ -3013,8 +2993,8 @@ the checks its saved view declares (`workQueueGapChecks`); other rows carry none
 `reason` text, and a gap row's `reason` is its messages as sentences. The `check` filter narrows each
 gap view's predicate inside the branch, and branches that cannot carry those checks drop out, so
 counts and pages agree. Rows carry the record's own `amount` (a Purchase's `SUM(Expense.cost)`, an
-Expense's cost, a transaction's signed amount), `date` and `vendor`, declared once per entity and
-reused by findings naming the record; they sort and filter server-side with nulls last. Queue-entry
+Expense's cost, a transaction's signed amount), `date` and `vendor`, declared once per entity;
+they sort and filter server-side with nulls last. Queue-entry
 age is not offered. `workQueue.forRecord` (household web only) pushes an exact record filter into
 every branch, skips field-level suggestion groups and record-less diagnostics, and keeps routing; the
 detail page and inspector render a compact Work strip, or nothing. Image descriptions are read and
@@ -3023,21 +3003,10 @@ confirmed on the Image processing panel and produce no Suggestion Work rows.
 Every source excludes Purchases dated after the current household day and Purchases whose live
 Expense lines are all `future` (Purchase has no stored `future` flag; deleted lines do not count;
 mixed lines stay eligible; an undated Purchase without lines is unknown, not planned). The
-record-detail queue applies the same exclusion. Run attention candidates join their current member
-and source account once; they share one authority expression with scalar Run-finding lookups (the
-live member/login and current source owner must agree), and a missing or deleted source account stays
-unresolved, never falling back to the actor or becoming shared work. Project attention reads Task
+record-detail queue applies the same exclusion. Private Run attention checks current source ownership.
+A missing or deleted source account stays unresolved. Project attention reads Task
 dependency state through the actionable Task list's blocker resolver in five narrow graph queries,
 excluding checklist rows from results while keeping them in the graph.
-
-Finding eligibility requires stored status `open` and no expiry or one strictly after the
-evaluation instant; Problems and Work reads filter that without changing stored status. Explicit
-Apply checks expiry before changing business records; expired findings stay visible in Run history,
-can be dismissed, and offer no Apply. Every Run purpose exposes findings and dismissal on the Run
-detail, photo inventory included. An already-applied idempotent reconciliation stays governed by its
-receipt. The retained open-evidence unique key depends on stored status, not expiry: a writer
-introducing deadlines must dismiss an expired holder of the same evidence key inside its write
-transaction before inserting fresh evidence; reads never perform that transition.
 
 Entity-predicate, diagnostic-backed and transaction-import account branches share the bounded
 Problems scheduler with four concurrent tasks: entity branches first in declaration order, then
@@ -3686,7 +3655,7 @@ Product pairs, statement transactions and transfer pairs retain their domain Sug
 review contracts. Their typed subjects, judgments, evidence and original producer metadata are
 immutable; current targets and scoped suppression are projections. Merges and deletes preserve
 subjects. Handles accept the PostgreSQL GUID shape. Runs attribute requests and writes without owning
-history. Mail reviews and findings live with their domain owners.
+history. Email judgments follow the [Email link owner](guide/entity-connections.md#email-and-purchase-links).
 
 Statement questions retain their producer input and paid results as kernel Asks and Answers.
 Input changes dirty the owning scopes; unchanged input reuses its Answer. A member's assignment

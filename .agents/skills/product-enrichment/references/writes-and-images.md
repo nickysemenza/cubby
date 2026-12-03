@@ -24,9 +24,8 @@ matching vendor identity, or a purchase-created Product covering the same
 item, means this Product should converge with the other side rather than be
 enriched as if it stood alone. Confirm through `dataGap:
 product_unpurchased`/`entity_read.resolve` or the server's automatic detector,
-then follow [product identity](product-identity.md): merge a source-proven
-obvious duplicate when its evidence and impact checks pass; propose ambiguous
-pairs with `product_enrichment.propose_product_match` for human review.
+then follow [product identity](product-identity.md) for merge proof. Record ambiguous
+pairs with `product_enrichment.propose_product_match`.
 
 Record why in ordinary `notes`: preserve existing text and add useful URLs or
 Cubby record shortcodes, relevant excerpts, observation dates and variant context.

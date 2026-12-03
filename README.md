@@ -69,30 +69,12 @@ not deferred.
 
 6. **Never retain unrelated mail’s content.** Keep sender, subject and received
    date for every scanned Email; unrelated mail keeps no body or attachments.
-7. **Cubby acts; members rarely decide.** Cubby and the Pi apply what the
-   evidence supports and record what they did. This includes pairing equal
-   groups of same-amount charges and orders oldest-to-oldest when every pair
-   passes settlement proof. A Member session has the same authority and tools
-   as the Pi, however it connects. The Pi can work owned and ownerless records
-   under the same proof and receipt rules. It cannot authorize new spending,
-   delete household data, or resume work a member stopped. A member is asked only to
-   choose between likely duplicates, settle a money conflict, resolve an
-   identity ambiguity, or authorize new spending. Each question offers an
-   answer action. Paid batches under $1 are pre-approved. Other paid batches
-   show their price once for approval.
-   A missing fact is an Evidence wait that names the fact.
-8. **Accepted history stands.** A rules or prompt change applies to new
-   evidence. An accepted record is re-derived only when its own evidence or
-   decisions change, or when a member starts a Sweep.
-9. **Small changes stay small.** No edit, rule change or deploy may trigger
-   recomputation or inference in proportion to history. Work scales with what
-   changed.
-10. **One answer covers its group.** A member's or the Pi's answer is saved as
-    a standing fact on the record it identifies, so every past and future
-    match follows without being asked again.
-11. **One owner per concept.** Each match, link, question and normalizer has
-    one implementation. A fix goes to that owner and covers the whole class;
-    a second path for one case is a defect.
+7. **Cubby acts.** [Member-session authority](docs/adr/0031-member-sessions-answer-record-gaps.md#authority)
+   and [open work](docs/jobs.md#open-work) define what agents settle and when to ask.
+8. **[Accepted history stands](docs/adr/0032-accepted-history-stands.md).**
+9. **Small changes stay small.** Work scales with changed inputs.
+10. **[One answer covers its group](docs/guide/entity-connections.md#standing-answers).**
+11. **One owner per concept.** Fix matches, links and questions at their owner.
 
 ## Entities
 

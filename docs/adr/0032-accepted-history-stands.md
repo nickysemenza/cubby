@@ -1,22 +1,11 @@
 # ADR 0032: Accepted history stands
 
-Status: Accepted
+Status: Accepted.
 
-A rule or prompt change applies to new work. An accepted record is eligible
-for reconciliation when its evidence content, decisions or exact inputs
-change, when an outstanding input settles, or when a member selects it for
-a Sweep. Other visits update the policy stamp and preserve the outcome.
+Only a record's own new evidence re-derives its accepted history. A rule or
+prompt change applies to new evidence. A visit with unchanged inputs updates
+the policy stamp and preserves the outcome.
 
-Members can select the affected records for
-reevaluation and review the exact proposed changes when needed.
-
-Rebuildable projections, including fields derived directly from retained
-evidence and explicit decisions, follow their own inputs. A shared answer
-that arrives before a scope can construct its own question can admit its
-waiting work.
-
-The boundary keeps the member Sweeps and retained model results in
-[ADR 0025](0025-radical-simplification-of-background-work.md). Cubby still
-requires the owning reconciliation proof, exact approval and money read-back
-for eligible rewrites. The cost of deploying a rule change is independent of
-the size of accepted history.
+An explicit, scoped Sweep offers [exact proposed changes](0029-evidence-facts-and-reconcilers.md#changes-that-would-rewrite-history)
+for review. A deliberate member decision stays with its record. Rebuildable
+projections follow their existing evidence and decision inputs.

@@ -15,14 +15,11 @@ A person-to-person payment-app counterparty is a shared-cost repayment, never a
 Vendor; never save a person's name or a generic payment-app merchant string as a
 Vendor or Vendor alias.
 
-Cubby owns durable scheduling, matching, suggestions, booking and guarded
-corrections. Record evidence and inspect its receipts; do not chain transaction
-creation, reference attachment, Expense booking or account merges after intake.
-Use the existing answer actions for likely duplicate occurrences, settlement
-conflicts and account identity choices. Name missing statement or receipt
-evidence in its Evidence wait. Continue researching mapping and coverage gaps
-from retained records. Order and receipt work uses
-[purchase-import](../purchase-import/SKILL.md).
+Record evidence and inspect its receipts. Use the existing settlement and
+identity writers under [session authority](../../../docs/adr/0031-member-sessions-answer-record-gaps.md#authority).
+Research mapping and coverage from retained records and route gaps through
+[open work](../../../docs/jobs.md#open-work). Use [Purchase import](../purchase-import/SKILL.md)
+for order and receipt itemization.
 
 ## Monarch MCP collection
 
@@ -89,9 +86,9 @@ from retained records. Order and receipt work uses
   date, its card network and its issuer named in the descriptor, or an
   accepted-transaction match under the same provider account id
   ([shared planner](../../../docs/import-evidence-convergence.md#shared-planner));
-  a last four without that evidence is only a candidate the member picks;
-  record an alias only for a descriptor none of those rules decides, since an
-  alias write re-reads every bank event.
+  research a last-four-only candidate before using an offered account answer.
+  Record a [standing answer](../../../docs/guide/entity-connections.md#standing-answers)
+  for an independently proved descriptor.
   Set `dateKind` only from established date semantics; a
   date-shaped string alone establishes none. Unknown provider status is null,
   never an invented `posted` value. Include zero-value observations.
@@ -143,9 +140,7 @@ identity actions available. Never build a receipt from a nearby transaction.
 Book retained history automatically when the current posted original proves the
 account, occurrence, signed amount and date, the booking has one supported
 outcome, and ownership and duplicate checks agree. This authority applies
-across accounts and dates. Honor an explicit member limit on a particular
-operation. Ask only when the booking depends on a private fact or an unresolved
-choice, such as an intended split. Wait for missing external evidence.
+across accounts and dates. Honor explicit limits on the operation.
 
 Use `finance`
 with `action: "apply"` and `history: { accounts: "all" }`, or set
@@ -243,7 +238,7 @@ matched first and genuinely missing eligible spending was booked through Cubby's
 shared rules/review. Transfers, card payments and ordinary income create no
 Expenses. Report pending/unknown status, revisions, withdrawals, correction
 reviews and failed durable work without claiming source capabilities from
-synthetic tests. Routine success needs no per-row approval; unresolved decisions
-remain in Suggestions and execution failures in existing Job/Run diagnostics.
+synthetic tests. Link unsettled work and execution failures to their current
+record and Run diagnostics.
 
 Monarch rows with a provider transaction ID join that ID's one occurrence automatically, from any export. Rows held in `identity_conflict` (conflicting decisions, accounts or provider claims) still need reviewed resolution. Reviewed bulk identity resolution uses the existing `entity.commands` action (up to 50 independent update commands; items left `not_started` near the deadline are resubmitted). Each command is `action: update`, `entity: sourceTransactionRecord`, the reviewed STR shortcode and `data.identityResolution` with its own expectedDisposition, fact fingerprint, occurrence version, accepted owner and complete live historical set. The batch preserves per-row refusal; one stale review never supplies a judgment for another row. Re-read affected records immediately before each bounded batch and retain each result. Do not use one shared bulkUpdate judgment for unrelated evidence. Only explicitly authorized, evidence-backed decisions may be submitted; unresolved items remain held, visible, and money-unchanged. No web action or automatic identity guessing is required.

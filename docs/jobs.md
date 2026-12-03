@@ -1,10 +1,8 @@
 # Kernel work
 
-The kernel owns durable work under one claim protocol ([ADR 0029](adr/0029-evidence-facts-and-reconcilers.md)). Domain rows retain evidence, outcomes and member decisions. Run and RunStep retain workflow history, checkpoints and cost evidence.
-
-New rules apply when a scope receives changed inputs or a member starts a
-selected Reconciliation Sweep. The next ordinary visit to an unchanged
-accepted scope records the current stamp and preserves existing work.
+The kernel owns [claims and gated publication](adr/0029-evidence-facts-and-reconcilers.md#invalidation-and-publication).
+Domain records retain evidence and decisions. Runs retain execution and cost.
+See [accepted history](adr/0032-accepted-history-stands.md) for revisits and Sweeps.
 
 ## Scopes, Asks and Passes
 
@@ -12,15 +10,13 @@ A dirty scope reconciles a record from its declared inputs. An Ask owns a
 producer request and its retained Answer. A Pass owns resumable work whose
 checkpoint does not belong to one record's reconciler. All three use a claim
 token and deadline, renewal, attempts, backoff, wait cause and cancellation.
-Publication requires the current live claim. An Ask counts as work only while
-a scope or Run waits on it through a live `AskScope` link (hosted, external,
-exhausted and `unknown` Asks always count); diagnostics, health and Background Work use the
-runner's own waiter test. When a recompute drops a scope's last link to a
-queued Ask that nothing started or names by id (no Answer, no image job), the
-same statement deletes that Stranded Ask rather than cancelling it, which
-would read as a member's abandonment once it is filed again. A remaining link
-keeps shared work. An Ask kind can require an executable Run to use its
-authority. A paused Run resuming releases that wait. A Pass claim lasts 90 seconds;
+Publication requires the live claim. Work reads use the runner's waiter test.
+Scope reconciliation retains links to current inputs and all Run links,
+including cancelled ones for retry. When it drops the final link to an unsent,
+unclaimed queued Ask with zero attempts, the kernel deletes it if it has no
+Answer or image reference and no hosted, external or cancelled lifecycle.
+The host retires failed hosted waiters by cancelling their links and restores
+them on retry. Ask kinds can require a live Run. A Pass claim lasts 90 seconds;
 Run execution renews every 30 seconds; the kernel arranges a recovery wake at
 each claim deadline. Expired claims admit another worker. A funding or provider wait
 keeps its deadline and cause without spending a failure attempt.
@@ -57,17 +53,14 @@ record shows the provider's reason with an action to ask again. A sent Ask
 whose claim lapses is `unknown` with a lapse error that replaces any earlier
 attempt's error. Recovery checks for a retained answer on an orphaned
 unknown or exhausted Ask. A busy response cache keeps a timed check because
-a failed cache read cannot establish that the answer is absent. An Ask given up while still
+a failed cache read cannot prove absence. Without a retained Answer, recovery
+settles eligible orphans as kept without an answer under their Ask-kind policy.
+An Ask given up while still
 `queued` with no spent attempt sent nothing: it is not a member gap, and a
 scope that still needs it re-queues it for its next eligible start. Any other given-up
-Ask is a member's decision: the record shows it with an action to ask again,
-and it is neither a gap nor a Needs you entry. Only its in-line host produces a hosted Ask, so a
-hosted Ask left `queued` after a failed try retires its waiters and no longer
-reads as owed work; the same request filed again restores them, and a retry
-after a funding wait still finds and claims it. Background Work shows an
-open hosted turn's Run execution deadline when its producer waits to retry.
-An Answer's `costMicros` is the charged cost of the usage rows its produce
-call wrote, or null when one is unknown.
+Ask is a member's decision. The record offers Ask again. Open hosted turns
+show their Run deadline while waiting to retry. An Answer's
+`costMicros` is the cost of the producer's usage rows, or null if unknown.
 
 An Ask or Pass declaration may name a `claimLimit` partition and slot count.
 The household shares those slots across both tables, including inline
@@ -103,9 +96,8 @@ starts before the queued census begins share that census. An active
 | `calendar.invalidate`        | origin      | Retries an idempotent dirty mark after the post-commit fast path failed                                                                                                                                                                                                   |
 
 Retained admission caps statements at 3 seconds after the household gate.
-Member writes can wait up to 10 seconds for the gate within a 20-second
-transaction budget. Background writers probe without joining PostgreSQL's
-gate queue. Workflow steps and immediate Pass pages have a 20-second
+See the [household write gate](adr/0029-evidence-facts-and-reconcilers.md#invalidation-and-publication).
+Workflow steps and immediate Pass pages have a 20-second
 transaction budget. Routine pages, background scope applies and Ask recovery
 use a 1.5-second budget. Contention releases a Pass without spending attempts.
 A publication timeout reduces an adaptive page size, and repeated timeouts
@@ -145,10 +137,8 @@ A retry, resume or paid run-now relaunches
 the execution Pass at a new dispatch generation, whose hosted turns are new
 Asks. A member pause cancels every Pass of the Run and its hosted Asks.
 
-A member's abandonment settles only that Ask: a scope that asks the same
-question again reads a member gap with the Ask again action and no Cubby
-answer, which a member or a Member session can fill, and a changed question
-files a new Ask that is sent as usual.
+A member's abandonment settles that Ask. The same input keeps the recorded
+decision. A changed question can file a new Ask.
 
 Funding waits are `funding` waits on Asks and Passes. Resetting funding makes waits due in database time and increments their wake versions in one statement, so a holder cannot publish an older wait over the reset. Background Work shows a provider rate limit when gateway admission is honoring an upstream 429, with the retry deadline as the next eligible time. Background Work names a stored cause only until its deadline passes; after that a routine item reads as waiting for daytime admission. A Run step's own pacing and an unexplained timed pause are deadlines with no cause. A member pause or cancellation revokes the execution claim; retaining paid Answers does not authorize another model call.
 
@@ -185,16 +175,13 @@ and its next page is due at once.
 
 A sent Ask with an uncertain outcome can replay within its attempt limit
 only when the saved route and the actual retry transport both guarantee zero
-marginal cost. Prepaid credit is metered. For a priced uncertain-send retry,
-Cubby authorizes a batch below $1 once under household funding. A batch of
-$1 or more presents one priced member question. Missing price, unavailable
-funding produces an Evidence wait naming what is missing. Classification waits
-while its Run is paused. A finished Run or an unresolved classification after
-the authorized retry keeps the Email unclassified. A field answer that remains
-unresolved after its authorized retry ends with its error on the record.
-Initial sends follow the ordinary funding policy.
-A late Answer settles the same question once and wakes its consumers. The
-recovery deadline schedules finished questions independently of model admission.
+marginal cost. Prepaid credit is metered. Priced retries use household funding
+and ask for any required approval.
+Missing price or funding is a named Evidence wait. A paused classification
+waits. A terminal failure leaves the Email unclassified or the field error visible.
+A late Answer settles the original question once and wakes its consumers.
+Terminal recovery runs independently of model admission at the later of claim
+expiry and the late-answer backoff deadline, or immediately when neither applies.
 A discovery pause frees its mailbox slot and announces the vacancy after commit. A parked automatic discovery page keeps ownership of its query cursor or the mailbox history cursor. Other automatic discovery scopes can use the vacancy. The woken discovery Pass goes through mailbox admission before it resumes. Abandoning mailbox triage leaves an uncertain verdict for relevance or the member to decide. Abandoning relevance preserves the uncertain verdict. Both allow the page to advance coverage.
 
 A mailbox-discovery Run that finds no free slot pauses as `mail_discovery_queued` and retains its frozen page, generation and FIFO demand. Its stored denial distinguishes capacity, a busy search cursor and a cursor parked on an unknown outcome. A vacancy releases the next Run. A capacity denial retries with jitter after five minutes; repeated unchanged denials back off to 15, 30 and then 60 minutes. A changed denial, successful admission, explicit member launch or new member promotion resets recovery. The Pass waits on a plain deadline, so Background Work reports the Run's queue reason, never provider capacity. A routine discovery page that meets database backpressure, such as a lock wait timing out, queues its Run again and frees the mailbox slot under the admission lock; a member-requested Run retries in place.
@@ -247,21 +234,18 @@ Member decision.
 
 ## Wakes and progress
 
-Between 23:00 and 07:00 Pacific, a new automatic job waits before Cubby opens
-Postgres. Member requests and admitted work run at any hour. The 07:00 and
-19:00 mail checks recover missed starts. The first check admits daily upkeep.
+The daytime 07:00 and 19:00 Pacific checks admit due mail and recover missed
+starts. The morning check admits upkeep. With nothing runnable, crons start
+no work. [Quiet hours](adr/0030-bounded-windows-for-routine-background-work.md)
+govern routine admission.
 
-A member or Member session can start or join an explicit household drain
-through `machinery.drainNow` (MCP `machinery.drain_now`). It checks eligible
-mailboxes without recording a scheduled check, includes Pi record-work
-admission and admits due daily upkeep once. Background Work includes the
-drain receipt, phase and number of claims processed. A broad mailbox crawl
-runs on its own member-started Pass. The drain's Pass owns quiet-hours admission through runnable slices and named
-waits of up to 60 seconds on work it visited. A member can join and request
-another mail check. Runnable work keeps the drain open across slices. New routine starts follow the normal clock
-when the drain ends. A due coordinator dispatch runs in a separate delivery
-under its own claim. Provider deadlines, budget, stops and approval rules
-apply during a drain.
+`machinery.drain_now` (CLI `cubby call machinery.drainNow`) starts or joins the
+one household drain at any hour. It admits due work in a short surge across
+runnable slices and brief, named waits, then ends so the database can sleep.
+Background Work shows its receipt, phase and processed count. A mailbox
+history crawl (`run.crawl_mail_history`, CLI `cubby call run.crawlMailHistory`)
+yields to new mail and targeted searches. A drain can advance due crawl pages
+within its slice. Crawl pages alone never extend the drain, and the Pass wakes itself.
 
 `maintenance.run` starts or joins a maintenance Run with its own step
 ledger. Its cleanup and repair steps cover images, photos, Runs, retained
@@ -297,22 +281,16 @@ census start leaves the census with attempts remaining. A member can also
 request mailbox discovery directly. Each purchase census page requests Run
 recovery. Daily upkeep also reconciles stopped Runs.
 
-`machinery` reads a record's scopes, gaps, inputs and Passes. `runWork` reads a Run's scopes, requesting Asks and Passes with stages and costs; Run waiting summaries read those claims. A Pass that reports a page duration keeps the latest twelve samples for pace and ETA. Recording a sample requires only the Pass claim fence. `needsYou` reports records requiring member input and serves the Work page, Home, navigation and MCP. The browser combines kernel gaps with distinct records from the member's human Work queue. Kernel rows come first, with their actions and ordering preserved. One kernel statement returns the requested page and exact combined count. The browser's filtered `/work/queue` list evaluates its sources live.
-
-Work diagnostics group the latest retained database write failure per open item
-by class. The `database write refused` operation log counts individual refusal
-responses by class and gate lane, with gate wait when measured and operation
-elapsed time when available.
-
-Work health and navigation read aggregate kernel status. The status groups
-every stuck queue item by kind and reason, including work with no visible
-record, and sums the groups for the stuck count. Technical details resolves
-individual failures with the existing record visibility checks.
+Work health and Background Work share the kernel projection of pending scopes,
+Asks and Passes. Health groups stuck work by kind and reason, including private
+or unlinked work. Background Work and technical details fence record visibility.
+Diagnostics group the latest write refusal per open item. The operation log
+counts refusals by class and lane and shows measured wait and elapsed time.
 
 `machinery.backgroundWork` supplies the Background Work page and the read-only
 MCP action with counts of active, eligible and waiting work, and keyset pages within one group. A group page that times out identifies the group and omits its count.
 The overview groups the full visible backlog by work, state and reason, with
-counts and example targets. Exhausted scopes appear as Work health findings with their kind and retained failure class. Provider backoff, dependencies
+counts and example targets. Work health lists exhausted scopes with their kind and failure class. Provider backoff, dependencies
 and the end of quiet hours have distinct explanations. Ownership filters apply
 before counting, selecting examples and paging. A member can run a specific
 deferred item now when the server confirms authority and eligibility.
@@ -336,6 +314,18 @@ continues an unfinished cycle from its saved cursor. A page's attempt record fen
 Retention prunes completed Passes after eight days and cancelled Passes after fourteen. It pages through image events older than 30 days in timestamp and ID order. Each page rechecks eligibility under the publication fence and commits the deletion with the cursor. The cursor advances past protected events and wraps at the cutoff, then waits an hour. Unfinished work, Answers, the latest receipt for each image attempt, bound evidence, source evidence, decisions, Run and RunStep stay. Calendar invalidation keeps its post-commit Durable Object fast path; only a failed mark starts the origin-keyed fallback Pass.
 
 See [background derived data](entities.md#background-derived-data) for snapshot families and [database capacity](infrastructure.md#postgresql-and-hyperdrive) for connection limits.
+
+## Open work
+
+Open work is derived from scope gaps, Asks, Passes and Runs. Run receipts and
+record Decisions retain outcomes. Findings and mail-suggestion review have no
+separate store. [Email owns its Purchase links](guide/entity-connections.md#email-and-purchase-links).
+
+Needs you contains only duplicates, settlement conflicts and identity
+ambiguity, each with an offered answer. Agent work requires an executable action
+and an accessible source. Evidence waits name a producer or prerequisite. Optional
+fields without either create no Work. [Priced approvals](adr/0031-member-sessions-answer-record-gaps.md#authority)
+have their own surface. See [Work](guide/work-queue.md) for reads and links.
 
 ## Background result alerts
 

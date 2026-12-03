@@ -25,8 +25,8 @@ grouping, ownership, and location rules.
    Products. Prefer a matching Product with no own-item photo or earlier photo
    import, whether or not it has a vendor import or purchase. Read labels in
    context: fit text and a separate size marker can mean different things.
-   Propose a strong existing match for human approval and state any uncertainty
-   in its evidence. Leave genuinely ambiguous variants for the reviewer.
+   Select the existing Product when the exact variant is proved. Record competing
+   variants in the evidence.
    For ordinary owned items, use the Run's receive intent and location; retain
    explicit reference, historical and already-counted exceptions. If the batch
    has no destination, propose receive without inventory and let the member
@@ -36,13 +36,12 @@ grouping, ownership, and location rules.
    `_runExecution: { run: "{{runId}}", operationId: <stable proposal id> }` on
    the mutation in an external member session (the hosted runtime supplies its
    private execution identity). Include each group's structured `review`
-   decision, leaving ambiguous identity explicitly unresolved. Read `run_read.proposals` with `resultDetail: "compact"` to check for conflicts and
-   uncovered photos. The human approves groups; this agent does not call
-   `run.commit_group`.
-4. End the submission when every pending photo belongs to a saved proposal. Cubby publishes the review state from those groups. If safe grouping is blocked,
-   call `stop_import_run_for_review` with the exact open question. An external
-   session reports readiness or the open question in chat, then stops before
-   approval.
+   decision. Read `run_read.proposals` with `resultDetail: "compact"` to find
+   conflicts and uncovered photos. When the member requested direct commit,
+   use `run.commit_group` for resolved groups.
+4. Account for every pending photo. Read back saved proposals or committed
+   groups. If the hosted Run cannot proceed, call `stop_import_run_for_review`
+   with the exact open question.
 
 Use photos only to identify physical items. Retailer browsing and purchase
 inference belong to the purchase workflow. Use Cubby MCP tools for records. For image inspection, open `run_read.run_context`
