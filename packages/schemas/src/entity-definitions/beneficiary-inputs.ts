@@ -48,16 +48,10 @@ export const EXPENSE_BENEFICIARY_INPUTS: DerivedStoredInput[] = [
     columns: ["sourceClaimId", "purchaseId"],
   },
   {
-    table: "EmailPurchaseDecision",
-    match: { purchaseId: "purchaseId" },
-    columns: [
-      "eventId",
-      "purchaseId",
-      "decision",
-      "evidenceChecksum",
-      "proposedBy",
-      "active",
-    ],
+    table: "Decision",
+    match: { value: "purchaseId" },
+    json: { key: "purchaseId" },
+    where: { channel: "assignment" },
   },
   // Household creation and accepted-mail identity changes can introduce a new
   // fallback without an existing cached relationship. Expand conservatively

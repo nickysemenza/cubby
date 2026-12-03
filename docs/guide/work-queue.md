@@ -130,8 +130,8 @@ subscriber credit without a paid fallback. Priced retries share a paid-spend
 hold by Ask feature and usage feature. The queue names the missing retry price
 when pricing evidence is unavailable. Statement proposals
 belong to their financial account. There are no family-only suggestion rows.
-Needs you excludes optional field and connection proposals; a reason filter
-prunes those families before any suggestion evidence is read. Suggestions remain
+Needs you excludes optional field proposals and lists supported Email identity choices. A
+reason filter prunes optional families before suggestion evidence is read. Suggestions remain
 available in the full Work queue, Suggestions, and record work sections. Unrelated record reads skip statement
 evidence entirely; account reads scope evidence before materialization.
 Purchase amounts are the sum of live Expense costs, including credits; other

@@ -548,7 +548,7 @@ describe("settlement from retained order evidence", () => {
     },
   );
 
-  it("limits an Email-wide Purchase assignment to a single retained order", async () => {
+  it("keeps a reviewed Email link on its own order when a sibling is captured", async () => {
     const setup = await world();
     const run = await startImportRunFixture(ctx.db, setup.run);
     const db = getDb(ctx.db);
@@ -566,19 +566,22 @@ describe("settlement from retained order evidence", () => {
         },
       })
       .returning();
-    await db.insert(orderMailEvent).values([
-      {
-        orderMailId: original!.id,
-        event: "confirmation",
-        orderId: "SYNTHETIC-ORDER-A",
-        sourceKey: "confirmation",
-      },
-      {
-        orderMailId: original!.id,
-        event: "labels_removed",
-        sourceKey: "history-label",
-      },
-    ]);
+    const [event] = await db
+      .insert(orderMailEvent)
+      .values([
+        {
+          orderMailId: original!.id,
+          event: "confirmation",
+          orderId: "SYNTHETIC-ORDER-A",
+          sourceKey: "confirmation",
+        },
+        {
+          orderMailId: original!.id,
+          event: "labels_removed",
+          sourceKey: "history-label",
+        },
+      ])
+      .returning();
     const email = await insertWithShortcode(ctx.db, "email", {
       ledgerPartyId: setup.party.id,
       mailboxId: "synthetic-settlement-mailbox",
@@ -631,16 +634,14 @@ describe("settlement from retained order evidence", () => {
       merchant: setup.vendor.name,
     });
     const scope = { kind: "purchaseEvent", key: paymentAmountKey(2700n) };
-    await decide(ctx.db, ctx.actor, [
-      {
-        channel: "assignment",
-        kind: "set",
-        subject: recordSubject("email", email.id),
-        field: "purchaseId",
-        value: purchaseB!.id,
-        scopes: [scope],
-      },
-    ]);
+    await publishEmailLinkDecision(ctx.db, {
+      eventId: event!.id,
+      purchaseId: purchaseB!.id,
+      decision: "linked",
+      evidenceChecksum: checksum,
+      decidedByUserId: ctx.actor.userId,
+      proposedBy: "member",
+    });
     const proofOwner = async () => {
       await reconcileNow(ctx.db, [scope]);
       return getDb(ctx.db)
@@ -658,7 +659,7 @@ describe("settlement from retained order evidence", () => {
 
     // The sibling's payment does not enter the first Order's amount closure.
     await syntheticOrder(setup, run, "SYNTHETIC-ORDER-B", 41, "f", email.id);
-    expect(await proofOwner()).toEqual([{ event: ownerA }]);
+    expect(await proofOwner()).toEqual([{ event: ownerB }]);
 
     await decide(ctx.db, ctx.actor, [
       {
@@ -666,11 +667,11 @@ describe("settlement from retained order evidence", () => {
         kind: "set",
         subject: orderEventKey(first),
         field: "purchaseId",
-        value: purchaseB!.id,
+        value: purchaseA!.id,
         scopes: [scope],
       },
     ]);
-    expect(await proofOwner()).toEqual([{ event: ownerB }]);
+    expect(await proofOwner()).toEqual([{ event: ownerA }]);
   });
 
   it("uses the reviewed Email event while another order has no capture", async () => {

@@ -72,7 +72,7 @@ import {
   type ReadMode,
 } from "./reads";
 import {
-  bindingWrites,
+  isBindingWrite,
   validateKernelReadKeys,
   type KernelRegistry,
 } from "./registry";
@@ -826,9 +826,7 @@ async function loadOwned(
   scopes: readonly ScopeRef[],
 ): Promise<Map<string, OwnedRecord[]>> {
   const owned = new Map<string, OwnedRecord[]>();
-  const targets = reconciler.writes.filter(
-    (ref) => ref.name !== bindingWrites.name,
-  );
+  const targets = reconciler.writes.filter((ref) => !isBindingWrite(ref));
   if (!targets.length || !scopes.length) return owned;
   const byEntity = new Map(
     targets.map((target) => [recordEntity(target), target]),
@@ -930,7 +928,22 @@ function createPure(
   const declaredWrites = new Map(
     reconciler.writes.map((ref) => [ref.name, ref]),
   );
-  const writesBindings = declaredWrites.has(bindingWrites.name);
+  const writesBindings = reconciler.writes.find(isBindingWrite);
+  const checkBindingKind = (fact: FactRef) => {
+    if (writesBindings?.bindingKind && writesBindings.bindingKind !== fact.kind)
+      throw new KernelContractError(
+        `${reconciler.scope} cannot bind ${fact.kind}`,
+      );
+    if (
+      !writesBindings?.bindingKind &&
+      [...registry.reconcilers.values()].some((owner) =>
+        owner.writes.some((ref) => ref.bindingKind === fact.kind),
+      )
+    )
+      throw new KernelContractError(
+        `${fact.kind} has a dedicated binding owner`,
+      );
+  };
   const rejected = new Set(
     state.owned
       .filter((record) => record.rejected)
@@ -1322,6 +1335,7 @@ function createPure(
         throw new KernelContractError(
           `Reconciler ${reconciler.scope} binds evidence without declaring bindingWrites`,
         );
+      checkBindingKind(fact);
       bindings.push({ fact, eventKey, basis });
     },
     keepBaselineBinding(fact, eventKey) {
@@ -1329,6 +1343,7 @@ function createPure(
         throw new KernelContractError(
           `Reconciler ${reconciler.scope} keeps evidence without declaring bindingWrites`,
         );
+      checkBindingKind(fact);
       keptBaselineBindings.push({ fact, eventKey });
     },
     merge(target, survivor, absorbed, basis, options) {

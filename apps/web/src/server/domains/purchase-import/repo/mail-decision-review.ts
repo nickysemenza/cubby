@@ -303,7 +303,7 @@ async function applyReview(
       .limit(1);
     if (!mail || !target) throw new Error("Email link target no longer exists");
     const { decideEmailPurchase } =
-      await import("~/server/domains/purchase-import/repo/email-purchase-decision");
+      await import("~/server/domains/email/repo/email-purchase-decision");
     const { emailPurchaseChoiceBasis } =
       await import("~/server/domains/email/repo/email-purchase-links");
     await decideEmailPurchase(

@@ -25,8 +25,8 @@ import {
 const BINDINGS = getTableName(evidenceBinding);
 
 /**
- * The kernel-owned binding table, declared in `writes` by the one reconciler
- * that binds. Its rows apply through the binding path, never as records.
+ * The kernel-owned binding table. Its rows apply through the binding path,
+ * with ownership partitioned by evidence kind for a specialized writer.
  */
 export const bindingWrites: ColumnRef = {
   table: evidenceBinding,
@@ -34,6 +34,16 @@ export const bindingWrites: ColumnRef = {
   columns: ["eventKey"],
   entity: null,
 };
+
+export function bindingWritesFor(evidence: EvidenceKind): ColumnRef {
+  return {
+    ...bindingWrites,
+    name: `${BINDINGS}:${evidence.kind}`,
+    bindingKind: evidence.kind,
+  };
+}
+
+export const isBindingWrite = (ref: ColumnRef) => ref.table === evidenceBinding;
 
 export class KernelGraphError extends Error {
   override name = "KernelGraphError";
@@ -184,7 +194,7 @@ export function validateKernelReadKeys(
 export function ownedColumns(registry: KernelRegistry): OwnedColumn[] {
   return [...registry.reconcilers.values()].flatMap((reconciler) =>
     reconciler.writes
-      .filter((ref) => ref.name !== BINDINGS)
+      .filter((ref) => !isBindingWrite(ref))
       .flatMap((ref) => {
         const columns = getTableColumns(ref.table);
         const schema = getTableConfig(ref.table).schema ?? null;

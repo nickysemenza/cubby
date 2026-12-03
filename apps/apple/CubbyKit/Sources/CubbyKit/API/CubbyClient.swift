@@ -213,15 +213,6 @@ public actor CubbyClient {
         return try RunSnapshot(JSONValue(encoding: snapshot))
     }
 
-    public func discoveryRunSnapshot(runID: RunShortcode) async throws -> RunSnapshot {
-        try await runSnapshot(runID: runID)
-    }
-
-    public func storedConnections(_ input: EntityGraphRootInput) async throws -> ConnectionDiscoveryOut {
-        let kind = input.entityKind
-        return try await readConnections(.init(entityKind: kind, entityId: input.entityId))
-    }
-
     /// Physical graph edges and the advisory disposition for delete or merge.
     public func physicalConnections(id: String, previewDelete: Bool = false) async throws
         -> EntityConnectionsOut

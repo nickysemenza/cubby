@@ -34,12 +34,13 @@ export const reviewQueryBuilder = new QueryBuilder();
  */
 export type ReviewFamily = Exclude<
   keyof typeof suggestionReviewFamilies,
-  MailDecisionFamily
+  MailDecisionFamily | "recommendation"
 >;
 
 export const isReviewFamily = (
   family: SuggestionFamily,
 ): family is ReviewFamily =>
+  family !== "recommendation" &&
   Object.hasOwn(suggestionReviewFamilies, family) &&
   !mailDecisionFamily.safeParse(family).success;
 

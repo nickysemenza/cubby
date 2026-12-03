@@ -73,6 +73,8 @@ import {
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { emailLinkDecisionsReadForEmails } from "~/server/domains/email/repo/email-decision-sql";
 import { readEmailPurchaseAssociations } from "~/server/domains/email/repo/email-purchase-associations";
+import { reconcileEmailOrderInputs } from "~/server/domains/email/repo/email-purchase-decision";
+import { assertMemberDistinctForImport } from "~/server/domains/email/repo/purchase-link-choice";
 import { decideExpenseLineRole } from "~/server/domains/expense/service/expense-line-role";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { amazonAsin } from "~/server/domains/product/repo/amazon-asin";
@@ -120,7 +122,6 @@ import {
   sharesModelWithinManufacturer,
 } from "~/server/domains/purchase-import/repo/manufacturer-identity";
 import { PAYMENT_REVIEW_QUESTIONS } from "~/server/domains/purchase-import/repo/payment-match";
-import { assertMemberDistinctForImport } from "~/server/domains/purchase-import/repo/purchase-link-choice";
 import {
   resolveImportSourceOrder,
   recordRetainedImportAcceptance,
@@ -152,7 +153,6 @@ import {
 import { enterWriteTransaction } from "~/server/kernel/gate";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
-import { linkExactOrderEmails } from "../repo/email-purchase-decision";
 import {
   type ExistingOrderCandidate,
   RECEIPT_DAYS,
@@ -2693,7 +2693,7 @@ export async function commitPurchaseImport(
               observations.map((row) => row.id),
             ),
           );
-        await linkExactOrderEmails(database, {
+        await reconcileEmailOrderInputs(database, {
           purchaseIds: [
             ...new Set(
               accepted.flatMap((row) =>

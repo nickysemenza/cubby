@@ -175,9 +175,14 @@ test("new proposal families require explicit review and preserve merge confirmat
   ).toHaveCount(0);
   await gotoAuthenticatedPage(
     page,
-    `/work/suggestions?family=product_pair&record=product:${second.id}`,
+    `/connections?source=product&id=${second.id}`,
   );
-  await page.getByRole("button", { name: "Review merge", exact: true }).click();
+  await page.getByRole("button", { name: "Inspector", exact: true }).click();
+  await page.getByRole("button", { name: "Review suggestions" }).click();
+  await page
+    .getByRole("region", { name: "Pending suggestions" })
+    .getByRole("button", { name: "Review merge", exact: true })
+    .click();
   const dialog = page.getByRole("dialog");
   await expect(
     dialog.getByText("Keep (target):", { exact: true }),

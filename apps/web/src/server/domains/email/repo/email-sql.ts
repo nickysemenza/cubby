@@ -8,6 +8,7 @@ import { sql, type SQL } from "drizzle-orm";
 
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
+  emailAutomaticBindingsSql,
   emailLinkDecisionsForEmailSql,
   emailLinkDecisionsForPurchasesSql,
   emailReviewsForEmailSql,
@@ -43,6 +44,11 @@ const emailLinkedDecisionPurchasesSql = (
  LEFT JOIN "VendorAccount" account ON account.id=p."vendorAccountId" AND ${notDeleted("account")}
  WHERE decision."emailId"="Email".id AND decision.active AND decision.decision=${emailPurchaseLinkState.enum.linked}
    AND ${accountOwnerScope === "respect" ? sql`(account."ledgerPartyId" IS NULL OR account."ledgerPartyId"="Email"."ledgerPartyId")` : sql`true`}
+ UNION SELECT p.id FROM ${emailAutomaticBindingsSql(sql`binding."scopeKey"="Email".id::text`)} bound
+ JOIN "Purchase" p ON p.id=bound."purchaseId" AND ${includeDeleted ? sql`true` : notDeleted("p")}
+ LEFT JOIN "VendorAccount" account ON account.id=p."vendorAccountId" AND ${notDeleted("account")}
+ WHERE ${accountOwnerScope === "respect" ? sql`(account."ledgerPartyId" IS NULL OR account."ledgerPartyId"="Email"."ledgerPartyId")` : sql`true`}
+
 `;
 export const emailPurchaseAssociationsSql = (
   includeDeleted = false,
@@ -62,6 +68,9 @@ const purchaseEmailSourcesSql = (purchaseIds: SQL): SQL => sql`
  FROM ${emailLinkDecisionsForPurchasesSql(sql`SELECT id FROM requested_purchases`)} decision
  JOIN requested_purchases requested ON requested.id=decision."purchaseId"
  WHERE decision.active AND decision.decision=${emailPurchaseLinkState.enum.linked}
+ UNION
+ SELECT bound."purchaseId", bound."emailId"
+ FROM ${emailAutomaticBindingsSql(sql`coalesce(target."mergedIntoId", target.id) IN (SELECT id FROM requested_purchases)`)} bound
 `;
 
 export const purchaseAssociatedEmailsSql = (purchaseId: SQL): SQL => sql`

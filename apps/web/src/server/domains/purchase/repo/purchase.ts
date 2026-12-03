@@ -98,6 +98,7 @@ import {
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
+import { reconcileEmailOrderInputs } from "~/server/domains/email/repo/email-purchase-decision";
 import {
   emptySpendingCategorySummary,
   loadPurchaseSpendingCategorySummaries,
@@ -149,7 +150,6 @@ import {
 } from "~/server/domains/ledger-party/repo/ledger-party-reference";
 import { syncChangedEffectivePrices } from "~/server/domains/product/repo/price-sync";
 import { loadEffectiveProductPricesById } from "~/server/domains/product/repo/pricing";
-import { linkExactOrderEmails } from "~/server/domains/purchase-import/repo/email-purchase-decision";
 import { awaitingOrderDetailsSql } from "~/server/domains/purchase-import/repo/notice-purchase";
 import {
   canonicalOrderId,
@@ -947,7 +947,7 @@ export async function createPurchases(
   // An order Email can arrive before its Purchase exists.
   const ordered = created.filter((row) => row.orderId);
   if (ordered.length)
-    await linkExactOrderEmails(databaseForTransaction(tx), {
+    await reconcileEmailOrderInputs(databaseForTransaction(tx), {
       purchaseIds: ordered.map((row) => row.id),
     });
   return created;
@@ -1147,7 +1147,7 @@ export const updatePurchase = defineMutationWriter({
         after.orderId &&
         (after.orderId !== before.orderId || after.vendorId !== before.vendorId)
       )
-        await linkExactOrderEmails(databaseForTransaction(tx), {
+        await reconcileEmailOrderInputs(databaseForTransaction(tx), {
           purchaseIds: [id],
         });
     });

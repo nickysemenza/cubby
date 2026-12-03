@@ -56,6 +56,16 @@ const classificationConstraintSql = (): string =>
     })
     .join("\n");
 
+const emailLinkDecisionFenceDdl = () => `
+ALTER TABLE "Decision" DROP CONSTRAINT IF EXISTS "Decision_retired_link_shape_check";
+ALTER TABLE "Decision" ADD CONSTRAINT "Decision_retired_link_shape_check" CHECK (
+  "subject" NOT LIKE 'connection/%'
+  AND NOT ("subject" LIKE 'emailEvent:%' AND "field" = 'purchaseId')
+  AND NOT ("subject" LIKE 'email:%' AND "field" = 'purchaseId')
+  AND ("field" NOT LIKE 'link:%' OR split_part("field", ':', 3) <> '')
+) NOT VALID;
+`;
+
 /**
  * Desired-state DDL for the database catalog check beyond the Drizzle schema:
  * retired business triggers, suggestion projection indexes and mail view,
@@ -65,5 +75,5 @@ const classificationConstraintSql = (): string =>
  * this whole script.
  */
 export function renderDerivedDdl(): string {
-  return `${productBrandDdl()}\n\n${mailDiscoveryDdl()}\n\n${entityIdentityDropTriggerSql()}\n\n${entityLinkDropLivenessTriggerSql()}\n\n${classificationConstraintSql()}\n\n${suggestionHistoryDdl()}\n\n${searchPrefixDdl()}\n\n${nameMatchDdl()}\n\n${shipmentIdentityDdl()}\n`;
+  return `${productBrandDdl()}\n\n${mailDiscoveryDdl()}\n\n${entityIdentityDropTriggerSql()}\n\n${entityLinkDropLivenessTriggerSql()}\n\n${classificationConstraintSql()}\n\n${suggestionHistoryDdl()}\n\n${searchPrefixDdl()}\n\n${nameMatchDdl()}\n\n${shipmentIdentityDdl()}\n\n${emailLinkDecisionFenceDdl()}\n`;
 }

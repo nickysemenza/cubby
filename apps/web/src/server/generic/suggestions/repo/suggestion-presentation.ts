@@ -6,11 +6,6 @@ import {
   dataChecksByEntity,
 } from "@cubby/schemas/data-quality";
 import {
-  type connectionEvidence,
-  type ConnectionProposal,
-  type ConnectionRelation,
-} from "@cubby/schemas/entity-connections";
-import {
   type SuggestionColumnValue,
   type SuggestionCountsOut,
   type SuggestionImpact,
@@ -153,16 +148,6 @@ export type SuggestionFamilyPresentation<F extends SuggestionListFamily> = {
 export const verbs = (...list: Action["verb"][]): Action[] =>
   list.map((verb) => ({ verb, ownerOnly: false }));
 
-const qualityImpact = (check: DataCheck): SuggestionImpact => ({
-  kind: "quality_check",
-  label: dataCheckPresentation[check].satisfiedLabel,
-  qualityCheck: check,
-});
-const outcome = (label: string): SuggestionImpact => ({
-  kind: "resolves",
-  label,
-});
-
 export const keyBase = (key: SuggestionKey) => ({
   id: key.suggestionId,
   suggestionId: key.suggestionId,
@@ -190,59 +175,3 @@ for (const [entity, checks] of Object.entries(dataChecksByEntity))
     const key = `${entity}.${placement.field}`;
     fieldChecks.set(key, [...(fieldChecks.get(key) ?? []), check]);
   }
-
-// ------------------------------------------------------------ recommendation
-
-export const connectionImpact = {
-  "product-purchase": [qualityImpact("product_unpurchased")],
-  "product-expense": [
-    qualityImpact("product_unpurchased"),
-    qualityImpact("expense_product_resolution"),
-  ],
-  "product-identity": [outcome("Duplicate Products merged")],
-  "email-purchase": [outcome("Order Email linked")],
-  "transaction-purchase": [
-    qualityImpact("settlement_reference"),
-    qualityImpact("financial_transaction_allocation"),
-  ],
-  "transaction-refund": [qualityImpact("financial_transaction_allocation")],
-  "expense-project": [outcome("Project assigned")],
-  "project-tool": [outcome("Tool use recorded")],
-  "task-subject-product": [outcome("Task subject recorded")],
-  "product-ingredient": [qualityImpact("ingredient_product")],
-  "product-grows-plant": [outcome("Plant recorded")],
-  "cookbook-product": [outcome("Cookbook Product recorded")],
-  "device-product": [outcome("Device Product recorded")],
-  "inventory-location": [qualityImpact("inventory_unknown_location")],
-} satisfies Record<ConnectionRelation, SuggestionImpact[]>;
-
-// Acquisition discovery's indexed lexical/semantic retrieval; every other
-// candidate comes from deterministic record evidence.
-const RETRIEVED_REASON = "Retrieved from ";
-
-export const connectionStrength = (
-  evidence: z.infer<typeof connectionEvidence>,
-): SuggestionStrength => {
-  const retrieved = evidence.reasons.some((reason) =>
-    reason.startsWith(RETRIEVED_REASON),
-  );
-  const contradicted = evidence.contradictions.length > 0;
-  return retrieved
-    ? contradicted
-      ? "weak"
-      : "medium"
-    : contradicted
-      ? "medium"
-      : "strong";
-};
-
-export const connectionActions = (proposal: ConnectionProposal): Action[] => {
-  if (proposal.integration.kind === "product-pair-review") return [];
-  const ownerOnly =
-    proposal.relation === "email-purchase" ||
-    proposal.integration.kind === "email-link-review";
-  return [
-    { verb: "accept", ownerOnly },
-    ...verbs("reject", "dismiss", "never_suggest"),
-  ];
-};

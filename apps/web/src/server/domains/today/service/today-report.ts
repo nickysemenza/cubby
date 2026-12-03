@@ -134,25 +134,6 @@ function suggestionRow(row: SuggestionListRow): TodayRow {
         },
       };
     }
-    case "recommendation":
-      return {
-        ...base,
-        id: `suggestion:${row.suggestionId}`,
-        kind: "suggestion",
-        tier: TIER.suggestion,
-        detail: row.other ? `${row.record.id} ↔ ${row.other.id}` : null,
-        effect: [],
-        actions: [
-          ...(verbs.has("reject") || verbs.has("dismiss")
-            ? (["reject"] as const)
-            : []),
-          ...REVIEW_ACTIONS,
-        ],
-        source: {
-          suggestionId: row.suggestionId,
-          fingerprint: row.fingerprint,
-        },
-      };
     case "transfer_pair":
       return {
         ...base,
@@ -362,10 +343,7 @@ export async function readTodayNeedsYou({
 
   const reviewingSuggestions = input.kind?.includes("suggestion") ?? false;
   for (const suggestion of suggestions.items) {
-    if (
-      suggestion.family === "field" ||
-      suggestion.family === "recommendation"
-    ) {
+    if (suggestion.family === "field") {
       if (reviewingSuggestions) add(suggestionRow(suggestion));
     } else if (
       suggestion.actions.some(

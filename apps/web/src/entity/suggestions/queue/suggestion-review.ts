@@ -96,15 +96,5 @@ export function neverSuggestItem(row: SuggestionListRow): ReviewItem | null {
     };
 
   if (row.family === "transfer_pair") return transferPairDismissItem(row);
-  if (row.family !== "recommendation" || !offers(row, "never_suggest"))
-    return null;
-  if ("kind" in row.evidence) return null;
-  const suppression = row.evidence.review.suppression;
-  if (!suppression) return null;
-  return {
-    ...base(row),
-    verdict: "dismissed",
-    intent: "history",
-    suppression,
-  };
+  return null;
 }

@@ -27,7 +27,6 @@ export type TodaySearch = z.output<typeof todaySearchSchema>;
 
 const FAMILY_KIND = {
   field: "suggestion",
-  recommendation: "suggestion",
   transfer_pair: "transfer_pair",
   product_pair: "product_merge",
 } satisfies Record<SuggestionListFamily, TodayKind>;

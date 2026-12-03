@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   hasAmbiguousMailOutcomeOrder,
   orderMailOutcomeHistory,
-} from "~/server/domains/purchase-import/repo/purchase-link-choice";
+} from "~/server/domains/email/repo/purchase-link-choice";
 
 describe("mail outcome history ordering", () => {
   it("orders sub-millisecond timestamps and keeps the Member-session receipt", () => {

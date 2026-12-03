@@ -539,7 +539,7 @@ async function decideEmailPurchaseLink(
     purchaseId: parseShortcodeFor("purchase", rawValue.purchaseId),
   };
   const result = await (
-    await import("~/server/domains/purchase-import/repo/email-purchase-decision")
+    await import("~/server/domains/email/repo/email-purchase-decision")
   ).decideEmailPurchase(db, { id: emailId, ...value }, viewer);
   return { decisions: [{ id: result.id, subject: "emailPurchaseLink" }] };
 }

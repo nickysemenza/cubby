@@ -1,4 +1,3 @@
-import { emailPurchaseDiscoveryPass } from "~/server/domains/connection/service/email-purchase-discovery";
 import { agentTurnAsk } from "~/server/domains/purchase-import/operations/agent-turn-ask";
 import { mailAdmissionReleasePass } from "~/server/domains/purchase-import/repo/gmail/mail-admission-release";
 import { defineModule, type Pass } from "~/server/kernel/api";
@@ -24,7 +23,6 @@ import { runExecutePass } from "./runs/run-pass";
 const WORKFLOW_PASSES: readonly Pass[] = [
   fieldsReconcilePass,
   locationInventoryPass,
-  emailPurchaseDiscoveryPass,
   derivedSnapshotPass,
   drainPass,
   retentionPass,

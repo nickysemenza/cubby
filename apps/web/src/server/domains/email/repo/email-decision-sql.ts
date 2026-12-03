@@ -1,40 +1,21 @@
-import { emailLinkEvidenceKind } from "@cubby/schemas/email-fields";
-import { entitySchema } from "@cubby/schemas/entity";
+import { bindingBasis } from "@cubby/schemas/kernel/machinery";
 import {
   decisionChannel,
   decisionKind,
   decisionActorKind,
 } from "@cubby/schemas/kernel/stage";
 import { feedbackAuthority } from "@cubby/schemas/suggestion";
-import { sql, type SQL, type SQLWrapper } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import { QueryBuilder } from "drizzle-orm/pg-core";
 
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   emailReview,
-  emailPurchaseDecision,
   emailFinancialAssociation,
 } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { decisionProjectionColumns } from "~/server/domains/email/repo/decision-projection";
-
-/** Decisions retain UUIDs or public codes; reads resolve the same identity as the kernel. */
-const purchaseReference = (identity: SQLWrapper, value: SQL) => sql`
-  ${identity}.kind=${sqlEnumConstant(entitySchema, entitySchema.enum.purchase)}
-  AND ((${identity}.id=CASE WHEN pg_input_is_valid(lower(${value}), pg_typeof(NULL::uuid)::text)
-    THEN lower(${value})::uuid END AND ${identity}.id::text=lower(${value}))
-    OR ${identity}.shortcode=upper(btrim(${value})))`;
-
-/** Email subjects with a link decision naming one of `events`' order events. */
-const subjectsLinkingEvents = (events: SQL) => sql`
-    SELECT link.subject FROM ${events}
-    JOIN LATERAL (
-      SELECT link.subject FROM "Decision" link
-      WHERE link.field LIKE 'link:%' AND link.value->>'eventId'=event.id::text
-        AND link.channel=${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)}
-        AND link.subject LIKE 'email:%'
-      OFFSET 0
-    ) link ON true`;
+import { emailLinkProjection } from "~/server/domains/email/repo/email-link-decision";
 
 type LinkSubjects =
   | { purchaseIds: SQL }
@@ -42,152 +23,116 @@ type LinkSubjects =
   | { emailSubject: SQL }
   | { orderMailId: SQL };
 
-/**
- * Current member links projected from decision slots, including their original
- * evidence. A subject-scoped projection reads only the scoped subjects' slots
- * and their event pointers; the unscoped one sorts and self-joins every Email
- * decision. A batch of Emails, or an original, also reads links that name its
- * order events. A point read needs only the Email's own slots and their event
- * pointers. Every row depends only on its own subject's slots and the event
- * pointers of its events, so a scoped read returns exactly the unscoped rows
- * for the subjects it names.
- */
-const emailLinkDecisionProjection = (
-  correlateEventPointers: boolean,
-  subjects?: LinkSubjects,
-) => sql`(
-  WITH ${
-    subjects
-      ? sql`
-  ${
-    "purchaseIds" in subjects
-      ? sql`requested_link_targets AS MATERIALIZED (
-          ${subjects.purchaseIds}
-        ), link_targets AS (
-          SELECT id FROM requested_link_targets
+const decisionPurchaseId = (alias: string) =>
+  sql`split_part(${sql.identifier(alias)}.field, ':', 2)::uuid`;
+
+const linkFields = (alias: string) =>
+  sql`${sql.identifier(alias)}.field LIKE 'link:%'`;
+
+/** One slot per original event and target. Decisions retain absorbed ids. */
+const emailLinkDecisionProjection = (subjects?: LinkSubjects) => sql`(
+  WITH latest AS MATERIALIZED (
+    SELECT DISTINCT ON (d.subject, d.slot) d.*
+    FROM "Decision" d
+    WHERE d.channel=${decisionChannel.enum.assignment}
+      AND ${linkFields("d")} AND d.subject LIKE 'email:%'
+      ${
+        !subjects
+          ? sql``
+          : "emailSubject" in subjects
+            ? sql`AND d.subject=${subjects.emailSubject}`
+            : "emailIds" in subjects
+              ? sql`AND (
+          d.subject IN (SELECT 'email:'||scoped.id FROM unnest(${subjects.emailIds}) scoped(id))
+          OR d.value->>'originalId' IN (SELECT "orderMailId"::text FROM "Email" WHERE id IN (SELECT id FROM unnest(${subjects.emailIds}) ids(id)))
+        )`
+              : "orderMailId" in subjects
+                ? sql`AND (d.value->>'originalId'=${subjects.orderMailId}::text
+          OR d.subject IN (SELECT 'email:'||id FROM "Email" WHERE "orderMailId"=${subjects.orderMailId}))`
+                : sql`AND (CASE WHEN ${linkFields("d")} THEN ${decisionPurchaseId("d")} END) IN (
+          SELECT id FROM (${subjects.purchaseIds}) requested
           UNION ALL
-          SELECT redirect.id FROM requested_link_targets requested
-          JOIN "Entity" redirect ON redirect."mergedIntoId" = requested.id
-        ),`
-      : sql``
-  }
-  link_subjects AS MATERIALIZED (${
-    "emailSubject" in subjects
-      ? sql`SELECT ${subjects.emailSubject} AS subject`
-      : "emailIds" in subjects
-        ? sql`
-    SELECT 'email:'||scoped.id AS subject FROM unnest(${subjects.emailIds}) AS scoped(id)
-    UNION
-    ${subjectsLinkingEvents(sql`"Email" scoped JOIN "OrderMailEvent" event ON event."orderMailId"=scoped."orderMailId"`)}
-    WHERE scoped.id IN (SELECT ids.id FROM unnest(${subjects.emailIds}) AS ids(id))`
-        : "orderMailId" in subjects
-          ? sql`
-    SELECT 'email:'||scoped.id AS subject FROM "Email" scoped WHERE scoped."orderMailId"=${subjects.orderMailId}
-    UNION
-    ${subjectsLinkingEvents(sql`"OrderMailEvent" event`)}
-    WHERE event."orderMailId"=${subjects.orderMailId}`
-          : sql`
-    SELECT DISTINCT link.subject
-    FROM link_targets target
-    JOIN "Decision" link ON
-      (CASE WHEN link.field LIKE 'link:%' THEN substring(link.field from 6)::uuid END) = target.id
-    WHERE link.channel=${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)}
-      AND link.subject LIKE 'email:%' AND link.field LIKE 'link:%'`
-  }
-  ),
-  relevant_subjects AS MATERIALIZED (
-    SELECT subject FROM link_subjects
-    UNION
-    SELECT 'emailEvent:'||event.id FROM link_subjects link
-    JOIN "Email" email ON email.id=substring(link.subject from 7)::uuid
-    JOIN "OrderMailEvent" event ON event."orderMailId"=email."orderMailId"
-    UNION
-    SELECT 'emailEvent:'||(d.value->>'eventId') FROM "Decision" d
-    JOIN link_subjects link ON link.subject=d.subject
-    WHERE d.field LIKE 'link:%' AND d.value->>'eventId' IS NOT NULL
-  ),
-  `
-      : sql``
-  }current AS (
-    ${
-      subjects
-        ? sql`
-    SELECT latest.* FROM relevant_subjects relevant CROSS JOIN LATERAL (
-      SELECT DISTINCT ON (slot) * FROM "Decision"
-      WHERE subject=relevant.subject AND channel=${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)}
-      ORDER BY slot, at DESC, id DESC
-    ) latest`
-        : sql`
-    SELECT DISTINCT ON (subject, slot) * FROM "Decision"
-    WHERE channel=${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)}
-      AND (subject LIKE 'email:%' OR subject LIKE 'emailEvent:%')
-    ORDER BY subject, slot, at DESC, id DESC`
-    }
-  ) SELECT DISTINCT ON (d.subject, coalesce(target."mergedIntoId",target.id,substring(d.field from 6)::uuid), coalesce(linked_event.id,(d.value->>'eventId')::uuid))
-    d.id, coalesce(linked_event.id,(d.value->>'eventId')::uuid) AS "eventId",
-    coalesce(target."mergedIntoId",target.id,substring(d.field from 6)::uuid) AS "purchaseId",
-    d.value->>${"decision"} AS decision,
-    d.value->>'evidenceChecksum' AS "evidenceChecksum", d."actorId" AS "decidedByUserId",
-    d.value->>'proposedBy' AS "proposedBy", coalesce(d.value->>${"authority"}, CASE WHEN d."actorKind"=${sqlEnumConstant(decisionActorKind, decisionActorKind.enum.member)} THEN ${sqlEnumConstant(feedbackAuthority, feedbackAuthority.enum.member)} ELSE ${sqlEnumConstant(feedbackAuthority, feedbackAuthority.enum.automatic)} END) AS authority,
-    coalesce(review.value #>> '{}',${"resolved"}) AS status,
-    ((d.value->>${"active"})::boolean IS DISTINCT FROM false AND
-      live_purchase.id IS NOT NULL AND live_email.id IS NOT NULL AND
-      (d."actorKind"=${sqlEnumConstant(decisionActorKind, decisionActorKind.enum.member)} OR
-        coalesce(linked_event.id,(d.value->>'eventId')::uuid) IS NULL OR
-        (active_event.id IS NOT NULL AND active_event."supersededAt" IS NULL)) AND
-      (d.value->>${"decision"} IN (${sqlEnumConstant(emailLinkEvidenceKind, emailLinkEvidenceKind.enum.dismissed)}, ${sqlEnumConstant(emailLinkEvidenceKind, emailLinkEvidenceKind.enum.distinct)}) OR
-        coalesce(event_target."mergedIntoId",event_target.id,pointer_target."mergedIntoId",pointer_target.id) = live_purchase.id)) AS active,
-    live_email.id AS "emailId", (d.value->>'originalId')::uuid AS "originalId",
-    d.value->'producer' AS producer, d.at AS "createdAt", d.at AS "updatedAt"
-  FROM current d LEFT JOIN current pointer ON pointer.subject=d.subject AND pointer.field='purchaseId'
-  LEFT JOIN "Entity" target ON target.id=substring(d.field from 6)::uuid
-  LEFT JOIN "Email" live_email ON live_email.id=substring(d.subject from 7)::uuid AND ${notDeleted("live_email")}
-  LEFT JOIN "OrderMailEvent" linked_event ON linked_event."orderMailId"=live_email."orderMailId"
-    AND d.value->>${"decision"}=${sqlEnumConstant(emailLinkEvidenceKind, emailLinkEvidenceKind.enum.linked)}
-    AND EXISTS (SELECT 1 FROM current ep JOIN "Entity" ep_target ON ${purchaseReference(sql.identifier("ep_target"), sql`ep.value#>>'{}'`)}
-      WHERE ep.subject='emailEvent:' || linked_event.id AND ep.field='purchaseId' AND ep.kind=${sqlEnumConstant(decisionKind, decisionKind.enum.set)}
-      AND coalesce(ep_target."mergedIntoId",ep_target.id)=coalesce(target."mergedIntoId",target.id)
-      -- Resolve pointers only for the candidate event. Flattening this subquery
-      -- makes PostgreSQL resolve every event pointer before filtering.
-      ${correlateEventPointers ? sql`OFFSET 0` : sql``})
-  LEFT JOIN current event_pointer ON event_pointer.subject='emailEvent:' || coalesce(linked_event.id::text,d.value->>'eventId') AND event_pointer.field='purchaseId'
-  LEFT JOIN "OrderMailEvent" active_event ON active_event.id=coalesce(linked_event.id,(d.value->>'eventId')::uuid)
-    AND active_event."orderMailId"=live_email."orderMailId"
-  LEFT JOIN "Entity" pointer_target ON ${purchaseReference(sql.identifier("pointer_target"), sql`pointer.value#>>'{}'`)} AND pointer.kind=${sqlEnumConstant(decisionKind, decisionKind.enum.set)}
-  LEFT JOIN "Entity" event_target ON ${purchaseReference(sql.identifier("event_target"), sql`event_pointer.value#>>'{}'`)} AND event_pointer.kind=${sqlEnumConstant(decisionKind, decisionKind.enum.set)}
-  LEFT JOIN "Purchase" live_purchase ON live_purchase.id=coalesce(target."mergedIntoId",target.id,substring(d.field from 6)::uuid) AND ${notDeleted("live_purchase")}
-  LEFT JOIN current review ON review.subject=d.subject AND review.field='review-status:' || d.id
-  WHERE d.subject LIKE 'email:%' AND d.field LIKE 'link:%'
-    ${subjects && "emailSubject" in subjects ? sql`AND d.subject=${subjects.emailSubject}` : sql``}
-    ${subjects && "purchaseIds" in subjects ? sql`AND coalesce(target."mergedIntoId",target.id,substring(d.field from 6)::uuid) IN (${subjects.purchaseIds})` : sql``}
-    AND d.kind=${sqlEnumConstant(decisionKind, decisionKind.enum.set)}
-  ORDER BY d.subject, coalesce(target."mergedIntoId",target.id,substring(d.field from 6)::uuid), coalesce(linked_event.id,(d.value->>'eventId')::uuid), active DESC,
-    (d.value->>${"decision"}=${sqlEnumConstant(emailLinkEvidenceKind, emailLinkEvidenceKind.enum.linked)}) DESC,
-    (substring(d.field from 6)::uuid=coalesce(target."mergedIntoId",target.id)) DESC,d.id
- )`;
-export const emailLinkDecisionsSql = emailLinkDecisionProjection(false);
+          SELECT absorbed.id FROM "Entity" absorbed
+          WHERE absorbed."mergedIntoId" IN (${subjects.purchaseIds})
+        )`
+      }
+    ORDER BY d.subject, d.slot, d.at DESC, d.id DESC
+  ), current AS (
+    SELECT d.id, (d.value->>'eventId')::uuid AS "eventId",
+      coalesce(target."mergedIntoId", target.id, ${decisionPurchaseId("d")}) AS "purchaseId",
+      d.value->>${"decision"} AS decision, d.value->>'evidenceChecksum' AS "evidenceChecksum",
+      d."actorId" AS "decidedByUserId", d.value->>'proposedBy' AS "proposedBy",
+      coalesce(d.value->>'authority', CASE WHEN d."actorKind"=${decisionActorKind.enum.member}
+        THEN ${feedbackAuthority.enum.member} ELSE ${feedbackAuthority.enum.automatic} END) AS authority,
+      coalesce((SELECT d2.value#>>'{}' FROM "Decision" d2 WHERE d2.subject=d.subject
+        AND d2.channel=d.channel AND d2.field='review-status:'||d.id
+        ORDER BY d2.at DESC,d2.id DESC LIMIT 1), d.value->>'status', ${"resolved"}) AS status,
+      ((d.value->>'active')::boolean IS DISTINCT FROM false AND
+         live_purchase.id IS NOT NULL AND holder.id IS NOT NULL AND
+         (d."actorKind"=${decisionActorKind.enum.member} OR
+           (event.id IS NOT NULL AND event."supersededAt" IS NULL))) AS active,
+      holder.id AS "emailId", (d.value->>'originalId')::uuid AS "originalId",
+      d.value->'producer' AS producer, d.at AS "createdAt", d.at AS "updatedAt"
+    FROM latest d
+    LEFT JOIN "Entity" target ON target.id=${decisionPurchaseId("d")}
+    LEFT JOIN "OrderMailEvent" event ON event.id=(d.value->>'eventId')::uuid
+      AND event."orderMailId"=(d.value->>'originalId')::uuid
+    LEFT JOIN "OrderMail" original ON original.id=(d.value->>'originalId')::uuid
+    LEFT JOIN "Email" holder ON holder."orderMailId"=original.id
+      AND holder."ledgerPartyId"=original."ledgerPartyId" AND ${notDeleted("holder")}
+    LEFT JOIN "Purchase" live_purchase ON live_purchase.id=coalesce(target."mergedIntoId",target.id)
+      AND ${notDeleted("live_purchase")}
+    WHERE d.kind=${decisionKind.enum.set}
+  )
+  SELECT DISTINCT ON ("emailId", "purchaseId", "eventId") *
+  FROM current
+  ${subjects && "purchaseIds" in subjects ? sql`WHERE "purchaseId" IN (${subjects.purchaseIds})` : sql``}
+  ORDER BY "emailId", "purchaseId", "eventId", active DESC,
+    (authority=${feedbackAuthority.enum.member}) DESC, "createdAt" DESC, id DESC
+)`;
+export const emailAutomaticBindingsSql = (filter: SQL) => sql`(
+  SELECT e.id AS "emailId", event.id AS "eventId",
+    coalesce(target."mergedIntoId", target.id) AS "purchaseId"
+  FROM "EvidenceBinding" binding
+  JOIN "OrderMailEvent" event ON event.id::text=binding."factId" AND event."supersededAt" IS NULL
+  JOIN "Email" e ON e.id::text=binding."scopeKey" AND e."orderMailId"=event."orderMailId"
+    AND e.checksum=split_part(binding."eventKey", ':', 2) AND ${notDeleted("e")}
+  JOIN "Entity" target ON target.id::text=split_part(binding."eventKey", ':', 1)
+  WHERE binding."scopeKind"='emailState' AND binding."factKind"='email.order-event'
+    AND binding.basis=${bindingBasis.enum.proven} AND ${filter}
+    AND NOT EXISTS (
+      SELECT 1 FROM ${emailLinkDecisionProjection({ orderMailId: sql`event."orderMailId"` })} choice
+      WHERE choice.active AND (
+        (choice."eventId"=event.id AND choice.decision=${"linked"}) OR
+        (choice."eventId" IS NULL OR choice."eventId"=event.id)
+          AND choice."purchaseId"=coalesce(target."mergedIntoId",target.id)
+      )
+    )
+)`;
+
+export const emailLinkDecisionsSql = emailLinkDecisionProjection();
 /** One Email's links; correlated per row, it reads only that Email's subjects. */
 export const emailLinkDecisionsForEmailSql = (emailId: SQL) =>
-  emailLinkDecisionProjection(true, {
-    emailSubject: sql`'email:'||${emailId}`,
+  emailLinkDecisionProjection({
+    emailIds: sql`ARRAY[${emailId}::uuid]`,
   });
 /**
  * The links of the Email that owns one link decision, found by its primary key.
  * Filter by the decision id: the projection holds that Email's other links too.
  */
 const emailLinkDecisionsForDecisionSql = (decisionId: SQL) =>
-  emailLinkDecisionProjection(true, {
+  emailLinkDecisionProjection({
     emailSubject: sql`(SELECT decided.subject FROM "Decision" decided
       WHERE decided.id=${decisionId} AND decided.subject LIKE 'email:%')`,
   });
 export const emailLinkDecisionsForPurchasesSql = (purchaseIds: SQL) =>
-  emailLinkDecisionProjection(true, { purchaseIds });
+  emailLinkDecisionProjection({ purchaseIds });
 /** Current links for a uuid[] of Emails, without projecting the household's. */
 export const emailLinkDecisionsForEmailsSql = (emailIds: SQL) =>
-  emailLinkDecisionProjection(true, { emailIds });
+  emailLinkDecisionProjection({ emailIds });
 const decisionsRead = (projection: SQL) =>
   new QueryBuilder()
-    .select(decisionProjectionColumns(emailPurchaseDecision))
+    .select(decisionProjectionColumns(emailLinkProjection))
     .from(sql`${projection} "EmailPurchaseDecision"`)
     .as("EmailPurchaseDecision");
 /** Every link in the household; only reads that need all of them use it. */
@@ -204,7 +149,7 @@ export const emailLinkDecisionsReadForDecision = (decisionId: SQL) =>
  * every link of the original's Emails; correlated per row.
  */
 export const emailLinkDecisionsForOrderMailSql = (orderMailId: SQL) =>
-  emailLinkDecisionProjection(true, { orderMailId });
+  emailLinkDecisionProjection({ orderMailId });
 export const emailLinkDecisionsReadForOrderMail = (orderMailId: SQL) =>
   decisionsRead(emailLinkDecisionsForOrderMailSql(orderMailId));
 
@@ -226,7 +171,7 @@ const emailLinkDecisionHistoryProjection = (
         : emailLinkDecisionsSql;
   return sql`(
   SELECT d.id, (d.value->>'eventId')::uuid AS "eventId",
-    coalesce(history_target."mergedIntoId",history_target.id,(substring(d.field from 6))::uuid) AS "purchaseId", d.value->>${"decision"} AS decision,
+    coalesce(history_target."mergedIntoId",history_target.id,${decisionPurchaseId("d")}) AS "purchaseId", d.value->>${"decision"} AS decision,
     d.value->>'evidenceChecksum' AS "evidenceChecksum", d."actorId" AS "decidedByUserId",
     d.value->>'proposedBy' AS "proposedBy",
     coalesce(d.value->>${"authority"}, CASE WHEN d."actorKind"=${sqlEnumConstant(decisionActorKind, decisionActorKind.enum.member)} THEN ${sqlEnumConstant(feedbackAuthority, feedbackAuthority.enum.member)} ELSE ${sqlEnumConstant(feedbackAuthority, feedbackAuthority.enum.automatic)} END) AS authority,
@@ -236,7 +181,7 @@ const emailLinkDecisionHistoryProjection = (
     EXISTS (SELECT 1 FROM ${liveLinks} live WHERE live.id=d.id AND live.active) AS active,
     owner.id AS "emailId", (d.value->>'originalId')::uuid AS "originalId",
     d.value->'producer' AS producer, d.at AS "createdAt",d.at AS "updatedAt"
-  FROM "Decision" d LEFT JOIN "Entity" history_target ON history_target.id=CASE WHEN d.field LIKE 'link:%' THEN substring(d.field from 6)::uuid END
+  FROM "Decision" d LEFT JOIN "Entity" history_target ON history_target.id=CASE WHEN d.field LIKE 'link:%' THEN ${decisionPurchaseId("d")} END
   LEFT JOIN "Email" owner ON owner.id=CASE WHEN d.subject LIKE 'email:%' THEN substring(d.subject from 7)::uuid END AND ${notDeleted("owner")}
   WHERE d.channel=${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)} AND d.kind=${sqlEnumConstant(decisionKind, decisionKind.enum.set)}
     AND d.field LIKE 'link:%' AND (d.subject LIKE 'email:%' OR d.subject LIKE 'mailOriginal:%')
@@ -250,7 +195,7 @@ export const emailLinkDecisionHistorySql = emailLinkDecisionHistoryProjection();
 /** One receipt by id, whichever subject retains it. */
 export const emailLinkDecisionHistoryReadForDecision = (decisionId: SQL) =>
   new QueryBuilder()
-    .select(decisionProjectionColumns(emailPurchaseDecision))
+    .select(decisionProjectionColumns(emailLinkProjection))
     .from(
       sql`${emailLinkDecisionHistoryProjection(decisionId)} "EmailPurchaseDecision"`,
     )
@@ -258,7 +203,7 @@ export const emailLinkDecisionHistoryReadForDecision = (decisionId: SQL) =>
 /** Link receipts for one Email, including inactive/retracted choices. */
 export const emailLinkDecisionHistoryReadForEmail = (emailId: SQL) =>
   new QueryBuilder()
-    .select(decisionProjectionColumns(emailPurchaseDecision))
+    .select(decisionProjectionColumns(emailLinkProjection))
     .from(
       sql`${emailLinkDecisionHistoryProjection(undefined, emailId)} "EmailPurchaseDecision"`,
     )
@@ -266,7 +211,7 @@ export const emailLinkDecisionHistoryReadForEmail = (emailId: SQL) =>
 /** All link receipts for a bounded Email page, including inactive choices. */
 export const emailLinkDecisionHistoryReadForEmails = (emailIds: SQL) =>
   new QueryBuilder()
-    .select(decisionProjectionColumns(emailPurchaseDecision))
+    .select(decisionProjectionColumns(emailLinkProjection))
     .from(
       sql`${emailLinkDecisionHistoryProjection(undefined, undefined, emailIds)} "EmailPurchaseDecision"`,
     )

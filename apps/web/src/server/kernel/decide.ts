@@ -105,10 +105,19 @@ const canonicalRef = (value: string) =>
     (_, prefix: string, id: string) => prefix + id.toLowerCase(),
   );
 
+const EVENT_LINK_REF =
+  /^link:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/iu;
+
 const canonicalDecision = (decision: DecisionInput): DecisionInput => ({
   ...decision,
   subject: canonicalRef(decision.subject),
-  ...(decision.field ? { field: canonicalRef(decision.field) } : {}),
+  ...(decision.field
+    ? {
+        field: EVENT_LINK_REF.test(decision.field)
+          ? decision.field.toLowerCase()
+          : canonicalRef(decision.field),
+      }
+    : {}),
 });
 
 async function normalize(decision: DecisionInput) {

@@ -750,11 +750,8 @@ record: the field is required, not expected, unknown, or not allowed.
 _Avoid_: field rule, expectation (when meaning the whole policy)
 
 **Connection**:
-A proposed, specifically named relationship between existing records, with
-evidence and an explicit effect of acceptance. It is a Suggestion, not a generic
-similarity link, and a new one always needs review. Today Cubby proposes Email
-to Purchase links; [Entity connections](entity-connections.md) owns discovery
-and review behavior.
+A named relationship between records with a witnessed evidence path.
+[Entity connections](entity-connections.md) describes the graph and review entry points.
 
 **Review decision**:
 The household's verdict on a Suggestion, with any corrected value, reason or

@@ -1,6 +1,7 @@
 import {
   emailState,
   emailPredictionEvidence,
+  emailLinkEventEvidence,
 } from "~/server/domains/email/repo/email-state";
 import {
   emailEvidence,
@@ -20,6 +21,7 @@ export const orderKernelModule = defineModule({
   evidence: [
     emailEvidence,
     emailPredictionEvidence,
+    emailLinkEventEvidence,
     mailOriginalEvidence,
     orderEvidence,
     retainedPaymentEvidence,
