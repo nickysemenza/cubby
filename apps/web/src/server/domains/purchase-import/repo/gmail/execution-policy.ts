@@ -93,10 +93,16 @@ export async function retainedClassificationOwner(
   owner: { ledgerPartyId: string; mailboxId: string },
   inputHash: string,
   requester: string | null,
-): Promise<RunId | null> {
+): Promise<{ id: RunId; askCreatedAtMs: number } | null> {
   const [row] = (
-    await getDb(db).execute<{ id: RunId; paused: boolean }>(sql`
-    SELECT r.id, r.status=${"paused"} AS paused FROM "Ask" a
+    await getDb(db).execute<{
+      id: RunId;
+      paused: boolean;
+      askCreatedAtMs: number;
+    }>(sql`
+    SELECT r.id, r.status=${"paused"} AS paused,
+      (extract(epoch FROM a."createdAt") * 1000)::float8 AS "askCreatedAtMs"
+    FROM "Ask" a
     JOIN "AskScope" s ON s."askId"=a.id AND s."cancelledAt" IS NULL
     JOIN "Run" r ON r.id=s."runId"
     WHERE a."inputHash"=${inputHash} AND a."cancelledAt" IS NULL
@@ -108,7 +114,7 @@ export async function retainedClassificationOwner(
   ).rows;
   if (!row) return null;
   if (!row.paused) await gmailExecutionPolicy(db, row.id, owner);
-  return row.id;
+  return row;
 }
 
 /** Retention releases a parked Ask or fences an in-flight missing-original read. */

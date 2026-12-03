@@ -28,6 +28,7 @@ import {
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
 import { run, runOperation } from "~/server/db/schema";
+import { queueMailAdmissionRelease } from "~/server/domains/purchase-import/repo/gmail/mail-admission-release";
 import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import { createAppError } from "~/server/errors/app-error";
@@ -608,7 +609,7 @@ async function parkPaidClassificationOffer(
   runId: RunId,
   message: string,
 ) {
-  await getDb(db)
+  const [owner] = await getDb(db)
     .update(run)
     .set({
       status: "paused_auth",
@@ -616,7 +617,10 @@ async function parkPaidClassificationOffer(
       dispatchError: message,
       updatedAt: new Date(),
     })
-    .where(eq(run.id, runId));
+    .where(eq(run.id, runId))
+    .returning({ purpose: run.purpose });
+  if (owner?.purpose === "mail_discovery")
+    await queueMailAdmissionRelease(db, runId);
 }
 
 async function findMailClassificationTicket(

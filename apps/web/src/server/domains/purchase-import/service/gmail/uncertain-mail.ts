@@ -224,13 +224,13 @@ export const uncertainMailAsk = defineAsk({
     if (!(await readOpenAiCreditRefusal())) return "openai_credit";
     const policy = classificationFundingPolicy(true);
     const hasTicket = () =>
-      hasMailClassificationTicket(db, ownerRun, inputHash, policy.window());
+      hasMailClassificationTicket(db, ownerRun.id, inputHash, policy.window());
     if (await hasTicket()) return null;
     const quote = await classificationQuote();
     if (!quote) throw classificationWait(missingPrice);
     const refusal = await authorizeMailClassificationBatch(
       db,
-      ownerRun,
+      ownerRun.id,
       [inputHash],
       quote,
       policy,
@@ -245,16 +245,17 @@ export const uncertainMailAsk = defineAsk({
     { owner, message },
     { db, runId: requester, ask, includedRoute, signal },
   ) {
-    const runId = await retainedClassificationOwner(
+    const ownerRun = await retainedClassificationOwner(
       db,
       owner,
       ask.inputHash,
       requester,
     );
-    if (!runId)
+    if (!ownerRun)
       throw refusedBeforeSending(
         new WorkEvidenceObsoleteError("Classification lost its owning Run."),
       );
+    const { id: runId, askCreatedAtMs } = ownerRun;
     const { current, evidence, changed } = await (async () => {
       const identity = { ...owner, messageId: message.messageId };
       const current = await readEmail(db, identity);
@@ -268,9 +269,6 @@ export const uncertainMailAsk = defineAsk({
         throw new WorkEvidenceObsoleteError(
           "The classification original is unavailable or changed.",
         );
-      if (current?.checksum && current.checksum !== message.checksum)
-        return { current, evidence: null, changed: true };
-
       const mailbox = (await listMemberMailboxes(db)).find(
         (row) =>
           row.ledgerPartyId === owner.ledgerPartyId &&
@@ -294,9 +292,21 @@ export const uncertainMailAsk = defineAsk({
         mailboxId: owner.mailboxId,
         messageId: message.messageId,
       });
-      if (!retained) throw new WorkRetainedOriginalPendingError();
-      if (retained.rawChecksum !== message.checksum)
-        return { current, evidence: null, changed: true };
+      if (!retained) {
+        if (
+          current?.checksum &&
+          current.checksum !== message.checksum &&
+          current.updatedAt.getTime() > askCreatedAtMs
+        )
+          return { current, evidence: null, changed: true };
+        throw new WorkRetainedOriginalPendingError();
+      }
+      if (retained.rawChecksum !== message.checksum) {
+        // Each retained checksum has its own immutable original row.
+        if (retained.createdAt.getTime() > askCreatedAtMs)
+          return { current, evidence: null, changed: true };
+        throw new WorkRetainedOriginalPendingError();
+      }
       const filenames = await readRetainedMailAttachmentNames(db, retained.id);
       signal.throwIfAborted();
       return {

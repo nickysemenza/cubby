@@ -2026,7 +2026,12 @@ describe("scheduled Gmail discovery", () => {
       ).toBe("answered");
       expect((await readRun(state.params.runId)).status).toBe("paused");
       model.mockClear();
-      const changed = "a".repeat(64);
+      const { originalChecksum } = await import("../../repo/gmail/checksum");
+      const refreshed = {
+        ...normalized,
+        mail: { ...normalized.mail, bodyText: "Synthetic refreshed original" },
+      };
+      const changed = await originalChecksum(refreshed);
       const changedQuestion = {
         owner: {
           ledgerPartyId: source.ledgerPartyId,
@@ -2038,10 +2043,45 @@ describe("scheduled Gmail discovery", () => {
         runId: state.params.runId,
       });
       expect(await runAsk()).toBe(1);
+      expect(await runAsk()).toBe(0);
       expect(
         await readAskAnswer(ctx.db, uncertainMailAsk, changedQuestion),
-      ).toEqual({ disposition: "exception", reason: "original_changed" });
+      ).toBeUndefined();
       expect(model).not.toHaveBeenCalled();
+      const superseded = {
+        ...changedQuestion,
+        message: { ...changedQuestion.message, checksum: "a".repeat(64) },
+      };
+      const supersededId = await queueAsk(
+        ctx.db,
+        uncertainMailAsk,
+        superseded,
+        {
+          runId: state.params.runId,
+        },
+      );
+      await getDb(ctx.db)
+        .update(askTable)
+        .set({ createdAt: new Date(0) })
+        .where(eq(askTable.id, supersededId));
+      await upsertOrderMail(
+        ctx.db,
+        source.ledgerPartyId,
+        refreshed.mail,
+        changed,
+      );
+      expect(
+        await withExplicitDrain(() =>
+          runQueuedAsks(ctx.db, worker.registry, 2),
+        ),
+      ).toBe(2);
+      expect(
+        await readAskAnswer(ctx.db, uncertainMailAsk, changedQuestion),
+      ).toEqual({ disposition: "exception", reason: "ambiguous" });
+      expect(await readAskAnswer(ctx.db, uncertainMailAsk, superseded)).toEqual(
+        { disposition: "exception", reason: "original_changed" },
+      );
+      expect(model).toHaveBeenCalledTimes(1);
       // An overnight drain can park a first start without promoting it.
       await getDb(ctx.db)
         .update(kernelPass)
@@ -2095,6 +2135,71 @@ describe("scheduled Gmail discovery", () => {
       gmailClient.mockRestore();
       model.mockRestore();
       credit.mockRestore();
+    }
+  });
+
+  it("uses the refetched Reclassify evidence while the older original is retained", async () => {
+    const { params, party } = await seed();
+    const seam = {
+      ...ports(gmail()),
+      triage: async () => "uncertain" as const,
+      relevance: async () => ({ classification: "uncertain" as const }),
+    };
+    await listMailDiscovery(ctx.db, params, seam);
+    await saveMailDiscoveryBatch(ctx.db, params, 0, seam);
+    const [source] = await getDb(ctx.db).select().from(emailTable);
+    if (!source?.orderMailId)
+      throw new Error("Synthetic retained original missing");
+    const { normalizeMessage } = await import("../../repo/gmail/normalize");
+    const { originalChecksum } = await import("../../repo/gmail/checksum");
+    const { classifyUncertainMailFor, uncertainMailEvidence } =
+      await import("../../service/gmail/uncertain-mail");
+    const raw = await gmail().getMessage(source.messageId);
+    if (!raw.payload) throw new Error("Synthetic Gmail payload missing");
+    raw.payload.body = {
+      data: Buffer.from("Synthetic refetched evidence").toString("base64url"),
+    };
+    const normalized = normalizeMessage(source.mailboxId, raw);
+    const checksum = await originalChecksum(normalized);
+    const evidence = uncertainMailEvidence(raw, normalized);
+    expect(checksum).not.toBe(source.checksum);
+    if (!evidence) throw new Error("Synthetic refetched original missing");
+    const runId = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "mail_reclassify",
+      status: "running",
+      trigger: "manual",
+      execution: false,
+      input: {
+        kind: "mail_reclassify",
+        mode: "relevance",
+        mailboxId: source.mailboxId,
+        emails: [{ emailId: source.id, checksum }],
+      },
+    });
+    const credit = vi
+      .spyOn(await import("~/server/ai/funding"), "readOpenAiCreditRefusal")
+      .mockResolvedValue(null);
+    const model = vi
+      .spyOn(await import("~/server/ai/run-feature"), "runStructuredFeature")
+      .mockResolvedValue({
+        relevance: "uncertain",
+        kind: "other",
+        evidence: [],
+      });
+    try {
+      const classify = classifyUncertainMailFor(ctx.db, { runId });
+      const [answer] = await classify(
+        { ledgerPartyId: party.id, mailboxId: source.mailboxId },
+        [{ messageId: source.messageId, checksum, evidence }],
+      );
+      expect(answer?.decision).toEqual({
+        disposition: "exception",
+        reason: "ambiguous",
+      });
+      expect(model).toHaveBeenCalledOnce();
+    } finally {
+      credit.mockRestore();
+      model.mockRestore();
     }
   });
 
