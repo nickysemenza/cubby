@@ -9,8 +9,8 @@ import { RouteErrorComponent } from "~/ui/feedback/route-error";
 export const Route = createFileRoute("/_authenticated/work/queue")({
   validateSearch: workQueueSearch,
   beforeLoad: ({ search }) => {
-    // The member's review rows are Today's Needs you.
-    if (search.view === "human") throw redirect({ to: "/", replace: true });
+    // Work Overview owns the member's review rows.
+    if (search.view === "human") throw redirect({ to: "/work", replace: true });
   },
   component: WorkQueueRoute,
   pendingComponent: RoutePending,

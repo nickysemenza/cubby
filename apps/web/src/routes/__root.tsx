@@ -31,6 +31,7 @@ import { FLAGS } from "~/lib/flags";
 import {
   isNativeRunEvidence,
   isNativeConnections,
+  isNativeWork,
   NativeWorkspaceBridge,
 } from "~/lib/native-workspace";
 import { PerfProfiler } from "~/lib/perf/perf-profiler";
@@ -88,7 +89,7 @@ interface MyRouterContext {
 
 const workspaceSearch = z.object({
   nativeWorkspace: z
-    .enum(["run-evidence", "connections"])
+    .enum(["run-evidence", "connections", "work"])
     .optional()
     .catch(undefined),
 });
@@ -109,6 +110,7 @@ export const Route = createRootRouteWithContext<MyRouterContext>()({
       search.nativeWorkspace &&
       !isNativeRunEvidence(location.pathname, search.nativeWorkspace) &&
       !isNativeConnections(location.pathname, search.nativeWorkspace) &&
+      !isNativeWork(location.pathname, search.nativeWorkspace) &&
       !location.pathname.startsWith("/auth/")
     ) {
       const params = new URLSearchParams(location.searchStr);
@@ -192,7 +194,8 @@ function RootComponent() {
   const nativeWorkspace =
     nativeAuth ||
     isNativeRunEvidence(pathname, nativeWorkspaceParam) ||
-    isNativeConnections(pathname, nativeWorkspaceParam);
+    isNativeConnections(pathname, nativeWorkspaceParam) ||
+    isNativeWork(pathname, nativeWorkspaceParam);
   const buildMetadata = Route.useLoaderData();
   const footer = <AppFooter metadata={buildMetadata} />;
   const { queryClient, sessionSeed } = Route.useRouteContext();

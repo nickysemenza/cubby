@@ -205,13 +205,31 @@ export const machineryContract = defineContract(
       }),
       invalidates: DECISION_INVALIDATES,
     }),
-    approveDrift: mutation({
+    previewDrift: query({
       description:
-        "Approve a Drift proposal by its hash, or up to 50 current proposals of the same scope kind and exact reviewed hash. Approval applies the reviewed difference and files the listed asks. A stale approval refreshes the difference for review.",
+        "Show the exact proposed writes, input snapshot and Ask cost for one record or every visible proposal of the same change shape. Show the entire result before asking the member to approve its token.",
       input: machineryRecord.extend({
         proposalHash: z.string().min(1),
         scope: z.enum(["item", "class"]),
       }),
+      output: z.object({
+        token: z.string().nullable(),
+        proposals: z.array(
+          z.object({
+            key: z.string(),
+            record: z.string(),
+            difference: z.json(),
+            askCount: z.number().int().nonnegative(),
+            estimatedCostMicros: z.number().nullable(),
+          }),
+        ),
+      }),
+      cache: { tags: ENTITY_ROOT_TAGS, profile: "live-status" },
+    }),
+    approveDrift: mutation({
+      description:
+        "Apply only the exact writes in a member-approved previewDrift token. Changed inputs or effects skip that record. Newly matching records require a new preview.",
+      input: z.strictObject({ token: z.string().min(1) }),
       output: z.object({
         applied: z.number().int().nonnegative(),
         stale: z.number().int().nonnegative(),

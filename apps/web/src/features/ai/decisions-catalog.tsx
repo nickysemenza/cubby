@@ -63,8 +63,8 @@ function PendingLink({ row }: { row: DecisionCatalogRow }) {
     );
   return (
     <Link
-      to="/"
-      search={{ kind: "suggestion" }}
+      to="/work/suggestions"
+      search={{ family: "field" }}
       onClick={(event) => event.stopPropagation()}
       className="font-medium text-info underline-offset-2 hover:underline"
     >
@@ -266,8 +266,8 @@ function DecisionDetail({ row }: { row: DecisionCatalogRow }) {
             <>
               {" · "}
               <Link
-                to="/"
-                search={{ kind: "suggestion" }}
+                to="/work/suggestions"
+                search={{ family: "field" }}
                 className="font-medium text-primary underline-offset-2 hover:underline"
               >
                 Review {formatCount(row.counts.pending)} pending

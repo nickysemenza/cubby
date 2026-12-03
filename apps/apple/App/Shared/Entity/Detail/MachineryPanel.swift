@@ -8,6 +8,7 @@ final class MachineryModel {
     var error: String?
     var pending = false
     var notice: String?
+    var approvalPreview: MachineryPreviewDriftOutput?
     var read: Machinery? { output?.machinery }
     var supported: Bool {
         guard let read else { return false }
@@ -64,24 +65,40 @@ final class MachineryModel {
         }
     }
 
-    func approve(_ app: AppModel, subject: EntityRef, field: String?, scope: MachineryApproveDriftInputScope)
-        async
-    {
+    func previewApproval(
+        _ app: AppModel, subject: EntityRef, scope: MachineryPreviewDriftInputScope
+    ) async {
         guard !pending, supported, let drift = read?.drift else { return }
+        pending = true
+        error = nil
+        approvalPreview = nil
+        defer { pending = false }
+        do {
+            approvalPreview = try await app.client.previewMachineryDrift(
+                .init(entity: subject.entity, id: subject.id, proposalHash: drift.proposalHash, scope: scope))
+        } catch {
+            self.error = String(describing: error)
+            app.handle(error)
+        }
+    }
+
+    func approve(_ app: AppModel, subject: EntityRef, field: String?, token: String) async {
+        guard !pending, supported, approvalPreview?.token == token else { return }
         pending = true
         error = nil
         defer { pending = false }
         do {
-            let result = try await app.client.approveMachineryDrift(
-                .init(entity: subject.entity, id: subject.id, proposalHash: drift.proposalHash, scope: scope))
+            let result = try await app.client.approveMachineryDrift(.init(token: token))
             notice = FieldEnvelopePresentation.approvalNote(result)
-            app.recordEntityMutation(keys: [subject.entity])
+            approvalPreview = nil
+            if result.applied > 0 { app.recordEntityMutation(keys: [subject.entity]) }
             await load(app, subject: subject, field: field)
         } catch {
             self.error = String(describing: error)
             app.handle(error)
         }
     }
+
 }
 
 struct MachineryPanel: View {
@@ -90,6 +107,7 @@ struct MachineryPanel: View {
     var field: String? = nil
     var allowsActions = true
     @Environment(AppModel.self) private var app
+    @State private var showingApproval = false
     private typealias Words = FieldEnvelopePresentation
 
     var body: some View {
@@ -119,12 +137,8 @@ struct MachineryPanel: View {
                     )
                     MachineryRaw(label: "Exact difference", value: raw(drift.difference))
                     if allowsActions {
-                        Button("Approve") {
-                            Task { await model.approve(app, subject: subject, field: field, scope: .item) }
-                        }
-                        Button("Approve every change like this") {
-                            Task { await model.approve(app, subject: subject, field: field, scope: .class) }
-                        }
+                        Button("Review approval") { openApproval(.item) }
+                        Button("Review all changes of this kind") { openApproval(.class) }
                     }
                     DisclosureGroup("Proposal") {
                         MachineryRaw(label: "Proposal hash", value: drift.proposalHash)
@@ -164,6 +178,58 @@ struct MachineryPanel: View {
         .buttonStyle(.borderless)
         .disabled(model.pending)
         .accessibilityElement(children: .contain)
+        .sheet(isPresented: $showingApproval) {
+            NavigationStack {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(
+                            "Approval covers the proposals shown here. Cubby skips proposals whose inputs or writes change."
+                        )
+                        if let preview = model.approvalPreview {
+                            ForEach(preview.proposals, id: \.key) { proposal in
+                                Text(proposal.record).font(.headline)
+                                if proposal.askCount > 0 {
+                                    let cost =
+                                        proposal.estimatedCostMicros.map { Words.costLabel(Int($0)) }
+                                        ?? "Unknown cost"
+                                    Text("\(proposal.askCount.formatted()) Asks · \(cost)")
+                                }
+                                MachineryRaw(label: "Exact difference", value: raw(proposal.difference))
+                            }
+                            if preview.token == nil { Text("No current proposals match this review.") }
+                        } else if model.pending {
+                            ProgressView("Reading proposed writes")
+                        }
+                        if let error = model.error { MachineryRaw(label: "Raw error", value: error) }
+                    }
+                    .padding()
+                }
+                .navigationTitle("Review exact writes")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { showingApproval = false }.disabled(model.pending)
+                    }
+                    if let token = model.approvalPreview?.token {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Approve listed writes") {
+                                Task {
+                                    await model.approve(app, subject: subject, field: field, token: token)
+                                    if model.approvalPreview == nil { showingApproval = false }
+                                }
+                            }
+                            .disabled(model.pending)
+                        }
+                    }
+                }
+            }
+            .interactiveDismissDisabled(model.pending)
+        }
+    }
+
+    private func openApproval(_ scope: MachineryPreviewDriftInputScope) {
+        model.approvalPreview = nil
+        showingApproval = true
+        Task { await model.previewApproval(app, subject: subject, scope: scope) }
     }
 
     private func heading(_ label: String, shown: Int, total: Int) -> some View {
@@ -194,7 +260,8 @@ struct MachineryPanel: View {
             }
             if unknown { Text(Words.unknownCallNote) }
             if allowsActions {
-                ForEach(Array(gap.actions.enumerated()), id: \.offset) { _, action in
+                let actions = gap.actions.filter { $0.field != "approval" }
+                ForEach(Array(actions.enumerated()), id: \.offset) { _, action in
                     Button(action.label) {
                         Task { await model.act(app, subject: subject, field: field, action: action) }
                     }

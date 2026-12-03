@@ -12,7 +12,7 @@ type WorkRowSource = Pick<
   "entity" | "id" | "name" | "link" | "reasonKeys"
 >;
 
-/** A Suggestion row's Today search: every kind, scoped to its record. */
+/** A Suggestion row's review search: every kind, scoped to its record. */
 export function suggestionsSearch(row: WorkRowSource) {
   if (row.link.kind !== "suggestions") return null;
   return row.entity && row.id ? { record: `${row.entity}:${row.id}` } : {};
@@ -24,13 +24,13 @@ function reasonSearch(row: WorkRowSource) {
   return row.link.kind === "reason" && reason ? { reason } : null;
 }
 
-/** Where a row's Open goes: Today's Needs you, its reason group, or its record. */
+/** Where a row's Open goes: the scoped Suggestions page, its reason group, or its record. */
 export function workRowHref(row: WorkRowSource) {
   const suggestions = suggestionsSearch(row);
   if (suggestions)
     return suggestions.record
-      ? `/?${new URLSearchParams({ record: suggestions.record }).toString()}`
-      : "/";
+      ? `/work/suggestions?${new URLSearchParams({ record: suggestions.record }).toString()}`
+      : "/work/suggestions";
   const reason = reasonSearch(row);
   if (reason) return `/work/queue?${new URLSearchParams(reason).toString()}`;
   if (row.entity === null || row.id === null) return undefined;
@@ -59,7 +59,7 @@ export function WorkRowLink({
   if (suggestions)
     return (
       <Link
-        to="/"
+        to="/work/suggestions"
         search={suggestions}
         title={row.name}
         className={cn(LINK_CLASS, className)}

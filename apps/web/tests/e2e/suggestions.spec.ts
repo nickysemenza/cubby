@@ -5,7 +5,6 @@ import { seedProductPrerequisite } from "./fixtures/catalog";
 import { seedFieldSuggestion } from "tooling/shared-suggestion-fixtures";
 
 import { fieldInputFingerprint } from "~/server/generic/suggestions/repo/field-input-fence";
-import type { Page } from "@playwright/test";
 
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { eq, sql } from "drizzle-orm";
@@ -35,9 +34,6 @@ import {
 } from "./fixtures/core";
 
 /** Keep a scenario's generation independent of earlier imports in its worker database. */
-
-const needsYou = (page: Page) =>
-  page.getByRole("region", { name: "Suggestions" });
 
 test("reviews a field suggestion for a named record", async ({
   page,
@@ -111,22 +107,14 @@ test("reviews a field suggestion for a named record", async ({
     page,
     `/work/suggestions?record=product:${item.id}`,
   );
-  // The moved review link lands on Today, scoped to the record.
-  await expect(page).toHaveURL(/record=product/);
-  const field = needsYou(page)
-    .getByRole("list", { name: "Needs you" })
+  await expect(page).toHaveURL(/\/work\/suggestions\?record=product/);
+  const field = page
+    .getByRole("list", { name: "Pending suggestions" })
     .getByRole("listitem");
   await expect(field).toHaveCount(1);
-  await page.keyboard.press("j");
-  await expect(field.getByRole("button")).toHaveAttribute(
-    "aria-current",
-    "true",
-  );
-  const card = needsYou(page).getByRole("article");
-  await expect(card.getByRole("link", { name: productName })).toBeVisible();
-  // The proposed category retains its full-path record label.
+  await expect(field.getByRole("link", { name: productName })).toBeVisible();
   await expect(
-    card.locator(`a[href="/product-categories/${category.id}"]`).first(),
+    field.locator(`a[href="/product-categories/${category.id}"]`).first(),
   ).toContainText(categoryName);
 
   expect(
@@ -140,7 +128,7 @@ test("reviews a field suggestion for a named record", async ({
   const reviewed = page.waitForResponse((response) =>
     dispatchesOperation(response.request(), "suggestion.reviewBatch"),
   );
-  await page.keyboard.press("y");
+  await field.getByRole("button", { name: /^Use / }).click();
   expect(
     await operationResult(
       await reviewed,

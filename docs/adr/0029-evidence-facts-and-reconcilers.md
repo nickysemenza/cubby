@@ -101,8 +101,9 @@ and its subsequent pages use ordinary publication. A material change to
 protected values, ownership or bindings needs the precise proposed difference
 and the owning proof. Preview includes expected Ask cost. Approval recomputes
 under the gate. A changed effect refreshes or retires the proposal. A matching
-effect and its receipt commit together. A group approval still checks each
-proposal.
+effect and its receipt commit together after the shared publication read-back.
+A group preview selects by change shape and commits only its listed proposals.
+Each proposal keeps its own exact input and effect checks.
 
 ## Rationale
 

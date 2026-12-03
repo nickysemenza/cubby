@@ -13,7 +13,7 @@ export const needsYouGroup = z.object({
  * Needs you shows the oldest record for each group. Standing answers write the
  * target fact through `machinery.decide`. `count` counts records and
  * `clusterCount` counts the grouped rows. With `summary`,
- * `groups` counts records by reason and record type instead.
+ * `groups` pages the same causes oldest first with full totals.
  */
 export const needsYouPage = z.object({
   items: z.array(

@@ -28,7 +28,6 @@ import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { RecordPillHost } from "~/ui/records/record-pill";
 import { DateDisplay } from "~/ui/values/date-display";
 
 const PAGE_SIZE = 50;
@@ -177,6 +176,12 @@ function NeedsYouCluster({
               Apply
             </Button>
           </form>
+        ) : !decided &&
+          !many &&
+          offered.some(({ field }) => field === "approval") ? (
+          <span className="text-muted-foreground">
+            Review exact writes under Effect.
+          </span>
         ) : !decided && !many ? (
           offered.map((action) => (
             <Button
@@ -476,81 +481,6 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
   );
 }
 
-function GapRecords({ group, entity }: { group: GapGroup; entity?: Entity }) {
-  const [offset, setOffset] = useState(0);
-  const read = useQuery(
-    machinery.needsYou.queryOptions({
-      group: { key: group.key },
-      limit: PAGE_SIZE,
-      offset,
-    }),
-  );
-
-  if (read.isPending)
-    return <Skeleton aria-label="Loading records" className="h-7 w-full" />;
-  if (read.isError) {
-    return (
-      <ErrorDisplay
-        error={read.error}
-        title="these records"
-        onRetry={() => void read.refetch()}
-      />
-    );
-  }
-
-  // Each row is a cluster; page through clusters, not records.
-  const { items, clusterCount: count } = read.data;
-  return (
-    <Stack gap="xs">
-      {items.length === 0 ? (
-        <EmptyState size="inline">No records on this page.</EmptyState>
-      ) : entity ? (
-        <RecordPillHost host="prose">
-          <ul>
-            {items.map((item) => (
-              <NeedsYouCluster
-                key={questionKey(item)}
-                entity={entity}
-                item={item}
-              />
-            ))}
-          </ul>
-        </RecordPillHost>
-      ) : (
-        <p className="font-mono text-xs break-words text-muted-foreground">
-          {items.map((item) => item.shortcode).join(", ")}
-        </p>
-      )}
-      {count > items.length || offset > 0 ? (
-        <Row wrap align="center" gap="sm">
-          {items.length > 0 ? (
-            <p className="text-xs text-muted-foreground tabular-nums">
-              Groups {formatCount(offset + 1)}–
-              {formatCount(offset + items.length)} of {formatCount(count)}
-            </p>
-          ) : null}
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={offset === 0}
-            onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
-          >
-            Previous
-          </Button>
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={offset + items.length >= count}
-            onClick={() => setOffset(offset + PAGE_SIZE)}
-          >
-            Next
-          </Button>
-        </Row>
-      ) : null}
-    </Stack>
-  );
-}
-
 function GapLine({ group }: { group: GapGroup }) {
   const entity = entitySchema.safeParse(group.entity).data;
   return (
@@ -568,14 +498,20 @@ function GapLine({ group }: { group: GapGroup }) {
           </>
         }
       >
-        <GapRecords group={group} entity={entity} />
+        <ClusterRecords cluster={group.key} />
       </Disclosure>
     </li>
   );
 }
 
 export function NeedsYou() {
-  const read = useQuery(machinery.needsYou.queryOptions({ summary: true }));
+  const [offset, setOffset] = useState(0);
+  const read = useQuery(
+    machinery.needsYou.queryOptions({
+      summary: true,
+      ...(offset > 0 && { offset }),
+    }),
+  );
   return (
     <Section
       headingAs="h2"
@@ -597,11 +533,33 @@ export function NeedsYou() {
       ) : read.data.count === 0 ? (
         <EmptyState size="inline">Nothing needs you.</EmptyState>
       ) : (
-        <ul>
-          {read.data.groups?.map((group) => (
-            <GapLine key={group.key} group={group} />
-          ))}
-        </ul>
+        <Stack gap="xs">
+          <ul>
+            {read.data.groups?.map((group) => (
+              <GapLine key={group.key} group={group} />
+            ))}
+          </ul>
+          {read.data.clusterCount > 5 || offset > 0 ? (
+            <Row gap="sm">
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={offset === 0}
+                onClick={() => setOffset(Math.max(0, offset - 5))}
+              >
+                Previous groups
+              </Button>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={offset + 5 >= read.data.clusterCount}
+                onClick={() => setOffset(offset + 5)}
+              >
+                Next groups
+              </Button>
+            </Row>
+          ) : null}
+        </Stack>
       )}
     </Section>
   );

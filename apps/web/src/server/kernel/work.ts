@@ -332,7 +332,10 @@ export async function readNeedsYou(
   registry: KernelRegistry,
   options: NeedsYouOptions = {},
 ): Promise<NeedsYouPage> {
-  const limit = Math.max(1, Math.min(100, Math.floor(options.limit ?? 50)));
+  const limit = Math.max(
+    1,
+    Math.min(100, Math.floor(options.limit ?? (options.summary ? 5 : 50))),
+  );
   const offset = Math.max(0, Math.floor(options.offset ?? 0));
   const actor = options.actor ?? "you";
   const workClass =
@@ -382,14 +385,18 @@ export async function readNeedsYou(
     ${
       options.summary
         ? sql`
-    SELECT coalesce(sum(grouped.count), 0)::int AS count, 0 AS "clusterCount", '[]'::jsonb AS items,
-      coalesce(jsonb_agg(to_jsonb(grouped) ORDER BY grouped.count DESC, grouped."firstGap", grouped.entity), '[]'::jsonb) AS groups
-    FROM (
+    , grouped AS MATERIALIZED (
       SELECT cluster AS key, entity, (array_agg("firstGap" ORDER BY cluster_rank))[1] AS "firstGap", "scopeKind" AS reconciler,
         gap->>'kind' AS "gapKind", gap->>'workClass' AS "workClass", gap->>'holdKind' AS "holdKind",
         min(since) AS since, count(*)::int AS count
       FROM clustered GROUP BY cluster, entity, "scopeKind", "gapKind", "workClass", "holdKind"
-    ) grouped`
+    ), page AS (
+      SELECT * FROM grouped ORDER BY since, entity, key LIMIT ${limit} OFFSET ${offset}
+    )
+    SELECT (SELECT count(*)::int FROM clustered) AS count,
+      (SELECT count(*)::int FROM grouped) AS "clusterCount", '[]'::jsonb AS items,
+      coalesce(jsonb_agg(to_jsonb(page) ORDER BY since, entity, key), '[]'::jsonb) AS groups
+    FROM page`
         : sql`, samples AS (
       SELECT cluster, jsonb_agg(shortcode ORDER BY cluster_rank) AS sample
       FROM clustered WHERE cluster_rank <= 5 GROUP BY cluster

@@ -206,7 +206,7 @@ function SuggestionsImpactLink({
   if (!kind || fixing === 0) return null;
   return (
     <Link
-      to="/"
+      to="/work/suggestions"
       search={{ record: `${kind}:${id}` }}
       className="text-primary underline-offset-2 hover:underline"
     >

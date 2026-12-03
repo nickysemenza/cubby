@@ -2,6 +2,7 @@
 export const CLIENT_PASSTHROUGH_METHODS = {
   "machinery.read": { method: "readMachinery", doc: null },
   "machinery.decide": { method: "decideMachinery", doc: null },
+  "machinery.previewDrift": { method: "previewMachineryDrift", doc: null },
   "machinery.approveDrift": { method: "approveMachineryDrift", doc: null },
   "fieldExplanation.imageChain": {
     method: "displayImageChain",

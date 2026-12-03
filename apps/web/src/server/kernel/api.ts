@@ -44,10 +44,9 @@ import type {
   Pass,
   ScopeRef,
 } from "./define";
-import type { ApprovalOutcome } from "./drift";
 import { askEnvelope, inputHashOf } from "./envelope";
 import type { MergeVerdict } from "./identity";
-import { productionKernel } from "./kernel";
+import { productionKernel, type Kernel } from "./kernel";
 import type { MachineryListRow } from "./projection";
 import type { OwnedReferenceRepoint } from "./repoint";
 import type { KernelRun } from "./runner";
@@ -397,34 +396,17 @@ export async function merge(
   return (await productionKernel()).merge(db, request);
 }
 
-/** Approve one Drift proposal by its hash. */
-export async function approveDrift(
-  db: Database,
-  actor: ActorContext,
-  scope: ScopeRef,
-  proposalHash: string,
-): Promise<ApprovalOutcome> {
-  return (await productionKernel()).approveDrift(
-    db,
-    actor,
-    scope,
-    proposalHash,
-  );
+export { reviewedDrift } from "./drift";
+export async function previewDrift(
+  ...args: Parameters<Kernel["previewDrift"]>
+) {
+  return (await productionKernel()).previewDrift(...args);
 }
 
-/** Approve current proposals with the same reviewed effect. */
-export async function approveDriftClass(
-  db: Database,
-  actor: ActorContext,
-  kind: string,
-  proposalHash: string,
-): Promise<Record<ApprovalOutcome, number>> {
-  return (await productionKernel()).approveDriftClass(
-    db,
-    actor,
-    kind,
-    proposalHash,
-  );
+export async function approveReviewedDrift(
+  ...args: Parameters<Kernel["approveReviewedDrift"]>
+) {
+  return (await productionKernel()).approveReviewedDrift(...args);
 }
 
 /** Start a pass instance and return whether it has attempts left. */
