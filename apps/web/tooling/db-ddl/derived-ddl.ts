@@ -1,14 +1,11 @@
 import { declaredClassificationPolicies } from "@cubby/schemas/classification-field-policy";
 
-import { entityIdentityDropTriggerSql } from "~/server/db/entity-identity-ddl";
-import { entityLinkDropLivenessTriggerSql } from "~/server/db/entity-link-schema";
-import { mailDiscoveryDdl } from "~/server/db/mail-discovery-ddl";
-import { nameMatchDdl } from "~/server/db/name-match-ddl";
-import { orderIdentityDdl } from "~/server/db/order-identity-ddl";
-import { shipmentIdentityDdl } from "~/server/db/shipment-identity-ddl";
-
+import { mailDiscoveryDdl } from "./mail-discovery-ddl";
+import { nameMatchDdl } from "./name-match-ddl";
+import { orderIdentityDdl } from "./order-identity-ddl";
 import { productBrandDdl } from "./product-brand-ddl";
 import { searchPrefixDdl } from "./search-prefix-ddl";
+import { shipmentIdentityDdl } from "./shipment-identity-ddl";
 import { suggestionHistoryDdl } from "./suggestion-ddl";
 
 /**
@@ -76,5 +73,5 @@ ALTER TABLE "Decision" ADD CONSTRAINT "Decision_retired_link_shape_check" CHECK 
  * this whole script.
  */
 export function renderDerivedDdl(): string {
-  return `${productBrandDdl()}\n\n${mailDiscoveryDdl()}\n\n${entityIdentityDropTriggerSql()}\n\n${entityLinkDropLivenessTriggerSql()}\n\n${classificationConstraintSql()}\n\n${suggestionHistoryDdl()}\n\n${searchPrefixDdl()}\n\n${nameMatchDdl()}\n\n${shipmentIdentityDdl()}\n\n${emailLinkDecisionFenceDdl()}\n\n${orderIdentityDdl()}\n`;
+  return `${productBrandDdl()}\n\n${mailDiscoveryDdl()}\n\n${classificationConstraintSql()}\n\n${suggestionHistoryDdl()}\n\n${searchPrefixDdl()}\n\n${nameMatchDdl()}\n\n${shipmentIdentityDdl()}\n\n${emailLinkDecisionFenceDdl()}\n\n${orderIdentityDdl()}\n`;
 }

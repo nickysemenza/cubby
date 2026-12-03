@@ -1,5 +1,4 @@
 /** Move order addresses without publishing records or altering their accepted inputs. */
-// oxlint-disable-next-line cubby/no-raw-deleted-at-predicate -- The declarative trigger body is SQL kept verbatim with its migration.
 export const orderIdentityDdl = () => String.raw`
 CREATE FUNCTION cubby_move_order_scope_keys(moves jsonb, deploy boolean) RETURNS void
 LANGUAGE plpgsql AS $order_move$
