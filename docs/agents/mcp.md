@@ -268,6 +268,8 @@ require an authenticated member acting on the offered choice.
 
 ## Playbooks
 
+Pi and external Member sessions use the same read-only playbook actions.
+
 The household skills in `PLAYBOOK_SKILLS` (`apps/web/generator/playbooks.ts`)
 ship with the Worker so every connected client follows the deployed rules:
 the read-only `playbook` tool (`list`, `get`, `read`) and one
