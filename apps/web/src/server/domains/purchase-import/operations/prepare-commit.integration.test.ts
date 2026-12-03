@@ -2094,7 +2094,7 @@ describe("caller-driven purchase import writes", () => {
     await withTransactionDatabase(ctx.db, async (holder) => {
       await enterHouseholdGate(holder);
       await expect(prepared.commit()).rejects.toMatchObject({
-        reason: "IMPORT_WRITE_BUSY",
+        name: "HouseholdWriteBusyError",
       });
     });
     expect(

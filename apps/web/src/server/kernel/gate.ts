@@ -250,8 +250,12 @@ async function enterGate(
       await sleep(QUEUED_POLL_MS);
     }
   } catch (error) {
-    noteDatabaseWriteTiming(error, mode, performance.now() - started);
-    throw error;
+    const refusal =
+      findPgError(error)?.code === "55P03"
+        ? new HouseholdWriteBusyError(error)
+        : error;
+    noteDatabaseWriteTiming(refusal, mode, performance.now() - started);
+    throw refusal;
   }
 }
 
@@ -297,13 +301,7 @@ export async function openHouseholdWriteTransaction(
   q: Q,
   mode: WriteMode,
 ): Promise<void> {
-  try {
-    await enterWriteTransaction(q, { lane: "money", mode });
-  } catch (error) {
-    if (findPgError(error)?.code === "55P03")
-      throw new HouseholdWriteBusyError(error);
-    throw error;
-  }
+  await enterWriteTransaction(q, { lane: "money", mode });
 }
 
 /**
@@ -313,22 +311,13 @@ export async function openHouseholdWriteTransaction(
 export async function householdWrite<T>(
   db: Database,
   work: (tx: Database) => Promise<T>,
-  options: {
-    mode?: WriteMode;
-    onAdmissionBusy?: (error: HouseholdWriteBusyError) => never;
-  } = {},
+  options: { mode?: WriteMode } = {},
 ): Promise<T> {
   return repositoryTransactionDatabase(db, async (tx) => {
-    try {
-      await openHouseholdWriteTransaction(
-        repositoryQueries(tx),
-        options.mode ?? "member",
-      );
-    } catch (error) {
-      if (error instanceof HouseholdWriteBusyError)
-        options.onAdmissionBusy?.(error);
-      throw error;
-    }
+    await openHouseholdWriteTransaction(
+      repositoryQueries(tx),
+      options.mode ?? "member",
+    );
     return work(tx);
   });
 }

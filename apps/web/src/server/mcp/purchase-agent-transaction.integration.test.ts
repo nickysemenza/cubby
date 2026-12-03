@@ -13,8 +13,14 @@ import { createRecipe } from "~/server/domains/recipe/repo/crud";
 import { selectStaleRecipeIds } from "~/server/domains/recipe/repo/totals";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
+import {
+  findPgError,
+  translateDatabaseWriteFailure,
+  withDatabaseWriteOutcome,
+} from "~/server/errors/db-errors";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { requireActor } from "~/server/http/request-context";
+import { householdWrite } from "~/server/kernel/gate";
 import { inPurchaseAgentTransaction } from "~/server/mcp/purchase-agent-protocol";
 import { drainRecipeRefreshJobs } from "~/server/testing/background-queue";
 import { mcpTestPrincipal } from "~/server/testing/mcp-test-utils";
@@ -100,7 +106,14 @@ describe("purchase-agent transaction", () => {
       await Promise.race([locked.promise, holder]);
       const publish = vi.fn(async () => true);
       try {
-        await expect(inTransaction(publish)).rejects.toMatchObject({
+        await expect(
+          withDatabaseWriteOutcome(async () => {
+            await withTransactionDatabase(ctx.db, async (tx) => {
+              await getDb(tx).execute(sql`SELECT 1`);
+            });
+            return inTransaction(publish);
+          }),
+        ).rejects.toMatchObject({
           reason: "DATABASE_WRITE_BUSY",
         });
         expect(publish).not.toHaveBeenCalled();
@@ -118,6 +131,36 @@ describe("purchase-agent transaction", () => {
           mcpTestPrincipal(requestContext()),
           (_principal, tx) => work(tx),
         );
+      const ingredient = await findOrCreateIngredient(
+        ctx.db,
+        "gate test ingredient",
+      );
+      let lockState: string | undefined;
+      await expect(
+        withDatabaseWriteOutcome(async () => {
+          await repositoryQueries(ctx.db).execute(sql`
+            WITH changed AS (
+              UPDATE "Ingredient" SET name = 'committed gate test ingredient'
+              WHERE id = ${ingredient.id}
+              RETURNING id
+            )
+            SELECT id FROM changed
+          `);
+          await withTransactionDatabase(ctx.db, async (holder) => {
+            await getDb(holder).execute(
+              sql`SELECT pg_advisory_xact_lock(hashtextextended('cubby:household-write',0))`,
+            );
+            await householdWrite(ctx.db, publish).catch((error: unknown) => {
+              lockState = findPgError(error)?.code;
+              throw translateDatabaseWriteFailure(error) ?? error;
+            });
+          });
+        }),
+      ).rejects.toMatchObject({
+        reason: "DATABASE_WRITE_OUTCOME_UNCERTAIN",
+      });
+      expect(lockState).toBe("55P03");
+
       const limits = await scopedWrite(async (tx) => {
         const { rows } = await repositoryQueries(tx).execute<{
           mode: string;

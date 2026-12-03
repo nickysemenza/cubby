@@ -57,13 +57,12 @@ import {
 } from "~/server/db/schema";
 import { publishEmailLinkDecision } from "~/server/domains/email/repo/email-link-write";
 import {
+  assertMemberDistinctForImport,
+  assertPurchaseLinkQuestion,
   decideEmailPurchase,
   purchaseLinkQuestionActions,
+  readPurchaseLinkResolutionHistory,
 } from "~/server/domains/email/repo/email-purchase-decision";
-import {
-  assertMemberDistinctForImport,
-  mailOutcomeHistory,
-} from "~/server/domains/email/repo/purchase-link-choice";
 import { readEmailImportHold } from "~/server/domains/email/service/import-hold";
 import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
 import {
@@ -1363,10 +1362,14 @@ describe("public mail tool", () => {
       ).toMatchObject({ completed: true });
       const linked = await readMail(ctx.db, ref, ctx.actor);
       if (!linked.state) throw new Error("Member-session link state missing");
-      const historyBeforeReopen = await mailOutcomeHistory(
-        ctx.db,
-        source.emailId,
-      );
+      const readLinkHistory = () =>
+        readPurchaseLinkResolutionHistory(ctx.db, source, {
+          kind: "unresolved",
+          category: "identity_ambiguity",
+          question: "purchase_link",
+          reason: "Review the synthetic Purchase link.",
+        });
+      const historyBeforeReopen = await readLinkHistory();
       expect(historyBeforeReopen).toHaveLength(3);
       expect(historyBeforeReopen[0]).toMatchObject({
         judgment: { kind: "linked" },
@@ -1379,6 +1382,24 @@ describe("public mail tool", () => {
       expect(historyBeforeReopen[2]?.judgment).toMatchObject({
         category: "identity_ambiguity",
       });
+      const [linkedOutcome, questionOutcome, ...earlier] = historyBeforeReopen;
+      if (!linkedOutcome || !questionOutcome)
+        throw new Error("Synthetic link and question receipts are missing");
+      await expect(
+        assertPurchaseLinkQuestion(ctx.db, {
+          mail: source,
+          purchaseIds: [target.id],
+          memberSessionReceipt: true,
+          history: [
+            linkedOutcome,
+            {
+              ...questionOutcome,
+              timestampMicros: linkedOutcome.timestampMicros,
+            },
+            ...earlier,
+          ],
+        }),
+      ).rejects.toMatchObject({ reason: "MAIL_MEMBER_DECISION_REQUIRED" });
       await resolveMail(
         ctx.db,
         {
@@ -1402,13 +1423,11 @@ describe("public mail tool", () => {
         agentActor,
       );
       const reopened = await readMail(ctx.db, ref, ctx.actor);
-      const history = (await mailOutcomeHistory(ctx.db, source.emailId)).map(
-        (entry) => ({
-          judgment: entry.judgment,
-          producer: entry.producer?.kind,
-          purpose: entry.purpose,
-        }),
-      );
+      const history = (await readLinkHistory()).map((entry) => ({
+        judgment: entry.judgment,
+        producer: entry.producer?.kind,
+        purpose: entry.purpose,
+      }));
       expect(history).toHaveLength(4);
       expect(
         history.map((entry) => [
