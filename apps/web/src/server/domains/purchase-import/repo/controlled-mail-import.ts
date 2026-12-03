@@ -6,6 +6,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import {
   emailStatus,
+  BROAD_MAIL_DEFERRED_REASON,
   mailboxDiscoveryInput,
   type MailboxScopedPosition,
 } from "@cubby/schemas/mailbox-research";
@@ -14,6 +15,7 @@ import {
   asc,
   desc,
   eq,
+  gt,
   exists,
   inArray,
   isNotNull,
@@ -29,6 +31,7 @@ import { householdLocalDate } from "~/lib/household-date";
 import { senderAddress } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { householdDaySql } from "~/server/db/helpers/query";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
 import { email, orderMail, run, vendor } from "~/server/db/retained-tables";
 import { vendorSearchTerms } from "~/server/domains/purchase-import/repo/gmail/vendor-identity";
@@ -153,11 +156,7 @@ export async function controlledMailScopeForRun(
     : null;
 }
 
-/** Reuse local related originals even when the selected Gmail search already finished. */
-export async function retainedControlledMailIds(
-  db: Database,
-  runId: RunId,
-): Promise<string[]> {
+async function controlledSelection(db: Database, runId: RunId) {
   const [owner] = await getDb(db)
     .select()
     .from(run)
@@ -170,15 +169,41 @@ export async function retainedControlledMailIds(
     !policy.success ||
     !policy.data.controlled
   )
-    return [];
+    return null;
   const [seller] = await getDb(db)
     .select()
     .from(vendor)
     .where(and(eq(vendor.id, owner.vendorId), notDeleted(vendor)))
     .limit(1);
-  if (!seller) return [];
+  if (!seller) return null;
   const terms = vendorSearchTerms(seller);
   const { from, to } = policy.data.controlled;
+  return {
+    owner: { ...owner, ledgerPartyId: owner.ledgerPartyId },
+    mailboxId: policy.data.mailboxId,
+    from,
+    to,
+    terms,
+  };
+}
+
+const controlledSender = sql`lower(trim(coalesce(substring(${email.sender} from '<([^>]+)>'), ${email.sender})))`;
+const selectedDate = (from?: string, to?: string) =>
+  and(
+    from
+      ? sql`${householdDaySql(email.receivedAt)} >= ${from}::date`
+      : undefined,
+    to ? sql`${householdDaySql(email.receivedAt)} <= ${to}::date` : undefined,
+  );
+
+/** Reuse local related originals even when the selected Gmail search already finished. */
+export async function retainedControlledMailIds(
+  db: Database,
+  runId: RunId,
+): Promise<string[]> {
+  const selection = await controlledSelection(db, runId);
+  if (!selection) return [];
+  const { owner, mailboxId, from, to, terms } = selection;
   const sources = await getDb(db)
     .select({
       id: orderMail.id,
@@ -197,7 +222,7 @@ export async function retainedControlledMailIds(
     .where(
       and(
         eq(email.ledgerPartyId, owner.ledgerPartyId),
-        eq(email.mailboxId, policy.data.mailboxId),
+        eq(email.mailboxId, mailboxId),
         eq(email.classification, "related"),
         or(
           isNull(email.classificationVersion),
@@ -231,6 +256,43 @@ export async function retainedControlledMailIds(
       );
     })
     .map((source) => source.id);
+}
+
+/** Held metadata enters classification only when this explicit scope selects it. */
+export async function controlledDeferredMailIds(
+  db: Database,
+  runId: RunId,
+  after?: string,
+): Promise<string[]> {
+  const selection = await controlledSelection(db, runId);
+  if (!selection || !selection.terms.length) return [];
+  const { owner, mailboxId, from, to, terms } = selection;
+  const rows = await getDb(db)
+    .select({ id: email.messageId })
+    .from(email)
+    .where(
+      and(
+        notDeleted(email),
+        eq(email.provider, "gmail"),
+        eq(email.mailboxId, mailboxId),
+        eq(email.ledgerPartyId, owner.ledgerPartyId),
+        eq(email.status, "pending"),
+        eq(email.classification, "uncertain"),
+        eq(email.classificationReason, BROAD_MAIL_DEFERRED_REASON),
+        selectedDate(from, to),
+        after ? gt(email.messageId, after) : undefined,
+        or(
+          ...terms.map((term) =>
+            term.includes("@")
+              ? sql`${controlledSender} = ${term}`
+              : sql`(right(${controlledSender}, ${term.length + 1}) IN (${"@" + term}, ${"." + term}))`,
+          ),
+        ),
+      ),
+    )
+    .orderBy(asc(email.messageId))
+    .limit(5);
+  return rows.map(({ id }) => id);
 }
 
 /** The persisted member request also fences automatic discovery until its selected searches finish. */

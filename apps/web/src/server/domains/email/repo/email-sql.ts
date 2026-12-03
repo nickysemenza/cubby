@@ -2,6 +2,8 @@ import { emailPurchaseLinkState } from "@cubby/schemas/email-fields";
 import {
   mailboxClassification,
   mailboxClassificationStage,
+  BROAD_MAIL_DEFERRED_REASON,
+  mailboxClassification,
   type MailboxClassification,
 } from "@cubby/schemas/mailbox-research";
 import { feedbackAuthority } from "@cubby/schemas/suggestion";
@@ -19,6 +21,12 @@ import {
   acceptedOrdersBoundToSql,
   acceptedOrdersForEmailSql,
 } from "~/server/domains/purchase-import/repo/accepted-order-read";
+import { historicalMailImportEnabledSql } from "~/server/domains/purchase-import/repo/mail-import-settings";
+
+export const historyHeldEmailSql = () => sql<boolean>`
+  ("Email".classification IS NOT DISTINCT FROM ${mailboxClassification.enum.uncertain}
+    AND "Email"."classificationReason" IS NOT DISTINCT FROM ${BROAD_MAIL_DEFERRED_REASON}
+    AND NOT ${historicalMailImportEnabledSql()})`;
 
 const { rule, decision, model, resolution } = mailboxClassificationStage.enum;
 const automatedStagesSql = sql`(${rule}, ${decision}, ${model})`;

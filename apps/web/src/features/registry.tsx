@@ -553,6 +553,15 @@ const headerAction = <E extends GenericDetailEntity>(
 
 /** `HeaderActionTable`: each entity's own header controls. */
 const headerActions: HeaderActionTable = {
+  vendor: headerAction<"vendor">(() =>
+    named(import("~/features/email/import-mail-history"), "VendorMailHistory"),
+  ),
+  vendorAccount: headerAction<"vendorAccount">(() =>
+    named(
+      import("~/features/email/import-mail-history"),
+      "VendorAccountMailHistory",
+    ),
+  ),
   purchase: headerAction<"purchase">(() =>
     named(
       import("~/entity/entity-detail/report-slot"),

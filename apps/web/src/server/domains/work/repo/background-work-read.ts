@@ -211,7 +211,7 @@ export async function readBackgroundWork(
         SELECT * FROM "AskScope" s WHERE s."askId"=a.id AND s."cancelledAt" IS NULL OFFSET 0
       ) s ON true
     ), open_passes AS MATERIALIZED (
-      SELECT * FROM kernel_work WHERE type = ${"pass"}
+      SELECT * FROM kernel_work WHERE type = ${"pass"} AND cursor->>'historyHeld' IS DISTINCT FROM ${"true"}
     ), pass_targets AS (
       SELECT p.name, p.key, ${"fields"}::text AS "scopeKind", p.cursor->>'key' AS "scopeKey"
       FROM open_passes p

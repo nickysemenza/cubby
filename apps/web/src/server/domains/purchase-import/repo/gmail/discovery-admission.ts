@@ -21,6 +21,7 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
 import { run } from "~/server/db/retained-tables";
+import { historicalMailImportEnabledSql } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import {
   RUN_EXECUTE_PASS,
   runHasLivePass,
@@ -104,6 +105,30 @@ export function retainedMailDiscoveryScope(
     : { kind: "mailbox" };
 }
 
+export function isHistoricalMailDiscovery(
+  row: Pick<
+    typeof run.$inferSelect,
+    "input" | "progress" | "status" | "failureCode"
+  >,
+): boolean {
+  const input = mailboxDiscoveryInput.safeParse(row.input).data;
+  const progress = mailboxDiscoveryProgress.safeParse(row.progress).data;
+  if (!input || input.controlled || !progress) return false;
+  const scope = progress.discoveryScope;
+  return (
+    scope?.kind === "query" ||
+    (scope?.kind === "mailbox" && scope.mode === "broad") ||
+    Boolean(progress.page?.scopedKey)
+  );
+}
+
+export const historicalMailDiscoverySql = () => sql<boolean>`
+  (${run.input}->>'controlled' IS NULL AND (
+    ${run.progress} #>> '{discoveryScope,kind}' = 'query' OR
+    ${run.progress} #>> '{discoveryScope,mode}' = ${"broad"} OR
+    ${run.progress} #>> '{page,scopedKey}' IS NOT NULL
+  ))`;
+
 type MailDiscoveryOwner = Pick<
   typeof run.$inferSelect,
   "id" | "status" | "failureCode"
@@ -135,6 +160,8 @@ async function readMailDiscoveryOwners(
     .select({
       id: run.id,
       mailboxId: sql<string | null>`${run.input}->>'mailboxId'`,
+      historyEnabled: historicalMailImportEnabledSql(),
+      historical: historicalMailDiscoverySql(),
       status: run.status,
       failureCode: run.failureCode,
       controlled: sql<boolean>`${run.input}->'controlled' IS NOT NULL`,
@@ -206,8 +233,12 @@ async function readMailDiscoveryOwners(
         ),
       ),
     );
-  return rows.flatMap(({ mailboxId, ...owner }) => {
-    if (mailboxId !== input.mailboxId) return [];
+  return rows.flatMap(({ mailboxId, historyEnabled, historical, ...owner }) => {
+    if (
+      mailboxId !== input.mailboxId ||
+      (!historyEnabled && historical && owner.status !== "running")
+    )
+      return [];
     const progress =
       mailboxDiscoveryProgress.safeParse(owner.progress).data ?? null;
     return [

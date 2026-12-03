@@ -93,6 +93,7 @@ export const runPassCursor = z.object({
   purpose: z.string(),
   generation: z.number().int().positive(),
   broadMail: z.literal(true).optional(),
+  historyHeld: z.literal(true).optional(),
   page: z.json().optional(),
   answerWait: z.object({ pending: z.number(), seconds: z.number() }).optional(),
 });

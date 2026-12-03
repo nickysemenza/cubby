@@ -1,7 +1,11 @@
 import { z } from "zod";
 
 import { plainDate } from "./base-entity";
-import { runShortcode, vendorShortcode } from "./identifier-fields";
+import {
+  runShortcode,
+  vendorShortcode,
+  vendorAccountShortcode,
+} from "./identifier-fields";
 
 export const controlledMailDateRange = z.strictObject({
   from: plainDate.optional(),
@@ -9,7 +13,15 @@ export const controlledMailDateRange = z.strictObject({
 });
 
 export const controlledMailImportInput = controlledMailDateRange
-  .extend({ mailboxId: z.string().min(1), vendorId: vendorShortcode })
+  .extend({
+    mailboxId: z.string().min(1),
+    vendorId: vendorShortcode.optional(),
+    vendorAccountId: vendorAccountShortcode.optional(),
+  })
+  .refine(
+    (input) => Boolean(input.vendorId || input.vendorAccountId),
+    "Choose a Vendor or VendorAccount.",
+  )
   .refine((input) => !input.from || !input.to || input.from <= input.to, {
     message: "The start date must be on or before the end date.",
     path: ["to"],

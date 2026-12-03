@@ -70,13 +70,18 @@ export const mailboxDiscoveryPass = definePass({
         withPassPageTransaction(db, work, claim);
       // Project terminal execution before checking the mailbox admission slot.
       await reconcileRunPasses(db, pageTransaction);
-      const { startMailDiscovery } =
+      const { startMailDiscovery, reconcileHistoricalMailDiscovery } =
         await import("~/server/domains/purchase-import/operations/gmail/discovery");
+      const moreHistory = await reconcileHistoricalMailDiscovery(
+        db,
+        pageTransaction,
+      );
       const mail = await startMailDiscovery(db, { pageTransaction });
       log.info("purchase discovery", {
         mailPassesStarted: mail.started,
         mailPassesRunning: mail.running,
       });
+      if (moreHistory) return { cursor, done: false };
     }
     return { cursor, done: true };
   },

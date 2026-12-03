@@ -52,7 +52,10 @@ import {
 import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import { lockMailDiscoveryAdmission } from "~/server/domains/purchase-import/repo/gmail/discovery-admission";
 import { releaseMailDiscoveryAdmission } from "~/server/domains/purchase-import/repo/gmail/mail-admission-release";
-import { setMailImport } from "~/server/domains/purchase-import/repo/mail-import-settings";
+import {
+  setHistoricalMailImport,
+  setMailImport,
+} from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import {
   authorizeMailClassificationBatch,
@@ -183,6 +186,7 @@ describe("scheduled Gmail discovery", () => {
       userId: ctx.actor.userId,
       updatedAt: new Date(),
     });
+    await setHistoricalMailImport(ctx.db, true);
     await setMailImport(ctx.db, {
       mailboxId: "synthetic-google-subject",
       enabled: true,
@@ -2499,6 +2503,35 @@ describe("scheduled Gmail discovery", () => {
       relevance: undefined,
     };
     await listMailDiscovery(ctx.db, broad, seam);
+    const { reconcileHistoricalMailDiscovery } = await import("./discovery");
+    const frozen = mailboxDiscoveryProgress.parse(
+      (await readRun(broad.runId)).progress,
+    ).page;
+    const inFlight = await runPassFixture(ctx.db, broad.runId);
+    try {
+      await setHistoricalMailImport(ctx.db, false);
+      await reconcileHistoricalMailDiscovery(ctx.db, (work) => work(ctx.db));
+      expect((await readRun(broad.runId)).status).toBe("running");
+    } finally {
+      await inFlight.release();
+    }
+    await reconcileHistoricalMailDiscovery(ctx.db, (work) => work(ctx.db));
+    expect(await readRun(broad.runId)).toMatchObject({
+      status: "paused",
+      failureCode: "historical_mail_import_off",
+      progress: { page: frozen },
+    });
+    await expect(
+      startMailDiscovery(ctx.db, { target, broad: true }),
+    ).rejects.toThrow("Historical mailbox import is off");
+    await setHistoricalMailImport(ctx.db, true);
+    await reconcileHistoricalMailDiscovery(ctx.db, (work) => work(ctx.db));
+    const resumed = await readRun(broad.runId);
+    expect(resumed).toMatchObject({
+      status: "running",
+      progress: { page: frozen },
+    });
+    broad.attempt = mailboxDiscoveryProgress.parse(resumed.progress).attempt;
     const [cursor] = await getDb(ctx.db).select().from(mailboxCursor);
     if (!cursor?.coverage) throw new Error("Synthetic mailbox cursor missing");
     await getDb(ctx.db)
@@ -2652,6 +2685,20 @@ describe("scheduled Gmail discovery", () => {
         error: { code: "BAD_REQUEST", reason: "INVALID_LIST_INPUT" },
       });
     }
+    await setHistoricalMailImport(ctx.db, false);
+    expect(
+      (await mailClassificationQueue(ctx.db, ctx.actor, { pageSize: 10 }))
+        .items,
+    ).toEqual([]);
+    expect(
+      await hasMailClassificationWork(
+        ctx.db,
+        ctx.actor,
+        protectedEmail!.shortcode,
+        state.party.id,
+      ),
+    ).toBe(false);
+    await setHistoricalMailImport(ctx.db, true);
     const [sourceCapture] = await getDb(ctx.db)
       .insert(shipmentSourceCapture)
       .values({

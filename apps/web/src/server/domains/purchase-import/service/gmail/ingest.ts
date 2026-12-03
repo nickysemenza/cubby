@@ -8,6 +8,7 @@ import type { RunId } from "@cubby/schemas/identifiers";
 import { ledgerPartyId } from "@cubby/schemas/identifiers";
 import {
   MAILBOX_RESEARCH_VERSION,
+  BROAD_MAIL_DEFERRED_REASON,
   mailboxClassification,
   mailboxClassificationStage,
   type MailboxClassification,
@@ -288,12 +289,16 @@ function classificationCallFor(
   return stage === "decision" ? triage : stage === "model" ? relevance : null;
 }
 
+import { readMailImportSettings } from "~/server/domains/purchase-import/repo/mail-import-settings";
+
 type PriorMessage = Awaited<ReturnType<typeof readEmail>>;
 export async function isHistoryClassificationAvailable(
   db: Database,
   current: NonNullable<PriorMessage>,
 ) {
   return (
+    (current.classificationReason !== BROAD_MAIL_DEFERRED_REASON ||
+      Boolean((await readMailImportSettings(db)).historyEnabledAt)) &&
     !current.deletedAt &&
     current.status !== "deleted" &&
     current.status !== "excluded" &&
@@ -979,7 +984,8 @@ async function acquireEligible(
       preparingAiInputs(),
       () =>
         classifyMessage(
-          unchanged ||
+          (unchanged &&
+            prior?.classificationReason !== BROAD_MAIL_DEFERRED_REASON) ||
             (input.refreshStage === "mailbox-relevance" &&
               prior?.checksum === checksum)
             ? prior
@@ -1048,7 +1054,7 @@ async function acquireEligible(
     ? ({
         classification: acquisitionRule ? "unrelated" : "uncertain",
         stage: "rule",
-        reason: acquisitionRule ?? "Awaiting mailbox history classification",
+        reason: acquisitionRule ?? BROAD_MAIL_DEFERRED_REASON,
       } as const)
     : null;
   const selected = session?.decision ?? pending;

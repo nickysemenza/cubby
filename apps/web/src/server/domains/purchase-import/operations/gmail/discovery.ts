@@ -18,6 +18,9 @@ import {
   type MailboxDiscoveryStartOutput,
   MAIL_DISCOVERY_CAPACITY,
   MAIL_DISCOVERY_ADMISSION_WAIT,
+  HISTORICAL_MAIL_IMPORT_OFF,
+  HISTORICAL_MAIL_IMPORT_OFF_LABEL,
+  BROAD_MAIL_DEFERRED_REASON,
 } from "@cubby/schemas/mailbox-research";
 import { RUN_ASK_OUTCOME_WAIT } from "@cubby/schemas/run-fields";
 import {
@@ -38,6 +41,7 @@ import type { UnparsedError } from "~/lib/error-utils";
 import { senderAddress } from "~/lib/vendor/domains";
 import { grantPaid } from "~/server/ai/funding-wait";
 import type { Database } from "~/server/db";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { email as emailTable, run as runTable } from "~/server/db/schema";
@@ -45,11 +49,13 @@ import { recordDiscoveryEmailReceipt } from "~/server/domains/email/repo/discove
 import { launchQueuedControlledMailImport } from "~/server/domains/purchase-import/operations/gmail/controlled-import";
 import {
   findControlledMailImport,
+  controlledDeferredMailIds,
   retainedControlledMailIds,
   CONTROLLED_MAIL_SOURCE_STATUSES,
   waitForActiveMailboxImports,
 } from "~/server/domains/purchase-import/repo/controlled-mail-import";
 import {
+  historicalMailDiscoverySql,
   lockMailDiscoveryAdmission,
   lockMailDiscoveryRunAdmission,
   mailDiscoveryAdmission,
@@ -62,7 +68,11 @@ import {
   type GmailSyncTarget,
 } from "~/server/domains/purchase-import/repo/gmail/targets";
 import type { GmailProvider } from "~/server/domains/purchase-import/repo/gmail/types";
-import { mailImportEnabled } from "~/server/domains/purchase-import/repo/mail-import-settings";
+import {
+  historicalMailImportEnabledSql,
+  mailImportEnabled,
+  readMailImportSettings,
+} from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/mail-run-kernel";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
 import { readRun } from "~/server/domains/run/repo/ai-work-state";
@@ -70,8 +80,10 @@ import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import {
   runPassMemberRequested,
   runPassOwed,
+  runPassWorking,
 } from "~/server/domains/run/repo/run-execution";
 import { recordRunProgress } from "~/server/domains/run/repo/run-progress";
+import { createAppError } from "~/server/errors/app-error";
 import type { PassPageTransaction } from "~/server/kernel/api";
 import type { Json } from "~/server/kernel/define";
 import { WorkPausedError } from "~/server/kernel/work-errors";
@@ -85,6 +97,7 @@ import {
   claimWorkflowRun,
   launchWorkflowRun,
   mailDiscoveryBackpressure,
+  parkHistoricalMailDiscovery,
   runFailureText,
 } from "~/server/workflows/runs/lifecycle";
 import { startRunPass } from "~/server/workflows/runs/run-pass";
@@ -192,6 +205,8 @@ async function latestBroadDiscovery(
       status: runTable.status,
       deletedAt: runTable.deletedAt,
       retiredAt: runTable.retiredAt,
+      createdAt: runTable.createdAt,
+      endedAt: runTable.endedAt,
       passOwed: runPassOwed(sql`${runTable.id}`),
     })
     .from(runTable)
@@ -228,9 +243,15 @@ async function discoveryPassScopes(
   >,
   coverage: MailboxCoverage | null,
   hasBroadOwner: boolean,
+  historyEnabled: boolean,
 ): Promise<MailboxDiscoveryScope[]> {
   if (input.broad) return [broadDiscoveryScope];
   const newMail = { kind: "mailbox", mode: "new_mail" } as const;
+  if (!historyEnabled)
+    return input.planning ||
+      (coverage && discoveryMode(coverage) === "new_mail")
+      ? [newMail]
+      : [];
   if (
     !coverage?.broad.completed &&
     input.trigger === "scheduled" &&
@@ -270,6 +291,45 @@ async function discoveryPassScopes(
     : queries;
 }
 
+async function canCreateBroadDiscovery(
+  db: Database,
+  identity: { ledgerPartyId: string; mailboxId: string },
+  input: {
+    broad?: boolean;
+    scheduledBroad?: boolean;
+    mayRestartBroad?: boolean;
+  },
+  enabledAt: string | null,
+) {
+  if (!input.broad) return true;
+  if (!enabledAt) {
+    if (input.scheduledBroad) return false;
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      HISTORICAL_MAIL_IMPORT_OFF_LABEL,
+    );
+  }
+  const previousBroad = await latestBroadDiscovery(db, identity, true);
+  if (
+    input.scheduledBroad &&
+    previousBroad &&
+    (previousBroad.failureCode === HISTORICAL_MAIL_IMPORT_OFF ||
+      (previousBroad.endedAt ?? previousBroad.createdAt).getTime() >=
+        Date.parse(enabledAt))
+  )
+    return false;
+  if (
+    !input.mayRestartBroad &&
+    !input.scheduledBroad &&
+    broadStoppedByMember(previousBroad)
+  )
+    throw new Error(
+      "The member stopped this mailbox crawl. Only their own session can start it again.",
+    );
+
+  return true;
+}
+
 /**
  * Planning reconciles the mailbox's roster once and checks for new mail
  * before any search. A continuation starts only the searches still pending.
@@ -286,6 +346,7 @@ async function createDiscoveryPasses(
     planning: boolean;
     broad?: boolean;
     mayRestartBroad?: boolean;
+    scheduledBroad?: boolean;
     /** The Run that continues here ran on a member's request; its successors inherit it. */
     memberRequested?: boolean;
     paidGrant?: DiscoveryPaidGrant;
@@ -300,14 +361,9 @@ async function createDiscoveryPasses(
       mailboxId: input.frozen.mailboxId,
     };
     await lockMailDiscoveryAdmission(tx, identity);
-    if (
-      input.broad &&
-      !input.mayRestartBroad &&
-      broadStoppedByMember(await latestBroadDiscovery(tx, identity, true))
-    )
-      throw new Error(
-        "The member stopped this mailbox crawl. Only their own session can start it again.",
-      );
+    const { historyEnabledAt } = await readMailImportSettings(tx);
+    if (!(await canCreateBroadDiscovery(tx, identity, input, historyEnabledAt)))
+      return [];
 
     const launch = async (runId: RunId) => {
       if (input.paidGrant) {
@@ -350,7 +406,7 @@ async function createDiscoveryPasses(
       }
     }
     let { coverage } = await loadGmailCursor(tx, { ...identity, lock: true });
-    if (coverage && input.planning) {
+    if (coverage && input.planning && historyEnabledAt) {
       const merged = mergeMailboxQueries(coverage, input.frozen.scopedQueries);
       if (JSON.stringify(merged) !== JSON.stringify(coverage)) {
         if (
@@ -377,6 +433,7 @@ async function createDiscoveryPasses(
       input,
       coverage,
       Boolean(broadOwner),
+      Boolean(historyEnabledAt),
     );
     const scheduled: RunId[] = [];
     for (const scope of scopes) {
@@ -600,6 +657,7 @@ export async function startMailDiscovery(
     /** The member who asked for this scan; their Runs are member-started. */
     requestedBy?: ActorContext;
     broad?: boolean;
+    scheduledBroad?: boolean;
     /** Sender proofs already read for this pass. */
     knownAttributions?: Parameters<typeof listGmailSyncTargets>[1];
   } = {},
@@ -619,8 +677,15 @@ export async function startMailDiscovery(
   let running = 0;
   const requested = options.target;
   const targets = await transaction(async (tx): Promise<GmailSyncTarget[]> => {
-    if (!options.broad)
-      return listGmailSyncTargets(tx, options.knownAttributions);
+    if (!options.broad) {
+      if ((await readMailImportSettings(tx)).historyEnabledAt)
+        return listGmailSyncTargets(tx, options.knownAttributions);
+      return (await listMemberMailboxes(tx)).flatMap((target) =>
+        target.userId
+          ? [{ ...target, userId: target.userId, scopedQueries: [] }]
+          : [],
+      );
+    }
     if (!requested)
       throw new Error("A broad Gmail crawl requires one connected mailbox.");
     const [owned] = (await listMemberMailboxes(tx)).filter(
@@ -682,6 +747,7 @@ export async function startMailDiscovery(
             : "Scheduled Gmail discovery",
         planning: !options.broad,
         broad: options.broad,
+        scheduledBroad: options.scheduledBroad,
         mayRestartBroad:
           !!options.requestedBy &&
           !options.requestedBy.runId &&
@@ -711,6 +777,73 @@ export async function startMailDiscovery(
     else running += 1;
   }
   return { started, running };
+}
+
+/** Reconcile policy before the mailbox planner fills the released slots. */
+export async function reconcileHistoricalMailDiscovery(
+  db: Database,
+  transaction: PassPageTransaction,
+) {
+  const { historyEnabledAt } = await transaction(readMailImportSettings);
+  const rosterSize = 16;
+  const owners = await transaction((tx) =>
+    getDb(tx)
+      .select({
+        id: runTable.id,
+        broad: sql<boolean>`${runTable.progress} #>> '{discoveryScope,mode}' = ${"broad"}`,
+      })
+      .from(runTable)
+      .where(
+        and(
+          eq(runTable.purpose, "mail_discovery"),
+          notDeleted(runTable),
+          isNull(runTable.retiredAt),
+          historicalMailDiscoverySql(),
+          sql`NOT ${runPassWorking(sql`${runTable.id}`)}`,
+          historyEnabledAt
+            ? eq(runTable.failureCode, HISTORICAL_MAIL_IMPORT_OFF)
+            : or(
+                eq(runTable.status, "running"),
+                and(
+                  eq(runTable.status, "paused"),
+                  eq(runTable.failureCode, MAIL_DISCOVERY_ADMISSION_WAIT),
+                ),
+              ),
+        ),
+      )
+      .orderBy(runTable.id)
+      .limit(rosterSize),
+  );
+  for (const owner of owners)
+    await transaction(async (tx) => {
+      if (historyEnabledAt)
+        await launchWorkflowRun(tx, {
+          runId: owner.id,
+          purpose: "mail_discovery",
+          automatic: true,
+          memberRequested: owner.broad === true,
+        });
+      else await parkHistoricalMailDiscovery(tx, owner.id);
+    });
+  if (!historyEnabledAt) return owners.length === rosterSize;
+  await transaction(async (tx) => {
+    await getDb(tx).execute(sql`UPDATE "Pass" SET "availableAt"=now(),
+      "wakeVersion"="wakeVersion"+1, cursor=cursor-'historyHeld'
+      WHERE name='run.execute' AND cursor->>'historyHeld'='true'
+        AND "claimToken" IS NULL AND "doneAt" IS NULL AND "cancelledAt" IS NULL
+        AND ${historicalMailImportEnabledSql()}`);
+  });
+  const mailboxes = await transaction(listMemberMailboxes);
+  for (const mailbox of mailboxes) {
+    if (!mailbox.userId) continue;
+    await startMailDiscovery(db, {
+      pageTransaction: transaction,
+      target: { ...mailbox, userId: mailbox.userId },
+      broad: true,
+      scheduledBroad: true,
+    });
+  }
+  return owners.length === rosterSize;
 }
 
 /** The page's one read of its Run; the list or save step reuses it. */
@@ -836,7 +969,9 @@ export async function listMailDiscovery(
           : claimed.progress.discoveryScope?.kind === "mailbox" &&
               claimed.progress.discoveryScope.mode === "new_mail"
             ? "new_mail"
-            : discoveryMode(coverage),
+            : !(await readMailImportSettings(db)).historyEnabledAt
+              ? "new_mail"
+              : discoveryMode(coverage),
       claimed.input.controlled
         ? claimed.input.scopedQueries.map((query) => query.key)
         : queryKey !== undefined
@@ -912,7 +1047,8 @@ export async function saveMailDiscoveryBatch(
   const offset = page.messageOffset ?? 0;
   const messageIds = page.messageIds.slice(offset, offset + 5);
   const messageOffset = offset + messageIds.length;
-  const more = messageOffset < page.messageIds.length;
+  let scheduled = page.messageIds;
+  let more = messageOffset < scheduled.length;
   try {
     const provider = await (
       ports.providerForUser ??
@@ -926,13 +1062,6 @@ export async function saveMailDiscoveryBatch(
         .filter((event) => event.kind === "message_deleted")
         .map((event) => [event.messageId, "deleted" as const]),
     );
-    for (const messageId of more ? [] : removed.keys())
-      await recordDeletedHistoryEvent(db, {
-        runId: claimed.row.id,
-        ledgerPartyId: claimed.ledgerPartyId,
-        mailboxId: claimed.input.mailboxId,
-        messageId,
-      });
     const ingested = await ingestGmailMessages(db, provider, {
       ledgerPartyId: claimed.ledgerPartyId,
       mailboxId: claimed.input.mailboxId,
@@ -947,6 +1076,54 @@ export async function saveMailDiscoveryBatch(
       ).settleClassifiedMailLink,
       storage: ports.storage,
     });
+    const scope = claimed.progress.discoveryScope;
+    if (
+      !page.broad &&
+      !claimed.input.controlled &&
+      !page.scopedKey &&
+      scope?.kind === "mailbox" &&
+      scope.mode === "new_mail" &&
+      messageIds.length
+    ) {
+      const threads = getDb(db)
+        .select({ thread: emailTable.threadId })
+        .from(emailTable)
+        .where(
+          and(
+            eq(emailTable.ledgerPartyId, claimed.ledgerPartyId),
+            eq(emailTable.mailboxId, claimed.input.mailboxId),
+            inArray(emailTable.messageId, messageIds),
+            notDeleted(emailTable),
+          ),
+        );
+      const linked = await getDb(db)
+        .select({ id: emailTable.messageId })
+        .from(emailTable)
+        .where(
+          and(
+            eq(emailTable.ledgerPartyId, claimed.ledgerPartyId),
+            eq(emailTable.mailboxId, claimed.input.mailboxId),
+            eq(emailTable.provider, "gmail"),
+            eq(emailTable.status, "pending"),
+            eq(emailTable.classification, "uncertain"),
+            eq(emailTable.classificationReason, BROAD_MAIL_DEFERRED_REASON),
+            inArray(emailTable.threadId, threads),
+            sql`NOT (${emailTable.messageId} = ANY(${textArrayParam(scheduled)}))`,
+            notDeleted(emailTable),
+          ),
+        )
+        .orderBy(emailTable.messageId)
+        .limit(100);
+      scheduled = [...scheduled, ...linked.map(({ id }) => id)];
+      more = messageOffset < scheduled.length;
+    }
+    for (const messageId of more ? [] : removed.keys())
+      await recordDeletedHistoryEvent(db, {
+        runId: claimed.row.id,
+        ledgerPartyId: claimed.ledgerPartyId,
+        mailboxId: claimed.input.mailboxId,
+        messageId,
+      });
     if (!(await discoveryStillClaimed(db, params))) return { kind: "stopped" };
     // Reused classifications still need import admission when automatic
     // import was previously off. Limit the replay to this selected Gmail page.
@@ -992,43 +1169,8 @@ export async function saveMailDiscoveryBatch(
       if (!saved) return { kind: "stopped" };
     }
     const importing = claimed.input.executionPolicy === "import";
-    const importMailIds =
-      importing && !more
-        ? [
-            ...new Set([
-              ...retained,
-              ...(claimed.input.controlled && index === 0
-                ? await retainedControlledMailIds(db, claimed.row.id)
-                : []),
-            ]),
-          ]
-        : [];
-    // Admission must be durable before provider coverage can pass this page.
-    if (importMailIds.length) {
-      const memberRequested = await runPassMemberRequested(db, claimed.row.id);
-      for (const messageIds of await mailAdmissionBatches(
-        db,
-        claimed,
-        importMailIds,
-      )) {
-        if (!(await discoveryStillClaimed(db, params)))
-          return { kind: "stopped" };
-        // Admission commits durable child dispatch intent. An existing child's
-        // terminal failure belongs to that child, not to discovery's checkpoint.
-        await (
-          ports.research ??
-          (await import("../../repo/mail-import-run")).startMailImport
-        )(db, {
-          ledgerPartyId: claimed.ledgerPartyId,
-          userId: claimed.row.actorUserId,
-          parentRunId: claimed.row.id,
-          automatic: true,
-          memberRequested,
-          mailboxId: claimed.input.mailboxId,
-          messageIds,
-        });
-      }
-    }
+    if (importing && !more)
+      await admitDiscoveryOriginals(db, params, claimed, retained, ports);
     return withTransactionDatabase(db, async (tx) => {
       // History events raise their originals' kernel keys; the gate precedes
       // the Run lock, the order a kernel apply and cancellation take.
@@ -1067,6 +1209,7 @@ export async function saveMailDiscoveryBatch(
               ...batchProgress,
               page: {
                 ...page,
+                messageIds: scheduled,
                 messageOffset,
                 unrelatedCount,
                 retainedOrderMailIds: retained,
@@ -1139,6 +1282,32 @@ export async function saveMailDiscoveryBatch(
   } catch (error) {
     if (await pauseAuthorization(db, params, error)) return { kind: "stopped" };
     throw error;
+  }
+}
+
+async function admitDiscoveryOriginals(
+  db: Database,
+  params: WorkflowRunParams,
+  claimed: ClaimedDiscovery,
+  ids: string[],
+  ports: DiscoveryPorts,
+) {
+  if (!ids.length) return;
+  const memberRequested = await runPassMemberRequested(db, claimed.row.id);
+  for (const messageIds of await mailAdmissionBatches(db, claimed, ids)) {
+    if (!(await discoveryStillClaimed(db, params))) return;
+    await (
+      ports.research ??
+      (await import("../../repo/mail-import-run")).startMailImport
+    )(db, {
+      ledgerPartyId: claimed.ledgerPartyId,
+      userId: claimed.row.actorUserId,
+      parentRunId: claimed.row.id,
+      automatic: true,
+      memberRequested,
+      mailboxId: claimed.input.mailboxId,
+      messageIds,
+    });
   }
 }
 
@@ -1387,7 +1556,8 @@ async function releaseDiscoveryRoster(
 }
 
 const discoveryCursor = z.object({
-  phase: z.enum(["list", "save"]),
+  phase: z.enum(["retained", "deferred", "list", "save"]),
+  after: z.string().optional(),
   index: z.number().int().nonnegative(),
   more: z.boolean().optional(),
 });
@@ -1406,8 +1576,66 @@ export async function advanceMailDiscoveryPage(
   const begun = await beginMailDiscovery(db, params);
   if (!begun) return stopDiscoveryPage(db, params);
   const cursor = discoveryCursor.parse(
-    claimed ?? { phase: "list", index: begun.progress.pagesDone },
+    claimed ?? {
+      phase:
+        begun.input.controlled &&
+        begun.progress.pagesDone === 0 &&
+        !begun.progress.page
+          ? "retained"
+          : "list",
+      index: begun.progress.pagesDone,
+    },
   );
+  if (cursor.phase === "retained") {
+    const ids = (await retainedControlledMailIds(db, begun.row.id))
+      .sort()
+      .filter((id) => !cursor.after || id > cursor.after)
+      .slice(0, 50);
+    await admitDiscoveryOriginals(db, params, begun, ids, ports);
+    return {
+      done: false,
+      cursor:
+        ids.length === 50
+          ? { ...cursor, after: ids[49]! }
+          : { phase: "deferred", index: cursor.index },
+    };
+  }
+  if (cursor.phase === "deferred") {
+    const ids = await controlledDeferredMailIds(db, begun.row.id, cursor.after);
+    if (!ids.length)
+      return { done: false, cursor: { phase: "list", index: cursor.index } };
+    try {
+      const provider = await (
+        ports.providerForUser ??
+        ((id) =>
+          gmailProviderForUser(db, id, begun.input.mailboxId, {
+            signal: ports.signal,
+          }))
+      )(begun.row.actorUserId);
+      const ingested = await ingestGmailMessages(db, provider, {
+        ledgerPartyId: begun.ledgerPartyId,
+        mailboxId: begun.input.mailboxId,
+        messageIds: ids,
+        runId: begun.row.id,
+        isolatedDiscovery: true,
+        triage: ports.triage,
+        relevance: ports.relevance,
+        storage: ports.storage,
+      });
+      await admitDiscoveryOriginals(
+        db,
+        params,
+        begun,
+        ingested.orderMailIds,
+        ports,
+      );
+      return { done: false, cursor: { ...cursor, after: ids.at(-1)! } };
+    } catch (error) {
+      if (await pauseAuthorization(db, params, error))
+        return stopDiscoveryPage(db, params);
+      throw error;
+    }
+  }
   if (
     cursor.phase === "list" ||
     (!begun.progress.page && begun.progress.pagesDone === cursor.index)

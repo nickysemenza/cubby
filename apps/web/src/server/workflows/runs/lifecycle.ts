@@ -4,6 +4,8 @@ import {
   mailboxDiscoveryInput,
   mailboxDiscoveryProgress,
   MAIL_DISCOVERY_ADMISSION_WAIT,
+  HISTORICAL_MAIL_IMPORT_OFF,
+  HISTORICAL_MAIL_IMPORT_OFF_LABEL,
 } from "@cubby/schemas/mailbox-research";
 import {
   RUN_ASK_OUTCOME_WAIT,
@@ -27,6 +29,7 @@ import { related, outer } from "~/server/db/helpers/related";
 import { repositoryAfterCommit } from "~/server/db/repository-access.boundary";
 import { run as runTable } from "~/server/db/retained-tables";
 import {
+  isHistoricalMailDiscovery,
   lockMailDiscoveryRunAdmission,
   mailDiscoveryAdmission,
   mailDiscoveryShouldYield,
@@ -37,6 +40,7 @@ import {
   releaseMailDiscoveryAdmission,
   queueMailAdmissionRelease,
 } from "~/server/domains/purchase-import/repo/gmail/mail-admission-release";
+import { readMailImportSettings } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import {
   readRunPass,
   RUN_EXECUTE_PASS,
@@ -236,6 +240,45 @@ function launchWaitsOnMail(
   );
 }
 
+async function historyDisabledForRun(
+  db: Database,
+  owner: typeof runTable.$inferSelect,
+) {
+  return (
+    isHistoricalMailDiscovery(owner) &&
+    !(await readMailImportSettings(db)).historyEnabledAt
+  );
+}
+
+async function canLaunchMailDiscovery(
+  tx: Database,
+  owner: typeof runTable.$inferSelect,
+  input: LaunchWorkflowRunInput,
+  historyParked: boolean,
+) {
+  if (launchWaitsOnMail(owner, input)) return false;
+
+  if (await historyDisabledForRun(tx, owner)) {
+    if (!input.automatic)
+      throw createAppError(
+        "RUN_CONTROL_REFUSED",
+        HISTORICAL_MAIL_IMPORT_OFF_LABEL,
+      );
+    return false;
+  }
+  if (
+    input.automatic &&
+    owner.purpose === "mail_discovery" &&
+    owner.status !== "running" &&
+    !(
+      owner.status === "paused" &&
+      (owner.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT || historyParked)
+    )
+  )
+    return false;
+  return true;
+}
+
 type LaunchedWorkflowRun = { attempt: number; instanceId: string };
 
 export async function launchWorkflowRun(
@@ -267,16 +310,8 @@ export async function launchWorkflowRun(
       .where(eq(runTable.id, input.runId))
       .for("update");
     if (!owner) throw new Error("Run no longer exists");
-    if (launchWaitsOnMail(owner, input)) return null;
-    if (
-      input.automatic &&
-      owner.purpose === "mail_discovery" &&
-      owner.status !== "running" &&
-      !(
-        owner.status === "paused" &&
-        owner.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT
-      )
-    )
+    const historyParked = owner.failureCode === HISTORICAL_MAIL_IMPORT_OFF;
+    if (!(await canLaunchMailDiscovery(tx, owner, input, historyParked)))
       return null;
     if (
       mailbox &&
@@ -325,7 +360,8 @@ export async function launchWorkflowRun(
       return null;
     const pass = await readRunPass(tx, input.runId);
     const live = pass && ["due", "waiting", "working"].includes(pass.state);
-    if (input.automatic && pass && !live) return null;
+    if (historyParked && pass?.state === "working") return null;
+    if (input.automatic && pass && !live && !historyParked) return null;
     if (owner.status === "completed" && !(await runOwesWork(tx, input.runId))) {
       if (input.automatic) return null;
       throw new Error("Completed Run cannot be relaunched; create a new Run");
@@ -536,6 +572,81 @@ export async function yieldClaimedMailDiscovery(
 }
 
 /**
+ * The scheduler can park an idle Run. A live claim parks itself between
+ * batches, with the same claim fence used for other admission transitions.
+ */
+export async function parkHistoricalMailDiscovery(
+  db: Database,
+  runId: RunId,
+  params?: WorkflowRunParams,
+): Promise<boolean> {
+  return withTransactionDatabase(db, async (tx) => {
+    const mailbox = await lockMailDiscoveryRunAdmission(tx, runId);
+    if (!mailbox) return false;
+    const [row] = await getDb(tx)
+      .select()
+      .from(runTable)
+      .where(eq(runTable.id, runId))
+      .for("update");
+    if (
+      !row ||
+      row.deletedAt ||
+      row.retiredAt ||
+      !isHistoricalMailDiscovery(row) ||
+      (await readMailImportSettings(tx)).historyEnabledAt
+    )
+      return false;
+    if (
+      row.status === "paused" &&
+      row.failureCode === HISTORICAL_MAIL_IMPORT_OFF
+    )
+      return true;
+    if (
+      row.status !== "running" &&
+      !(
+        row.status === "paused" &&
+        row.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT
+      )
+    )
+      return false;
+    const { kernelPass } = await import("~/server/db/kernel-schema");
+    const [pass] = await getDb(tx)
+      .select({
+        token: kernelPass.claimToken,
+        deadline: kernelPass.claimDeadline,
+      })
+      .from(kernelPass)
+      .where(
+        and(eq(kernelPass.name, RUN_EXECUTE_PASS), eq(kernelPass.key, runId)),
+      )
+      .for("update");
+    if (params) {
+      if (
+        !currentRunClaim(params) ||
+        mailboxDiscoveryProgress.parse(row.progress).attempt !== params.attempt
+      )
+        return false;
+      await assertWorkflowEffect(tx);
+    } else if (pass?.token && pass.deadline && pass.deadline > new Date()) {
+      return false;
+    }
+    await getDb(tx)
+      .update(runTable)
+      .set({
+        status: "paused",
+        failureCode: HISTORICAL_MAIL_IMPORT_OFF,
+        dispatchError: HISTORICAL_MAIL_IMPORT_OFF_LABEL,
+        progress: sql`${runTable.progress} - 'slotYield'`,
+      })
+      .where(eq(runTable.id, runId));
+    if (!params) await (await import("./run-pass")).cancelRunPass(tx, runId);
+    if (row.status === "running")
+      await releaseMailDiscoveryAdmission(tx, { ...mailbox, except: runId });
+    return true;
+  });
+}
+
+/**
  * A routine discovery page that met database backpressure, such as a write
  * lock timing out, queues its Run behind the mailbox again. Its Pass waits for
  * daytime admission, and a Run left `running` meanwhile would hold the mailbox and
@@ -737,6 +848,8 @@ export async function resumeClaimedWorkflowRun(
         !mailOwner.retiredAt &&
         mailOwner.status === pausedStatus &&
         mailOwner.failureCode === failureCode;
+      if (mailOwner && (await historyDisabledForRun(tx, mailOwner)))
+        return null;
       const retry = discoveryProgress?.databaseRetry;
       const promotedDuringRetry = promotedDuringDiscoveryRetry(
         scope,
