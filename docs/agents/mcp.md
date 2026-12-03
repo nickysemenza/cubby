@@ -111,6 +111,12 @@ fenced by the Run's current state. A delegated write that requires `_runExecutio
 and omits it returns `BAD_REQUEST` / `INVALID_INPUT` at the input stage, with
 validation issues naming the invalid arguments. Correct the envelope and retry the call.
 
+A delegated prepared import checks its MCP receipt before preparation. Its gated
+domain commit fences the claim, commits the import rows together, and binds the
+MCP operation ID to its input. A short follow-up completes the receipt and
+records the cohort outcome. Repeating the same operation can recover the
+follow-up from the committed import result.
+
 Runs are started by Mail discovery (scheduled, or `run.discover_mail` on the
 member's instruction), photo uploads and a member's own
 `purchase_import.prepare`; nothing else on MCP starts research

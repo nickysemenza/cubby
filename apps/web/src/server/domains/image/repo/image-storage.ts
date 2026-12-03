@@ -1,4 +1,8 @@
-import type { ImageId, ImageShortcode } from "@cubby/schemas/identifiers";
+import type {
+  ImageId,
+  ImageShortcode,
+  PurchaseId,
+} from "@cubby/schemas/identifiers";
 import {
   parseEntityId,
   parseEntityRef,
@@ -46,6 +50,7 @@ import {
   uploadToS3,
 } from "~/server/clients/s3";
 import type { Database } from "~/server/db";
+import { boundTransaction } from "~/server/db/helpers/core";
 import {
   assertAttachableEntityExists,
   createOrReuseAttachedImage,
@@ -748,50 +753,25 @@ const attachmentResponse = <TDatabase>(
   return response;
 };
 
-/**
- * Store a file in R2 and associate it with a product / recipe / location /
- * project / purchase. Three input modes — base64 bytes, a URL the server
- * fetches, or a `uploadId` from {@link createFileUpload} that the client already
- * PUT to R2 — converge on one pipeline after the bytes are in hand, so the
- * allowlist, size limits, integrity inspection, and idempotency apply to all
- * three identically. Unlike {@link importImageFromUrl} (image-only), this also
- * accepts PDFs, so it drives the bytes path directly rather than reusing that
- * helper.
- */
-const attachFileToEntityWithPorts = async <TDatabase>(
+async function reserveAttachmentFile<TDatabase>(
   ports: ImageStoragePorts<TDatabase>,
   db: TDatabase,
-  input: McpAttachFileInput,
-): Promise<AttachFileResponse> => {
-  // Fail a bad target id before we touch R2, so we never orphan an object.
-  const entityId = await ports.shortcode.resolveLive(
-    db,
-    input.entityId,
-    input.entityKind,
-  );
-  if (!entityId) {
-    throw createAppError(
-      "IMAGE_ATTACH_FAILED",
-      `${input.entityKind} ${input.entityId} not found`,
-    );
-  }
-  const entity = parseEntityRef(input.entityKind, entityId);
-  await ports.repository.assertAttachableEntityExists(db, entity);
-
-  // A cheap retry can return before fetching/uploading bytes. The same lookup
-  // runs under the target-row lock in the repo to close the upload race.
-  if (input.idempotencyKey) {
-    const existing = await ports.repository.findAttachmentByIdempotencyKey(
-      db,
-      entity,
-      input.idempotencyKey,
-    );
-    if (existing) {
-      return attachmentResponse(ports, existing, input, true);
-    }
-  }
-
-  const source = await readAttachmentSource(ports, db, input);
+  input: Pick<
+    McpAttachFileInput,
+    | "entityKind"
+    | "contentType"
+    | "filename"
+    | "expectedBytes"
+    | "expectedSha256"
+    | "source"
+    | "sourcePageUrl"
+    | "sourceAssetUrl"
+    | "sourceName"
+    | "url"
+  >,
+  source: AttachmentSource,
+  folder: string,
+): Promise<PreparedFileAttachment> {
   if (
     input.contentType &&
     source.contentType &&
@@ -841,7 +821,7 @@ const attachFileToEntityWithPorts = async <TDatabase>(
     contentType,
   );
   const key = isDocument
-    ? await allocateAttachmentDocumentKey(ports, db, filename, input.entityId)
+    ? await allocateAttachmentDocumentKey(ports, db, filename, folder)
     : ports.objectStorage.generateImageKey(filename);
 
   // Register the object before writing it so a process interruption between
@@ -860,7 +840,128 @@ const attachFileToEntityWithPorts = async <TDatabase>(
     sourceAssetUrl: input.sourceAssetUrl ?? input.url ?? null,
     sourceName: input.sourceName ?? null,
   });
-  const pendingImageId = parseEntityId("image", pending.id);
+  const { id } = pending;
+  return {
+    key,
+    filename,
+    size: source.bytes.length,
+    ...inspected,
+    pendingImageId: parseEntityId("image", id),
+    source: input.source ?? defaultSource,
+    sourcePageUrl: input.sourcePageUrl ?? null,
+    sourceAssetUrl: input.sourceAssetUrl ?? input.url ?? null,
+    sourceName: input.sourceName ?? null,
+    provenanceEvidence: input.url ? { basis: "import-url" as const } : null,
+  };
+}
+
+type PreparedFileAttachment = Parameters<
+  typeof createOrReuseAttachedImage
+>[1] & {
+  pendingImageId: ImageId;
+};
+
+/** Upload outside the publication transaction. The pending-image culler owns abandoned attempts. */
+export async function stagePurchaseAttachment(
+  db: Database,
+  input: { bytes: Uint8Array; filename: string; contentType: string },
+): Promise<PreparedFileAttachment> {
+  assertImageIoOutsideTransaction(db);
+  const bytes = Buffer.from(input.bytes);
+  const record = await reserveAttachmentFile(
+    productionImageStoragePorts,
+    db,
+    {
+      entityKind: "purchase",
+      filename: input.filename,
+      contentType: input.contentType,
+    },
+    { bytes, contentType: input.contentType },
+    "retained-mail",
+  );
+  await productionImageStoragePorts.objectStorage.upload({
+    key: record.key,
+    body: bytes,
+    contentType: record.contentType,
+  });
+  return record;
+}
+
+/** Publish only verified metadata and the association under the caller's transaction. */
+export async function linkStagedPurchaseAttachment(
+  db: Database,
+  record: PreparedFileAttachment,
+  purchaseId: PurchaseId,
+  idempotencyKey: string,
+): Promise<ImageId> {
+  const attached = await createOrReuseAttachedImage(
+    db,
+    { ...record, idempotencyKey },
+    parseEntityRef("purchase", purchaseId),
+  );
+  if (!attached.reused && record.contentType !== PDF_CONTENT_TYPE)
+    await publishImageMetadataExtraction(
+      db,
+      record.pendingImageId,
+      record.contentType,
+      "image.attachFile",
+    );
+  return attached.row.id;
+}
+
+/**
+ * Store a file in R2 and associate it with a product / recipe / location /
+ * project / purchase. Three input modes — base64 bytes, a URL the server
+ * fetches, or a `uploadId` from {@link createFileUpload} that the client already
+ * PUT to R2 — converge on one pipeline after the bytes are in hand, so the
+ * allowlist, size limits, integrity inspection, and idempotency apply to all
+ * three identically. Unlike {@link importImageFromUrl} (image-only), this also
+ * accepts PDFs, so it drives the bytes path directly rather than reusing that
+ * helper.
+ */
+const attachFileToEntityWithPorts = async <TDatabase>(
+  ports: ImageStoragePorts<TDatabase>,
+  db: TDatabase,
+  input: McpAttachFileInput,
+): Promise<AttachFileResponse> => {
+  // Fail a bad target id before we touch R2, so we never orphan an object.
+  const entityId = await ports.shortcode.resolveLive(
+    db,
+    input.entityId,
+    input.entityKind,
+  );
+  if (!entityId) {
+    throw createAppError(
+      "IMAGE_ATTACH_FAILED",
+      `${input.entityKind} ${input.entityId} not found`,
+    );
+  }
+  const entity = parseEntityRef(input.entityKind, entityId);
+  await ports.repository.assertAttachableEntityExists(db, entity);
+
+  // A cheap retry can return before fetching/uploading bytes. The same lookup
+  // runs under the target-row lock in the repo to close the upload race.
+  if (input.idempotencyKey) {
+    const existing = await ports.repository.findAttachmentByIdempotencyKey(
+      db,
+      entity,
+      input.idempotencyKey,
+    );
+    if (existing) {
+      return attachmentResponse(ports, existing, input, true);
+    }
+  }
+
+  const source = await readAttachmentSource(ports, db, input);
+  const record = await reserveAttachmentFile(
+    ports,
+    db,
+    input,
+    source,
+    input.entityId,
+  );
+  const { key, pendingImageId, contentType } = record;
+  const isDocument = contentType === PDF_CONTENT_TYPE;
   try {
     await ports.objectStorage.upload({ key, body: source.bytes, contentType });
   } catch (error) {
@@ -887,19 +988,10 @@ const attachFileToEntityWithPorts = async <TDatabase>(
     created = await ports.repository.createOrReuseAttachedImage(
       db,
       {
-        key,
-        filename,
-        size: source.bytes.length,
-        ...inspected,
-        pendingImageId,
+        ...record,
         idempotencyKey: input.idempotencyKey,
         expectedImageCount: input.expectedImageCount,
         purpose: input.purpose,
-        source: input.source ?? defaultSource,
-        sourcePageUrl: input.sourcePageUrl ?? null,
-        sourceAssetUrl: input.sourceAssetUrl ?? input.url ?? null,
-        sourceName: input.sourceName ?? null,
-        provenanceEvidence: input.url ? { basis: "import-url" } : null,
       },
       entity,
       input.documentKind,
@@ -1063,11 +1155,24 @@ export function createImageStorageService<TDatabase>(
   };
 }
 
+function assertImageIoOutsideTransaction(db: Database) {
+  if (boundTransaction(db))
+    throw new Error(
+      "Fetch and upload image bytes before opening the write transaction",
+    );
+}
+
 const productionImageStorage = createImageStorageService(
   productionImageStoragePorts,
 );
 
-export const attachFileToEntity = productionImageStorage.attachFileToEntity;
+export const attachFileToEntity = (
+  db: Database,
+  input: McpAttachFileInput,
+): Promise<AttachFileResponse> => {
+  assertImageIoOutsideTransaction(db);
+  return productionImageStorage.attachFileToEntity(db, input);
+};
 export const validateStagedImageUpload =
   productionImageStorage.validateStagedImageUpload;
 export const createFileUpload = productionImageStorage.createFileUpload;

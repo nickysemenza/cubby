@@ -58,6 +58,7 @@ import {
   readMailRunSources,
   researchingMailSource,
 } from "~/server/domains/purchase-import/repo/mail-run-membership";
+import { runPassMemberRequested } from "~/server/domains/run/repo/run-execution";
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { AppError } from "~/server/errors/app-error";
 
@@ -87,7 +88,12 @@ import {
   MAIL_IMPORT_RULE_REVISION,
   type CarrierNotice,
 } from "../service/mail-import-rule";
-import { readMail, readMailImportOutcomes, resolveMail } from "./mail-tool";
+import {
+  prepareMailLink,
+  readMail,
+  readMailImportOutcomes,
+  resolveMail,
+} from "./mail-tool";
 
 type MailRunSource = Awaited<ReturnType<typeof readMailRunSources>>[number];
 
@@ -550,6 +556,14 @@ async function linkNoticePurchase(
   },
 ) {
   try {
+    const link = await prepareMailLink(db, input.ref, input.actor, {
+      rule: true,
+    });
+
+    const runId = input.actor.runId;
+    if (!runId)
+      throw new Error("A notice Purchase requires its Mail import Run");
+    const memberRequested = await runPassMemberRequested(db, runId);
     return await withTransaction(db, async (tx) => {
       const purchaseCode = await createNoticePurchase(tx, {
         ledgerPartyId: input.source.email.ledgerPartyId,
@@ -557,6 +571,7 @@ async function linkNoticePurchase(
         orderKey: input.orderKey,
         day: input.day,
         actor: input.actor,
+        memberRequested,
       });
       if (!purchaseCode) return false;
       const purchaseId = parseShortcodeFor("purchase", purchaseCode);
@@ -574,7 +589,7 @@ async function linkNoticePurchase(
         input.actor,
         undefined,
         undefined,
-        { revision: MAIL_IMPORT_RULE_REVISION },
+        { revision: MAIL_IMPORT_RULE_REVISION, link },
       );
       return true;
     });

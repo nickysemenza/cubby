@@ -52,6 +52,7 @@ export function assertEmailEvidenceScope(
 export async function withEmailEvidenceWrite<T>(
   db: Database,
   work: (transactionDb: Database, scope: EmailEvidenceWriteScope) => Promise<T>,
+  mode?: "member" | "background",
 ): Promise<T> {
   if ("rollback" in repositoryQueries(db))
     throw new Error(
@@ -64,13 +65,17 @@ export async function withEmailEvidenceWrite<T>(
     );
   const entry: ActiveScope = { scope: null };
   return current.run(entry, () =>
-    repositoryHouseholdWriteDatabase(db, async (transactionDb) => {
-      // Email intake and relevance correction can race with member review;
-      // the gate and their owning-row locks recheck the retained decisions.
-      const scope = new EmailEvidenceScope();
-      registered.set(scope, transactionDb);
-      entry.scope = scope;
-      return work(transactionDb, scope);
-    }),
+    repositoryHouseholdWriteDatabase(
+      db,
+      async (transactionDb) => {
+        // Email intake and relevance correction can race with member review;
+        // the gate and their owning-row locks recheck the retained decisions.
+        const scope = new EmailEvidenceScope();
+        registered.set(scope, transactionDb);
+        entry.scope = scope;
+        return work(transactionDb, scope);
+      },
+      mode,
+    ),
   );
 }

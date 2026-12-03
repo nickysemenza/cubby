@@ -390,11 +390,12 @@ export const withTransaction = async <T>(
 export const withHouseholdWrite = async <T>(
   db: Database,
   fn: (tx: DrizzleTransaction) => Promise<T>,
+  mode: "member" | "background" = "member",
 ): Promise<T> => {
   const { openHouseholdWriteTransaction } =
     await import("~/server/kernel/gate");
   return withTransaction(db, async (tx) => {
-    await openHouseholdWriteTransaction(tx, "member");
+    await openHouseholdWriteTransaction(tx, mode);
     return fn(tx);
   });
 };
@@ -450,7 +451,9 @@ export const databaseForTransaction = (tx: DrizzleTransaction): Database => {
 export const withHouseholdWriteDatabase = <T>(
   db: Database,
   fn: (transactionDb: Database) => Promise<T>,
-): Promise<T> => withHouseholdWrite(db, (tx) => fn(databaseForTransaction(tx)));
+  mode?: "member" | "background",
+): Promise<T> =>
+  withHouseholdWrite(db, (tx) => fn(databaseForTransaction(tx)), mode);
 
 /** {@link withTransaction} whose callback receives a transaction-backed `Database`. */
 export const withTransactionDatabase = async <T>(

@@ -60,11 +60,15 @@ export async function createNoticePurchase(
     /** The notice's household-local day; the confirmation replaces it. */
     day: string;
     actor: ActorContext;
+    memberRequested: boolean;
   },
 ): Promise<ShortcodeFor<"purchase"> | null> {
   if (!input.actor.runId)
     throw new Error("A notice Purchase is written under its mail import Run");
-  await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+  await enterWriteTransaction(tx, {
+    lane: "money",
+    mode: input.memberRequested ? "member" : "background",
+  });
   await lockPartySettlement(tx, input.ledgerPartyId);
   const [held] = await tx
     .select({ id: purchase.id })

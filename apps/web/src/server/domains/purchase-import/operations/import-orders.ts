@@ -48,6 +48,7 @@ import type { Database } from "~/server/db";
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import {
+  boundTransaction,
   getDb,
   withTransaction,
   databaseForTransaction,
@@ -56,7 +57,10 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { withKernelApply } from "~/server/db/kernel-apply-context";
 import { recordKey, evidenceBinding } from "~/server/db/kernel-schema";
-import { checkPiWriteScope } from "~/server/db/pi-write-context";
+import {
+  checkPiWriteScope,
+  inDelegatedPreparedImport,
+} from "~/server/db/pi-write-context";
 import {
   auditLog,
   expense,
@@ -1053,6 +1057,7 @@ function importWrite<T>(
   work: (tx: Database) => Promise<T>,
 ): Promise<T> {
   return householdWrite(db, work, {
+    mode: inDelegatedPreparedImport() ? "queued" : undefined,
     onAdmissionBusy(cause) {
       throw createAppError(
         "IMPORT_WRITE_BUSY",
@@ -1787,6 +1792,10 @@ export async function commitPurchaseImport(
     onProductsCreated?: (ids: ProductId[], runId: RunId) => Promise<void>;
   },
 ) {
+  if (boundTransaction(db))
+    throw new Error(
+      "Prepared imports must start outside the database write transaction",
+    );
   const input = commitPurchaseImportInput.parse(rawInput);
   const scope = await importRunScope(db, actor, input._runExecution);
   assertRunCapability(scope.purpose, "commit_purchase_import");
@@ -1798,8 +1807,9 @@ export async function commitPurchaseImport(
       kind: "commit_purchase_import",
       payload: operationArgs(input),
       subject: "Commit",
-      recordFailure:
-        scope.purpose === "file_import"
+      recordFailure: inDelegatedPreparedImport()
+        ? undefined
+        : scope.purpose === "file_import"
           ? (tx) => publishPreparedImport(tx, scope.runId, null)
           : true,
     },

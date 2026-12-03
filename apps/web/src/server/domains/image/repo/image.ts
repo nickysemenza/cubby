@@ -2717,6 +2717,7 @@ export const createOrReuseAttachedImage = async (
             { ...record, status: "UPLOADED" },
             and(
               eq(image.id, pendingImageId),
+              eq(image.key, record.key),
               eq(image.status, "PENDING"),
               notDeleted(image),
             ),
