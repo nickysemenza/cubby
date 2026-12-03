@@ -2,7 +2,7 @@ import { runEntityId } from "@cubby/schemas/identifiers";
 import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
-import { defineAsk, withAsk } from "~/server/kernel/api";
+import { AskUnknownError, defineAsk, withAsk } from "~/server/kernel/api";
 import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
 
@@ -117,13 +117,17 @@ export async function runAgentTurn(
         runId,
         pass: { name: "run.execute", key: runId },
         initialOutcome: input.recovery,
+        waitForUnknown: true,
       },
     );
     return new Response(answer.body, {
       status: answer.status,
       headers: answer.headers,
     });
-  } catch (error) {
+  } catch (failure) {
+    // A provider replied. Keep its status and funding fallback even when the
+    // send ledger cannot prove that the request incurred no charge.
+    const error = failure instanceof AskUnknownError ? failure.cause : failure;
     if (error instanceof ModelTurnResponseError)
       return new Response(error.response.body, {
         status: error.response.status,
@@ -139,6 +143,6 @@ export async function runAgentTurn(
         },
         { status: 403 },
       );
-    throw error;
+    throw failure;
   }
 }

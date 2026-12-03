@@ -94,7 +94,7 @@ describe("isTransientConnectionError", () => {
     });
     expect(translateDatabaseError(writeTimeout)).toBeNull();
     expect(writeError("08006")).toMatchObject({
-      reason: "DATABASE_WRITE_BUSY",
+      reason: "DATABASE_WRITE_OUTCOME_UNCERTAIN",
       message: expect.stringContaining("could not confirm"),
     });
   });

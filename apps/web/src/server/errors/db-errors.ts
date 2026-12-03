@@ -11,6 +11,8 @@
  * record and suggest a merge) still run first inside their repos.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
+
 import { z } from "zod";
 
 import { findErrorCause } from "~/lib/error-diagnostics";
@@ -148,13 +150,7 @@ export function databaseWriteFailure(error: UnparsedDatabaseError) {
   const timing = timingError ? writeTimings.get(timingError) : undefined;
   const pg = findPgError(error);
   const sqlstate = pg?.code;
-  const gateError = findErrorCause(
-    error,
-    (value): value is Error =>
-      value instanceof Error &&
-      (value.name === "HouseholdWriteBusyError" ||
-        value.name === "QueuedHouseholdGateBusyError"),
-  );
+  const gateError = findErrorCause(error, isGateRefusal);
   const failureClass =
     sqlstate === "55P03" ||
     sqlstate === "25P04" ||
@@ -175,12 +171,81 @@ export function databaseWriteFailure(error: UnparsedDatabaseError) {
 }
 
 /** A write's own execution deadline is distinct from lock contention. */
-export function isWriteBudgetTimeout(error: UnparsedDatabaseError): boolean {
+function isWriteBudgetTimeout(error: UnparsedDatabaseError): boolean {
   const pg = findPgError(error);
   return (
     isTransactionTimeout(error) ||
     (pg?.code === "57014" && /statement timeout/iu.test(pg.message ?? ""))
   );
+}
+
+const writeOutcome = new AsyncLocalStorage<{
+  observed: boolean;
+  writePossible: boolean;
+}>();
+
+/** One proof per independent operation, inherited by its nested handlers. */
+export function withDatabaseWriteOutcome<T>(
+  run: () => Promise<T>,
+  independent = false,
+): Promise<T> {
+  const parent = writeOutcome.getStore();
+  if (!independent && parent) return run();
+  const outcome = { observed: false, writePossible: false };
+  return writeOutcome.run(outcome, async () => {
+    try {
+      return await run();
+    } finally {
+      if (parent && outcome.writePossible) parent.writePossible = true;
+    }
+  });
+}
+
+/** The driver sees native transactions, autocommit and writable CTEs alike. */
+export function observeDatabaseWriteStatement(statement: string | undefined) {
+  const outcome = writeOutcome.getStore();
+  if (!outcome || outcome.writePossible) return;
+  outcome.observed = true;
+  const text = statement
+    ?.replace(/\/\*[\s\S]*?\*\/|--[^\n]*|'(?:''|[^'])*'/gu, " ")
+    .replace(/\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b/giu, " ")
+    .trim();
+  // Transaction control and ordinary reads provide no durable effect.
+  // Unclassified SQL (including uninspectable calls) forfeits safe retry.
+  const readOrControl = text
+    ?.split(";")
+    .every(
+      (command) =>
+        !command.trim() ||
+        (/^\s*(?:select|with|show|values|table|begin|start transaction|commit|end|rollback|savepoint|release|set)\b/iu.test(
+          command,
+        ) &&
+          !/\b(?:insert|update|delete|merge|copy|create|alter|drop|truncate|call|do|into|nextval|setval|lo_[\w]+|dblink[\w]*|cubby_[\w]+|pg_logical_emit_message)\b/iu.test(
+            command,
+          )),
+    );
+  if (!readOrControl) outcome.writePossible = true;
+}
+
+export function canRetryGateRefusal(error: UnparsedDatabaseError): boolean {
+  const outcome = writeOutcome.getStore();
+  return (
+    !!outcome?.observed &&
+    !outcome.writePossible &&
+    isHouseholdGateRefusal(error)
+  );
+}
+
+function isGateRefusal(value: unknown): value is Error {
+  return (
+    value instanceof Error &&
+    (value.name === "HouseholdWriteBusyError" ||
+      value.name === "QueuedHouseholdGateBusyError")
+  );
+}
+
+export function isHouseholdGateRefusal(error: UnparsedDatabaseError): boolean {
+  return !!findErrorCause(error, isGateRefusal);
 }
 
 /** Proxy connection errors can hide the server's fatal SQLSTATE. */
@@ -194,26 +259,21 @@ export function translateDatabaseWriteFailure(
       "This write exceeded its execution budget.",
       error,
     );
-  if (findPgError(error)?.code === "55P03")
+  const gateRefusal = isHouseholdGateRefusal(error);
+  if (canRetryGateRefusal(error))
     return createAppError(
       "DATABASE_WRITE_BUSY",
-      "The database lock was busy. Retry with the same operation ID.",
+      "Cubby is applying other changes. Retry the unchanged operation with the same operation ID.",
       error,
     );
-  const failure = databaseWriteFailure(error);
   if (
-    failure?.failureClass === "HouseholdWriteBusyError" ||
-    failure?.failureClass === "QueuedHouseholdGateBusyError"
+    gateRefusal ||
+    findPgError(error)?.code === "55P03" ||
+    isTransientConnectionError(error)
   )
     return createAppError(
-      "DATABASE_WRITE_BUSY",
-      "Cubby is applying other changes. Try again in a moment.",
-      error,
-    );
-  if (isTransientConnectionError(error))
-    return createAppError(
-      "DATABASE_WRITE_BUSY",
-      "The database could not confirm the write. Check its outcome before retrying, and reuse the operation ID if supplied.",
+      "DATABASE_WRITE_OUTCOME_UNCERTAIN",
+      "The database could not confirm the complete write. Check its outcome before retrying, and reuse the operation ID if supplied.",
       error,
     );
   return null;

@@ -252,7 +252,6 @@ export const AppErrors = {
   ORDER_IDENTITY_CANDIDATE: "CONFLICT",
   // A replay id belongs to its exact stored request; a changed request needs a new id.
   RUN_OPERATION_REPLAY_CONFLICT: "CONFLICT",
-  IMPORT_WRITE_BUSY: "CONFLICT",
   RUN_OPERATION_OUTCOME_UNCERTAIN: "CONFLICT",
   // A Run control action its current status refuses (cancel an ended Run,
   // resume one that is not paused); the message names the status.
@@ -285,6 +284,7 @@ export const AppErrors = {
   DATABASE_CONNECTION_TIMEOUT: "SERVICE_UNAVAILABLE",
   DATABASE_STATEMENT_TIMEOUT: "SERVICE_UNAVAILABLE",
   DATABASE_WRITE_BUSY: "SERVICE_UNAVAILABLE",
+  DATABASE_WRITE_OUTCOME_UNCERTAIN: "CONFLICT",
   DATABASE_WRITE_BUDGET_EXCEEDED: "SERVICE_UNAVAILABLE",
 
   // A write COMMITTED but the read that builds its response failed. Its own

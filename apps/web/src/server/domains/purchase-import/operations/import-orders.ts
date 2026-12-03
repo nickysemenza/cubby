@@ -724,13 +724,6 @@ function importWrite<T>(
   const delegated = inDelegatedPreparedImport();
   return householdWrite(db, work, {
     mode: delegated ? "queued" : undefined,
-    onAdmissionBusy(cause) {
-      throw createAppError(
-        "IMPORT_WRITE_BUSY",
-        "The household is busy. No import changes were saved by this attempt. Retry with the same operation id.",
-        cause,
-      );
-    },
   });
 }
 
