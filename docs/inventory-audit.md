@@ -84,7 +84,7 @@ recounted comes first. No Problem or Work item reports an overdue recount; the
 Locations list filters by last recount (30, 60 and 90 days) and the Inventory
 Never verified view and `inventory_verified` check remain for audits.
 
-Plain `bulkMove` never stamps `lastBulkInventory`. Skipping a location is
+Plain `moveEntries` never stamps `lastBulkInventory`. Skipping a location is
 client-only: it never stamps `verifiedAt` or `lastBulkInventory`.
 
 Native rows show the stored amount and one pending decision. Finishing applies

@@ -123,14 +123,31 @@ const toolsCategory = sqlEnumConstant(
   reusableResourceCategory.enum.tools,
 );
 
-export const EXPENSIVE_TOOL_THRESHOLD = 100;
-export const REUSED_CHEAP_TOOL_PROJECTS = 2;
-export const MAX_TRADE_SUGGESTIONS = 20;
-export const MAX_SUGGESTIONS_PER_TRADE = 5;
+const EXPENSIVE_TOOL_THRESHOLD = 100;
+const REUSED_CHEAP_TOOL_PROJECTS = 2;
+const MAX_TRADE_SUGGESTIONS = 20;
+const MAX_SUGGESTIONS_PER_TRADE = 5;
 const effectiveExpenseProject = effectiveExpenseProjectSql();
 const effectiveExpenseTrade = effectiveExpenseTradeSql();
 const effectiveTaskProject = effectiveFieldSql("task", "projectId");
 const effectiveTaskTrade = effectiveFieldSql<Trade | null>("task", "trade");
+
+const expenseCostSumDollarsSql = () =>
+  sql<number>`(coalesce(sum(${expense.cost}), 0) / 100.0)`.mapWith(Number);
+
+const principalActualExpensePredicates = () =>
+  [
+    eq(expense.lineKind, "principal"),
+    actualExpense(),
+    notDeleted(expense),
+  ] as const;
+
+const positiveToolPurchasePredicates = () =>
+  [
+    ...principalActualExpensePredicates(),
+    eq(expense.costType, "tools"),
+    gt(expense.cost, 0n),
+  ] as const;
 
 /** Project-resource features that land in the `'tools'` bucket — everything
  * eligible except `software`, which is its own bucket. A `tool-accessories`
@@ -157,21 +174,21 @@ const reusableBucketFor = (
       ? "tools"
       : null;
 
-export type ResourceMetrics = {
+type ResourceMetrics = {
   projectUseCount: number;
   netLifetimeCost: number;
   costPerProjectUse: number | null;
   grossLifetimeAcquisitionCost: number;
 };
 
-export const EMPTY_METRICS: ResourceMetrics = {
+const EMPTY_METRICS: ResourceMetrics = {
   projectUseCount: 0,
   netLifetimeCost: 0,
   costPerProjectUse: null,
   grossLifetimeAcquisitionCost: 0,
 };
 
-export async function loadResourceMetrics(
+async function loadResourceMetrics(
   dbc: DrizzleClient,
   productIds: ProductId[],
 ): Promise<Map<ProductId, ResourceMetrics>> {
@@ -195,10 +212,7 @@ export async function loadResourceMetrics(
     dbc
       .select({
         productId: expense.productId,
-        netLifetimeCost:
-          sql<number>`(coalesce(sum(${expense.cost}), 0) / 100.0)`.mapWith(
-            Number,
-          ),
+        netLifetimeCost: expenseCostSumDollarsSql(),
         grossLifetimeAcquisitionCost:
           sql<number>`(coalesce(sum(CASE WHEN ${expense.costType} = ${toolsCost} AND ${expense.cost} > 0 THEN ${expense.cost} ELSE 0 END), 0) / 100.0)`.mapWith(
             Number,
@@ -208,9 +222,7 @@ export async function loadResourceMetrics(
       .where(
         and(
           inArray(expense.productId, productIds),
-          eq(expense.lineKind, "principal"),
-          actualExpense(),
-          notDeleted(expense),
+          ...principalActualExpensePredicates(),
         ),
       )
       .groupBy(expense.productId),
@@ -288,7 +300,7 @@ function buildResourceWindowContexts(
   return result;
 }
 
-export type ProjectTimelineGate = {
+type ProjectTimelineGate = {
   window: ToolTimelineProjectWindow;
   isLive: boolean;
 };
@@ -335,16 +347,13 @@ async function loadProjectSoftwareWindowCosts(
   const rows = await dbc
     .select({
       productId: expense.productId,
-      netCost: sql<number>`(coalesce(sum(${expense.cost}), 0) / 100.0)`.mapWith(
-        Number,
-      ),
+      netCost: expenseCostSumDollarsSql(),
     })
     .from(expense)
     .where(
       and(
         inArray(expense.productId, productIds),
-        eq(expense.lineKind, "principal"),
-        actualExpense(),
+        ...principalActualExpensePredicates(),
         isNotNull(expense.cost),
         gte(expense.date, context.sharedWindow.startDate),
         lte(expense.date, context.sharedWindow.endDate),
@@ -352,7 +361,6 @@ async function loadProjectSoftwareWindowCosts(
           isNull(effectiveExpenseProject),
           notInArray(effectiveExpenseProject, [...context.excludedProjectIds]),
         ),
-        notDeleted(expense),
       ),
     )
     .groupBy(expense.productId);
@@ -363,8 +371,8 @@ async function loadProjectSoftwareWindowCosts(
   return result;
 }
 
-/** Shared `purchased_here` definition for suggestions, matrix, and ownership. */
-export async function loadProjectToolPurchaseCosts(
+/** Shared `purchased_here` definition for suggestions and ownership checks. */
+async function loadProjectToolPurchaseCosts(
   dbc: DrizzleClient,
   projectIds: ProjectId[],
   productIds: ProductId[],
@@ -375,20 +383,14 @@ export async function loadProjectToolPurchaseCosts(
     .select({
       projectId: effectiveExpenseProject,
       productId: expense.productId,
-      cost: sql<number>`(coalesce(sum(${expense.cost}), 0) / 100.0)`.mapWith(
-        Number,
-      ),
+      cost: expenseCostSumDollarsSql(),
     })
     .from(expense)
     .where(
       and(
         inArray(effectiveExpenseProject, projectIds),
         inArray(expense.productId, productIds),
-        actualExpense(),
-        eq(expense.lineKind, "principal"),
-        eq(expense.costType, "tools"),
-        gt(expense.cost, 0n),
-        notDeleted(expense),
+        ...positiveToolPurchasePredicates(),
       ),
     )
     .groupBy(effectiveExpenseProject, expense.productId);
@@ -399,19 +401,6 @@ export async function loadProjectToolPurchaseCosts(
     result.set(row.projectId, perProject);
   }
   return result;
-}
-
-async function loadProjectPurchaseCosts(
-  dbc: DrizzleClient,
-  projectId: ProjectId,
-  productIds: ProductId[],
-): Promise<Map<ProductId, number>> {
-  const byProject = await loadProjectToolPurchaseCosts(
-    dbc,
-    [projectId],
-    productIds,
-  );
-  return byProject.get(projectId) ?? new Map();
 }
 
 async function listProjectResources(
@@ -460,13 +449,14 @@ async function listProjectResources(
   const softwareIds = reusableRows
     .filter((row) => row.category === "software")
     .map((row) => row.productId);
-  const [metrics, purchaseCosts, loadedWindows, coverImageUrls] =
+  const [metrics, purchaseCostsByProject, loadedWindows, coverImageUrls] =
     await Promise.all([
       loadResourceMetrics(dbc, productIds),
-      loadProjectPurchaseCosts(dbc, projectId, toolIds),
+      loadProjectToolPurchaseCosts(dbc, [projectId], toolIds),
       softwareIds.length > 0 ? loadProjectDateWindows(db) : null,
       getProductCoverImageUrlsByProductIds(db, productIds),
     ]);
+  const purchaseCosts = purchaseCostsByProject.get(projectId) ?? new Map();
   const windowContext = loadedWindows
     ? (buildResourceWindowContexts(
         loadedWindows,
@@ -732,6 +722,27 @@ async function preflightDetachProjectResources(
   };
 }
 
+function throwProductCategoryIneligible(
+  ids: readonly string[],
+  codeById: ReadonlyMap<string, string>,
+  message: (codes: string) => string,
+): never {
+  throwRelationRefusal({
+    reason: "PRODUCT_CATEGORY_INELIGIBLE",
+    ids: [...ids],
+    codeById,
+    message,
+    items: [
+      relationImpact({
+        code: "block-product-category-ineligible",
+        label: "products of the wrong category",
+        description: `The Product is live, but only a category that allows project resources (${projectResourceFeatureLabels}) may be recorded as a project resource.`,
+        ids: [...ids],
+      }),
+    ],
+  });
+}
+
 function assertResourcesAttachable(
   projectId: ProjectId,
   pre: RelationPreflight,
@@ -758,21 +769,12 @@ function assertResourcesAttachable(
     });
   }
   if (pre.ineligible.length > 0) {
-    throwRelationRefusal({
-      reason: "PRODUCT_CATEGORY_INELIGIBLE",
-      ids: pre.ineligible,
-      codeById: pre.codeById,
-      message: (codes) =>
+    throwProductCategoryIneligible(
+      pre.ineligible,
+      pre.codeById,
+      (codes) =>
         `A project resource must be in a category that allows project resources (${projectResourceFeatureLabels}). Wrong category: ${codes}. Change the product's category, or attach a different Product — these exist and are live.`,
-      items: [
-        relationImpact({
-          code: "block-product-category-ineligible",
-          label: "products of the wrong category",
-          description: `The Product is live, but only a category that allows project resources (${projectResourceFeatureLabels}) may be recorded as a project resource.`,
-          ids: pre.ineligible,
-        }),
-      ],
-    });
+    );
   }
 }
 
@@ -835,7 +837,35 @@ function withoutTargets(
   };
 }
 
-export async function attachProjectResources(
+async function mutateProjectResources(
+  db: Database,
+  projectId: ProjectId,
+  uniqueProductIds: ProductId[],
+  actor: ActorContext,
+  mutate: (tx: DrizzleTransaction) => Promise<number>,
+): Promise<RelationMutationOut> {
+  return withTransaction(db, async (tx) => {
+    const before = await liveResourceCodes(tx, projectId);
+    const changed = await mutate(tx);
+    const after = await liveResourceCodes(tx, projectId);
+
+    if (changed > 0) {
+      await logAuditEntry(tx, actor, {
+        entityKind: "project",
+        entityId: projectId,
+        action: "update",
+        changes: { usedResourceIds: { from: before, to: after } },
+      });
+    }
+    return {
+      changed,
+      attached: after.length,
+      alreadySatisfied: uniqueProductIds.length - changed,
+    };
+  });
+}
+
+async function attachProjectResources(
   db: Database,
   projectId: ProjectId,
   productIds: ProductId[],
@@ -850,45 +880,35 @@ export async function attachProjectResources(
     uniqueProductIds.map((productId) => ({ projectId, productId })),
     options,
   );
-  return withTransaction(db, async (tx) => {
-    // On `tx`: these checks and the insert below must see one snapshot.
-    const pre = await preflightAttachProjectResources(
-      tx,
-      projectId,
-      uniqueProductIds,
-    );
-    assertResourcesAttachable(projectId, pre);
-
-    const before = await liveResourceCodes(tx, projectId);
-    await assertLiveLinkEndpoints(tx, "projectTool", [
-      projectId,
-      ...uniqueProductIds,
-    ]);
-    const inserted = await tx
-      .insert(entityLink)
-      .values(
-        uniqueProductIds.map((productId) =>
-          linkValues("projectTool", projectId, productId),
-        ),
-      )
-      .onConflictDoNothing()
-      .returning({ id: entityLink.id });
-    const after = await liveResourceCodes(tx, projectId);
-
-    if (inserted.length > 0) {
-      await logAuditEntry(tx, actor, {
-        entityKind: "project",
-        entityId: projectId,
-        action: "update",
-        changes: { usedResourceIds: { from: before, to: after } },
-      });
-    }
-    return {
-      changed: inserted.length,
-      attached: after.length,
-      alreadySatisfied: uniqueProductIds.length - inserted.length,
-    };
-  });
+  return mutateProjectResources(
+    db,
+    projectId,
+    uniqueProductIds,
+    actor,
+    async (tx) => {
+      // On `tx`: these checks and the insert below must see one snapshot.
+      const pre = await preflightAttachProjectResources(
+        tx,
+        projectId,
+        uniqueProductIds,
+      );
+      assertResourcesAttachable(projectId, pre);
+      await assertLiveLinkEndpoints(tx, "projectTool", [
+        projectId,
+        ...uniqueProductIds,
+      ]);
+      const inserted = await tx
+        .insert(entityLink)
+        .values(
+          uniqueProductIds.map((productId) =>
+            linkValues("projectTool", projectId, productId),
+          ),
+        )
+        .onConflictDoNothing()
+        .returning({ id: entityLink.id });
+      return inserted.length;
+    },
+  );
 }
 
 export const projectResourcesRelationAdapter = linkRelationAdapter<
@@ -917,42 +937,33 @@ export const projectResourcesRelationAdapter = linkRelationAdapter<
   detach: detachProjectResources,
 });
 
-export async function detachProjectResources(
+async function detachProjectResources(
   db: Database,
   projectId: ProjectId,
   productIds: ProductId[],
   actor: ActorContext,
 ): Promise<RelationMutationOut> {
   const uniqueProductIds = uniq(productIds);
-  return withTransaction(db, async (tx) => {
-    const before = await liveResourceCodes(tx, projectId);
-    const removed = await tx
-      .update(entityLink)
-      .set({ deletedAt: new Date() })
-      .where(
-        and(
-          eq(entityLink.fromEntityId, projectId),
-          inArray(entityLink.toEntityId, uniqueProductIds),
-          liveLinks("projectTool"),
-        ),
-      )
-      .returning({ id: entityLink.id });
-    const after = await liveResourceCodes(tx, projectId);
-
-    if (removed.length > 0) {
-      await logAuditEntry(tx, actor, {
-        entityKind: "project",
-        entityId: projectId,
-        action: "update",
-        changes: { usedResourceIds: { from: before, to: after } },
-      });
-    }
-    return {
-      changed: removed.length,
-      attached: after.length,
-      alreadySatisfied: uniqueProductIds.length - removed.length,
-    };
-  });
+  return mutateProjectResources(
+    db,
+    projectId,
+    uniqueProductIds,
+    actor,
+    async (tx) => {
+      const removed = await tx
+        .update(entityLink)
+        .set({ deletedAt: new Date() })
+        .where(
+          and(
+            eq(entityLink.fromEntityId, projectId),
+            inArray(entityLink.toEntityId, uniqueProductIds),
+            liveLinks("projectTool"),
+          ),
+        )
+        .returning({ id: entityLink.id });
+      return removed.length;
+    },
+  );
 }
 
 /**
@@ -1090,146 +1101,16 @@ async function assertReusableResource(
       `${role} must exist and be live.`,
     );
   }
-  await assertReusableCategory(dbc, productId, row);
-  return { shortcode: row.shortcode };
-}
-
-async function assertReusableCategory(
-  db: Database | DrizzleTransaction,
-  productId: ProductId,
-  row: {
-    shortcode: string;
-    categoryId: (typeof product.$inferSelect)["categoryId"];
-  },
-): Promise<void> {
-  const category = await getCategoryFeature(db, row.categoryId);
-  if (isProjectResourceFeature(category)) return;
-  throwRelationRefusal({
-    reason: "PRODUCT_CATEGORY_INELIGIBLE",
-    ids: [productId],
-    codeById: new Map([[productId, row.shortcode]]),
-    message: (codes) =>
-      `A project resource must be in a category that allows project resources (${projectResourceFeatureLabels}). ${codes} is ineligible — change the product's category, or use a different Product.`,
-    items: [
-      relationImpact({
-        code: "block-product-category-ineligible",
-        label: "products of the wrong category",
-        description: `The Product is live, but only a category that allows project resources (${projectResourceFeatureLabels}) may be recorded as a project resource.`,
-        ids: [productId],
-      }),
-    ],
-  });
-}
-
-/** Atomically replace one product's project-use set; unchanged rows stay untouched. */
-export async function setProductProjectUses(
-  db: Database,
-  productId: ProductId,
-  projectIds: ProjectId[],
-  actor: ActorContext,
-  options: ResourceReadOptions = {},
-): Promise<{ changed: number }> {
-  const desired = uniq(projectIds);
-  await assertNoTimelineConflict(
-    db,
-    desired.map((projectId) => ({ projectId, productId })),
-    options,
-  );
-  return withTransaction(db, async (tx) => {
-    await assertReusableResource(tx, productId, "A used Product");
-
-    const liveProjects =
-      desired.length === 0
-        ? []
-        : await tx.query.project.findMany({
-            where: {
-              RAW: (table: PgTable) =>
-                relationalSql(
-                  table,
-                  and(inArray(project.id, desired), notDeleted(project)),
-                ),
-            },
-            columns: { id: true, shortcode: true },
-          });
-    if (liveProjects.length !== desired.length) {
-      throw createAppError(
-        "PROJECT_NOT_FOUND",
-        "Every Project a tool is used on must exist and be live.",
-      );
-    }
-    const codeByProject = new Map(
-      liveProjects.map((row) => [row.id, row.shortcode]),
+  const category = await getCategoryFeature(dbc, row.categoryId);
+  if (!isProjectResourceFeature(category)) {
+    throwProductCategoryIneligible(
+      [productId],
+      new Map([[productId, row.shortcode]]),
+      (codes) =>
+        `A project resource must be in a category that allows project resources (${projectResourceFeatureLabels}). ${codes} is ineligible — change the product's category, or use a different Product.`,
     );
-
-    const currentRows = await tx
-      .select({
-        projectId: project.id,
-        shortcode: project.shortcode,
-      })
-      .from(entityLink)
-      .innerJoin(
-        project,
-        and(eq(project.id, entityLink.fromEntityId), notDeleted(project)),
-      )
-      .where(
-        and(eq(entityLink.toEntityId, productId), liveLinks("projectTool")),
-      );
-    const current = new Set(currentRows.map((row) => row.projectId));
-    const desiredSet = new Set(desired);
-
-    const additions = desired.filter((id) => !current.has(id));
-    const removals = currentRows
-      .filter((row) => !desiredSet.has(row.projectId))
-      .map((row) => row.projectId);
-
-    if (removals.length > 0) {
-      await tx
-        .update(entityLink)
-        .set({ deletedAt: new Date() })
-        .where(
-          and(
-            eq(entityLink.toEntityId, productId),
-            inArray(entityLink.fromEntityId, removals),
-            liveLinks("projectTool"),
-          ),
-        );
-    }
-    if (additions.length > 0) {
-      await assertLiveLinkEndpoints(tx, "projectTool", [
-        productId,
-        ...additions,
-      ]);
-      await tx
-        .insert(entityLink)
-        .values(
-          additions.map((projectId) =>
-            linkValues("projectTool", projectId, productId),
-          ),
-        )
-        .onConflictDoNothing();
-    }
-
-    const changed = additions.length + removals.length;
-    if (changed > 0) {
-      await logAuditEntry(tx, actor, {
-        entityKind: "product",
-        entityId: productId,
-        action: "update",
-        changes: {
-          usedOnProjectIds: {
-            from: currentRows.map((row) => row.shortcode).sort(),
-            to: desired
-              .flatMap((id) => {
-                const code = codeByProject.get(id);
-                return code ? [code] : [];
-              })
-              .sort(),
-          },
-        },
-      });
-    }
-    return { changed };
-  });
+  }
+  return { shortcode: row.shortcode };
 }
 
 type ProjectTradeSignal = {
@@ -1276,21 +1157,16 @@ export async function suggestProjectTools(
       .select({
         trade: effectiveExpenseTrade,
         expenseCount: count(),
-        grossSpend:
-          sql<number>`(coalesce(sum(${expense.cost}), 0) / 100.0)`.mapWith(
-            Number,
-          ),
+        grossSpend: expenseCostSumDollarsSql(),
       })
       .from(expense)
       .where(
         and(
           eq(effectiveExpenseProject, projectId),
-          eq(expense.lineKind, "principal"),
-          actualExpense(),
+          ...principalActualExpensePredicates(),
           gt(expense.cost, 0n),
           ne(effectiveExpenseTrade, "planning"),
           ne(effectiveExpenseTrade, "other"),
-          notDeleted(expense),
         ),
       )
       .groupBy(effectiveExpenseTrade),
@@ -1300,10 +1176,7 @@ export async function suggestProjectTools(
         productCode: product.shortcode,
         productName: product.name,
         brandName: productBrandNameSql(product.brandId),
-        projectPurchaseCost:
-          sql<number>`(coalesce(sum(${expense.cost}), 0) / 100.0)`.mapWith(
-            Number,
-          ),
+        projectPurchaseCost: expenseCostSumDollarsSql(),
       })
       .from(expense)
       .innerJoin(
@@ -1313,12 +1186,8 @@ export async function suggestProjectTools(
       .where(
         and(
           eq(effectiveExpenseProject, projectId),
-          eq(expense.lineKind, "principal"),
-          actualExpense(),
-          eq(expense.costType, "tools"),
-          gt(expense.cost, 0n),
+          ...positiveToolPurchasePredicates(),
           categoryFeatureSql(sql`${product.categoryId}`, "tools"),
-          notDeleted(expense),
         ),
       )
       .groupBy(
@@ -1411,12 +1280,8 @@ export async function suggestProjectTools(
                 effectiveExpenseTrade,
                 trades.map((signal) => signal.trade),
               ),
-              actualExpense(),
-              eq(expense.lineKind, "principal"),
-              eq(expense.costType, "tools"),
-              gt(expense.cost, 0n),
+              ...positiveToolPurchasePredicates(),
               categoryFeatureSql(sql`${product.categoryId}`, "tools"),
-              notDeleted(expense),
             ),
           )
           .groupBy(
@@ -1564,21 +1429,16 @@ export async function suggestProjectTools(
   const [unlinked] = await dbc
     .select({
       count: count(),
-      grossCost:
-        sql<number>`(coalesce(sum(${expense.cost}), 0) / 100.0)`.mapWith(
-          Number,
-        ),
+      grossCost: expenseCostSumDollarsSql(),
     })
     .from(expense)
     .where(
       and(
         eq(effectiveExpenseProject, projectId),
         isNull(expense.productId),
-        eq(expense.lineKind, "principal"),
-        actualExpense(),
+        ...principalActualExpensePredicates(),
         eq(expense.costType, "tools"),
         gte(expense.cost, wholeCentToMinor(EXPENSIVE_TOOL_THRESHOLD)),
-        notDeleted(expense),
       ),
     );
 
@@ -1643,12 +1503,10 @@ async function loadSoftwareExpenseRows(
     .where(
       and(
         eq(expense.productId, productId),
-        eq(expense.lineKind, "principal"),
-        actualExpense(),
+        ...principalActualExpensePredicates(),
         isNotNull(expense.cost),
         gte(expense.date, startDate),
         lte(expense.date, endDate),
-        notDeleted(expense),
       ),
     );
 

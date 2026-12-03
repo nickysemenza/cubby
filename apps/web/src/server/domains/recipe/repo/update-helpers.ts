@@ -22,7 +22,7 @@ import type { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
-import { galleryBinding, insertAndReturn } from "~/server/db/helpers/crud";
+import { insertAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import {
@@ -32,7 +32,6 @@ import {
   recipeSection,
   recipeSectionIngredient,
 } from "~/server/db/schema";
-import { syncEntityImages } from "~/server/domains/image/repo/entity-image-sync";
 import type { ExistingRecipeWithSections } from "~/server/domains/recipe/repo/internal-types";
 import {
   type RecipeMetaColumns,
@@ -390,30 +389,6 @@ export async function updateRecipeBasicProperties(
 }
 
 /**
- * Add new images, remove requested images, and apply an explicit display
- * order (first = cover). Order is applied before the append so new images
- * always land after the reordered existing set.
- *
- * Returns the R2 keys of images the removal reaped (see
- * {@link detachImagesFromEntity}). They have no rollback, so the caller drops
- * the objects only after its transaction commits.
- */
-export async function updateRecipeImages(
-  tx: DrizzleTransaction,
-  recipeId: RecipeId,
-  updates: RecipeUpdateInput["data"],
-): Promise<string[]> {
-  const { detachedImageKeys } = await syncEntityImages(
-    tx,
-    "recipe",
-    galleryBinding("recipe"),
-    recipeId,
-    updates,
-  );
-  return detachedImageKeys;
-}
-
-/**
  * Hard-delete the given sections and their ingredients.
  *
  * Section replacement is internal churn, not a user-facing entity deletion, so both
@@ -571,6 +546,11 @@ async function updateExistingSection(
   // this is what persists reorders (and backfills legacy null rows on edit).
   const values: Partial<typeof recipeSection.$inferInsert> = { sortOrder };
   if (sectionUpdate.name !== undefined) values.name = sectionUpdate.name;
+  if (sectionUpdate.instructions) {
+    values.instructions = sectionUpdate.instructions.map((inst) => ({
+      text: inst.instruction,
+    }));
+  }
   await tx
     .update(recipeSection)
     .set(values)
@@ -583,16 +563,6 @@ async function updateExistingSection(
       sectionUpdate.ingredients,
       existingSection.ingredients,
     );
-  }
-
-  if (sectionUpdate.instructions) {
-    const instructionsJson = sectionUpdate.instructions.map((inst) => ({
-      text: inst.instruction,
-    }));
-    await tx
-      .update(recipeSection)
-      .set({ instructions: instructionsJson })
-      .where(eq(recipeSection.id, sectionUpdate.id));
   }
 }
 

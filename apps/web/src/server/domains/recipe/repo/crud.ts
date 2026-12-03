@@ -41,8 +41,10 @@ import {
 } from "~/lib/recipe-graph";
 import { recipeOutSignature } from "~/lib/recipe-signature";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
-import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/db/generated/declared-edges.gen";
+import {
+  DECLARED_EDGE_DELETE_HOOKS,
+  DECLARED_EDGE_DELETE_POLICIES,
+} from "~/server/db/generated/declared-edges.gen";
 import { getDb, unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import {
   associatePendingImages,
@@ -68,6 +70,7 @@ import {
   recipeSectionIngredient,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { syncEntityImages } from "~/server/domains/image/repo/entity-image-sync";
 import { recipeHasImages } from "~/server/domains/image/repo/image";
 import {
   mapRecipeSections,
@@ -124,7 +127,6 @@ import {
   handleSectionUpdates,
   replaceRecipeSections,
   updateRecipeBasicProperties,
-  updateRecipeImages,
 } from "./update-helpers";
 
 const recipeSourceType = z.enum(recipeSourceValues);
@@ -932,7 +934,13 @@ export const updateRecipe = defineMutationWriter({
         updates,
         existingRecipe,
       );
-      detachedImageKeys = await updateRecipeImages(tx, id, updates);
+      ({ detachedImageKeys } = await syncEntityImages(
+        tx,
+        "recipe",
+        galleryBinding("recipe"),
+        id,
+        updates,
+      ));
 
       if (updates.sections) {
         await handleSectionUpdates(tx, id, updates.sections, existingRecipe);

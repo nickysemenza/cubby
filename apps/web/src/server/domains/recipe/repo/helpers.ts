@@ -28,21 +28,29 @@ import { recipeSourceFromDb } from "./source";
 
 type RecipeSelect = typeof recipe.$inferSelect;
 
+const liveRecipeJoinForIngredientSql = (
+  ingredientRef: string,
+  extraRecipePredicate = "",
+): string =>
+  `FROM "RecipeSectionIngredient" rsi ` +
+  `JOIN "RecipeSection" rs ON rs."id" = rsi."recipeSectionId" AND ${liveAliasSqlText("rs")} ` +
+  `JOIN "Recipe" r ON r."id" = rs."recipeId" AND ${liveAliasSqlText("r")}${extraRecipePredicate} ` +
+  `WHERE rsi."ingredientId" = ${ingredientRef} AND ${liveAliasSqlText("rsi")}`;
+
 // Uses cookbookId, not SourceType; ingredientRef must be a trusted SQL expression.
 export const ownRecipeCountForIngredientSql = (ingredientRef: string): string =>
-  `(SELECT count(DISTINCT rs."recipeId") FROM "RecipeSectionIngredient" rsi ` +
-  `JOIN "RecipeSection" rs ON rs."id" = rsi."recipeSectionId" AND ${liveAliasSqlText("rs")} ` +
-  `JOIN "Recipe" r ON r."id" = rs."recipeId" AND ${liveAliasSqlText("r")} AND r."cookbookId" IS NULL ` +
-  `WHERE rsi."ingredientId" = ${ingredientRef} AND ${liveAliasSqlText("rsi")})`;
+  `(SELECT count(DISTINCT rs."recipeId") ${liveRecipeJoinForIngredientSql(
+    ingredientRef,
+    ` AND r."cookbookId" IS NULL`,
+  )})`;
 
 // Keep every join's soft-delete guard; ingredientRef is trusted SQL, never input.
 export const liveRecipeCountForIngredientSql = (
   ingredientRef: string,
 ): string =>
-  `(SELECT count(DISTINCT rs."recipeId") FROM "RecipeSectionIngredient" rsi ` +
-  `JOIN "RecipeSection" rs ON rs."id" = rsi."recipeSectionId" AND ${liveAliasSqlText("rs")} ` +
-  `JOIN "Recipe" r ON r."id" = rs."recipeId" AND ${liveAliasSqlText("r")} ` +
-  `WHERE rsi."ingredientId" = ${ingredientRef} AND ${liveAliasSqlText("rsi")})`;
+  `(SELECT count(DISTINCT rs."recipeId") ${liveRecipeJoinForIngredientSql(
+    ingredientRef,
+  )})`;
 
 // Coalesce to [] so unused ingredients satisfy the API contract.
 export const appearsInRecipesRefsForIngredientSql = (
@@ -50,10 +58,7 @@ export const appearsInRecipesRefsForIngredientSql = (
 ): string =>
   `(SELECT coalesce(jsonb_agg(rec ORDER BY rec->>'name'), '[]'::jsonb) FROM (` +
   `SELECT DISTINCT jsonb_build_object('id', r."shortcode", 'name', r."name") AS rec ` +
-  `FROM "RecipeSectionIngredient" rsi ` +
-  `JOIN "RecipeSection" rs ON rs."id" = rsi."recipeSectionId" AND ${liveAliasSqlText("rs")} ` +
-  `JOIN "Recipe" r ON r."id" = rs."recipeId" AND ${liveAliasSqlText("r")} ` +
-  `WHERE rsi."ingredientId" = ${ingredientRef} AND ${liveAliasSqlText("rsi")}) sub)`;
+  `${liveRecipeJoinForIngredientSql(ingredientRef)}) sub)`;
 
 // Guard both MealRecipe and Meal liveness; recipeRef is trusted SQL, never input.
 export const liveSectionCountForRecipeSql = (recipeRef: string): string =>

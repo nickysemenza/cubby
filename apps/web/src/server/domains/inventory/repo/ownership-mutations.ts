@@ -38,7 +38,7 @@ import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolv
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { enterWriteTransaction } from "~/server/kernel/gate";
 
-import { inventoryAuditRow } from "./helpers";
+import { inventoryAuditRow, inventoryAuditUpdate } from "./helpers";
 import {
   assertIndividualOwner,
   loadEffectiveInventoryOwnership,
@@ -169,13 +169,7 @@ export const applyInventoryOwnershipInTransaction = async (
       inventoryAuditRow(updatedTarget),
       ["amount"],
     );
-    const targetAudit: AuditEntryInput = {
-      entityKind: "inventory",
-      entityId: target.id,
-      action: "update",
-    };
-    if (changes) targetAudit.changes = changes;
-    audit.push(targetAudit);
+    audit.push(inventoryAuditUpdate(target.id, changes));
     resultIds.push(target.id);
   } else if (transferValue === sourceAmount.value) {
     const updated = await updateAndReturn(
@@ -188,13 +182,7 @@ export const applyInventoryOwnershipInTransaction = async (
       "ownershipMode",
       "ownerLedgerPartyId",
     ]);
-    const ownershipAudit: AuditEntryInput = {
-      entityKind: "inventory",
-      entityId: source.id,
-      action: "update",
-    };
-    if (changes) ownershipAudit.changes = changes;
-    audit.push(ownershipAudit);
+    audit.push(inventoryAuditUpdate(source.id, changes));
     resultIds.push(source.id);
   } else {
     const created = await insertWithShortcode(tx, "inventory", {
@@ -239,13 +227,7 @@ export const applyInventoryOwnershipInTransaction = async (
       inventoryAuditRow(updatedSource),
       ["amount"],
     );
-    const sourceAudit: AuditEntryInput = {
-      entityKind: "inventory",
-      entityId: source.id,
-      action: "update",
-    };
-    if (changes) sourceAudit.changes = changes;
-    audit.push(sourceAudit);
+    audit.push(inventoryAuditUpdate(source.id, changes));
     resultIds.unshift(source.id);
   }
   await logAuditEntries(tx, actor, audit);
@@ -269,6 +251,53 @@ export const setInventoryOwnership = async (
     ),
   );
 
+const loadConfirmedInventoryOwner = async (
+  tx: DrizzleTransaction,
+  id: InventoryId,
+  expectedEvidenceFingerprint: string,
+  missingOwnerMessage: string,
+  beforeEvidence?: (row: typeof inventoryEntry.$inferSelect) => Promise<void>,
+) => {
+  const row = await tx.query.inventoryEntry.findFirst({
+    where: {
+      RAW: (table: PgTable) =>
+        relationalSql(
+          table,
+          and(eq(inventoryEntry.id, id), notDeleted(inventoryEntry)),
+        ),
+    },
+  });
+  if (!row) {
+    throw createAppError("INVENTORY_NOT_FOUND", "Inventory entry not found");
+  }
+  await beforeEvidence?.(row);
+  const effective = (await loadEffectiveInventoryOwnership(tx, [row])).get(id);
+  if (
+    !effective ||
+    effective.evidenceFingerprint !== expectedEvidenceFingerprint
+  ) {
+    throw createAppError(
+      "INVENTORY_STALE",
+      "Ownership evidence changed before confirmation. Refresh and review it again.",
+    );
+  }
+  if (!effective.effectiveOwner) {
+    throw createAppError("CONSTRAINT_VIOLATION", missingOwnerMessage);
+  }
+  const ownerId = await resolveOrThrow(
+    tx,
+    "ledgerParty",
+    effective.effectiveOwner.id,
+  );
+  await assertIndividualOwner(tx, ownerId);
+  return {
+    row,
+    effective,
+    ownerId,
+    ownerShortcode: effective.effectiveOwner.id,
+  };
+};
+
 export const confirmInventoryOwnership = async (
   db: Database,
   id: InventoryId,
@@ -277,42 +306,12 @@ export const confirmInventoryOwnership = async (
   actor: ActorContext,
 ): Promise<InventoryId[]> =>
   await withOwnershipConfirmation(db, async (tx) => {
-    const row = await tx.query.inventoryEntry.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(eq(inventoryEntry.id, id), notDeleted(inventoryEntry)),
-          ),
-      },
-    });
-    if (!row) {
-      throw createAppError("INVENTORY_NOT_FOUND", "Inventory entry not found");
-    }
-    const effective = (await loadEffectiveInventoryOwnership(tx, [row])).get(
-      id,
-    );
-    if (
-      !effective ||
-      effective.evidenceFingerprint !== expectedEvidenceFingerprint
-    ) {
-      throw createAppError(
-        "INVENTORY_STALE",
-        "Ownership evidence changed before confirmation. Refresh and review it again.",
-      );
-    }
-    if (!effective.effectiveOwner) {
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "There is no individual owner to confirm.",
-      );
-    }
-    const ownerId = await resolveOrThrow(
+    const { row, effective, ownerId } = await loadConfirmedInventoryOwner(
       tx,
-      "ledgerParty",
-      effective.effectiveOwner.id,
+      id,
+      expectedEvidenceFingerprint,
+      "There is no individual owner to confirm.",
     );
-    await assertIndividualOwner(tx, ownerId);
     const scoped = piPublicationCheck();
     if (actor.agentId?.startsWith("pi:") && !scoped)
       throw createAppError(
@@ -372,66 +371,36 @@ export const confirmInventoryExpenseBeneficiary = async (
   actor: ActorContext,
 ) =>
   await withOwnershipConfirmation(db, async (tx) => {
-    const inventory = await tx.query.inventoryEntry.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(eq(inventoryEntry.id, inventoryId), notDeleted(inventoryEntry)),
-          ),
-      },
-    });
-    if (!inventory) {
-      throw createAppError("INVENTORY_NOT_FOUND", "Inventory entry not found");
-    }
-    const targetExpense = await tx.query.expense.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(eq(expense.id, expenseId), notDeleted(expense)),
-          ),
-      },
-      columns: { productId: true },
-    });
-    if (!targetExpense) {
-      throw createAppError("EXPENSE_NOT_FOUND", "Expense not found");
-    }
-    if (targetExpense.productId !== inventory.productId) {
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "The selected expense must reference the inventory entry's product.",
-      );
-    }
-    const effective = (
-      await loadEffectiveInventoryOwnership(tx, [inventory])
-    ).get(inventoryId);
-    if (
-      !effective ||
-      effective.evidenceFingerprint !== expectedEvidenceFingerprint
-    ) {
-      throw createAppError(
-        "INVENTORY_STALE",
-        "Ownership evidence changed before confirmation. Refresh and review it again.",
-      );
-    }
-    if (!effective.effectiveOwner) {
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "There is no individual inventory owner to record as the beneficiary.",
-      );
-    }
-    const ownerId = await resolveOrThrow(
+    const { ownerShortcode } = await loadConfirmedInventoryOwner(
       tx,
-      "ledgerParty",
-      effective.effectiveOwner.id,
+      inventoryId,
+      expectedEvidenceFingerprint,
+      "There is no individual inventory owner to record as the beneficiary.",
+      async (inventory) => {
+        const targetExpense = await tx.query.expense.findFirst({
+          where: {
+            RAW: (table: PgTable) =>
+              relationalSql(
+                table,
+                and(eq(expense.id, expenseId), notDeleted(expense)),
+              ),
+          },
+          columns: { productId: true },
+        });
+        if (!targetExpense) {
+          throw createAppError("EXPENSE_NOT_FOUND", "Expense not found");
+        }
+        if (targetExpense.productId !== inventory.productId) {
+          throw createAppError(
+            "CONSTRAINT_VIOLATION",
+            "The selected expense must reference the inventory entry's product.",
+          );
+        }
+      },
     );
-    await assertIndividualOwner(tx, ownerId);
 
     const before = await readExpenseById(tx, expenseId);
-    const beneficiaries = [
-      { partyId: effective.effectiveOwner.id, weight: 1 },
-    ] as const;
+    const beneficiaries = [{ partyId: ownerShortcode, weight: 1 }] as const;
     await replaceExpenseAttributionRole(
       tx,
       expenseId,

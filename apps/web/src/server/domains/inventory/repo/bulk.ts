@@ -46,17 +46,12 @@ import { enterRemovalGate } from "~/server/generic/removal/repo/kernel-writes";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 import { readInventoryEntries } from "./crud";
-import { assertLiveTargets, inventoryAuditRow } from "./helpers";
+import {
+  assertLiveTargets,
+  inventoryAuditRow,
+  inventoryAuditUpdate,
+} from "./helpers";
 import { assertIndividualOwner } from "./ownership";
-
-export type ResolvedBulkMovePayload = {
-  sourceLocationId: LocationId;
-  targetLocationId: LocationId;
-  items: Array<{
-    inventoryEntryId: InventoryId;
-    quantity: Amount;
-  }>;
-};
 
 export type ResolvedReconcileSessionPayload = {
   locationId: LocationId;
@@ -268,16 +263,10 @@ const applyAddedInventoryItem = async (
       inventoryAuditRow(updated),
       ["amount"],
     );
-    const audit: AuditEntryInput = {
-      entityKind: "inventory",
-      entityId: existing.id,
-      action: "update",
-    };
-    if (changes) audit.changes = changes;
     return {
       id: updated.id,
       action: "merge",
-      audit,
+      audit: inventoryAuditUpdate(existing.id, changes),
     };
   }
 
@@ -649,10 +638,9 @@ const persistInventoryMovePlan = async (
  *
  * The general form of a move: each item names an entry and where it should end
  * up, so one call can fan a shelf out across a dozen drawers, consolidate a
- * dozen drawers onto a shelf, or both at once. `bulkMoveInventoryEntries` below
- * is the one-source/one-target special case, kept for the callers that mean it.
+ * dozen drawers onto a shelf, or both at once.
  *
- * Four outcomes per item, unchanged from the single-source version:
+ * Four outcomes per item:
  *   - full move, nothing at the destination → the row's `locationId` moves;
  *   - full move onto an existing row       → quantities sum, source row is
  *     HARD-deleted (a soft delete would leave a zero-quantity ghost that
@@ -756,37 +744,6 @@ export const moveInventoryEntries = async (
   );
 
   return readInventoryEntries(db, processedItems);
-};
-
-/**
- * Move inventory entries from one location to another.
- *
- * The one-source/one-target special case of {@link moveInventoryEntries}, kept
- * because the shelf-emptying dialog genuinely means "everything selected goes
- * from here to there" and the shared source is worth validating up front.
- */
-export const bulkMoveInventoryEntries = async (
-  db: Database,
-  payload: ResolvedBulkMovePayload,
-  actor: ActorContext,
-) => {
-  if (payload.sourceLocationId === payload.targetLocationId) {
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "Source and target locations must be different",
-    );
-  }
-  return await moveInventoryEntries(
-    db,
-    {
-      items: payload.items.map((item) => ({
-        inventoryEntryId: item.inventoryEntryId,
-        targetLocationId: payload.targetLocationId,
-        quantity: item.quantity,
-      })),
-    },
-    actor,
-  );
 };
 
 /**
@@ -948,6 +905,22 @@ export const reconcileLocationSession = async (
       const removedRows: (typeof inventoryEntry.$inferSelect)[] = [];
       let recomputeNeeded = false;
 
+      const rememberTargetRow = (
+        targetKey: string,
+        row: typeof inventoryEntry.$inferSelect,
+      ) => {
+        targetRowsByLocationProduct.set(targetKey, {
+          id: row.id,
+          productId: row.productId,
+          locationId: row.locationId,
+          placement: row.placement,
+          ownershipMode: row.ownershipMode,
+          ownerLedgerPartyId: row.ownerLedgerPartyId,
+          amountValue: row.amountValue,
+          amountUnit: row.amountUnit,
+        });
+      };
+
       for (const r of resolutions) {
         const before = existingById.get(r.inventoryEntryId);
         if (!before) continue;
@@ -961,11 +934,7 @@ export const reconcileLocationSession = async (
               .set({ verifiedAt: now })
               .where(eq(inventoryEntry.id, before.id));
             resultIds.push(before.id);
-            auditEntries.push({
-              entityKind: "inventory",
-              entityId: before.id,
-              action: "update",
-            });
+            auditEntries.push(inventoryAuditUpdate(before.id));
           })
           .with({ kind: "adjust" }, async ({ amount: adjusted }) => {
             const updated = await updateAndReturn(
@@ -981,13 +950,7 @@ export const reconcileLocationSession = async (
               inventoryAuditRow(updated),
               ["amount"],
             );
-            const auditEntry: AuditEntryInput = {
-              entityKind: "inventory",
-              entityId: before.id,
-              action: "update",
-            };
-            if (changes) auditEntry.changes = changes;
-            auditEntries.push(auditEntry);
+            auditEntries.push(inventoryAuditUpdate(before.id, changes));
           })
           .with({ kind: "remove" }, async () => {
             const removed = await tx
@@ -1032,13 +995,7 @@ export const reconcileLocationSession = async (
                 inventoryAuditRow(updatedTarget),
                 ["amount"],
               );
-              const auditEntry: AuditEntryInput = {
-                entityKind: "inventory",
-                entityId: target.id,
-                action: "update",
-              };
-              if (targetChanges) auditEntry.changes = targetChanges;
-              auditEntries.push(auditEntry);
+              auditEntries.push(inventoryAuditUpdate(target.id, targetChanges));
               removedRows.push(
                 ...(await tx
                   .delete(inventoryEntry)
@@ -1047,16 +1004,7 @@ export const reconcileLocationSession = async (
               );
               removedIds.push(before.id);
               resultIds.push(updatedTarget.id);
-              targetRowsByLocationProduct.set(targetKey, {
-                id: updatedTarget.id,
-                productId: updatedTarget.productId,
-                locationId: updatedTarget.locationId,
-                placement: updatedTarget.placement,
-                ownershipMode: updatedTarget.ownershipMode,
-                ownerLedgerPartyId: updatedTarget.ownerLedgerPartyId,
-                amountValue: updatedTarget.amountValue,
-                amountUnit: updatedTarget.amountUnit,
-              });
+              rememberTargetRow(targetKey, updatedTarget);
             } else {
               const updated = await updateAndReturn(
                 tx,
@@ -1065,24 +1013,9 @@ export const reconcileLocationSession = async (
                 eq(inventoryEntry.id, before.id),
               );
               const changes = computeChanges(before, updated, ["locationId"]);
-              const auditEntry: AuditEntryInput = {
-                entityKind: "inventory",
-                entityId: before.id,
-                action: "update",
-              };
-              if (changes) auditEntry.changes = changes;
-              auditEntries.push(auditEntry);
+              auditEntries.push(inventoryAuditUpdate(before.id, changes));
               resultIds.push(updated.id);
-              targetRowsByLocationProduct.set(targetKey, {
-                id: updated.id,
-                productId: updated.productId,
-                locationId: updated.locationId,
-                placement: updated.placement,
-                ownershipMode: updated.ownershipMode,
-                ownerLedgerPartyId: updated.ownerLedgerPartyId,
-                amountValue: updated.amountValue,
-                amountUnit: updated.amountUnit,
-              });
+              rememberTargetRow(targetKey, updated);
             }
             recomputeNeeded = true;
           })

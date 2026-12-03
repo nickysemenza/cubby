@@ -7,7 +7,6 @@ import {
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
 import {
-  bulkMovePayload,
   inventoryBulkAddPayload,
   inventoryBulkDiscardPayload,
   inventoryFindDuplicatesInput,
@@ -19,7 +18,6 @@ import {
   type InventoryReceiveExpenseInput,
 } from "@cubby/schemas/inventory";
 import {
-  confirmInventoryOwnershipInput,
   type InventoryOwnershipSelection,
   setInventoryOwnershipInput,
 } from "@cubby/schemas/inventory-ownership";
@@ -35,7 +33,6 @@ import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { recomputeRecipesForPriceAffectedProducts } from "~/server/domains/expense/repo/price-affected-recipes";
 import {
   addInventoryEntries,
-  bulkMoveInventoryEntries,
   getInventoryLocationSnapshotToken,
   moveInventoryEntries,
   reconcileLocationSession,
@@ -120,19 +117,23 @@ const inventoryCodesForIds = async (
   );
 };
 
+const entityNotFoundMeta = {
+  inventory: { code: "INVENTORY_NOT_FOUND", label: "Inventory entry" },
+  location: { code: "LOCATION_NOT_FOUND", label: "Location" },
+  product: { code: "PRODUCT_NOT_FOUND", label: "Product" },
+} as const;
+
 async function resolveEntityIds<
   T extends string,
-  E extends "inventory" | "location",
+  E extends keyof typeof entityNotFoundMeta,
 >(db: Database, shortcodes: T[], entity: E): Promise<Map<T, EntityId<E>>> {
   const resolved = await resolveLiveShortcodes(db, shortcodes, entity);
   const missing = uniq(
     shortcodes.filter((shortcode) => !resolved.has(shortcode)),
   );
   if (missing.length > 0) {
-    throw createAppError(
-      entity === "inventory" ? "INVENTORY_NOT_FOUND" : "LOCATION_NOT_FOUND",
-      `${entity === "inventory" ? "Inventory entry" : "Location"}(s) not found: ${missing.join(", ")}`,
-    );
+    const { code, label } = entityNotFoundMeta[entity];
+    throw createAppError(code, `${label}(s) not found: ${missing.join(", ")}`);
   }
   const ids = new Map<T, EntityId<E>>();
   for (const shortcode of shortcodes) {
@@ -148,30 +149,18 @@ async function resolveEntityIds<
  */
 export const bulkAddInventoryWorkflow = inventoryMutation(
   async (db: Database, input: z.output<typeof inventoryBulkAddPayload>) => {
-    const productShortcodes = uniq(input.items.map((item) => item.productId));
-    const resolvedProducts = await resolveLiveShortcodes(
-      db,
-      productShortcodes,
-      "product",
-    );
-    const missing = productShortcodes.filter(
-      (shortcode) => !resolvedProducts.has(shortcode),
-    );
-    if (missing.length > 0) {
-      throw createAppError(
-        "PRODUCT_NOT_FOUND",
-        `Product(s) not found: ${missing.join(", ")}`,
-      );
-    }
-    const resolvedLocations = await resolveEntityIds(
-      db,
-      [input.locationId],
-      "location",
-    );
-
-    const resolvedOwnership = await Promise.all(
-      input.items.map((item) => resolveOwnership(db, item.ownership)),
-    );
+    const [resolvedProducts, resolvedLocations, resolvedOwnership] =
+      await Promise.all([
+        resolveEntityIds(
+          db,
+          input.items.map((item) => item.productId),
+          "product",
+        ),
+        resolveEntityIds(db, [input.locationId], "location"),
+        Promise.all(
+          input.items.map((item) => resolveOwnership(db, item.ownership)),
+        ),
+      ]);
     return { resolvedProducts, resolvedLocations, resolvedOwnership };
   },
   async (
@@ -270,54 +259,6 @@ export async function bulkDiscardInventoryWorkflow(
     sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
   };
 }
-
-export const bulkMoveInventoryWorkflow = inventoryMutation(
-  async (db: Database, input: z.output<typeof bulkMovePayload>) => {
-    const [resolvedLocations, resolvedInventories] = await Promise.all([
-      resolveEntityIds(
-        db,
-        [input.sourceLocationId, input.targetLocationId],
-        "location",
-      ),
-      resolveEntityIds(
-        db,
-        input.items.map((item) => item.inventoryEntryId),
-        "inventory",
-      ),
-    ]);
-
-    return { resolvedLocations, resolvedInventories };
-  },
-  async (
-    db,
-    actorContext,
-    input,
-    { resolvedLocations, resolvedInventories },
-  ) => {
-    const items = await bulkMoveInventoryEntries(
-      db,
-      {
-        sourceLocationId: parseEntityId(
-          "location",
-          resolvedLocations.get(input.sourceLocationId)!,
-        ),
-        targetLocationId: parseEntityId(
-          "location",
-          resolvedLocations.get(input.targetLocationId)!,
-        ),
-        items: input.items.map((item) => ({
-          ...item,
-          inventoryEntryId: parseEntityId(
-            "inventory",
-            resolvedInventories.get(item.inventoryEntryId)!,
-          ),
-        })),
-      },
-      actorContext,
-    );
-    return { items };
-  },
-);
 
 export const moveInventoryEntriesWorkflow = inventoryMutation(
   async (db: Database, input: z.output<typeof moveInventoryEntriesPayload>) => {
@@ -489,41 +430,41 @@ async function getInventoryLocationSnapshot(
   return { items, snapshotToken };
 }
 
-async function setOwnership(
+async function runOwnershipMutation(
   context: InventoryMutationContext,
-  input: z.output<typeof setInventoryOwnershipInput>,
+  inventoryEntryId: z.output<
+    typeof setInventoryOwnershipInput
+  >["inventoryEntryId"],
+  mutate: (
+    db: Database,
+    id: EntityId<"inventory">,
+  ) => Promise<EntityId<"inventory">[]>,
 ) {
   return withTransactionDatabase(context.db, async (db) => {
-    const id = await inventoryShortcodes.one(db, input.inventoryEntryId);
-    const ids = await setInventoryOwnership(
-      db,
-      id,
-      input.ownership,
-      input.quantity,
-      context.actorContext,
-    );
+    const id = await inventoryShortcodes.one(db, inventoryEntryId);
+    const ids = await mutate(db, id);
     await recordChange(db, { kind: "source", categories: ["inventory"] });
     return { entries: await inventoryCodesForIds(db, ids) };
   });
 }
 
-async function confirmOwnership(
-  context: InventoryMutationContext,
-  input: z.output<typeof confirmInventoryOwnershipInput>,
-) {
-  return withTransactionDatabase(context.db, async (db) => {
-    const id = await inventoryShortcodes.one(db, input.inventoryEntryId);
-    const ids = await confirmInventoryOwnership(
-      db,
-      id,
-      input.evidenceFingerprint,
-      input.quantity,
-      context.actorContext,
-    );
-    await recordChange(db, { kind: "source", categories: ["inventory"] });
-    return { entries: await inventoryCodesForIds(db, ids) };
-  });
-}
+const readPublicInventoryItems = async <
+  Row extends Parameters<
+    typeof readPublicEntityRows<"inventory", "detail">
+  >[0]["rows"][number],
+  Result extends { items: Row[] },
+>(
+  db: Database,
+  result: Result,
+) => ({
+  ...result,
+  items: await readPublicEntityRows({
+    db,
+    entity: "inventory",
+    projection: "detail",
+    rows: result.items,
+  }),
+});
 
 export async function receiveExpenseInventoryWorkflow(
   db: Database,
@@ -566,70 +507,29 @@ export const inventoryHandlers = implementOperationDomain(inventoryContract, {
     });
     return { ...result, stock };
   },
-  bulkAdd: async (context, input) => {
-    const result = await bulkAddInventoryWorkflow(
+  bulkAdd: async (context, input) =>
+    readPublicInventoryItems(
       context.db,
-      context.actorContext,
-      input,
-    );
-    return {
-      ...result,
-      items: await readPublicEntityRows({
-        db: context.db,
-        entity: "inventory",
-        projection: "detail",
-        rows: result.items,
-      }),
-    };
-  },
+      await bulkAddInventoryWorkflow(context.db, context.actorContext, input),
+    ),
   bulkDiscard: (context, input) => bulkDiscardInventoryWorkflow(context, input),
-  bulkMove: async (context, input) => {
-    const result = await bulkMoveInventoryWorkflow(
+  moveEntries: async (context, input) =>
+    readPublicInventoryItems(
       context.db,
-      context.actorContext,
-      input,
-    );
-    return {
-      ...result,
-      items: await readPublicEntityRows({
-        db: context.db,
-        entity: "inventory",
-        projection: "detail",
-        rows: result.items,
-      }),
-    };
-  },
-  moveEntries: async (context, input) => {
-    const result = await moveInventoryEntriesWorkflow(
+      await moveInventoryEntriesWorkflow(
+        context.db,
+        context.actorContext,
+        input,
+      ),
+    ),
+  reconcileSession: async (context, input) =>
+    readPublicInventoryItems(
       context.db,
-      context.actorContext,
-      input,
-    );
-    return {
-      ...result,
-      items: await readPublicEntityRows({
-        db: context.db,
-        entity: "inventory",
-        projection: "detail",
-        rows: result.items,
-      }),
-    };
-  },
-  reconcileSession: async (context, input) => {
-    const result = await reconcileSessionWorkflow(
-      { db: context.db, actorContext: context.actorContext },
-      input,
-    );
-    return {
-      ...result,
-      items: await readPublicEntityRows({
-        db: context.db,
-        entity: "inventory",
-        projection: "detail",
-        rows: result.items,
-      }),
-    };
-  },
+      await reconcileSessionWorkflow(
+        { db: context.db, actorContext: context.actorContext },
+        input,
+      ),
+    ),
   scanAtLocation: async (context, input) => {
     const result = await scanAtLocationService(
       context.db,
@@ -660,18 +560,29 @@ export const inventoryHandlers = implementOperationDomain(inventoryContract, {
     resolveScanStraysService(context.db, input, context.actorContext),
   findDuplicates: (context, input) =>
     findInventoryDuplicates(context.db, input),
-  locationSnapshot: async (context, input) => {
-    const result = await getInventoryLocationSnapshot(context.db, input);
-    return {
-      ...result,
-      items: await readPublicEntityRows({
-        db: context.db,
-        entity: "inventory",
-        projection: "detail",
-        rows: result.items,
-      }),
-    };
-  },
-  setOwnership: (context, input) => setOwnership(context, input),
-  confirmOwnership: (context, input) => confirmOwnership(context, input),
+  locationSnapshot: async (context, input) =>
+    readPublicInventoryItems(
+      context.db,
+      await getInventoryLocationSnapshot(context.db, input),
+    ),
+  setOwnership: (context, input) =>
+    runOwnershipMutation(context, input.inventoryEntryId, (db, id) =>
+      setInventoryOwnership(
+        db,
+        id,
+        input.ownership,
+        input.quantity,
+        context.actorContext,
+      ),
+    ),
+  confirmOwnership: (context, input) =>
+    runOwnershipMutation(context, input.inventoryEntryId, (db, id) =>
+      confirmInventoryOwnership(
+        db,
+        id,
+        input.evidenceFingerprint,
+        input.quantity,
+        context.actorContext,
+      ),
+    ),
 });

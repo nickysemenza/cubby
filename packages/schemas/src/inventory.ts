@@ -323,25 +323,10 @@ export const inventoryBulkDiscardOut = z.object({
   sideEffects: mutationSideEffectsSchema,
 });
 
-const bulkMoveItem = z.object({
-  inventoryEntryId: inventoryShortcode,
-  quantity: positiveAmount, // How much to move (can be less than total for partial moves)
-});
-
-export const bulkMovePayload = z.object({
-  sourceLocationId: locationShortcode,
-  targetLocationId: locationShortcode,
-  items: z.array(bulkMoveItem).min(1),
-});
-
-// Move entries to per-item destinations. The general shape: reorganizing is
-// inherently many-source→many-target (one shelf fanning out across a dozen
-// drawers), which `bulkMovePayload` above cannot express — it pins ONE source
-// and ONE target for the whole call, so the UI had to group a selection by
-// source location and fire a separate request per group.
-//
-// The source is not asked for because it is not information the caller has to
-// supply: an entry already knows the location it sits in.
+// Move entries to per-item destinations. Reorganizing is inherently
+// many-source→many-target (one shelf fanning out across a dozen drawers).
+// The source is not asked for because an entry already knows the location
+// it sits in.
 const moveInventoryItem = z.object({
   inventoryEntryId: inventoryShortcode,
   targetLocationId: locationShortcode,

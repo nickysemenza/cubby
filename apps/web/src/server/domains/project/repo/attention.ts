@@ -264,7 +264,7 @@ export async function computeAttentionItems(
   // 1. overdue_task — one item per open top-level task past its effective
   // due date (`dueEndDate ?? dueDate`), matching needs-attention.tsx's
   // per-task granularity (not aggregated per project).
-  const appendOverdueTasks = () => {
+  if (wants("overdue_task")) {
     for (const row of overdueTaskRows) {
       const effectiveDue = effectiveTaskDueDate({
         due: { start: row.dueDate, end: row.dueEndDate },
@@ -287,14 +287,13 @@ export async function computeAttentionItems(
         }),
       );
     }
-  };
-  if (wants("overdue_task")) appendOverdueTasks();
+  }
 
   // Activity uses the same own live Task end dates and Expense dates as the
   // rollup's content bounds. Keep descendant activity and manual overrides out:
   // a scheduled child or an override must not refresh a quiet parent.
   // Undated tasks contribute no date; refunds and future dated work do.
-  const appendStalledProjects = () => {
+  if (wants("stalled_project")) {
     for (const row of inProgressProjectRows) {
       if (!ownContentDates.has(row.id)) continue;
       const candidates = [
@@ -322,19 +321,11 @@ export async function computeAttentionItems(
         }),
       );
     }
-  };
-  if (wants("stalled_project")) appendStalledProjects();
+  }
 
-  // 3. missing_budget — subtree actual+committed spend > 0, subtree
-  // costEstimate still null. Reuses the same batched rollup/aggregation the
-  // project reads use — never re-derived here.
-  //
-  // Restricted to LIVE projects. A `done` project's budget estimate is a
-  // forecast for work that already happened, so asking for one is busywork that
-  // can never be "wrong" — and it dominated the count (29 of 32 flagged rows
-  // were finished projects like a completed wedding and a replaced furnace).
-  // Rule 2 above already scopes itself this way; this rule simply didn't.
-  const appendMissingBudgets = () => {
+  // 3. missing_budget — live projects with subtree actual+committed spend > 0
+  // and null subtree costEstimate. Reads the same batched rollup as project reads.
+  if (wants("missing_budget")) {
     for (const row of allProjectRows) {
       if (!projectInScope(row.id) || !isLiveProjectStatus(row.status)) continue;
       const subtree = subtreeRollups.get(row.id);
@@ -358,14 +349,11 @@ export async function computeAttentionItems(
         }),
       );
     }
-  };
-  if (wants("missing_budget")) appendMissingBudgets();
+  }
 
   // 3b. spend_below_estimate — a `done` project with its own estimate, no
   // estimated ancestor (an ancestor's estimate already covers this subtree),
-  // and subtree actual spend under the threshold. Reads the same subtree
-  // rollup as the budget strip. It cannot tell whether spend landed elsewhere
-  // or the estimate was wrong, so it names both.
+  // and subtree actual spend under the threshold.
   const appendSpendBelowEstimate = () => {
     const hasEstimatedAncestor = (parentId: ProjectId | null): boolean => {
       const seen = new Set<ProjectId>();
@@ -410,7 +398,7 @@ export async function computeAttentionItems(
   if (wants("spend_below_estimate")) appendSpendBelowEstimate();
 
   // 4. past_due_planned_expense
-  const appendPastDueExpenses = () => {
+  if (wants("past_due_planned_expense")) {
     for (const row of pastDueExpenseRows) {
       if (row.date === null) {
         throw new Error("Past-due expense query returned a null date");
@@ -434,8 +422,7 @@ export async function computeAttentionItems(
         }),
       );
     }
-  };
-  if (wants("past_due_planned_expense")) appendPastDueExpenses();
+  }
 
   // 5. unclassified_expense — trade left at the catch-all "other" AND no
   // cost logged (costType itself stays a clean 3-value enum — no
@@ -491,14 +478,37 @@ export async function computeAttentionItems(
 
   // 7. date_window_drift — a manual startDate/endDate override that now hides
   // real derived work (own tasks/expenses, folded up through live
-  // sub-projects). Checked independently per side against `row`'s raw
-  // override columns (not `dates.effectiveStart/End`, which the override
-  // itself determines) vs. the corresponding `derivedStart`/`derivedEnd`. A
-  // WIDER override (e.g. a deliberate forward end date with nothing dated
-  // out there yet) is intent, not drift, so only a too-narrow override
-  // fires — and an override that exactly equals the derived bound doesn't
-  // either.
+  // sub-projects). Checked independently per side; only a too-narrow override
+  // fires.
   const appendDateWindowDrift = () => {
+    const pushDateDrift = (
+      row: (typeof allProjectRows)[number],
+      side: "start" | "end",
+      override: string,
+      derived: string,
+    ) => {
+      items.push(
+        attentionItem({
+          type: "date_window_drift",
+          severity: "info",
+          name: row.name,
+          entityKind: "project",
+          entityId: row.shortcode,
+          date: derived,
+          amount: null,
+          discriminator: side,
+          facts: {
+            side,
+            override,
+            derived,
+            daysHidden:
+              side === "start"
+                ? plainDateDaysBetween(derived, override)
+                : plainDateDaysBetween(override, derived),
+          },
+        }),
+      );
+    };
     for (const row of allProjectRows) {
       if (!projectInScope(row.id)) continue;
       const window = dateWindows.get(row.id);
@@ -508,51 +518,14 @@ export async function computeAttentionItems(
         window.derivedStart != null &&
         row.startDate > window.derivedStart
       ) {
-        items.push(
-          attentionItem({
-            type: "date_window_drift",
-            severity: "info",
-            name: row.name,
-            entityKind: "project",
-            entityId: row.shortcode,
-            date: window.derivedStart,
-            amount: null,
-            discriminator: "start",
-            facts: {
-              side: "start",
-              override: row.startDate,
-              derived: window.derivedStart,
-              daysHidden: plainDateDaysBetween(
-                window.derivedStart,
-                row.startDate,
-              ),
-            },
-          }),
-        );
+        pushDateDrift(row, "start", row.startDate, window.derivedStart);
       }
       if (
         row.endDate != null &&
         window.derivedEnd != null &&
         row.endDate < window.derivedEnd
       ) {
-        items.push(
-          attentionItem({
-            type: "date_window_drift",
-            severity: "info",
-            name: row.name,
-            entityKind: "project",
-            entityId: row.shortcode,
-            date: window.derivedEnd,
-            amount: null,
-            discriminator: "end",
-            facts: {
-              side: "end",
-              override: row.endDate,
-              derived: window.derivedEnd,
-              daysHidden: plainDateDaysBetween(row.endDate, window.derivedEnd),
-            },
-          }),
-        );
+        pushDateDrift(row, "end", row.endDate, window.derivedEnd);
       }
     }
   };

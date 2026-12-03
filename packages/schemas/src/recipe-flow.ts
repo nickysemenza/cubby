@@ -231,7 +231,7 @@ const recipeFlowStateFields = {
   currentFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
 };
 
-export const recipeFlowStateSchema = z.discriminatedUnion("status", [
+const recipeFlowStateSchema = z.discriminatedUnion("status", [
   z.object({
     status: z.literal("missing"),
     ...recipeFlowStateFields,
@@ -248,10 +248,6 @@ export const recipeFlowStateSchema = z.discriminatedUnion("status", [
   }),
 ]);
 export type RecipeFlowState = z.infer<typeof recipeFlowStateSchema>;
-
-export const recipeFlowGetInputSchema = z.object({
-  id: recipeShortcode,
-});
 
 export const recipeFlowGenerateInputSchema = z.object({
   id: recipeShortcode,

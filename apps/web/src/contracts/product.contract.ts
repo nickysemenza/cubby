@@ -141,11 +141,6 @@ export const productContract = defineContract(
         ],
       },
     }),
-    setProjectUses: mutation({
-      note: "entity.link and entity.unlink on project resources",
-      ...productWorkflowSchemas.setProjectUses,
-      invalidates: ["projectResource"],
-    }),
     discard: mutation({
       exposure: "capability",
       description:

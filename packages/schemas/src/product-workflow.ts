@@ -43,12 +43,7 @@ import {
   productComponentsInput,
   productComponentsOut,
 } from "./product-components";
-import {
-  productProjectUsesInput,
-  productProjectUsesOut,
-  productProjectUsesSetInput,
-  productProjectUsesSetOut,
-} from "./project";
+import { productProjectUsesInput, productProjectUsesOut } from "./project";
 
 export const productSearchInput = z.object({
   filters: productFiltersSchema,
@@ -127,10 +122,6 @@ export const productWorkflowSchemas = {
     output: kitComponentRowsOut,
   },
   kitMembership: { input: kitMembershipsInput, output: kitMembershipsOut },
-  setProjectUses: {
-    input: productProjectUsesSetInput,
-    output: productProjectUsesSetOut,
-  },
   discard: { input: productDiscardInput, output: productDiscardOut },
   addToInventoryPreview: {
     input: productAddToInventoryPreviewInput,

@@ -65,32 +65,34 @@ const projectExpenseStats = async (
     `)
     .then((result) => result.rows);
 
-const projectTaskRollupRows = (db: Database) =>
-  getDb(db)
+const projectTaskStatsRows = (db: Database, projectIds?: ProjectId[]) => {
+  const projectId = effectiveFieldSql<ProjectId | null>(
+    "task",
+    "projectId",
+    "Task",
+  );
+  return getDb(db)
     .select({
-      projectId: effectiveFieldSql<ProjectId | null>(
-        "task",
-        "projectId",
-        "Task",
-      ),
+      projectId,
       taskCount: count(),
       doneTaskCount: sql<number>`count(*) filter (where ${task.status} = ${"done"})::int`,
+      contentStart: sql<string | null>`min(${task.dueDate})`,
+      contentEnd: sql<string | null>`max(${effectiveTaskDueDateSql()})`,
     })
     .from(task)
     .where(
       and(
-        isNotNull(
-          effectiveFieldSql<ProjectId | null>("task", "projectId", "Task"),
-        ),
+        projectIds ? inArray(projectId, projectIds) : isNotNull(projectId),
         notDeleted(task),
       ),
     )
-    .groupBy(effectiveFieldSql<ProjectId | null>("task", "projectId", "Task"));
+    .groupBy(projectId);
+};
 
 const mergeProjectOwnRollups = (
   projectIds: ProjectId[],
   expenseRows: ProjectExpenseStatsRow[],
-  taskRows: Awaited<ReturnType<typeof projectTaskRollupRows>>,
+  taskRows: Awaited<ReturnType<typeof projectTaskStatsRows>>,
 ): Map<ProjectId, ProjectOwnRollup> => {
   const out = new Map<ProjectId, ProjectOwnRollup>();
   for (const id of projectIds) out.set(id, { ...EMPTY_PROJECT_OWN_ROLLUP });
@@ -119,26 +121,12 @@ const mergeProjectOwnRollups = (
   return out;
 };
 
-const projectTaskDateRows = (db: Database, projectIds?: ProjectId[]) => {
-  const projectId = effectiveFieldSql<ProjectId | null>("task", "projectId");
-  return getDb(db)
-    .select({
-      projectId,
-      contentStart: sql<string | null>`min(${task.dueDate})`,
-      contentEnd: sql<string | null>`max(${effectiveTaskDueDateSql()})`,
-    })
-    .from(task)
-    .where(
-      and(
-        projectIds ? inArray(projectId, projectIds) : isNotNull(projectId),
-        notDeleted(task),
-      ),
-    )
-    .groupBy(projectId);
-};
-
 const mergeProjectContentDates = (
-  taskRows: Awaited<ReturnType<typeof projectTaskDateRows>>,
+  taskRows: Array<{
+    projectId: ProjectId | null;
+    contentStart: string | null;
+    contentEnd: string | null;
+  }>,
   expenseRows: Array<{
     projectId: ProjectId | null;
     contentStart: string | null;
@@ -165,10 +153,9 @@ export async function projectRollupsAndContentDates(db: Database): Promise<{
   ownRollups: Map<ProjectId, ProjectOwnRollup>;
   contentDates: Map<ProjectId, ProjectContentDates>;
 }> {
-  const [expenseRows, taskRows, taskDateRows] = await Promise.all([
+  const [expenseRows, taskRows] = await Promise.all([
     projectExpenseStats(db),
-    projectTaskRollupRows(db),
-    projectTaskDateRows(db),
+    projectTaskStatsRows(db),
   ]);
   return {
     ownRollups: mergeProjectOwnRollups(
@@ -180,7 +167,7 @@ export async function projectRollupsAndContentDates(db: Database): Promise<{
       expenseRows,
       taskRows,
     ),
-    contentDates: mergeProjectContentDates(taskDateRows, expenseRows),
+    contentDates: mergeProjectContentDates(taskRows, expenseRows),
   };
 }
 
@@ -214,7 +201,7 @@ export async function projectContentDates(
     projectIds ? inArray(column, projectIds) : isNotNull(column);
 
   const [taskRows, expenseRows] = await Promise.all([
-    projectTaskDateRows(db, projectIds),
+    projectTaskStatsRows(db, projectIds),
     getDb(db)
       .execute<{
         projectId: ProjectId;
@@ -251,7 +238,7 @@ export async function projectContentDatesExcluding(
   const excluded = uniq(excludeExpenseIds);
   if (excluded.length === 0) return new Map();
   const [taskRows, expenseRows] = await Promise.all([
-    projectTaskDateRows(db),
+    projectTaskStatsRows(db),
     getDb(db)
       .execute<{
         excludedId: ExpenseId;

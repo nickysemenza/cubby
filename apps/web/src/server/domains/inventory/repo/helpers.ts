@@ -1,4 +1,8 @@
-import type { LocationId, ProductId } from "@cubby/schemas/identifiers";
+import type {
+  InventoryId,
+  LocationId,
+  ProductId,
+} from "@cubby/schemas/identifiers";
 import { and, eq } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 
@@ -12,6 +16,7 @@ import {
 } from "~/server/db/helpers/transform";
 import { inventoryEntry, location, product } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
+import type { AuditEntryInput } from "~/server/generic/audit-log/repo/audit-log";
 
 /**
  * `InventoryEntry.amount` as a `{ value, unit }` object in a `select`, for the
@@ -34,6 +39,16 @@ export const inventoryAuditRow = <
 >(
   row: T,
 ) => ({ ...row, amount: amountFromColumns(row) });
+
+export const inventoryAuditUpdate = (
+  entityId: InventoryId,
+  changes?: AuditEntryInput["changes"],
+): AuditEntryInput => ({
+  entityKind: "inventory",
+  entityId,
+  action: "update",
+  ...(changes ? { changes } : {}),
+});
 
 /**
  * Reject inventory writes whose target product/location is soft-deleted. Without
