@@ -255,6 +255,10 @@ export const mailboxDiscoveryProgress = z.object({
   admissionClass: z.enum(["automatic", "recovery"]).optional(),
   /** FIFO demand exists only with the admission-wait failure code and live Run Pass. */
   admissionRequestedAt: z.iso.datetime().optional(),
+  /** A frozen discovery checkpoint yields its slot while its database connection recovers. */
+  databaseRetry: z
+    .object({ failures: z.number().int().positive(), until: z.iso.datetime() })
+    .optional(),
   /** Lost-vacancy recovery; does not alter admission priority or frozen work. */
   admissionRecovery: z
     .object({

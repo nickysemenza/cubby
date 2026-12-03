@@ -55,16 +55,14 @@ import {
 } from "~/server/kernel/api";
 import { classifyWorkFailure, type WorkFailure } from "~/server/kernel/failure";
 import { PASS_TRANSIENT_FAILURES_PER_ATTEMPT } from "~/server/kernel/pass-timing";
-import {
-  WorkDeferredError,
-  WorkSupersededError,
-} from "~/server/kernel/work-errors";
+import { WorkSupersededError } from "~/server/kernel/work-errors";
 
 import { runCoordinatorPage } from "./coordinator-page";
 import { withWorkflowExecution } from "./execution";
 import {
   announceMailDiscoveryVacancy,
   mailDiscoveryBackpressure,
+  MailDiscoveryBackpressureError,
   yieldClaimedMailDiscovery,
   releaseRoutineMailDiscovery,
   resumeClaimedWorkflowRun,
@@ -183,10 +181,10 @@ async function advance(
   cursor: RunPassCursor,
 ): Promise<PassResult> {
   const runId = runEntityId.parse(cursor.runId);
-  const params = { runId, attempt: cursor.generation };
   const before = await readRun(db, runId);
   if (!before || before.purpose !== cursor.purpose)
     return { cursor, done: true };
+  const params = { runId, attempt: cursor.generation, purpose: before.purpose };
   // A mail discovery Run denied admission waits on its mailbox, a plain
   // deadline: the Run's own reason names the queue, never provider capacity.
   const admissionWait = (at: Date | null): PassResult | null =>
@@ -437,27 +435,32 @@ export const runExecutePass = definePass({
           work,
         );
       const result = await withExecution(() =>
-        advance(db, claim, cursor).catch(async (error: unknown) => {
-          const deferred =
-            cursor.purpose === "mail_discovery"
-              ? mailDiscoveryBackpressure(error)
-              : undefined;
-          if (!(deferred instanceof WorkDeferredError)) throw error;
-          await releaseRoutineMailDiscovery(db, {
-            runId,
-            attempt: cursor.generation,
-          }).catch(() => {
-            // SILENT: the Run keeps its slot and retries at the deadline;
-            // the release's own lock wait is the same backpressure.
-          });
-          const wait: PassResult = {
-            cursor,
-            done: false,
-            availableAt: deferred.until,
-            waitCause: "provider_capacity",
-          };
-          return wait;
-        }),
+        advance(db, claim, cursor).catch(
+          async (error: unknown): Promise<PassResult> => {
+            const deferred =
+              cursor.purpose === "mail_discovery"
+                ? mailDiscoveryBackpressure(error)
+                : undefined;
+            if (!(deferred instanceof MailDiscoveryBackpressureError))
+              throw error;
+            const yielded = await releaseRoutineMailDiscovery(
+              db,
+              { runId, attempt: cursor.generation },
+              deferred,
+            ).catch(() => {
+              // SILENT: if the release transaction cannot commit, retry in place.
+              return null;
+            });
+            if (yielded === "failed") return { cursor, done: true };
+            return yielded && deferred.connectionLost
+              ? { cursor, done: false, availableAt: yielded }
+              : waitResult(
+                  cursor,
+                  yielded ?? deferred.until,
+                  "provider_capacity",
+                );
+          },
+        ),
       ).catch((error: unknown) => {
         const ask = findErrorCause(
           error,

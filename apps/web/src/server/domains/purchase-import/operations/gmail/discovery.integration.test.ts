@@ -6,6 +6,7 @@
  * name; completed coverage keeps chaining passes; one mailbox starves another. */
 import { runEntityId, runShortcode } from "@cubby/schemas/identifiers";
 import {
+  MAIL_DISCOVERY_ADMISSION_WAIT,
   mailboxDiscoveryInput,
   mailboxDiscoveryProgress,
 } from "@cubby/schemas/mailbox-research";
@@ -59,12 +60,14 @@ import { createKernel, defineModule } from "~/server/kernel/api";
 import { queueAsk } from "~/server/kernel/ask";
 import { claimPass, releaseClaim } from "~/server/kernel/claim";
 import { withExplicitDrain } from "~/server/kernel/context";
+import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
 import { controlWorkflowRun } from "~/server/workflows/runs/control";
 import { launchWorkflowRun } from "~/server/workflows/runs/lifecycle";
 import { withRunPassFixture } from "~/server/workflows/runs/pass.fixtures";
 import {
   cancelRunPass,
   runExecutePass,
+  startRunPass,
 } from "~/server/workflows/runs/run-pass";
 
 import { GmailAuthorizationError } from "../../repo/gmail/tokens";
@@ -759,6 +762,180 @@ describe("scheduled Gmail discovery", () => {
       expect((await readRun(state.params.runId)).status).not.toBe(
         "paused_auth",
       );
+    } finally {
+      page.mockRestore();
+    }
+  });
+
+  it.each(["routine", "member-promoted"] as const)(
+    "backs off a %s discovery checkpoint on a database connection failure",
+    async (workClass) => {
+      const { params } = await seed();
+      const memberRequested = workClass === "member-promoted";
+      if (memberRequested)
+        await startRunPass(ctx.db, {
+          runId: params.runId,
+          purpose: "mail_discovery",
+          generation: params.attempt,
+          restart: false,
+          memberRequested,
+        });
+      const { advanceRunPass } =
+        await import("~/server/workflows/runs/pass.fixtures");
+      const runPage = () => withExplicitDrain(() => advanceRunPass(ctx.db));
+      const discovery = await import("./discovery");
+      const original = discovery.advanceMailDiscoveryPage;
+      const socketFailure = Object.assign(
+        new Error("Synthetic database disconnect"),
+        {
+          code: "08006",
+        },
+      );
+      const runDiscoveryPage = vi
+        .spyOn(discovery, "advanceMailDiscoveryPage")
+        .mockImplementation((db, args, cursor) => {
+          if (cursor) throw socketFailure;
+          return original(db, args, cursor, ports(gmail()));
+        });
+      const wakePass = () =>
+        getDb(ctx.db)
+          .update(kernelPass)
+          .set({ availableAt: new Date(0) })
+          .where(eq(kernelPass.key, params.runId));
+      try {
+        expect(await runPage()).toBe(true);
+        const frozen = mailboxDiscoveryProgress.parse(
+          (await readRun(params.runId)).progress,
+        );
+        const history = [];
+        for (
+          let failures = 1;
+          failures <= (memberRequested ? 2 : 6);
+          failures++
+        ) {
+          expect(await runPage()).toBe(true);
+          const owner = await readRun(params.runId);
+          const progress = mailboxDiscoveryProgress.parse(owner.progress);
+          expect(progress.page).toEqual(frozen.page);
+          expect(progress.pagesDone).toBe(frozen.pagesDone);
+          const pass = await readRunPass(ctx.db, params.runId);
+          const [stored] = await getDb(ctx.db)
+            .select({ cursor: kernelPass.cursor })
+            .from(kernelPass)
+            .where(eq(kernelPass.key, params.runId));
+          const retry = progress.databaseRetry;
+          history.push({
+            status: owner.status,
+            failureCode: owner.failureCode,
+            phase: progress.phase,
+            passState: pass?.state,
+            waitCause: pass?.waitCause,
+            promoted:
+              !!stored?.cursor &&
+              typeof stored.cursor === "object" &&
+              PASS_MEMBER_KEY in stored.cursor,
+            failures: retry?.failures,
+            deadlineMatches: pass?.availableAt?.toISOString() === retry?.until,
+            delay: (pass?.availableAt?.getTime() ?? 0) - Date.now(),
+          });
+          if (retry && owner.status === "paused") {
+            await wakePass();
+            await runPage();
+            await getDb(ctx.db)
+              .update(run)
+              .set({
+                progress: {
+                  ...progress,
+                  databaseRetry: { failures, until: new Date(0).toISOString() },
+                },
+              })
+              .where(eq(run.id, params.runId));
+          }
+          await wakePass();
+        }
+        const deadlineWait = {
+          status: "paused",
+          failureCode: "mail_discovery_queued",
+          passState: "waiting",
+          waitCause: null,
+          promoted: false,
+          deadlineMatches: true,
+        };
+        const promotedWait = {
+          status: "running",
+          passState: "waiting",
+          waitCause: "provider_capacity",
+          promoted: true,
+        };
+        expect(history).toMatchObject(
+          memberRequested
+            ? [promotedWait, promotedWait]
+            : [
+                ...[1, 2, 3, 4, 5].map((failures) => ({
+                  ...deadlineWait,
+                  failures,
+                })),
+                {
+                  status: "failed",
+                  failureCode: "mail_discovery_connection_failed",
+                  phase: "failed",
+                  passState: "done",
+                },
+              ],
+        );
+        const delays = history
+          .filter((entry) => entry.status === "paused")
+          .map((entry) => entry.delay);
+        expect(delays).toEqual([...delays].sort((a, b) => a - b));
+        expect(runDiscoveryPage).toHaveBeenCalledTimes(1 + history.length);
+      } finally {
+        runDiscoveryPage.mockRestore();
+      }
+    },
+  );
+
+  it("backs off a yielded routine discovery after a database lock timeout", async () => {
+    const { params } = await seed();
+    const { advanceRunPass } =
+      await import("~/server/workflows/runs/pass.fixtures");
+    const runPage = () => withExplicitDrain(() => advanceRunPass(ctx.db));
+    const discovery = await import("./discovery");
+    const original = discovery.advanceMailDiscoveryPage;
+    const lockTimeout = Object.assign(
+      new Error("Synthetic database lock timeout"),
+      {
+        code: "55P03",
+      },
+    );
+    const page = vi
+      .spyOn(discovery, "advanceMailDiscoveryPage")
+      .mockImplementation((db, args, cursor) => {
+        if (cursor) throw lockTimeout;
+        return original(db, args, cursor, ports(gmail()));
+      });
+    try {
+      expect(await runPage()).toBe(true);
+      expect(await runPage()).toBe(true);
+      expect(await readRun(params.runId)).toMatchObject({
+        status: "paused",
+        failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
+      });
+      expect(await readRunPass(ctx.db, params.runId)).toMatchObject({
+        state: "waiting",
+        waitCause: "provider_capacity",
+        attempts: 0,
+      });
+      // Make a 30-second previous wait due without discarding its delay.
+      const due = new Date(Date.now() - 1_000);
+      await getDb(ctx.db)
+        .update(kernelPass)
+        .set({ availableAt: due, updatedAt: new Date(due.getTime() - 30_000) })
+        .where(eq(kernelPass.key, params.runId));
+      const before = Date.now();
+      expect(await runPage()).toBe(true);
+      const wait = await readRunPass(ctx.db, params.runId);
+      expect(wait?.waitCause).toBe("provider_capacity");
+      expect(wait?.availableAt?.getTime()).toBeGreaterThan(before + 45_000);
     } finally {
       page.mockRestore();
     }
