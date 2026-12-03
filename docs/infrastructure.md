@@ -197,6 +197,21 @@ an upgraded socket keeps pg's idle timeout. Four database sockets leave two of
 the Worker's six outbound connection slots for provider/DO/storage/telemetry
 calls. One Worker serves all events.
 
+Interactive operation queries cap PostgreSQL statements at 30 seconds. MCP
+queries also fit their remaining transport budget and reserve time to return
+the original SQLSTATE `57014` diagnostic. A shorter limit set by an operation
+or a Work read still applies. PostgreSQL enforces the limit on the connection
+that runs the statement. Writes, workflow streams, and background invocations
+use their own limits.
+
+The bounded-stale binding uses a dedicated origin login with a 30-second
+PostgreSQL `statement_timeout` default. Keep `HYPERDRIVE_CACHED_STATEMENT_TIMEOUT_MS`
+in the Worker configuration aligned with the login's database-level default
+when rotating the binding. Ordinary reads use that default in autocommit to
+retain Hyperdrive query caching. A shorter operation deadline or a deployment
+without a configured origin limit uses `SET LOCAL` in a transaction. Hyperdrive
+classifies those reads as transaction work and sends them to PostgreSQL.
+
 #### Background connection budget
 
 Background queue permits and the cron tick run in the placed default fetch

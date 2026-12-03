@@ -1,15 +1,22 @@
 import { sql } from "drizzle-orm";
+import pg from "pg";
 import { withTestDb } from "tooling/test-setup";
 import { expect, it } from "vitest";
 import { z } from "zod";
 
-import { db, withInvocationDb } from "~/server/db";
+import { type Database, db, withInvocationDb } from "~/server/db";
 import { resolveDatabaseRuntime } from "~/server/db/database-runtime";
+import { tracePool } from "~/server/db/db-pg-tracing";
 import {
   getDb,
   runAfterCommit,
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
+import { withOperationReadBudget } from "~/server/db/interactive-read-budget";
+import { systemPrincipal } from "~/server/http/authenticate";
+import { requireActor } from "~/server/http/request-context";
+import { executeOperation } from "~/server/operation-runtime/operation.server";
+import { createTestRequestContext } from "~/server/testing/request-context";
 
 const ctx = withTestDb();
 const backendRow = z.object({ pid: z.number().int() });
@@ -136,4 +143,94 @@ it("refuses database work inherited from a completed background scope", async ()
   expect(await outcome).toEqual(
     new Error("Database invocation scope has completed"),
   );
+});
+
+// The same PostgreSQL connection can serve a timed read and then maintenance.
+it("returns PostgreSQL's statement timeout to an interactive caller and keeps background work unbounded", async () => {
+  const setting = async (database: Database) => {
+    const result = await getDb(database).execute<{ ms: string }>(
+      sql`SELECT setting AS ms FROM pg_settings WHERE name = 'statement_timeout'`,
+    );
+    return result.rows[0]?.ms;
+  };
+  const baseline = await setting(ctx.db);
+  const actor = requireActor(
+    createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
+  );
+  const request = {
+    headers: new Headers(),
+    signal: new AbortController().signal,
+    principal: systemPrincipal(actor, { channel: "browser" }),
+  };
+  const operation = {
+    operation: { id: "test.read-timeout", kind: "query" },
+    type: "query",
+    input: null,
+    inputSchema: z.null(),
+    outputSchema: z.string().optional(),
+    request,
+  } as const;
+  const browser = await executeOperation({
+    ...operation,
+    run: async ({ db: handle }) => {
+      expect(await setting(handle)).toBe("30000");
+      expect(await withInvocationDb(ctx.databaseUrl, () => setting(db))).toBe(
+        baseline,
+      );
+      return withTransactionDatabase(handle, (tx) => setting(tx));
+    },
+  });
+  expect(browser).toMatchObject({ ok: true, data: "30000" });
+  const mcp = await executeOperation({
+    ...operation,
+    request: {
+      ...request,
+      principal: systemPrincipal(actor, {
+        channel: "mcp",
+        budget: { ms: { read: 1250, modelRead: 1250, write: 1250 } },
+      }),
+    },
+    run: async ({ db: handle }) => {
+      await getDb(handle).execute(sql`SELECT pg_sleep(${2})`);
+      return "completed";
+    },
+  });
+  expect(mcp).toMatchObject({
+    ok: false,
+    error: {
+      diagnostics: {
+        causes: expect.arrayContaining([
+          expect.objectContaining({
+            code: "57014",
+            message: "canceling statement due to statement timeout",
+          }),
+        ]),
+      },
+    },
+  });
+  expect(await setting(ctx.db)).toBe(baseline);
+
+  const cached = tracePool(
+    new pg.Pool({
+      connectionString: ctx.databaseUrl,
+      options: "-c statement_timeout=30000",
+      max: 1,
+    }),
+    "bounded-stale",
+    30_000,
+  );
+  try {
+    const read = () =>
+      cached.query<{ autocommit: boolean }>(
+        "SELECT transaction_timestamp() = statement_timestamp() AS autocommit",
+      );
+    const ordinary = await withOperationReadBudget(true, undefined, read);
+    expect(ordinary.rows).toEqual([{ autocommit: true }]);
+    const shorter = await withOperationReadBudget(true, 2_000, read);
+    expect(shorter.rows).toEqual([{ autocommit: false }]);
+    const reused = await withOperationReadBudget(true, undefined, read);
+    expect(reused.rows).toEqual([{ autocommit: true }]);
+  } finally {
+    await cached.end();
+  }
 });

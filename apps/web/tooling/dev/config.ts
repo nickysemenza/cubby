@@ -81,6 +81,7 @@ export function localWorker(production: WorkerConfig, profile: DevProfile) {
         id: "00000000000000000000000000000000",
         dev: { connectionString: profile.databaseUrl },
       }),
+      HYPERDRIVE_CACHED_STATEMENT_TIMEOUT_MS: bindings.text("0"),
       HYPERDRIVE_BACKGROUND: bindings.hyperdrive({
         id: "00000000000000000000000000000000",
         dev: { connectionString: profile.databaseUrl },

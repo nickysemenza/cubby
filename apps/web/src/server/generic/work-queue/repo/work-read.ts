@@ -48,7 +48,9 @@ export function workRead<T>(
       if (page !== undefined) return page;
       // oxlint-disable-next-line eslint/preserve-caught-error -- Expected timeouts carry only the PostgreSQL diagnosis; the driver error includes SQL and binds.
       throw new Error(`${caller} timed out`, {
-        cause: postgres?.message ?? "Work read deadline elapsed",
+        cause: postgres
+          ? { code: postgres.code, message: postgres.message }
+          : "Work read deadline elapsed",
       });
     }
   }, true);

@@ -23,6 +23,7 @@ export interface RequestDbConnections {
   mcp?: boolean;
   strong: string;
   boundedStale: string;
+  boundedStaleStatementTimeoutMs?: number;
   /**
    * Workerd harness only: a shorter pg-pool idle timeout, so a socket test's
    * quiet window need not outlast production's ten-second default.
@@ -45,6 +46,7 @@ type DatabaseRuntimeFactory = (
   nextClientOrdinal?: () => number,
   idleTimeoutMs?: number,
   connectionTimeoutMs?: number,
+  originStatementTimeoutMs?: number,
 ) => DatabaseRuntime;
 
 /**
@@ -95,6 +97,9 @@ export class DatabaseRuntimeResolver {
         () => (scope.clientOrdinal = (scope.clientOrdinal ?? 0) + 1),
         scope.connections.poolIdleTimeoutMs,
         scope.connections.mcp ? 3_000 : undefined,
+        role === "bounded-stale"
+          ? scope.connections.boundedStaleStatementTimeoutMs
+          : undefined,
       );
       scope.runtimes[role] = runtime;
       return runtime;

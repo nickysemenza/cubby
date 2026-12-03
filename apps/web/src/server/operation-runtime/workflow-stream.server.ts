@@ -148,7 +148,7 @@ export function workflowStream<InputSchema extends z.ZodType, Event>(
       void withErrorReporting(async () => {
         try {
           await withinBudget(
-            principal.budget,
+            principal,
             deadlineClassOf("subscription"),
             signal,
             (budgetSignal) =>
