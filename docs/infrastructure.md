@@ -201,8 +201,8 @@ Interactive operation queries cap PostgreSQL statements at 30 seconds. MCP
 queries also fit their remaining transport budget and reserve time to return
 the original SQLSTATE `57014` diagnostic. A shorter limit set by an operation
 or a Work read still applies. PostgreSQL enforces the limit on the connection
-that runs the statement. Writes, workflow streams, and background invocations
-use their own limits.
+that runs the statement. Writes, workflow streams, background invocations, and
+tasks registered with `afterResponse` use their own limits.
 
 The bounded-stale binding uses a dedicated origin login with a 30-second
 PostgreSQL `statement_timeout` default. Keep `HYPERDRIVE_CACHED_STATEMENT_TIMEOUT_MS`

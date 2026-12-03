@@ -22,7 +22,7 @@ export async function notifyDatabaseChanges(
   try {
     const target = getPort();
     if (!target) return;
-    await afterResponse(
+    await afterResponse(() =>
       boundedRpc(async () => {
         const bounded: DatabaseChanges = {};
         mergeDatabaseChanges(bounded, changes);

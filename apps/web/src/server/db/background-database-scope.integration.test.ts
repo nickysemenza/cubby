@@ -4,6 +4,7 @@ import { withTestDb } from "tooling/test-setup";
 import { expect, it } from "vitest";
 import { z } from "zod";
 
+import { afterResponse } from "~/server/cf-env";
 import { type Database, db, withInvocationDb } from "~/server/db";
 import { resolveDatabaseRuntime } from "~/server/db/database-runtime";
 import { tracePool } from "~/server/db/db-pg-tracing";
@@ -12,7 +13,10 @@ import {
   runAfterCommit,
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
-import { withOperationReadBudget } from "~/server/db/interactive-read-budget";
+import {
+  withOperationReadBudget,
+  withoutInteractiveReadBudget,
+} from "~/server/db/interactive-read-budget";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import { executeOperation } from "~/server/operation-runtime/operation.server";
@@ -145,7 +149,6 @@ it("refuses database work inherited from a completed background scope", async ()
   );
 });
 
-// The same PostgreSQL connection can serve a timed read and then maintenance.
 it("returns PostgreSQL's statement timeout to an interactive caller and keeps background work unbounded", async () => {
   const setting = async (database: Database) => {
     const result = await getDb(database).execute<{ ms: string }>(
@@ -177,7 +180,17 @@ it("returns PostgreSQL's statement timeout to an interactive caller and keeps ba
       expect(await withInvocationDb(ctx.databaseUrl, () => setting(db))).toBe(
         baseline,
       );
-      return withTransactionDatabase(handle, (tx) => setting(tx));
+      await afterResponse(async () => {
+        expect(await setting(handle)).toBe(baseline);
+      });
+      return withTransactionDatabase(handle, async (tx) => {
+        await getDb(tx).execute(sql`SAVEPOINT fixture`);
+        expect(await setting(tx)).toBe("30000");
+        await withoutInteractiveReadBudget(() =>
+          getDb(tx).execute(sql`ROLLBACK TO SAVEPOINT fixture`),
+        );
+        return setting(tx);
+      });
     },
   });
   expect(browser).toMatchObject({ ok: true, data: "30000" });

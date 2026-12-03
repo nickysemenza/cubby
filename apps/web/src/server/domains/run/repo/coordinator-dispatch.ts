@@ -42,7 +42,7 @@ export async function abortCohortAfterCommit(db: Database, runId: RunId) {
   const namespace = getPurchaseImportRunAgentNamespace();
   if (!namespace) return;
   await runAfterCommit(db, async () => {
-    await afterResponse(
+    await afterResponse(() =>
       namespace
         .getByName(importRunAgentIdentity(runId, "agent_work"))
         .fetch("https://cubby.internal/abort", {

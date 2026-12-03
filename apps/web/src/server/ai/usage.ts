@@ -215,19 +215,20 @@ export async function recordAiUsage(
         : undefined;
   if (billing && insideProduce())
     recordProducedCost(billing.then((row) => row.chargedCost));
-  const write = emitAiUsage(
-    db,
-    { ...input, eventId },
-    occurredAt,
-    port,
-    billing,
-  );
-  const settled =
-    input.transport === "chatgpt"
-      ? Promise.all([write, notePlanOutcome(input, occurredAt)]).then(() => {})
-      : write;
-  if (port.beforeReturn) await settled;
-  else await afterResponse(settled);
+  const settle = async () => {
+    const write = emitAiUsage(
+      db,
+      { ...input, eventId },
+      occurredAt,
+      port,
+      billing,
+    );
+    await (input.transport === "chatgpt"
+      ? Promise.all([write, notePlanOutcome(input, occurredAt)])
+      : write);
+  };
+  if (port.beforeReturn) await settle();
+  else await afterResponse(settle);
 }
 
 // Cloudflare prices Clef at 21,818 neurons per million input tokens.

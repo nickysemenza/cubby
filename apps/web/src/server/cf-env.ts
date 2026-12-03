@@ -2,6 +2,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 import { CUBBY_AI_GATEWAY_ID } from "@cubby/shared/ai/gateway-metadata";
 
+import { withoutInteractiveReadBudget } from "~/server/db/interactive-read-budget";
+
 import type { VectorizeIndexBinding } from "./generic/embedding/service/semantic/vector-store";
 import type { TelemetryQueueProducer } from "./observability/telemetry-queue-types";
 import type { BackgroundQueueProducer } from "./workflows/background-queue-types";
@@ -82,8 +84,11 @@ export const afterExecutionTasks = (
  * runs past the response; elsewhere nothing keeps an un-awaited promise
  * alive, so the caller waits. `task` must catch and log its own failure.
  */
-export const afterResponse = async (task: Promise<void>): Promise<void> => {
+export const afterResponse = async (
+  run: () => Promise<void>,
+): Promise<void> => {
   const execution = getExecutionCtx();
+  const task = withoutInteractiveReadBudget(run);
   if (execution) execution.waitUntil(task);
   else await task;
 };

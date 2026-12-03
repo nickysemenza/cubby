@@ -28,7 +28,7 @@ import {
   type RequestDatabaseRuntimeScope,
   type RequestDbConnections,
 } from "./db/db-runtime-resolver";
-import { withOperationReadBudget } from "./db/interactive-read-budget";
+import { withoutInteractiveReadBudget } from "./db/interactive-read-budget";
 import { relationalSchema } from "./db/schema";
 
 export { Database };
@@ -154,7 +154,7 @@ export const withInvocationDb = async <T>(
   fn: () => Promise<T>,
 ): Promise<T> => {
   const active = requestDbStore.getStore();
-  const run = () => withOperationReadBudget(false, undefined, fn);
+  const run = () => withoutInteractiveReadBudget(fn);
   if (active && !active.closed) return run();
   const invocationConnection =
     getBackgroundDatabaseConnectionString() ?? connectionString;
