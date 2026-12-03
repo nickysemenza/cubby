@@ -864,6 +864,18 @@ function ImportRunSlot({
 export function RunImportControls({ record }: { record: RunOut }) {
   if (record.purpose === "member_session")
     return <MemberSessionPanel code={record.id} />;
+  if (record.purpose === "background")
+    return (
+      <ImportRunSlot
+        record={record}
+        visible={(run) =>
+          waitsForFunding(run) &&
+          expectedPaidOffer.safeParse(run.dispatch.error).success
+        }
+      >
+        {(run) => <PaidRunControl run={run} />}
+      </ImportRunSlot>
+    );
   return (
     <ImportRunSlot record={record} visible={hasRunControls}>
       {(run) => <RunControls run={run} />}

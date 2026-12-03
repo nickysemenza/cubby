@@ -1,6 +1,9 @@
 /** Model calls owe Answers to the kernel; transports own no application cache. */
+import { AsyncLocalStorage } from "node:async_hooks";
+
 import { runEntityId } from "@cubby/schemas/identifiers";
 import { FIELDS_SCOPE } from "@cubby/schemas/kernel/capability";
+import type { GatewayFetchRequest } from "@cubby/shared/ai/gateway-request";
 import {
   openAiEffortSchema,
   providerFor,
@@ -26,6 +29,7 @@ import type { Database } from "~/server/db";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { defineAsk } from "~/server/kernel/api";
 import { RECORD_WAITER } from "~/server/kernel/vocab";
+import { WorkSupersededError } from "~/server/kernel/work-errors";
 
 import { storedDecisionImage, resolveDecisionMedia } from "./model-media";
 
@@ -101,6 +105,33 @@ export const modelOutput = z.object({
 export type ModelInput = z.infer<typeof modelInput>;
 export type ModelOutput = z.infer<typeof modelOutput>;
 
+type PaidModelAuthorization = {
+  hasAllowance: (db: Database) => Promise<boolean>;
+  reserve: (
+    request: GatewayFetchRequest,
+    signal: AbortSignal,
+    askId: string,
+  ) => Promise<void>;
+};
+const paidModelAuthorization = new AsyncLocalStorage<PaidModelAuthorization>();
+
+export function withPaidModelAuthorization<T>(
+  authorization: PaidModelAuthorization,
+  work: () => Promise<T>,
+) {
+  return paidModelAuthorization.run(authorization, work);
+}
+
+export async function authorizePaidModelAsk(
+  request: GatewayFetchRequest,
+  signal: AbortSignal,
+  askId: string,
+) {
+  const authorization = paidModelAuthorization.getStore();
+  if (!authorization) throw new WorkSupersededError();
+  await authorization.reserve(request, signal, askId);
+}
+
 /** Capture every structured transport parameter before the Ask is queued. */
 export function structuredModelInput<T>(
   feature: AiStructuredFeature<T>,
@@ -150,6 +181,11 @@ export async function admitModel(
       ? [status.plan, status.paid]
       : [status.credit, status.openaiCredit, status.plan, status.paid]
     ).some((route) => route.availability.usable)
+  )
+    return;
+  if (
+    planAndPaidOnly &&
+    (await paidModelAuthorization.getStore()?.hasAllowance(db))
   )
     return;
   throw new AiBudgetExhaustedError(status);
@@ -214,7 +250,7 @@ export const modelAsks = declarations.map((feature) =>
     retryUsageFeature: () => feature.feature,
     admit: (db, context) =>
       admitModel(db, feature.tier, context, isHistoryFeature(feature)),
-    async produce(input, { db, runId, attributedRunId, ask }) {
+    async produce(input, { db, runId, attributedRunId, ask, signal }) {
       const usage = {
         db,
         operation: feature.feature,
@@ -273,6 +309,10 @@ export const modelAsks = declarations.map((feature) =>
         {
           ...usage,
           planAndPaidOnly: isHistoryFeature(feature),
+          ...(isHistoryFeature(feature) && {
+            beforePaidRequest: (request) =>
+              authorizePaidModelAsk(request, signal, ask.id),
+          }),
           onProduced: (response) => {
             details = response;
           },

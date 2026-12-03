@@ -1272,9 +1272,15 @@ The budgeted fast tier supplies missing classification votes together and
 answers the spending questions a booking actually needs: merchant identity,
 support for a proposed business and escrow on a loan. A member-assigned kind
 or a stored pair of classification Answers avoids the combined call. One
-household slot admits up to 400 rows per Pacific calendar day across all selections. Every model call checks plan and paid
-admission before filing and sending and accounts each attempt before the next
-call. Unsupported votes keep the transaction unbooked.
+household slot drains the accepted selection in 32-row acceptance pages and
+one-occurrence classification pages, bounded by the Pass claim's time slice.
+Plan calls use their window budget. Mail classification, statement history
+and Pi cohorts share a household automatic allowance below $1 per six-hour
+window. When the allowance cannot cover a send, Cubby prices the unanswered
+questions in the selection. Each paid send reserves its verified maximum
+against the approval. A question exposed by an Answer uses any remaining
+approval, and the member sees the price of any additional spend.
+Unsupported votes keep the transaction unbooked.
 
 A unique cross-source candidate at the same amount on the resolved account
 within three days can attach when the dates match exactly or a normalized

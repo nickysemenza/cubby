@@ -42,8 +42,6 @@ export const historyCursor = z.object({
   selection: z.uuid(),
   drained: z.string().nullable(),
   active: z.uuid().nullable(),
-  day: z.string().nullable().default(null),
-  used: z.int(),
   consecutiveFailures: z.int().nonnegative().optional(),
   stoppedError: z.string().optional(),
   failureWorkPublished: z.boolean().optional(),
@@ -411,8 +409,6 @@ export async function acceptStatementHistory(
       selection: crypto.randomUUID(),
       drained: null,
       active: null,
-      day: null,
-      used: 0,
       totals: { accepted: 0, alreadyBooked: 0, skipped: {} },
       through: clock!.through,
       member: actor.userId,
@@ -458,12 +454,8 @@ export async function nextHistoryOccurrence(db: Database, cursor: Scan) {
 /** A member may distinguish a held charge after the forward cursor passed it.
  * Keep that selection available to fund its eventual Purchase work. Recheck
  * the set once per window without re-claiming individual held occurrences. */
-export async function remainingHistoryWork(db: Database, cursor: Scan) {
-  const result = await repositoryQueries(db).execute<{
-    id: string;
-    booked: boolean;
-  }>(sql`
-    SELECT o.id,k.minted IS TRUE AS booked FROM "Decision" d
+const openHistoryWork = (cursor: Scan) => sql`
+    SELECT o.id,k."entityId" AS charge FROM "Decision" d
     JOIN "SourceOccurrence" o ON d.subject='bank:' || o.id AND ${notDeleted("o")}
     LEFT JOIN "RecordKey" k ON k."scopeKind"='bankEvent' AND k."scopeKey"=o.id::text AND k.entity=${"financialTransaction"}
     LEFT JOIN "ScopeState" s ON s."scopeKind"='purchaseEvent' AND s."scopeKey"=k."entityId"::text
@@ -475,16 +467,24 @@ export async function remainingHistoryWork(db: Database, cursor: Scan) {
         AND newer.slot=d.slot AND (newer.at,newer.id)>(d.at,d.id))
       AND ((k."entityId" IS NULL AND o."acceptedTransactionId" IS NULL)
         OR (k.minted AND k."mergedAt" IS NULL AND k."rejectedAt" IS NULL
-          AND (s."scopeKey" IS NULL OR s."firstGap"=${FUNDED_STATEMENT_SPENDING})))
-    ORDER BY booked DESC,o.id LIMIT 1`);
+          AND (s."scopeKey" IS NULL OR s."firstGap"=${FUNDED_STATEMENT_SPENDING})))`;
+
+export async function remainingHistoryWork(db: Database, cursor: Scan) {
+  const result = await repositoryQueries(db).execute<{
+    id: string;
+    booked: boolean;
+  }>(sql`SELECT id, charge IS NOT NULL AS booked FROM (${openHistoryWork(cursor)}) work
+    ORDER BY booked DESC,id LIMIT 1`);
   return result.rows[0];
 }
 
-export async function historyDayUsage(db: Database, day: string) {
-  const result = await repositoryQueries(db).execute<{ n: number }>(sql`
-    SELECT coalesce(sum((cursor->>'used')::int),0)::int AS n FROM "Pass"
-    WHERE name=${CLASSIFY_HISTORY} AND cursor->>'day'=${day}`);
-  return result.rows[0]!.n;
+/** Live scopes may owe a question even after their row left the forward cursor. */
+export async function remainingHistoryScopes(db: Database, cursor: Scan) {
+  return (
+    await repositoryQueries(db).execute<{ id: string; charge: string | null }>(
+      openHistoryWork(cursor),
+    )
+  ).rows;
 }
 
 /** A retained source reservation survives deletion, merge and replay. Only

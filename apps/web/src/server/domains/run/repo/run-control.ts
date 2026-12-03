@@ -620,6 +620,7 @@ export async function controlRun(
         trigger: runTable.trigger,
         parentRunId: runTable.parentRunId,
         notes: runTable.notes,
+        clientKey: runTable.clientKey,
         input: runTable.input,
         skillRevision: runTable.skillRevision,
         runtimeRevision: runTable.runtimeRevision,
@@ -709,9 +710,8 @@ export async function controlRun(
         dispatchEventId,
       };
     }
-    await (
-      await import("./paid-send")
-    ).confirmOfferedPrice(
+    const paidSend = await import("./paid-send");
+    const exactOffer = await paidSend.confirmOfferedPrice(
       databaseForTransaction(tx),
       scope.runId,
       locked.dispatchError,
@@ -731,6 +731,15 @@ export async function controlRun(
       paidOverBudgetUsd: input.paidOverBudgetUsd ?? null,
     });
     await recordChange(tx, { kind: "source", categories: ["run"] });
+    if (typeof exactOffer === "object") {
+      await paidSend.resumeStatementHistoryOffer(
+        databaseForTransaction(tx),
+        scope.runId,
+        exactOffer.selection,
+        exactOffer.askId,
+      );
+      return { publicId: input.runPublicId, status: "running" as const };
+    }
     if (
       input.action === "run_now_paid" &&
       locked.purpose === "member_session"

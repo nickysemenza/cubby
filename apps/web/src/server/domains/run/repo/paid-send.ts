@@ -1,10 +1,12 @@
+import { buildActorContext, auditChannelSchema } from "@cubby/schemas/context";
 import type { ActorContext } from "@cubby/schemas/context";
-import type { RunId } from "@cubby/schemas/identifiers";
+import { userId, runEntityId, type RunId } from "@cubby/schemas/identifiers";
 import {
   expectedPaidOffer,
   paidSendOfferPrefix,
 } from "@cubby/schemas/mail-import-settings";
 import { MAIL_HISTORY_FALLBACK_LIMIT } from "@cubby/schemas/mailbox-research";
+import { STATEMENT_HISTORY_PASS } from "@cubby/schemas/statement-decision";
 import { and, desc, eq, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
@@ -15,16 +17,26 @@ import { advisoryXactLock } from "~/server/db/advisory-lock";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
-import { ask } from "~/server/db/kernel-schema";
+import { ask, decision } from "~/server/db/kernel-schema";
 import { run, runOperation } from "~/server/db/schema";
 import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import { createAppError } from "~/server/errors/app-error";
+import { recordChange } from "~/server/generic/changes/repo/change";
 import { settledWithoutAnswerSql } from "~/server/kernel/ask-rejection";
+import type { Claim } from "~/server/kernel/define";
 import { householdWrite } from "~/server/kernel/gate";
+import { wakeAfterCommit } from "~/server/kernel/wake";
+import {
+  WorkDeferredError,
+  WorkSupersededError,
+} from "~/server/kernel/work-errors";
 
+import { statementHistoryRunKeyPrefix } from "../run-control-rules";
 import { readAutomaticAiStop } from "./automatic-ai-stop";
+import { ensureRun } from "./ensure-run";
 import { assertExecutableRun } from "./execution-context";
 import {
   completeOperation,
@@ -33,6 +45,10 @@ import {
   setOperationResult,
 } from "./run-operation";
 
+const paidWindowAllowance = z.object({
+  usd: z.number().positive(),
+  approvedAt: z.iso.datetime(),
+});
 const offerState = z.object({
   message: z.string(),
   maxCostUsd: z.number().nonnegative(),
@@ -45,9 +61,19 @@ const offerState = z.object({
       model: z.string(),
       automaticWindow: z.iso.datetime().optional(),
       fallbackScope: z.string().optional(),
-      allowance: z
-        .object({ usd: z.number().positive(), approvedAt: z.iso.datetime() })
-        .optional(),
+      allowance: paidWindowAllowance.optional(),
+    })
+    .optional(),
+  selection: z
+    .object({
+      key: z.uuid(),
+      askId: z.uuid().optional(),
+      spentMicros: z.int().nonnegative(),
+      // The ceiling includes earlier offers' consumed sends.
+      ceilingMicros: z.int().nonnegative(),
+      automaticWindow: z.iso.datetime().optional(),
+      automaticMicros: z.int().nonnegative().optional(),
+      allowance: paidWindowAllowance.optional(),
     })
     .optional(),
 });
@@ -78,8 +104,70 @@ export async function completeFinishedMailOffers(
       AND o.state = ${"started"} AND o.result ? 'batch'`);
 }
 
-const lockMailFunding = (db: Database) =>
+export const lockClassificationFunding = (db: Database) =>
   advisoryXactLock(getDb(db), "mail-classification-funding", "household");
+
+/** Mail, statement history and priced cohorts read this under the same funding lock. */
+export async function readClassificationFunding(
+  db: Database,
+  window: string,
+): Promise<{ automaticMicros: number; unusedMailUsd: number }> {
+  const {
+    rows: [funding],
+  } = await getDb(db).execute<{
+    automaticMicros: number;
+    unusedMailUsd: number;
+  }>(sql`
+    WITH offers AS (
+      SELECT o.result, o.state = ${"started"} AND (r.status IN (${"running"},${"paused"},${"paused_auth"})
+        OR (r.status=${"completed"} AND r.trigger=${"ephemeral"}))
+        AND ${notDeleted("r")} AND r."retiredAt" IS NULL AS live,
+        o.result->>'approvedBy' = ${"system"} AS automatic,
+        o.result->'batch' AS batch, o.result->'selection' AS selection
+      FROM ${runOperation} o JOIN ${run} r ON r.id=o."runId"
+      WHERE o.kind=${offerKind} AND o.result->>'approvedBy' IS NOT NULL
+    ), mail AS (
+      SELECT *, jsonb_array_length(batch->'remaining') *
+        (batch->>'maxCostPerRequestUsd')::numeric AS unused,
+        (jsonb_array_length(batch->'requests') - jsonb_array_length(batch->'remaining')) *
+        (batch->>'maxCostPerRequestUsd')::numeric AS used
+      FROM offers WHERE batch IS NOT NULL
+    )
+    SELECT (
+      coalesce((SELECT sum(ceil((used + CASE WHEN live THEN unused ELSE 0 END) * 1000000))
+        FROM mail WHERE automatic AND batch->>'automaticWindow'=${window}),0)
+      + coalesce((SELECT sum((selection->>'automaticMicros')::bigint)
+        FROM offers WHERE automatic AND selection->>'automaticWindow'=${window}),0)
+      + coalesce((SELECT sum((d.value->>'micros')::bigint) FROM "Decision" d
+        WHERE d.other=${"funding-window:" + window} AND d.slot='automaticSpendReservation'
+          AND d."actorKind"=${"system"} AND d.value->>'authorization'=${"automatic"}),0)
+    )::float8 AS "automaticMicros",
+    coalesce((SELECT sum(unused) FROM mail WHERE live
+      AND (NOT automatic OR batch->>'automaticWindow'=${window})),0)::float8 AS "unusedMailUsd"`);
+  return funding!;
+}
+
+/** A physical send remains committed until its matching usage is charged. */
+async function recordClassificationSend(
+  db: Database,
+  window: string,
+  micros: number,
+) {
+  const basis = crypto.randomUUID();
+  await getDb(db)
+    .insert(decision)
+    .values({
+      channel: "assignment",
+      kind: "set",
+      actorKind: "system",
+      subject: `priced-cohort:${basis}`,
+      slot: "automaticSpendReservation",
+      field: "automaticSpendReservation",
+      other: `funding-window:${window}`,
+      value: { micros, windowStart: window, authorization: "classification" },
+    });
+  return basis;
+}
 
 async function latestOffer(db: Database, runId: RunId, matches: SQL) {
   const [offer] = await getDb(db)
@@ -120,22 +208,37 @@ export async function approvePaidSend(
     state.approvedBy
   )
     throw new Error("This paid offer has expired or was already answered.");
-  if (state.batch) await lockMailFunding(db);
+  if (state.selection && actor.agentId?.startsWith("member-session:"))
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "The member must approve statement history spending.",
+    );
+  if (state.batch || state.selection) await lockClassificationFunding(db);
+  const allowance =
+    paidOverBudgetUsd === undefined
+      ? undefined
+      : { usd: paidOverBudgetUsd, approvedAt: new Date().toISOString() };
   await setOperationResult(getDb(db), offer, {
     ...state,
     approvedBy: actor.agentId ?? actor.userId,
-    ...(state.batch && paidOverBudgetUsd !== undefined
+    ...(state.batch && allowance
       ? {
           batch: {
             ...state.batch,
-            allowance: {
-              usd: paidOverBudgetUsd,
-              approvedAt: new Date().toISOString(),
-            },
+            allowance,
           },
         }
       : {}),
+    ...(state.selection && allowance
+      ? { selection: { ...state.selection, allowance } }
+      : {}),
   });
+  return (
+    state.selection && {
+      selection: state.selection.key,
+      askId: state.selection.askId,
+    }
+  );
 }
 
 /** A member confirms the exact offer the Run showed them, under the Run lock. */
@@ -160,14 +263,14 @@ export async function confirmOfferedPrice(
         "RUN_CONTROL_REFUSED",
         "Read the current paid offer and confirm its quoted price.",
       );
-    await approvePaidSend(
+    const selection = await approvePaidSend(
       db,
       actor,
       runId,
       input.expectedPaidOffer!,
       input.paidOverBudgetUsd,
     );
-    return true;
+    return selection ?? true;
   }
   return false;
 }
@@ -329,7 +432,7 @@ export async function authorizeMailClassificationBatch(
   quote: PaidAskQuote,
   policy: {
     automaticLimitCents: number;
-    window: string;
+    window(): string;
     retryOnly?: boolean;
     fence(db: Database): Promise<void>;
     hasFunding(db: Database, maxCostUsd: number): Promise<boolean>;
@@ -362,7 +465,8 @@ export async function authorizeMailClassificationBatch(
     if (fallbackScope && policy.retryOnly)
       return "Waiting for the fallback selection's paid offer.";
     await policy.fence(tx);
-    await lockMailFunding(tx);
+    await lockClassificationFunding(tx);
+    const window = policy.window();
     const q = getDb(tx);
     const offers = await q
       .select({
@@ -388,7 +492,7 @@ export async function authorizeMailClassificationBatch(
         status === "started" && !state.approvedBy && offerRunId === runId,
     )?.state.message;
     if (pending) {
-      await parkMailClassificationOffer(tx, runId, pending);
+      await parkPaidClassificationOffer(tx, runId, pending);
       return pending;
     }
     const [eligibility] = await q
@@ -415,8 +519,7 @@ export async function authorizeMailClassificationBatch(
           offerRunId === runId &&
           state.approvedBy &&
           batch.remaining.includes(hash) &&
-          (state.approvedBy !== "system" ||
-            batch.automaticWindow === policy.window),
+          (state.approvedBy !== "system" || batch.automaticWindow === window),
       );
       if (live || spent.length > 1) return false;
       if (spent.length === 1) return eligibility?.retryable.includes(hash);
@@ -432,7 +535,7 @@ export async function authorizeMailClassificationBatch(
           await q.execute<{ cents: number }>(sql`
       SELECT coalesce(sum(CASE
         WHEN o.state = ${"completed"} OR r.status NOT IN (${"running"}, ${"paused"}, ${"paused_auth"})
-          OR (o.result->>'approvedBy' = ${"system"} AND o.result->'batch'->>'automaticWindow' IS DISTINCT FROM ${policy.window})
+          OR (o.result->>'approvedBy' = ${"system"} AND o.result->'batch'->>'automaticWindow' IS DISTINCT FROM ${window})
           THEN ceil((jsonb_array_length(o.result->'batch'->'requests') - jsonb_array_length(o.result->'batch'->'remaining')) *
             (o.result->'batch'->>'maxCostPerRequestUsd')::numeric * 100)
         ELSE (o.result->>'maxCostUsd')::numeric * 100 END), 0)::float8 AS cents
@@ -441,27 +544,15 @@ export async function authorizeMailClassificationBatch(
         AND o.result->'batch'->>'fallbackScope' = ${fallbackScope}`)
         ).rows
       : [];
-    const automatic = (prior?.cents ?? 0) + cents < policy.automaticLimitCents;
-    if (automatic) {
-      const {
-        rows: [reserved],
-      } = await q.execute<{ usd: number }>(sql`
-        SELECT coalesce(sum(CASE
-          WHEN o.result->'batch'->>'automaticWindow' = ${policy.window}
-            THEN CASE WHEN o.state = ${"completed"} AND jsonb_array_length(o.result->'batch'->'remaining') > 0
-              THEN ceil((jsonb_array_length(o.result->'batch'->'requests') - jsonb_array_length(o.result->'batch'->'remaining')) *
-                (o.result->'batch'->>'maxCostPerRequestUsd')::numeric * 100) / 100
-              ELSE (o.result->>'maxCostUsd')::float8 END
-          WHEN o.result->>'approvedBy' <> ${"system"} AND r.status = ${"running"} AND o.state = ${"started"}
-            THEN jsonb_array_length(o.result->'batch'->'remaining') *
-              (o.result->'batch'->>'maxCostPerRequestUsd')::float8
-          ELSE 0 END), 0)::float8 AS usd
-        FROM ${runOperation} o JOIN ${run} r ON r.id=o."runId"
-        WHERE o.kind = ${offerKind} AND o.result ? 'batch'
-          AND o.result->>'approvedBy' IS NOT NULL`);
-      if (!(await policy.hasFunding(tx, maxCostUsd + (reserved?.usd ?? 0))))
-        return "Waiting for funding for the mail classification batch.";
-    }
+    const funding = await readClassificationFunding(tx, window);
+    const automatic =
+      (prior?.cents ?? 0) + cents < policy.automaticLimitCents &&
+      funding.automaticMicros + cents * 10_000 < 1_000_000;
+    if (
+      automatic &&
+      !(await policy.hasFunding(tx, maxCostUsd + funding.unusedMailUsd))
+    )
+      return "Waiting for funding for the mail classification batch.";
     const operationId = crypto.randomUUID();
     const price = formatCurrency(maxCostUsd);
     const message = `${paidSendOfferPrefix}for ${remaining.length} mail classifications to ${quote.model} for up to ${price} on ${owner.shortcode}. Offer ${operationId}.`;
@@ -480,17 +571,17 @@ export async function authorizeMailClassificationBatch(
           model: quote.model,
           maxCostPerRequestUsd: quote.maxCostUsd,
           ...(fallbackScope && { fallbackScope }),
-          ...(automatic && { automaticWindow: policy.window }),
+          ...(automatic && { automaticWindow: window }),
         },
       },
     });
     if (automatic) return null;
-    await parkMailClassificationOffer(tx, runId, message);
+    await parkPaidClassificationOffer(tx, runId, message);
     return message;
   });
 }
 
-async function parkMailClassificationOffer(
+async function parkPaidClassificationOffer(
   db: Database,
   runId: RunId,
   message: string,
@@ -542,24 +633,21 @@ export async function consumeMailClassificationTicket(
   hash: string,
   quote: PaidAskQuote,
   policy: {
-    window: string;
+    window(): string;
     fence(db: Database): Promise<void>;
     checkFunding(
       db: Database,
       allowance: { usd: number; approvedAt: string } | undefined,
+      sendUsd: number,
     ): Promise<void>;
   },
 ) {
   return withTransactionDatabase(db, async (tx) => {
     await lockMailClassifierRun(tx, runId);
     await policy.fence(tx);
-    await lockMailFunding(tx);
-    const ticket = await findMailClassificationTicket(
-      tx,
-      runId,
-      hash,
-      policy.window,
-    );
+    await lockClassificationFunding(tx);
+    const window = policy.window();
+    const ticket = await findMailClassificationTicket(tx, runId, hash, window);
     if (
       !ticket ||
       ticket.batch.model !== quote.model ||
@@ -567,7 +655,11 @@ export async function consumeMailClassificationTicket(
       (ticket.state.approvedBy === "system" && (await readAutomaticAiStop(tx)))
     )
       return false;
-    await policy.checkFunding(tx, ticket.batch.allowance);
+    await policy.checkFunding(
+      tx,
+      ticket.batch.allowance,
+      ticket.batch.maxCostPerRequestUsd,
+    );
     const remaining = ticket.batch.remaining.filter(
       (request) => request !== hash,
     );
@@ -575,6 +667,315 @@ export async function consumeMailClassificationTicket(
     const q = getDb(tx);
     if (remaining.length) await setOperationResult(q, ticket.offer, state);
     else await completeOperation(q, ticket.offer, state);
-    return true;
+    const price = pricedCohort(ticket.batch.maxCostPerRequestUsd);
+    if (price.kind === "unknown")
+      throw new Error("Invalid mail classification price.");
+    return recordClassificationSend(tx, window, price.micros);
   });
+}
+
+export type StatementHistoryOfferHost = {
+  claim: Claim;
+  selection: string;
+};
+const historyOfferOwner = z.object({
+  member: userId,
+  channel: auditChannelSchema,
+  client: z.string().nullable(),
+});
+export async function readStatementHistoryPaidAllowance(
+  db: Database,
+  selection: string,
+) {
+  const {
+    rows: [row],
+  } = await getDb(db).execute<{ result: unknown }>(sql`
+    SELECT o.result FROM "Pass" p JOIN ${runOperation} o ON o."runId"=p."runId"
+    WHERE p.name=${STATEMENT_HISTORY_PASS} AND p.key=${selection}
+      AND o.kind=${offerKind} AND o.state=${"started"} AND o.result->>'approvedBy' IS NOT NULL
+      AND o.result->'selection'->>'key'=p.key`);
+  return offerState.safeParse(row?.result).data?.selection?.allowance;
+}
+
+async function ensureStatementHistoryRun(db: Database, selection: string) {
+  const q = getDb(db);
+  const {
+    rows: [pass],
+  } = await q.execute<{ runId: string | null; cursor: unknown }>(sql`
+    SELECT "runId", cursor FROM "Pass" WHERE name=${STATEMENT_HISTORY_PASS} AND key=${selection}`);
+  if (pass?.runId) return runEntityId.parse(pass.runId);
+  const owner = historyOfferOwner.parse(pass?.cursor);
+  const runId = await ensureRun(
+    db,
+    buildActorContext(owner.member, owner.channel, {
+      oauthClientId: owner.client,
+    }),
+    {
+      purpose: "background",
+      trigger: "manual",
+      clientKey: statementHistoryRunKeyPrefix + selection,
+      notes: "Statement-history classification",
+    },
+  );
+  await q.execute(sql`UPDATE "Pass" SET "runId"=${runId}::uuid
+    WHERE name=${STATEMENT_HISTORY_PASS} AND key=${selection}`);
+  return runId;
+}
+
+async function outstandingHistoryCalls(
+  db: Database,
+  askId: string,
+  hashes: readonly string[],
+) {
+  const {
+    rows: [outstanding],
+  } = await getDb(db).execute<{ n: number }>(sql`
+    SELECT count(*)::int AS n FROM (
+      SELECT unnest(${textArrayParam(hashes)}) AS hash
+      UNION SELECT "inputHash" FROM "Ask" WHERE id=${askId}::uuid
+    ) calls
+    WHERE NOT EXISTS (SELECT FROM "Answer" a WHERE a."inputHash"=calls.hash)
+      AND NOT EXISTS (SELECT FROM "Ask" a WHERE a."inputHash"=calls.hash AND a.id<>${askId}::uuid
+        AND a.state IN (${"sent"},${"unknown"}) AND a."cancelledAt" IS NULL)`);
+  if (!outstanding?.n) throw new WorkSupersededError();
+  return outstanding.n;
+}
+
+function priorAutomaticSpend(
+  selection: z.infer<typeof offerState>["selection"],
+  offerStatus: string | undefined,
+  window: string,
+) {
+  return offerStatus === "started" && selection?.automaticWindow === window
+    ? (selection.automaticMicros ?? 0)
+    : 0;
+}
+
+/** The verified physical send spends its ceiling before transmission. */
+export async function reserveStatementHistoryPaidSend(
+  host: StatementHistoryOfferHost,
+  askId: string,
+  priceMicros: number,
+  currentWindow: () => { start: string; end: Date },
+  hasFunding: (
+    db: Database,
+    maxCostUsd: number,
+    allowance?: z.infer<typeof paidWindowAllowance>,
+  ) => Promise<boolean>,
+  remainingHashes?: readonly string[],
+) {
+  return host.claim.fenced(async (tx) => {
+    if (await readAutomaticAiStop(tx))
+      throw new WorkDeferredError(
+        "Automatic statement classification is stopped.",
+        currentWindow().end,
+        "provider_capacity",
+        "stopped",
+      );
+    const q = getDb(tx);
+    const runId = await ensureStatementHistoryRun(tx, host.selection);
+    const [runRow] = await q
+      .select()
+      .from(run)
+      .where(eq(run.id, runId))
+      .for("no key update");
+    if (!runRow || runRow.deletedAt || runRow.retiredAt)
+      throw new WorkSupersededError();
+    await lockClassificationFunding(tx);
+    const window = currentWindow();
+    const offer = await latestOffer(
+      tx,
+      runId,
+      sql`${runOperation.result}->'selection'->>'key' = ${host.selection}`,
+    );
+    const state = offerState.safeParse(offer?.result).data;
+    if (offer && !state?.selection)
+      throw new Error("Invalid statement history offer.");
+    if (offer?.state === "started" && state && !state.approvedBy) {
+      await parkPaidClassificationOffer(tx, runId, state.message);
+      return { kind: "wait", message: state.message } as const;
+    }
+    // A retained unknown outcome can reopen the same Pass after its Run
+    // closed. The last offer still owns its previously consumed allowance.
+    if (runRow.status === "completed")
+      await q
+        .update(run)
+        .set({ status: "running", endedAt: null, updatedAt: new Date() })
+        .where(eq(run.id, runId));
+    else assertExecutableRun(runRow);
+    const prior = state?.selection;
+    const spentMicros = prior?.spentMicros ?? 0;
+    const next = spentMicros + priceMicros;
+    const automatic = !state?.approvedBy || state.approvedBy === "system";
+    const funding = await readClassificationFunding(tx, window.start);
+    const ceiling = prior?.ceilingMicros ?? spentMicros;
+    const authorized = automatic
+      ? funding.automaticMicros + priceMicros < 1_000_000
+      : next <= ceiling;
+    if (authorized) {
+      const allowance = prior?.allowance;
+      if (
+        !(await hasFunding(
+          tx,
+          priceMicros / 1_000_000 + funding.unusedMailUsd,
+          allowance,
+        ))
+      )
+        return {
+          kind: "wait",
+          message: "Waiting for funding for statement classification.",
+        } as const;
+      const updated = {
+        message: state?.message ?? "Automatic statement classification",
+        maxCostUsd: state?.maxCostUsd ?? 0.999999,
+        approvedBy: state?.approvedBy ?? "system",
+        selection: {
+          key: host.selection,
+          ...(prior?.askId && { askId: prior.askId }),
+          ceilingMicros: automatic ? next : ceiling,
+          spentMicros: next,
+          ...(automatic && {
+            automaticWindow: window.start,
+            automaticMicros:
+              priceMicros +
+              priorAutomaticSpend(prior, offer?.state, window.start),
+          }),
+          ...(allowance && { allowance }),
+        },
+      };
+      if (offer?.state === "started")
+        await setOperationResult(q, offer, updated);
+      else
+        await insertOperation(q, {
+          runId,
+          operationId: crypto.randomUUID(),
+          kind: offerKind,
+          inputFingerprint: host.selection,
+          result: updated,
+        });
+      const basis = await recordClassificationSend(
+        tx,
+        window.start,
+        priceMicros,
+      );
+      return { kind: "reserved", basis, runId } as const;
+    }
+    if (!remainingHashes) return { kind: "quote" } as const;
+    const outstanding = await outstandingHistoryCalls(
+      tx,
+      askId,
+      remainingHashes,
+    );
+    const approvedMicros = automatic ? spentMicros : ceiling;
+    const additionalMicros =
+      Math.ceil(
+        (spentMicros + priceMicros * outstanding - approvedMicros) / 10_000,
+      ) * 10_000;
+    const ceilingMicros = approvedMicros + additionalMicros;
+    if (!Number.isSafeInteger(ceilingMicros))
+      return {
+        kind: "wait",
+        message:
+          "Waiting for a verified statement classification selection price.",
+      } as const;
+    const operationId = crypto.randomUUID();
+    const maxCostUsd = additionalMicros / 1_000_000;
+    const message = `${paidSendOfferPrefix}batch for the remaining statement-history selection for up to ${formatCurrency(maxCostUsd)} on ${runRow.shortcode}. Offer ${operationId}.`;
+    if (offer?.state === "started" && state)
+      await completeOperation(q, offer, state);
+    await insertOperation(q, {
+      runId,
+      operationId,
+      kind: offerKind,
+      inputFingerprint: host.selection,
+      result: {
+        message,
+        maxCostUsd,
+        approvedBy: null,
+        selection: {
+          key: host.selection,
+          askId,
+          spentMicros,
+          ceilingMicros,
+          ...(prior?.allowance && { allowance: prior.allowance }),
+        },
+      },
+    });
+    await parkPaidClassificationOffer(tx, runId, message);
+    await recordChange(tx, {
+      kind: "source",
+      categories: ["run"],
+      ringFromBackground: true,
+    });
+    return { kind: "wait", message } as const;
+  });
+}
+
+/** Member control has already confirmed the exact offer and locked its Run. */
+export async function resumeStatementHistoryOffer(
+  db: Database,
+  runId: RunId,
+  selection: string,
+  askId?: string,
+) {
+  const q = getDb(db);
+  const resumed = await q.execute<{ key: string }>(sql`
+    UPDATE "Pass" SET "availableAt"=now(), "waitCause"=NULL, "wakeVersion"="wakeVersion"+1
+    WHERE name=${STATEMENT_HISTORY_PASS} AND key=${selection} AND "runId"=${runId}::uuid
+      AND "doneAt" IS NULL AND "cancelledAt" IS NULL RETURNING key`);
+  if (!resumed.rows.length)
+    throw new Error("The statement history selection is no longer active.");
+  if (askId)
+    await q.execute(sql`
+    UPDATE "Ask" a SET "availableAt"=now(), "waitCause"=NULL, "wakeVersion"=a."wakeVersion"+1
+    WHERE a.id=${askId}::uuid AND a.state IN (${"queued"}, ${"sent"}) AND EXISTS (
+      SELECT 1 FROM "AskScope" link WHERE link."askId"=a.id
+        AND link."scopeKind"=${"pass"} AND link."scopeKey"=${STATEMENT_HISTORY_PASS + ":" + selection}
+    ) AND (a."waitCause"=${"funding"} OR a."claimToken" IS NOT NULL)`);
+  await q
+    .update(run)
+    .set({
+      status: "running",
+      failureCode: null,
+      dispatchError: null,
+      updatedAt: new Date(),
+    })
+    .where(eq(run.id, runId));
+  await wakeAfterCommit(db);
+}
+
+/** Close a selection's offer only when the owning Pass finishes. */
+export async function finishStatementHistoryOffer(
+  db: Database,
+  selection: string,
+) {
+  const q = getDb(db);
+  const {
+    rows: [owner],
+  } = await q.execute<{ runId: string }>(sql`
+    SELECT "runId" FROM "Pass" WHERE name=${STATEMENT_HISTORY_PASS} AND key=${selection} AND "runId" IS NOT NULL`);
+  if (!owner) return;
+  const runId = runEntityId.parse(owner.runId);
+  const offer = await latestOffer(
+    db,
+    runId,
+    sql`${runOperation.state} = ${"started"}`,
+  );
+  if (offer) await completeOperation(q, offer, offer.result);
+  const now = new Date();
+  await q
+    .update(run)
+    .set({
+      status: "completed",
+      failureCode: null,
+      dispatchError: null,
+      endedAt: now,
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(run.id, runId),
+        sql`${run.status} IN (${"running"}, ${"paused_auth"})`,
+      ),
+    );
 }

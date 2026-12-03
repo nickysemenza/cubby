@@ -197,14 +197,15 @@ describe("scheduled Gmail discovery", () => {
   it("receipts one first-send quote for the mailbox batch and spends each ticket at most once", async () => {
     const { params } = await seed();
     const { id, shortcode } = await readRun(params.runId);
+    const fixedWindow = new Date();
     const policy = {
       automaticLimitCents: 100,
-      window: new Date().toISOString(),
+      window: () => fixedWindow.toISOString(),
       fence: async () => undefined,
       hasFunding: async () => true,
       checkFunding: vi.fn(async () => undefined),
     };
-    const cheap = { model: "gpt-test", maxCostUsd: 0.4 };
+    const cheap = { model: "gpt-test", maxCostUsd: 0.12 };
     const hashes = ["synthetic-one", "synthetic-two"];
     expect(
       await authorizeMailClassificationBatch(ctx.db, id, hashes, cheap, policy),
@@ -226,7 +227,7 @@ describe("scheduled Gmail discovery", () => {
         cheap,
         {
           ...policy,
-          hasFunding: async (_tx, total) => total <= 0.99,
+          hasFunding: async (_tx, total) => total < 0.35,
         },
       ),
     ).resolves.toContain("Waiting for funding");
@@ -238,7 +239,7 @@ describe("scheduled Gmail discovery", () => {
         cheap,
         policy,
       ),
-    ).toBe(true);
+    ).toEqual(expect.any(String));
     expect(
       await consumeMailClassificationTicket(
         ctx.db,
@@ -265,7 +266,7 @@ describe("scheduled Gmail discovery", () => {
         cheap,
         policy,
       ),
-    ).toBe(true);
+    ).toEqual(expect.any(String));
     expect(
       await authorizeMailClassificationBatch(ctx.db, id, hashes, cheap, policy),
     ).toBeNull();
@@ -303,7 +304,7 @@ describe("scheduled Gmail discovery", () => {
     );
     await expect(
       consumeMailClassificationTicket(ctx.db, id, retryHash, cheap, policy),
-    ).resolves.toBe(true);
+    ).resolves.toEqual(expect.any(String));
     await authorizeMailClassificationBatch(
       ctx.db,
       id,
@@ -353,7 +354,7 @@ describe("scheduled Gmail discovery", () => {
     await approve(offer);
     expect(
       await consumeMailClassificationTicket(ctx.db, id, ask, quote, policy),
-    ).toBe(true);
+    ).toEqual(expect.any(String));
     expect(
       await consumeMailClassificationTicket(ctx.db, id, ask, quote, policy),
     ).toBe(false);
@@ -404,7 +405,7 @@ describe("scheduled Gmail discovery", () => {
       ),
     ).resolves.toBeNull();
     expect(hasFunding).toHaveBeenCalledTimes(1);
-    expect(hasFunding.mock.calls[0]?.[1]).toBeCloseTo(1.6);
+    expect(hasFunding.mock.calls[0]?.[1]).toBeCloseTo(0.12);
 
     const fallback = () =>
       ensureRun(ctx.db, ctx.actor, {
@@ -420,6 +421,10 @@ describe("scheduled Gmail discovery", () => {
         },
       });
     const first = await fallback();
+    const fallbackPolicy = {
+      ...policy,
+      window: () => new Date(fixedWindow.getTime() + 21_600_000).toISOString(),
+    };
     const sixtyCents = { ...cheap, maxCostUsd: 0.6 };
     await expect(
       authorizeMailClassificationBatch(
@@ -427,7 +432,7 @@ describe("scheduled Gmail discovery", () => {
         first,
         ["synthetic-fallback-first"],
         sixtyCents,
-        policy,
+        fallbackPolicy,
       ),
     ).resolves.toBeNull();
     expect(
@@ -436,9 +441,9 @@ describe("scheduled Gmail discovery", () => {
         first,
         "synthetic-fallback-first",
         sixtyCents,
-        policy,
+        fallbackPolicy,
       ),
-    ).toBe(true);
+    ).toEqual(expect.any(String));
     const second = await fallback();
     const rest = ["synthetic-fallback-second", "synthetic-fallback-third"];
     const twentyCents = { ...cheap, maxCostUsd: 0.2 };
@@ -447,7 +452,7 @@ describe("scheduled Gmail discovery", () => {
       second,
       rest,
       twentyCents,
-      policy,
+      fallbackPolicy,
     );
     expect(offerForRest).toContain("for 2 mail classifications");
     expect(offerForRest).toContain("$0.40");
