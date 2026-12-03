@@ -10,7 +10,7 @@ import {
 } from "@cubby/schemas/suggestion";
 import { correctionAuthorityReceiptKinds } from "@cubby/schemas/suggestion-correction";
 import { sql } from "drizzle-orm";
-import { z } from "zod";
+import type { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
@@ -103,18 +103,13 @@ export async function listAutomaticDecisions(
     const family = suggestionFamily.parse(row.family);
     if (!isReviewFamily(family))
       throw new Error(`${family} Suggestions are not automatic decisions`);
-    const presentation = reviewFamilyDeclarations[family];
-    const summary =
-      "summarize" in presentation && presentation.summarize
-        ? presentation.summarize(z.json().parse(row.judgment))
-        : presentation.label;
     return automaticDecisionRow.parse({
       id: row.id,
       family,
       records: stored.get(row.id) ?? [],
       decision: row.judgment,
       applicationVerified: true,
-      summary,
+      summary: reviewFamilyDeclarations[family].label,
       createdAt: new Date(row.createdAt).toISOString(),
       fingerprint: row.fingerprint,
       automaticRule: row.automaticRule,

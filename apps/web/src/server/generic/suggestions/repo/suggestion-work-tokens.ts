@@ -47,10 +47,7 @@ export function pendingSuggestionRecordsSql(
   const pending = (families: readonly SuggestionFamily[]) =>
     sql`s.family = ANY(${columnArrayParam(families)}) AND s.active AND s.status = ${suggestionStatus.enum.pending}
       ${ids ? sql`AND s.id = ANY(${uuidArrayParam(ids)})` : sql``}`;
-  const declared = [
-    suggestionFamily.enum.transfer_pair,
-    suggestionFamily.enum.product_pair,
-  ].filter(admits);
+  const declared = [suggestionFamily.enum.transfer_pair].filter(admits);
   const branches = [
     ...(admits("field")
       ? [
@@ -80,7 +77,7 @@ export function pendingSuggestionRecordsSql(
           sql`SELECT s.family, record->>'entity' AS entity, record->>'id' AS token
       FROM "Suggestion" s
       CROSS JOIN LATERAL jsonb_array_elements(${suggestionRecordsSql(undefined, sql`s.family`)}) record
-      WHERE ${pending(declared)} AND (s.family <> ${suggestionFamily.enum.product_pair} OR s.suppression IS NULL)`,
+      WHERE ${pending(declared)}`,
         ]
       : []),
   ];

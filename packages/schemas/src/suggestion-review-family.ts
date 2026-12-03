@@ -2,7 +2,6 @@ import type { SuggestionFamily } from "./suggestion";
 
 export const suggestionReviewFamilies = {
   field: { kind: "proposal", label: "Fields" },
-  product_pair: { kind: "proposal", label: "Product pairs" },
   recommendation: {
     kind: "proposal",
     label: "Connections and recommendations",

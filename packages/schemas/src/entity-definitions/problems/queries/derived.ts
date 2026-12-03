@@ -19,21 +19,19 @@ export const derivedProblemQueries = [
     executionLane: "fast",
     continuation: {
       kind: "none",
-      reason: "Each result is an identity cluster, not one product.",
+      reason: "Each result is a brand and model group, not one product.",
     },
     freshness: { kind: "live" },
     title: "Duplicate product identities",
-    description:
-      "Products whose normalized identity values resolve to the same cluster.",
-    emptyMessage: "Each brandName part number belongs to one product.",
+    description: "Live Products that share one brand and model.",
+    emptyMessage: "Each brand and model belongs to one product.",
     source: {
       kind: "derived",
       diagnostic: "duplicate-product-identities",
       grain: "group",
       inputs: [{ entity: "product", filters: [] }],
       operations: [
-        { label: "Normalize product identity values" },
-        { label: "Group equal values" },
+        { label: "Group by brand and model" },
         { label: "Keep groups of 2+ products" },
       ],
     },

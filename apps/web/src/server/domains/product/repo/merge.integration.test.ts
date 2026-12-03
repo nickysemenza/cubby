@@ -11,7 +11,6 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import {
-  suggestionTable,
   entityAttachment,
   entityExternalId,
   inventoryEntry,
@@ -23,11 +22,6 @@ import { createPlanting } from "~/server/domains/garden/repo/garden";
 import { createUploadedImageRecord } from "~/server/domains/image/repo/image";
 import { createInventoryEntry } from "~/server/domains/inventory/repo/crud";
 import { createLocation } from "~/server/domains/location/repo/crud";
-import {
-  listProductMatchRows,
-  productPairKey,
-  upsertAgentProductMatch,
-} from "~/server/domains/product/repo/match/product-match-candidate";
 import {
   mergeProducts,
   previewMergeProducts,
@@ -41,7 +35,6 @@ import { kernelCtx } from "~/server/domains/run/service/suggestion-sweep.fixture
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
 import { executeEntity, executeEntityAs } from "~/server/entity-kernel/execute";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { reviewSuggestion } from "~/server/generic/suggestions/repo/review";
 import {
   createPlantFixture,
   createProductFixture,
@@ -560,109 +553,6 @@ describe("mergeProducts", () => {
       { externalId: "00012345678905", isPrimary: true },
     ]);
   });
-
-  // Regression: merging used to hard-delete every match review naming a loser,
-  // so an agent's evidence against a third product vanished with the merge.
-  it.each(["keeper first", "third first"] as const)(
-    "keeps match reviews against third products, folding and dropping self-pairs: %s",
-    async (order) => {
-      const ordered = [
-        await seedProduct("Match Side A"),
-        await seedProduct("Match Side B"),
-      ].sort((left, right) => left.id.localeCompare(right.id));
-      const keeper = ordered[order === "keeper first" ? 0 : 1]!;
-      const third = ordered[order === "keeper first" ? 1 : 0]!;
-      const loser = await seedProduct("Match Loser");
-      const fourth = await seedProduct("Match Fourth");
-      const selfPair = await upsertAgentProductMatch(ctx.db, {
-        productIds: [keeper.id, loser.id],
-        evidence: "same item",
-        sourceUrls: [],
-      });
-      const thirdPair = await upsertAgentProductMatch(ctx.db, {
-        productIds: [loser.id, third.id],
-        evidence: "loser matches third",
-        sourceUrls: ["https://example.com/a"],
-      });
-      const preference = await upsertAgentProductMatch(ctx.db, {
-        productIds: [keeper.id, fourth.id],
-        evidence: "Synthetic preference",
-        sourceUrls: [],
-      });
-      await reviewSuggestion(ctx.db, kernelCtx(ctx), {
-        suggestionId: preference.id,
-        operationId: crypto.randomUUID(),
-        verdict: "dismissed",
-        suppression: {
-          scope: "product_pair",
-          candidateKey: productPairKey(keeper.id, fourth.id),
-          fingerprint: null,
-        },
-      });
-      await upsertAgentProductMatch(ctx.db, {
-        productIds: [loser.id, fourth.id],
-        evidence: "loser matches fourth",
-        sourceUrls: ["https://example.com/b"],
-      });
-
-      // Merging moves the current target; published evidence and decisions stay.
-      const retainedHistory = () =>
-        getDb(ctx.db)
-          .select({
-            id: suggestionTable.id,
-            publicationKey: suggestionTable.publicationKey,
-            subject: suggestionTable.subject,
-            judgment: suggestionTable.judgment,
-            evidence: suggestionTable.evidence,
-            decisions: suggestionTable.decisions,
-          })
-          .from(suggestionTable)
-          .where(eq(suggestionTable.family, "product_pair"))
-          .orderBy(asc(suggestionTable.id));
-      const beforeHistory = await retainedHistory();
-      await mergeProducts(
-        ctx.db,
-        { keepId: keeper.shortcode, mergeIds: [loser.shortcode] },
-        TEST_ACTOR,
-      );
-
-      const history = await retainedHistory();
-      expect(history).toHaveLength(4);
-      expect(history).toEqual(beforeHistory);
-      expect(
-        history.some(
-          (row) =>
-            row.subject.kind === "product_pair" &&
-            [row.subject.recordId, row.subject.otherId].includes(loser.id),
-        ),
-      ).toBe(true);
-      const states = await getDb(ctx.db)
-        .select()
-        .from(suggestionTable)
-        .where(eq(suggestionTable.family, "product_pair"));
-      const [pairA, pairB] = [keeper.id, third.id].sort();
-      expect(states.find((row) => row.id === thirdPair.id)).toMatchObject({
-        recordId: pairA,
-        data: { otherId: pairB },
-        active: true,
-        status: "superseded",
-        fingerprint: null,
-      });
-      expect(states.find((row) => row.id === selfPair.id)).toMatchObject({
-        active: false,
-        status: "superseded",
-        suppression: null,
-      });
-      const [suppressedA, suppressedB] = [keeper.id, fourth.id].sort();
-      expect(await listProductMatchRows(ctx.db)).toMatchObject([
-        {
-          productAId: suppressedA,
-          productBId: suppressedB,
-          state: "dismissed",
-        },
-      ]);
-    },
-  );
 
   it("dedupes separately stored product images with the same verified hash", async () => {
     const keeper = await seedProduct("Image keeper");

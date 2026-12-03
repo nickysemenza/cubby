@@ -16,7 +16,6 @@ import { relatedFilterFieldsByEntity } from "./generated/related-view-filters.ge
 import { auditDateFilterFields, plainDate } from "./base-entity";
 import { mutationSideEffectsSchema } from "./mutation-side-effects";
 import { positiveAmount } from "./codec";
-import { productMatchSide, productMatchSource } from "./recommendations";
 import {
   expenseShortcode,
   inventoryShortcode,
@@ -225,7 +224,7 @@ export const inventoryReceivingContextOut = z.object({
   productId: productShortcode,
   /**
    * Server-owned receiving defaults, rendered as-is by every client: the
-   * shelf (or a stocked match) already counts this Product; the quantity to
+   * shelf already counts this Product; the quantity to
    * prefill (`null` when counted, so units are never added without typing);
    * the unit for a new entry; the plan at a shelf with no entry of this
    * Product (`suggestedPlan`) and the plan at each shelf that has one
@@ -239,14 +238,6 @@ export const inventoryReceivingContextOut = z.object({
     z.object({ locationId: locationShortcode, plan: inventoryReceivingPlan }),
   ),
   stock: z.array(inventoryReceivingStockOut),
-  matches: z.array(
-    z.object({
-      source: productMatchSource,
-      evidence: z.string().nullable(),
-      candidate: productMatchSide,
-      warnings: z.array(z.string()),
-    }),
-  ),
 });
 export type InventoryReceivingContextOut = z.infer<
   typeof inventoryReceivingContextOut

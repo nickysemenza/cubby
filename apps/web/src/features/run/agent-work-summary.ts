@@ -13,7 +13,6 @@ type WorkKind =
   | "catalog"
   | "records"
   | "photo-groups"
-  | "product-match"
   | "purchase-review"
   | "purchase-import"
   | "photo-commit"
@@ -41,7 +40,6 @@ const WORK_LABELS = {
   catalog: "Searched existing products",
   records: "Checked Cubby records",
   "photo-groups": "Proposed item groups",
-  "product-match": "Proposed product matches",
   "purchase-review": "Prepared orders for review",
   "purchase-import": "Imported approved orders",
   "photo-commit": "Saved reviewed photo groups",
@@ -63,8 +61,6 @@ function toolWorkKind(action: string): WorkKind | null {
       return "records";
     case "run.propose_groups":
       return "photo-groups";
-    case "product_enrichment.propose_product_match":
-      return "product-match";
     case "purchase_import.prepare":
       return "purchase-review";
     case "purchase_import.commit":

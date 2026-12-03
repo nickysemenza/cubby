@@ -27,7 +27,6 @@ import {
 } from "@cubby/schemas/inventory";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { Fragment, useState, type FC } from "react";
 import { FormProvider, useForm } from "react-hook-form";
 import { z } from "zod";
@@ -46,7 +45,6 @@ import { Stack } from "~/ui/layout/stack";
 import { Overlay } from "~/ui/overlays/overlay";
 import { Button } from "~/ui/primitives/button";
 import { DecisionSteps } from "~/ui/records/decision-steps";
-import { Alert, AlertDescription, AlertTitle } from "~/ui/reui/alert";
 import { Description } from "~/ui/text/description";
 
 // A null quantity is "not entered yet": an already-counted Product starts
@@ -141,9 +139,6 @@ const ReceiveBody: FC<ReceiveBodyProps> = ({
   context,
   onDone,
 }) => {
-  const stockedMatches = context.matches.filter(
-    (match) => match.candidate.inventoryCount > 0,
-  );
   // Every receiving default (counted?, prefill, unit, move/add/create) is the
   // server's; this dialog only renders it.
   const { alreadyCounted, defaultQuantity, defaultUnit } = context;
@@ -191,30 +186,6 @@ const ReceiveBody: FC<ReceiveBodyProps> = ({
 
   const countedNotice = alreadyCounted ? (
     <Stack gap="sm">
-      {stockedMatches.map((match) => (
-        <Alert key={match.candidate.id}>
-          <AlertTitle>
-            This may already be counted as {match.candidate.name}
-          </AlertTitle>
-          <AlertDescription>
-            {match.candidate.inventoryCount} on hand
-            {match.evidence ? ` · ${match.evidence}` : ""}.{" "}
-            {match.warnings.map((warning) => `${warning} `)}
-            <Link
-              to="/work/suggestions"
-              search={{
-                family: "product_pair",
-                candidate: match.candidate.id,
-                record: `product:${productId}`,
-              }}
-              className="font-medium text-primary hover:underline"
-            >
-              Review this match
-            </Link>{" "}
-            before receiving.
-          </AlertDescription>
-        </Alert>
-      ))}
       {context.stock.length > 0 ? (
         <Description>
           Existing {productName} stock:{" "}

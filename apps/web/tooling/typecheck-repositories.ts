@@ -250,7 +250,6 @@ export const repositoryOwners = [
   "src/server/domains/product/repo/kit-projection.ts",
   "src/server/domains/product/repo/nutrition-display.ts",
   "src/server/domains/product/repo/product-variant-comparison.ts",
-  "src/server/domains/product/repo/match/product-match-ranking.ts",
   "src/server/domains/product/repo/write/scan-code.ts",
   "src/server/domains/project/repo/external-links.ts",
   "src/server/domains/purchase-import/repo/email-content.ts",

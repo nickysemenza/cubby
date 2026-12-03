@@ -141,7 +141,6 @@ struct ReceiveExpenseSheet: View {
                 }
             }
             if model.alreadyCounted {
-                matchesSection
             }
         }
         .formStyle(.grouped)
@@ -171,34 +170,6 @@ struct ReceiveExpenseSheet: View {
             if model.alreadyCounted {
                 Text(
                     "Importing this purchase did not change stock. Receive only units that actually arrived.")
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var matchesSection: some View {
-        if !model.stockedMatches.isEmpty {
-            Section("Possibly already counted") {
-                ForEach(model.stockedMatches) { match in
-                    VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
-                        Text(match.noticeTitle).font(.subheadline.weight(.semibold))
-                        Text(
-                            "\(match.stockOnHand) on hand" + (match.evidence.map { " · \($0)" } ?? "")
-                        )
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        ForEach(match.warnings, id: \.self) {
-                            Label($0, systemImage: "exclamationmark.triangle")
-                                .font(.caption).foregroundStyle(FieldGuideTokens.warning)
-                        }
-                        // There is no native Product match review yet; the candidate is read-only here.
-                        OpenOnWebButton(
-                            target: .record(key: .product, id: match.candidateID.rawValue),
-                            label: "Review this match on web"
-                        )
-                        .font(.caption)
-                    }
-                }
             }
         }
     }

@@ -452,7 +452,7 @@ with no economic writes; it does not measure live Google or model quality.
 
 The headless photo and wardrobe runs are regression checks for Cubby's non-AI
 contracts, not model scores: retailer reader and photo model seams are
-deterministic and identity judgment is scripted through `publishProductPair`.
+deterministic and the Product merge is scripted through `mergeProducts`.
 Use a separate live import-run agent trial for extraction quality and wall
 time. The wardrobe run verifies that:
 

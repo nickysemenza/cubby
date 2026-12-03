@@ -15,8 +15,8 @@ import {
 import { startPhotoInventoryRun } from "~/server/domains/photo-import/repo/run/photo-run";
 import { startImportRunFixture } from "~/server/domains/purchase-import/service/import-run.fixtures";
 import { recordFeedback } from "~/server/generic/suggestions/repo/suggestion";
-import { publishExactSuggestion } from "~/server/generic/suggestions/repo/suggestion-publication";
 import { seedRunFinding } from "~/server/testing/run-finding.fixtures";
+import { insertSuggestionFixture } from "~/server/testing/suggestion.fixtures";
 
 import {
   buildEntityReport as buildReport,
@@ -85,7 +85,7 @@ describe("Run detail reports", () => {
       done: 3,
     });
     const publish = (key: string) =>
-      publishExactSuggestion(
+      insertSuggestionFixture(
         ctx.db,
         {
           publicationKey: key,

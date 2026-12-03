@@ -63,19 +63,13 @@ and retain their behavior checks; passing the helper's own tests proves only tha
 - Suggestion review: `suggestions_read.list`/`acceptClean` over the family registry
   (`suggestionFamilies` in `server/generic/suggestions/repo/suggestion-family-declarations.ts`)
   and the Suggestions page. Each family's `SuggestionFamilyDeclaration`
-  (`suggestion-family-declaration.ts`) declares affected records, actionability,
-  presentation and its `apply` handler (`review.ts`). Record scope matches subject records; use the account and vendor filters for related statement suggestions. Web list badges and detail sections
+  (`suggestion-family-declaration.ts`) declares affected records, actionability
+  and presentation; `review.ts` settles field gaps and history Feedback. Record scope matches subject records; use the account and vendor filters for related statement suggestions. Web list badges and detail sections
   reuse `entity/suggestions/queue`; automatic history uses `suggestions.automaticDecisions`.
   Never a family-specific review list or a status-only pending count.
-- Suggestion publication: every Suggestion publisher declares a
-  `SuggestionFamily` and publishes through
-  `server/generic/suggestions/repo/suggestion-publication.ts` (slot locks over
-  column, `subject.` or `data` fields, suppression, `unapplicable` retirement,
-  unchanged match, the family's `replaced` policy, batches of 32 with
-  one-at-a-time fallback, label backlog reads). The immutable insert and prune
-  are private to it; Run evidence and live answers that occupy no queue slot
-  use `publishExactSuggestion`. Family checks plug in as `precheck`/`prepare`
-  hooks; never a second lock-and-retire writer.
+- Suggestion rows: nothing publishes new ones; new reviewable work is a kernel
+  gap, Decision or domain scope. Tests seed retained rows with
+  `insertSuggestionFixture` (`server/testing/suggestion.fixtures.ts`).
 - Run detail: web renders `GenericEntityDetail` with the declared `run` slots; on Apple
   every Run route (`Route.entityDetail(.run, …)`) opens `RunConsoleView`, the
   declared hero and `run` slots through `DetailSlotRegistry`. Its status follows the batched

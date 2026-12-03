@@ -1,26 +1,13 @@
-import { shortcodeEntities } from "@cubby/schemas/entity-manifest";
 import type { SuggestionFamily } from "@cubby/schemas/suggestion";
 import { suggestionReviewFamilies } from "@cubby/schemas/suggestion-review-family";
-import { sql, type SQL } from "drizzle-orm";
+import type { SQL } from "drizzle-orm";
 import { alias, QueryBuilder } from "drizzle-orm/pg-core";
-import { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { suggestionTable } from "~/server/db/schema";
 import type { SuggestionRecordScope } from "~/server/generic/suggestions/repo/suggestion-touching";
 
 export const reviewSuggestion = alias(suggestionTable, "s");
-
-const referenceEntity = z.enum(shortcodeEntities);
-
-export const entities = referenceEntity.enum;
-
-export const ref = (entity: SQL, id: SQL) =>
-  sql`jsonb_build_object('entity', (${entity})::text, 'id', (${id})::text)`;
-
-const primary = ref(sql`s.entity`, sql`s."recordId"::text`);
-
-export const one = sql`jsonb_build_array(${primary})`;
 
 export const reviewQueryBuilder = new QueryBuilder();
 

@@ -77,8 +77,8 @@ import { createFinancialEvidenceFixture } from "~/server/domains/transaction-imp
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { linkValues } from "~/server/generic/entity-links/repo/entity-links";
-import { publishExactSuggestion } from "~/server/generic/suggestions/repo/suggestion-publication";
 import { makeCookbookExtraction } from "~/server/testing/repo.fixtures";
+import { insertSuggestionFixture } from "~/server/testing/suggestion.fixtures";
 
 import {
   countDependencyCycles,
@@ -787,7 +787,7 @@ const SOURCE_FACTORIES = {
 
   "Suggestion.ledgerPartyId": async (db, targetId) => {
     const run = await mkRun(db);
-    return publishExactSuggestion(
+    return insertSuggestionFixture(
       db,
       {
         publicationKey: uniq("ledger-party-recommendation"),
@@ -1939,7 +1939,7 @@ describe("findReferentialLivenessViolations", () => {
   it("retains historical Suggestion execution provenance when its Run is soft-deleted", async () => {
     const target = await mkRun(ctx.db);
     const product = await mkProduct(ctx.db);
-    const prediction = await publishExactSuggestion(
+    const prediction = await insertSuggestionFixture(
       ctx.db,
       {
         publicationKey: uniq("historical-field"),

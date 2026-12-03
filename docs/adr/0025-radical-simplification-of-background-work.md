@@ -141,9 +141,13 @@ is unused.
   close to half of cacheable reads hit it in production.
 - **The database freshness socket** (`DatabaseFreshness`): it pushes
   `household.changed` so open pages update without polling.
-- **The `product_pair` and `transfer_pair` Suggestion families**: statement review
-  and import-time Product matching still use them; their AI producers are gone.
-  Re-measure their use before proposing a further cut.
+- **The `transfer_pair` Suggestion family**: retained statement-review history
+  reads it; its AI producer is gone. Re-measure its use before proposing a
+  further cut.
+- **Retained `product_pair` Suggestion rows and the duplicate-Product Problem**:
+  the review family is gone, but its rows keep member decisions and the
+  variant-conflict evidence the Product merge guard reads, and the Problem
+  still surfaces same brand-and-model Products.
 
 Rejected directions:
 

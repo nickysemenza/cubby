@@ -33,7 +33,6 @@ import {
   type ProductHit,
 } from "~/server/domains/product/repo/find-by-external-ids";
 import { lockProductIdentifierParents } from "~/server/domains/product/repo/identifier-locks";
-import { upsertAgentProductMatch } from "~/server/domains/product/repo/match/product-match-candidate";
 import {
   lookupProductIdentifierSources,
   resolveProductIdentifierSource,
@@ -115,7 +114,6 @@ export async function existingExpenses(
   }));
 }
 
-type ProductMatchProposal = Parameters<typeof upsertAgentProductMatch>[1];
 type IdentityGuardFacts = {
   owners: Map<string, ProductHit[]>;
   exact: Awaited<ReturnType<typeof findExactProductNameMatches>>;
@@ -278,25 +276,13 @@ async function readLearnedIdentifiers(
   return { owners, primaries };
 }
 
-const collisionProposal = (
-  line: ExtractedPurchaseLine,
-  productId: ProductId,
-  identifier: LearnedIdentifier,
-  ownerProductId: ProductId,
-): ProductMatchProposal => ({
-  productIds: [productId, ownerProductId],
-  evidence: `Order line "${line.title}" carries ${identifier.source}/${identifier.kind} ${identifier.externalId}, which already identifies the other Product. Confirm whether both are the same exact variant before merging.`,
-  sourceUrls: line.productUrl ? [line.productUrl] : [],
-});
-
 /**
  * Resolves each line's Product in line order, as a per-line resolve would,
  * from reads batched across the lines in `requests`. A line whose SKU an
  * earlier line resolved reuses that Product; a second `new` line with the same
  * title reuses the Product this commit just created. An identifier another
  * Product already owns is never reassigned and never aborts the order: the
- * line keeps its Product, and the pair is proposed for human identity review
- * at that line. Learned identifiers are written by `flush`, which the caller
+ * line keeps its Product and the identifier stays with its owner. Learned identifiers are written by `flush`, which the caller
  * runs after its last `resolve`.
  *
  * Lock order matches a per-line resolve: the issuer registers at the first
@@ -310,10 +296,7 @@ export function lineProductResolver(
     line: ExtractedPurchaseLine;
     decision: LineIdentityDecision;
   }[],
-  options: {
-    actor: ActorContext;
-    onIdentifierCollision?: (proposal: ProductMatchProposal) => void;
-  },
+  options: { actor: ActorContext },
 ) {
   const resolving = requests.filter(
     ({ decision }) =>
@@ -343,13 +326,6 @@ export function lineProductResolver(
     automatic: boolean;
   })[] = [];
 
-  const emit = async (proposals: readonly ProductMatchProposal[]) => {
-    for (const proposal of proposals) {
-      if (options.onIdentifierCollision)
-        options.onIdentifierCollision(proposal);
-      else await upsertAgentProductMatch(tx, proposal);
-    }
-  };
   const learnedIdentifiers = (line: ExtractedPurchaseLine, source: string) => {
     const normalized = source.trim().toLowerCase();
     return lineIdentifiers(line).map(({ kind, externalId }) => ({
@@ -467,26 +443,15 @@ export function lineProductResolver(
         productId,
       ));
     } else await readStoredOwners(identifiers);
-    const proposals: ProductMatchProposal[] = [];
     for (const identifier of identifiers) {
       const key = learnedKey(identifier);
       const owner = pendingOwners.get(key) ?? owners.get(key);
       if (owner) {
-        if (owner !== productId) {
-          if (automatic)
-            throw new PurchaseProductExternalIdCollisionError({
-              ...identifier,
-              ownerProductId: parseEntityId("product", owner),
-            });
-          proposals.push(
-            collisionProposal(
-              line,
-              productId,
-              identifier,
-              parseEntityId("product", owner),
-            ),
-          );
-        }
+        if (owner !== productId && automatic)
+          throw new PurchaseProductExternalIdCollisionError({
+            ...identifier,
+            ownerProductId: parseEntityId("product", owner),
+          });
         continue;
       }
       const slot = primarySlotKey(productId, identifier);
@@ -495,7 +460,6 @@ export function lineProductResolver(
       if (isPrimary) pendingPrimaries.add(slot);
       pending.push({ ...identifier, productId, line, isPrimary, automatic });
     }
-    await emit(proposals);
   };
 
   const pendingGuardOwners = (): PendingOwner[] =>
@@ -619,7 +583,6 @@ export function lineProductResolver(
           externalId: entityExternalId.externalId,
         });
       const written = new Set(inserted.map(learnedKey));
-      const proposals: ProductMatchProposal[] = [];
       for (const row of rows) {
         if (written.has(learnedKey(row))) continue;
         try {
@@ -636,17 +599,8 @@ export function lineProductResolver(
             !(error instanceof PurchaseProductExternalIdCollisionError)
           )
             throw error;
-          proposals.push(
-            collisionProposal(
-              row.line,
-              row.productId,
-              row,
-              error.ownerProductId,
-            ),
-          );
         }
       }
-      await emit(proposals);
       const productIds = rows
         .filter(
           (row) => row.kind === "retailer_sku" && written.has(learnedKey(row)),

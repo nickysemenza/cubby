@@ -49,7 +49,6 @@ import { confirmImageDescription } from "~/server/domains/image/repo/image-descr
 import { loadSelectedDescriptionEvidence } from "~/server/domains/image/repo/image-description-selection";
 import { hydrateImageReadProjection } from "~/server/domains/image/repo/image-read-projection";
 import { recordFeedback } from "~/server/generic/suggestions/repo/suggestion";
-import { publishExactSuggestion } from "~/server/generic/suggestions/repo/suggestion-publication";
 import { transitionSuggestionState } from "~/server/generic/suggestions/repo/suggestion-state";
 import { drainDerivedRefreshFrontier } from "~/server/testing/background-queue";
 import {
@@ -57,6 +56,7 @@ import {
   makeProductInput,
   insertEntityAttachments,
 } from "~/server/testing/repo.fixtures";
+import { insertSuggestionFixture } from "~/server/testing/suggestion.fixtures";
 
 import { dispatchImageProcessingWakeup } from "../service/dispatch";
 import {
@@ -727,7 +727,7 @@ describe("durable image representations", () => {
       imageId,
       sortOrder: 0,
     });
-    const unrelated = await publishExactSuggestion(ctx.db, {
+    const unrelated = await insertSuggestionFixture(ctx.db, {
       publicationKey: "synthetic:image-search-capture:unrelated",
       family: "recommendation",
       subject: {

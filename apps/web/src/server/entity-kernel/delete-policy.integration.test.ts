@@ -113,7 +113,6 @@ import { updateBankTransactionsWhere } from "~/server/domains/financial-transact
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { attachExistingImageToEntity } from "~/server/domains/image/repo/image";
-import { publishProductPair } from "~/server/domains/product/repo/match/product-match-candidate";
 import {
   retainedMailFixture,
   sourceOrderObservationFixture,
@@ -121,7 +120,6 @@ import {
 import { writeOutcomeReceipts } from "~/server/domains/purchase-import/service/run-outcome.fixtures";
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { recordSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
-import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
 import {
   ENTITY_KERNEL_ENTITIES,
   type EntityKernelEntity,
@@ -952,25 +950,6 @@ async function seedMealChildRows(db: Database, ids: StagingIds) {
     }).catch(() => undefined);
 }
 
-/**
- * A second live product, ordered against the first, for
- * the shared immutable canonical pair subject.
- */
-async function seedProductMatchCandidate(db: Database, ids: StagingIds) {
-  if (!ids.productId) return;
-  const other = await insertWithShortcode(db, "product", {
-    name: "Delete policy fixture product",
-    brandId: await findOrCreateVendor(db, "Delete policy"),
-  }).catch(() => undefined);
-  if (!other) return;
-  await publishProductPair(db, {
-    productIds: [parseEntityId("product", ids.productId), other.id],
-    source: "detector",
-    evidence: null,
-    sourceUrls: [],
-  });
-}
-
 /** LedgerSourceClaim: exactly one of expenseId/ledgerTransferId, never both. */
 async function seedLedgerSourceClaims(db: Database, ids: StagingIds) {
   // Every claim source names a registered ExternalSource (FK).
@@ -1373,7 +1352,7 @@ async function seedImageProcessingRows(db: Database, ids: StagingIds) {
  * incoming edges `UNCOVERED_EDGES` used to list: meal food entries and recipe
  * portions, the import-run staging tables (`ImportPreparedOrder`,
  * `RunOperation`, `PhotoRunImage`, `PhotoGroupProposal`, `OrderMailAttachment`),
- * review/settlement metadata (`ProductMatchCandidate`, `LedgerSourceClaim`,
+ * settlement metadata (`LedgerSourceClaim`,
  * `SourceTransactionRecord`), `Cookbook`, `ExpenseAttribution`, a second `InventoryEntry`,
  * and image processing rows (`ImageProcessingJob`, `ImageDerivative`). Each
  * write targets real seeded rows resolved through `shortcodeByPrefix`, so a
@@ -1467,7 +1446,6 @@ async function seedDeletePolicyStagingRows(
     });
   await seedMealChildRows(db, ids);
   await seedShipmentReferences(db, shortcodeByPrefix);
-  await seedProductMatchCandidate(db, ids);
   await seedLedgerSourceClaims(db, ids);
   await seedSourceTransactionRecord(db, ids);
   await seedCookbookExpenseAttributionInventory(db, ids);

@@ -1,9 +1,9 @@
+import { suggestionFamily } from "@cubby/schemas/suggestion";
 import {
   and,
   eq,
   getTableColumns,
   inArray,
-  notInArray,
   or,
   is,
   sql,
@@ -23,14 +23,9 @@ import { recordChange } from "~/server/generic/changes/repo/change";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
 /** Evidence is immutable and can be very wide; nothing that moves a Suggestion reads it. */
-const { evidence: _evidence, ...stateColumns } =
+const { evidence: _evidence, ...suggestionStateColumns } =
   getTableColumns(suggestionTable);
-export const suggestionStateColumns = stateColumns;
-export type SuggestionStateRow = Omit<
-  typeof suggestionTable.$inferSelect,
-  "evidence"
->;
-type StateRow = SuggestionStateRow;
+type StateRow = Omit<typeof suggestionTable.$inferSelect, "evidence">;
 type TransitionResult = Pick<StateRow, "id" | "entity" | "active" | "status">;
 type StateColumn = Exclude<
   keyof typeof suggestionTable.$inferInsert,
@@ -75,7 +70,7 @@ const columnWrites = (patch: ProjectionPatch): SuggestionStatePatch =>
  * The only writer of a Suggestion's status after publication. Unchanged columns
  * are not written.
  */
-export async function transitionSuggestionStates(
+async function transitionSuggestionStates(
   db: RepositoryQueryInput,
   where: SQL | undefined,
   patch:
@@ -152,12 +147,6 @@ async function transitionSuggestionStateBatch(
   return updated;
 }
 
-/** The record a Suggestion targets; only an answer for an unsaved record has none. */
-export function suggestionRecordId(row: { recordId: string | null }) {
-  if (row.recordId === null) throw new Error("Suggestion has no saved record");
-  return row.recordId;
-}
-
 /** One row by id; null when it does not exist or nothing changed. */
 export async function transitionSuggestionState(
   db: RepositoryQueryInput,
@@ -179,19 +168,23 @@ const retired = {
   suppression: null,
 } satisfies SuggestionStatePatch;
 
-/** Retire current targets across families; immutable subjects and Feedback remain original. */
+const retirableSuggestionFamilies = suggestionFamily.options.filter(
+  (family) => family !== "field" && family !== "recommendation",
+);
+
+/** Retire current targets across active non-field families; retired families and Feedback remain untouched. */
 export async function retireSuggestionTargetsTx(
   tx: DrizzleTransaction,
   entityKind: string,
   entityIds: readonly string[],
 ): Promise<void> {
-  if (!entityIds.length) return;
+  if (!entityIds.length || !retirableSuggestionFamilies.length) return;
   const ids = [...entityIds];
   await transitionSuggestionStates(
     tx,
     and(
       eq(suggestionTable.entity, entityKind),
-      notInArray(suggestionTable.family, ["field", "recommendation"]),
+      inArray(suggestionTable.family, retirableSuggestionFamilies),
       or(
         inArray(suggestionTable.recordId, ids),
         inArray(sql`${suggestionTable.data}->>'otherId'`, ids),

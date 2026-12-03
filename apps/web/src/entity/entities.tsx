@@ -42,8 +42,7 @@ interface NamedMergeRow extends MergeDisplayRow {
 
 const productMergeRowSchema = z.union([
   duplicateProductIdentitySchema.shape.products.element,
-  // Suggestion merge reviews carry only Product identity; list rows may also
-  // omit the barcode until relation enrichment completes.
+  // List rows may omit the barcode until relation enrichment completes.
   productListItemOut.pick({ id: true, name: true }).extend({
     fields: productListItemOut.shape.fields
       .pick({ primaryGtin: true })
@@ -184,8 +183,8 @@ const entityDefinitions = {
     list: {
       hasUnitMappings: true,
     },
-    // The detector supplies duplicate rows in a stable order; the first starts
-    // as keeper and the picker remains available for an intentional change.
+    // The detector and the selection supply rows in a stable order; the first
+    // starts as keeper and the picker remains available for an intentional change.
     mergeable: defineMergeableConfig({
       keeperMode: "ranked",
       isRow: isProductMergeRow,
@@ -214,8 +213,7 @@ const entityDefinitions = {
       },
       copy: {
         title: "Merge products?",
-        description:
-          "These rows share the same brandName part number, split across retailers. Pick which one to keep — the rest merge into it.",
+        description: "Pick which Product to keep — the rest merge into it.",
       },
     }),
   },

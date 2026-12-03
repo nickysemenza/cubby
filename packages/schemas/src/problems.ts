@@ -477,11 +477,9 @@ const detector = <
 export const rawProblemDetectors = {
   // --- fast lane ---
   duplicateInventory: detector("fast", "defect", problemRowSchema),
-  // Two rows for one SKU is unambiguously wrong — spend, stock, and identifiers
-  // are split across both — and it converges to zero: `mergeProducts` folds the
-  // cluster and the cluster never comes back. Same reasoning as
-  // `duplicateVendors`. No auto-fix: which row survives decides which
-  // identifiers and name stand, and there is no restore path.
+  // Two rows for one brand and model split spend, stock, and identifiers
+  // across both, and the group converges to zero once merged. No auto-fix:
+  // which row survives decides which identifiers and name stand.
   duplicateProductIdentities: detector(
     "fast",
     "defect",

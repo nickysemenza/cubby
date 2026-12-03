@@ -36,7 +36,6 @@ import {
   useQueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import {
   createContext,
   useContext,
@@ -1993,23 +1992,7 @@ function PhotoProductSuggestions({
                 ) : null
               }
               actions={
-                settled && proposal.committedProduct ? (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    render={
-                      <Link
-                        to="/work/suggestions"
-                        search={{
-                          family: "product_pair",
-                          record: `product:${proposal.committedProduct.id}`,
-                        }}
-                      />
-                    }
-                  >
-                    Review duplicate
-                  </Button>
-                ) : (
+                settled && proposal.committedProduct ? null : (
                   <Button
                     size="sm"
                     variant="outline"

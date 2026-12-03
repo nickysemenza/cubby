@@ -1,8 +1,7 @@
 import { eq, inArray, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import * as queryTelemetry from "~/server/db/db-query-telemetry";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { updateManyAndReturn } from "~/server/db/helpers/crud";
 import { suggestionTable } from "~/server/db/schema";
@@ -10,16 +9,9 @@ import {
   productFixture,
   recordId,
 } from "~/server/domains/run/service/suggestion-sweep.fixtures";
-import {
-  publishExactSuggestion,
-  publishExactSuggestions,
-} from "~/server/generic/suggestions/repo/suggestion-publication";
+import { insertSuggestionFixture } from "~/server/testing/suggestion.fixtures";
 
-import {
-  retireSuggestionTargetsTx,
-  transitionSuggestionState,
-  transitionSuggestionStates,
-} from "./suggestion-state";
+import { retireSuggestionTargetsTx } from "./suggestion-state";
 
 type Ctx = ReturnType<typeof withTestDb>;
 
@@ -48,254 +40,15 @@ const recommendation = (productId: string, key: string) => ({
   evidence: null,
 });
 
-// Failure modes: a transition loses a member's decision or suppression, applies
-// out of order, or lets an unrelated Feedback change the row; a publication
-// retry overwrites a reviewed row.
-describe("Suggestion publication and transitions", () => {
+// Failure modes: a transition returns evidence payloads, or removing a record
+// erases its retained Suggestion history.
+describe("Suggestion transitions", () => {
   const ctx = withTestDb();
-
-  it("publishes batches in input order with singleton-equivalent snapshots and JSON nulls", async () => {
-    const product = await productFixture(ctx, "Synthetic bulk parity item");
-    const productId = await recordId(ctx.db, product.id, "product");
-    const input = recommendation(productId, "bulk-parity");
-    const projection = {
-      suggestedValue: null,
-      data: { candidateKey: "bulk-parity" },
-    };
-    const singleton = await publishExactSuggestion(ctx.db, input, projection);
-    const fresh = { ...input, publicationKey: `${input.publicationKey}:batch` };
-    const nullProjection = recommendation(productId, "null-projection");
-    const entries = [
-      { input: fresh, projection },
-      { input, projection: { suggestedValue: "ignored replay projection" } },
-      { input: nullProjection, projection: { suggestedValue: null } },
-      {
-        input: fresh,
-        projection: { suggestedValue: "ignored duplicate projection" },
-      },
-    ];
-    const rows = await publishExactSuggestions(ctx.db, entries);
-    expect(rows.map((row) => row.publicationKey)).toEqual(
-      entries.map((entry) => entry.input.publicationKey),
-    );
-    const [batched, replayed, projectionRow, duplicate] = rows;
-    expect(replayed).toEqual(singleton);
-    expect(duplicate).toEqual(batched);
-    expect(projectionRow?.judgment).toEqual({
-      candidateKey: "null-projection",
-    });
-    expect(projectionRow?.suggestedValue).toBeNull();
-    const ids = rows.map((row) => row.id);
-    const states = await liveRows(ctx, ids);
-    expect(states).toHaveLength(3);
-    expect(states.every((state) => state.suggestedValue === null)).toBe(true);
-    expect(await publishExactSuggestions(ctx.db, entries)).toEqual(rows);
-    expect(await liveRows(ctx, ids)).toEqual(states);
-    expect(await publishExactSuggestions(ctx.db, [])).toEqual([]);
-  });
-
-  it("rolls back new batch publications when an existing key changes immutable evidence", async () => {
-    const product = await productFixture(ctx, "Synthetic bulk conflict item");
-    const productId = await recordId(ctx.db, product.id, "product");
-    const input = recommendation(productId, "existing-bulk-conflict");
-    const existing = await publishExactSuggestion(ctx.db, input);
-    const fresh = recommendation(productId, "rolled-back-bulk-publication");
-    const before = await liveRows(ctx, [existing.id]);
-    await expect(
-      publishExactSuggestions(ctx.db, [
-        { input: fresh },
-        { input: { ...input, evidence: { changed: true } } },
-      ]),
-    ).rejects.toThrow(
-      "Suggestion publication retry changed immutable evidence",
-    );
-    expect(
-      await getDb(ctx.db)
-        .select()
-        .from(suggestionTable)
-        .where(eq(suggestionTable.publicationKey, fresh.publicationKey)),
-    ).toEqual([]);
-    expect(await liveRows(ctx, [existing.id])).toEqual(before);
-  });
-
-  it("rejects conflicting duplicate publication keys without retaining other batch rows", async () => {
-    const product = await productFixture(
-      ctx,
-      "Synthetic duplicate conflict item",
-    );
-    const productId = await recordId(ctx.db, product.id, "product");
-    const duplicate = recommendation(productId, "conflicting-bulk-duplicate");
-    const other = recommendation(productId, "duplicate-bulk-bystander");
-    await expect(
-      publishExactSuggestions(ctx.db, [
-        { input: other },
-        { input: duplicate },
-        { input: { ...duplicate, judgment: { candidateKey: "changed" } } },
-      ]),
-    ).rejects.toThrow(
-      "Suggestion publication retry changed immutable evidence",
-    );
-    expect(
-      await getDb(ctx.db)
-        .select()
-        .from(suggestionTable)
-        .where(
-          inArray(suggestionTable.publicationKey, [
-            duplicate.publicationKey,
-            other.publicationKey,
-          ]),
-        ),
-    ).toEqual([]);
-  });
-
-  it("validates every batch judgment and projection before publishing any rows", async () => {
-    const product = await productFixture(ctx, "Synthetic invalid batch item");
-    const productId = await recordId(ctx.db, product.id, "product");
-    const valid = recommendation(productId, "valid-before-invalid-bulk");
-    const invalid = recommendation(productId, "invalid-bulk");
-    await expect(
-      publishExactSuggestions(ctx.db, [
-        { input: valid },
-        { input: { ...invalid, judgment: null } },
-      ]),
-    ).rejects.toThrow(/expected object/);
-    await expect(
-      publishExactSuggestions(ctx.db, [
-        { input: valid },
-        { input: invalid, projection: { recordId: "invalid-target" } },
-      ]),
-    ).rejects.toThrow(/Invalid UUID/);
-    expect(
-      await getDb(ctx.db)
-        .select()
-        .from(suggestionTable)
-        .where(
-          inArray(suggestionTable.publicationKey, [
-            valid.publicationKey,
-            invalid.publicationKey,
-          ]),
-        ),
-    ).toEqual([]);
-  });
-
-  it("preserves a reviewed row when a batch replays its publication", async () => {
-    const product = await productFixture(ctx, "Synthetic bulk replay item");
-    const productId = await recordId(ctx.db, product.id, "product");
-    const reviewedInput = recommendation(productId, "bulk-reviewed");
-    const [reviewed] = await publishExactSuggestions(ctx.db, [
-      { input: reviewedInput },
-    ]);
-    await withTransaction(ctx.db, (tx) =>
-      transitionSuggestionState(tx, reviewed!.id, {
-        status: "resolved",
-        confidence: 0.7,
-        confirmedValue: { present: true, value: "retained" },
-      }),
-    );
-    const ids = [reviewed!.id];
-    const before = await getDb(ctx.db)
-      .select()
-      .from(suggestionTable)
-      .where(inArray(suggestionTable.id, ids));
-    const fresh = recommendation(productId, "bulk-with-replays");
-    const rows = await publishExactSuggestions(ctx.db, [
-      { input: fresh },
-      {
-        input: reviewedInput,
-        projection: { suggestedValue: "must not overwrite", status: "pending" },
-      },
-    ]);
-    expect(rows[1]).toEqual(before[0]);
-    expect(
-      await getDb(ctx.db)
-        .select()
-        .from(suggestionTable)
-        .where(inArray(suggestionTable.id, ids)),
-    ).toEqual(before);
-  });
-
-  it("batches distinct values while preserving no-ops and rollback", async () => {
-    const product = await productFixture(
-      ctx,
-      "Synthetic heterogeneous transitions",
-    );
-    const productId = await recordId(ctx.db, product.id, "product");
-    const publications = await publishExactSuggestions(
-      ctx.db,
-      Array.from({ length: 260 }, (_, index) => ({
-        input: recommendation(productId, `bulk-${index}`),
-        projection: {
-          data: { retained: index },
-          fingerprint: `before-${index}`,
-        },
-      })),
-    );
-    const ids = publications.map((row) => row.id);
-    const returning: string[] = [];
-    const statementForTrace = queryTelemetry.databaseStatementForTrace;
-    // Observe the actual driver SQL before telemetry truncates large CASE batches.
-    const trace = vi
-      .spyOn(queryTelemetry, "databaseStatementForTrace")
-      .mockImplementation((head) => {
-        const text = typeof head === "string" ? head : head.text;
-        if (text.startsWith('update "Suggestion"'))
-          returning.push(text.split(" returning ")[1] ?? "");
-        return statementForTrace(head);
-      });
-    await withTransaction(ctx.db, async (tx) => {
-      const changed = await transitionSuggestionStates(
-        tx,
-        inArray(suggestionTable.id, ids),
-        (row) => ({
-          data: { retained: row.data, completed: row.id },
-          suggestedValue: null,
-          fingerprint: null,
-          confidence: undefined,
-        }),
-      );
-      expect(changed.map((row) => row.id)).toEqual([...ids].sort());
-      expect(changed).toEqual(
-        [...ids].sort().map((id) => ({
-          id,
-          entity: "product",
-          active: true,
-          status: "pending",
-        })),
-      );
-    }).finally(() => trace.mockRestore());
-    expect(returning.length).toBeGreaterThan(1);
-    expect(
-      returning.every(
-        (columns) => columns === '"id", "entity", "active", "status"',
-      ),
-    ).toBe(true);
-    const live = await liveRows(ctx, ids);
-    await withTransaction(ctx.db, async (tx) => {
-      expect(
-        await transitionSuggestionStates(
-          tx,
-          inArray(suggestionTable.id, ids),
-          (row) => ({ data: row.data }),
-        ),
-      ).toEqual([]);
-    });
-    await expect(
-      withTransaction(ctx.db, async (tx) => {
-        await transitionSuggestionStates(
-          tx,
-          inArray(suggestionTable.id, ids),
-          (row) => ({ data: { abandoned: row.id } }),
-        );
-        throw new Error("synthetic rollback");
-      }),
-    ).rejects.toThrow("synthetic rollback");
-    expect(await liveRows(ctx, ids)).toEqual(live);
-  });
 
   it("decodes an explicit native update projection without returning evidence payloads", async () => {
     const product = await productFixture(ctx, "Synthetic native projection");
     const productId = await recordId(ctx.db, product.id, "product");
-    const published = await publishExactSuggestion(
+    const published = await insertSuggestionFixture(
       ctx.db,
       recommendation(productId, "native-projection"),
       { data: { retained: "synthetic evidence" }, fingerprint: "before" },
@@ -339,7 +92,7 @@ describe("Suggestion publication and transitions", () => {
   it("retains stored recommendation history when its record is removed", async () => {
     const product = await productFixture(ctx, "Synthetic removed parity item");
     const productId = await recordId(ctx.db, product.id, "product");
-    const published = await publishExactSuggestion(
+    const published = await insertSuggestionFixture(
       ctx.db,
       recommendation(productId, "removed"),
     );

@@ -34,7 +34,6 @@ const source: WorkSource = {
   reasons: Object.entries({
     field: "Pending field suggestions",
     transfer_pair: "Pending transfer pairs",
-    product_pair: "Pending product pairs",
     [UNAPPLIED_CORRECTION_REASON]: "Unapplied member correction",
   }).map(([family, label]) => ({ key: `suggestions:${family}`, label })),
   candidates: async (db, scope) => {

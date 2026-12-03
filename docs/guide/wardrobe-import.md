@@ -156,7 +156,7 @@ Retries recover committed receipts instead of repeating stock or field changes.
 
 - **Link orders.** Import the matching store orders with the purchase import
   workflow without receiving Inventory for garments already photographed, then
-  confirm photo-to-order matches in the product match queue. Photos never
+  merge each photographed Product into its ordered Product. Photos never
   create purchases or prices on their own.
 
 See [One product, however its evidence arrives](product-identity-journey.md)

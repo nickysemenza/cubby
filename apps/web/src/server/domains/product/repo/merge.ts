@@ -74,8 +74,7 @@ import {
 } from "~/server/domains/product-category/repo/product-category";
 import { markProductConversionCoverageInputStale } from "~/server/domains/product/repo/conversion-coverage";
 import { lockProductIdentifierParents } from "~/server/domains/product/repo/identifier-locks";
-import { repointProductMatchCandidatesTx } from "~/server/domains/product/repo/match/product-match-candidate";
-import { historicalConflictInputsChanged } from "~/server/domains/product/repo/product-variant-evidence";
+import { assertNoRecordedVariantConflict } from "~/server/domains/product/repo/product-variant-evidence";
 import { unitMappingSides } from "~/server/domains/product/repo/unit-mappings";
 import {
   impact,
@@ -1303,42 +1302,23 @@ export const mergeProducts = async (
       })),
     );
 
-    // Parent locks precede evidence reads; all combined pairs include loser–loser conflicts.
-    const { prepareProductIdentityPair } =
-      await import("~/server/domains/product/repo/match/product-identity-snapshot");
-    const transactionDb = databaseForTransaction(tx);
-    const combinedIds = [keepId, ...loserIds].sort();
-    for (let first = 0; first < combinedIds.length; first++) {
-      for (let second = first + 1; second < combinedIds.length; second++) {
-        const pair = await prepareProductIdentityPair(
-          transactionDb,
-          [combinedIds[first]!, combinedIds[second]!],
-          { includeExcluded: true },
-        );
-        if (!pair)
-          throw createAppError(
-            "CONSTRAINT_VIOLATION",
-            "Product identity evidence is unavailable for merge targets",
-          );
-        if (pair.conflict)
-          throw createAppError(
-            "CONSTRAINT_VIOLATION",
-            "Confirmed variant conflict prevents Product merging",
-          );
-        if (
-          pair.verification === "pending_verification" &&
-          !(await historicalConflictInputsChanged(
-            transactionDb,
-            pair.priorConflictIds,
-            pair.fingerprint,
-          ))
-        )
-          throw createAppError(
-            "CONSTRAINT_VIOLATION",
-            "Historical identity conflict; review updated inputs before merging",
-          );
-      }
-    }
+    // Two distinct recorded models name different variants of one line.
+    const models = await tx
+      .select({ model: product.model })
+      .from(product)
+      .where(inArray(product.id, [keepId, ...loserIds]));
+    if (
+      new Set(models.flatMap(({ model }) => (model === null ? [] : [model])))
+        .size > 1
+    )
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "Confirmed variant conflict prevents Product merging",
+      );
+    await assertNoRecordedVariantConflict(databaseForTransaction(tx), [
+      keepId,
+      ...loserIds,
+    ]);
 
     // Rebuild after the locks: preview is advisory, while this is the plan the
     // executor is allowed to trust.
@@ -1428,7 +1408,6 @@ export const mergeProducts = async (
       discardedUnitMappings,
     );
 
-    await repointProductMatchCandidatesTx(tx, keepId, plan.loserIds);
     const { removed } = await finalizeMerge(tx, {
       entity: "product",
       table: product,

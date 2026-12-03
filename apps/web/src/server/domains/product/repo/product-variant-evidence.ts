@@ -1,23 +1,134 @@
-import { confidence } from "@cubby/schemas/ai";
-import { aiProvenance } from "@cubby/schemas/ai-evaluation";
-import { productId } from "@cubby/schemas/identifiers";
-import { suggestionProducer } from "@cubby/schemas/suggestion";
+import type { ProductId } from "@cubby/schemas/identifiers";
+import { sha256Hex } from "@cubby/shared/sha256";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { groupBy } from "es-toolkit";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
+import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { getDb } from "~/server/db/helpers/core";
-import { suggestionTable } from "~/server/db/schema";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import {
+  entityAttachment,
+  entityExternalId,
+  image,
+  product,
+  suggestionTable,
+} from "~/server/db/schema";
+import { loadSelectedDescriptions } from "~/server/domains/image/repo/image-description-selection";
+import { loadProductIdentifierClaims } from "~/server/domains/product/repo/product-identity-claims";
+import { createAppError } from "~/server/errors/app-error";
+import { canonicalJson } from "~/server/lib/canonical-json";
 
-const variantDimension = z.enum(["color", "size", "pack"]);
-export const productIdentitySide = z.object({
-  id: productId,
-  model: z.string().nullable(),
-});
+/**
+ * Identity fingerprints in the exact shape retained `product_pair` rows
+ * stored, so a recorded conflict can be compared with the current Products.
+ */
+async function productIdentityFingerprints(
+  db: Database,
+  ids: readonly ProductId[],
+) {
+  const client = getDb(db);
+  const result = new Map<ProductId, string>();
+  const unique = [...new Set(ids)];
+  if (!unique.length) return result;
+  // Sequential: a transaction handle runs one statement at a time.
+  const rows = await client
+    .select({
+      id: product.id,
+      name: product.name,
+      brandId: product.brandId,
+      brandName: productBrandNameSql(product.brandId),
+      model: product.model,
+      aliases: product.aliases,
+    })
+    .from(product)
+    .where(and(inArray(product.id, unique), notDeleted(product)));
+  if (!rows.length) return result;
+  const live = rows.map((row) => row.id);
+  const identifierRows = await client
+    .select({
+      entityId: entityExternalId.entityId,
+      source: entityExternalId.source,
+      kind: entityExternalId.kind,
+      value: entityExternalId.externalId,
+    })
+    .from(entityExternalId)
+    .where(
+      and(
+        eq(entityExternalId.entityKind, "product"),
+        inArray(entityExternalId.entityId, live),
+        notDeleted(entityExternalId),
+      ),
+    )
+    .orderBy(
+      entityExternalId.source,
+      entityExternalId.kind,
+      entityExternalId.externalId,
+    );
+  const photoRows = await client
+    .select({
+      entityId: entityAttachment.entityId,
+      id: image.id,
+      shortcode: image.shortcode,
+      hash: image.sha256,
+      purpose: entityAttachment.purpose,
+    })
+    .from(entityAttachment)
+    .innerJoin(image, eq(image.id, entityAttachment.imageId))
+    .where(
+      and(
+        eq(entityAttachment.entityKind, "product"),
+        inArray(entityAttachment.entityId, live),
+        notDeleted(entityAttachment),
+        notDeleted(image),
+      ),
+    )
+    .orderBy(image.id);
+  const descriptions = await loadSelectedDescriptions(db, [
+    ...new Set(photoRows.map((row) => row.shortcode)),
+  ]);
+  const claims = await loadProductIdentifierClaims(db, live);
+  const identifiersByProduct = groupBy(identifierRows, (row) => row.entityId);
+  const photosByProduct = groupBy(photoRows, (row) => row.entityId);
+  const claimsByProduct = groupBy(claims, (row) => row.productId);
+  for (const row of rows) {
+    const snapshot = z.json().parse({
+      ...row,
+      identifiers: (identifiersByProduct[row.id] ?? []).map(
+        ({ source, kind, value }) => ({ source, kind, value }),
+      ),
+      claims: claimsByProduct[row.id] ?? [],
+      photos: (photosByProduct[row.id] ?? []).map(
+        ({ id, hash, purpose, shortcode }) => ({
+          id,
+          hash,
+          purpose,
+          description: descriptions.get(shortcode) ?? null,
+        }),
+      ),
+    });
+    result.set(row.id, await sha256Hex(canonicalJson(snapshot)));
+  }
+  return result;
+}
+
+const pairFingerprint = (fingerprints: readonly [string, string]) =>
+  sha256Hex(canonicalJson([...fingerprints].sort()));
+
+/** @internal The current identity fingerprint of a Product pair, as retained rows store it. */
+export async function productPairIdentityFingerprint(
+  db: Database,
+  ids: readonly [ProductId, ProductId],
+) {
+  const fingerprints = await productIdentityFingerprints(db, ids);
+  const [first, second] = ids.map((id) => fingerprints.get(id));
+  return first && second ? pairFingerprint([first, second]) : null;
+}
 
 // Decoder for retained Suggestion JSON only; these receipts confer no current authority.
 const variantLiteral = z.object({
-  productId,
+  productId: z.uuid(),
   sourceId: z.uuid(),
   field: z.literal("name"),
   valueFingerprint: z.string(),
@@ -28,116 +139,82 @@ const variantLiteral = z.object({
   binding: z.enum(["unambiguous", "selected_variant"]),
   selectedVariant: z.string().nullable(),
 });
-const variantDecisionReceipt = z.object({
-  request: z.object({
-    subject: z.string(),
-    rules: z.string(),
-    choices: z.array(z.string()),
-    allowNone: z.boolean(),
-  }),
-  result: z
-    .object({
-      selectedIndex: z.number().int().nonnegative().nullable(),
-      confidence,
-      probability: z.number().min(0).max(1),
-    })
-    .catchall(z.json()),
-  inputFingerprint: z.string(),
-});
-export const groundedVariantEvidence = z.object({
-  producer: suggestionProducer,
-  inputFingerprint: z.string(),
-  priorConflictIds: z.array(z.uuid()),
-  dependencies: aiProvenance.shape.dependencies,
-  dimensions: z
-    .array(
-      z.object({
-        dimension: variantDimension,
-        first: variantLiteral.nullable(),
-        second: variantLiteral.nullable(),
-        relation: z.enum(["same", "different", "unknown"]),
-        decisions: z.array(variantDecisionReceipt),
-      }),
-    )
-    .length(3),
-});
-export const variantVerification = z.enum([
-  "unknown",
-  "current",
-  "pending_verification",
-]);
+const retainedConflictEvidence = z
+  .object({
+    conflict: z.boolean().optional(),
+    signals: z
+      .object({
+        conflictLineage: z.array(z.uuid()).optional(),
+        variantEvidence: z
+          .object({
+            dimensions: z
+              .array(
+                z
+                  .object({
+                    dimension: z.enum(["color", "size", "pack"]),
+                    first: variantLiteral.nullable(),
+                    second: variantLiteral.nullable(),
+                    relation: z.enum(["same", "different", "unknown"]),
+                  })
+                  .passthrough(),
+              )
+              .length(3),
+          })
+          .passthrough()
+          .optional()
+          .catch(undefined),
+      })
+      .passthrough()
+      .optional(),
+  })
+  .passthrough();
 
-/** Explicit review may supersede an old comparison; unchanged inputs cannot bypass it. */
-export async function historicalConflictInputsChanged(
-  db: Database,
-  conflictIds: readonly string[],
-  currentFingerprint: string,
-) {
-  if (conflictIds.length === 0) return true;
-  const prior = await getDb(db)
-    .select({ fingerprint: suggestionTable.fingerprint })
-    .from(suggestionTable)
-    .where(
-      and(
-        eq(suggestionTable.family, "product_pair"),
-        inArray(suggestionTable.id, [...conflictIds]),
-      ),
-    );
-  return (
-    prior.length === new Set(conflictIds).size &&
-    prior.every((row) => row.fingerprint !== currentFingerprint)
-  );
-}
+const pairKey = (first: ProductId, second: ProductId) =>
+  [first, second].sort().join("|");
 
-type IdentitySides = readonly [
-  z.infer<typeof productIdentitySide>,
-  z.infer<typeof productIdentitySide>,
-];
-export type ProductVariantVerification = {
-  conflict: boolean;
-  priorConflictIds: string[];
-  verification: z.infer<typeof variantVerification>;
-  variantEvidence: null;
-};
-const pairKey = (sides: IdentitySides) =>
-  [sides[0].id, sides[1].id].sort().join("|");
-
-/** Historical conflict is a guard, not a claim that stale source evidence is current.
- * Served history is matched by immutable subject or its repointed projection;
- * referenced conflict ancestors are loaded once, including unserved ancestors.
+/**
+ * Retained `product_pair` rows record reviewed variant contradictions. A merge
+ * refuses every combined pair, loser–loser included, whose recorded conflict
+ * (direct, by repointed target, or through its lineage) still carries the
+ * pair's current identity fingerprint; changed identity inputs release it.
+ * Call after the Product and identifier parent locks.
  */
-export async function readVariantVerifications(
+export async function assertNoRecordedVariantConflict(
   db: Database,
-  pairs: readonly IdentitySides[],
-): Promise<Map<string, ProductVariantVerification>> {
-  const unique = new Map(pairs.map((sides) => [pairKey(sides), sides]));
-  const result = new Map<string, ProductVariantVerification>();
-  if (!unique.size) return result;
-  const keys = [...unique.keys()];
+  ids: readonly ProductId[],
+) {
+  const sorted = [...new Set(ids)].sort();
+  const pairs = sorted.flatMap((first, index) =>
+    sorted.slice(index + 1).map((second) => [first, second] as const),
+  );
+  if (!pairs.length) return;
+  const keys = pairs.map(([first, second]) => pairKey(first, second));
   const subjectKey = sql<string>`least(${suggestionTable.subject}->>'recordId', ${suggestionTable.subject}->>'otherId') || '|' || greatest(${suggestionTable.subject}->>'recordId', ${suggestionTable.subject}->>'otherId')`;
   const stateKey = sql<string>`least(${suggestionTable.recordId}::text, ${suggestionTable.data}->>'otherId') || '|' || greatest(${suggestionTable.recordId}::text, ${suggestionTable.data}->>'otherId')`;
   const historyQuery = getDb(db)
     .select({
       id: suggestionTable.id,
       evidence: suggestionTable.evidence,
+      fingerprint: suggestionTable.fingerprint,
       subjectKey: subjectKey.as("subjectKey"),
       stateKey: stateKey.as("stateKey"),
     })
     .from(suggestionTable)
     .where(
       and(
-        eq(suggestionTable.family, "product_pair"),
-
+        // Retired family: the typed column no longer names it.
+        sql`${suggestionTable.family} = ${"product_pair"}`,
         sql`(${inArray(subjectKey, keys)} OR ${inArray(stateKey, keys)})`,
       ),
     )
     .orderBy(desc(suggestionTable.createdAt), desc(suggestionTable.id));
-  const allRows = z
+  const rows = z
     .object({
       rows: z.array(
         z.object({
           id: z.string(),
           evidence: z.json(),
+          fingerprint: z.string().nullable(),
           subjectKey: z.string().nullable(),
           stateKey: z.string().nullable(),
         }),
@@ -148,86 +225,60 @@ export async function readVariantVerifications(
     WITH history AS MATERIALIZED (${historyQuery}), ancestors AS (
       SELECT DISTINCT jsonb_array_elements_text(CASE WHEN jsonb_typeof(evidence->'signals'->'conflictLineage') = 'array' THEN evidence->'signals'->'conflictLineage' ELSE '[]'::jsonb END) AS id FROM history
     ) SELECT * FROM history
-    UNION ALL SELECT s.id, s.evidence, NULL::text AS "subjectKey", NULL::text AS "stateKey" FROM "Suggestion" s JOIN ancestors p ON s.id::text = p.id
+    UNION ALL SELECT s.id, s.evidence, s.fingerprint, NULL::text AS "subjectKey", NULL::text AS "stateKey" FROM "Suggestion" s JOIN ancestors p ON s.id::text = p.id
     WHERE s.family = ${"product_pair"} AND NOT EXISTS (SELECT 1 FROM history h WHERE h.id = s.id)
   `),
     ).rows;
-  const history = allRows.filter(
-    (row) => row.subjectKey !== null || row.stateKey !== null,
+  if (!rows.length) return;
+  const rowsById = new Map(
+    rows.map((row) => [
+      row.id,
+      { ...row, evidence: retainedConflictEvidence.safeParse(row.evidence) },
+    ]),
   );
-  const lineage = z
-    .object({
-      signals: z
-        .object({ conflictLineage: z.array(z.uuid()).optional() })
-        .passthrough()
-        .optional(),
-    })
-    .passthrough();
-  const lineageOf = (evidence: unknown) =>
-    lineage.safeParse(evidence).data?.signals?.conflictLineage ?? [];
-  const rowsById = new Map(allRows.map((row) => [row.id, row]));
-  const byKey = new Map<string, typeof history>();
-  for (const row of history) {
-    for (const key of new Set([row.subjectKey, row.stateKey])) {
-      if (key === null || !unique.has(key)) continue;
-      const rows = byKey.get(key) ?? [];
-      rows.push(row);
-      byKey.set(key, rows);
-    }
-  }
-  for (const [key, sides] of unique) {
-    const direct = byKey.get(key) ?? [];
-    const ids = new Set([
-      ...direct.map((row) => row.id),
-      ...direct.flatMap((row) => lineageOf(row.evidence)),
-    ]);
-    const rows = [...ids].flatMap((id) => {
-      const row = rowsById.get(id);
-      return row ? [row] : [];
-    });
-    result.set(key, variantVerificationFromHistory(sides, rows));
-  }
-  return result;
-}
-function variantVerificationFromHistory(
-  sides: IdentitySides,
-  history: readonly { id: string; evidence: unknown }[],
-): ProductVariantVerification {
-  const historicalEvidence = z
-    .object({
-      conflict: z.boolean().optional(),
-      signals: z
-        .object({ variantEvidence: z.json().optional() })
-        .passthrough()
-        .optional(),
-    })
-    .passthrough();
-  const previous = history.flatMap((row) => {
-    const parsed = historicalEvidence.safeParse(row.evidence);
-    return parsed.success ? [{ ...parsed.data, id: row.id }] : [];
-  });
-  const priorConflictIds = previous
-    .filter(
-      (row) =>
-        row.conflict ||
-        groundedVariantEvidence
-          .safeParse(row.signals?.variantEvidence)
-          .data?.dimensions.some(
-            (dimension) => dimension.relation === "different",
-          ),
-    )
-    .map((row) => row.id)
-    .sort();
-  const conflict =
-    sides[0].model !== null &&
-    sides[1].model !== null &&
-    sides[0].model !== sides[1].model;
-  return {
-    conflict,
-    priorConflictIds,
-    verification: variantVerification.parse(
-      priorConflictIds.length ? "pending_verification" : "unknown",
-    ),
-    variantEvidence: null,
+  const recordsConflict = (id: string) => {
+    const evidence = rowsById.get(id)?.evidence.data;
+    return (
+      evidence?.conflict === true ||
+      (evidence?.signals?.variantEvidence?.dimensions.some(
+        (dimension) => dimension.relation === "different",
+      ) ??
+        false)
+    );
   };
+  const guarded = pairs.flatMap((pair) => {
+    const key = pairKey(...pair);
+    const direct = rows.filter(
+      (row) => row.subjectKey === key || row.stateKey === key,
+    );
+    const conflicts = [
+      ...new Set([
+        ...direct.map((row) => row.id),
+        ...direct.flatMap(
+          (row) =>
+            rowsById.get(row.id)?.evidence.data?.signals?.conflictLineage ?? [],
+        ),
+      ]),
+    ].filter(recordsConflict);
+    return conflicts.length ? [{ pair, conflicts }] : [];
+  });
+  if (!guarded.length) return;
+  const fingerprints = await productIdentityFingerprints(
+    db,
+    guarded.flatMap(({ pair }) => pair),
+  );
+  for (const { pair, conflicts } of guarded) {
+    const [first, second] = pair.map((id) => fingerprints.get(id));
+    if (!first || !second)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "Product identity evidence is unavailable for merge targets",
+      );
+    const current = await pairFingerprint([first, second]);
+    if (conflicts.some((id) => rowsById.get(id)?.fingerprint === current))
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "Recorded variant conflict prevents Product merging until the Products' identity changes",
+      );
+  }
 }

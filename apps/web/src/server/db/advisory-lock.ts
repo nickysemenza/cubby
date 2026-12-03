@@ -21,10 +21,8 @@ type AdvisoryLockNamespace =
  * record pass this as their `lock`, so slot publication and direct locks
  * exclude each other.
  */
-export const advisoryLockKey = (
-  namespace: AdvisoryLockNamespace,
-  key: string,
-) => JSON.stringify([namespace, key]);
+const advisoryLockKey = (namespace: AdvisoryLockNamespace, key: string) =>
+  JSON.stringify([namespace, key]);
 
 /**
  * Take every key's transaction lock in one statement, deduplicated and sorted

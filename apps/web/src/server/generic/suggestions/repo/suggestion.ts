@@ -22,30 +22,6 @@ import {
   type StoredDecision,
 } from "./suggestion-decisions";
 
-/** A matching operation ID alone never proves that a domain mutation committed. */
-export function assertApplicationReceipt(
-  receipt: StoredDecision,
-  command: StoredDecision,
-  kind: string,
-) {
-  const metadata = z
-    .object({ kind: z.string(), commandFeedbackId: suggestionChildHandle })
-    .safeParse(receipt.metadata);
-  if (
-    !metadata.success ||
-    metadata.data.kind !== kind ||
-    metadata.data.commandFeedbackId !== command.id ||
-    receipt.suggestionId !== command.suggestionId ||
-    receipt.authority !== command.authority ||
-    !["member", "automatic"].includes(receipt.authority) ||
-    receipt.intent !== "apply" ||
-    receipt.actorUserId !== command.actorUserId ||
-    receipt.suppression !== null ||
-    receipt.receipt === null
-  )
-    throw new Error("Invalid immutable application receipt for this command");
-}
-
 /**
  * `<ruleKey>@<revision>` of the Automatic rule whose application receipt an
  * Suggestion carries, else null: the "applied automatically" mark.
@@ -134,13 +110,3 @@ export async function recordFeedbackWithInsertion(
     return { event: row, inserted: true };
   });
 }
-
-/**
- * Append new automatic Feedback to several Suggestions with one locked read
- * and one update, in input order per Suggestion. Every operation must be new:
- * a replay belongs to {@link recordFeedbackWithInsertion}.
- */
-
-export type FeedbackEvent = Awaited<
-  ReturnType<typeof recordFeedbackWithInsertion>
->["event"];
