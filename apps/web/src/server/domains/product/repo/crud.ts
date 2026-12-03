@@ -1543,6 +1543,7 @@ async function insertProductRecord<TOutput>(
     tx: DrizzleTransaction,
     row: typeof product.$inferSelect,
   ) => Promise<TOutput>,
+  translateDuplicateError = true,
 ): Promise<{ output: RawProductOutput | TOutput; entityId: ProductId }> {
   const {
     ingredientId,
@@ -1710,15 +1711,17 @@ async function insertProductRecord<TOutput>(
       };
     });
   } catch (error) {
-    await throwIfDuplicateProduct(
-      db,
-      {
-        name: data.name,
-        brandId: data.brandId ?? null,
-        upc: incomingGtin ?? undefined,
-      },
-      error,
-    );
+    if (translateDuplicateError) {
+      await throwIfDuplicateProduct(
+        db,
+        {
+          name: data.name,
+          brandId: data.brandId ?? null,
+          upc: incomingGtin ?? undefined,
+        },
+        error,
+      );
+    }
     throw error;
   }
 }
@@ -2417,6 +2420,9 @@ export const quickCreateProductRecord = async (
       ...(data.updatedAt ? { updatedAt: data.updatedAt } : {}),
     },
     actor,
+    defaultProductCreateReads,
+    undefined,
+    false,
   );
 
 /**
