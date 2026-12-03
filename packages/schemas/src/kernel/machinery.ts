@@ -40,7 +40,6 @@ export type KernelLane = z.infer<typeof kernelLane>;
 
 /** Why claimable work waits without spending an attempt. */
 export const kernelWaitCause = z.enum([
-  "database_retry",
   "funding",
   "provider_capacity",
   "in_flight",

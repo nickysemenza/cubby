@@ -98,6 +98,7 @@ type MailDiscoveryOwner = Pick<
   controlled: boolean;
   memberRequested: boolean;
   pageScopedKey: string | null;
+  live: boolean;
 };
 
 async function readMailDiscoveryOwners(
@@ -122,6 +123,7 @@ async function readMailDiscoveryOwners(
       failureCode: run.failureCode,
       controlled: sql<boolean>`${run.input}->'controlled' IS NOT NULL`,
       memberRequested: runPassMemberRequestedSql(sql`${run.id}::text`),
+      live: sql<boolean>`(${notDeleted(run)} AND ${run.retiredAt} IS NULL AND ${runHasLivePass(execution)})`,
       hasFrozenPage: sql<boolean>`${run.progress}->${mailboxDiscoveryProgress.keyof().enum.page} IS NOT NULL`,
       pageScopedKey: sql<
         string | null
@@ -236,7 +238,7 @@ export async function findQueuedDiscoveryScope(
       const scope = progress?.discoveryScope;
       const broad = broadScope(input.scope);
       return (
-        (broad || owner.status !== "running") &&
+        (broad ? owner.live : owner.status !== "running") &&
         owner.failureCode !== RUN_ASK_OUTCOME_WAIT &&
         (broad || progress?.admissionClass === "automatic") &&
         (input.scope.kind === "query"
@@ -251,6 +253,7 @@ type AdmissionRequest = {
   scope: MailboxDiscoveryScope;
   runId?: RunId;
   recovery: boolean;
+  memberRequested?: boolean;
 };
 type AdmissionDecision =
   | "available"
@@ -266,6 +269,39 @@ export async function mailDiscoveryAdmission(
   return admissionDecision(await readMailDiscoveryOwners(db, input), input);
 }
 
+function scopeOf(owner: MailDiscoveryOwner): MailboxDiscoveryScope {
+  if (owner.controlled) return { kind: "mailbox" };
+  return (
+    owner.progress?.discoveryScope ??
+    (owner.status !== "running" && owner.pageScopedKey
+      ? { kind: "query", key: owner.pageScopedKey }
+      : { kind: "mailbox" })
+  );
+}
+
+const admissionTier = (scope: MailboxDiscoveryScope, preferred: boolean) =>
+  broadScope(scope) ? 1 : scope.kind === "query" && !preferred ? 2 : 0;
+
+const ownerOrder = (owner: MailDiscoveryOwner) => ({
+  tier: admissionTier(
+    scopeOf(owner),
+    owner.memberRequested ||
+      owner.controlled ||
+      owner.failureCode === "job_failed" ||
+      owner.progress?.admissionClass !== "automatic",
+  ),
+  at: owner.progress?.admissionRequestedAt ?? "",
+  id: owner.id,
+});
+
+type AdmissionOrder = { tier: number; at: string; id: string };
+
+function compareAdmissionOrder(left: AdmissionOrder, right: AdmissionOrder) {
+  if (left.tier !== right.tier) return left.tier - right.tier;
+  if (left.at !== right.at) return left.at < right.at ? -1 : 1;
+  return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+}
+
 function admissionDecision(
   owners: MailDiscoveryOwner[],
   input: AdmissionRequest,
@@ -273,10 +309,6 @@ function admissionDecision(
   const active = owners.filter(
     (owner) => owner.id !== input.runId && owner.status === "running",
   );
-  const scopeOf = (owner: (typeof owners)[number]): MailboxDiscoveryScope =>
-    owner.progress?.discoveryScope ?? {
-      kind: "mailbox",
-    };
   if (
     owners.some(
       (owner) =>
@@ -307,31 +339,27 @@ function admissionDecision(
     return "capacity";
   if (active.some((owner) => conflicts(scopeOf(owner), input.scope)))
     return "scope_busy";
-  const requestTime = (owner: (typeof owners)[number]) =>
-    owner.progress?.admissionRequestedAt ?? "";
   const candidate = owners.find((owner) => owner.id === input.runId);
-  const priority = (scope: MailboxDiscoveryScope, preferred: boolean) =>
-    broadScope(scope) ? 1 : scope.kind === "query" && !preferred ? 2 : 0;
-  const ownerPriority = (owner: MailDiscoveryOwner) =>
-    priority(
-      scopeOf(owner),
-      owner.memberRequested ||
-        owner.controlled ||
-        owner.progress?.admissionClass === "recovery",
-    );
-  const precedes = (
-    owner: MailDiscoveryOwner,
-    next: MailDiscoveryOwner | undefined,
-  ) =>
-    broadScope(scopeOf(owner)) !==
-    broadScope(next ? scopeOf(next) : input.scope)
-      ? ownerPriority(owner) <
-        (next ? ownerPriority(next) : priority(input.scope, input.recovery))
-      : !next ||
-        next.status === "running" ||
-        requestTime(owner) < requestTime(next) ||
-        (requestTime(owner) === requestTime(next) && owner.id < next.id);
-  const older = queued.filter((owner) => precedes(owner, candidate));
+  // A fresh request or an active owner at a page boundary joins the end of its tier.
+  const order = {
+    tier: admissionTier(
+      input.scope,
+      input.recovery ||
+        Boolean(
+          input.memberRequested ||
+          candidate?.memberRequested ||
+          candidate?.controlled,
+        ),
+    ),
+    at:
+      candidate && candidate.status !== "running"
+        ? (candidate.progress?.admissionRequestedAt ?? "")
+        : "\uffff",
+    id: input.runId ?? "",
+  };
+  const precedesCandidate = (owner: MailDiscoveryOwner) =>
+    compareAdmissionOrder(ownerOrder(owner), order) < 0;
+  const older = queued.filter(precedesCandidate);
   // An exclusive waiter drains existing owners instead of losing every vacancy
   // to a fresh continuation. Query recovery reserves one otherwise free lane.
   if (older.some((owner) => scopeOf(owner).kind === "mailbox"))
@@ -350,12 +378,12 @@ function admissionDecision(
     (owner) =>
       scopeOf(owner).kind === "query" &&
       (owner.progress?.admissionClass !== "recovery" || recoveryCapacity) &&
-      (owner.progress?.admissionClass === "recovery" ||
-        precedes(owner, candidate)) &&
+      precedesCandidate(owner) &&
       !active.some((current) => conflicts(scopeOf(current), scopeOf(owner))) &&
       !queueOwners.some(
         (prior) =>
-          precedes(prior, owner) && conflicts(scopeOf(prior), scopeOf(owner)),
+          compareAdmissionOrder(ownerOrder(prior), ownerOrder(owner)) < 0 &&
+          conflicts(scopeOf(prior), scopeOf(owner)),
       ),
   );
   // An existing owner leaves one lane for that work. A new search leaves one
@@ -382,8 +410,6 @@ export async function mailDiscoveryWaitersToRelease(
   input: { ledgerPartyId: string; mailboxId: string; except?: RunId },
 ): Promise<RunId[]> {
   let owners = await readMailDiscoveryOwners(db, input);
-  const requestTime = (owner: MailDiscoveryOwner) =>
-    owner.progress?.admissionRequestedAt ?? "";
   const observedAt = new Date().toISOString();
   const waiters = owners
     .filter(
@@ -394,23 +420,11 @@ export async function mailDiscoveryWaitersToRelease(
         (owner.progress?.databaseRetry?.until ?? "") <= observedAt,
     )
     .sort((left, right) =>
-      requestTime(left) === requestTime(right)
-        ? left.id < right.id
-          ? -1
-          : 1
-        : requestTime(left) < requestTime(right)
-          ? -1
-          : 1,
+      compareAdmissionOrder(ownerOrder(left), ownerOrder(right)),
     );
   const released: RunId[] = [];
   for (const waiter of waiters) {
-    // The scope and class `resumeClaimedWorkflowRun` admits this waiter with.
-    const scope: MailboxDiscoveryScope = waiter.controlled
-      ? { kind: "mailbox" }
-      : (waiter.progress?.discoveryScope ??
-        (waiter.pageScopedKey
-          ? { kind: "query", key: waiter.pageScopedKey }
-          : { kind: "mailbox" }));
+    const scope = scopeOf(waiter);
     const recovery = waiter.progress?.admissionClass !== "automatic";
     if (
       admissionDecision(owners, { scope, runId: waiter.id, recovery }) !==

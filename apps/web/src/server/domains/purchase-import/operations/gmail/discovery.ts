@@ -67,7 +67,10 @@ import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/ma
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
 import { readRun } from "~/server/domains/run/repo/ai-work-state";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import { runPassMemberRequested } from "~/server/domains/run/repo/run-execution";
+import {
+  runPassMemberRequested,
+  runPassOwed,
+} from "~/server/domains/run/repo/run-execution";
 import { recordRunProgress } from "~/server/domains/run/repo/run-progress";
 import type { PassPageTransaction } from "~/server/kernel/api";
 import type { Json } from "~/server/kernel/define";
@@ -184,7 +187,13 @@ async function latestBroadDiscovery(
 ) {
   // includes-deleted: a removed Run can still record the member's stop.
   const query = getDb(db)
-    .select({ failureCode: runTable.failureCode, status: runTable.status })
+    .select({
+      failureCode: runTable.failureCode,
+      status: runTable.status,
+      deletedAt: runTable.deletedAt,
+      retiredAt: runTable.retiredAt,
+      passOwed: runPassOwed(sql`${runTable.id}`),
+    })
     .from(runTable)
     .where(
       and(
@@ -230,8 +239,20 @@ async function discoveryPassScopes(
     const latest = hasBroadOwner
       ? undefined
       : await latestBroadDiscovery(db, identity);
-    if (hasBroadOwner || (latest && !broadStoppedByMember(latest)))
-      return input.planning ? [newMail] : [];
+    const pendingBroad =
+      latest &&
+      !latest.deletedAt &&
+      !latest.retiredAt &&
+      !broadStoppedByMember(latest) &&
+      (latest.status === "paused_auth" ||
+        latest.status === "paused_offline" ||
+        (latest.passOwed &&
+          (latest.status === "running" || latest.status === "paused")));
+    if (hasBroadOwner || pendingBroad)
+      return input.planning ||
+        (coverage && discoveryMode(coverage) === "new_mail")
+        ? [newMail]
+        : [];
   }
   if (!coverage) return [{ kind: "mailbox" }];
   const queries: MailboxDiscoveryScope[] = coverage.scoped
@@ -363,6 +384,7 @@ async function createDiscoveryPasses(
         ...identity,
         scope,
         recovery: false,
+        memberRequested: input.memberRequested || Boolean(input.paidGrant),
       });
       if (decision === RUN_ASK_OUTCOME_WAIT) continue;
       if (decision !== "available") {

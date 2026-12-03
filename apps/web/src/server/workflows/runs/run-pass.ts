@@ -209,15 +209,7 @@ async function advance(
             ? await resumeClaimedWorkflowRun(db, params)
             : null,
     );
-    if (wait) {
-      const databaseRetryAt = mailboxDiscoveryProgress.safeParse(
-        before.progress,
-      ).data?.databaseRetry?.until;
-      return cursor.broadMail &&
-        databaseRetryAt === wait.availableAt?.toISOString()
-        ? { ...wait, waitCause: "database_retry" }
-        : wait;
-    }
+    if (wait) return wait;
   }
   if (
     before.status === "paused_auth" &&
@@ -466,7 +458,6 @@ export const runExecutePass = definePass({
                 cursor,
                 done: false,
                 availableAt: yielded ?? deferred.until,
-                waitCause: "database_retry",
               };
             return yielded && deferred.connectionLost
               ? { cursor, done: false, availableAt: yielded }

@@ -288,6 +288,7 @@ export async function launchWorkflowRun(
         scope,
         runId: owner.id,
         recovery,
+        memberRequested: input.memberRequested,
       })) === "available";
     const admissionProgress = scope
       ? {
@@ -653,6 +654,21 @@ export async function releaseRoutineMailDiscovery(
   });
 }
 
+function promotedDuringDiscoveryRetry(
+  scope: ReturnType<typeof retainedMailDiscoveryScope> | undefined,
+  promotionAt: string | null | undefined,
+  retryRequestedAt: string | undefined,
+): boolean {
+  if (!promotionAt) return false;
+  if (scope?.kind !== "mailbox" || scope.mode !== "broad") return true;
+  // The Pass marker is a UTC Postgres timestamp. The original promotion
+  // cannot waive cooldowns recorded after it.
+  return Boolean(
+    retryRequestedAt &&
+    Date.parse(`${promotionAt}Z`) > Date.parse(retryRequestedAt),
+  );
+}
+
 /**
  * A recovered or woken Run Pass restores its own Run under its fence. Returns
  * when a mail discovery Run denied admission next checks it, or null.
@@ -719,16 +735,24 @@ export async function resumeClaimedWorkflowRun(
         !mailOwner.retiredAt &&
         mailOwner.status === pausedStatus &&
         mailOwner.failureCode === failureCode;
-      const retryUntil = discoveryProgress?.databaseRetry?.until;
+      const retry = discoveryProgress?.databaseRetry;
+      const promotedDuringRetry = promotedDuringDiscoveryRetry(
+        scope,
+        mailOwner?.admissionPromotionAt,
+        discoveryProgress?.admissionRequestedAt,
+      );
+      const retryOverride =
+        retry && promotedDuringRetry
+          ? sql`|| ${JSON.stringify({ databaseRetry: { ...retry, until: new Date().toISOString() } })}::jsonb`
+          : sql``;
       if (
         eligible &&
         reason === "mail_admission" &&
-        (!mailOwner.admissionPromotionAt ||
-          (scope?.kind === "mailbox" && scope.mode === "broad")) &&
-        retryUntil &&
-        Date.parse(retryUntil) > Date.now()
+        retry &&
+        !promotedDuringRetry &&
+        Date.parse(retry.until) > Date.now()
       )
-        return new Date(retryUntil);
+        return new Date(retry.until);
       const admission: Awaited<ReturnType<typeof mailDiscoveryAdmission>> =
         eligible && mailbox && scope
           ? await mailDiscoveryAdmission(tx, {
@@ -777,7 +801,7 @@ export async function resumeClaimedWorkflowRun(
                 admissionRequestedAt:
                   progress.admissionRequestedAt ?? new Date().toISOString(),
               },
-            )}::jsonb || jsonb_build_object('attempt', ${current.generation}::int)`,
+            )}::jsonb || jsonb_build_object('attempt', ${current.generation}::int) ${retryOverride}`,
           })
           .where(
             and(
@@ -809,7 +833,7 @@ export async function resumeClaimedWorkflowRun(
           endedAt: null,
           failureCode: null,
           dispatchError: null,
-          progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingReleasedAt' - 'admissionRequestedAt' - 'admissionRecovery') || ${JSON.stringify(scope ? { discoveryScope: scope, admissionClass: recovery ? "recovery" : "automatic" } : {})}::jsonb || jsonb_build_object('attempt', ${current.generation}::int)`,
+          progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingReleasedAt' - 'admissionRequestedAt' - 'admissionRecovery') || ${JSON.stringify(scope ? { discoveryScope: scope, admissionClass: recovery ? "recovery" : "automatic" } : {})}::jsonb || jsonb_build_object('attempt', ${current.generation}::int) ${retryOverride}`,
         })
         .where(
           and(

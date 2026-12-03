@@ -281,8 +281,9 @@ export async function readBackgroundWork(
       UNION SELECT target.id FROM candidate_records target WHERE target.entity=${"run"}::text AND target.id IS NOT NULL
     ), visible_runs AS MATERIALIZED (
       SELECT r.id, r.shortcode, r.status, r."failureCode",
-        CASE WHEN r.progress #>> '{databaseRetry,until}' > ${isoText(observed)}
-          THEN ${kernelWaitCause.enum.database_retry} ELSE r.progress #>> '{admissionRecovery,reason}' END AS "admissionReason",
+        CASE WHEN r."failureCode"=${MAIL_DISCOVERY_ADMISSION_WAIT}
+          AND r.progress #>> '{databaseRetry,until}' > ${isoText(observed)}
+          THEN 'database_retry' ELSE r.progress #>> '{admissionRecovery,reason}' END AS "admissionReason",
         (r.status=${"paused"}::text AND r."failureCode"=${RUN_ASK_OUTCOME_WAIT}) AS "awaitingOutcome"
       FROM candidate_runs candidate JOIN LATERAL (
         SELECT r.* FROM "Run" r WHERE r.id=candidate.id
@@ -368,13 +369,17 @@ export async function readBackgroundWork(
           WHEN p.name='fields.reconcile' THEN 'Field refresh'
           WHEN p.name=${CLASSIFY_HISTORY} THEN 'Classify accepted bank history'
           ELSE replace(replace(p.name, '.', ' '), '_', ' ') END,
-        ${passFreeAt(sql`p`)}, p."claimDeadline", p."claimToken", CASE WHEN p.name=${CLASSIFY_HISTORY}
-          AND p.cursor->>'evidenceWait'='true' THEN 'statement_evidence' ELSE p."waitCause" END, p.attempts,
+        ${passFreeAt(sql`p`)}, p."claimDeadline", p."claimToken",
+        CASE WHEN p.name=${CLASSIFY_HISTORY} AND p.cursor->>'evidenceWait'='true' THEN 'statement_evidence'
+          WHEN p.name='run.execute' AND owner."admissionReason"='database_retry'
+            THEN 'mail_database_retry'
+          ELSE p."waitCause" END, p.attempts,
         p."maxAttempts", false, p."runId",
         target."scopeKind", target."scopeKey",
         p."createdAt", p.routine, true, false, p."transientFailures" > 0 OR p."lastError" IS NOT NULL,
         (${viewerCanRunNow} AND ${passCanRunNow(sql`p`, sql`now()`, viewer.userId)})
       FROM open_passes p LEFT JOIN pass_targets target ON target.name=p.name AND target.key=p.key
+      LEFT JOIN visible_runs owner ON owner.id=p."runId"
       WHERE ${JSON.stringify([...kernel.registry.passes.keys()])}::jsonb ? p.name
       UNION ALL
       SELECT ${"ask"}::text, a.feature, a.id::text, asks.label,
@@ -389,7 +394,7 @@ export async function readBackgroundWork(
             AND producer.key IS NOT NULL THEN CASE owner."admissionReason"
               WHEN ${"capacity"} THEN 'run_mail_capacity'
               WHEN ${"ask_outcome"} THEN 'run_mail_outcome'
-              WHEN ${kernelWaitCause.enum.database_retry} THEN 'run_mail_database_retry'
+              WHEN 'database_retry' THEN 'run_mail_database_retry'
               ELSE 'run_mail_cursor' END
           WHEN a."runPaused" AND producer.key IS NULL THEN 'run_paused_member'
           WHEN a."runPaused" THEN 'run_paused'
@@ -448,7 +453,7 @@ export async function readBackgroundWork(
           WHEN kind=${"run"}::text THEN "waitCause"
           WHEN "waitCause" IS NOT NULL AND ("availableAt" IS NULL OR "availableAt">${observed}) THEN
             CASE "waitCause" WHEN 'statement_evidence' THEN 'Waiting for statement evidence or a duplicate decision'
-              WHEN ${kernelWaitCause.enum.database_retry} THEN 'Waiting to retry a database connection'
+              WHEN 'mail_database_retry' THEN 'Waiting to retry a database connection'
               WHEN ${kernelWaitCause.enum.sweep_turn} THEN 'Waiting for the preceding Sweep'
               WHEN ${kernelWaitCause.enum.configuration} THEN 'Waiting for configuration to change'
               WHEN ${kernelWaitCause.enum.rendition} THEN 'Waiting for a device JPEG'
