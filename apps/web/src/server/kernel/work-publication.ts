@@ -1,10 +1,25 @@
-import type { KernelGap } from "@cubby/schemas/kernel/stage";
-import { sql } from "drizzle-orm";
+import { resolveStage, type KernelGap } from "@cubby/schemas/kernel/stage";
+import { sql, type SQL } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import type { ScopeRef } from "~/server/kernel/define";
-import { STAGE } from "~/server/kernel/vocab";
+export const RESEARCH_DUPLICATE_SCOPE = "researchDuplicate";
+
+export const researchDuplicateScope = (subject: string, other: string) => ({
+  kind: RESEARCH_DUPLICATE_SCOPE,
+  key: [subject, other].sort().join("|"),
+});
+
+export const livePublishedPair = (kind: SQL, key: SQL) => sql`(
+  ${kind} <> ${RESEARCH_DUPLICATE_SCOPE} OR NOT EXISTS (
+    SELECT FROM (VALUES (split_part(${key}, '|', 1)), (split_part(${key}, '|', 2))) AS pair(ref)
+    WHERE NOT EXISTS (SELECT FROM "Entity" e
+      WHERE e.id = CASE WHEN pg_input_is_valid(split_part(pair.ref, ':', 2), ${"uuid"})
+        THEN split_part(pair.ref, ':', 2)::uuid END
+        AND e.kind = split_part(pair.ref, ':', 1) AND ${notDeleted("e")} AND e."mergedIntoId" IS NULL)
+  ))`;
 
 /** Publish a producer-owned Work gap without claiming the record. */
 export async function publishWorkGap(
@@ -22,7 +37,8 @@ export async function publishWorkGap(
   await q.execute(sql`
     INSERT INTO "ScopeState"
       ("scopeKind", "scopeKey", version, rules, stage, "nextActor", "firstGap", gaps, "reconciledAt")
-    VALUES (${scope.kind}, ${scope.key}, 1, 'work-publication', ${STAGE.waiting},
+    VALUES (${scope.kind}, ${scope.key}, 1, 'work-publication',
+      ${resolveStage({ ended: false, working: false, stuck: false, gaps: [gap] })},
       ${gap.actor}, ${gap.input}, jsonb_build_array(${JSON.stringify(gap)}::jsonb), now())
     ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET
       stage = excluded.stage, "nextActor" = excluded."nextActor", "firstGap" = excluded."firstGap",

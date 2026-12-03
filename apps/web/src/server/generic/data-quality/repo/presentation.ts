@@ -20,6 +20,8 @@ import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { z } from "zod";
 
+import { isResearchOutcome } from "~/server/generic/data-quality/repo/exception-reasons";
+
 const qualityPresentationRow = z.object({
   shortcode: z.string(),
   checks: z.partialRecord(dataCheck, entityQualityCheckState),
@@ -82,13 +84,17 @@ export const evaluateRow = (
       message: dataCheckMessage[check],
     });
   });
-  // Waivers never reopen: every recorded decision on an exemptible check holds.
   const exceptions: DataQualityException[] = row.exceptions.map(
     (exception) => ({
       ...exception,
       targetType: entity,
       targetId,
-      state: dataCheckExemptible[exception.check] ? "active" : "stale",
+      state:
+        dataCheckExemptible[exception.check] &&
+        (!isResearchOutcome(exception.reason) ||
+          row.checks[exception.check] === "waived")
+          ? "active"
+          : "stale",
     }),
   );
   // Stored outcomes remain authoritative until publication, including a waiver

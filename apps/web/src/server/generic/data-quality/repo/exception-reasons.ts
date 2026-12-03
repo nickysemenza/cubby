@@ -5,6 +5,20 @@ import {
   dataCheckExemptible,
   dataQualityExceptionEntities,
 } from "@cubby/schemas/data-quality";
+import { researchChecks } from "@cubby/schemas/work-queue-policy";
+
+export const researchWaitReasons = [
+  "research_no_public_source",
+  "research_not_identifiable",
+] as const satisfies readonly DataExceptionReason[];
+
+export const isResearchWaitReason = (reason: string) =>
+  researchWaitReasons.some((candidate) => candidate === reason);
+
+export const researchDuplicateReason = "research_duplicate_pending";
+
+export const isResearchOutcome = (reason: string) =>
+  isResearchWaitReason(reason) || reason === researchDuplicateReason;
 
 /** The one source of the reasons each exemptible check accepts. */
 const EXCEPTION_REASONS = {
@@ -79,6 +93,10 @@ export const exceptionReasonsFor = (
 ): readonly DataExceptionReason[] =>
   dataCheckExemptible[check] &&
   dataQualityExceptionEntities[dataCheckEntity[check]]
-    ? (Object.entries(EXCEPTION_REASONS).find(([key]) => key === check)?.[1] ??
-      [])
+    ? [
+        ...(Object.entries(EXCEPTION_REASONS).find(
+          ([key]) => key === check,
+        )?.[1] ?? []),
+        ...(researchChecks.has(check) ? researchWaitReasons : []),
+      ]
     : [];

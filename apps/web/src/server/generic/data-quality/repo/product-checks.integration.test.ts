@@ -12,6 +12,7 @@ import {
   attachExistingImageToEntity,
   updateImageIntegrity,
 } from "~/server/domains/image/repo/image";
+import { updateProduct } from "~/server/domains/product/repo/crud";
 import {
   attachProductComponents,
   detachProductComponents,
@@ -150,6 +151,50 @@ describe("stored Product quality", () => {
     );
     expect(await gaps()).toContain("product_image");
     expect(await gaps()).toContain("product_display_image");
+  });
+
+  it("parks a researched missing fact and reopens it only on that record's evidence", async () => {
+    const { item, kit } = await seed();
+    await setDataException(
+      ctx.db,
+      {
+        entityId: item.id,
+        check: "product_category",
+        reason: "research_not_identifiable",
+        note: "The synthetic packaging gives no item identity.",
+      },
+      ctx.actor,
+    );
+    const offersCategory = async () =>
+      (
+        await listProductsFixture(
+          ctx.db,
+          productFiltersSchema.parse({
+            dataGap: ["product_category"],
+          }),
+          [],
+          { pageIndex: 0, pageSize: 50 },
+        )
+      ).data.some((row) => row.id === item.id);
+    expect(await offersCategory()).toBe(false);
+
+    await updateProduct(
+      ctx.db,
+      kit.entityId,
+      { model: "Other-model-1" },
+      ctx.actor,
+    );
+    await refresh();
+    expect(await offersCategory()).toBe(false);
+
+    await updateProduct(
+      ctx.db,
+      item.entityId,
+      { model: "New-model-1" },
+      ctx.actor,
+    );
+    await refresh();
+    expect(await offersCategory()).toBe(true);
   });
 
   it("keeps durable waivers across input changes, Research saved views, and record queues", async () => {

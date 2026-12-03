@@ -17,3 +17,10 @@ Use [Purchase import](../purchase-import/SKILL.md) or [Product enrichment](../pr
 3. Read back the receipt and call `run.member_session_complete`. Recover a lost
    import reply through `purchase_import_read.operation_status`. Record any
    unresolved cause under the [open work rules](../../../docs/jobs.md#open-work).
+
+For a Research check that has no public source or cannot be identified, use
+`data_exception.set_exception` with `research_no_public_source` or
+`research_not_identifiable`, the sources checked, and the assignment's Run.
+Work only the checks still missing on the fresh record. If two Products or
+Vendors might be the same record, name both through
+`data_exception.report_research_duplicate` and include the comparison evidence.

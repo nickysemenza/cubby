@@ -42,6 +42,7 @@ import { readBackgroundWork } from "~/server/domains/work/repo/background-work-r
 import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
 import { createAppError } from "~/server/errors/app-error";
 import { assertRecordWorkUnchanged } from "~/server/generic/audit-log/repo/audit-log";
+import { resolveResearchDuplicate } from "~/server/generic/data-quality/repo/exceptions";
 import { authoredFieldWriter } from "~/server/generic/machinery/repo/field-decisions";
 import {
   workRead,
@@ -475,6 +476,20 @@ async function prepareRecordDecision(
           }),
         },
       );
+      for (const decision of input.decisions) {
+        if (
+          decision.channel === "identity" &&
+          decision.kind === "distinct" &&
+          decision.field &&
+          (input.entity === "product" || input.entity === "vendor")
+        )
+          await resolveResearchDuplicate(
+            tx,
+            input.entity,
+            decision.subject ?? subject,
+            decision.field,
+          );
+      }
       return { decisions };
     },
   };

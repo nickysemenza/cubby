@@ -57,9 +57,10 @@ supported item identity while its variety, model or maker remains unknown.
 Use a descriptive name such as "Unidentified free seed packet"; keep the
 retailer in purchase provenance rather than inferring a packet brand. A generic
 free-gift SKU or compatible tool model is not an exact item identifier. After
-exhausting available originals and member knowledge, record the specific missing
-facts with `data_exception` instead of repeatedly researching them. New relevant
-evidence invalidates the exception and reopens the gap. Preserve zero cost,
+exhausting available originals and member knowledge, record the missing checks
+with `data_exception.set_exception` and reason `research_not_identifiable`.
+Name the sources checked. New evidence on that Product reopens the check.
+Preserve zero cost,
 source quantity and existing stock; binding a Product never receives it.
 
 For branded seed packets, `brandId` references the packet brand established by the

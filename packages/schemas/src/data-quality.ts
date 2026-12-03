@@ -7,7 +7,7 @@ import {
   dataQualityExceptionEntities,
   scoredEntities,
 } from "./generated/data-quality-checks.gen";
-import { anyShortcodeSchema } from "./identifier-fields";
+import { anyShortcodeSchema, runShortcode } from "./identifier-fields";
 import { nonEmptyTuple } from "./identifiers";
 
 export {
@@ -75,6 +75,8 @@ export const setDataExceptionInput = z.object({
   check: dataCheck,
   reason: dataExceptionReason,
   note: z.string().trim().min(1, "Exception note must not be blank"),
+  run: runShortcode.optional(),
+  checkedAt: z.iso.datetime().optional(),
 });
 export type SetDataExceptionInput = z.infer<typeof setDataExceptionInput>;
 

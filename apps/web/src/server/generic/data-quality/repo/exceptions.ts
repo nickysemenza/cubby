@@ -3,6 +3,7 @@ import {
   type ClearDataExceptionInput,
   type DataExceptionEntity,
   type DataQuality,
+  dataCheckExemptible,
   dataCheckEntity,
   dataException,
   dataExceptionEntity,
@@ -13,32 +14,62 @@ import {
   ENTITY_NOT_FOUND_REASON,
   parseEntityId,
 } from "@cubby/schemas/identifiers";
+import { researchChecks } from "@cubby/schemas/work-queue-policy";
 import { parseShortcode } from "@cubby/shared";
+import { sha256Hex } from "@cubby/shared/sha256";
 import { and, eq, inArray, sql } from "drizzle-orm";
+import type { z } from "zod";
 
+import type { dataQualityContract } from "~/contracts/data-quality.contract";
 import type { Database } from "~/server/db";
 import {
   databaseForTransaction,
+  getDb,
   withTransaction,
 } from "~/server/db/helpers/core";
 import { piPublicationCheck } from "~/server/db/pi-write-context";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { dataExceptionRecord, email } from "~/server/db/schema";
+import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
+import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
+import { assertMemberSessionAssignment } from "~/server/domains/run/repo/member-session";
+import { insertOperation } from "~/server/domains/run/repo/run-operation";
 import { createAppError } from "~/server/errors/app-error";
 import {
   computeChanges,
+  assertRecordWorkUnchanged,
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { exceptionReasonsFor } from "~/server/generic/data-quality/repo/exception-reasons";
+import {
+  exceptionReasonsFor,
+  isResearchWaitReason,
+  researchDuplicateReason,
+} from "~/server/generic/data-quality/repo/exception-reasons";
 import { liveQualityRow } from "~/server/generic/data-quality/repo/registry";
-import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { reconcileNow } from "~/server/kernel/api";
+import {
+  resolveLiveShortcode,
+  resolveOrThrow,
+} from "~/server/generic/shortcode/repo/shortcode-resolver";
+import {
+  householdWrite,
+  reconcileNow,
+  recordSubject,
+} from "~/server/kernel/api";
 import { enterHouseholdGate } from "~/server/kernel/gate";
+import {
+  publishWorkGap,
+  researchDuplicateScope,
+} from "~/server/kernel/work-publication";
 
 import { storedEntryFor } from "./entry";
 import { loadDataQualities } from "./hydrate";
 import { checksOf } from "./sql";
-import { evaluateLiveQuality } from "./stored";
+import {
+  evaluateLiveQuality,
+  prepareQualityPublications,
+  publishQualitySnapshots,
+} from "./stored";
 
 const storedException = (row: {
   check: string;
@@ -79,13 +110,23 @@ const mutateException = async (
   }
   const id = await resolveOrThrow(db, entityKind, input.entityId);
   const table = storedEntryFor(entityKind).table;
+  const researchWait = "reason" in input && isResearchWaitReason(input.reason);
+  const runId =
+    researchWait && input.run
+      ? await resolveOrThrow(db, "run", input.run)
+      : null;
+  const checkedAt =
+    researchWait && input.checkedAt ? new Date(input.checkedAt) : new Date();
   const moneyCheck =
     entityKind === "purchase" &&
     (input.check === "paperwork_mismatch" ||
       input.check === "settlement_mismatch");
 
   await withTransaction(db, async (tx) => {
-    if (moneyCheck) await enterHouseholdGate(tx);
+    if (moneyCheck || researchWait) await enterHouseholdGate(tx);
+    const source = databaseForTransaction(tx);
+    if (runId)
+      await assertMemberSessionAssignment(source, actor, runId, entityKind, id);
     // Lock the record so concurrent waiver edits serialize on it.
     const locked = await tx.execute(
       sql`SELECT 1 FROM ${table} WHERE ${table.id} = ${id} AND ${liveQualityRow(table)} FOR UPDATE`,
@@ -160,6 +201,29 @@ const mutateException = async (
           "A retained sibling order can reopen research for this Email.",
         );
       await delegated([id]);
+    }
+    if (researchWait) {
+      if (
+        live.checks[input.check] !== "gap" &&
+        !current.some(
+          (item) =>
+            item.check === input.check && isResearchWaitReason(item.reason),
+        )
+      )
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "This record has no missing fact to research.",
+        );
+      if (checkedAt.getTime() > Date.now())
+        throw createAppError(
+          "RECORD_WORK_STALE",
+          "The evidence read time is in the future.",
+        );
+      await assertRecordWorkUnchanged(
+        source,
+        [{ entity: entityKind, id }],
+        checkedAt,
+      );
     }
     if ("reason" in input) {
       // An existing waiver may be edited; a new one needs a current gap.
@@ -242,6 +306,36 @@ const mutateException = async (
         changes,
       });
     }
+    if (
+      researchWait ||
+      current.some(
+        (item) =>
+          item.check === input.check && isResearchWaitReason(item.reason),
+      )
+    ) {
+      await publishQualitySnapshots(tx, {
+        kind: entityKind,
+        ids: [id],
+        rows: await prepareQualityPublications(tx, entityKind, [id]),
+      });
+    }
+    if (runId && researchWait) {
+      const fingerprint = await sha256Hex(
+        JSON.stringify([id, input.check, input.reason, note]),
+      );
+      await insertOperation(
+        tx,
+        {
+          runId,
+          operationId: `research-wait:${fingerprint}`,
+          kind: "member_session_evidence",
+          inputFingerprint: fingerprint,
+          state: "completed",
+          result: { target: { entityKind, entityId: id, state: "completed" } },
+        },
+        { ifAbsent: true },
+      );
+    }
   });
 
   // The mutation response reflects the saved decision without repairing publication.
@@ -265,3 +359,124 @@ export const clearDataException = (
   input: ClearDataExceptionInput,
   actor: ActorContext,
 ) => mutateException(db, input, actor);
+
+type ReportInput = z.output<
+  typeof dataQualityContract.ops.reportResearchDuplicate.input
+>;
+
+export async function reportResearchDuplicate(
+  db: Database,
+  actor: ActorContext,
+  input: ReportInput,
+) {
+  requireMemberControl(actor);
+  const kind = parseShortcode(input.record)?.type;
+  const refuse = () =>
+    createAppError(
+      "MACHINERY_DECISION_NOT_OFFERED",
+      "Compare two distinct, live Products or two distinct, live Vendors.",
+    );
+  if (
+    (kind !== "product" && kind !== "vendor") ||
+    kind !== parseShortcode(input.candidate)?.type ||
+    !(await currentMemberLedgerParty(db, actor))
+  )
+    throw refuse();
+  const runId = input.run ? await resolveOrThrow(db, "run", input.run) : null;
+  return householdWrite(db, async (tx) => {
+    const id = await resolveLiveShortcode(tx, input.record, kind);
+    const candidate = await resolveLiveShortcode(tx, input.candidate, kind);
+    if (!id || !candidate || id === candidate) throw refuse();
+    if (runId) await assertMemberSessionAssignment(tx, actor, runId, kind, id);
+    const subject = recordSubject(kind, id);
+    const other = recordSubject(kind, candidate);
+    const [first, second] = [subject, other].sort();
+    const result = await repositoryQueries(tx).execute<{ kind: string }>(sql`
+      SELECT kind FROM "Decision" WHERE channel = ${"identity"} AND subject = ${first}
+        AND slot = ${second} ORDER BY at DESC, id DESC LIMIT 1`);
+    if (result.rows[0]?.kind && result.rows[0].kind !== "release")
+      return { offered: false };
+
+    const scope = researchDuplicateScope(subject, other);
+    const [quality] = await prepareQualityPublications(tx, kind, [id]);
+    await publishWorkGap(tx, scope, {
+      kind: "decision",
+      actor: "you",
+      workClass: "member_hold",
+      holdKind: "duplicate",
+      input: `Review a possible duplicate. ${input.note}`,
+      since: null,
+      until: null,
+      inputHash: null,
+      actions: [
+        {
+          channel: "identity",
+          kind: "distinct",
+          subject,
+          field: other,
+          label: "Keep the records separate",
+        },
+      ],
+    });
+    const pending = [...researchChecks].filter(
+      (check) => quality?.checks[check] === "gap" && dataCheckExemptible[check],
+    );
+    const queries = repositoryQueries(tx);
+    if (quality && pending.length) {
+      const note = input.note;
+      await queries
+        .insert(dataExceptionRecord)
+        .values(
+          pending.map((check) => ({
+            entityId: id,
+            entityKind: kind,
+            check,
+            reason: researchDuplicateReason,
+            note,
+          })),
+        )
+        .onConflictDoUpdate({
+          target: [dataExceptionRecord.entityId, dataExceptionRecord.check],
+          set: { reason: researchDuplicateReason, note, updatedAt: new Date() },
+        });
+      await publishQualitySnapshots(tx, { kind, ids: [id], rows: [quality] });
+    }
+    if (runId)
+      await insertOperation(
+        getDb(tx),
+        {
+          runId,
+          operationId: `research-duplicate:${id}:${candidate}`,
+          kind: "member_session_evidence",
+          inputFingerprint: scope.key,
+          state: "completed",
+          result: {
+            target: { entityKind: kind, entityId: id, state: "completed" },
+          },
+        },
+        { ifAbsent: true },
+      );
+    return { offered: true };
+  });
+}
+
+export async function resolveResearchDuplicate(
+  tx: Database,
+  kind: "product" | "vendor",
+  subject: string,
+  other: string,
+) {
+  const scope = researchDuplicateScope(subject, other);
+  const owned = await repositoryQueries(tx).execute<{ ids: string[] }>(sql`
+    DELETE FROM "ScopeState"
+    WHERE "scopeKind" = ${scope.kind} AND "scopeKey" = ${scope.key} AND rules = 'work-publication'
+    RETURNING ARRAY[split_part(gaps #>> '{0,actions,0,subject}', ':', 2),
+      split_part(gaps #>> '{0,actions,0,field}', ':', 2)] AS ids`);
+  const ids = owned.rows.flatMap((row) => row.ids);
+  if (ids.length)
+    await publishQualitySnapshots(tx, {
+      kind,
+      ids,
+      rows: await prepareQualityPublications(tx, kind, ids),
+    });
+}

@@ -35,6 +35,7 @@ import {
 import { alias, PgDialect, type PgTable } from "drizzle-orm/pg-core";
 
 import type { Database } from "~/server/db";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { openScopeWorkWhere } from "~/server/db/kernel-schema";
@@ -304,9 +305,11 @@ export const selectPublishedQualityWork = (
       SELECT string_agg(item->>'input', ' ' ORDER BY pos) AS reason,
         array_agg(item->>'cohort' ORDER BY pos) AS keys
       FROM jsonb_array_elements(state.gaps) WITH ORDINALITY g(item,pos)
+      WHERE item->>'cohort' = ANY(${textArrayParam(checks)})
     ) published`)
     .where(sql`state."scopeKind" = 'quality' AND state.rules = 'derived-work'
       AND starts_with(state."scopeKey", ${entity + ":"})
+      AND published.keys IS NOT NULL
       AND ${openScopeWorkWhere(sql`state.gaps`, sql`state."mergedIntoKey"`)}`);
   const missingInputs = selectWorkCandidates(db, source, {
     ...columns,

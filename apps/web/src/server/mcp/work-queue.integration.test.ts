@@ -41,12 +41,14 @@ import {
 import { withWorkCauseBudget } from "~/server/db/work-read-budget";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
+import { reportResearchDuplicate } from "~/server/generic/data-quality/repo/exceptions";
 import {
   prepareQualityPublications,
   publishQualitySnapshots,
 } from "~/server/generic/data-quality/repo/stored";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
+import { needsYou } from "~/server/kernel/api";
 import { publishUnknownAsks } from "~/server/kernel/ask-retry-publication";
 import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
 import { createMcpServer } from "~/server/mcp/server";
@@ -61,6 +63,69 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 // The boundary exposes the kernel's member gaps, not a second queue projection.
 describe("machinery.needsYou MCP read", () => {
   const ctx = withTestDb("mcp");
+
+  it("puts a researched pair in Needs you until the offered distinction is saved", async () => {
+    const party = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic research member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const first = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Synthetic replacement part",
+      }),
+      ctx.actor,
+    );
+    const other = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Synthetic spare assembly",
+      }),
+      ctx.actor,
+    );
+    expect(
+      await reportResearchDuplicate(ctx.db, ctx.actor, {
+        record: first.id,
+        candidate: other.id,
+        note: "Identical labels, but no model appears on either package.",
+      }),
+    ).toEqual({ offered: true });
+    const page = () =>
+      needsYou(ctx.db, { memberPartyId: party.id, entities: ["product"] });
+    const row = (await page()).items.find(
+      (item) => item.holdKind === "duplicate",
+    );
+    expect(row?.actions).toMatchObject([
+      { channel: "identity", kind: "distinct" },
+    ]);
+    const action = row?.actions[0];
+    if (!action) throw new Error("Missing duplicate answer");
+    const { label: _label, ...decision } = action;
+    const operation = await loadOperationHandler("machinery.decide");
+    const response = await operation({
+      data: { entity: "product", id: first.id, decisions: [decision] },
+      request: {
+        headers: new Headers(),
+        signal: new AbortController().signal,
+        principal: {
+          ...systemPrincipal(
+            requireActor(
+              createTestRequestContext(ctx.db, {
+                auth: { userId: ctx.actor.userId },
+              }),
+            ),
+          ),
+          channel: "browser",
+          credential: "cookie",
+        },
+      },
+    });
+    expect(response.ok).toBe(true);
+    expect(
+      (await page()).items.some((item) => item.holdKind === "duplicate"),
+    ).toBe(false);
+  });
 
   it("pages public records with member gaps and their offered actions", async () => {
     const products = await Promise.all(
