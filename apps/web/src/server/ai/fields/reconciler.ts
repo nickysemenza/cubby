@@ -21,7 +21,7 @@ import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { undecidedFieldValue } from "@cubby/schemas/field-suggestion-policy";
 import { FIELDS_SCOPE } from "@cubby/schemas/kernel/capability";
 import type { MachineryCapability } from "@cubby/schemas/kernel/capability";
-import { getTableColumns, sql, type SQL } from "drizzle-orm";
+import { getTableColumns, getTableName, sql, type SQL } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
@@ -144,6 +144,58 @@ const moneyHistoryTables = new Set<PgTable>([
   SHORTCODE_TABLE.email,
   SHORTCODE_TABLE.shipment,
 ]);
+const parentColumns = ["parentId", "parentProjectId", "parentTaskId"] as const;
+const categoryColumns = [
+  "feature",
+  "stockTracked",
+  "spendingCategoryId",
+  "defaultProjectId",
+  "defaultTaskId",
+  "defaultTrade",
+  "commodity",
+];
+const labelIndexes = new Map(
+  fieldSourceTables.map((table) => {
+    const name = getTableName(table);
+    const names = new Set([
+      "name",
+      "title",
+      "shortcode",
+      "deletedAt",
+      ...parentColumns,
+      ...(table === productCategory || table === spendingCategory
+        ? categoryColumns
+        : []),
+    ]);
+    return [
+      table,
+      defineReadIndex(table, {
+        name: `fields.label.${name}`,
+        values: (row) => [String(row.id)],
+        where: (ids) => sql`${table.id} = ANY(${uuidArrayParam(ids)})`,
+        related: {
+          tables: [table],
+          async load(_db, changes) {
+            return changes.flatMap(
+              ({ table: changed, id, before, after, columns }) =>
+                changed === name &&
+                (!columns || columns.some((column) => names.has(column))) &&
+                (!before ||
+                  !after ||
+                  [...names].some(
+                    (column) =>
+                      valueKey(before[column]) !== valueKey(after[column]),
+                  ))
+                  ? [{ id, values: [id], matches: !!after }]
+                  : [],
+            );
+          },
+        },
+      }),
+    ];
+  }),
+);
+
 /** Candidate rosters are refreshed when their question is prepared. Only
  * references actually named by the record or its precedents subscribe to row edits.
  */
@@ -153,7 +205,7 @@ async function trackFieldReferences(
   input: FieldsInput,
   row: Row,
 ) {
-  const byTable = new Map<PgTable, Set<string>>();
+  const byTable = new Map<(typeof fieldSourceTables)[number], Set<string>>();
   const add = (entity: ShortcodeEntity, value: unknown) => {
     const ids = byTable.get(SHORTCODE_TABLE[entity]) ?? new Set<string>();
     for (const id of Array.isArray(value) ? value : [value])
@@ -179,23 +231,29 @@ async function trackFieldReferences(
 
   await Promise.all(
     [...byTable].map(async ([table, ids]) => {
-      if (table !== productCategory && table !== spendingCategory) {
-        await scoped.rows(table, [...ids]);
-        return;
-      }
-      // Effective category fields also read ancestor values.
-      let parents = [...ids];
+      const index = labelIndexes.get(table)!;
+      const columns = getTableColumns(table);
+      const parent = parentColumns.find((column) =>
+        Object.hasOwn(columns, column),
+      );
+      let keys = [...ids];
       const seen = new Set<string>();
-      while (parents.length) {
-        for (const id of parents) seen.add(id);
-        const rows =
-          table === productCategory
-            ? await scoped.rows(productCategory, parents)
-            : await scoped.rows(spendingCategory, parents);
-        parents = [
+      while (keys.length) {
+        for (const id of keys) seen.add(id);
+        if (!parent) {
+          await scoped.prepare([{ index, values: keys }], async () => {});
+          break;
+        }
+        const rows = await scoped.prepare([{ index, values: keys }], (db) =>
+          repositoryQueries(db)
+            .select({ parent: sql<string | null>`\${sql.identifier(parent)}` })
+            .from(table)
+            .where(sql`${table.id} = ANY(${uuidArrayParam(keys)})`),
+        );
+        keys = [
           ...new Set(
-            [...rows.values()].flatMap(({ parentId }) =>
-              parentId && !seen.has(parentId) ? [parentId] : [],
+            rows.flatMap(({ parent }) =>
+              typeof parent === "string" && !seen.has(parent) ? [parent] : [],
             ),
           ),
         ];
@@ -838,7 +896,12 @@ export function fieldsReconciler(
         (moneyHistoryTables.has(table) ? source.history : source.table)(
           table,
           Object.keys(getTableColumns(table)) as never[],
-          table === product ? [productIdentityNames, productBrandAliases] : [],
+          [
+            labelIndexes.get(table)!,
+            ...(table === product
+              ? [productIdentityNames, productBrandAliases]
+              : []),
+          ],
         ),
       ),
       source.table(auditLog, ["changes"]),
@@ -869,9 +932,18 @@ export function fieldsReconciler(
         for (const key of c.existing(target)) c.retire(target, key, "keep");
       const row = input.row;
       if (!row) return c.done();
-      if (input.analysis)
-        c.answer(analysisAsk(input.entity), input.analysis, { optional: true });
       const subject = recordSubject(input.entity, input.id);
+      const cacheOnly =
+        c.storedAnswersOnly ||
+        c.changedSinceAcceptance([
+          rowKey(plan.tableName, input.id),
+          decisionKey(subject),
+        ]) === false;
+      if (input.analysis)
+        c.answer(analysisAsk(input.entity), input.analysis, {
+          optional: true,
+          request: !cacheOnly,
+        });
       const changedFields = new Set<string>();
       for (const field of plan.fields) {
         if (field.mode === "prune" && blank(row[field.key])) continue;
@@ -929,7 +1001,7 @@ export function fieldsReconciler(
             );
           // Asking for a blank field changes no accepted record.
           const options = {
-            request: field.apply !== "offer",
+            request: !cacheOnly && field.apply !== "offer",
             fill: currentUndecided && !prune,
             optional: !prune,
           };
@@ -963,6 +1035,7 @@ export function fieldsReconciler(
           }
           continue;
         }
+        if (cacheOnly && !currentUndecided) continue;
         const verdict = decideField({
           apply: field.apply,
           fillOnly: field.fillOnly,

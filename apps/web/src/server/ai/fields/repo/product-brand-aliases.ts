@@ -24,12 +24,9 @@ export const productBrandAliases = defineReadIndex(product, {
     tables: [vendor],
     async load(db, changes) {
       const edits = changes.flatMap(({ id, before, after }) => {
-        const previous = aliasList.safeParse(
-          before?.deletedAt ? [] : (before?.aliases ?? []),
-        );
-        const next = aliasList.safeParse(
-          after?.deletedAt ? [] : (after?.aliases ?? []),
-        );
+        if (!before || !after || before.deletedAt || after.deletedAt) return [];
+        const previous = aliasList.safeParse(before.aliases);
+        const next = aliasList.safeParse(after.aliases);
         if (!previous.success || !next.success) return [];
         const removed = previous.data.filter(
           (name) => !next.data.includes(name),

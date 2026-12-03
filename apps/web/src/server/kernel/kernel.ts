@@ -377,6 +377,7 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
         const changes = [
           ...rows.map((row) => ({
             table: name,
+            columns: write.columns,
             id: String(row.id),
             before: before.get(String(row.id)) ?? null,
             after: row,
@@ -385,6 +386,7 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
             .filter((row) => !present.has(String(row.id)))
             .map((row) => ({
               table: name,
+              columns: write.columns,
               id: String(row.id),
               before: row,
               after: null,

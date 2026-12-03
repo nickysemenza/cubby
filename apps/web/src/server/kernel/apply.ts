@@ -2203,6 +2203,14 @@ function ordinaryVisit(options: ApplyOptions, claims: readonly ClaimedScope[]) {
         )
         .map((claim) => claim.key),
     ),
+    writes: new Set(
+      claims
+        .filter(
+          ({ reason }) =>
+            reason?.startsWith("write:") || reason?.startsWith("output:"),
+        )
+        .map(({ key }) => key),
+    ),
     storedAnswersOnly: new Set(
       claims
         .filter((claim) => claim.reason === "stored-answer-follow-up")

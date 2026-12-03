@@ -964,6 +964,24 @@ describe("fields scope", () => {
       createRepoEntity(ctx, "vendor", { name: "Synthetic Lantern Foundry" }),
     );
     expect(created.filter((key) => key.startsWith("product:"))).toEqual([]);
+    const withAliases = await dirtiedBy(() =>
+      createRepoEntity(ctx, "vendor", {
+        name: "Synthetic Alias Stand",
+        aliases: ["GossamerZebu"],
+      }),
+    );
+    expect(withAliases.filter((key) => key.startsWith("product:"))).toEqual([]);
+    const selectedNoted = await dirtiedBy(() =>
+      executeEntity(kernelCtx(ctx), {
+        action: "update",
+        entity: "vendor",
+        id: brand.output.id,
+        data: { notes: "Synthetic selected Vendor research" },
+      }),
+    );
+    expect(selectedNoted.filter((key) => key.startsWith("product:"))).toEqual(
+      [],
+    );
     const renamed = await dirtiedBy(() =>
       executeEntity(kernelCtx(ctx), {
         action: "update",
