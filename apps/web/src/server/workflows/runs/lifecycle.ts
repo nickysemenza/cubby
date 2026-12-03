@@ -30,6 +30,7 @@ import {
   lockMailDiscoveryRunAdmission,
   mailDiscoveryAdmission,
   mailDiscoveryShouldYield,
+  requeueMailDiscoverySlot,
   retainedMailDiscoveryScope,
 } from "~/server/domains/purchase-import/repo/gmail/discovery-admission";
 import {
@@ -485,9 +486,6 @@ export async function yieldClaimedMailDiscovery(
       .from(runTable)
       .where(eq(runTable.id, runId))
       .for("update");
-    const successor = related(runTable, (next) =>
-      eq(next.predecessorRunId, outer(runTable.id)),
-    ).exists();
     if (
       !owner ||
       owner.status !== "running" ||
@@ -512,18 +510,8 @@ export async function yieldClaimedMailDiscovery(
       }))
     )
       return null;
-    const [queued] = await getDb(tx)
-      .update(runTable)
-      .set({
-        status: "paused",
-        failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
-        dispatchError: "Mail discovery is queued for shared search capacity",
-        progress: sql`${runTable.progress} || jsonb_build_object('admissionRequestedAt', ${new Date().toISOString()}::text)`,
-      })
-      .where(and(eq(runTable.id, runId), not(successor)))
-      .returning({ id: runTable.id });
+    if (!(await requeueMailDiscoverySlot(tx, runId))) return null;
     // A concurrent stop, lease loss or new generation rolls back the yield.
-    if (!queued) return null;
     await assertWorkflowEffect(tx);
     // Older waiters own the vacancy; this Run queues behind them.
     await releaseMailDiscoveryAdmission(tx, { ...mailbox, except: runId });
@@ -760,6 +748,7 @@ export async function resumeClaimedWorkflowRun(
               scope,
               runId,
               recovery,
+              claimed: true,
             })
           : "available";
       const decision = admission;

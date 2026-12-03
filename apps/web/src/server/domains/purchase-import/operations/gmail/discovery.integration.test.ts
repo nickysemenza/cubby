@@ -28,7 +28,11 @@ import {
   MAILBOX_TRIAGE_FEATURE,
 } from "~/server/ai/policy/features";
 import { account } from "~/server/db/auth.schema";
-import { getDb, isTransaction } from "~/server/db/helpers/core";
+import {
+  getDb,
+  isTransaction,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import {
   ask as askTable,
   askScope,
@@ -46,6 +50,8 @@ import {
   shipmentSourceCapture,
 } from "~/server/db/schema";
 import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
+import { lockMailDiscoveryAdmission } from "~/server/domains/purchase-import/repo/gmail/discovery-admission";
+import { releaseMailDiscoveryAdmission } from "~/server/domains/purchase-import/repo/gmail/mail-admission-release";
 import { setMailImport } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import {
@@ -69,9 +75,11 @@ import {
 import {
   launchWorkflowRun,
   MailDiscoveryBackpressureError,
+  resumeClaimedWorkflowRun,
 } from "~/server/workflows/runs/lifecycle";
 import {
   advanceRunPass,
+  runPassFixture,
   withRunPassFixture,
 } from "~/server/workflows/runs/pass.fixtures";
 import {
@@ -1833,6 +1841,153 @@ describe("scheduled Gmail discovery", () => {
       page.mockRestore();
     }
   });
+
+  it.each(["quiet hours", "classification Ask"] as const)(
+    "gives the broad crawl a slot held during %s and resumes the frozen search",
+    async (wait) => {
+      const state = await seed();
+      const list = vi.fn(gmail().listMessages);
+      const seam = ports(gmail({ listMessages: list }));
+      await listMailDiscovery(ctx.db, state.params, seam);
+      const frozen = mailboxDiscoveryProgress.parse(
+        (await readRun(state.params.runId)).progress,
+      );
+      if (!frozen.page?.scopedKey)
+        throw new Error("Synthetic targeted page missing");
+      await getDb(ctx.db)
+        .update(run)
+        .set({
+          progress: {
+            ...frozen,
+            discoveryScope: { kind: "query", key: frozen.page.scopedKey },
+          },
+        })
+        .where(eq(run.id, state.params.runId));
+      const clock = Symbol.for("cubby.test.admission-clock-offset");
+      const setHour = (hour: string) =>
+        vi.stubGlobal(
+          clock,
+          Date.parse(`2026-01-15T${hour}:00:00Z`) - Date.now(),
+        );
+      try {
+        setHour(wait === "quiet hours" ? "09" : "20");
+        if (wait === "classification Ask") {
+          const [question] = await getDb(ctx.db)
+            .insert(askTable)
+            .values({
+              feature: MAILBOX_RELEVANCE_FEATURE.feature,
+              promptVersion: MAILBOX_RELEVANCE_FEATURE.promptVersion,
+              producer: "model",
+              state: "queued",
+              inputHash: "synthetic-mail-admission-deferred-ask",
+              input: {},
+              availableAt: new Date(Date.now() + 20 * 60_000),
+            })
+            .returning({ id: askTable.id });
+          if (!question)
+            throw new Error("Synthetic classification Ask missing");
+          await getDb(ctx.db).insert(askScope).values({
+            askId: question.id,
+            runId: state.params.runId,
+            scopeKind: "run",
+            scopeKey: state.params.runId,
+          });
+          await getDb(ctx.db)
+            .update(kernelPass)
+            .set({
+              waitCause: "provider_capacity",
+              availableAt: new Date(Date.now() + 15_000),
+            })
+            .where(eq(kernelPass.key, state.params.runId));
+        }
+        const mailbox = {
+          ledgerPartyId: state.party.id,
+          mailboxId: "synthetic-google-subject",
+        };
+        await withTransactionDatabase(ctx.db, async (tx) => {
+          await lockMailDiscoveryAdmission(tx, mailbox);
+          await releaseMailDiscoveryAdmission(tx, mailbox);
+        });
+        expect((await readRun(state.params.runId)).status).toBe("running");
+        const claim = await runPassFixture(ctx.db, state.params.runId);
+        try {
+          await startMailDiscovery(ctx.db, {
+            target: { ...mailbox, userId: ctx.actor.userId },
+            requestedBy: ctx.actor,
+            broad: true,
+          });
+        } finally {
+          await claim.release();
+        }
+        const broad = (await created()).find(
+          ({ runId }) => runId !== state.params.runId,
+        );
+        if (!broad) throw new Error("Synthetic broad Run missing");
+        const waitingBroad = await readRun(broad.runId);
+        expect(waitingBroad.status).toBe("paused");
+        await withTransactionDatabase(ctx.db, async (tx) => {
+          await lockMailDiscoveryAdmission(tx, mailbox);
+          await releaseMailDiscoveryAdmission(tx, mailbox);
+        });
+        await withRunPassFixture(ctx.db, broad.runId, () =>
+          resumeClaimedWorkflowRun(
+            ctx.db,
+            { ...broad, purpose: "mail_discovery" },
+            "mail_admission",
+          ),
+        );
+        expect(await readRun(broad.runId)).toMatchObject({ status: "running" });
+        expect(await readRun(state.params.runId)).toMatchObject({
+          status: "paused",
+          failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
+          progress: { page: frozen.page, attempt: state.params.attempt },
+        });
+        expect(await readRunPass(ctx.db, state.params.runId)).toMatchObject({
+          attempts: 0,
+          state: "waiting",
+        });
+        await controlWorkflowRun(
+          ctx.db,
+          ctx.actor,
+          {
+            runPublicId: (await readRun(broad.runId)).shortcode,
+            action: "cancel",
+          },
+          "mail_discovery",
+        );
+        expect(await readRunPass(ctx.db, state.params.runId)).toMatchObject({
+          attempts: 0,
+          state: "waiting",
+        });
+        setHour("20");
+        await getDb(ctx.db)
+          .update(kernelPass)
+          .set({
+            availableAt: new Date(0),
+            waitCause: null,
+          })
+          .where(eq(kernelPass.key, state.params.runId));
+        await withRunPassFixture(ctx.db, state.params.runId, () =>
+          resumeClaimedWorkflowRun(
+            ctx.db,
+            { ...state.params, purpose: "mail_discovery" },
+            "mail_admission",
+          ),
+        );
+        await listMailDiscovery(ctx.db, state.params, seam);
+        await saveMailDiscoveryBatch(ctx.db, state.params, 0, seam);
+        expect(list).toHaveBeenCalledOnce();
+        expect(
+          await getDb(ctx.db).select({ id: emailTable.id }).from(emailTable),
+        ).toHaveLength(1);
+        expect((await readRun(state.params.runId)).progress).toMatchObject({
+          pagesDone: 1,
+        });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
 
   it("leaves a stopped Run alone and relists a stale broad crawl page", async () => {
     const state = await seed();

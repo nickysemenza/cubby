@@ -81,3 +81,34 @@ export const passRoutineSql = (p: SQL): SQL =>
   sql`(${p}."admittedAt" IS NULL AND ${runOwnedPassRoutineSql(p)})`;
 export const passEligibleAt = (p: SQL): SQL =>
   firstStartAtSql(passFreeAt(p), passRoutineSql(p));
+
+/**
+ * When a claim first becomes available: its `availableAt`, or for a held
+ * claim the later of that and the claim deadline. A held row without a
+ * deadline never frees, so it has no time.
+ */
+export const freeAt = (t: SQL): SQL =>
+  sql`CASE WHEN ${t}."claimToken" IS NULL THEN ${t}."availableAt"
+    WHEN ${t}."claimDeadline" IS NOT NULL THEN greatest(${t}."availableAt", ${t}."claimDeadline") END`;
+
+const runWaiterImmediateSql = (waiter: SQL): SQL =>
+  sql`(${memberRunForPassSql(waiter)} OR EXISTS (
+    SELECT 1 FROM "Pass" promoted WHERE promoted."runId" = ${waiter}."runId"
+      AND (promoted."admittedAt" IS NOT NULL OR NOT ${passUnpromotedSql(sql`promoted`)})))`;
+
+/**
+ * SQL true when a runner Ask is routine work: every live waiter is an
+ * automatic Run whose Pass no member promoted. An Ask a record's scope waits
+ * on, or a member's Run, stays immediate.
+ */
+export const askRoutineSql = (
+  a: SQL,
+): SQL => sql`(${a}."admittedAt" IS NULL AND NOT EXISTS (
+  SELECT 1 FROM "AskScope" s WHERE s."askId" = ${a}.id AND s."cancelledAt" IS NULL
+    AND (s."runId" IS NULL OR ${runWaiterImmediateSql(sql`s`)})))`;
+
+export const coalesceAskAvailability = (a: SQL): SQL =>
+  sql`coalesce(${freeAt(a)}, ${a}."availableAt")`;
+
+export const askEligibleAt = (a: SQL): SQL =>
+  firstStartAtSql(coalesceAskAvailability(a), askRoutineSql(a));
