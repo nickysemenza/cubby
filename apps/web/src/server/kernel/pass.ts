@@ -267,6 +267,7 @@ function passClaim(
   db: Database,
   claimed: ClaimedPass,
   budget: WriteBudget,
+  startAfterSlice?: boolean,
 ): Claim {
   const target = {
     table: "Pass" as const,
@@ -279,6 +280,7 @@ function passClaim(
     workClass: claimed.routine ? "routine" : "immediate",
     deadline: claimed.deadline,
     retryingExhausted: claimed.retryingExhausted,
+    startAfterSlice,
     signal: controller.signal,
     async renew() {
       const held = await renewClaim(
@@ -366,6 +368,7 @@ export async function runOnePass(
   db: Database,
   registry: KernelRegistry,
   onPage?: (name: string, trackedByDrain: boolean) => void,
+  options?: { startAfterSlice?: boolean },
 ): Promise<boolean> {
   return withTrace("kernel.pass.page", (span) =>
     withDatabaseRequestMetrics(span, async () => {
@@ -387,7 +390,7 @@ export async function runOnePass(
       };
       const budget = !claimed.routine || pass.atomicWrites ? "atomic" : "page";
       const sizing: PassSizing = { canShrink: false, writeBudget: budget };
-      const claim = passClaim(db, claimed, budget);
+      const claim = passClaim(db, claimed, budget, options?.startAfterSlice);
       // SAFETY: the cursor column holds the JSON the Pass last returned.
       const cursor = claimed.cursor as Json | null;
       let wait:

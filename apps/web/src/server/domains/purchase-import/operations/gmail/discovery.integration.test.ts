@@ -2515,7 +2515,13 @@ describe("scheduled Gmail discovery", () => {
     } finally {
       await inFlight.release();
     }
-    await reconcileHistoricalMailDiscovery(ctx.db, (work) => work(ctx.db));
+    expect(await withExplicitDrain(() => advanceRunPass(ctx.db))).toBe(true);
+    expect(
+      await getDb(ctx.db)
+        .select({ name: kernelPass.name })
+        .from(kernelPass)
+        .where(eq(kernelPass.name, "purchase.mailbox-discovery")),
+    ).toEqual([{ name: "purchase.mailbox-discovery" }]);
     expect(await readRun(broad.runId)).toMatchObject({
       status: "paused",
       failureCode: "historical_mail_import_off",
