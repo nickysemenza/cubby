@@ -7,7 +7,9 @@ import { askState } from "@cubby/schemas/kernel/machinery";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { openAskWorkWhere } from "~/server/db/kernel-schema";
 
 /**
  * Rejections of the request's own content (malformed, too large, an
@@ -66,8 +68,6 @@ export const askStuckSql = (a: SQL): SQL => sql`(${a}."cancelledAt" IS NULL
     OR (${a}.state = ${askState.enum.queued} AND ${a}.attempts >= ${a}."maxAttempts"
       AND NOT ${askRejectedSql(a)})))`;
 
-export const MAIL_CLASSIFICATION_ASK = "uncertain-mail";
-const FIELD_ANSWER_ASK = "field-suggestion";
 const terminalMarker = "AskProducerSettled";
 
 export const settledWithoutAnswerSql = (a: SQL): SQL =>
@@ -90,7 +90,7 @@ export const terminalAskError = (error: string): string =>
  * to a paused one so shared Asks continue for a Run that still needs them.
  * Keep the lookup on the current Ask's waiter index during runner startup.
  */
-function hasClassificationRun(a: SQL, paused: boolean): SQL {
+function hasRequestingRun(a: SQL, paused: boolean): SQL {
   return sql`EXISTS (
     SELECT 1 FROM "AskScope" waiter JOIN "Run" run ON run.id = waiter."runId"
     WHERE waiter."askId" = ${a}.id AND waiter."cancelledAt" IS NULL
@@ -100,13 +100,40 @@ function hasClassificationRun(a: SQL, paused: boolean): SQL {
   )`;
 }
 
-export const classificationRunPaused = (a: SQL): SQL =>
-  sql`(${a}.feature = ${MAIL_CLASSIFICATION_ASK}
-    AND ${hasClassificationRun(a, true)} AND NOT ${hasClassificationRun(a, false)})`;
+export const hasActiveAskRun = (a: SQL) => hasRequestingRun(a, false);
 
-export const classificationRunFinished = (a: SQL): SQL =>
-  sql`(${a}.feature = ${MAIL_CLASSIFICATION_ASK}
-    AND NOT ${hasClassificationRun(a, true)} AND NOT ${hasClassificationRun(a, false)})`;
+export const askRunPaused = (a: SQL) =>
+  sql`(${hasRequestingRun(a, true)} AND NOT ${hasRequestingRun(a, false)})`;
+
+export const askRunFinished = (a: SQL) =>
+  sql`(NOT ${hasRequestingRun(a, true)} AND NOT ${hasRequestingRun(a, false)})`;
+
+export type AskRecoveryPolicy = {
+  /** The producer borrows a live Run’s authority and reopens for a new member Run. */
+  readonly requiresActiveRun?: boolean;
+  /** A producer-authorized automatic retry is the final attempt. */
+  readonly stopAfterAutomaticRetry?: boolean;
+};
+
+export const askRecoveryPolicies = (
+  kinds: Iterable<AskRecoveryPolicy & { feature: string }>,
+) => {
+  const declarations = [...kinds];
+  return {
+    known: declarations.map((kind) => kind.feature),
+    runOwned: declarations
+      .filter((kind) => kind.requiresActiveRun)
+      .map((kind) => kind.feature),
+    finalRetry: declarations
+      .filter((kind) => kind.stopAfterAutomaticRetry)
+      .map((kind) => kind.feature),
+  };
+};
+
+type AskRecoveryPolicies = ReturnType<typeof askRecoveryPolicies>;
+
+export const askFeatureIn = (a: SQL, features: readonly string[]) =>
+  sql`${a}.feature = ANY(${textArrayParam(features)})`;
 
 export const askAutomaticRetryRecorded = (a: SQL): SQL =>
   sql`EXISTS (SELECT 1 FROM "Decision" d
@@ -125,27 +152,39 @@ export const cohortAskFunding = (
   )
 )`;
 
-export const terminalRetryFeatures = (a: SQL): SQL =>
-  sql`(${a}.feature IN (${MAIL_CLASSIFICATION_ASK}, ${FIELD_ANSWER_ASK}) AND NOT ${cohortAskFunding(sql`${a}.id`)})`;
+const ownerEnded = (a: SQL, policies: AskRecoveryPolicies) => sql`
+  (${askFeatureIn(a, policies.runOwned)} AND ${askRunFinished(a)}
+    AND (${a}.state <> ${askState.enum.queued} OR EXISTS (
+      SELECT 1 FROM "AskScope" waiter WHERE waiter."askId" = ${a}.id AND waiter."runId" IS NOT NULL
+    )))`;
 
-/** The recovery queue owns these Asks after their requester or authorized retry ends. */
-export const terminalAskRecovery = (a: SQL) => sql`
-  NOT ${a}.hosted AND ${a}."cancelledAt" IS NULL
-  AND ${a}.state IN (${askState.enum.queued}, ${askState.enum.sent}, ${askState.enum.unknown})
-  AND NOT ${settledWithoutAnswerSql(a)}
-  AND (
-    (${classificationRunFinished(a)} AND (${a}.state <> ${askState.enum.queued} OR EXISTS (
-      SELECT 1 FROM "AskScope" waiter WHERE waiter."askId" = ${a}.id AND waiter."runId" IS NOT NULL OFFSET 0
-    )))
-    OR (${terminalRetryFeatures(a)}
-      AND (${a}.state IN (${askState.enum.sent}, ${askState.enum.unknown}) OR ${a}.attempts >= ${a}."maxAttempts")
-      AND ${askAutomaticRetryRecorded(a)})
-  )`;
+const finalRetry = (a: SQL, policies: AskRecoveryPolicies) => sql`
+  (${askFeatureIn(a, policies.finalRetry)} AND NOT ${cohortAskFunding(sql`${a}.id`)} AND ${askAutomaticRetryRecorded(a)}
+    AND (${a}.state IN (${askState.enum.sent}, ${askState.enum.unknown}) OR ${a}.attempts >= ${a}."maxAttempts"))`;
+
+const liveWaiter = (a: SQL) => sql`EXISTS (
+  SELECT 1 FROM "AskScope" s WHERE s."askId" = ${a}.id AND s."cancelledAt" IS NULL
+)`;
+
+/** The recovery queue checks retained answers and settles orphaned attempts without sending. */
+export const terminalAskRecovery = (
+  a: SQL,
+  policies: AskRecoveryPolicies,
+) => sql`
+  NOT ${a}.hosted AND ${askFeatureIn(a, policies.known)}
+  AND ${openAskWorkWhere(sql`${a}.state`, sql`${a}."cancelledAt"`)}
+  AND ${a}."waitCause" IS DISTINCT FROM ${"stopped"}
+  AND NOT ${settledWithoutAnswerSql(a)} AND NOT ${askRejectedSql(a)}
+  AND NOT (${a}.executor IS NOT NULL AND ${a}."claimToken" IS NOT NULL AND ${liveWaiter(a)})
+  AND (${ownerEnded(a, policies)} OR ${finalRetry(a, policies)}
+    OR (NOT ${liveWaiter(a)} AND (
+      (${a}.state = ${askState.enum.unknown} AND ${a}."includedRoute" IS NULL)
+      OR (${a}.state = ${askState.enum.queued} AND ${a}.attempts >= ${a}."maxAttempts"))))`;
 
 export const terminalAskRecoveryAt = (
   a: SQL,
-  now = sql`now()::timestamp`,
+  at = sql`now()::timestamp`,
 ) => sql`greatest(
-  coalesce(${a}."claimDeadline", ${now}),
-  CASE WHEN ${a}."waitCause" = ${"in_flight"} THEN ${a}."availableAt" ELSE ${now} END
+  coalesce(${a}."claimDeadline", ${at}),
+  CASE WHEN ${a}."waitCause" = ${"in_flight"} THEN ${a}."availableAt" ELSE ${at} END
 )`;

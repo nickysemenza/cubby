@@ -30,6 +30,7 @@ export const fieldAsk = defineAsk({
   output: fieldAnswer,
   policy: { tier: FIELD_SUGGESTION_FEATURE.tier },
   label: "Cubby's answer",
+  stopAfterAutomaticRetry: true,
   // captureAiInput checks each actual question against this saved set before
   // transport. A mixed set, or a legacy input without questions, cannot pin it.
   includedRoute: ({ questions }) =>

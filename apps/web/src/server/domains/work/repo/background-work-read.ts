@@ -27,7 +27,9 @@ import {
 } from "~/server/domains/work/repo/background-work-admission";
 import { kernelWorkRows } from "~/server/domains/work/repo/kernel-diagnostics";
 import {
-  classificationRunPaused,
+  askRecoveryPolicies,
+  askFeatureIn,
+  askRunPaused,
   terminalAskRecovery,
   terminalAskRecoveryAt,
 } from "~/server/kernel/ask-rejection";
@@ -106,6 +108,7 @@ export async function readBackgroundWork(
       slots: claimLimit?.slots,
     }),
   );
+  const recovery = askRecoveryPolicies(kernel.registry.asks.values());
   const runnerFeatures = runnerAskKinds(kernel.registry).map(
     (kind) => kind.feature,
   );
@@ -169,7 +172,7 @@ export async function readBackgroundWork(
     nextRoutineAt: string | null;
   }>(sql`
     WITH consumers AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(consumerScopes)}::jsonb) c(kind text, entity text)),
-    kernel_work AS NOT MATERIALIZED (${kernelWorkRows(runnerFeatures, itemId)}),
+    kernel_work AS NOT MATERIALIZED (${kernelWorkRows(runnerFeatures, recovery.runOwned, itemId)}),
     ask_rows AS NOT MATERIALIZED (
       SELECT a.*, a.name AS feature, a.key AS "inputHash", a."lastError" IS NOT NULL AS retrying
       FROM kernel_work a WHERE a.type = ${"ask"}
@@ -310,8 +313,8 @@ export async function readBackgroundWork(
       ORDER BY s."askId", s."createdAt", s."scopeKind", s."scopeKey"
     ), visible_asks AS MATERIALIZED (
       SELECT a.*, link."runId" AS "waitingRunId", link."scopeKind", link."scopeKey",
-        ${classificationRunPaused(sql`a`)} AS "runPaused",
-        ${terminalAskRecovery(sql`a`)} AS "lateAnswerCheck"
+        (${askFeatureIn(sql`a`, recovery.runOwned)} AND ${askRunPaused(sql`a`)}) AS "runPaused",
+        ${terminalAskRecovery(sql`a`, recovery)} AS "lateAnswerCheck"
       FROM open_asks a JOIN first_visible_ask_link link ON link."askId"=a.id
     ), first_record AS (
       SELECT DISTINCT ON (target."scopeKind", target."scopeKey") target."scopeKind", target."scopeKey", e.kind, e.shortcode, e.id

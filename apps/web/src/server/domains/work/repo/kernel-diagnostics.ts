@@ -13,6 +13,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { openAskWorkWhere } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
+  askRecoveryPolicies,
   askRejectedSql,
   settledWithoutAnswerSql,
 } from "~/server/kernel/ask-rejection";
@@ -34,6 +35,7 @@ import { wakeAfterCommit } from "~/server/kernel/wake";
 
 export function kernelWorkRows(
   features: readonly string[],
+  runOwned: readonly string[],
   itemId?: string,
 ): SQL {
   // Targeted Background Work lookups keep the public item IDs of each kind.
@@ -48,19 +50,19 @@ export function kernelWorkRows(
       NULL::text AS state, false AS hosted, NULL::text AS executor, NULL::text AS "claimPartition",
       NULL::uuid AS "runId", NULL::jsonb AS cursor, NULL::timestamp AS "doneAt",
       NULL::timestamp AS "cancelledAt", 0 AS "transientFailures",
-      "admittedAt" IS NULL AS routine, true AS runnable, false AS settled
+      "admittedAt" IS NULL AS routine, true AS runnable, false AS settled, NULL::text AS "includedRoute"
     FROM "ScopeDirty" WHERE true ${target("scope", sql`"scopeKind"`, sql`"scopeKey"`)}
     UNION ALL
     SELECT ${"ask"}, a.feature, a."inputHash", a.id, ${shared}, a."maxAttempts",
       a.state, a.hosted, a.executor, a."claimPartition", NULL, NULL, NULL, a."cancelledAt", 0,
-      ${askRoutineSql(sql`a`)}, ${runnerAsk(sql`a`, features)},
-      (${askRejectedSql(sql`a`)} OR ${settledWithoutAnswerSql(sql`a`)})
+      ${askRoutineSql(sql`a`)}, ${runnerAsk(sql`a`, features, runOwned)},
+      (${askRejectedSql(sql`a`)} OR ${settledWithoutAnswerSql(sql`a`)}), a."includedRoute"
     FROM "Ask" a WHERE ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}
       ${target("ask", sql`a.feature`, sql`a.id::text`)}
     UNION ALL
     SELECT ${"pass"}, p.name, p.key, NULL, ${shared}, p."maxAttempts",
       NULL, false, NULL, p."claimPartition", p."runId", p.cursor, p."doneAt", p."cancelledAt",
-      p."transientFailures", ${passRoutineSql(sql`p`)}, true, false
+      p."transientFailures", ${passRoutineSql(sql`p`)}, true, false, NULL
     FROM "Pass" p WHERE p."doneAt" IS NULL AND p."cancelledAt" IS NULL
       ${target("pass", sql`p.name`, sql`p.key`)}`;
 }
@@ -80,6 +82,7 @@ async function workQueueSql() {
   const { registry } = await productionKernel();
   const rows = kernelWorkRows(
     runnerAskKinds(registry).map((kind) => kind.feature),
+    askRecoveryPolicies(registry.asks.values()).runOwned,
   );
   // A scope reported unregistered keeps its attempts but counts as Stuck until claimed.
   return sql`SELECT w.*, name AS kind, coalesce(state = ${ASK.unknown}, false) AS unknown,

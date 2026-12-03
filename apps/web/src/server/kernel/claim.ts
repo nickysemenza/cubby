@@ -29,8 +29,9 @@ import {
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
 import {
-  classificationRunFinished,
-  classificationRunPaused,
+  askRecoveryPolicies,
+  askFeatureIn,
+  hasActiveAskRun,
   settledWithoutAnswerSql,
   terminalAskRecovery,
   terminalAskRecoveryAt,
@@ -400,11 +401,15 @@ const firstStartAllowed = (automatic: SQL) =>
  * attempts left and a waiter that still wants the answer. An Ask nobody waits
  * on is its in-line caller's to retry.
  */
-export const runnerAsk = (a: SQL, features: readonly string[]): SQL =>
+export const runnerAsk = (
+  a: SQL,
+  features: readonly string[],
+  runOwned: readonly string[],
+): SQL =>
   sql`${a}.state = ${ASK.queued} AND NOT ${a}.hosted AND (${a}.executor IS NULL OR ${a}.executor = ${RUNNER_ASK_EXECUTOR} OR (${a}."claimToken" IS NOT NULL AND ${a}."claimDeadline" IS NULL)) AND ${a}."cancelledAt" IS NULL
     AND ${a}."waitCause" IS DISTINCT FROM ${kernelWaitCause.enum.stopped}
     AND ${a}.attempts < ${a}."maxAttempts" AND ${a}.feature = ANY(${textArrayParam(features)})
-    AND ${askHasLiveWaiter(a)} AND NOT ${classificationRunPaused(a)} AND NOT ${classificationRunFinished(a)}
+    AND ${askHasLiveWaiter(a)} AND (NOT (${askFeatureIn(a, runOwned)}) OR ${hasActiveAskRun(a)})
     AND NOT ${settledWithoutAnswerSql(a)}`;
 
 /** A scope or Run still waits on the Ask: one link that is not cancelled. */
@@ -621,6 +626,7 @@ export async function claimAsk(
   db: Database,
   id: string,
   limit?: ClaimLimit,
+  requiresActiveRun = false,
 ): Promise<{
   token: string;
   attempts: number;
@@ -646,7 +652,7 @@ export async function claimAsk(
         "claimDeadline" = now() + ${leaseInterval(CLAIM_LEASE_MS)}
       WHERE id = ${id}::uuid AND state = ${ASK.queued} AND "cancelledAt" IS NULL
         AND "availableAt" <= now() AND attempts < "maxAttempts" AND ("claimToken" IS NULL OR "claimDeadline" <= now())
-        AND NOT ${classificationRunPaused(sql`"Ask"`)} AND NOT ${classificationRunFinished(sql`"Ask"`)}
+        AND (NOT ${requiresActiveRun} OR ${hasActiveAskRun(sql`"Ask"`)})
         AND NOT ${settledWithoutAnswerSql(sql`"Ask"`)}
       RETURNING attempts, "wakeVersion", ${isoText(sql`"claimDeadline"`)} AS deadline`);
       return result.rows[0] ?? null;
@@ -698,6 +704,7 @@ export async function claimExternalAskRow(
           "claimDeadline"=clock_timestamp()+${leaseInterval(options.leaseMs)}, executor=${options.executor}, "waitCause"=NULL
         WHERE id=${options.id}::uuid AND feature=${kind.feature} AND "cancelledAt" IS NULL
           AND "waitCause" IS DISTINCT FROM ${kernelWaitCause.enum.stopped}
+          AND NOT ${settledWithoutAnswerSql(sql`"Ask"`)}
           AND ("availableAt"<=clock_timestamp() OR (${options.takeDeviceOpportunity === true} AND "includedRoute" IS NULL AND ("waitCause" IS NULL OR "waitCause" = ${kernelWaitCause.enum.device}))) AND attempts < "maxAttempts"
           AND state=${ASK.queued} AND ("claimDeadline" IS NULL OR "claimDeadline"<=clock_timestamp())
         RETURNING id, input, ${isoText(sql`"claimDeadline"`)} AS deadline`);
@@ -735,6 +742,7 @@ export async function claimAsks(
   kinds: readonly AskKind[],
   limit: number,
 ): Promise<ClaimedAsk[]> {
+  const { runOwned } = askRecoveryPolicies(kinds);
   const groups = new Map<
     string,
     { features: string[]; limit: ClaimLimit | undefined }
@@ -755,6 +763,7 @@ export async function claimAsks(
     WHERE ${runnerAsk(
       sql`"Ask"`,
       kinds.map((kind) => kind.feature),
+      runOwned,
     )}
       AND ${coalesceAskAvailability(sql`"Ask"`)} <= now() AND ${firstStartAllowed(askRoutineSql(sql`"Ask"`))}`,
   );
@@ -769,6 +778,7 @@ export async function claimAsks(
       features,
       limit - claimed.length,
       group.limit,
+      runOwned,
     );
     if (page[0]) await wakeClaimRecovery(page[0].deadline, db);
     for (const row of page) touchDrainWork("ask", "", row.id);
@@ -782,6 +792,7 @@ async function claimAskGroup(
   features: readonly string[],
   count: number,
   partition: ClaimLimit | undefined,
+  runOwned: readonly string[],
 ): Promise<ClaimedAsk[]> {
   return withPartition<ClaimedAsk[]>(
     db,
@@ -801,7 +812,7 @@ async function claimAskGroup(
       }>(sql`
     WITH picked AS (
       SELECT id FROM "Ask"
-      WHERE ${runnerAsk(sql`"Ask"`, features)} AND ${coalesceAskAvailability(sql`"Ask"`)} <= now() AND ${firstStartAllowed(askRoutineSql(sql`"Ask"`))}
+      WHERE ${runnerAsk(sql`"Ask"`, features, runOwned)} AND ${coalesceAskAvailability(sql`"Ask"`)} <= now() AND ${firstStartAllowed(askRoutineSql(sql`"Ask"`))}
       ORDER BY "availableAt", "createdAt" LIMIT ${limit}
       FOR UPDATE SKIP LOCKED
     )
@@ -1056,6 +1067,7 @@ export const nextWakeSql = async (
     only?: WorkClass;
   } = {},
 ): Promise<SQL> => {
+  const recovery = askRecoveryPolicies(registry.asks.values());
   const ofClass = (routine: SQL) =>
     options.only === "routine"
       ? sql`AND ${routine}`
@@ -1069,12 +1081,13 @@ export const nextWakeSql = async (
       WHERE ${runnerAsk(
         sql`"Ask"`,
         runnerAskKinds(registry).map((kind) => kind.feature),
+        recovery.runOwned,
       )} ${ofClass(askRoutineSql(sql`"Ask"`))})`;
   const recoveryTerm =
     options.only === "immediate"
       ? sql`NULL::timestamp`
       : sql`(SELECT min(${firstStartAtSql(terminalAskRecoveryAt(sql`a`), sql`true`)})
-      FROM "Ask" a WHERE ${terminalAskRecovery(sql`a`)})`;
+      FROM "Ask" a WHERE ${terminalAskRecovery(sql`a`, recovery)})`;
   const kinds = [...registry.reconcilers.values()];
   const known = sql`(VALUES ${sql.join(
     kinds.map(
@@ -1203,6 +1216,7 @@ export async function releaseParkedProbes(
 
 /** Short waits on work visited by this drain. Routine work keeps its class. */
 export async function drainWorkState(db: Database, registry: KernelRegistry) {
+  const recovery = askRecoveryPolicies(registry.asks.values());
   const passes = [...registry.passes.values()];
   const features = runnerAskKinds(registry).map(({ feature }) => feature);
   const scopes = scopeClaimOrder(registry).map(({ scope }) => scope);
@@ -1221,9 +1235,9 @@ export async function drainWorkState(db: Database, registry: KernelRegistry) {
       SELECT ${passFreeAt(sql`p`)} AS at, ${"pass"}::text AS kind, p.name, p.key FROM "Pass" p
       WHERE ${runnerPass(sql`p`, passes)} AND ${match("pass", sql`p.name`, sql`p.key`)}
       UNION ALL
-      SELECT CASE WHEN ${terminalAskRecovery(sql`a`)} THEN ${terminalAskRecoveryAt(sql`a`)}
+      SELECT CASE WHEN ${terminalAskRecovery(sql`a`, recovery)} THEN ${terminalAskRecoveryAt(sql`a`)}
         ELSE ${coalesceAskAvailability(sql`a`)} END, ${"ask"}::text, '', a.id::text FROM "Ask" a
-      WHERE (${runnerAsk(sql`a`, features)} OR ${terminalAskRecovery(sql`a`)})
+      WHERE (${runnerAsk(sql`a`, features, recovery.runOwned)} OR ${terminalAskRecovery(sql`a`, recovery)})
         AND ${match("ask", sql`''::text`, sql`a.id::text`)}
       UNION ALL
       SELECT ${freeAt(sql`d`)} , ${"scope"}::text, d."scopeKind", d."scopeKey" FROM "ScopeDirty" d

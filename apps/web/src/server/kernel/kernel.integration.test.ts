@@ -4085,20 +4085,23 @@ describe("evidence-facts kernel", () => {
 
   it("fences paused mail and recovers or ends failed answers without another send", async () => {
     const produce = vi.fn(async () => ({ output: "Synthetic answer" }));
-    const makeAsk = (feature: string) =>
+    const makeAsk = (feature: string, requiresActiveRun = false) =>
       defineAsk({
         feature,
         producer: "model",
         label: "Synthetic question",
+        requiresActiveRun,
+        stopAfterAutomaticRetry: true,
         promptVersion: "test",
         input: z.string(),
         output: z.string(),
         produce,
       });
-    const mail = makeAsk("uncertain-mail");
-    const field = makeAsk("field-suggestion");
+    const mail = makeAsk("synthetic-run-owned", true);
+    const field = makeAsk("synthetic-answer");
+    const hosted = defineAsk({ ...makeAsk("synthetic-hosted"), hosted: true });
     const kernel = createKernel([
-      defineModule({ name: "synthetic-answer", asks: [mail, field] }),
+      defineModule({ name: "synthetic-answer", asks: [mail, field, hosted] }),
     ]);
     const q = repositoryQueries(ctx.db);
     const paused = await ensureRun(ctx.db, ctx.actor, {
@@ -4132,6 +4135,25 @@ describe("evidence-facts kernel", () => {
       SELECT ${await nextWakeSql(kernel.registry, { only: "routine" })} IS NOT NULL AS due`)
       ).rows[0]?.due,
     ).toBe(true);
+    await q.execute(sql`
+      INSERT INTO "Ask" ("inputHash", feature, producer, "promptVersion", input, state, attempts, "sentAt", "availableAt")
+      SELECT 'synthetic-stranded-' || n, ${field.feature}, ${"model"}, 'test', '{}',
+        CASE WHEN n <= 23 THEN ${ASK.unknown} ELSE ${ASK.queued} END,
+        CASE WHEN n <= 23 THEN 0 ELSE 3 END, now() - interval '1 day', now()
+      FROM generate_series(1, 27) n
+    `);
+    const protectedAsks = await Promise.all([
+      queueAsk(ctx.db, field, "Synthetic live waiter", { runId: ended }),
+      queueAsk(ctx.db, mail, "Synthetic unknown paused Run", { runId: paused }),
+      queueAsk(ctx.db, hosted, "Synthetic hosted outcome"),
+    ]);
+    await q.execute(sql`
+      UPDATE "Ask" SET state = ${ASK.unknown}, "sentAt" = NULL, "createdAt" = now() - interval '1 day'
+      WHERE id IN (${sql.join(
+        protectedAsks.map((id) => sql`${id}::uuid`),
+        sql`, `,
+      )})
+    `);
     const missing = await queueAsk(ctx.db, field, "Synthetic failed field");
     const late = await queueAsk(ctx.db, field, "Synthetic late field");
     const expired = await queueAsk(ctx.db, field, "Synthetic expired field");
@@ -4198,6 +4220,15 @@ describe("evidence-facts kernel", () => {
           settledWithoutAnswer(row.lastError),
       ),
     ).toHaveLength(64);
+    for (const id of protectedAsks)
+      expect(byId.get(id)).toMatchObject({ state: "unknown", lastError: null });
+    const stranded = states.filter((row) =>
+      row.inputHash.startsWith("synthetic-stranded-"),
+    );
+    expect(stranded).toHaveLength(27);
+    expect(stranded.every((row) => settledWithoutAnswer(row.lastError))).toBe(
+      true,
+    );
     expect(settledWithoutAnswer(byId.get(missing)?.lastError ?? null)).toBe(
       true,
     );

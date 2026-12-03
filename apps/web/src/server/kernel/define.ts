@@ -32,6 +32,7 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 
 import type { Database } from "~/server/db/database";
+import type { AskRecoveryPolicy } from "~/server/kernel/ask-rejection";
 
 import type { Computed } from "./compute";
 import type { Difference } from "./diff";
@@ -170,7 +171,9 @@ export const isIncludedAskRoute = (route: string | null) =>
 
 type AskClaim = { id: string; token: string; deadline: Date };
 
-type ClaimedProducer<I> = {
+type ClaimedProducer<I> = AskRecoveryPolicy & {
+  /** Close producer-owned offers for eligible terminal asks. */
+  closeTerminalOffers?(db: Database, askIds: readonly string[]): Promise<void>;
   /** The registry installs execution for a kind also used by external claimers. */
   queuedExternally?: boolean;
   /** Uses external settlement when the same result protocol accepts device receipts. */
