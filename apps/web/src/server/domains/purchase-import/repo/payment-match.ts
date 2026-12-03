@@ -5,7 +5,6 @@ import {
   financialTransactionKind,
   financialTransactionStatus,
 } from "@cubby/schemas/financial-transaction";
-import { parseEntityId } from "@cubby/schemas/identifiers";
 import {
   decisionActorKind,
   decisionChannel,
@@ -54,7 +53,10 @@ import {
 } from "~/server/domains/financial-transaction/repo/money-read-indexes";
 import { combinedChargeAllocations } from "~/server/domains/purchase-import/policy/combined-charge";
 import { supersededByCancellation } from "~/server/domains/purchase-import/policy/order-cancellation";
-import { normalizeOrderKey } from "~/server/domains/purchase-import/policy/order-identity";
+import {
+  normalizeOrderKey,
+  ORDER_ID_REUSE_DAYS,
+} from "~/server/domains/purchase-import/policy/order-identity";
 import {
   paymentBankEventKey,
   createOrderPaymentMatcher,
@@ -78,12 +80,12 @@ import {
   orderPaymentKeys,
   paymentAmountKey,
   retainedPaymentEvidence,
+  withOrderVendors,
 } from "~/server/domains/purchase-import/repo/order-evidence";
 import {
   decisionKey,
   defineReadIndex,
   ownerKey,
-  recordIdentity,
   effectiveBindings,
   recordSubject,
   rowKey,
@@ -103,7 +105,9 @@ export const PAYMENT_REVIEW_QUESTIONS = {
     "how the conflicting source payment evidence corresponds to recorded money",
 } as const;
 
-type Order = typeof sourceOrderObservation.$inferSelect;
+type Order = typeof sourceOrderObservation.$inferSelect & {
+  orderVendorId?: string;
+};
 type Payment = typeof purchasePaymentEvidence.$inferSelect;
 type Movement = typeof financialTransaction.$inferSelect;
 export type PaymentMatchInput = {
@@ -153,7 +157,7 @@ const newerOrder = (candidate: Order, existing: Order) =>
 export function acceptedOrderHeads(orders: readonly Order[], c: Pure) {
   const heads = new Map<string, Order>();
   for (const row of orders) {
-    const identity = `${orderEventKey(row)}\0${row.sourceKind}\0${row.sourceExternalKey || row.sourceClaimId}`;
+    const identity = `${orderEventKey(row)}\0${row.ledgerPartyId}\0${row.sourceKind}\0${row.sourceExternalKey || row.sourceClaimId}`;
     const current = heads.get(identity);
     if (!current || newerOrder(row, current)) heads.set(identity, row);
   }
@@ -186,13 +190,17 @@ export function acceptedOrderHeads(orders: readonly Order[], c: Pure) {
  * charge and never revises one. The order scope reads it by event key. A
  * capture it restates stops planning while another capture stands.
  */
-function plannedHeads(orders: readonly Order[], c: Pure) {
+function plannedHeads(
+  orders: readonly Order[],
+  c: Pure,
+  identity: (order: Order) => string,
+) {
   const accepted = acceptedOrderHeads(orders, c);
   const cancelled = (head: Order) =>
     head.extraction.candidate?.sourceEvent === "cancelled";
   const superseded = new Set<Order>();
-  for (const event of new Set(accepted.map(orderEventKey))) {
-    const same = accepted.filter((head) => orderEventKey(head) === event);
+  for (const event of new Set(accepted.map(identity))) {
+    const same = accepted.filter((head) => identity(head) === event);
     for (const head of supersededByCancellation(
       same.filter((head) => !cancelled(head)),
       same.filter(cancelled),
@@ -202,8 +210,6 @@ function plannedHeads(orders: readonly Order[], c: Pure) {
   return accepted.filter((head) => !cancelled(head) && !superseded.has(head));
 }
 
-const paymentSetKey = (order: Order) =>
-  `${orderEventKey(order)}:${order.extraction.candidate?.sourceEvent === "refunded" ? "refund" : "charge"}`;
 type PaymentsFor = (order: Order) => Payment[];
 const paymentAmount = (key: string) =>
   /^payment:amount:USD:(-?\d+)$/u.exec(key)?.[1];
@@ -349,6 +355,50 @@ const factIndexKey = (kind: string, id: string) => `${kind}\u0000${id}`;
 const bindingFor = (input: PaymentMatchInput, kind: string, id: string) =>
   input.effectiveBindings.get(factIndexKey(kind, id));
 
+/** A contested printed ID leaves payment routing to the reviewed occurrence. */
+function routedOrderHeads(input: PaymentMatchInput, c: Pure) {
+  const orderGroups = new Map<string, Order[]>();
+  for (const order of input.orders) {
+    const key = orderEventKey(order);
+    const group = orderGroups.get(key);
+    if (group) group.push(order);
+    else orderGroups.set(key, [order]);
+  }
+  const boundEvent = (order: Order) => {
+    const binding = bindingFor(input, orderEvidence.kind, order.id);
+    return binding?.basis === "baseline"
+      ? binding.scope.key
+      : binding?.eventKey;
+  };
+  const disputed = new Set(
+    [...orderGroups].flatMap(([key, group]) => {
+      if (!key.startsWith("order:vendor:")) return [];
+      const days = group.flatMap((row) => {
+        const day = Date.parse(row.extraction.candidate?.orderedAt ?? "");
+        return Number.isNaN(day) ? [] : [day];
+      });
+      return new Set(group.map((row) => row.ledgerPartyId)).size > 1 ||
+        new Set(group.flatMap((row) => boundEvent(row) ?? [])).size > 1 ||
+        Math.max(...days) - Math.min(...days) > ORDER_ID_REUSE_DAYS * 86_400_000
+        ? [key]
+        : [];
+    }),
+  );
+  const identity = (order: Order) => {
+    const key = orderEventKey(order);
+    return disputed.has(key) ? (boundEvent(order) ?? order.id) : key;
+  };
+  const paymentSetKey = (order: Order) =>
+    `${identity(order)}:${order.extraction.candidate?.sourceEvent === "refunded" ? "refund" : "charge"}`;
+  const heads = plannedHeads(input.orders, c, identity).filter((order) => {
+    const key = orderEventKey(order);
+    if (!disputed.has(key) || boundEvent(order)) return true;
+    c.emit({ kind: "purchaseEvent", key });
+    return false;
+  });
+  return { heads, paymentSetKey };
+}
+
 const allocationInput = z.object({
   table: z.literal("FinancialTransactionAllocation"),
   values: z.object({
@@ -479,7 +529,7 @@ function paymentChoices(
       if (
         decision !== "same" &&
         movement.vendors.size &&
-        !movement.vendors.has(order.vendorId)
+        !movement.vendors.has(order.orderVendorId ?? order.vendorId)
       )
         continue;
       // Member allocations and settlements on other Purchases reserve the movement.
@@ -679,18 +729,21 @@ function contenderReview(input: PaymentMatchInput, c: Pure) {
       const transaction = input.transactions.find(
         (row) => row.id === transactionId,
       )!;
-      const members = contenders.map((other) => ({
-        id: parseEntityId(
-          "purchase",
-          recordIdentity(
-            { kind: "purchaseEvent", key: orderEventKey(other) },
-            "Purchase",
-            "purchase",
-          ),
-        ),
-        statedTotalMinor: input.totals.get(other.id) ?? null,
-        namesThisCharge: other.extraction.candidate?.payments.length === 1,
-      }));
+      const members = contenders.map((other) => {
+        const binding = bindingFor(input, orderEvidence.kind, other.id);
+        const scope =
+          binding?.basis === "baseline" &&
+          binding.scope.kind === "purchaseEvent"
+            ? binding.scope.key
+            : (binding?.eventKey ?? orderEventKey(other));
+        const existing = liveOrderPurchase(input, scope);
+        return {
+          // Unbooked captures have a local comparison key until publication.
+          id: existing?.entityId ?? `capture:${other.id}`,
+          statedTotalMinor: input.totals.get(other.id) ?? null,
+          namesThisCharge: other.extraction.candidate?.payments.length === 1,
+        };
+      });
       combined = Boolean(
         combinedChargeAllocations({
           amountMinor: transaction.amount,
@@ -703,6 +756,17 @@ function contenderReview(input: PaymentMatchInput, c: Pure) {
     }
     return !combined;
   };
+}
+
+function liveOrderPurchase(input: PaymentMatchInput, scope: string) {
+  const key = scope.startsWith("bank:") ? scope.slice(5) : scope;
+  return input.records.find(
+    (row) =>
+      row.entity === "purchase" &&
+      row.scopeKey === key &&
+      !row.mergedAt &&
+      !row.rejectedAt,
+  );
 }
 
 export const paymentMatching: Pick<
@@ -864,30 +928,38 @@ export const paymentMatching: Pick<
           )`,
         ),
       ]);
-      const linked = open.map((closure, index) => {
-        const own = new Set(
-          legacy[index]!.map(({ claim, purchase }) =>
-            orderClaimPurchaseKey(claim, purchase),
-          ),
-        );
-        const latestLegacyOrders = new Map<string, Order>();
-        for (const row of legacyOrders) {
-          if (!row.sourceClaimId || !row.purchaseId) continue;
-          const link = orderClaimPurchaseKey(row.sourceClaimId, row.purchaseId);
-          if (!own.has(link)) continue;
-          const current = latestLegacyOrders.get(link);
-          if (!current || newerOrder(row, current))
-            latestLegacyOrders.set(link, row);
-        }
-        closure.orders = unique([
-          ...closure.orders,
-          ...[...found[index]![0].values()].flat(),
-        ]);
-        return [
-          ...directOrders[index]!.values(),
-          ...latestLegacyOrders.values(),
-        ];
-      });
+      const linked = await Promise.all(
+        open.map(async (closure, index) => {
+          const own = new Set(
+            legacy[index]!.map(({ claim, purchase }) =>
+              orderClaimPurchaseKey(claim, purchase),
+            ),
+          );
+          const latestLegacyOrders = new Map<string, Order>();
+          for (const row of legacyOrders) {
+            if (!row.sourceClaimId || !row.purchaseId) continue;
+            const link = orderClaimPurchaseKey(
+              row.sourceClaimId,
+              row.purchaseId,
+            );
+            if (!own.has(link)) continue;
+            const current = latestLegacyOrders.get(link);
+            if (!current || newerOrder(row, current))
+              latestLegacyOrders.set(link, row);
+          }
+          closure.orders = unique([
+            ...closure.orders,
+            ...(await withOrderVendors(
+              closure.scoped,
+              [...found[index]![0].values()].flat(),
+            )),
+          ]);
+          return withOrderVendors(closure.scoped, [
+            ...directOrders[index]!.values(),
+            ...latestLegacyOrders.values(),
+          ]);
+        }),
+      );
       const completed = await Promise.all(
         open.map((closure) =>
           Promise.all([
@@ -1210,83 +1282,92 @@ export const paymentMatching: Pick<
         fenced: [...byId.keys()],
       };
     });
-    const [scopedReads, owners] = await Promise.all([
-      Promise.all(
+    const scopedReads = await Promise.all(
+      closures.map((closure, index) => {
+        const transactions = transactionsOf[index]!;
+        const ids = transactions.map((row) => row.id);
+        return Promise.all([
+          closure.scoped.rows(
+            financialAccount,
+            transactions.map((row) => row.accountId),
+          ),
+          closure.scoped.rows(
+            vendor,
+            closure.orders.map((row) => row.orderVendorId ?? row.vendorId),
+          ),
+          // Merchant aliases participate in refusing a match at another Vendor.
+          closure.scoped.lookup(vendor, vendorMerchants, [
+            ...new Set(
+              transactions
+                .map((row) => statementMerchantKey(row.merchant ?? ""))
+                .filter(Boolean),
+            ),
+          ]),
+          closure.scoped.lookup(manualEntry, manualAllocations, ids),
+          closure.scoped.lookup(decision, decidedAllocations, ids),
+          closure.scoped.lookup(
+            financialTransactionAllocation,
+            transactionAllocations,
+            ids,
+          ),
+          closure.scoped.rows(vendorAccount, [
+            ...new Set(accountChoicesOf[index]!.values()),
+          ]),
+          closure.scoped.bindings({
+            facts: [
+              ...closure.orders.map((row) => ({
+                kind: orderEvidence.kind,
+                id: row.id,
+              })),
+              ...closure.payments.map((row) => ({
+                kind: retainedPaymentEvidence.kind,
+                id: row.id,
+              })),
+            ],
+            events: ids.map(paymentBankEventKey),
+          }),
+        ]);
+      }),
+    );
+    const ownerScopesOf = closures.map(
+      (closure, index) =>
+        new Set([
+          ...closure.visited,
+          ...transactionsOf[index]!.map(({ id }) => id),
+          ...scopedReads[index]![7].flatMap((binding) =>
+            binding.fact.kind === orderEvidence.kind
+              ? [
+                  binding.basis === "baseline"
+                    ? binding.scope.key
+                    : binding.eventKey.replace(/^bank:/u, ""),
+                ]
+              : [],
+          ),
+        ]),
+    );
+    // The owner read covers both old accepted order and provisional bank slots.
+    const owners = await reads.selectEach(
+      recordKey,
+      new Map(
         closures.map((closure, index) => {
-          const transactions = transactionsOf[index]!;
-          const ids = transactions.map((row) => row.id);
-          return Promise.all([
-            closure.scoped.rows(
-              financialAccount,
-              transactions.map((row) => row.accountId),
-            ),
-            closure.scoped.rows(
-              vendor,
-              closure.orders.flatMap((row) =>
-                row.vendorId ? [row.vendorId] : [],
+          const { owned, fenced } = purchasesOf[index]!;
+          return [
+            closure.key,
+            [
+              ...[...new Set([...owned, ...fenced])].map((id) =>
+                ownerKey("purchase", id),
               ),
-            ),
-            // Merchant aliases participate in refusing a match at another Vendor.
-            closure.scoped.lookup(vendor, vendorMerchants, [
-              ...new Set(
-                transactions
-                  .map((row) => statementMerchantKey(row.merchant ?? ""))
-                  .filter(Boolean),
+              ...Array.from(ownerScopesOf[index]!, (key) =>
+                scopeOwnerKey({ kind: "purchaseEvent", key }),
               ),
-            ]),
-            closure.scoped.lookup(manualEntry, manualAllocations, ids),
-            closure.scoped.lookup(decision, decidedAllocations, ids),
-            closure.scoped.lookup(
-              financialTransactionAllocation,
-              transactionAllocations,
-              ids,
-            ),
-            closure.scoped.rows(vendorAccount, [
-              ...new Set(accountChoicesOf[index]!.values()),
-            ]),
-            closure.scoped.bindings({
-              facts: [
-                ...closure.orders.map((row) => ({
-                  kind: orderEvidence.kind,
-                  id: row.id,
-                })),
-                ...closure.payments.map((row) => ({
-                  kind: retainedPaymentEvidence.kind,
-                  id: row.id,
-                })),
-              ],
-              events: ids.map(paymentBankEventKey),
-            }),
-          ]);
+            ],
+          ];
         }),
       ),
-      // Fence both selected Purchases and the candidate movements' provisional
-      // Purchases, including earlier bookings whose ids came from a legacy key.
-      reads.selectEach(
-        recordKey,
-        new Map(
-          closures.map((closure, index) => {
-            const { owned, fenced } = purchasesOf[index]!;
-            return [
-              closure.key,
-              [
-                ...[...new Set([...owned, ...fenced])].map((id) =>
-                  ownerKey("purchase", id),
-                ),
-                ...transactionsOf[index]!.map(({ id }) =>
-                  scopeOwnerKey({ kind: "purchaseEvent", key: id }),
-                ),
-              ],
-            ];
-          }),
-        ),
-        sql`${recordKey.scopeKind} = 'purchaseEvent' AND ${recordKey.entity} = ${"purchase"}
-          AND (
-            ${recordKey.entityId} = ANY(${uuidArrayParam(purchasesOf.flatMap((row) => row.owned))})
-            OR ${recordKey.scopeKey} = ANY(${textArrayParam(transactionsOf.flatMap((rows) => rows.map((row) => row.id)))})
-          )`,
-      ),
-    ]);
+      sql`${recordKey.scopeKind} = 'purchaseEvent' AND ${recordKey.entity} = ${"purchase"}
+        AND (${recordKey.entityId} = ANY(${uuidArrayParam(purchasesOf.flatMap((row) => row.owned))})
+          OR ${recordKey.scopeKey} = ANY(${textArrayParam(ownerScopesOf.flatMap((scopes) => [...scopes]))}))`,
+    );
     const provisionalPurchases = new Set(
       owners
         .filter((row) => !row.rejectedAt && !row.mergedAt)
@@ -1314,7 +1395,10 @@ export const paymentMatching: Pick<
           }),
         );
         const owned = new Set(purchasesOf[index]!.owned);
-        const records = owners.filter((row) => owned.has(row.entityId));
+        const records = owners.filter(
+          (row) =>
+            owned.has(row.entityId) || ownerScopesOf[index]!.has(row.scopeKey),
+        );
         const vendors = unique([...orderVendors.values(), ...merchants]);
         const totals = new Map(
           orders.map((row) => [
@@ -1384,7 +1468,7 @@ export const paymentMatching: Pick<
   reconcile(input, c) {
     const paymentsFor: PaymentsFor = (order) =>
       input.paymentsByOrder.get(order.id) ?? [];
-    const heads = plannedHeads(input.orders, c);
+    const { heads, paymentSetKey } = routedOrderHeads(input, c);
     const headsByPaymentSet = new Map<string, Order[]>();
     const events = new Map<string, Order>();
     const { keysByEvent, provenOwners } = orderPaymentRoutes(
@@ -1601,16 +1685,10 @@ export const paymentMatching: Pick<
           .filter((row) => orderEventKey(row) === event)
           .map((row) => bindingFor(input, orderEvidence.kind, row.id))
           .find((row) => row !== undefined);
-      const existingBankEvent = (plan.matches ?? []).find((match) =>
-        c.reference(
-          "purchase",
-          recordIdentity(
-            { kind: "purchaseEvent", key: match.transactionId },
-            "Purchase",
-            "purchase",
-          ),
-        ),
-      );
+      const existingBankEvent = (plan.matches ?? []).find((match) => {
+        const owner = liveOrderPurchase(input, match.transactionId);
+        return owner && c.reference("purchase", owner.entityId);
+      });
       const firstOrderForBank =
         existingBankEvent &&
         contendersFor(existingBankEvent.transactionId)

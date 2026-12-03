@@ -21,7 +21,10 @@ import { columnArrayParam } from "~/server/db/helpers/array-param";
 import { runAfterCommit } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { acceptedOrderLinesForObservationsSql } from "~/server/domains/purchase-import/repo/accepted-order-read";
+import {
+  acceptedOrderLinesForObservationsSql,
+  orderScopeFactSql,
+} from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { commitAcceptedSourceOrderReconciliation } from "~/server/domains/purchase-import/repo/reconciliation-accepted";
 import { expenseProductExpectedSql } from "~/server/domains/purchase/repo/purchase-evidence-policy";
 import { householdWrite } from "~/server/kernel/api";
@@ -80,10 +83,11 @@ async function affectedLines(
     JOIN LATERAL (
       SELECT d."actorKind",d.kind,d.value FROM "Decision" d
       WHERE d.channel=${decisionChannel.enum.assignment}
-        AND d.subject IN ('purchaseEvent:'||purchase_owner."scopeKey",
-          (SELECT 'purchaseEvent:'||f.key FROM "FactKey" f WHERE f."factKind"='orderObservation'
+        AND (d.subject='purchaseEvent:'||purchase_owner."scopeKey" OR d.subject IN (
+          SELECT 'purchaseEvent:'||f.key FROM "FactKey" f WHERE f."factKind"='orderObservation'
             AND f."factId"=observation.id::text
-            AND f.key LIKE 'order:'||observation."ledgerPartyId"::text||':%' LIMIT 1))
+            AND ${orderScopeFactSql}
+        ))
         AND d.field='line:'||line."lineKey"
       ORDER BY d.at DESC,d.id DESC LIMIT 1
     ) choice ON choice."actorKind"=${decisionActorKind.enum.system} AND choice.kind=${decisionKind.enum.set} AND choice.value->>'kind'=${"unresolved" satisfies z.infer<typeof preparedProductResolution>["kind"]}

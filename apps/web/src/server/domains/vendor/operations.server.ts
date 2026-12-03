@@ -5,6 +5,7 @@ import { mergeVendorsOut } from "@cubby/schemas/vendor";
 import { vendorContract } from "~/contracts/vendor.contract";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { setSenderAttribution } from "~/server/domains/purchase-import/repo/sender-attribution";
+import { previewVendorMerge } from "~/server/domains/vendor/repo/vendor";
 import { fetchAndAttachVendorLogo } from "~/server/domains/vendor/service/vendor-logo.service";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { executeEntityAs } from "~/server/entity-kernel/execute";
@@ -66,6 +67,15 @@ export const vendorHandlers = implementOperationDomain(vendorContract, {
       vendor: merge.item,
       mergeSummary: merge.mergeSummary,
     });
+  },
+  previewMerge: async (context, input) => {
+    const preview = await previewVendorMerge(context.db, input);
+    return {
+      orderChoices: preview.orderChoices,
+      blockedFolds: preview.folds.flatMap((fold) =>
+        fold.rule === "c" ? [fold.absorbed.purchaseId] : [],
+      ),
+    };
   },
   fetchLogo: (context, input) => fetchVendorLogoWorkflow(context, input),
 });

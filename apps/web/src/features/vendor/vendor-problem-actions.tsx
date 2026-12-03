@@ -1,5 +1,8 @@
 import { ProblemItem } from "@cubby/schemas/problems";
+import type { MergeVendorsInput } from "@cubby/schemas/vendor";
 import { countLabel } from "@cubby/shared/pluralize";
+import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
 
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import type { WorkActionProps } from "~/entity/work-queue/work-actions";
@@ -19,10 +22,8 @@ const purchases = (n: number) => countLabel(n, "purchase");
  * `mergeVendors` soft-deletes the loser, and there is no restore.
  *
  * All of the actual work belongs to `mergeVendors` (repo/vendor.ts): it carries
- * `website`/`notes` over only when the keeper lacks them, and folds any purchases
- * the two vendors hold under the same order id, which the partial-unique
- * `(vendorId, orderId)` index would otherwise reject. Nothing here re-derives any
- * of that; it passes two ids.
+ * `website`/`notes` over only when the keeper lacks them, and folds purchases
+ * the member confirms represent the same order.
  *
  * `vendor.merge` ripples as a PURCHASE write, not a vendor one: folding a
  * purchase re-parents its expenses, so the expense/project/dashboard rollups go
@@ -35,6 +36,45 @@ export function DuplicateVendorMergeFix({
   variant: ProblemItem<"duplicateVendors">;
   close: () => void;
 }) {
+  return (
+    <Stack gap="sm">
+      <p className="text-xs text-muted-foreground">
+        Merge <span className="font-medium">{variant.value}</span> (
+        {purchases(variant.count)}) into{" "}
+        <span className="font-medium">{variant.canonical}</span> (
+        {purchases(variant.canonicalCount)})? Every purchase moves to{" "}
+        {variant.canonical} and {variant.value} leaves the roster. Its website
+        and notes carry over only where {variant.canonical} has none.
+      </p>
+      <VendorMergeReview
+        input={{
+          keepId: variant.canonicalSampleId,
+          mergeIds: [variant.sampleId],
+        }}
+        close={close}
+      />
+    </Stack>
+  );
+}
+
+export function VendorMergeReview({
+  input,
+  close,
+}: {
+  input: MergeVendorsInput;
+  close: () => void;
+}) {
+  const [orderChoices, setOrderChoices] = useState<
+    NonNullable<MergeVendorsInput["orderChoices"]>
+  >([]);
+  const preview = useQuery(vendor.previewMerge.queryOptions(input));
+  const choices = preview.data?.orderChoices ?? [];
+  const selected = choices.flatMap((row) =>
+    orderChoices.filter(
+      (choice) =>
+        choice.survivor === row.survivor && choice.absorbed === row.absorbed,
+    ),
+  );
   const merge = useActionMutation({
     mutationFn: vendor.merge.mutationOptions,
     // Now that the merge reports what it moved, say so: "Merged into Amazon"
@@ -51,25 +91,63 @@ export function DuplicateVendorMergeFix({
 
   return (
     <Stack gap="sm">
-      <p className="text-xs text-muted-foreground">
-        Merge <span className="font-medium">{variant.value}</span> (
-        {purchases(variant.count)}) into{" "}
-        <span className="font-medium">{variant.canonical}</span> (
-        {purchases(variant.canonicalCount)})? Every purchase moves to{" "}
-        {variant.canonical} and {variant.value} leaves the roster. Its website
-        and notes carry over only where {variant.canonical} has none.
-      </p>
+      {preview.isPending && (
+        <output className="text-xs">Checking shared order IDs…</output>
+      )}
+      {preview.isError && (
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => void preview.refetch()}
+        >
+          Retry order check
+        </Button>
+      )}
+      {choices.map(({ survivor, absorbed, orderId }) => {
+        const choice = selected.find((item) => item.absorbed === absorbed);
+        const blocked = preview.data?.blockedFolds.includes(absorbed);
+        return (
+          <fieldset key={absorbed} className="space-y-1">
+            <legend className="text-xs font-medium">
+              Order {orderId} · {survivor} and {absorbed}
+            </legend>
+            <div className="flex flex-wrap gap-1">
+              {(["same", "distinct"] as const).map((value) => (
+                <Button
+                  key={value}
+                  size="sm"
+                  variant={choice?.choice === value ? "default" : "outline"}
+                  aria-pressed={choice?.choice === value}
+                  disabled={value === "same" && blocked}
+                  onClick={() =>
+                    setOrderChoices((previous) => [
+                      ...previous.filter((item) => item.absorbed !== absorbed),
+                      { survivor, absorbed, choice: value },
+                    ])
+                  }
+                >
+                  {value === "same" ? "Same order" : "Separate orders"}
+                </Button>
+              ))}
+            </div>
+            {blocked && (
+              <p className="text-xs text-muted-foreground">
+                These Purchases cannot be folded safely.
+              </p>
+            )}
+          </fieldset>
+        );
+      })}
       <Button
         size="sm"
-        onClick={() =>
-          merge.mutate({
-            keepId: variant.canonicalSampleId,
-            mergeIds: [variant.sampleId],
-          })
+        onClick={() => merge.mutate({ ...input, orderChoices: selected })}
+        disabled={
+          merge.isPending ||
+          !preview.isSuccess ||
+          selected.length !== choices.length
         }
-        disabled={merge.isPending}
       >
-        {merge.isPending ? "Merging…" : `Merge into ${variant.canonical}`}
+        {merge.isPending ? "Merging…" : "Merge Vendors"}
       </Button>
     </Stack>
   );

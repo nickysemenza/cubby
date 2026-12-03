@@ -15,6 +15,12 @@ const purchaseEntity = sqlEnumConstant(
   entitySchema.enum.purchase,
 );
 
+/** A capture may retain its accepted occurrence along with the discovery key. */
+export const orderScopeFactSql = sql`
+  (f.key LIKE 'order:vendor:%' OR f.key LIKE 'order:occurrence:%'
+    OR f.key LIKE 'order:source:%')
+`;
+
 // A merged baseline remains owned by its original scope. Its RecordKey points
 // to the survivor even though the scope no longer publishes a Purchase.
 const acceptedOrderProjection = (observationScope?: SQL) => sql`(
@@ -90,14 +96,13 @@ const acceptedOrderLinesFrom = (acceptedOrdersSql: SQL) => sql`(
      AND p."scopeKind"='purchaseEvent' AND p."mergedAt" IS NULL AND p."rejectedAt" IS NULL
    ORDER BY p."scopeKey" LIMIT 1
  ) owner ON true
- LEFT JOIN LATERAL (
-   SELECT f.key FROM "FactKey" f WHERE f."factKind"='orderObservation' AND f."factId"=accepted.id::text
-     AND f.key LIKE 'order:'||accepted."ledgerPartyId"::text||':%' LIMIT 1
- ) event ON true
  CROSS JOIN LATERAL jsonb_array_elements(accepted."productBindings") binding
  LEFT JOIN LATERAL (
    SELECT d.kind,d.value FROM "Decision" d WHERE d.channel=${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)}
-     AND d.subject IN ('purchaseEvent:'||owner."scopeKey",'purchaseEvent:'||event.key)
+     AND (d.subject='purchaseEvent:'||owner."scopeKey" OR d.subject IN (
+       SELECT 'purchaseEvent:'||f.key FROM "FactKey" f WHERE f."factKind"='orderObservation'
+         AND f."factId"=accepted.id::text AND ${orderScopeFactSql}
+     ))
      AND d.field='line-record:'||coalesce(binding->>'stableLineId',binding->>'lineIndex')
    ORDER BY d.at DESC,d.id DESC LIMIT 1
  ) choice ON true

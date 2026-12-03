@@ -1,11 +1,10 @@
-import type { PurchaseId } from "@cubby/schemas/identifiers";
 /** Reads: each live Purchase id/statedTotalMinor/vendorId, allocation existence, and the complete single-payment unique-match proof for every requested member. */
-export function combinedChargeAllocations(input: {
+export function combinedChargeAllocations<Id extends string>(input: {
   amountMinor: bigint;
-  memberIds: readonly PurchaseId[];
+  memberIds: readonly Id[];
   hasAllocation: boolean;
   purchases: readonly {
-    id: PurchaseId;
+    id: Id;
     statedTotalMinor: bigint | null;
     namesThisCharge: boolean;
   }[];

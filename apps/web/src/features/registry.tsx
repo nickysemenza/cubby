@@ -665,6 +665,13 @@ const SpendingCategoryMergeReview = lazy(() =>
   ),
 );
 
+const VendorMergeReview = lazy(() =>
+  named(
+    import("~/features/vendor/vendor-problem-actions"),
+    "VendorMergeReview",
+  ),
+);
+
 /** Installs every feature fill; idempotent, so each entry point may call it. */
 let featuresInstalled = false;
 
@@ -714,6 +721,7 @@ export function installFeatures(): void {
     components: {
       ProductDiscardDialog,
       SpendingCategoryMergeReview,
+      VendorMergeReview,
       FinancialTransactionFormFields,
       EntityPhotosSection,
       createUnitMappingsColumn,

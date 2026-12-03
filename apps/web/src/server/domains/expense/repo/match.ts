@@ -224,13 +224,8 @@ export const matchExpenses = async (
       -- from the order date, and this arm is precisely the one that finds the
       -- aggregate when you searched for a component (and vice versa).
       --
-      -- ⚠️ An order id is only unique WITHIN a vendor: the charge table's
-      -- "Purchase_vendorId_orderId_key" is UNIQUE(vendorId, orderId), and short
-      -- ids genuinely collide across retailers (Tool Nirvana's "#11325"). So
-      -- this join alone can return an unrelated vendor's expense — on the arm
-      -- that ignores the day window and ranks first, i.e. dressed up as the
-      -- highest-confidence candidate. That is the exact plausible-but-wrong
-      -- failure this matcher exists to avoid.
+      -- A printed order ID can appear under several Vendors. This arm ranks
+      -- the exact spelling first, so seller conflicts must affect its ranking.
       --
       -- The join stays permissive rather than adding "AND vendor = vendor",
       -- because vendor names are matched EXACTLY here and an export's spelling

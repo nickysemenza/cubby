@@ -18,7 +18,7 @@ export const vendorOrderIdsSql = (
   column: SQLWrapper,
   orderIds: readonly string[],
 ) => {
-  const keys = orderIds.map(normalizeOrderKey);
+  const keys = orderIds.map(normalizeOrderKey).filter(Boolean);
   return sql<boolean>`${column} IS NOT NULL
     AND md5(${normalizedOrderIdSql(column)}) = ANY(ARRAY(SELECT md5(k) FROM unnest(${textArrayParam(keys)}) AS keys(k)))
     AND ${normalizedOrderIdSql(column)} = ANY(${textArrayParam(keys)})`;
@@ -100,6 +100,54 @@ export async function reviewedVendorOrderOwner(
     if (!lined) return reviewed;
   }
   throw new Error(
-    `Several Purchases of this Vendor carry this order id (${owner.purchases.map((row) => row.shortcode).join(", ")}). Name one as targetPurchaseId, or review a source-order Purchase merge.`,
+    "Several Purchases of this Vendor carry this order ID. Choose a reviewed Purchase or review a source-order merge.",
   );
+}
+
+/** The Vendor merge has already resolved every shared booking before moving keys. */
+export async function rekeyMergedVendorOrders(
+  tx: DrizzleTransaction,
+  survivor: string,
+  retired: readonly string[],
+) {
+  if (!retired.length) return;
+  const prefixes = retired.map((id) => `order:vendor:${id}:%`);
+  const survivingPrefix = `order:vendor:${survivor}:`;
+  await tx.execute(sql`
+    WITH retired_keys(old_key) AS (
+      SELECT "scopeKey" FROM "ScopeState" WHERE "scopeKind" = 'purchaseEvent'
+        AND "scopeKey" LIKE ANY (${textArrayParam(prefixes)})
+      UNION
+      SELECT "scopeKey" FROM "ScopeDirty" WHERE "scopeKind" = 'purchaseEvent'
+        AND "scopeKey" LIKE ANY (${textArrayParam(prefixes)})
+      UNION
+      SELECT "scopeKey" FROM "RecordKey" WHERE "scopeKind" = 'purchaseEvent'
+        AND "scopeKey" LIKE ANY (${textArrayParam(prefixes)})
+      UNION
+      SELECT key FROM "FactKey" WHERE "factKind" = 'orderObservation'
+        AND key LIKE ANY (${textArrayParam(prefixes)})
+      UNION
+      SELECT substr(subject, length('purchaseEvent:') + 1) FROM "Decision"
+      WHERE subject LIKE ANY (${textArrayParam(prefixes.map((prefix) => `purchaseEvent:${prefix}`))})
+    ), requested AS MATERIALIZED (
+      SELECT old_key, ${survivingPrefix} || substr(old_key, length(${survivingPrefix}) + 1) AS tuple_key
+      FROM retired_keys
+    ), present AS (
+      SELECT DISTINCT tuple_key FROM requested r
+      WHERE EXISTS (SELECT 1 FROM "ScopeState" s WHERE s."scopeKind" = 'purchaseEvent' AND s."scopeKey" = r.tuple_key)
+         OR EXISTS (SELECT 1 FROM "ScopeDirty" d WHERE d."scopeKind" = 'purchaseEvent' AND d."scopeKey" = r.tuple_key)
+         OR EXISTS (SELECT 1 FROM "FactKey" f WHERE f.key = r.tuple_key AND f."factKind" = 'orderObservation')
+    ), roster AS (
+      SELECT old_key, tuple_key FROM requested UNION ALL
+      SELECT tuple_key, tuple_key FROM present
+    ), mapping AS (
+      SELECT old_key, tuple_key, 'keyed' AS mapping_class,
+        CASE WHEN count(*) OVER (PARTITION BY tuple_key) > 1
+          THEN 'order:occurrence:' || encode(sha256(convert_to(old_key, 'UTF8')), 'hex')
+          ELSE tuple_key END AS new_key
+      FROM roster
+    )
+    SELECT cubby_move_order_scope_keys(jsonb_agg(to_jsonb(mapping)), false)
+    FROM mapping HAVING count(*) > 0
+  `);
 }
