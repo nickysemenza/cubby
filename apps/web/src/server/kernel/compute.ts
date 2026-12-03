@@ -975,13 +975,14 @@ function createPure(
       );
     return declared;
   };
+  const ownedRecord = (table: string, naturalKey: string) =>
+    state.owned.find(
+      (record) =>
+        record.target.name === table && record.naturalKey === naturalKey,
+    );
   const identityOf = (target: ColumnRef, naturalKey: string) => {
     const declared = requireTarget(target);
-    const owned = state.owned.find(
-      (record) =>
-        record.target.name === declared.name &&
-        record.naturalKey === naturalKey,
-    );
+    const owned = ownedRecord(declared.name, naturalKey);
     const slot = `${declared.name}\u0000${naturalKey}`;
     let shared: { id: string; shortcode: string | null } | undefined;
     if (!owned && declared.coalesceCreation) {
@@ -1230,23 +1231,11 @@ function createPure(
     },
     recordId(target, naturalKey) {
       const declared = requireTarget(target);
-      return (
-        state.owned.find(
-          (record) =>
-            record.target.name === declared.name &&
-            record.naturalKey === naturalKey,
-        )?.entityId ?? null
-      );
+      return ownedRecord(declared.name, naturalKey)?.entityId ?? null;
     },
     stored(target, naturalKey) {
       const declared = requireTarget(target);
-      return (
-        state.owned.find(
-          (record) =>
-            record.target.name === declared.name &&
-            record.naturalKey === naturalKey,
-        )?.stored ?? null
-      );
+      return ownedRecord(declared.name, naturalKey)?.stored ?? null;
     },
     attach(target, naturalKey, id, options) {
       const declared = requireTarget(target);
@@ -1302,10 +1291,7 @@ function createPure(
       let proposed = { ...values };
       if (
         declared.coalesceCreation &&
-        !state.owned.some(
-          (row) =>
-            row.target.name === declared.name && row.naturalKey === naturalKey,
-        )
+        !ownedRecord(declared.name, naturalKey)
       ) {
         const slot = `${declared.name}:${id}`;
         const shared = state.creationValues.get(slot) ?? {

@@ -71,7 +71,7 @@ import {
   entityQueryResultSchema,
 } from "./contracts";
 import { defineEntityGet } from "./detail-read";
-import { resolveFilterTokens } from "./filter-tokens";
+import { parseListFilters } from "./filter-tokens";
 import {
   parseGroupBy,
   parseNesting,
@@ -186,6 +186,37 @@ const mutationReadFields = (entity: EntityKernelEntity, fields: unknown) => {
   return requested;
 };
 
+/** The submitted fields a mutation echoes, narrowed to the response fields asked for. */
+const mutationOutput = async <E extends EntityKernelEntity>(
+  context: EntityKernelContext,
+  binding: Pick<
+    EntityKernelCoreBinding<E, EntityBindingSchemas>,
+    "entity" | "repository"
+  >,
+  entityId: EntityInternalId<E>,
+  submittedFields: readonly string[],
+  responseFields: readonly string[] | undefined,
+) => {
+  const receipt = await readMutationReceiptFields(
+    context.db,
+    binding.entity,
+    entityId,
+    submittedFields,
+    { scaffold: binding.repository.scaffold },
+  );
+  return {
+    id: receipt.item.id,
+    ...Object.fromEntries(
+      Object.entries(receipt.item).filter(
+        ([key]) =>
+          key !== "id" &&
+          submittedFields.includes(key) &&
+          (!responseFields || responseFields.includes(key)),
+      ),
+    ),
+  };
+};
+
 const buildUpdateOperation =
   <
     const E extends EntityKernelEntity,
@@ -277,26 +308,15 @@ const buildUpdateOperation =
           previousEmoji,
           validatedData,
         );
-        const receipt = await readMutationReceiptFields(
-          writeContext.db,
-          binding.entity,
-          result.entityId,
-          submittedFields,
-          { scaffold: binding.repository.scaffold },
-        );
         return {
           ...result,
-          output: {
-            id: receipt.item.id,
-            ...Object.fromEntries(
-              Object.entries(receipt.item).filter(
-                ([key]) =>
-                  key !== "id" &&
-                  submittedFields.includes(key) &&
-                  (!responseFields || responseFields.includes(key)),
-              ),
-            ),
-          },
+          output: await mutationOutput(
+            writeContext,
+            binding,
+            result.entityId,
+            submittedFields,
+            responseFields,
+          ),
         };
       },
     );
@@ -324,20 +344,10 @@ const buildEntityOperations = <
   return {
     get: defineEntityGet(binding),
     list: async (context: EntityKernelContext, input: EntityListInput) => {
-      const { ids, ...repositoryFilters } = z
-        .object({
-          ids: z.array(z.string()).max(500).optional(),
-        })
-        .passthrough()
-        .parse(input.filters);
-      for (const id of ids ?? []) binding.schemas.id.parse(id);
-      const filters = await resolveFilterTokens(
+      const { ids, filters } = await parseListFilters<S["id"], S["filters"]>(
         context,
-        binding.schemas.filters,
-        parseSchema<S["filters"], unknown>(
-          binding.schemas.filters,
-          repositoryFilters,
-        ),
+        binding.schemas,
+        input.filters,
       );
       const searchQuery = entityListSearchSchema.parse(filters).searchQuery;
       const pagination = input.pagination ?? DEFAULT_PAGINATION;
@@ -503,26 +513,15 @@ const buildEntityOperations = <
             result.entityId,
             validatedData,
           );
-          const receipt = await readMutationReceiptFields(
-            writeContext.db,
-            binding.entity,
-            result.entityId,
-            submittedFields,
-            { scaffold: binding.repository.scaffold },
-          );
           return {
             ...result,
-            output: {
-              id: receipt.item.id,
-              ...Object.fromEntries(
-                Object.entries(receipt.item).filter(
-                  ([key]) =>
-                    key !== "id" &&
-                    submittedFields.includes(key) &&
-                    (!responseFields || responseFields.includes(key)),
-                ),
-              ),
-            },
+            output: await mutationOutput(
+              writeContext,
+              binding,
+              result.entityId,
+              submittedFields,
+              responseFields,
+            ),
           };
         },
       );
