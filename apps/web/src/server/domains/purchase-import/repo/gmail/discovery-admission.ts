@@ -158,6 +158,7 @@ async function readMailDiscoveryOwners(
         'attempt', ${run.progress}->'attempt', 'phase', ${run.progress}->'phase',
         'discoveryScope', ${run.progress}->'discoveryScope',
         'admissionClass', ${run.progress}->'admissionClass',
+        'admissionRecovery', ${run.progress}->'admissionRecovery',
         'databaseRetry', ${run.progress}->'databaseRetry',
         'admissionRequestedAt', ${run.progress}->'admissionRequestedAt'))`,
     })
@@ -285,6 +286,7 @@ type AdmissionDecision =
   | "available"
   | "scope_busy"
   | "capacity"
+  | "broad_busy"
   | typeof RUN_ASK_OUTCOME_WAIT;
 
 /** Call only while holding this mailbox's admission lock in the same transaction. */
@@ -553,6 +555,7 @@ function admissionDecision(
   // outside admission priority so unrelated work can use the free slots.
   const queueOwners = readyQueueOwners(owners);
   const queued = queueOwners.filter((owner) => owner.id !== input.runId);
+  if (active.some((owner) => broadScope(scopeOf(owner)))) return "broad_busy";
   if (
     active.length >= MAIL_DISCOVERY_CAPACITY ||
     active.some((owner) => scopeOf(owner).kind === "mailbox")
@@ -608,7 +611,8 @@ function admissionDecision(
  * Each waiter is
  * judged by the decision its own resume makes, against owners in which every
  * earlier pick already runs, so release follows priority and fairness and
- * never brings forward more waiters than the freed slots admit. Call only
+ * never makes more waiters due than the freed slots admit. Quiet-hours
+ * waiters released by a broad vacancy still have their normal quiet-hours gate. Call only
  * while holding this mailbox's admission lock, after the releasing Run's
  * status write, either committed or earlier in the same transaction.
  */
@@ -618,15 +622,15 @@ export async function mailDiscoveryWaitersToRelease(
 ): Promise<RunId[]> {
   let owners = await readMailDiscoveryOwners(db, input);
   const observedAt = new Date().toISOString();
-  const waiters = owners
-    .filter(
-      (owner) =>
-        owner.id !== input.except &&
-        owner.status === "paused" &&
-        owner.admissionReady &&
-        owner.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT &&
-        (owner.progress?.databaseRetry?.until ?? "") <= observedAt,
-    )
+  const waiting = owners.filter(
+    (owner) =>
+      owner.id !== input.except &&
+      owner.status === "paused" &&
+      owner.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT &&
+      (owner.progress?.databaseRetry?.until ?? "") <= observedAt,
+  );
+  const waiters = waiting
+    .filter((owner) => owner.admissionReady)
     .sort((left, right) =>
       compareAdmissionOrder(ownerOrder(left), ownerOrder(right)),
     );
@@ -661,6 +665,22 @@ export async function mailDiscoveryWaitersToRelease(
         : owner,
     );
   }
+  // The broad-slot wait has no timer. After the broad owner leaves, re-arm
+  // sleepers so the Pass's ordinary quiet-hours gate can wake them in daylight.
+  if (
+    !owners.some(
+      (owner) => owner.status === "running" && broadScope(scopeOf(owner)),
+    )
+  )
+    released.push(
+      ...waiting
+        .filter(
+          (owner) =>
+            !owner.admissionReady &&
+            owner.progress?.admissionRecovery?.reason === "broad_busy",
+        )
+        .map((owner) => owner.id),
+    );
   return released;
 }
 

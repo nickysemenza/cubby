@@ -14,6 +14,7 @@ import { openAskWorkWhere } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   askRecoveryPolicies,
+  type AskRecoveryPolicies,
   askRejectedSql,
   settledWithoutAnswerSql,
 } from "~/server/kernel/ask-rejection";
@@ -37,7 +38,7 @@ import { wakeAfterCommit } from "~/server/kernel/wake";
 
 export function kernelWorkRows(
   features: readonly string[],
-  runOwned: readonly string[],
+  recovery: AskRecoveryPolicies,
   passes: Iterable<Pass>,
   itemId?: string,
 ): SQL {
@@ -60,7 +61,7 @@ export function kernelWorkRows(
     UNION ALL
     SELECT ${"ask"}, a.feature, a."inputHash", a.id, ${shared}, a."maxAttempts",
       a.state, a.hosted, a.executor, a."claimPartition", NULL, NULL, NULL, a."cancelledAt", 0,
-      ${askRoutineSql(sql`a`)}, ${runnerAsk(sql`a`, features, runOwned)},
+      ${askRoutineSql(sql`a`)}, ${runnerAsk(sql`a`, features, recovery)},
       (${askRejectedSql(sql`a`)} OR ${settledWithoutAnswerSql(sql`a`)}), a."includedRoute"
     FROM "Ask" a WHERE ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}
       ${target("ask", sql`a.feature`, sql`a.id::text`)}
@@ -91,7 +92,7 @@ async function workQueueSql() {
   const { registry } = await productionKernel();
   const rows = kernelWorkRows(
     runnerAskKinds(registry).map((kind) => kind.feature),
-    askRecoveryPolicies(registry.asks.values()).runOwned,
+    askRecoveryPolicies(registry.asks.values()),
     registry.passes.values(),
   );
   // A scope reported unregistered keeps its attempts but counts as Stuck until claimed.

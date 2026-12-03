@@ -5,7 +5,10 @@ import {
   expectedPaidOffer,
   paidSendOfferPrefix,
 } from "@cubby/schemas/mail-import-settings";
-import { MAIL_HISTORY_FALLBACK_LIMIT } from "@cubby/schemas/mailbox-research";
+import {
+  MAIL_HISTORY_FALLBACK_LIMIT,
+  MAIL_DISCOVERY_ADMISSION_WAIT,
+} from "@cubby/schemas/mailbox-research";
 import { STATEMENT_HISTORY_PASS } from "@cubby/schemas/statement-decision";
 import { and, desc, eq, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
@@ -25,6 +28,7 @@ import {
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
 import { run, runOperation } from "~/server/db/schema";
+import { queueMailAdmissionRelease } from "~/server/domains/purchase-import/repo/gmail/mail-admission-release";
 import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import { createAppError } from "~/server/errors/app-error";
@@ -424,8 +428,19 @@ async function lockMailClassifierRun(db: Database, runId: RunId) {
     owner.deletedAt
   )
     throw new Error("The mail classification Run is unavailable.");
+  if (!owner.retiredAt && mailAdmissionWait(owner)) return owner;
   return assertExecutableRun(owner);
 }
+
+const mailAdmissionWait = (
+  owner: Pick<typeof run.$inferSelect, "purpose" | "status" | "failureCode">,
+) =>
+  owner.purpose === "mail_discovery" &&
+  owner.status === "paused" &&
+  owner.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT;
+
+const mailClassificationBudgetWait =
+  "Waiting for the next automatic mail classification funding window.";
 
 type PaidAskQuote = { maxCostUsd: number; model: string };
 
@@ -446,6 +461,7 @@ export async function authorizeMailClassificationBatch(
   const hashes = [...new Set(requests)].sort();
   return withTransactionDatabase(db, async (tx) => {
     const owner = await lockMailClassifierRun(tx, runId);
+    const admissionOnly = mailAdmissionWait(owner);
     const selection = fallbackInput.safeParse(owner.input).data;
     if (
       selection &&
@@ -497,6 +513,7 @@ export async function authorizeMailClassificationBatch(
         status === "started" && !state.approvedBy && offerRunId === runId,
     )?.state.message;
     if (pending) {
+      if (admissionOnly) return mailClassificationBudgetWait;
       await parkPaidClassificationOffer(tx, runId, pending);
       return pending;
     }
@@ -528,7 +545,7 @@ export async function authorizeMailClassificationBatch(
       );
       if (live || spent.length > 1) return false;
       if (spent.length === 1) return eligibility?.retryable.includes(hash);
-      return !policy.retryOnly;
+      return admissionOnly || !policy.retryOnly;
     });
     if (!remaining.length) return null;
     if (await readAutomaticAiStop(tx))
@@ -553,6 +570,7 @@ export async function authorizeMailClassificationBatch(
     const automatic =
       (prior?.cents ?? 0) + cents < policy.automaticLimitCents &&
       funding.automaticMicros + cents * 10_000 < 1_000_000;
+    if (admissionOnly && !automatic) return mailClassificationBudgetWait;
     if (
       automatic &&
       !(await policy.hasFunding(tx, maxCostUsd + funding.unusedMailUsd))
@@ -591,7 +609,7 @@ async function parkPaidClassificationOffer(
   runId: RunId,
   message: string,
 ) {
-  await getDb(db)
+  const [owner] = await getDb(db)
     .update(run)
     .set({
       status: "paused_auth",
@@ -599,7 +617,10 @@ async function parkPaidClassificationOffer(
       dispatchError: message,
       updatedAt: new Date(),
     })
-    .where(eq(run.id, runId));
+    .where(eq(run.id, runId))
+    .returning({ purpose: run.purpose });
+  if (owner?.purpose === "mail_discovery")
+    await queueMailAdmissionRelease(db, runId);
 }
 
 async function findMailClassificationTicket(
@@ -648,13 +669,14 @@ export async function consumeMailClassificationTicket(
   },
 ) {
   return withTransactionDatabase(db, async (tx) => {
-    await lockMailClassifierRun(tx, runId);
+    const owner = await lockMailClassifierRun(tx, runId);
     await policy.fence(tx);
     await lockClassificationFunding(tx);
     const window = policy.window();
     const ticket = await findMailClassificationTicket(tx, runId, hash, window);
     if (
       !ticket ||
+      (mailAdmissionWait(owner) && ticket.state.approvedBy !== "system") ||
       ticket.batch.model !== quote.model ||
       ticket.batch.maxCostPerRequestUsd < quote.maxCostUsd ||
       (ticket.state.approvedBy === "system" && (await readAutomaticAiStop(tx)))

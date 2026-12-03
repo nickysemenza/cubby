@@ -9,7 +9,10 @@ import {
   type BackgroundWork,
 } from "@cubby/schemas/kernel/background-work";
 import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
-import { MAIL_DISCOVERY_ADMISSION_WAIT } from "@cubby/schemas/mailbox-research";
+import {
+  MAIL_DISCOVERY_ADMISSION_WAIT,
+  mailboxDiscoveryProgress,
+} from "@cubby/schemas/mailbox-research";
 import { RUN_ASK_OUTCOME_WAIT } from "@cubby/schemas/run-fields";
 import { getTableColumns, getTableName, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -32,6 +35,8 @@ import {
   askRecoveryPolicies,
   askFeatureIn,
   askRunPaused,
+  askRunCanProduce,
+  askRunOwnerMode,
   terminalAskRecovery,
   terminalAskRecoveryAt,
 } from "~/server/kernel/ask-rejection";
@@ -167,7 +172,7 @@ export async function readBackgroundWork(
   const itemId = input.itemId;
   const researchKey = sql`s."scopeKey" || ':' || md5(s.reason)`;
   const recovering = sql`"waitCause" IN ('late_answer_check', 'late_answer_cache')`;
-  const waitingOnRun = sql`"waitCause" IN ('run_paused', 'run_mail_capacity', 'run_mail_cursor', 'run_mail_outcome', 'run_mail_database_retry')`;
+  const waitingOnRun = sql`"waitCause" = 'run_paused'`;
   const retriesPass = sql`"waitCause" IN ('pass_retry', ${"attempt_limit_retrying"})`;
   const passesAttemptGate = sql`(attempts<maximum OR ${retriesPass})`;
   const visibleEligibility = sql`(${recovering} OR ${waitingOnRun}
@@ -181,7 +186,7 @@ export async function readBackgroundWork(
     nextRoutineAt: string | null;
   }>(sql`
     WITH consumers AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(consumerScopes)}::jsonb) c(kind text, entity text)),
-    kernel_work AS NOT MATERIALIZED (${kernelWorkRows(runnerFeatures, recovery.runOwned, kernel.registry.passes.values(), itemId)}),
+    kernel_work AS NOT MATERIALIZED (${kernelWorkRows(runnerFeatures, recovery, kernel.registry.passes.values(), itemId)}),
     ask_rows AS NOT MATERIALIZED (
       SELECT a.*, a.name AS feature, a.key AS "inputHash", a."lastError" IS NOT NULL AS retrying
       FROM kernel_work a WHERE a.type = ${"ask"}
@@ -291,7 +296,7 @@ export async function readBackgroundWork(
       UNION SELECT "runId" FROM candidate_ask_links WHERE "runId" IS NOT NULL
       UNION SELECT target.id FROM candidate_records target WHERE target.entity=${"run"}::text AND target.id IS NOT NULL
     ), visible_runs AS MATERIALIZED (
-      SELECT r.id, r.shortcode, r.status, r."failureCode",
+      SELECT r.id, r.shortcode, r.status, r.purpose, r."failureCode", r."retiredAt", r."deletedAt",
         CASE WHEN r."failureCode"=${MAIL_DISCOVERY_ADMISSION_WAIT}
           AND r.progress #>> '{databaseRetry,until}' > ${isoText(observed)}
           THEN 'database_retry' ELSE r.progress #>> '{admissionRecovery,reason}' END AS "admissionReason",
@@ -331,12 +336,12 @@ export async function readBackgroundWork(
       ) AND (s."runId" IS NULL OR requester.id IS NOT NULL)
       ORDER BY s."askId",
         CASE WHEN NOT (${askFeatureIn(sql`a`, recovery.runOwned)}) THEN 0
-          WHEN requester.status = ${"running"} THEN 0
+          WHEN ${askRunCanProduce("requester", askRunOwnerMode(sql`a`, recovery))} THEN 0
           WHEN requester.status IN (${"paused"}, ${"paused_auth"}, ${"paused_offline"}) THEN 1 ELSE 2 END,
         s."createdAt", s."scopeKind", s."scopeKey"
     ), visible_asks AS MATERIALIZED (
       SELECT a.*, link."runId" AS "waitingRunId", link."scopeKind", link."scopeKey",
-        (${askFeatureIn(sql`a`, recovery.runOwned)} AND ${askRunPaused(sql`a`)}) AS "runPaused",
+        (${askFeatureIn(sql`a`, recovery.runOwned)} AND ${askRunPaused(sql`a`, askRunOwnerMode(sql`a`, recovery))}) AS "runPaused",
         ${terminalAskRecovery(sql`a`, recovery)} AS "lateAnswerCheck"
       FROM open_asks a JOIN first_visible_ask_link link ON link."askId"=a.id
     ), first_record AS (
@@ -389,6 +394,9 @@ export async function readBackgroundWork(
         CASE WHEN p.name=${CLASSIFY_HISTORY} AND p.cursor->>'evidenceWait'='true' THEN 'statement_evidence'
           WHEN p.name='run.execute' AND owner."admissionReason"='database_retry'
             THEN 'mail_database_retry'
+          WHEN p.name='run.execute' AND p."availableAt"='infinity'::timestamp
+            AND owner."admissionReason"=${mailboxDiscoveryProgress.shape.admissionRecovery.unwrap().shape.reason.enum.broad_busy}
+            THEN 'mail_broad_slot'
           WHEN p.name='run.execute' AND p."availableAt" > ${observed} AND owner."slotYield" IS NOT NULL
             THEN 'mail_slot_' || owner."slotYield"
           ELSE p."waitCause" END, p.attempts,
@@ -408,14 +416,10 @@ export async function readBackgroundWork(
         a."claimDeadline", a."claimToken",
         CASE WHEN a."lateAnswerCheck" AND a."waitCause" = ${"in_flight"} THEN 'late_answer_cache'
           WHEN a."lateAnswerCheck" THEN 'late_answer_check'
-          WHEN a."runPaused" AND owner."failureCode"=${MAIL_DISCOVERY_ADMISSION_WAIT}
-            AND producer.key IS NOT NULL THEN CASE owner."admissionReason"
-              WHEN ${"capacity"} THEN 'run_mail_capacity'
-              WHEN ${"ask_outcome"} THEN 'run_mail_outcome'
-              WHEN 'database_retry' THEN 'run_mail_database_retry'
-              ELSE 'run_mail_cursor' END
           WHEN a."runPaused" AND producer.key IS NULL THEN 'run_paused_member'
           WHEN a."runPaused" THEN 'run_paused'
+          WHEN ${askFeatureIn(sql`a`, recovery.retainedMail)}
+            AND a."availableAt"='infinity'::timestamp AND a."waitCause" IS NULL THEN 'retained_original'
           WHEN asks.partition=a."claimPartition" AND NOT a.retrying AND a."waitCause" = ${kernelWaitCause.enum.provider_capacity} THEN 'claim_slots'
           ELSE coalesce(retry.reason, a."retryReason", a."waitCause",
             CASE WHEN producer.key IS NOT NULL AND a.state=${"queued"} THEN 'hosted_run_pass' END) END, a.attempts,
@@ -423,7 +427,6 @@ export async function readBackgroundWork(
         a."lateAnswerCheck" OR (a.runnable AND a.routine),
         a.runnable, a.state=${"sent"}::text, a.retrying, false
       FROM visible_asks a JOIN asks ON asks.feature=a.feature
-      LEFT JOIN visible_runs owner ON owner.id=a."waitingRunId"
       LEFT JOIN "Pass" producer ON (a.hosted OR a."runPaused")
         AND producer.name='run.execute' AND producer.key=a."waitingRunId"::text
         AND producer."doneAt" IS NULL AND producer."cancelledAt" IS NULL AND producer.attempts < producer."maxAttempts"
@@ -454,12 +457,9 @@ export async function readBackgroundWork(
         CASE WHEN state=${"active"}::text THEN 'In progress'
           WHEN "waitCause" = 'late_answer_check' THEN 'Checking for a late answer'
           WHEN "waitCause" = 'late_answer_cache' THEN 'Waiting for the late-answer cache'
-          WHEN "waitCause" = 'run_mail_outcome' THEN 'Open the Run to settle its shared search cursor'
+          WHEN "waitCause" = 'retained_original' THEN 'Waiting for the original Email to be retained'
           WHEN "waitCause" = 'run_paused_member' OR (${waitingOnRun} AND "availableAt" IS NULL)
             THEN 'Open the Run to resolve its pause'
-          WHEN "waitCause" = 'run_mail_capacity' THEN 'Waiting for its Run’s mailbox search slot'
-          WHEN "waitCause" = 'run_mail_database_retry' THEN 'Waiting for its Run’s database retry'
-          WHEN "waitCause" = 'run_mail_cursor' THEN 'Waiting for its Run’s shared search cursor'
           WHEN "waitCause" = 'run_paused' THEN 'Waiting for its Run to resume'
           WHEN "waitCause" = 'hosted_run_pass' THEN 'Waiting for its Run to resume the model turn'
           WHEN uncertain THEN coalesce("waitCause", 'Retry state is being published')
@@ -471,6 +471,7 @@ export async function readBackgroundWork(
           WHEN kind=${"run"}::text THEN "waitCause"
           WHEN "waitCause" IS NOT NULL AND ("availableAt" IS NULL OR "availableAt">${observed}) THEN
             CASE "waitCause" WHEN 'statement_evidence' THEN 'Waiting for statement evidence or a duplicate decision'
+              WHEN 'mail_broad_slot' THEN 'Waiting for the broad mailbox crawl to release its slot'
               WHEN 'mail_database_retry' THEN 'Waiting to retry a database connection'
               WHEN 'mail_slot_quiet_hours' THEN 'Waiting for quiet hours to end'
               WHEN 'mail_slot_classification' THEN 'Waiting for mail classification answers'

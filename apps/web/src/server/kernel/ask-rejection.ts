@@ -4,6 +4,7 @@
  * one is settled, not Stuck. Read from the stored raw error (`rawError`).
  */
 import { askState } from "@cubby/schemas/kernel/machinery";
+import { MAIL_DISCOVERY_ADMISSION_WAIT } from "@cubby/schemas/mailbox-research";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
@@ -90,27 +91,44 @@ export const terminalAskError = (error: string): string =>
  * to a paused one so shared Asks continue for a Run that still needs them.
  * Keep the lookup on the current Ask's waiter index during runner startup.
  */
-function hasRequestingRun(a: SQL, paused: boolean): SQL {
+export type AskRunOwner = "running" | "retained_mail";
+
+export const askRunCanProduce = (alias: string, mode: SQL) => {
+  const run = sql.identifier(alias);
+  return sql`(${run}."retiredAt" IS NULL AND ${notDeleted(alias)}
+    AND (${run}.status = ${"running"} OR (${mode} = ${"retained_mail"}
+      AND ${run}.status = ${"paused"} AND ${run}.purpose = ${"mail_discovery"}
+      AND ${run}."failureCode" = ${MAIL_DISCOVERY_ADMISSION_WAIT})))`;
+};
+
+function hasRequestingRun(a: SQL, condition: SQL): SQL {
   return sql`EXISTS (
     SELECT 1 FROM "AskScope" waiter JOIN "Run" run ON run.id = waiter."runId"
     WHERE waiter."askId" = ${a}.id AND waiter."cancelledAt" IS NULL
       AND run."retiredAt" IS NULL AND ${notDeleted("run")}
-      AND ${paused ? sql`run.status IN (${"paused"}, ${"paused_auth"}, ${"paused_offline"})` : sql`run.status = ${"running"}`}
+      AND ${condition}
     OFFSET 0
   )`;
 }
 
-export const hasActiveAskRun = (a: SQL) => hasRequestingRun(a, false);
+export const hasEligibleAskRun = (a: SQL, mode: SQL) =>
+  hasRequestingRun(a, askRunCanProduce("run", mode));
 
-export const askRunPaused = (a: SQL) =>
-  sql`(${hasRequestingRun(a, true)} AND NOT ${hasRequestingRun(a, false)})`;
+const hasPausedAskRun = (a: SQL) =>
+  hasRequestingRun(
+    a,
+    sql`run.status IN (${"paused"}, ${"paused_auth"}, ${"paused_offline"})`,
+  );
+
+export const askRunPaused = (a: SQL, mode: SQL) =>
+  sql`(${hasPausedAskRun(a)} AND NOT ${hasEligibleAskRun(a, mode)})`;
 
 export const askRunFinished = (a: SQL) =>
-  sql`(NOT ${hasRequestingRun(a, true)} AND NOT ${hasRequestingRun(a, false)})`;
+  sql`(NOT ${hasPausedAskRun(a)} AND NOT ${hasEligibleAskRun(a, sql`${"running"}`)})`;
 
 export type AskRecoveryPolicy = {
-  /** The producer borrows a live Run’s authority and reopens for a new member Run. */
-  readonly requiresActiveRun?: boolean;
+  /** The producer borrows its live Run's authority until the Run ends. */
+  readonly runOwner?: AskRunOwner;
   /** A producer-authorized automatic retry is the final attempt. */
   readonly stopAfterAutomaticRetry?: boolean;
 };
@@ -122,7 +140,10 @@ export const askRecoveryPolicies = (
   return {
     known: declarations.map((kind) => kind.feature),
     runOwned: declarations
-      .filter((kind) => kind.requiresActiveRun)
+      .filter((kind) => kind.runOwner)
+      .map((kind) => kind.feature),
+    retainedMail: declarations
+      .filter((kind) => kind.runOwner === "retained_mail")
       .map((kind) => kind.feature),
     finalRetry: declarations
       .filter((kind) => kind.stopAfterAutomaticRetry)
@@ -130,10 +151,13 @@ export const askRecoveryPolicies = (
   };
 };
 
-type AskRecoveryPolicies = ReturnType<typeof askRecoveryPolicies>;
+export type AskRecoveryPolicies = ReturnType<typeof askRecoveryPolicies>;
 
 export const askFeatureIn = (a: SQL, features: readonly string[]) =>
   sql`${a}.feature = ANY(${textArrayParam(features)})`;
+
+export const askRunOwnerMode = (a: SQL, policies: AskRecoveryPolicies) =>
+  sql`CASE WHEN ${askFeatureIn(a, policies.retainedMail)} THEN ${"retained_mail"} ELSE ${"running"} END`;
 
 export const askAutomaticRetryRecorded = (a: SQL): SQL =>
   sql`EXISTS (SELECT 1 FROM "Decision" d

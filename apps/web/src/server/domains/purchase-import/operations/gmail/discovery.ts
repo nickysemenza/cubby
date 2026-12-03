@@ -448,7 +448,12 @@ async function createDiscoveryPasses(
           await launch(runId);
           scheduled.push(runId);
         }
-        if (decision === "capacity" || scope.kind === "mailbox") break;
+        if (
+          decision === "capacity" ||
+          decision === "broad_busy" ||
+          scope.kind === "mailbox"
+        )
+          break;
         continue;
       }
       const runId = await ensureRun(tx, input.actor, {
