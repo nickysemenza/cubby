@@ -1,20 +1,6 @@
-import {
-  childTableMetadataSchema,
-  type ChildTableMetadata,
-} from "@cubby/schemas/compiler/entity-definitions/child-definition";
+import type { ChildTableMetadata } from "@cubby/schemas/compiler/entity-definitions/child-definition";
 import { EntityDeclarationError } from "./declaration-types.ts";
 import { TABLE_SQL_PLACEHOLDER } from "./table-storage.ts";
-
-/** Children keep their declared indexes exactly; adopting declarations must not add DDL. */
-export const compileChildTables = (
-  declarations: readonly unknown[],
-  externalTables: ReadonlySet<string>,
-): ChildTableMetadata[] => {
-  const tables = declarations.map((value) =>
-    childTableMetadataSchema.parse(value),
-  );
-  return validateChildTables(tables, externalTables);
-};
 
 const validateExpressions = (
   table: ChildTableMetadata,

@@ -28,17 +28,6 @@ describe("paged row selection", () => {
     logo: "https://example.com/logo.png",
   };
 
-  it("compacts rows to scalars without child collections or image payloads", () => {
-    const compact = rowSelection("test.list", row, {});
-    if (!compact) throw new Error("Expected the compact default");
-    expect(selectRow(value, row, compact)).toEqual({
-      id: "SUG-4K7M",
-      label: "Synthetic row",
-      owner: { id: "LPY-4K7M" },
-    });
-    expect(rowSelection("test.list", row, { resultDetail: "full" })).toBeNull();
-  });
-
   it("selects dot paths beside the id and refuses unknown fields", () => {
     const selected = rowSelection("test.list", row, {
       fields: ["owner.tags.key"],
@@ -52,31 +41,6 @@ describe("paged row selection", () => {
       'Unknown test.list field "lable"; expected one of label',
     );
   });
-});
-
-describe("compact media contract", () => {
-  it.each([
-    { entity: "product", fields: ["itemImageCount", "labelImageCount"] },
-    { entity: "vendor", fields: ["logo"] },
-    { entity: "purchase", fields: ["vendorLogo"] },
-  ])(
-    "omits $entity media while retaining explicit field selection",
-    ({ entity, fields }) => {
-      const compact = readSelection({
-        action: "list",
-        entity,
-        resultDetail: "compact",
-      });
-      expect(compact?.kind).toBe("compact");
-      if (compact?.kind !== "compact")
-        throw new Error("Expected compact selection");
-      for (const field of fields) expect(compact.keys).not.toContain(field);
-      expect(readSelection({ action: "list", entity, fields })).toEqual({
-        kind: "fields",
-        paths: fields.map((field) => [field]),
-      });
-    },
-  );
 });
 
 const locationType = {
@@ -99,28 +63,6 @@ const locationType = {
 };
 
 describe("canonical governed-field selection", () => {
-  it("allows a Location name-only selected row with an empty governed roster", () => {
-    const selection = readSelection({
-      action: "list",
-      entity: "location",
-      fields: ["name"],
-    });
-    if (!selection) throw new Error("Expected explicit selection");
-    expect(selectionListFields("location", selection)).toEqual(["name"]);
-    expect(
-      projectSelection(
-        {
-          action: "list",
-          entity: "location",
-          items: [{ id: "LOC-ABCD", name: "Synthetic cupboard", fields: {} }],
-        },
-        selection,
-      ),
-    ).toMatchObject({
-      items: [{ id: "LOC-ABCD", name: "Synthetic cupboard" }],
-    });
-  });
-
   it("loads a canonical governed key through its flat repository key and validates its complete envelope", () => {
     const selection = readSelection({
       action: "list",

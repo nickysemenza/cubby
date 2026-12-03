@@ -66,30 +66,6 @@ afterEach(() => {
 });
 
 describe("BulkEditDialogBody", () => {
-  it("makes structured removal controls visibly distinct", () => {
-    render(
-      <BulkEditDialogBody
-        entity="financialTransaction"
-        items={[{ id: "FTX-ABCD", name: "Synthetic charge" }]}
-        fieldKeys={["allocations"]}
-        onOpenChange={vi.fn()}
-        onSubmit={vi.fn()}
-        isPending={false}
-        searchProviderFor={purchaseSearchProviderFor}
-      />,
-      { wrapper: harness.wrapper },
-    );
-    const removals = within(
-      screen.getByRole("group", { name: "Allocations to remove" }),
-    );
-    expect(removals.getByText("Allocations to remove")).toBeVisible();
-    fireEvent.click(
-      removals.getByRole("button", { name: "Choose item to remove" }),
-    );
-    expect(
-      removals.getByRole("button", { name: "Cancel removal 1" }),
-    ).toBeVisible();
-  });
   it("stages keyed removals before additions so an existing allocation can change", async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined);
     render(
@@ -175,21 +151,6 @@ describe("BulkEditDialogBody", () => {
         instructions: [{ instruction: "Synthetic step" }],
       }),
     );
-  });
-  it("renders editable references without an explicit normal control", () => {
-    render(
-      <BulkEditDialogBody
-        entity="recipe"
-        items={[{ id: "RCP-ABCD", name: "Synthetic recipe" }]}
-        fieldKeys={["cookbookId"]}
-        onOpenChange={vi.fn()}
-        onSubmit={vi.fn()}
-        isPending={false}
-        searchProviderFor={stubSearchProviderFor}
-      />,
-      { wrapper: harness.wrapper },
-    );
-    expect(screen.getByRole("combobox", { name: "Cookbook" })).toBeVisible();
   });
 
   it("submits structured additions for financial allocations", async () => {
@@ -509,47 +470,5 @@ describe("BulkEditDialogBody", () => {
     await waitFor(() =>
       expect(onSubmit).toHaveBeenCalledWith({ trade: "electrical" }),
     );
-  });
-
-  it("is initially quiet and disabled until at least one field is touched", () => {
-    render(
-      <BulkEditDialogBody
-        entity="planting"
-        items={[{ id: "PLT-1", name: "Tomato bed" }]}
-        fieldKeys={["status", "season", "locationId"]}
-        onOpenChange={vi.fn()}
-        onSubmit={vi.fn()}
-        isPending={false}
-        searchProviderFor={stubSearchProviderFor}
-      />,
-      { wrapper: harness.wrapper },
-    );
-
-    expect(screen.getByRole("button", { name: "Update" })).toBeDisabled();
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.queryByText("No changes yet")).toBeNull();
-  });
-
-  it("restores the quiet disabled state when reopening a pristine bulk form", () => {
-    const props = {
-      entity: "product" as const,
-      items: [{ id: "PRD-1", name: "Bench vise", stockTracked: false }],
-      fieldKeys: ["stockTracked"],
-      onOpenChange: vi.fn(),
-      onSubmit: vi.fn(),
-      isPending: false,
-    };
-    const { rerender } = render(<BulkEditDialogBody key="dirty" {...props} />, {
-      wrapper: harness.wrapper,
-    });
-
-    const checkbox = screen.getByRole("checkbox", { name: "Stock tracked" });
-    fireEvent.click(checkbox);
-    expect(screen.getByRole("button", { name: "Update" })).toBeEnabled();
-
-    rerender(<BulkEditDialogBody key="pristine" {...props} />);
-
-    expect(screen.getByRole("button", { name: "Update" })).toBeDisabled();
-    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

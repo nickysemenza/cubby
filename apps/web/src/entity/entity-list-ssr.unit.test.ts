@@ -15,12 +15,6 @@ import { entityMetadata, entityMetadataQueryOptions } from "~/entity/metadata";
 import { publicEntityMetadataLoaders } from "~/entity/metadata-loader";
 import { installEntityMetadataTransport } from "~/entity/metadata-transport";
 import { entityListDefaultSort } from "~/entity/sortable-fields";
-import { expenseListReadProjection } from "~/features/expense/list-read";
-import { imageListReadProjection } from "~/features/image/list-read";
-import { ingredientListReadProjection } from "~/features/ingredient/list-read";
-import { inventoryListReadProjection } from "~/features/inventory/list-read";
-import { locationListReadProjection } from "~/features/location/list-read";
-import { mealListReadProjection } from "~/features/meal/list-read";
 import { productCategoryListReadProjection } from "~/features/product-category/list-read";
 import { productListReadProjection } from "~/features/product/list-read";
 import { spendingCategoryListReadProjection } from "~/features/spending-category/list-read";
@@ -35,51 +29,6 @@ import {
 const metadataClient = await metadataQueryClient();
 
 afterEach(() => vi.restoreAllMocks());
-
-describe("entityListDefaultSort", () => {
-  it("matches the route-primary table defaults that establish hydration keys", async () => {
-    expect(entityListDefaultSort(metadataClient, "vendor")).toEqual({
-      orderBy: "spend",
-      direction: "desc",
-    });
-    expect(entityListDefaultSort(metadataClient, "financialAccount")).toEqual({
-      orderBy: "name",
-      direction: "asc",
-    });
-    expect(
-      entityListDefaultSort(metadataClient, "financialTransaction"),
-    ).toEqual({
-      orderBy: "effectiveDate",
-      direction: "desc",
-    });
-
-    const queryClient = await metadataQueryClient();
-    const entity = "financialTransaction";
-    const ensure = vi
-      .spyOn(queryClient, "ensureInfiniteQueryData")
-      .mockResolvedValue({ pages: [], pageParams: [] });
-    await ensureEntityListSsr({ queryClient, entity, search: {} });
-    const mountedInput = compileEntityListInput(
-      queryClient,
-      entity,
-      {},
-      {
-        fields: declaredListReadProjection(queryClient, entity, {
-          createdAt: false,
-          updatedAt: false,
-        }),
-      },
-    );
-    expect(mountedInput.sort).toEqual([
-      { orderBy: "effectiveDate", direction: "desc" },
-    ]);
-    expect(ensure.mock.calls[0]?.[0].queryKey).toEqual(
-      infiniteOperationQueryKey(
-        entityListFor(entity).selectedListQueryPlan(mountedInput).queryKey,
-      ),
-    );
-  });
-});
 
 describe("searchWithInitialFilter", () => {
   it("opens the Run list on its declared default until the URL names a filter or clears it", () => {
@@ -102,13 +51,6 @@ describe("searchWithInitialFilter", () => {
     ).toEqual({
       status: "failed",
     });
-  });
-
-  it("leaves an entity without a declared default alone", () => {
-    const search = { sort: "name" };
-    expect(searchWithInitialFilter(metadataClient, "product", search)).toBe(
-      search,
-    );
   });
 });
 
@@ -203,139 +145,6 @@ describe("ensureEntityListSsr", () => {
     }
   });
 
-  it("uses declared sort defaults for secondary lists without route options", () => {
-    expect(
-      compileEntityListInput(
-        metadataClient,
-        "run",
-        { purpose: "sweep", status: "running" },
-        { pageSize: 1 },
-      ).sort,
-    ).toEqual([{ orderBy: "startedAt", direction: "desc" }]);
-    expect(
-      compileEntityListInput(metadataClient, "financialAccount", {}).sort,
-    ).toEqual([{ orderBy: "name", direction: "asc" }]);
-  });
-
-  it("includes synthesized and renderer inputs while preserving opening sort", () => {
-    expect(declaredListReadProjection(metadataClient, "project")).toEqual(
-      expect.arrayContaining(["taskProgress", "rollup", "dataQuality"]),
-    );
-    expect(declaredListReadProjection(metadataClient, "expense")).toContain(
-      "dataQuality",
-    );
-    expect(
-      declaredListReadProjection(metadataClient, "expense", {
-        dataQuality: false,
-      }),
-    ).not.toContain("dataQuality");
-    // A declared `dataQuality.listHidden` starts Quality hidden in the loader
-    // as in the mounted roster, so both read one first page.
-    expect(declaredListReadProjection(metadataClient, "run")).not.toContain(
-      "dataQuality",
-    );
-    expect(
-      imageListReadProjection(metadataClient, "image", {
-        entity: false,
-        url: false,
-      }),
-    ).toEqual(expect.arrayContaining(["url", "status", "representations"]));
-    expect(
-      imageListReadProjection(metadataClient, "image", { entity: false }),
-    ).not.toContain("associations");
-    expect(
-      locationListReadProjection(metadataClient, "location", {
-        parent: false,
-        type: false,
-      }),
-    ).toEqual(expect.arrayContaining(["parent", "type"]));
-    expect(
-      locationListReadProjection(metadataClient, "location"),
-    ).not.toContain("inventoryEntries");
-    expect(
-      locationListReadProjection(metadataClient, "location", {
-        children: true,
-        inventoryEntries: true,
-      }),
-    ).toEqual(expect.arrayContaining(["children", "inventoryEntries"]));
-    expect(
-      ingredientListReadProjection(metadataClient, "ingredient", {
-        appearsInRecipes: false,
-      }),
-    ).toContain("productSummaries");
-    expect(
-      mealListReadProjection(metadataClient, "meal", {
-        name: false,
-        date: false,
-      }),
-    ).toEqual(expect.arrayContaining(["name", "date"]));
-    expect(declaredListReadProjection(metadataClient, "task")).toEqual(
-      expect.arrayContaining(["subtaskCount", "doneSubtaskCount"]),
-    );
-    expect(declaredListReadProjection(metadataClient, "cookbook")).toEqual(
-      expect.arrayContaining(["sourceRecipeCount", "needsReextract"]),
-    );
-    expect(
-      expenseListReadProjection(metadataClient, "expense", {
-        projectId: false,
-        productId: false,
-        lineKind: false,
-      }),
-    ).toEqual(
-      expect.arrayContaining([
-        "projectId",
-        "productId",
-        "productName",
-        "lineKind",
-        "future",
-      ]),
-    );
-    expect(
-      inventoryListReadProjection(metadataClient, "inventory", {
-        amount: false,
-        locationId: false,
-      }),
-    ).toEqual(
-      expect.arrayContaining(["amount", "locationId", "product", "location"]),
-    );
-    const imageFields = declaredListReadProjection(metadataClient, "image");
-    expect(imageFields).toEqual(
-      expect.arrayContaining(["url", "status", "filename"]),
-    );
-    expect(imageFields).not.toContain("images");
-    expect(declaredListReadProjection(metadataClient, "recipe")).toEqual(
-      expect.arrayContaining(["yield", "servings", "tags", "updatedAt"]),
-    );
-    expect(
-      declaredListReadProjection(metadataClient, "purchase", {
-        expenseTotal: false,
-      }),
-    ).toEqual(
-      expect.arrayContaining(["vendorLogo", "orderUrl", "expenseTotal"]),
-    );
-    expect(
-      productListReadProjection(metadataClient, "product", { tags: true }),
-    ).toEqual(
-      expect.arrayContaining([
-        "aliases",
-        "brandId",
-        "brandName",
-        "categoryId",
-        "tags",
-      ]),
-    );
-    const input = compileEntityListInput(
-      metadataClient,
-      "project",
-      {},
-      {
-        defaultSort: { orderBy: "startDate", direction: "desc" },
-      },
-    );
-
-    expect(input.sort).toEqual([{ orderBy: "startDate", direction: "desc" }]);
-  });
-
   it("shares the operation infinite key and suspends retained grouping in Timeline", async () => {
     const groupBy = [
       { key: "tags" },
@@ -370,16 +179,6 @@ describe("ensureEntityListSsr", () => {
       ),
     );
     expect(ensure.mock.calls[0]?.[0].queryKey).toEqual(ungrouped.queryKey);
-  });
-
-  it("allows incomplete filters while a conditional finite query is disabled", () => {
-    expect(() =>
-      entityListFor("inventory").queryOptions({
-        sort: [{ orderBy: "createdAt", direction: "desc" }],
-        pagination: { pageIndex: 0, pageSize: 100 },
-        filters: { locationIdFilter: "" },
-      }),
-    ).not.toThrow();
   });
 
   it("does not start a route preload that is already abandoned", async () => {

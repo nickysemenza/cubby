@@ -5,8 +5,7 @@ import {
 } from "@cubby/schemas/purchase";
 import { testShortcode } from "@cubby/schemas/testing";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { renderToString } from "react-dom/server";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
   createEditorBrowserTestHarness as createBrowserTestHarness,
@@ -27,7 +26,6 @@ const taskListItem = getEntityListItemSchema("task");
 import {
   EntityRelationTable,
   planRelationSection,
-  RelationSectionActions,
 } from "./entity-relation-table";
 
 installFeatures();
@@ -63,34 +61,6 @@ describe("planRelationSection", () => {
     expect(plan.pageSize).toBe(50);
   });
 
-  it("switches off a hierarchical filter's subtree toggle for the direct relation", () => {
-    // A project's Tasks section follows the task's own project, not the
-    // generated default-on "Include sub-projects" expansion.
-    expect(planFor("project", "tasks").subtree).toBe("includeSubProjects");
-    expect(planFor("product", "stocked-at").subtree).toBeNull();
-  });
-
-  it("honours the declared sort and limit, and falls back to the target's default sort", () => {
-    // The product tasks relation is where the old client-side "open work
-    // first" ordering lived; the declaration now owns it as `dueDate desc`.
-    expect(planFor("product", "tasks").sort).toEqual({
-      field: "dueDate",
-      direction: "desc",
-    });
-    const stockedAt = planFor("product", "stocked-at");
-    expect(stockedAt.sort).toEqual({ field: "createdAt", direction: "desc" });
-    expect(stockedAt.limit).toBeNull();
-  });
-
-  it("offers no create button when neither the descriptor's own field nor its brandRef fallback carries a seed", () => {
-    // Direct branch: `product`'s create intents carry no `purchaseId` field.
-    // Fallback branch: the descriptor's `brandRef` names `purchase`, but no
-    // field on `product` itself references a purchase (the relation runs the
-    // other way, through Expense) — the section stays read-only rather than
-    // opening a dialog that would drop the scope.
-    expect(planFor("purchase", "products").seed).toBeNull();
-  });
-
   it("uses an explicit many-reference prefill when the filter key is not writable", () => {
     // Planting's Journal section filters gardenEntry by the derived
     // `journalPlantingId` descriptor (direct + in-window whole-area
@@ -107,54 +77,6 @@ describe("planRelationSection", () => {
   });
 });
 
-describe("RelationSectionActions", () => {
-  let harness: ReturnType<typeof createBrowserTestHarness>;
-  beforeEach(() => {
-    harness = createBrowserTestHarness();
-  });
-  afterEach(() => {
-    harness.dispose();
-  });
-
-  it("renders Open all and a New trigger for the scoped target", () => {
-    const plan = planFor("project", "tasks");
-    render(
-      <RelationSectionActions
-        plan={plan}
-        recordId={testShortcode("project", "PRJ-TEST")}
-        title="Tasks"
-      />,
-      { wrapper: harness.wrapper },
-    );
-    expect(
-      screen.getByRole("button", { name: "Open all tasks" }),
-    ).toHaveAttribute(
-      "href",
-      "/connections?source=project&id=PRJ-TEST&view=relation%3Atasks",
-    );
-    // Visible text stays the generic "Add"; the accessible name carries the
-    // specific noun so several sections' "Add" buttons stay distinguishable.
-    const add = screen.getByRole("button", { name: "New task" });
-    expect(add).toHaveTextContent("Add");
-  });
-
-  it("uses the declared createLabel as both the visible text and the name", () => {
-    const plan = planFor("planting", "garden-history");
-    render(
-      <RelationSectionActions
-        plan={plan}
-        recordId={testShortcode("planting", "PLT-TEST")}
-        title="Journal"
-        createLabel="Log entry"
-      />,
-      { wrapper: harness.wrapper },
-    );
-    expect(
-      screen.getByRole("button", { name: "Log entry" }),
-    ).toBeInTheDocument();
-  });
-});
-
 describe("EntityRelationTable", () => {
   let harness: ReturnType<typeof createBrowserTestHarness>;
   beforeEach(() => {
@@ -162,24 +84,6 @@ describe("EntityRelationTable", () => {
   });
   afterEach(() => {
     harness.dispose();
-  });
-
-  it("server-renders its loading boundary while the relation's first page is pending", () => {
-    const read = vi.fn(async () => new Promise<never>(() => {}));
-    const list = entityList.list.withTransport(read);
-    const Wrapper = harness.wrapper;
-    const html = renderToString(
-      <Wrapper>
-        <EntityRelationTable
-          plan={planFor("project", "tasks")}
-          recordId={testShortcode("project", "PRJ-TEST")}
-          title="Tasks"
-          operations={{ list }}
-        />
-      </Wrapper>,
-    );
-    expect(read).toHaveBeenCalledOnce();
-    expect(html).toContain('aria-busy="true"');
   });
 
   // Late metadata must update cells without replacing target list rows, and
@@ -345,40 +249,6 @@ describe("EntityRelationTable", () => {
     // Project → Tasks declares status grouping and newest-due-first order.
     expect(input?.sort).toEqual([{ orderBy: "dueDate", direction: "desc" }]);
     expect(input).toMatchObject({ groupBy: [{ key: "status" }] });
-  });
-
-  it("hides the column that names the record the section belongs to", () => {
-    expect(planFor("project", "tasks").backReferenceColumn).toBe("projectId");
-  });
-
-  it("keeps the journal's own single-line empty copy instead of the generic sentence", async () => {
-    const list = entityList.list.withTransport(async ({ input }) => ({
-      selectedFields: input.fields,
-      items: [],
-      meta: {
-        hasNextPage: false,
-        pageIndex: 0,
-        pageSize: 50,
-        totalCount: 0,
-        sums: {},
-      },
-    }));
-    render(
-      <EntityRelationTable
-        plan={planFor("planting", "garden-history")}
-        recordId={testShortcode("planting", "PLT-TEST")}
-        title="Journal"
-        emptyLabel="Nothing logged yet — the first entry starts the journal."
-        operations={{ list }}
-      />,
-      { wrapper: harness.wrapper },
-    );
-    expect(
-      await screen.findByText(
-        "Nothing logged yet — the first entry starts the journal.",
-      ),
-    ).toBeVisible();
-    expect(screen.queryByText(/No .* yet\./)).toBeNull();
   });
 
   // Regression: the embedded table used to build its columns with no

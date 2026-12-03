@@ -1056,8 +1056,6 @@ export function renderIntentField({
   );
 }
 
-export type DeclaredEditSection = CompiledEditSection;
-
 /** One rendered bucket of `EntityIntentFields`' fields. `title: null` is the
  * untitled `main` section, rendered with no `Section` wrapper. */
 export type FieldGroup = Readonly<{
@@ -1073,7 +1071,7 @@ export type FieldGroup = Readonly<{
  * `GenericEntityEditModel.sections` renders on native. A field no section
  * names (an intent-only roster the compiler did not see) joins `main`.
  */
-export function buildFieldGroups(
+function buildFieldGroups(
   sections: readonly CompiledEditSection[],
   fields: readonly PrimitiveFieldModel[],
 ): FieldGroup[] {

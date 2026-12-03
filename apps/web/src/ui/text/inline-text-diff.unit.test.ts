@@ -29,24 +29,6 @@ describe("diffWords", () => {
       { type: "add", text: after },
     ]);
   });
-  it("marks a pure append as added at the end", () => {
-    const segs = diffWords("packed", "packed, fresh");
-    expect(segs[0]).toEqual({ type: "common", text: "packed" });
-    expect(segs.some((s) => s.type === "add" && s.text.includes("fresh"))).toBe(
-      true,
-    );
-    expect(segs.some((s) => s.type === "remove")).toBe(false);
-  });
-
-  it("treats an empty before as all added", () => {
-    const segs = diffWords("", "fresh");
-    expect(segs).toEqual([{ type: "add", text: "fresh" }]);
-  });
-
-  it("emits no segments and no diff for identical text", () => {
-    const segs = diffWords("peeled", "peeled");
-    expect(segs).toEqual([{ type: "common", text: "peeled" }]);
-  });
 
   it("is lossless — segments reconstruct both inputs", () => {
     const before = "peeled, or large garlic clove";

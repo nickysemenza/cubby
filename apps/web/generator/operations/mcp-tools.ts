@@ -66,7 +66,7 @@ const kernelRef = z.object({
  * so a single write action would make every read in a tool ask: a tool that
  * mixes queries and mutations fails generation.
  */
-export const toolKind = (
+const toolKind = (
   name: string,
   actions: ReadonlyArray<{ name: string; kind: Kind }>,
 ): Kind => {
@@ -90,7 +90,7 @@ export const toolKind = (
  * writes, so every read tool stays auto-approvable without a per-member
  * declaration.
  */
-export const splitByKind = (
+const splitByKind = (
   group: string,
   actions: ReadonlyMap<string, { kind: Kind }>,
 ): ReadonlyMap<string, Kind | null> => {
@@ -104,7 +104,7 @@ export const splitByKind = (
 };
 
 /** Every query and mutation resolves to an exposure kind; capabilities need agent-facing copy. */
-export const assertMcpExposure = ({
+const assertMcpExposure = ({
   operations,
 }: {
   operations: ReadonlyArray<{

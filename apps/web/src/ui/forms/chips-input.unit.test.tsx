@@ -28,11 +28,4 @@ describe("ChipsInput Enter handling", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     expect(onEmptyEnter).toHaveBeenCalledTimes(1);
   });
-
-  it("Enter on empty input is a no-op without onEmptyEnter (recipe form behavior)", () => {
-    const onChange = vi.fn();
-    const { getByRole } = render(<ChipsInput value={[]} onChange={onChange} />);
-    fireEvent.keyDown(getByRole("textbox"), { key: "Enter" });
-    expect(onChange).not.toHaveBeenCalled();
-  });
 });

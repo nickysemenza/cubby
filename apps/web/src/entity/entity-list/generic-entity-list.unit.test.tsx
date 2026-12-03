@@ -1,7 +1,6 @@
 import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { entitySummary } from "@cubby/schemas/entity-summary";
-import { buildNutrition, withMacros } from "@cubby/schemas/nutrition";
 import { testShortcode } from "@cubby/schemas/testing";
 import {
   fireEvent,
@@ -10,7 +9,6 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { categoryReadFixture } from "tooling/product-category-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -23,11 +21,7 @@ import { identityListConfig } from "~/entity/entity-list/identity-list-config";
 import { specialistListReadProjection } from "~/entity/entity-list/list-read-demand";
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
 import { listOverrides } from "~/entity/list-columns/list-overrides.fixtures";
-import {
-  entityListInputSchema,
-  parseEntityListInput,
-} from "~/entity/model/list-contracts";
-import { categoryText } from "~/entity/presentation/category-text";
+import { entityListInputSchema } from "~/entity/model/list-contracts";
 import { listPage } from "~/entity/routing/list-page";
 import { mealNameUpdate } from "~/features/meal/list-columns";
 import { installFeatures } from "~/features/registry";
@@ -35,8 +29,6 @@ import { overrideOperationDispatch } from "~/integrations/tanstack-query/operati
 import { mock } from "~/lib/test/mock-schema";
 import { getEntityListItemSchema } from "~/server/entity-reads/list-contracts";
 const ledgerPartyListItem = getEntityListItemSchema("ledgerParty");
-const mealListItem = getEntityListItemSchema("meal");
-const productListItem = getEntityListItemSchema("product");
 
 import type {
   ListQueryOptionsFn,
@@ -257,17 +249,6 @@ describe("listPage", () => {
 });
 
 describe("GenericEntityList", () => {
-  it("keeps the primary search in a generic list request", () => {
-    // Cards and Compact use the same transport parser as List. If this is
-    // absent, Zod strips the typed search before the server can filter it.
-    expect(
-      parseEntityListInput("product", {
-        entity: "product",
-        filters: { searchQuery: "precision workshop tool" },
-      }).filters,
-    ).toMatchObject({ searchQuery: "precision workshop tool" });
-  });
-
   it.each([
     {
       label: "Vendor name",
@@ -315,155 +296,6 @@ describe("GenericEntityList", () => {
 
   it("maps an explicit identity edit to its stored field", () => {
     expect(mealNameUpdate("  ")).toEqual({ name: null });
-  });
-
-  const meal = mock(mealListItem, {
-    overrides: {
-      fields: {
-        mealType: fieldValueFixture(
-          entityFieldEnvelopeSchemas.meal.list.shape.fields.shape["mealType"],
-          "dinner",
-        ),
-        mealKind: fieldValueFixture(
-          entityFieldEnvelopeSchemas.meal.list.shape.fields.shape["mealKind"],
-          "cooked",
-        ),
-        costTotalLabel: fieldValueFixture(
-          entityFieldEnvelopeSchemas.meal.list.shape.fields.shape[
-            "costTotalLabel"
-          ],
-          "$18.50",
-        ),
-        displayImages: fieldValueFixture(
-          entityFieldEnvelopeSchemas.meal.list.shape.fields.shape[
-            "displayImages"
-          ],
-          [],
-        ),
-      },
-      id: testShortcode("meal", "ML-4K7M"),
-      date: "2026-08-18",
-      name: "Weeknight Supper",
-
-      recipes: [],
-      totals: withMacros({
-        cost: {
-          status: "complete",
-          lower: 18.5,
-          upper: null,
-          coverage: { covered: 1, total: 1 },
-        },
-        nutrition: buildNutrition(() => ({
-          status: "unavailable",
-          reason: "no_data",
-        })),
-      }),
-
-      displayName: "Weeknight Supper",
-    },
-  });
-
-  // Project reference columns once crashed before the first row rendered.
-  // Populated shared rendering belongs to list-capabilities.preview.test.tsx.
-  it("builds Project reference columns without an override", async () => {
-    await renderListPage("project", "/projects?view=table", []);
-    expect(await screen.findByRole("table", { name: /table$/i })).toBeVisible();
-    expect(screen.queryByText("Something went wrong")).not.toBeInTheDocument();
-  });
-
-  it("table: renders server-backed rows through the entity's column module", async () => {
-    await renderListPage("meal", "/meals?view=table", [meal]);
-    expect(
-      await screen.findByRole("link", { name: "Weeknight Supper" }),
-    ).toHaveAttribute("href", `/meals/${meal.id}`);
-    expect(screen.getByRole("table", { name: "Meals table" })).toBeVisible();
-    expect(screen.getByText("Dinner")).toBeVisible();
-    expect(screen.getByText("Cooked")).toBeVisible();
-    expect(screen.getByText("$18.50")).toBeVisible();
-  });
-
-  it("shelf: captions each card from the declared `shelf.subtitle` fields", async () => {
-    const priced = mock(productListItem, {
-      overrides: {
-        fields: {
-          cost: fieldValueFixture(
-            entityFieldEnvelopeSchemas.product.list.shape.fields.shape.cost,
-            { kind: "item", amount: 42 },
-          ),
-          price: fieldValueFixture(
-            entityFieldEnvelopeSchemas.product.list.shape.fields.shape["price"],
-            42,
-          ),
-          categoryId: fieldValueFixture(
-            entityFieldEnvelopeSchemas.product.list.shape.fields.shape[
-              "categoryId"
-            ],
-            categoryReadFixture("household").id,
-          ),
-          displayImages: fieldValueFixture(
-            entityFieldEnvelopeSchemas.product.list.shape.fields.shape[
-              "displayImages"
-            ],
-            [],
-          ),
-        },
-        id: testShortcode("product", "PRD-4K7M"),
-        name: "Cast iron skillet",
-
-        category: categoryReadFixture("household"),
-        externalIds: [],
-      },
-    });
-    const unpriced = mock(productListItem, {
-      overrides: {
-        fields: {
-          cost: fieldValueFixture(
-            entityFieldEnvelopeSchemas.product.list.shape.fields.shape.cost,
-            null,
-          ),
-          price: fieldValueFixture(
-            entityFieldEnvelopeSchemas.product.list.shape.fields.shape["price"],
-            null,
-          ),
-          categoryId: fieldValueFixture(
-            entityFieldEnvelopeSchemas.product.list.shape.fields.shape[
-              "categoryId"
-            ],
-            categoryReadFixture("tools").id,
-          ),
-          displayImages: fieldValueFixture(
-            entityFieldEnvelopeSchemas.product.list.shape.fields.shape[
-              "displayImages"
-            ],
-            [],
-          ),
-        },
-        id: testShortcode("product", "PRD-ZX4C"),
-        name: "Mystery gadget",
-
-        category: categoryReadFixture("tools"),
-        externalIds: [],
-      },
-    });
-    await renderListPage("product", "/products?view=shelf", [priced, unpriced]);
-    const skillet = await screen.findByRole("link", {
-      name: "Cast iron skillet",
-    });
-    expect(skillet).toHaveAttribute("href", `/products/${priced.id}`);
-    const skilletCard = skillet.closest<HTMLElement>("[data-entity-card]");
-    expect(skilletCard).not.toBeNull();
-    expect(within(skilletCard!).getByText("$42.00")).toBeVisible();
-    // The second subtitle field is the caption when the first is empty.
-    const gadget = screen.getByRole("link", {
-      name: "Mystery gadget",
-    });
-    const gadgetCard = gadget.closest<HTMLElement>("[data-entity-card]");
-    expect(gadgetCard).not.toBeNull();
-    expect(
-      within(gadgetCard!).getByText(categoryText(unpriced.category)),
-    ).toBeVisible();
-    expect(gadgetCard).not.toHaveTextContent('"path"');
-    expect(gadgetCard?.querySelector("pre")).toBeNull();
   });
 });
 

@@ -12,14 +12,11 @@
 // runs against it, and the boundary it enforces stops applying to whatever
 // that new helper imports.
 //
-// This walks the real transitive import graph — the same regex-based,
-// no-TS-compiler-API approach the removed
-// `entity-declaration-import-boundary.unit.test.ts` used (see git history at
-// 2bfc1d10e^) — starting from every `*.entity.ts` file, and fails `pnpm
-// generate` the moment it reaches a file inside `packages/schemas/src` that
-// the override's `files`/`excludeFiles` globs do not match. That single
-// check subsumes the old test's job: a helper module missing from the
-// override is a real gap (add it), and a declaration that reaches all the
+// This walks the real transitive import graph with a regex-based,
+// no-TS-compiler-API scan, starting from every `*.entity.ts` file, and fails
+// `pnpm generate` the moment it reaches a file inside `packages/schemas/src`
+// that the override's `files`/`excludeFiles` globs do not match. A helper
+// module missing from the override is a real gap (add it), and a declaration that reaches all the
 // way into `generated/`, a canonical entity schema module, or `apps/` is
 // *also* a file the override never covers, so it fails here too, by the same
 // mechanism.
@@ -151,7 +148,7 @@ function resolveSpecifier(
   return undefined; // external package — not this boundary's concern
 }
 
-export interface BoundaryViolation {
+interface BoundaryViolation {
   file: string;
   chain: string[];
 }
@@ -216,13 +213,10 @@ function findBoundaryViolations(
 }
 
 /**
- * The generator-facing check, parameterized over every filesystem root it
- * reads so a unit test can point it at a small fixture tree instead of the
- * real repo. Returns one violation per uncovered file reached from any
- * `*.entity.ts` declaration under `entityDefinitionsDir`, deduplicated by the
- * file it names.
+ * Returns one violation per uncovered file reached from any `*.entity.ts`
+ * declaration under `entityDefinitionsDir`, deduplicated by the file it names.
  */
-export function computeEntityDeclarationImportBoundaryViolations(options: {
+function computeEntityDeclarationImportBoundaryViolations(options: {
   repoRoot: string;
   schemasRoot: string;
   srcRoot: string;
@@ -280,7 +274,7 @@ export function computeEntityDeclarationImportBoundaryViolations(options: {
   });
 }
 
-export const describeBoundaryViolation = (
+const describeBoundaryViolation = (
   repoRoot: string,
   violation: BoundaryViolation,
 ): string =>

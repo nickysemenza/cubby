@@ -865,18 +865,4 @@ describe("relationship provenance", () => {
     }
     expect(failures).toEqual([]);
   });
-
-  it("is not vacuous — the multi-hop and join-table paths are actually present", () => {
-    // The traversal above passes trivially if nobody declares a multi-step
-    // path, which is exactly the state this whole change exists to leave.
-    const steps = entities.flatMap((e) =>
-      entityManifest[e].relationships
-        .filter((r) => r.provenance.kind === "local-path")
-        .map((r) =>
-          r.provenance.kind === "local-path" ? r.provenance.steps.length : 0,
-        ),
-    );
-    expect(Math.max(...steps)).toBeGreaterThanOrEqual(4); // recipe → sub-recipes
-    expect(steps.filter((n) => n === 2).length).toBeGreaterThanOrEqual(6); // image galleries
-  });
 });

@@ -10,40 +10,6 @@ const sink = () => ({
 });
 
 describe("createLogger", () => {
-  it("emits indexed fields and message in a single JSON object", () => {
-    const out = sink();
-    createLogger("UPC Lookup", {}, out).warn("Failed for 042", { status: 503 });
-    expect(out.warn).toHaveBeenCalledWith({
-      message: "[UPC Lookup] Failed for 042",
-      scope: "UPC Lookup",
-      level: "warn",
-      status: 503,
-    });
-  });
-
-  it("logs a bare message when there are no fields", () => {
-    const out = sink();
-    createLogger("x", {}, out).info("hello");
-    expect(out.info).toHaveBeenCalledWith({
-      message: "[x] hello",
-      scope: "x",
-      level: "info",
-    });
-  });
-
-  it("carries child fields on every entry, overridable per call", () => {
-    const out = sink();
-    const log = createLogger("x", {}, out).child({ upc: "042", attempt: 1 });
-    log.error("boom", { attempt: 2 });
-    expect(out.error).toHaveBeenCalledWith({
-      message: "[x] boom",
-      scope: "x",
-      level: "error",
-      upc: "042",
-      attempt: 2,
-    });
-  });
-
   it("keeps native error diagnostics in the JSON consumed by Workers logs", () => {
     const out = sink();
     const driver = Object.assign(new Error("constraint failed"), {

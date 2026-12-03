@@ -59,7 +59,7 @@ const renderTypeImports = (
 // Compilation ownership roots; actual FK dependencies determine the closed group.
 const identityStorageRoots = ["product", "vendor"] as const;
 
-export const tableDependencyClosure = (
+const tableDependencyClosure = (
   entities: readonly CompiledEntity[],
   roots: readonly string[],
 ): readonly TabledEntity[] => {

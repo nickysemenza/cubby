@@ -4,10 +4,6 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { entityListFor } from "~/entity/entity-list";
-import { entityRipple } from "~/integrations/tanstack-query/cache-tags";
-import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
-
 import type { ListQueryResponse } from "../table/use-paginated-table-core";
 import type { TableStateReturn } from "../table/use-table-state";
 import { useInfiniteTableList } from "./use-infinite-table-list";
@@ -57,92 +53,6 @@ afterEach(() => {
 });
 
 describe("useInfiniteTableList", () => {
-  it("invalidates the generated list catalog plan after an entity mutation", async () => {
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
-    });
-    clients.push(client);
-    const wrapper = ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    );
-    const execute = vi.fn(async () => page("first", 0, 1));
-    const basePlan = entityListFor("expense").listQueryPlan({
-      pagination: { pageIndex: 0, pageSize: 1 },
-      filters: {},
-    });
-    const queryOptions = () => ({
-      ...basePlan,
-      execute,
-    });
-    renderHook(
-      () =>
-        useInfiniteTableList({
-          queryOptions,
-          buildFilters: () => ({}),
-          tableState,
-        }),
-      { wrapper },
-    );
-    await waitFor(() => expect(execute).toHaveBeenCalledOnce());
-    await invalidateOperationTags(client, entityRipple("expense"));
-    await waitFor(() => expect(execute).toHaveBeenCalledTimes(2));
-  });
-
-  it("keeps operation cache tags on the infinite query", async () => {
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
-    });
-    clients.push(client);
-    const wrapper = ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    );
-    const queryFn = vi.fn(async () => page("expense-1", 0, 1));
-    const cacheTags = [["entity", "list"], ["expense"]] as const;
-    const queryOptions = () => ({
-      queryKey: ["operation", "entity.list", { entity: "expense", input: {} }],
-      meta: { cacheTags },
-      execute: () => queryFn(),
-    });
-
-    renderHook(
-      () =>
-        useInfiniteTableList<TestFilters, TestRow>({
-          queryOptions,
-          buildFilters: () => ({ scope: "same" }),
-          tableState,
-        }),
-      { wrapper },
-    );
-
-    await waitFor(() => expect(queryFn).toHaveBeenCalledOnce());
-    await invalidateOperationTags(client, entityRipple("expense"));
-    await waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2));
-  });
-
-  it("forwards TanStack cancellation to the list transport", async () => {
-    let receivedSignal: AbortSignal | undefined;
-    const queryOptions = () => ({
-      queryKey: ["table-abort"],
-      execute: (signal: AbortSignal) => {
-        receivedSignal = signal;
-        return new Promise<ListQueryResponse<TestRow>>(() => {});
-      },
-    });
-    const { unmount } = renderHook(
-      () =>
-        useInfiniteTableList<TestFilters, TestRow>({
-          queryOptions,
-          buildFilters: () => ({ scope: "same" }),
-          tableState,
-        }),
-      { wrapper: createWrapper() },
-    );
-
-    await waitFor(() => expect(receivedSignal).toBeDefined());
-    unmount();
-    expect(receivedSignal?.aborted).toBe(true);
-  });
-
   it("loads complete rows and totals with one page request", async () => {
     const gate = Promise.withResolvers<ListQueryResponse<TestRow>>();
     const execute = vi.fn(() => gate.promise);

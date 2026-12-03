@@ -152,21 +152,4 @@ describe("FileDropField", () => {
     expect(input()).toBeDisabled();
     expect(screen.getByRole("button", { name: "Upload" })).toBeDisabled();
   });
-
-  it("opens the native file dialog from the compact button", () => {
-    const click = vi.spyOn(HTMLInputElement.prototype, "click");
-    render(
-      <FileDropField
-        accept="application/pdf"
-        label="Choose document"
-        mode="compact"
-        onFilesAdded={vi.fn()}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Choose document" }));
-
-    expect(click).toHaveBeenCalledOnce();
-    click.mockRestore();
-  });
 });

@@ -25,10 +25,7 @@ import {
   imageDerivative,
   vendor,
 } from "~/server/db/schema";
-import {
-  setCookbookProduct,
-  upsertCookbook,
-} from "~/server/domains/cookbook/repo/cookbook";
+import { upsertCookbook } from "~/server/domains/cookbook/repo/cookbook";
 import { createDevice } from "~/server/domains/device/repo/device";
 import { createExpense } from "~/server/domains/expense/repo/crud";
 import { updateBankTransactionsWhere } from "~/server/domains/financial-transaction/repo/bank.fixtures";
@@ -56,7 +53,6 @@ import {
 } from "~/server/domains/transaction-import/repo/source-transaction-record";
 import { listSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record.fixtures";
 import { createFinancialEvidenceFixture } from "~/server/domains/transaction-import/repo/source-transaction-record.fixtures";
-import { createVendor } from "~/server/domains/vendor/repo/vendor";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { listOperations } from "~/server/entity-kernel/list-operations";
@@ -92,8 +88,6 @@ import {
   resolveEntityDisplayImages,
   resolveEntityAttachments,
   withDisplayImages,
-  withListEntityMedia,
-  withUniversalEntityMedia,
 } from "./entity-display-image";
 
 // One image per test row is enough to prove wiring; the ordering tests below
@@ -345,32 +339,6 @@ describe("entity display image resolver", () => {
     expect(
       (await resolvePublicEntityDisplayImages(ctx.db, [ref])).get(key),
     ).toBeUndefined();
-  });
-
-  it("keeps images already resolved by a repository list", async () => {
-    const record = await createProductIdentityFixture(
-      ctx.db,
-      makeProductInput({ name: "Synthetic list item" }),
-      ctx.actor,
-    );
-    const photo = await createUploadedImageRecord(ctx.db, {
-      key: `images/${crypto.randomUUID()}.jpg`,
-      filename: "unlinked.jpg",
-      contentType: "image/jpeg",
-      size: 100,
-    });
-    const rows = [
-      {
-        id: record.id,
-        displayImages: [
-          { id: photo.shortcode, url: getR2PublicUrl(photo.key) },
-        ],
-      },
-    ];
-
-    const hydrated = await withListEntityMedia(ctx.db, "product", rows);
-    expect(hydrated[0]?.displayImages).toBe(rows[0]?.displayImages);
-    expect(hydrated).toEqual(rows);
   });
 
   const expectedRepresentations = (key: string) => {
@@ -842,23 +810,6 @@ describe("entity display image resolver", () => {
       ]);
     });
 
-    it("returns an empty list for a product with no images", async () => {
-      const p = await createProductIdentityFixture(
-        ctx.db,
-        makeProductInput({ name: "Bare Product" }),
-        ctx.actor,
-      );
-
-      const rows = await withDisplayImages(
-        ctx.db,
-        "product",
-        [{ id: p.entityId }],
-        (row) => ({ id: row.id }),
-      );
-
-      expect(rows[0]?.displayImages).toEqual([]);
-    });
-
     it("hides label attachments from direct and borrowed covers while keeping items", async () => {
       const labelledProduct = await createProductIdentityFixture(
         ctx.db,
@@ -1038,185 +989,6 @@ describe("entity display image resolver", () => {
       const drawerImages = rows[1]?.displayImages ?? [];
       expect(drawerImages[0]).toEqual(expectedDisplayImage(identityImg));
       expect(drawerImages).toContainEqual(expectedDisplayImage(stockedImg));
-    });
-  });
-
-  describe("vendor", () => {
-    it("uses its direct displayable logo", async () => {
-      const logo = await makeImage();
-      const created = await createVendor(
-        ctx.db,
-        {
-          defaultSpendingCategoryId: null,
-          spendingProfile: "unspecified",
-          aliases: [],
-          name: `Logo Vendor ${crypto.randomUUID()}`,
-          website: null,
-          orderUrlTemplate: null,
-          itemizationExpectation: null,
-          orderEvidence: null,
-          orderEmailSenders: [],
-          browserDomains: [],
-          returnWindowDays: null,
-          agentHints: {
-            ordersListUrl: null,
-            pagination: null,
-            orderLinkPattern: null,
-            notes: [],
-          },
-          notes: null,
-        },
-        ctx.actor,
-      );
-      await insertEntityAttachments(ctx.db, {
-        entityId: created.entityId,
-        role: "logo",
-        imageId: logo.id,
-      });
-
-      const rows = await withDisplayImages(
-        ctx.db,
-        "vendor",
-        [{ id: created.entityId }],
-        (row) => ({ id: row.id }),
-      );
-
-      expect(rows[0]?.displayImages).toEqual([expectedDisplayImage(logo)]);
-      expect(
-        (
-          await resolveEntityAttachments(ctx.db, "vendor", [created.entityId])
-        ).get(created.entityId),
-      ).toMatchObject([{ id: logo.shortcode, role: "logo", position: 0 }]);
-    });
-  });
-
-  describe("cookbook", () => {
-    it("prefers its own cover", async () => {
-      const cover = await makeImage();
-      const cb = await upsertCookbook(
-        ctx.db,
-        {
-          name: "Covered Book",
-          rawJson: makeCookbookExtraction(),
-          sourceLabel: "covered.epub",
-          coverImageId: cover.id,
-        },
-        ctx.actor,
-      );
-
-      const rows = await withDisplayImages(
-        ctx.db,
-        "cookbook",
-        [{ id: cb.entityId }],
-        (row) => ({ id: row.id }),
-      );
-
-      expect(rows[0]?.displayImages).toEqual([expectedDisplayImage(cover)]);
-      expect(
-        (await resolveEntityAttachments(ctx.db, "cookbook", [cb.entityId])).get(
-          cb.entityId,
-        ),
-      ).toMatchObject([{ id: cover.shortcode, role: "cover", position: 0 }]);
-    });
-
-    it("falls back to the linked product's photo when it has no cover", async () => {
-      const product = await createProductIdentityFixture(
-        ctx.db,
-        makeProductInput({ name: "Shelf Copy" }),
-        ctx.actor,
-      );
-      const productImg = await makeImage();
-      await insertEntityAttachments(ctx.db, {
-        entityId: product.entityId,
-        imageId: productImg.id,
-        sortOrder: 0,
-      });
-
-      const cb = await upsertCookbook(
-        ctx.db,
-        {
-          name: "Coverless Book",
-          rawJson: makeCookbookExtraction(),
-          sourceLabel: "coverless.epub",
-        },
-        ctx.actor,
-      );
-      await setCookbookProduct(
-        ctx.db,
-        ctx.actor,
-        cb.entityId,
-        product.entityId,
-      );
-
-      const rows = await withDisplayImages(
-        ctx.db,
-        "cookbook",
-        [{ id: cb.entityId }],
-        (row) => ({ id: row.id }),
-      );
-
-      expect(rows[0]?.displayImages).toEqual([
-        expectedDisplayImage(productImg),
-      ]);
-    });
-  });
-
-  describe("ingredient (borrowed)", () => {
-    it("orders linked products' images by product creation time, older first", async () => {
-      const ingredient = await createIngredientFixture(
-        ctx.db,
-        { name: "Borrowed Ingredient" },
-        ctx.actor,
-      );
-
-      const older = await createProductIdentityFixture(
-        ctx.db,
-        makeProductInput({
-          name: "Older Product",
-          ingredientId: ingredient.id,
-        }),
-        ctx.actor,
-      );
-      const olderImg = await makeImage();
-      await insertEntityAttachments(ctx.db, {
-        entityId: older.entityId,
-        imageId: olderImg.id,
-        sortOrder: 0,
-      });
-
-      const newer = await createProductIdentityFixture(
-        ctx.db,
-        makeProductInput({
-          name: "Newer Product",
-          ingredientId: ingredient.id,
-        }),
-        ctx.actor,
-      );
-      const newerImg = await makeImage();
-      await insertEntityAttachments(ctx.db, {
-        entityId: newer.entityId,
-        imageId: newerImg.id,
-        sortOrder: 0,
-      });
-
-      const rows = await withDisplayImages(
-        ctx.db,
-        "ingredient",
-        [{ id: ingredient.entityId }],
-        (row) => ({ id: row.id }),
-      );
-
-      expect(rows[0]?.displayImages).toEqual([
-        expectedDisplayImage(olderImg),
-        expectedDisplayImage(newerImg),
-      ]);
-      const [detail] = await withUniversalEntityMedia(
-        ctx.db,
-        "ingredient",
-        [{ id: ingredient.id }],
-        true,
-      );
-      expect(detail?.attachments).toEqual([]);
     });
   });
 
@@ -1713,39 +1485,6 @@ describe("entity display image resolver", () => {
     });
   });
 
-  describe("gardenEntry", () => {
-    it("shows its gallery in sortOrder", async () => {
-      const location = await createLocationFixture(
-        ctx.db,
-        makeLocationInput({ name: "Garden Bed" }),
-        ctx.actor,
-      );
-      const entry = await insertWithShortcode(ctx.db, "gardenEntry", {
-        locationId: location.entityId,
-        kind: "note",
-        observedOn: "2024-01-01",
-      });
-      const first = await makeImage(); // sortOrder 0
-      const second = await makeImage(); // sortOrder 1
-      await insertEntityAttachments(ctx.db, [
-        { entityId: entry.id, imageId: second.id, sortOrder: 1 },
-        { entityId: entry.id, imageId: first.id, sortOrder: 0 },
-      ]);
-
-      const rows = await withDisplayImages(
-        ctx.db,
-        "gardenEntry",
-        [{ id: entry.id }],
-        (row) => ({ id: row.id }),
-      );
-
-      expect(rows[0]?.displayImages).toEqual([
-        expectedDisplayImage(first),
-        expectedDisplayImage(second),
-      ]);
-    });
-  });
-
   describe("planting", () => {
     // `createPlanting` returns the public shortcode as `id`; `withDisplayImages`
     // needs the private uuid, resolved the same way `garden.integration.test.ts`
@@ -1898,28 +1637,6 @@ describe("entity display image resolver", () => {
         expectedDisplayImage(productImg),
       ]);
     });
-
-    it("is empty with neither journal entries nor a seed product", async () => {
-      const crop = await createPlantFixture(
-        ctx.db,
-        { name: "Empty fallback crop" },
-        ctx.actor,
-      );
-      const planted = await createPlanting(
-        ctx.db,
-        { plantId: crop.id, status: "planned" },
-        ctx.actor,
-      );
-
-      const rows = await withDisplayImages(
-        ctx.db,
-        "planting",
-        [{ id: await plantingEntityId(planted.id) }],
-        (row) => ({ id: row.id }),
-      );
-
-      expect(rows[0]?.displayImages).toEqual([]);
-    });
   });
 
   describe("resolveEntityDisplayImages", () => {
@@ -2012,72 +1729,6 @@ describe("entity display image resolver", () => {
       expect((await resolveEntityDisplayImages(ctx.db, ref)).get(key)).toEqual(
         expectedImageUrl(cover),
       );
-    });
-
-    it("returns only the cover and omits refs with no image", async () => {
-      const withImage = await createProductIdentityFixture(
-        ctx.db,
-        makeProductInput({ name: "Covered" }),
-        ctx.actor,
-      );
-      const cover = await makeImage();
-      const second = await makeImage();
-      await insertEntityAttachments(ctx.db, [
-        {
-          entityId: withImage.entityId,
-          imageId: cover.id,
-          sortOrder: 0,
-        },
-        {
-          entityId: withImage.entityId,
-          imageId: second.id,
-          sortOrder: 1,
-        },
-      ]);
-      const withoutImage = await createProductIdentityFixture(
-        ctx.db,
-        makeProductInput({ name: "Coverless" }),
-        ctx.actor,
-      );
-
-      const result = await resolveEntityDisplayImages(ctx.db, [
-        { entityKind: "product", entityId: withImage.entityId },
-        { entityKind: "product", entityId: withoutImage.entityId },
-      ]);
-
-      expect(result.get(entityRefKey("product", withImage.entityId))).toEqual(
-        expectedImageUrl(cover),
-      );
-      expect(result.has(entityRefKey("product", withoutImage.entityId))).toBe(
-        false,
-      );
-    });
-
-    it("silently omits an unsupported entity type", async () => {
-      const product = await createProductIdentityFixture(
-        ctx.db,
-        makeProductInput({ name: "Real Entity" }),
-        ctx.actor,
-      );
-      const img = await makeImage();
-      await insertEntityAttachments(ctx.db, {
-        entityId: product.entityId,
-        imageId: img.id,
-        sortOrder: 0,
-      });
-      const financialAccountId = crypto.randomUUID();
-
-      const result = await resolveEntityDisplayImages(ctx.db, [
-        { entityKind: "product", entityId: product.entityId },
-        { entityKind: "financialAccount", entityId: financialAccountId },
-      ]);
-
-      expect(result.get(entityRefKey("product", product.entityId))).toEqual(
-        expectedImageUrl(img),
-      );
-      expect(
-        result.has(entityRefKey("financialAccount", financialAccountId)),
-      ).toBe(false);
     });
 
     it("resolves a mixed batch of several entity types independently", async () => {

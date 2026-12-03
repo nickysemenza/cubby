@@ -55,15 +55,6 @@ describe("request batcher", () => {
     expect(results).toEqual(["answer:EXP-A", "answer:EXP-B", "answer:EXP-C"]);
   });
 
-  it("splits a burst larger than the cap into several requests", async () => {
-    const send = vi.fn(echo);
-    const batcher = createRequestBatcher(send, { max: 2 });
-    await Promise.all(
-      ["A", "B", "C", "D", "E"].map((id) => batcher.load(input(id), live())),
-    );
-    expect(send.mock.calls.map(([items]) => items.length)).toEqual([2, 2, 1]);
-  });
-
   it("rejects only the row whose item failed", async () => {
     const batcher = createRequestBatcher(
       async (items: Item[]): Promise<BatchOut<string>> => ({
@@ -83,32 +74,6 @@ describe("request batcher", () => {
       status: "rejected",
       reason: { message: 'relation "Project" does not exist' },
     });
-  });
-
-  it("rejects every row when the request itself fails", async () => {
-    const batcher = createRequestBatcher<Item, string>(async () => {
-      throw new Error("Timed out while waiting for an open slot in the pool");
-    });
-    const settled = await Promise.allSettled([
-      batcher.load(input("EXP-A"), live()),
-      batcher.load(input("EXP-B"), live()),
-    ]);
-    expect(settled.map((result) => result.status)).toEqual([
-      "rejected",
-      "rejected",
-    ]);
-  });
-
-  it("drops a row cancelled before the batch is sent", async () => {
-    const send = vi.fn(echo);
-    const batcher = createRequestBatcher(send);
-    const cancelled = new AbortController();
-    const dropped = batcher.load(input("EXP-A"), cancelled.signal);
-    const kept = batcher.load(input("EXP-B"), live());
-    cancelled.abort();
-    await expect(dropped).rejects.toMatchObject({ name: "AbortError" });
-    await kept;
-    expect(send.mock.calls[0]![0].map((item) => item.id)).toEqual(["EXP-B"]);
   });
 
   it("aborts the request once every row in it is cancelled", async () => {

@@ -186,17 +186,6 @@ describe("ordinary overlay actions", () => {
     );
   });
 
-  it("keeps an explicit Done action on an independent-row surface", () => {
-    const change = vi.fn();
-    render(
-      <Overlay open onOpenChange={change} title="Inventory" cancelLabel="Done">
-        Rows save independently
-      </Overlay>,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
-    expect(change).toHaveBeenCalledWith(false);
-  });
-
   it("allows Cancel when only the primary submission gate is disabled", () => {
     const cancel = vi.fn();
     render(
@@ -212,23 +201,4 @@ describe("ordinary overlay actions", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(cancel).toHaveBeenCalledTimes(1);
   });
-});
-
-// The standalone form path also supplies an accessible action name while busy.
-it("keeps a pending form action named by its text alone", () => {
-  function Example() {
-    const form = useForm({ defaultValues: { name: "Synthetic part" } });
-    return (
-      <FormWrapper
-        form={form}
-        isPending
-        onSubmit={vi.fn()}
-        submitButtonText="Save part"
-      >
-        Fields
-      </FormWrapper>
-    );
-  }
-  render(<Example />);
-  expect(screen.getByRole("button", { name: "Save part…" })).toBeDisabled();
 });

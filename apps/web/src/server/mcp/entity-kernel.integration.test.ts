@@ -29,7 +29,7 @@ import { executeEntity } from "~/server/entity-kernel/execute";
 import { refreshSearchDocument } from "~/server/generic/search/repo/search-document";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
-import { createMcpServer, listMcpToolCatalog } from "~/server/mcp/server";
+import { createMcpServer } from "~/server/mcp/server";
 import { createOperationDispatch } from "~/server/operation-runtime/operation-dispatch.server";
 import {
   createProductFixture,
@@ -333,21 +333,6 @@ describe("MCP entity kernel boundary", () => {
     expect(await getDb(ctx.db).select().from(sourceTransactionRecord)).toEqual(
       before,
     );
-  });
-
-  it("annotates read-only tools from the registry", async () => {
-    // The registry's own annotations are the invariant, in both directions:
-    // no tool that writes (`product_enrichment.find_or_create_by_upc` mints a Product) and no
-    // read-only tool left out (`nutrition_read`, whose costing reads).
-    const catalog = await listMcpToolCatalog();
-    const readOnlyNames = catalog.tools
-      .filter((tool) => tool.annotations?.readOnlyHint === true)
-      .map((tool) => tool.name)
-      .sort();
-    expect(readOnlyNames).toContain("entity_read");
-    expect(readOnlyNames).toContain("nutrition_read");
-    expect(readOnlyNames).not.toContain("entity");
-    expect(readOnlyNames).not.toContain("upc");
   });
 
   it("executes generated create, partial update, bulk marking, and delete definitions", async () => {

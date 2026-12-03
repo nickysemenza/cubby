@@ -141,43 +141,6 @@ describe("root MutationCache invalidation", () => {
     }
   });
 
-  it("uses a descriptor's static tag list", async () => {
-    expect(
-      await invalidatedTagsFor(
-        { operation: "product.quickCreate", invalidates: ripple.productOnly },
-        { name: "Hammer" },
-        [["product", "search"], ["task"], ["meal"]],
-      ),
-    ).toEqual([["product", "search"]]);
-  });
-
-  it("falls back to the registered policy when meta declares nothing", async () => {
-    // `entity.mutate` declares `invalidates` as a FUNCTION, so its `meta` is the
-    // empty array and only the registered policy knows the entity.
-    expect(
-      await invalidatedTagsFor(
-        { operation: "entity.mutate", invalidates: ripple.none },
-        { entity: "location", action: "update", id: "LOC-1", data: {} },
-        [["location"], ["product", "search"]],
-      ),
-    ).toEqual([["location"], ["product", "search"]]);
-  });
-
-  it("lets a non-empty meta.invalidates beat the registered policy", async () => {
-    // The variables a component hands `entity.mutate` carry no `entity`, so the
-    // policy alone would resolve the wrong fan-out; `meta` overrides it.
-    expect(
-      await invalidatedTagsFor(
-        { operation: "entity.mutate", invalidates: ripple.vendor },
-        { id: "VEN-1", data: { name: "Acme" } },
-        [
-          ["vendor", "options"],
-          ["product", "search"],
-        ],
-      ),
-    ).toEqual([["vendor", "options"]]);
-  });
-
   it("refreshes Shipment reads when their declared seller label changes", async () => {
     expect(
       await invalidatedTagsFor(

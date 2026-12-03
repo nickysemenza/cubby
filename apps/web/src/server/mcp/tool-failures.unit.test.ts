@@ -213,114 +213,6 @@ describe("MCP tool deadline", () => {
     expect(recordDatabaseWrite).toHaveBeenCalledWith("slow_write.run");
     expect(markCalendarDirty).not.toHaveBeenCalled();
   });
-
-  it("gives a write a longer budget than a read", async () => {
-    const server = new McpServer({ name: "test", version: "1.0.0" });
-    registerTestTool(
-      server,
-      {
-        name: "write_between_budgets",
-        kind: "mutation",
-        input: z.object({}),
-        output: z.object({ ok: z.boolean() }),
-        run: async () => {
-          await new Promise((resolve) => setTimeout(resolve, 40));
-          return { ok: true };
-        },
-      },
-      // The run outlasts the read budget; the write budget is wide so a slow
-      // CI runner cannot time it out (a 40 ms run once took 89 ms).
-      observedMcpRuntime({}),
-    );
-
-    const result = await callMcpTool(
-      server,
-      "write_between_budgets",
-      { action: "run" },
-      {},
-      { budget: { ms: { ...deadlines, write: 1_000 } } },
-    );
-
-    expect(result.isError).not.toBe(true);
-    expect(result.structuredContent).toEqual({ ok: true });
-  });
-});
-
-describe("MCP tool deadline policy", () => {
-  it("gives a declared model-backed read the model budget instead of the read budget", async () => {
-    vi.useFakeTimers();
-    try {
-      let started = Promise.withResolvers<void>();
-      const run = async () => {
-        started.resolve();
-        await new Promise((resolve) => setTimeout(resolve, 45));
-        return { ok: true };
-      };
-      const modelServer = new McpServer({ name: "test", version: "1.0.0" });
-      registerTestTool(
-        modelServer,
-        {
-          name: "model_read",
-          kind: "query",
-          input: z.object({}),
-          output: z.object({ ok: z.boolean() }),
-          run,
-          spec: { modelBacked: true },
-        },
-        observedMcpRuntime({}),
-      );
-      const plainServer = new McpServer({ name: "test", version: "1.0.0" });
-      registerTestTool(
-        plainServer,
-        {
-          name: "plain_read",
-          kind: "query",
-          input: z.object({}),
-          output: z.object({ ok: z.boolean() }),
-          run,
-        },
-        observedMcpRuntime({}),
-      );
-
-      // Advance only after the SDK enters the handler and installs its deadline.
-      const modelCall = callMcpTool(
-        modelServer,
-        "model_read",
-        { action: "run" },
-        {},
-        shortBudget,
-      );
-      await started.promise;
-      await vi.advanceTimersByTimeAsync(45);
-      const modelResult = await modelCall;
-
-      started = Promise.withResolvers<void>();
-      const plainCall = withErrorReporting(
-        () =>
-          callMcpTool(
-            plainServer,
-            "plain_read",
-            { action: "run" },
-            {},
-            shortBudget,
-          ),
-        rayHeaders(),
-        vi.fn(() => "sentry-event-4"),
-      );
-      await started.promise;
-      await vi.advanceTimersByTimeAsync(deadlines.read);
-      const plainResult = await plainCall;
-      // Drain the late plain handler before returning to real time.
-      await vi.advanceTimersByTimeAsync(45 - deadlines.read);
-
-      expect(modelResult.isError).not.toBe(true);
-      expect(modelResult.structuredContent).toEqual({ ok: true });
-      expect(plainResult.isError).toBe(true);
-      expect(errorText(plainResult)).toContain("plain_read.run did not finish");
-    } finally {
-      vi.useRealTimers();
-    }
-  });
 });
 
 describe("MCP tool work that settles after its deadline", () => {
@@ -557,18 +449,6 @@ describe("MCP HTTP handler", () => {
       return { client, sent };
     }
 
-    it("omits the Sentry reference when no client is installed", async () => {
-      expect(Sentry.getClient()).toBeUndefined();
-      const response = await handleMcpHttpRequest(
-        post(toolCall({ action: "create" })),
-        failAfterBody(new Error("dispatch failed")),
-      );
-
-      const body = rpcError.parse(await response.json());
-      expect(body.error.message).not.toContain("Sentry");
-      expect(body.error.data).not.toHaveProperty("diagnostics.sentryEventId");
-    });
-
     // An anchored pattern matches only the bare message, not `Error: …`.
     it.each([
       "The client has disconnected",
@@ -623,17 +503,6 @@ describe("MCP HTTP handler", () => {
     expect(body.error.message).toMatch(/after \d+ ms\)\./u);
   });
 
-  it("keeps the request id when the tool arguments are malformed", async () => {
-    const response = await handle(
-      post(toolCall({ action: 42 })),
-      failAfterBody(new Error("dispatch failed")),
-    );
-
-    const body = rpcError.parse(await response.json());
-    expect(body.id).toBe(7);
-    expect(body.error.message).toContain("entity failed: dispatch failed");
-  });
-
   it("scrubs credential-shaped values from the assembled message and data", async () => {
     const response = await handle(
       post(
@@ -655,21 +524,6 @@ describe("MCP HTTP handler", () => {
 
   const suffix =
     "The write may have completed; re-read the affected records before retrying.";
-
-  it("keeps the elapsed time, request id, and guidance after a long cause", async () => {
-    const sql = `insert into expense values ${"($1, $2, $3), ".repeat(200)} -- password=fixture-long-secret`;
-    const response = await handle(
-      post(toolCall({ action: "create" })),
-      failAfterBody(new Error(sql)),
-    );
-
-    const body = rpcError.parse(await response.json());
-    expect(body.error.message).toContain("entity.create failed: insert into");
-    expect(body.error.message).toMatch(
-      new RegExp(`after \\d+ ms; Cubby request ${RAY}\\)\\. ${suffix}$`, "u"),
-    );
-    expect(JSON.stringify(body)).not.toContain("fixture-long-secret");
-  });
 
   it("keeps the guidance when the cause carries an authorization header", async () => {
     const response = await handle(

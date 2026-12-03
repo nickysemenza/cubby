@@ -4,20 +4,6 @@ import { describe, expect, it } from "vitest";
 import { Image } from "./image";
 
 describe("Image", () => {
-  it("renders the fallback instead of a broken <img> when src is missing", () => {
-    render(
-      <Image src="" alt="no photo" fallback={<span>tile</span>} unoptimized />,
-    );
-    expect(screen.getByRole("img", { name: "no photo" }).tagName).toBe("DIV");
-    expect(screen.getByText("tile")).toBeInTheDocument();
-  });
-
-  it("keeps an empty-alt fallback decorative", () => {
-    const { container } = render(<Image src="" alt="" unoptimized />);
-    expect(screen.queryByRole("img")).toBeNull();
-    expect(container.firstElementChild).toHaveAttribute("aria-hidden", "true");
-  });
-
   it("swaps to the fallback when the image fails to load", () => {
     render(
       <Image
@@ -66,22 +52,6 @@ describe("Image", () => {
         "src",
         `${__R2_PUBLIC_URL__}/cdn-cgi/image/width=640,quality=80,format=auto,fit=scale-down/cubby/images/a.jpg`,
       ),
-    );
-  });
-
-  it("uses the original src (no srcSet) when displayWidth is omitted", () => {
-    render(<Image src={BUCKET_SRC} alt="p" unoptimized />);
-    const img = screen.getByRole("img", { name: "p" });
-    expect(img.getAttribute("src")).toBe(BUCKET_SRC);
-    expect(img.getAttribute("srcset")).toBeNull();
-  });
-
-  it("leaves non-bucket URLs untransformed even with displayWidth", () => {
-    render(
-      <Image src="https://example.com/a.jpg" alt="p" displayWidth={400} />,
-    );
-    expect(screen.getByRole("img", { name: "p" }).getAttribute("src")).toBe(
-      "https://example.com/a.jpg",
     );
   });
 

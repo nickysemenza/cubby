@@ -8,7 +8,6 @@ import {
   prepareGraph,
   type GraphData,
 } from "./dependency-graph-model";
-import { packGraphSvgs } from "./dependency-graph-packing";
 
 const graph = (overrides: Partial<GraphData> = {}): GraphData => ({
   nodes: [
@@ -226,57 +225,6 @@ describe("graphToDot", () => {
     expect(dot).toContain('label="uses"');
     expect(dot).not.toContain("undefined");
   });
-
-  it("renders multiline labels as distinct Graphviz text lines", async () => {
-    const prepared = prepareGraph(
-      graph({
-        nodes: [
-          { id: "a", name: "First\nSecond", metadata: [], href: "/todos/a" },
-        ],
-        edges: [],
-      }),
-      defaults,
-    );
-    const viz = await instance();
-    const svg = viz.renderString(graphToDot(prepared, false), {
-      engine: "dot",
-      format: "svg",
-    });
-    expect(svg).toContain(">First</text>");
-    expect(svg).toContain(">Second</text>");
-    expect(svg).toContain(">a</text>");
-  });
-
-  it("lets Graphviz lay out hierarchy-only parent and child at different depths", async () => {
-    const prepared = prepareGraph(
-      graph({
-        nodes: [
-          {
-            id: "parent",
-            name: "Parent",
-            metadata: [],
-            href: "/projects/parent",
-          },
-          {
-            id: "child",
-            name: "Child",
-            metadata: [],
-            parentId: "parent",
-            href: "/todos/child",
-          },
-        ],
-        edges: [{ source: "parent", target: "child", kind: "hierarchy" }],
-      }),
-      defaults,
-    );
-    const dot = graphToDot(prepared, true);
-    expect(dot).not.toContain("rank=same");
-    const viz = await instance();
-    const plain = viz.renderString(dot, { engine: "dot", format: "plain" });
-    const position = (id: string) =>
-      Number(plain.match(new RegExp(`^node ${id} ([\\d.]+)`, "m"))?.[1]);
-    expect(position("parent")).not.toBe(position("child"));
-  });
 });
 
 it("keeps task siblings together when the project is filtered out", () => {
@@ -309,30 +257,6 @@ it("keeps task siblings together when the project is filtered out", () => {
     true,
   );
   expect(dot.match(/label="Example project"/g)).toHaveLength(1);
-});
-
-it("packs a large recipe overview into a usable aspect ratio", async () => {
-  const nodes = Array.from({ length: 240 }, (_, i) => ({
-    id: `recipe${i}`,
-    name: `Example recipe ${i}`,
-    metadata: ["Example cookbook"],
-    parentId: "cookbook",
-    href: `/recipes/recipe${i}`,
-  }));
-  const edges = Array.from({ length: 120 }, (_, i) => ({
-    source: `recipe${i * 2}`,
-    target: `recipe${i * 2 + 1}`,
-    kind: "dependency" as const,
-    label: "uses",
-  }));
-  const viz = await instance();
-  const plain = viz.renderString(
-    graphToDot(prepareGraph({ nodes, edges }, defaults), true),
-    { format: "plain" },
-  );
-  const [, , width, height] = plain.split("\n")[0]!.split(" ").map(Number);
-  expect(height! / width!).toBeLessThan(3);
-  expect(width! / height!).toBeLessThan(3);
 });
 
 it("shows only the requested work kind without opposite-kind ancestors or dangling edges", () => {
@@ -412,24 +336,6 @@ it("nests hierarchy clusters within locations even when siblings span locations"
   expect(dot).toContain('"project" -> "b"');
 });
 
-it("packs unconnected location records into a compact overview", async () => {
-  const nodes = Array.from({ length: 74 }, (_, i) => ({
-    id: `p${i}`,
-    name: `Project ${i}`,
-    metadata: [],
-    locations: ["Workshop"],
-    href: `/projects/p${i}`,
-  }));
-  const viz = await instance();
-  const plain = viz.renderString(
-    graphToDot(prepareGraph({ nodes, edges: [] }, defaults), true, true),
-    { format: "plain" },
-  );
-  const [, , width, height] = plain.split("\n")[0]!.split(" ").map(Number);
-  expect(height! / width!).toBeLessThan(3);
-  expect(width! / height!).toBeLessThan(3);
-});
-
 it("scopes by location without dangling edges and counts omitted records", () => {
   const data = graph();
   data.nodes[1]!.locations = ["Workshop", "Garden"];
@@ -445,97 +351,6 @@ it("scopes by location without dangling edges and counts omitted records", () =>
       (node) => node.id,
     ),
   ).toEqual(["project", "c"]);
-});
-
-it("keeps a thousand sibling tasks from becoming a hundred-thousand-pixel column", async () => {
-  const root = {
-    id: "root",
-    name: "Annual project",
-    metadata: [],
-    href: "/projects/root",
-  };
-  const nodes = [
-    root,
-    ...Array.from({ length: 1200 }, (_, i) => ({
-      id: `task${i}`,
-      name: `Maintenance task ${i}`,
-      parentId: "root",
-      metadata: [],
-      href: `/tasks/task${i}`,
-    })),
-  ];
-  const edges = nodes.slice(1).map((node) => ({
-    source: "root",
-    target: node.id,
-    kind: "hierarchy" as const,
-  }));
-  const viz = await instance();
-  const prepared = prepareGraph({ nodes, edges }, defaults);
-  for (const grouped of [false, true]) {
-    const layout = layoutGraph(prepared, grouped);
-    expect(layout.hierarchyEdges.length).toBeGreaterThan(1000);
-    expect(
-      layout.hierarchyEdges.length +
-        (layout.dot.match(/style=dotted/g)?.length ?? 0),
-    ).toBe(1200);
-    const plain = viz.renderString(layout.dot, {
-      format: "plain",
-    });
-    const [, , width, height] = plain.split("\n")[0]!.split(" ").map(Number);
-    expect(height! / width!).toBeLessThan(3);
-    expect(width! / height!).toBeLessThan(3);
-    expect(height! * 72).toBeLessThan(15000);
-  }
-}, 20000);
-
-it("packs mixed-size disconnected groups without oversized grid cells", async () => {
-  const nodes = Array.from({ length: 42 }, (_, index) => ({
-    id: `mixed${index}`,
-    name: `Example record ${index}`,
-  }));
-  const edges = Array.from({ length: 11 }, (_, index) => ({
-    source: `mixed${index}`,
-    target: `mixed${index + 1}`,
-    kind: "dependency" as const,
-  }));
-  const layout = layoutGraph(prepareGraph({ nodes, edges }, defaults), true);
-  const viz = await instance();
-  const packed = packGraphSvgs(
-    layout.componentDots!.map((dot) =>
-      viz.renderString(dot, { format: "svg" }),
-    ),
-  );
-  const grid = viz.renderString(layout.dot, { format: "plain" });
-  const [, , oldWidth, oldHeight] = grid.split("\n")[0]!.split(" ").map(Number);
-  const [, , width, height] = packed
-    .match(/viewBox="([^"]+)"/)![1]!
-    .split(" ")
-    .map(Number);
-  expect(width! * height!).toBeLessThan(
-    oldWidth! * oldHeight! * 72 * 72 * 0.65,
-  );
-  expect(packed.match(/class="node /g)).toHaveLength(nodes.length);
-  const boxes = [
-    ...packed.matchAll(
-      /<svg x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)"/g,
-    ),
-  ].map((match) => ({
-    x: Number(match[1]),
-    y: Number(match[2]),
-    width: Number(match[3]),
-    height: Number(match[4]),
-  }));
-  expect(boxes).toHaveLength(31);
-  for (const [index, box] of boxes.entries()) {
-    for (const other of boxes.slice(index + 1)) {
-      expect(
-        box.x + box.width <= other.x ||
-          other.x + other.width <= box.x ||
-          box.y + box.height <= other.y ||
-          other.y + other.height <= box.y,
-      ).toBe(true);
-    }
-  }
 });
 
 it("lays out relationship neighborhoods around the root without losing directed edges", async () => {

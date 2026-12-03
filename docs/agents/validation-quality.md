@@ -105,9 +105,8 @@ generated sources. The same generation emits the direct native contract and
 plain Swift models; host codec tests validate their wire behavior. The UniFFI
 shim is built by `apps/apple/scripts/build-rust.sh`.
 
-When changing compiled entity declaration shapes, run the affected compiler
-contracts in `apps/web/tooling/entity-generator.unit.test.ts` as well as the
-consumer regression. Successful generation does not check existing exact-shape
-expectations.
+When changing compiled entity declaration shapes, `pnpm generate` rejects an
+invalid declaration; run the consumer regression that reads the generated
+output.
 
 Browser and component-test traps live in [test tiers](validation-tests.md).

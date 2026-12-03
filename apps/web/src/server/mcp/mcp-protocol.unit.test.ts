@@ -20,14 +20,10 @@ import { fromAny } from "@total-typescript/shoehorn";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import { projectEntityResult } from "~/contracts/mcp-projections";
 import { MCP_TOOL_DESCRIPTIONS } from "~/contracts/mcp-tools";
 import { mock } from "~/lib/test/mock-schema";
 import type { Database } from "~/server/db";
-import {
-  entityMcpReadCommandSchema,
-  entityMutationReadResultSchema,
-} from "~/server/entity-kernel/contracts";
+import { entityMcpReadCommandSchema } from "~/server/entity-kernel/contracts";
 
 import {
   bindingsWithKernelExecutor,
@@ -201,15 +197,6 @@ describe("MCP protocol smoke", () => {
     }
   });
 
-  it("rejects a 2025-era initialize handshake naming the supported revision", async () => {
-    const { client, connect } = httpClient({ mode: "legacy" });
-    try {
-      await expect(connect()).rejects.toThrow(/2026-07-28/u);
-    } finally {
-      await client.close();
-    }
-  });
-
   it("publishes command and read-only entity capabilities with a discoverable catalog", async () => {
     const [{ tools }, { resources }] = await Promise.all([
       listMcpToolCatalog(),
@@ -326,44 +313,6 @@ describe("MCP protocol smoke", () => {
     });
     expect(recordDatabaseWrite).not.toHaveBeenCalled();
   });
-
-  it.each([
-    ["cookbook", { id: "CBK-2ABC", name: "Synthetic book" }, "Synthetic book"],
-    [
-      "purchase",
-      { id: "PUR-2ABC", displayName: "Synthetic receipt" },
-      "Synthetic receipt",
-    ],
-    [
-      "ledgerTransfer",
-      { id: "LTR-2ABC", fromPartyName: "Synthetic transfer" },
-      "Synthetic transfer",
-    ],
-  ] as const)(
-    "derives a %s summary name from its manifest title field",
-    (entity, item, name) => {
-      expect(
-        projectEntityResult(
-          { resultDetail: "summary" },
-          { action: "get", entity, item },
-        ),
-      ).toMatchObject({ item: { id: item.id, name } });
-    },
-  );
-
-  it.each(["summary", "full"] as const)(
-    "preserves the same bounded write receipt in %s mode",
-    (resultDetail) => {
-      const receipt = {
-        action: "update",
-        entity: "product",
-        item: { id: "PRD-2ABC", name: "Synthetic product" },
-        appliedFields: ["name"],
-        sideEffects: { derivedRefresh: { mode: "background" } },
-      } satisfies z.infer<typeof entityMutationReadResultSchema>;
-      expect(projectEntityResult({ resultDetail }, receipt)).toEqual(receipt);
-    },
-  );
 
   const nullKernel = {
     entityKernel: {

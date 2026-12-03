@@ -1252,21 +1252,6 @@ export function entityHeroWhen<TRecord extends object>(
   };
 }
 
-/** The field keys of one declared `fields` detail section. */
-export const entitySectionFields = (
-  queryClient: QueryClient,
-  entity: Entity,
-  sectionId: string,
-): readonly string[] => {
-  const section = entityMetadata(
-    queryClient,
-    entity,
-  ).summary.detail.sections.find((candidate) => candidate.id === sectionId);
-  if (section === undefined || section.kind !== "fields")
-    throw new Error(`${entity} declares no fields section ${sectionId}`);
-  return section.fields;
-};
-
 export type DetailFieldRenderer<TRecord extends object> = (
   record: TRecord,
   queryClient: QueryClient,

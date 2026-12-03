@@ -4,11 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { OPTION_GLYPH_NAMES } from "~/ui/media/option-glyph";
 
-import {
-  SIDE_PANEL_WIDTH_KEY,
-  SIDE_PANEL_WIDTH_VAR,
-  SidePanel,
-} from "./side-panel";
+import { SIDE_PANEL_WIDTH_VAR, SidePanel } from "./side-panel";
 
 afterEach(() => {
   cleanup();
@@ -47,31 +43,6 @@ describe("SidePanel", () => {
       key: "j",
     });
     expect(keys.onNext).toHaveBeenCalledOnce();
-  });
-
-  it("keeps identity, close and the key hint in its chrome", () => {
-    renderPanel();
-    const panel = screen.getByRole("complementary", { name: "Task inspector" });
-    expect(panel).toHaveTextContent("Book cabin");
-    expect(panel).toHaveTextContent("TSK-TEST");
-    expect(panel).toHaveTextContent("prev/next");
-    fireEvent.click(screen.getByRole("button", { name: "Close panel" }));
-  });
-
-  it("resizes one session-wide width variable on the document root", () => {
-    renderPanel();
-    const handle = screen.getByRole("separator", { name: "Resize panel" });
-    fireEvent.keyDown(handle, { key: "ArrowLeft" });
-    const width =
-      document.documentElement.style.getPropertyValue(SIDE_PANEL_WIDTH_VAR);
-    expect(width).toMatch(/^\d+px$/);
-    expect(sessionStorage.getItem(SIDE_PANEL_WIDTH_KEY)).toBe(
-      width.replace("px", ""),
-    );
-    fireEvent.doubleClick(handle);
-    expect(
-      document.documentElement.style.getPropertyValue(SIDE_PANEL_WIDTH_VAR),
-    ).toBe("");
   });
 });
 

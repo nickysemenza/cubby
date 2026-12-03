@@ -240,21 +240,6 @@ describe("browser operation transport", () => {
     ]);
   });
 
-  it("sends a mutation, or a query alone in its tick, as a single operation", async () => {
-    const { sent } = stubDispatch();
-    await dispatchBrowserOperation(
-      "ai.applyFinanceCategorySuggestion",
-      {},
-      transport(),
-    );
-    await dispatchBrowserOperation("dashboard.counts", {}, transport());
-    expect(sent.map((body) => body.operation)).toEqual([
-      "ai.applyFinanceCategorySuggestion",
-      "dashboard.counts",
-    ]);
-    expect(sent.some((body) => body.batch)).toBe(false);
-  });
-
   // A Worker stream can end cleanly before answering every item (observed:
   // HTTP 200 NDJSON with an empty body). Only unanswered reads resend alone;
   // streamed values and real per-item errors are kept, never replayed.

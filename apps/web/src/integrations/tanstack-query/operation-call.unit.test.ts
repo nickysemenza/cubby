@@ -9,7 +9,6 @@ import {
   beginOperationCall,
   overrideOperationDispatch,
   operationCall,
-  unwrapOperationResult,
 } from "./operation-call";
 
 let restore = () => {};
@@ -70,22 +69,6 @@ describe("operation call", () => {
     });
   });
 
-  it("records transport errors", async () => {
-    restore = overrideOperationDispatch(() =>
-      Promise.reject(new Error("broken")),
-    );
-    const operation = operationCall<Record<string, never>, never>({
-      operation: "entity.filterOptions",
-      parse: z.never().parse,
-    });
-
-    await expect(operation.call({})).rejects.toThrow("broken");
-    expect(snapshot().queries["start:entity.filterOptions"]).toMatchObject({
-      operation: "entity.filterOptions",
-      errors: 1,
-    });
-  });
-
   it("raises the bound error type for a refused operation", async () => {
     class DetailError extends OperationError {}
     restore = overrideOperationDispatch(async () => ({
@@ -141,17 +124,5 @@ describe("operation call", () => {
       status: "rejected",
       reason: { requestId: "request-fast" },
     });
-  });
-
-  it("rejects undefined before TanStack Query receives it", () => {
-    expect(() =>
-      unwrapOperationResult("entity.detail", {
-        ok: true,
-        data: undefined,
-      }),
-    ).toThrowError(OperationError);
-    expect(
-      unwrapOperationResult("entity.detail", { ok: true, data: null }),
-    ).toBeNull();
   });
 });

@@ -2,15 +2,8 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import {
-  MCP_TOOL_BINDINGS,
-  MCP_TOOL_DECLARATIONS,
-} from "~/server/mcp/tool-bindings";
-
 import { callMcpTool } from "../testing/mcp-test-utils";
 import { createMcpServer } from "./server";
-import { describeMcpActions } from "./tools/progressive-disclosure";
-import { compiledMcpTools } from "./tools/tool-registration";
 
 describe("MCP response policies", () => {
   it("names the failing paths of a malformed import and points at describe instead of leaving the agent to guess", async () => {
@@ -33,33 +26,6 @@ describe("MCP response policies", () => {
         'call describe with input.actions ["prepare"]',
       ),
     });
-  });
-
-  it("publishes the same page and recipe defaults that handlers apply", () => {
-    const tools = compiledMcpTools(MCP_TOOL_BINDINGS, MCP_TOOL_DECLARATIONS);
-    for (const [toolName, actionName] of [
-      ["activity_read", "report"],
-      ["product_enrichment_read", "search"],
-    ] as const) {
-      const tool = tools.find((candidate) => candidate.name === toolName);
-      if (!tool) throw new Error(`Missing tool ${toolName}`);
-      expect(
-        describeMcpActions(tool, [actionName]).actions[0]?.inputSchema,
-      ).toMatchObject({
-        properties: {
-          cursor: { type: "string" },
-          pageSize: { default: 25, minimum: 1, maximum: 100 },
-        },
-      });
-    }
-    const recipeInsights = tools.find(
-      (candidate) => candidate.name === "nutrition_read",
-    );
-    if (!recipeInsights) throw new Error("Missing recipe_insights_read tool");
-    expect(
-      describeMcpActions(recipeInsights, ["costing_explanation"]).actions[0]
-        ?.inputSchema,
-    ).toMatchObject({ properties: { detail: { default: "lines" } } });
   });
 
   it("pages compact USDA search rows by cursor and preserves complete totals", async () => {

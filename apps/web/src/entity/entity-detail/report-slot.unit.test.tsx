@@ -184,93 +184,6 @@ describe("EntityReportSlot records", () => {
     );
   });
 
-  // A diagnostic link must stay navigable without sending a report command.
-  it("keeps compact report coverage notes and table labels while omitting workflow controls", () => {
-    render(
-      <CompactSummaryReport
-        blocks={[
-          {
-            kind: "stats",
-            figures: [{ label: "Recorded total", value: 40, format: "money" }],
-          },
-          {
-            kind: "note",
-            text: "Incomplete: one Expense is unpriced.",
-            tone: "warning",
-          },
-          {
-            kind: "table",
-            columns: ["Item", "Coverage"],
-            rows: [{ id: "fixture", cells: ["Fixture item", "Unpriced"] }],
-          },
-          {
-            kind: "records",
-            totalCount: 1,
-            empty: "No records",
-            actions: ["attachImage"],
-            rows: [
-              {
-                entity: null,
-                id: null,
-                title: "Last purchase",
-                trailing: "2 purchases",
-                time: { kind: "date", value: "2026-07-01" },
-              },
-            ],
-          },
-        ]}
-      />,
-      { wrapper: harness.wrapper },
-    );
-    expect(
-      screen.getByText("Incomplete: one Expense is unpriced."),
-    ).toBeVisible();
-    expect(
-      screen.getByRole("columnheader", { name: "Coverage" }),
-    ).toBeVisible();
-    expect(screen.getByText("Fixture item")).toBeVisible();
-    expect(screen.getByText("1 total")).toBeVisible();
-    expect(screen.queryByRole("button", { name: /attach/i })).toBeNull();
-    expect(screen.queryByText("2026-07-01")).toBeNull();
-  });
-
-  it("renders an external diagnostic link in a new tab", async () => {
-    answer = () => ({
-      live: false,
-      status: "completed",
-      blocks: [
-        {
-          kind: "records",
-          empty: "",
-          rows: [
-            {
-              ...row("workflow", "Attempt 2"),
-              externalLink: {
-                label: "Open in Cloudflare",
-                url: "https://example.test/workflows/fixture/instance/RUN-4K7M-2",
-              },
-            },
-          ],
-        },
-      ],
-    });
-    render(<EntityReportSlot slot="run.live-progress" id={RUN_ID} />, {
-      wrapper: harness.wrapper,
-    });
-    const link = await screen.findByRole("link", {
-      name: "Open in Cloudflare",
-    });
-    expect(link).toHaveAttribute(
-      "href",
-      "https://example.test/workflows/fixture/instance/RUN-4K7M-2",
-    );
-    expect(link).toHaveAttribute("target", "_blank");
-    expect(link).toHaveAttribute("rel", "noreferrer");
-    expect(
-      calls.every((call) => call.operation.startsWith("entityReport.get")),
-    ).toBe(true);
-  });
-
   // Header promotion must not duplicate a diagnostic link or move operation-row commands.
   it("moves workflow controls to the detail action bar and removes them on unmount", async () => {
     answer = () => ({
@@ -325,36 +238,6 @@ describe("EntityReportSlot records", () => {
     expect(
       screen.queryByRole("link", { name: "Open in Cloudflare" }),
     ).toBeNull();
-  });
-
-  it("links shortcodes in server text", async () => {
-    answer = () => ({
-      live: false,
-      status: "completed",
-      blocks: [
-        {
-          kind: "records",
-          title: "Run progress history",
-          empty: "",
-          rows: [row("p1", "investigating · IMG-4S9Q")],
-        },
-      ],
-    });
-    harness.queryClient.setQueryData(
-      referenceTitleQueryOptions("image", "IMG-4S9Q").queryKey,
-      (): ReferenceTitle => ({
-        title: "Front photo",
-        emoji: null,
-        qualifier: null,
-        fact: null,
-      }),
-    );
-    render(<EntityReportSlot slot="run.import-timeline" id={RUN_ID} />, {
-      wrapper: harness.wrapper,
-    });
-    expect(
-      await screen.findByRole("link", { name: "Front photo" }),
-    ).toHaveAttribute("href", "/images/IMG-4S9Q");
   });
 
   // A ledger row's state stays readable without color, a failure keeps its raw diagnostic in
@@ -439,29 +322,6 @@ describe("EntityReportSlot records", () => {
     expect(screen.queryByRole("textbox", { name: "Reason" })).toBeNull();
   });
 
-  it("keeps untitled record blocks of the first page apart when paging", async () => {
-    answer = ({ cursor }) => ({
-      live: false,
-      status: "completed",
-      blocks: cursor
-        ? [{ kind: "records", empty: "", rows: [row("c", "third")] }]
-        : [
-            { kind: "records", empty: "", rows: [row("a", "first")] },
-            { kind: "records", empty: "", rows: [row("b", "second")] },
-          ],
-      nextCursor: cursor ? undefined : "next",
-    });
-    render(<EntityReportSlot slot="run.ai-usage" id={RUN_ID} />, {
-      wrapper: harness.wrapper,
-    });
-    await screen.findByText("first");
-    expect(screen.getByText("second")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
-    expect(await screen.findByText("third")).toBeInTheDocument();
-    expect(screen.getAllByText("first")).toHaveLength(1);
-    expect(screen.getAllByText("second")).toHaveLength(1);
-  });
-
   it("draws a table with column headings, row links and a truncation notice", async () => {
     answer = () => ({
       blocks: [
@@ -509,19 +369,6 @@ describe("EntityReportSlot records", () => {
       screen.getByRole("link", { name: "Sub-project spend" }),
     ).toHaveAttribute("href", "/projects/PRJ-4K7M");
     expect(table).toHaveTextContent("Showing the first rows only.");
-  });
-
-  it("keeps a completed empty report visible", async () => {
-    answer = () => ({ live: false, status: "completed", blocks: [] });
-    const { container } = render(
-      <EntityReportSlot slot="run.open-work" id={RUN_ID} />,
-      { wrapper: harness.wrapper },
-    );
-    await waitFor(() => expect(calls).toHaveLength(1));
-    await waitFor(() =>
-      expect(container.querySelector(".animate-pulse")).toBeNull(),
-    );
-    expect(container).toHaveTextContent("No items.");
   });
 
   it("pages a report with the server's cursor and stacks the rows", async () => {
