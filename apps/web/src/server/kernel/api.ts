@@ -201,7 +201,7 @@ export async function listWorkCauseKeys(
     UNION
     SELECT d."scopeKind", ${kernelGapKind.enum.decision}::text
     FROM "ScopeDirty" d JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
-    WHERE d.attempts >= ${MAX_SCOPE_ATTEMPTS} AND s."errorClass" = 'isolated'
+    WHERE d.attempts > ${MAX_SCOPE_ATTEMPTS} AND s."errorClass" = 'isolated'
       AND s."mergedIntoKey" IS NULL AND (NOT starts_with(d."scopeKey", 'work:')
         OR (d."scopeKind" = 'bankEvent' AND starts_with(d."scopeKey", 'work:payment-notice:') AND EXISTS (
           SELECT 1 FROM "Email" e WHERE d."scopeKey" = 'work:payment-notice:' || e.id::text

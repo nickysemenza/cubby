@@ -117,7 +117,8 @@ export function machineryStageSql(
     SELECT CASE
       WHEN EXISTS (SELECT 1 FROM "RecordKey" rk WHERE rk.entity = ${capability.entity}
         AND rk."entityId" = ${id} AND rk."rejectedAt" IS NOT NULL) THEN ${STAGE.ended}
-      WHEN EXISTS (SELECT 1 FROM joined WHERE stage = ${STAGE.stuck} OR attempts >= ${MAX_SCOPE_ATTEMPTS}) THEN ${STAGE.stuck}
+      WHEN EXISTS (SELECT 1 FROM joined WHERE attempts > ${MAX_SCOPE_ATTEMPTS}
+        OR (stage = ${STAGE.stuck} AND attempts IS DISTINCT FROM ${MAX_SCOPE_ATTEMPTS})) THEN ${STAGE.stuck}
       WHEN EXISTS (SELECT 1 FROM joined WHERE live) THEN ${STAGE.working}
       ELSE coalesce(
         (SELECT stage FROM joined WHERE stage IN (${STAGE.needsYou}, ${STAGE.waiting}) ORDER BY ${SCOPE_ORDER} LIMIT 1),
@@ -231,7 +232,8 @@ export async function loadMachineryRows(
           WHERE cost_scope.id = joined.id)), 0)::float8 AS "costMicros",
       CASE
         WHEN bool_or(rejected) THEN ${STAGE.ended}
-        WHEN bool_or(stage = ${STAGE.stuck} OR attempts >= ${MAX_SCOPE_ATTEMPTS}) THEN ${STAGE.stuck}
+        WHEN bool_or(attempts > ${MAX_SCOPE_ATTEMPTS}
+          OR (stage = ${STAGE.stuck} AND attempts IS DISTINCT FROM ${MAX_SCOPE_ATTEMPTS})) THEN ${STAGE.stuck}
         WHEN bool_or(live) THEN ${STAGE.working}
         ELSE coalesce(
           (array_agg(stage ORDER BY ${SCOPE_ORDER}) FILTER (WHERE stage IN (${STAGE.needsYou}, ${STAGE.waiting})))[1],

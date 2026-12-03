@@ -28,6 +28,10 @@ Database connection loss, including an unusable client after a drop, backs off
 without spending a failure attempt. Shared connection, capacity and control
 failures retain their batch; target or unclassified faults may split a batch
 to isolate the affected record.
+Exhausted scopes keep their inputs and get one automatic retry per hour
+through the normal work wake. Work health counts them as stuck after a
+failed revival, and Background Work shows the next retry. Redirtying a scope
+does not restart an exhausted attempt ladder.
 A sent Ask whose producer call failed is `unknown` unless the call proves it sent
 nothing: an admission hook refused it before the request, or the provider
 answered with a classified funding or configuration stop. That Ask returns to
@@ -295,7 +299,7 @@ counts refusals by class and lane and shows measured wait and elapsed time.
 `machinery.backgroundWork` supplies the Background Work page and the read-only
 MCP action with counts of active, eligible and waiting work, and keyset pages within one group. A group page that times out identifies the group and omits its count.
 The overview groups the full visible backlog by work, state and reason, with
-counts and example targets. Work health lists exhausted scopes with their kind and failure class. Provider backoff, dependencies
+counts and example targets. Work health lists scopes whose revival failed with their kind and failure class. Provider backoff, dependencies
 and the end of quiet hours have distinct explanations. Ownership filters apply
 before counting, selecting examples and paging. A member can run a specific
 deferred item now when the server confirms authority and eligibility.

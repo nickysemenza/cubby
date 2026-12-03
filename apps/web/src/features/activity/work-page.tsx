@@ -204,7 +204,7 @@ function retryTargetText(failure: Failure) {
   return target.type === "ask" ? target.id : `${target.kind} ${target.key}`;
 }
 
-/** One stuck item: its record, when it stopped, and its own retry. */
+/** One stuck item: its record, failure time, and any offered retry. */
 function StuckItem({
   failure,
   onRetried,
@@ -247,7 +247,7 @@ function StuckItem({
           </output>
         ) : failure.unknown ? (
           <span className="text-xs text-muted-foreground">Outcome unknown</span>
-        ) : (
+        ) : failure.target.type === "scope" ? null : (
           <Button
             size="xs"
             variant="outline"
@@ -385,7 +385,7 @@ function StuckLine({
             <p className="text-xs text-muted-foreground">
               {line.failures.length
                 ? `Showing the ${formatCount(line.failures.length)} oldest of ${formatCount(line.stuck)}.`
-                : "None of these are among the 100 oldest stuck items, so none are listed. Retry them from a record's machinery."}
+                : "None of these are among the 100 oldest stuck items, so none are listed."}
             </p>
           ) : null}
           {[...byError].map(([error, failures]) => (

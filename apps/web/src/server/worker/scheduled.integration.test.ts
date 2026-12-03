@@ -8,6 +8,7 @@ import { expect, it, vi } from "vitest";
 import { quietHoursEnd } from "~/lib/household-date";
 import { setCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   readAutomaticAiStop,
   stopAutomaticAi,
@@ -24,9 +25,10 @@ import { systemPrincipal } from "~/server/http/authenticate";
 import {
   createKernel,
   defineModule,
+  defineReconciler,
   runProductionKernel,
 } from "~/server/kernel/api";
-import { claimPass } from "~/server/kernel/claim";
+import { claimPass, claimScopes, nextWakeSql } from "~/server/kernel/claim";
 import { productionKernel } from "~/server/kernel/kernel";
 import { runOnePass } from "~/server/kernel/pass";
 import { readPasses, seedPass } from "~/server/kernel/pass.fixtures";
@@ -353,6 +355,88 @@ it("resumes an exhausted snapshot at its next eligible time", async () => {
   `);
   expect(await claimPass(ctx.db, [pass])).toBeNull();
   await assertWait(6);
+});
+
+it("wakes an exhausted scope, keeps its cooldown on redirty and fences a lapsed revival", async () => {
+  const scope = { kind: "fields", key: "synthetic:hourly-scope" };
+  let failing = true;
+  const kernel = createKernel([
+    defineModule({
+      name: "synthetic.scope-retry",
+      reconcilers: [
+        defineReconciler({
+          scope: scope.kind,
+          lane: "catalog",
+          version: 1,
+          reads: [],
+          writes: [],
+          load: async (_reads, keys) => new Map(keys.map((key) => [key, key])),
+          reconcile: (_key, c) => {
+            if (failing) throw new Error("Synthetic reconciliation failure");
+            return c.done();
+          },
+        }),
+      ],
+    }),
+  ]);
+  const q = repositoryQueries(ctx.db);
+  await q.execute(sql`INSERT INTO "ScopeDirty"
+    ("scopeKind", "scopeKey", lane, reason, attempts, "admittedAt")
+    VALUES (${scope.kind}, ${scope.key}, ${"catalog"}, 'synthetic', 4, now())`);
+  const run = () => kernel.run(ctx.db, { budgetMs: 1_000 });
+  const next = await nextWakeSql(kernel.registry);
+  const makeDue = () =>
+    q.execute(
+      sql`UPDATE "ScopeDirty" SET "availableAt" = now() WHERE "scopeKey" = ${scope.key}`,
+    );
+  const claim = () => claimScopes(q, kernel.registry, "catalog", 1);
+  const state = async () =>
+    (
+      await q.execute<{ attempts: number; hourly: boolean; hasWake: boolean }>(
+        sql`SELECT attempts, "availableAt" > now() + interval '59 minutes' AS hourly,
+        ${next} = "availableAt" AS "hasWake" FROM "ScopeDirty" WHERE "scopeKey" = ${scope.key}`,
+      )
+    ).rows;
+
+  await run();
+  await kernel.reconcileNow(ctx.db, [scope], { waitMs: 0 });
+  expect(await state()).toEqual([{ attempts: 5, hourly: true, hasWake: true }]);
+  expect(await claim()).toEqual([]);
+  expect((await readKernelHealth(ctx.db, new Date())).stuckCount).toBe(0);
+  expect(
+    (await readBackgroundWork(ctx.db, ctx.actor, { summary: true })).groups,
+  ).toContainEqual(
+    expect.objectContaining({
+      label: "Record reconciliation",
+      reason: "Waiting for its next automatic retry",
+      nextEligibleAt: expect.any(String),
+    }),
+  );
+
+  await makeDue();
+  expect((await Promise.all([claim(), claim()])).flat()).toHaveLength(1);
+  await q.execute(
+    sql`UPDATE "ScopeDirty" SET "claimDeadline" = now() WHERE "scopeKey" = ${scope.key}`,
+  );
+  expect(await claim()).toEqual([]);
+  expect(await state()).toEqual([{ attempts: 6, hourly: true, hasWake: true }]);
+  expect((await readKernelHealth(ctx.db, new Date())).stuckGroups).toEqual([
+    {
+      type: "scope",
+      kind: scope.kind,
+      reason: "attempt_limit_retrying",
+      count: 1,
+    },
+  ]);
+
+  await makeDue();
+  await run();
+  expect(await state()).toEqual([{ attempts: 6, hourly: true, hasWake: true }]);
+  await makeDue();
+  failing = false;
+  await run();
+  expect(await state()).toEqual([]);
+  expect((await readKernelHealth(ctx.db, new Date())).stuckCount).toBe(0);
 });
 
 it("runs member-promoted routine Passes during quiet hours", async () => {

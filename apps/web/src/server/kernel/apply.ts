@@ -62,6 +62,7 @@ import {
   MAX_SCOPE_ATTEMPTS,
   rawError,
   renewScopeClaims,
+  scopeRetryAt,
   settleFailure,
   settleTransientScopes,
   type ClaimedScope,
@@ -1016,8 +1017,8 @@ async function releaseClaims(
         ON d."scopeKind" = wanted.kind AND d."scopeKey" = wanted.key AND d."claimToken" = wanted.token::uuid
       ORDER BY d."scopeKind", d."scopeKey" FOR UPDATE OF d
     )
-    UPDATE "ScopeDirty" d SET "claimToken" = NULL, "claimDeadline" = NULL, conflicts = ${CONFLICT_COUNT[count]}
-      ${delayMs > 0 ? sql`, "availableAt" = greatest(d."availableAt", now() + make_interval(secs => ${delayMs / 1000}))` : sql``}
+    UPDATE "ScopeDirty" d SET "claimToken" = NULL, "claimDeadline" = NULL, conflicts = ${CONFLICT_COUNT[count]},
+      "availableAt" = greatest(d."availableAt", ${scopeRetryAt(sql`d.attempts`, delayMs > 0 ? sql`now() + make_interval(secs => ${delayMs / 1000})` : sql`d."availableAt"`)})
     FROM held WHERE d."scopeKind" = held."scopeKind" AND d."scopeKey" = held."scopeKey"`);
 }
 
@@ -2043,9 +2044,9 @@ async function recordScopeFailure(
     error,
   );
   if (failure.kind === "interrupted") return;
-  const exhausted =
+  const revivalFailed =
     (failure.kind === "failed" || failure.kind === "isolated") &&
-    claimed.attempts + 1 >= MAX_SCOPE_ATTEMPTS;
+    claimed.attempts >= MAX_SCOPE_ATTEMPTS;
   await q
     .insert(scopeState)
     .values({
@@ -2053,7 +2054,7 @@ async function recordScopeFailure(
       scopeKey: claimed.key,
       version: reconciler.version,
       rules: reconciler.rules,
-      stage: exhausted ? "stuck" : "waiting",
+      stage: revivalFailed ? "stuck" : "waiting",
       errorClass: failure.kind,
       error: rawError(error),
     })
@@ -2062,7 +2063,7 @@ async function recordScopeFailure(
       set: {
         errorClass: failure.kind,
         error: rawError(error),
-        ...(exhausted && { stage: "stuck" as const }),
+        ...(revivalFailed && { stage: "stuck" as const }),
       },
     });
 }
