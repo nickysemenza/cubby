@@ -220,24 +220,15 @@ and retain their behavior checks; passing the helper's own tests proves only tha
   original causes after bounded retries. UPC partial failures preserve successful
   lookups while carrying the failed provider diagnostic through the batch error.
 - Effect: `server/lib/effect-runtime.ts` owns finite waves, lease heartbeats
-  and AI spans. `runEffect` runs a program to a promise that rejects with the
-  failure's own `thrown` value; `call` brings promise code in; `traced` and
-  `Effect.withSpan` open Cloudflare spans, and work started inside one nests
-  under it. Every lease heartbeat is `leased`, never a hand-rolled
-  `setInterval`: renewals never overlap, a tick that lands during a renewal
-  runs once it settles, one failed renewal never stops its siblings, and
-  leaving awaits the one in flight. The work is never interrupted; a claim's
-  owner aborts its own signal with `ClaimLapsedError` once a renewal finds the
-  claim lost. `Wave` closes a finite set of participants and places one call
-  per chunk; a chunk whose call throws or rejects fails alone. Do not add
-  another batcher, heartbeat or settle-every-waiter loop. `gateway-forward.ts`
-  runs its deadlines on Effect, and the Run detail's agent stream
-  (`features/run/agent-observation.ts`) reconnects on an Effect retry over
-  `reconnectDelay`. First-request rule: Effect stays out of the entry chunk
-  and every route's first-request closure. Only lazily loaded modules import
-  `effect` or the runtime; a module the Worker entry, server entry or router
-  reaches statically keeps plain helpers. `check-server-closure` reports both
-  closures after a production build.
+  and AI spans. `runEffect` rejects with the failure's own `thrown` value;
+  `call` wraps promise code; `traced` and `Effect.withSpan` open Cloudflare
+  spans. Every lease heartbeat is `leased`, never a hand-rolled `setInterval`:
+  renewals never overlap, a failed renewal never stops its siblings, leaving
+  awaits the one in flight, and the work is never interrupted. A claim's owner
+  aborts its own signal with `ClaimLapsedError`. `Wave` closes a finite set of
+  participants and places one call per chunk; a failing chunk fails alone. Add
+  no other batcher or heartbeat. Effect stays out of every first-request
+  closure (`check-server-closure`).
 - Bounded concurrency (server and browser): `mapConcurrently` is fail-fast (no
   item starts after a failure; started items settle before it is thrown) and
   `settleConcurrently` runs every item into positional `@cubby/schemas/batch`
