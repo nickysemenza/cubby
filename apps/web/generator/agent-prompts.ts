@@ -25,19 +25,17 @@ export async function renderAgentPromptArtifact(
     ),
   );
   const prompts = Object.fromEntries(entries);
-  const discounts = /\n## Discounts and tender\n([\s\S]*?)\n## /u
-    .exec(prompts.extraction)?.[1]
-    .trim();
+  const discounts = prompts.extraction
+    ?.match(/\n## Discounts and tender\n([\s\S]*?)\n## /u)?.[1]
+    ?.trim();
+  const receipt = prompts.receiptExtraction;
   const discountLink =
     "Follow [discounts and tender](extraction.md#discounts-and-tender).";
-  if (!discounts || !prompts.receiptExtraction.includes(discountLink))
+  if (!discounts || !receipt?.includes(discountLink))
     throw new Error(
       "Receipt extraction needs the shared discounts and tender rules",
     );
-  prompts.receiptExtraction = prompts.receiptExtraction.replace(
-    discountLink,
-    discounts,
-  );
+  prompts.receiptExtraction = receipt.replace(discountLink, discounts);
   return {
     relativePath:
       "apps/web/src/server/ai/policy/prompts/purchase-import-prompt-text.gen.ts",
