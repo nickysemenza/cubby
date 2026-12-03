@@ -42,6 +42,7 @@ import { SidePanel } from "~/ui/overlays/side-panel";
 import { Button } from "~/ui/primitives/button";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "~/ui/primitives/tabs";
+import { Facts } from "~/ui/records/facts";
 import { Badge } from "~/ui/reui/badge";
 import { Description } from "~/ui/text/description";
 import { StatusText } from "~/ui/text/status-text";
@@ -85,14 +86,11 @@ function CoverageDetails({
 }) {
   return (
     <Disclosure summary={label} defaultOpen={open} className="text-xs">
-      <dl className="space-y-1 pt-2 text-xs">
-        {facts.map(([name, value]) => (
-          <div key={name} className="flex flex-wrap gap-x-2">
-            <dt className="font-medium">{name}</dt>
-            <dd className="min-w-0 break-words">{value}</dd>
-          </div>
-        ))}
-      </dl>
+      <Facts
+        layout="list"
+        className="pt-2"
+        facts={facts.map(([name, value]) => ({ label: name, value }))}
+      />
     </Disclosure>
   );
 }

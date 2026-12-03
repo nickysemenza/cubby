@@ -26,11 +26,7 @@ import type { ReactNode } from "react";
 import { formatInstant } from "~/lib/date-format";
 import { Button } from "~/ui/primitives/button";
 import { Facts } from "~/ui/records/facts";
-import {
-  CodeBlock,
-  CodeBlockContent,
-  CodeBlockHeader,
-} from "~/ui/text/code-block";
+import { PayloadBlock } from "~/ui/text/code-block";
 import { DateDisplay } from "~/ui/values/date-display";
 
 import { SourceStack } from "./source-stack";
@@ -47,15 +43,6 @@ const SOURCE_STATUS = {
 
 /** An unknown paid call requires a member decision before another send. */
 const unknownCall = (gap: MachineryGap) => gap.askState === "unknown";
-
-function Raw({ label, value }: { label: string; value: string }) {
-  return (
-    <CodeBlock>
-      <CodeBlockHeader label={label} value={value} />
-      <CodeBlockContent>{value}</CodeBlockContent>
-    </CodeBlock>
-  );
-}
 
 function Heading({
   children,
@@ -147,7 +134,7 @@ function GapDetail({
       ) : null}
       <GapActions gap={gap} onAction={onAction} pending={pending} />
       {gap.lastError?.raw ? (
-        <Raw
+        <PayloadBlock
           label={`Error · ${gap.lastError.class}`}
           value={gap.lastError.raw}
         />
@@ -255,9 +242,9 @@ function InputDetail({ input }: { input: MachineryInput }) {
               },
             ]}
           />
-          <Raw label="Input hash" value={answer.inputHash} />
+          <PayloadBlock label="Input hash" value={answer.inputHash} />
           {answer.rawError ? (
-            <Raw label="Raw error" value={answer.rawError} />
+            <PayloadBlock label="Raw error" value={answer.rawError} />
           ) : null}
         </>
       ) : null}
@@ -288,7 +275,7 @@ function Drift({
           : ` for about ${machineryCostLabel(drift.estimatedCostMicros)}`}
         .
       </p>
-      <Raw
+      <PayloadBlock
         label="Exact difference"
         value={JSON.stringify(drift.difference, null, 2)}
       />
@@ -312,8 +299,8 @@ function Drift({
           </Button>
         </div>
       ) : null}
-      <Raw label="Proposal hash" value={drift.proposalHash} />
-      <Raw label="Inputs hash" value={drift.inputsHash} />
+      <PayloadBlock label="Proposal hash" value={drift.proposalHash} />
+      <PayloadBlock label="Inputs hash" value={drift.inputsHash} />
     </section>
   );
 }
@@ -414,9 +401,9 @@ export function MachineryPanel({
                   null,
                 )}
               </p>
-              <Raw label="Pass key" value={pass.key} />
+              <PayloadBlock label="Pass key" value={pass.key} />
               {pass.lastError ? (
-                <Raw label="Error" value={pass.lastError} />
+                <PayloadBlock label="Error" value={pass.lastError} />
               ) : null}
             </div>
           ))}
@@ -435,7 +422,7 @@ export function MachineryPanel({
           {read.scopes.flatMap((s) =>
             s.error
               ? [
-                  <Raw
+                  <PayloadBlock
                     key={`${s.kind}:${s.key}`}
                     label={`${s.kind} · ${s.error.class}`}
                     value={s.error.raw}

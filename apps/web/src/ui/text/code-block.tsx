@@ -92,4 +92,30 @@ function CodeBlockContent({ className, ...props }: ComponentProps<"pre">) {
   );
 }
 
-export { CodeBlock, CodeBlockHeader, CodeBlockContent };
+/**
+ * A labelled, copyable raw diagnostic payload: strings render verbatim and
+ * anything else as pretty JSON, so every debug surface shows and copies
+ * request inputs, prompts and stored records the same way.
+ */
+function PayloadBlock({
+  label,
+  value,
+  className,
+}: {
+  label: string;
+  value: unknown;
+  className?: string;
+}) {
+  const text =
+    typeof value === "string"
+      ? value
+      : (JSON.stringify(value, null, 2) ?? String(value));
+  return (
+    <CodeBlock className={className}>
+      <CodeBlockHeader label={label} value={text} />
+      <CodeBlockContent>{text}</CodeBlockContent>
+    </CodeBlock>
+  );
+}
+
+export { CodeBlock, CodeBlockHeader, CodeBlockContent, PayloadBlock };

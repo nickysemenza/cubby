@@ -89,13 +89,12 @@ const DIAGNOSTIC_COLUMNS: StaticTableColumn<RowDiagnosticOut>[] = [
     header: "Row",
     cell: (d) => (
       <>
-        {" "}
         {d.name}
         {d.sectionName && (
           <span className="block text-2xs text-muted-foreground">
             {d.sectionName}
           </span>
-        )}{" "}
+        )}
       </>
     ),
   },
@@ -104,57 +103,45 @@ const DIAGNOSTIC_COLUMNS: StaticTableColumn<RowDiagnosticOut>[] = [
     header: "Usage",
     cell: (d) => (
       <>
-        {" "}
         <Badge variant="outline">{d.usage}</Badge>
         {!d.measured && (
           <span className="block text-2xs text-muted-foreground">
             unmeasured
             {d.basisGrams != null && ` · basis ${Math.round(d.basisGrams)} g`}
           </span>
-        )}{" "}
+        )}
       </>
     ),
   },
-  {
-    id: "cost",
-    header: "Cost",
-    cell: (d) => (
-      <>
-        {" "}
-        <span className="block text-2xs text-muted-foreground">
-          {sourceLabel(d.plan.cost)}
-        </span>
-        <MeasureCell diag={d.price} path={d.paths?.money} />{" "}
-      </>
-    ),
-  },
-  {
-    id: "weight",
-    header: "Weight",
-    cell: (d) => (
-      <>
-        {" "}
-        <span className="block text-2xs text-muted-foreground">
-          {sourceLabel(d.plan.weight)}
-        </span>
-        <MeasureCell diag={d.gram} path={d.paths?.weight} />{" "}
-      </>
-    ),
-  },
-  {
-    id: "nutrients",
-    header: "Nutrients",
-    cell: (d) => (
-      <>
-        {" "}
-        <span className="block text-2xs text-muted-foreground">
-          {sourceLabel(d.plan.nutrients)}
-          {d.nutritionSource && ` · ${d.nutritionSource}`}
-        </span>
-        <MeasureCell diag={d.nutrient} path={d.paths?.calories} />{" "}
-      </>
-    ),
-  },
+  ...(
+    [
+      ["cost", "Cost", "cost", "price", "money"],
+      ["weight", "Weight", "weight", "gram", "weight"],
+      ["nutrients", "Nutrients", "nutrients", "nutrient", "calories"],
+    ] as const
+  ).map(
+    ([
+      id,
+      header,
+      plan,
+      measure,
+      path,
+    ]): StaticTableColumn<RowDiagnosticOut> => ({
+      id,
+      header,
+      cell: (d) => (
+        <>
+          <span className="block text-2xs text-muted-foreground">
+            {sourceLabel(d.plan[plan])}
+            {plan === "nutrients" &&
+              d.nutritionSource &&
+              ` · ${d.nutritionSource}`}
+          </span>
+          <MeasureCell diag={d[measure]} path={d.paths?.[path]} />
+        </>
+      ),
+    }),
+  ),
 ];
 
 export const RecipeCostingDebugCard: React.FC<{

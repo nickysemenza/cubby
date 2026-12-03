@@ -7,7 +7,7 @@ import { PulseIcon } from "@phosphor-icons/react/dist/csr/Pulse";
 import { SelectionIcon } from "@phosphor-icons/react/dist/csr/Selection";
 import { useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
-import { useEffect, useState } from "react";
+import { type ComponentProps, useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import { copyText } from "~/lib/clipboard";
@@ -21,8 +21,11 @@ import {
   stopCollectors,
 } from "~/lib/perf/perf-store";
 import { StaticTable } from "~/ui/data-table/static-table";
+import { EmptyState } from "~/ui/feedback/empty-state";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
+import { Button } from "~/ui/primitives/button";
+import { type Fact, Facts } from "~/ui/records/facts";
 
 import { type LiveQueryStats, readLiveQueryStats } from "./use-query-stats";
 
@@ -44,6 +47,21 @@ type Tab = "WASM" | "Queries" | "Renders" | "Runtime" | "Vitals" | "Slow";
 const TABS: Tab[] = ["Slow", "WASM", "Queries", "Renders", "Runtime", "Vitals"];
 
 const ms = (n: number) => `${n.toFixed(1)}ms`;
+
+/** The overlay's dense table: hairline rows and unweighted headers. */
+function PerfTable<T>({
+  rowClassName,
+  ...props
+}: ComponentProps<typeof StaticTable<T>> & { rowClassName?: string }) {
+  return (
+    <StaticTable
+      {...props}
+      className="w-full table-auto"
+      headClassName="font-normal"
+      rowClassName={cn("border-t border-border/30", rowClassName)}
+    />
+  );
+}
 
 /**
  * Dev/debug performance overlay. Mounted only when the `perfOverlay` flag is on.
@@ -213,19 +231,20 @@ function IconBtn({
   children: React.ReactNode;
 }) {
   return (
-    <button
-      type="button"
+    <Button
+      variant="ghost"
+      size="icon-xs"
       title={title}
+      aria-label={title}
       onClick={onClick}
-      className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
     >
       {children}
-    </button>
+    </Button>
   );
 }
 
 function Empty({ label }: { label: string }) {
-  return <div className="p-2 text-center text-muted-foreground">{label}</div>;
+  return <EmptyState size="inline">{label}</EmptyState>;
 }
 
 function Bar({ pct, tone = 1 }: { pct: number; tone?: number }) {
@@ -262,12 +281,10 @@ function SlowTab({ snap }: { snap: PerfSnapshot }) {
     return <Empty label="No jank (≥16ms) yet — interact or load a page." />;
   const now = performance.now();
   return (
-    <StaticTable
-      className="w-full table-auto"
+    <PerfTable
       rows={events}
       rowKey={(e) => `${e.at}-${e.kind}-${e.label}-${e.ms}`}
       hideHeader
-      rowClassName={() => "border-t border-border/30"}
       columns={[
         {
           id: "column-0",
@@ -322,16 +339,13 @@ function WasmTab({ snap }: { snap: PerfSnapshot }) {
       <div className="px-1 text-2xs text-muted-foreground">
         cache: {snap.cacheSize} entries
       </div>
-      <StaticTable
-        className="w-full table-auto"
+      <PerfTable
         rows={rows}
         rowKey={([name]) => name}
-        rowClassName={() => "border-t border-border/30"}
         columns={[
           {
             id: "column-0",
             header: "method",
-            headClassName: "font-normal",
             cellClassName: "truncate py-0.5",
             cell: ([name, s]) => (
               <>
@@ -350,14 +364,14 @@ function WasmTab({ snap }: { snap: PerfSnapshot }) {
           {
             id: "column-1",
             header: "calls",
-            headClassName: "text-right font-normal",
+            headClassName: "text-right",
             cellClassName: "text-right",
             cell: ([, s]) => s.executions,
           },
           {
             id: "column-2",
             header: "avg",
-            headClassName: "text-right font-normal",
+            headClassName: "text-right",
             cellClassName: "text-right text-muted-foreground",
             cell: ([, s]) => {
               const avg = s.executions > 0 ? s.totalMs / s.executions : 0;
@@ -367,7 +381,7 @@ function WasmTab({ snap }: { snap: PerfSnapshot }) {
           {
             id: "column-3",
             header: "max",
-            headClassName: "text-right font-normal",
+            headClassName: "text-right",
             cellProps: ([, s]) => ({
               className: cn(
                 "text-right",
@@ -379,7 +393,7 @@ function WasmTab({ snap }: { snap: PerfSnapshot }) {
           {
             id: "column-4",
             header: "hit%",
-            headClassName: "text-right font-normal",
+            headClassName: "text-right",
             cellClassName: "text-right",
             cell: ([, s]) => {
               const lookups = s.hits + s.misses;
@@ -422,16 +436,13 @@ function QueriesTab({
         <Empty label="No operations recorded yet." />
       ) : (
         <>
-          <StaticTable
-            className="w-full table-auto"
+          <PerfTable
             rows={rows}
             rowKey={([key]) => key}
-            rowClassName={() => "border-t border-border/30"}
             columns={[
               {
                 id: "column-0",
                 header: "operation",
-                headClassName: "font-normal",
                 cellProps: ([, stat]) => ({
                   className: "max-w-36 truncate py-0.5",
                   title: stat.operation,
@@ -462,7 +473,7 @@ function QueriesTab({
                 id: "column-1",
                 header: "f/r/c/e",
                 headProps: {
-                  className: "text-right font-normal",
+                  className: "text-right",
                   title: "fetch/reuse/cancel/error",
                 },
                 cellClassName: "text-right text-2xs whitespace-nowrap",
@@ -475,7 +486,7 @@ function QueriesTab({
               {
                 id: "column-2",
                 header: "avg",
-                headClassName: "text-right font-normal",
+                headClassName: "text-right",
                 cellClassName: "text-right text-muted-foreground",
                 cell: ([, stat]) =>
                   ms(stat.fetches > 0 ? stat.totalMs / stat.fetches : 0),
@@ -483,7 +494,7 @@ function QueriesTab({
               {
                 id: "column-3",
                 header: "max",
-                headClassName: "text-right font-normal",
+                headClassName: "text-right",
                 cellClassName: "text-right text-muted-foreground",
                 cell: ([, stat]) => ms(stat.maxMs),
               },
@@ -500,12 +511,10 @@ function QueriesTab({
           <div className="px-1 text-2xs font-semibold text-muted-foreground">
             recent mutations
           </div>
-          <StaticTable
-            className="w-full table-auto"
+          <PerfTable
             rows={snap.mutations.slice(0, 8)}
             rowKey={(mutation) => `${mutation.id}-${mutation.at}`}
             hideHeader
-            rowClassName={() => "border-t border-border/30"}
             columns={[
               {
                 id: "column-0",
@@ -571,16 +580,14 @@ function RendersTab({ snap }: { snap: PerfSnapshot }) {
   const maxCount = rows[0]![1].count;
   return (
     <div>
-      <StaticTable
-        className="w-full table-auto"
+      <PerfTable
         rows={rows}
         rowKey={([id]) => id}
-        rowClassName={() => "border-t border-border/30 align-top"}
+        rowClassName="align-top"
         columns={[
           {
             id: "column-0",
             header: "component",
-            headClassName: "font-normal",
             cellClassName: "py-0.5",
             cell: ([id, s]) => (
               <>
@@ -609,21 +616,21 @@ function RendersTab({ snap }: { snap: PerfSnapshot }) {
           {
             id: "column-1",
             header: "renders",
-            headClassName: "text-right font-normal",
+            headClassName: "text-right",
             cellClassName: "text-right font-semibold",
             cell: ([, s]) => s.count,
           },
           {
             id: "column-2",
             header: "avg",
-            headClassName: "text-right font-normal",
+            headClassName: "text-right",
             cellClassName: "text-right text-muted-foreground",
             cell: ([, s]) => ms(s.count > 0 ? s.totalMs / s.count : 0),
           },
           {
             id: "column-3",
             header: "max",
-            headClassName: "text-right font-normal",
+            headClassName: "text-right",
             cellClassName: "text-right text-muted-foreground",
             cell: ([, s]) => ms(s.maxMs),
           },
@@ -634,97 +641,84 @@ function RendersTab({ snap }: { snap: PerfSnapshot }) {
   );
 }
 
+/** Runtime and vitals read as one property list; a breached budget is destructive. */
+function MetricFacts({
+  metrics,
+}: {
+  metrics: readonly (Fact & { bad?: boolean })[];
+}) {
+  return (
+    <Facts
+      layout="list"
+      className="p-1"
+      facts={metrics.map(({ bad, ...fact }) => ({
+        ...fact,
+        tone: bad ? "destructive" : undefined,
+      }))}
+    />
+  );
+}
+
 function RuntimeTab({ snap }: { snap: PerfSnapshot }) {
   const { fps, longTasks, heapUsedMB } = snap.runtime;
   const navigation = snap.navigation;
-  const commandSearch = snap.commandSearch.records;
-  const lastCommandSearch = commandSearch.at(-1);
+  const lastCommandSearch = snap.commandSearch.records.at(-1);
+  const navigationAvg =
+    navigation.count > 0 ? navigation.totalMs / navigation.count : null;
   return (
-    <Stack gap="xs" className="p-1">
-      <Metric label="FPS" value={String(fps)} bad={fps < 30} />
-      <Metric
-        label="Long tasks"
-        value={String(longTasks)}
-        bad={longTasks > 0}
-      />
-      <Metric
-        label="JS heap"
-        value={heapUsedMB === null ? "n/a" : `${heapUsedMB} MB`}
-      />
-      <Metric
-        label="Navigation avg"
-        value={
-          navigation.count === 0
-            ? "…"
-            : ms(navigation.totalMs / navigation.count)
-        }
-        bad={
-          navigation.count > 0 && navigation.totalMs / navigation.count > 1000
-        }
-      />
-      {navigation.last && (
-        <Metric
-          label={`Last: ${navigation.last.routeId}`}
-          value={ms(navigation.last.durationMs)}
-          bad={navigation.last.durationMs > 3000}
-        />
-      )}
-      {lastCommandSearch && (
-        <Metric
-          label={`Command-K ${lastCommandSearch.phase}`}
-          value={ms(lastCommandSearch.durationMs)}
-          bad={
-            lastCommandSearch.phase === "lexical" &&
-            lastCommandSearch.durationMs > 400
-          }
-        />
-      )}
-    </Stack>
+    <MetricFacts
+      metrics={[
+        { label: "FPS", value: String(fps), bad: fps < 30 },
+        { label: "Long tasks", value: String(longTasks), bad: longTasks > 0 },
+        {
+          label: "JS heap",
+          value: heapUsedMB === null ? "n/a" : `${heapUsedMB} MB`,
+        },
+        {
+          label: "Navigation avg",
+          value: navigationAvg === null ? "…" : ms(navigationAvg),
+          bad: navigationAvg !== null && navigationAvg > 1000,
+        },
+        {
+          label: `Last: ${navigation.last?.routeId}`,
+          value: navigation.last ? ms(navigation.last.durationMs) : undefined,
+          bad: (navigation.last?.durationMs ?? 0) > 3000,
+        },
+        {
+          label: `Command-K ${lastCommandSearch?.phase}`,
+          value: lastCommandSearch
+            ? ms(lastCommandSearch.durationMs)
+            : undefined,
+          bad:
+            lastCommandSearch?.phase === "lexical" &&
+            lastCommandSearch.durationMs > 400,
+        },
+      ]}
+    />
   );
 }
 
 function VitalsTab({ snap }: { snap: PerfSnapshot }) {
   const { lcp, inp, cls } = snap.vitals;
   return (
-    <Stack gap="xs" className="p-1">
-      <Metric
-        label="LCP"
-        value={lcp === null ? "…" : `${lcp}ms`}
-        bad={lcp !== null && lcp > 2500}
-      />
-      <Metric
-        label="INP"
-        value={inp === null ? "…" : `${inp}ms`}
-        bad={inp !== null && inp > 200}
-      />
-      <Metric
-        label="CLS"
-        value={cls === null ? "…" : cls.toFixed(3)}
-        bad={cls !== null && cls > 0.1}
-      />
-    </Stack>
-  );
-}
-
-function Metric({
-  label,
-  value,
-  bad,
-}: {
-  label: string;
-  value: string;
-  bad?: boolean;
-}) {
-  return (
-    <Row
-      align="center"
-      justify="between"
-      className="rounded bg-muted/40 px-2 py-1"
-    >
-      <span className="text-muted-foreground">{label}</span>
-      <span className={cn("font-semibold", bad && "text-destructive")}>
-        {value}
-      </span>
-    </Row>
+    <MetricFacts
+      metrics={[
+        {
+          label: "LCP",
+          value: lcp === null ? "…" : `${lcp}ms`,
+          bad: lcp !== null && lcp > 2500,
+        },
+        {
+          label: "INP",
+          value: inp === null ? "…" : `${inp}ms`,
+          bad: inp !== null && inp > 200,
+        },
+        {
+          label: "CLS",
+          value: cls === null ? "…" : cls.toFixed(3),
+          bad: cls !== null && cls > 0.1,
+        },
+      ]}
+    />
   );
 }
