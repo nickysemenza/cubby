@@ -51,7 +51,6 @@ import {
   vendorMerchants,
 } from "~/server/domains/financial-transaction/repo/money-read-indexes";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
-import { bookingVendors } from "~/server/domains/financial-transaction/repo/purchase-event-records";
 import { mailOwnerUserIdSql } from "~/server/domains/purchase-import/repo/order-evidence";
 import {
   resumeAutomaticAi,
@@ -1286,15 +1285,25 @@ describe("evidence-facts kernel", () => {
       ],
       [vendorIdentityRows, vendorMerchants],
     );
+    const vendorTarget = writes(vendor, ["name", "aliases"], {
+      entity: "vendor",
+    });
     const writer = defineReconciler<string>({
       scope: "fixture.bookingAlias",
       version: 1,
       lane: "money",
       reads: [indexes],
-      writes: [bookingVendors],
+      writes: [vendorTarget],
       load: async (_reads, keys) => new Map(keys.map((key) => [key, key])),
-      reconcile(_key, c) {
-        c.patch(bookingVendors, seller.id, { aliases: [newAlias] });
+      reconcile(key, c) {
+        if (key === "rename")
+          c.patch(vendorTarget, seller.id, {
+            name: "Synthetic Depot and Supply",
+          });
+        else
+          c.patch(vendorTarget, seller.id, {
+            aliases: key === "remove" ? [] : [newAlias],
+          });
         return c.done();
       },
     });
@@ -1324,20 +1333,24 @@ describe("evidence-facts kernel", () => {
     const kernel = createKernel([
       defineModule({ name: "bookingAlias", reconcilers: [writer, reader] }),
     ]);
-    await kernel.reconcileNow(
-      ctx.db,
-      ["identity", "descriptor"].map((key) => ({ kind: reader.scope, key })),
-    );
-    await kernel.reconcileNow(ctx.db, [
-      { kind: writer.scope, key: "synthetic-booking" },
-    ]);
+    const readers = ["identity", "descriptor"].map((key) => ({
+      kind: reader.scope,
+      key,
+    }));
     const q = repositoryQueries(ctx.db);
-    expect(
-      await q
-        .select({ key: scopeDirty.scopeKey })
-        .from(scopeDirty)
-        .where(eq(scopeDirty.scopeKind, reader.scope)),
-    ).toEqual([{ key: "descriptor" }]);
+    const dirtied = async (key: string) => {
+      await kernel.reconcileNow(ctx.db, readers);
+      await kernel.reconcileNow(ctx.db, [{ kind: writer.scope, key }]);
+      return (
+        await q
+          .select({ key: scopeDirty.scopeKey })
+          .from(scopeDirty)
+          .where(eq(scopeDirty.scopeKind, reader.scope))
+      ).map((row) => row.key);
+    };
+    expect(await dirtied("add")).toEqual(["descriptor"]);
+    expect(await dirtied("rename")).toEqual(["identity"]);
+    expect(await dirtied("remove")).toEqual(["descriptor"]);
   });
 
   it("coalesces declared Catalog creation across scopes and keeps each record's audit provenance", async () => {

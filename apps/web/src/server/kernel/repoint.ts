@@ -9,12 +9,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import type { ColumnValues } from "./define";
 import { markDirty } from "./dirty";
 import { admitHouseholdGate } from "./gate";
-import {
-  membershipKeys,
-  reindexRows,
-  relatedMemberships,
-  rowIndexKeys,
-} from "./index-keys";
+import { membershipKeys, reindexRows, relatedMemberships } from "./index-keys";
 import { rowKey, tableKey } from "./keys";
 import { KernelContractError, idColumn } from "./reads";
 import type { KernelRegistry } from "./registry";
@@ -75,7 +70,6 @@ export async function repointOwnedReference(
   const rowKeys = (row: ColumnValues) => [
     rowKey(name, String(row.id)),
     ...targets.flatMap((target) => target.keys?.(row) ?? []),
-    ...rowIndexKeys(registry, name, row),
   ];
   const planned = before.map((row) => ({
     table: name,
@@ -121,6 +115,7 @@ export async function repointOwnedReference(
           name,
           rows.map((row) => String(row.id)),
           rows,
+          before,
         )),
         ...membershipKeys(prior, true),
         ...membershipKeys(current, true),
