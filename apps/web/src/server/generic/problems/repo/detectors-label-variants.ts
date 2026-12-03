@@ -16,7 +16,7 @@ import { purchase, vendor } from "~/server/db/retained-tables";
 import {
   readDistinctVendorPairs,
   vendorPair,
-} from "~/server/domains/vendor/repo/vendor-name-write";
+} from "~/server/domains/vendor/repo/vendor-name-match";
 
 /** Review competing Vendor identity keys and seller-specific website domains. */
 export const findDuplicateVendors = async (

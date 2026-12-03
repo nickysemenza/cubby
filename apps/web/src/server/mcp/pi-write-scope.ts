@@ -1363,7 +1363,7 @@ async function checkCohortVendorIdentity(
     const [keepId, loserId] = ids;
     if (!keepId || !loserId || keepId === loserId) throw noProof();
     const { readVendorPairDecisions, vendorPair } =
-      await import("~/server/domains/vendor/repo/vendor-name-write");
+      await import("~/server/domains/vendor/repo/vendor-name-match");
     const decision = (await readVendorPairDecisions(db)).get(
       vendorPair(keepId, loserId).join("|"),
     );

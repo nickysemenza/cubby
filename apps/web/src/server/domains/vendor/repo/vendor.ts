@@ -128,9 +128,11 @@ import { vendorPurchaseFolds } from "~/server/domains/vendor/policy/purchase-fol
 import { vendorStatementLabels } from "~/server/domains/vendor/repo/merchant-vendor-inference";
 import { vendorSearch } from "~/server/domains/vendor/repo/search-read-vendor";
 import {
-  enterVendorNameWrite,
   readDistinctVendorPairs,
   vendorPair,
+} from "~/server/domains/vendor/repo/vendor-name-match";
+import {
+  enterVendorNameWrite,
   reportVendorNameWrite,
 } from "~/server/domains/vendor/repo/vendor-name-write";
 import { agentHintsLabel } from "~/server/entity-kernel/repo/detail-display-labels";
@@ -687,7 +689,7 @@ export const findOrCreateVendor = async (
     if (named.length > 1)
       throw createAppError(
         "CONSTRAINT_VIOLATION",
-        `Vendor name "${trimmed}" has competing owners. Name the intended Vendor by id.`,
+        `Vendor name "${trimmed}" matches ${named.map(({ shortcode }) => shortcode).join(", ")}. Name the intended Vendor by id.`,
       );
 
     const bySite = identity?.website

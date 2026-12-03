@@ -1,14 +1,9 @@
-import { and, desc, eq, like } from "drizzle-orm";
-
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
   databaseForTransaction,
   isTransaction,
 } from "~/server/db/helpers/core";
-import { decision } from "~/server/db/kernel-schema";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { vendor } from "~/server/db/schema";
-import { recordSubject } from "~/server/kernel/keys";
 
 const vendorDatabase = (db: Database | DrizzleTransaction) =>
   isTransaction(db) ? databaseForTransaction(db) : db;
@@ -38,50 +33,4 @@ export async function reportVendorNameWrite(
     columns,
     before: before ? [before] : [],
   });
-}
-
-export const vendorPair = (left: string, right: string): [string, string] =>
-  left < right
-    ? [recordSubject("vendor", left), recordSubject("vendor", right)]
-    : [recordSubject("vendor", right), recordSubject("vendor", left)];
-
-export async function readVendorPairDecisions(
-  db: Database | DrizzleTransaction,
-) {
-  const rows = await repositoryQueries(vendorDatabase(db))
-    .selectDistinctOn([decision.subject, decision.slot], {
-      subject: decision.subject,
-      other: decision.other,
-      kind: decision.kind,
-      actorKind: decision.actorKind,
-    })
-    .from(decision)
-    .where(
-      and(
-        eq(decision.channel, "identity"),
-        like(decision.subject, "vendor:%"),
-        like(decision.other, "vendor:%"),
-      ),
-    )
-    .orderBy(
-      decision.subject,
-      decision.slot,
-      desc(decision.at),
-      desc(decision.id),
-    );
-  return new Map<string, (typeof rows)[number]>(
-    rows.flatMap((row) =>
-      row.other ? [[`${row.subject}|${row.other}`, row] as const] : [],
-    ),
-  );
-}
-
-export async function readDistinctVendorPairs(
-  db: Database | DrizzleTransaction,
-) {
-  return new Set(
-    [...(await readVendorPairDecisions(db))].flatMap(([key, row]) =>
-      row.kind === "distinct" ? [key] : [],
-    ),
-  );
 }
