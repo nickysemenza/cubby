@@ -282,6 +282,29 @@ async function ensureAsk(
   return row;
 }
 
+function fileAsk(
+  db: Database,
+  kind: AskKind,
+  envelope: AskEnvelope,
+  inputHash: string,
+  waiters: AskWaiters,
+  preferredId?: string,
+) {
+  const file = (on: Database) =>
+    ensureAsk(
+      repositoryQueries(on),
+      kind,
+      envelope,
+      inputHash,
+      waiters,
+      preferredId,
+    );
+  // Recovery must see the Run link in the same commit as its classification Ask.
+  return kind.feature === MAIL_CLASSIFICATION_ASK
+    ? repositoryTransactionDatabase(db, file)
+    : file(db);
+}
+
 /**
  * Link the waiters to the Ask. A hosted request restores the waiters its
  * earlier failed try retired.
@@ -1129,7 +1152,7 @@ export async function withAsk<I, O>(
   let row: AskRow | undefined;
   let claimed: NonNullable<Awaited<ReturnType<typeof claimAsk>>>;
   try {
-    row = await ensureAsk(q, untyped, envelope, inputHash, options);
+    row = await fileAsk(db, untyped, envelope, inputHash, options);
     const known = await readAnswerOutput(q, inputHash);
     if (known !== undefined) return kind.output.parse(known);
     if (row.cancelled)
@@ -1146,7 +1169,7 @@ export async function withAsk<I, O>(
     }
     if (row.state === "sent" && row.lapsed) {
       await expireAsks(db, registry);
-      row = await ensureAsk(q, untyped, envelope, inputHash, options);
+      row = await fileAsk(db, untyped, envelope, inputHash, options);
       const settled = await readAnswerOutput(q, inputHash);
       if (settled !== undefined) return kind.output.parse(settled);
     }
@@ -1409,7 +1432,9 @@ const classifyTerminal = (a: SQL) => sql`
   AND ${a}.state IN (${ASK.queued}, ${ASK.sent}, ${ASK.unknown})
   AND NOT ${settledWithoutAnswerSql(a)}
   AND (
-    ${classificationRunFinished(a)}
+    (${classificationRunFinished(a)} AND (${a}.state <> ${ASK.queued} OR EXISTS (
+      SELECT 1 FROM "AskScope" waiter WHERE waiter."askId" = ${a}.id AND waiter."runId" IS NOT NULL OFFSET 0
+    )))
     OR (${terminalRetryFeatures(a)}
       AND (${a}.state IN (${ASK.sent}, ${ASK.unknown}) OR ${a}.attempts >= ${a}."maxAttempts")
       AND ${askAutomaticRetryRecorded(a)})
@@ -1709,16 +1734,8 @@ export async function queueAsk<I, O>(
   const envelope = askEnvelope(kind, input);
   const inputHash = await inputHashOf(envelope);
   try {
-    return (
-      await ensureAsk(
-        repositoryQueries(db),
-        kind,
-        envelope,
-        inputHash,
-        waiters,
-        preferredId,
-      )
-    ).id;
+    return (await fileAsk(db, kind, envelope, inputHash, waiters, preferredId))
+      .id;
   } finally {
     // Its waiter may commit before a later statement fails.
     if (runnerOwned(kind, waiters)) await wakeAfterCommit(db);
