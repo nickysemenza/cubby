@@ -92,6 +92,47 @@ describe("createCubbyGatewayFetch", () => {
     },
   );
 
+  it("resumes a hosted cohort turn after the default SDK request timeout", async () => {
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const send = vi.fn(completedResponse);
+    const models = createModels();
+    for (const provider of cubbyAgentProviders({
+      fundingFallback: true,
+      hostedTimeoutMs: () => 75 * 60_000,
+      modelTurn: async (_request, transmit, signal) => {
+        entered.resolve();
+        await resume.promise;
+        signal.throwIfAborted();
+        return transmit();
+      },
+      gateway: () => gateway(async () => send()),
+      recorder: createContextRecorder(),
+    }))
+      models.setProvider(provider);
+    const selected = cubbyAgentModel("gpt-6.1-sol");
+    const model = models.getModel(selected.provider, selected.modelId);
+    if (!model) throw new Error("Missing test model");
+
+    vi.useFakeTimers();
+    try {
+      const answer = models.completeSimple(
+        model,
+        { messages: [] },
+        { maxRetries: 0 },
+      );
+      await entered.promise;
+      await vi.advanceTimersByTimeAsync(11 * 60_000);
+      expect(send).not.toHaveBeenCalled();
+      resume.resolve();
+      expect((await answer).stopReason).toBe("stop");
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally {
+      resume.resolve();
+      vi.useRealTimers();
+    }
+  });
+
   // Merely having a live/scripted peer must not disable production funding.
   it("retains credit-first fallback for an ordinary coupled peer", async () => {
     const requests: Array<{ path: string; credit: string | null }> = [];
