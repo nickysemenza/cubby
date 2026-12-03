@@ -421,7 +421,7 @@ describe("vendor repository — mergeVendors", () => {
       orderId: "SYNTHETIC-LOCKED-ORDER",
       notes: "Keeper research",
     });
-    await createRepoEntity(ctx, "purchase", {
+    const donor = await createRepoEntity(ctx, "purchase", {
       vendorId: lose.output.id,
       orderId: "SYNTHETIC-LOCKED-ORDER",
       notes: "Donor research",
@@ -462,7 +462,17 @@ describe("vendor repository — mergeVendors", () => {
     const pid = await locked.promise;
     const merging = mergeVendors(
       ctx.db,
-      { keepId: keep.output.id, mergeIds: [lose.output.id] },
+      {
+        keepId: keep.output.id,
+        mergeIds: [lose.output.id],
+        orderChoices: [
+          {
+            survivor: keeper.output.id,
+            absorbed: donor.output.id,
+            choice: "same",
+          },
+        ],
+      },
       ctx.actor,
     );
     try {
@@ -1299,12 +1309,10 @@ describe("vendor repository — mergeVendors", () => {
     expect(await readPurchaseById(ctx.db, pair.absorbed)).toMatchObject({
       expenseTotal: 40,
     });
-    const merged = await mergeVendors(
-      ctx.db,
-      { ...pair.input, orderChoices: sameOrders(preview) },
-      ctx.actor,
-    );
-    expect(preview.spendAfter).toEqual([
+    const approved = { ...pair.input, orderChoices: sameOrders(preview) };
+    const approvedPreview = await previewVendorMerge(ctx.db, approved);
+    const merged = await mergeVendors(ctx.db, approved, ctx.actor);
+    expect(approvedPreview.spendAfter).toEqual([
       { vendorId: merged.vendor.id, spend: merged.vendor.spend },
     ]);
     expect(await readPurchaseById(ctx.db, pair.survivor)).toMatchObject({
