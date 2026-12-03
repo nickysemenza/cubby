@@ -599,6 +599,74 @@ describe("semantic search background tasks", () => {
     );
   });
 
+  it("revives an exhausted revision and waits for its superseded vector upload", async () => {
+    const product = await createProduct(
+      ctx.db,
+      makeProductInput({ name: "Synthetic replacement vector" }),
+      ctx.actor,
+    );
+    const ref = { entityKind: "product" as const, entityId: product.entityId };
+    const db = getDb(ctx.db);
+    const config = getSemanticEmbeddingConfig();
+    await markEmbeddingFixture(ctx.db, [ref]);
+    await db.execute(sql`
+      INSERT INTO "EntityEmbedding" ("entityKind", "entityId", "embeddingText", "embeddingHash", "artifactHash",
+        provider, model, dimensions, "artifactState", "submissionId")
+      VALUES (${ref.entityKind}, ${ref.entityId}::uuid, 'Superseded synthetic vector', 'old', 'old',
+        ${config.provider}, ${config.model}, ${config.dimensions}, ${embeddingArtifactState.enum.submitted}, 'synthetic-receipt')
+    `);
+    await db.execute(sql`
+      UPDATE "Pass" SET attempts = "maxAttempts", "availableAt" = now()
+      WHERE name = ${vectorizeSync.name} AND cursor->>'entityId' = ${ref.entityId}
+    `);
+    const oldKey = `${ref.entityId}:old`;
+    await db.execute(sql`
+      INSERT INTO "Pass" (name, key, cursor, "claimToken", "claimDeadline")
+      VALUES (${vectorizeSync.name}, ${oldKey}, jsonb_build_object('entityId', ${ref.entityId}::text, 'sourceHash', 'old'),
+        gen_random_uuid(), now() + interval '5 minutes')
+    `);
+
+    const { markEmbeddingRefresh } =
+      await import("~/server/generic/embedding/repo/embedding-work");
+    expect(
+      await markEmbeddingRefresh(ctx.db, [ref.entityId], { config, limit: 1 }),
+    ).toBe(1);
+    const calls: string[][] = [];
+    const remote = fakeVectorStore();
+    const port = fakeEmbeddingPort(calls, remote);
+    await advanceEmbeddingFixture(ctx.db, port);
+    const waiting = await db.execute<{
+      attempts: number;
+      future: boolean;
+      waitCause: string;
+    }>(sql`
+      SELECT attempts, "availableAt" > now() AS future, "waitCause" FROM "Pass"
+      WHERE name = ${vectorizeSync.name} AND cursor->>'entityId' = ${ref.entityId} AND key <> ${oldKey}
+    `);
+    expect(waiting.rows).toEqual([
+      { attempts: 0, future: true, waitCause: "provider_capacity" },
+    ]);
+    expect(remote.vectors.size).toBe(0);
+
+    await db.execute(sql`
+      UPDATE "Pass" SET "claimToken" = NULL, "claimDeadline" = NULL
+      WHERE name = ${vectorizeSync.name} AND key = ${oldKey}
+    `);
+    await advanceEmbeddingFixture(ctx.db, port);
+    expect(await embeddingWorkFor(ctx.db, [ref.entityId])).toHaveLength(0);
+    expect(calls).toHaveLength(1);
+    expect(remote.vectors.size).toBe(1);
+    const artifacts = await db.execute<{ artifactState: string }>(sql`
+      SELECT "artifactState" FROM "EntityEmbedding"
+      WHERE "entityId" = ${ref.entityId}::uuid
+      ORDER BY "artifactState"
+    `);
+    expect(artifacts.rows).toEqual([
+      { artifactState: embeddingArtifactState.enum.retired },
+      { artifactState: embeddingArtifactState.enum.selected },
+    ]);
+  });
+
   it("settles covered vector rows once across concurrent deliveries and preserves stale and explicit work", async () => {
     const db = getDb(ctx.db);
     const config = getSemanticEmbeddingConfig();

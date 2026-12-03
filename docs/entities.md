@@ -2550,7 +2550,8 @@ Pass errors schedule a retry without blocking purchase dispatch reconciliation. 
 publication uses a sorted upsert and retires missing documents in the same transaction. A snapshot
 cycle can admit up to 200 revision-keyed `vectorize.sync` Passes. Later cycles revisit any remaining
 coverage gaps. A selected vector covers a document when its normalized semantic text, provider,
-model and dimensions match. Automatic admission skips covered revisions and those already queued.
+model and dimensions match. Automatic admission skips covered revisions and active work. The next snapshot cycle
+retries an exhausted, uncovered revision once its backoff is due.
 An automatic Pass for a covered or superseded revision completes before any provider or Vectorize
 call. Its page can settle up to 63 other due automatic revisions with the same proof, without
 settling their Asks. Missing bindings skip automatic admission and park existing work until the
@@ -2560,7 +2561,9 @@ Ask, so repeated admission reuses its Answer. `EntityEmbedding` keeps source tex
 and upload, visibility and deletion receipts; the kernel owns scheduling,
 claims and retry state. Selection checks the current source revision and visible payload before
 semantic search or Related records can use the vector. Submitted uploads receive bounded timed
-visibility checks; a missing selected vector is uploaded again.
+visibility checks. A newer revision waits for a previous upload claim to finish,
+then retires its superseded unfinished artifact before staging a replacement.
+A missing selected vector is uploaded again.
 Recipe invalidation only marks totals stale; USDA release activation, selected image descriptions,
 explicit search repair and image-search backfill converge through the same pass (backfill reports
 zero publications until the pass writes output).

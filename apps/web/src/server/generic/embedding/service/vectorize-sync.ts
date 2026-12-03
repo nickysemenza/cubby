@@ -148,6 +148,12 @@ export async function syncVectorize(
     const artifact = await claim.fenced((tx) =>
       stageVectorArtifact(tx, doc, hash, config),
     );
+    if (artifact === "prior_upload")
+      throw new WorkDeferredError(
+        "Waiting for the prior search vector upload claim to finish",
+        new Date(Date.now() + 30_000),
+        "provider_capacity",
+      );
     if (
       artifact &&
       (artifact.artifactState !== embeddingArtifactState.enum.selected ||
