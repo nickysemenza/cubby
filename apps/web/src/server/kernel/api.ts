@@ -182,7 +182,8 @@ export async function listWorkCauseKeys(
     SELECT DISTINCT s."scopeKind" AS reconciler, idea->>'kind' AS "gapKind"
     FROM "ScopeState" s CROSS JOIN LATERAL jsonb_array_elements(s.gaps) idea
     WHERE s."scopeKind" NOT IN (${askRetryScope}, ${unknownAskScope}, 'importReview') AND ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
-      AND NOT (s."scopeKind" = 'quality' AND s.rules IS NOT DISTINCT FROM 'derived-work')
+      AND NOT (s."scopeKind" = 'quality' AND s.rules IS NOT DISTINCT FROM 'derived-work'
+        AND idea->>'cohort' IS NOT NULL)
       AND (NOT (s."scopeKind" IN ('bankEvent', 'purchaseEvent') AND starts_with(s."scopeKey", 'work:'))
         OR (s."scopeKind" = 'bankEvent' AND starts_with(s."scopeKey", 'work:payment-notice:') AND EXISTS (
           SELECT 1 FROM "Email" e WHERE s."scopeKey" = 'work:payment-notice:' || e.id::text

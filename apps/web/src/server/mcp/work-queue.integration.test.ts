@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { buildActorContext, systemActor } from "@cubby/schemas/context";
+import { dataExceptionReasonLabel } from "@cubby/schemas/data-quality";
 import { backgroundWork } from "@cubby/schemas/kernel/background-work";
 import { needsYouPage, recordGapsPage } from "@cubby/schemas/kernel/work";
 import {
@@ -48,6 +49,7 @@ import { mergeProducts } from "~/server/domains/product/repo/merge";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { insertOperation } from "~/server/domains/run/repo/run-operation";
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
+import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
 import { researchDuplicateReason } from "~/server/generic/data-quality/repo/exception-reasons";
 import {
   reportResearchDuplicate,
@@ -59,7 +61,7 @@ import {
 } from "~/server/generic/data-quality/repo/stored";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
-import { needsYou } from "~/server/kernel/api";
+import { listWorkCauseKeys, needsYou } from "~/server/kernel/api";
 import { publishUnknownAsks } from "~/server/kernel/ask-retry-publication";
 import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
 import { createMcpServer } from "~/server/mcp/server";
@@ -264,6 +266,51 @@ describe("machinery.needsYou MCP read", () => {
             note: "The retained label gives no brand.",
           },
           actor,
+        );
+        expect(await listWorkCauseKeys(ctx.db, null)).toContainEqual({
+          reconciler: "quality",
+          gapKind: "evidence",
+        });
+        const wait = "Reopens on new evidence for this record.";
+        const researchGaps = {
+          entity: ["product"],
+          order: "oldest",
+          limit: 10,
+        } as const;
+        const work = await readRecordGaps(ctx.db, null, {
+          ...researchGaps,
+          workClass: "evidence_wait",
+          cause: "kernel-gap/quality/evidence/evidence_wait",
+        });
+        expect(work.items).toMatchObject([
+          { shortcode: record.id, reason: expect.stringContaining(wait) },
+        ]);
+        expect(work.items[0]?.reason).toContain(
+          dataExceptionReasonLabel.research_no_public_source,
+        );
+        expect(
+          (
+            await readRecordGaps(ctx.db, null, {
+              ...researchGaps,
+              cause: "kernel-gap/quality/evidence/agent_work",
+            })
+          ).items,
+        ).toEqual([]);
+        const backlog = await readBackgroundWork(ctx.db, ctx.actor, {
+          summary: true,
+        });
+        expect(backlog.groups).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              label: "Research evidence",
+              state: "waiting",
+              reason: expect.stringContaining(wait),
+              count: 1,
+              nextEligibleAt: null,
+              canRunNowCount: 0,
+              actor: null,
+            }),
+          ]),
         );
         const [clock] = await getDb(ctx.db).execute<{ time: string }>(
           sql`SELECT clock_timestamp()::text AS time`,

@@ -8,6 +8,7 @@ import type { KernelGap } from "@cubby/schemas/kernel/stage";
 import { workQueueGapViews } from "@cubby/schemas/work-queue";
 import {
   MEMBER_RESEARCH_WAIT,
+  RESEARCH_EVIDENCE_ACTOR,
   workQueueGapChecks,
 } from "@cubby/schemas/work-queue-policy";
 import { sql } from "drizzle-orm";
@@ -28,8 +29,8 @@ export const qualityWorkGaps = (
     .filter(({ reason }) => isResearchWaitReason(reason))
     .map(({ check, reason }) => ({
       kind: "evidence",
-      input: `${dataExceptionReasonLabel[reason]}. Waiting for new evidence on this record. ${dataCheckMessage[check]}`,
-      actor: "source:record evidence",
+      input: `${dataExceptionReasonLabel[reason]}. Reopens on new evidence for this record. ${dataCheckMessage[check]}`,
+      actor: RESEARCH_EVIDENCE_ACTOR,
       workClass: "evidence_wait",
       since: null,
       until: null,
