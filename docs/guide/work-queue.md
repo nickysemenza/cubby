@@ -291,7 +291,8 @@ A cohort holds a fixed one-hour lease from admission. An assignment finishes
 when its gap closes, it records a named evidence wait or it reaches a member
 hold with an answer action. A cohort completes when every assignment finishes.
 Member holds stay with the owning action in Needs you.
-The Agent view can start a Member session for selected records. Its Run holds
+The Agent view and member research rows in Waiting can start a Member session
+for selected records. Its Run holds
 the assignments for a renewable 30-minute lease; another session can claim a
 record after the lease expires or the Run ends. The session supplies its Run
 when recording supported research or mail outcomes. A record is complete only

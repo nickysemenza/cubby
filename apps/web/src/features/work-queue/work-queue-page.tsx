@@ -10,6 +10,7 @@ import {
   type WorkQueueView,
   workRecordTypeOptions,
 } from "@cubby/schemas/work-queue";
+import { memberCanWork } from "@cubby/schemas/work-queue-policy";
 import { CURRENT_MEMBER_FILTER } from "@cubby/shared";
 import { TrayIcon } from "@phosphor-icons/react/dist/csr/Tray";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -522,22 +523,25 @@ function WorkQueue({
     () => (records ? undefined : combineCausePages(list.pages)),
     [records, list.pages],
   );
+  const view = buildQueueFilters(tableState, FILTER_SPECS).view;
   const sessionVisibleRecords = useMemo(
     () =>
       [
         ...new Set(
-          list.data.flatMap((row) => (row.recordId ? [row.recordId] : [])),
+          list.data.flatMap((row) =>
+            row.recordId && memberCanWork(row) ? [row.recordId] : [],
+          ),
         ),
       ].slice(0, 100),
     [list.data],
   );
-  const agentView =
-    buildQueueFilters(tableState, FILTER_SPECS).view === "agent";
   const claims = useQuery({
     ...run.memberSessionAssignments.queryOptions({
       records: sessionVisibleRecords,
     }),
-    enabled: agentView && sessionVisibleRecords.length > 0,
+    enabled:
+      (view === "agent" || view === "external") &&
+      sessionVisibleRecords.length > 0,
   });
   const reasons = firstPage?.reasons ?? NO_REASONS;
   const ownerRoster = useDeferredEntityRosters(OWNER_ROSTER).owner;
@@ -596,6 +600,9 @@ function WorkQueue({
   const rows = table.getRowModel().rows;
   const selectedRows = table.getFilteredSelectedRowModel().rows;
   const session = useMutation(run.memberSessionStart.mutationOptions());
+  const canStartSession =
+    selectedRows.length > 0 &&
+    selectedRows.every((row) => memberCanWork(row.original));
   const sessionRecords = [
     ...new Set(
       selectedRows.flatMap((row) =>
@@ -689,7 +696,6 @@ function WorkQueue({
   const isTransitioning = list.infiniteScroll.isTransitioning;
   const hasFilters = tableState.columnFilters.length > 0;
   const coverage = summary?.coverage ?? firstPage?.coverage;
-  const view = buildQueueFilters(tableState, FILTER_SPECS).view;
   const setView = (next: WorkQueueView | undefined) => {
     void navigate({
       to: ".",
@@ -779,7 +785,9 @@ function WorkQueue({
   return (
     <>
       <WorkInputStatus meta={coverage} />
-      {view === "agent" ? (
+      {view === "agent" ||
+      (view === "external" &&
+        (sessionVisibleRecords.length > 0 || session.data)) ? (
         <div className="flex flex-wrap items-center gap-3 px-3.5 pt-2 md:px-4">
           {session.data ? (
             <MemberSessionPanel
@@ -792,6 +800,7 @@ function WorkQueue({
                 variant="outline"
                 size="sm"
                 disabled={
+                  !canStartSession ||
                   !sessionRecords.length ||
                   sessionRecords.length > 20 ||
                   session.isPending
@@ -809,8 +818,8 @@ function WorkQueue({
             </span>
           ) : null}
           <p className="text-xs text-muted-foreground">
-            Select up to 20 Agent records in Records to start. The session's
-            claims expire without a heartbeat.
+            Select up to 20 eligible records to start. Claims expire without a
+            heartbeat.
           </p>
           {claims.data ? (
             <p className="text-xs text-muted-foreground">

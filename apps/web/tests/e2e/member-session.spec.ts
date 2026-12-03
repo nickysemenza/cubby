@@ -2,7 +2,7 @@ import { createEntityFixture, ensureMemberParty } from "./fixtures/core";
 import { gotoAuthenticatedPage } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
 
-test("a member claims and ends a session for an Agent record", async ({
+test("a member claims and ends a session for Vendor research", async ({
   page,
 }) => {
   await ensureMemberParty(page, "Synthetic session member");
@@ -10,7 +10,7 @@ test("a member claims and ends a session for an Agent record", async ({
   await createEntityFixture(page, "vendor", { name, website: null });
   await gotoAuthenticatedPage(
     page,
-    `/work/queue?view=agent&entity=vendor&reason=vendor_website&query=${encodeURIComponent(name)}`,
+    `/work/queue?view=external&entity=vendor&reason=vendor_website&query=${encodeURIComponent(name)}`,
   );
   await page.getByRole("button", { name: "Open in Records" }).click();
   const row = page.getByRole("row").filter({

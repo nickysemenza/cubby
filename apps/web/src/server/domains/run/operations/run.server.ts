@@ -10,8 +10,7 @@ import {
 } from "@cubby/schemas/run-fields";
 import type { SweepFamilyScope } from "@cubby/schemas/run-fields";
 import type { SweepStartInput } from "@cubby/schemas/sweep";
-import type { WorkQueueRow } from "@cubby/schemas/work-queue";
-import { MEMBER_RESEARCH_WAIT } from "@cubby/schemas/work-queue-policy";
+import { memberCanWork } from "@cubby/schemas/work-queue-policy";
 import { parseShortcode } from "@cubby/shared";
 import { and, eq, isNull } from "drizzle-orm";
 import type { z } from "zod";
@@ -228,10 +227,6 @@ async function changeMailImport(
   });
   return mailImportStatusFor(context);
 }
-
-const memberCanWork = (row: WorkQueueRow) =>
-  row.executor === "agent" ||
-  (row.executor === "external" && row.reason === MEMBER_RESEARCH_WAIT);
 
 export const runHandlers = implementOperationDomain(runContract, {
   memberSessionStart: async (context, input) => {
