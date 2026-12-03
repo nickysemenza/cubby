@@ -66,7 +66,7 @@ const run: RunDetail = {
       orderId: "fixture-order",
     },
   ],
-  findings: [],
+  reportedWork: [],
   controllingMembers: [],
   controlHistory: [],
   operations: [

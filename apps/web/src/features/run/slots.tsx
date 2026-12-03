@@ -26,7 +26,7 @@ export const runReportSlots = {
   "import-progress-live": runReport("run.import-progress-live"),
   "import-progress-stopped": runReport("run.import-progress-stopped"),
   "import-purchases": runReport("run.import-purchases"),
-  "import-findings": runReport("run.import-findings"),
+  "open-work": runReport("run.open-work"),
   "import-prepared-orders": runReport("run.import-prepared-orders"),
   "import-timeline": runReport("run.import-timeline"),
   "ai-usage": runReport("run.ai-usage"),

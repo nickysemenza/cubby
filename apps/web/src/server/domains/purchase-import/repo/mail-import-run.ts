@@ -1,4 +1,5 @@
 import { systemActor } from "@cubby/schemas/context";
+import { emailEvidenceKind } from "@cubby/schemas/email-decision-review";
 import { emailLinkEvidenceKind } from "@cubby/schemas/email-fields";
 import { MAIL_IMPORT_GAP_EXECUTOR } from "@cubby/schemas/email-fields";
 /**
@@ -33,7 +34,7 @@ import {
   MAIL_IMPORT_SKILL_REVISION,
 } from "@cubby/schemas/run-fields";
 import { ENDED_RUN_STATUSES } from "@cubby/schemas/run-work-progress";
-import { suggestionFamily, feedbackAuthority } from "@cubby/schemas/suggestion";
+import { feedbackAuthority } from "@cubby/schemas/suggestion";
 import { sha256Hex } from "@cubby/shared/sha256";
 import {
   and,
@@ -500,7 +501,7 @@ const untouchedAutomaticUnresolved = (
     : sql`true`
 } AND NOT EXISTS (
   SELECT 1 FROM ${emailReviewsForEmailSql(sql`${emailTable.id}`)} reviewed
-  WHERE reviewed.family = ${suggestionFamily.enum.mail_import_outcome}
+  WHERE reviewed.family = ${emailEvidenceKind.enum.mail_import_outcome}
     AND reviewed."emailId" = ${emailTable.id} AND reviewed.authority = ${feedbackAuthority.enum.member}
 ) AND NOT ${emailHasProtectingIntentSql(sql`${emailTable.id}`, sql`${emailTable.orderMailId}`)}`;
 

@@ -37,7 +37,6 @@ import {
 import { writeEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
 import { reopenMissingOriginalResearchForOrders } from "~/server/domains/email/repo/missing-original-disposition";
 import { currentPurchaseLinkWait } from "~/server/domains/email/repo/purchase-link-choice";
-import { reconcileEmailAcceptedAssociationFindings } from "~/server/domains/purchase-import/repo/gmail/observations";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -345,10 +344,6 @@ export async function decideEmailPurchase(
       );
     }
     await republishEmailRelationship(database, mail.row.id);
-    await reconcileEmailAcceptedAssociationFindings(
-      database,
-      parseEntityId("email", mail.row.id),
-    );
     return emailPurchaseDecisionOut.parse({
       id: input.id,
       purchaseId: input.purchaseId,

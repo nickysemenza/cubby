@@ -15,7 +15,7 @@ import { textArrayParam, householdDaySql } from "~/server/db/helpers/query";
 import { related, outer } from "~/server/db/helpers/related";
 import { run, run as runTable } from "~/server/db/schema";
 import { currentCohortWaits } from "~/server/domains/run/repo/cohort-input";
-import { activeFindingSql } from "~/server/domains/run/repo/finding-expiry";
+import { openRunImportReviews } from "~/server/domains/run/repo/import-review-read";
 import {
   attentionStatePredicate,
   settledAiRunPredicate,
@@ -106,7 +106,7 @@ const account: WorkSource = {
         and(
           sql`${notDeleted(alias(run, "Run"))} AND NOT ${memberStoppedRunPredicate(sql`"Run"."failureCode"`)} AND (
         (NOT ${retiredRunPredicate(sql`"Run"."retiredAt"`)} AND NOT ${historicalRoutineRunPredicate({ id: outer(run.id), purpose: outer(run.purpose), status: outer(run.status), trigger: outer(run.trigger), endedAt: outer(run.endedAt), failureCode: outer(run.failureCode) })} AND NOT ${settledAiRunPredicate({ id: outer(run.id), purpose: outer(run.purpose), status: outer(run.status), failureCode: outer(run.failureCode) })} AND NOT ${queuedMailDiscoveryPredicate({ id: outer(run.id), purpose: outer(run.purpose), status: outer(run.status), failureCode: outer(run.failureCode), progress: outer(run.progress) })} AND ${attentionStatePredicate(sql`"Run".status`)} AND NOT ("Run".status = ${runStatus.enum.needs_review} AND "Run"."failureCode" IS NOT DISTINCT FROM 'execution_limit')
-          AND NOT EXISTS (SELECT 1 FROM "RunFinding" finding WHERE finding."runId" = "Run".id AND ${activeFindingSql("finding")}))
+          AND NOT ${openRunImportReviews(sql`"Run".id`)})
         OR ${pendingPhotoProposals}
       )`,
           recordScope(scope, sql`"Run".shortcode`),

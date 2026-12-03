@@ -171,3 +171,11 @@ export function assertPiControl(action: string, args: AgentToolArguments) {
   )
     throw memberControlRequired();
 }
+
+/** Source-order repair may act only on exact reviews named in the leased set. */
+export const sourceOrderReviewOffer = z.object({
+  action: z.literal("purchase_import.prepare_reconciliation"),
+  entity: z.literal("purchase"),
+  record: z.string(),
+  reviewIds: z.array(z.uuid()).min(1),
+});

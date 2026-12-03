@@ -731,7 +731,10 @@ describe("MCP catalog schemas", () => {
       // source-evidence handles; entity references remain self-describing where
       // the operation has a single entity kind. Polymorphic references use a
       // separate discriminator, so no one shortcode prefix can describe them.
-      "activity.resolve_run_finding.id",
+      // Email feedback names retained observations and uses replay-safe operation IDs.
+      "purchase_import.review_email_evidence.id",
+      "purchase_import.review_email_evidence.operationId",
+      "purchase_import.review_import_evidence.id",
       "purchase_import_read.historical_reconciliation.id",
       "purchase_import.refresh_historical_reconciliation.id",
       "ai.apply_finance_category_suggestion.entityId",

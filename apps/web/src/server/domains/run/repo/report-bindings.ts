@@ -17,7 +17,7 @@ export const reportBindings = {
   "run.import-progress-live": runBuilder("run.import-progress-live"),
   "run.import-progress-stopped": runBuilder("run.import-progress-stopped"),
   "run.import-purchases": runBuilder("run.import-purchases"),
-  "run.import-findings": runBuilder("run.import-findings"),
+  "run.open-work": runBuilder("run.open-work"),
   "run.import-targets": runBuilder("run.import-targets"),
   "run.import-prepared-orders": runBuilder("run.import-prepared-orders"),
   "run.import-timeline": runBuilder("run.import-timeline"),

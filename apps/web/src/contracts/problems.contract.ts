@@ -11,10 +11,6 @@ import {
   problemsCountSchema,
   problemsPruneAliasesEventSchema,
   problemsReparseEventSchema,
-  resolveArrivedFindingsInput,
-  resolveArrivedFindingsOut,
-  resolveRunFindingInput,
-  resolveRunFindingOut,
 } from "@cubby/schemas/problems";
 import { z } from "zod";
 
@@ -57,34 +53,6 @@ export const problemsContract = defineContract(
       input: deleteUnusedIngredientsInput,
       output: deleteUnusedIngredientsOut,
       invalidates: ["ingredientCleanup"],
-    }),
-    resolveRunFinding: mutation({
-      exposure: "capability",
-      description:
-        'Apply or dismiss one Run finding by id; apply requires its reviewedFingerprint when it carries one. When you cannot decide, use `action: "ask_member"` with `question` (one specific question, at most 1000 characters): it closes the finding and files a member question on the same record for Needs you.',
-      command: {
-        label: "Resolve finding",
-        confirmation: null,
-        success: "Import finding resolved",
-      },
-      input: resolveRunFindingInput,
-      output: resolveRunFindingOut,
-      invalidates: [
-        "problems",
-        "runOnly",
-        "purchase",
-        "expense",
-        "financialTransaction",
-      ],
-    }),
-    resolveArrivedFindings: mutation({
-      exposure: "capability",
-      note: "Closes a Purchase's arrived finding once receiving lands",
-      description:
-        "Resolve arrived-Purchase findings after the corresponding inventory receipt has been recorded. This closes findings; it does not receive stock.",
-      input: resolveArrivedFindingsInput,
-      output: resolveArrivedFindingsOut,
-      invalidates: ["problems"],
     }),
     /**
      * Counts, one paged problem type, or the complete report (MCP `activity`).

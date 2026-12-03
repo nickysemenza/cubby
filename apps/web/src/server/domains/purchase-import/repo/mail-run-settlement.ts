@@ -7,8 +7,7 @@ import {
 } from "@cubby/schemas/run-fields";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
 import { countLabel } from "@cubby/shared/pluralize";
-import { sha256Hex } from "@cubby/shared/sha256";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, not, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -17,12 +16,7 @@ import {
   databaseForTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import {
-  ledgerParty,
-  run as runTable,
-  runFinding,
-  runOperation,
-} from "~/server/db/schema";
+import { ledgerParty, run as runTable, runOperation } from "~/server/db/schema";
 import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/mail-run-kernel";
 import {
   readMailRunSources,
@@ -32,10 +26,10 @@ import {
   researchingMailSource,
 } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import {
-  publishRunFinding,
-  runFindingColumns,
-  updateRunFinding,
-} from "~/server/domains/run/repo/run-finding";
+  importReviewGap as runFinding,
+  importReviewHistory,
+} from "~/server/domains/run/repo/import-review-read";
+import { presentedReviewStatus } from "~/server/domains/run/repo/import-review-read";
 import { recordChange } from "~/server/generic/changes/repo/change";
 
 /** Admitted Email outcomes a settled Mail import accepts as final. */
@@ -123,13 +117,23 @@ export async function readMailRunSettlement(
     .map(({ email }) => email);
   const findings = await tx
     .select({
-      id: runFindingColumns.id,
-      kind: runFindingColumns.kind,
-      summary: runFindingColumns.summary,
+      id: runFinding.id,
+      kind: runFinding.kind,
+      summary: runFinding.summary,
     })
     .from(runFinding)
     .where(
-      and(eq(runFinding.runId, runId), eq(runFindingColumns.status, "open")),
+      and(
+        eq(runFinding.runId, runId),
+        eq(presentedReviewStatus(runFinding), "open"),
+        not(
+          and(
+            eq(runFinding.entityKind, "run"),
+            eq(runFinding.entityId, runId),
+            eq(runFinding.kind, "unresolved_targets"),
+          )!,
+        ),
+      ),
     );
   return { unresolved, findings };
 }
@@ -183,10 +187,14 @@ export async function finishEmptyMailRun(
       return;
     }
     const now = new Date();
+    const summary = settlement?.unresolved.length
+      ? unresolvedTargetsSummary(settlement.unresolved, settlement.findings)
+      : "No admitted Email can be claimed. Review the retained roster and its outcomes.";
     await tx
       .update(runTable)
       .set({
         status: "needs_review",
+        dispatchError: summary,
         endedAt: now,
         updatedAt: now,
         auditedAt: now,
@@ -202,20 +210,6 @@ export async function finishEmptyMailRun(
       ids: [runId],
       columns: ["status", "endedAt", "updatedAt"],
     });
-    const summary = settlement?.unresolved.length
-      ? unresolvedTargetsSummary(settlement.unresolved, settlement.findings)
-      : "No admitted Email can be claimed. Review the retained roster and its outcomes.";
-    if (locked.party && (!settlement || settlement.unresolved.length))
-      await publishRunFinding(tx, {
-        runId,
-        ledgerPartyId: locked.party,
-        entityKind: "run",
-        entityId: runId,
-        kind: "unresolved_targets",
-        summary,
-        proposedFix: null,
-        evidenceFingerprint: await sha256Hex(`unresolved_targets:${summary}`),
-      });
     await recordChange(tx, { kind: "source", categories: ["run", "email"] });
   });
 }
@@ -273,50 +267,7 @@ export function unresolvedTargetsSummary(
   return summary.length > 1_000 ? `${summary.slice(0, 999)}…` : summary;
 }
 
-/**
- * The review summaries `stopRunForReview` derives from a Run's own unresolved
- * targets, recognised by their published shape and never by their prose. One
- * a member already answered is theirs to close.
- */
-async function derivedReviewSummaries(tx: DrizzleTransaction, runId: RunId) {
-  const open = await tx
-    .select({
-      id: runFinding.id,
-      entityKind: runFinding.entityKind,
-      entityId: runFinding.entityId,
-      kind: runFinding.kind,
-      summary: runFinding.summary,
-      proposedFix: runFinding.proposedFix,
-      evidenceFingerprint: runFinding.evidenceFingerprint,
-      memberResolved: sql<boolean>`EXISTS (SELECT 1 FROM jsonb_array_elements(${runFinding.resolutions}) resolved WHERE resolved->>'authority' = ${"member"})`,
-    })
-    .from(runFinding)
-    .where(
-      and(eq(runFinding.runId, runId), eq(runFindingColumns.status, "open")),
-    );
-  const derived: { id: string; summary: string }[] = [];
-  for (const finding of open)
-    if (
-      finding.entityKind === "run" &&
-      finding.entityId === runId &&
-      finding.kind === "unresolved_targets" &&
-      finding.proposedFix === null &&
-      !finding.memberResolved &&
-      finding.evidenceFingerprint ===
-        (await sha256Hex(`${finding.kind}:${finding.summary}`))
-    )
-      derived.push({ id: finding.id, summary: finding.summary });
-  return derived;
-}
-
-/**
- * Bring a Mail import in review up to date with what it still answers for,
- * after a source transfer or a finding's resolution. Its derived summary is
- * recomputed from the remaining unresolved Emails (none once they settled or
- * moved), while every other open finding stays open on its own. With neither
- * left and every remaining Email final or with a recorded outcome, the Run
- * completes. The caller holds the household write gate and the Run's row lock.
- */
+/** A checksum-matched target outcome or transfer settles that Email's work on this Run. */
 export async function settleMailRunInReview(
   tx: DrizzleTransaction,
   runId: RunId,
@@ -325,7 +276,6 @@ export async function settleMailRunInReview(
     .select({
       purpose: runTable.purpose,
       status: runTable.status,
-      ledgerPartyId: runTable.ledgerPartyId,
     })
     .from(runTable)
     .where(eq(runTable.id, runId));
@@ -336,31 +286,7 @@ export async function settleMailRunInReview(
     return;
   const settlement = await readMailRunSettlement(tx, runId);
   if (!settlement) return;
-  const derived = await derivedReviewSummaries(tx, runId);
-  const genuine = settlement.findings.filter(
-    (finding) => !derived.some((summary) => summary.id === finding.id),
-  );
-  const summary = settlement.unresolved.length
-    ? unresolvedTargetsSummary(settlement.unresolved)
-    : null;
-  for (const stale of derived.filter((item) => item.summary !== summary))
-    await updateRunFinding(tx, stale.id, { status: "superseded" });
-  if (
-    summary &&
-    row.ledgerPartyId &&
-    !derived.some((item) => item.summary === summary)
-  )
-    await publishRunFinding(tx, {
-      runId,
-      ledgerPartyId: row.ledgerPartyId,
-      entityKind: "run",
-      entityId: runId,
-      kind: "unresolved_targets",
-      summary,
-      proposedFix: null,
-      evidenceFingerprint: await sha256Hex(`unresolved_targets:${summary}`),
-    });
-  if (summary || genuine.length) return;
+  if (settlement.unresolved.length || settlement.findings.length) return;
   await completeSettledMailRun(tx, runId);
 }
 
@@ -381,19 +307,19 @@ export async function settleReviewedMailRun(
     ).enterHouseholdGate(databaseForTransaction(tx));
     const [row] = await tx
       .select({ id: runTable.id })
-      .from(runFinding)
-      .innerJoin(runTable, eq(runTable.id, runFinding.runId))
+      .from(importReviewHistory)
+      .innerJoin(runTable, eq(runTable.id, importReviewHistory.runId))
       .innerJoin(
         ledgerParty,
         and(
-          eq(ledgerParty.id, runFinding.ledgerPartyId),
+          eq(ledgerParty.id, importReviewHistory.ledgerPartyId),
           eq(ledgerParty.userId, actorUserId),
           notDeleted(ledgerParty),
         ),
       )
       .where(
         and(
-          eq(runFinding.id, findingId),
+          eq(importReviewHistory.id, findingId),
           eq(runTable.purpose, runPurpose.enum.mail_import),
           eq(runTable.status, "needs_review"),
         ),

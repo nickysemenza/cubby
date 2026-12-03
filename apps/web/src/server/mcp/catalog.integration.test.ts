@@ -632,8 +632,8 @@ describe("MCP catalog", () => {
     );
     const described = await callMcpTool(
       createMcpServer(),
-      "activity",
-      { action: "describe", input: { actions: ["resolve_run_finding"] } },
+      "purchase_import",
+      { action: "describe", input: { actions: ["review_import_evidence"] } },
       kernelRequestContext(kernel),
       { entityKernel: kernel },
     );
@@ -642,7 +642,7 @@ describe("MCP catalog", () => {
         {
           inputSchema: {
             properties: {
-              operationAction: { enum: ["apply", "dismiss", "ask_member"] },
+              operationAction: { enum: ["apply", "dismiss"] },
             },
           },
         },
@@ -670,13 +670,13 @@ describe("MCP catalog", () => {
     if (!finding) throw new Error("Synthetic finding missing");
     const call = (operationAction?: string) => {
       const args: ToolArguments = {
-        action: "resolve_run_finding",
+        action: "review_import_evidence",
         id: finding.id,
       };
       if (operationAction !== undefined) args.operationAction = operationAction;
       return callMcpTool(
         createMcpServer(),
-        "activity",
+        "purchase_import",
         args,
         kernelRequestContext(kernel),
         { entityKernel: kernel },
@@ -728,9 +728,9 @@ describe("MCP catalog", () => {
     if (!proposal) throw new Error("Synthetic proposal missing");
     const applied = await callMcpTool(
       createMcpServer(),
-      "activity",
+      "purchase_import",
       {
-        action: "resolve_run_finding",
+        action: "review_import_evidence",
         operationAction: "apply",
         id: proposal.id,
       },

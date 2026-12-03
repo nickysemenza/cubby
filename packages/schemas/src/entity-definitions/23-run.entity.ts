@@ -1058,69 +1058,6 @@ export const { definition, readSchemas } = defineEntityModel({
       },
     }),
     defineEdge({
-      key: "RunFinding.runId",
-      from: "row:RunFinding",
-      to: "run",
-      cardinality: "one",
-      inverse: {
-        key: "run.incoming.RunFinding.runId",
-        from: "run",
-        to: "row:RunFinding",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "RunFinding.runId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "excluded",
-        reason:
-          "Workflow evidence about entities, not a relationship between them.",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
-      toEnd: {
-        role: "history",
-        label: "Findings",
-        description:
-          "Nullable execution provenance; deleting the Run preserves the finding and its resolutions.",
-        liveness: {
-          kind: "allow-target-deleted",
-          reason:
-            "Import findings retain execution provenance after archival or deletion.",
-        },
-      },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-      },
-    }),
-    defineEdge({
       key: "Purchase.runId",
       from: "purchase",
       to: "run",
@@ -1839,9 +1776,9 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         {
           kind: "slot",
-          id: "import-findings",
+          id: "open-work",
           group: "standalone",
-          title: "Findings",
+          title: "Open work",
         },
         {
           kind: "slot",

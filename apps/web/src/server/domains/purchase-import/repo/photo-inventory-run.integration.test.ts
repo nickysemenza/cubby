@@ -154,15 +154,14 @@ describe("photo import finalize", () => {
           warning: "Too blurry to identify",
         },
       ],
-      // The finding id is the declared write handle activity.resolve_run_finding takes.
-      findings: [{ id: finding?.id, summary: "Synthetic status finding" }],
+      reportedWork: [{ id: finding.id, summary: "Synthetic status finding" }],
     });
-    const { findings, ...rest } = z
-      .looseObject({ findings: z.array(z.looseObject({ id: z.string() })) })
+    const { reportedWork, ...rest } = z
+      .looseObject({ reportedWork: z.array(z.looseObject({ id: z.string() })) })
       .parse(response.structuredContent);
     const withoutHandles = {
       ...rest,
-      findings: findings.map(({ id: _id, ...item }) => item),
+      reportedWork: reportedWork.map(({ id: _id, ...item }) => item),
     };
     expect(JSON.stringify(withoutHandles)).not.toMatch(
       /[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}/iu,

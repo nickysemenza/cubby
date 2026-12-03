@@ -37,7 +37,7 @@ import {
 } from "../operations/order-import.fixtures";
 import {
   resolveArrivedFindingsForPurchase,
-  resolveRunFinding,
+  reviewImportEvidence,
 } from "./findings";
 
 describe("resolveArrivedFindingsForPurchase", () => {
@@ -129,7 +129,7 @@ describe("resolveArrivedFindingsForPurchase", () => {
 
     // Another member's own finding on the same purchase must never be
     // touched by resolving this actor's finding — scoped by ledgerParty
-    // ownership, mirroring `resolveRunFinding`.
+    // ownership, mirroring `reviewImportEvidence`.
     const otherUserId = testUserId("findings-other-member");
     await getDb(ctx.db).insert(user).values({
       id: otherUserId,
@@ -423,7 +423,7 @@ describe("create_refund findings", () => {
   }
 
   const apply = (id: string) =>
-    resolveRunFinding(ctx.db, { id, action: "apply" }, ctx.actor);
+    reviewImportEvidence(ctx.db, { id, action: "apply" }, ctx.actor);
 
   it("books two equal partial refunds and a later history refresh does not re-add them", async () => {
     const fixture = await seed();

@@ -15,7 +15,7 @@ export {
   scopeDirty,
   scopeState,
 } from "./kernel-schema";
-import type { AiAnalysisRuntime } from "@cubby/schemas/ai";
+import { type AiAnalysisRuntime } from "@cubby/schemas/ai";
 import {
   aiAnalysisEntityKind,
   type AiAnalysisEntityKind,
@@ -874,3 +874,5 @@ export const imageEvidence = pgTable(
   },
   (table) => [entityRefFk("ImageEvidence_entity_fk", table)],
 );
+
+/** A diagnostic observation and its decisions. The presentation is computed on read. */

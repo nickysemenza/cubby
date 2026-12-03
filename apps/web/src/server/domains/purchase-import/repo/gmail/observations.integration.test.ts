@@ -3,7 +3,7 @@ import { parseEntityId } from "@cubby/schemas/identifiers";
 /** Predictions remain immutable after member labels; accepted content survives
  * contradictory predictions, and retrieval failures never invent classifications. */
 import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import {
   listEmailReviewsByKind,
   seedEmailClassificationFeedback,
@@ -14,6 +14,7 @@ import { describe, expect, it } from "vitest";
 import { withAiInputs } from "~/server/ai/evaluation-inputs";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
+import { scopeState } from "~/server/db/kernel-schema";
 import { evidenceBinding, recordKey } from "~/server/db/schema";
 import {
   emailClassificationObservation,
@@ -22,18 +23,15 @@ import {
   runOperation,
 } from "~/server/db/schema";
 import { orderMailEvent } from "~/server/db/schema";
-import { runFinding as runFindingTable } from "~/server/db/schema";
 import { emailLinkDecisionsRead } from "~/server/domains/email/repo/email-decision-sql";
 import { publishEmailLinkDecision } from "~/server/domains/email/repo/email-link-write";
 import { updateEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
 import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
+import { listEmailDecisions } from "~/server/domains/purchase-import/repo/email-decisions";
 import { orderEvidence } from "~/server/domains/purchase-import/repo/order-evidence";
 import { productionMailTriage } from "~/server/domains/purchase-import/service/gmail/triage-model";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import { listAutomaticDecisions } from "~/server/generic/suggestions/repo/automatic-decisions";
-import { listSuggestionPage } from "~/server/generic/suggestions/repo/suggestion-list";
 import { append, evidenceRow } from "~/server/kernel/api";
-import { runFinding } from "~/server/testing/run-finding.fixtures";
 
 import { ingestGmailMessages } from "../../service/gmail/ingest";
 import { importedPurchaseFixture } from "../../service/import-run.fixtures";
@@ -169,30 +167,23 @@ describe("immutable Email observations", () => {
       })
       .returning();
     if (!legacy) throw new Error("Synthetic legacy prediction missing");
-    const legacyHistory = await listAutomaticDecisions(ctx.db, {
-      family: "email_relevance",
+    const legacyHistory = await listEmailDecisions(ctx.db, {
+      kind: "email_relevance",
       recordIds: [mail.shortcode],
     });
     expect(
       legacyHistory.items.find((row) => row.id === legacy.id),
     ).toMatchObject({
       applicationVerified: false,
-      decision: { classification: "unrelated", stage: "decision" },
+      judgment: { classification: "unrelated", stage: "decision" },
     });
-    const pending = await listSuggestionPage(ctx.db, {});
-    expect(pending.items.map((row) => row.suggestionId)).not.toContain(
-      outcomeId,
-    );
-    expect(pending.items.map((row) => row.suggestionId)).not.toContain(
-      legacy.id,
-    );
     for (const codes of [
       [mail.shortcode],
       [fixture.order.shortcode],
       [mail.shortcode, fixture.order.shortcode],
     ]) {
-      const audit = await listAutomaticDecisions(ctx.db, {
-        family: "email_link",
+      const audit = await listEmailDecisions(ctx.db, {
+        kind: "email_link",
         recordIds: codes,
       });
       expect(
@@ -203,8 +194,8 @@ describe("immutable Email observations", () => {
           { entity: "purchase", id: fixture.order.shortcode },
         ]),
       );
-      const outcomes = await listAutomaticDecisions(ctx.db, {
-        family: "mail_import_outcome",
+      const outcomes = await listEmailDecisions(ctx.db, {
+        kind: "mail_import_outcome",
         recordIds: codes,
       });
       expect(outcomes.items.filter((row) => row.id === outcomeId)).toHaveLength(
@@ -218,16 +209,6 @@ describe("immutable Email observations", () => {
           { entity: "purchase", id: fixture.order.shortcode },
         ]),
       );
-    }
-    for (const family of ["email_link", "mail_import_outcome"] as const) {
-      expect(
-        (
-          await listAutomaticDecisions(ctx.db, {
-            family,
-            recordIds: [fixture.party.shortcode],
-          })
-        ).items,
-      ).toEqual([]);
     }
   });
   it("captures external bytes obtained by existing retention staging", async () => {
@@ -459,15 +440,15 @@ describe("immutable Email observations", () => {
     expect(prediction.application).toBe("applied");
     expect(
       (
-        await listAutomaticDecisions(ctx.db, {
-          family: "email_relevance",
+        await listEmailDecisions(ctx.db, {
+          kind: "email_relevance",
           recordIds: [email.shortcode],
         })
       ).items,
     ).toEqual([
       expect.objectContaining({
         applicationVerified: true,
-        decision: { classification: "uncertain", stage: "model" },
+        judgment: { classification: "uncertain", stage: "model" },
       }),
     ]);
     expect(prediction).toMatchObject({
@@ -614,71 +595,47 @@ describe("immutable Email observations", () => {
         classification: "unrelated",
         conflict: { kind: "accepted_unrelated" },
       });
-      const audit = await listAutomaticDecisions(ctx.db, {
-        family: "email_relevance",
+      const audit = await listEmailDecisions(ctx.db, {
+        kind: "email_relevance",
       });
       expect(
         audit.items.some(
           (row) =>
-            row.decision &&
-            typeof row.decision === "object" &&
-            "classification" in row.decision &&
-            row.decision.classification === "unrelated",
+            row.judgment &&
+            typeof row.judgment === "object" &&
+            "classification" in row.judgment &&
+            row.judgment.classification === "unrelated",
         ),
       ).toBe(false);
-      const findings = await getDb(ctx.db).select().from(runFinding);
-      expect(findings).toMatchObject(
-        withRun
-          ? [
-              {
-                runId,
-                entityKind: "email",
-                entityId: prediction?.emailId,
-                kind: "other",
-                status: "open",
-                // Regression: a conflict payload here made the Run unreadable.
-                proposedFix: null,
-              },
-            ]
-          : [],
-      );
-      expect(findings).toHaveLength(withRun ? 1 : 0);
-      const verifyRetirement = async () => {
-        const resolved = await recordEmailClassificationObservation(ctx.db, {
-          emailId: message.id,
-          runId: runId!,
-          checksum: message.checksum,
-          classification: "related",
-          stage: "resolution",
-          reason: "Synthetic accepted Purchase remains related",
-          classificationVersion: "synthetic-resolution-v2",
-        });
-        await recordEmailClassificationApplication(ctx.db, resolved.id);
-        const [retired] = await getDb(ctx.db).select().from(runFindingTable);
-        expect(retired).toMatchObject({
-          status: "superseded",
-          active: true,
-          resolutions: [
-            expect.objectContaining({
-              verdict: "correct",
-              intent: "history",
-              authority: "automatic",
-              actorUserId: null,
-              metadata: {
-                kind: "email_classification_conflict_no_longer_current",
-                classification: "related",
-                acceptedPurchaseAssociation: true,
-                currentChecksum: expect.any(String),
-              },
-            }),
-          ],
-        });
-        await recordEmailClassificationApplication(ctx.db, resolved.id);
-        expect(
-          (await getDb(ctx.db).select().from(runFindingTable))[0]?.resolutions,
-        ).toHaveLength(1);
-      };
-      if (withRun) await verifyRetirement();
+      const unresolved = async () =>
+        (
+          await getDb(ctx.db)
+            .select({ gaps: scopeState.gaps })
+            .from(scopeState)
+            .where(
+              and(
+                eq(scopeState.scopeKind, "emailState"),
+                eq(scopeState.scopeKey, message.id),
+              ),
+            )
+        )[0]?.gaps ?? [];
+      const conflictGap = expect.objectContaining({
+        actor: "agent",
+        input:
+          "Investigate an unrelated classification on an Email with accepted Purchase evidence",
+      });
+      expect(await unresolved()).toContainEqual(conflictGap);
+      const resolved = await recordEmailClassificationObservation(ctx.db, {
+        emailId: message.id,
+        runId,
+        checksum: message.checksum,
+        classification: "related",
+        stage: "resolution",
+        reason: "Synthetic accepted Purchase remains related",
+        classificationVersion: "synthetic-resolution-v2",
+      });
+      await recordEmailClassificationApplication(ctx.db, resolved.id);
+      expect(await unresolved()).not.toContainEqual(conflictGap);
       expect(
         await readRetainedMail(ctx.db, { ledgerPartyIds: [fixture.party.id] }),
       ).toEqual([original]);

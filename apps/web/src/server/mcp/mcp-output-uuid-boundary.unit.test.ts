@@ -44,15 +44,15 @@ const DECLARED_UUID_OUTPUT_PATHS = new Set([
   "nutrition.mealRecipeId",
   "nutrition_read.preparations[].mealRecipeId",
   // purchase_import.prepare_reconciliation echoes the finding id it reviewed
-  // (the same row handle as activity.runFindings[].id) or the accepted source
+  // (the retained review evidence id) or the accepted source
   // order it reviewed, and its commits take those handles back. An accepted
   // source order has no shortcode, and photo candidates cite it so a caller
   // can prepare that order's reconciliation.
   "purchase_import.id",
   "purchase_import.sourceOrderId",
   "purchase_import.findingId",
-  "run.run.findings[].proposedFix.retainedPreparation.sourceOrderId",
-  "run.run.findings[].proposedFix.otherPreparations[].sourceOrderId",
+  "run.run.reportedWork[].proposedFix.retainedPreparation.sourceOrderId",
+  "run.run.reportedWork[].proposedFix.otherPreparations[].sourceOrderId",
   // Shipment evidence child rows have no shortcodes. These handles preserve
   // capture membership, timeline provenance and explicit source reassignment;
   // Shipment, Purchase, Email and Vendor entity references remain shortcodes.
@@ -60,7 +60,6 @@ const DECLARED_UUID_OUTPUT_PATHS = new Set([
   // Newly exposed capabilities retain opaque workflow, audit and child-row
   // handles consumed by their matching follow-up actions. Entity references
   // in these outputs remain shortcodes.
-  "activity.id",
   "image.deletedIds[]",
   "entity.items[].product.externalIds[].id",
   "entity.items[].product.unitMappings[].id",
@@ -79,17 +78,19 @@ const DECLARED_UUID_OUTPUT_PATHS = new Set([
   "run_read.boundaryGroup.review.fieldSuggestions[].id",
   "run_read.candidates[].purchaseLines[].acceptedSourceLines[].sourceOrderId",
   "product_enrichment.product.externalIds[].id",
-  "purchase_import_read.items[].suggestionId",
+  // Email judgments and feedback cite retained evidence and review receipts.
+  "purchase_import_read.items[].id",
+  "purchase_import.feedbackId",
   "purchase_import_read.items[].producer.evaluationId",
   "purchase_import_read.acceptedSourceOrders[].sourceOrderId",
   "run_read.entries[].commandId",
-  "run.run.findings[].proposedFix.purchaseId",
-  "run.run.findings[].proposedFix.observationId",
-  "run.run.findings[].proposedFix.reviewedLineIdentities[].productId",
-  "run.run.findings[].proposedFix.reviewedLineIdentities[].distinctFrom[].productId",
-  "run.run.findings[].proposedFix.reviewedLineAttributions[].partyId",
-  "run.run.findings[].proposedFix.expenseId",
-  "run.run.findings[].proposedFix.productId",
+  "run.run.reportedWork[].proposedFix.purchaseId",
+  "run.run.reportedWork[].proposedFix.observationId",
+  "run.run.reportedWork[].proposedFix.reviewedLineIdentities[].productId",
+  "run.run.reportedWork[].proposedFix.reviewedLineIdentities[].distinctFrom[].productId",
+  "run.run.reportedWork[].proposedFix.reviewedLineAttributions[].partyId",
+  "run.run.reportedWork[].proposedFix.expenseId",
+  "run.run.reportedWork[].proposedFix.productId",
   "shipments_read.observations[].observationId",
   "shipments_read.observations[].sourceCaptureId",
   "shipments_read.observations[].sourcePackageId",

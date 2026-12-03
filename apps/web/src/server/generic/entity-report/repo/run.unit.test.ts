@@ -42,7 +42,7 @@ const baseRun: RunDetail = {
   controlHistory: [],
   vendorAccount: { id: "account-1", label: "Fixture vendor" },
   affectedPurchases: [],
-  findings: [],
+  reportedWork: [],
   operations: [],
   preparedOrders: [],
   targets: [],
@@ -86,10 +86,11 @@ describe("import report blocks", () => {
       probability: 0.8,
       createdAt: "2026-09-20T16:02:00.000Z",
       expiresAt: null,
-    } satisfies RunDetail["findings"][number];
-    const firstRow = (findings: RunDetail["findings"]) =>
-      recordsOf(importReportBlocks("run.import-findings", run({ findings })))
-        .rows[0];
+    } satisfies RunDetail["reportedWork"][number];
+    const firstRow = (findings: RunDetail["reportedWork"]) =>
+      recordsOf(
+        importReportBlocks("run.open-work", run({ reportedWork: findings })),
+      ).rows[0];
     const purchaseId = parseEntityId(
       "purchase",
       "0e6c4a7a-3e61-4d53-b8d7-8a2f3b6a1c11",
@@ -112,7 +113,7 @@ describe("import report blocks", () => {
       expect(row?.commands?.map((action) => action.request)).toEqual([
         {
           kind: "operation",
-          operation: "problems.resolveRunFinding",
+          operation: "purchaseImport.reviewImportEvidence",
           body: { id: FINDING_ID, action: "dismiss" },
         },
       ]);
@@ -147,7 +148,7 @@ describe("import report blocks", () => {
       );
       expect(apply?.request).toEqual({
         kind: "operation",
-        operation: "problems.resolveRunFinding",
+        operation: "purchaseImport.reviewImportEvidence",
         body: {
           id: FINDING_ID,
           action: "apply",

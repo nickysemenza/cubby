@@ -80,7 +80,7 @@ questions.
 ## Review a Run
 
 Run detail leads with its purpose, recorded outcomes and actionable work. Photo
-review, purchase findings, prepared orders and Suggestion review keep their own
+review, source-order evidence, prepared orders and Suggestion review keep their own
 domain tools within the same record workspace. Items and outcomes is an inline
 searchable table: a row opens evidence beside the list (a sheet on phones),
 while its record name opens the source record. Input-target status, published
@@ -114,9 +114,7 @@ research, review and waiting are views over that work. A change of executor
 does not create another copy of the underlying problem.
 
 Keep durable evidence, decisions and execution in their existing owners:
-entity declarations and data-quality checks describe missing facts; findings
-and Suggestions retain unresolved decisions; Runs record execution; domain
-commands own writes. Add a Work source in the owning domain rather than
+entity declarations and data-quality checks describe missing facts. Scope gaps, Asks, Passes and current Runs supply open work. Runs retain execution receipts. Domain commands own writes. Add a Work source in the owning domain rather than
 introducing another task ledger, workflow engine, or entity-specific queue
 state. Queue reads explain current work without launching inference or
 mutations.
@@ -144,7 +142,7 @@ The queue is declared over its sources' union, so its filters behave as entity
 list filters do: Type, Owner, Family, Executor and
 Reason each accept their `Exclude` input, Type and Owner accept No value, and
 Owner accepts Me. The Reason filter selects stable `reasonKeys`: data-check
-keys, Problem keys and source keys such as `finding:sum_mismatch`.
+keys, Problem keys and scope causes such as `kernel:agent-work`.
 A reason filter prunes sources that cannot emit any selected reason before the
 union, and search matches a row's name, reason and shortcode. The same read supplies totals, view counts and group counts when coverage is
 complete. Partial reads return available rows with coverage details and omit
@@ -297,17 +295,16 @@ missing originals go to an agent who can re-read the original. An Email a Mail i
 question can reach Needs you at any age. A held source, transient failure or
 Evidence wait reopens when the source settles or the named evidence arrives.
 
-Each open Run finding is one item named by its routing kind (reason key
-`finding:<kind>`). Source-order findings enter Agent work with the retained
-order for comparison. Findings with dedicated review tools stay available on
-the Run or affected record. Each Email in a Run's unresolved-targets finding
-has its own `email:import-gap` item. A finding closes when it is fixed or dismissed.
-Run needs attention follows the Run's
-stop: photo-inventory group proposals go to the member, a paused Run is
-Waiting, a failed or dispatch-failed Run is Automatic (Background work lists
-and retries it), and any other stop goes to an agent. Suggestions (statement
-transactions, product and transfer pairs, unapplied corrections) stay member
-work.
+Run work follows the affected record's reconciliation gap. The Run retains the
+original outcome and its execution details. A source-order review references the
+original and follows the current source and payment authority. The routine
+applies a uniquely proven, money-preserving attachment with the locked source
+approval command. The same command admits exact approvals on the Pi's leased
+Purchases. An approval that still needs research belongs to Agent work. Missing
+current source or payment authority names an Evidence wait. An independently
+verified settlement conflict follows the affected record's grouped approval.
+Physical receipt waits for the remaining eligible Product lines to be stocked.
+Member answers stay with the record and its reviewed basis.
 
 People resolve material ambiguity and conflicting accepted facts. Supported
 unambiguous work should complete automatically within the Mail import switch

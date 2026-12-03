@@ -30,7 +30,7 @@ const POLLED = [
   "run.import-progress-live",
   "run.import-progress-stopped",
   "run.import-purchases",
-  "run.import-findings",
+  "run.open-work",
   "run.import-targets",
   "run.import-prepared-orders",
   "run.import-timeline",
@@ -374,7 +374,7 @@ describe("Run detail reports", () => {
     expect(rows?.map((row) => row.key)).toEqual([operationId]);
     expect(JSON.stringify(timeline)).not.toContain("Synthetic result");
     const findings = batch.reports.find(
-      (entry) => entry.slot === "run.import-findings",
+      (entry) => entry.slot === "run.open-work",
     )?.report;
     const findingRows = findings?.blocks.flatMap((block) =>
       block.kind === "records" ? block.rows : [],
@@ -382,13 +382,13 @@ describe("Run detail reports", () => {
     expect(findingRows?.[0]).toMatchObject({
       key: finding.id,
       lines: [expect.objectContaining({ text: "Synthetic photo finding" })],
-      commands: [expect.objectContaining({ label: "Dismiss" })],
+      commands: [],
     });
     const importReports = batch.reports.filter(
       ({ slot }) =>
         slot !== "run.live-progress" &&
         slot !== "run.import-timeline" &&
-        slot !== "run.import-findings",
+        slot !== "run.open-work",
     );
     expect(importReports.flatMap(({ report }) => report.blocks)).toEqual([]);
     await getDb(ctx.db)

@@ -334,14 +334,14 @@ export const MCP_ACTION_OVERRIDES = {
   "run.workSnapshot": mcpActionOverride(runContract.ops.workSnapshot, {
     project: (output) => ({
       ...output,
-      findings: output.findings.map(({ proposedFix, ...finding }) => ({
+      reportedWork: output.reportedWork.map(({ proposedFix, ...finding }) => ({
         ...finding,
         hasProposedFix: proposedFix !== null,
       })),
     }),
     output: runContract.ops.workSnapshot.output.extend({
-      findings: z.array(
-        runContract.ops.workSnapshot.output.shape.findings.element
+      reportedWork: z.array(
+        runContract.ops.workSnapshot.output.shape.reportedWork.element
           .omit({ proposedFix: true })
           .extend({ hasProposedFix: z.boolean() }),
       ),

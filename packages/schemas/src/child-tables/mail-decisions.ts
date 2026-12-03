@@ -17,7 +17,12 @@ export const mailDecisionChildren = [
         primaryKey: true,
         default: { sql: "gen_random_uuid()" },
       },
-      { key: "family", kind: "text", notNull: true, type: "SuggestionFamily" },
+      {
+        key: "family",
+        kind: "text",
+        notNull: true,
+        type: 'EmailEvidenceKind | "recommendation"',
+      },
       /** The reviewed handle: an observation, decision, or outcome id. */
       { key: "subjectId", kind: "uuid", notNull: true },
       { key: "emailId", kind: "uuid" },
@@ -55,7 +60,11 @@ export const mailDecisionChildren = [
     types: [
       {
         module: "@cubby/schemas/suggestion",
-        exports: ["SuggestionCorrection", "SuggestionFamily"],
+        exports: ["SuggestionCorrection"],
+      },
+      {
+        module: "@cubby/schemas/email-decision-review",
+        exports: ["EmailEvidenceKind"],
       },
       {
         module: "@cubby/schemas/mailbox-research",

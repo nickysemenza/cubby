@@ -190,6 +190,10 @@ export const suggestionChildren = [
     ],
     checks: [
       {
+        name: "Suggestion_domain_owned_family_check",
+        sql: "{family} NOT IN ('email_relevance', 'email_link', 'mail_import_outcome')",
+      },
+      {
         name: "Suggestion_kind_check",
         sql: "{kind} IN ('correction', 'addition')",
       },

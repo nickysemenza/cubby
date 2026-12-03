@@ -9,7 +9,6 @@ import {
   problemsStreamsContract,
 } from "~/contracts/problems.contract";
 import { readProblemCounts } from "~/server/generic/problems/operations/problem-counts.server";
-import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 import { implementSubscriptionDomain } from "~/server/operation-runtime/subscription-domain.server";
 
@@ -33,37 +32,6 @@ export const problemsHandlers = implementOperationDomain(problemsContract, {
     (await problemDetectors()).dryRunPruneAliases(context.db),
   deleteUnused: async (context, input) =>
     (await problemWorkflows()).deleteUnusedIngredientsWorkflow(context, input),
-  resolveRunFinding: async (context, input) => {
-    try {
-      return await (
-        await import("~/server/domains/purchase-import/repo/findings")
-      ).resolveRunFinding(context.db, input, context.actorContext);
-    } finally {
-      // Also after a stale replay: a finding resolved before this settlement
-      // existed still lets its reviewed Run complete.
-      await (
-        await import("~/server/domains/purchase-import/repo/mail-run-settlement")
-      ).settleReviewedMailRun(
-        context.db,
-        input.id,
-        context.actorContext.userId,
-      );
-    }
-  },
-  resolveArrivedFindings: async (context, input) =>
-    (
-      await import("~/server/domains/purchase-import/repo/findings")
-    ).resolveArrivedFindingsForPurchase(
-      context.db,
-      {
-        purchaseId: await resolveOrThrow(
-          context.db,
-          "purchase",
-          input.purchaseId,
-        ),
-      },
-      context.actorContext,
-    ),
   report: async (context, input) => {
     if (problemReportWantsCounts(input) || input.type === undefined)
       return readProblemCounts(context);

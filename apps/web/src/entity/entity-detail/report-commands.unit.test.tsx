@@ -64,7 +64,7 @@ it("requires declared confirmation and preserves reviewed operands after cancell
     confirm: "Apply the reviewed correction?",
     request: {
       kind: "operation",
-      operation: "problems.resolveRunFinding",
+      operation: "purchaseImport.reviewImportEvidence",
       body: {
         id: crypto.randomUUID(),
         action: "apply",
