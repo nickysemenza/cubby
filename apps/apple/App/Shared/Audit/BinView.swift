@@ -266,11 +266,3 @@ private struct BinPassHeader: View {
         return min(max(Double(progress.binIndex) / Double(progress.binTotal), 0), 1)
     }
 }
-
-#Preview("Bin — empty session") {
-    @Previewable @State var appModel = PreviewFixtures.signedInModel()
-    NavigationStack {
-        BinView(session: RecountSession(service: appModel.client))
-    }
-    .environment(appModel)
-}

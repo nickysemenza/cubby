@@ -54,11 +54,3 @@ struct DiagnosticStoredPhotoPreview: View {
         }
     }
 }
-
-#Preview("Diagnostic image") {
-    DiagnosticPhotoPreview(
-        photo: .init(
-            id: "IMG-2345", filename: "Sample photo",
-            source: .remote(URL(string: "https://example.invalid/photo.jpg")!)),
-        caption: "Display rendition; fingerprint evidence is shown separately.")
-}

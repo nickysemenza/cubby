@@ -40,7 +40,3 @@ struct OpenTestFlightButton: View {
         .accessibilityIdentifier("update.openTestFlight")
     }
 }
-
-#Preview("Update available") {
-    UpdateAvailableBanner()
-}

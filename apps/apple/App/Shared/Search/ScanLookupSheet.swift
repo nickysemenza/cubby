@@ -12,11 +12,8 @@ import SwiftUI
     /// no tally — this answers "what is this" and hands off, it never writes stock itself.
     struct ScanLookupSheet: View {
         /// Called when the resolved value is plain text (not a code at all); the caller feeds it back
-        /// into `SearchModel.query` so the field's search takes over. Defaults to a no-op so the sheet
-        /// can be previewed standalone.
+        /// into `SearchModel.query` so the field's search takes over.
         var onTextResolved: (String) -> Void = { _ in }
-        /// Preview-only seed for the outcome panel; never set by real callers.
-        var previewOutcome: LookupOutcome?
 
         @Environment(AppModel.self) private var model
         @Environment(\.dismiss) private var dismiss
@@ -46,7 +43,6 @@ import SwiftUI
                         }
                     }
             }
-            .task { outcome = previewOutcome }
         }
 
         private var content: some View {
@@ -222,25 +218,4 @@ import SwiftUI
         }
     }
 
-    #Preview("Manual entry", traits: .modifier(SignedInPreview())) {
-        ScanLookupSheet()
-    }
-
-    #Preview("Unknown code, catalog hit", traits: .modifier(SignedInPreview())) {
-        ScanLookupSheet(
-            previewOutcome: .unknownCode(
-                "00012345678905",
-                catalog: UpcLookupOutputValue(
-                    upc: "00012345678905", name: "LED bulbs, 4-pack", manufacturer: "Acme", brand: nil,
-                    category: nil,
-                    description: nil, priceDollars: nil, imageUrl: nil, source: .upcitemdb, cached: false)
-            )
-        )
-    }
-
-    #Preview("Multiple products", traits: .modifier(SignedInPreview())) {
-        ScanLookupSheet(
-            previewOutcome: .products(PreviewFixtures.sampleRows, code: "00012345678905")
-        )
-    }
 #endif

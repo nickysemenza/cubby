@@ -67,8 +67,3 @@ struct EntityFilterChipBar: View {
         }
     }
 }
-
-#Preview("Filter chips") {
-    EntityFilterChipBar(descriptor: EntityCatalog[.task], filters: EntityFilterState()) { _ in }
-        .environment(PreviewFixtures.signedInModel())
-}

@@ -268,7 +268,3 @@ private struct PhotoMatchEntryView: View {
         }
     }
 }
-
-#Preview("Read-only match inspector") {
-    List { PhotoMatchInspectionView(model: PhotoMatchInspectionModel(), inspect: {}) }
-}

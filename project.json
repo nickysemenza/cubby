@@ -11,13 +11,12 @@
       "cache": true,
       "inputs": [
         // Every root the generator reads: its own code, the packages the
-        // declarations and contracts import, the web app (contracts, routes,
-        // list sources), and the preview-fixture builder in apps/web/scripts.
+        // declarations and contracts import, and the web app (contracts,
+        // routes, list sources).
         "{workspaceRoot}/apps/web/generator/**/*",
         "{workspaceRoot}/scripts/lib/tree-digest.ts",
         "{workspaceRoot}/packages/**/*",
         "{workspaceRoot}/apps/web/src/**/*",
-        "{workspaceRoot}/apps/web/tooling/checks/apple-preview-fixtures.ts",
         // Handwritten Swift callers select the typed native operations (swift-callers.ts).
         "{workspaceRoot}/apps/apple/**/*.swift",
         "!{workspaceRoot}/apps/apple/CubbyKit/Sources/CubbyAPI/Models/**",

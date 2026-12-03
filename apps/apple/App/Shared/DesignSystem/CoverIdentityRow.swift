@@ -83,20 +83,3 @@ extension CoverIdentityRow where Subtitle == EmptyView, Trailing == EmptyView {
         }
     }
 }
-
-#Preview("Cover identity") {
-    List {
-        CoverIdentityRow(
-            title: "1/4\" hex bits", imageURL: nil, symbol: "mappin"
-        ) {
-            Text("PACKOUT stack")
-                .font(.fieldGuideLabel)
-                .foregroundStyle(FieldGuideTokens.graphiteSecondary)
-        } trailing: {
-            Image(systemName: "checkmark")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(FieldGuideTokens.interaction)
-        }
-    }
-    .listStyle(.plain)
-}

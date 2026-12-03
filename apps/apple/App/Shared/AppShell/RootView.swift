@@ -116,11 +116,3 @@ struct RootView: View {
         }
     #endif
 }
-
-#Preview("Signed out", traits: .modifier(SignedOutPreview())) {
-    RootView()
-}
-
-#Preview("Signed in", traits: .modifier(SignedInPreview())) {
-    RootView()
-}

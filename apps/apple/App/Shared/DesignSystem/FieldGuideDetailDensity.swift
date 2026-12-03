@@ -24,13 +24,3 @@ extension View {
             .fieldGuideSectionStyle()
     }
 }
-
-#Preview("Compact detail") {
-    Form {
-        Section("Essentials") {
-            LabeledContent("Status", value: "Ready")
-            Button("Open evidence") {}
-        }
-    }
-    .fieldGuideDetailDensity()
-}

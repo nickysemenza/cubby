@@ -63,7 +63,5 @@ and selective color. [DESIGN.md](DESIGN.md) owns the implemented visual system.
 
 ## Evidence on Hand
 
-SwiftUI previews and generated synthetic fixtures support visual review without
-household records. Preview captures establish appearance, not successful writes
-or interaction behavior. Existing native journeys and stored-result read-back
-provide the corresponding workflow evidence.
+Existing native journeys, focused tests, and stored-result read-back provide
+workflow evidence without household records.

@@ -448,13 +448,3 @@ struct PhotoAccessSettingsButton: View {
         #endif
     }
 }
-
-#Preview("Permission settings") {
-    PhotoAccessSettingsButton()
-}
-
-#Preview(traits: .modifier(SignedInPreview())) {
-    PhotoSourceButtons { _ in }
-        .padding()
-        .fieldGuideScreen()
-}

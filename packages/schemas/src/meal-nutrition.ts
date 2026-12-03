@@ -115,6 +115,7 @@ export const mealNutritionFood = z.discriminatedUnion("sourceKind", [
   }),
 ]);
 export type MealNutritionFood = z.infer<typeof mealNutritionFood>;
+/** @public Names a generated native model. */
 export const mealNutritionPerson = z.object({
   eater: ledgerPartyRefOut,
   totals: nutritionTotals,

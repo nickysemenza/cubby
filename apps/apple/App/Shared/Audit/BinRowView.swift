@@ -182,35 +182,3 @@ private struct BinMoveToSheet: View {
         .nativeSheet(.picker)
     }
 }
-
-#Preview("Bin row — expected") {
-    @Previewable @State var appModel = PreviewFixtures.signedInModel()
-    List {
-        BinRowView(
-            session: RecountSession(service: appModel.client),
-            row: AuditPreviewData.sampleRow,
-            resolution: nil,
-            isDuplicate: false
-        )
-    }
-    .listStyle(.plain)
-}
-
-#Preview("Bin row — resolved") {
-    @Previewable @State var appModel = PreviewFixtures.signedInModel()
-    List {
-        BinRowView(
-            session: RecountSession(service: appModel.client),
-            row: AuditPreviewData.sampleRow,
-            resolution: .adjust(Amount(value: 2, unit: "each")),
-            isDuplicate: true
-        )
-        BinRowView(
-            session: RecountSession(service: appModel.client),
-            row: AuditPreviewData.sampleRow,
-            resolution: .relocate(LocationCode("LOC-1002"), name: "Hall closet"),
-            isDuplicate: false
-        )
-    }
-    .listStyle(.plain)
-}

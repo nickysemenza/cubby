@@ -25,17 +25,3 @@ struct InheritedMarker: View {
         }
     }
 }
-
-#Preview {
-    VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
-        HStack(spacing: FieldGuideTokens.Space.xs) {
-            Text("Alex").foregroundStyle(FieldGuideTokens.graphiteSecondary)
-            InheritedMarker()
-        }
-        InheritedMarker.text([
-            .init(text: "Alex", inherited: true), .init(text: "Household", inherited: false),
-        ])
-        .foregroundStyle(FieldGuideTokens.graphiteSecondary)
-    }
-    .padding()
-}

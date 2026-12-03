@@ -375,28 +375,3 @@ private struct MonthlySpendSpark: View {
         .accessibilityHidden(true)
     }
 }
-
-#Preview("Glance") {
-    NavigationStack {
-        List {
-            Section {
-                DetailGlanceGrid(descriptor: EntityCatalog[.task], row: EntityScreenFixture.task.detailRow)
-            }
-        }
-    }
-    .environment(PreviewFixtures.signedInModel())
-}
-
-#Preview("Glance cells") {
-    Grid(alignment: .topLeading, horizontalSpacing: 12, verticalSpacing: 12) {
-        GridRow {
-            GlanceCell(label: "On hand") { GlanceFigure(figure: "2 bags", context: "in 2 places") }
-            GlanceCell(label: "Unit price") { GlanceFigure(figure: "$1.38 / lb") }
-        }
-        GridRow {
-            GlanceCell(label: "Used in") { GlanceFigure(figure: "9 recipes", context: "Country loaf, +8") }
-            GlanceCell(label: "Bought from") { GlanceFigure(figure: "None", muted: true) }
-        }
-    }
-    .padding(FieldGuideTokens.Space.md)
-}

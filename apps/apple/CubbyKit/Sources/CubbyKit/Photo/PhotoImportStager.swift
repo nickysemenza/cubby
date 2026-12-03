@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 public enum PhotoImportDuplicateChoice: Sendable, Equatable {
     case automatic
@@ -423,10 +424,7 @@ public actor PhotoImportTransaction {
     ) async throws {
         let input = try PhotoImportStageInput(
             items: items.map { item in
-                guard
-                    let contentType = PhotoImportStageInputItemsItemContentType.allCases.first(where: {
-                        $0.rawValue == item.file.contentType
-                    })
+                guard let contentType = PhotoImportStaging.contentType(for: item.file.contentType)
                 else { throw Failure.unsupportedContentType(item.file.contentType) }
                 return PhotoImportStageInputItemsItem(
                     clientId: item.clientID,
@@ -445,77 +443,32 @@ public actor PhotoImportTransaction {
             })
         let response = try await client.stagePhotoImport(input)
         let files = Dictionary(uniqueKeysWithValues: items.map { ($0.clientID, $0.file) })
-        var uploads: [(clientID: String, imageID: ImageCode, uploadURL: URL, file: PhotoFile)] = []
-        var failed: [String] = []
-
-        for result in response.items {
-            switch result {
-            case .existing(let existing):
-                stagedByClientID[existing.clientId] = Staged(
-                    imageID: existing.imageId, reusedExisting: true)
-            case .upload(let upload):
-                guard let file = files[upload.clientId], let uploadURL = URL(string: upload.uploadUrl)
-                else { throw Failure.invalidStageResponse(upload.clientId) }
-                uploads.append((upload.clientId, upload.imageId, uploadURL, file))
-            case .failed(let failure):
-                failed.append(failure.clientId)
-            case .unrecognized(let raw):
-                throw UnsupportedNativeResponse(context: "Photo staging", raw: raw)
-            }
+        let partitioned = try PhotoImportStaging.partition(
+            response, filesByID: files, invalidItemError: Failure.invalidStageResponse)
+        for existing in partitioned.existing {
+            stagedByClientID[existing.id] = Staged(imageID: existing.imageID, reusedExisting: true)
         }
-
-        let uploadResults = await upload(uploads, progress: progress)
+        var failed = partitioned.failed
+        let totalUploads = partitioned.uploads.count
+        let completed = Mutex(0)
+        let uploadResults = await PresignedUpload.putFiles(
+            partitioned.uploads, maxConcurrency: maximumConcurrentUploads, put: put
+        ) { _ in
+            let done = completed.withLock { value -> Int in
+                value += 1
+                return value
+            }
+            progress?(.uploading(completed: done, total: totalUploads))
+        }
         for result in uploadResults {
-            switch result.result {
+            switch result.outcome {
             case .success:
-                stagedByClientID[result.clientID] = Staged(
-                    imageID: result.imageID, reusedExisting: false)
+                stagedByClientID[result.id] = Staged(imageID: result.imageID, reusedExisting: false)
             case .failure:
-                failed.append(result.clientID)
+                failed.append(result.id)
             }
         }
         guard failed.isEmpty else { throw Failure.stagingFailed(failed.sorted()) }
-    }
-
-    private func upload(
-        _ uploads: [(clientID: String, imageID: ImageCode, uploadURL: URL, file: PhotoFile)],
-        progress: (@Sendable (PhotoImportTransactionProgress) -> Void)?
-    ) async -> [(clientID: String, imageID: ImageCode, result: Result<Void, any Error>)] {
-        guard !uploads.isEmpty else { return [] }
-        return await withTaskGroup(
-            of: (Int, String, ImageCode, Result<Void, any Error>).self,
-            returning: [(String, ImageCode, Result<Void, any Error>)].self
-        ) { group in
-            var next = 0
-            var completed = 0
-            var results: [Int: (String, ImageCode, Result<Void, any Error>)] = [:]
-
-            func enqueue() {
-                guard next < uploads.count else { return }
-                let index = next
-                let upload = uploads[index]
-                next += 1
-                group.addTask { [put] in
-                    do {
-                        try Task.checkCancellation()
-                        defer { withExtendedLifetime(upload.file) {} }
-                        try await put(upload.file.url, upload.uploadURL, upload.file.contentType)
-                        return (index, upload.clientID, upload.imageID, .success(()))
-                    } catch {
-                        return (index, upload.clientID, upload.imageID, .failure(error))
-                    }
-                }
-            }
-
-            for _ in 0..<min(maximumConcurrentUploads, uploads.count) { enqueue() }
-            for await (index, clientID, imageID, result) in group {
-                results[index] = (clientID, imageID, result)
-                completed += 1
-                progress?(.uploading(completed: completed, total: uploads.count))
-                enqueue()
-            }
-            return results.keys.sorted().compactMap { results[$0] }
-        }
     }
 
     private func payload(_ analysis: PhotoLocalAnalysis) -> PhotoImportCommitInputImagesItemAnalysis {
@@ -543,5 +496,43 @@ public actor PhotoImportTransaction {
                 localIdentifier: analysis.provenance.localIdentifier,
                 filename: analysis.provenance.filename))
     }
+}
 
+/// Shared staging wire helpers used by both bulk run uploads (`PhotoImportRunUploader`) and
+/// manifest-backed review commits (`PhotoImportTransaction`).
+enum PhotoImportStaging {
+    struct Partition: Sendable {
+        var existing: [(id: String, imageID: ImageCode)] = []
+        var uploads: [PresignedUpload.FileTransfer] = []
+        var failed: [String] = []
+    }
+
+    static func contentType(for mimeType: String) -> PhotoImportStageInputItemsItemContentType? {
+        PhotoImportStageInputItemsItemContentType.allCases.first { $0.rawValue == mimeType }
+    }
+
+    static func partition(
+        _ response: PhotoImportStageOutput,
+        filesByID: [String: PhotoFile],
+        invalidItemError: (String) -> any Error
+    ) throws -> Partition {
+        var result = Partition()
+        for item in response.items {
+            switch item {
+            case .existing(let existing):
+                result.existing.append((existing.clientId, existing.imageId))
+            case .upload(let upload):
+                guard let file = filesByID[upload.clientId], let url = URL(string: upload.uploadUrl)
+                else { throw invalidItemError(upload.clientId) }
+                result.uploads.append(
+                    PresignedUpload.FileTransfer(
+                        id: upload.clientId, imageID: upload.imageId, url: url, file: file))
+            case .failed(let failure):
+                result.failed.append(failure.clientId)
+            case .unrecognized(let raw):
+                throw UnsupportedNativeResponse(context: "Photo staging", raw: raw)
+            }
+        }
+        return result
+    }
 }

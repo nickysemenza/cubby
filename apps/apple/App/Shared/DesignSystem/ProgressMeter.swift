@@ -93,15 +93,3 @@ struct ProgressMeter: View {
         }
     }
 }
-
-#Preview("Progress meters") {
-    VStack(alignment: .leading, spacing: 16) {
-        ProgressMeter(
-            value: .init(done: 5, failed: 1, active: 2, total: 12, unit: "orders"),
-            variant: .row)
-        ProgressMeter(value: .init(done: 140, failed: 6, active: 20, queued: 34, total: 200, unit: "photos"))
-        ProgressMeter(value: .init(done: 37, total: nil, unit: "emails"), variant: .row)
-        ProgressMeter(value: .init(done: 3, total: 8, unit: "steps"), paused: true)
-    }
-    .padding()
-}

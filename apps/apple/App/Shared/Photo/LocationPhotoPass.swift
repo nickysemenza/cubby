@@ -260,7 +260,3 @@ struct LocationPhotoPassView: View {
         }
     }
 }
-
-#Preview(traits: .modifier(SignedInPreview())) {
-    NavigationStack { LocationPhotoPassView(scope: nil) }
-}

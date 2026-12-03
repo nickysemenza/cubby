@@ -265,7 +265,7 @@ export const actionableTasksOut = z.object({
 });
 
 /** The compact ready-work projection used by Today's daily briefing. */
-export const taskTodayBriefingItemOut = z.object({
+const taskTodayBriefingItemOut = z.object({
   id: taskShortcode,
   name: z.string(),
   status: z.enum(["not_started", "in_progress"]),

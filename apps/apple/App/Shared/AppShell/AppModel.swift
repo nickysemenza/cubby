@@ -307,15 +307,21 @@ final class AppModel {
         UserDefaults.standard.bool(forKey: "photoAnalysisPaused")
     }
 
-    /// Preview state is fully established synchronously; constructing a canvas never starts work.
-    static func preview(signedIn: Bool, baseURL: URL, store: (any SessionTokenStore)? = nil) -> AppModel {
+    /// Synchronous offline model for unit tests; never touches Keychain or the network.
+    static func preview(
+        signedIn: Bool,
+        baseURL: URL = URL(string: "http://cubby.test.invalid")!,
+        store: (any SessionTokenStore)? = nil
+    ) -> AppModel {
         let store = store ?? InMemorySessionTokenStore()
         let credential = CubbyCredential.bearer("preview.token")
         if signedIn { try? store.save(credential, for: CubbyBaseURL.host(of: baseURL)) }
         let model = AppModel(store: store, baseURL: baseURL)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [OfflineURLProtocol.self]
         model.client = CubbyClient(
             baseURL: baseURL, credentials: model.credentials, identity: Self.identity,
-            session: PreviewURLProtocol.session(), requestObserver: model.requestTrace)
+            session: URLSession(configuration: configuration), requestObserver: model.requestTrace)
         model.configureCompanionImageWorker()
         model.credential = signedIn ? credential : nil
         model.phase = signedIn ? .signedIn : .signedOut
@@ -678,4 +684,14 @@ final class AppModel {
         let host = host
         Task { await browseCounts.load(client: client, host: host) }
     }
+}
+
+/// Fails requests locally so offline test `AppModel` instances never hit the network.
+nonisolated private final class OfflineURLProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        client?.urlProtocol(self, didFailWithError: URLError(.resourceUnavailable))
+    }
+    override func stopLoading() {}
 }

@@ -110,8 +110,3 @@ struct StoredRecordSelection: View {
         }
     }
 }
-
-#Preview("Loading stored selection") {
-    RecordSelectionIdentity(
-        id: "synthetic-choice", descriptor: EntityCatalog[.vendor], resolver: RecordSelectionResolver())
-}

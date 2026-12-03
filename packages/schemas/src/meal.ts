@@ -34,12 +34,7 @@ import {
 } from "./nutrition";
 export { type MealRecipeInput } from "./meal-fields";
 
-export {
-  type MealKind,
-  mealKindSchema,
-  type MealType,
-  mealTypeSchema,
-} from "./meal-classification";
+export { type MealKind, type MealType } from "./meal-classification";
 export { mealDateRange } from "./meal-shared";
 
 export const mealAddRecipeInput = z.object({

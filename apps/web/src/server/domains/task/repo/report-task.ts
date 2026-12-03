@@ -39,9 +39,7 @@ function statusBadges(status: string): ReportBadge[] {
 }
 
 /** Presentation consumes the bounded SQL projection without fetching an actionable graph. */
-export function taskBriefingReport(
-  data: TaskTodayBriefingOut,
-): EntityReportOut {
+function taskBriefingReport(data: TaskTodayBriefingOut): EntityReportOut {
   return {
     blocks: [
       {

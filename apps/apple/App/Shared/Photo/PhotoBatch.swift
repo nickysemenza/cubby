@@ -195,9 +195,3 @@ private struct PhotoPreviewItemPresentation<Item: Identifiable, Destination: Vie
         #endif
     }
 }
-
-#Preview {
-    PhotoBatch(photos: [])
-        .padding()
-        .fieldGuideScreen()
-}

@@ -95,10 +95,6 @@ targetTemplates:
       # Layered Liquid Glass icon (Icon Composer format). Same name as the PNG AppIcon set in
       # the asset catalog, which stays as the fallback for anything that cannot render layers.
       - path: App/AppIcon.icon
-      # `#Preview` JSON written by `pnpm generate` (gitignored); absent until it runs.
-      - path: Generated/PreviewFixtures
-        buildPhase: resources
-        optional: true
     info:
       path: App/${plat}/Info.plist
       properties:
@@ -255,8 +251,8 @@ targets:
       base:
         APS_ENVIRONMENT: production
       configs:
-        # Lets `Cubby-iOS-Tests` `@testable import Cubby` to reach internal preview/content
-        # sub-views (e.g. `SearchContent`, `PreviewFixtures`).
+        # Lets `Cubby-iOS-Tests` `@testable import Cubby` to reach internal content
+        # sub-views (e.g. `SearchContent`, `AppModel.preview`).
         Debug:
           ENABLE_TESTABILITY: YES
           APS_ENVIRONMENT: development
@@ -314,7 +310,7 @@ targets:
         Debug:
           APS_ENVIRONMENT: development
   # Tests for iOS-only screens. Hosted by Cubby-iOS so `@testable import Cubby`
-  # and `.environment`/`AppModel` work exactly as the app's own `#Preview`s do.
+  # and `.environment`/`AppModel` work directly against the app target.
   # macOS hosts the cross-platform navigation contracts below.
   Cubby-iOS-Tests:
     type: bundle.unit-test

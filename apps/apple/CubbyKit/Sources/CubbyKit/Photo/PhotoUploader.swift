@@ -135,11 +135,9 @@ public actor PhotoUploader {
                 saved = current
             }
             if request.makeCover {
-                progress?(.ordering)
-                let existing = try await service.imageIDs(entity: request.entity, id: request.entityID)
-                    .filter { $0 != current.outcome.imageID }
-                try await service.setImageOrder(
-                    [current.outcome.imageID] + existing, entity: request.entity, id: request.entityID)
+                try await promoteToCover(
+                    current.outcome.imageID, entity: request.entity, entityID: request.entityID,
+                    progress: progress)
             }
             progress?(.done)
             return current.outcome
@@ -158,11 +156,20 @@ public actor PhotoUploader {
         progress?(.attaching)
         try await service.attachImages([imageID], to: entity, id: entityID)
         if makeCover {
-            progress?(.ordering)
-            let existing = try await service.imageIDs(entity: entity, id: entityID).filter { $0 != imageID }
-            try await service.setImageOrder([imageID] + existing, entity: entity, id: entityID)
+            try await promoteToCover(imageID, entity: entity, entityID: entityID, progress: progress)
         }
         progress?(.done)
+    }
+
+    private func promoteToCover(
+        _ imageID: ImageCode,
+        entity: EntityKey,
+        entityID: String,
+        progress: (@Sendable (Step) -> Void)?
+    ) async throws {
+        progress?(.ordering)
+        let existing = try await service.imageIDs(entity: entity, id: entityID).filter { $0 != imageID }
+        try await service.setImageOrder([imageID] + existing, entity: entity, id: entityID)
     }
 
     private func uploadBytes(_ request: Request, progress: (@Sendable (Step) -> Void)?) async throws

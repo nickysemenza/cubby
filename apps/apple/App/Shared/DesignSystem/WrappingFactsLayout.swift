@@ -44,14 +44,3 @@ struct WrappingFactsLayout: Layout {
         }
     }
 }
-
-#Preview("Wrapping facts") {
-    WrappingFactsLayout {
-        Text("Quality: Needs data")
-        Text("Classification: Inherited from a longer category name")
-        Text("Updated recently")
-    }
-    .font(.caption)
-    .frame(width: 240)
-    .padding(12)
-}

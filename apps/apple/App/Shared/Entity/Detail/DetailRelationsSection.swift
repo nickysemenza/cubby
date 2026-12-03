@@ -311,32 +311,3 @@ struct ConnectedRecordsListView: View {
         .refreshControl { await model?.refresh() }
     }
 }
-
-#Preview("Connected groups") {
-    NavigationStack {
-        List {
-            let preview: ConnectedRecordsPreviewOutput = PreviewFixtures.decode(
-                #"""
-                {"views":[
-                  {"viewKey":"recipes","evidence":false,"title":"Recipes","targetEntity":"recipe","totalCount":5,
-                   "items":[{"target":{"entityKind":"recipe","entityId":"RCP-2345","label":"Weeknight soup"},
-                     "shortestHops":2,
-                     "paths":[[{"entityKind":"product","entityId":"PRD-4K7M","label":"Oat milk"},
-                               {"entityKind":"ingredient","entityId":"ING-2345","label":"Oat milk"},
-                               {"entityKind":"recipe","entityId":"RCP-2345","label":"Weeknight soup"}]]}]},
-                  {"viewKey":"projects","evidence":false,"title":"Projects","targetEntity":"project","totalCount":0,"items":[]}
-                ]}
-                """#)
-            Section("Relations") {
-                ConnectedRecordGroups(
-                    source: EntityRef(entity: .product, id: "PRD-4K7M"), views: preview.views)
-                Text("Nothing in: Projects").font(.subheadline).foregroundStyle(.secondary)
-            }
-        }
-    }
-}
-
-#Preview("Similar") {
-    List { SimilarRecordsGroup(source: .init(entity: .product, id: "PRD-2345")) }
-        .environment(PreviewFixtures.signedInModel())
-}

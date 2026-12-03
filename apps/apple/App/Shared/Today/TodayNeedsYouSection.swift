@@ -43,21 +43,3 @@ struct TodayNeedsYouRows: View {
         var id: String { cluster ?? "work" }
     }
 }
-
-extension PreviewFixtures {
-    static let sampleTodayNeedsYou = NeedsYouPage(
-        items: [], count: 2, clusterCount: 1,
-        groups: [
-            .init(
-                reconciler: "synthetic", gapKind: .decision, workClass: .memberHold,
-                holdKind: .identityAmbiguity, since: .now,
-                key: "00000000000000000000000000000001", entity: "purchase",
-                firstGap: "Choose the matching purchase", count: 2)
-        ])
-}
-
-#Preview("Needs you", traits: .modifier(SignedInPreview())) {
-    List {
-        TodayNeedsYouRows(model: TodayNeedsYouModel(preview: PreviewFixtures.sampleTodayNeedsYou))
-    }
-}

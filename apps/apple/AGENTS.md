@@ -3,7 +3,7 @@
 Native app: SwiftUI (deployment floors in `project.yml`) + `CubbyKit` package + `cubby` CLI
 harness.
 
-[ITERATION.md](ITERATION.md) owns focused tests, previews, headless and simulator
+[ITERATION.md](ITERATION.md) owns focused tests, headless and simulator
 loops. [Validation](../../docs/agents/validation.md) owns check selection and delivery.
 
 For Apple UI changes, use `axiom-design` then `axiom-swiftui` (Claude names
@@ -109,8 +109,6 @@ exact-origin main-frame checks.
   (their `@Parameter` stored properties cannot be nonisolated) and mark sync statics such as
   `parameterSummary` `nonisolated`. App Shortcut phrases may only embed AppEntity/AppEnum
   parameters, never strings.
-- Every SwiftUI view gets a `#Preview`, fed by `PreviewFixtures` where practical; API-typed
-  fixtures are generated (see Generated files).
 - Screen density (inline titles, compact token spacing, count style, toolbar-placed actions,
   hero sizing): [DESIGN.md](DESIGN.md#density-and-feedback).
 - `#Playground` blocks (`import Playgrounds`) only under `#if DEBUG`. They are exploration
@@ -131,7 +129,6 @@ None is committed; edit the generator or its inputs, never the output. A missing
 | `Generated/AppleAppIdentity.swift`, `apps/apple/Generated/*.xcconfig` (team, bundle, BGTask ids)                         | `packages/shared/src/apple-app-identity.ts`, `apple-client-version.ts`                                                              |
 | `CubbyAPI/Models/*.gen.swift`                                                                                            | `apps/web/generator/http-api/native-contract.ts`, `swift-models.ts`                                                                 |
 | `CubbyKit/Sources/CubbyFFI/cubby_ffi.swift`                                                                              | `uniffi-bindgen` via `scripts/ensure.ts apple-ffi`                                                                                  |
-| `Generated/PreviewFixtures/*.json`                                                                                       | `apps/web/tooling/checks/apple-preview-fixtures.ts` (edit its overrides)                                                            |
 
 - **Native coverage.** `packages/schemas/src/native-coverage.ts` is the single declaration of
   which manifest renderer, slot, and hero-action ids native draws. Each id is `implemented`,
@@ -199,8 +196,7 @@ tests and simulator compilation; [README](README.md#verification) owns the hoste
 device lanes and [ITERATION.md](ITERATION.md) the focused loops. Fix formatting with
 `swift format --in-place --configuration apps/apple/.swift-format --recursive`. Run
 `xcodegen generate --spec apps/apple/project.yml` when `project.yml` changes. For visual
-checks, render `#Preview`s or drive a simulator through the
-[Xcode MCP](docs/xcode-mcp.md) rather than launching the app to look at one screen.
+checks, drive a simulator through the [Xcode MCP](docs/xcode-mcp.md).
 
 ### Universal links
 

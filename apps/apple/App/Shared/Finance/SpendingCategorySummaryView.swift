@@ -57,12 +57,3 @@ extension SpendingCategorySummaryView {
         }
     }
 }
-
-#Preview {
-    SpendingCategorySummaryView(
-        summary: .init(
-            state: .mixed, categories: [], lineCount: 2, categorizedLineCount: 2, uncategorizedLineCount: 0,
-            complete: true, amountsKnown: false),
-        contextOnly: true
-    ).padding()
-}

@@ -402,27 +402,3 @@ struct RecordCommandActions {
 extension FocusedValues {
     @Entry var recordCommands: RecordCommandActions?
 }
-
-// MARK: - Previews
-
-#Preview("Action bar") {
-    let descriptor = EntityCatalog[.task]
-    List {
-        DetailActionBar(
-            entity: .task,
-            actions: [
-                PlacedAction(
-                    id: "complete", kind: .copyLink, label: "Done", symbol: "checkmark.circle",
-                    prominence: .filled),
-                PlacedAction(
-                    id: "field.status", kind: .quickField("status"), label: "Status", symbol: "pencil",
-                    prominence: .tonal),
-                PlacedAction(
-                    id: "field.assigneeId", kind: .quickField("assigneeId"),
-                    label: descriptor.field("assigneeId")?.label ?? "Assignee", symbol: "pencil",
-                    enabled: false, reason: "Assign a household member first.", prominence: .tonal),
-            ]
-        ) { _ in }
-        .listRowBackground(Color.clear)
-    }
-}

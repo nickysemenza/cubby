@@ -339,9 +339,3 @@ struct MachineryRaw: View {
         }
     }
 }
-
-#Preview("Empty machinery", traits: .modifier(SignedInPreview())) {
-    MachineryPanel(model: MachineryModel(), subject: .init(entity: .product, id: "PRD-4K7M"))
-        .padding()
-}
-#Preview("Raw machinery") { MachineryRaw(label: "Raw error", value: "Synthetic error").padding() }

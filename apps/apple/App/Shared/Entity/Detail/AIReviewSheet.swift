@@ -58,13 +58,3 @@ struct AIReviewSheet: View {
         return "\(source) · \(review.model)"
     }
 }
-
-#Preview("AI review") {
-    AIReviewSheet(
-        review: HeroActionReview(
-            label: "Analyzed contents", previous: "Shelves of jars.",
-            proposed: "Shelves of jars and a folded tarp.", confidence: "high",
-            reasoning: "Read from this location's photos.", model: "sample-model",
-            analyzedAt: Date(timeIntervalSince1970: 1_780_000_000), cacheStatus: "miss", changed: [.location])
-    )
-}

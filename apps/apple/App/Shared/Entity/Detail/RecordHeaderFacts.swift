@@ -131,24 +131,3 @@ private struct HeaderLineStyle: LabeledContentStyle {
         .accessibilityElement(children: .combine)
     }
 }
-
-#Preview("Record header facts", traits: .modifier(SignedInPreview())) {
-    List {
-        RecordHeaderFacts(
-            descriptor: EntityCatalog[.run],
-            row: EntityRow(
-                id: "RUN-4K7M", title: "Order Emails from a synthetic store", subtitle: nil, imageURL: nil,
-                raw: [
-                    "id": "RUN-4K7M", "purpose": "mail_import", "displayStatus": "running",
-                    "whyLine": [
-                        "entity": .null, "id": .null, "title": "You started it", "subtitle": .null,
-                        "trailing": .null,
-                    ],
-                    "outcomeLine": "4 imported, 1 skipped",
-                    "progressMeter": [
-                        "done": 5, "failed": 1, "active": 2, "stalled": 0, "queued": 4, "total": 12,
-                        "unit": "emails",
-                    ],
-                ]))
-    }
-}

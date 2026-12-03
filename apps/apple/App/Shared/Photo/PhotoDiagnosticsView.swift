@@ -317,12 +317,6 @@ private struct ExportSection: View {
     }
 }
 
-#Preview(traits: .modifier(SignedInPreview())) {
-    let model = PhotoDiagnosticsModel()
-    model.set(PreviewFixtures.samplePhotoDiagnosticsReport)
-    return List { PhotoDiagnosticsView(model: model) }
-}
-
 extension PhotoDiagnosticsModel {
     /// Test/preview seam: sets `state` directly without running the analyzer.
     func set(_ report: PhotoDiagnosticsReport) {
@@ -670,18 +664,4 @@ extension ImageDiagnosticsCompareModel {
         self.device = device
         self.serverNote = note
     }
-}
-
-#Preview("Server vs. device", traits: .modifier(SignedInPreview())) {
-    let model = ImageDiagnosticsCompareModel()
-    model.set(
-        server: PreviewFixtures.samplePhotoDiagnosticsReport,
-        device: PreviewFixtures.samplePhotoDiagnosticsReport, note: .storedAtImport)
-    return List { ImageDiagnosticsCompareView(model: model) }
-}
-
-#Preview("Server vs. device — no stored analysis", traits: .modifier(SignedInPreview())) {
-    let model = ImageDiagnosticsCompareModel()
-    model.set(server: nil, device: PreviewFixtures.samplePhotoDiagnosticsReport, note: nil)
-    return List { ImageDiagnosticsCompareView(model: model) }
 }

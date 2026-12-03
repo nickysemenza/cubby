@@ -8,16 +8,13 @@ booted and the relevant build artifacts warm while working on one feature.
 | Pure `CubbyKit` logic, parsing, patching, or state                     | Run a focused Swift test with `swift test --package-path apps/apple/CubbyKit --filter <test-name>` | The real package code on macOS; no server or simulator.                                                                   |
 | An ad hoc native API or local-file question                            | `pnpm apple cli <command>`                                                                         | A small `CubbyKit` executable, without building or launching the app. Use `pnpm apple cli --help` to see commands.        |
 | Native API/auth/search/edit behavior                                   | `pnpm test:e2e:sim -- --headless`                                                                  | The `cubby` CLI against workerd and a disposable seeded database. It does not run `AppModel`, navigation, or SwiftUI.     |
-| One SwiftUI screen or state                                            | Render that file's `#Preview` with Xcode MCP `RenderPreview`                                       | The view with synthetic, in-memory `PreviewFixtures`; no server or login. Inspect the returned PNG in Codex.              |
-| Product/Expense/Task List or Detail screen across appearances          | `pnpm apple previews [--only product-list,task-detail] [--out <dir>]`                              | The real screens from the shared preview catalog, light/dark/AX3, as PNGs in `artifacts/native-previews/`; no Xcode MCP.  |
-| Every declared component/state on iOS and macOS                        | [Whole-app contact sheets](docs/xcode-mcp.md#whole-app-contact-sheets)                             | A platform-validated preview inventory, labeled sheets, full-resolution captures, and explicit unavailable states.        |
 | App model or navigation logic                                          | Xcode MCP `RunSomeTests` for a focused app test                                                    | App-target code that the `CubbyKit` package tests and headless CLI do not compile or execute.                             |
 | Simulator UI behavior against real API data                            | `pnpm test:e2e:sim`                                                                                | Debug iOS app, real auth, workerd, synthetic seed, and visible search/detail identity.                                    |
 | Taps, navigation, sheets, keyboard, or accessibility                   | Use Xcode MCP device interaction or `agent-device` on an already installed simulator app           | The running app and its UI tree. Use `pnpm apple sim` to rebuild and install after code changes.                          |
 | Search/detail smoke against a fresh database                           | `pnpm test:e2e:sim`                                                                                | Debug iOS app, real auth, workerd, synthetic seed, and visible search/detail identity. Headless covers client writes.     |
 | A reviewable recording of that journey                                 | `pnpm test:e2e:sim -- --video`                                                                     | The same flow plus `run.mp4` and a timestamped `contact-sheet.png` under `artifacts/sim-e2e/`. Open either file in Codex. |
 | Device-only behavior (camera, permissions, performance, installed app) | `pnpm apple ios` on a paired iPhone                                                                | Real device behavior; use Xcode/agent-device for interaction and diagnostics.                                             |
-| Mac-specific UI                                                        | `pnpm apple mac` and Mac previews/tests                                                            | The native macOS shell and window behavior.                                                                               |
+| Mac-specific UI                                                        | `pnpm apple mac` and Mac tests                                                                     | The native macOS shell and window behavior.                                                                               |
 
 When T3 supplies `CUBBY_E2E_AGENT_DEVICE`, simulator installation, launch and replay use that exact launcher and host/session binding. The shared panel owns device boot and session lifetime.
 
@@ -46,7 +43,7 @@ photo group and its Product, and exactly the selected location and two plantings
 a passing journey. Scroll to a target by counting from `scroll bottom`, not with
 `--until` on a lazily loaded detail page.
 
-The eight retained QA journeys protect distinct member workflows and saved outcomes. Barcode entry owns structured external-ID keyboard coverage; Run evidence owns Today/Changes and Run browsing. Settings sections, list/card switching, derived explanation controls and research-history copy use disposable inspection and previews rather than dedicated simulator smoke scripts. Do not add a new journey for each screen or layout change.
+The eight retained QA journeys protect distinct member workflows and saved outcomes. Barcode entry owns structured external-ID keyboard coverage; Run evidence owns Today/Changes and Run browsing. Settings sections, list/card switching, derived explanation controls and research-history copy use disposable simulator inspection rather than dedicated simulator smoke scripts. Do not add a new journey for each screen or layout change.
 
 In a fresh `--qa --hold` session, replay `e2e/image-source-navigation.yaml`
 with the device driver's `--maestro` flag to verify that an Inventory image's
@@ -149,28 +146,10 @@ stubs that inspect operation inputs must handle both that stream and `httpBody`.
    networked native change, run the affected headless journey with
    `pnpm test:e2e:sim -- --headless` after batching related edits.
    Cargo and Swift use their standard incremental caches across runs.
-2. Edit a SwiftUI view and render its nearest `#Preview` through Xcode MCP.
-   Entity row previews need `SignedInPreview` even with plain-data fixtures:
-   their lazy field explanations read `AppModel` from the environment.
-   `PreviewFixtures` contain synthetic, wire-shaped states and intentionally
-   block network reads. Add focused states such as empty, loading, error, dark,
-   and large text when they expose the change. The generated fixture JSON comes
-   from `pnpm generate`.
-   For List and Detail work, `App/Shared/Previews/EntityScreenPreviews.swift` is the
-   catalog: Product, Expense and Task list and detail screens, each in light, dark
-   and accessibility3 `#Preview`s (`EntityScreenPreviewHost`). They render the real
-   `EntityListView` and `EntityDetailContent` from generated `entity.list` /
-   `entity.detail` fixtures (`EntityScreenFixture`) loaded through injected page
-   sources; the detail's reports, summary records and timeline come from
-   `<entity>DetailReads.json` through `PreviewOperationResponses`, and images are
-   inline `data:` PNGs. Detail renders omit the screen toolbar (`EntityDetailView`
-   owns it). `pnpm apple previews` hosts every catalog screen in a simulator window
-   through the opt-in `PreviewRenderTests` suite and writes
-   `<out>/<screen>-<light|dark|accessibility>.png` (detail images are 2400pt tall);
-   compare them against mockups or an earlier run's directory.
-3. When the change needs real interactions, run the affected
-   `pnpm test:e2e:sim` journey after batching related edits. Xcode and Swift use their standard incremental caches across runs.
-4. Run the scripted simulator flow for a cross-layer journey. Add `--video` when
+2. When the change needs real interactions or visual verification, run the affected
+   `pnpm test:e2e:sim` journey or drive the simulator via [Xcode MCP](docs/xcode-mcp.md)
+   after batching related edits. Xcode and Swift use their standard incremental caches across runs.
+3. Run the scripted simulator flow for a cross-layer journey. Add `--video` when
    a human should review the exact UI actions. The database is unique per run
    and dropped afterward; artifacts stay under `artifacts/sim-e2e/`.
 
@@ -178,8 +157,7 @@ For manual exploration with a stable corpus, start `pnpm dev`, then use
 `pnpm dev sim --sim <name>`. The launcher discovers the session origin and
 persists the app's development server choice. That database persists across
 runs; see [local development](../../docs/local-development.md). The disposable headless and simulator lanes
-have their own synthetic account and seed. SwiftUI previews use in-memory
-fixtures, so editing the local database does not change a preview.
+have their own synthetic account and seed.
 
 ## Inspect simulator behavior
 

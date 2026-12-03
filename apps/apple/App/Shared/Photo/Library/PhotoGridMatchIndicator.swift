@@ -51,20 +51,3 @@ struct PhotoGridMatchIndicator: View {
         }
     }
 }
-
-#Preview("Match states") {
-    VStack(alignment: .leading) {
-        ForEach(
-            [PhotoGridMatchState.unchecked, .checking, .strong, .possible, .unmatched, .unavailable],
-            id: \.rawValue
-        ) { matchState in
-            HStack {
-                PhotoGridMatchIndicator(
-                    state: .init(
-                        matchState: matchState, ownerBadgeText: nil,
-                        accessibilityStatus: matchState.rawValue, indexIsComplete: true))
-                Text(matchState.rawValue)
-            }
-        }
-    }.padding()
-}

@@ -105,8 +105,3 @@ struct MacRecordCommands: Commands {
         return nil
     }
 }
-
-#Preview("Record window", traits: .modifier(SignedInPreview())) {
-    RecordWindow(record: RecordSelection(key: .product, id: "PRD-2345"))
-        .frame(width: 760, height: 860)
-}

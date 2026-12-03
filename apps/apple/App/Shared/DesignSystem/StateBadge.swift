@@ -102,29 +102,3 @@ struct StateBadge: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 }
-
-#Preview("State badges") {
-    let states: [RecordState] = [
-        .init(
-            option: .init(value: "paused_review", label: "Needs review", phase: .needs),
-            reason: "2 orders to confirm",
-            waitReason: nil, waitLabel: nil, jobs: nil, stalled: false),
-        .init(
-            option: .init(value: "running", label: "Running"), reason: nil, waitReason: "queued",
-            waitLabel: "Queued · 3rd of 9 · about 4 min", jobs: "9 queued", stalled: false),
-        .init(
-            option: .init(value: "running", label: "Running"), reason: nil, waitReason: nil, waitLabel: nil,
-            jobs: nil, stalled: true),
-        .init(
-            option: .init(value: "failed", label: "Failed", color: "var(--destructive)", phase: .finished),
-            reason: "Vendor sign-in expired", waitReason: nil, waitLabel: nil, jobs: nil, stalled: false),
-        .init(
-            option: .init(value: "completed", label: "Completed", color: "var(--positive)", phase: .finished),
-            reason: nil, waitReason: nil, waitLabel: nil, jobs: nil, stalled: false),
-    ]
-    VStack(alignment: .leading, spacing: 12) {
-        ForEach(states, id: \.self) { StateBadge(state: $0) }
-        StateBadge(state: states[1], size: .header)
-    }
-    .padding()
-}

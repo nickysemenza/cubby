@@ -73,8 +73,3 @@ struct LocationPickerSheet: View {
         .nativeSheet(.picker)
     }
 }
-
-#Preview {
-    @Previewable @State var appModel = PreviewFixtures.signedInModel()
-    LocationPickerSheet(capture: CaptureModel(client: appModel.client))
-}

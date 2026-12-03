@@ -9,18 +9,12 @@ final class TodayNeedsYouModel {
     private(set) var digest: NeedsYouPage?
     private(set) var error: String?
     private var loading = false
-    private let client: CubbyClient?
+    private let client: CubbyClient
 
     init(client: CubbyClient) { self.client = client }
 
-    init(preview digest: NeedsYouPage?, failure: String? = nil) {
-        client = nil
-        self.digest = digest
-        error = failure
-    }
-
     func refresh() async {
-        guard let client, !loading else { return }
+        guard !loading else { return }
         loading = true
         defer { loading = false }
         do {

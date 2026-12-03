@@ -303,27 +303,6 @@ struct LocalActivityDetailView: View {
     }
 }
 
-/// Kept outside the `#Preview` macro bodies below: seeding the model inline there made the type
-/// checker choke ("failed to produce diagnostic for expression").
-private func previewModelWithRunningLocalActivity() -> AppModel {
-    let model = PreviewFixtures.signedInModel()
-    _ = model.backgroundActivity.begin(
-        BackgroundActivity(
-            id: "photo-library-scan", kind: .libraryScan, title: "Scanning library",
-            phase: .running, progress: 0.41, detail: "41 of 100", startedAt: .now,
-            link: .localActivity("photo-library-scan"), isUserInitiated: false, isCancellable: false))
-    return model
-}
-
-#Preview("Local activity — running") {
-    NavigationStack { LocalActivityDetailView(id: "photo-library-scan") }
-        .environment(previewModelWithRunningLocalActivity())
-}
-
-#Preview("Local activity — finished", traits: .modifier(SignedInPreview())) {
-    NavigationStack { LocalActivityDetailView(id: "gone") }
-}
-
 func imageSkipReasonText(_ reason: String) -> String {
     switch reason {
     case "no_subject": "Apple found no foreground subject."

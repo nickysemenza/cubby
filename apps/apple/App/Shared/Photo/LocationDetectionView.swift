@@ -97,13 +97,3 @@ private struct DetectedItemRow: View {
         }
     }
 }
-
-#Preview(traits: .modifier(SignedInPreview())) {
-    let model = PreviewFixtures.signedInModel()
-    NavigationStack {
-        LocationDetectionView(
-            model: LocationDetectionModel(
-                client: model.client, locationID: LocationCode("LOC-2345"),
-                locationTitle: "Sample Shelf", imageID: ImageCode("IMG-2345")))
-    }
-}

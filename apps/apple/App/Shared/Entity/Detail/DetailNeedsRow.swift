@@ -187,28 +187,6 @@ struct DetailNeedsRow: View {
     }
 }
 
-#Preview("Needs you") {
-    let app = PreviewFixtures.signedInModel()
-    let descriptor = EntityCatalog[.product]
-    let fields = descriptor.fields.filter { $0.suggestion != nil }.prefix(2)
-    let subject = EntityRef(entity: .product, id: PreviewFixtures.sampleDetailRow.id)
-    List {
-        DetailNeedsRow(
-            descriptor: descriptor, row: PreviewFixtures.sampleDetailRow,
-            suggestions: DetailSuggestionsModel(
-                entity: .product, recordID: subject.id, client: app.client,
-                items: fields.map {
-                    PendingFieldSuggestion(
-                        id: "SUG-\($0.key)", suggestionID: "SUG-\($0.key)", field: $0.key,
-                        suggestedValue: "Synthetic value", fingerprint: "fp-\($0.key)")
-                }),
-            quality: DetailQualityModel(
-                subject: subject, client: app.client,
-                failing: [.init(id: "cover", label: "Cover photo", detail: "Add a photo of the product.")]))
-    }
-    .environment(app)
-}
-
 /// The foot under Properties: the record's quality score and, once its breakdown is read, how
 /// many checks it is scored on. Opens the check list (Why this value for `dataQuality`).
 struct DetailQualityFoot: View {
@@ -283,15 +261,4 @@ struct DetailSystemGroup: View {
         }
         .accessibilityIdentifier("detail.system")
     }
-}
-
-#Preview("Properties foot", traits: .modifier(SignedInPreview())) {
-    Form {
-        Section {
-            DetailQualityFoot(
-                descriptor: EntityCatalog[.product], row: EntityScreenFixture.product.detailRow)
-            DetailSystemGroup(row: EntityScreenFixture.product.detailRow)
-        }
-    }
-    .formStyle(.grouped)
 }

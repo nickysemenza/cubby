@@ -7,9 +7,24 @@ import Testing
 @MainActor
 @Suite("Cooking position")
 struct RecipeCookingStateTests {
+    private static func makePlan() throws -> RecipeCookPlan {
+        try #require(
+            RecipeCookPlan(
+                recipe: .object([
+                    "sections": .array([
+                        .object([
+                            "instructions": .array([
+                                .object(["instruction": .string("Mix dry ingredients.")]),
+                                .object(["instruction": .string("Bake until golden.")]),
+                            ])
+                        ])
+                    ])
+                ])))
+    }
+
     @Test func closingAndReopeningRestoresOnlyThatRecipesStep() throws {
         let cooking = RecipeCookingState()
-        let plan = RecipeSlotPreviews.plan
+        let plan = try Self.makePlan()
         cooking.open(recipeID: "RCP-2345", plan: plan, factor: 2)
         let first = try #require(cooking.session)
         first.index = 1
@@ -42,7 +57,7 @@ struct RecipeCookingStateTests {
         let transferred = try #require(RecipeCookHandoff(activity: activity))
         let cooking = RecipeCookingState()
         cooking.open(
-            recipeID: transferred.recipeID, plan: RecipeSlotPreviews.plan, factor: 1,
+            recipeID: transferred.recipeID, plan: try Self.makePlan(), factor: 1,
             step: transferred.step)
         #expect(cooking.session?.recipeID == "RCP-2345")
         #expect(cooking.session?.index == 1)

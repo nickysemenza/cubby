@@ -219,13 +219,3 @@ private struct LifecycleRowView: View {
         }.joined(separator: "; ")
     }
 }
-
-#Preview("Timeline") {
-    NavigationStack {
-        List {
-            EntityTimelineView(timeline: PreviewFixtures.sampleTimeline, title: "Movements")
-        }
-        .listStyle(.plain)
-        .fieldGuideScreen()
-    }
-}

@@ -186,22 +186,3 @@ struct EntityListSummary: View {
         .accessibilityElement(children: .combine)
     }
 }
-
-#Preview("Section header actions") {
-    VStack(spacing: 0) {
-        EntityListSectionHeader(
-            section: EntityListSection(id: "PCT-OUTER", label: "Outerwear", count: 4, rows: []),
-            entity: .inventory, actions: .init(filter: {}, hide: {}, toggle: {}),
-            totals: [
-                RecordRailCell(id: "qty", label: "Qty", value: nil, sub: nil, width: 44),
-                RecordRailCell(id: "value", label: "Value", value: "$163.00", sub: nil, width: 72),
-            ])
-        EntityListSectionHeader(
-            section: EntityListSection(id: "PCT-KITCHEN", label: "Kitchen", count: 12, rows: []),
-            entity: .inventory, actions: .init(filter: {}, hide: {}, toggle: {}, collapsed: true))
-        EntityListSectionHeader(
-            section: EntityListSection(
-                id: EntityListSection.noValueKey, label: "No placement", count: 2, rows: []),
-            entity: .inventory, actions: .init(toggle: {}))
-    }
-}

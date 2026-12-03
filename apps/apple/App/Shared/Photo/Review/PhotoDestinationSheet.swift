@@ -702,20 +702,3 @@ private struct ReplacementConfirmation: Identifiable {
     let row: EntityRow
     var id: String { "\(option.id):\(row.id)" }
 }
-
-#Preview(traits: .modifier(SignedInPreview())) {
-    PhotoDestinationSheetPreview()
-}
-
-private struct PhotoDestinationSheetPreview: View {
-    @State private var manifest = PhotoImportManifest(items: [])
-
-    var body: some View {
-        PhotoDestinationSheet(manifest: manifest, onDone: { _ in })
-    }
-}
-
-#Preview("Developer overlays on", traits: .modifier(SignedInPreview())) {
-    PhotoDestinationSheet(manifest: PhotoImportManifest(items: []), onDone: { _ in })
-        .environment(\.developerOverlays, true)
-}

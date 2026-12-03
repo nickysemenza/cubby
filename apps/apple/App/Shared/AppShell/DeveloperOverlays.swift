@@ -115,15 +115,3 @@ struct PhotoChooserRowDiagnostic: Encodable {
     let combined: Double?
     let lane: String
 }
-
-#Preview {
-    VStack(spacing: 12) {
-        DevOverlayText("142ms · plant")
-        CopyDiagnosticsButton { ["ok": true] }
-        #if DEBUG
-            RequestTraceStrip(
-                entry: RequestTrace.Entry(operationID: "entity.list", ms: 142, status: 200))
-        #endif
-    }
-    .padding()
-}

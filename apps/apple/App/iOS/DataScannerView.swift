@@ -336,17 +336,3 @@ struct ShelfLabel: View {
         .fixedSize()
     }
 }
-
-#Preview("Shelf labels") {
-    VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
-        ShelfLabel(
-            annotation: ShelfAnnotation(
-                title: "Milwaukee M18 battery", detail: "2 each expected", tone: .expected))
-        ShelfLabel(
-            annotation: ShelfAnnotation(title: "Milwaukee M18 battery", detail: "2 each ✓", tone: .verified))
-        ShelfLabel(annotation: ShelfAnnotation(title: "Not in this bin", tone: .unexpected))
-        ShelfLabel(annotation: ShelfAnnotation(title: "012345678905", detail: "Scanning…", tone: .pending))
-    }
-    .padding()
-    .background(Color.black)
-}

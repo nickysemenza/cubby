@@ -52,11 +52,3 @@ public struct DateDisplay: View {
         }
     }
 }
-
-#Preview("Date display") {
-    VStack(alignment: .leading) {
-        DateDisplay(date: .now.addingTimeInterval(-120))
-        DateDisplay("2026-10-13")
-        DateDisplay(date: .now.addingTimeInterval(180), compact: true, stacked: true)
-    }.padding()
-}

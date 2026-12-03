@@ -78,8 +78,3 @@ struct ProductUnitMappingsDetailSlot: View {
         return "\(number.formatted(.number.precision(.fractionLength(0...6)))) \(unit)"
     }
 }
-
-#Preview("Nutrition") { Form { ProductNutritionDetailSlot(row: EntityScreenFixture.product.detailRow) } }
-#Preview("Unit mappings") {
-    Form { ProductUnitMappingsDetailSlot(row: EntityScreenFixture.product.detailRow) }
-}

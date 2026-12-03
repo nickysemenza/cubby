@@ -423,13 +423,3 @@ struct CodeEntryField: View {
         }
     }
 }
-
-#Preview(traits: .modifier(SignedInPreview())) {
-    NavigationStack { CameraView() }
-}
-
-#Preview("Code entry") {
-    @Previewable @State var text = "PRD-2345"
-    CodeEntryField(prompt: "Barcode, ISBN, or label", text: $text, actionTitle: "Look up") {}
-        .padding()
-}

@@ -16,13 +16,3 @@ struct Eyebrow: View {
             .textCase(nil)
     }
 }
-
-#Preview("Eyebrow") {
-    VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
-        Eyebrow("This sweep")
-        Text("14 added · 3 confirmed").font(.fieldGuideData)
-    }
-    .padding(FieldGuideTokens.Space.lg)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(FieldGuideTokens.canvas)
-}

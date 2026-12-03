@@ -92,19 +92,3 @@ struct USDASummaryFields: View {
         }
     }
 }
-
-#Preview("USDA summary") {
-    USDASummaryFields(
-        descriptor: EntityCatalog[.usdaFood],
-        row: EntityRow(
-            id: "123456", title: "Example food", subtitle: nil, imageURL: nil,
-            raw: .object([
-                "foodInfo": .object([
-                    "description": .string("Example food"), "data_type": .string("foundation_food"),
-                ])
-            ])),
-        keys: ["foodInfo"]
-    )
-    .padding(FieldGuideTokens.Space.md)
-    .environment(PreviewFixtures.signedInModel())
-}

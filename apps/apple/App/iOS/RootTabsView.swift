@@ -55,11 +55,3 @@ extension View {
         self.tabViewBottomAccessory(isEnabled: isEnabled) { BackgroundActivityBar() }
     }
 }
-
-#Preview(traits: .modifier(SignedInPreview())) {
-    RootTabsView()
-}
-
-#Preview("Library", traits: .modifier(SignedInPreview())) {
-    NavigationStack { BrowseRootView(title: "Library") }
-}

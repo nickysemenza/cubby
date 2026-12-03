@@ -855,15 +855,3 @@ private struct RunningView: View {
         }
     }
 }
-
-#Preview(traits: .modifier(SignedInPreview())) {
-    PhotoImportRunSheetPreview()
-}
-
-private struct PhotoImportRunSheetPreview: View {
-    @State private var flow = PhotoImportRunFlow(client: PreviewFixtures.signedInModel().client)
-
-    var body: some View {
-        PhotoImportRunSheet(items: [], flow: flow, onDone: { _ in })
-    }
-}

@@ -601,10 +601,6 @@ private struct DeviceParticipationPrompt: View {
     }
 }
 
-#Preview("Participation prompt", traits: .modifier(SignedInPreview())) {
-    DeviceParticipationPrompt()
-}
-
 /// Tracks which months are on screen (via each `Section`'s `onAppear`/`onDisappear`) and keeps
 /// `PHCachingImageManager` warm for the visible month plus one neighbor on each side, so a fling
 /// past the edge of the visible window finds decoded thumbnails waiting instead of starting a
@@ -930,13 +926,6 @@ private struct PhotoLibraryPreview: View {
 
 }
 
-#Preview(traits: .modifier(SignedInPreview())) { NavigationStack { PhotosRootView() } }
-
-#Preview("Developer overlays on", traits: .modifier(SignedInPreview())) {
-    NavigationStack { PhotosRootView() }
-        .environment(\.developerOverlays, true)
-}
-
 /// A grid tile's bottom chrome over its image: the match badge (trailing, tinted by category) and
 /// — developer overlays only — the classify caption. Split out of
 /// `PhotoLibraryCell` so it previews over a fixture image without a `PHAsset`.
@@ -968,39 +957,4 @@ private struct PhotoCellChrome: View {
 
     private var classifyTime: String? { state.classifyMs.map { "\(Int($0))ms" } }
 
-}
-
-#Preview("Cell chrome — developer overlays") {
-    let states: [PhotoGridCellState] = [
-        PhotoGridCellState(
-            matchState: .unmatched, ownerBadgeText: nil, accessibilityStatus: "Not in Cubby",
-            indexIsComplete: true, analysis: .analysed(categories: []), classifyMs: 50,
-            topLabel: "structure"),
-        PhotoGridCellState(
-            matchState: .strong, ownerBadgeText: "GDE", accessibilityStatus: "In Cubby",
-            indexIsComplete: true, analysis: .analysed(categories: ["plants"]), classifyMs: 222,
-            topLabel: "plant"),
-        PhotoGridCellState(
-            matchState: .possible, ownerBadgeText: "PRD?", accessibilityStatus: "Possible match",
-            indexIsComplete: true, analysis: .analysed(categories: ["food"]), classifyMs: 1527,
-            topLabel: "tableware"),
-        PhotoGridCellState(
-            matchState: .strong, ownerBadgeText: "MEAL+2", accessibilityStatus: "In Cubby",
-            indexIsComplete: true, analysis: .analysed(categories: []), classifyMs: 9999,
-            topLabel: "tableware"),
-    ]
-    HStack(spacing: 3) {
-        ForEach(Array(states.enumerated()), id: \.offset) { index, state in
-            // A busy light-to-dark fixture: the caption must stay legible on either.
-            LinearGradient(
-                colors: index.isMultiple(of: 2) ? [.white, .orange] : [.green, .black],
-                startPoint: .top, endPoint: .bottom
-            )
-            .aspectRatio(1, contentMode: .fit)
-            .overlay { PhotoCellChrome(state: state, developerOverlays: true) }
-            // About a Mac grid tile's width.
-            .frame(width: 100)
-        }
-    }
-    .padding()
 }

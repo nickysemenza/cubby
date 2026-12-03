@@ -153,7 +153,7 @@ struct EntityCardRenderingTests {
             .frame(width: spec.width)
             .fixedSize(horizontal: false, vertical: true)
             .background(FieldGuideTokens.canvas)
-            .environment(PreviewFixtures.signedInModel())
+            .environment(AppModel.preview(signedIn: true))
             .environment(\.horizontalSizeClass, spec.sizeClass)
             .environment(\.dynamicTypeSize, .large)
 
