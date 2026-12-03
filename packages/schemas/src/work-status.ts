@@ -45,16 +45,20 @@ export const workDiagnostics = z.object({
     .default([]),
   agentAdmissionReason: z.string().nullable(),
   lastFinishedAt: z.iso.datetime().nullable(),
-  groups: z.array(
-    z.object({
-      type: z.enum(["scope", "ask", "pass"]),
-      kind: z.string(),
-      stuck: z.number().int().positive(),
-    }),
-  ),
+  groups: z.array(stuckGroup),
+  writeGate: z.object({
+    observedAt: z.iso.datetime(),
+    waiting: z.number().int().nonnegative(),
+    longestCurrentWaitMs: z.number().int().nonnegative().nullable(),
+    holderTransactionAgeMs: z.number().int().nonnegative().nullable(),
+    retainedRefusalCount: z.number().int().nonnegative(),
+    refusalCount: z.number().int().nonnegative().nullable(),
+  }),
   failures: z.array(
     z.object({
       target: workDiagnosticTarget,
+      kind: stuckGroup.shape.kind,
+      reason: stuckGroup.shape.reason,
       record: z
         .object({ entity: entitySchema, id: z.string() })
         .nullable()

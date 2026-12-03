@@ -38,12 +38,13 @@ import {
   storedCatalogResearchWait,
 } from "~/server/generic/data-quality/repo/sql";
 import { askRejectedSql } from "~/server/kernel/ask-rejection";
+import { classifiedGapSql } from "~/server/kernel/held-gap-classification";
 import { isoText } from "~/server/kernel/sql-time";
 
 import { askRetryScope, memberAskRetryGaps } from "./ask-retry-publication";
 import { MAX_SCOPE_ATTEMPTS, passOrder } from "./claim";
 import { machineryErrorText } from "./error-presentation";
-import { classifiedGapSql, gapSinceSql } from "./held-gap";
+import { gapSinceSql } from "./held-gap";
 import type { KernelRegistry } from "./registry";
 import { ASK, STAGE } from "./vocab";
 import { livePublishedPair } from "./work-publication";

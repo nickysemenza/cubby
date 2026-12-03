@@ -515,6 +515,7 @@ export async function readBackgroundWork(
       LEFT JOIN ask_slot_labels slot ON kind = ${"ask"} AND name=slot.feature AND explained.reason='Waiting for a Cubby slot'
       WHERE true
         ${input.groupKey ? sql`AND ${groupId}=${input.groupKey}` : sql``}
+        ${input.itemId ? sql`AND "itemId"=${input.itemId}` : sql``}
     ), for_group AS MATERIALIZED (
       SELECT kind, name, label, routine, state, "displayReason" AS reason, "recordKind", "recordCode", "runCode", "availableAt",
         "itemId", "canRunNow", ${visibleEligibility} AS "visibleEligibility",
@@ -543,7 +544,6 @@ export async function readBackgroundWork(
       FROM ranked_group_targets WHERE rank<=3 GROUP BY "groupId"
     ), page AS (
       SELECT * FROM selected WHERE ${input.summary ? sql`false` : sql`true`}
-      ${input.itemId ? sql`AND "itemId"=${input.itemId}` : sql``}
       ${cursor ? sql`AND "itemId" > ${cursor.after}` : sql``}
       ORDER BY ${pageOrder} LIMIT ${input.groupKey ? limit + 1 : limit}
     )
@@ -583,7 +583,7 @@ export async function readBackgroundWork(
         g."nextEligibleAt", g.label, g.reason, g."groupId")
       FROM group_rollups g LEFT JOIN group_samples s USING ("groupId")), '[]'::jsonb) AS groups,
       coalesce((SELECT jsonb_agg(jsonb_build_object(
-        ${"id"}::text, "itemId", ${"kind"}::text, kind, ${"label"}::text, label,
+        ${"id"}::text, "itemId", ${"kind"}::text, kind, ${"label"}::text, label, ${"producer"}::text, name,
         ${"workClass"}::text, CASE WHEN routine THEN ${"routine"}::text ELSE ${"immediate"}::text END,
         ${"actor"}::text, CASE WHEN kind=${"run"}::text OR name IN (${"image.process"}, ${"image.process.lift"}) THEN ${"agent"}::text END, ${"state"}::text, state, ${"reason"}::text, "displayReason", ${"canRunNow"}::text, "canRunNow",
         ${"eligibleAt"}::text, CASE WHEN ${visibleEligibility} THEN ${isoText(sql`"availableAt"`)} END,
