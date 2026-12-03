@@ -75,6 +75,9 @@
         // Type-only port existence checks; nothing imports them by design.
         "src/entity/generated/entity-port-checks.gen.ts!",
         "src/server/generated/entity-port-checks.gen.ts!",
+        // Loaded via relative template `import()` in read-loaders.ts for Node/Playwright compatibility.
+        "src/server/generated/entity-read-binding.*.gen.ts!",
+        "src/server/domains/*/repo/report-bindings.ts!",
         // Read only through `import()` types in the global worker-environment.d.ts.
         "src/server/worker-bindings.ts!",
         // Opt-in `live-eval` vitest project (billed model evals).
@@ -134,7 +137,9 @@
         "src/index.ts!",
         "src/**/*.test.ts!",
         "src/**/*.typecheck.ts!",
-        "src/entity-definitions/*.entity.ts!"
+        "src/entity-definitions/*.entity.ts!",
+        // Loaded via relative template `import()` in canonical-edit-validator.server.ts.
+        "src/generated/entity-edit-validation.*.gen.ts!"
       ],
       "project": ["src/**/*.ts!"]
     },
