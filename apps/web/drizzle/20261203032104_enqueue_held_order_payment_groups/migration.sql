@@ -2,11 +2,16 @@ LOCK TABLE "FinancialTransaction", "FinancialTransactionAllocation", "ScopeState
 --> statement-breakpoint
 -- Only live bank charge scopes already asking about an exact duplicate roster.
 -- Allow the deploy to replace the old reconciler before it can claim this work.
-INSERT INTO "ScopeDirty" ("scopeKind", "scopeKey", lane, reason, "availableAt", "admittedAt", "claimToken")
-SELECT s."scopeKind", s."scopeKey", 'money', 'Review ordered charge settlement',
-  now() + interval '15 minutes', now(), 'ffffffff-ffff-4fff-bfff-ffffffffffff'::uuid
+-- A follow-up computes even if the held scope already recorded its inputs.
+WITH deploy AS (SELECT clock_timestamp() + interval '15 minutes' AS until)
+INSERT INTO "ScopeDirty" (
+  "scopeKind", "scopeKey", lane, reason, "availableAt", "admittedAt", "claimToken", "claimDeadline"
+)
+SELECT s."scopeKind", s."scopeKey", 'money', 'follow-up',
+  deploy.until, now(), gen_random_uuid(), deploy.until
 FROM "ScopeState" s
 JOIN "FinancialTransaction" charge ON charge.id::text = s."scopeKey"
+CROSS JOIN deploy
 WHERE s."scopeKind" = 'purchaseEvent'
   AND s."mergedIntoKey" IS NULL AND s.stage = 'waiting'
   AND s.gaps @> '[{"workClass":"member_hold","holdKind":"duplicate"}]'::jsonb
@@ -19,7 +24,10 @@ WHERE s."scopeKind" = 'purchaseEvent'
     WHERE a."transactionId" = charge.id AND a."deletedAt" IS NULL
   )
 ORDER BY s."scopeKey"
-ON CONFLICT ("scopeKind", "scopeKey") DO NOTHING;
+ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET
+  seq = "ScopeDirty".seq + 1, reason = excluded.reason,
+  "availableAt" = greatest("ScopeDirty"."availableAt", excluded."availableAt"),
+  "claimToken" = excluded."claimToken", "claimDeadline" = excluded."claimDeadline", "claimedSeq" = NULL;
 --> statement-breakpoint
 -- Resume only selections parked by the former daily cap. Daylight, funding
 -- and evidence waits have their own signals and keep their schedules.
