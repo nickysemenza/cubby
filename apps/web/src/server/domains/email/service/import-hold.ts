@@ -8,7 +8,6 @@ import {
   readEmailImportQuestionReasons,
   readPublishedEmailImportHold,
 } from "~/server/domains/email/repo/import-question-policy";
-import { purchaseLinkQuestionActions } from "~/server/domains/purchase-import/repo/email-purchase-decision";
 import { purchaserQuestionActions } from "~/server/domains/purchase-import/repo/purchaser-evidence";
 
 /** Refresh actions for the Email questions returned on the page. */
@@ -23,8 +22,7 @@ export async function hydrateEmailImportHolds(
       item.entity === "email" &&
       item.reconciler === "emailState" &&
       item.holdKind === "identity_ambiguity" &&
-      (item.firstGap === PURCHASE_LINK_QUESTION_REASON ||
-        item.firstGap.startsWith(PURCHASER_QUESTION_REASON)),
+      item.firstGap.startsWith(PURCHASER_QUESTION_REASON),
   );
   if (!holds.length) return page;
   const current = new Map(
@@ -42,23 +40,16 @@ export async function hydrateEmailImportHolds(
           matches(item.firstGap),
       )
       .map((item) => item.shortcode);
-  const [links, purchasers] = await Promise.all([
-    purchaseLinkQuestionActions(
-      db,
-      codes((reason) => reason === PURCHASE_LINK_QUESTION_REASON),
-      memberPartyId,
-    ),
-    purchaserQuestionActions(
-      db,
-      codes((reason) => reason.startsWith(PURCHASER_QUESTION_REASON)),
-    ),
-  ]);
+  const purchasers = await purchaserQuestionActions(
+    db,
+    codes((reason) => reason.startsWith(PURCHASER_QUESTION_REASON)),
+  );
   const removed = new Map<string, Set<string>>();
   const items = page.items.flatMap((item) => {
     if (!holds.includes(item)) return [item];
     const actions =
       current.get(item.shortcode) === item.firstGap
-        ? (links.get(item.shortcode) ?? purchasers.get(item.shortcode))
+        ? purchasers.get(item.shortcode)
         : undefined;
     if (actions?.length) return [{ ...item, actions }];
     const stale = removed.get(item.cluster.key) ?? new Set<string>();
@@ -105,10 +96,8 @@ export async function readEmailImportHold(
   if (!memberPartyId) return null;
   const gap = await readPublishedEmailImportHold(db, memberPartyId, shortcode);
   if (!gap) return null;
-  const proofs =
-    gap.input === PURCHASE_LINK_QUESTION_REASON
-      ? await purchaseLinkQuestionActions(db, [shortcode], memberPartyId)
-      : await purchaserQuestionActions(db, [shortcode]);
+  if (gap.input === PURCHASE_LINK_QUESTION_REASON) return gap;
+  const proofs = await purchaserQuestionActions(db, [shortcode]);
   const actions = proofs.get(shortcode);
   return actions?.length
     ? { input: gap.input, since: gap.since, actions }

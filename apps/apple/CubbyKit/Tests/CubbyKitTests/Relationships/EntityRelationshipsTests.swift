@@ -143,21 +143,6 @@ struct EntityRelationshipsTests {
 }
 
 private actor RelationshipClientStub: EntityRelationshipsClient {
-    func discoveryRunSnapshot(runID: RunShortcode) throws -> RunSnapshot {
-        throw URLError(.unsupportedURL)
-    }
-
-    func storedConnections(_ input: EntityGraphRootInput) async throws -> ConnectionDiscoveryOut {
-        if shouldFail { throw URLError(.notConnectedToInternet) }
-        return .init(source: .init(entityKind: input.entityKind, entityId: input.entityId), proposals: [])
-    }
-    func discoverConnections(_ input: EntityGraphRootInput) throws -> ConnectionDiscoveryOut {
-        throw URLError(.unsupportedURL)
-    }
-    func reviewSuggestion(_ input: SuggestionReviewInput) throws -> SuggestionReviewOut {
-        throw URLError(.unsupportedURL)
-    }
-
     let graphs: [EntityRef: EntityGraph]
     var shouldFail = false
 
@@ -191,20 +176,6 @@ private actor RelationshipClientStub: EntityRelationshipsClient {
 }
 
 private actor SuspendedRelationshipClient: EntityRelationshipsClient {
-    func discoveryRunSnapshot(runID: RunShortcode) throws -> RunSnapshot {
-        throw URLError(.unsupportedURL)
-    }
-
-    func storedConnections(_ input: EntityGraphRootInput) async throws -> ConnectionDiscoveryOut {
-        return .init(source: .init(entityKind: input.entityKind, entityId: input.entityId), proposals: [])
-    }
-    func discoverConnections(_ input: EntityGraphRootInput) throws -> ConnectionDiscoveryOut {
-        throw URLError(.unsupportedURL)
-    }
-    func reviewSuggestion(_ input: SuggestionReviewInput) throws -> SuggestionReviewOut {
-        throw URLError(.unsupportedURL)
-    }
-
     let firstSource: EntityRef
     let graphs: [EntityRef: EntityGraph]
     let first = Gate()

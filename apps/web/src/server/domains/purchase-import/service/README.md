@@ -470,10 +470,9 @@ order through `writer.ts`. A mail-sourced commit (message or attachment) links
 and settles the Email as the Purchase's confirmation, and a commit that
 creates Products queues them for a `scheduled` category suggestion sweep when
 AI refresh is active (`import-category-sweep.ts`): they join the scheduled
-sweep no page has started yet, or start one. The writer also links other
-retained Emails whose undecided order event names the new or updated
-Purchase's order id and no other Purchase (`linkExactOrderEmails`, an automatic
-decision; see [Emails sections](../../../../../../../docs/entities.md#one-declaration-several-consumers)).
+sweep no page has started yet, or start one. The Email owner consumes the
+Purchase's accepted order evidence and applies an eligible event link through
+the same rule as other retained Emails.
 `purchase_import.mail_resolve` records a lifecycle link, an unresolved gap or
 a member-confirmed unrelated disposal, which deletes the retained copy unless a reviewed
 decision or import uses it; the daily catch-up retries a disposal lost after

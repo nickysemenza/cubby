@@ -116,20 +116,6 @@ struct EntityGraphExplorerTests {
 }
 
 private actor GraphExplorerClient: EntityRelationshipsClient {
-    func discoveryRunSnapshot(runID: RunShortcode) throws -> RunSnapshot {
-        throw URLError(.unsupportedURL)
-    }
-
-    func storedConnections(_ input: EntityGraphRootInput) async throws -> ConnectionDiscoveryOut {
-        return .init(source: .init(entityKind: input.entityKind, entityId: input.entityId), proposals: [])
-    }
-    func discoverConnections(_ input: EntityGraphRootInput) throws -> ConnectionDiscoveryOut {
-        throw URLError(.unsupportedURL)
-    }
-    func reviewSuggestion(_ input: SuggestionReviewInput) throws -> SuggestionReviewOut {
-        throw URLError(.unsupportedURL)
-    }
-
     let graphs: [EntityRef: EntityGraph]
     let delayed: EntityRef?
     var reads: [EntityRef] = []

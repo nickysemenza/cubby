@@ -159,11 +159,18 @@ export const decision = pgTable(
     // Purchase-scoped Email reads start from requested identities and their redirects.
     index("Decision_email_link_purchase_idx")
       .on(
-        sql`(CASE WHEN ${table.field} LIKE 'link:%' THEN substring(${table.field} from 6)::uuid END)`,
+        sql`(CASE WHEN ${table.field} LIKE 'link:%' THEN split_part(${table.field}, ':', 2)::uuid END)`,
       )
       .where(
         sql`${table.channel} = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)} AND ${table.subject} LIKE 'email:%' AND ${table.field} LIKE 'link:%'`,
       ),
+    check(
+      "Decision_retired_link_shape_check",
+      sql`${table.subject} NOT LIKE 'connection/%'
+        AND NOT (${table.subject} LIKE 'emailEvent:%' AND ${table.field} = 'purchaseId')
+        AND NOT (${table.subject} LIKE 'email:%' AND ${table.field} = 'purchaseId')
+        AND (${table.field} NOT LIKE 'link:%' OR split_part(${table.field}, ':', 3) <> '')`,
+    ),
     enumCheck("Decision_channel_check", table.channel, decisionChannel),
     enumCheck("Decision_kind_check", table.kind, decisionKind),
     enumCheck("Decision_actorKind_check", table.actorKind, decisionActorKind),
@@ -529,7 +536,7 @@ export const kernelPass = pgTable(
     check("Pass_waitCause_check", waitCauseCheck(table.waitCause)),
     check(
       "Pass_retired_name_check",
-      sql`${table.name} NOT IN ('version.sweep', 'drift.reclassify', 'purchase.dispatch')`,
+      sql`${table.name} NOT IN ('version.sweep', 'drift.reclassify', 'purchase.dispatch', 'email.purchase-discovery')`,
     ),
   ],
 );

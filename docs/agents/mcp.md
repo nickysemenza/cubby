@@ -202,8 +202,8 @@ work), and 230 s for writes. Authentication and the runner share
 keeping deadline reads independent of AI execution initialization.
 An action that can wait on the decision model or another model
 declares `modelBacked: true` on its contract member; today
-those are `entity_read.preview`, `ai_read.suggest_fields`,
-`entity_graph.discover` and `purchase_import_read.mail_triage_preview`. The
+those are `entity_read.preview`, `ai_read.suggest_fields` and
+`purchase_import_read.mail_triage_preview`. The
 runner applies the budget to one call. A composite unit (an operation batch,
 or a delegated write's transaction) spends one budget around all its inner
 calls (`withinCompositeBudget`), which run unbudgeted: a deadline never answers

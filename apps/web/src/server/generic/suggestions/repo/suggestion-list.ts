@@ -253,10 +253,7 @@ async function preparedFacts(
     await scopedFamilyQuery(db, filters);
   const selected = families.filter(
     (family) =>
-      family === "field" ||
-      family === "recommendation" ||
-      !matchedFamilies ||
-      matchedFamilies.has(family),
+      family === "field" || !matchedFamilies || matchedFamilies.has(family),
   );
   const keyed: SuggestionKey[] = [];
   const parts: SQL[] = [];
@@ -272,7 +269,7 @@ async function preparedFacts(
       ...(
         await presentation.keys(
           db,
-          family === "field" || family === "recommendation"
+          family === "field"
             ? {
                 ...familyScope,
                 suggestionIds: undefined,
@@ -283,7 +280,6 @@ async function preparedFacts(
         (key) =>
           (filters.status !== "pending" || key.automaticRule === null) &&
           (key.family === "field" ||
-            key.family === "recommendation" ||
             !touching ||
             touching.has(key.suggestionId)),
       ),
@@ -430,9 +426,7 @@ const familiesOf = (filters: SuggestionListFilters) =>
 async function scopedFamilyQuery(db: Database, filters: SuggestionListFilters) {
   const families = familiesOf(filters);
   const query = await familyQuery(db, filters);
-  const storedFamilies = families.filter(
-    (family) => family !== "field" && family !== "recommendation",
-  );
+  const storedFamilies = families.filter((family) => family !== "field");
   const matched = storedFamilies.length
     ? await touchingSuggestionFamilies(db, {
         entity: filters.recordEntity,

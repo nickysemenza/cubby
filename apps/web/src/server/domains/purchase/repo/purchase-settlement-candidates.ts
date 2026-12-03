@@ -66,7 +66,7 @@ const candidateRow = z.object({
  * statement: each Purchase's search is a LATERAL over its own facts, so the
  * conflict predicates are planned once rather than once per Purchase.
  */
-export async function listPurchasesSettlementCandidates(
+async function listPurchasesSettlementCandidates(
   db: Database,
   purchaseIds: readonly PurchaseShortcode[],
 ) {

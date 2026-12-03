@@ -302,7 +302,7 @@ function FamilySuggestionActions({
           }
           onClick={() => run(acceptItem)}
         >
-          {suggestion.family === "recommendation" ? "Confirm" : "Accept"}
+          Accept
         </Button>
       ) : null}
       <Button

@@ -7,7 +7,6 @@ import type { SQL } from "drizzle-orm";
 import type { z } from "zod";
 
 import type { Database } from "~/server/db";
-import type { recommendationScopes } from "~/server/generic/suggestions/repo/pending-admission";
 import type { SuggestionFamilyPresentation } from "~/server/generic/suggestions/repo/suggestion-presentation";
 import type { AffectedRecordsSpec } from "~/server/generic/suggestions/repo/suggestion-record-discovery";
 
@@ -40,6 +39,5 @@ export interface SuggestionFamilyDeclaration<F extends SuggestionListFamily>
   label: string;
   affectedRecords: AffectedRecordsSpec;
   actionable: SQL;
-  scopes?: typeof recommendationScopes;
   summarize?: (value: z.infer<ReturnType<typeof z.json>>) => string;
 }

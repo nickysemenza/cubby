@@ -14,7 +14,7 @@ import type {
 } from "./define";
 import { canonicalJson } from "./keys";
 import { KernelContractError } from "./reads";
-import { bindingWrites } from "./registry";
+import { isBindingWrite } from "./registry";
 
 export type Difference = {
   inserts: {
@@ -260,8 +260,7 @@ export function difference(
 
   // A scope without binding authority can read an accepted binding, but the
   // absence of a declaration from that scope is never a removal.
-  if (!computed.reconciler.writes.some((target) => target === bindingWrites))
-    return result;
+  if (!computed.reconciler.writes.some(isBindingWrite)) return result;
   const wanted = new Map<string, Difference["bindingsAdd"][number]>();
   for (const binding of desired.bindings) {
     const id = `${binding.fact.kind}:${binding.fact.id}:${binding.basis}`;

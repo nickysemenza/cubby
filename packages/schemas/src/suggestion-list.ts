@@ -9,7 +9,6 @@ import { suggestionReviewRowSchema, suggestionStatus } from "./ai";
 import { suggestionChildHandle } from "./suggestion-reference";
 import { suggestionReviewInput, suggestionSuppression } from "./suggestion";
 import { dataCheck } from "./data-quality";
-import { connectionProposal } from "./entity-connections";
 import { shortcodeEntities } from "./generated/entity-roster.gen";
 import { anyShortcodeSchema, nonEmptyTuple } from "./identifier-fields";
 import { runShortcode } from "./identifiers";
@@ -18,7 +17,6 @@ import { runShortcode } from "./identifiers";
 export const suggestionListFamily = z.enum([
   "field",
 
-  "recommendation",
   "transfer_pair",
   "product_pair",
 ]);
@@ -154,11 +152,6 @@ export const fieldSuggestionRow = z.object({
   evidence: suggestionReviewRowSchema,
 });
 
-export const recommendationSuggestionRow = z.object({
-  ...rowBase,
-  family: z.literal("recommendation"),
-  evidence: z.union([connectionProposal, declaredSuggestionEvidence]),
-});
 const transferPairSuggestionRow = z.object({
   ...rowBase,
   family: z.literal("transfer_pair"),
@@ -176,7 +169,6 @@ export const productPairSuggestionRow = z.object({
 export const suggestionListRow = z.discriminatedUnion("family", [
   fieldSuggestionRow,
 
-  recommendationSuggestionRow,
   transferPairSuggestionRow,
   productPairSuggestionRow,
 ]);

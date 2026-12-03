@@ -5,7 +5,6 @@ import {
   connectedRecordsPreviewOutputSchema,
 } from "@cubby/schemas/connected-records";
 import {
-  connectionDiscoveryOut,
   entityConnectionsInput,
   entityConnectionsOut,
   entityMergePreviewInput,
@@ -24,12 +23,10 @@ import {
   entityGraphPathsOutputSchema,
   entityGraphInputSchema,
   entityGraphOutputSchema,
-  entityGraphRootSchema,
 } from "@cubby/schemas/entity-graph";
-import { allEntities } from "@cubby/schemas/entity-roster";
 
 import { ENTITY_ROOT_TAGS } from "~/contracts/cache-policy";
-import { defineContract, mutation, query } from "~/contracts/define";
+import { defineContract, query } from "~/contracts/define";
 import {
   generatedEntityRelationListInputSchema,
   generatedEntityRelationListOutputSchema,
@@ -113,33 +110,7 @@ export const entityGraphContract = defineContract(
   },
   {
     exposure: "view",
-    mcpToolGroup: "entity_graph",
+    mcpToolGroup: "entity_graph_read",
     readPolicy: "financialEntity",
   },
-);
-
-export const connectionContract = defineContract(
-  "connection",
-  {
-    read: query({
-      note: "Native view read; agents use scoped suggestions_read.list",
-      input: entityGraphRootSchema,
-      output: connectionDiscoveryOut,
-      cache: {
-        tags: [
-          ["connections"],
-          ...allEntities.map((entity) => [entity] as const),
-        ],
-      },
-    }),
-    discover: mutation({
-      exposure: "capability",
-      description:
-        "Discover proposed Email purchase links for an existing Email or Purchase from its retained order evidence. Publishes Suggestions, without accepting new links; other record kinds return their stored proposals. Review the exact proposed effect before acceptance.",
-      input: entityGraphRootSchema,
-      output: connectionDiscoveryOut,
-      invalidates: ["connections"],
-    }),
-  },
-  { exposure: "view", mcpToolGroup: "entity_graph" },
 );

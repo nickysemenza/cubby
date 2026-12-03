@@ -49,20 +49,10 @@ export const EMAIL_RELATIONSHIP_INPUTS: DerivedStoredInput[] = [
     columns: ["orderMailId", "providerAttachmentId", "checksum"],
   },
   {
-    table: "EmailPurchaseDecision",
-    match: { eventId: "id" },
-    columns: [
-      "eventId",
-      "purchaseId",
-      "decision",
-      "evidenceChecksum",
-      "proposedBy",
-      "active",
-    ],
-    path: [
-      { table: "OrderMailEvent", from: "id", to: "orderMailId" },
-      { table: "Email", from: "orderMailId", to: "id" },
-    ],
+    table: "Decision",
+    match: { value: "id" },
+    json: { key: "emailId" },
+    where: { channel: "assignment" },
   },
   // Stable Purchase IDs reach current candidates and retained prior facts.
   {

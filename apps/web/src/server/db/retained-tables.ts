@@ -564,28 +564,6 @@ export const ledgerSourceClaim = pgTable(
  * join on `entityId` needs no kind filter.
  */
 
-/** One immutable observation from a location photo pass. */
-export const connectionCandidateEvidence = pgTable(
-  "ConnectionCandidateEvidence",
-  {
-    id: pkUuid(),
-    scopeKey: text("scopeKey").notNull(),
-    fingerprint: text("fingerprint")
-      .notNull()
-      .unique("ConnectionCandidateEvidence_fingerprint_key"),
-    sourceEntity: text("sourceEntity").notNull(),
-    sourceId: uuid("sourceId").notNull(),
-    targetEntity: text("targetEntity").notNull(),
-    targetId: uuid("targetId").notNull(),
-    candidate: jsonb("candidate").notNull().$type<KernelJson>(),
-    basis: jsonb("basis").notNull().$type<KernelJson>(),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-  },
-  (table) => [
-    index("ConnectionCandidateEvidence_scope_idx").on(table.scopeKey),
-  ],
-);
-
 export const mailHandlingReceipt = pgTable("MailHandlingReceipt", {
   id: pkUuid(),
   runId: uuid("runId")

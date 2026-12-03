@@ -1,16 +1,8 @@
 import { z } from "zod";
-import { suggestionFamily } from "./suggestion";
-import {
-  suggestionReviewReference,
-  suggestionSuppression,
-} from "./suggestion-reference";
-import { entityGraphRootSchema } from "./entity-graph";
-
 import { entitySchema } from "./entity-core";
 import { edgeRoleSchema, operationDispositionSchema } from "./entity-integrity";
 import { shortcodeEntities } from "./generated/entity-roster.gen";
 import { anyShortcodeSchema, nonEmptyTuple } from "./identifier-fields";
-import { runShortcode } from "./identifiers";
 
 /**
  * One-hop physical and explicitly opted-in repository reference connections.
@@ -139,101 +131,3 @@ const orphanEntitiesOut = z.object({
   count: z.number().int().nonnegative(),
 });
 export type OrphanEntitiesOut = z.infer<typeof orphanEntitiesOut>;
-
-/** Canonical recorded-transfer evidence and its invalidation use one window. */
-
-export const connectionRelation = z.enum([
-  "product-purchase",
-  "product-expense",
-  "product-identity",
-  "email-purchase",
-  "transaction-purchase",
-  "transaction-refund",
-  "expense-project",
-  "project-tool",
-  "task-subject-product",
-  "product-ingredient",
-  "product-grows-plant",
-  "cookbook-product",
-  "device-product",
-  "inventory-location",
-]);
-export type ConnectionRelation = z.infer<typeof connectionRelation>;
-
-const connectionEndpoints = {
-  "product-purchase": ["product", "purchase"],
-  "product-expense": ["product", "expense"],
-  "product-identity": ["product", "product"],
-  "email-purchase": ["email", "purchase"],
-  "transaction-purchase": ["financialTransaction", "purchase"],
-  "transaction-refund": ["financialTransaction", "purchase"],
-  "expense-project": ["expense", "project"],
-  "project-tool": ["project", "product"],
-  "task-subject-product": ["task", "product"],
-  "product-ingredient": ["product", "ingredient"],
-  "product-grows-plant": ["product", "plant"],
-  "cookbook-product": ["cookbook", "product"],
-  "device-product": ["device", "product"],
-  "inventory-location": ["inventory", "location"],
-} satisfies Record<ConnectionRelation, readonly [string, string]>;
-
-export const connectionEvidence = z.object({
-  reasons: z.array(z.string()).max(30),
-  contradictions: z.array(z.string()).max(30),
-  unknowns: z.array(z.string()).max(30),
-});
-
-/** Direction is canonical regardless of which endpoint requests discovery. */
-const connectionEdge = z
-  .object({
-    relation: connectionRelation,
-    source: entityGraphRootSchema,
-    target: entityGraphRootSchema,
-  })
-  .refine(({ relation, source, target }) => {
-    const [from, to] = connectionEndpoints[relation];
-    return (
-      source.entityKind === from &&
-      target.entityKind === to &&
-      !(
-        source.entityKind === target.entityKind &&
-        source.entityId === target.entityId
-      )
-    );
-  }, "Connection relation requires its canonical distinct endpoints");
-
-export const connectionCandidate = connectionEdge.safeExtend({
-  label: z.string().min(1),
-  evidence: connectionEvidence,
-});
-export type ConnectionCandidate = z.infer<typeof connectionCandidate>;
-
-export const connectionProposal = connectionCandidate.safeExtend({
-  sourceName: z.string().optional(),
-  targetName: z.string().optional(),
-  review: suggestionReviewReference.extend({
-    suppression: suggestionSuppression.nullable(),
-    /** The stored Suggestion family; entity-pair families flag list rows. */
-    family: suggestionFamily.optional(),
-  }),
-  fingerprint: z.string().min(1),
-  integration: z.discriminatedUnion("kind", [
-    z.object({ kind: z.literal("connection-review") }),
-    z.object({ kind: z.literal("field-review"), field: z.string().min(1) }),
-    z.object({ kind: z.literal("product-pair-review") }),
-    z.object({ kind: z.literal("email-link-review") }),
-  ]),
-});
-export type ConnectionProposal = z.infer<typeof connectionProposal>;
-
-/** Immutable payload in recommendation Suggestion evidence; no separate ledger. */
-export const connectionSuggestionEvidence = z.object({
-  version: z.literal(1),
-  candidate: connectionCandidate,
-  basis: z.json(),
-});
-export const connectionDiscoveryOut = z.object({
-  source: entityGraphRootSchema,
-  proposals: z.array(connectionProposal),
-  discoveryRunId: runShortcode.nullable().optional(),
-});

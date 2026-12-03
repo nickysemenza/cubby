@@ -324,13 +324,11 @@ changed or missing proof creates a new observation. Nothing is backfilled.
 
 ### Decisions and reviews have Email owners
 
-`EmailPurchaseDecision` holds an event's link or dismissal of one Purchase: one
-active row per event and Purchase, and at most one active `linked` row per event.
-Its writer holds the event's advisory and row locks, refuses stale evidence and
-repeats nothing on an identical retry. Removing an Email clears `emailId` and
-leaves the decision on its retained event; removing a Purchase retires its
-decisions; merging Purchases keeps the event's linked decision, then the
-survivor's own.
+Email link Decisions identify the original, event, Purchase and evidence
+revision. The Email owner publishes one effective Purchase link per event and
+keeps event-scoped dismissals and distinct choices. Applying a member choice
+uses the household write gate and checks the current evidence. A merge resolves
+the live target and retains the original decision and evidence.
 
 `EmailReview` is the append-only record of member labels, resolutions, link
 decisions and connection reviews. It retains each retained subject and checksum,

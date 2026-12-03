@@ -108,7 +108,7 @@ export { isDriftGap } from "./held-gap";
 export { ASK_OUTCOME_FIELD, askSubject } from "./ask-gap";
 export type { Reads, ScopeReads } from "./reads";
 export { effectiveBindings } from "./reads";
-export { bindingWrites } from "./registry";
+export { bindingWrites, bindingWritesFor } from "./registry";
 export {
   readAskAnswer,
   registerUnknownAskWait,

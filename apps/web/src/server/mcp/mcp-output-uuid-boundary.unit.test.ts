@@ -61,7 +61,6 @@ const DECLARED_UUID_OUTPUT_PATHS = new Set([
   // handles consumed by their matching follow-up actions. Entity references
   // in these outputs remain shortcodes.
   "activity.id",
-  "entity_graph.proposals[].review.suggestionId",
   "image.deletedIds[]",
   "entity.items[].product.externalIds[].id",
   "entity.items[].product.unitMappings[].id",
@@ -121,7 +120,6 @@ const DECLARED_UUID_OUTPUT_PATHS = new Set([
   "suggestions_read.items[].evidence.suggestionId",
   "suggestions_read.items[].evidence.acceptanceReceipt.auditIds[]",
   "suggestions_read.items[].evidence.id",
-  "suggestions_read.items[].evidence.review.suggestionId",
   // Changes by Cubby rows repeat the field review row Keep and Wrong, clear it act on.
   "suggestions_read.items[].field.suggestionId",
   "suggestions_read.items[].field.acceptanceReceipt.auditIds[]",

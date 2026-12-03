@@ -656,7 +656,7 @@ export default defineEntity(
         r
           .derived("email", "many", "vendorAccountId", [
             "ImportSourceOrder",
-            "EmailPurchaseDecision",
+            "Decision",
             "OrderMailEvent",
           ])
           .named("emails", "Emails", {

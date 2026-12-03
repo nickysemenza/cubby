@@ -47,7 +47,6 @@ export function pendingSuggestionRecordsSql(
   const pending = (families: readonly SuggestionFamily[]) =>
     sql`s.family = ANY(${columnArrayParam(families)}) AND s.active AND s.status = ${suggestionStatus.enum.pending}
       ${ids ? sql`AND s.id = ANY(${uuidArrayParam(ids)})` : sql``}`;
-  const { recommendation } = suggestionFamily.enum;
   const declared = [
     suggestionFamily.enum.transfer_pair,
     suggestionFamily.enum.product_pair,
@@ -62,14 +61,6 @@ export function pendingSuggestionRecordsSql(
         WHERE gap->>'kind' = ${"decision"}
           AND action->>'subject' = s."scopeKey" AND action ? ${"field"})
       ${ids ? sql`AND EXISTS (SELECT 1 FROM jsonb_array_elements(s.inputs) used JOIN "Ask" k ON k."inputHash"=used->>'inputHash' WHERE k.id=ANY(${uuidArrayParam(ids)}))` : sql``}`,
-        ]
-      : []),
-    ...(admits(recommendation)
-      ? [
-          sql`SELECT ${"recommendation"}::text AS family, endpoints.entity, endpoints.token FROM "ScopeState" s
-      JOIN LATERAL (SELECT e.* FROM "ConnectionCandidateEvidence" e WHERE e."scopeKey"=s."scopeKey" ORDER BY e."createdAt" DESC, e.id DESC LIMIT 1) e ON true
-      CROSS JOIN LATERAL (VALUES (e."sourceEntity",e."sourceId"::text),(e."targetEntity",e."targetId"::text)) endpoints(entity,token)
-      WHERE s."scopeKind"=${"connections"} AND EXISTS (SELECT 1 FROM jsonb_array_elements(s.gaps) gap WHERE gap->>${"actor"}=${"you"})`,
         ]
       : []),
     // An explicit correction its Suggestion never applied stays a manual notice.

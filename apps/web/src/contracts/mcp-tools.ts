@@ -91,9 +91,9 @@ export const MCP_TOOL_DESCRIPTIONS = {
     description:
       "Write household entities: create, update, delete, merge, bulk-update, link/unlink an attachable relation, run up to 50 creates/updates at once, resolve-or-create ingredient and plant names, receive, add, discard and move household inventory (these change recorded stock; ordinary household use does not), and repoint a Product's project-use history. Reads are entity_read. A field's own description in the schema (e.g. product.tags) states its contract — follow it rather than a pattern seen on other records.",
   },
-  entity_graph: {
+  entity_graph_read: {
     description:
-      "Inspect declared relationships and discover proposed connections. Discovery publishes suggestions; it does not accept links.",
+      "Read declared relationships and physical connections, with pagination and the edge disposition for a proposed delete or merge.",
   },
   entity_read: {
     description:

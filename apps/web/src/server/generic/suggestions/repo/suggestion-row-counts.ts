@@ -8,7 +8,6 @@ import {
   isTransaction,
   unwrapDb,
 } from "~/server/db/helpers/core";
-import { uuidArrayParam } from "~/server/db/helpers/query";
 import { requested } from "~/server/db/helpers/requested";
 import { suggestionTable } from "~/server/db/schema";
 import { suggestionStateAdmission } from "~/server/generic/suggestions/repo/suggestion-touching";
@@ -65,23 +64,6 @@ export async function loadSuggestionRowCounts(
       WHERE s."scopeKind"=${"fields"}
         AND s."scopeKey"=ANY(${textArrayParam(ids.map((id) => `${entity}:${id}`))})
         AND gap->>${"kind"}=${"decision"}
-      UNION ALL
-      SELECT e."recordId"::text, e."scopeKey"
-      FROM (
-        SELECT "scopeKey", "sourceId" AS "recordId", "createdAt", id
-        FROM "ConnectionCandidateEvidence"
-        WHERE "sourceEntity"=${entity} AND "sourceId"=ANY(${uuidArrayParam(ids)})
-        UNION ALL
-        SELECT "scopeKey", "targetId" AS "recordId", "createdAt", id
-        FROM "ConnectionCandidateEvidence"
-        WHERE "targetEntity"=${entity} AND "targetId"=ANY(${uuidArrayParam(ids)})
-      ) e
-      JOIN "ScopeState" s ON s."scopeKind"=${"connections"} AND s."scopeKey"=e."scopeKey"
-      WHERE jsonb_array_length(s.gaps)>0
-        AND NOT EXISTS (
-          SELECT 1 FROM "ConnectionCandidateEvidence" newer
-          WHERE newer."scopeKey"=e."scopeKey" AND (newer."createdAt", newer.id)>(e."createdAt", e.id)
-        )
     ) SELECT "recordId", count(DISTINCT key)::int AS count FROM gaps GROUP BY "recordId"`);
   for (const row of kernel.rows)
     counts.set(row.recordId, (counts.get(row.recordId) ?? 0) + row.count);

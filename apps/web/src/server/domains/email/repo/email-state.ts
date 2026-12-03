@@ -32,7 +32,6 @@ import { decision } from "~/server/db/kernel-schema";
 import { recordKey } from "~/server/db/kernel-schema";
 import { emailReadSnapshot } from "~/server/db/read-snapshot-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import type { emailPurchaseDecision } from "~/server/db/retained-tables";
 import {
   email,
   emailClassificationObservation,
@@ -51,7 +50,11 @@ import {
   emailLinkDecisionsForEmailsSql,
   emailLinkDecisionsReadForEmails,
 } from "~/server/domains/email/repo/email-decision-sql";
+import type { emailLinkProjection } from "~/server/domains/email/repo/email-link-decision";
+import { purchaseLinkQuestionActions } from "~/server/domains/email/repo/email-purchase-decision";
 import {
+  emailPurchaseChoiceBasis,
+  emailLinkGroup,
   foldScopedEmailPurchaseFacts,
   strongestLinkState,
   emailSuggestedEvidenceSql,
@@ -63,7 +66,6 @@ import {
   PURCHASE_LINK_QUESTION_REASON,
   readEmailImportQuestionReasons,
 } from "~/server/domains/email/repo/import-question-policy";
-import { purchaseLinkQuestionActions } from "~/server/domains/purchase-import/repo/email-purchase-decision";
 import {
   emailEvidence,
   mailOwnerUserIdSql,
@@ -76,6 +78,7 @@ import {
 } from "~/server/domains/vendor-account/repo/purchaser-key";
 import {
   defineEvidence,
+  bindingWritesFor,
   defineReadIndex,
   effectiveBindings,
   defineReconciler,
@@ -89,6 +92,13 @@ import {
   type Pure,
 } from "~/server/kernel/api";
 import { decisionKey } from "~/server/kernel/keys";
+
+export const emailLinkEventEvidence = defineEvidence({
+  kind: "email.order-event",
+  table: orderMailEvent,
+  keys: (row) => [rowKey("OrderMailEvent", row.id)],
+  discovers: () => [],
+});
 
 export const emailPredictionEvidence = defineEvidence({
   kind: "email.prediction",
@@ -124,6 +134,14 @@ const emailOrderObservations = defineReadIndex(sourceOrderObservation, {
     sql`${sourceOrderObservation.emailId} = ANY(${columnArrayParam(values)})`,
 });
 /** Email link decisions by the order event they name; matches `Decision_link_event_idx`. */
+const emailLinkGroups = defineReadIndex(decision, {
+  name: "emailLink.group",
+  standing: true,
+  values: (row) =>
+    row.subject.startsWith("emailLinkGroup:") ? [row.subject] : [],
+  where: (values) => sql`${decision.subject} = ANY(${textArrayParam(values)})`,
+});
+
 const linkedEvent = z.object({ eventId: z.string() });
 const eventLinkDecisions = defineReadIndex(decision, {
   name: "decisionLink.event",
@@ -222,7 +240,9 @@ type Input = {
   accounts: (typeof vendorAccount.$inferSelect)[];
   owners: (typeof recordKey.$inferSelect)[];
   bindings: Binding[];
-  links: (typeof emailPurchaseDecision.$inferSelect)[];
+  links: (typeof emailLinkProjection.$inferSelect)[];
+  groups: Map<string, string>;
+  standingLinks: (typeof decision.$inferSelect)[];
   suggestions: {
     emailId: string;
     purchaseId: string;
@@ -506,6 +526,242 @@ function publishImportQuestion(
   }
 }
 
+function publishOrderLinks(
+  input: Input,
+  row: NonNullable<Input["row"]>,
+  c: Pure,
+) {
+  const subject = recordSubject("email", row.id);
+  const facts: ReturnType<typeof emailPurchaseFact.parse>[] = [];
+  const add = (
+    purchaseId: string,
+    kind: "accepted" | "linked" | "dismissed" | "distinct" | "suggested",
+    eventId: string | null,
+    checksum: string | null,
+    /**
+     * Who proposed it. A reviewed link keeps its stored proposer: a Member
+     * session's or Pi's link reads `agent`, never a member decision.
+     */
+    proposer?: EmailLinkProposer | null,
+    decisionId?: string,
+  ) => {
+    const target = input.purchases.find(
+      (value) =>
+        value.id === c.reference("purchase", purchaseId) && !value.deletedAt,
+    );
+    const owner = input.accounts.find(
+      (value) => value.id === target?.vendorAccountId && !value.deletedAt,
+    )?.ledgerPartyId;
+    if (!target || !target.vendorId || (owner && owner !== row.ledgerPartyId))
+      return;
+    facts.push(
+      emailPurchaseFact.parse({
+        purchaseId: target.id,
+        purchaseShortcode: target.shortcode,
+        vendorId: target.vendorId,
+        eventId,
+        decisionId,
+        kind,
+        changed: checksum !== null && checksum !== row.checksum,
+        proposedBy:
+          proposer !== undefined
+            ? proposer
+            : kind === "accepted"
+              ? "import"
+              : kind === "suggested"
+                ? "heuristic"
+                : "member",
+      }),
+    );
+  };
+  for (const observation of input.observations) {
+    const binding = effectiveBindings(input.bindings).find(
+      (value) => value.fact.id === observation.id,
+    );
+    const owner =
+      binding &&
+      input.owners.find(
+        (value) =>
+          value.entity === "purchase" &&
+          !value.mergedAt &&
+          !value.rejectedAt &&
+          value.scopeKind === "purchaseEvent" &&
+          value.scopeKey ===
+            (binding.scope.kind === "purchaseEvent" &&
+            binding.basis === "baseline"
+              ? binding.scope.key
+              : binding.eventKey),
+      );
+    const id = owner?.entityId;
+    if (id) add(id, "accepted", null, observation.checksum);
+  }
+  const activeLinks = input.links.filter((link) => link.active);
+  const denied = new Set(
+    activeLinks
+      .filter(
+        (link) => link.decision === "dismissed" || link.decision === "distinct",
+      )
+      .map((link) => `${link.eventId}:${link.purchaseId}`),
+  );
+  for (const link of activeLinks)
+    add(
+      link.purchaseId,
+      link.decision,
+      link.eventId,
+      link.evidenceChecksum,
+      link.proposedBy,
+      link.id,
+    );
+  const originalEvents = new Set(
+    input.events
+      .filter(
+        (event) => event.orderMailId === row.orderMailId && !event.supersededAt,
+      )
+      .map((event) => event.id),
+  );
+  const occupied = new Set(
+    activeLinks.flatMap((link) =>
+      link.decision === "linked" ? [link.eventId] : [],
+    ),
+  );
+  for (const held of c.existingBindings()) {
+    if (held.fact.kind !== emailLinkEventEvidence.kind) continue;
+    const [target, checksum] = held.eventKey.split(":");
+    if (
+      !target ||
+      checksum !== row.checksum ||
+      !originalEvents.has(held.fact.id) ||
+      occupied.has(held.fact.id) ||
+      denied.has(`${held.fact.id}:${c.reference("purchase", target)}`) ||
+      denied.has(`null:${c.reference("purchase", target)}`)
+    )
+      continue;
+    c.bind(held.fact, held.eventKey);
+    occupied.add(held.fact.id);
+    add(target, "linked", held.fact.id, checksum, "heuristic");
+  }
+  // A standing answer can choose only a candidate this original independently proves.
+  const groupTargets = new Map<string, string>();
+  const aliases = [...input.standingLinks].sort(
+    (left, right) =>
+      right.at.getTime() - left.at.getTime() || right.id.localeCompare(left.id),
+  );
+  for (const [eventId, group] of input.groups) {
+    const alias = aliases.find(
+      (choice) => choice.subject === group && choice.field === "purchaseId",
+    );
+    const value = z
+      .object({ purchaseId: z.string(), decision: z.literal("linked") })
+      .safeParse(alias?.value);
+    if (alias?.kind === "set" && alias.actorKind === "member" && value.success)
+      groupTargets.set(
+        eventId,
+        c.reference("purchase", value.data.purchaseId) ?? value.data.purchaseId,
+      );
+    for (const choice of aliases.filter(
+      (row) => row.subject === group && row.field?.startsWith("distinct:"),
+    )) {
+      if (
+        choice.kind !== "set" ||
+        choice.actorKind !== "member" ||
+        !choice.field
+      )
+        continue;
+      const target = choice.field.slice("distinct:".length);
+      denied.add(`${eventId}:${c.reference("purchase", target) ?? target}`);
+    }
+  }
+  const linkOptions = new Map<string, KernelGapAction[]>();
+  for (const candidate of input.suggestions) {
+    if (
+      denied.has(`${candidate.eventId}:${candidate.purchaseId}`) ||
+      denied.has(`null:${candidate.purchaseId}`) ||
+      c.decision("rejection", `emailEvent:${candidate.eventId}`)?.kind ===
+        "reject"
+    )
+      continue;
+    const target = input.purchases.find(
+      (purchase) => purchase.id === candidate.purchaseId,
+    );
+    const group =
+      target &&
+      emailLinkGroup(row.ledgerPartyId, target.vendorId, target.orderId);
+    if (
+      row.checksum &&
+      !occupied.has(candidate.eventId) &&
+      (candidate.automatic ||
+        (group &&
+          group === input.groups.get(candidate.eventId) &&
+          groupTargets.get(candidate.eventId) === candidate.purchaseId))
+    ) {
+      c.bind(
+        { kind: emailLinkEventEvidence.kind, id: candidate.eventId },
+        `${candidate.purchaseId}:${row.checksum}`,
+      );
+      occupied.add(candidate.eventId);
+      add(
+        candidate.purchaseId,
+        "linked",
+        candidate.eventId,
+        row.checksum,
+        "heuristic",
+      );
+      continue;
+    }
+    add(
+      candidate.purchaseId,
+      "suggested",
+      candidate.eventId,
+      row.checksum,
+      "heuristic",
+    );
+    if (!target || !row.checksum || occupied.has(candidate.eventId)) continue;
+    const scoped = linkOptions.get(candidate.eventId) ?? [];
+    for (const decision of ["linked", "distinct"] as const) {
+      scoped.push({
+        channel: "assignment",
+        kind: "set",
+        subject,
+        field: "emailPurchaseLink",
+        value: {
+          purchaseId: target.shortcode,
+          expectedChecksum: row.checksum,
+          choiceBasis: emailPurchaseChoiceBasis({
+            emailId: row.id,
+            purchaseId: target.id,
+            eventId: candidate.eventId,
+            frontier: facts,
+          }),
+          decision,
+        },
+        label:
+          decision === "linked"
+            ? `Link to ${target.shortcode}`
+            : `Mark distinct from ${target.shortcode}`,
+      });
+    }
+    linkOptions.set(candidate.eventId, scoped);
+  }
+  for (const eventId of occupied) {
+    if (eventId) linkOptions.delete(eventId);
+  }
+  if (!facts.some((fact) => fact.kind === "accepted")) {
+    const actions = [...linkOptions.values()].flat();
+    const [first, ...rest] = actions;
+    if (first) {
+      c.gap.hold(PURCHASE_LINK_QUESTION_REASON, {
+        holdKind: "identity_ambiguity",
+        since: row.createdAt,
+        actions: [first, ...rest],
+      });
+    }
+  }
+  return {
+    facts,
+    linkOptions,
+  };
+}
+
 export const emailState = defineReconciler<Input>({
   scope: "emailState",
   lane: "money",
@@ -513,13 +769,14 @@ export const emailState = defineReconciler<Input>({
   after: ["purchaseEvent"],
   reads: [
     source.evidence(emailEvidence),
+    source.evidence(emailLinkEventEvidence),
     source.evidence(orderEvidence),
     source.evidence(emailPredictionEvidence),
     source.bindings,
     source.table(
       decision,
       ["subject", "slot", "field", "kind", "value", "at", "actorKind"],
-      [eventLinkDecisions],
+      [eventLinkDecisions, emailLinkGroups],
     ),
     source.table(entityIdentity, ["kind", "deletedAt", "mergedIntoId"]),
     source.table(ledgerParty, [
@@ -615,7 +872,47 @@ export const emailState = defineReconciler<Input>({
       "relationshipFactsComputedAt",
     ]),
   ],
-  writes: [emailStateRecords, emailStateSnapshot],
+  writes: [
+    emailStateRecords,
+    emailStateSnapshot,
+    bindingWritesFor(emailLinkEventEvidence),
+  ],
+  drift: {
+    async keyedMatch(tx, computed, diff) {
+      const changed = [...diff.bindingsAdd, ...diff.bindingsRemove];
+      if (
+        !changed.length ||
+        changed.some((row) => row.fact.kind !== emailLinkEventEvidence.kind) ||
+        diff.inserts.some((row) => !row.target.projection) ||
+        diff.updates.some((row) => !row.target.projection) ||
+        diff.removals.length ||
+        diff.rejections.length ||
+        diff.merges.length
+      )
+        return null;
+      return {
+        rule: "email-event-link",
+        async verify() {
+          const expected = computed.desired?.bindings
+            .map(({ fact, eventKey }) => `${fact.id}:${eventKey}`)
+            .sort();
+          const actual = await repositoryQueries(tx).execute<{
+            key: string;
+          }>(sql`
+            SELECT "factId" || ':' || "eventKey" AS key FROM "EvidenceBinding"
+            WHERE "scopeKind"='emailState' AND "scopeKey"=${computed.scope.key}
+              AND "factKind"=${emailLinkEventEvidence.kind} ORDER BY key`);
+          if (
+            !isEqual(
+              expected,
+              actual.rows.map((row) => row.key),
+            )
+          )
+            throw new Error("The Email link changed during publication");
+        },
+      };
+    },
+  },
   async load(reads, keys) {
     // Every scope reads its own Email and the rows keyed by it through its
     // own scope, so a batchmate's input never dirties it. Each phase issues
@@ -682,6 +979,16 @@ export const emailState = defineReconciler<Input>({
           facts: own[index]![1].map((row) => ({
             kind: orderEvidence.kind,
             id: row.id,
+          })),
+        }),
+      ),
+    );
+    const autoBindings = await Promise.all(
+      keys.map((key, index) =>
+        reads.for(key).bindings({
+          facts: own[index]![2].map((event) => ({
+            kind: emailLinkEventEvidence.kind,
+            id: event.id,
           })),
         }),
       ),
@@ -753,7 +1060,7 @@ export const emailState = defineReconciler<Input>({
       keys.map((key) => {
         const targets = linkChoices
           .filter((row) => row.subject === recordSubject("email", key))
-          .map((row) => row.field!.slice(5));
+          .map((row) => row.field!.split(":")[1]!);
         return reads
           .for(key)
           .rows(entityIdentity, targets)
@@ -856,7 +1163,7 @@ export const emailState = defineReconciler<Input>({
         CROSS JOIN LATERAL (VALUES
           (choice.value #>> '{}'),
           (choice.value->>'purchaseId'),
-          (CASE WHEN starts_with(choice.field, 'link:') THEN substring(choice.field from 6) END)
+          (CASE WHEN starts_with(choice.field, 'link:') THEN split_part(choice.field, ':', 2) END)
         ) reference(token)
         JOIN "Entity" e ON (
           e.id = CASE WHEN pg_input_is_valid(reference.token, ${"uuid"}) THEN reference.token::uuid END
@@ -873,11 +1180,27 @@ export const emailState = defineReconciler<Input>({
         ...references.rows.flatMap((row) =>
           owned.has(row.subject) ? [row.id] : [],
         ),
+        ...autoBindings[index]!.map(({ eventKey }) => eventKey.split(":")[0]!),
         ...suggestions.flatMap((row) =>
           row.emailId === key ? [row.purchaseId] : [],
         ),
       ]);
     });
+    const boundTargets = await Promise.all(
+      keys.map((key, index) =>
+        reads.for(key).rows(
+          entityIdentity,
+          autoBindings[index]!.map(({ eventKey }) => eventKey.split(":")[0]!),
+        ),
+      ),
+    );
+    for (const [index, refs] of referenced.entries())
+      referenced[index] = canonicalUuids([
+        ...refs,
+        ...[...boundTargets[index]!.values()].flatMap((target) =>
+          target.mergedIntoId ? [target.mergedIntoId] : [],
+        ),
+      ]);
     const referencedRows = await reads.selectEach(
       purchase,
       new Map(
@@ -954,6 +1277,28 @@ export const emailState = defineReconciler<Input>({
         }),
       ),
     );
+    const eventGroups = own.map(([, , events, , , , originals], index) => {
+      const row = rows.get(keys[index]!);
+      const vendorId = row?.orderMailId
+        ? originals.get(row.orderMailId)?.vendorId
+        : null;
+      return new Map(
+        events.flatMap((event) => {
+          const group =
+            row && emailLinkGroup(row.ledgerPartyId, vendorId, event.orderId);
+          return group ? [[event.id, group] as const] : [];
+        }),
+      );
+    });
+    const standingLinks = await Promise.all(
+      keys.map((key, index) =>
+        reads
+          .for(key)
+          .lookup(decision, emailLinkGroups, [
+            ...new Set(eventGroups[index]!.values()),
+          ]),
+      ),
+    );
     const at = new Date();
     return new Map(
       keys.map((key, index) => {
@@ -972,6 +1317,8 @@ export const emailState = defineReconciler<Input>({
             owners,
             bindings: scopedBindings[index]!,
             links: links.filter((link) => link.emailId === key),
+            groups: eventGroups[index]!,
+            standingLinks: standingLinks[index]!,
             suggestions: suggestions.filter((row) => row.emailId === key),
             snapshot: snapshot.get(key),
             importQuestion: importQuestions.get(key),
@@ -1021,122 +1368,7 @@ export const emailState = defineReconciler<Input>({
       provenance.classificationStage = member.id;
     }
     c.patch(emailStateRecords, row.id, projected, { provenance });
-    const facts: ReturnType<typeof emailPurchaseFact.parse>[] = [];
-    const add = (
-      purchaseId: string,
-      kind: "accepted" | "linked" | "dismissed" | "distinct" | "suggested",
-      eventId: string | null,
-      checksum: string | null,
-      /**
-       * Who proposed it. A reviewed link keeps its stored proposer: a Member
-       * session's or Pi's link reads `agent`, never a member decision.
-       */
-      proposer?: EmailLinkProposer | null,
-    ) => {
-      const target = input.purchases.find(
-        (value) =>
-          value.id === c.reference("purchase", purchaseId) && !value.deletedAt,
-      );
-      const owner = input.accounts.find(
-        (value) => value.id === target?.vendorAccountId && !value.deletedAt,
-      )?.ledgerPartyId;
-      if (!target || !target.vendorId || (owner && owner !== row.ledgerPartyId))
-        return;
-      facts.push(
-        emailPurchaseFact.parse({
-          purchaseId: target.id,
-          purchaseShortcode: target.shortcode,
-          vendorId: target.vendorId,
-          eventId,
-          kind,
-          changed: checksum !== null && checksum !== row.checksum,
-          proposedBy:
-            proposer !== undefined
-              ? proposer
-              : kind === "accepted"
-                ? "import"
-                : kind === "suggested"
-                  ? "heuristic"
-                  : "member",
-        }),
-      );
-    };
-    for (const observation of input.observations) {
-      const binding = effectiveBindings(input.bindings).find(
-        (value) => value.fact.id === observation.id,
-      );
-      const owner =
-        binding &&
-        input.owners.find(
-          (value) =>
-            value.entity === "purchase" &&
-            !value.mergedAt &&
-            !value.rejectedAt &&
-            value.scopeKind === "purchaseEvent" &&
-            value.scopeKey ===
-              (binding.scope.kind === "purchaseEvent" &&
-              binding.basis === "baseline"
-                ? binding.scope.key
-                : binding.eventKey),
-        );
-      const id = owner?.entityId;
-      if (id) add(id, "accepted", null, observation.checksum);
-    }
-    const linkedPurchase = choices.get("purchaseId");
-    const linkedId =
-      linkedPurchase?.kind === "set" && typeof linkedPurchase.value === "string"
-        ? c.reference("purchase", linkedPurchase.value)
-        : null;
-    const dismissed = new Set<string>(
-      input.links
-        .filter(
-          (link) =>
-            link.active &&
-            (link.decision === "dismissed" || link.decision === "distinct"),
-        )
-        .map((link) => link.purchaseId),
-    );
-    for (const link of input.links.filter((link) => link.active))
-      add(
-        link.purchaseId,
-        link.decision,
-        link.eventId,
-        link.evidenceChecksum,
-        link.proposedBy,
-      );
-    for (const suggestion of input.suggestions)
-      if (
-        !dismissed.has(suggestion.purchaseId) &&
-        c.decision("rejection", `emailEvent:${suggestion.eventId}`)?.kind !==
-          "reject"
-      )
-        add(
-          suggestion.purchaseId,
-          suggestion.automatic ? "linked" : "suggested",
-          suggestion.eventId,
-          row.checksum,
-          "heuristic",
-        );
-    for (const event of input.events.filter(
-      (value) => value.orderMailId === row.orderMailId && !value.supersededAt,
-    )) {
-      const held = c.decision(
-        "assignment",
-        `emailEvent:${event.id}`,
-        "purchaseId",
-      );
-      if (
-        held?.kind === "set" &&
-        typeof held.value === "string" &&
-        !dismissed.has(c.reference("purchase", held.value) ?? held.value) &&
-        !linkedId
-      ) {
-        add(held.value, "linked", event.id, null);
-        continue;
-      }
-      if (c.decision("rejection", `emailEvent:${event.id}`)?.kind === "reject")
-        continue;
-    }
+    const { facts, linkOptions } = publishOrderLinks(input, row, c);
     const gates = new Map(
       input.purchases.flatMap((value) =>
         !value.deletedAt && value.vendorId
@@ -1186,7 +1418,11 @@ export const emailState = defineReconciler<Input>({
       currentPurchaseEvidence,
       c,
     );
-    publishImportQuestion(input, row, outcome.outcome, c);
+    if (
+      !linkOptions.size ||
+      input.importQuestion?.reason !== PURCHASE_LINK_QUESTION_REASON
+    )
+      publishImportQuestion(input, row, outcome.outcome, c);
     const value = emailRelationshipResult.parse({
       facts,
       evidence: facts.map((fact) => ({

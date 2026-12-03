@@ -1538,9 +1538,12 @@ export const { definition, readSchemas } = defineEntityModel({
           columns: ["vendorAccountId", "deletedAt"],
           path: [
             {
-              table: "EmailPurchaseDecision",
-              from: "purchaseId",
-              to: "eventId",
+              table: "Decision",
+              from: "value",
+              fromJsonKey: "purchaseId",
+              to: "value",
+              jsonKey: "eventId",
+              where: { channel: "assignment" },
             },
             { table: "OrderMailEvent", from: "id", to: "orderMailId" },
             { table: "Email", from: "orderMailId", to: "id" },
@@ -1553,9 +1556,12 @@ export const { definition, readSchemas } = defineEntityModel({
           path: [
             { table: "Purchase", from: "vendorAccountId", to: "id" },
             {
-              table: "EmailPurchaseDecision",
-              from: "purchaseId",
-              to: "eventId",
+              table: "Decision",
+              from: "value",
+              fromJsonKey: "purchaseId",
+              to: "value",
+              jsonKey: "eventId",
+              where: { channel: "assignment" },
             },
             { table: "OrderMailEvent", from: "id", to: "orderMailId" },
             { table: "Email", from: "orderMailId", to: "id" },
@@ -1563,8 +1569,10 @@ export const { definition, readSchemas } = defineEntityModel({
         },
 
         {
-          table: "EmailPurchaseDecision",
-          match: { eventId: "orderMailId" },
+          table: "Decision",
+          match: { value: "orderMailId" },
+          json: { key: "eventId" },
+          where: { channel: "assignment" },
           path: [{ table: "OrderMailEvent", from: "id", to: "orderMailId" }],
         },
 

@@ -1,4 +1,5 @@
 import { purchaseImportContract } from "~/contracts/purchase-import.contract";
+import { decideEmailPurchase } from "~/server/domains/email/repo/email-purchase-decision";
 import {
   commitPurchaseImport,
   preparePurchaseImport,
@@ -11,7 +12,6 @@ import {
   searchMail,
 } from "~/server/domains/purchase-import/operations/mail-tool";
 import { startEmailImport } from "~/server/domains/purchase-import/repo/email-actions";
-import { decideEmailPurchase } from "~/server/domains/purchase-import/repo/email-purchase-decision";
 import { correctEmailRelevance } from "~/server/domains/purchase-import/repo/gmail/relevance-correction";
 import {
   readHistoricalReconciliation,
