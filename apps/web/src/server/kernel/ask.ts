@@ -1432,10 +1432,10 @@ async function recoverTerminalAsks(db: Database, registry: KernelRegistry) {
   }>(sql`
     SELECT a.id, a."inputHash", a.feature, a."promptVersion", a."lastError", a."claimToken" AS token
     FROM "Ask" a WHERE ${classifyTerminal(sql`a`)}
-    ORDER BY a.id LIMIT 64`);
+    ORDER BY a.id LIMIT 65`);
   if (!rows.length) return false;
 
-  const cache = await mapConcurrently(rows, 4, async (row) => {
+  const cache = await mapConcurrently(rows.slice(0, 64), 4, async (row) => {
     try {
       return { row, claim: await askResponseClaims.claim(row.inputHash) };
     } catch {
@@ -1525,10 +1525,16 @@ async function recoverTerminalAsks(db: Database, registry: KernelRegistry) {
   } finally {
     await mapConcurrently(cache, 4, async ({ row, claim }) => {
       if (claim.kind === "claimed")
-        await askResponseClaims.release(row.inputHash, claim.token);
+        await askResponseClaims
+          .release(row.inputHash, claim.token)
+          .catch((error: unknown) =>
+            log.error("Ask recovery cache release deferred to lease expiry", {
+              error: rawError(error),
+            }),
+          );
     });
   }
-  if (cache.some(({ claim }) => claim.kind === "busy"))
+  if (rows.length > 64 || cache.some(({ claim }) => claim.kind === "busy"))
     await wakeAtDeadline(
       db,
       new Date(Date.now() + IN_FLIGHT_WAIT_MS),

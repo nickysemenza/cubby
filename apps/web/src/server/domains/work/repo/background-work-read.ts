@@ -29,9 +29,12 @@ import {
   scopeCanRunNow,
 } from "~/server/domains/work/repo/background-work-admission";
 import {
+  askAutomaticRetryRecorded,
   askRejectedSql,
+  classificationRunFinished,
   classificationRunPaused,
   settledWithoutAnswerSql,
+  terminalRetryFeatures,
 } from "~/server/kernel/ask-rejection";
 import {
   memberAskRetryGaps,
@@ -330,6 +333,8 @@ export async function readBackgroundWork(
     ), visible_asks AS MATERIALIZED (
       SELECT a.*, link."runId", link."scopeKind", link."scopeKey", ${runnerAsk(sql`a`, runnerFeatures)} AS runnable,
         ${classificationRunPaused(sql`a`)} AS "runPaused",
+        (${classificationRunFinished(sql`a`)} OR (a.state = ${"unknown"} AND ${terminalRetryFeatures(sql`a`)}
+          AND ${askAutomaticRetryRecorded(sql`a`)})) AS "lateAnswerCheck",
         immediate."askId" IS NOT NULL AS immediate
       FROM open_asks a JOIN first_visible_ask_link link ON link."askId"=a.id
       LEFT JOIN immediate_asks immediate ON immediate."askId"=a.id
@@ -377,7 +382,9 @@ export async function readBackgroundWork(
       FROM open_passes p JOIN passes ON passes.name=p.name
       LEFT JOIN pass_targets target ON target.name=p.name AND target.key=p.key
       UNION ALL
-      SELECT ${"ask"}::text, a.feature, a.id::text, asks.label, CASE WHEN a.state=${"sent"}::text THEN a."claimDeadline" WHEN NOT a."runPaused" THEN nullif(${freeAt(sql`a`)}, 'infinity'::timestamp) END, a."claimDeadline", a."claimToken", CASE WHEN a."runPaused" THEN 'run_paused' ELSE coalesce(retry.reason, a."retryReason", a."waitCause") END, a.attempts,
+      SELECT ${"ask"}::text, a.feature, a.id::text, asks.label, CASE WHEN a.state=${"sent"}::text THEN a."claimDeadline" WHEN NOT a."runPaused" THEN nullif(${freeAt(sql`a`)}, 'infinity'::timestamp) END, a."claimDeadline", a."claimToken",
+        CASE WHEN a."lateAnswerCheck" THEN 'late_answer_check'
+          WHEN a."runPaused" THEN 'run_paused' ELSE coalesce(retry.reason, a."retryReason", a."waitCause") END, a.attempts,
         a."maxAttempts", a.state=${"unknown"}::text, a."runId", a."scopeKind", a."scopeKey", a."createdAt",
         a.runnable AND NOT a.immediate AND a."admittedAt" IS NULL,
         a.runnable, a.state=${"sent"}::text, a.retrying, false
@@ -407,6 +414,7 @@ export async function readBackgroundWork(
       SELECT *,
         md5(kind || ':' || name || ':' || key) AS "itemId",
         CASE WHEN state=${"active"}::text THEN 'In progress'
+          WHEN "waitCause" = 'late_answer_check' THEN 'Checking for a late answer'
           WHEN "waitCause" = 'run_paused' THEN 'Waiting for its Run to resume'
           WHEN uncertain THEN coalesce("waitCause", 'Retry state is being published')
           WHEN settling THEN 'Waiting for an answer or claim recovery'
