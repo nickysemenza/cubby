@@ -209,7 +209,15 @@ async function advance(
             ? await resumeClaimedWorkflowRun(db, params)
             : null,
     );
-    if (wait) return wait;
+    if (wait) {
+      const databaseRetryAt = mailboxDiscoveryProgress.safeParse(
+        before.progress,
+      ).data?.databaseRetry?.until;
+      return cursor.broadMail &&
+        databaseRetryAt === wait.availableAt?.toISOString()
+        ? { ...wait, waitCause: "database_retry" }
+        : wait;
+    }
   }
   if (
     before.status === "paused_auth" &&
@@ -447,11 +455,19 @@ export const runExecutePass = definePass({
               db,
               { runId, attempt: cursor.generation },
               deferred,
+              cursor.broadMail,
             ).catch(() => {
               // SILENT: if the release transaction cannot commit, retry in place.
               return null;
             });
             if (yielded === "failed") return { cursor, done: true };
+            if (cursor.broadMail && deferred.connectionLost)
+              return {
+                cursor,
+                done: false,
+                availableAt: yielded ?? deferred.until,
+                waitCause: "database_retry",
+              };
             return yielded && deferred.connectionLost
               ? { cursor, done: false, availableAt: yielded }
               : waitResult(

@@ -211,16 +211,25 @@ export async function listGmailPage(
     const page = await provider.listMessages(request);
     position.pageToken = page.nextPageToken ?? null;
     position.completed = !page.nextPageToken;
+    const messageIds = [
+      ...new Set(
+        (page.messages ?? []).map((message) => message.id).filter(Boolean),
+      ),
+    ];
     return {
-      messageIds: [
-        ...new Set(
-          (page.messages ?? []).map((message) => message.id).filter(Boolean),
-        ),
-      ],
+      messageIds,
       events: [],
       startCoverage,
       nextCoverage,
-      ...(scoped ? { scopedKey: scoped.key } : { broad: true }),
+      ...(scoped
+        ? { scopedKey: scoped.key }
+        : {
+            broad: true,
+            broadListing: {
+              listed: messageIds.length,
+              estimate: page.resultSizeEstimate,
+            },
+          }),
     };
   }
   const position = nextCoverage.history;

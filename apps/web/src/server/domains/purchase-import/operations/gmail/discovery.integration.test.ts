@@ -1718,7 +1718,10 @@ describe("scheduled Gmail discovery", () => {
       { table: "Pass", name: runExecutePass.name, key: broad.runId },
       claimed!.token,
     );
-    const search = vi.fn(async () => ({ messages: [{ id: "source-one" }] }));
+    const search = vi.fn(async () => ({
+      messages: [{ id: "source-one" }],
+      resultSizeEstimate: 100,
+    }));
     const seam = {
       ...ports(gmail({ listMessages: search })),
       triage: undefined,
@@ -1728,6 +1731,13 @@ describe("scheduled Gmail discovery", () => {
     const [cursor] = await getDb(ctx.db).select().from(mailboxCursor);
     if (!cursor?.coverage) throw new Error("Synthetic mailbox cursor missing");
     await getDb(ctx.db)
+      .update(run)
+      .set({
+        status: "paused",
+        failureCode: "mail_discovery_queued",
+      })
+      .where(eq(run.id, broad.runId));
+    await getDb(ctx.db)
       .update(mailboxCursor)
       .set({
         coverage: {
@@ -1736,6 +1746,15 @@ describe("scheduled Gmail discovery", () => {
         },
       })
       .where(eq(mailboxCursor.id, cursor.id));
+    const { resumeClaimedWorkflowRun } =
+      await import("~/server/workflows/runs/lifecycle");
+    await withRunPassFixture(ctx.db, broad.runId, () =>
+      resumeClaimedWorkflowRun(
+        ctx.db,
+        { ...broad, purpose: "mail_discovery" },
+        "mail_admission",
+      ),
+    );
     expect(await saveMailDiscoveryBatch(ctx.db, broad, 0, seam)).toEqual({
       kind: "relist",
     });
@@ -1783,6 +1802,16 @@ describe("scheduled Gmail discovery", () => {
     expect(
       (await getDb(ctx.db).select().from(mailboxCursor))[0]?.coverage?.broad,
     ).toEqual({ pageToken: null, completed: true });
+    expect((await readRun(broad.runId)).progressHistory).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          phase: "page_saved",
+          detail: expect.stringContaining(
+            "1 already known, 0 selected for fetch; Gmail estimated results: 100",
+          ),
+        }),
+      ]),
+    );
     expect(await getDb(ctx.db).select().from(emailTable)).toMatchObject([
       { classification: "uncertain", orderMailId: null },
     ]);

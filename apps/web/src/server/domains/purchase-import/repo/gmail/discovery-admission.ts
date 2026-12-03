@@ -19,7 +19,10 @@ import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
 import { run } from "~/server/db/retained-tables";
-import { runHasLivePass } from "~/server/domains/run/repo/run-execution";
+import {
+  runHasLivePass,
+  runPassMemberRequestedSql,
+} from "~/server/domains/run/repo/run-execution";
 
 /** Admission precedes member, Run and Job locks; provider work never holds it. */
 export async function lockMailDiscoveryAdmission(
@@ -93,6 +96,7 @@ type MailDiscoveryOwner = Pick<
   progress: MailboxDiscoveryProgress | null;
   historyOnly: boolean;
   controlled: boolean;
+  memberRequested: boolean;
   pageScopedKey: string | null;
 };
 
@@ -117,6 +121,7 @@ async function readMailDiscoveryOwners(
       status: run.status,
       failureCode: run.failureCode,
       controlled: sql<boolean>`${run.input}->'controlled' IS NOT NULL`,
+      memberRequested: runPassMemberRequestedSql(sql`${run.id}::text`),
       hasFrozenPage: sql<boolean>`${run.progress}->${mailboxDiscoveryProgress.keyof().enum.page} IS NOT NULL`,
       pageScopedKey: sql<
         string | null
@@ -304,17 +309,26 @@ function admissionDecision(
     return "scope_busy";
   const requestTime = (owner: (typeof owners)[number]) =>
     owner.progress?.admissionRequestedAt ?? "";
-  const candidate = owners.find(
-    (owner) => owner.id === input.runId && owner.status !== "running",
-  );
+  const candidate = owners.find((owner) => owner.id === input.runId);
+  const priority = (scope: MailboxDiscoveryScope, preferred: boolean) =>
+    broadScope(scope) ? 1 : scope.kind === "query" && !preferred ? 2 : 0;
+  const ownerPriority = (owner: MailDiscoveryOwner) =>
+    priority(
+      scopeOf(owner),
+      owner.memberRequested ||
+        owner.controlled ||
+        owner.progress?.admissionClass === "recovery",
+    );
   const precedes = (
     owner: MailDiscoveryOwner,
     next: MailDiscoveryOwner | undefined,
   ) =>
     broadScope(scopeOf(owner)) !==
     broadScope(next ? scopeOf(next) : input.scope)
-      ? !broadScope(scopeOf(owner))
+      ? ownerPriority(owner) <
+        (next ? ownerPriority(next) : priority(input.scope, input.recovery))
       : !next ||
+        next.status === "running" ||
         requestTime(owner) < requestTime(next) ||
         (requestTime(owner) === requestTime(next) && owner.id < next.id);
   const older = queued.filter((owner) => precedes(owner, candidate));
@@ -483,6 +497,7 @@ export async function mailDiscoveryShouldYield(
           owner.status === "running" ||
           owner.failureCode === RUN_ASK_OUTCOME_WAIT ||
           owner.progress?.discoveryScope?.kind !== "query" ||
+          owner.memberRequested ||
           owner.progress.admissionClass === "recovery",
       )
     : owners;

@@ -282,7 +282,7 @@ export async function readBackgroundWork(
     ), visible_runs AS MATERIALIZED (
       SELECT r.id, r.shortcode, r.status, r."failureCode",
         CASE WHEN r.progress #>> '{databaseRetry,until}' > ${isoText(observed)}
-          THEN 'database_retry' ELSE r.progress #>> '{admissionRecovery,reason}' END AS "admissionReason",
+          THEN ${kernelWaitCause.enum.database_retry} ELSE r.progress #>> '{admissionRecovery,reason}' END AS "admissionReason",
         (r.status=${"paused"}::text AND r."failureCode"=${RUN_ASK_OUTCOME_WAIT}) AS "awaitingOutcome"
       FROM candidate_runs candidate JOIN LATERAL (
         SELECT r.* FROM "Run" r WHERE r.id=candidate.id
@@ -389,7 +389,7 @@ export async function readBackgroundWork(
             AND producer.key IS NOT NULL THEN CASE owner."admissionReason"
               WHEN ${"capacity"} THEN 'run_mail_capacity'
               WHEN ${"ask_outcome"} THEN 'run_mail_outcome'
-              WHEN 'database_retry' THEN 'run_mail_database_retry'
+              WHEN ${kernelWaitCause.enum.database_retry} THEN 'run_mail_database_retry'
               ELSE 'run_mail_cursor' END
           WHEN a."runPaused" AND producer.key IS NULL THEN 'run_paused_member'
           WHEN a."runPaused" THEN 'run_paused'
@@ -448,6 +448,7 @@ export async function readBackgroundWork(
           WHEN kind=${"run"}::text THEN "waitCause"
           WHEN "waitCause" IS NOT NULL AND ("availableAt" IS NULL OR "availableAt">${observed}) THEN
             CASE "waitCause" WHEN 'statement_evidence' THEN 'Waiting for statement evidence or a duplicate decision'
+              WHEN ${kernelWaitCause.enum.database_retry} THEN 'Waiting to retry a database connection'
               WHEN ${kernelWaitCause.enum.sweep_turn} THEN 'Waiting for the preceding Sweep'
               WHEN ${kernelWaitCause.enum.configuration} THEN 'Waiting for configuration to change'
               WHEN ${kernelWaitCause.enum.rendition} THEN 'Waiting for a device JPEG'

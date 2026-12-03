@@ -544,9 +544,11 @@ export async function releaseRoutineMailDiscovery(
   db: Database,
   params: WorkflowRunParams,
   wait: MailDiscoveryBackpressureError,
+  broadMail = false,
 ): Promise<Date | "failed" | null> {
   if (!currentRunClaim(params)) return null;
   const runId = runEntityId.parse(params.runId);
+  const broadConnectionRetry = broadMail && wait.connectionLost;
   const successor = related(runTable, (next) =>
     eq(next.predecessorRunId, outer(runTable.id)),
   ).exists();
@@ -568,12 +570,16 @@ export async function releaseRoutineMailDiscovery(
   const fence = async (tx: Database) => {
     await assertWorkflowEffect(tx);
     // A direct Pass promotion can race the status write.
-    if (await runPassMemberRequested(tx, runId))
+    if (!broadConnectionRetry && (await runPassMemberRequested(tx, runId)))
       throw new WorkSupersededError();
   };
   const outcome = await withTransactionDatabase(db, async (tx) => {
     const mailbox = await lockMailDiscoveryRunAdmission(tx, runId);
-    if (!mailbox || (await runPassMemberRequested(tx, runId))) return null;
+    if (
+      !mailbox ||
+      (!broadConnectionRetry && (await runPassMemberRequested(tx, runId)))
+    )
+      return null;
     const retryField = mailboxDiscoveryProgress.shape.databaseRetry;
     const [owner] = wait.connectionLost
       ? await getDb(tx)
@@ -595,8 +601,9 @@ export async function releaseRoutineMailDiscovery(
       .set({
         status: "paused",
         failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
-        dispatchError:
-          "Mail discovery is queued again after database backpressure",
+        dispatchError: broadConnectionRetry
+          ? "Mailbox history is waiting to retry a database connection"
+          : "Mail discovery is queued again after database backpressure",
         progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || ${JSON.stringify(
           {
             admissionRequestedAt: new Date().toISOString(),
@@ -716,7 +723,8 @@ export async function resumeClaimedWorkflowRun(
       if (
         eligible &&
         reason === "mail_admission" &&
-        !mailOwner.admissionPromotionAt &&
+        (!mailOwner.admissionPromotionAt ||
+          (scope?.kind === "mailbox" && scope.mode === "broad")) &&
         retryUntil &&
         Date.parse(retryUntil) > Date.now()
       )
