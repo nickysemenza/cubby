@@ -247,7 +247,11 @@ six-hour funding window. Larger batches and additional paid work
 need one member answer showing the exact price. Unknown pricing is an Evidence
 wait. An approved retry reserves the quoted roster in its funding window.
 Ending the cohort releases any shares it did not send.
-Pi and Member sessions investigate or act on the remaining work. The Pi may
+Agent work offers a specific action and a source the assigned agent can read
+with its existing authority. A missing fact with a producer that can supply it
+has a named Evidence wait. Empty optional fields without a source or supported
+action create no Work. Public research waits for web research to be enabled.
+The Pi may
 lease ownerless records under the same proof and receipt rules as owned
 records. Private sources still require the owning member’s authority. A proposed
 change to accepted records requires member attention when it changes money
