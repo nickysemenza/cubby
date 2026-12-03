@@ -767,6 +767,10 @@ export async function preparePurchaseImport(
   actor: ActorContext,
   decisionPort?: DecisionPort,
 ) {
+  if (boundTransaction(db))
+    throw new Error(
+      "Purchase import preparation must start outside the database write transaction",
+    );
   const parsed = preparePurchaseImportInput.parse(rawInput);
   const execution = parsed._runExecution;
   if (execution.runId || execution.run)

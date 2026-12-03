@@ -2282,6 +2282,9 @@ describe("caller-driven purchase import writes", () => {
       const tx = getDb(transactionDb);
       // A cancellation takes the household write gate before the Run lock.
       await enterHouseholdGate(transactionDb);
+      await expect(
+        preparePurchaseImport(transactionDb, input, ctx.actor),
+      ).rejects.toThrow(/outside the database write transaction/);
       await tx
         .select({ id: run.id })
         .from(run)
