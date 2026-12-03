@@ -322,7 +322,7 @@ async function publishPassPage<T>(
     return await publish();
   } catch (error) {
     if (classifyWorkFailure(error).kind === "transient")
-      await result.onPublicationRetry?.();
+      await result.onPublicationRetry?.(error);
     throw error;
   }
 }

@@ -82,7 +82,8 @@ export const acceptedOrdersBoundToSql = (
   WHERE ${bound(sql`bound_order."boundPurchaseId"`)}
 )`;
 
-const acceptedOrderLinesFrom = (acceptedOrdersSql: SQL) => sql`(
+/** Resolve line choices from an already selected accepted-order relation. */
+export const acceptedOrderLinesFrom = (acceptedOrdersSql: SQL) => sql`(
  SELECT accepted.id AS "sourceOrderId", accepted."runId", accepted."boundPurchaseId"::uuid AS "purchaseId",
    coalesce(binding->>'stableLineId',binding->>'lineIndex') AS "lineKey",
    (binding->>'lineIndex')::int AS "lineIndex", (binding->>'productId')::uuid AS "productId",
@@ -99,7 +100,9 @@ const acceptedOrderLinesFrom = (acceptedOrdersSql: SQL) => sql`(
  CROSS JOIN LATERAL jsonb_array_elements(accepted."productBindings") binding
  LEFT JOIN LATERAL (
    SELECT d.kind,d.value FROM "Decision" d WHERE d.channel=${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)}
-     AND (d.subject='purchaseEvent:'||owner."scopeKey" OR d.subject IN (
+     AND d.subject = ANY(ARRAY(
+       SELECT 'purchaseEvent:'||owner."scopeKey"
+       UNION ALL
        SELECT 'purchaseEvent:'||f.key FROM "FactKey" f WHERE f."factKind"='orderObservation'
          AND f."factId"=accepted.id::text AND ${orderScopeFactSql}
      ))
