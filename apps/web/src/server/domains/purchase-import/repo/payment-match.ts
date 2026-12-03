@@ -196,7 +196,7 @@ export function acceptedOrderHeads(orders: readonly Order[], c: Pure) {
 function plannedHeads(
   orders: readonly Order[],
   c: Pure,
-  identity = orderEventKey,
+  identity: (order: Order) => string,
 ) {
   const accepted = acceptedOrderHeads(orders, c);
   const cancelled = (head: Order) =>
@@ -357,6 +357,50 @@ const decidedAllocations = defineReadIndex(decision, {
 const factIndexKey = (kind: string, id: string) => `${kind}\u0000${id}`;
 const bindingFor = (input: PaymentMatchInput, kind: string, id: string) =>
   input.effectiveBindings.get(factIndexKey(kind, id));
+
+/** A contested printed ID leaves payment routing to the reviewed occurrence. */
+function routedOrderHeads(input: PaymentMatchInput, c: Pure) {
+  const orderGroups = new Map<string, Order[]>();
+  for (const order of input.orders) {
+    const key = orderEventKey(order);
+    const group = orderGroups.get(key);
+    if (group) group.push(order);
+    else orderGroups.set(key, [order]);
+  }
+  const boundEvent = (order: Order) => {
+    const binding = bindingFor(input, orderEvidence.kind, order.id);
+    return binding?.basis === "baseline"
+      ? binding.scope.key
+      : binding?.eventKey;
+  };
+  const disputed = new Set(
+    [...orderGroups].flatMap(([key, group]) => {
+      if (!key.startsWith("order:vendor:")) return [];
+      const days = group.flatMap((row) => {
+        const day = Date.parse(row.extraction.candidate?.orderedAt ?? "");
+        return Number.isNaN(day) ? [] : [day];
+      });
+      return new Set(group.map((row) => row.ledgerPartyId)).size > 1 ||
+        new Set(group.flatMap((row) => boundEvent(row) ?? [])).size > 1 ||
+        Math.max(...days) - Math.min(...days) > ORDER_ID_REUSE_DAYS * 86_400_000
+        ? [key]
+        : [];
+    }),
+  );
+  const identity = (order: Order) => {
+    const key = orderEventKey(order);
+    return disputed.has(key) ? (boundEvent(order) ?? order.id) : key;
+  };
+  const paymentSetKey = (order: Order) =>
+    `${identity(order)}:${order.extraction.candidate?.sourceEvent === "refunded" ? "refund" : "charge"}`;
+  const heads = plannedHeads(input.orders, c, identity).filter((order) => {
+    const key = orderEventKey(order);
+    if (!disputed.has(key) || boundEvent(order)) return true;
+    c.emit({ kind: "purchaseEvent", key });
+    return false;
+  });
+  return { heads, paymentSetKey };
+}
 
 const allocationInput = z.object({
   table: z.literal("FinancialTransactionAllocation"),
@@ -1385,40 +1429,7 @@ export const paymentMatching: Pick<
   reconcile(input, c) {
     const paymentsFor: PaymentsFor = (order) =>
       input.paymentsByOrder.get(order.id) ?? [];
-    const orderGroups = Map.groupBy(input.orders, orderEventKey);
-    const boundEvent = (order: Order) => {
-      const binding = bindingFor(input, orderEvidence.kind, order.id);
-      return binding?.basis === "baseline"
-        ? binding.scope.key
-        : binding?.eventKey;
-    };
-    const disputed = new Set(
-      [...orderGroups].flatMap(([key, group]) => {
-        if (!key.startsWith("order:vendor:")) return [];
-        const days = group.flatMap((row) => {
-          const day = Date.parse(row.extraction.candidate?.orderedAt ?? "");
-          return Number.isNaN(day) ? [] : [day];
-        });
-        return new Set(group.map((row) => row.ledgerPartyId)).size > 1 ||
-          new Set(group.flatMap((row) => boundEvent(row) ?? [])).size > 1 ||
-          Math.max(...days) - Math.min(...days) >
-            ORDER_ID_REUSE_DAYS * 86_400_000
-          ? [key]
-          : [];
-      }),
-    );
-    const identity = (order: Order) => {
-      const key = orderEventKey(order);
-      return disputed.has(key) ? (boundEvent(order) ?? order.id) : key;
-    };
-    const paymentSetKey = (order: Order) =>
-      `${identity(order)}:${order.extraction.candidate?.sourceEvent === "refunded" ? "refund" : "charge"}`;
-    const heads = plannedHeads(input.orders, c, identity).filter((order) => {
-      const key = orderEventKey(order);
-      if (!disputed.has(key) || boundEvent(order)) return true;
-      c.emit({ kind: "purchaseEvent", key });
-      return false;
-    });
+    const { heads, paymentSetKey } = routedOrderHeads(input, c);
     const headsByPaymentSet = new Map<string, Order[]>();
     const events = new Map<string, Order>();
     const { keysByEvent, provenOwners } = orderPaymentRoutes(

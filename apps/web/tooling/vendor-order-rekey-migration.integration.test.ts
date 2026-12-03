@@ -1,6 +1,9 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import { expect, it } from "vitest";
 
+import { createDatabase } from "~/server/db/database-runtime";
+import { relationalSchema } from "~/server/db/schema";
+import { reconcileNow } from "~/server/kernel/api";
 import { KeyLedger } from "~/server/kernel/reads";
 import {
   changesAcceptedInput,
@@ -34,7 +37,10 @@ it("preserves accepted order ownership when changing keys", async () => {
       SELECT ('20000000-0000-4000-8000-00000000000'||capture.n)::uuid,capture.party::uuid,capture.vendor::uuid,
         capture.email::uuid,capture.vendor||'/receipt/'||capture.n,'browser_order','synthetic-'||capture.n,
         repeat(capture.n,64),'synthetic-'||capture.n,
-        jsonb_build_object('candidate',jsonb_build_object('orderId',capture.printed)), '[]','2026-06-15'
+        jsonb_build_object('status','ready','candidate',jsonb_build_object(
+          'orderId',capture.printed,'merchant','Synthetic vendor','currency','USD',
+          'orderedAt','2026-06-15','printedGrandTotal',45,'lines','[]'::jsonb,'payments','[]'::jsonb
+        )), '[]','2026-06-15'
       FROM (VALUES
         ('6','20000000-0000-4000-8000-000000000003','20000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000005','Order #00042-A'),
         ('7','20000000-0000-4000-8000-000000000004','20000000-0000-4000-8000-000000000002',NULL,'00042-a'),
@@ -130,5 +136,17 @@ it("preserves accepted order ownership when changing keys", async () => {
         event: canonical,
       },
     ]);
+    const query = drizzle({ client, relations: relationalSchema });
+    const runtime = createDatabase(() => ({
+      client: query,
+      withConnection: (operation) => operation(query),
+    }));
+    expect(await reconcileNow(runtime, [successor])).toMatchObject([
+      { status: "clean" },
+    ]);
+    expect(await reconcileNow(runtime, [successor])).toMatchObject([
+      { status: "clean" },
+    ]);
+    expect(await readMoney()).toEqual(before);
   });
 });
