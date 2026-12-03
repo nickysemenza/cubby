@@ -459,6 +459,14 @@ export function cubbyAgentProviders(
   if (!input.hostedTimeoutMs) return routed;
   return routed.map((provider) => ({
     ...provider,
+    stream: (model, context, options) =>
+      provider.stream(
+        model,
+        context,
+        Object.assign({}, options, {
+          timeoutMs: input.hostedTimeoutMs?.() ?? options?.timeoutMs,
+        }),
+      ),
     streamSimple: (model, context, options) =>
       provider.streamSimple(model, context, {
         ...options,

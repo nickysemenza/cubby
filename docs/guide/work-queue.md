@@ -274,8 +274,9 @@ check under `Agent work admission`. When a member cancels a cohort, its cause an
 records stay stopped until the member starts the outstanding selection or
 resumes automatic work. New evidence alone cannot lift that stop. A cohort shares the
 assignment lease with Member sessions and records outcomes under its own Run.
-A cohort can renew its lease for up to one hour from admission. Its Run
-records verified writes and the evidence each unfinished assignment needs.
+A cohort holds a fixed one-hour lease from admission. An assignment finishes
+when its gap closes, it records a named evidence wait or it reaches a member
+hold with an answer action. A cohort completes when every assignment finishes.
 Member holds stay with the owning action in Needs you.
 The Agent view can start a Member session for selected records. Its Run holds
 the assignments for a renewable 30-minute lease; another session can claim a

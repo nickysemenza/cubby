@@ -7,6 +7,7 @@ import { databaseForTransaction } from "~/server/db/helpers/core";
 import { run, runOperation } from "~/server/db/schema";
 import { cohortHasMemberChoice } from "~/server/domains/run/repo/cohort-input";
 import {
+  completeOperation,
   failOperation,
   readOperation,
 } from "~/server/domains/run/repo/run-operation";
@@ -17,7 +18,7 @@ export async function closeCohortAssignments(
   runId: RunId,
 ) {
   const [cohort] = await tx
-    .select({ progress: run.progressHistory })
+    .select({ progress: run.progressHistory, generation: run.dispatchEventId })
     .from(run)
     .where(and(eq(run.id, runId), eq(run.purpose, "agent_work")));
   if (!cohort) return null;
@@ -84,6 +85,7 @@ export async function closeCohortAssignments(
   const settled = assignments.filter((row) => row.state === "completed").length;
 
   let memberChoices = 0;
+  let namedWaits = 0;
   for (const item of remaining) {
     const target = z
       .object({
@@ -97,36 +99,42 @@ export async function closeCohortAssignments(
       .reverse()
       .find(
         (event) =>
-          event.phase === "record_wait" && event.currentItem === target.record,
+          event.phase === "record_wait" &&
+          event.currentItem === target.record &&
+          event.generation === cohort.generation &&
+          event.detail?.includes(" Reopens when: "),
       )?.detail;
     const offer = metadata.work.find((item) => item.record === target.record);
     const fields = offer?.fields?.join(", ");
     if (item.memberChoice) memberChoices += 1;
-    const reason =
+    const namedReason =
       waitReasons.find((wait) => wait.records.includes(target.record))
-        ?.reason ??
-      reported ??
+        ?.reason ?? reported;
+    const reason =
+      namedReason ??
       (fields
         ? `Waiting for source evidence that establishes ${fields}.`
         : offer?.action === "run.commit_prepared"
           ? "Waiting for a new file import preparation."
           : "Waiting for a new scoped reconciliation result for this assignment.");
-    await failOperation(
-      tx,
-      { runId, operationId: item.operationId },
-      item.memberChoice ? "Waiting for the member's decision." : reason,
-      {
-        ...target,
-        wait: {
-          cause: metadata.workCause ?? metadata.cause,
-          reason,
-          memberChoice: item.memberChoice,
-          gap: offer?.gap ?? null,
-          shared: offer?.shared ?? false,
-          fields: offer?.fields ?? [],
-        },
+    const key = { runId, operationId: item.operationId };
+    const outcome = {
+      ...target,
+      wait: {
+        cause: metadata.workCause ?? metadata.cause,
+        reason,
+        memberChoice: item.memberChoice,
+        gap: offer?.gap ?? null,
+        shared: offer?.shared ?? false,
+        fields: offer?.fields ?? [],
       },
-    );
+    };
+    if (item.memberChoice || namedReason) {
+      if (!item.memberChoice) namedWaits += 1;
+      await completeOperation(tx, key, outcome);
+    } else {
+      await failOperation(tx, key, reason, outcome);
+    }
   }
 
   const { agentAdmissionPass } =
@@ -134,5 +142,10 @@ export async function closeCohortAssignments(
   await (
     await import("~/server/kernel/api")
   ).startPass(databaseForTransaction(tx), agentAdmissionPass);
-  return { settled, waiting: remaining.length - memberChoices, memberChoices };
+  return {
+    settled,
+    waiting: remaining.length - memberChoices,
+    memberChoices,
+    unverified: remaining.length - memberChoices - namedWaits,
+  };
 }

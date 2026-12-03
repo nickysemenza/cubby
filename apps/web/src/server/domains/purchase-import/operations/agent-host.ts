@@ -375,6 +375,8 @@ class PurchaseImportRunAgentHost
       if (await this.fenced()) return retired();
       if (request.method === "POST" && pathname === "/abort") {
         if (this.agent) return (await this.agent).fetch(request);
+        if (request.headers.get("x-cubby-cohort-ended") === "true")
+          return Response.json({ aborted: true });
         await this.ctx.storage.put(ABORT_PENDING, true);
         await wakeWaitingDispatch(this.env, this.ctx, this.runId(), {
           memberRequested: true,

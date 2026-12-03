@@ -32,6 +32,7 @@ import type {
   RunServices,
 } from "~/server/domains/purchase-agent/service/environment";
 import { assertNotInMaintenance } from "~/server/http/maintenance";
+import { retryWriteAdmission } from "~/server/kernel/gate";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
 import { getAuthSecret } from "~/server/lib/auth-configuration";
 
@@ -498,20 +499,22 @@ export function runServicesFor(
           db,
           { ...payload, kind: "stop_for_review", payload },
           async () =>
-            (await import("./run-review")).stopRunForReview(db, {
-              runId,
-              operationId: payload.operationId,
-              kind:
-                payload.reason === "unreadable_evidence" &&
-                payload.detail &&
-                (await service.loadRunScope(db, runId)).public.purpose ===
-                  "agent_work"
-                  ? "unresolved_targets"
-                  : payload.reason === "navigation_ambiguity"
-                    ? "expected_order_not_found"
-                    : "other",
-              summary: payload.detail ?? payload.reason.replaceAll("_", " "),
-            }),
+            retryWriteAdmission(async () =>
+              (await import("./run-review")).stopRunForReview(db, {
+                runId,
+                operationId: payload.operationId,
+                kind:
+                  payload.reason === "unreadable_evidence" &&
+                  payload.detail &&
+                  (await service.loadRunScope(db, runId)).public.purpose ===
+                    "agent_work"
+                    ? "unresolved_targets"
+                    : payload.reason === "navigation_ambiguity"
+                      ? "expected_order_not_found"
+                      : "other",
+                summary: payload.detail ?? payload.reason.replaceAll("_", " "),
+              }),
+            ),
         ),
       );
     },
@@ -534,8 +537,10 @@ export function runServicesFor(
         runId,
         receivedEventIds: new Set(parsed.receivedEventIds),
       };
-      return withDatabase(async (db) =>
-        (await import("./run-review")).reconcileSettledRun(db, payload),
+      return retryWriteAdmission(() =>
+        withDatabase(async (db) =>
+          (await import("./run-review")).reconcileSettledRun(db, payload),
+        ),
       );
     },
   };

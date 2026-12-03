@@ -28,6 +28,7 @@ import {
   startMemberSession,
   completeMemberSessionAssignment,
   cohortOutcomeAssignments,
+  liveRecordAssignment,
 } from "~/server/domains/run/repo/member-session";
 import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
 import { AppError } from "~/server/errors/app-error";
@@ -351,7 +352,7 @@ async function selectCohort(
         isNull(run.deletedAt),
         eq(runOperation.kind, "member_session_assignment"),
         eq(runOperation.state, "started"),
-        sql`${runOperation.updatedAt} > now() - interval '30 minutes'`,
+        liveRecordAssignment(),
       ),
     );
   const held = new Set(leases.map((row) => row.code));
@@ -592,6 +593,7 @@ export async function settleCohortReceipts(
               )
               .limit(1)
           ).length > 0,
+        assignment.generation,
       );
     } catch (error) {
       if (

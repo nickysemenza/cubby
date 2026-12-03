@@ -69,6 +69,7 @@ import {
 } from "~/server/domains/purchase-import/repo/settlement-proof";
 import { lineIdentifierRequests } from "~/server/domains/purchase-import/repo/writer-decisions";
 import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
+import { withinCohortLifetime } from "~/server/domains/run/repo/member-session";
 import { preparedImportReady } from "~/server/domains/run/repo/prepared-import-work";
 import { preparedImportWaitingSql } from "~/server/domains/run/repo/run-execution";
 import { trackingIdentityNumber } from "~/server/domains/shipment/repo/carrier-recognition";
@@ -229,7 +230,7 @@ export async function assertPiWriteScope(
             isNull(run.deletedAt),
             eq(runOperation.kind, "member_session_assignment"),
             eq(runOperation.state, "started"),
-            sql`${runOperation.updatedAt} + interval '30 minutes' > clock_timestamp()`,
+            withinCohortLifetime,
             inArray(sql<string>`${runOperation.result}->>'entityId'`, records),
           ),
         )

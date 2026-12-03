@@ -1,4 +1,5 @@
 import type { AgentToolArguments } from "@cubby/schemas/import-run-agent";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { and, eq, sql } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test-setup";
@@ -6,12 +7,12 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { readResearchBasis } from "~/server/ai/fields/research-record";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { runOperation, run } from "~/server/db/schema";
 import { expireStaleRuns } from "~/server/domains/purchase-import/operations/run-review";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
-import { resolveForRead } from "~/server/kernel/api";
+import { resolveForRead, type Claim } from "~/server/kernel/api";
 import { createMcpServer } from "~/server/mcp/server";
 import { createOperationDispatch } from "~/server/operation-runtime/operation-dispatch.server";
 import { callMcpTool, listMcpTools } from "~/server/testing/mcp-test-utils";
@@ -535,8 +536,16 @@ describe("Member session assignments", () => {
       daylight.mockRestore();
     }
   });
-  it("keeps a leased cohort executable while its renewal waits for the gate", async () => {
-    const { maintainCohortLeases } = await import("./member-session");
+  it("resumes a 35-minute parked cohort while a member holds the write gate", async () => {
+    const { runCoordinatorPage } =
+      await import("~/server/workflows/runs/coordinator-page");
+    const env = await import("~/server/cf-env");
+    const services =
+      await import("~/server/domains/purchase-import/operations/agent-services");
+    const { renewClaim, fenceClaim } = await import("~/server/kernel/claim");
+    const { repositoryQueries } =
+      await import("~/server/db/repository-access.boundary");
+    const { onTestFinished } = await import("vitest");
     const { ask, askScope } = await import("~/server/db/kernel-schema");
     const { readBackgroundWork } =
       await import("~/server/domains/work/repo/background-work-read");
@@ -556,10 +565,14 @@ describe("Member session assignments", () => {
       .from(run)
       .where(eq(run.shortcode, cohort.run));
     if (!parent) throw new Error("Missing synthetic cohort");
-    const lastRenewed = new Date(Date.now() - 11 * 60_000);
+    const startedAt = new Date(Date.now() - 35 * 60_000);
+    await getDb(ctx.db)
+      .update(run)
+      .set({ startedAt })
+      .where(eq(run.id, parent.id));
     await getDb(ctx.db)
       .update(runOperation)
-      .set({ updatedAt: lastRenewed })
+      .set({ updatedAt: startedAt })
       .where(
         and(
           eq(runOperation.runId, parent.id),
@@ -592,27 +605,68 @@ describe("Member session assignments", () => {
         scopeKey: `run.execute:${parent.id}`,
       });
 
+    const token = crypto.randomUUID();
+    const target = {
+      table: "Pass" as const,
+      name: "run.execute",
+      key: parent.id,
+    };
+    await getDb(ctx.db).execute(sql`
+      UPDATE "Pass" SET "claimToken"=${token}::uuid, "claimDeadline"=now()+interval '90 seconds'
+      WHERE name='run.execute' AND key=${parent.id}
+    `);
+    const claim: Claim = {
+      token,
+      workClass: "immediate",
+      deadline: new Date(Date.now() + 90_000),
+      signal: new AbortController().signal,
+      renew: () => renewClaim(repositoryQueries(ctx.db), target, token),
+      fence: (db) => fenceClaim(repositoryQueries(db), target, token),
+      fenced: (write) => withTransactionDatabase(ctx.db, write),
+    };
+    const coordinatorWork = vi.fn(async () => {
+      await assertPiRecordLeases(ctx.db, parent.id, ctx.actor.userId, [
+        { entity: "vendor", id: vendor.output.id },
+      ]);
+      return { state: "waiting" as const, at: retryAt.getTime() };
+    });
+    const binding = vi
+      .spyOn(env, "getCoordinatorHostEnv")
+      .mockReturnValue(fromPartial<Env>({}));
+    const host = vi.spyOn(services, "coordinatorEnvironment").mockReturnValue(
+      fromPartial({
+        claim: { token },
+        run: () =>
+          fromPartial({
+            loadScope: async () => ({
+              purpose: "agent_work",
+              agentId: "synthetic-agent",
+              generation: parent.dispatchEventId,
+              cohortExpiresAt: startedAt.getTime() + 60 * 60_000,
+            }),
+          }),
+        coordinator: () => fromPartial({ work: coordinatorWork }),
+      }),
+    );
+    onTestFinished(() => {
+      binding.mockRestore();
+      host.mockRestore();
+    });
     await getDb(ctx.db).transaction(async (tx) => {
       await tx.execute(
         sql`SELECT pg_advisory_xact_lock(hashtextextended('cubby:household-write', 0))`,
       );
-      expect(await maintainCohortLeases(ctx.db, parent.id)).toBeGreaterThan(
-        Date.now(),
+      const page = await runCoordinatorPage(
+        ctx.db,
+        { runId: parent.id, coordinator: true, drainAdmitted: true },
+        claim,
       );
-      const [lease] = await getDb(ctx.db)
-        .select({ updatedAt: runOperation.updatedAt })
-        .from(runOperation)
-        .where(
-          and(
-            eq(runOperation.runId, parent.id),
-            eq(runOperation.kind, "member_session_assignment"),
-          ),
-        );
-      expect(lease?.updatedAt).toEqual(lastRenewed);
+      expect(page).toMatchObject({ done: false, availableAt: retryAt });
+      expect(coordinatorWork).toHaveBeenCalledOnce();
     });
-    expect(await maintainCohortLeases(ctx.db, parent.id)).toBeGreaterThan(
-      Date.now() + 5 * 60_000,
-    );
+    await getDb(ctx.db).execute(sql`
+      UPDATE "Pass" SET "claimToken"=NULL, "claimDeadline"=NULL WHERE name='run.execute' AND key=${parent.id}
+    `);
     const work = await readBackgroundWork(ctx.db, ctx.actor, { summary: true });
     expect(work.groups).toContainEqual(
       expect.objectContaining({
@@ -621,16 +675,6 @@ describe("Member session assignments", () => {
         nextEligibleAt: retryAt.toISOString(),
       }),
     );
-    await getDb(ctx.db)
-      .update(runOperation)
-      .set({ updatedAt: new Date(Date.now() - 31 * 60_000) })
-      .where(
-        and(
-          eq(runOperation.runId, parent.id),
-          eq(runOperation.kind, "member_session_assignment"),
-        ),
-      );
-    expect(await maintainCohortLeases(ctx.db, parent.id)).toBeNull();
   });
 
   it("retains cohort waits on their records and reopens on a new decision", async () => {
@@ -672,7 +716,7 @@ describe("Member session assignments", () => {
     if (!parent) throw new Error("Missing synthetic Run");
     const { recordRunProgress } = await import("./run-progress");
     const detail =
-      "A manufacturer page confirming the identity. Reopens on new source evidence.";
+      "A manufacturer page confirming the identity. Reopens when: new source evidence.";
     await recordRunProgress(ctx.db, {
       runId: parent.id,
       generation: parent.dispatchEventId!,
@@ -688,7 +732,7 @@ describe("Member session assignments", () => {
         generation: parent.dispatchEventId,
         operationId: "finish-with-wait",
       }),
-    ).toMatchObject({ status: "needs_review" });
+    ).toMatchObject({ status: "completed" });
     const { readRecordWorkQueue } =
       await import("~/server/domains/work/service/work-queue-read");
     const read = () =>
@@ -868,7 +912,7 @@ describe("Member session assignments", () => {
         generation: parent.dispatchEventId,
         operationId: "finish-with-member-choices",
       }),
-    ).toMatchObject({ status: "needs_review" });
+    ).toMatchObject({ status: "completed" });
     const [closed] = await getDb(ctx.db)
       .select()
       .from(run)
@@ -1016,11 +1060,6 @@ describe("Member session assignments", () => {
           eq(runOperation.kind, "member_session_assignment"),
         ),
       );
-    await expect(check(0)).rejects.toThrow("lease");
-    await getDb(ctx.db)
-      .update(runOperation)
-      .set({ updatedAt: new Date() })
-      .where(eq(runOperation.runId, parent.id));
     await check(0);
     await (
       await import("./run-control")

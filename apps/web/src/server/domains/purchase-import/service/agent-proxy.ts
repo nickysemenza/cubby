@@ -163,6 +163,7 @@ export function createPurchaseAgentRequest(
   headers.delete("authorization");
   headers.delete("cookie");
   headers.delete("host");
+  headers.delete("x-cubby-cohort-ended");
   return new Request(internal, {
     method: read ? "GET" : request.method,
     headers,

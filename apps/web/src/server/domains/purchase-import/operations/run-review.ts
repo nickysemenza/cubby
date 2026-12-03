@@ -10,7 +10,10 @@ import {
   runEntityId,
   type RunId,
 } from "@cubby/schemas/identifiers";
-import { COHORT_LIFETIME_MS } from "@cubby/schemas/import-run-agent";
+import {
+  COHORT_LIFETIME_MS,
+  importRunAgentIdentity,
+} from "@cubby/schemas/import-run-agent";
 import type { AgentFailureCode } from "@cubby/schemas/purchase-agent-services";
 import {
   importOperationStatusOut,
@@ -23,6 +26,7 @@ import {
 } from "@cubby/schemas/run-fields";
 import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
 import { sha256Hex } from "@cubby/shared/sha256";
+import { createLogger } from "@cubby/worker-tracing";
 import {
   and,
   eq,
@@ -38,15 +42,21 @@ import {
 import { z } from "zod";
 
 import { stopForFunding } from "~/server/ai/funding-wait";
+import {
+  afterResponse,
+  getPurchaseImportRunAgentNamespace,
+} from "~/server/cf-env";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import {
   databaseForTransaction,
   getDb,
+  runAfterCommit,
   withTransaction,
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   purchase,
   ledgerParty,
@@ -71,6 +81,7 @@ import {
 import { preparedImportWaitingSql } from "~/server/domains/run/repo/run-execution";
 import { failOperationsForRun } from "~/server/domains/run/repo/run-operation";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import { openHouseholdWriteTransaction } from "~/server/kernel/gate";
 
 import {
   loadPurchaseAuditBatch,
@@ -340,8 +351,10 @@ async function reconcileSettledRunOnce(
     const { settleCohortReceipts } =
       await import("~/server/domains/run/operations/agent-work");
     await settleCohortReceipts(db, input.runId, true);
-    if ((await loadRunScope(db, input.runId)).public.status === "completed")
+    if ((await loadRunScope(db, input.runId)).public.status === "completed") {
+      await abortCohortAfterCommit(db, input.runId);
       return { reconciled: true as const, status: "completed" as const };
+    }
   }
   await stopRunForReview(db, {
     runId: input.runId,
@@ -747,9 +760,10 @@ async function stopRunForReviewOnce(
   const auditedAt = new Date();
   return withTransaction(db, async (tx) => {
     // The gate before the Run row lock; releasing its Emails dirties them.
-    await (
-      await import("~/server/kernel/api")
-    ).enterHouseholdGate(databaseForTransaction(tx));
+    await openHouseholdWriteTransaction(
+      repositoryQueries(databaseForTransaction(tx)),
+      "member",
+    );
     const [current] = await tx
       .select({
         generation: runTable.dispatchEventId,
@@ -783,10 +797,14 @@ async function stopRunForReviewOnce(
       return { stopped: false };
     if (cohort && current.status === "needs_review") return { stopped: false };
     let cohortSummary: string | undefined;
+    let cohortFinished = false;
     if (cohort) {
       const result = await closeCohortAssignments(tx, runId);
-      if (result)
-        cohortSummary = `${result.settled} settled, ${result.waiting} waiting on evidence, ${result.memberChoices} waiting for a member decision. ${summary}`;
+      if (result) {
+        cohortFinished = result.unverified === 0;
+        const outcomes = `${result.settled} settled, ${result.waiting} waiting on evidence, ${result.memberChoices} waiting for a member decision.`;
+        cohortSummary = cohortFinished ? outcomes : `${outcomes} ${summary}`;
+      }
     }
     await tx
       .update(photoRunImage)
@@ -804,7 +822,7 @@ async function stopRunForReviewOnce(
     const [stopped] = await tx
       .update(runTable)
       .set({
-        status: "needs_review",
+        status: cohortFinished ? "completed" : "needs_review",
         dispatchError: cohortSummary ?? summary,
         auditedAt,
         endedAt: new Date(),
@@ -818,6 +836,8 @@ async function stopRunForReviewOnce(
       )
       .returning({ purpose: runTable.purpose, input: runTable.input });
     if (stopped) {
+      if (cohort)
+        await abortCohortAfterCommit(databaseForTransaction(tx), runId);
       await recordChange(tx, { kind: "source", categories: ["run"] });
       // An Email kept on the stopped Run reads its outcome from the Run's status.
       await (
@@ -840,6 +860,37 @@ async function stopRunForReviewOnce(
   });
 }
 
+const abortLog = createLogger("pi-cohort-abort");
+
+/** Exit a parked request only after its Run outcome has committed. */
+async function abortCohortAfterCommit(db: Database, runId: RunId) {
+  const namespace = getPurchaseImportRunAgentNamespace();
+  if (!namespace) return;
+  const [cohort] = await getDb(db)
+    .select({ id: runTable.id })
+    .from(runTable)
+    .where(and(eq(runTable.id, runId), eq(runTable.purpose, "agent_work")))
+    .limit(1);
+  if (!cohort) return;
+  await runAfterCommit(db, async () => {
+    await afterResponse(
+      namespace
+        .getByName(importRunAgentIdentity(runId, "agent_work"))
+        .fetch("https://cubby.internal/abort", {
+          method: "POST",
+          headers: { "x-cubby-cohort-ended": "true" },
+        })
+        .then((response: Response) => {
+          if (!response.ok)
+            abortLog.error("Cohort abort refused", { status: response.status });
+        })
+        .catch((error: unknown) =>
+          abortLog.error("Cohort abort failed", { error }),
+        ),
+    );
+  });
+}
+
 /**
  * Settle a coordinator submission. A photo Run's lifecycle moves with it (review ready or stopped), so
  * its Live Activity is pushed after the commit.
@@ -848,6 +899,8 @@ export async function reconcileSettledRun(
   ...args: Parameters<typeof reconcileSettledRunOnce>
 ): ReturnType<typeof reconcileSettledRunOnce> {
   const outcome = await reconcileSettledRunOnce(...args);
+  if (outcome.status === "failed")
+    await abortCohortAfterCommit(args[0], args[1].runId);
   const { advancePhotoRunQuietly } =
     await import("~/server/domains/photo-import/repo/run/lifecycle");
   await advancePhotoRunQuietly(args[0], args[1].runId);

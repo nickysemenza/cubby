@@ -58,7 +58,7 @@ export function currentCohortWaits(record?: SQL) {
       AND binding.kind = assignment.result->>'entityKind'
     WHERE session.purpose = ${runPurpose.enum.agent_work} AND session.status IN (${runStatus.enum.completed}, ${runStatus.enum.needs_review}, ${runStatus.enum.failed}, ${runStatus.enum.dispatch_failed})
       AND session."endedAt" IS NOT NULL AND ${notDeleted("session")}
-      AND assignment.kind = 'member_session_assignment' AND assignment.state = ${runStatus.enum.failed}
+      AND assignment.kind = 'member_session_assignment' AND assignment.state IN (${runStatus.enum.completed}, ${runStatus.enum.failed})
       AND assignment.result ? 'wait'
       AND ${notDeleted("binding")} AND binding."mergedIntoId" IS NULL
       AND ${record ? sql`binding.shortcode = ${record}` : sql`true`}

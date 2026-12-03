@@ -8,7 +8,7 @@ import { and, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
-import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { run, runOperation, runStep } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
@@ -18,18 +18,23 @@ import {
 } from "~/server/domains/run/repo/run-operation";
 import { createAppError } from "~/server/errors/app-error";
 import { householdWrite, resolveForRead } from "~/server/kernel/api";
-import {
-  enterWriteTransaction,
-  HouseholdWriteBusyError,
-} from "~/server/kernel/gate";
 
 const LEASE_MS = 30 * 60_000;
-const COHORT_RENEW_MS = 10 * 60_000;
-const BUSY_RENEW_MS = 30_000;
 const KIND = "member_session_assignment";
 const operationId = (id: string) => `member-session:${id}`;
-const withinCohortLifetime = sql`${run.startedAt} + ${COHORT_LIFETIME_MS} * interval '1 millisecond' > clock_timestamp()`;
-const completed = sql<boolean>`EXISTS (SELECT 1 FROM "RunOperation" receipt WHERE receipt."runId" = "RunOperation"."runId" AND receipt.kind IN ('target_outcome', 'member_session_evidence') AND receipt.state = ${runStatus.enum.completed} AND receipt."completedAt" >= "RunOperation"."startedAt" AND receipt."completedAt" <= "RunOperation"."updatedAt" + interval '30 minutes' AND receipt.result #>> '{target,state}' = ${runStatus.enum.completed} AND receipt.result #>> '{target,entityId}' = "RunOperation".result->>'entityId' AND receipt.result #>> '{target,entityKind}' = "RunOperation".result->>'entityKind')`;
+export const cohortLeaseEndsAt = sql`${run.startedAt} + ${COHORT_LIFETIME_MS} * interval '1 millisecond'`;
+export const withinCohortLifetime = sql`${cohortLeaseEndsAt} > clock_timestamp()`;
+export const liveRecordAssignment = (
+  cutoff = new Date(Date.now() - LEASE_MS),
+) =>
+  sql`CASE WHEN ${run.purpose}=${runPurpose.enum.agent_work} THEN ${withinCohortLifetime}
+    ELSE ${runOperation.updatedAt} > ${cutoff.toISOString()}::timestamp END`;
+const assignmentEndsAt =
+  sql<Date>`CASE WHEN ${run.purpose}=${runPurpose.enum.agent_work}
+  THEN ${cohortLeaseEndsAt} ELSE ${runOperation.updatedAt} + interval '30 minutes' END`.mapWith(
+    runOperation.updatedAt,
+  );
+const completed = sql<boolean>`EXISTS (SELECT 1 FROM "RunOperation" receipt WHERE receipt."runId" = "RunOperation"."runId" AND receipt.kind IN ('target_outcome', 'member_session_evidence') AND receipt.state = ${runStatus.enum.completed} AND receipt."completedAt" >= "RunOperation"."startedAt" AND receipt."completedAt" <= ${assignmentEndsAt} AND receipt.result #>> '{target,state}' = ${runStatus.enum.completed} AND receipt.result #>> '{target,entityId}' = "RunOperation".result->>'entityId' AND receipt.result #>> '{target,entityKind}' = "RunOperation".result->>'entityKind')`;
 
 export async function hasLiveMemberSessionAssignment(
   db: Database,
@@ -48,7 +53,7 @@ export async function hasLiveMemberSessionAssignment(
         eq(runOperation.kind, KIND),
         eq(runOperation.state, "started"),
         eq(runOperation.operationId, operationId(record)),
-        gt(runOperation.updatedAt, new Date(Date.now() - LEASE_MS)),
+        liveRecordAssignment(),
       ),
     )
     .limit(1);
@@ -71,7 +76,6 @@ export async function assertMemberSessionAssignment(
       and(
         eq(run.id, runId),
         actor.runId ? eq(run.id, actor.runId) : undefined,
-        actor.runId ? withinCohortLifetime : undefined,
         eq(run.purpose, actor.runId ? "agent_work" : "member_session"),
         eq(run.status, "running"),
         eq(run.actorUserId, actor.userId),
@@ -79,7 +83,7 @@ export async function assertMemberSessionAssignment(
         isNull(run.deletedAt),
         eq(runOperation.kind, KIND),
         eq(runOperation.state, "started"),
-        gt(runOperation.updatedAt, new Date(Date.now() - LEASE_MS)),
+        liveRecordAssignment(),
         sql`${runOperation.result}->>'entityId' = ${entityId}`,
         sql`${runOperation.result}->>'entityKind' = ${entityKind}`,
       ),
@@ -118,7 +122,6 @@ export async function startMemberSession(
     );
   return householdWrite(db, async (tx) => {
     const q = getDb(tx);
-    const cutoff = new Date(now - LEASE_MS);
     const claimed = await q
       .select({ id: runOperation.operationId })
       .from(runOperation)
@@ -126,12 +129,11 @@ export async function startMemberSession(
       .where(
         and(
           inArray(run.purpose, ["agent_work", "member_session"]),
-          sql`(${run.purpose} = ${runPurpose.enum.member_session} OR ${withinCohortLifetime})`,
           eq(run.status, "running"),
           isNull(run.retiredAt),
           eq(runOperation.kind, KIND),
           eq(runOperation.state, "started"),
-          gt(runOperation.updatedAt, cutoff),
+          liveRecordAssignment(new Date(now - LEASE_MS)),
           inArray(runOperation.operationId, records.map(operationId)),
         ),
       );
@@ -228,51 +230,11 @@ export async function startMemberSession(
     return {
       run: runShortcode.parse(created.shortcode),
       records,
-      expiresAt: new Date(now + LEASE_MS).toISOString(),
+      expiresAt: new Date(
+        now + (routine ? COHORT_LIFETIME_MS : LEASE_MS),
+      ).toISOString(),
     };
   });
-}
-
-/** Return the next renewal check, or null when the cohort has no live assignments.
- * A busy gate cannot stop execution while the existing leases are still live. */
-export async function maintainCohortLeases(
-  db: Database,
-  runId: RunId,
-): Promise<number | null> {
-  const live = sql`r.id=${runId} AND r.purpose=${runPurpose.enum.agent_work} AND r.status=${runStatus.enum.running}
-    AND r."retiredAt" IS NULL AND ${notDeleted("r")} AND a."runId"=r.id
-    AND r."startedAt" + ${COHORT_LIFETIME_MS} * interval '1 millisecond' > clock_timestamp()
-    AND a.kind=${KIND} AND a.state=${importOperationStatusOut.shape.state.enum.started}
-    AND a."updatedAt" > clock_timestamp() - interval '30 minutes'`;
-  const {
-    rows: [lease],
-  } = await getDb(db).execute<{ oldest: number | null }>(sql`
-    SELECT extract(epoch FROM min(a."updatedAt"))::float8 * 1000 AS oldest
-    FROM "RunOperation" a JOIN "Run" r ON ${live}`);
-  if (lease?.oldest == null) return null;
-  const next = lease.oldest + COHORT_RENEW_MS;
-  if (next > Date.now()) return next;
-  try {
-    return await withTransactionDatabase(db, async (tx) => {
-      const q = getDb(tx);
-      await enterWriteTransaction(q, {
-        lane: "money",
-        mode: "queued",
-        nonblockingGate: true,
-      });
-      const { rows } = await q.execute<{ renewed: number }>(sql`
-        UPDATE "RunOperation" a SET "updatedAt"=clock_timestamp()
-        FROM "Run" r WHERE ${live} RETURNING 1 AS renewed
-      `);
-      return rows.length ? Date.now() + COHORT_RENEW_MS : null;
-    });
-  } catch (error) {
-    if (!(error instanceof HouseholdWriteBusyError)) throw error;
-    const expiresAt = lease.oldest + LEASE_MS;
-    return expiresAt > Date.now()
-      ? Math.min(expiresAt, Date.now() + BUSY_RENEW_MS)
-      : null;
-  }
 }
 
 /** One read for the startup signal. Only the still-leased part of the saved offer is visible. */
@@ -284,7 +246,7 @@ export async function readCohortBrief(db: Database, runId: RunId) {
       leased: sql<
         string[]
       >`ARRAY(SELECT a.result->>'record' FROM "RunOperation" a WHERE a."runId"=${run.id}
-      AND a.kind='member_session_assignment' AND a.state=${importOperationStatusOut.shape.state.enum.started} AND a."updatedAt" > clock_timestamp() - interval '30 minutes')`,
+      AND a.kind='member_session_assignment' AND a.state=${importOperationStatusOut.shape.state.enum.started})`,
     })
     .from(run)
     .innerJoin(
@@ -327,6 +289,11 @@ export async function heartbeatMemberSession(
   code: string,
   now = Date.now(),
 ) {
+  if (actor.runId)
+    throw createAppError(
+      "MACHINERY_DECISION_NOT_OFFERED",
+      "Cohort leases cannot be renewed.",
+    );
   return householdWrite(db, async (tx) => {
     const q = getDb(tx);
     const [session] = await q
@@ -335,9 +302,7 @@ export async function heartbeatMemberSession(
       .where(
         and(
           eq(run.shortcode, code),
-          actor.runId ? eq(run.id, actor.runId) : undefined,
-          actor.runId ? withinCohortLifetime : undefined,
-          eq(run.purpose, actor.runId ? "agent_work" : "member_session"),
+          eq(run.purpose, "member_session"),
           eq(run.actorUserId, actor.userId),
           eq(run.status, "running"),
           isNull(run.retiredAt),
@@ -392,6 +357,7 @@ export async function completeMemberSessionAssignment(
   code: string,
   record: string,
   hasAgentWork: (tx: Database, id: string) => Promise<boolean>,
+  cohortGeneration?: string | null,
 ) {
   return householdWrite(db, async (tx) => {
     const q = getDb(tx);
@@ -399,7 +365,6 @@ export async function completeMemberSessionAssignment(
       .select({
         runId: run.id,
         result: runOperation.result,
-        updatedAt: runOperation.updatedAt,
         hasReceipt: completed,
       })
       .from(runOperation)
@@ -408,7 +373,9 @@ export async function completeMemberSessionAssignment(
         and(
           eq(run.shortcode, code),
           actor.runId ? eq(run.id, actor.runId) : undefined,
-          actor.runId ? withinCohortLifetime : undefined,
+          cohortGeneration === undefined
+            ? undefined
+            : sql`${run.dispatchEventId} IS NOT DISTINCT FROM ${cohortGeneration}::text`,
           eq(run.purpose, actor.runId ? "agent_work" : "member_session"),
           eq(run.status, "running"),
           eq(run.actorUserId, actor.userId),
@@ -416,10 +383,11 @@ export async function completeMemberSessionAssignment(
           eq(runOperation.kind, KIND),
           eq(runOperation.operationId, operationId(record)),
           eq(runOperation.state, "started"),
+          liveRecordAssignment(),
         ),
       )
       .limit(1);
-    if (!assignment || assignment.updatedAt.getTime() <= Date.now() - LEASE_MS)
+    if (!assignment)
       throw createAppError(
         "MACHINERY_DECISION_NOT_OFFERED",
         "The assignment is not active. Refresh the session.",
@@ -532,6 +500,7 @@ export async function cohortOutcomeAssignments(
       userId: run.actorUserId,
       party: run.ledgerPartyId,
       code: run.shortcode,
+      generation: run.dispatchEventId,
       target: runOperation.result,
     })
     .from(runOperation)
@@ -544,7 +513,6 @@ export async function cohortOutcomeAssignments(
         eq(run.status, "running"),
         eq(runOperation.kind, KIND),
         eq(runOperation.state, "started"),
-        gt(runOperation.updatedAt, new Date(Date.now() - LEASE_MS)),
         includeChildSweep ? undefined : completed,
       ),
     );
@@ -576,10 +544,11 @@ export async function readMemberSession(
   const rows = await q
     .select({
       result: runOperation.result,
-      updatedAt: runOperation.updatedAt,
+      expiresAt: assignmentEndsAt,
       state: runOperation.state,
     })
     .from(runOperation)
+    .innerJoin(run, eq(run.id, runOperation.runId))
     .where(
       and(eq(runOperation.runId, session.id), eq(runOperation.kind, KIND)),
     );
@@ -592,10 +561,10 @@ export async function readMemberSession(
           ? ("completed" as const)
           : session.status !== "running"
             ? ("released" as const)
-            : row.updatedAt.getTime() + LEASE_MS <= Date.now()
+            : row.expiresAt.getTime() <= Date.now()
               ? ("expired" as const)
               : ("claimed" as const),
-      expiresAt: new Date(row.updatedAt.getTime() + LEASE_MS).toISOString(),
+      expiresAt: row.expiresAt.toISOString(),
     })),
   };
 }
@@ -608,26 +577,25 @@ export async function readMemberSessionAssignments(
 ) {
   if (!records.length) return { claimed: [] };
   const rows = await getDb(db)
-    .select({ result: runOperation.result, updatedAt: runOperation.updatedAt })
+    .select({ result: runOperation.result, expiresAt: assignmentEndsAt })
     .from(runOperation)
     .innerJoin(run, eq(run.id, runOperation.runId))
     .where(
       and(
         inArray(run.purpose, ["agent_work", "member_session"]),
-        sql`(${run.purpose} = ${runPurpose.enum.member_session} OR ${withinCohortLifetime})`,
         eq(run.status, "running"),
         eq(run.actorUserId, actor.userId),
         isNull(run.retiredAt),
         eq(runOperation.kind, KIND),
         eq(runOperation.state, "started"),
-        gt(runOperation.updatedAt, new Date(Date.now() - LEASE_MS)),
+        liveRecordAssignment(),
         inArray(runOperation.operationId, records.map(operationId)),
       ),
     );
   return {
     claimed: rows.map((row) => ({
       record: z.object({ record: z.string() }).parse(row.result).record,
-      expiresAt: new Date(row.updatedAt.getTime() + LEASE_MS).toISOString(),
+      expiresAt: row.expiresAt.toISOString(),
     })),
   };
 }
@@ -664,7 +632,6 @@ export async function assertPiRecordLeases(
           runOperation.operationId,
           records.map((item) => operationId(item.id)),
         ),
-        sql`${runOperation.updatedAt} + interval '30 minutes' > clock_timestamp()`,
       ),
     );
   const assigned = rows.map((row) =>

@@ -137,8 +137,7 @@ export async function activeCoordinatorRuns(db: Database): Promise<string[]> {
     sql`SELECT "runId" FROM "Pass" WHERE name = ${RUN_EXECUTE_PASS} AND cursor ? ${"coordinator"} AND "doneAt" IS NULL AND "cancelledAt" IS NULL AND attempts < "maxAttempts" AND "runId" IS NOT NULL
       AND (NOT EXISTS (SELECT 1 FROM "Run" r WHERE r.id="Pass"."runId" AND ${notDeleted("r")} AND r.purpose=${runPurpose.enum.agent_work})
         OR "claimDeadline" > now() OR "availableAt" > now()
-        OR EXISTS (SELECT 1 FROM "RunOperation" a WHERE a."runId"="Pass"."runId"
-          AND a.kind='member_session_assignment' AND a."updatedAt" > now()-interval '30 minutes'))`,
+)`,
   );
   return result.rows.map((row) => row.runId);
 }

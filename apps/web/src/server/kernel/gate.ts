@@ -1,4 +1,5 @@
 import type { KernelLane } from "@cubby/schemas/kernel/machinery";
+import { retryWithBackoff } from "@cubby/shared/retry";
 /**
  * The household write gate (ADR 0029 section 6): every transaction that
  * writes a money-lane column, raises or fences a kernel revision, or dirties a
@@ -63,6 +64,18 @@ export class HouseholdWriteBusyError extends WorkRetryableError {
 /** A queued writer exhausted its admission budget before starting publication. */
 export class QueuedHouseholdGateBusyError extends HouseholdWriteBusyError {
   override name = "QueuedHouseholdGateBusyError";
+}
+
+/** Retry an admission refusal after the rolled-back transaction released its locks. */
+export function retryWriteAdmission<T>(write: () => Promise<T>) {
+  return retryWithBackoff(write, {
+    delayFor: (result, attempt) =>
+      !result.ok &&
+      result.error instanceof HouseholdWriteBusyError &&
+      attempt === 0
+        ? 250
+        : null,
+  });
 }
 
 /** Delay before retrying background work refused admission to the write gate. */
