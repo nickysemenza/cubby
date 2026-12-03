@@ -395,7 +395,10 @@ function transportFailure(error: unknown): Response {
  * breakdown (sizes only; see context-breakdown.ts).
  */
 export function cubbyAgentProviders(
-  input: AgentFetchOptions & { recorder: ContextRecorder },
+  input: AgentFetchOptions & {
+    recorder: ContextRecorder;
+    hostedTimeoutMs?: () => number | undefined;
+  },
 ): Provider[] {
   // The coordinator's configured model (its manifest primary, or the
   // escalation model for an escalated Email) names the tier the ladder runs.
@@ -407,7 +410,7 @@ export function cubbyAgentProviders(
             pinned: input.pinnedModel,
           })
       : cubbyPiProviders;
-  return providers((route, onUnbilledResponse, funding) => {
+  const routed = providers((route, onUnbilledResponse, funding) => {
     let finalTransport: AgentTransport | undefined;
     const routedFetch = createCubbyGatewayFetch(route, {
       ...input,
@@ -453,6 +456,23 @@ export function cubbyAgentProviders(
       { recorder: input.recorder, scope: () => CONTEXT_SCOPE },
     );
   }, input.onFundingRefusal);
+  if (!input.hostedTimeoutMs) return routed;
+  return routed.map((provider) => ({
+    ...provider,
+    stream: (model, context, options) =>
+      provider.stream(
+        model,
+        context,
+        Object.assign({}, options, {
+          timeoutMs: input.hostedTimeoutMs?.() ?? options?.timeoutMs,
+        }),
+      ),
+    streamSimple: (model, context, options) =>
+      provider.streamSimple(model, context, {
+        ...options,
+        timeoutMs: input.hostedTimeoutMs?.() ?? options?.timeoutMs,
+      }),
+  }));
 }
 
 /** Fixed peers rewrite Responses bodies, so protocol selection must happen first. */

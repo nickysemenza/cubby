@@ -62,7 +62,9 @@ Ask is a member's decision: the record shows it with an action to ask again,
 and it is neither a gap nor a Needs you entry. Only its in-line host produces a hosted Ask, so a
 hosted Ask left `queued` after a failed try retires its waiters and no longer
 reads as owed work; the same request filed again restores them, and a retry
-after a funding wait still finds and claims it. An Answer's `costMicros` is the charged cost of the usage rows its produce
+after a funding wait still finds and claims it. Background Work shows an
+open hosted turn's Run execution deadline when its producer waits to retry.
+An Answer's `costMicros` is the charged cost of the usage rows its produce
 call wrote, or null when one is unknown.
 
 An Ask or Pass declaration may name a `claimLimit` partition and slot count.

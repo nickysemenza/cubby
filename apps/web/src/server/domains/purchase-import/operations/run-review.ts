@@ -47,6 +47,7 @@ import {
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   purchase,
   ledgerParty,
@@ -58,6 +59,7 @@ import {
 import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/mail-run-kernel";
 import { releaseUnsettledMailRunSources } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import { closeCohortAssignments } from "~/server/domains/run/repo/cohort-terminal";
+import { abortCohortAfterCommit } from "~/server/domains/run/repo/coordinator-dispatch";
 import {
   publishImportReview,
   reviseImportReview,
@@ -71,6 +73,7 @@ import {
 import { preparedImportWaitingSql } from "~/server/domains/run/repo/run-execution";
 import { failOperationsForRun } from "~/server/domains/run/repo/run-operation";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import { openHouseholdWriteTransaction } from "~/server/kernel/gate";
 
 import {
   loadPurchaseAuditBatch,
@@ -181,6 +184,15 @@ async function reconcileSettledRunOnce(
     return { reconciled: false as const, status: scope.public.status };
   if (input.receivedEventIds && unreceivedWake(scope, input.receivedEventIds))
     return { reconciled: false as const, status: "running" as const };
+  if (scope.public.purpose === "agent_work" && !input.staleBefore) {
+    const { settleCohortReceipts } =
+      await import("~/server/domains/run/operations/agent-work");
+    await settleCohortReceipts(db, input.runId, true);
+    if ((await loadRunScope(db, input.runId)).public.status === "completed") {
+      await abortCohortAfterCommit(db, input.runId);
+      return { reconciled: true as const, status: "completed" as const };
+    }
+  }
   if (input.failure) {
     // ADR 0027: with no funding the Run waits for the next window and keeps its
     // Emails. Failing would release them to a discovery pass that fails the same way.
@@ -204,12 +216,13 @@ async function reconcileSettledRunOnce(
       ...input.failure,
       dispatchEventId: input.generation,
     });
-    return failed
-      ? { reconciled: true as const, status: "failed" as const }
-      : {
-          reconciled: false as const,
-          status: (await loadRunScope(db, input.runId)).public.status,
-        };
+    const status = failed
+      ? "failed"
+      : (await loadRunScope(db, input.runId)).public.status;
+    return {
+      reconciled: status === "failed" || status === "completed",
+      status,
+    };
   }
   if (scope.public.purpose === "photo_inventory") {
     const awaitingPhotoReview = await withTransaction(db, async (tx) => {
@@ -336,13 +349,6 @@ async function reconcileSettledRunOnce(
       return { reconciled: status === "needs_review", status };
     }
   }
-  if (scope.public.purpose === "agent_work" && !input.staleBefore) {
-    const { settleCohortReceipts } =
-      await import("~/server/domains/run/operations/agent-work");
-    await settleCohortReceipts(db, input.runId, true);
-    if ((await loadRunScope(db, input.runId)).public.status === "completed")
-      return { reconciled: true as const, status: "completed" as const };
-  }
   await stopRunForReview(db, {
     runId: input.runId,
     operationId: input.operationId,
@@ -406,12 +412,20 @@ async function staleRunStillEligible(
   return Boolean(current);
 }
 
-export function expireCohort(
+export async function expireCohort(
   db: Database,
   runId: RunId,
   generation: string | null,
   now = new Date(),
 ) {
+  const { settleCohortReceipts } =
+    await import("~/server/domains/run/operations/agent-work");
+  await settleCohortReceipts(db, runId, false, { at: now, generation });
+  const scope = await loadRunScope(db, runId);
+  if (scope.public.status === "completed") {
+    await abortCohortAfterCommit(db, runId);
+    return { stopped: true };
+  }
   return stopRunForReview(db, {
     runId,
     dispatchEventId: generation,
@@ -747,9 +761,10 @@ async function stopRunForReviewOnce(
   const auditedAt = new Date();
   return withTransaction(db, async (tx) => {
     // The gate before the Run row lock; releasing its Emails dirties them.
-    await (
-      await import("~/server/kernel/api")
-    ).enterHouseholdGate(databaseForTransaction(tx));
+    await openHouseholdWriteTransaction(
+      repositoryQueries(databaseForTransaction(tx)),
+      "member",
+    );
     const [current] = await tx
       .select({
         generation: runTable.dispatchEventId,
@@ -783,10 +798,14 @@ async function stopRunForReviewOnce(
       return { stopped: false };
     if (cohort && current.status === "needs_review") return { stopped: false };
     let cohortSummary: string | undefined;
+    let cohortFinished = false;
     if (cohort) {
       const result = await closeCohortAssignments(tx, runId);
-      if (result)
-        cohortSummary = `${result.settled} settled, ${result.waiting} waiting on evidence, ${result.memberChoices} waiting for a member decision. ${summary}`;
+      if (result) {
+        cohortFinished = result.unverified === 0;
+        const outcomes = `${result.settled} settled, ${result.waiting} waiting on evidence, ${result.memberChoices} waiting for a member decision.`;
+        cohortSummary = cohortFinished ? outcomes : `${outcomes} ${summary}`;
+      }
     }
     await tx
       .update(photoRunImage)
@@ -804,7 +823,7 @@ async function stopRunForReviewOnce(
     const [stopped] = await tx
       .update(runTable)
       .set({
-        status: "needs_review",
+        status: cohortFinished ? "completed" : "needs_review",
         dispatchError: cohortSummary ?? summary,
         auditedAt,
         endedAt: new Date(),
@@ -818,6 +837,8 @@ async function stopRunForReviewOnce(
       )
       .returning({ purpose: runTable.purpose, input: runTable.input });
     if (stopped) {
+      if (cohort)
+        await abortCohortAfterCommit(databaseForTransaction(tx), runId);
       await recordChange(tx, { kind: "source", categories: ["run"] });
       // An Email kept on the stopped Run reads its outcome from the Run's status.
       await (

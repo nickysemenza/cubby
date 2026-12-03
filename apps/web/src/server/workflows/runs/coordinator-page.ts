@@ -62,6 +62,8 @@ export async function runCoordinatorPage(
     events: [],
     ...(drainAdmitted && { drainAdmitted }),
   };
+  const nextAt = (at: number) =>
+    new Date(Math.min(at, scope.cohortExpiresAt ?? Infinity));
   const expireIfDue = async () => {
     if (
       scope.cohortExpiresAt === undefined ||
@@ -89,37 +91,14 @@ export async function runCoordinatorPage(
     return {
       cursor: { ...cursor, events: [] },
       done: false,
-      availableAt: at ?? fundingResumeAt(),
+      availableAt: nextAt((at ?? fundingResumeAt()).getTime()),
       waitCause: "funding",
     };
   };
   if (!(await claim.renew())) throw new ClaimLapsedError();
   if (await expireIfDue())
     return { cursor: { ...cursor, events: [] }, done: true };
-  let nextLeaseRenewal = 0;
-  let running = false;
-  const maintainAssignments = async () => {
-    if (await expireIfDue()) return;
-    if (
-      !running ||
-      scope.purpose !== "agent_work" ||
-      (!drainAdmitted && quietHoursEnd()) ||
-      Date.now() < nextLeaseRenewal
-    )
-      return;
-    const { renewCohortLeases } =
-      await import("~/server/domains/run/repo/member-session");
-    nextLeaseRenewal = Date.now() + 10 * 60_000;
-    try {
-      await renewCohortLeases(db, runId);
-    } catch (error) {
-      nextLeaseRenewal = 0;
-      throw error;
-    }
-  };
-  const stopRenewing = renewEvery(30_000, async () => {
-    if (await claim.renew()) await maintainAssignments();
-  });
+  const stopRenewing = renewEvery(30_000, () => claim.renew().then(() => {}));
   try {
     for (const event of cursor.events) {
       await claim.fence(db);
@@ -130,13 +109,10 @@ export async function runCoordinatorPage(
       await Promise.all(pending);
       return parked;
     }
-    running = true;
-    await maintainAssignments();
     const coordinator = host.coordinator(
       importRunAgentIdentity(cursor.runId, scope.purpose),
     );
     const outcome = await coordinator.work(host.claim);
-    running = false;
     await Promise.all(pending);
     const paused = await stopOrPark();
     if (paused) return paused;
@@ -152,7 +128,7 @@ export async function runCoordinatorPage(
       cursor: outcome.state === "waiting" ? { ...cursor, events: [] } : next,
       done: false,
       ...(outcome.state === "waiting" && {
-        availableAt: new Date(outcome.at),
+        availableAt: nextAt(outcome.at),
         waitCause: "in_flight",
       }),
     };

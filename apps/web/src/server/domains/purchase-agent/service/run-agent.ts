@@ -13,6 +13,7 @@ import {
 } from "@cubby/schemas/extracted-order";
 import {
   agentImportRunPurpose,
+  COHORT_LIFETIME_MS,
   ESCALATE_TOOL,
   EXTRACT_ORDER_TOOL,
   importRunAgentIdentity,
@@ -388,6 +389,12 @@ export class PurchaseImportRunAgent
           signal,
         );
       },
+      // The SDK times the hosted wait as well as the fetch. The Run lifetime
+      // bounds the wait, and the egress port independently bounds a live send.
+      hostedTimeoutMs: () =>
+        this.identity()?.purpose === "agent_work"
+          ? COHORT_LIFETIME_MS + 15 * 60_000
+          : undefined,
       fundingFallback: true,
       fixedModel: this.agentEnv.fixedModel,
       // A harness override measures its named models, never tier substitutes.
