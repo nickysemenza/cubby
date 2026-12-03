@@ -580,6 +580,13 @@ describe("Gmail final publication concurrency", () => {
     let deferred: Error | undefined;
     try {
       await withRunPassFixture(ctx.db, execution, async () => {
+        expect(
+          mailDiscoveryBackpressure(
+            Object.assign(new Error("Synthetic Gmail socket reset"), {
+              code: "ECONNRESET",
+            }),
+          ),
+        ).toBeUndefined();
         for (const failure of connectionFailures) {
           const wait = mailDiscoveryBackpressure(failure);
           expect(wait).toBeInstanceOf(WorkDeferredError);

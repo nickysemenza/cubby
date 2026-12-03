@@ -440,8 +440,11 @@ const attemptIs = (attempt: number) => {
   const execution = currentRunExecution();
   return execution?.generation === attempt ? execution.live : sql`false`;
 };
-const patchProgress = (patch: Partial<MailboxDiscoveryProgress>) =>
-  sql`coalesce(${runTable.progress}, '{}'::jsonb) || ${JSON.stringify(patch)}::jsonb`;
+const patchProgress = (
+  patch: Partial<MailboxDiscoveryProgress>,
+  advances = false,
+) =>
+  sql`(coalesce(${runTable.progress}, '{}'::jsonb) ${advances ? sql`- 'databaseRetry'` : sql``}) || ${JSON.stringify(patch)}::jsonb`;
 const claimDiscovery = async (db: Database, params: WorkflowRunParams) => {
   const row = await claimWorkflowRun(db, params, "discovery");
   if (!row?.ledgerPartyId) return null;
@@ -805,10 +808,13 @@ export async function listMailDiscovery(
       runEntityId.parse(params.runId),
       params.attempt,
       {
-        progress: patchProgress({
-          phase: "fetching",
-          page: frozenMailboxPage(page, more),
-        }),
+        progress: patchProgress(
+          {
+            phase: "fetching",
+            page: frozenMailboxPage(page, more),
+          },
+          true,
+        ),
       },
     );
     return frozen ? { kind: "listed", more } : { kind: "stopped" };
@@ -982,6 +988,7 @@ export async function saveMailDiscoveryBatch(
         deleted: current.deleted + ingested.deleted.length,
         excluded: current.excluded + ingested.excluded.length,
       };
+      delete batchProgress.databaseRetry;
       const unrelatedCount =
         (page.unrelatedCount ?? 0) + ingested.unrelated.length;
       if (more) {

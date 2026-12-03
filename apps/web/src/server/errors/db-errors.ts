@@ -68,18 +68,27 @@ const DROPPED_CONNECTION_MESSAGE =
   /Connection terminated unexpectedly|timeout exceeded when trying to connect|^Client has encountered a connection error and is not queryable$/iu;
 
 /** Walk an error's `cause` chain for a code-less driver or socket drop. */
-function isDroppedConnection(error: UnparsedDatabaseError, depth = 0): boolean {
+function isDroppedConnection(
+  error: UnparsedDatabaseError,
+  allowBareSocketErrors: boolean,
+  depth = 0,
+): boolean {
   if (depth >= 8) return false;
   try {
     const node = databaseErrorNodeSchema.safeParse(error);
     if (!node.success) return false;
     const { code, message, cause } = node.data;
     if (
-      (code !== undefined && DROPPED_SOCKET_CODES.has(code)) ||
+      (allowBareSocketErrors &&
+        code !== undefined &&
+        DROPPED_SOCKET_CODES.has(code)) ||
       DROPPED_CONNECTION_MESSAGE.test(message ?? "")
     )
       return true;
-    return cause !== undefined && isDroppedConnection(cause, depth + 1);
+    return (
+      cause !== undefined &&
+      isDroppedConnection(cause, allowBareSocketErrors, depth + 1)
+    );
   } catch {
     // Driver error properties can be accessors; diagnostics must not throw.
     return false;
@@ -94,6 +103,7 @@ function isDroppedConnection(error: UnparsedDatabaseError, depth = 0): boolean {
  */
 export function isTransientConnectionError(
   error: UnparsedDatabaseError,
+  { allowBareSocketErrors = true } = {},
 ): boolean {
   const pg = findPgError(error);
   if (
@@ -103,7 +113,7 @@ export function isTransientConnectionError(
       (pg.code === "58000" && /open slot in the pool/iu.test(pg.message ?? "")))
   )
     return true;
-  return isDroppedConnection(error);
+  return isDroppedConnection(error, allowBareSocketErrors);
 }
 
 /** Transaction or idle-in-transaction expiry terminates the database session. */

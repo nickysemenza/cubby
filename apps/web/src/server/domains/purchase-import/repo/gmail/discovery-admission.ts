@@ -126,6 +126,7 @@ async function readMailDiscoveryOwners(
         'attempt', ${run.progress}->'attempt', 'phase', ${run.progress}->'phase',
         'discoveryScope', ${run.progress}->'discoveryScope',
         'admissionClass', ${run.progress}->'admissionClass',
+        'databaseRetry', ${run.progress}->'databaseRetry',
         'admissionRequestedAt', ${run.progress}->'admissionRequestedAt'))`,
     })
     .from(run)
@@ -369,12 +370,14 @@ export async function mailDiscoveryWaitersToRelease(
   let owners = await readMailDiscoveryOwners(db, input);
   const requestTime = (owner: MailDiscoveryOwner) =>
     owner.progress?.admissionRequestedAt ?? "";
+  const observedAt = new Date().toISOString();
   const waiters = owners
     .filter(
       (owner) =>
         owner.id !== input.except &&
         owner.status === "paused" &&
-        owner.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT,
+        owner.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT &&
+        (owner.progress?.databaseRetry?.until ?? "") <= observedAt,
     )
     .sort((left, right) =>
       requestTime(left) === requestTime(right)
