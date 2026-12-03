@@ -889,7 +889,7 @@ async function acquireEligible(
     prior?.classificationVersion === HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION
   ) {
     if (session) return { kind: "skipped" };
-    await publishGmailEvidence(
+    return publishOrDecline(
       db,
       {
         ...identity,
@@ -901,7 +901,6 @@ async function acquireEligible(
         throw new Error("Email eligibility changed; retrying");
       },
     );
-    return { kind: "skipped" };
   }
   const unchanged =
     !session &&
@@ -1426,6 +1425,10 @@ export async function ingestGmailMessages(
      * and publish through `reclassifyPublication`.
      */
     reclassify?: boolean;
+    /** Captured Email identity and checksum to fence reclassification publication against concurrent changes. */
+    expectedEmails?: Readonly<
+      Record<string, { emailId: string; checksum: string }>
+    >;
     refreshStage?: "mailbox-triage" | "mailbox-relevance";
     refreshDependencies?: AiProvenance["dependencies"];
     storage?: OrderMailAttachmentStorage;
@@ -1465,6 +1468,21 @@ export async function ingestGmailMessages(
       messageId,
     };
     const beforeFetch = await readEmail(db, identity);
+    const expectedTarget = input.expectedEmails?.[messageId];
+    if (
+      expectedTarget &&
+      (!beforeFetch ||
+        beforeFetch.id !== expectedTarget.emailId ||
+        beforeFetch.checksum !== expectedTarget.checksum)
+    ) {
+      outcome.declined.push({
+        messageId,
+        reason: !beforeFetch ? "removed" : "changed",
+      });
+      handled += 1;
+      await reportAcquisitionProgress(input, handled);
+      return;
+    }
     if (
       input.historyAcquisition &&
       !input.triage &&

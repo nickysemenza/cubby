@@ -81,6 +81,9 @@ export async function executeReclassificationTarget(
     messageIds: [current.messageId],
     runId: owner.id,
     reclassify: true,
+    expectedEmails: {
+      [current.messageId]: { emailId: current.id, checksum: target.checksum },
+    },
     historyFallback: input.fallback,
   });
   const published = (await readReclassificationReceipts(db, owner.id)).find(
