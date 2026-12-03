@@ -1,4 +1,4 @@
-import { defineEdge } from "./edges";
+import { fkEdge } from "./edges";
 import { galleryImagesField } from "./image-fields";
 import { historicalDateRangePresets } from "../date-range";
 import { aliasList, readOnly, timestampField } from "./field-policy";
@@ -74,442 +74,175 @@ export const { definition, readSchemas } = defineEntityModel(
   {
     key: "product",
     edges: [
-      defineEdge({
-        key: "Cookbook.productId",
+      fkEdge({
+        column: "Cookbook.productId",
         from: "cookbook",
         to: "product",
-        cardinality: "one",
-        inverse: {
-          key: "product.incoming.Cookbook.productId",
-          from: "product",
-          to: "cookbook",
-          cardinality: "many",
-        },
-        storage: {
-          kind: "foreign-key",
-          column: "Cookbook.productId",
-          constrained: true,
-        },
-        ownership: {
-          kind: "entity",
-          entity: "cookbook",
-        },
-        fromEnd: {
-          role: "reference",
-          label: "target",
-          description: "The referenced record.",
-          liveness: {
-            kind: "must-target-live",
-          },
-        },
         toEnd: {
           role: "reference",
           label: "cookbooks",
           description:
             "A Cookbook whose physical copy this Product is — the book on the shelf behind the imported EPUB. Deleting the Product leaves the cookbook and its recipes intact; only the shelf link goes.",
-          liveness: {
-            kind: "must-target-live",
+        },
+        order: 0,
+        onDelete: {
+          code: "block-live-cookbook-copy",
+          effect: "block",
+          description:
+            "A product that is a cookbook's physical copy can't be deleted — unlink the cookbook first. Blocking rather than clearing the link because the policy vocabulary has no set-null effect, and a soft-delete here would take the cookbook and every recipe it imported with it.",
+          reason: "PRODUCT_HAS_COOKBOOKS",
+          label: "cookbooks",
+          handler: {
+            module: "~/server/domains/product/repo/crud",
+            export: "refuseProductDeletion",
+            argument: "Cookbook.productId",
           },
         },
-        policies: {
-          from: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
-          to: {
-            delete: {
-              kind: "disposition",
-              disposition: {
-                code: "block-live-cookbook-copy",
-                effect: "block",
-                description:
-                  "A product that is a cookbook's physical copy can't be deleted — unlink the cookbook first. Blocking rather than clearing the link because the policy vocabulary has no set-null effect, and a soft-delete here would take the cookbook and every recipe it imported with it.",
-                reason: "PRODUCT_HAS_COOKBOOKS",
-                label: "cookbooks",
-              },
-              handler: {
-                module: "~/server/domains/product/repo/crud",
-                export: "refuseProductDeletion",
-                argument: "Cookbook.productId",
-              },
-              order: 0,
-            },
-            merge: {
-              kind: "disposition",
-              disposition: {
-                code: "repoint-to-survivor",
-                effect: "repoint",
-                description:
-                  "A Cookbook whose physical copy was merged away re-points onto the survivor, the same plain repoint as a Location. Nothing dedupes: a survivor claimed by two cookbooks is odd but not destructive, and refusing the merge over it would be worse than letting the operator unlink one.",
-              },
-              handler: null,
-              order: 0,
-            },
-          },
+        onMerge: {
+          code: "repoint-to-survivor",
+          effect: "repoint",
+          description:
+            "A Cookbook whose physical copy was merged away re-points onto the survivor, the same plain repoint as a Location. Nothing dedupes: a survivor claimed by two cookbooks is odd but not destructive, and refusing the merge over it would be worse than letting the operator unlink one.",
         },
       }),
-      defineEdge({
-        key: "Location.productId",
+      fkEdge({
+        column: "Location.productId",
         from: "location",
         to: "product",
-        cardinality: "one",
-        inverse: {
-          key: "product.incoming.Location.productId",
-          from: "product",
-          to: "location",
-          cardinality: "many",
-        },
-        storage: {
-          kind: "foreign-key",
-          column: "Location.productId",
-          constrained: true,
-        },
-        ownership: {
-          kind: "entity",
-          entity: "location",
-        },
-        fromEnd: {
-          role: "reference",
-          label: "target",
-          description: "The referenced record.",
-          liveness: {
-            kind: "must-target-live",
-          },
-        },
         toEnd: {
           role: "reference",
           label: "locations",
           description:
             "A Location that IS an instance of this Product — the bin, tote or rack itself, not stock held in it. Deleting the Product would leave a `furniture` location (whose type only means an instance of a Product) with no identity at all.",
-          liveness: {
-            kind: "must-target-live",
+        },
+        order: 1,
+        onDelete: {
+          code: "block-live-location-identity",
+          effect: "block",
+          description:
+            "A product that a location IS can't be deleted — a linked location carries no `type` of its own, so orphaning it would leave it with no identity at all.",
+          reason: "PRODUCT_HAS_LOCATIONS",
+          label: "locations",
+          handler: {
+            module: "~/server/domains/product/repo/crud",
+            export: "refuseProductDeletion",
+            argument: "Location.productId",
           },
         },
-        policies: {
-          from: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
-          to: {
-            delete: {
-              kind: "disposition",
-              disposition: {
-                code: "block-live-location-identity",
-                effect: "block",
-                description:
-                  "A product that a location IS can't be deleted — a linked location carries no `type` of its own, so orphaning it would leave it with no identity at all.",
-                reason: "PRODUCT_HAS_LOCATIONS",
-                label: "locations",
-              },
-              handler: {
-                module: "~/server/domains/product/repo/crud",
-                export: "refuseProductDeletion",
-                argument: "Location.productId",
-              },
-              order: 1,
-            },
-            merge: {
-              kind: "disposition",
-              disposition: {
-                code: "repoint-to-survivor",
-                effect: "repoint",
-                description:
-                  "Locations that ARE a merged product re-point onto the survivor. A plain repoint, not a fold: many locations legitimately share one SKU (twelve bins can all be the same tote), so there is no slot to collide on.",
-              },
-              handler: null,
-              order: 1,
-            },
-          },
+        onMerge: {
+          code: "repoint-to-survivor",
+          effect: "repoint",
+          description:
+            "Locations that ARE a merged product re-point onto the survivor. A plain repoint, not a fold: many locations legitimately share one SKU (twelve bins can all be the same tote), so there is no slot to collide on.",
         },
       }),
-      defineEdge({
-        key: "InventoryEntry.productId",
+      fkEdge({
+        column: "InventoryEntry.productId",
         from: "inventory",
         to: "product",
-        cardinality: "one",
-        inverse: {
-          key: "product.incoming.InventoryEntry.productId",
-          from: "product",
-          to: "inventory",
-          cardinality: "many",
-        },
-        storage: {
-          kind: "foreign-key",
-          column: "InventoryEntry.productId",
-          constrained: true,
-        },
-        ownership: {
-          kind: "entity",
-          entity: "inventory",
-        },
-        fromEnd: {
-          role: "reference",
-          label: "target",
-          description: "The referenced record.",
-          liveness: {
-            kind: "must-target-live",
-          },
-        },
         toEnd: {
           role: "acquisition",
           label: "inventory entries",
           description:
             "A shelf or bin count of this product currently on hand — proof it was actually acquired, not just cataloged.",
-          liveness: {
-            kind: "must-target-live",
+        },
+        order: 2,
+        onDelete: {
+          code: "block-live-inventory",
+          effect: "block",
+          description:
+            "A product still on a shelf can't be deleted — empty the inventory first.",
+          reason: "PRODUCT_HAS_INVENTORY",
+          label: "inventory entries",
+          handler: {
+            module: "~/server/domains/product/repo/crud",
+            export: "refuseProductDeletion",
+            argument: "InventoryEntry.productId",
           },
         },
-        policies: {
-          from: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
-          to: {
-            delete: {
-              kind: "disposition",
-              disposition: {
-                code: "block-live-inventory",
-                effect: "block",
-                description:
-                  "A product still on a shelf can't be deleted — empty the inventory first.",
-                reason: "PRODUCT_HAS_INVENTORY",
-                label: "inventory entries",
-              },
-              handler: {
-                module: "~/server/domains/product/repo/crud",
-                export: "refuseProductDeletion",
-                argument: "InventoryEntry.productId",
-              },
-              order: 2,
-            },
-            merge: {
-              kind: "disposition",
-              disposition: {
-                code: "repoint-or-sum-same-location",
-                effect: "move-dedupe",
-                description:
-                  "A merged product's stock moves onto the survivor; entries in a location the survivor already stocks are summed into the survivor's entry and the absorbed one is soft-deleted.",
-              },
-              handler: {
-                module: "~/server/domains/product/repo/merge",
-                export: "productMergeEdgeHandlers",
-                member: "foldInventory",
-              },
-              order: 2,
-            },
+        onMerge: {
+          code: "repoint-or-sum-same-location",
+          effect: "move-dedupe",
+          description:
+            "A merged product's stock moves onto the survivor; entries in a location the survivor already stocks are summed into the survivor's entry and the absorbed one is soft-deleted.",
+          handler: {
+            module: "~/server/domains/product/repo/merge",
+            export: "productMergeEdgeHandlers",
+            member: "foldInventory",
           },
         },
       }),
-      defineEdge({
-        key: "Task.subjectProductId",
+      fkEdge({
+        column: "Task.subjectProductId",
         from: "task",
         to: "product",
-        cardinality: "one",
-        inverse: {
-          key: "product.incoming.Task.subjectProductId",
-          from: "product",
-          to: "task",
-          cardinality: "many",
-        },
-        storage: {
-          kind: "foreign-key",
-          column: "Task.subjectProductId",
-          constrained: true,
-        },
-        ownership: {
-          kind: "entity",
-          entity: "task",
-        },
-        fromEnd: {
-          role: "reference",
-          label: "target",
-          description: "The referenced record.",
-          liveness: {
-            kind: "must-target-live",
-          },
-        },
         toEnd: {
           role: "history",
           label: "tasks referencing them",
           description:
             "Durable work history performed on this product (e.g. a repair or maintenance task); deleting the subject would leave that history nameless.",
-          liveness: {
-            kind: "must-target-live",
+        },
+        order: 3,
+        onDelete: {
+          code: "block-live-task-subject",
+          effect: "block",
+          description:
+            "A product that is the subject of work history can't be deleted — the task would be left nameless.",
+          reason: "PRODUCT_HAS_TASKS",
+          label: "tasks referencing them",
+          handler: {
+            module: "~/server/domains/product/repo/crud",
+            export: "refuseProductDeletion",
+            argument: "Task.subjectProductId",
           },
         },
-        policies: {
-          from: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
-          to: {
-            delete: {
-              kind: "disposition",
-              disposition: {
-                code: "block-live-task-subject",
-                effect: "block",
-                description:
-                  "A product that is the subject of work history can't be deleted — the task would be left nameless.",
-                reason: "PRODUCT_HAS_TASKS",
-                label: "tasks referencing them",
-              },
-              handler: {
-                module: "~/server/domains/product/repo/crud",
-                export: "refuseProductDeletion",
-                argument: "Task.subjectProductId",
-              },
-              order: 3,
-            },
-            merge: {
-              kind: "disposition",
-              disposition: {
-                code: "repoint-to-survivor",
-                effect: "repoint",
-                description:
-                  "Work history whose subject was a merged product re-points onto the survivor.",
-              },
-              handler: null,
-              order: 3,
-            },
-          },
+        onMerge: {
+          code: "repoint-to-survivor",
+          effect: "repoint",
+          description:
+            "Work history whose subject was a merged product re-points onto the survivor.",
         },
       }),
-      defineEdge({
-        key: "Expense.productId",
+      fkEdge({
+        column: "Expense.productId",
         from: "expense",
         to: "product",
-        cardinality: "one",
-        inverse: {
-          key: "product.incoming.Expense.productId",
-          from: "product",
-          to: "expense",
-          cardinality: "many",
-        },
-        storage: {
-          kind: "foreign-key",
-          column: "Expense.productId",
-          constrained: true,
-        },
-        ownership: {
-          kind: "entity",
-          entity: "expense",
-        },
-        fromEnd: {
-          role: "reference",
-          label: "target",
-          description: "The referenced record.",
-          liveness: {
-            kind: "must-target-live",
-          },
-        },
         toEnd: {
           role: "acquisition",
           label: "expenses",
           description:
             "A spend-ledger line recording money spent acquiring this product — the source of its net cost and owned/sold window; an orphaned product would silently corrupt that derivation with no restore path.",
-          liveness: {
-            kind: "must-target-live",
+        },
+        order: 4,
+        onDelete: {
+          code: "block-live-expense",
+          effect: "block",
+          description:
+            "A product with ledger spend can't be deleted — net cost and the owned/sold window derive from those rows.",
+          reason: "PRODUCT_HAS_EXPENSES",
+          label: "expenses",
+          handler: {
+            module: "~/server/domains/product/repo/crud",
+            export: "refuseProductDeletion",
+            argument: "Expense.productId",
           },
         },
-        policies: {
-          from: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
-          to: {
-            delete: {
-              kind: "disposition",
-              disposition: {
-                code: "block-live-expense",
-                effect: "block",
-                description:
-                  "A product with ledger spend can't be deleted — net cost and the owned/sold window derive from those rows.",
-                reason: "PRODUCT_HAS_EXPENSES",
-                label: "expenses",
-              },
-              handler: {
-                module: "~/server/domains/product/repo/crud",
-                export: "refuseProductDeletion",
-                argument: "Expense.productId",
-              },
-              order: 4,
-            },
-            merge: {
-              kind: "disposition",
-              disposition: {
-                code: "repoint-live-fk-with-audit",
-                effect: "repoint",
-                description:
-                  "A merged product's ledger lines are re-pointed onto the survivor, logged to the audit trail — net cost and the owned/sold window derive from them.",
-              },
-              handler: {
-                module: "~/server/domains/product/repo/merge",
-                export: "productMergeEdgeHandlers",
-                member: "moveExpenses",
-              },
-              order: 4,
-            },
+        onMerge: {
+          code: "repoint-live-fk-with-audit",
+          effect: "repoint",
+          description:
+            "A merged product's ledger lines are re-pointed onto the survivor, logged to the audit trail — net cost and the owned/sold window derive from them.",
+          handler: {
+            module: "~/server/domains/product/repo/merge",
+            export: "productMergeEdgeHandlers",
+            member: "moveExpenses",
           },
         },
       }),
-      defineEdge({
-        key: "Planting.sourceProductId",
+      fkEdge({
+        column: "Planting.sourceProductId",
         from: "planting",
         to: "product",
-        cardinality: "one",
-        inverse: {
-          key: "product.incoming.Planting.sourceProductId",
-          from: "product",
-          to: "planting",
-          cardinality: "many",
-        },
-        storage: {
-          kind: "foreign-key",
-          column: "Planting.sourceProductId",
-          constrained: true,
-        },
-        ownership: {
-          kind: "entity",
-          entity: "planting",
-        },
-        fromEnd: {
-          role: "reference",
-          label: "target",
-          description: "The referenced record.",
-          liveness: {
-            kind: "must-target-live",
-          },
-        },
         toEnd: {
           role: "history",
           label: "source products",
@@ -521,674 +254,263 @@ export const { definition, readSchemas } = defineEntityModel(
               "Planting provenance retains its recorded source Product through a merge tombstone.",
           },
         },
-        policies: {
-          from: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
+        order: 5,
+        onDelete: {
+          code: "block-garden-source",
+          effect: "block",
+          description:
+            "A planting retains its source product for growing history.",
+          reason: "CONSTRAINT_VIOLATION",
+          label: "garden plantings",
+          handler: {
+            module: "~/server/domains/product/repo/crud",
+            export: "refuseProductDeletion",
+            argument: "Planting.sourceProductId",
           },
-          to: {
-            delete: {
-              kind: "disposition",
-              disposition: {
-                code: "block-garden-source",
-                effect: "block",
-                description:
-                  "A planting retains its source product for growing history.",
-                reason: "CONSTRAINT_VIOLATION",
-                label: "garden plantings",
-              },
-              handler: {
-                module: "~/server/domains/product/repo/crud",
-                export: "refuseProductDeletion",
-                argument: "Planting.sourceProductId",
-              },
-              order: 5,
-            },
-            merge: {
-              kind: "disposition",
-              disposition: {
-                code: "preserve-garden-source",
-                effect: "preserve",
-                description:
-                  "Planting provenance retains the merged product tombstone rather than rewriting its recorded source.",
-              },
-              handler: null,
-              order: 5,
-            },
-          },
+        },
+        onMerge: {
+          code: "preserve-garden-source",
+          effect: "preserve",
+          description:
+            "Planting provenance retains the merged product tombstone rather than rewriting its recorded source.",
         },
       }),
-      defineEdge({
-        key: "Device.productId",
+      fkEdge({
+        column: "Device.productId",
         from: "device",
         to: "product",
-        cardinality: "one",
-        inverse: {
-          key: "product.incoming.Device.productId",
-          from: "product",
-          to: "device",
-          cardinality: "many",
-        },
-        storage: {
-          kind: "foreign-key",
-          column: "Device.productId",
-          constrained: true,
-        },
-        ownership: {
-          kind: "entity",
-          entity: "device",
-        },
-        fromEnd: {
-          role: "reference",
-          label: "target",
-          description: "The referenced record.",
-          liveness: {
-            kind: "must-target-live",
-          },
-        },
         toEnd: {
           role: "reference",
           label: "devices",
           description: "A device whose physical hardware is this Product.",
-          liveness: {
-            kind: "must-target-live",
-          },
         },
-        policies: {
-          from: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
-          to: {
-            delete: {
-              kind: "disposition",
-              disposition: {
-                code: "clear-hardware",
-                effect: "detach",
-                description:
-                  "Deleting a product clears any device's hardware link rather than blocking the delete — a device survives as one with no linked hardware.",
-              },
-              handler: null,
-              order: 6,
-            },
-            merge: {
-              kind: "disposition",
-              disposition: {
-                code: "repoint-to-survivor",
-                effect: "repoint",
-                description:
-                  "A device whose hardware was merged away re-points onto the survivor, the same plain repoint as a Location or Cookbook.",
-              },
-              handler: null,
-              order: 6,
-            },
-          },
+        order: 6,
+        onDelete: {
+          code: "clear-hardware",
+          effect: "detach",
+          description:
+            "Deleting a product clears any device's hardware link rather than blocking the delete — a device survives as one with no linked hardware.",
+        },
+        onMerge: {
+          code: "repoint-to-survivor",
+          effect: "repoint",
+          description:
+            "A device whose hardware was merged away re-points onto the survivor, the same plain repoint as a Location or Cookbook.",
         },
       }),
-      defineEdge({
-        key: "ImportSourceProduct.productId",
+      fkEdge({
+        column: "ImportSourceProduct.productId",
         from: "row:ImportSourceProduct",
         to: "product",
-        cardinality: "one",
-        inverse: {
-          key: "product.incoming.ImportSourceProduct.productId",
-          from: "product",
-          to: "row:ImportSourceProduct",
-          cardinality: "many",
-        },
-        storage: {
-          kind: "foreign-key",
-          column: "ImportSourceProduct.productId",
-          constrained: true,
-        },
         ownership: {
           kind: "excluded",
           reason:
             "Workflow evidence about entities, not a relationship between them.",
-        },
-        fromEnd: {
-          role: "reference",
-          label: "target",
-          description: "The referenced record.",
-          liveness: {
-            kind: "must-target-live",
-          },
         },
         toEnd: {
           role: "history",
           label: "original order lines",
           description:
             "Retained original-line bindings and immutable capture identities retain the canonical Product without implying an inventory movement or financial amount.",
-          liveness: {
-            kind: "must-target-live",
+        },
+        order: 7,
+        onDelete: {
+          code: "block-original-order-evidence",
+          effect: "block",
+          description:
+            "A Product identified by a retained original order line cannot be deleted; a supported Product merge preserves that evidence.",
+          reason: "CONSTRAINT_VIOLATION",
+          label: "original order lines",
+          handler: {
+            module: "~/server/domains/product/repo/crud",
+            export: "refuseProductDeletion",
+            argument: "ImportSourceProduct.productId",
           },
         },
-        policies: {
-          from: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
-          to: {
-            delete: {
-              kind: "disposition",
-              disposition: {
-                code: "block-original-order-evidence",
-                effect: "block",
-                description:
-                  "A Product identified by a retained original order line cannot be deleted; a supported Product merge preserves that evidence.",
-                reason: "CONSTRAINT_VIOLATION",
-                label: "original order lines",
-              },
-              handler: {
-                module: "~/server/domains/product/repo/crud",
-                export: "refuseProductDeletion",
-                argument: "ImportSourceProduct.productId",
-              },
-              order: 7,
-            },
-            merge: {
-              kind: "disposition",
-              disposition: {
-                code: "repoint-original-order-evidence",
-                effect: "repoint",
-                description:
-                  "Original order-line bindings follow the surviving Product while their retained extraction and checksum remain unchanged.",
-              },
-              handler: null,
-              order: 7,
-            },
-          },
+        onMerge: {
+          code: "repoint-original-order-evidence",
+          effect: "repoint",
+          description:
+            "Original order-line bindings follow the surviving Product while their retained extraction and checksum remain unchanged.",
         },
       }),
-      defineEdge({
-        key: "MealFoodEntry.productId",
+      fkEdge({
+        column: "MealFoodEntry.productId",
         from: "row:MealFoodEntry",
         to: "product",
-        cardinality: "one",
-        inverse: {
-          key: "product.incoming.MealFoodEntry.productId",
-          from: "product",
-          to: "row:MealFoodEntry",
-          cardinality: "many",
-        },
-        storage: {
-          kind: "foreign-key",
-          column: "MealFoodEntry.productId",
-          constrained: true,
-        },
-        ownership: {
-          kind: "column",
-          column: "MealFoodEntry.mealId",
-        },
-        fromEnd: {
-          role: "reference",
-          label: "target",
-          description: "The referenced record.",
-          liveness: {
-            kind: "must-target-live",
-          },
-        },
+        ownership: { kind: "column", column: "MealFoodEntry.mealId" },
         toEnd: {
           role: "reference",
           label: "meal food entries",
           description:
             "A recorded product amount whose nutrition is recalculated from the current product source while its entered quantity remains fixed.",
-          liveness: {
-            kind: "must-target-live",
+        },
+        order: 8,
+        onDelete: {
+          code: "block-live-meal-food-entry",
+          effect: "block",
+          description:
+            "A product used by a live meal food entry can't be deleted because the recorded grams depend on that product's nutrition source.",
+          reason: "CONSTRAINT_VIOLATION",
+          label: "meal food entries",
+          handler: {
+            module: "~/server/domains/product/repo/crud",
+            export: "refuseProductDeletion",
+            argument: "MealFoodEntry.productId",
           },
         },
-        policies: {
-          from: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
-          to: {
-            delete: {
-              kind: "disposition",
-              disposition: {
-                code: "block-live-meal-food-entry",
-                effect: "block",
-                description:
-                  "A product used by a live meal food entry can't be deleted because the recorded grams depend on that product's nutrition source.",
-                reason: "CONSTRAINT_VIOLATION",
-                label: "meal food entries",
-              },
-              handler: {
-                module: "~/server/domains/product/repo/crud",
-                export: "refuseProductDeletion",
-                argument: "MealFoodEntry.productId",
-              },
-              order: 8,
-            },
-            merge: {
-              kind: "disposition",
-              disposition: {
-                code: "repoint-meal-food-entries",
-                effect: "repoint",
-                description:
-                  "Recorded meal food entries move onto the surviving product while their gram amounts remain fixed.",
-              },
-              handler: null,
-              order: 8,
-            },
-          },
+        onMerge: {
+          code: "repoint-meal-food-entries",
+          effect: "repoint",
+          description:
+            "Recorded meal food entries move onto the surviving product while their gram amounts remain fixed.",
         },
       }),
-      defineEdge({
-        key: "ProductUnitMapping.productId",
+      fkEdge({
+        column: "ProductUnitMapping.productId",
         from: "row:ProductUnitMapping",
         to: "product",
-        cardinality: "one",
-        inverse: {
-          key: "product.incoming.ProductUnitMapping.productId",
-          from: "product",
-          to: "row:ProductUnitMapping",
-          cardinality: "many",
-        },
-        storage: {
-          kind: "foreign-key",
-          column: "ProductUnitMapping.productId",
-          constrained: true,
-        },
-        ownership: {
-          kind: "column",
-          column: "ProductUnitMapping.productId",
-        },
-        fromEnd: {
-          role: "reference",
-          label: "target",
-          description: "The referenced record.",
-          liveness: {
-            kind: "must-target-live",
-          },
-        },
+        ownership: { kind: "column", column: "ProductUnitMapping.productId" },
         toEnd: {
           role: "metadata",
           label: "unit mappings",
           description:
             "A hand-entered conversion (volume ↔ weight ↔ price) for this product; authored data, not evidence of purchase.",
-          liveness: {
-            kind: "must-target-live",
-          },
         },
-        policies: {
-          from: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
-          to: {
-            delete: {
-              kind: "disposition",
-              disposition: {
-                code: "soft-delete-metadata",
-                effect: "soft-delete",
-                description:
-                  "Hand-entered unit conversions are soft-deleted with the product.",
-              },
-              handler: null,
-              order: 9,
-            },
-            merge: {
-              kind: "disposition",
-              disposition: {
-                code: "repoint-or-discard-conflicting-conversion",
-                effect: "move-dedupe",
-                description:
-                  "A merged product's hand-entered unit conversions move onto the survivor; one stating a unit pair the survivor already states is dropped — silently when the ratio agrees, and named in the audit trail when it disagrees.",
-              },
-              handler: {
-                module: "~/server/domains/product/repo/merge",
-                export: "productMergeEdgeHandlers",
-                member: "foldUnitMappings",
-              },
-              order: 9,
-            },
+        order: 9,
+        onDelete: {
+          code: "soft-delete-metadata",
+          effect: "soft-delete",
+          description:
+            "Hand-entered unit conversions are soft-deleted with the product.",
+        },
+        onMerge: {
+          code: "repoint-or-discard-conflicting-conversion",
+          effect: "move-dedupe",
+          description:
+            "A merged product's hand-entered unit conversions move onto the survivor; one stating a unit pair the survivor already states is dropped — silently when the ratio agrees, and named in the audit trail when it disagrees.",
+          handler: {
+            module: "~/server/domains/product/repo/merge",
+            export: "productMergeEdgeHandlers",
+            member: "foldUnitMappings",
           },
         },
       }),
-      defineEdge({
-        key: "product/EntityAttachment.entityId",
+      fkEdge({
+        column: "EntityAttachment.entityId",
         from: "row:EntityAttachment",
         to: "product",
-        cardinality: "one",
-        inverse: {
-          key: "product.incoming.EntityAttachment.entityId",
-          from: "product",
-          to: "row:EntityAttachment",
-          cardinality: "many",
-        },
-        storage: {
-          kind: "foreign-key",
-          column: "EntityAttachment.entityId",
-          constrained: true,
-          partition: {
-            column: "EntityAttachment.entityKind",
-            value: "product",
-          },
-        },
-        ownership: {
-          kind: "identity",
-          column: "EntityAttachment.entityId",
-        },
-        fromEnd: {
-          role: "reference",
-          label: "target",
-          description: "The referenced record.",
-          liveness: {
-            kind: "must-target-live",
-          },
-        },
+        partitioned: true,
         toEnd: {
           role: "media",
           label: "product photos",
           description:
             "A photo or manual attachment for this product; says nothing about ownership.",
-          liveness: {
-            kind: "must-target-live",
-          },
         },
-        policies: {
-          from: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
-          to: {
-            delete: {
-              kind: "disposition",
-              disposition: {
-                code: "soft-delete-association",
-                effect: "soft-delete",
-                description:
-                  "Image associations are soft-deleted with the product, and each file is\n      deleted too unless something else still references it.",
-              },
-              handler: null,
-              order: 10,
-            },
-            merge: {
-              kind: "disposition",
-              disposition: {
-                code: "move-dedupe-shared-image",
-                effect: "move-dedupe",
-                description:
-                  "A merged product's image associations move onto the survivor, skipping any image already attached to it.",
-              },
-              handler: {
-                module: "~/server/domains/product/repo/merge",
-                export: "productMergeEdgeHandlers",
-                member: "moveImages",
-              },
-              order: 10,
-            },
+        order: 10,
+        onDelete: {
+          code: "soft-delete-association",
+          effect: "soft-delete",
+          description:
+            "Image associations are soft-deleted with the product, and each file is\n      deleted too unless something else still references it.",
+        },
+        onMerge: {
+          code: "move-dedupe-shared-image",
+          effect: "move-dedupe",
+          description:
+            "A merged product's image associations move onto the survivor, skipping any image already attached to it.",
+          handler: {
+            module: "~/server/domains/product/repo/merge",
+            export: "productMergeEdgeHandlers",
+            member: "moveImages",
           },
         },
       }),
-      defineEdge({
-        key: "ProductConversionCoverage.productId",
+      fkEdge({
+        column: "ProductConversionCoverage.productId",
         from: "row:ProductConversionCoverage",
         to: "product",
-        cardinality: "one",
-        inverse: {
-          key: "product.incoming.ProductConversionCoverage.productId",
-          from: "product",
-          to: "row:ProductConversionCoverage",
-          cardinality: "many",
-        },
-        storage: {
-          kind: "foreign-key",
-          column: "ProductConversionCoverage.productId",
-          constrained: true,
-        },
         ownership: {
           kind: "column",
           column: "ProductConversionCoverage.productId",
-        },
-        fromEnd: {
-          role: "reference",
-          label: "target",
-          description: "The referenced record.",
-          liveness: {
-            kind: "must-target-live",
-          },
         },
         toEnd: {
           role: "metadata",
           label: "conversion coverage projections",
           description:
             "A rebuildable conversion-graph projection owned by this product.",
-          liveness: {
-            kind: "must-target-live",
-          },
         },
-        policies: {
-          from: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
-          to: {
-            delete: {
-              kind: "disposition",
-              disposition: {
-                code: "hard-delete-conversion-projection",
-                effect: "hard-delete",
-                description:
-                  "The rebuildable conversion coverage projection is deleted with the product.",
-              },
-              handler: null,
-              order: 11,
-            },
-            merge: {
-              kind: "disposition",
-              disposition: {
-                code: "discard-rebuildable-projection",
-                effect: "hard-delete",
-                description:
-                  "Absorbed products' conversion projections are discarded; the survivor is marked stale and rebuilt from the merged graph.",
-              },
-              handler: {
-                module: "~/server/domains/product/repo/merge",
-                export: "productMergeEdgeHandlers",
-                member: "discardConversionCoverage",
-              },
-              order: 11,
-            },
+        order: 11,
+        onDelete: {
+          code: "hard-delete-conversion-projection",
+          effect: "hard-delete",
+          description:
+            "The rebuildable conversion coverage projection is deleted with the product.",
+        },
+        onMerge: {
+          code: "discard-rebuildable-projection",
+          effect: "hard-delete",
+          description:
+            "Absorbed products' conversion projections are discarded; the survivor is marked stale and rebuilt from the merged graph.",
+          handler: {
+            module: "~/server/domains/product/repo/merge",
+            export: "productMergeEdgeHandlers",
+            member: "discardConversionCoverage",
           },
         },
       }),
-      defineEdge({
-        key: "PhotoGroupProposal.productId",
+      fkEdge({
+        column: "PhotoGroupProposal.productId",
         from: "row:PhotoGroupProposal",
         to: "product",
-        cardinality: "one",
-        inverse: {
-          key: "product.incoming.PhotoGroupProposal.productId",
-          from: "product",
-          to: "row:PhotoGroupProposal",
-          cardinality: "many",
-        },
-        storage: {
-          kind: "foreign-key",
-          column: "PhotoGroupProposal.productId",
-          constrained: true,
-        },
-        ownership: {
-          kind: "column",
-          column: "PhotoGroupProposal.runId",
-        },
-        fromEnd: {
-          role: "reference",
-          label: "target",
-          description: "The referenced record.",
-          liveness: {
-            kind: "must-target-live",
-          },
-        },
+        ownership: { kind: "column", column: "PhotoGroupProposal.runId" },
         toEnd: {
           role: "reference",
           label: "photo group proposals",
           description:
             "A reviewed photo group that chose, or committed to, this Product.",
-          liveness: {
-            kind: "must-target-live",
-          },
         },
-        policies: {
-          from: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
-          to: {
-            delete: {
-              kind: "disposition",
-              disposition: {
-                code: "clear-proposal-product",
-                effect: "detach",
-                description:
-                  "Deleting a product clears a photo group proposal's product choice; a proposed group must then pick another Product before approval.",
-              },
-              handler: null,
-              order: 12,
-            },
-            merge: {
-              kind: "disposition",
-              disposition: {
-                code: "repoint-to-survivor",
-                effect: "repoint",
-                description:
-                  "A photo group proposal that chose (or committed to) a merged-away product follows the survivor.",
-              },
-              handler: null,
-              order: 12,
-            },
-          },
+        order: 12,
+        onDelete: {
+          code: "clear-proposal-product",
+          effect: "detach",
+          description:
+            "Deleting a product clears a photo group proposal's product choice; a proposed group must then pick another Product before approval.",
+        },
+        onMerge: {
+          code: "repoint-to-survivor",
+          effect: "repoint",
+          description:
+            "A photo group proposal that chose (or committed to) a merged-away product follows the survivor.",
         },
       }),
-      defineEdge({
-        key: "product/EntityExternalId.entityId",
+      fkEdge({
+        column: "EntityExternalId.entityId",
         from: "row:EntityExternalId",
         to: "product",
-        cardinality: "one",
-        inverse: {
-          key: "product.incoming.EntityExternalId.entityId",
-          from: "product",
-          to: "row:EntityExternalId",
-          cardinality: "many",
-        },
-        storage: {
-          kind: "foreign-key",
-          column: "EntityExternalId.entityId",
-          constrained: true,
-          partition: {
-            column: "EntityExternalId.entityKind",
-            value: "product",
-          },
-        },
-        ownership: {
-          kind: "identity",
-          column: "EntityExternalId.entityId",
-        },
-        fromEnd: {
-          role: "reference",
-          label: "target",
-          description: "The referenced record.",
-          liveness: {
-            kind: "must-target-live",
-          },
-        },
+        partitioned: true,
         toEnd: {
           role: "metadata",
           label: "external ids",
           description:
             "An identifier another system gives this record (an ASIN, a barcode, a settlement reference, a Notion page); says nothing about ownership or spend.",
-          liveness: {
-            kind: "must-target-live",
-          },
         },
-        policies: {
-          from: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
-          to: {
-            delete: {
-              kind: "disposition",
-              disposition: {
-                code: "soft-delete-metadata",
-                effect: "soft-delete",
-                description:
-                  "External ids (e.g. ASINs) are soft-deleted with the product.",
-              },
-              handler: null,
-              order: 13,
-            },
-            merge: {
-              kind: "disposition",
-              disposition: {
-                code: "repoint-product-identifiers",
-                effect: "move-dedupe",
-                description:
-                  "Identifiers move onto the survivor. A conflicting source/kind primary survives as a secondary and is named in the response and audit trail.",
-              },
-              handler: {
-                module: "~/server/domains/product/repo/merge",
-                export: "productMergeEdgeHandlers",
-                member: "moveExternalIds",
-              },
-              order: 13,
-            },
+        order: 13,
+        onDelete: {
+          code: "soft-delete-metadata",
+          effect: "soft-delete",
+          description:
+            "External ids (e.g. ASINs) are soft-deleted with the product.",
+        },
+        onMerge: {
+          code: "repoint-product-identifiers",
+          effect: "move-dedupe",
+          description:
+            "Identifiers move onto the survivor. A conflicting source/kind primary survives as a secondary and is named in the response and audit trail.",
+          handler: {
+            module: "~/server/domains/product/repo/merge",
+            export: "productMergeEdgeHandlers",
+            member: "moveExternalIds",
           },
         },
       }),

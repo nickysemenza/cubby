@@ -1,4 +1,4 @@
-import { defineEdge } from "./edges";
+import { fkEdge } from "./edges";
 import { z } from "zod";
 import { dateTime } from "../codec";
 import { shortcodeSchema } from "../identifier-fields";
@@ -37,34 +37,10 @@ export const { definition, readSchemas } = defineEntityModel(
   {
     key: "sourceOccurrence",
     edges: [
-      defineEdge({
-        key: "SourceTransactionRecord.occurrenceId",
+      fkEdge({
+        column: "SourceTransactionRecord.occurrenceId",
         from: "sourceTransactionRecord",
         to: "sourceOccurrence",
-        cardinality: "one",
-        inverse: {
-          key: "sourceOccurrence.incoming.SourceTransactionRecord.occurrenceId",
-          from: "sourceOccurrence",
-          to: "sourceTransactionRecord",
-          cardinality: "many",
-        },
-        storage: {
-          kind: "foreign-key",
-          column: "SourceTransactionRecord.occurrenceId",
-          constrained: true,
-        },
-        ownership: {
-          kind: "entity",
-          entity: "sourceTransactionRecord",
-        },
-        fromEnd: {
-          role: "reference",
-          label: "target",
-          description: "The referenced record.",
-          liveness: {
-            kind: "must-target-live",
-          },
-        },
         toEnd: {
           role: "history",
           label: "source observations",
@@ -76,57 +52,11 @@ export const { definition, readSchemas } = defineEntityModel(
               "Retiring an identity never rewrites the observations that reserved it.",
           },
         },
-        policies: {
-          from: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
-          to: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
-        },
       }),
-      defineEdge({
-        key: "SourceOccurrence.supersededByOccurrenceId",
+      fkEdge({
+        column: "SourceOccurrence.supersededByOccurrenceId",
         from: "sourceOccurrence",
         to: "sourceOccurrence",
-        cardinality: "one",
-        inverse: {
-          key: "sourceOccurrence.incoming.SourceOccurrence.supersededByOccurrenceId",
-          from: "sourceOccurrence",
-          to: "sourceOccurrence",
-          cardinality: "many",
-        },
-        storage: {
-          kind: "foreign-key",
-          column: "SourceOccurrence.supersededByOccurrenceId",
-          constrained: true,
-        },
-        ownership: {
-          kind: "entity",
-          entity: "sourceOccurrence",
-        },
-        fromEnd: {
-          role: "reference",
-          label: "target",
-          description: "The referenced record.",
-          liveness: {
-            kind: "must-target-live",
-          },
-        },
         toEnd: {
           role: "history",
           label: "reviewed replacements",
@@ -138,56 +68,14 @@ export const { definition, readSchemas } = defineEntityModel(
               "Source lifecycle history never releases or silently reassigns replacement identity.",
           },
         },
-        policies: {
-          from: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
-          to: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
-        },
       }),
-      defineEdge({
-        key: "FinancialEvidenceAlias.occurrenceId",
+      fkEdge({
+        column: "FinancialEvidenceAlias.occurrenceId",
         from: "row:FinancialEvidenceAlias",
         to: "sourceOccurrence",
-        cardinality: "one",
-        inverse: {
-          key: "sourceOccurrence.incoming.FinancialEvidenceAlias.occurrenceId",
-          from: "sourceOccurrence",
-          to: "row:FinancialEvidenceAlias",
-          cardinality: "many",
-        },
-        storage: {
-          kind: "foreign-key",
-          column: "FinancialEvidenceAlias.occurrenceId",
-          constrained: true,
-        },
         ownership: {
           kind: "excluded",
           reason: "Retained financial provenance, never current ownership.",
-        },
-        fromEnd: {
-          role: "reference",
-          label: "target",
-          description: "The referenced record.",
-          liveness: {
-            kind: "must-target-live",
-          },
         },
         toEnd: {
           role: "history",
@@ -197,28 +85,6 @@ export const { definition, readSchemas } = defineEntityModel(
           liveness: {
             kind: "allow-target-deleted",
             reason: "Evidence is retained through occurrence retirement.",
-          },
-        },
-        policies: {
-          from: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
-          to: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
           },
         },
       }),

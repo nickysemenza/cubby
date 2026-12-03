@@ -1,4 +1,4 @@
-import { defineEdge } from "./edges";
+import { fkEdge } from "./edges";
 import { galleryImagesField, galleryWriteFields } from "./image-fields";
 import { aliasList, readOnly, timestampField } from "./field-policy";
 import {
@@ -29,22 +29,10 @@ export const { definition, readSchemas } = defineEntityModel(
   {
     key: "location",
     edges: [
-      defineEdge({
-        key: "PhotoInventoryEvidence.locationId",
+      fkEdge({
+        column: "PhotoInventoryEvidence.locationId",
         from: "row:PhotoInventoryEvidence",
         to: "location",
-        cardinality: "one",
-        inverse: {
-          key: "location.incoming.PhotoInventoryEvidence.locationId",
-          from: "location",
-          to: "row:PhotoInventoryEvidence",
-          cardinality: "many",
-        },
-        storage: {
-          kind: "foreign-key",
-          column: "PhotoInventoryEvidence.locationId",
-          constrained: true,
-        },
         ownership: {
           kind: "excluded",
           reason: "Immutable workflow evidence retains its source references.",
@@ -67,446 +55,128 @@ export const { definition, readSchemas } = defineEntityModel(
             reason: "Photo observations retain the location at capture.",
           },
         },
-        policies: {
-          from: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
-          to: {
-            delete: {
-              kind: "disposition",
-              order: 99,
-              handler: null,
-              disposition: {
-                code: "preserve-photoinventoryevidence",
-                effect: "preserve",
-                description:
-                  "Photo observations retain the location at capture.",
-              },
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
+        order: 99,
+        onDelete: {
+          code: "preserve-photoinventoryevidence",
+          effect: "preserve",
+          description: "Photo observations retain the location at capture.",
         },
       }),
 
-      defineEdge({
-        key: "Location.parentId",
+      fkEdge({
+        column: "Location.parentId",
         from: "location",
         to: "location",
-        cardinality: "one",
-        inverse: {
-          key: "location.incoming.Location.parentId",
-          from: "location",
-          to: "location",
-          cardinality: "many",
-        },
-        storage: {
-          kind: "foreign-key",
-          column: "Location.parentId",
-          constrained: true,
-        },
-        ownership: {
-          kind: "entity",
-          entity: "location",
-        },
-        fromEnd: {
-          role: "reference",
-          label: "target",
-          description: "The referenced record.",
-          liveness: {
-            kind: "must-target-live",
-          },
-        },
         toEnd: {
           role: "hierarchy",
           label: "sub-locations",
           description:
             "A child location nested under this one in the house → room → shelf → bin tree, enforced by the Location parent self-FK.",
-          liveness: {
-            kind: "must-target-live",
-          },
         },
-        policies: {
-          from: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
+        order: 0,
+        onDelete: {
+          code: "promote-live-child",
+          effect: "detach",
+          description:
+            "A deleted location's children are promoted to its nearest surviving ancestor rather than the deletion being blocked.",
+          handler: {
+            module: "~/server/domains/location/repo/crud",
+            export: "promoteSurvivingChildren",
           },
-          to: {
-            delete: {
-              kind: "disposition",
-              disposition: {
-                code: "promote-live-child",
-                effect: "detach",
-                description:
-                  "A deleted location's children are promoted to its nearest surviving ancestor rather than the deletion being blocked.",
-              },
-              handler: {
-                module: "~/server/domains/location/repo/crud",
-                export: "promoteSurvivingChildren",
-              },
-              before: {
-                module: "~/server/domains/location/repo/crud",
-                export: "refuseHomeLocation",
-              },
-              order: 0,
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
+          before: {
+            module: "~/server/domains/location/repo/crud",
+            export: "refuseHomeLocation",
           },
         },
       }),
-      defineEdge({
-        key: "InventoryEntry.locationId",
+      fkEdge({
+        column: "InventoryEntry.locationId",
         from: "inventory",
         to: "location",
-        cardinality: "one",
-        inverse: {
-          key: "location.incoming.InventoryEntry.locationId",
-          from: "location",
-          to: "inventory",
-          cardinality: "many",
-        },
-        storage: {
-          kind: "foreign-key",
-          column: "InventoryEntry.locationId",
-          constrained: true,
-        },
-        ownership: {
-          kind: "entity",
-          entity: "inventory",
-        },
-        fromEnd: {
-          role: "reference",
-          label: "target",
-          description: "The referenced record.",
-          liveness: {
-            kind: "must-target-live",
-          },
-        },
         toEnd: {
           role: "contents",
           label: "inventory entries",
           description: "A product physically held at this location right now.",
-          liveness: {
-            kind: "must-target-live",
-          },
         },
-        policies: {
-          from: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
-          to: {
-            delete: {
-              kind: "disposition",
-              disposition: {
-                code: "block-live-inventory",
-                effect: "block",
-                description:
-                  "A location still holding inventory can't be deleted — move or remove the inventory first.",
-              },
-              handler: null,
-              order: 1,
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
+        order: 1,
+        onDelete: {
+          code: "block-live-inventory",
+          effect: "block",
+          description:
+            "A location still holding inventory can't be deleted — move or remove the inventory first.",
         },
       }),
-      defineEdge({
-        key: "Planting.locationId",
+      fkEdge({
+        column: "Planting.locationId",
         from: "planting",
         to: "location",
-        cardinality: "one",
-        inverse: {
-          key: "location.incoming.Planting.locationId",
-          from: "location",
-          to: "planting",
-          cardinality: "many",
-        },
-        storage: {
-          kind: "foreign-key",
-          column: "Planting.locationId",
-          constrained: true,
-        },
-        ownership: {
-          kind: "entity",
-          entity: "planting",
-        },
-        fromEnd: {
-          role: "reference",
-          label: "target",
-          description: "The referenced record.",
-          liveness: {
-            kind: "must-target-live",
-          },
-        },
         toEnd: {
           role: "contents",
           label: "current plantings",
           description:
             "A growing planting is currently in this garden location; a planned planting names where it will go.",
-          liveness: {
-            kind: "must-target-live",
-          },
         },
-        policies: {
-          from: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
-          to: {
-            delete: {
-              kind: "disposition",
-              disposition: {
-                code: "block-live-planting",
-                effect: "block",
-                description:
-                  "A location named by a current or planned planting cannot be deleted.",
-              },
-              handler: null,
-              order: 2,
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
+        order: 2,
+        onDelete: {
+          code: "block-live-planting",
+          effect: "block",
+          description:
+            "A location named by a current or planned planting cannot be deleted.",
         },
       }),
-      defineEdge({
-        key: "GardenEntry.locationId",
+      fkEdge({
+        column: "GardenEntry.locationId",
         from: "gardenEntry",
         to: "location",
-        cardinality: "one",
-        inverse: {
-          key: "location.incoming.GardenEntry.locationId",
-          from: "location",
-          to: "gardenEntry",
-          cardinality: "many",
-        },
-        storage: {
-          kind: "foreign-key",
-          column: "GardenEntry.locationId",
-          constrained: true,
-        },
-        ownership: {
-          kind: "entity",
-          entity: "gardenEntry",
-        },
-        fromEnd: {
-          role: "reference",
-          label: "target",
-          description: "The referenced record.",
-          liveness: {
-            kind: "must-target-live",
-          },
-        },
         toEnd: {
           role: "history",
           label: "garden entries",
           description:
             "A garden entry retains the location where the observation happened.",
-          liveness: {
-            kind: "must-target-live",
-          },
         },
-        policies: {
-          from: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
-          to: {
-            delete: {
-              kind: "disposition",
-              disposition: {
-                code: "block-garden-history",
-                effect: "block",
-                description:
-                  "A location with dated garden observations cannot be deleted.",
-              },
-              handler: null,
-              order: 3,
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
+        order: 3,
+        onDelete: {
+          code: "block-garden-history",
+          effect: "block",
+          description:
+            "A location with dated garden observations cannot be deleted.",
         },
       }),
-      defineEdge({
-        key: "location/EntityAttachment.entityId",
+      fkEdge({
+        column: "EntityAttachment.entityId",
         from: "row:EntityAttachment",
         to: "location",
-        cardinality: "one",
-        inverse: {
-          key: "location.incoming.EntityAttachment.entityId",
-          from: "location",
-          to: "row:EntityAttachment",
-          cardinality: "many",
-        },
-        storage: {
-          kind: "foreign-key",
-          column: "EntityAttachment.entityId",
-          constrained: true,
-          partition: {
-            column: "EntityAttachment.entityKind",
-            value: "location",
-          },
-        },
-        ownership: {
-          kind: "identity",
-          column: "EntityAttachment.entityId",
-        },
-        fromEnd: {
-          role: "reference",
-          label: "target",
-          description: "The referenced record.",
-          liveness: {
-            kind: "must-target-live",
-          },
-        },
+        partitioned: true,
         toEnd: {
           role: "media",
           label: "location photos",
           description: "A photo attached to this location.",
-          liveness: {
-            kind: "must-target-live",
-          },
         },
-        policies: {
-          from: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
-          to: {
-            delete: {
-              kind: "disposition",
-              disposition: {
-                code: "soft-delete-association",
-                effect: "soft-delete",
-                description:
-                  "Image associations are soft-deleted with the location, and each file is\n      deleted too unless something else still references it.",
-              },
-              handler: null,
-              order: 4,
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
+        order: 4,
+        onDelete: {
+          code: "soft-delete-association",
+          effect: "soft-delete",
+          description:
+            "Image associations are soft-deleted with the location, and each file is\n      deleted too unless something else still references it.",
         },
       }),
-      defineEdge({
-        key: "PhotoGroupProposal.inventoryLocationId",
+      fkEdge({
+        column: "PhotoGroupProposal.inventoryLocationId",
         from: "row:PhotoGroupProposal",
         to: "location",
-        cardinality: "one",
-        inverse: {
-          key: "location.incoming.PhotoGroupProposal.inventoryLocationId",
-          from: "location",
-          to: "row:PhotoGroupProposal",
-          cardinality: "many",
-        },
-        storage: {
-          kind: "foreign-key",
-          column: "PhotoGroupProposal.inventoryLocationId",
-          constrained: true,
-        },
-        ownership: {
-          kind: "column",
-          column: "PhotoGroupProposal.runId",
-        },
-        fromEnd: {
-          role: "reference",
-          label: "target",
-          description: "The referenced record.",
-          liveness: {
-            kind: "must-target-live",
-          },
-        },
+        ownership: { kind: "column", column: "PhotoGroupProposal.runId" },
         toEnd: {
           role: "reference",
           label: "photo group proposals",
           description:
             "A reviewed photo group that will receive its inventory entry here.",
-          liveness: {
-            kind: "must-target-live",
-          },
         },
-        policies: {
-          from: {
-            delete: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
-          to: {
-            delete: {
-              kind: "disposition",
-              disposition: {
-                code: "clear-proposal-location",
-                effect: "detach",
-                description:
-                  "Deleting a location clears a photo group proposal's inventory location; a proposed group must then pick another before approval.",
-              },
-              handler: null,
-              order: 5,
-            },
-            merge: {
-              kind: "unsupported",
-              reason: "This operation is not exposed for this endpoint.",
-            },
-          },
+        order: 5,
+        onDelete: {
+          code: "clear-proposal-location",
+          effect: "detach",
+          description:
+            "Deleting a location clears a photo group proposal's inventory location; a proposed group must then pick another before approval.",
         },
       }),
     ],

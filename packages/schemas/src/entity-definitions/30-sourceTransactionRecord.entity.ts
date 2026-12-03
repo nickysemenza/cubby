@@ -1,4 +1,4 @@
-import { defineEdge } from "./edges";
+import { fkEdge } from "./edges";
 import { sourceIdentityResolution } from "../source-occurrence-fields";
 import { readOnly, timestampField } from "./field-policy";
 import { capitalize } from "@cubby/shared/text-case";
@@ -17,34 +17,10 @@ import {
 export const { definition, readSchemas } = defineEntityModel({
   key: "sourceTransactionRecord",
   edges: [
-    defineEdge({
-      key: "SourceOccurrence.currentObservationId",
+    fkEdge({
+      column: "SourceOccurrence.currentObservationId",
       from: "sourceOccurrence",
       to: "sourceTransactionRecord",
-      cardinality: "one",
-      inverse: {
-        key: "sourceTransactionRecord.incoming.SourceOccurrence.currentObservationId",
-        from: "sourceTransactionRecord",
-        to: "sourceOccurrence",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "SourceOccurrence.currentObservationId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "sourceOccurrence",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "history",
         label: "occurrence frontier",
@@ -56,74 +32,28 @@ export const { definition, readSchemas } = defineEntityModel({
             "A tombstoned frontier reserves source identity without authorizing automatic money.",
         },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
+      order: 0,
+      onDelete: {
+        code: "retain-occurrence-head",
+        effect: "preserve",
+        description:
+          "Occurrence head evidence remains reserved through an observation tombstone.",
+        before: {
+          module:
+            "~/server/domains/transaction-import/repo/source-transaction-record-lifecycle",
+          export: "assertSourceTransactionRecordDeletionAllowed",
         },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "retain-occurrence-head",
-              effect: "preserve",
-              description:
-                "Occurrence head evidence remains reserved through an observation tombstone.",
-            },
-            handler: null,
-            before: {
-              module:
-                "~/server/domains/transaction-import/repo/source-transaction-record-lifecycle",
-              export: "assertSourceTransactionRecordDeletionAllowed",
-            },
-            beforeLock: {
-              module:
-                "~/server/domains/transaction-import/repo/source-transaction-record-lifecycle",
-              export: "lockSourceObservationRemoval",
-            },
-            order: 0,
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
+        beforeLock: {
+          module:
+            "~/server/domains/transaction-import/repo/source-transaction-record-lifecycle",
+          export: "lockSourceObservationRemoval",
         },
       },
     }),
-    defineEdge({
-      key: "SourceOccurrence.replacementObservationId",
+    fkEdge({
+      column: "SourceOccurrence.replacementObservationId",
       from: "sourceOccurrence",
       to: "sourceTransactionRecord",
-      cardinality: "one",
-      inverse: {
-        key: "sourceTransactionRecord.incoming.SourceOccurrence.replacementObservationId",
-        from: "sourceTransactionRecord",
-        to: "sourceOccurrence",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "SourceOccurrence.replacementObservationId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "sourceOccurrence",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "history",
         label: "replacement proof",
@@ -135,63 +65,21 @@ export const { definition, readSchemas } = defineEntityModel({
             "The deletion hook protects live replacement decisions while history remains retained.",
         },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "retain-replacement-proof",
-              effect: "block",
-              description:
-                "A live explicit replacement decision requires its exact observation evidence.",
-            },
-            handler: null,
-            order: 1,
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
+      order: 1,
+      onDelete: {
+        code: "retain-replacement-proof",
+        effect: "block",
+        description:
+          "A live explicit replacement decision requires its exact observation evidence.",
       },
     }),
-    defineEdge({
-      key: "SourceObservationAnnotation.supersededByObservationId",
+    fkEdge({
+      column: "SourceObservationAnnotation.supersededByObservationId",
       from: "row:SourceObservationAnnotation",
       to: "sourceTransactionRecord",
-      cardinality: "one",
-      inverse: {
-        key: "sourceTransactionRecord.incoming.SourceObservationAnnotation.supersededByObservationId",
-        from: "sourceTransactionRecord",
-        to: "row:SourceObservationAnnotation",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "SourceObservationAnnotation.supersededByObservationId",
-        constrained: true,
-      },
       ownership: {
         kind: "column",
         column: "SourceObservationAnnotation.observationId",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "history",
@@ -204,63 +92,21 @@ export const { definition, readSchemas } = defineEntityModel({
             "The live replacement guard owns deletion eligibility; retained decisions remain historical evidence.",
         },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "retain-replacement-history",
-              effect: "block",
-              description:
-                "A live predecessor retains its exact reviewed replacement observation.",
-            },
-            handler: null,
-            order: 3,
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
+      order: 3,
+      onDelete: {
+        code: "retain-replacement-history",
+        effect: "block",
+        description:
+          "A live predecessor retains its exact reviewed replacement observation.",
       },
     }),
-    defineEdge({
-      key: "SourceObservationAnnotation.observationId",
+    fkEdge({
+      column: "SourceObservationAnnotation.observationId",
       from: "row:SourceObservationAnnotation",
       to: "sourceTransactionRecord",
-      cardinality: "one",
-      inverse: {
-        key: "sourceTransactionRecord.incoming.SourceObservationAnnotation.observationId",
-        from: "sourceTransactionRecord",
-        to: "row:SourceObservationAnnotation",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "SourceObservationAnnotation.observationId",
-        constrained: true,
-      },
       ownership: {
         kind: "column",
         column: "SourceObservationAnnotation.observationId",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "history",
@@ -272,63 +118,21 @@ export const { definition, readSchemas } = defineEntityModel({
           reason: "Annotations preserve source history through its tombstone.",
         },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "retain-observation-judgments",
-              effect: "preserve",
-              description:
-                "Observation annotations and unresolved decisions remain retained.",
-            },
-            handler: null,
-            order: 2,
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
+      order: 2,
+      onDelete: {
+        code: "retain-observation-judgments",
+        effect: "preserve",
+        description:
+          "Observation annotations and unresolved decisions remain retained.",
       },
     }),
-    defineEdge({
-      key: "FinancialEvidenceAlias.observationId",
+    fkEdge({
+      column: "FinancialEvidenceAlias.observationId",
       from: "row:FinancialEvidenceAlias",
       to: "sourceTransactionRecord",
-      cardinality: "one",
-      inverse: {
-        key: "sourceTransactionRecord.incoming.FinancialEvidenceAlias.observationId",
-        from: "sourceTransactionRecord",
-        to: "row:FinancialEvidenceAlias",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "FinancialEvidenceAlias.observationId",
-        constrained: true,
-      },
       ownership: {
         kind: "excluded",
         reason: "Retained financial provenance, never current ownership.",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "history",
@@ -341,64 +145,19 @@ export const { definition, readSchemas } = defineEntityModel({
             "Alias evidence is retained, never a live accepted-owner lookup.",
         },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "retain-source-aliases",
-              effect: "preserve",
-              description:
-                "Original aliases remain explainable through observation tombstones.",
-            },
-            handler: null,
-            order: 4,
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
+      order: 4,
+      onDelete: {
+        code: "retain-source-aliases",
+        effect: "preserve",
+        description:
+          "Original aliases remain explainable through observation tombstones.",
       },
     }),
-    defineEdge({
-      key: "TransactionImportRecord.statementRowId",
+    fkEdge({
+      column: "TransactionImportRecord.statementRowId",
       from: "row:TransactionImportRecord",
       to: "sourceTransactionRecord",
-      cardinality: "one",
-      inverse: {
-        key: "sourceTransactionRecord.incoming.TransactionImportRecord.statementRowId",
-        from: "sourceTransactionRecord",
-        to: "row:TransactionImportRecord",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "TransactionImportRecord.statementRowId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "column",
-        column: "TransactionImportRecord.importId",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
+      ownership: { kind: "column", column: "TransactionImportRecord.importId" },
       toEnd: {
         role: "history",
         label: "import memberships",
@@ -410,34 +169,11 @@ export const { definition, readSchemas } = defineEntityModel({
             "Intake history retains the original record identity through deletion.",
         },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "retain-import-membership",
-              effect: "preserve",
-              description:
-                "Imports retain original and subsequent memberships.",
-            },
-            handler: null,
-            order: 5,
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
+      order: 5,
+      onDelete: {
+        code: "retain-import-membership",
+        effect: "preserve",
+        description: "Imports retain original and subsequent memberships.",
       },
     }),
   ],

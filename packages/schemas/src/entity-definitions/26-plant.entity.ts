@@ -1,4 +1,4 @@
-import { defineEdge } from "./edges";
+import { fkEdge, unsupported } from "./edges";
 import { idField, readOnly, timestampField } from "./field-policy";
 import {
   attachedImageInputs,
@@ -59,156 +59,67 @@ const derivedText = <const K extends string>(
 export const { definition, readSchemas } = defineEntityModel({
   key: "plant",
   edges: [
-    defineEdge({
-      key: "Planting.plantId",
+    fkEdge({
+      column: "Planting.plantId",
       from: "planting",
       to: "plant",
-      cardinality: "one",
-      inverse: {
-        key: "plant.plantings",
-        from: "plant",
-        to: "planting",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "Planting.plantId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "planting",
-      },
+      inverse: "plant.plantings",
       fromEnd: {
         role: "reference",
         label: "plants",
         description: "The plant named by this record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
-        description: "A garden planting retains the plant it grew.",
-        label: "plantings",
-        liveness: {
-          kind: "must-target-live",
-        },
         role: "history",
+        label: "plantings",
+        description: "A garden planting retains the plant it grew.",
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason:
-              "This is an outgoing column; the source operation owns its row.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason:
-              "This is an outgoing column; the source operation owns its row.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-live-planting",
-              effect: "block",
-              description:
-                "A plant grown by a live planting cannot be deleted.",
-            },
-            handler: null,
-            order: 0,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "repoint-to-survivor",
-              effect: "repoint",
-              description:
-                "Plantings of a merged plant move to the surviving plant.",
-            },
-            handler: null,
-            order: 0,
-          },
-        },
+      order: 0,
+      onDelete: {
+        code: "block-live-planting",
+        effect: "block",
+        description: "A plant grown by a live planting cannot be deleted.",
       },
+      onMerge: {
+        code: "repoint-to-survivor",
+        effect: "repoint",
+        description: "Plantings of a merged plant move to the surviving plant.",
+      },
+      fromPolicies: unsupported(
+        "This is an outgoing column; the source operation owns its row.",
+      ),
     }),
-    defineEdge({
-      key: "Product.growsPlantId",
+    fkEdge({
+      column: "Product.growsPlantId",
       from: "product",
       to: "plant",
-      cardinality: "one",
-      inverse: {
-        key: "plant.products",
-        from: "plant",
-        to: "product",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "Product.growsPlantId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "product",
-      },
+      inverse: "plant.products",
       fromEnd: {
         role: "reference",
         label: "plants",
         description: "The plant named by this record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
+        role: "reference",
+        label: "seeds and plants",
         description:
           "A seed packet, seedling, or plant product names the plant it grows without becoming edible inventory.",
-        label: "seeds and plants",
-        liveness: {
-          kind: "must-target-live",
-        },
-        role: "reference",
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason:
-              "This is an outgoing column; the source operation owns its row.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason:
-              "This is an outgoing column; the source operation owns its row.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-live-garden-source-product",
-              effect: "block",
-              description:
-                "A plant named by a live seed or plant product cannot be deleted.",
-            },
-            handler: null,
-            order: 1,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "repoint-to-survivor",
-              effect: "repoint",
-              description:
-                "Seed and plant products move to the surviving plant.",
-            },
-            handler: null,
-            order: 1,
-          },
-        },
+      order: 1,
+      onDelete: {
+        code: "block-live-garden-source-product",
+        effect: "block",
+        description:
+          "A plant named by a live seed or plant product cannot be deleted.",
       },
+      onMerge: {
+        code: "repoint-to-survivor",
+        effect: "repoint",
+        description: "Seed and plant products move to the surviving plant.",
+      },
+      fromPolicies: unsupported(
+        "This is an outgoing column; the source operation owns its row.",
+      ),
     }),
   ],
   names: { singular: "Plant", plural: "Plants" },

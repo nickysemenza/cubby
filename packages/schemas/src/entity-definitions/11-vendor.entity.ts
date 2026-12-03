@@ -1,4 +1,4 @@
-import { defineEdge } from "./edges";
+import { fkEdge } from "./edges";
 import { historicalDateRangePresets } from "../date-range";
 import { aliasList, idField, readOnly, timestampField } from "./field-policy";
 import { imageDescriptionInputs } from "./image-description-inputs";
@@ -27,553 +27,181 @@ import {
 export const { definition, readSchemas } = defineEntityModel({
   key: "vendor",
   edges: [
-    defineEdge({
-      key: "Product.brandId",
+    fkEdge({
+      column: "Product.brandId",
       from: "product",
       to: "vendor",
-      cardinality: "one",
-      inverse: {
-        key: "vendor.incoming.Product.brandId",
-        from: "vendor",
-        to: "product",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "Product.brandId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "product",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "reference",
         label: "branded products",
         description:
           "The marketed brand identity, independently of purchased-from sellers and commodity status.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-branded-products",
-              effect: "block",
-              description:
-                "Products retain their Brand until explicitly reassigned.",
-            },
-            handler: null,
-            order: 2,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "repoint-product-brands",
-              effect: "repoint",
-              description: "Products name the surviving Brand identity.",
-            },
-            handler: null,
-            order: 2,
-          },
-        },
+      order: 2,
+      onDelete: {
+        code: "block-branded-products",
+        effect: "block",
+        description: "Products retain their Brand until explicitly reassigned.",
+      },
+      onMerge: {
+        code: "repoint-product-brands",
+        effect: "repoint",
+        description: "Products name the surviving Brand identity.",
       },
     }),
-    defineEdge({
-      key: "Purchase.vendorId",
+    fkEdge({
+      column: "Purchase.vendorId",
       from: "purchase",
       to: "vendor",
-      cardinality: "one",
-      inverse: {
-        key: "vendor.incoming.Purchase.vendorId",
-        from: "vendor",
-        to: "purchase",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "Purchase.vendorId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "purchase",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "transaction",
         label: "purchases",
         description:
           "A vendor order/receipt event recorded against this vendor (identified by orderId when one is issued), not the spend ledger or a card charge — the Vendor ──< Purchase ──< Expense chain.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-live-purchase",
-              effect: "block",
-              description:
-                "A vendor with purchases still pointing at it can't be deleted — those purchases are load-bearing history.",
-            },
-            handler: null,
-            order: 8,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "repoint-or-fold-by-order",
-              effect: "move-dedupe",
-              description:
-                "A merged vendor's purchases re-point onto the surviving vendor; purchases that collide on the same order id are folded into one instead.",
-            },
-            handler: {
-              module: "~/server/domains/vendor/repo/vendor",
-              export: "vendorMergeEdgeHandlers",
-              member: "foldPurchases",
-            },
-            order: 8,
-          },
+      order: 8,
+      onDelete: {
+        code: "block-live-purchase",
+        effect: "block",
+        description:
+          "A vendor with purchases still pointing at it can't be deleted — those purchases are load-bearing history.",
+      },
+      onMerge: {
+        code: "repoint-or-fold-by-order",
+        effect: "move-dedupe",
+        description:
+          "A merged vendor's purchases re-point onto the surviving vendor; purchases that collide on the same order id are folded into one instead.",
+        handler: {
+          module: "~/server/domains/vendor/repo/vendor",
+          export: "vendorMergeEdgeHandlers",
+          member: "foldPurchases",
         },
       },
     }),
-    defineEdge({
-      key: "FinancialAccount.providerVendorId",
+    fkEdge({
+      column: "FinancialAccount.providerVendorId",
       from: "financialAccount",
       to: "vendor",
-      cardinality: "one",
-      inverse: {
-        key: "vendor.incoming.FinancialAccount.providerVendorId",
-        from: "vendor",
-        to: "financialAccount",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "FinancialAccount.providerVendorId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "financialAccount",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "reference",
         label: "stored-value accounts",
         description:
           "A gift card or store-credit balance this vendor owes a member or the household.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-financial-accounts",
-              effect: "block",
-              description:
-                "A financial account retains its provider organization.",
-            },
-            handler: null,
-            order: 4,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "block-financial-accounts",
-              effect: "block",
-              description:
-                "Financial accounts must be reassigned explicitly before merging their provider vendors.",
-            },
-            handler: null,
-            order: 4,
-          },
-        },
+      order: 4,
+      onDelete: {
+        code: "block-financial-accounts",
+        effect: "block",
+        description: "A financial account retains its provider organization.",
+      },
+      onMerge: {
+        code: "block-financial-accounts",
+        effect: "block",
+        description:
+          "Financial accounts must be reassigned explicitly before merging their provider vendors.",
       },
     }),
-    defineEdge({
-      key: "VendorAccount.vendorId",
+    fkEdge({
+      column: "VendorAccount.vendorId",
       from: "vendorAccount",
       to: "vendor",
-      cardinality: "one",
-      inverse: {
-        key: "vendor.incoming.VendorAccount.vendorId",
-        from: "vendor",
-        to: "vendorAccount",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "VendorAccount.vendorId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "vendorAccount",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "reference",
         label: "vendor accounts",
         description: "A member-owned login for this vendor.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-vendor-accounts",
-              effect: "block",
-              description: "Vendor accounts retain their configured vendor.",
-            },
-            handler: null,
-            order: 6,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "fold-member-accounts",
-              effect: "move-dedupe",
-              description:
-                "A merged vendor's member account moves to the survivor; when the survivor already has one for that member, its purchases, runs and source claims re-point there, the later sync cursor is kept, and the duplicate account is retired.",
-            },
-            handler: {
-              module: "~/server/domains/vendor/repo/vendor",
-              export: "vendorMergeEdgeHandlers",
-              member: "foldAccounts",
-            },
-            order: 6,
-          },
+      order: 6,
+      onDelete: {
+        code: "block-vendor-accounts",
+        effect: "block",
+        description: "Vendor accounts retain their configured vendor.",
+      },
+      onMerge: {
+        code: "fold-member-accounts",
+        effect: "move-dedupe",
+        description:
+          "A merged vendor's member account moves to the survivor; when the survivor already has one for that member, its purchases, runs and source claims re-point there, the later sync cursor is kept, and the duplicate account is retired.",
+        handler: {
+          module: "~/server/domains/vendor/repo/vendor",
+          export: "vendorMergeEdgeHandlers",
+          member: "foldAccounts",
         },
       },
     }),
-    defineEdge({
-      key: "Run.vendorId",
+    fkEdge({
+      column: "Run.vendorId",
       from: "run",
       to: "vendor",
-      cardinality: "one",
-      inverse: {
-        key: "vendor.incoming.Run.vendorId",
-        from: "vendor",
-        to: "run",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "Run.vendorId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "run",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "history",
         label: "import runs",
         description:
           "A durable import run tied directly to its vendor when no vendor account supplies that scope.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-runs",
-              effect: "block",
-              description: "Import history retains the vendor it processed.",
-            },
-            handler: null,
-            order: 5,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "repoint-runs",
-              effect: "repoint",
-              description:
-                "A merged vendor's import runs name the surviving vendor.",
-            },
-            handler: null,
-            order: 5,
-          },
-        },
+      order: 5,
+      onDelete: {
+        code: "block-runs",
+        effect: "block",
+        description: "Import history retains the vendor it processed.",
+      },
+      onMerge: {
+        code: "repoint-runs",
+        effect: "repoint",
+        description: "A merged vendor's import runs name the surviving vendor.",
       },
     }),
-    defineEdge({
-      key: "Shipment.carrierId",
+    fkEdge({
+      column: "Shipment.carrierId",
       from: "shipment",
       to: "vendor",
-      cardinality: "one",
-      inverse: {
-        key: "vendor.incoming.Shipment.carrierId",
-        from: "vendor",
-        to: "shipment",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "Shipment.carrierId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "shipment",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "reference",
         label: "carried shipments",
         description: "The carrier's existing Vendor identity.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-carried-shipments",
-              effect: "block",
-              description:
-                "Shipments retain their carrier identity until explicitly reassigned.",
-            },
-            handler: null,
-            order: 0,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "repoint-shipment-carrier",
-              effect: "repoint",
-              description: "Shipments name the surviving carrier Vendor.",
-            },
-            handler: null,
-            order: 0,
-          },
-        },
+      order: 0,
+      onDelete: {
+        code: "block-carried-shipments",
+        effect: "block",
+        description:
+          "Shipments retain their carrier identity until explicitly reassigned.",
+      },
+      onMerge: {
+        code: "repoint-shipment-carrier",
+        effect: "repoint",
+        description: "Shipments name the surviving carrier Vendor.",
       },
     }),
-    defineEdge({
-      key: "PhotoGroupProposal.productCreateBrandId",
+    fkEdge({
+      column: "PhotoGroupProposal.productCreateBrandId",
       from: "row:PhotoGroupProposal",
       to: "vendor",
-      cardinality: "one",
-      inverse: {
-        key: "vendor.incoming.PhotoGroupProposal.productCreateBrandId",
-        from: "vendor",
-        to: "row:PhotoGroupProposal",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "PhotoGroupProposal.productCreateBrandId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "column",
-        column: "PhotoGroupProposal.runId",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
+      ownership: { kind: "column", column: "PhotoGroupProposal.runId" },
       toEnd: {
         role: "metadata",
         label: "photo Brand proposals",
         description:
           "The Brand selected for a proposed Product creation or Brand update.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-photo-brand-proposals",
-              effect: "block",
-              description:
-                "Pending photo proposals retain their selected Brand.",
-            },
-            handler: null,
-            order: 1,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "repoint-photo-brand-proposals",
-              effect: "repoint",
-              description:
-                "Pending photo proposals follow the surviving Brand.",
-            },
-            handler: null,
-            order: 1,
-          },
-        },
+      order: 1,
+      onDelete: {
+        code: "block-photo-brand-proposals",
+        effect: "block",
+        description: "Pending photo proposals retain their selected Brand.",
+      },
+      onMerge: {
+        code: "repoint-photo-brand-proposals",
+        effect: "repoint",
+        description: "Pending photo proposals follow the surviving Brand.",
       },
     }),
-    defineEdge({
-      key: "SourceOrderObservation.vendorId",
+    fkEdge({
+      column: "SourceOrderObservation.vendorId",
       from: "row:SourceOrderObservation",
       to: "vendor",
-      cardinality: "one",
-      inverse: {
-        key: "vendor.incoming.SourceOrderObservation.vendorId",
-        from: "vendor",
-        to: "row:SourceOrderObservation",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "SourceOrderObservation.vendorId",
-        constrained: true,
-      },
       ownership: {
         kind: "excluded",
         reason: "Immutable source extraction history.",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "history",
@@ -586,238 +214,99 @@ export const { definition, readSchemas } = defineEntityModel({
             "Immutable observation history retains its original subject UUID through deletion and merge.",
         },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "preserve-source-observation",
-              effect: "preserve",
-              description:
-                "Immutable extraction history retains its original subject UUID and tombstone without being repointed.",
-            },
-            handler: null,
-            order: 3,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "preserve-source-observation",
-              effect: "preserve",
-              description:
-                "Immutable extraction history retains its original subject UUID and tombstone without being repointed.",
-            },
-            handler: null,
-            order: 3,
-          },
-        },
+      order: 3,
+      onDelete: {
+        code: "preserve-source-observation",
+        effect: "preserve",
+        description:
+          "Immutable extraction history retains its original subject UUID and tombstone without being repointed.",
+      },
+      onMerge: {
+        code: "preserve-source-observation",
+        effect: "preserve",
+        description:
+          "Immutable extraction history retains its original subject UUID and tombstone without being repointed.",
       },
     }),
-    defineEdge({
-      key: "vendor/EntityAttachment.entityId",
+    fkEdge({
+      column: "EntityAttachment.entityId",
       from: "row:EntityAttachment",
       to: "vendor",
-      cardinality: "one",
-      inverse: {
-        key: "vendor.incoming.EntityAttachment.entityId",
-        from: "vendor",
-        to: "row:EntityAttachment",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "EntityAttachment.entityId",
-        constrained: true,
-        partition: {
-          column: "EntityAttachment.entityKind",
-          value: "vendor",
-        },
-      },
-      ownership: {
-        kind: "identity",
-        column: "EntityAttachment.entityId",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
+      partitioned: true,
       toEnd: {
         role: "media",
         label: "vendor logos",
         description:
           "An optional brand mark for this vendor; absence falls back to the vendor monogram.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "cascade-delete-attachment",
-              effect: "soft-delete",
-              description:
-                "The logo association is soft-deleted with the vendor; the image is reaped when nothing else uses it.",
-            },
-            handler: null,
-            order: 9,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "carry-logo",
-              effect: "repoint",
-              description:
-                "The survivor keeps every distinct Vendor image. A retired Vendor’s logo fills an empty logo slot or becomes an attachment.",
-            },
-            handler: {
-              module: "~/server/domains/vendor/repo/vendor",
-              export: "vendorMergeEdgeHandlers",
-              member: "carryLogo",
-            },
-            order: 9,
-          },
+      order: 9,
+      onDelete: {
+        code: "cascade-delete-attachment",
+        effect: "soft-delete",
+        description:
+          "The logo association is soft-deleted with the vendor; the image is reaped when nothing else uses it.",
+      },
+      onMerge: {
+        code: "carry-logo",
+        effect: "repoint",
+        description:
+          "The survivor keeps every distinct Vendor image. A retired Vendor’s logo fills an empty logo slot or becomes an attachment.",
+        handler: {
+          module: "~/server/domains/vendor/repo/vendor",
+          export: "vendorMergeEdgeHandlers",
+          member: "carryLogo",
         },
       },
     }),
-    defineEdge({
-      key: "ExternalSource.vendorId",
+    fkEdge({
+      column: "ExternalSource.vendorId",
       from: "row:ExternalSource",
       to: "vendor",
-      cardinality: "one",
-      inverse: {
-        key: "vendor.incoming.ExternalSource.vendorId",
-        from: "vendor",
-        to: "row:ExternalSource",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "ExternalSource.vendorId",
-        constrained: true,
-      },
       ownership: {
         kind: "excluded",
         reason: "Registry metadata naming the vendor a source slug is.",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "metadata",
         label: "identifier sources",
         description:
           "A registered identifier source (a catalog, an export) that is this vendor; it names the vendor, it does not depend on it.",
-        liveness: {
-          kind: "must-target-live",
+      },
+      order: 11,
+      onDelete: {
+        code: "clear-source-vendor",
+        effect: "detach",
+        description:
+          "Identifier sources that named this vendor stay registered and simply stop naming it; an unowned source issues no Product identifiers.",
+        handler: {
+          module: "~/server/domains/product/repo/product-identifier-source",
+          export: "detachVendorIdentifierSources",
+        },
+        before: {
+          module: "~/server/domains/shipment/repo/carrier-references",
+          export: "assertShipmentCarrierDeletionAllowed",
         },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "clear-source-vendor",
-              effect: "detach",
-              description:
-                "Identifier sources that named this vendor stay registered and simply stop naming it; an unowned source issues no Product identifiers.",
-            },
-            handler: {
-              module: "~/server/domains/product/repo/product-identifier-source",
-              export: "detachVendorIdentifierSources",
-            },
-            before: {
-              module: "~/server/domains/shipment/repo/carrier-references",
-              export: "assertShipmentCarrierDeletionAllowed",
-            },
-            order: 11,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "repoint-source-vendor",
-              effect: "repoint",
-              description:
-                "Identifier sources that named a merged vendor name the survivor; merging two Vendors that each issue Product identifiers is refused until one issuer is reconciled.",
-            },
-            handler: {
-              module: "~/server/domains/vendor/repo/vendor",
-              export: "vendorMergeEdgeHandlers",
-              member: "moveIdentifierSources",
-            },
-            order: 11,
-          },
+      onMerge: {
+        code: "repoint-source-vendor",
+        effect: "repoint",
+        description:
+          "Identifier sources that named a merged vendor name the survivor; merging two Vendors that each issue Product identifiers is refused until one issuer is reconciled.",
+        handler: {
+          module: "~/server/domains/vendor/repo/vendor",
+          export: "vendorMergeEdgeHandlers",
+          member: "moveIdentifierSources",
         },
       },
     }),
-    defineEdge({
-      key: "ImportPreparedOrder.vendorId",
+    fkEdge({
+      column: "ImportPreparedOrder.vendorId",
       from: "row:ImportPreparedOrder",
       to: "vendor",
-      cardinality: "one",
-      inverse: {
-        key: "vendor.incoming.ImportPreparedOrder.vendorId",
-        from: "vendor",
-        to: "row:ImportPreparedOrder",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "ImportPreparedOrder.vendorId",
-        constrained: true,
-      },
       ownership: {
         kind: "excluded",
         reason:
           "Workflow evidence about entities, not a relationship between them.",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "history",
@@ -830,115 +319,45 @@ export const { definition, readSchemas } = defineEntityModel({
             "Preparation is an immutable capture; commit refuses a deleted or merged Vendor and the order must be prepared again.",
         },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "preserve-prepared-vendor",
-              effect: "preserve",
-              description:
-                "An import preparation keeps the Vendor it named; its commit refuses a deleted Vendor.",
-            },
-            handler: null,
-            order: 10,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "preserve-prepared-vendor",
-              effect: "preserve",
-              description:
-                "An import preparation keeps the Vendor it named; its commit refuses a merged-away Vendor, which is prepared again.",
-            },
-            handler: null,
-            order: 10,
-          },
-        },
+      order: 10,
+      onDelete: {
+        code: "preserve-prepared-vendor",
+        effect: "preserve",
+        description:
+          "An import preparation keeps the Vendor it named; its commit refuses a deleted Vendor.",
+      },
+      onMerge: {
+        code: "preserve-prepared-vendor",
+        effect: "preserve",
+        description:
+          "An import preparation keeps the Vendor it named; its commit refuses a merged-away Vendor, which is prepared again.",
       },
     }),
-    defineEdge({
-      key: "OrderMail.vendorId",
+    fkEdge({
+      column: "OrderMail.vendorId",
       from: "row:OrderMail",
       to: "vendor",
-      cardinality: "one",
-      inverse: {
-        key: "vendor.incoming.OrderMail.vendorId",
-        from: "vendor",
-        to: "row:OrderMail",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "OrderMail.vendorId",
-        constrained: true,
-      },
       ownership: {
         kind: "excluded",
         reason:
           "Workflow evidence about entities, not a relationship between them.",
       },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "history",
         label: "order mail",
         description: "Normalized mailbox evidence classified to this vendor.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-order-mail",
-              effect: "block",
-              description:
-                "Normalized order mail retains its classified vendor.",
-            },
-            handler: null,
-            order: 7,
-          },
-          merge: {
-            kind: "disposition",
-            disposition: {
-              code: "repoint-order-mail",
-              effect: "repoint",
-              description:
-                "A merged vendor's classified order mail names the survivor.",
-            },
-            handler: null,
-            order: 7,
-          },
-        },
+      order: 7,
+      onDelete: {
+        code: "block-order-mail",
+        effect: "block",
+        description: "Normalized order mail retains its classified vendor.",
+      },
+      onMerge: {
+        code: "repoint-order-mail",
+        effect: "repoint",
+        description:
+          "A merged vendor's classified order mail names the survivor.",
       },
     }),
   ],

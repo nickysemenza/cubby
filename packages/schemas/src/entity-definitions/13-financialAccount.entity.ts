@@ -1,4 +1,4 @@
-import { defineEdge } from "./edges";
+import { fkEdge } from "./edges";
 import { idField, readOnly, timestampField } from "./field-policy";
 import {
   attachedImageInputs,
@@ -26,168 +26,50 @@ import { z } from "zod";
 export const { definition, readSchemas } = defineEntityModel({
   key: "financialAccount",
   edges: [
-    defineEdge({
-      key: "FinancialTransaction.accountId",
+    fkEdge({
+      column: "FinancialTransaction.accountId",
       from: "financialTransaction",
       to: "financialAccount",
-      cardinality: "one",
-      inverse: {
-        key: "financialAccount.incoming.FinancialTransaction.accountId",
-        from: "financialAccount",
-        to: "financialTransaction",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "FinancialTransaction.accountId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "financialTransaction",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
       toEnd: {
         role: "transaction",
         label: "financial transactions",
         description:
           "A settlement-side event recorded by this financial account.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-live-financial-transactions",
-              effect: "block",
-              description:
-                "An account cannot be deleted while live financial transactions still retain settlement evidence against it.",
-            },
-            handler: null,
-            order: 1,
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
+      order: 1,
+      onDelete: {
+        code: "block-live-financial-transactions",
+        effect: "block",
+        description:
+          "An account cannot be deleted while live financial transactions still retain settlement evidence against it.",
       },
     }),
-    defineEdge({
-      key: "SourceOccurrence.accountId",
+    fkEdge({
+      column: "SourceOccurrence.accountId",
       from: "sourceOccurrence",
       to: "financialAccount",
-      cardinality: "one",
-      inverse: {
-        key: "financialAccount.incoming.SourceOccurrence.accountId",
-        from: "financialAccount",
-        to: "sourceOccurrence",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "SourceOccurrence.accountId",
-        constrained: true,
-        ordinary: true,
-      },
-      ownership: {
-        kind: "entity",
-        entity: "sourceOccurrence",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
-      },
+      ordinary: true,
       toEnd: {
         role: "reference",
         label: "Source occurrences",
         description:
           "Source occurrence accountId references Financial Account.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "block-live-source-transaction-records",
-              effect: "block",
-              description:
-                "An account cannot be deleted while live statement rows are assigned to it. The column is nullable, so detaching would succeed silently — and it would discard the triage judgment that put the row on this account while leaving the row looking untriaged.",
-            },
-            handler: null,
-            order: 3,
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
+      order: 3,
+      onDelete: {
+        code: "block-live-source-transaction-records",
+        effect: "block",
+        description:
+          "An account cannot be deleted while live statement rows are assigned to it. The column is nullable, so detaching would succeed silently — and it would discard the triage judgment that put the row on this account while leaving the row looking untriaged.",
       },
     }),
-    defineEdge({
-      key: "EmailFinancialAssociation.reviewedAccountId",
+    fkEdge({
+      column: "EmailFinancialAssociation.reviewedAccountId",
       from: "row:EmailFinancialAssociation",
       to: "financialAccount",
-      cardinality: "one",
-      inverse: {
-        key: "financialAccount.incoming.EmailFinancialAssociation.reviewedAccountId",
-        from: "financialAccount",
-        to: "row:EmailFinancialAssociation",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "EmailFinancialAssociation.reviewedAccountId",
-        constrained: true,
-      },
       ownership: {
         kind: "column",
         column: "EmailFinancialAssociation.emailId",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "history",
@@ -200,63 +82,21 @@ export const { definition, readSchemas } = defineEntityModel({
             "A reviewed Email-to-transaction association is append-only history that keeps its original UUIDs through every tombstone.",
         },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "preserve-reviewed-email-association",
-              effect: "preserve",
-              description:
-                "A reviewed Email association keeps naming the deleted account's tombstone; the review is history and is never rewritten.",
-            },
-            handler: null,
-            order: 0,
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
+      order: 0,
+      onDelete: {
+        code: "preserve-reviewed-email-association",
+        effect: "preserve",
+        description:
+          "A reviewed Email association keeps naming the deleted account's tombstone; the review is history and is never rewritten.",
       },
     }),
-    defineEdge({
-      key: "SourceObservationAnnotation.accountId",
+    fkEdge({
+      column: "SourceObservationAnnotation.accountId",
       from: "row:SourceObservationAnnotation",
       to: "financialAccount",
-      cardinality: "one",
-      inverse: {
-        key: "financialAccount.incoming.SourceObservationAnnotation.accountId",
-        from: "financialAccount",
-        to: "row:SourceObservationAnnotation",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "SourceObservationAnnotation.accountId",
-        constrained: true,
-      },
       ownership: {
         kind: "column",
         column: "SourceObservationAnnotation.observationId",
-      },
-      fromEnd: {
-        role: "reference",
-        label: "target",
-        description: "The referenced record.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
         role: "history",
@@ -269,34 +109,12 @@ export const { definition, readSchemas } = defineEntityModel({
             "Promoted observations retain their original account history after current occurrence judgments change.",
         },
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "preserve-source-account-history",
-              effect: "preserve",
-              description:
-                "Original observation judgments retain their account tombstone; current assignments are guarded by the occurrence edge.",
-            },
-            handler: null,
-            order: 4,
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "This operation is not exposed for this endpoint.",
-          },
-        },
+      order: 4,
+      onDelete: {
+        code: "preserve-source-account-history",
+        effect: "preserve",
+        description:
+          "Original observation judgments retain their account tombstone; current assignments are guarded by the occurrence edge.",
       },
     }),
   ],

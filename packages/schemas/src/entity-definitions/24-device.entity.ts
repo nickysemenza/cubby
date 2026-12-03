@@ -1,4 +1,4 @@
-import { defineEdge } from "./edges";
+import { fkEdge, unsupported } from "./edges";
 import { attachedImageInputs } from "./image-description-inputs";
 import { idField, readOnly, timestampField } from "./field-policy";
 import { z } from "zod";
@@ -15,165 +15,78 @@ import { defineEntity, defineEntityModel } from "./definition.js";
 export const { definition, readSchemas } = defineEntityModel({
   key: "device",
   edges: [
-    defineEdge({
-      key: "AuditLog.deviceId",
+    fkEdge({
+      column: "AuditLog.deviceId",
       from: "row:AuditLog",
       to: "device",
-      cardinality: "one",
-      inverse: {
-        key: "device.AuditLog",
-        from: "device",
-        to: "row:AuditLog",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "AuditLog.deviceId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "excluded",
-        reason: "History attribution.",
-      },
+      inverse: "device.AuditLog",
+      ownership: { kind: "excluded", reason: "History attribution." },
       fromEnd: {
         role: "metadata",
         label: "device references",
         description: "A row naming the install associated with its event.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
+        role: "history",
+        label: "audit entries",
         description:
           "An audit entry written from this install; the column is cleared when the device goes.",
-        label: "audit entries",
         liveness: {
           kind: "allow-target-deleted",
           reason:
             "Audit attribution can name a retired install; explicit device removal clears this pointer.",
         },
-        role: "history",
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason:
-              "Child rows have no independently exposed lifecycle operation.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason:
-              "Child rows have no independently exposed lifecycle operation.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "clearFk",
-              effect: "detach",
-              description:
-                "Audit entries outlive the install; they keep their other attribution.",
-            },
-            handler: null,
-            order: 0,
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "Devices cannot be merged.",
-          },
-        },
+      order: 0,
+      onDelete: {
+        code: "clearFk",
+        effect: "detach",
+        description:
+          "Audit entries outlive the install; they keep their other attribution.",
       },
+      onMerge: unsupported("Devices cannot be merged."),
+      fromPolicies: unsupported(
+        "Child rows have no independently exposed lifecycle operation.",
+      ),
     }),
-    defineEdge({
-      key: "ImageSighting.deviceId",
+    fkEdge({
+      column: "ImageSighting.deviceId",
       from: "row:ImageSighting",
       to: "device",
-      cardinality: "one",
-      inverse: {
-        key: "device.ImageSighting",
-        from: "device",
-        to: "row:ImageSighting",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "ImageSighting.deviceId",
-        constrained: true,
-      },
-      ownership: {
-        kind: "column",
-        column: "ImageSighting.imageId",
-      },
+      inverse: "device.ImageSighting",
+      ownership: { kind: "column", column: "ImageSighting.imageId" },
       fromEnd: {
         role: "metadata",
         label: "device references",
         description: "A row naming the install associated with its event.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
+        role: "owned-child",
+        label: "image sightings",
         description:
           "A sighting reported by this device; meaningless without the reporting install.",
-        label: "image sightings",
-        liveness: {
-          kind: "must-target-live",
-        },
-        role: "owned-child",
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason:
-              "Child rows have no independently exposed lifecycle operation.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason:
-              "Child rows have no independently exposed lifecycle operation.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "cascade-sightings",
-              effect: "hard-delete",
-              description:
-                "A device's reported sightings are removed with it; affected images are re-derived in the same transaction.",
-            },
-            handler: {
-              module: "~/server/domains/device/repo/edge-policies",
-              export: "deleteDeviceSightings",
-            },
-            order: 1,
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "Devices cannot be merged.",
-          },
+      order: 1,
+      onDelete: {
+        code: "cascade-sightings",
+        effect: "hard-delete",
+        description:
+          "A device's reported sightings are removed with it; affected images are re-derived in the same transaction.",
+        handler: {
+          module: "~/server/domains/device/repo/edge-policies",
+          export: "deleteDeviceSightings",
         },
       },
+      onMerge: unsupported("Devices cannot be merged."),
+      fromPolicies: unsupported(
+        "Child rows have no independently exposed lifecycle operation.",
+      ),
     }),
-    defineEdge({
-      key: "DeviceAlertDelivery.deviceId",
+    fkEdge({
+      column: "DeviceAlertDelivery.deviceId",
       from: "row:DeviceAlertDelivery",
       to: "device",
-      cardinality: "one",
-      inverse: {
-        key: "device.DeviceAlertDelivery",
-        from: "device",
-        to: "row:DeviceAlertDelivery",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "DeviceAlertDelivery.deviceId",
-        constrained: true,
-      },
+      inverse: "device.DeviceAlertDelivery",
       ownership: {
         kind: "excluded",
         reason: "Alert delivery state owned by the install.",
@@ -182,69 +95,33 @@ export const { definition, readSchemas } = defineEntityModel({
         role: "metadata",
         label: "device references",
         description: "A row naming the install associated with its event.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
-        description: "A pending background-result alert for this install.",
-        label: "push registrations",
-        liveness: {
-          kind: "must-target-live",
-        },
         role: "owned-child",
+        label: "push registrations",
+        description: "A pending background-result alert for this install.",
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason:
-              "Child rows have no independently exposed lifecycle operation.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason:
-              "Child rows have no independently exposed lifecycle operation.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "cascade-alert-deliveries",
-              effect: "hard-delete",
-              description:
-                "A removed install retains no pending alerts or push credentials.",
-            },
-            handler: {
-              module: "~/server/domains/device/repo/edge-policies",
-              export: "deleteDeviceAlertDeliveries",
-            },
-            order: 2,
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "Devices cannot be merged.",
-          },
+      order: 2,
+      onDelete: {
+        code: "cascade-alert-deliveries",
+        effect: "hard-delete",
+        description:
+          "A removed install retains no pending alerts or push credentials.",
+        handler: {
+          module: "~/server/domains/device/repo/edge-policies",
+          export: "deleteDeviceAlertDeliveries",
         },
       },
+      onMerge: unsupported("Devices cannot be merged."),
+      fromPolicies: unsupported(
+        "Child rows have no independently exposed lifecycle operation.",
+      ),
     }),
-    defineEdge({
-      key: "RunPushRegistration.deviceId",
+    fkEdge({
+      column: "RunPushRegistration.deviceId",
       from: "row:RunPushRegistration",
       to: "device",
-      cardinality: "one",
-      inverse: {
-        key: "device.RunPushRegistration",
-        from: "device",
-        to: "row:RunPushRegistration",
-        cardinality: "many",
-      },
-      storage: {
-        kind: "foreign-key",
-        column: "RunPushRegistration.deviceId",
-        constrained: true,
-      },
+      inverse: "device.RunPushRegistration",
       ownership: {
         kind: "excluded",
         reason:
@@ -254,53 +131,28 @@ export const { definition, readSchemas } = defineEntityModel({
         role: "metadata",
         label: "device references",
         description: "A row naming the install associated with its event.",
-        liveness: {
-          kind: "must-target-live",
-        },
       },
       toEnd: {
+        role: "owned-child",
+        label: "push registrations",
         description:
           "A Live Activity or notification push registration this install made for a Run it started.",
-        label: "push registrations",
-        liveness: {
-          kind: "must-target-live",
-        },
-        role: "owned-child",
       },
-      policies: {
-        from: {
-          delete: {
-            kind: "unsupported",
-            reason:
-              "Child rows have no independently exposed lifecycle operation.",
-          },
-          merge: {
-            kind: "unsupported",
-            reason:
-              "Child rows have no independently exposed lifecycle operation.",
-          },
-        },
-        to: {
-          delete: {
-            kind: "disposition",
-            disposition: {
-              code: "cascade-push-registrations",
-              effect: "hard-delete",
-              description:
-                "A removed install receives no more Run pushes; its registrations go with it.",
-            },
-            handler: {
-              module: "~/server/domains/device/repo/edge-policies",
-              export: "deleteDevicePushRegistrations",
-            },
-            order: 2,
-          },
-          merge: {
-            kind: "unsupported",
-            reason: "Devices cannot be merged.",
-          },
+      order: 2,
+      onDelete: {
+        code: "cascade-push-registrations",
+        effect: "hard-delete",
+        description:
+          "A removed install receives no more Run pushes; its registrations go with it.",
+        handler: {
+          module: "~/server/domains/device/repo/edge-policies",
+          export: "deleteDevicePushRegistrations",
         },
       },
+      onMerge: unsupported("Devices cannot be merged."),
+      fromPolicies: unsupported(
+        "Child rows have no independently exposed lifecycle operation.",
+      ),
     }),
   ],
   names: { singular: "Device", plural: "Devices" },
