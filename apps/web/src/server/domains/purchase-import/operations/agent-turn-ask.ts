@@ -2,6 +2,10 @@ import { runEntityId } from "@cubby/schemas/identifiers";
 import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
+import {
+  hostedTurnCanPublish,
+  PURCHASE_AGENT_TURN_FEATURE,
+} from "~/server/domains/run/repo/run-work-retirement";
 import { AskUnknownError, defineAsk, withAsk } from "~/server/kernel/api";
 import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
@@ -14,9 +18,10 @@ const agentTurnResponse = z.object({
 
 /** The host supplies the producer while its durable Pi task is executing. */
 export const agentTurnAsk = defineAsk({
-  feature: "purchase.agent-turn",
+  feature: PURCHASE_AGENT_TURN_FEATURE,
   producer: "model",
   hosted: true,
+  canPublish: hostedTurnCanPublish,
   promptVersion: "1",
   input: z.object({
     runId: z.uuid(),

@@ -30,6 +30,12 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION } from "~/server/domains/image-processing/repo/processor-policy";
 import { recordedPurchaseItemisationWait } from "~/server/domains/purchase-import/repo/work-sources";
 import { loadRunController } from "~/server/domains/run/repo/control-scope";
+import { PREPARED_IMPORT_PRODUCTS } from "~/server/domains/run/repo/prepared-import-work";
+import {
+  hostedTurnRetiringSql,
+  HOSTED_TURN_RETIREMENT_PASS,
+  PURCHASE_AGENT_TURN_FEATURE,
+} from "~/server/domains/run/repo/run-work-retirement";
 import { parkedMailDiscoveryPredicate } from "~/server/domains/run/repo/work-attention";
 import { workRunVisibleTo } from "~/server/domains/run/repo/work-owners";
 import { CLASSIFY_HISTORY } from "~/server/domains/transaction-import/repo/statement-history";
@@ -289,7 +295,7 @@ export async function readBackgroundWork(
         CASE WHEN pg_input_is_valid(c."scopeKey", ${"uuid"}::text) THEN c."scopeKey"::uuid END
       FROM candidate_scopes c WHERE c."scopeKind"=${"run"}::text
     ), prepared_runs AS MATERIALIZED (
-      SELECT r.id, r."createdAt", s."firstGap" AS "firstGap" FROM "ScopeState" s
+      SELECT r.id, r."createdAt" FROM "ScopeState" s
       JOIN LATERAL (
         SELECT r.id, r."createdAt" FROM "Run" r
         WHERE r.id = CASE WHEN pg_input_is_valid(s."scopeKey", ${"uuid"}) THEN s."scopeKey"::uuid END
@@ -297,6 +303,7 @@ export async function readBackgroundWork(
         OFFSET 0
       ) r ON true
       WHERE s."scopeKind" = ${PREPARED_IMPORT_SCOPE}
+        AND s.gaps->0->>'workClass' = ${"evidence_wait"}
         AND ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
         ${itemId ? sql`AND md5(${"run:file_import:"}::text || r.id::text)=${itemId}` : sql``}
     ), candidate_runs AS MATERIALIZED (
@@ -352,7 +359,8 @@ export async function readBackgroundWork(
     ), visible_asks AS MATERIALIZED (
       SELECT a.*, link."runId" AS "waitingRunId", link."scopeKind", link."scopeKey",
         (${askFeatureIn(sql`a`, recovery.runOwned)} AND ${askRunPaused(sql`a`, askRunOwnerMode(sql`a`, recovery))}) AS "runPaused",
-        ${terminalAskRecovery(sql`a`, recovery)} AS "lateAnswerCheck"
+        ${terminalAskRecovery(sql`a`, recovery)} AS "lateAnswerCheck",
+        (a.feature = ${PURCHASE_AGENT_TURN_FEATURE} AND ${hostedTurnRetiringSql(sql`a.id`)}) AS "retiringHostedTurn"
       FROM open_asks a JOIN first_visible_ask_link link ON link."askId"=a.id
     ), first_record AS (
       SELECT DISTINCT ON (target."scopeKind", target."scopeKey") target."scopeKind", target."scopeKey", e.kind, e.shortcode, e.id
@@ -428,18 +436,21 @@ export async function readBackgroundWork(
         AND NOT coalesce(${parkedMailDiscoveryPredicate({ purpose: sql`owner.purpose`, status: sql`owner.status`, failureCode: sql`owner."failureCode"` })}, false)
       UNION ALL
       SELECT ${"ask"}::text, a.feature, a.id::text, asks.label,
-        CASE WHEN a."lateAnswerCheck" THEN ${terminalAskRecoveryAt(sql`a`, observed)}
+        CASE WHEN a."retiringHostedTurn" THEN NULL
+          WHEN a."lateAnswerCheck" THEN ${terminalAskRecoveryAt(sql`a`, observed)}
           WHEN a.state=${"sent"}::text AND (NOT a."runPaused" OR a."claimDeadline" > ${observed}) THEN a."claimDeadline"
           WHEN producer.key IS NOT NULL THEN ${passEligibleAt(sql`producer`)}
           WHEN NOT a."runPaused" THEN nullif(${freeAt(sql`a`)}, 'infinity'::timestamp) END,
         a."claimDeadline", a."claimToken",
-        CASE WHEN a."lateAnswerCheck" AND a."waitCause" = ${"in_flight"} THEN 'late_answer_cache'
+        CASE WHEN a."retiringHostedTurn" THEN 'hosted_turn_retirement'
+          WHEN a."lateAnswerCheck" AND a."waitCause" = ${"in_flight"} THEN 'late_answer_cache'
           WHEN a."lateAnswerCheck" THEN 'late_answer_check'
           WHEN a.hosted AND a.state = ${"sent"} AND a."waitCause" = ${"in_flight"} THEN 'hosted_answer_publication'
           WHEN a."runPaused" AND producer.key IS NULL THEN 'run_paused_member'
           WHEN a."runPaused" THEN 'run_paused'
           WHEN ${askFeatureIn(sql`a`, recovery.retainedMail)}
             AND a."availableAt"='infinity'::timestamp AND a."waitCause" IS NULL THEN 'retained_original'
+          WHEN a.feature = ${PURCHASE_AGENT_TURN_FEATURE} AND producer.key IS NULL THEN 'hosted_run_replay'
           WHEN asks.partition=a."claimPartition" AND NOT a.retrying AND a."waitCause" = ${kernelWaitCause.enum.provider_capacity} THEN 'claim_slots'
           ELSE coalesce(retry.reason, a."retryReason", a."waitCause",
             CASE WHEN producer.key IS NOT NULL AND a.state=${"queued"} THEN 'hosted_run_pass' END) END, a.attempts,
@@ -452,7 +463,7 @@ export async function readBackgroundWork(
         AND producer."doneAt" IS NULL AND producer."cancelledAt" IS NULL AND producer.attempts < producer."maxAttempts"
       LEFT JOIN retry_reasons retry ON retry.hash=a."inputHash"
       UNION ALL
-      SELECT ${"run"}::text, ${"file_import"}::text, r.id::text, 'Prepared import', NULL, NULL, NULL, r."firstGap", 0, 1,
+      SELECT ${"run"}::text, ${"file_import"}::text, r.id::text, 'Prepared import', NULL, NULL, NULL, ${PREPARED_IMPORT_PRODUCTS}, 0, 1,
         false, r.id, NULL, NULL, r."createdAt", false, false, false, false, false
       FROM prepared_runs r
     ), visible AS MATERIALIZED (
@@ -483,6 +494,10 @@ export async function readBackgroundWork(
           WHEN "waitCause" = 'run_paused_member' OR (${waitingOnRun} AND "availableAt" IS NULL)
             THEN 'Open the Run to resolve its pause'
           WHEN "waitCause" = 'run_paused' THEN 'Waiting for its Run to resume'
+          WHEN "waitCause" = 'hosted_turn_retirement' THEN 'Waiting for Run retirement to check the retained response'
+          WHEN "waitCause" = 'hosted_run_replay' THEN 'Waiting for the Run to file the model turn again'
+          WHEN name = ${HOSTED_TURN_RETIREMENT_PASS} AND "waitCause" = ${"in_flight"}
+            THEN 'Waiting to check retained hosted responses'
           WHEN "waitCause" = 'hosted_run_pass' THEN 'Waiting for its Run to resume the model turn'
           WHEN uncertain THEN coalesce("waitCause", 'Retry state is being published')
           WHEN settling THEN 'Waiting for an answer or claim recovery'
@@ -508,7 +523,7 @@ export async function readBackgroundWork(
               WHEN ${"attempt_limit_retrying"} THEN 'Still failing · waiting for its next automatic retry'
               WHEN ${"in_flight"}::text THEN 'Waiting for its answers'
               ELSE 'Waiting for ' || replace("waitCause", '_', ' ') END
-          WHEN NOT runnable THEN 'Waiting for its producer'
+          WHEN NOT runnable THEN 'No automatic producer is scheduled'
           WHEN "availableAt" IS NULL AND kind=${"pass"}::text AND name='run.execute' AND "awaitingOutcome"
             THEN 'Waiting for the provider result or a member decision on the Run'
           WHEN "availableAt" IS NULL THEN 'Waiting for a dependency'

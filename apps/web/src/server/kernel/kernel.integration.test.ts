@@ -61,7 +61,10 @@ import {
   readDuePassPositions,
   RUN_EXECUTE_PASS,
 } from "~/server/domains/run/repo/run-execution";
-import { cancelRunWork } from "~/server/domains/run/repo/run-work-retirement";
+import {
+  PURCHASE_AGENT_TURN_FEATURE,
+  stopRunExecution,
+} from "~/server/domains/run/repo/run-work-retirement";
 import { readKernelDiagnostics } from "~/server/domains/work/repo/kernel-diagnostics";
 import { readWorkStatus } from "~/server/domains/work/service/work-status";
 import {
@@ -91,6 +94,7 @@ import {
   WorkEvidenceObsoleteError,
 } from "~/server/kernel/work-errors";
 import * as backgroundTasks from "~/server/workflows/background-tasks/publish";
+import { retireHostedTurnPage } from "~/server/workflows/runs/hosted-turn-retirement-pass";
 
 import {
   cancelRunAsks,
@@ -3575,16 +3579,22 @@ describe("evidence-facts kernel", () => {
       purpose: "maintenance",
       trigger: "manual",
     });
+    const generation = crypto.randomUUID();
+    const input = { runId, generation };
+    const q = repositoryQueries(ctx.db);
+    await q.execute(
+      sql`UPDATE "Run" SET "dispatchEventId" = ${generation}::uuid WHERE id = ${runId}::uuid`,
+    );
     const pass = definePass({
       name: "fixture.cancel-owned",
       run: async (_db, cursor) => ({ cursor, done: true }),
     });
     const hosted = defineAsk({
-      feature: "fixture.owned",
+      feature: PURCHASE_AGENT_TURN_FEATURE,
       producer: "model",
       hosted: true,
       promptVersion: "1",
-      input: z.string(),
+      input: z.object({ runId: z.uuid(), generation: z.uuid() }),
       output: z.string(),
       produce: async () => {
         throw new WorkDeferredError(
@@ -3605,29 +3615,52 @@ describe("evidence-facts kernel", () => {
     await kernel.startPass(ctx.db, pass, { runId });
     for (const ask of [hosted, shared])
       await expect(
-        kernel.withAsk(ctx.db, ask, "synthetic", {
+        kernel.withAsk(ctx.db, ask, input, {
           runId,
           pass: { name: pass.name, key: "default" },
         }),
       ).rejects.toBeInstanceOf(WorkDeferredError);
-    await cancelRunWork(ctx.db, runId);
     let sends = 0;
     const racing = defineAsk({
       ...hosted,
       feature: "fixture.cancel-admission",
-      admit: () => cancelRunWork(ctx.db, runId),
+      admit: async (_db, { askId }) => {
+        await q.execute(sql`UPDATE "Ask" SET "cancelledAt" = now()
+          WHERE id = ${askId}::uuid`);
+      },
       produce: async () => {
         sends++;
         return { output: "Synthetic answer" };
       },
     });
     await expect(
-      kernel.withAsk(ctx.db, racing, "synthetic", {
+      kernel.withAsk(ctx.db, racing, input, {
         runId,
         pass: { name: pass.name, key: "default" },
       }),
     ).rejects.toThrow("claim lapsed before it was sent");
     expect(sends).toBe(0);
+    const {
+      rows: [owned],
+    } = await q.execute<{ hash: string }>(sql`
+      SELECT "inputHash" AS hash FROM "Ask" WHERE feature = ${hosted.feature}`);
+    const receipt = await askResponseClaims.claim(owned!.hash);
+    if (receipt.kind !== "claimed")
+      throw new Error("Expected an unused cache key");
+    await askResponseClaims.publish(
+      owned!.hash,
+      receipt.token,
+      JSON.stringify({ output: "Synthetic retained response" }),
+    );
+    await q.execute(sql`DELETE FROM "AskScope" WHERE "askId" IN (
+      SELECT id FROM "Ask" WHERE feature = ${hosted.feature})`);
+    await q.execute(
+      sql`UPDATE "Run" SET status = ${"paused"} WHERE id = ${runId}::uuid`,
+    );
+    await stopRunExecution(ctx.db, runId, "pause");
+    expect(
+      await retireHostedTurnPage(ctx.db, { after: null, retryAt: null }),
+    ).toMatchObject({ done: true });
     const rows = (
       await repositoryQueries(ctx.db).execute<{
         feature: string;
@@ -3637,9 +3670,17 @@ describe("evidence-facts kernel", () => {
       )
     ).rows;
     expect(rows).toEqual([
-      { feature: hosted.feature, cancelled: true },
       { feature: shared.feature, cancelled: false },
+      { feature: hosted.feature, cancelled: true },
     ]);
+    expect(
+      (
+        await q.execute<{ retained: boolean; published: boolean }>(sql`
+      SELECT a."lastError" LIKE ${"%answer retained in the response cache%"} AS retained,
+        EXISTS (SELECT FROM "Answer" b WHERE b."inputHash" = a."inputHash") AS published
+      FROM "Ask" a WHERE a.feature = ${hosted.feature}`)
+      ).rows,
+    ).toEqual([{ retained: true, published: false }]);
     const retired = defineAsk({
       ...hosted,
       feature: "fixture.cancel-answer",
@@ -3651,9 +3692,9 @@ describe("evidence-facts kernel", () => {
         return { output: "Synthetic late answer" };
       },
     });
-    await expect(
-      kernel.withAsk(ctx.db, retired, "synthetic"),
-    ).rejects.toBeInstanceOf(ClaimLapsedError);
+    await expect(kernel.withAsk(ctx.db, retired, input)).rejects.toBeInstanceOf(
+      ClaimLapsedError,
+    );
     expect(
       (
         await repositoryQueries(ctx.db).execute<{ found: number }>(

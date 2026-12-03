@@ -725,6 +725,11 @@ describe("Member session assignments", () => {
     await getDb(ctx.db).execute(sql`
       UPDATE "Pass" SET "claimToken"=NULL, "claimDeadline"=NULL WHERE name='run.execute' AND key=${parent.id}
     `);
+    const { retireHostedTurnPage } =
+      await import("~/server/workflows/runs/hosted-turn-retirement-pass");
+    expect(
+      await retireHostedTurnPage(ctx.db, { after: null, retryAt: null }),
+    ).toMatchObject({ done: true });
     const work = await readBackgroundWork(ctx.db, ctx.actor, { summary: true });
     expect(work.groups).toContainEqual(
       expect.objectContaining({
@@ -736,8 +741,8 @@ describe("Member session assignments", () => {
     await getDb(ctx.db).execute(sql`
       UPDATE "Pass" SET "doneAt" = now() WHERE name = 'run.execute' AND key = ${parent.id}
     `);
-    const { retireFinishedRunWork } = await import("./run-work-retirement");
-    expect(await retireFinishedRunWork(ctx.db, parent.id)).toBe(2);
+    const { retireEndedRunPasses } = await import("./run-work-retirement");
+    await retireEndedRunPasses(ctx.db);
     const [retired] = await getDb(ctx.db)
       .select({ cancelledAt: ask.cancelledAt })
       .from(ask)

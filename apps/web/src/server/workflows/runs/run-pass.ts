@@ -425,7 +425,20 @@ export const runExecutePass = definePass({
     ) {
       if (kernelSliceExpired() && !claim.startAfterSlice)
         return { cursor: raw, done: false };
-      return runCoordinatorPage(db, raw, claim);
+      const page = await runCoordinatorPage(db, raw, claim);
+      if (page.done) {
+        const publish = page.publish;
+        page.publish = async (tx) => {
+          await publish?.(tx);
+          const { requestHostedTurnRetirement } =
+            await import("~/server/domains/run/repo/run-work-retirement");
+          await requestHostedTurnRetirement(
+            tx,
+            claim.workClass === "immediate",
+          );
+        };
+      }
+      return page;
     }
     const cursor = runPassCursor.parse(raw);
     const runId = runEntityId.parse(cursor.runId);

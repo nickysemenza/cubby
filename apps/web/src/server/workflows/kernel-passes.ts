@@ -18,6 +18,7 @@ import {
   recordedOrderHistoryPass,
 } from "./purchase-discovery-pass";
 import { retentionPass } from "./retention-pass";
+import { hostedTurnRetirementPass } from "./runs/hosted-turn-retirement-pass";
 import { runsReconcilePass } from "./runs/reconcile-pass";
 import { runExecutePass } from "./runs/run-pass";
 
@@ -35,6 +36,7 @@ const WORKFLOW_PASSES: readonly Pass[] = [
   calendarInvalidatePass,
   runExecutePass,
   runsReconcilePass,
+  hostedTurnRetirementPass,
 ];
 
 export const workflowKernelModule = defineModule({

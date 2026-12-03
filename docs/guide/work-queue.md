@@ -82,7 +82,10 @@ checks the original and current evidence.
 A Purchase waiting for posting names the statement and deadline. Once due, the
 agent compares posted transactions, allocations and incurred lines. A source-order
 approval requiring proof goes to Agent work. Missing source or payment authority
-names an Evidence wait. Stocking waits on eligible Product lines. Use the
+names an Evidence wait. A ready file preparation offers commit in Agent work.
+A preparation with unresolved Product identities waits for a member or Member
+session to supply resolutions for its affected lines. Stocking waits on
+eligible Product lines. Use the
 [order and settlement rules](../import-evidence-convergence.md) before writing.
 
 MCP reads offered answers with `machinery_read.needs_you`, Agent work and waits

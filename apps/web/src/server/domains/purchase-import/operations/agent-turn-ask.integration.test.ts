@@ -161,7 +161,14 @@ describe("agent model turn", () => {
     const gate = Promise.withResolvers<Awaited<ReturnType<typeof holdGate>>>();
     const firstSent = Promise.withResolvers<void>();
     const respond = Promise.withResolvers<void>();
-    const input = { runId, generation: "synthetic-gate", request: { turn: 1 } };
+    const input = {
+      runId,
+      generation: crypto.randomUUID(),
+      request: { turn: 1 },
+    };
+    await repositoryQueries(ctx.db).execute(sql`
+      UPDATE "Run" SET "dispatchEventId" = ${input.generation}::uuid WHERE id = ${runId}::uuid`);
+
     const send = async () => {
       transmitted += 1;
       firstSent.resolve();
@@ -202,7 +209,7 @@ describe("agent model turn", () => {
     const replay = await runAgentTurn(ctx.db, input, send, fence);
     expect(await replay.json()).toEqual({ output: "synthetic" });
     expect(transmitted).toBe(1);
-    expect(await turnState("synthetic-gate")).toEqual([
+    expect(await turnState(input.generation)).toEqual([
       { state: "answered", attempts: 0, token: null, answers: 1 },
     ]);
   });

@@ -39,6 +39,11 @@ import {
   repositoryTransactionDatabase,
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
+import {
+  hostedTurnRetired,
+  hostedTurnRetiringSql,
+  PURCHASE_AGENT_TURN_FEATURE,
+} from "~/server/domains/run/repo/run-work-retirement";
 import { findPgError, isHouseholdGateRefusal } from "~/server/errors/db-errors";
 import {
   askRecoveryPolicies,
@@ -535,6 +540,7 @@ export async function settleAskOutcome(
             "claimToken" = NULL, "claimDeadline" = NULL, "waitCause" = NULL, "availableAt" = now(),
             executor = CASE WHEN a.feature <> ALL(${textArrayParam(runnerAskKinds(registry).map((kind) => kind.feature))}) THEN a.executor END
           FROM previous p WHERE a.id = p.id
+            AND (a.feature <> ${PURCHASE_AGENT_TURN_FEATURE} OR (p."cancelledAt" IS NULL AND NOT ${hostedTurnRetiringSql(sql`a.id`)}))
             AND ((state = ${ASK.unknown} AND (p."cancelledAt" IS NULL OR ${retry === "included"}) AND ${canRetryUnknown}) OR (state = ${ASK.queued}
               AND (p."cancelledAt" IS NOT NULL OR attempts >= "maxAttempts" OR ${settledWithoutAnswerSql(sql`a`)})))
             AND NOT coalesce("claimDeadline" > now(), false)
@@ -606,6 +612,7 @@ async function commitAnswer(
   return repositoryTransactionDatabase(db, async (tx) => {
     try {
       await enterHouseholdGate(tx, mode);
+      if (kind.canPublish && !(await kind.canPublish(tx, ask.id))) return null;
     } catch (error) {
       // Marked, not wrapped: every caller still observes the error it threw.
       if (
@@ -1382,7 +1389,9 @@ export async function withAsk<I, O>(
     if (known !== undefined) return kind.output.parse(known);
     if (row.cancelled)
       throw new AskAbandonedError(
-        `A member gave up on the ${kind.feature} answer for ${inputHash}.`,
+        kind.hosted && hostedTurnRetired(row.lastError)
+          ? "The Run's model turn was retired before its answer could publish."
+          : `A member gave up on the ${kind.feature} answer for ${inputHash}.`,
       );
     if (settledWithoutAnswer(row.lastError))
       throw new AskExhaustedError(

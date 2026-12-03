@@ -23,6 +23,10 @@ import { openAskWorkWhere } from "~/server/db/kernel-schema";
 import type { RepositoryQueryInput } from "~/server/db/repository-access.boundary";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
+  hostedTurnRetiringSql,
+  PURCHASE_AGENT_TURN_FEATURE,
+} from "~/server/domains/run/repo/run-work-retirement";
+import {
   askAutomaticRetryRecorded,
   askStuckSql,
   cohortAskFunding,
@@ -391,6 +395,7 @@ export async function readAskRetryWork(
       SELECT * FROM "Ask" a
       WHERE ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}
         AND ${askStuckSql(sql`a`)}
+        AND (a.feature <> ${PURCHASE_AGENT_TURN_FEATURE} OR NOT ${hostedTurnRetiringSql(sql`a.id`)})
         AND NOT (${askFeatureIn(sql`a`, recovery.runOwned)} AND (${askRunPaused(sql`a`, askRunOwnerMode(sql`a`, recovery))} OR ${askRunFinished(sql`a`)}))
         AND NOT (${terminalAskRecovery(sql`a`, recovery)} AND ${terminalAskRecoveryAt(sql`a`)} <= now())
         AND NOT coalesce(a."claimDeadline" > now(), false)

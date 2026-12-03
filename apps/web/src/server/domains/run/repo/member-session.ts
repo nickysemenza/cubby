@@ -554,6 +554,9 @@ export async function completeMemberSessionAssignment(
       });
     }
     if (!remaining && actor.runId) {
+      const { requestHostedTurnRetirement } =
+        await import("~/server/domains/run/repo/run-work-retirement");
+      await requestHostedTurnRetirement(tx);
       const { agentAdmissionPass } =
         await import("~/server/workflows/purchase-discovery-pass");
       await (

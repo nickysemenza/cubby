@@ -22,7 +22,7 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { reconcileCoordinatorDispatches } from "~/server/domains/run/repo/coordinator-dispatch";
 import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
-import { retireFinishedRunWork } from "~/server/domains/run/repo/run-work-retirement";
+import { retireEndedRunPasses } from "~/server/domains/run/repo/run-work-retirement";
 import {
   definePass,
   startPass,
@@ -163,7 +163,7 @@ export async function reconcileRunPasses(
   const changed =
     (await runTransaction(reconcileCoordinatorDispatches)) +
     (await runTransaction((tx) => reconcileStuckRunPasses(tx, transaction)));
-  await runTransaction((tx) => retireFinishedRunWork(tx));
+  await runTransaction(retireEndedRunPasses);
   return changed;
 }
 
@@ -176,7 +176,7 @@ export const runsReconcilePass = definePass({
 });
 
 /**
- * Bring the reconciler forward, for a Pass about to spend its last attempt.
+ * Bring the reconciler forward for a Pass about to spend its last attempt.
  * For immediate work (a member's Run) it runs during quiet hours.
  */
 export const scheduleRunsReconcile = (

@@ -838,6 +838,9 @@ async function stopRunForReviewOnce(
       )
       .returning({ purpose: runTable.purpose, input: runTable.input });
     if (stopped) {
+      const { requestHostedTurnRetirement } =
+        await import("~/server/domains/run/repo/run-work-retirement");
+      await requestHostedTurnRetirement(databaseForTransaction(tx));
       if (cohort)
         await abortCohortAfterCommit(databaseForTransaction(tx), runId);
       await recordChange(tx, { kind: "source", categories: ["run"] });

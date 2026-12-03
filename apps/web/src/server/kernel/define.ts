@@ -199,6 +199,8 @@ export type AskKind<I = unknown, O = unknown> = ClaimedProducer<I> & {
   readonly claimLimit?: ClaimLimit;
   /** The durable host re-enters withAsk; the worker cannot reconstruct its transport. */
   readonly hosted?: boolean;
+  /** Recheck the owning lifecycle under the gate before a retained Answer publishes. */
+  canPublish?(db: Database, askId: string): Promise<boolean>;
   /** Member-facing name of what this ask supplies, for its gap. */
   readonly label: string;
   /** The route fixed by this input for the entire send, with no paid fallback. */
@@ -236,6 +238,7 @@ export function defineAsk<I, O>(
     maxAttempts?: number;
     claimLimit?: ClaimLimit;
     hosted?: boolean;
+    canPublish?: AskKind<I, O>["canPublish"];
     includedRoute?: AskKind<I, O>["includedRoute"];
     label?: string;
     admitRoute?: AskKind<I, O>["admitRoute"];
