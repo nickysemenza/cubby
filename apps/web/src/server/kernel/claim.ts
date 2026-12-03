@@ -28,6 +28,7 @@ import {
   repositoryTransactionDatabase,
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
+import { databaseWriteFailure } from "~/server/errors/db-errors";
 import {
   askRecoveryPolicies,
   askFeatureIn,
@@ -41,7 +42,6 @@ import {
   databaseBudgetExpired,
   type WorkFailure,
 } from "~/server/kernel/failure";
-import { QueuedHouseholdGateBusyError } from "~/server/kernel/gate";
 import { contentionBackoff } from "~/server/kernel/pass-timing";
 import {
   PASS_TRANSIENT_FAILURES_PER_ATTEMPT,
@@ -131,7 +131,9 @@ const WAIT_CAUSE = {
 /** Store driver causes before large wrappers can consume the 16 KB raw-error cap. */
 export function rawError(error: UnparsedError): string {
   const details = describeErrorCauses(error);
+  const writeFailure = databaseWriteFailure(error);
   const text = JSON.stringify({
+    ...(writeFailure && { writeFailure }),
     ...details,
     causes: [...details.causes].reverse(),
   });
@@ -210,7 +212,7 @@ export async function settleFailure(
   attempts: number,
   error: UnparsedError,
   wakeVersion?: number,
-  cappedPage = false,
+  canShrink = false,
 ): Promise<WorkFailure> {
   const failure = classifyWorkFailure(error);
   const raw = rawError(error);
@@ -246,7 +248,12 @@ export async function settleFailure(
     }
     case "transient": {
       if (target.table === "Pass") {
-        if (error instanceof QueuedHouseholdGateBusyError) {
+        const cause = databaseWriteFailure(error)?.failureClass;
+        if (
+          cause === "QueuedHouseholdGateBusyError" ||
+          cause === "HouseholdWriteBusyError" ||
+          cause === "55P03"
+        ) {
           await q.execute(sql`
             UPDATE "Pass" SET "claimToken" = NULL, "claimDeadline" = NULL,
               "availableAt" = now() + ${contentionBackoff(sql`"Pass"`)}, "updatedAt" = now(),
@@ -254,26 +261,13 @@ export async function settleFailure(
             WHERE ${owned}`);
           return failure;
         }
-        // A publisher that hit the short holder budget resumes the same cursor
-        // with fewer items. A singleton remains eligible even when the database
-        // repeatedly takes longer than its budget.
-        if (cappedPage && databaseBudgetExpired(error)) {
-          await q.execute(sql`
-            UPDATE "Pass" SET "claimToken" = NULL, "claimDeadline" = NULL,
-              "transientFailures" = "transientFailures" + 1,
-              "availableAt" = now() + ${backoffInterval(sql`"transientFailures" + 1`)},
-              "waitCause" = NULL, "lastError" = NULL
-            WHERE ${owned}`);
-          return failure;
-        }
         const streak = sql`("transientFailures" + 1)`;
-        // Attempts already charged by this streak must not add a second backoff step.
-        const priorCharges = sql`"transientFailures" / ${PASS_TRANSIENT_FAILURES_PER_ATTEMPT}::int`;
+        const chargesAttempt = !canShrink || !databaseBudgetExpired(error);
         await q.execute(sql`
           UPDATE "Pass" SET "claimToken" = NULL, "claimDeadline" = NULL,
             "transientFailures" = ${streak},
-            attempts = attempts + (${streak} % ${PASS_TRANSIENT_FAILURES_PER_ATTEMPT} = 0)::int,
-            "availableAt" = now() + ${backoffInterval(sql`attempts - ${priorCharges} + ${streak}`)},
+            attempts = attempts + (${chargesAttempt} AND ${streak} % ${PASS_TRANSIENT_FAILURES_PER_ATTEMPT} = 0)::int,
+            "availableAt" = now() + ${backoffInterval(sql`greatest(attempts, ${streak})`)},
             "waitCause" = NULL, "lastError" = ${raw}
           WHERE ${owned}`);
         return failure;

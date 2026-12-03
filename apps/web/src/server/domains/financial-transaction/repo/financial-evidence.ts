@@ -1,8 +1,11 @@
 import { moneyToMinor } from "@cubby/shared";
 
 import { advisoryXactLocks } from "~/server/db/advisory-lock";
-import { type RepositoryQueryTransaction as DrizzleTransaction } from "~/server/db/repository-access.boundary";
-import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
+import {
+  repositoryAdmitHouseholdGate,
+  repositoryQueries as unwrapDb,
+  type RepositoryQueryTransaction as DrizzleTransaction,
+} from "~/server/db/repository-access.boundary";
 import { createAppError } from "~/server/errors/app-error";
 
 /**
@@ -28,7 +31,9 @@ export async function lockFinancialEvidenceKeys(
   // bind parameters while retaining an unambiguous namespace/key boundary.
   // Evidence writers then lock and dirty rows the kernel reads, so they take
   // the household write gate first.
-  await advisoryXactLocks(unwrapDb(tx), namespace, keys, { afterGate: true });
+  const q = unwrapDb(tx);
+  await repositoryAdmitHouseholdGate(q);
+  await advisoryXactLocks(q, namespace, keys);
 }
 
 /** Legacy evidence doubles must refuse through the financial constraint boundary. */

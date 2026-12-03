@@ -73,7 +73,11 @@ import {
   settledWithoutAnswer,
 } from "~/server/kernel/ask-rejection";
 import { publishOwedAskRetries } from "~/server/kernel/ask-retry-publication";
-import { withExplicitDrain } from "~/server/kernel/context";
+import {
+  withExplicitDrain,
+  withPassPage,
+  withWorkContext,
+} from "~/server/kernel/context";
 import {
   recordProviderResponse,
   refusedBeforeSending,
@@ -81,7 +85,6 @@ import {
 import {
   WorkDeferredError,
   WorkEvidenceObsoleteError,
-  WorkRetryableError,
 } from "~/server/kernel/work-errors";
 import * as backgroundTasks from "~/server/workflows/background-tasks/publish";
 
@@ -138,12 +141,7 @@ import type { Reconciler } from "./define";
 import { markDirty } from "./dirty";
 import { approveByCubby } from "./drift";
 import { askEnvelope, inputHashOf } from "./envelope";
-import {
-  enterHouseholdGate,
-  enterWriteTransaction,
-  householdWrite,
-  QueuedHouseholdGateBusyError,
-} from "./gate";
+import { enterWriteTransaction, householdWrite } from "./gate";
 import { answerKey, scopeOwnerKey } from "./keys";
 import { runClaimedPages, runOnePass } from "./pass";
 import { claimPassFixture, seedPass } from "./pass.fixtures";
@@ -2023,7 +2021,7 @@ describe("evidence-facts kernel", () => {
         await dirty(tx);
         return limits(tx);
       }),
-    ).toEqual({ lock: "2s", tx: "20s" });
+    ).toEqual({ lock: "10s", tx: "20s" });
     expect(
       await repositoryTransactionDatabase(ctx.db, async (tx) => {
         await enterWriteTransaction(repositoryQueries(tx), {
@@ -2034,6 +2032,9 @@ describe("evidence-facts kernel", () => {
         return limits(tx);
       }),
     ).toEqual({ lock: "500ms", tx: "1500ms" });
+    expect(await withWorkContext(() => householdWrite(ctx.db, limits))).toEqual(
+      { lock: "500ms", tx: "20s" },
+    );
     const timeout = await householdWrite(ctx.db, async (tx) => {
       const q = repositoryQueries(tx);
       await q.execute(sql`SET LOCAL transaction_timeout = 0`);
@@ -2534,35 +2535,87 @@ describe("evidence-facts kernel", () => {
     expect(row).toEqual({ cursor: { page: 3 }, done: true });
   });
 
-  it("lets a member write through while bulk pages take the gate back to back", async () => {
-    const running = { stop: false };
-    // Four bulk writers, each holding the gate for a page at a time.
-    const bulk = Array.from({ length: 4 }, async () => {
-      while (!running.stop)
-        await repositoryTransactionDatabase(ctx.db, async (tx) => {
-          await enterHouseholdGate(tx, "queued");
-          await repositoryQueries(tx).execute(sql`SELECT pg_sleep(0.8)`);
-        });
+  it("admits a waiting member ahead of background and queued gate contenders", async () => {
+    const { kernel } = kernelWith();
+    const held = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const memberHeld = Promise.withResolvers<void>();
+    const releaseMember = Promise.withResolvers<void>();
+    const order: string[] = [];
+    const holder = householdWrite(
+      ctx.db,
+      async (tx) => {
+        // Keep the test holder alive while the other clients establish their
+        // order. The write-limit test covers the production hold budget.
+        await repositoryQueries(tx).execute(sql`
+          SET LOCAL transaction_timeout = 0;
+          SET LOCAL transaction_timeout = '10s';
+          SET LOCAL idle_in_transaction_session_timeout = '10s'
+        `);
+        held.resolve();
+        await release.promise;
+      },
+      { mode: "background" },
+    );
+    await held.promise;
+    const background = repositoryTransactionDatabase(ctx.db, async (tx) => {
+      await enterWriteTransaction(repositoryQueries(tx), {
+        lane: "catalog",
+        mode: "queued",
+      });
+      order.push("background");
     });
-    await new Promise((resolve) => setTimeout(resolve, 400));
-    let waitedMs = Infinity;
-    try {
-      // A member write gives up after 2 s in the gate's queue.
-      waitedMs = await householdWrite(ctx.db, async (tx) =>
-        Number(
-          (
-            await repositoryQueries(tx).execute<{ waited: number }>(
-              sql`SELECT extract(epoch FROM clock_timestamp() - transaction_timestamp()) * 1000 AS waited`,
-            )
-          ).rows[0]!.waited,
-        ),
+    const queued = repositoryTransactionDatabase(ctx.db, async (tx) => {
+      await withPassPage(false, 0, () =>
+        markDirty(repositoryQueries(tx), kernel.registry, {
+          keys: ["synthetic:queued"],
+          reason: "synthetic",
+        }),
       );
+      order.push("queued");
+    });
+    const completed = Promise.allSettled([holder, background, queued]);
+    const contenders = () =>
+      repositoryQueries(ctx.db).execute<{ n: number }>(sql`
+      SELECT count(*)::int AS n FROM pg_stat_activity
+      WHERE datname = current_database() AND pid <> pg_backend_pid()
+        AND xact_start IS NOT NULL
+        AND (query LIKE '%pg_try_advisory_xact_lock%' OR wait_event = 'advisory')`);
+    const waiters = () =>
+      repositoryQueries(ctx.db).execute<{ n: number }>(sql`
+      SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+        AND objid = (hashtextextended('cubby:household-write', 0) & 4294967295)::oid`);
+    let member: Promise<void> | undefined;
+    try {
+      await vi.waitUntil(async () => (await contenders()).rows[0]!.n >= 2, {
+        timeout: 2_500,
+        interval: 10,
+      });
+      expect((await waiters()).rows[0]!.n).toBe(0);
+      member = householdWrite(ctx.db, async () => {
+        order.push("member");
+        memberHeld.resolve();
+        await releaseMember.promise;
+      });
+      await vi.waitUntil(async () => (await waiters()).rows[0]!.n === 1, {
+        timeout: 2_500,
+        interval: 10,
+      });
+      release.resolve();
+      await memberHeld.promise;
+      expect(order).toEqual(["member"]);
+      expect((await waiters()).rows[0]!.n).toBe(0);
     } finally {
-      running.stop = true;
-      await Promise.all(bulk);
+      release.resolve();
+      releaseMember.resolve();
+      await member;
+      expect((await completed).map((result) => result.status)).toEqual([
+        "fulfilled",
+        "fulfilled",
+        "fulfilled",
+      ]);
     }
-    // It waits for at most the one page that holds the gate.
-    expect(waitedMs).toBeLessThan(1_000);
+    expect(order.slice(1).sort()).toEqual(["background", "queued"]);
   });
 
   it("a scheduled start revives a pass that spent its attempts", async () => {
@@ -2607,8 +2660,13 @@ describe("evidence-facts kernel", () => {
     let healthy = false;
     const pass = definePass({
       name,
-      async run(_db, cursor) {
-        if (!healthy) throw new WorkRetryableError("Synthetic database outage");
+      async run(db, cursor) {
+        if (!healthy)
+          await repositoryTransactionDatabase(db, async (tx) => {
+            const q = repositoryQueries(tx);
+            await q.execute(sql`SET LOCAL statement_timeout = '10ms'`);
+            await q.execute(sql`SELECT pg_sleep(0.1)`);
+          });
         return { cursor, done: false };
       },
     });
@@ -2658,7 +2716,7 @@ describe("evidence-facts kernel", () => {
       expect(row).toMatchObject({
         attempts: Math.floor((index + 1) / 5),
         transientFailures: index + 1,
-        lastError: expect.stringContaining("Synthetic database outage"),
+        lastError: expect.stringContaining("57014"),
       });
       expect(row.delay).toBeGreaterThan(delay - 5);
       expect(row.delay).toBeLessThanOrEqual(delay);
@@ -2673,21 +2731,32 @@ describe("evidence-facts kernel", () => {
     expect(exhausted).toMatchObject({
       stage: "stuck",
       attempts: 2,
-      lastError: expect.stringContaining("Synthetic database outage"),
+      lastError: expect.stringContaining("57014"),
     });
+    expect(
+      (await readKernelDiagnostics(ctx.db, ctx.actor)).retainedWriteFailures,
+    ).toContainEqual({ failureClass: "57014", count: 1 });
   });
 
   it("releases a queued Pass at its saved checkpoint when the write gate is busy", async () => {
     const name = "fixture.queued-gate";
     const q = repositoryQueries(ctx.db);
     const checkpoint = { page: 3 };
-    let busy = true;
+    const syntheticKey = "fixture:busy-page";
     const pass = definePass({
       name,
-      gate: "queued",
-      async run(_db, cursor) {
+      async run(db, cursor) {
         expect(cursor).toEqual(checkpoint);
-        if (busy) throw new QueuedHouseholdGateBusyError();
+        await repositoryTransactionDatabase(db, async (tx) => {
+          const out = repositoryQueries(tx);
+          await out.execute(
+            sql`INSERT INTO "KeyRev" (key, rev) VALUES (${syntheticKey}, 1)`,
+          );
+          await markDirty(out, kernel.registry, {
+            keys: [syntheticKey],
+            reason: "Synthetic probe",
+          });
+        });
         return { cursor: { page: 4 }, done: true };
       },
     });
@@ -2709,13 +2778,20 @@ describe("evidence-facts kernel", () => {
           released: boolean;
           done: boolean;
           shortRetry: boolean;
-        }>(sql`SELECT cursor, attempts, "transientFailures",
+          lastError: string | null;
+        }>(sql`SELECT cursor, attempts, "transientFailures", "lastError",
         "claimToken" IS NULL AS released, "doneAt" IS NOT NULL AS done,
         "availableAt" BETWEEN now() AND now() + interval '18 seconds' AS "shortRetry"
         FROM "Pass" WHERE name = ${name}`)
       ).rows[0];
 
-    expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
+    await householdWrite(ctx.db, async () => {
+      expect(await runOnePass(ctx.db, kernel.registry)).toBe(true);
+    });
+    const written = await q.execute<{ rev: number }>(
+      sql`SELECT rev FROM "KeyRev" WHERE key = ${syntheticKey}`,
+    );
+    expect(written.rows).toEqual([]);
     expect(await read()).toEqual({
       cursor: checkpoint,
       attempts: 1,
@@ -2723,8 +2799,10 @@ describe("evidence-facts kernel", () => {
       released: true,
       done: false,
       shortRetry: true,
+      lastError: expect.stringContaining(
+        '"failureClass":"HouseholdWriteBusyError"',
+      ),
     });
-    busy = false;
     await q.execute(
       sql`UPDATE "Pass" SET "availableAt" = now() WHERE name = ${name}`,
     );

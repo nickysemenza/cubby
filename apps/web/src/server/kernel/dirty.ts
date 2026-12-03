@@ -9,7 +9,7 @@
  * mutation and conflicts, or the mutation sees the committed `ScopeDep` and
  * dirties. Only a raise writes `KeyRev`; an absent key reads 0.
  *
- * Each statement here that raises `KeyRev` or locks `ScopeDirty` first takes
+ * Each mutation here that raises `KeyRev` or locks `ScopeDirty` first takes
  * the gate, so transactions that mutate kernel inputs never interleave their
  * kernel locks.
  */
@@ -17,11 +17,14 @@ import { sql } from "drizzle-orm";
 
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { kernelApplyScopes } from "~/server/db/kernel-apply-context";
-import type { RepositoryQueryClient } from "~/server/db/repository-access.boundary";
+import {
+  repositorySavepoint,
+  type RepositoryQueryClient,
+} from "~/server/db/repository-access.boundary";
 
 import { isRoutineScopeWork } from "./context";
 import type { Key, ScopeRef } from "./define";
-import { holdsHouseholdGate, takeHouseholdGate } from "./gate";
+import { admitHouseholdGate, holdsHouseholdGate } from "./gate";
 import type { KernelRegistry } from "./registry";
 
 type Q = Pick<RepositoryQueryClient, "execute">;
@@ -30,9 +33,8 @@ type Q = Pick<RepositoryQueryClient, "execute">;
 async function raiseKeys(q: Q, keys: readonly Key[], capture: boolean) {
   if (!keys.length) return new Map<Key, number>();
   const result = await q.execute<{ key: Key; rev: string | number }>(sql`
-    WITH gate AS MATERIALIZED (SELECT ${takeHouseholdGate})
     INSERT INTO "KeyRev" (key, rev)
-    SELECT key, 1 FROM unnest(${textArrayParam(keys)}) AS keys(key), gate ORDER BY key
+    SELECT key, 1 FROM unnest(${textArrayParam(keys)}) AS keys(key) ORDER BY key
     ON CONFLICT (key) DO UPDATE SET rev = "KeyRev".rev + 1
     ${capture ? sql`RETURNING key, rev` : sql``}`);
   return new Map(result.rows.map(({ key, rev }) => [key, Number(rev)]));
@@ -110,6 +112,9 @@ export async function markDirty(
   registry: KernelRegistry,
   input: DirtyInput,
 ): Promise<DirtiedScopes> {
+  if (!("rollback" in q))
+    return repositorySavepoint(q, (tx) => markDirty(tx, registry, input));
+  await admitHouseholdGate(q);
   const revisions = await raiseKeys(
     q,
     input.keys,
@@ -141,8 +146,7 @@ export async function markDirty(
     count: string | number;
     routine: boolean;
   }>(sql`
-    WITH gate AS MATERIALIZED (SELECT ${takeHouseholdGate}),
-    lanes (kind, lane) AS (VALUES ${lanes}),
+    WITH lanes (kind, lane) AS (VALUES ${lanes}),
     targets AS (
       SELECT dep."scopeKind" AS kind, dep."scopeKey" AS key FROM "ScopeDep" dep
       WHERE ${input.keys.length ? sql`dep.key = ANY(${textArrayParam(input.keys)})` : sql`false`}
@@ -152,7 +156,7 @@ export async function markDirty(
     ), upserted AS (
       INSERT INTO "ScopeDirty" ("scopeKind", "scopeKey", lane, seq, reason, "availableAt", "admittedAt")
       SELECT targets.kind, targets.key, lanes.lane, 1, ${input.reason}, now(), CASE WHEN ${routine} THEN NULL ELSE now() END
-      FROM targets JOIN lanes ON lanes.kind = targets.kind CROSS JOIN gate
+      FROM targets JOIN lanes ON lanes.kind = targets.kind
       WHERE NOT EXISTS (
         SELECT 1 FROM jsonb_to_recordset(${JSON.stringify([...(input.excludes ?? []), ...(input.exclude ? [input.exclude] : []), ...kernelApplyScopes()])}::jsonb) AS excluded(kind text, key text)
         WHERE excluded.kind = targets.kind AND excluded.key = targets.key

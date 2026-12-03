@@ -105,7 +105,13 @@ import type {
 } from "./define";
 import { markDirty } from "./dirty";
 import { askEnvelope, inputHashOf, type AskEnvelope } from "./envelope";
-import { enterHouseholdGate, type WriteMode } from "./gate";
+import {
+  enterHouseholdGate,
+  enterWriteTransaction,
+  BACKGROUND_GATE_WAIT_MS,
+  HouseholdWriteBusyError,
+  type WriteMode,
+} from "./gate";
 import { answerKey } from "./keys";
 import { rejectsContent, runProduce } from "./produce-ledger";
 import { KernelContractError } from "./reads";
@@ -583,7 +589,7 @@ async function waitingScopes(
   return result.rows;
 }
 
-/** Errors {@link commitAnswer} met entering the gate: a lock wait that gave up (55P03). */
+/** Refusals from gate admission, before starting Answer publication. */
 const gateRefusals = new WeakSet<object>();
 const gateRefused = (error: unknown) =>
   error instanceof Object && gateRefusals.has(error);
@@ -603,7 +609,10 @@ async function commitAnswer(
       await enterHouseholdGate(tx, mode);
     } catch (error) {
       // Marked, not wrapped: every caller still observes the error it threw.
-      if (error instanceof Object && findPgError(error)?.code === "55P03")
+      if (
+        error instanceof HouseholdWriteBusyError ||
+        (error instanceof Object && findPgError(error)?.code === "55P03")
+      )
         gateRefusals.add(error);
       throw error;
     }
@@ -664,8 +673,6 @@ async function commitAnswer(
  * transaction limits.
  */
 const HOSTED_PUBLISH_BUDGET_MS = 20_000;
-/** The member lock wait a publication's gate entry may take. */
-const GATE_LOCK_WAIT_MS = 2_000;
 
 /**
  * Publish a response already in hand. The in-line host of a hosted Ask retries
@@ -699,7 +706,7 @@ async function publishAnswer(
         ask,
         produced,
         runId,
-        mode,
+        kind.hosted ? "background" : mode,
         refused === undefined ? undefined : ask.token,
       );
       if (published) return published.output;
@@ -709,7 +716,8 @@ async function publishAnswer(
       refused ??= error;
       if (!kind.hosted || !gateRefused(error)) throw error;
       // The whole of the next try, lock wait included, stays inside the budget.
-      if (Date.now() + delay + GATE_LOCK_WAIT_MS >= deadline) throw refused;
+      if (Date.now() + delay + BACKGROUND_GATE_WAIT_MS >= deadline)
+        throw refused;
       // Extend the claim before waiting, at the moment the caller would
       // otherwise settle the failure, so it cannot lapse during the wait and
       // let expiry settle a held response as unknown. The token alone decides:
@@ -726,7 +734,7 @@ async function publishAnswer(
         .catch(() => false);
       if (!renewed) throw refused;
       await new Promise((resolve) => setTimeout(resolve, delay));
-      if (Date.now() + GATE_LOCK_WAIT_MS >= deadline) throw refused;
+      if (Date.now() + BACKGROUND_GATE_WAIT_MS >= deadline) throw refused;
     }
   }
 }
@@ -762,8 +770,13 @@ async function settleSent(
   hosted: boolean,
 ): Promise<void> {
   const { unsent, rejected } = ledger;
+  const stale = unsent instanceof WorkEvidenceObsoleteError;
+  // A hosted Ask's in-line host owns its refusal ladder.
+  const final = !stale && !hosted && rejectsContent(rejected);
   await repositoryTransactionDatabase(db, async (tx) => {
     const q = repositoryQueries(tx);
+    if (stale || final || (!unsent && !rejected))
+      await enterHouseholdGate(tx, hosted ? "background" : "member");
     if (unsent instanceof AskRetryPriceRequired) {
       const { rows } = await q.execute<{ id: string }>(sql`
         UPDATE "Ask" SET state=${ASK.queued}, "sentAt"=NULL, "includedRoute"=NULL,
@@ -784,7 +797,6 @@ async function settleSent(
         WHERE id = ${ask.id}::uuid AND state = ${ASK.sent} AND "claimToken" = ${ask.token}::uuid
         RETURNING id`);
       if (!requeued.rows.length) return;
-      const stale = unsent instanceof WorkEvidenceObsoleteError;
       await settleFailure(
         q,
         { table: "Ask", id: ask.id },
@@ -795,9 +807,6 @@ async function settleSent(
           : (rejected ?? unsent),
         ask.wakeVersion,
       );
-      // A hosted Ask's in-line host owns its retries: its ladder may resend
-      // the turn on another rung that accepts what this one refused.
-      const final = !stale && !hosted && rejectsContent(rejected);
       if (final)
         await q.execute(sql`
           UPDATE "Ask" SET attempts = GREATEST(attempts, "maxAttempts")
@@ -1577,46 +1586,53 @@ async function recoverTerminalAsks(
   let settled = false;
   let cacheWake = Infinity;
   try {
-    settled = await repositoryTransactionDatabase(db, async (tx) => {
-      await enterHouseholdGate(tx, "background");
-      const out = repositoryQueries(tx);
-      const ready = cache.filter(({ claim }) => claim.kind !== "busy");
-      const waiting = cache.filter(({ claim }) => claim.kind === "busy");
-      const { rows: locked } = await out.execute<{
-        id: string;
-        answered: boolean;
-      }>(sql`
+    // Cache lookup fan-out is separate from publication under the gate.
+    for (let offset = 0; offset < cache.length; offset += 8) {
+      const batch = cache.slice(offset, offset + 8);
+      const published = await repositoryTransactionDatabase(db, async (tx) => {
+        const out = repositoryQueries(tx);
+        await enterWriteTransaction(out, {
+          lane: "money",
+          mode: "background",
+          nonblockingGate: true,
+        });
+        const ready = batch.filter(({ claim }) => claim.kind !== "busy");
+        const waiting = batch.filter(({ claim }) => claim.kind === "busy");
+        const { rows: locked } = await out.execute<{
+          id: string;
+          answered: boolean;
+        }>(sql`
         SELECT a.id, EXISTS (SELECT FROM "Answer" ans WHERE ans."inputHash" = a."inputHash") AS answered
         FROM "Ask" a
-        JOIN jsonb_to_recordset(${JSON.stringify(cache.map(({ row }) => ({ id: row.id, token: row.token })))}::jsonb)
+        JOIN jsonb_to_recordset(${JSON.stringify(batch.map(({ row }) => ({ id: row.id, token: row.token })))}::jsonb)
           AS chosen(id uuid, token uuid) ON a.id = chosen.id
         WHERE ${terminalAskRecovery(sql`a`, recovery)} AND ${terminalAskRecoveryAt(sql`a`)} <= now() AND a."claimToken" IS NOT DISTINCT FROM chosen.token
         ORDER BY a.id FOR UPDATE OF a`);
-      const eligible = new Set(locked.map(({ id }) => id));
-      const retained = locked
-        .filter(({ answered }) => answered)
-        .map(({ id }) => id);
-      if (retained.length) {
-        await out.execute(sql`
+        const eligible = new Set(locked.map(({ id }) => id));
+        const retained = locked
+          .filter(({ answered }) => answered)
+          .map(({ id }) => id);
+        if (retained.length) {
+          await out.execute(sql`
           UPDATE "Ask" SET state = ${ASK.answered}, "answeredAt" = now(),
             "claimToken" = NULL, "claimDeadline" = NULL, "waitCause" = NULL, "lastError" = NULL
           WHERE id = ANY(${uuidArrayParam(retained)})
         `);
-        await withdrawUnknownAsks(tx, retained);
-        if (await wakeWaitingPasses(out, retained)) await wakeAfterCommit(tx);
-        for (const id of retained) eligible.delete(id);
-      }
-      for (const kind of registry.asks.values()) {
-        if (!kind.closeTerminalOffers) continue;
-        const ids = ready
-          .filter(
-            ({ row }) => eligible.has(row.id) && row.feature === kind.feature,
-          )
-          .map(({ row }) => row.id);
-        if (ids.length) await kind.closeTerminalOffers(tx, ids);
-      }
-      if (waiting.length) {
-        const { rows } = await out.execute<{ wakeMs: string }>(sql`
+          await withdrawUnknownAsks(tx, retained);
+          if (await wakeWaitingPasses(out, retained)) await wakeAfterCommit(tx);
+          for (const id of retained) eligible.delete(id);
+        }
+        for (const kind of registry.asks.values()) {
+          if (!kind.closeTerminalOffers) continue;
+          const ids = ready
+            .filter(
+              ({ row }) => eligible.has(row.id) && row.feature === kind.feature,
+            )
+            .map(({ row }) => row.id);
+          if (ids.length) await kind.closeTerminalOffers(tx, ids);
+        }
+        if (waiting.length) {
+          const { rows } = await out.execute<{ wakeMs: string }>(sql`
           UPDATE "Ask" SET "waitCause" = ${"in_flight"},
             "updatedAt" = now(), "availableAt" = now() + make_interval(secs => CASE
               WHEN "waitCause" = ${"in_flight"} AND isfinite("availableAt")
@@ -1625,86 +1641,91 @@ async function recoverTerminalAsks(
           WHERE id IN (SELECT value::uuid FROM jsonb_array_elements_text(${JSON.stringify(waiting.filter(({ row }) => eligible.has(row.id)).map(({ row }) => row.id))}::jsonb))
             AND "waitCause" IS DISTINCT FROM ${kernelWaitCause.enum.stopped}
           RETURNING extract(epoch FROM "availableAt" AT TIME ZONE 'UTC') * 1000 AS "wakeMs"`);
-        cacheWake = Math.min(...rows.map(({ wakeMs }) => Number(wakeMs)));
-      }
-      const failures: { id: string; error: string }[] = [];
-      for (const { row, claim } of ready) {
-        if (!eligible.has(row.id)) continue;
-        const kind = registry.asks.get(row.feature);
-        let cached: z.infer<typeof storedProduced> | undefined;
-        if (kind && claim.kind === "hit") {
-          try {
-            const value = storedProduced.parse(JSON.parse(claim.value));
-            if (kind.output.safeParse(value.output).success) cached = value;
-          } catch {
-            // SILENT: A corrupt cache entry falls through to terminal settlement with the Ask's recorded error.
-          }
+          cacheWake = Math.min(
+            cacheWake,
+            ...rows.map(({ wakeMs }) => Number(wakeMs)),
+          );
         }
-        if (kind && cached) {
-          const token = crypto.randomUUID();
-          await out.execute(sql`
+        const failures: { id: string; error: string }[] = [];
+        for (const { row, claim } of ready) {
+          if (!eligible.has(row.id)) continue;
+          const kind = registry.asks.get(row.feature);
+          let cached: z.infer<typeof storedProduced> | undefined;
+          if (kind && claim.kind === "hit") {
+            try {
+              const value = storedProduced.parse(JSON.parse(claim.value));
+              if (kind.output.safeParse(value.output).success) cached = value;
+            } catch {
+              // SILENT: A corrupt cache entry falls through to terminal settlement with the Ask's recorded error.
+            }
+          }
+          if (kind && cached) {
+            const token = crypto.randomUUID();
+            await out.execute(sql`
             UPDATE "Ask" SET "claimToken" = ${token}::uuid,
               "claimDeadline" = now() + make_interval(secs => ${CLAIM_LEASE_MS / 1000})
             WHERE id = ${row.id}::uuid`);
-          await commitAnswer(
-            tx,
-            registry,
-            { ...kind, promptVersion: row.promptVersion },
-            row,
-            cached,
-            null,
-            "background",
-            token,
-          );
-          continue;
+            await commitAnswer(
+              tx,
+              registry,
+              { ...kind, promptVersion: row.promptVersion },
+              row,
+              cached,
+              null,
+              "background",
+              token,
+            );
+            continue;
+          }
+          failures.push({
+            id: row.id,
+            error: terminalAskError(
+              row.state === askState.enum.sent
+                ? LAPSED_SEND_ERROR
+                : (row.lastError ??
+                    rawError(
+                      new Error(
+                        "The Ask ended before its answer could be obtained.",
+                      ),
+                    )),
+            ),
+          });
         }
-        failures.push({
-          id: row.id,
-          error: terminalAskError(
-            row.state === askState.enum.sent
-              ? LAPSED_SEND_ERROR
-              : (row.lastError ??
-                  rawError(
-                    new Error(
-                      "The Ask ended before its answer could be obtained.",
-                    ),
-                  )),
-          ),
-        });
-      }
-      if (failures.length) {
-        const { rows: ended } = await out.execute<{
-          id: string;
-          inputHash: string;
-        }>(sql`
+        if (failures.length) {
+          const { rows: ended } = await out.execute<{
+            id: string;
+            inputHash: string;
+          }>(sql`
           UPDATE "Ask" a SET state = ${ASK.queued}, "lastError" = failed.error,
             "claimToken" = NULL, "claimDeadline" = NULL, "waitCause" = NULL,
             "availableAt" = 'infinity', "includedRoute" = NULL, executor = NULL
           FROM jsonb_to_recordset(${JSON.stringify(failures)}::jsonb) AS failed(id uuid, error text)
           WHERE a.id = failed.id RETURNING a.id, a."inputHash"`);
-        const ids = ended.map(({ id }) => id);
-        await withdrawUnknownAsks(tx, ids);
-        const keys = ended.map(({ inputHash }) => answerKey(inputHash));
-        const { rows: settledScopes } = await out.execute<ScopeRef>(sql`
+          const ids = ended.map(({ id }) => id);
+          await withdrawUnknownAsks(tx, ids);
+          const keys = ended.map(({ inputHash }) => answerKey(inputHash));
+          const { rows: settledScopes } = await out.execute<ScopeRef>(sql`
           SELECT DISTINCT d."scopeKind" AS kind, d."scopeKey" AS key
           FROM "ScopeDep" d JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
           WHERE d.key = ANY(${textArrayParam(keys)})
             AND (s."mergedIntoKey" IS NOT NULL OR NOT s.gaps @> jsonb_build_array(
               jsonb_build_object('inputHash', substr(d.key, length('answer:') + 1))))
         `);
-        // Raise the answer revision to fence in-flight loads. Wake only scopes
-        // whose published question still depends on the terminal outcome.
-        const dirtied = await markDirty(out, registry, {
-          keys,
-          excludes: settledScopes,
-          reason: "ask-producer-settled",
-          routine: true,
-        });
-        if (dirtied.count) await wakeAfterCommit(tx, dirtied);
-        if (await wakeWaitingPasses(out, ids)) await wakeAfterCommit(tx);
-      }
-      return locked.length > 0;
-    });
+          // Raise the answer revision to fence in-flight loads. Wake only scopes
+          // whose published question still depends on the terminal outcome.
+          const dirtied = await markDirty(out, registry, {
+            keys,
+            excludes: settledScopes,
+            reason: "ask-producer-settled",
+            routine: true,
+          });
+          if (dirtied.count) await wakeAfterCommit(tx, dirtied);
+          if (await wakeWaitingPasses(out, ids)) await wakeAfterCommit(tx);
+        }
+        return locked.length > 0;
+      });
+      settled ||= published;
+    }
   } finally {
     await mapConcurrently(cache, 4, async ({ row, claim }) => {
       if (claim.kind === "claimed")
@@ -1814,6 +1835,8 @@ export async function expireAsks(
   registry: KernelRegistry,
 ): Promise<boolean> {
   const recovery = askRecoveryPolicies(registry.asks.values());
+  const expiredPinned = sql`a.state = ${ASK.unknown} AND a."includedRoute" IS NOT NULL
+    AND NOT coalesce(a."claimDeadline" > now(), false)`;
   const [work] = (
     await repositoryQueries(db).execute<{
       lapsed: {
@@ -1823,12 +1846,13 @@ export async function expireAsks(
         promptVersion: string;
       }[];
       terminal: TerminalAsk[];
+      expiredPinned: boolean;
       retryCandidates: boolean;
     }>(sql`
     SELECT coalesce((SELECT jsonb_agg(to_jsonb(lapsed)) FROM (
       SELECT id, "inputHash", feature, "promptVersion" FROM "Ask"
       WHERE state = ${ASK.sent} AND "claimDeadline" <= now() AND "cancelledAt" IS NULL
-        AND NOT ${terminalAskRecovery(sql`"Ask"`, recovery)}
+        AND NOT (${terminalAskRecovery(sql`"Ask"`, recovery)})
     ) lapsed), '[]'::jsonb) AS lapsed,
     coalesce((SELECT jsonb_agg(to_jsonb(terminal) ORDER BY terminal.id) FROM (
       SELECT a.id, a."inputHash", a.feature, a.state, a."promptVersion", a."lastError", a."claimToken" AS token
@@ -1836,6 +1860,8 @@ export async function expireAsks(
         AND ${terminalAskRecoveryAt(sql`a`)} <= now()
       ORDER BY a.id LIMIT 65
     ) terminal), '[]'::jsonb) AS terminal,
+    EXISTS (SELECT FROM "Ask" a WHERE a."cancelledAt" IS NULL
+      AND NOT (${terminalAskRecovery(sql`a`, recovery)}) AND ${expiredPinned}) AS "expiredPinned",
     EXISTS (SELECT FROM "Ask" a WHERE (${askStuckSql(sql`a`)})
       AND a."includedRoute" IS NULL
       AND NOT (${terminalAskRecovery(sql`a`, recovery)} AND ${terminalAskRecoveryAt(sql`a`)} <= now())
@@ -1871,16 +1897,18 @@ export async function expireAsks(
     else if (cached.kind === "claimed")
       await askResponseClaims.release(row.inputHash, cached.token);
   }
-  const expired = await repositoryTransactionDatabase(db, (tx) =>
-    settleUncertainSends(
-      tx,
-      registry,
-      sql`NOT (${terminalAskRecovery(sql`a`, recovery)}) AND (a.state = ${ASK.sent} AND a."claimDeadline" <= now()
-        OR a.state = ${ASK.unknown} AND a."includedRoute" IS NOT NULL
-          AND NOT coalesce(a."claimDeadline" > now(), false))`,
-      LAPSED_SEND_ERROR,
-    ),
-  );
+  const expired =
+    work?.lapsed.length || work?.expiredPinned
+      ? await repositoryTransactionDatabase(db, async (tx) => {
+          await enterHouseholdGate(tx, "background");
+          return settleUncertainSends(
+            tx,
+            registry,
+            sql`NOT (${terminalAskRecovery(sql`a`, recovery)}) AND (a.state = ${ASK.sent} AND a."claimDeadline" <= now() OR (${expiredPinned}))`,
+            LAPSED_SEND_ERROR,
+          );
+        })
+      : false;
   if (work?.retryCandidates)
     await publishUnknownAsks(
       db,
@@ -1975,15 +2003,21 @@ async function repriceUnavailableRoute(
   route: IncludedAskRoute | null,
   registry?: KernelRegistry,
 ): Promise<AskUnknownError | null> {
+  const changed = sql`id = ${claim.id}::uuid AND state = ${ASK.queued} AND "claimToken" = ${claim.token}::uuid
+    AND "claimDeadline" > clock_timestamp() AND "cancelledAt" IS NULL
+    AND "includedRoute" IS NOT NULL AND "includedRoute" IS DISTINCT FROM ${route}`;
+  const held = await repositoryQueries(db).execute<{ exists: number }>(
+    sql`SELECT 1 AS exists FROM "Ask" WHERE ${changed}`,
+  );
+  if (!held.rows.length) return null;
+  const kinds =
+    registry ?? (await (await import("./kernel")).productionKernel()).registry;
   return repositoryTransactionDatabase(db, async (tx) => {
+    await enterHouseholdGate(tx);
     const { rows } = await repositoryQueries(tx).execute<{
       inputHash: string;
-    }>(sql`
-      UPDATE "Ask" SET "includedRoute" = NULL, executor = NULL
-      WHERE id = ${claim.id}::uuid AND state = ${ASK.queued} AND "claimToken" = ${claim.token}::uuid
-        AND "claimDeadline" > clock_timestamp() AND "cancelledAt" IS NULL
-        AND "includedRoute" IS NOT NULL AND "includedRoute" IS DISTINCT FROM ${route}
-      RETURNING "inputHash"`);
+    }>(sql`UPDATE "Ask" SET "includedRoute" = NULL, executor = NULL
+      WHERE ${changed} RETURNING "inputHash"`);
     if (!rows[0]) return null;
     const error = new AskUnknownError(
       "The included retry route is unavailable",
@@ -1991,8 +2025,7 @@ async function repriceUnavailableRoute(
     );
     await settleUncertainSends(
       tx,
-      registry ??
-        (await (await import("./kernel")).productionKernel()).registry,
+      kinds,
       sql`a.id = ${claim.id}::uuid AND a."claimToken" = ${claim.token}::uuid`,
       rawError(error),
     );

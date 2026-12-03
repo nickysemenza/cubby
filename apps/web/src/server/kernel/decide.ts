@@ -29,7 +29,7 @@ import { settleAskOutcome } from "./ask";
 import { askOfSubject, askOutcomes, ASK_OUTCOME_FIELD } from "./ask-gap";
 import type { DecisionInput, DecisionRef, ScopeRef } from "./define";
 import { markDirty } from "./dirty";
-import { takeHouseholdGate } from "./gate";
+import { admitHouseholdGate } from "./gate";
 import { clearRejected, markRejected, removeRecords } from "./identity";
 import { rowIndexKeys } from "./index-keys";
 import {
@@ -177,11 +177,11 @@ export async function decide(
       actorId: actor.agentId ?? actor.userId,
       proposalHash: decision.proposalHash ?? null,
     }));
+    await admitHouseholdGate(q);
     // The newest decision in a slot wins. One clock reading per statement
     // orders separate calls; each row's ordinal orders one call's rows.
     await q.execute(sql`
-      WITH gate AS MATERIALIZED (SELECT ${takeHouseholdGate}),
-        base AS MATERIALIZED (SELECT clock_timestamp() AS at FROM gate)
+      WITH base AS MATERIALIZED (SELECT clock_timestamp() AS at)
       INSERT INTO "Decision" (id, channel, subject, slot, field, kind, value, other, "actorKind", "actorId", "proposalHash", at)
       SELECT d.id, d.channel, d.subject, d.slot, d.field, d.kind, d.value, d.other, d."actorKind", d."actorId", d."proposalHash",
         base.at + d.ord * interval '1 microsecond'

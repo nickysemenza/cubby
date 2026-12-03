@@ -13,6 +13,8 @@
 
 import { z } from "zod";
 
+import { findErrorCause } from "~/lib/error-diagnostics";
+
 import {
   type AppError,
   appErrorFromUnknown,
@@ -110,6 +112,58 @@ export function isTransactionTimeout(error: UnparsedDatabaseError): boolean {
   return code === "25P04" || code === "25P03";
 }
 
+type WriteTiming = { lane: string; waitedMs?: number };
+const writeTimings = new WeakMap<object, WriteTiming>();
+export const transactionGateAdmissions = new WeakMap<
+  object,
+  Required<WriteTiming>
+>();
+
+/** Carry gate timing through the driver and public-error wrappers. */
+export function noteDatabaseWriteTiming(
+  error: UnparsedDatabaseError,
+  lane: string,
+  waitedMs?: number,
+) {
+  if (error instanceof Object && !writeTimings.has(error))
+    writeTimings.set(error, { lane, waitedMs });
+}
+
+export function databaseWriteFailure(error: UnparsedDatabaseError) {
+  const timingError = findErrorCause(
+    error,
+    (value): value is object =>
+      value instanceof Object && writeTimings.has(value),
+  );
+  const timing = timingError ? writeTimings.get(timingError) : undefined;
+  const pg = findPgError(error);
+  const sqlstate = pg?.code;
+  const gateError = findErrorCause(
+    error,
+    (value): value is Error =>
+      value instanceof Error &&
+      (value.name === "HouseholdWriteBusyError" ||
+        value.name === "QueuedHouseholdGateBusyError"),
+  );
+  const failureClass =
+    sqlstate === "55P03" ||
+    sqlstate === "25P04" ||
+    sqlstate === "25P03" ||
+    (sqlstate === "57014" && pg?.message?.includes("statement timeout"))
+      ? sqlstate
+      : (gateError?.name ??
+        (isTransientConnectionError(error)
+          ? (sqlstate ?? "connection")
+          : undefined));
+  if (!failureClass) return null;
+  return {
+    failureClass,
+    lane: timing?.lane ?? "untracked",
+    waitedMs:
+      timing?.waitedMs === undefined ? null : Math.round(timing.waitedMs),
+  };
+}
+
 /** Proxy connection errors can hide the server's fatal SQLSTATE. */
 export function translateDatabaseWriteFailure(
   error: UnparsedDatabaseError,
@@ -119,6 +173,16 @@ export function translateDatabaseWriteFailure(
     return createAppError(
       "DATABASE_WRITE_BUSY",
       "The database write timed out. Try again in a moment.",
+      error,
+    );
+  const failure = databaseWriteFailure(error);
+  if (
+    failure?.failureClass === "HouseholdWriteBusyError" ||
+    failure?.failureClass === "QueuedHouseholdGateBusyError"
+  )
+    return createAppError(
+      "DATABASE_WRITE_BUSY",
+      "Cubby is applying other changes. Try again in a moment.",
       error,
     );
   if (isTransientConnectionError(error))

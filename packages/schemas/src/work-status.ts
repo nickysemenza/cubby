@@ -30,6 +30,15 @@ export const workRetryTarget = z.discriminatedUnion("type", [
   z.object({ type: z.literal("pass"), kind: z.string(), key: z.string() }),
 ]);
 export const workDiagnostics = z.object({
+  /** Latest retained write failure per open work item, grouped by class. */
+  retainedWriteFailures: z
+    .array(
+      z.object({
+        failureClass: z.string(),
+        count: z.number().int().positive(),
+      }),
+    )
+    .default([]),
   agentAdmissionReason: z.string().nullable(),
   lastFinishedAt: z.iso.datetime().nullable(),
   groups: z.array(

@@ -122,6 +122,9 @@ export async function readKernelHealth(db: Database, now: Date) {
   };
 }
 
+// The classification comes before potentially capped raw driver details.
+const retainedWriteFailureClass = sql`substring("lastError" FROM '^[{]"writeFailure":[{]"failureClass":"([A-Za-z0-9]+)"')`;
+
 /** Stuck work diagnostics, including failures with no record gap. */
 export async function readKernelDiagnostics(
   db: Database,
@@ -129,7 +132,7 @@ export async function readKernelDiagnostics(
 ) {
   const q = repositoryQueries(db);
   const work = await workQueueSql();
-  const [groups, failures, finished] = await Promise.all([
+  const [groups, failures, finished, writeFailures] = await Promise.all([
     q.execute<
       z.infer<typeof workDiagnostics>["groups"][number]
     >(sql`WITH work AS (${work}) SELECT type, kind, count(*)::int AS stuck
@@ -139,8 +142,8 @@ export async function readKernelDiagnostics(
     >(sql`WITH work AS (${work}) SELECT
       CASE WHEN type=${"ask"} THEN jsonb_build_object('type',type,'id',id)
         ELSE jsonb_build_object('type',type,${"kind"}::text,kind,'key',key) END AS target,
-      unknown, (SELECT "errorClass" FROM "ScopeState" s
-        WHERE work.type=${"scope"} AND s."scopeKind"=work.kind AND s."scopeKey"=work.key) AS "failureClass",
+      unknown, coalesce(${retainedWriteFailureClass}, (SELECT "errorClass" FROM "ScopeState" s
+        WHERE work.type=${"scope"} AND s."scopeKind"=work.kind AND s."scopeKey"=work.key)) AS "failureClass",
       coalesce("lastError", CASE WHEN unknown THEN 'Execution outcome is unknown' ELSE 'Attempt limit reached' END) AS error, ${isoText(sql`"updatedAt"`)} AS at
       FROM work WHERE ${stuck} ORDER BY "updatedAt" LIMIT 100`),
     q.execute<{
@@ -149,6 +152,14 @@ export async function readKernelDiagnostics(
     }>(sql`SELECT ${isoText(sql`(${lastFinished})`)} AS at,
       (SELECT cursor->>'waitingFor' FROM "Pass"
        WHERE name='agent-work.admission' AND key=${"default"}) AS "agentAdmissionReason"`),
+    q.execute<
+      z.infer<typeof workDiagnostics>["retainedWriteFailures"][number]
+    >(sql`WITH failures AS (
+      SELECT ${retainedWriteFailureClass} AS class
+      FROM (${work}) work
+      WHERE "lastError" LIKE '{"writeFailure":%'
+    ) SELECT class AS "failureClass", count(*)::int AS count FROM failures
+      WHERE class IS NOT NULL GROUP BY class ORDER BY class`),
   ]);
   const kernel = await productionKernel();
   const safeFailures = await Promise.all(
@@ -217,6 +228,7 @@ export async function readKernelDiagnostics(
     agentAdmissionReason: finished.rows[0]?.agentAdmissionReason ?? null,
     lastFinishedAt: finished.rows[0]?.at ?? null,
     failures: safeFailures,
+    retainedWriteFailures: writeFailures.rows,
   });
 }
 
