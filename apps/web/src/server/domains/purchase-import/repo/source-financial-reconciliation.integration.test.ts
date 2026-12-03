@@ -1089,7 +1089,9 @@ describe("accepted source financial reconciliation", () => {
       const { recordedPurchaseItemisationWait } =
         await import("./work-sources");
       const readWait = () =>
-        database.execute(recordedPurchaseItemisationWait(ctx.actor.userId));
+        database.execute<{ reason: string }>(
+          recordedPurchaseItemisationWait(ctx.actor.userId),
+        );
       expect((await readWait()).rows).toEqual([]);
       const before = await state();
       const {
