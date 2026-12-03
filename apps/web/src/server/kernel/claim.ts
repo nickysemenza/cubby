@@ -553,6 +553,12 @@ export const claimScopes = (
     only,
   );
 
+/** Count the shared live slots used by both admission and Background Work. */
+export const livePartitionClaims = (partition: SQL, at: SQL): SQL => sql`(
+  (SELECT count(*) FROM "Ask" WHERE "claimPartition" = ${partition} AND "claimToken" IS NOT NULL AND "claimDeadline" > ${at} AND "cancelledAt" IS NULL)
+  + (SELECT count(*) FROM "Pass" WHERE "claimPartition" = ${partition} AND "claimToken" IS NOT NULL AND "claimDeadline" > ${at} AND "cancelledAt" IS NULL)
+)::int`;
+
 /** Serialize only slot admission; no network work holds this transaction. */
 async function withPartition<T>(
   db: Database,
@@ -570,10 +576,9 @@ async function withPartition<T>(
     await q.execute(
       sql`SELECT pg_advisory_xact_lock(hashtextextended('kernel.partition:' || ${limit.partition}, 0))`,
     );
-    const held = await q.execute<{ n: number }>(sql`SELECT (
-      (SELECT count(*) FROM "Ask" WHERE "claimPartition" = ${limit.partition} AND "claimToken" IS NOT NULL AND "claimDeadline" > now() AND "cancelledAt" IS NULL)
-      + (SELECT count(*) FROM "Pass" WHERE "claimPartition" = ${limit.partition} AND "claimToken" IS NOT NULL AND "claimDeadline" > now() AND "cancelledAt" IS NULL)
-    )::int AS n`);
+    const held = await q.execute<{ n: number }>(
+      sql`SELECT ${livePartitionClaims(sql`${limit.partition}`, sql`now()`)} AS n`,
+    );
     const available = Math.max(0, limit.slots - (held.rows[0]?.n ?? 0));
     if (available) return work(q, available);
     parked = (await full?.(q)) ?? false;
@@ -583,7 +588,7 @@ async function withPartition<T>(
   return result;
 }
 
-/** Full partitions wait without spending attempts or spinning the runner. */
+/** Slot admission stops before production, so an Ask has no error for this wait. */
 async function parkPartition(
   q: Q,
   match: SQL,
@@ -594,7 +599,8 @@ async function parkPartition(
     name: string;
     key: string;
   }>(sql`UPDATE ${sql.raw(`"${table}"`)} SET "claimPartition" = ${limit?.partition ?? null},
-    "waitCause" = ${kernelWaitCause.enum.provider_capacity}, "availableAt" = now() + ${contentionBackoff(sql`${sql.identifier(table)}`)}, "updatedAt" = now()
+    "waitCause" = ${kernelWaitCause.enum.provider_capacity}, ${table === "Ask" ? sql`"lastError" = NULL,` : sql``}
+    "availableAt" = now() + ${contentionBackoff(sql`${sql.identifier(table)}`)}, "updatedAt" = now()
     WHERE ${match} AND "cancelledAt" IS NULL AND "availableAt" <= now()
       AND "waitCause" IS DISTINCT FROM ${kernelWaitCause.enum.stopped}
       AND attempts < "maxAttempts"

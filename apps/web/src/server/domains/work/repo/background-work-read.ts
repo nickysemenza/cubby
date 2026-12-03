@@ -42,6 +42,7 @@ import {
 } from "~/server/kernel/ask-retry-publication";
 import {
   freeAt,
+  livePartitionClaims,
   MAX_SCOPE_ATTEMPTS,
   runnerAsk,
   runnerAskKinds,
@@ -106,10 +107,14 @@ export async function readBackgroundWork(
   const observedAt = now.toISOString();
   const observed = sql`${observedAt}::timestamp`;
   const kinds = [...kernel.registry.reconcilers.keys()];
-  const asks = [...kernel.registry.asks.values()].map(({ feature, label }) => ({
-    feature,
-    label,
-  }));
+  const asks = [...kernel.registry.asks.values()].map(
+    ({ feature, label, claimLimit }) => ({
+      feature,
+      label,
+      partition: claimLimit?.partition,
+      slots: claimLimit?.slots,
+    }),
+  );
   const passes = [...kernel.registry.passes.keys()];
   const runnerFeatures = runnerAskKinds(kernel.registry).map(
     (kind) => kind.feature,
@@ -174,7 +179,7 @@ export async function readBackgroundWork(
     ? sql`AND md5('pass:' || p.name || ':' || p.key)=${itemId}`
     : sql``;
   const askColumns = sql`a.id, a."inputHash", a.feature, a.state, a.hosted, a.executor, a."admittedAt",
-      a."cancelledAt", a."availableAt", a."claimDeadline", a."claimToken", a."waitCause",
+      a."cancelledAt", a."availableAt", a."claimDeadline", a."claimToken", a."waitCause", a."claimPartition",
       a.attempts, a."maxAttempts", a."createdAt", a."lastError", a."lastError" IS NOT NULL AS retrying`;
   const groupId = sql`md5(jsonb_build_array(kind, name, label, routine, state, reason)::text)`;
   const read = await repositoryQueries(db).execute<{
@@ -347,7 +352,15 @@ export async function readBackgroundWork(
       ) e ON true
       ORDER BY target."scopeKind", target."scopeKey", e.kind, e.shortcode
     ), kinds AS (SELECT jsonb_array_elements_text(${JSON.stringify(kinds)}::jsonb) AS kind),
-    asks AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(asks)}::jsonb) AS a(feature text, label text)),
+    asks AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(asks)}::jsonb) AS a(feature text, label text, partition text, slots int)),
+    ask_slot_labels AS MATERIALIZED (
+      SELECT asks.feature, format('Queued behind %s running (limit %s)',
+        ${livePartitionClaims(sql`asks.partition`, observed)}, asks.slots) AS detail
+      FROM asks WHERE EXISTS (
+        SELECT 1 FROM visible_asks a WHERE a.feature=asks.feature AND a."claimPartition"=asks.partition
+          AND a."waitCause" = ${kernelWaitCause.enum.provider_capacity} AND NOT a.retrying
+      )
+    ),
     passes AS (SELECT jsonb_array_elements_text(${JSON.stringify(passes)}::jsonb) AS name),
     work AS (
       SELECT CASE WHEN d.attempts >= ${MAX_SCOPE_ATTEMPTS} THEN ${"finding"}::text ELSE ${"scope"}::text END AS kind,
@@ -385,7 +398,9 @@ export async function readBackgroundWork(
       SELECT ${"ask"}::text, a.feature, a.id::text, asks.label, CASE WHEN a.state=${"sent"}::text THEN a."claimDeadline" WHEN NOT a."runPaused" THEN nullif(${freeAt(sql`a`)}, 'infinity'::timestamp) END, a."claimDeadline", a."claimToken",
         CASE WHEN a."lateAnswerCheck" AND a."waitCause" = ${"in_flight"} THEN 'late_answer_cache'
           WHEN a."lateAnswerCheck" THEN 'late_answer_check'
-          WHEN a."runPaused" THEN 'run_paused' ELSE coalesce(retry.reason, a."retryReason", a."waitCause") END, a.attempts,
+          WHEN a."runPaused" THEN 'run_paused'
+          WHEN asks.partition=a."claimPartition" AND NOT a.retrying AND a."waitCause" = ${kernelWaitCause.enum.provider_capacity} THEN 'claim_slots'
+          ELSE coalesce(retry.reason, a."retryReason", a."waitCause") END, a.attempts,
         a."maxAttempts", a.state=${"unknown"}::text, a."runId", a."scopeKind", a."scopeKey", a."createdAt",
         a.runnable AND NOT a.immediate AND a."admittedAt" IS NULL,
         a.runnable, a.state=${"sent"}::text, a.retrying, false
@@ -430,6 +445,9 @@ export async function readBackgroundWork(
               WHEN ${kernelWaitCause.enum.sweep_turn} THEN 'Waiting for the preceding Sweep'
               WHEN ${kernelWaitCause.enum.configuration} THEN 'Waiting for configuration to change'
               WHEN ${kernelWaitCause.enum.rendition} THEN 'Waiting for a device JPEG'
+              WHEN ${kernelWaitCause.enum.provider_capacity} THEN 'Waiting to retry'
+              WHEN ${kernelWaitCause.enum.rate_limit} THEN 'Waiting for a provider rate limit'
+              WHEN 'claim_slots' THEN 'Waiting for a Cubby slot'
               WHEN ${"in_flight"}::text THEN 'Waiting for its answers'
               ELSE 'Waiting for ' || replace("waitCause", '_', ' ') END
           WHEN NOT runnable THEN 'Waiting for its producer'
@@ -446,10 +464,13 @@ export async function readBackgroundWork(
             OR (kind=${"pass"}::text AND "runCode" IS NOT NULL)), false) AS "canRunNow"
       FROM classified
     ), selected AS NOT MATERIALIZED (
-      SELECT * FROM explained WHERE true
+      SELECT explained.*, coalesce(slot.detail, explained.reason) AS "displayReason"
+      FROM explained
+      LEFT JOIN ask_slot_labels slot ON kind = ${"ask"} AND name=slot.feature AND explained.reason='Waiting for a Cubby slot'
+      WHERE true
         ${input.groupKey ? sql`AND ${groupId}=${input.groupKey}` : sql``}
     ), for_group AS MATERIALIZED (
-      SELECT kind, name, label, routine, state, reason, "recordKind", "recordCode", "runCode", "availableAt",
+      SELECT kind, name, label, routine, state, "displayReason" AS reason, "recordKind", "recordCode", "runCode", "availableAt",
         runnable, uncertain, attempts, maximum, "itemId", "canRunNow",
         ${groupId} AS "groupId"
       FROM selected ${input.itemId ? sql`WHERE false` : sql``}
@@ -499,7 +520,7 @@ export async function readBackgroundWork(
       coalesce((SELECT jsonb_agg(jsonb_build_object(
         ${"id"}::text, "itemId", ${"kind"}::text, kind, ${"label"}::text, label,
         ${"workClass"}::text, CASE WHEN routine THEN ${"routine"}::text ELSE ${"immediate"}::text END,
-        ${"actor"}::text, CASE WHEN kind=${"run"}::text OR name IN (${"image.process"}, ${"image.process.lift"}) THEN ${"agent"}::text END, ${"state"}::text, state, ${"reason"}::text, reason, ${"canRunNow"}::text, "canRunNow",
+        ${"actor"}::text, CASE WHEN kind=${"run"}::text OR name IN (${"image.process"}, ${"image.process.lift"}) THEN ${"agent"}::text END, ${"state"}::text, state, ${"reason"}::text, "displayReason", ${"canRunNow"}::text, "canRunNow",
         ${"eligibleAt"}::text, CASE WHEN NOT runnable OR uncertain OR attempts>=maximum THEN NULL ELSE ${isoText(sql`"availableAt"`)} END,
         ${"record"}::text, CASE WHEN "recordCode" IS NULL THEN NULL ELSE jsonb_build_object(${"entity"}::text, "recordKind", ${"id"}::text, "recordCode") END,
         ${"run"}::text, CASE WHEN "runCode" IS NULL THEN NULL ELSE jsonb_build_object(${"entity"}::text, ${"run"}::text, ${"id"}::text, "runCode") END

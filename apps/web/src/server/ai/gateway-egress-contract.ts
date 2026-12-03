@@ -49,7 +49,11 @@ const gatewayAdmission = z.discriminatedUnion("kind", [
     // Credit admissions: the refusal epoch their response is observed under.
     epoch: z.number().optional(),
   }),
-  z.object({ kind: z.literal("wait"), until: z.number() }),
+  z.object({
+    kind: z.literal("wait"),
+    until: z.number(),
+    providerRateLimit: z.literal(true).optional(),
+  }),
   // A recorded provider funding refusal: refused now, with no upstream call.
   z.object({
     kind: z.literal("refused"),
