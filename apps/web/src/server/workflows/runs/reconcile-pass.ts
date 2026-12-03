@@ -28,6 +28,7 @@ import {
   startPass,
   type PassPageTransaction,
 } from "~/server/kernel/api";
+import { settledWithoutAnswerSql } from "~/server/kernel/ask-rejection";
 import { passPageLimit } from "~/server/kernel/context";
 
 import { announceMailDiscoveryVacancy } from "./lifecycle";
@@ -157,7 +158,7 @@ export async function reconcileRunPasses(
       AND NOT EXISTS (SELECT 1 FROM "AskScope" s JOIN "Ask" a ON a.id = s."askId"
         WHERE s."runId" = p."runId" AND s."cancelledAt" IS NULL
           AND a."cancelledAt" IS NULL AND a.state IN (${askState.enum.queued}, ${askState.enum.sent})
-          AND a.attempts < a."maxAttempts")`);
+          AND a.attempts < a."maxAttempts" AND NOT ${settledWithoutAnswerSql(sql`a`)})`);
   });
   const changed =
     (await runTransaction(reconcileCoordinatorDispatches)) +

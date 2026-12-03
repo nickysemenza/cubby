@@ -29,6 +29,11 @@ import {
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
 import {
+  classificationRunFinished,
+  classificationRunPaused,
+  settledWithoutAnswerSql,
+} from "~/server/kernel/ask-rejection";
+import {
   classifyWorkFailure,
   databaseBudgetExpired,
   type WorkFailure,
@@ -397,7 +402,8 @@ export const runnerAsk = (a: SQL, features: readonly string[]): SQL =>
   sql`${a}.state = ${ASK.queued} AND NOT ${a}.hosted AND (${a}.executor IS NULL OR ${a}.executor = ${RUNNER_ASK_EXECUTOR} OR (${a}."claimToken" IS NOT NULL AND ${a}."claimDeadline" IS NULL)) AND ${a}."cancelledAt" IS NULL
     AND ${a}."waitCause" IS DISTINCT FROM ${kernelWaitCause.enum.stopped}
     AND ${a}.attempts < ${a}."maxAttempts" AND ${a}.feature = ANY(${textArrayParam(features)})
-    AND ${askHasLiveWaiter(a)}`;
+    AND ${askHasLiveWaiter(a)} AND NOT ${classificationRunPaused(a)} AND NOT ${classificationRunFinished(a)}
+    AND NOT ${settledWithoutAnswerSql(a)}`;
 
 /** A scope or Run still waits on the Ask: one link that is not cancelled. */
 export const askHasLiveWaiter = (a: SQL): SQL =>
@@ -632,6 +638,8 @@ export async function claimAsk(
         "claimDeadline" = now() + ${leaseInterval(CLAIM_LEASE_MS)}
       WHERE id = ${id}::uuid AND state = ${ASK.queued} AND "cancelledAt" IS NULL
         AND "availableAt" <= now() AND attempts < "maxAttempts" AND ("claimToken" IS NULL OR "claimDeadline" <= now())
+        AND NOT ${classificationRunPaused(sql`"Ask"`)} AND NOT ${classificationRunFinished(sql`"Ask"`)}
+        AND NOT ${settledWithoutAnswerSql(sql`"Ask"`)}
       RETURNING attempts, "wakeVersion", ${isoText(sql`"claimDeadline"`)} AS deadline`);
       return result.rows[0] ?? null;
     },

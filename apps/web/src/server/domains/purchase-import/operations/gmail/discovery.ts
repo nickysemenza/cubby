@@ -94,7 +94,10 @@ import type { startMailImport } from "../../repo/mail-import-run";
 import { ingestGmailMessages } from "../../service/gmail/ingest";
 import type { MailRelevance } from "../../service/gmail/relevance";
 import type { MailTriage } from "../../service/gmail/triage";
-import { isIsolatedClassificationException } from "../../service/gmail/uncertain-mail-decision";
+import {
+  isIsolatedClassificationException,
+  unavailableMailClassifierReason,
+} from "../../service/gmail/uncertain-mail-decision";
 
 /** A history deletion only handles an identity Cubby already knows. */
 export async function recordDeletedHistoryEvent(
@@ -977,7 +980,11 @@ async function mailAdmissionBatches(
   const order = new Map(ids.map((id, index) => [id, index]));
   const packed = rows
     .flatMap(({ id, sender, classification, stage, reason }) =>
-      id
+      id &&
+      !(
+        classification === "uncertain" &&
+        reason === unavailableMailClassifierReason
+      )
         ? [
             {
               id,

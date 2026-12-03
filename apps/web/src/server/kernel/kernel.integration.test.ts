@@ -15,6 +15,7 @@ import { z } from "zod";
 
 import { setAiBudget } from "~/server/ai/budget";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { askResponseClaims } from "~/server/ai/response-cache";
 import type { Database } from "~/server/db/database";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { withHouseholdWrite } from "~/server/db/helpers/core";
@@ -66,7 +67,11 @@ import {
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { startPass } from "~/server/kernel/api";
 import * as askRetryQuote from "~/server/kernel/ask-gap";
-import { askRejectedSql, askStuckSql } from "~/server/kernel/ask-rejection";
+import {
+  askRejectedSql,
+  askStuckSql,
+  settledWithoutAnswer,
+} from "~/server/kernel/ask-rejection";
 import { publishOwedAskRetries } from "~/server/kernel/ask-retry-publication";
 import { withExplicitDrain } from "~/server/kernel/context";
 import {
@@ -4054,6 +4059,119 @@ describe("evidence-facts kernel", () => {
       ),
     ).toEqual({ category: "Groceries" });
     expect(calls).toBe(2);
+  });
+
+  it("fences paused mail and recovers or ends failed answers without another send", async () => {
+    const produce = vi.fn(async () => ({ output: "Synthetic answer" }));
+    const makeAsk = (feature: string) =>
+      defineAsk({
+        feature,
+        producer: "model",
+        label: "Synthetic question",
+        promptVersion: "test",
+        input: z.string(),
+        output: z.string(),
+        produce,
+      });
+    const mail = makeAsk("uncertain-mail");
+    const field = makeAsk("field-suggestion");
+    const kernel = createKernel([
+      defineModule({ name: "synthetic-answer", asks: [mail, field] }),
+    ]);
+    const q = repositoryQueries(ctx.db);
+    const paused = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "background",
+    });
+    const ended = await ensureRun(ctx.db, ctx.actor, { purpose: "background" });
+    await q.execute(
+      sql`UPDATE "Run" SET status = ${"paused"} WHERE id = ${paused}::uuid`,
+    );
+    await q.execute(
+      sql`UPDATE "Run" SET status = ${"completed"}, "endedAt" = now() WHERE id = ${ended}::uuid`,
+    );
+    const pausedAsk = await queueAsk(ctx.db, mail, "Synthetic paused mail", {
+      runId: paused,
+    });
+    const endedAsk = await queueAsk(ctx.db, mail, "Synthetic finished mail", {
+      runId: ended,
+    });
+    const missing = await queueAsk(ctx.db, field, "Synthetic failed field");
+    const late = await queueAsk(ctx.db, field, "Synthetic late field");
+    await q.execute(sql`
+      WITH failed AS (
+        UPDATE "Ask" SET state = ${ASK.unknown}, "lastError" = '{"causes":[{"name":"Error","message":"Synthetic expired send"}]}'
+        WHERE id IN (${missing}::uuid, ${late}::uuid) RETURNING "inputHash"
+      )
+      INSERT INTO "Decision" (channel, subject, slot, kind, value, "actorKind")
+      SELECT ${"assignment"}::text, 'ask:' || "inputHash", 'outcome', ${"set"}::text, '"retry"'::jsonb, ${"system"}::text FROM failed`);
+    const [receipt] = (
+      await q.execute<{ inputHash: string }>(
+        sql`SELECT "inputHash" FROM "Ask" WHERE id = ${late}::uuid`,
+      )
+    ).rows;
+    const claim = askResponseClaims.claim.bind(askResponseClaims);
+    const restore = vi
+      .spyOn(askResponseClaims, "claim")
+      .mockImplementation((hash) =>
+        hash === receipt?.inputHash
+          ? Promise.resolve({
+              kind: "hit",
+              value: '{"output":"Synthetic late answer"}',
+            })
+          : claim(hash),
+      );
+    try {
+      await withExplicitDrain(() => kernel.run(ctx.db, RUN));
+    } finally {
+      restore.mockRestore();
+    }
+    expect(produce).not.toHaveBeenCalled();
+    const states = (
+      await q.execute<{
+        id: string;
+        inputHash: string;
+        state: string;
+        attempts: number;
+        lastError: string | null;
+      }>(sql`SELECT id, "inputHash", state, attempts, "lastError" FROM "Ask"`)
+    ).rows;
+    const byId = new Map(states.map((row) => [row.id, row]));
+    expect(byId.get(pausedAsk)).toMatchObject({
+      state: "queued",
+      attempts: 0,
+      lastError: null,
+    });
+    expect(settledWithoutAnswer(byId.get(endedAsk)?.lastError ?? null)).toBe(
+      true,
+    );
+    expect(byId.get(endedAsk)?.attempts).toBe(0);
+    expect(settledWithoutAnswer(byId.get(missing)?.lastError ?? null)).toBe(
+      true,
+    );
+    expect(byId.get(missing)?.lastError).toContain("Synthetic expired send");
+    expect(await kernel.withAsk(ctx.db, field, "Synthetic late field")).toBe(
+      "Synthetic late answer",
+    );
+    await q.execute(
+      sql`UPDATE "Run" SET status = ${"running"} WHERE id = ${paused}::uuid`,
+    );
+    await withExplicitDrain(() => kernel.run(ctx.db, RUN));
+    expect(produce).toHaveBeenCalledExactlyOnceWith(
+      "Synthetic paused mail",
+      expect.anything(),
+    );
+    await kernel.decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: `ask:${byId.get(missing)!.inputHash}`,
+        field: "outcome",
+        value: "retry",
+      },
+    ]);
+    expect(await kernel.withAsk(ctx.db, field, "Synthetic failed field")).toBe(
+      "Synthetic answer",
+    );
   });
 
   it("settles retained unknown pins once on expiry and prices credits", async () => {

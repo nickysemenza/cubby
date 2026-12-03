@@ -19,8 +19,13 @@ import { openAskWorkWhere } from "~/server/db/kernel-schema";
 import type { RepositoryQueryInput } from "~/server/db/repository-access.boundary";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
+  askAutomaticRetryRecorded,
   askStuckSql,
+  classificationRunFinished,
+  classificationRunPaused,
+  settledWithoutAnswer,
   storedContentRejection,
+  terminalRetryFeatures,
 } from "~/server/kernel/ask-rejection";
 import { isoText } from "~/server/kernel/sql-time";
 
@@ -145,6 +150,7 @@ const askRejection = (ask: AskCondition): string | null =>
 /** Whether the ask counts toward Stuck: unknown, or out of attempts, and not settled. */
 export const askIsStuck = (ask: AskCondition) =>
   !ask.cancelled &&
+  !settledWithoutAnswer(ask.lastError) &&
   (ask.state === "unknown" ||
     (ask.state === "queued" &&
       ask.attempts >= ask.maxAttempts &&
@@ -159,7 +165,9 @@ const cancelledUnsent = (ask: AskCondition) =>
 
 /** Whether the ask is settled without an answer: given up, or rejected. */
 export const askSettled = (ask: AskCondition) =>
-  (ask.cancelled && !cancelledUnsent(ask)) || askRejection(ask) !== null;
+  settledWithoutAnswer(ask.lastError) ||
+  (ask.cancelled && !cancelledUnsent(ask)) ||
+  askRejection(ask) !== null;
 
 const answerGap = (
   ask: AskCondition,
@@ -185,7 +193,12 @@ export function askBlockedGap(
   since: string | null = null,
   includedRetry = false,
 ): KernelGap | null {
-  if (ask.cancelled || askRejection(ask) !== null) return null;
+  if (
+    ask.cancelled ||
+    askRejection(ask) !== null ||
+    settledWithoutAnswer(ask.lastError)
+  )
+    return null;
   if (ask.state === "unknown")
     return answerGap(
       ask,
@@ -216,6 +229,10 @@ export function askSettledGap(
   includedRetry = false,
 ): KernelGap | null {
   if (!askSettled(ask)) return null;
+  if (settledWithoutAnswer(ask.lastError))
+    return answerGap(ask, `${label}: the answer could not be obtained`, since, [
+      action(ask.inputHash, "retry", "Ask again"),
+    ]);
   const rejection = askRejection(ask);
   if (rejection !== null)
     return answerGap(
@@ -320,14 +337,13 @@ export async function readAskRetryWork(
         WHEN ${entitySchema.enum.run} THEN
           (SELECT r."ledgerPartyId" FROM "Run" r WHERE r.id = target.id AND ${notDeleted("r")})
       END AS "billingOwner",
-      EXISTS (SELECT FROM "Decision" d
-        WHERE d.subject = 'ask:' || a."inputHash" AND d.slot = ${ASK_OUTCOME_FIELD}
-          AND d."actorKind" = ${"system"} AND d.kind = ${"set"} AND d.value = '"retry"'::jsonb)
-        AS "automaticallyRetried"
+      ${askAutomaticRetryRecorded(sql`a`)} AS "automaticallyRetried"
     FROM (
       SELECT * FROM "Ask" a
       WHERE ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}
         AND ${askStuckSql(sql`a`)}
+        AND NOT ${classificationRunPaused(sql`a`)} AND NOT ${classificationRunFinished(sql`a`)}
+        AND NOT (${terminalRetryFeatures(sql`a`)} AND ${askAutomaticRetryRecorded(sql`a`)})
         AND NOT coalesce(a."claimDeadline" > now(), false)
       OFFSET 0
     ) a

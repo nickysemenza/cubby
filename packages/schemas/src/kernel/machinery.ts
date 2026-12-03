@@ -24,7 +24,11 @@ export const kernelAuditProvenance = z.object({
 });
 export type KernelAuditProvenance = z.infer<typeof kernelAuditProvenance>;
 
-/** ADR 0029 section 8: an owed producer call never leaves `unknown` on its own. */
+/**
+ * An open Ask has a next eligibility time or a named condition with an owner.
+ * An ambiguous send must recover its late Answer, await authorized recovery,
+ * or settle without an answer under its producer's policy.
+ */
 export const askState = z.enum(["queued", "sent", "answered", "unknown"]);
 export type AskState = z.infer<typeof askState>;
 

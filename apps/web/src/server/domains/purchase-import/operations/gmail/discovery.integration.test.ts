@@ -402,7 +402,17 @@ describe("scheduled Gmail discovery", () => {
         ]);
         expect(
           research.mock.calls.map(([, request]) => request.messageIds.length),
-        ).toEqual(mixed ? [9] : [8, 1]);
+        ).toEqual(mixed ? [8] : []);
+        const originals = await getDb(ctx.db).select().from(emailTable);
+        expect(originals).toHaveLength(9);
+        expect(
+          originals.filter(
+            ({ classification }) => classification === "related",
+          ),
+        ).toHaveLength(mixed ? 8 : 0);
+        expect(originals.every(({ orderMailId }) => orderMailId !== null)).toBe(
+          true,
+        );
       } finally {
         bind.mockRestore();
       }

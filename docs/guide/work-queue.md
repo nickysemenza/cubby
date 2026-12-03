@@ -13,8 +13,9 @@ purchaser on a Vendor Account. Edit that fact from the owning record to correct
 the group. Exact bulk answers apply to the records selected on the page.
 A paid retry batch estimated below $1 is admitted automatically within the
 household budget while automatic AI work is running. A batch quoted at $1 or
-more appears with its price and a retry action. A repeat failure after an
-automatic retry waits for the provider outcome. Ambiguous charge matches appear
+more appears with its price and a retry action. After the late-answer check,
+a repeat classification failure keeps the Email unclassified. A repeat field
+answer failure shows its error on the record. Ambiguous charge matches appear
 together by Vendor and account, with exact answers for each charge.
 Home, Work, sidebar and MCP read the same population.
 Approving a change to
