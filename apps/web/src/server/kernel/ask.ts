@@ -483,9 +483,9 @@ export async function retireObsoleteAsks(
 }
 
 /**
- * Settle the Ask inside the Decision transaction. A system retry leaves an
- * Ask whose Run finished alone. Waiting scopes and passes wake after
- * settlement.
+ * Settle the Ask inside the Decision transaction. A system retry spends one
+ * attempt before the Ask becomes an ordinary answer gap, and leaves an Ask
+ * whose Run finished alone. Waiting scopes and passes wake after settlement.
  */
 export async function settleAskOutcome(
   tx: Database,
@@ -504,7 +504,7 @@ export async function settleAskOutcome(
           WHERE "inputHash" = ANY(${textArrayParam(inputHashes)})
           FOR UPDATE
         ), retried AS (
-          UPDATE "Ask" a SET state = ${ASK.queued}, attempts = 0, "cancelledAt" = NULL, "sentAt" = NULL,
+          UPDATE "Ask" a SET state = ${ASK.queued}, attempts = ${actor === "system" ? sql`greatest(a."maxAttempts" - 1, 0)` : sql`0`}, "cancelledAt" = NULL, "sentAt" = NULL,
             "lastError" = CASE WHEN NOT ${settledWithoutAnswerSql(sql`a`)} THEN a."lastError" END,
             "claimToken" = NULL, "claimDeadline" = NULL, "waitCause" = NULL, "availableAt" = now(),
             executor = CASE WHEN a.feature <> ALL(${textArrayParam(runnerAskKinds(registry).map((kind) => kind.feature))}) THEN a.executor END
@@ -755,7 +755,7 @@ function invalidAnswerPublication(error: UnparsedError): boolean {
 }
 
 /** An unsent replacement still owes the pin of its earlier ambiguous send.
- * A caller's explicit retry resets attempts and keeps its Decision receipt. */
+ * An explicit retry keeps its Decision receipt. */
 const retryRouteAfterRefusal = sql`CASE WHEN "includedRoute" IS NOT NULL AND
   (attempts > 0 OR EXISTS (SELECT 1 FROM "Decision" d WHERE d.subject = 'ask:' || "Ask"."inputHash"
     AND d.slot = ${ASK_OUTCOME_FIELD} AND d.value = '"retry"'::jsonb)) THEN "includedRoute" END`;

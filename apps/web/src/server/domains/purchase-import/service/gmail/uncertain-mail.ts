@@ -280,8 +280,11 @@ export const uncertainMailAsk = defineAsk({
             runId: runEntityId.parse(runId),
             ownAsk: true,
             applicationCache: false,
-            funding:
-              includedRoute === "openai_credit" ? "openai_credit" : "paid",
+            // An unpinned send runs the whole funding ladder: Claude credit
+            // and the ChatGPT plan come before paid.
+            ...(includedRoute === "openai_credit" && {
+              funding: "openai_credit" as const,
+            }),
             beforePaidRequest: async () => {
               signal.throwIfAborted();
               if (includedRoute !== null)

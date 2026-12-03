@@ -1,4 +1,5 @@
 import type { RunId } from "@cubby/schemas/identifiers";
+import { agentImportRunPurpose } from "@cubby/schemas/import-run-agent";
 import { mailResearchRunInput } from "@cubby/schemas/run-fields";
 import {
   type GatewayFetchRoutes,
@@ -112,14 +113,14 @@ export function paidRunPreflight(
 }
 
 /**
- * A coordinator's paid send: its Run stays executable under the member's live
- * Purchase Agent grant. A nested paid tool can reach this after its model turn
+ * A coordinator's paid send, record cohorts included: its Run stays
+ * executable under the member's live Purchase Agent grant. A nested paid tool can reach this after its model turn
  * began at 22:59, so routine work waits out quiet hours here too.
  */
 export async function assertCoordinatorPaidSend(db: Database, runId: RunId) {
   const owner = assertExecutableRun(await readRun(db, runId, { live: true }));
   if (
-    (owner.purpose !== "mail_import" && owner.purpose !== "photo_inventory") ||
+    !agentImportRunPurpose.safeParse(owner.purpose).success ||
     !owner.actorUserId ||
     !(await findActivePurchaseAgentGrant(db, owner.actorUserId))
   )
