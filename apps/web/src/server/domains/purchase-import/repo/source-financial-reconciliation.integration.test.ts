@@ -1226,12 +1226,12 @@ describe("accepted source financial reconciliation", () => {
     });
     expect(result.committed.items[0]).toMatchObject({
       outcome: "conflict",
-      findingCount: 0,
+      findingCount: 1,
     });
     expect(await state()).toEqual(initial);
     const [finding] = await database.select().from(runFinding);
     expect(finding).toMatchObject({
-      status: "dismissed",
+      status: "open",
       resolvedByUserId: null,
     });
     const observations = await database.select().from(sourceOrderObservation);
@@ -1695,14 +1695,14 @@ describe("accepted source financial reconciliation", () => {
     expect(after.orders).toEqual(initial.orders);
     expect(imported.committed.items[0]).toMatchObject({
       outcome: "conflict",
-      findingCount: 0,
+      findingCount: 1,
     });
     const [finding] = await database
       .select()
       .from(runFinding)
       .where(eq(runFinding.entityId, accepted.id));
     expect(finding).toMatchObject({
-      status: "dismissed",
+      status: "open",
       resolvedByUserId: null,
     });
     expect(finding!.proposedFix).toMatchObject({
