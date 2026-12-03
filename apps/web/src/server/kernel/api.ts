@@ -21,6 +21,7 @@ import {
 } from "~/server/db/repository-access.boundary";
 
 import type { AskWaiters } from "./ask";
+export { retireObsoleteAsks } from "./ask";
 import {
   askRetryScope,
   memberAskRetryGaps,

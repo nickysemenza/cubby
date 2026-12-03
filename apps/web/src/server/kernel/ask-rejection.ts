@@ -115,3 +115,22 @@ export const askAutomaticRetryRecorded = (a: SQL): SQL =>
 
 export const terminalRetryFeatures = (a: SQL): SQL =>
   sql`${a}.feature IN (${MAIL_CLASSIFICATION_ASK}, ${FIELD_ANSWER_ASK})`;
+
+/** The recovery queue owns these Asks after their requester or authorized retry ends. */
+export const terminalAskRecovery = (a: SQL) => sql`
+  NOT ${a}.hosted AND ${a}."cancelledAt" IS NULL
+  AND ${a}.state IN (${askState.enum.queued}, ${askState.enum.sent}, ${askState.enum.unknown})
+  AND NOT ${settledWithoutAnswerSql(a)}
+  AND (
+    (${classificationRunFinished(a)} AND (${a}.state <> ${askState.enum.queued} OR EXISTS (
+      SELECT 1 FROM "AskScope" waiter WHERE waiter."askId" = ${a}.id AND waiter."runId" IS NOT NULL OFFSET 0
+    )))
+    OR (${terminalRetryFeatures(a)}
+      AND (${a}.state IN (${askState.enum.sent}, ${askState.enum.unknown}) OR ${a}.attempts >= ${a}."maxAttempts")
+      AND ${askAutomaticRetryRecorded(a)})
+  )`;
+
+export const terminalAskRecoveryAt = (a: SQL) => sql`greatest(
+  coalesce(${a}."claimDeadline", now()::timestamp),
+  CASE WHEN ${a}."waitCause" = ${"in_flight"} THEN ${a}."availableAt" ELSE now()::timestamp END
+)`;

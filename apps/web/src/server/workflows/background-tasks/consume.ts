@@ -24,12 +24,9 @@ const earliestOf = (times: readonly (Date | null)[]) =>
     null,
   );
 /**
- * `kernelNextSql` counts only rows a runner claim selects, so a drained runner
- * that still sees due work met a row that became free without a writer after
- * its last claim (a backoff, wait or claim deadline passing, or a sent Ask's
- * claim lapsing after `expireAsks` ran) or one a concurrent transaction held
- * locked, whose writer wakes for any work it commits. An immediate permit could
- * spin on the lock, so the retry waits.
+ * A drained runner can still see due work that became free after its last claim,
+ * a remaining late-answer recovery batch, or work a concurrent writer held
+ * locked. An immediate permit could spin on the lock, so the retry waits.
  */
 const DUE_UNCLAIMED_RETRY_MS = 15_000;
 

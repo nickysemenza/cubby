@@ -41,7 +41,6 @@ import {
 import { findPgError } from "~/server/errors/db-errors";
 import {
   MAIL_CLASSIFICATION_ASK,
-  askAutomaticRetryRecorded,
   askStuckSql,
   classificationRunFinished,
   classificationRunPaused,
@@ -49,7 +48,8 @@ import {
   settledWithoutAnswerSql,
   storedContentRejection,
   terminalAskError,
-  terminalRetryFeatures,
+  terminalAskRecovery,
+  terminalAskRecoveryAt,
 } from "~/server/kernel/ask-rejection";
 import {
   backoffInterval,
@@ -89,7 +89,7 @@ import {
   settleFailure,
   type ClaimedAsk,
 } from "./claim";
-import { routineGate } from "./context";
+import { routineGate, touchDrainWork } from "./context";
 import type {
   AskKind,
   IncludedAskRoute,
@@ -453,6 +453,28 @@ async function wakeWaitingPasses(
       AND s."scopeKey" = p.name || ':' || p.key AND p."doneAt" IS NULL AND p."waitCause" IS DISTINCT FROM ${kernelWaitCause.enum.funding}
     RETURNING 1 AS woken`);
   return woken.rows.length;
+}
+
+/** New source evidence replaces the owed question without another send. */
+export async function retireObsoleteAsks(
+  tx: Database,
+  feature: string,
+  input: SQL,
+) {
+  const q = repositoryQueries(tx);
+  const { rows } = await q.execute<{ id: string }>(sql`
+    WITH obsolete AS (
+      SELECT a.id FROM "Ask" a WHERE a.feature = ${feature} AND a."cancelledAt" IS NULL
+        AND a.state IN (${ASK.queued}, ${ASK.sent}, ${ASK.unknown})
+        AND NOT ${settledWithoutAnswerSql(sql`a`)} AND (${input})
+      ORDER BY a.id FOR UPDATE OF a
+    )
+    UPDATE "Ask" a SET "cancelledAt" = now(), "claimToken" = NULL, "claimDeadline" = NULL
+    FROM obsolete WHERE a.id = obsolete.id RETURNING a.id`);
+  const ids = rows.map(({ id }) => id);
+  if (!ids.length) return;
+  await withdrawUnknownAsks(tx, ids);
+  if (await wakeWaitingPasses(q, ids)) await wakeAfterCommit(tx);
 }
 
 /**
@@ -1441,20 +1463,6 @@ const LAPSED_SEND_ERROR = rawError(
   ),
 );
 
-const classifyTerminal = (a: SQL) => sql`
-  NOT ${a}.hosted AND ${a}."cancelledAt" IS NULL
-  AND (NOT coalesce(${a}."claimDeadline" > now(), false))
-  AND ${a}.state IN (${ASK.queued}, ${ASK.sent}, ${ASK.unknown})
-  AND NOT ${settledWithoutAnswerSql(a)}
-  AND (
-    (${classificationRunFinished(a)} AND (${a}.state <> ${ASK.queued} OR EXISTS (
-      SELECT 1 FROM "AskScope" waiter WHERE waiter."askId" = ${a}.id AND waiter."runId" IS NOT NULL OFFSET 0
-    )))
-    OR (${terminalRetryFeatures(a)}
-      AND (${a}.state IN (${ASK.sent}, ${ASK.unknown}) OR ${a}.attempts >= ${a}."maxAttempts")
-      AND ${askAutomaticRetryRecorded(a)})
-  )`;
-
 type TerminalAsk = {
   id: string;
   inputHash: string;
@@ -1505,7 +1513,7 @@ async function recoverTerminalAsks(
         SELECT a.id FROM "Ask" a
         JOIN jsonb_to_recordset(${JSON.stringify(cache.map(({ row }) => ({ id: row.id, token: row.token })))}::jsonb)
           AS chosen(id uuid, token uuid) ON a.id = chosen.id
-        WHERE ${classifyTerminal(sql`a`)} AND a."claimToken" IS NOT DISTINCT FROM chosen.token
+        WHERE ${terminalAskRecovery(sql`a`)} AND ${terminalAskRecoveryAt(sql`a`)} <= now() AND a."claimToken" IS NOT DISTINCT FROM chosen.token
         ORDER BY a.id FOR UPDATE OF a`);
       const eligible = new Set(locked.map(({ id }) => id));
       if (waiting.length) {
@@ -1599,8 +1607,8 @@ async function recoverTerminalAsks(
           );
     });
   }
-  if (rows.length > 64)
-    cacheWake = Math.min(cacheWake, Date.now() + IN_FLIGHT_WAIT_MS);
+  const remaining = rows[64];
+  if (settled && remaining) touchDrainWork("ask", "", remaining.id);
   if (Number.isFinite(cacheWake))
     await wakeAtDeadline(
       db,
@@ -1709,12 +1717,12 @@ export async function expireAsks(
     SELECT coalesce((SELECT jsonb_agg(to_jsonb(lapsed)) FROM (
       SELECT id, "inputHash", feature, "promptVersion" FROM "Ask"
       WHERE state = ${ASK.sent} AND "claimDeadline" <= now() AND "cancelledAt" IS NULL
-        AND NOT ${classifyTerminal(sql`"Ask"`)}
+        AND NOT ${terminalAskRecovery(sql`"Ask"`)}
     ) lapsed), '[]'::jsonb) AS lapsed,
     coalesce((SELECT jsonb_agg(to_jsonb(terminal) ORDER BY terminal.id) FROM (
       SELECT a.id, a."inputHash", a.feature, a.state, a."promptVersion", a."lastError", a."claimToken" AS token
-      FROM "Ask" a WHERE ${classifyTerminal(sql`a`)}
-        AND (a."waitCause" IS DISTINCT FROM ${"in_flight"} OR a."availableAt" <= now())
+      FROM "Ask" a WHERE ${terminalAskRecovery(sql`a`)}
+        AND ${terminalAskRecoveryAt(sql`a`)} <= now()
       ORDER BY a.id LIMIT 65
     ) terminal), '[]'::jsonb) AS terminal,
     EXISTS (SELECT FROM "Ask" a WHERE (${askStuckSql(sql`a`)})
@@ -1755,7 +1763,7 @@ export async function expireAsks(
     settleUncertainSends(
       tx,
       registry,
-      sql`NOT (${classifyTerminal(sql`a`)}) AND (a.state = ${ASK.sent} AND a."claimDeadline" <= now()
+      sql`NOT (${terminalAskRecovery(sql`a`)}) AND (a.state = ${ASK.sent} AND a."claimDeadline" <= now()
         OR a.state = ${ASK.unknown} AND a."includedRoute" IS NOT NULL
           AND NOT coalesce(a."claimDeadline" > now(), false))`,
       LAPSED_SEND_ERROR,

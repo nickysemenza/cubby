@@ -44,6 +44,7 @@ import {
 import { readEmailMailKeys } from "~/server/domains/purchase-import/repo/mail-rule-evidence";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
 import { hasLiveMemberSessionAssignment } from "~/server/domains/run/repo/member-session";
+import { createAppError } from "~/server/errors/app-error";
 import { AskAbandonedError, AskRejectedError } from "~/server/kernel/api";
 import {
   WorkDeferredError,
@@ -813,7 +814,8 @@ async function acquireEligible(
       session.checksum !== checksum ||
       (prior.checksum !== null && prior.checksum !== checksum))
   )
-    throw new Error(
+    throw createAppError(
+      "MAIL_EVIDENCE_STALE",
       "The assigned Gmail original changed. Read it again before classifying.",
     );
   if (
@@ -834,7 +836,8 @@ async function acquireEligible(
   );
   if (restored) return restored;
   if (
-    (await deferClassificationRefresh(db, executionPolicy, prior)) ||
+    (!session &&
+      (await deferClassificationRefresh(db, executionPolicy, prior))) ||
     prior?.classificationVersion === HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION
   ) {
     await publishGmailEvidence(
@@ -861,6 +864,7 @@ async function acquireEligible(
     runId: session?.runId ?? input.runId,
     executionPolicy,
     expected: prior,
+    ...(session && { sessionClassification: true as const }),
     observationId: null,
   };
   const metadata = {
@@ -1023,11 +1027,12 @@ async function acquireEligible(
     : await classify();
   const decision = classification.result;
   if (
-    await deferClassificationRefresh(
+    !session &&
+    (await deferClassificationRefresh(
       db,
       executionPolicy,
       await readEmail(db, identity),
-    )
+    ))
   ) {
     await publishGmailEvidence(db, publication, async () => {
       throw new Error("Email eligibility changed; retrying");
@@ -1089,7 +1094,10 @@ async function acquireEligible(
             return { kind: "skipped" };
           if (session) {
             if (!current)
-              throw new Error("The assigned Email no longer exists.");
+              throw createAppError(
+                "EMAIL_NOT_FOUND",
+                "The assigned Email no longer exists.",
+              );
             await session.publish(tx, current);
           }
           await saveMailboxMetadata(tx, metadata);
@@ -1417,7 +1425,8 @@ export async function ingestGmailMessages(
       return;
     }
     if (
-      ((await deferClassificationRefresh(db, executionPolicy, beforeFetch)) &&
+      (!input.sessionClassification &&
+        (await deferClassificationRefresh(db, executionPolicy, beforeFetch)) &&
         !(await missingSearchBody(db, input, beforeFetch))) ||
       beforeFetch?.classificationVersion ===
         HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION
@@ -1535,6 +1544,7 @@ export async function ingestGmailMessages(
             ? null
             : await relatedEmailPreview(db, input, messageId, executionPolicy);
         if (
+          input.sessionClassification ||
           !(await deferClassificationRefresh(
             db,
             executionPolicy,

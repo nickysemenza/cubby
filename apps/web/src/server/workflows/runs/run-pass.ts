@@ -381,7 +381,8 @@ async function asWait(
 
 export const runExecutePass = definePass({
   name: RUN_EXECUTE_PASS,
-  separateFromDrain: { cursorFlags: ["coordinator", "broadMail"] },
+  separateFromDrain: { cursorFlags: ["coordinator"] },
+  untrackedDrainCursorFlags: ["broadMail"],
   claimLimit: {
     partition: "household.coordinator-pages",
     slots: 4,

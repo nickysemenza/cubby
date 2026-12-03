@@ -27,10 +27,9 @@ import {
 } from "~/server/domains/work/repo/background-work-admission";
 import { kernelWorkRows } from "~/server/domains/work/repo/kernel-diagnostics";
 import {
-  askAutomaticRetryRecorded,
-  classificationRunFinished,
   classificationRunPaused,
-  terminalRetryFeatures,
+  terminalAskRecovery,
+  terminalAskRecoveryAt,
 } from "~/server/kernel/ask-rejection";
 import {
   memberAskRetryGaps,
@@ -159,6 +158,7 @@ export async function readBackgroundWork(
   ];
   // A targeted control lookup resolves the same visibility rules for just its candidate.
   const itemId = input.itemId;
+  const recovering = sql`"waitCause" IN ('late_answer_check', 'late_answer_cache')`;
   const groupId = sql`md5(jsonb_build_array(kind, name, label, routine, state, reason)::text)`;
   const read = await repositoryQueries(db).execute<{
     items: unknown;
@@ -310,8 +310,7 @@ export async function readBackgroundWork(
     ), visible_asks AS MATERIALIZED (
       SELECT a.*, link."runId" AS "waitingRunId", link."scopeKind", link."scopeKey",
         ${classificationRunPaused(sql`a`)} AS "runPaused",
-        (${classificationRunFinished(sql`a`)} OR (a.state = ${"unknown"} AND ${terminalRetryFeatures(sql`a`)}
-          AND ${askAutomaticRetryRecorded(sql`a`)})) AS "lateAnswerCheck"
+        ${terminalAskRecovery(sql`a`)} AS "lateAnswerCheck"
       FROM open_asks a JOIN first_visible_ask_link link ON link."askId"=a.id
     ), first_record AS (
       SELECT DISTINCT ON (target."scopeKind", target."scopeKey") target."scopeKind", target."scopeKey", e.kind, e.shortcode, e.id
@@ -364,14 +363,14 @@ export async function readBackgroundWork(
       FROM open_passes p LEFT JOIN pass_targets target ON target.name=p.name AND target.key=p.key
       WHERE ${JSON.stringify([...kernel.registry.passes.keys()])}::jsonb ? p.name
       UNION ALL
-      SELECT ${"ask"}::text, a.feature, a.id::text, asks.label, CASE WHEN a.state=${"sent"}::text THEN a."claimDeadline" WHEN NOT a."runPaused" THEN nullif(${freeAt(sql`a`)}, 'infinity'::timestamp) END, a."claimDeadline", a."claimToken",
+      SELECT ${"ask"}::text, a.feature, a.id::text, asks.label, CASE WHEN a."lateAnswerCheck" THEN ${terminalAskRecoveryAt(sql`a`)} WHEN a.state=${"sent"}::text THEN a."claimDeadline" WHEN NOT a."runPaused" THEN nullif(${freeAt(sql`a`)}, 'infinity'::timestamp) END, a."claimDeadline", a."claimToken",
         CASE WHEN a."lateAnswerCheck" AND a."waitCause" = ${"in_flight"} THEN 'late_answer_cache'
           WHEN a."lateAnswerCheck" THEN 'late_answer_check'
           WHEN a."runPaused" THEN 'run_paused'
           WHEN asks.partition=a."claimPartition" AND NOT a.retrying AND a."waitCause" = ${kernelWaitCause.enum.provider_capacity} THEN 'claim_slots'
           ELSE coalesce(retry.reason, a."retryReason", a."waitCause") END, a.attempts,
         a."maxAttempts", a.state=${"unknown"}::text, a."waitingRunId", a."scopeKind", a."scopeKey", a."createdAt",
-        a.runnable AND a.routine,
+        a."lateAnswerCheck" OR (a.runnable AND a.routine),
         a.runnable, a.state=${"sent"}::text, a.retrying, false
       FROM visible_asks a JOIN asks ON asks.feature=a.feature
       LEFT JOIN retry_reasons retry ON retry.hash=a."inputHash"
@@ -440,14 +439,14 @@ export async function readBackgroundWork(
         ${input.groupKey ? sql`AND ${groupId}=${input.groupKey}` : sql``}
     ), for_group AS MATERIALIZED (
       SELECT kind, name, label, routine, state, "displayReason" AS reason, "recordKind", "recordCode", "runCode", "availableAt",
-        runnable, uncertain, attempts, maximum, "itemId", "canRunNow",
+        runnable, uncertain, attempts, maximum, "itemId", "canRunNow", ${recovering} AS recovering,
         ${groupId} AS "groupId"
       FROM selected ${input.itemId ? sql`WHERE false` : sql``}
     ), group_rollups AS (
       SELECT "groupId", kind, name, label, routine, state, reason, count(*)::int AS count,
         count(*) FILTER (WHERE "recordCode" IS NULL AND "runCode" IS NULL)::int AS unknown,
         count(*) FILTER (WHERE "canRunNow")::int AS actionable,
-        min("availableAt") FILTER (WHERE runnable AND NOT uncertain AND attempts<maximum AND state<>${"active"}::text) AS "nextEligibleAt"
+        min("availableAt") FILTER (WHERE (recovering OR (runnable AND NOT uncertain AND attempts<maximum)) AND state<>${"active"}::text) AS "nextEligibleAt"
       FROM for_group GROUP BY "groupId", kind, name, label, routine, state, reason
     ), distinct_group_targets AS (
       SELECT DISTINCT ON ("groupId", "recordKind", "recordCode", "runCode")
@@ -478,7 +477,7 @@ export async function readBackgroundWork(
         UNION ALL SELECT "claimDeadline" FROM classified WHERE state=${"active"}::text
       ) relevant) AS "nextAt",
       (SELECT ${isoText(sql`min("availableAt")`)} FROM classified
-        WHERE state=${"waiting"}::text AND routine AND runnable AND attempts<maximum AND NOT uncertain) AS "nextRoutineAt",
+        WHERE state=${"waiting"}::text AND routine AND (${recovering} OR (runnable AND attempts<maximum AND NOT uncertain))) AS "nextRoutineAt",
       coalesce((SELECT jsonb_agg(jsonb_build_object(
         ${"id"}::text, g."groupId", ${"kind"}::text, g.kind, ${"label"}::text, g.label, ${"workClass"}::text, CASE WHEN g.routine THEN ${"routine"}::text ELSE ${"immediate"}::text END,
         ${"actor"}::text, CASE WHEN g.kind=${"run"}::text OR g.name IN (${"image.process"}, ${"image.process.lift"}) THEN ${"agent"}::text END, ${"state"}::text, g.state, ${"reason"}::text, g.reason, ${"count"}::text, g.count, ${"unknownTargetCount"}::text, g.unknown,
@@ -490,7 +489,7 @@ export async function readBackgroundWork(
         ${"id"}::text, "itemId", ${"kind"}::text, kind, ${"label"}::text, label,
         ${"workClass"}::text, CASE WHEN routine THEN ${"routine"}::text ELSE ${"immediate"}::text END,
         ${"actor"}::text, CASE WHEN kind=${"run"}::text OR name IN (${"image.process"}, ${"image.process.lift"}) THEN ${"agent"}::text END, ${"state"}::text, state, ${"reason"}::text, "displayReason", ${"canRunNow"}::text, "canRunNow",
-        ${"eligibleAt"}::text, CASE WHEN NOT runnable OR uncertain OR attempts>=maximum THEN NULL ELSE ${isoText(sql`"availableAt"`)} END,
+        ${"eligibleAt"}::text, CASE WHEN ${recovering} OR (runnable AND NOT uncertain AND attempts<maximum) THEN ${isoText(sql`"availableAt"`)} END,
         ${"record"}::text, CASE WHEN "recordCode" IS NULL THEN NULL ELSE jsonb_build_object(${"entity"}::text, "recordKind", ${"id"}::text, "recordCode") END,
         ${"run"}::text, CASE WHEN "runCode" IS NULL THEN NULL ELSE jsonb_build_object(${"entity"}::text, ${"run"}::text, ${"id"}::text, "runCode") END
       ) ORDER BY ${pageOrder}) FROM page), '[]'::jsonb) AS items
