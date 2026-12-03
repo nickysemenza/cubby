@@ -175,7 +175,7 @@ export async function readBackgroundWork(
     : sql``;
   const askColumns = sql`a.id, a."inputHash", a.feature, a.state, a.hosted, a.executor, a."admittedAt",
       a."cancelledAt", a."availableAt", a."claimDeadline", a."claimToken", a."waitCause",
-      a.attempts, a."maxAttempts", a."createdAt", a."lastError" IS NOT NULL AS retrying`;
+      a.attempts, a."maxAttempts", a."createdAt", a."lastError", a."lastError" IS NOT NULL AS retrying`;
   const groupId = sql`md5(jsonb_build_array(kind, name, label, routine, state, reason)::text)`;
   const read = await repositoryQueries(db).execute<{
     items: unknown;

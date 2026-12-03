@@ -57,7 +57,8 @@ export async function completeFinishedMailOffers(
   await getDb(db).execute(sql`
     WITH finished AS MATERIALIZED (
       SELECT r.id FROM "Run" r
-      WHERE r.status IN (${"completed"}, ${"failed"}, ${"dispatch_failed"})
+      WHERE (r.status IN (${"completed"}, ${"failed"}, ${"dispatch_failed"})
+        OR r."deletedAt" IS NOT NULL OR r."retiredAt" IS NOT NULL)
         AND EXISTS (SELECT 1 FROM "AskScope" s WHERE s."runId" = r.id
           AND s."askId" = ANY(${uuidArrayParam(askIds)}))
       ORDER BY r.id FOR SHARE OF r NOWAIT
@@ -361,10 +362,10 @@ export async function authorizeMailClassificationBatch(
         SELECT coalesce(sum(CASE
           WHEN o.result->'batch'->>'automaticWindow' = ${policy.window}
             THEN CASE WHEN o.state = ${"completed"} AND jsonb_array_length(o.result->'batch'->'remaining') > 0
-              THEN (jsonb_array_length(o.result->'batch'->'requests') - jsonb_array_length(o.result->'batch'->'remaining')) *
-                (o.result->'batch'->>'maxCostPerRequestUsd')::float8
+              THEN ceil((jsonb_array_length(o.result->'batch'->'requests') - jsonb_array_length(o.result->'batch'->'remaining')) *
+                (o.result->'batch'->>'maxCostPerRequestUsd')::numeric * 100) / 100
               ELSE (o.result->>'maxCostUsd')::float8 END
-          WHEN o.result->>'approvedBy' <> ${"system"} AND r.status = ${"running"}
+          WHEN o.result->>'approvedBy' <> ${"system"} AND r.status = ${"running"} AND o.state = ${"started"}
             THEN jsonb_array_length(o.result->'batch'->'remaining') *
               (o.result->'batch'->>'maxCostPerRequestUsd')::float8
           ELSE 0 END), 0)::float8 AS usd
