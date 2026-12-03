@@ -520,7 +520,6 @@ export const productPickerItemOut = withFieldEnvelopes(
   productPublicReadFields,
 );
 export type ProductPickerItemOut = z.infer<typeof productPickerItemOut>;
-export type ProductPickerOnHandOut = ProductPickerItemOut["onHand"];
 
 /**
  * Units expected on hand, what is actually on the shelf, and the gap between

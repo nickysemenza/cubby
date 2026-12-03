@@ -7,33 +7,22 @@
  * full disposal and preserves real sell/re-buy gaps.
  */
 import type { ProductId } from "@cubby/schemas/identifiers";
-import {
-  and,
-  eq,
-  inArray,
-  isNotNull,
-  lt,
-  or,
-  type SQL,
-  sql,
-} from "drizzle-orm";
+import { and, eq, isNotNull, lt, or, type SQL, sql } from "drizzle-orm";
 import { type PgColumn, QueryBuilder } from "drizzle-orm/pg-core";
 
 import { householdLocalDate } from "~/lib/household-date";
 import type { ProductOwnershipTimeline } from "~/lib/tool-timeline";
 import { UNKNOWN_OWNERSHIP } from "~/lib/tool-timeline";
 import type { DrizzleClient } from "~/server/db";
-import {
-  actualExpense,
-  expenseCostDollarsSql,
-} from "~/server/db/computed/expense-aggregate-sql";
+import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { expense, purchase } from "~/server/db/schema";
+import { expense } from "~/server/db/schema";
 import {
   buildConfidentOwnershipIntervals,
-  classifyProductMovement,
+  toProductMovementMarkers,
 } from "~/server/domains/product/repo/product-movement";
-import { serviceProductIdSql } from "~/server/domains/product/repo/service-category";
+
+import { loadProductMovementExpenses } from "./quantity-ledger";
 
 export type { ProductOwnershipTimeline };
 
@@ -106,28 +95,9 @@ export async function loadProductOwnershipTimelines(
     result.set(productId, { ...UNKNOWN_OWNERSHIP, intervals: [] });
   }
 
-  const rows = await dbc
-    .select({
-      productId: expense.productId,
-      expenseDate: expense.date,
-      purchaseDate: purchase.date,
-      cost: expenseCostDollarsSql(),
-      quantity: expense.productQuantity,
-      lineKind: expense.lineKind,
-    })
-    .from(expense)
-    .leftJoin(
-      purchase,
-      and(eq(purchase.id, expense.purchaseId), notDeleted(purchase)),
-    )
-    .where(
-      and(
-        inArray(expense.productId, productIds),
-        actualExpense(),
-        notDeleted(expense),
-        sql`NOT ${serviceProductIdSql(sql`${expense.productId}`)}`,
-      ),
-    );
+  const rows = await loadProductMovementExpenses(dbc, productIds, {
+    excludeServices: true,
+  });
 
   const rowsByProduct = new Map<ProductId, typeof rows>();
   for (const row of rows) {
@@ -140,14 +110,7 @@ export async function loadProductOwnershipTimelines(
   const today = options.today ?? householdLocalDate();
   for (const productId of productIds) {
     const productRows = rowsByProduct.get(productId) ?? [];
-    const markers = productRows.map((row) => ({
-      // A line without its own date is undated even on a dated Purchase, as
-      // in the movement timeline; dated lines take their Purchase's date.
-      date:
-        row.expenseDate === null ? null : (row.purchaseDate ?? row.expenseDate),
-      signedQuantity: classifyProductMovement(row.cost, row.quantity)
-        .signedQuantity,
-    }));
+    const markers = toProductMovementMarkers(productRows);
     // Only undated quantified exits leave the dated history provable.
     if (
       markers.some(

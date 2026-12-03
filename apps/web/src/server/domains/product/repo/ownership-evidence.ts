@@ -10,7 +10,7 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 
 import { loadProductOwnershipTimelines } from "./ownership";
-import { loadProductOwnershipQuantityEvidence } from "./quantity-ledger";
+import type { ProductQuantityProjection } from "./quantity-ledger";
 
 /** Resolve one bounded page together; never fan out one history read per row. */
 export async function loadProductOwnershipEvidenceBatch(
@@ -19,12 +19,12 @@ export async function loadProductOwnershipEvidenceBatch(
     id: ProductId;
     category: RawProductCategorySummary | null;
   }[],
+  quantities: ReadonlyMap<ProductId, ProductQuantityProjection>,
 ): Promise<Map<ProductId, ProductOwnershipEvidenceOut>> {
   const ids = products
     .filter((row) => !isServiceProductCategory(row.category))
     .map((row) => row.id);
   const timelines = await loadProductOwnershipTimelines(getDb(db), ids);
-  const quantities = await loadProductOwnershipQuantityEvidence(db, ids);
   return new Map(
     products.map((row): [ProductId, ProductOwnershipEvidenceOut] => {
       if (isServiceProductCategory(row.category))

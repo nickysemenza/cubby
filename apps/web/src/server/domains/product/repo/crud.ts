@@ -28,6 +28,7 @@ import type {
   ProductId,
   ProductCategoryId,
   VendorId,
+  VendorShortcode,
 } from "@cubby/schemas/identifiers";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import {
@@ -310,6 +311,45 @@ type ProductReadRow = typeof product.$inferSelect & {
 const readerDatabase = (db: Database | DrizzleTransaction): Database =>
   isTransaction(db) ? databaseForTransaction(db) : db;
 
+const liveProductAttachments = (
+  client: DrizzleClient | DrizzleTransaction,
+  ids: readonly ProductId[],
+) =>
+  client.query.entityAttachment.findMany({
+    where: {
+      RAW: (table: PgTable) =>
+        relationalSql(
+          table,
+          and(
+            inArray(entityAttachment.entityId, [...ids]),
+            notDeleted(entityAttachment),
+          ),
+        ),
+    },
+    orderBy: (table: PgTable) =>
+      [asc(entityAttachment.sortOrder), asc(entityAttachment.createdAt)].map(
+        (value) => relationalSql(table, value),
+      ),
+    with: { image: true },
+  });
+
+const liveProductExternalIds = (
+  client: DrizzleClient | DrizzleTransaction,
+  ids: readonly ProductId[],
+) =>
+  client.query.entityExternalId.findMany({
+    where: {
+      RAW: (table: PgTable) =>
+        relationalSql(
+          table,
+          and(
+            inArray(entityExternalId.entityId, [...ids]),
+            notDeleted(entityExternalId),
+          ),
+        ),
+    },
+  });
+
 /**
  * The Product read, stated once: list pages, selected projections, totals and
  * the single-record read all select through it.
@@ -485,46 +525,14 @@ export const productScaffold = listScaffold<
       const attachments = bind.ids(async ({ db, ids }) =>
         grouped(
           ids,
-          await unwrapDb(db).query.entityAttachment.findMany({
-            where: {
-              RAW: (table: PgTable) =>
-                relationalSql(
-                  table,
-                  and(
-                    inArray(entityAttachment.entityId, productIds(ids)),
-                    notDeleted(entityAttachment),
-                  ),
-                ),
-            },
-            orderBy: (table: PgTable) =>
-              [
-                [
-                  asc(entityAttachment.sortOrder),
-                  asc(entityAttachment.createdAt),
-                ],
-              ]
-                .flat()
-                .map((value) => relationalSql(table, value)),
-            with: { image: true },
-          }),
+          await liveProductAttachments(unwrapDb(db), productIds(ids)),
           (row) => row.entityId,
         ),
       );
       const externalIds = bind.ids(async ({ db, ids }) =>
         grouped(
           ids,
-          await unwrapDb(db).query.entityExternalId.findMany({
-            where: {
-              RAW: (table: PgTable) =>
-                relationalSql(
-                  table,
-                  and(
-                    inArray(entityExternalId.entityId, productIds(ids)),
-                    notDeleted(entityExternalId),
-                  ),
-                ),
-            },
-          }),
+          await liveProductExternalIds(unwrapDb(db), productIds(ids)),
           (row) => row.entityId,
         ),
       );
@@ -1227,6 +1235,53 @@ export const getProductCoverImageUrlsByProductIds = async (
   );
 };
 
+const productBrandExtras = {
+  brandName: (table: PgTable) =>
+    relationalSql(table, productBrandNameSql(product.brandId).as("brandName")),
+  brandCode: (table: PgTable) =>
+    relationalSql(table, productBrandCodeSql(product.brandId).as("brandCode")),
+};
+
+const hydrateProductPickerItems = async (
+  db: Database,
+  rows: ReadonlyArray<{
+    id: ProductId;
+    shortcode: string;
+    name: string;
+    brandId: VendorId | null;
+    brandName: string | null;
+    brandCode: VendorShortcode | null;
+    categoryId: ProductCategoryId | null;
+    price: number | null;
+  }>,
+): Promise<RawProductPickerItem[]> => {
+  if (!rows.length) return [];
+  const rowIds = rows.map((row) => row.id);
+  const [categories, display, coverImageUrls] = await Promise.all([
+    loadCategorySummaries(db),
+    loadProductDisplay(db, rowIds),
+    getProductCoverImageUrlsByProductIds(db, rowIds),
+  ]);
+  return rows.map((row) => {
+    const category = row.categoryId
+      ? (categories.get(row.categoryId) ?? null)
+      : null;
+    const fact = display.facts.get(row.id);
+    return dbProductToPickerItemAPI({
+      ...row,
+      category,
+      quantityLedger: fact?.value?.quantityLedger ?? null,
+      onHand: fact?.value?.pickerOnHand ?? { state: "unavailable" },
+      displayFacts: {
+        available: fact?.value != null,
+        stale: fact?.stale ?? false,
+      },
+      price: storedEffectivePrice(display.stored, { ...row, category }),
+      coverImageUrl: coverImageUrls.get(row.id) ?? null,
+    });
+  });
+};
+
 /**
  * Lightweight product search for typeahead/picker comboboxes.
  *
@@ -1284,54 +1339,15 @@ export const productSearch = async (
       load: (where) =>
         getDb(db).query.product.findMany({
           where: { RAW: (table: PgTable) => relationalSql(table, where) },
-          extras: {
-            brandName: (table: PgTable) =>
-              relationalSql(
-                table,
-                productBrandNameSql(product.brandId).as("brandName"),
-              ),
-            brandCode: (table: PgTable) =>
-              relationalSql(
-                table,
-                productBrandCodeSql(product.brandId).as("brandCode"),
-              ),
-          },
+          extras: productBrandExtras,
         }),
     },
   );
   const count = z.number().parse(page.count);
-  if (!page.data.length) return { ...page, count, data: [] };
-  const resultIds = page.data.map((result) => result.id);
-  const [categories, display, coverImageUrls] = await Promise.all([
-    loadCategorySummaries(db),
-    loadProductDisplay(db, resultIds),
-    getProductCoverImageUrlsByProductIds(db, resultIds),
-  ]);
   return {
     ...page,
     count,
-    data: page.data.map((result) =>
-      dbProductToPickerItemAPI({
-        ...result,
-        category: result.categoryId
-          ? (categories.get(result.categoryId) ?? null)
-          : null,
-        quantityLedger:
-          display.facts.get(result.id)?.value?.quantityLedger ?? null,
-        onHand: display.facts.get(result.id)?.value?.pickerOnHand ?? {
-          state: "unavailable",
-        },
-        displayFacts: {
-          available: display.facts.get(result.id)?.value != null,
-          stale: display.facts.get(result.id)?.stale ?? false,
-        },
-        price: storedEffectivePrice(display.stored, {
-          ...result,
-          category: categories.get(result.categoryId!) ?? null,
-        }),
-        coverImageUrl: coverImageUrls.get(result.id) ?? null,
-      }),
-    ),
+    data: await hydrateProductPickerItems(db, page.data),
   };
 };
 
@@ -1350,18 +1366,7 @@ export const getProductPickerItemsByIds = async (
           and(inArray(product.id, ids), notDeleted(product)),
         ),
     },
-    extras: {
-      brandName: (table: PgTable) =>
-        relationalSql(
-          table,
-          productBrandNameSql(product.brandId).as("brandName"),
-        ),
-      brandCode: (table: PgTable) =>
-        relationalSql(
-          table,
-          productBrandCodeSql(product.brandId).as("brandCode"),
-        ),
-    },
+    extras: productBrandExtras,
     columns: {
       id: true,
       shortcode: true,
@@ -1371,35 +1376,8 @@ export const getProductPickerItemsByIds = async (
       price: true,
     },
   });
-  const categories = await loadCategorySummaries(db);
-  const rowIds = rows.map((row) => row.id);
-  const [display, coverImageUrls] = await Promise.all([
-    loadProductDisplay(db, rowIds),
-    getProductCoverImageUrlsByProductIds(db, rowIds),
-  ]);
-  const byId = new Map(
-    rows.map((row) => [
-      row.id,
-      dbProductToPickerItemAPI({
-        ...row,
-        category: categories.get(row.categoryId!) ?? null,
-        quantityLedger:
-          display.facts.get(row.id)?.value?.quantityLedger ?? null,
-        onHand: display.facts.get(row.id)?.value?.pickerOnHand ?? {
-          state: "unavailable",
-        },
-        displayFacts: {
-          available: display.facts.get(row.id)?.value != null,
-          stale: display.facts.get(row.id)?.stale ?? false,
-        },
-        price: storedEffectivePrice(display.stored, {
-          ...row,
-          category: categories.get(row.categoryId!) ?? null,
-        }),
-        coverImageUrl: coverImageUrls.get(row.id) ?? null,
-      }),
-    ]),
-  );
+  const items = await hydrateProductPickerItems(db, rows);
+  const byId = new Map(rows.map((row, index) => [row.id, items[index]!]));
   return ids.flatMap((id) => {
     const item = byId.get(id);
     return item ? [item] : [];
@@ -1546,40 +1524,26 @@ const defaultProductCreateReads: ProductCreateReads = {
   readWrittenProduct,
 };
 
-export const createProduct = async (
-  db: Database,
-  data: ProductRepoCreateInput,
-  actor: ActorContext,
-  reads: ProductCreateReads = defaultProductCreateReads,
-): Promise<RawProductOutput> =>
-  (await createProductRecord(db, data, actor, reads)).output;
+type InsertProductData = Partial<
+  Omit<ProductRepoCreateInput, "name" | "brandId">
+> & {
+  name: string;
+  brandId?: ProductRepoCreateInput["brandId"];
+  shortcode?: string;
+  createdAt?: Date;
+  updatedAt?: Date;
+};
 
-/** `createProduct` with the inserted row's id, so a caller never re-resolves the code it just minted. */
-export function createProductRecord(
+async function insertProductRecord<TOutput>(
   db: Database,
-  data: ProductRepoCreateInput,
-  actor: ActorContext,
-  reads?: ProductCreateReads,
-): Promise<{ output: RawProductOutput; entityId: ProductId }>;
-export function createProductRecord<TOutput>(
-  db: Database,
-  data: ProductRepoCreateInput,
-  actor: ActorContext,
-  reads: ProductCreateReads | undefined,
-  readOutput: (
-    tx: DrizzleTransaction,
-    row: typeof product.$inferSelect,
-  ) => Promise<TOutput>,
-): Promise<{ output: TOutput; entityId: ProductId }>;
-export async function createProductRecord<TOutput>(
-  db: Database,
-  data: ProductRepoCreateInput,
+  data: InsertProductData,
   actor: ActorContext,
   reads: ProductCreateReads = defaultProductCreateReads,
   readOutput?: (
     tx: DrizzleTransaction,
     row: typeof product.$inferSelect,
   ) => Promise<TOutput>,
+  translateDuplicateError = true,
 ): Promise<{ output: RawProductOutput | TOutput; entityId: ProductId }> {
   const {
     ingredientId,
@@ -1587,12 +1551,16 @@ export async function createProductRecord<TOutput>(
     externalIds,
     pendingImageIds,
     pendingImagePurposes,
-    ...productData
+    shortcode,
+    barcode,
+    ...columnData
   } = data;
 
   // Per-each price is the scalar `productData.price` column; a canonical
   // "1 each = $X" mapping would duplicate it (per-measure money mappings are OK).
   if (unitMappings) assertNoCanonicalPriceMapping(unitMappings);
+
+  const incomingGtin = resolvePrimaryProductCodeInput(barcode);
 
   // Use a transaction to ensure atomicity. On a unique violation (e.g. another
   // product already claims this barcode), translate the raw DB error into a
@@ -1608,8 +1576,6 @@ export async function createProductRecord<TOutput>(
       // A bare barcode becomes a GTIN identifier row rather than a column, and
       // is folded into the payload so it cannot be lost to (or lose to) an
       // explicit `externalIds` on the same call.
-      const { barcode, ...columnData } = productData;
-      const incomingGtin = resolvePrimaryProductCodeInput(barcode);
       const desiredExternalIds =
         incomingGtin === undefined || incomingGtin === null
           ? (externalIds ?? [])
@@ -1628,17 +1594,21 @@ export async function createProductRecord<TOutput>(
         "product",
         {
           ...columnData,
-          brandId: await resolveProductBrand(tx, productData.brandId),
+          brandId: await resolveProductBrand(tx, data.brandId),
           categoryId,
           ingredientId: ingredientId ?? null,
         },
         "create",
       );
-      const newProduct = await insertWithShortcode(
-        tx,
-        "product",
-        fields.values,
-      );
+      // An explicit `shortcode` only comes from the import/restore path, which
+      // replays an existing code; everything else mints one through
+      // `insertWithShortcode` so it gets collision retry.
+      const newProduct = shortcode
+        ? await insertPayloadWithIdentity(tx, product, "product", {
+            ...fields.values,
+            shortcode,
+          })
+        : await insertWithShortcode(tx, "product", fields.values);
       await fields.settle(tx, actor, newProduct.id);
       await lockProductIdentifierParents(tx, [
         { entityId: newProduct.id, entityKind: "product" },
@@ -1705,10 +1675,10 @@ export async function createProductRecord<TOutput>(
             pendingImageIds,
             "image",
           );
-          for (const [shortcode, purpose] of Object.entries(
+          for (const [imageShortcode, purpose] of Object.entries(
             pendingImagePurposes,
           )) {
-            const imageId = resolvedByCode.get(shortcode);
+            const imageId = resolvedByCode.get(imageShortcode);
             if (!imageId) continue;
             await tx
               .update(entityAttachment)
@@ -1741,9 +1711,57 @@ export async function createProductRecord<TOutput>(
       };
     });
   } catch (error) {
-    await throwIfDuplicateProduct(db, data, error);
+    if (translateDuplicateError) {
+      await throwIfDuplicateProduct(
+        db,
+        {
+          name: data.name,
+          brandId: data.brandId ?? null,
+          upc: incomingGtin ?? undefined,
+        },
+        error,
+      );
+    }
     throw error;
   }
+}
+
+export const createProduct = async (
+  db: Database,
+  data: ProductRepoCreateInput,
+  actor: ActorContext,
+  reads: ProductCreateReads = defaultProductCreateReads,
+): Promise<RawProductOutput> =>
+  (await createProductRecord(db, data, actor, reads)).output;
+
+/** `createProduct` with the inserted row's id, so a caller never re-resolves the code it just minted. */
+export function createProductRecord(
+  db: Database,
+  data: ProductRepoCreateInput,
+  actor: ActorContext,
+  reads?: ProductCreateReads,
+): Promise<{ output: RawProductOutput; entityId: ProductId }>;
+export function createProductRecord<TOutput>(
+  db: Database,
+  data: ProductRepoCreateInput,
+  actor: ActorContext,
+  reads: ProductCreateReads | undefined,
+  readOutput: (
+    tx: DrizzleTransaction,
+    row: typeof product.$inferSelect,
+  ) => Promise<TOutput>,
+): Promise<{ output: TOutput; entityId: ProductId }>;
+export async function createProductRecord<TOutput>(
+  db: Database,
+  data: ProductRepoCreateInput,
+  actor: ActorContext,
+  reads: ProductCreateReads = defaultProductCreateReads,
+  readOutput?: (
+    tx: DrizzleTransaction,
+    row: typeof product.$inferSelect,
+  ) => Promise<TOutput>,
+): Promise<{ output: RawProductOutput | TOutput; entityId: ProductId }> {
+  return insertProductRecord(db, data, actor, reads, readOutput);
 }
 
 /** The entity kernel resolves text-collection patches before a repository sees them. */
@@ -1963,18 +1981,7 @@ export async function updateProduct<TOutput>(
       const beforeExternalIds =
         readOutput && !classificationRequested
           ? []
-          : await tx.query.entityExternalId.findMany({
-              where: {
-                RAW: (table: PgTable) =>
-                  relationalSql(
-                    table,
-                    and(
-                      eq(entityExternalId.entityId, id),
-                      notDeleted(entityExternalId),
-                    ),
-                  ),
-              },
-            });
+          : await liveProductExternalIds(tx, [id]);
 
       const { desiredExternalIds, incomingGtin, updateData } =
         await prepareUpdate(
@@ -2051,46 +2058,12 @@ export async function updateProduct<TOutput>(
       // reappear in the response) in display order.
       const productImages =
         !readOutput || galleryRequested
-          ? await tx.query.entityAttachment.findMany({
-              where: {
-                RAW: (table: PgTable) =>
-                  relationalSql(
-                    table,
-                    and(
-                      eq(entityAttachment.entityId, updated.id),
-                      notDeleted(entityAttachment),
-                    ),
-                  ),
-              },
-              with: {
-                image: true,
-              },
-              orderBy: (table: PgTable) =>
-                [
-                  [
-                    asc(entityAttachment.sortOrder),
-                    asc(entityAttachment.createdAt),
-                  ],
-                ]
-                  .flat()
-                  .map((value) => relationalSql(table, value)),
-            })
+          ? await liveProductAttachments(tx, [updated.id])
           : [];
 
       const currentExternalIdRows =
         !readOutput || identifiersRequested
-          ? await tx.query.entityExternalId.findMany({
-              where: {
-                RAW: (table: PgTable) =>
-                  relationalSql(
-                    table,
-                    and(
-                      eq(entityExternalId.entityId, updated.id),
-                      notDeleted(entityExternalId),
-                    ),
-                  ),
-              },
-            })
+          ? await liveProductExternalIds(tx, [updated.id])
           : beforeExternalIds;
 
       const scalarChanges = computeChanges(
@@ -2309,15 +2282,7 @@ const applyProductExternalIdPatch = async (
     { entityId: id, entityKind: "product" },
   ]);
   const items = normalizedExternalIdPatch(patch);
-  const before = await tx.query.entityExternalId.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(eq(entityExternalId.entityId, id), notDeleted(entityExternalId)),
-        ),
-    },
-  });
+  const before = await liveProductExternalIds(tx, [id]);
   assertExternalIdPatchPreconditions(before, items);
   const adds = items.flatMap((item) => (item.op === "add" ? [item] : []));
   await assertExternalIdsAvailable(
@@ -2437,73 +2402,28 @@ export const quickCreateProductRecord = async (
   db: Database,
   data: QuickCreateProductInput,
   actor: ActorContext,
-): Promise<{ output: RawProductOutput; entityId: ProductId }> => {
-  const incomingGtin = resolvePrimaryProductCodeInput(data.barcode);
-  const categoryId = await resolveProductCategory(
+): Promise<{ output: RawProductOutput; entityId: ProductId }> =>
+  insertProductRecord(
     db,
-    data.categoryId ?? null,
-    impliedProductFeature({
-      fdc_id: data.fdc_id,
-      ingredientId: data.ingredientId,
-      hasIsbn:
-        incomingGtin != null &&
-        externalIdsContainIsbn([
-          { source: GTIN_SOURCE, externalId: incomingGtin },
-        ]),
-    }),
+    {
+      name: data.name,
+      brandId: data.brandId ?? null,
+      barcode: data.barcode,
+      fdc_id: data.fdc_id ?? null,
+      model: data.model ?? null,
+      expectedQuantity: data.expectedQuantity ?? null,
+      ingredientId: data.ingredientId ?? null,
+      price: data.price ?? null,
+      categoryId: data.categoryId ?? null,
+      ...(data.shortcode ? { shortcode: data.shortcode } : {}),
+      ...(data.createdAt ? { createdAt: data.createdAt } : {}),
+      ...(data.updatedAt ? { updatedAt: data.updatedAt } : {}),
+    },
+    actor,
+    defaultProductCreateReads,
+    undefined,
+    false,
   );
-
-  const values = {
-    name: data.name,
-    fdc_id: data.fdc_id ?? null,
-    model: data.model ?? null,
-    expectedQuantity: data.expectedQuantity ?? null,
-    ingredientId: data.ingredientId ?? null,
-    price: data.price ?? null,
-    categoryId,
-    ...(data.createdAt && { createdAt: data.createdAt }),
-    ...(data.updatedAt && { updatedAt: data.updatedAt }),
-  };
-
-  // Transactional because the barcode is a SECOND row now. This used to be one
-  // INSERT, and `findOrCreateByGtin`'s cross-request race recovery leaned on
-  // that: a losing racer must commit nothing, or it leaves a barcode-less
-  // Product behind for the recovery to find instead of the winner.
-  const { newProduct } = await withTransaction(db, async (tx) => {
-    const brandId = await resolveProductBrand(tx, data.brandId);
-    const fields = holdFieldsValues(
-      "product",
-      { ...values, brandId },
-      "create",
-    );
-    const productValues = fields.values;
-    // An explicit `shortcode` only comes from the import/restore path, which is
-    // replaying a code that already exists; everything else mints one through
-    // `insertWithShortcode` so it gets the collision retry.
-    const inserted = data.shortcode
-      ? await insertPayloadWithIdentity(tx, product, "product", {
-          ...productValues,
-          shortcode: data.shortcode,
-        })
-      : await insertWithShortcode(tx, "product", productValues);
-
-    if (incomingGtin != null) {
-      await applyPrimaryBarcode(tx, inserted.id, incomingGtin);
-    }
-
-    await fields.settle(tx, actor, inserted.id);
-    await logAuditEntry(tx, actor, {
-      entityKind: "product",
-      entityId: inserted.id,
-      action: "create",
-    });
-
-    return { newProduct: inserted };
-  });
-
-  const output = await readWrittenProduct(db, newProduct.id);
-  return { output, entityId: newProduct.id };
-};
 
 /**
  * Per-retaining-edge dependent fetch for {@link deleteProducts}, keyed off
@@ -2531,6 +2451,27 @@ const liveLinksToProducts =
         .where(and(inArray(entityLink.toEntityId, ids), liveLinks(kind)))
     ).map((row) => ({ productId: parseEntityId("product", row.productId) }));
 
+const liveColumnDependents = <TTable extends PgTable>(
+  table: TTable,
+  column: Parameters<typeof inArray>[0],
+  liveOnly = true,
+): ProductDependentFetcher => {
+  const predicate = liveOnly
+    ? (ids: ProductId[]) => and(inArray(column, ids), notDeleted(table))
+    : (ids: ProductId[]) => inArray(column, ids);
+  return async (tx, ids) =>
+    (
+      await tx
+        .select({ productId: sql<ProductId | null>`${column}` })
+        .from(table)
+        .where(predicate(ids))
+    ).flatMap((row) =>
+      row.productId
+        ? [{ productId: parseEntityId("product", row.productId) }]
+        : [],
+    );
+};
+
 const PRODUCT_RETAINING_DEPENDENTS = {
   "ImportSourceProduct.productId": async (tx, ids) => {
     const { originalProductReferencesSql } =
@@ -2542,123 +2483,33 @@ const PRODUCT_RETAINING_DEPENDENTS = {
       productId: parseEntityId("product", row.productId),
     }));
   },
-  "Planting.sourceProductId": async (tx, ids) => {
-    const rows = await tx.query.planting.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(inArray(planting.sourceProductId, ids), notDeleted(planting)),
-          ),
-      },
-      columns: { sourceProductId: true },
-    });
-    return rows.map(({ sourceProductId }) => ({ productId: sourceProductId }));
-  },
-  "InventoryEntry.productId": (tx, ids) =>
-    tx.query.inventoryEntry.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(
-              inArray(inventoryEntry.productId, ids),
-              notDeleted(inventoryEntry),
-            ),
-          ),
-      },
-      columns: { productId: true },
-    }),
-  "Expense.productId": (tx, ids) =>
-    tx.query.expense.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(inArray(expense.productId, ids), notDeleted(expense)),
-          ),
-      },
-      columns: { productId: true },
-    }),
-  "Task.subjectProductId": async (tx, ids) => {
-    const rows = await tx.query.task.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(inArray(task.subjectProductId, ids), notDeleted(task)),
-          ),
-      },
-      columns: { subjectProductId: true },
-    });
-    return rows.map(({ subjectProductId }) => ({
-      productId: subjectProductId,
-    }));
-  },
+  "Planting.sourceProductId": liveColumnDependents(
+    planting,
+    planting.sourceProductId,
+  ),
+  "InventoryEntry.productId": liveColumnDependents(
+    inventoryEntry,
+    inventoryEntry.productId,
+  ),
+  "Expense.productId": liveColumnDependents(expense, expense.productId),
+  "Task.subjectProductId": liveColumnDependents(task, task.subjectProductId),
   "EntityLink[projectTool].to": liveLinksToProducts("projectTool"),
   "EntityLink[purchaseProduct].to": liveLinksToProducts("purchaseProduct"),
-  "MealFoodEntry.productId": (tx, ids) =>
-    tx.query.mealFoodEntry.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(
-              inArray(mealFoodEntry.productId, ids),
-              notDeleted(mealFoodEntry),
-            ),
-          ),
-      },
-      columns: { productId: true },
-    }),
-  "Location.productId": (tx, ids) =>
-    tx.query.location.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(inArray(location.productId, ids), notDeleted(location)),
-          ),
-      },
-      columns: { productId: true },
-    }),
-  "Cookbook.productId": (tx, ids) =>
-    tx.query.cookbook.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(inArray(cookbook.productId, ids), notDeleted(cookbook)),
-          ),
-      },
-      columns: { productId: true },
-    }),
+  "MealFoodEntry.productId": liveColumnDependents(
+    mealFoodEntry,
+    mealFoodEntry.productId,
+  ),
+  "Location.productId": liveColumnDependents(location, location.productId),
+  "Cookbook.productId": liveColumnDependents(cookbook, cookbook.productId),
   "EntityLink[productComponent].to": liveLinksToProducts("productComponent"),
-  // Never read: `Device.productId`'s disposition is "detach", not "block",
-  // so the loop below skips it before calling this. Present only to satisfy
-  // this map's exhaustiveness over every retaining edge.
-  "Device.productId": (tx, ids) =>
-    tx.query.device.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(inArray(device.productId, ids), notDeleted(device)),
-          ),
-      },
-      columns: { productId: true },
-    }),
-  // Never read either: a "detach" disposition, cleared below.
-  "PhotoGroupProposal.productId": (tx, ids) =>
-    tx
-      .select({ productId: photoGroupProposal.productId })
-      .from(photoGroupProposal)
-      .where(inArray(photoGroupProposal.productId, ids))
-      .then((rows) =>
-        rows.flatMap((row) =>
-          row.productId ? [{ productId: row.productId }] : [],
-        ),
-      ),
+  // Never read: `Device.productId` and `PhotoGroupProposal.productId` have
+  // "detach" dispositions; present to satisfy exhaustiveness over every retaining edge.
+  "Device.productId": liveColumnDependents(device, device.productId),
+  "PhotoGroupProposal.productId": liveColumnDependents(
+    photoGroupProposal,
+    photoGroupProposal.productId,
+    false,
+  ),
 } satisfies Record<ProductRetainingEdgeKey, ProductDependentFetcher>;
 
 /**
