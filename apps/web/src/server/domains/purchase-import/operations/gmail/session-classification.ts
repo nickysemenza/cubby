@@ -118,7 +118,9 @@ export async function classifySessionMail(
       "MAIL_SOURCE_HELD_BY_RUN",
       "An active import holds this Email. Retry when that import finishes.",
     );
-  const { email: source } = await exactMemberEmail(db, candidate, actor);
+  const source = pi
+    ? { ...candidate, id: candidate.emailId }
+    : (await exactMemberEmail(db, candidate, actor)).email;
   await assertMemberSessionAssignment(db, actor, runId, "email", source.id);
   const provider = await gmailProviderForUser(
     db,

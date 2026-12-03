@@ -78,6 +78,8 @@ export function ownedPendingMail(db: Database, actor: ActorContext) {
   return getDb(db)
     .select({
       id: email.shortcode,
+      emailId: email.id,
+      ledgerPartyId: email.ledgerPartyId,
       mailboxId: email.mailboxId,
       messageId: email.messageId,
       classification: email.classification,
