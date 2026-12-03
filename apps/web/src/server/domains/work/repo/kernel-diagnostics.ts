@@ -11,14 +11,9 @@ import { quietHoursEnd } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import {
-  askRejectedSql,
-  settledWithoutAnswerSql,
-} from "~/server/kernel/ask-rejection";
+import { kernelWorkRows } from "~/server/domains/work/repo/kernel-work-rows";
 import {
   askHasLiveWaiter,
-  askRoutineSql,
-  runnerAsk,
   runnerAskKinds,
   MAX_SCOPE_ATTEMPTS,
   promotedPassCursorSql,
@@ -26,31 +21,10 @@ import {
 } from "~/server/kernel/claim";
 import { machineryErrorText } from "~/server/kernel/error-presentation";
 import { productionKernel } from "~/server/kernel/kernel";
-import { passRoutineSql } from "~/server/kernel/pass-timing";
 import { isoText } from "~/server/kernel/sql-time";
 import { ASK } from "~/server/kernel/vocab";
 import { wakeAfterCommit } from "~/server/kernel/wake";
 
-// A scope a Worker reported unregistered keeps its attempts so the next
-// Worker can claim it; until one does, it is Stuck with that report.
-const unfinishedWork = (
-  features: readonly string[],
-) => sql`SELECT ${"scope"}::text AS type, "scopeKind" AS kind, "scopeKey" AS key,
-      NULL::uuid AS id, "availableAt", "createdAt", "updatedAt", "claimDeadline", attempts,
-      CASE WHEN "lastError" = ${UNREGISTERED_RECONCILER} || "scopeKind" THEN 0 ELSE ${MAX_SCOPE_ATTEMPTS} END::int AS max,
-      "lastError", false AS unknown, "admittedAt" IS NULL AS routine, true AS runnable
-    FROM "ScopeDirty"
-    UNION ALL SELECT ${"ask"}, feature, "inputHash", id, "availableAt", "createdAt", "updatedAt", "claimDeadline", attempts, "maxAttempts", "lastError", state=${ASK.unknown}, ${askRoutineSql(sql`"Ask"`)}, ${runnerAsk(sql`"Ask"`, features)}
-    FROM "Ask" WHERE state<>${ASK.answered} AND "cancelledAt" IS NULL
-      -- A runner-produced Ask still to run counts only while something waits
-      -- on it, as the runner claims it; unknown and exhausted Asks always count.
-      AND (state = ${ASK.unknown} OR attempts >= "maxAttempts" OR hosted OR executor IS NOT NULL
-        OR ${askHasLiveWaiter(sql`"Ask"`)})
-      -- A content rejection settled the Ask: it is no unfinished work.
-      AND NOT ${askRejectedSql(sql`"Ask"`)}
-      AND NOT ${settledWithoutAnswerSql(sql`"Ask"`)}
-    UNION ALL SELECT ${"pass"}, name, key, NULL::uuid, "availableAt", "createdAt", "updatedAt", "claimDeadline", attempts, "maxAttempts", "lastError", false, ${passRoutineSql(sql`"Pass"`)}, true
-    FROM "Pass" WHERE "doneAt" IS NULL AND "cancelledAt" IS NULL`;
 const stuckReason = sql`CASE WHEN unknown THEN ${"unknown_outcome"}::text
   WHEN max=0 THEN ${"unregistered_reconciler"}::text
   WHEN attempts>=max THEN ${"attempt_limit"}::text END`;
@@ -64,7 +38,16 @@ const lastFinished = sql`SELECT max(at) FROM (
 
 async function workQueueSql() {
   const { registry } = await productionKernel();
-  return unfinishedWork(runnerAskKinds(registry).map((kind) => kind.feature));
+  const rows = kernelWorkRows(
+    runnerAskKinds(registry).map((kind) => kind.feature),
+  );
+  // A scope reported unregistered keeps its attempts but counts as Stuck until claimed.
+  return sql`SELECT w.*, name AS kind, coalesce(state = ${ASK.unknown}, false) AS unknown,
+    CASE WHEN type = ${"scope"} AND "lastError" = ${UNREGISTERED_RECONCILER} || name
+      THEN 0 ELSE "maxAttempts" END AS max
+    FROM (${rows}) w WHERE type <> ${"ask"} OR (NOT settled
+      AND (state = ${ASK.unknown} OR attempts >= "maxAttempts" OR hosted OR executor IS NOT NULL
+        OR ${askHasLiveWaiter(sql`w`)}))`;
 }
 
 /** Household totals contain aggregate metadata only, including for private or unlinked work. */
