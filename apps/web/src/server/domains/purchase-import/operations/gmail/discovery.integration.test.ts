@@ -42,6 +42,7 @@ import {
   orderMailAttachment,
   run,
   runOperation,
+  shipmentSourceCapture,
 } from "~/server/db/schema";
 import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import { setMailImport } from "~/server/domains/purchase-import/repo/mail-import-settings";
@@ -1613,6 +1614,38 @@ describe("scheduled Gmail discovery", () => {
       hasMailClassificationWork,
       classifySessionMail,
     } = await import("./session-classification");
+    const [protectedEmail] = await getDb(ctx.db).select().from(emailTable);
+    const [sourceCapture] = await getDb(ctx.db)
+      .insert(shipmentSourceCapture)
+      .values({
+        sourceKey: "synthetic-classification-protected-original",
+        checksum: "synthetic-capture-checksum",
+        actorUserId: ctx.actor.userId,
+        emailId: protectedEmail!.id,
+        source: {
+          kind: "tracking_page",
+          url: "https://tracking.example/original",
+          externalKey: "synthetic-original",
+          capturedAt: new Date().toISOString(),
+          content: "Synthetic shipment evidence",
+        },
+      })
+      .returning({ id: shipmentSourceCapture.id });
+    expect(
+      (await mailClassificationQueue(ctx.db, ctx.actor, { pageSize: 10 }))
+        .items,
+    ).toEqual([]);
+    expect(
+      await hasMailClassificationWork(
+        ctx.db,
+        ctx.actor,
+        protectedEmail!.shortcode,
+        state.party.id,
+      ),
+    ).toBe(false);
+    await getDb(ctx.db)
+      .delete(shipmentSourceCapture)
+      .where(eq(shipmentSourceCapture.id, sourceCapture!.id));
     const oldRun = await ensureRun(ctx.db, ctx.actor, {
       purpose: "mail_import",
       trigger: "manual",
