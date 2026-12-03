@@ -1631,7 +1631,9 @@ export const paymentMatching: Pick<
       if (ambiguous) {
         publishPaymentReview(() => {
           if (singleChargeGap(plan, event, c)) return;
-          c.gap.choose(PAYMENT_REVIEW_QUESTIONS.chargeChoice, {
+          // The unsuffixed legacy question is normalized as identity ambiguity.
+          const question = `${PAYMENT_REVIEW_QUESTIONS.chargeChoice}: more than one charge could match the retained payment`;
+          c.gap.choose(question, {
             holdKind: chargeChoiceHoldKind(plan, posted),
             actions: (plan.partial
               ? plan.candidates
