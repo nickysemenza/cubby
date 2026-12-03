@@ -15,7 +15,6 @@ import {
   type MailboxCoverage,
   type MailboxDiscoveryScope,
   type MailboxDiscoveryStartOutput,
-  MAIL_DISCOVERY_CAPACITY,
   MAIL_DISCOVERY_ADMISSION_WAIT,
   HISTORICAL_MAIL_IMPORT_OFF,
   HISTORICAL_MAIL_IMPORT_OFF_LABEL,
@@ -486,27 +485,14 @@ async function createDiscoveryPasses(
           await launch(runId);
           scheduled.push(runId);
         }
-        if (
-          decision === "capacity" ||
-          decision === "broad_busy" ||
-          scope.kind === "mailbox"
-        )
-          break;
-        continue;
+        break;
       }
       const runId = await ensureRun(tx, input.actor, {
         purpose: "mail_discovery",
         trigger: input.trigger,
         cause: input.cause,
         status: "running",
-        ...(input.clientKey
-          ? {
-              clientKey:
-                scheduled.length === 0
-                  ? input.clientKey
-                  : `${input.clientKey}:${scheduled.length}`,
-            }
-          : {}),
+        ...(input.clientKey ? { clientKey: input.clientKey } : {}),
         notes: input.notes,
         input: input.frozen,
         progress: mailboxDiscoveryProgress.parse({
@@ -520,11 +506,8 @@ async function createDiscoveryPasses(
       // must never claim a half-launched discovery.
       await launch(runId);
       scheduled.push(runId);
-      if (
-        scope.kind === "mailbox" ||
-        scheduled.length === MAIL_DISCOVERY_CAPACITY
-      )
-        break;
+      // One active discovery Run per mailbox.
+      break;
     }
     return scheduled;
   }).catch((error: unknown) => {

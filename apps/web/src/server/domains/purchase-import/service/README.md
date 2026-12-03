@@ -128,59 +128,36 @@ work does not reserve this recovery admission.
 
 ### Mailbox admission and coverage
 
-Mailbox discovery admits at most four independent targeted searches per member
-and mailbox. Each Run freezes the complete query roster and a stable selected
-query resource. One Run pages through its search until the search completes;
-a search the roster revised or retired ends with the page in hand. Planning,
-which a daytime mail check, a mailbox change or a member's request starts,
-checks for new mail before any search: its new-mail Run owns the whole mailbox,
-running searches yield to it, and its completion continues the searches still
-pending. A search page does not request a new-mail check. A discovery Run
-that runs on a member's request, by its own origin or a member's retry of its
-Pass, passes that request to the searches its completion continues and to the
-Mail imports its pages start: they keep their scheduled origin and run during
-quiet hours. A completed ordinary Run with no Ask scope or step keeps only
-the query it searched once its continuation has fanned out; controlled Runs
-keep their roster as coverage evidence. Broad, new-mail and controlled scans own the
-whole mailbox. Broad waits behind both new-mail checks and targeted searches,
-and yields at the provider page boundary when either queues.
-Short admission transactions coordinate resource conflicts, and a database
-guard preserves the capacity and exclusion rules. Only current
-connected-mailbox discovery reconciles the canonical query roster; individual
-query lanes cannot prune or restore other objectives.
+Mailbox discovery admits one active `mail_discovery` Run per member and
+mailbox. Each Run freezes the complete query roster and a stable selected query
+resource. One Run pages through its search until the search completes; a search
+the roster revised or retired ends with the page in hand. Planning, which a
+daytime mail check, a mailbox change or a member's request starts, checks for
+new mail before any search, and its completion continues the searches still
+pending. A search page does not request a new-mail check. A discovery Run that
+runs on a member's request, by its own origin or a member's retry of its Pass,
+passes that request to the searches its completion continues and to the Mail
+imports its pages start: they keep their scheduled origin and run during quiet
+hours. A completed ordinary Run with no Ask scope or step keeps only the query
+it searched once its continuation has fanned out; controlled Runs keep their
+roster as coverage evidence. Short admission transactions coordinate mailbox
+ownership. Only current connected-mailbox discovery reconciles the canonical
+query roster; individual query lanes cannot prune or restore other objectives.
 
-An accepted retained Retry keeps its Run, frozen page and canonical Pass. If its
-resource is occupied it reads as queued automatic work, using the paused state
-with a specific admission reason, and its fenced Pass claim admits it later.
-Repeated capacity deferrals consume no failure attempts.
+An accepted retained Retry keeps its Run, frozen page and canonical Pass. If
+the mailbox is occupied it reads as queued automatic work, using the paused
+state with `mail_discovery_queued`, and its fenced Pass claim admits it when
+the active Run finishes. Repeated capacity deferrals consume no failure
+attempts.
 
-- Eligible recovery or an older yielded query reserves one vacancy against an
-  existing owner. A new search leaves a vacancy for every such waiter, because
-  it holds its lane until its search completes. A running search yields a
-  frozen page only to new mail, recovery and member work; an automatic search
-  waiting its turn takes the lane at a page boundary. Recovery query owners use at most
-  three slots. Only a recovery with available recovery capacity and an
-  unoccupied resource reserves a vacancy, so blocked recovery cannot strand the
-  normal lane. Eligibility includes the candidate's own reservation: a younger
-  same-query waiter cannot take its older owner's vacancy.
-- An exclusive waiter stops fresh admissions until existing owners drain.
-  Normal history demand coalesces into one queued Run; its older exclusive
-  request also drains query owners instead of waiting behind recovery
-  callbacks.
-- Running owners renew admission at the next Pass claim, without interrupting
-  an in-flight request. An owner restored from the queue performs one Pass
-  quantum before renewing again, preventing pause/resume livelock.
-- A targeted page can park between five-message batches while retaining its
-  position against same-query demand; ambiguous or same-query waiters keep that
-  page exclusive until it checkpoints. History pages yield only after their
-  entire provider page checkpoints, and controlled scans keep exclusive
-  ownership.
+- New mail, controlled, recovery and member-requested work share the first
+  tier; broad crawls follow, then automatic targeted searches. Within each
+  tier, request time and Run ID break ties.
+- Normal history demand coalesces into one queued Run.
 - Ordinary mailbox owners execute history only, even if the shared cursor would
   otherwise select a scan. Their internal scope pins that mode; initialization
   and unscoped retained work keep conservative mailbox ownership without
   changing their frozen pages.
-- Yielding preserves the frozen page, cursor, generation, attempts and funding
-  deadline; its new FIFO request lets already queued owners proceed.
 
 Creation, generation and wake intent commit together. Cancellation removes demand, and a missing or terminal Pass leaves the
 Run visible for recovery instead of hiding it as an automatic wait.

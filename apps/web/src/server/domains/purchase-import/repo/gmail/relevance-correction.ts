@@ -245,6 +245,29 @@ function verifiedPreparation(prepared: EmailRelevancePreparation) {
 }
 export type PreparedEmailRelevanceCorrection = EmailRelevancePreparation;
 
+function assertCorrectionIdentityUnchanged(
+  current: OwnedEmail,
+  currentAccountId: string,
+  expected: OwnedEmail,
+  expectedAccountId: string,
+) {
+  if (
+    current.id !== expected.id ||
+    currentAccountId !== expectedAccountId ||
+    current.ledgerPartyId !== expected.ledgerPartyId ||
+    current.mailboxId !== expected.mailboxId ||
+    current.messageId !== expected.messageId
+  )
+    throw new Error(
+      "Email correction original owner, connected account or mailbox identity changed during retrieval.",
+    );
+  // Unchanged bytes do not authorize replacing routing published after preparation.
+  if (emailPublicationChanged(current, expected))
+    throw new Error(
+      "Email routing or source changed during correction preparation.",
+    );
+}
+
 /** Provider/storage preparation must precede the caller's application transaction. */
 export async function prepareEmailRelevanceCorrection(
   db: Database,
@@ -289,21 +312,12 @@ export async function prepareEmailRelevanceCorrection(
   // publication repeats this check under the domain's parent locks.
   const { email: current, connectedAccountId: currentAccountId } =
     await correctionOwner(db, input, actor);
-  if (
-    current.id !== email.id ||
-    currentAccountId !== connectedAccountId ||
-    current.ledgerPartyId !== email.ledgerPartyId ||
-    current.mailboxId !== email.mailboxId ||
-    current.messageId !== email.messageId
-  )
-    throw new Error(
-      "Email correction original owner, connected account or mailbox identity changed during retrieval.",
-    );
-  // Unchanged bytes do not authorize replacing routing published after preparation.
-  if (emailPublicationChanged(current, email))
-    throw new Error(
-      "Email routing or source changed during correction preparation.",
-    );
+  assertCorrectionIdentityUnchanged(
+    current,
+    currentAccountId,
+    email,
+    connectedAccountId,
+  );
   const uploadKeys = await reserveGmailAttachmentUploads(db, {
     orderMailId: email.orderMailId,
     attachments: normalized.attachments,
@@ -400,21 +414,12 @@ export async function publishPreparedEmailRelevanceCorrection(
   } = details;
   const { email: current, connectedAccountId: currentAccountId } =
     await correctionOwner(db, input, actor, "update");
-  if (
-    current.id !== email.id ||
-    currentAccountId !== connectedAccountId ||
-    current.ledgerPartyId !== email.ledgerPartyId ||
-    current.mailboxId !== email.mailboxId ||
-    current.messageId !== email.messageId
-  )
-    throw new Error(
-      "Email correction original owner, connected account or mailbox identity changed during retrieval.",
-    );
-  // Unchanged bytes do not authorize replacing routing published after preparation.
-  if (emailPublicationChanged(current, email))
-    throw new Error(
-      "Email routing or source changed during correction preparation.",
-    );
+  assertCorrectionIdentityUnchanged(
+    current,
+    currentAccountId,
+    email,
+    connectedAccountId,
+  );
   await snapshotStoredEmailPrediction(tx, current);
   await saveMailboxMetadata(db, {
     ledgerPartyId: current.ledgerPartyId,

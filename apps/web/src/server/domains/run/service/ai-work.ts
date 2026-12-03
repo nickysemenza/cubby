@@ -31,7 +31,12 @@ export async function advanceAiWorkRun(
   const results = saved.success ? [...saved.data.results] : [];
   const durable = await readReclassificationReceipts(db, owner.id);
   for (const target of input.emails.slice(results.length)) {
-    const receipt = durable.find((row) => row.emailId === target.emailId);
+    const receipt = durable.find(
+      (row) =>
+        row.emailId === target.emailId &&
+        row.key ===
+          `${owner.id}:reclassification:${target.emailId}:${target.checksum}`,
+    );
     if (!receipt) break;
     results.push(receipt.result);
   }

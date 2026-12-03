@@ -1,5 +1,5 @@
 import { emailReclassifyResult } from "@cubby/schemas/email-actions";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { type Database } from "~/server/db/database";
@@ -7,14 +7,20 @@ import { repositoryQueries as getDb } from "~/server/db/repository-access.bounda
 import {
   email,
   emailClassificationObservation,
+  mailHandlingReceipt,
 } from "~/server/db/retained-tables";
+
+export type ReclassificationPublicationSummary = {
+  kind: string;
+  reason?: "resolution_kept" | "awaiting_acceptance";
+};
 
 /** Read inside the publication transaction: an observation alone is never a receipt. */
 export async function reclassificationReceipt(
   db: Database,
   before: typeof email.$inferSelect,
   observationId: string | null,
-  publication: unknown,
+  publication?: ReclassificationPublicationSummary,
   removed = false,
 ) {
   const [[observed], [after]] = await Promise.all([
@@ -30,19 +36,17 @@ export async function reclassificationReceipt(
       .limit(1),
     getDb(db).select().from(email).where(eq(email.id, before.id)).limit(1),
   ]);
-  const result = z
-    .object({
-      kind: z.string(),
-      reason: z.enum(["resolution_kept", "awaiting_acceptance"]).optional(),
-    })
-    .safeParse(publication);
   const outcome = removed
     ? "removed"
-    : result.success && result.data.kind === "kept"
-      ? (result.data.reason ?? "resolution_kept")
-      : after?.classification === before.classification
-        ? "confirmed"
-        : "replaced";
+    : publication?.kind === "kept"
+      ? (publication.reason ?? "resolution_kept")
+      : publication?.kind === "skipped"
+        ? !after || after.deletedAt || after.status === "deleted"
+          ? "removed"
+          : "frozen"
+        : after?.classification === before.classification
+          ? "confirmed"
+          : "replaced";
   return {
     result: emailReclassifyResult.parse({
       id: before.shortcode,
@@ -62,12 +66,8 @@ export async function saveReclassificationReceipt(
   db: Database,
   runId: string,
   before: typeof email.$inferSelect,
-  receipt: ReturnType<typeof reclassificationReceipt> extends Promise<infer R>
-    ? R
-    : never,
+  receipt: Awaited<ReturnType<typeof reclassificationReceipt>>,
 ) {
-  const { mailHandlingReceipt } = await import("~/server/db/retained-tables");
-  const { sql } = await import("drizzle-orm");
   await getDb(db)
     .insert(mailHandlingReceipt)
     .values({
@@ -88,7 +88,6 @@ export async function readReclassificationReceipts(
   db: Database,
   runId: string,
 ) {
-  const { mailHandlingReceipt } = await import("~/server/db/retained-tables");
   const rows = await getDb(db)
     .select()
     .from(mailHandlingReceipt)

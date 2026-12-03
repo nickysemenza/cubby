@@ -45,7 +45,6 @@ import {
   runFinding,
 } from "~/server/testing/run-finding.fixtures";
 
-import * as extraction from "../operations/agents/extract";
 import {
   memberImport,
   retainedMailFixture,
@@ -1715,9 +1714,6 @@ describe("accepted source financial reconciliation", () => {
   });
 
   it("reviews orphan spending and preserves disposals when importing a later purchase", async () => {
-    vi.spyOn(extraction, "auditPurchaseImportBatch").mockResolvedValue({
-      findings: [],
-    });
     const { database } = await world();
     const good = await createProductIdentityFixture(
       ctx.db,

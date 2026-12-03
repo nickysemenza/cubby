@@ -40,6 +40,7 @@ type Review = NonNullable<
 type Family = NonNullable<
   Awaited<ReturnType<typeof readImportSourceClaimFamily>>
 >;
+
 /** A preview uses ordinary reads; writers acquire locks after the settlement gate. */
 export function reconciliationRows<T>(
   query: PromiseLike<T> & { for(mode: "share" | "update"): PromiseLike<T> },
@@ -47,6 +48,7 @@ export function reconciliationRows<T>(
 ): Promise<T> {
   return Promise.resolve(lock ? query.for(lock) : query);
 }
+
 async function readReviewedPreparation(
   tx: DrizzleTransaction,
   review: Review,
@@ -228,10 +230,8 @@ export async function canonicalizeReviewedLegacyOriginal(
 async function readReviewedOriginalEvidence(
   tx: DrizzleTransaction,
   association: LiveSourceOrder,
-  family: NonNullable<Awaited<ReturnType<typeof readImportSourceClaimFamily>>>,
-  review: NonNullable<
-    CommitAcceptedSourceOrderReconciliationInput["reviewedPreparation"]
-  >,
+  family: Family,
+  review: Review,
   actor: ActorContext,
   reviewedLegacyChecksum?: string,
   lock = true,

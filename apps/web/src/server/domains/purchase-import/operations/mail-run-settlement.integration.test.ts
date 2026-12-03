@@ -31,7 +31,6 @@ import * as intent from "../repo/email-review-intent";
 import { reviewImportEvidence } from "../repo/findings";
 import * as settlement from "../repo/mail-run-settlement";
 import { settleReviewedMailRun } from "../repo/mail-run-settlement";
-import * as extraction from "./agents/extract";
 import { resolveMail, settleMail } from "./mail-tool";
 import {
   mailSource,
@@ -256,7 +255,6 @@ describe("Mail import settlement", () => {
           },
         });
       }
-      const audit = vi.spyOn(extraction, "auditPurchaseImportBatch");
       expect(
         await canDispatchRunCoordinator(ctx.db, { runId, eventId: generation }),
       ).toBe(false);
@@ -277,8 +275,6 @@ describe("Mail import settlement", () => {
           ? { status: "completed", runId }
           : { status: "pending", runId: null },
       );
-      expect(audit).not.toHaveBeenCalled();
-      audit.mockRestore();
     },
   );
 

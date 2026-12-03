@@ -1,9 +1,14 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import type { EmailExecutionPolicy } from "@cubby/schemas/email-fields";
-import { parseEntityId, runEntityId } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  runEntityId,
+} from "@cubby/schemas/identifiers";
 import { mailResearchRunInput } from "@cubby/schemas/run-fields";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
@@ -230,6 +235,11 @@ export async function joinGmailPublication<T>(
   return work(tx);
 }
 
+const reclassificationPublicationSchema = z.object({
+  kind: z.string(),
+  reason: z.enum(["resolution_kept", "awaiting_acceptance"]).optional(),
+});
+
 /** Provider/model IO is complete. Admission wins before this publication boundary. */
 export async function publishGmailEvidence<T>(
   db: Database,
@@ -249,6 +259,8 @@ export async function publishGmailEvidence<T>(
     /** Refill the exact body behind the same retained pointer without republishing classification. */
     restoreOriginalChecksum?: string;
     removed?: boolean;
+    /** Notified when locked publication declines because the Email changed, was removed, or is frozen. */
+    onDecline?: (reason: "removed" | "frozen" | "changed") => void;
   },
   publish: (
     tx: Database,
@@ -316,30 +328,31 @@ export async function publishGmailEvidence<T>(
           outcome: reason,
           run: requester,
         });
-      if (input.runId && input.expected) {
-        if (requester?.purpose === "mail_reclassify")
-          await (
-            await import("~/server/domains/purchase-import/repo/gmail/reclassification-receipt")
-          ).saveReclassificationReceipt(
-            databaseForTransaction(tx),
-            input.runId,
-            input.expected,
-            {
-              result: {
-                id: (
-                  await import("@cubby/schemas/identifiers")
-                ).parseShortcodeFor("email", input.expected.shortcode),
-                outcome: reason,
-                classification: null,
-                stage: null,
-                conflict: false,
-                error: null,
-              },
-              observationId,
-              sourceChecksum: input.expected.checksum,
+      if (
+        input.runId &&
+        input.expected &&
+        requester?.purpose === "mail_reclassify"
+      )
+        await (
+          await import("~/server/domains/purchase-import/repo/gmail/reclassification-receipt")
+        ).saveReclassificationReceipt(
+          databaseForTransaction(tx),
+          input.runId,
+          input.expected,
+          {
+            result: {
+              id: parseShortcodeFor("email", input.expected.shortcode),
+              outcome: reason,
+              classification: null,
+              stage: null,
+              conflict: false,
+              error: null,
             },
-          );
-      }
+            observationId,
+            sourceChecksum: input.expected.checksum,
+          },
+        );
+      input.onDecline?.(reason);
       return null;
     };
     if (!party) return decline("removed", null);
@@ -401,23 +414,26 @@ export async function publishGmailEvidence<T>(
         run: requester,
         observation,
       });
-    if (input.runId && input.expected) {
-      if (requester?.purpose === "mail_reclassify") {
-        const { reclassificationReceipt, saveReclassificationReceipt } =
-          await import("~/server/domains/purchase-import/repo/gmail/reclassification-receipt");
-        await saveReclassificationReceipt(
+    if (
+      input.runId &&
+      input.expected &&
+      requester?.purpose === "mail_reclassify"
+    ) {
+      const { reclassificationReceipt, saveReclassificationReceipt } =
+        await import("~/server/domains/purchase-import/repo/gmail/reclassification-receipt");
+      const summary = reclassificationPublicationSchema.safeParse(result);
+      await saveReclassificationReceipt(
+        txDb,
+        input.runId,
+        input.expected,
+        await reclassificationReceipt(
           txDb,
-          input.runId,
           input.expected,
-          await reclassificationReceipt(
-            txDb,
-            input.expected,
-            observationId,
-            result,
-            input.removed,
-          ),
-        );
-      }
+          observationId,
+          summary.success ? summary.data : undefined,
+          input.removed,
+        ),
+      );
     }
     return result;
   };

@@ -1,15 +1,7 @@
 /**
- * Run settlement and stop-for-review. Both run the required import audit,
- * a model call (`agents/extract`), before they commit, so they compose the
- * run-service repo with the audit here rather than inside the repo.
+ * Run settlement and stop-for-review.
  */
-import { buildActorContext } from "@cubby/schemas/context";
-import {
-  parseEntityId,
-  purchaseId,
-  runEntityId,
-  type RunId,
-} from "@cubby/schemas/identifiers";
+import { runEntityId, type RunId } from "@cubby/schemas/identifiers";
 import { COHORT_LIFETIME_MS } from "@cubby/schemas/import-run-agent";
 import type { AgentFailureCode } from "@cubby/schemas/purchase-agent-services";
 import {
@@ -22,7 +14,6 @@ import {
   EXECUTED_RUN_PURPOSES,
 } from "@cubby/schemas/run-fields";
 import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
-import { sha256Hex } from "@cubby/shared/sha256";
 import {
   and,
   eq,
@@ -45,12 +36,9 @@ import {
   withTransaction,
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
-import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
-  purchase,
-  ledgerParty,
   photoGroupProposal,
   run as runTable,
   runOperation,
@@ -60,15 +48,10 @@ import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/ma
 import { releaseUnsettledMailRunSources } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import { closeCohortAssignments } from "~/server/domains/run/repo/cohort-terminal";
 import { abortCohortAfterCommit } from "~/server/domains/run/repo/coordinator-dispatch";
-import {
-  publishImportReview,
-  reviseImportReview,
-} from "~/server/domains/run/repo/import-review-gaps";
 import { liveRecordAssignment } from "~/server/domains/run/repo/member-session-lease";
 import {
   loadRunScope,
   STALE_RUN_MS,
-  assertRunActive,
   markRunFailed,
 } from "~/server/domains/run/repo/run-control";
 import { preparedImportWaitingSql } from "~/server/domains/run/repo/run-execution";
@@ -76,11 +59,6 @@ import { failOperationsForRun } from "~/server/domains/run/repo/run-operation";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { openHouseholdWriteTransaction } from "~/server/kernel/gate";
 
-import {
-  loadPurchaseAuditBatch,
-  purchaseImportJudgmentSql,
-} from "../repo/audit-batch";
-import { reviewImportEvidence } from "../repo/findings";
 import {
   completeSettledMailRun,
   readMailRunSettlement,
@@ -292,15 +270,11 @@ async function reconcileSettledRunOnce(
   }
   // A Mail import has no explicit finish tool: once every admitted Email is
   // imported, linked, excluded or resolved unresolved with a recorded outcome,
-  // Pi's settled submission completes it after auditing every batch. Each
-  // unresolved Email is its own Work item, routed by its gap. Open findings or
-  // an unresolved Email without an outcome stop it for review; researching
-  // Emails mean the coordinator ended early.
+  // Pi's settled submission completes it. Each unresolved Email is its own
+  // Work item, routed by its gap. Open findings or an unresolved Email without
+  // an outcome stop it for review; researching Emails mean the coordinator
+  // ended early.
   if (scope.public.purpose === "mail_import") {
-    await auditAllImportBatches(db, {
-      runId: input.runId,
-      operationId: `${input.operationId}:required-audit`,
-    });
     const settled = await withTransaction(db, async (tx) => {
       // The gate before the Run row lock; completing the Run dirties it.
       await (
@@ -542,182 +516,6 @@ export async function expireStaleRuns(
   return { expired, failures };
 }
 
-export async function auditImportBatch(
-  db: Database,
-  input: {
-    runId: RunId;
-    operationId: string;
-    offset: number;
-    /** A stop for review audits a paused run's writes before it ends. */
-    allowPaused?: boolean;
-  },
-  assessor?: typeof import("~/server/domains/purchase-import/operations/agents/extract").auditPurchaseImportBatch,
-) {
-  // A member import has audit authority without a coordinator session.
-  const runId = runEntityId.parse(input.runId);
-  const [scope] = await getDb(db)
-    .select({
-      status: runTable.status,
-      actorUserId: runTable.actorUserId,
-      ledgerPartyId: ledgerParty.id,
-    })
-    .from(runTable)
-    .innerJoin(
-      ledgerParty,
-      and(eq(ledgerParty.id, runTable.ledgerPartyId), notDeleted(ledgerParty)),
-    )
-    .where(and(eq(runTable.id, runId), notDeleted(runTable)))
-    .limit(1);
-  if (!scope?.actorUserId)
-    throw new Error("Import run ownership is unavailable");
-  if (
-    !input.allowPaused ||
-    !ACTIVE_RUN_STATUSES.some((status) => status === scope.status)
-  )
-    assertRunActive(scope.status);
-  const renderedBatch = await loadPurchaseAuditBatch(
-    db,
-    runId,
-    z.number().int().nonnegative().parse(input.offset),
-  );
-  if (renderedBatch.length === 0) return { findings: 0, nextOffset: null };
-  const purchaseIds = renderedBatch.map(({ id }) => id);
-  const writablePurchases = new Set(
-    (
-      await getDb(db)
-        .select({ id: purchase.id })
-        .from(purchase)
-        .where(
-          and(
-            inArray(
-              purchase.id,
-              purchaseIds.map((id) => parseEntityId("purchase", id)),
-            ),
-            purchaseImportJudgmentSql(sql`SELECT ${runId}::uuid`),
-          ),
-        )
-    ).map((row) => row.id),
-  );
-  const auditBatch =
-    assessor ??
-    (await import("~/server/domains/purchase-import/operations/agents/extract"))
-      .auditPurchaseImportBatch;
-  const audit = await auditBatch({
-    db,
-    runId: input.runId,
-    renderedBatch,
-  });
-  const actor = buildActorContext(scope.actorUserId, "mcp", {
-    runId: runEntityId.parse(input.runId),
-  });
-  const batchExpenseIds = new Set(
-    renderedBatch.flatMap((purchaseRow) =>
-      purchaseRow.expenses.map((expenseRow) => expenseRow.id),
-    ),
-  );
-  // An allocation never carries a Product (unpriced itemization keeps the
-  // total there by design), so a relink onto one is a false finding that
-  // would stop a finished Run for review.
-  const allocationExpenseIds = new Set(
-    renderedBatch.flatMap((purchaseRow) =>
-      purchaseRow.expenses
-        .filter((expenseRow) => expenseRow.lineBasis === "allocation")
-        .map((expenseRow) => expenseRow.id),
-    ),
-  );
-  let stored = 0;
-  // Retry lineage admits inspection, never a fix on predecessor-only writes.
-  const findings = audit.findings
-    .filter((finding) =>
-      purchaseIds.includes(purchaseId.parse(finding.targetPurchaseId)),
-    )
-    .map((finding) => {
-      const fix = finding.proposedFix;
-      const target = renderedBatch.find(
-        (row) => row.id === finding.targetPurchaseId,
-      );
-      const matchesTarget =
-        fix?.kind === "relink_product"
-          ? target?.expenses.some((row) => row.id === fix.expenseId)
-          : fix &&
-            "purchaseId" in fix &&
-            fix.purchaseId === finding.targetPurchaseId;
-      return {
-        ...finding,
-        proposedFix:
-          writablePurchases.has(finding.targetPurchaseId) && matchesTarget
-            ? fix
-            : null,
-      };
-    });
-  for (const finding of findings) {
-    const proposedFix = finding.proposedFix;
-    const relinkExpenseId =
-      proposedFix?.kind === "relink_product" ? proposedFix.expenseId : null;
-    if (
-      relinkExpenseId &&
-      (!batchExpenseIds.has(parseEntityId("expense", relinkExpenseId)) ||
-        allocationExpenseIds.has(parseEntityId("expense", relinkExpenseId)))
-    )
-      continue;
-    const inserted = await publishImportReview(db, {
-      runId,
-      ledgerPartyId: scope.ledgerPartyId,
-      entityKind: relinkExpenseId ? "expense" : "purchase",
-      entityId: relinkExpenseId ?? finding.targetPurchaseId,
-      kind: finding.kind,
-      summary: finding.summary,
-      proposedFix,
-      evidenceFingerprint: await sha256Hex(JSON.stringify(finding)),
-      probability: finding.probability,
-    });
-    if (!inserted.created) continue;
-    stored += 1;
-    if (finding.probability >= 0.95 && proposedFix?.kind === "relink_product") {
-      try {
-        await reviewImportEvidence(
-          db,
-          { id: inserted.id, action: "apply" },
-          actor,
-        );
-      } catch (error) {
-        const detail =
-          error instanceof Error ? error.message : "Automated fix was refused";
-        await reviseImportReview(db, inserted.id, {
-          summary: `${finding.summary} Auto-fix refused: ${detail}`.slice(
-            0,
-            1_000,
-          ),
-          proposedFix: null,
-        });
-      }
-    }
-  }
-  return {
-    findings: stored,
-    nextOffset: renderedBatch.length === 25 ? input.offset + 25 : null,
-  };
-}
-
-/** Server-side finalization guard: every judgment write is audited in pages of 25. */
-export async function auditAllImportBatches(
-  db: Database,
-  input: { runId: RunId; operationId: string; allowPaused?: boolean },
-) {
-  let offset = 0;
-  let findings = 0;
-  while (true) {
-    const page = await auditImportBatch(db, {
-      ...input,
-      operationId: `${input.operationId}:${offset}`,
-      offset,
-    });
-    findings += page.findings;
-    if (page.nextOffset === null) return { findings };
-    offset = page.nextOffset;
-  }
-}
-
 async function stopRunForReviewOnce(
   db: Database,
   input: {
@@ -750,14 +548,6 @@ async function stopRunForReviewOnce(
     throw new Error(`Import run is fenced in status ${scope.public.status}`);
   }
   const cohort = scope.public.purpose === "agent_work";
-  // Audit before stopping when possible; a successor inspects matching
-  // unaudited predecessor writes if this required audit fails.
-  if (scope.public.purpose === "account_sync")
-    await auditAllImportBatches(db, {
-      runId: input.runId,
-      operationId: `${input.operationId}:required-audit`,
-      allowPaused: true,
-    });
   const auditedAt = new Date();
   return withTransaction(db, async (tx) => {
     // The gate before the Run row lock; releasing its Emails dirties them.

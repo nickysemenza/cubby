@@ -171,9 +171,6 @@ export async function finishEmptyMailRun(
     if (!locked || !frozen.success) return;
     const sources = await readMailRunSources(tx, runId, true);
     if (sources.some(researchingMailSource)) return;
-    const { loadPurchaseAuditBatch } =
-      await import("~/server/domains/purchase-import/repo/audit-batch");
-    if ((await loadPurchaseAuditBatch(database, runId)).length) return;
     const settlement =
       sources.length === frozen.data.sources.length
         ? await readMailRunSettlement(tx, runId)

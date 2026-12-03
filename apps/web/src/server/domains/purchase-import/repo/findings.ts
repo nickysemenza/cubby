@@ -29,6 +29,7 @@ import {
   not,
   or,
   sql,
+  type SQL,
 } from "drizzle-orm";
 import { isEqual } from "es-toolkit";
 
@@ -70,14 +71,31 @@ import {
   loadAggregateReplacementSnapshot,
   redistributeReplacementAttributions,
 } from "./aggregate-replacement";
-import {
-  importRunAuditReceiptSql,
-  purchaseAuditTargetSql,
-} from "./audit-batch";
 import { commitSourceOrderReconciliation } from "./reconciliation";
 import { lockFindingSettlement } from "./reconciliation-state";
 import { existingExpenses, lineProductResolver } from "./writer";
 import { receiptProductQuantity } from "./writer-plan";
+
+/** A completed command's actual insert receipts, independent of publication channel. */
+const importRunAuditReceiptSql = (
+  runIds: SQL,
+  auditId: SQL,
+): SQL => sql`EXISTS (
+  SELECT 1 FROM "RunOperation" operation WHERE operation."runId" IN (${runIds})
+    AND operation.kind=${"commit_purchase_import"} AND operation.state=${"completed"}
+    AND operation.result->'auditIds' ? ${auditId}::text
+)`;
+
+/** A Purchase's financial graph includes its separately audited item records. */
+const purchaseAuditTargetSql = (
+  id: SQL,
+  kind: SQL,
+  entityId: SQL,
+): SQL => sql`/* includes-deleted: Removed items retain their Purchase audit history. */ (
+  (${kind}=${"purchase"} AND ${entityId}=${id}) OR
+  (${kind}=${"expense"} AND EXISTS (SELECT 1 FROM "Expense" item
+    WHERE item.id=${entityId} AND item."purchaseId"=${id}))
+)`;
 
 /**
  * Refund Expenses of this amount already on the Purchase, and refund mails

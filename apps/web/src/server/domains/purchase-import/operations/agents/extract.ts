@@ -1,12 +1,3 @@
-import { runEntityId } from "@cubby/schemas/identifiers";
-import { normalizeImportAuditModelOutput } from "@cubby/schemas/purchase-import";
-import { getErrorMessage } from "@cubby/shared";
-
-import { PURCHASE_IMPORT_AUDIT_FEATURE } from "~/server/ai/policy/features";
-import { type PurchaseAuditRenderedBatch } from "~/server/ai/policy/prompts/purchase-import";
-import { runStructuredFeature } from "~/server/ai/run-feature";
-import type { Database } from "~/server/db";
-
 /**
  * Keep a line's product link and image only when the saved email literally
  * contains them: the model may copy a URL, never compose one. A product link
@@ -65,30 +56,3 @@ function onHost(url: string, hosts: readonly string[]) {
     return hostname === domain || hostname.endsWith(`.${domain}`);
   });
 }
-
-export const auditPurchaseImportBatch = async (args: {
-  db: Database;
-  runId: string;
-  renderedBatch: PurchaseAuditRenderedBatch;
-}) =>
-  normalizeImportAuditModelOutput(
-    await runStructuredFeature(
-      PURCHASE_IMPORT_AUDIT_FEATURE,
-      PURCHASE_IMPORT_AUDIT_FEATURE.request(args.renderedBatch),
-      {
-        db: args.db,
-        operation: "purchaseImport.audit",
-        runId: runEntityId.parse(args.runId),
-        // The wire schema carries each fix as JSON text, so the domain check
-        // runs here: an invalid fix escalates and is never cached.
-        validate: (output) => {
-          try {
-            normalizeImportAuditModelOutput(output);
-            return { ok: true };
-          } catch (error) {
-            return { ok: false, issues: [getErrorMessage(error)] };
-          }
-        },
-      },
-    ),
-  );

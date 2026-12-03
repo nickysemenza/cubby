@@ -160,6 +160,7 @@ export const mailReclassificationCheckpoint = z.strictObject({
   kind: z.literal("mail_reclassification"),
   version: z.literal(1),
   attempt: z.number().int().nonnegative().optional(),
+  phase: z.string().optional(),
   complete: z.boolean(),
   results: emailReclassifyResults,
 });

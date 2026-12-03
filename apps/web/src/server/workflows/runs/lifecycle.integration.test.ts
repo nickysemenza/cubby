@@ -331,7 +331,7 @@ describe("Run Pass admission", () => {
         attempt: 1,
         admissionRequestedAt: progress.admissionRequestedAt,
         admissionRecovery: {
-          reason: "scope_busy",
+          reason: "capacity",
           checks: Math.min(index + 1, 4),
         },
       });
@@ -348,8 +348,8 @@ describe("Run Pass admission", () => {
       })
       .where(eq(run.id, blocker));
     // A queued owner does not hold recovery at five minutes.
-    await deny("scope_busy");
-    await deny("scope_busy");
+    await deny("capacity");
+    await deny("capacity");
     expect(
       mailboxDiscoveryProgress.parse((await read()).progress).admissionRecovery
         ?.checks,
@@ -363,7 +363,7 @@ describe("Run Pass admission", () => {
       runId: id,
       memberRequested: true,
     });
-    await deny("scope_busy");
+    await deny("capacity");
     expect(
       mailboxDiscoveryProgress.parse((await read()).progress).admissionRecovery
         ?.checks,

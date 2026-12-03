@@ -8,7 +8,10 @@ import type { RunRow } from "~/server/domains/run/repo/ai-work-state";
 
 import { deferClassificationRefresh } from "../../repo/gmail/admitted-source";
 import { gmailProviderForUser } from "../../repo/gmail/provider";
-import { readReclassifiedEmail } from "../../repo/gmail/reclassification-work";
+import {
+  readLatestReclassificationObservation,
+  readReclassifiedEmail,
+} from "../../repo/gmail/reclassification-work";
 import {
   ingestGmailMessages,
   isHistoryClassificationAvailable,
@@ -28,13 +31,19 @@ export async function executeReclassificationTarget(
 ) {
   const input = mailReclassifyRunInput.parse(owner.input);
   const current = await readReclassifiedEmail(db, target.emailId);
-  const result = (outcome: string, after = current) =>
+  const result = (
+    outcome: string,
+    after = current,
+    observed?: Awaited<
+      ReturnType<typeof readLatestReclassificationObservation>
+    >,
+  ) =>
     emailReclassifyResult.parse({
       id: current?.shortcode ?? target.emailId,
       outcome,
-      classification: after?.classification ?? null,
-      stage: after?.classificationStage ?? null,
-      conflict: false,
+      classification: observed?.classification ?? after?.classification ?? null,
+      stage: observed?.stage ?? after?.classificationStage ?? null,
+      conflict: observed?.conflict?.kind === "member_review",
       error: null,
     });
   if (!current || current.deletedAt) return result("removed");
@@ -65,13 +74,16 @@ export async function executeReclassificationTarget(
     owner.actorUserId,
     input.mailboxId,
   );
-  await ingestGmailMessages(db, provider, {
+  const ingested = await ingestGmailMessages(db, provider, {
     ...ports,
     ledgerPartyId: current.ledgerPartyId,
     mailboxId: input.mailboxId,
     messageIds: [current.messageId],
     runId: owner.id,
     reclassify: true,
+    expectedEmails: {
+      [current.messageId]: { emailId: current.id, checksum: target.checksum },
+    },
     historyFallback: input.fallback,
   });
   const published = (await readReclassificationReceipts(db, owner.id)).find(
@@ -80,12 +92,55 @@ export async function executeReclassificationTarget(
       `${owner.id}:reclassification:${current.id}:${target.checksum}`,
   );
   if (published) return published.result;
-  const after = await readReclassifiedEmail(db, current.id);
-  if (!after || after.deletedAt || after.status === "deleted")
-    return result("removed", after);
-  if (after.checksum !== target.checksum) return result("changed", after);
+  const [after, observed] = await Promise.all([
+    readReclassifiedEmail(db, current.id),
+    readLatestReclassificationObservation(db, owner.id, current.id),
+  ]);
+  const declined = ingested.declined.find(
+    (entry) => entry.messageId === current.messageId,
+  );
+  if (declined)
+    return declined.reason === "changed"
+      ? emailReclassifyResult.parse({
+          id: current.shortcode,
+          outcome: "changed",
+          classification: null,
+          stage: null,
+          conflict: false,
+          error: null,
+        })
+      : result(declined.reason, after, observed);
+  const kept = ingested.kept.find(
+    (entry) => entry.messageId === current.messageId,
+  );
+  if (kept) return result(kept.reason, after, observed);
+  if (
+    ingested.deleted.includes(current.messageId) ||
+    ingested.excluded.includes(current.messageId) ||
+    !after ||
+    after.deletedAt ||
+    after.status === "deleted"
+  )
+    return result("removed", after, observed);
+  if (after.checksum !== target.checksum)
+    return result("changed", after, observed);
+  const applied =
+    ingested.saved.includes(current.messageId) ||
+    ingested.confirmed.includes(current.messageId) ||
+    ingested.unrelated.includes(current.messageId) ||
+    ingested.unretained.includes(current.messageId);
+  if (!applied)
+    return emailReclassifyResult.parse({
+      id: current.shortcode,
+      outcome: "changed",
+      classification: null,
+      stage: null,
+      conflict: false,
+      error: null,
+    });
   return result(
     after.classification === current.classification ? "confirmed" : "replaced",
     after,
+    observed,
   );
 }
