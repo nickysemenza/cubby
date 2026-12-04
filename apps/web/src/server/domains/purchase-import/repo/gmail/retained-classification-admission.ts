@@ -1,5 +1,5 @@
 import { RETAINED_MAIL_CLASSIFICATION_FEATURE } from "@cubby/schemas/mailbox-research";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -17,6 +17,43 @@ type Target = Parameters<typeof startReclassifyRun>[3][number] & {
   actorUserId: string;
   cached: boolean;
 };
+
+/** Background Answers can lack a Run id; their filed requesters retain authority. */
+// includes-deleted: disposing a Run cannot restore its cancelled classification work.
+const stoppedClassification = (askId: SQL, producerId: SQL) => sql`EXISTS (
+  SELECT FROM (
+    SELECT ${producerId} AS id WHERE ${producerId} IS NOT NULL
+    UNION ALL
+    SELECT s."runId" FROM "AskScope" s WHERE ${producerId} IS NULL AND s."askId"=${askId}
+  ) requester
+  JOIN "Run" producer ON producer.id=requester.id
+  LEFT JOIN "Run" history ON history.id=producer."parentRunId"
+  WHERE producer."failureCode" IN (${"user_cancelled"}, ${"run_cancelled"}, ${"dispatch_aborted"})
+    OR (history.purpose=${"mail_discovery"} AND history.progress #>> '{discoveryScope,mode}'=${"broad"}
+      AND history."failureCode" IN (${"user_cancelled"}, ${"run_cancelled"}, ${"dispatch_aborted"}))
+)`;
+
+const terminalSent = (a: SQL) =>
+  sql`${a}."sentAt" IS NOT NULL AND ${settledWithoutAnswerSql(a)}`;
+
+export async function readRetainedClassificationQuestion(
+  db: Database,
+  inputHash: string,
+) {
+  const {
+    rows: [question],
+  } = await getDb(db).execute<{
+    stopped: boolean;
+    output: unknown;
+    sentWithoutAnswer: boolean;
+  }>(sql`
+    SELECT b.output, ${stoppedClassification(sql`a.id`, sql`b."runId"`)} AS stopped,
+      (${terminalSent(sql`a`)}) AS "sentWithoutAnswer"
+    FROM "Ask" a LEFT JOIN "Answer" b ON b."inputHash"=a."inputHash"
+    WHERE a."inputHash"=${inputHash} AND a."cancelledAt" IS NULL
+  `);
+  return question;
+}
 
 export async function hasDailyRetainedClassificationRoster(
   db: Database,
@@ -42,8 +79,7 @@ export async function selectRetainedClassificationTargets(
   // includes-deleted: a disposed recovery or member stop still fences that Ask.
   const alreadyHandled = sql`EXISTS (
     SELECT FROM "AskScope" s JOIN "Run" previous ON previous.id=s."runId"
-    WHERE s."askId"=a.id AND (previous.input->>'retained'='true'
-      OR previous."failureCode" IN (${"user_cancelled"}, ${"dispatch_aborted"})))`;
+    WHERE s."askId"=a.id AND previous.input->>'retained'='true')`;
   const { rows } = await getDb(db).execute<Target>(sql`
     WITH candidates AS MATERIALIZED (
       SELECT "Email".id, "Email".shortcode, "Email"."ledgerPartyId", "Email"."mailboxId", "Email"."messageId",
@@ -58,19 +94,20 @@ export async function selectRetainedClassificationTargets(
       FROM "Ask" a WHERE a.feature=${RETAINED_MAIL_CLASSIFICATION_FEATURE}
         AND a."promptVersion"=${promptVersion}
     ), ready AS MATERIALIZED (
-      SELECT DISTINCT ON (c.id) c.*, ans."inputHash" IS NOT NULL AS cached
+      SELECT DISTINCT ON (c.id) c.*, (ans."inputHash" IS NOT NULL OR (${terminalSent(sql`a`)})) AS cached,
+        coalesce(ans.output->>'relevance'=${"related"}, false) AS related
       FROM candidates c LEFT JOIN questions a ON a.party=c."ledgerPartyId"::text AND a.mailbox=c."mailboxId"
         AND a.message=c."messageId" AND a.checksum=c.checksum
       LEFT JOIN "Answer" ans ON ans."inputHash"=a."inputHash"
-      WHERE a.id IS NULL OR (a."cancelledAt" IS NULL AND (
-        ans."inputHash" IS NOT NULL OR (
+      WHERE a.id IS NULL OR (a."cancelledAt" IS NULL AND NOT ${stoppedClassification(sql`a.id`, sql`ans."runId"`)} AND (
+        ans."inputHash" IS NOT NULL OR (${terminalSent(sql`a`)}) OR (
           a."sentAt" IS NULL AND ${settledWithoutAnswerSql(sql`a`)} AND NOT ${alreadyHandled})))
       ORDER BY c.id, (ans."inputHash" IS NOT NULL) DESC, a.id
     )
-    SELECT * FROM (SELECT * FROM ready WHERE cached ORDER BY shortcode LIMIT ${CACHED_ANSWERS_PER_DAY}) cached
+    SELECT * FROM (SELECT * FROM ready WHERE cached ORDER BY related DESC, shortcode LIMIT ${CACHED_ANSWERS_PER_DAY}) cached
     UNION ALL
     SELECT * FROM (SELECT * FROM ready WHERE NOT cached ORDER BY shortcode LIMIT ${MODEL_REQUESTS_PER_DAY}) payable
-    ORDER BY cached DESC, shortcode
+    ORDER BY cached DESC, related DESC, shortcode
   `);
   return rows;
 }

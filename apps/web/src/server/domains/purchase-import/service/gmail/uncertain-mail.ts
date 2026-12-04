@@ -5,7 +5,10 @@ import {
   runEntityId,
   type RunId,
 } from "@cubby/schemas/identifiers";
-import { type MailboxClassificationDecision } from "@cubby/schemas/mailbox-research";
+import {
+  MAIL_CLASSIFIER_UNAVAILABLE_REASON,
+  type MailboxClassificationDecision,
+} from "@cubby/schemas/mailbox-research";
 import { z } from "zod";
 
 import { mapConcurrently } from "~/lib/concurrency-limiter";
@@ -57,7 +60,6 @@ import {
   isolatedClassificationException,
   retainedMailDecision,
   uncertainMailFeature,
-  unavailableMailClassifierReason,
   type UncertainMailDecision,
 } from "./uncertain-mail-decision";
 
@@ -394,7 +396,7 @@ export async function classifyIsolatedGmail(
     invalid_evidence: isolatedClassificationException(
       "A quote could not be verified against this Email.",
     ),
-    classifier_unavailable: unavailableMailClassifierReason,
+    classifier_unavailable: MAIL_CLASSIFIER_UNAVAILABLE_REASON,
     original_changed: isolatedClassificationException(
       "The original is unavailable or changed.",
     ),

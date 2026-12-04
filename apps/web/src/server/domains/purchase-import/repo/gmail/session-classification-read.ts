@@ -51,7 +51,7 @@ const classificationAssignable = () =>
     sql`NOT ${emailAcceptedAssociationSql()}`,
   );
 
-export const memberMailClassificationAvailable = () => sql`
+const retainedClassificationAvailable = () => sql`
   ${classificationAssignable()}
   AND ${email.orderMailId} IS NOT NULL AND ${email.contentClearedAt} IS NULL
   AND EXISTS (
@@ -64,7 +64,7 @@ export const memberMailClassificationAvailable = () => sql`
 
 /** An abstention with an Answer is not a failed classification. */
 export const retainedMailClassificationPending = () => sql`
-  ${memberMailClassificationAvailable()}
+  ${retainedClassificationAvailable()}
   AND (${email.classification} IS NULL OR ${email.classificationReason} = ${MAIL_CLASSIFIER_UNAVAILABLE_REASON})
   AND NOT ${emailHasProtectingIntentSql(sql`${email.id}`, sql`${email.orderMailId}`)}
   AND EXISTS (SELECT FROM "OrderMail" original

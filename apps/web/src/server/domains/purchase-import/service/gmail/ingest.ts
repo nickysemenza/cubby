@@ -108,7 +108,6 @@ import {
   classifyUncertainMailFor,
   collectUncertainMail,
   classifyIsolatedGmail,
-  uncertainMailEvidence,
 } from "./uncertain-mail";
 import { isIsolatedClassificationException } from "./uncertain-mail-decision";
 
@@ -857,20 +856,6 @@ async function acquireEligible(
       !(await isHistoryClassificationAvailable(db, prior)))
   )
     return { kind: "skipped" };
-  if (session?.confirmation) {
-    const source = uncertainMailEvidence(message, normalized)?.text ?? "";
-    const at = source.indexOf(session.confirmation);
-    if (
-      at < 0 ||
-      session.confirmation.length < 16 ||
-      session.confirmation.length > 512 ||
-      source.indexOf(session.confirmation, at + 1) >= 0
-    )
-      throw createAppError(
-        "MAIL_EVIDENCE_STALE",
-        "Quote one exact confirmation clause from the retained Email body.",
-      );
-  }
   const restored = session
     ? null
     : await restoreSearchedOriginal(
@@ -912,10 +897,7 @@ async function acquireEligible(
     runId: session?.runId ?? input.runId,
     executionPolicy,
     expected: prior,
-    ...(session && {
-      sessionClassification: true as const,
-      writeMode: session.writeMode,
-    }),
+    ...(session && { sessionClassification: true as const }),
     observationId: null,
   };
   const metadata = {
@@ -1386,8 +1368,6 @@ export async function ingestGmailMessages(
     sessionClassification?: {
       runId: RunId;
       checksum: string;
-      confirmation?: string;
-      writeMode?: "queued";
       decision: MailboxClassificationDecision;
       publish: (
         tx: Database,

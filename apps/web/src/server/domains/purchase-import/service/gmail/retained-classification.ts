@@ -1,17 +1,21 @@
 import { emailReclassifyResult } from "@cubby/schemas/email-actions";
-import { MAILBOX_RESEARCH_VERSION } from "@cubby/schemas/mailbox-research";
+import {
+  MAILBOX_RESEARCH_VERSION,
+  retainedMailClassificationWait,
+} from "@cubby/schemas/mailbox-research";
 
 import type { Database } from "~/server/db";
 import type { OwnedEmail } from "~/server/domains/purchase-import/repo/gmail/reclassify-state";
+import { readRetainedClassificationQuestion } from "~/server/domains/purchase-import/repo/gmail/retained-classification-admission";
 import { canClassifyRetainedMail } from "~/server/domains/purchase-import/repo/gmail/session-classification-read";
 import type { RunRow } from "~/server/domains/run/repo/ai-work-state";
 import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
 import {
   AskAbandonedError,
   AskExhaustedError,
-  readAskAnswer,
   withAsk,
 } from "~/server/kernel/api";
+import { askEnvelope, inputHashOf } from "~/server/kernel/envelope";
 import { WorkEvidenceObsoleteError } from "~/server/kernel/work-errors";
 
 import { publishGmailEvidence } from "../../repo/gmail/admitted-source";
@@ -21,7 +25,6 @@ import {
 } from "../../repo/gmail/observations";
 import { isHistoryClassificationAvailable } from "./ingest";
 import { uncertainMailAsk } from "./uncertain-mail";
-import { isolatedClassificationException } from "./uncertain-mail-decision";
 
 async function isAvailable(db: Database, email: OwnedEmail) {
   return (
@@ -29,13 +32,6 @@ async function isAvailable(db: Database, email: OwnedEmail) {
     (await isHistoryClassificationAvailable(db, email))
   );
 }
-
-const exceptions = {
-  ambiguous: "The original did not settle classification.",
-  invalid_evidence: "A quote could not be verified against this Email.",
-  original_changed: "The original is unavailable or changed.",
-  classifier_unavailable: "The model call could not complete.",
-};
 
 /** Apply the Ask's durable verdict to its exact retained revision. */
 export async function classifyRetainedEmail(
@@ -62,10 +58,14 @@ export async function classifyRetainedEmail(
     owner: { ledgerPartyId: email.ledgerPartyId, mailboxId: email.mailboxId },
     message: { messageId: email.messageId, checksum: email.checksum },
   };
-  let answer = await readAskAnswer(db, uncertainMailAsk, question);
-  if (!answer && !answerOnly) {
+  const inputHash = await inputHashOf(askEnvelope(uncertainMailAsk, question));
+  const saved = await readRetainedClassificationQuestion(db, inputHash);
+  if (saved?.stopped) return result("frozen");
+  let exhausted = false;
+  if (saved?.output == null && !saved?.sentWithoutAnswer) {
+    if (answerOnly) return result("frozen");
     try {
-      answer = await withAsk(db, uncertainMailAsk, question, {
+      await withAsk(db, uncertainMailAsk, question, {
         runId: owner.id,
         pass: { name: RUN_EXECUTE_PASS, key: owner.id },
         record: { entity: "email", id: email.id },
@@ -74,24 +74,14 @@ export async function classifyRetainedEmail(
       });
     } catch (error) {
       if (
-        !(
-          error instanceof AskAbandonedError ||
-          error instanceof AskExhaustedError ||
-          error instanceof WorkEvidenceObsoleteError
-        )
+        error instanceof AskAbandonedError ||
+        error instanceof WorkEvidenceObsoleteError
       )
-        throw error;
-      return result("frozen");
+        return result("frozen");
+      if (!(error instanceof AskExhaustedError)) throw error;
+      exhausted = true;
     }
   }
-  if (!answer) return result("frozen");
-  const decision = answer;
-  const classification =
-    decision.disposition === "classified" ? decision.relevance : "uncertain";
-  const reason =
-    decision.disposition === "classified"
-      ? `Isolated classification: ${decision.kind}`
-      : isolatedClassificationException(exceptions[decision.reason]);
   return (
     (await publishGmailEvidence(
       db,
@@ -107,6 +97,35 @@ export async function classifyRetainedEmail(
       async (tx, current, publication) => {
         if (!current || !(await isAvailable(tx, current)))
           return result("frozen");
+        const live = await readRetainedClassificationQuestion(tx, inputHash);
+        if (!live || live.stopped) return result("frozen");
+        const answer =
+          live.output == null
+            ? undefined
+            : uncertainMailAsk.output.parse(live.output);
+        const wait = live.sentWithoutAnswer
+          ? retainedMailClassificationWait.sent
+          : exhausted
+            ? retainedMailClassificationWait.exhausted
+            : undefined;
+        // Disposal selects effective Unrelated Emails, so a saved negative stays evidence for review.
+        const classification =
+          answer?.disposition === "classified" && answer.relevance === "related"
+            ? "related"
+            : "uncertain";
+        const reason =
+          answer?.disposition === "classified"
+            ? classification === "related"
+              ? `Isolated classification: ${answer.kind}`
+              : retainedMailClassificationWait.unrelated
+            : answer
+              ? retainedMailClassificationWait[
+                  answer.reason === "classifier_unavailable"
+                    ? "exhausted"
+                    : answer.reason
+                ]
+              : wait;
+        if (!reason) return result("frozen");
         const observation = await recordEmailClassificationObservation(tx, {
           emailId: current.id,
           runId: owner.id,

@@ -58,10 +58,13 @@ without a standing assignment or a change to existing verdicts.
 Daytime purchase discovery admits retained Emails whose relevance classifier
 still owes a verdict. The Reclassify Run uses the current checksum and reads
 stored Answers before requesting a model call. It admits up to 32 new classifier
-requests or unsent retries per household day through the funding
-ladder. Answers and the original remain available for review. An unknown sent
-outcome, unavailable evidence or a classifier abstention waits for new
-evidence or a member decision.
+requests or unsent retries per household day through the funding ladder.
+Related verdicts apply to eligible originals. A saved Unrelated verdict waits
+for member approval with the Email undecided. Daily maintenance clears the
+retained body and unpromoted attachment files of an Email marked Unrelated
+when no accepted evidence protects the original.
+For an unknown send, an exhausted retry or a classifier abstention, review the
+original in the Email classification queue or wait for new original evidence.
 
 See [crawl scheduling](../jobs.md#wakes-and-progress). A Member session lists the
 work with `purchase_import_read.mail_classification_queue`, claims Email codes

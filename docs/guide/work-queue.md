@@ -75,9 +75,10 @@ Member sessions work the records the member selects.
 
 Email relevance is classified by Mail import. Retained originals awaiting a
 classifier answer appear in Waiting. A Member session can retrieve and
-classify a retained original. Missing originals wait for the mailbox. An executable purchaser or Purchase-link choice follows its
-Email event. The [Email link owner](entity-connections.md#email-and-purchase-links)
-checks the original and current evidence.
+classify a retained original. Missing originals wait for the mailbox. An
+executable purchaser or Purchase-link choice follows its Email event. The
+[Email link owner](entity-connections.md#email-and-purchase-links) checks the
+original and current evidence.
 
 A Purchase waiting for posting names the statement and deadline. Once due, the
 agent compares posted transactions, allocations and incurred lines. A source-order
