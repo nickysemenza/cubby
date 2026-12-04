@@ -505,6 +505,32 @@ describe("Member session assignments", () => {
         items: [{ purchaseId: order.output.id, outcome: "updated" }],
       },
     });
+    await expect(
+      completeMemberSessionAssignment(
+        ctx.db,
+        ctx.actor,
+        session.run,
+        order.output.id,
+        async () => {
+          await createExpense(
+            ctx.db,
+            makeExpenseInput({
+              name: "Synthetic concurrent line",
+              purchaseId: order.output.id,
+              cost: 3,
+            }),
+            ctx.actor,
+          );
+          // Model a transaction that chose its timestamp before preflight but
+          // became visible only after the work read.
+          await getDb(ctx.db).execute(sql`
+            UPDATE "Purchase" SET "updatedAt" = '2000-01-01'::timestamp
+            WHERE shortcode = ${order.output.id}
+          `);
+          return false;
+        },
+      ),
+    ).rejects.toThrow(/record changed during the work check/i);
     expect(
       await completeMemberSessionAssignment(
         ctx.db,

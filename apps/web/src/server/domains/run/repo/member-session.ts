@@ -13,7 +13,7 @@ import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { entityIdentity, run, runOperation } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
@@ -398,6 +398,16 @@ export async function completeMemberSessionAssignment(
     return assignment;
   };
   const current = await requireAssignment(db);
+  const target = z
+    .object({ entityId: z.uuid(), entityKind: z.string() })
+    .parse(current.result);
+  const purchaseVersion =
+    target.entityKind === "purchase"
+      ? await unwrapDb(db).execute<{ version: string }>(sql`
+          SELECT xmin::text AS version FROM "Purchase"
+          WHERE id = ${target.entityId}::uuid
+        `)
+      : null;
   const remaining = await work(db, record, current.researchOutcome);
   if (!current.hasReceipt || remaining)
     throw incomplete(current.hasReceipt, remaining);
@@ -405,14 +415,26 @@ export async function completeMemberSessionAssignment(
     const q = getDb(tx);
     const assignment = await requireAssignment(tx);
     if (!assignment.hasReceipt) throw incomplete(false, false);
-    const target = z
-      .object({ entityId: z.uuid(), entityKind: z.string() })
-      .parse(assignment.result);
     await assertRecordWorkUnchanged(
       tx,
       [{ id: target.entityId, entity: target.entityKind }],
       checkedAt,
     );
+    if (target.entityKind === "purchase") {
+      // Expense writers touch the Purchase without adding a Purchase audit row.
+      // Compare row versions: their timestamps can precede the preflight read.
+      const { rows } = await unwrapDb(tx).execute<{ changed: number }>(sql`
+        SELECT 1 FROM "Purchase"
+        WHERE id = ${target.entityId}::uuid
+          AND xmin::text IS DISTINCT FROM ${purchaseVersion?.rows[0]?.version ?? null}
+        LIMIT 1
+      `);
+      if (rows.length)
+        throw createAppError(
+          "RECORD_WORK_STALE",
+          "A record changed during the work check. Refresh it and try again.",
+        );
+    }
     const research = workQueueGapViews.find(
       (view) => view.family === "research" && view.entity === target.entityKind,
     );
