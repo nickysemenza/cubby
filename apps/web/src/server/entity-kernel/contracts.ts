@@ -99,6 +99,8 @@ const listFields = {
   groupBy: listGroupByDimensionsSchema.optional(),
   resultMembership: listResultMembership.optional(),
   includeCount: z.boolean().optional(),
+  includeTotals: z.boolean().optional(),
+  readIntent: z.enum(["page", "count"]).optional(),
   nesting: listNestingSchema
     .optional()
     .describe(
@@ -135,6 +137,7 @@ const mcpListCommandCases = generatedMcpEntityActionEntities.list.map(
       groupBy: listFields.groupBy,
       nesting: listFields.nesting,
       resultMembership: listFields.resultMembership,
+      includeTotals: listFields.includeTotals,
       ...mcpReadSelectionFields,
     });
   },

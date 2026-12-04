@@ -46,7 +46,8 @@ export const entityListHandlers = implementOperationDomain(entityListContract, {
         );
       if (
         pendingEmail &&
-        (input.includeCount === true ||
+        (input.readIntent === "count" ||
+          input.includeCount === true ||
           (input.sort !== undefined &&
             (input.sort.length !== 1 ||
               input.sort[0]?.orderBy !== "shortcode" ||

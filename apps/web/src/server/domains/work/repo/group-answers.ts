@@ -9,6 +9,7 @@ import {
   statementSellerSubject,
 } from "@cubby/schemas/statement-answers";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
 import { getDb } from "~/server/db/helpers/core";
@@ -43,6 +44,12 @@ const stale = () =>
     "The source identity or its answer changed. Refresh the question.",
   );
 
+const answerUuid = (value: string) => {
+  const parsed = z.uuid().safeParse(value);
+  if (!parsed.success) throw stale();
+  return parsed.data;
+};
+
 async function answerAccount(
   db: Database,
   actor: ActorContext,
@@ -66,7 +73,7 @@ async function answerAccount(
     )
     .where(
       and(
-        sql`${sourceOccurrence.id}::text = ${occurrenceId}`,
+        sql`${sourceOccurrence.id} = ${answerUuid(occurrenceId)}::uuid`,
         notDeleted(sourceOccurrence),
         notDeleted(sourceTransactionRecord),
         sql`${sourceOccurrence.reviewState} = ${"ready"} AND ${sourceOccurrence.disposition} <> ${"ignored"}
@@ -195,7 +202,7 @@ async function answerVendor(
     .from(financialTransaction)
     .where(
       and(
-        sql`${financialTransaction.id}::text = ${transactionId}`,
+        sql`${financialTransaction.id} = ${answerUuid(transactionId)}::uuid`,
         notDeleted(financialTransaction),
         hasNoAcceptedSpending,
       ),
@@ -280,7 +287,7 @@ async function answerCashPurchaser(
     .innerJoin(ledgerParty, eq(financialAccount.ledgerPartyId, ledgerParty.id))
     .where(
       and(
-        sql`${financialTransaction.id}::text = ${transactionId}`,
+        sql`${financialTransaction.id} = ${answerUuid(transactionId)}::uuid`,
         notDeleted(financialTransaction),
         notDeleted(financialAccount),
         notDeleted(ledgerParty),

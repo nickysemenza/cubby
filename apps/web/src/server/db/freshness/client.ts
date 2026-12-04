@@ -3,6 +3,8 @@ import { createLogger } from "@cubby/worker-tracing";
 import { mergeDatabaseChanges, type DatabaseChanges } from "~/lib/doorbell";
 import { afterResponse, getDatabaseFreshnessNamespace } from "~/server/cf-env";
 
+import { requestMutationOrigin } from "./member-marker";
+
 export { recordDatabaseWrite } from "./member-marker";
 
 const log = createLogger("database-freshness");
@@ -22,11 +24,12 @@ export async function notifyDatabaseChanges(
   try {
     const target = getPort();
     if (!target) return;
+    const origin = requestMutationOrigin();
     await afterResponse(() =>
       boundedRpc(async () => {
         const bounded: DatabaseChanges = {};
         mergeDatabaseChanges(bounded, changes);
-        await target.publishChanges(bounded);
+        await target.publishChanges(bounded, origin);
       }).catch((error: unknown) => {
         log.warn("change notification failed", { error });
       }),

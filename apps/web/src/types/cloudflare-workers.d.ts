@@ -45,6 +45,8 @@ interface Env {
   GOOGLE_CLIENT_SECRET?: string;
   /** Workerd harness only; see `RequestDbConnections.poolIdleTimeoutMs`. */
   CUBBY_TEST_POOL_IDLE_TIMEOUT_MS?: string;
+  /** Workerd harness only; requires a strong login with this verified default. */
+  CUBBY_TEST_STRONG_STATEMENT_TIMEOUT_MS?: string;
   /** Workerd harness only; see `PurchaseAgentEnvironment.settlementPollMs`. */
   CUBBY_TEST_SETTLEMENT_POLL_MS?: string;
 }

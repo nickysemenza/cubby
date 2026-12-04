@@ -1,4 +1,5 @@
 import {
+  hashKey,
   type InfiniteData,
   infiniteQueryOptions,
   mutationOptions as tanstackMutationOptions,
@@ -24,6 +25,11 @@ import {
   type OperationId,
 } from "~/lib/operation-observability";
 import { operationWireValueSchema } from "~/lib/operation-result";
+import {
+  isShellBadgeRead,
+  noteBadgeRead,
+  observeBadgeWriteCookie,
+} from "~/lib/read-consistency";
 
 import {
   EMPTY_INVALIDATION_TAG_SET,
@@ -535,13 +541,22 @@ function buildQueryDescriptor<
       const policy = staticPolicy;
       return tanstackQueryOptions({
         queryKey: parsedQueryKey(input),
-        queryFn: ({ signal, client, queryKey }) =>
-          operation.call(input, {
+        queryFn: async ({ signal, client, queryKey }) => {
+          const badge = isShellBadgeRead(id, input);
+          if (badge) observeBadgeWriteCookie();
+          const startedAt = Date.now();
+          const data = await operation.call(input, {
             signal,
-            ...(client.getQueryState(queryKey)?.isInvalidated
+            ...(!badge && client.getQueryState(queryKey)?.isInvalidated
               ? { consistency: "strong" as const }
               : {}),
-          }),
+          });
+          if (badge && typeof window !== "undefined" && !signal.aborted) {
+            const query = client.getQueryCache().get(hashKey(queryKey));
+            if (query) noteBadgeRead(query, startedAt);
+          }
+          return data;
+        },
         meta: policy.meta,
         ...policy.freshness,
       });

@@ -33,7 +33,11 @@ import {
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { uuidArrayParam } from "~/server/db/helpers/query";
+import {
+  canonicalUuids,
+  idOrShortcodeIn,
+  uuidArrayParam,
+} from "~/server/db/helpers/query";
 import { decision, recordKey } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
@@ -1436,7 +1440,7 @@ export function createPurchaseEvent({
                   SELECT d.id,d.value FROM "Decision" d WHERE d.subject='bank:' || k."scopeKey" AND d.channel=${"assignment"}
                     AND d.slot=${"accept"} AND d.at <= k."createdAt" ORDER BY d.at DESC,d.id DESC LIMIT 1
                 ) a WHERE k."scopeKind"='bankEvent' AND k.entity=${"financialTransaction"} AND k.minted
-                  AND k."entityId"::text=ANY(${textArrayParam(keys)}) AND a.value ? 'observationId')`,
+                  AND k."entityId"=ANY(${uuidArrayParam(canonicalUuids(keys))}) AND a.value ? 'observationId')`,
       );
       // Only the bank scope that minted the charge can confer history funding.
       // Another source attaching a copy cannot change its owner's route.
@@ -1551,7 +1555,7 @@ export function createPurchaseEvent({
                     : [],
                 ]),
               ),
-              sql`${entityIdentity.id}::text = ANY(${textArrayParam(allReferences)}) OR ${entityIdentity.shortcode} = ANY(${textArrayParam(allReferences)})`,
+              idOrShortcodeIn(entityIdentity, allReferences),
             )
           : [],
         // The reconcile asks the same questions; it reuses these answers.

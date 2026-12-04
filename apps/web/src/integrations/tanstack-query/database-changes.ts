@@ -1,4 +1,4 @@
-import type { QueryClient } from "@tanstack/react-query";
+import type { Query, QueryClient } from "@tanstack/react-query";
 
 import {
   doorbellRing,
@@ -6,16 +6,24 @@ import {
   mergeDatabaseChanges,
   type DatabaseChanges,
 } from "~/lib/doorbell";
+import {
+  noteBadgeWrite,
+  observeBadgeWriteCookie,
+} from "~/lib/read-consistency";
 import { reconnectDelay } from "~/lib/reconnect-backoff";
 import { showErrorToast } from "~/ui/feedback/error-details";
 
+import { localWriteCoverage } from "./mutation-origin";
 import {
-  invalidateDatabaseChanges,
+  matchesDatabaseChanges,
+  matchesTags,
+  rereadQueries,
   resyncOperationQueries,
 } from "./operation-cache";
 
 /** One socket per authenticated shell; records still come from authoritative queries. */
 export function subscribeDatabaseChanges(client: QueryClient): () => void {
+  observeBadgeWriteCookie();
   let stopped = false;
   let socket: WebSocket | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
@@ -25,6 +33,7 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
   let resync = false;
   let fullRing = false;
   let pending: DatabaseChanges = {};
+  let ownRings = new Set<Query>();
   let scheduled: ReturnType<typeof setTimeout> | undefined;
   let lastRingRefresh: number | undefined;
   let lastRecovery = Date.now();
@@ -34,13 +43,14 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
     // A hidden tab spends no reads; `resume` rereads everything it shows on return.
     if (document.visibilityState === "hidden") {
       pending = {};
+      ownRings.clear();
       fullRing = false;
       resync = false;
       return;
     }
     const recovery = resync;
     const full = recovery || fullRing;
-    if (!full && !Object.keys(pending).length) return;
+    if (!full && !Object.keys(pending).length && !ownRings.size) return;
     const delay =
       lastRingRefresh === undefined
         ? 0
@@ -56,6 +66,8 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
     if (scheduled !== undefined) clearTimeout(scheduled);
     scheduled = undefined;
     const changes = pending;
+    const local = ownRings;
+    ownRings = new Set();
     pending = {};
     resync = false;
     fullRing = false;
@@ -66,10 +78,19 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
       if (full) {
         await resyncOperationQueries(client);
         lastRecovery = Date.now();
-      } else await invalidateDatabaseChanges(client, changes);
+      } else {
+        const remote = matchesDatabaseChanges(changes);
+        await rereadQueries(
+          client,
+          (query) => remote(query) || local.has(query),
+        );
+      }
     } finally {
       refreshing = false;
-      if (!stopped && (resync || fullRing || Object.keys(pending).length))
+      if (
+        !stopped &&
+        (resync || fullRing || Object.keys(pending).length || ownRings.size)
+      )
         requestRefresh();
     }
   }
@@ -102,6 +123,21 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
       try {
         const ring = doorbellRing.parse(JSON.parse(String(event.data)));
         if (ring.topic !== "household.changed") return;
+        noteBadgeWrite();
+        const covered = localWriteCoverage(ring.origin);
+        if (covered && ring.changes) {
+          const changed = matchesDatabaseChanges(ring.changes);
+          void covered.then((tags) => {
+            if (stopped) return;
+            const reconciled = matchesTags(tags);
+            for (const query of client.getQueryCache().findAll({
+              predicate: (query) => changed(query) && !reconciled(query),
+            }))
+              ownRings.add(query);
+            requestRefresh();
+          });
+          return;
+        }
         if (ring.changes === undefined) fullRing = true;
         else mergeDatabaseChanges(pending, ring.changes);
         requestRefresh();
@@ -119,6 +155,7 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
 
   function resume() {
     if (document.visibilityState !== "visible") return;
+    observeBadgeWriteCookie();
     if (socket?.readyState === WebSocket.OPEN) {
       resync = true;
       requestRefresh();

@@ -214,17 +214,18 @@ describe("EntityRelationTable", () => {
   it("issues the scoped list read, sorted, grouped and filtered per the plan", async () => {
     harness.queryClient.setDefaultOptions(QUERY_CLIENT_DEFAULT_OPTIONS);
     const inputs: EntityListInputByEntity["task"][] = [];
+    const pendingSummary = Promise.withResolvers<void>();
     const list = entityList.list.withTransport(async ({ input }) => {
       inputs.push(input as EntityListInputByEntity["task"]);
+      if (input.readIntent === "count") await pendingSummary.promise;
       return {
-        selectedFields: input.fields,
+        ...(input.fields ? { selectedFields: input.fields } : {}),
         items: [],
         meta: {
           hasNextPage: false,
           pageIndex: 0,
-          pageSize: 50,
-          totalCount: 0,
-          sums: {},
+          pageSize: input.pagination?.pageSize ?? 50,
+          ...(input.readIntent === "count" ? { totalCount: 0 } : {}),
         },
       };
     });
@@ -238,9 +239,18 @@ describe("EntityRelationTable", () => {
       />,
       { wrapper: harness.wrapper },
     );
+    await waitFor(() => expect(inputs).toHaveLength(2));
+    expect(screen.queryByText("Synthetic empty relation")).toBeNull();
+    pendingSummary.resolve();
     await screen.findByText("Synthetic empty relation");
-    expect(inputs).toEqual([inputs[0]]);
-    const [input] = inputs;
+    const [input, summary] = inputs;
+    expect(input).toMatchObject({ includeCount: false, includeTotals: false });
+    expect(summary).toMatchObject({
+      readIntent: "count",
+      includeTotals: true,
+      filters: input?.filters,
+      pagination: { pageSize: 0, pageIndex: 0 },
+    });
     expect(input?.fields).toContain("due");
     expect(input?.fields).not.toContain("createdAt");
     expect(input?.fields).not.toContain("updatedAt");

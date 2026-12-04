@@ -11,7 +11,10 @@ import { useHydratedLoading } from "~/ui/hooks/use-hydrated";
 import { Stack } from "~/ui/layout/stack";
 import { RecordList, RecordRow } from "~/ui/records/record-list";
 
-import { recordSuggestionScope } from "./record-scope";
+import {
+  recordSuggestionPage,
+  RECORD_SUGGESTION_PAGE_SIZE,
+} from "./record-scope";
 import { ScopedListPager } from "./scoped-list-pager";
 import {
   MobileEvidenceDisclosure,
@@ -26,9 +29,8 @@ export function RecordProposals({ id }: { id: string }) {
   const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
   const [offset, setOffset] = useState(0);
-  const scope = recordSuggestionScope(id);
   const query = useQuery(
-    suggestions.list.queryOptions({ ...scope, offset, limit: 50 }),
+    suggestions.list.queryOptions(recordSuggestionPage(id, offset)),
   );
   const loading = useHydratedLoading(query.isLoading);
   useSectionEmpty(query.isSuccess && query.data.items.length === 0);
@@ -71,7 +73,9 @@ export function RecordProposals({ id }: { id: string }) {
             offset={offset}
             itemCount={query.data.items.length}
             totalCount={query.data.meta.totalCount}
-            nextOffset={query.data.next ? offset + 50 : null}
+            nextOffset={
+              query.data.next ? offset + RECORD_SUGGESTION_PAGE_SIZE : null
+            }
             onOffsetChange={setOffset}
           />
         ) : null}

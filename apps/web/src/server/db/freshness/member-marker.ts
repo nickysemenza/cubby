@@ -6,14 +6,13 @@ import { createCookieGetter, parseCookies } from "better-auth/cookies";
 import { signJWT, verifyJWT } from "better-auth/crypto";
 import { z } from "zod";
 
+import { HYPERDRIVE_CACHE_POLICY } from "~/lib/hyperdrive-cache-policy";
 import { MEMBER_WRITE_COOKIE } from "~/lib/read-consistency";
 import type { MemberReadMarker } from "~/server/db/read-consistency";
 import {
   getAuthConfiguration,
   getAuthSecret,
 } from "~/server/lib/auth-configuration";
-
-import { HYPERDRIVE_CACHE_POLICY } from "./hyperdrive-cache-policy";
 
 export type FreshnessMember = { userId: UserId; sessionId: string | null };
 const markerSchema = z.object({
@@ -25,6 +24,7 @@ const markerSchema = z.object({
 const log = createLogger("member-freshness");
 const scope = new AsyncLocalStorage<{
   member?: FreshnessMember;
+  origin?: string;
   lastWriteAt?: number;
 }>();
 
@@ -49,9 +49,17 @@ export const withMemberFreshness = <T>(run: () => Promise<T>): Promise<T> =>
 /** Queue, cron and Durable Object invocations run outside any HTTP request. */
 export const inHttpRequest = (): boolean => scope.getStore() !== undefined;
 
-export function registerFreshnessMember(member: FreshnessMember): void {
+export const requestMutationOrigin = () => scope.getStore()?.origin;
+
+export function registerFreshnessMember(
+  member: FreshnessMember,
+  origin?: string,
+): void {
   const current = scope.getStore();
-  if (current) current.member = member;
+  if (current) {
+    current.member = member;
+    current.origin = origin;
+  }
 }
 
 /** Conservative after attempted writes too: a failed response can follow a commit. */

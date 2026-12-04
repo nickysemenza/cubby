@@ -36,6 +36,7 @@ export async function readPublicEntityRows<
           entity,
           rows,
           projection === "detail",
+          contexts,
         );
   return publicFieldEnvelopeRows({
     db,

@@ -55,6 +55,8 @@ export type ListQueryOptionsFn<
   nesting?: ListNesting;
   resultMembership?: ListResultMembership;
   includeCount?: boolean;
+  includeTotals?: boolean;
+  readIntent?: "page" | "count";
   fields?: string[];
 }) => ListQueryPlan<TData, TPage>;
 

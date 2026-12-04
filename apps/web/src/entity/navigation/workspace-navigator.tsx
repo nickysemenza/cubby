@@ -4,6 +4,7 @@ import { cn } from "cn";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { actionItems } from "~/entity/actions/action-items";
+import { BackgroundRefreshStatus } from "~/ui/feedback/background-refresh-status";
 import { focusOnMount } from "~/ui/hooks/focus-on-mount";
 import { Overlay } from "~/ui/overlays/overlay";
 import { Input } from "~/ui/primitives/input";
@@ -17,8 +18,7 @@ import {
   navIconClass,
   navActiveClass,
 } from "./nav-items";
-import { NavigationCountBadge } from "./navigation-count-badge";
-import { WorkNavStatus } from "./work-nav-status";
+import { NavigationBadgeLink } from "./navigation-count-badge";
 
 type SearchItem = { item: NavItem; section: string; keywords: string[] };
 const searchableItems: SearchItem[] = sidebarSections.flatMap((section) =>
@@ -63,29 +63,36 @@ function NavigatorLink({
   const active = item.to === activeTo;
   const Icon = item.icon;
   return (
-    <Link
-      to={item.to}
-      onClick={onNavigate}
-      className={cn(
-        "flex h-9 items-center gap-2 rounded-lg px-2 text-sm transition-colors hover:bg-muted hover:text-foreground-strong",
-        !active && "text-muted-foreground",
-        active && ["font-medium text-foreground-strong", navActiveClass(item)],
+    <NavigationBadgeLink
+      item={item}
+      render={(badge) => (
+        <Link
+          to={item.to}
+          onClick={onNavigate}
+          className={cn(
+            "flex h-9 items-center gap-2 rounded-lg px-2 text-sm transition-colors hover:bg-muted hover:text-foreground-strong",
+            !active && "text-muted-foreground",
+            active && [
+              "font-medium text-foreground-strong",
+              navActiveClass(item),
+            ],
+          )}
+          aria-current={active ? "page" : undefined}
+        >
+          <Icon
+            className={cn("size-3.5 shrink-0", navIconClass(item))}
+            aria-hidden
+          />
+          <span className="min-w-0 flex-1 truncate">{item.label}</span>
+          {badge}
+          {section && (
+            <span className="shrink-0 text-xs text-muted-foreground">
+              {section}
+            </span>
+          )}
+        </Link>
       )}
-      aria-current={active ? "page" : undefined}
-    >
-      <Icon
-        className={cn("size-3.5 shrink-0", navIconClass(item))}
-        aria-hidden
-      />
-      <span className="min-w-0 flex-1 truncate">{item.label}</span>
-      {item.entity && <NavigationCountBadge entity={item.entity} />}
-      {item.to === "/work" && <WorkNavStatus />}
-      {section && (
-        <span className="shrink-0 text-xs text-muted-foreground">
-          {section}
-        </span>
-      )}
-    </Link>
+    />
   );
 }
 export function WorkspaceNavigator({
@@ -188,6 +195,7 @@ export function WorkspaceNavigator({
             </section>
           ))
         )}
+        <BackgroundRefreshStatus />
         <div className="mt-3 border-t border-border pt-1">
           <NavigatorLink
             item={settingsNavItem}

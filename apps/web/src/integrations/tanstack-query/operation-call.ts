@@ -22,6 +22,7 @@ import {
   type OperationTransportOptions,
   postOperation,
 } from "./browser-operation-transport";
+import { beginLocalWrite } from "./mutation-origin";
 import type { CubbyOperationMeta } from "./operation-meta";
 import {
   beginObservedOperation,
@@ -228,21 +229,34 @@ export function operationCall<Input, Output>(config: {
           call: async (headers) => {
             if (options?.consistency === "strong")
               headers.set(STRONG_READ_HEADER, "strong");
-            const result = config.dispatch
-              ? await config.dispatch(input, { signal: options?.signal })
-              : await dispatchStart(config.operation, data, {
-                  signal: options?.signal,
-                  headers,
-                  ...(options?.batch === false ? { batch: false } : {}),
-                });
-            const value = unwrapOperationResult(
-              config.operation,
-              result,
-              config.createError,
-            );
-            return parseOperationOutput(config.operation, () =>
-              config.parse(value, input),
-            );
+            const finish =
+              config.kind === "mutation" &&
+              typeof window !== "undefined" &&
+              !config.dispatch
+                ? beginLocalWrite(headers)
+                : undefined;
+            try {
+              const result = config.dispatch
+                ? await config.dispatch(input, { signal: options?.signal })
+                : await dispatchStart(config.operation, data, {
+                    signal: options?.signal,
+                    headers,
+                    ...(options?.batch === false ? { batch: false } : {}),
+                  });
+              const value = unwrapOperationResult(
+                config.operation,
+                result,
+                config.createError,
+              );
+              const parsed = await parseOperationOutput(config.operation, () =>
+                config.parse(value, input),
+              );
+              finish?.(parsed);
+              return parsed;
+            } catch (error) {
+              finish?.();
+              throw error;
+            }
           },
         });
       },

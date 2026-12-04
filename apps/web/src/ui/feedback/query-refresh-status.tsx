@@ -1,5 +1,7 @@
 import { useDelayedActive } from "~/ui/hooks/use-delayed-active";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
+import { Button } from "~/ui/primitives/button";
+import { Spinner } from "~/ui/primitives/spinner";
 import { Description } from "~/ui/text/description";
 
 import { ErrorDisplay } from "./error-display";
@@ -9,7 +11,9 @@ export function QueryRefreshStatus({
   error,
   isRefreshing = false,
   onRetry,
+  inline,
 }: {
+  inline?: "compact" | "expanded";
   error?: unknown;
   isRefreshing?: boolean;
   onRetry?: () => void;
@@ -18,6 +22,30 @@ export function QueryRefreshStatus({
   const hydrated = useHydrated();
   const updating = useDelayedActive(hydrated && isRefreshing);
 
+  if (inline) {
+    if (updating)
+      return (
+        <output className="flex items-center gap-1" title="Updating…">
+          <Spinner size="sm" aria-hidden />
+          <span className={inline === "compact" ? "sr-only" : undefined}>
+            Updating…
+          </span>
+        </output>
+      );
+    if (hydrated && error && onRetry)
+      return (
+        <Button
+          variant="link"
+          size="xs"
+          aria-label="Retry sidebar counts"
+          title="Retry sidebar counts"
+          onClick={onRetry}
+        >
+          Retry
+        </Button>
+      );
+    return null;
+  }
   if (hydrated && error)
     return (
       <div className="py-2">

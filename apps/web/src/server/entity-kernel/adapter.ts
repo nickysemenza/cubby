@@ -190,6 +190,7 @@ export type EntityRepository<
     readIntent?: Extract<ListReadIntent, "page" | "count">,
     preparation?: ListPreparationScope,
     includeCount?: boolean,
+    includeTotals?: boolean,
   ): Promise<ListReadPage<ListReadRow>>;
   /** Live records by public id; the projection defaults to the detail fields. */
   read(

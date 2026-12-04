@@ -14,6 +14,7 @@ import {
   EMPTY_INVALIDATION_TAG_SET,
   type InvalidationTagSet,
 } from "./cache-tags";
+import { claimLocalWrite } from "./mutation-origin";
 import {
   invalidateOperationTags,
   resolveInvalidationTags,
@@ -126,7 +127,7 @@ export function getContext(
         if (!shouldToastMutationError(mutation)) return;
         deferToastError(error);
       },
-      onSuccess: (data, variables, _onMutateResult, mutation) => {
+      onSuccess: async (data, variables, _onMutateResult, mutation) => {
         // `meta.invalidates` wins whenever it says anything. The registered
         // policy is keyed on the operation id and reads the OPERATION's input,
         // but a mutation can be hung on a descriptor whose `variables` are the
@@ -145,11 +146,18 @@ export function getContext(
                 variables,
               );
         if (invalidations.length === 0) return;
-        return mutationSuccessRuntime.afterSuccess({
-          queryClient,
-          result: data,
-          invalidations,
-        });
+        const finish = claimLocalWrite(data);
+        try {
+          await mutationSuccessRuntime.afterSuccess({
+            queryClient,
+            result: data,
+            invalidations,
+          });
+          finish?.(invalidations);
+        } catch (error) {
+          finish?.(EMPTY_INVALIDATION_TAG_SET);
+          throw error;
+        }
       },
     }),
   });

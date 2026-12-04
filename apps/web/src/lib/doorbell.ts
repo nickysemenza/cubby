@@ -5,6 +5,9 @@ import { z } from "zod";
  * changed". Clients read the actual state through ordinary operations, so a
  * missed ring costs latency, never correctness.
  */
+export const MUTATION_ORIGIN_HEADER = "x-cubby-mutation-origin";
+export const mutationOrigin = z.uuid();
+
 export const DOORBELL_PATH = "/api/doorbell";
 
 export const doorbellTopic = z.enum([
@@ -42,6 +45,7 @@ export const doorbellRing = z.object({
   topic: doorbellTopic,
   /** A refetch hint; absent means the subscriber rereads everything it shows. */
   changes: databaseChanges.optional(),
+  origin: mutationOrigin.optional(),
 });
 export type DoorbellRing = z.infer<typeof doorbellRing>;
 

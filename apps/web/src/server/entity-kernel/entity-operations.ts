@@ -90,6 +90,8 @@ type EntityListInput<TFilters = unknown> = {
   nesting?: unknown;
   resultMembership?: ListResultMembership;
   includeCount?: boolean;
+  includeTotals?: boolean;
+  readIntent?: "page" | "count";
 };
 
 const DEFAULT_PAGINATION: PaginationParams = {
@@ -130,7 +132,7 @@ const aggregates = (
 const writeWithChange = async <
   E extends EntityKernelEntity,
   S extends EntityBindingSchemas,
-  TResult extends { entityId: EntityInternalId<E> },
+  TResult extends { output: { id: string } },
 >(
   context: EntityKernelContext,
   binding: EntityKernelCoreBinding<E, S>,
@@ -155,6 +157,7 @@ const writeWithChange = async <
     await recordChange(transactionDb, {
       kind: "source",
       categories: [binding.entity],
+      changes: { [binding.entity]: [result.output.id] },
     });
     return result;
   });
@@ -356,6 +359,7 @@ const buildEntityOperations = <
       const sorts = parseSorts(binding, input.sort, Boolean(searchQuery));
       const groupBy = parseGroupBy(binding, input.groupBy);
       const nesting = parseNesting(binding, input.nesting);
+      const readIntent = input.readIntent ?? "page";
       const rawPage = await binding.repository.listRead(
         context,
         withListGroupBy(
@@ -367,10 +371,11 @@ const buildEntityOperations = <
         ),
         sorts,
         pagination,
-        undefined,
-        "page",
+        readIntent === "count" ? [] : undefined,
+        readIntent,
         undefined,
         input.includeCount,
+        input.includeTotals ?? true,
       );
       const page = {
         ...rawPage,

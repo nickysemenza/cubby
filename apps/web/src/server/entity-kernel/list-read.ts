@@ -58,6 +58,8 @@ const inputSchema = z.object({
   nesting: z.unknown().optional(),
   resultMembership: listResultMembership.optional(),
   includeCount: z.boolean().optional(),
+  includeTotals: z.boolean().optional(),
+  readIntent: z.enum(["page", "count"]).optional(),
 });
 
 const filterIdsSchema = z
@@ -137,9 +139,10 @@ export function defineListOperations<
             parseSorts(binding, input.sort, Boolean(input.filters.searchQuery)),
             pagination,
             projection,
-            "page",
+            input.readIntent ?? "page",
             undefined,
             input.includeCount,
+            input.includeTotals ?? true,
           ),
       );
       const sums = result.sums;

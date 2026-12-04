@@ -22,8 +22,7 @@ import {
   navIconClass,
   navActiveClass,
 } from "./nav-items";
-import { NavigationCountBadge } from "./navigation-count-badge";
-import { WorkNavDot } from "./work-nav-status";
+import { NavigationBadgeLink } from "./navigation-count-badge";
 
 export function SidebarRailGroup({
   group,
@@ -99,29 +98,26 @@ export function SidebarRailLeaf({
 }) {
   const Icon = item.icon;
   return (
-    <Tooltip lazy={false}>
-      <TooltipTrigger
-        render={
-          <Link
-            {...navItemLinkProps(item, active)}
-            className={cn(
-              "relative mb-0.5 flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground",
-              active && ["text-foreground", navActiveClass(item)],
-            )}
-            aria-label={item.label}
+    <NavigationBadgeLink
+      item={item}
+      railLabel={item.label}
+      render={(badge) => (
+        <Link
+          {...navItemLinkProps(item, active)}
+          className={cn(
+            "relative mb-0.5 flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground",
+            active && ["text-foreground", navActiveClass(item)],
+          )}
+        >
+          <Icon
+            className={cn("size-3.5", navIconClass(item))}
+            weight={active ? "bold" : "regular"}
           />
-        }
-      >
-        <Icon
-          className={cn("size-3.5", navIconClass(item))}
-          weight={active ? "bold" : "regular"}
-        />
-        {item.to === "/work" && <WorkNavDot />}
-      </TooltipTrigger>
-      <TooltipContent side="right" role="tooltip">
-        {item.label}
-      </TooltipContent>
-    </Tooltip>
+          {badge}
+          <span className="sr-only">{item.label}</span>
+        </Link>
+      )}
+    />
   );
 }
 
@@ -134,19 +130,27 @@ function SidebarFlyoutItem({
 }) {
   const Icon = item.icon;
   return (
-    <DropdownMenuItem
-      render={<Link {...navItemLinkProps(item, active)} />}
-      className={cn(
-        "gap-2",
-        active && ["font-medium text-foreground-strong", navActiveClass(item)],
+    <NavigationBadgeLink
+      item={item}
+      render={(badge) => (
+        <DropdownMenuItem
+          render={<Link {...navItemLinkProps(item, active)} />}
+          className={cn(
+            "gap-2",
+            active && [
+              "font-medium text-foreground-strong",
+              navActiveClass(item),
+            ],
+          )}
+        >
+          <Icon
+            className={navIconClass(item)}
+            weight={active ? "bold" : "regular"}
+          />
+          {item.label}
+          {badge}
+        </DropdownMenuItem>
       )}
-    >
-      <Icon
-        className={navIconClass(item)}
-        weight={active ? "bold" : "regular"}
-      />
-      {item.label}
-      {item.entity && <NavigationCountBadge entity={item.entity} />}
-    </DropdownMenuItem>
+    />
   );
 }

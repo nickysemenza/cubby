@@ -436,7 +436,11 @@ read of a financial entity or report slot cannot downgrade money.
 
 Read-your-writes belongs to the member's browser session. Attempted writes
 return a signed `cubby.last_write` cookie carrying member, session and write
-time; reads stay strong for 90 seconds, beyond the cache window. The marker uses
+time. Record reads stay strong for 90 seconds, beyond the cache window.
+The browser shell reads dashboard counts, Work status and the global Needs you
+summary through the bounded cache even after a write. A known write keeps their
+last values marked “May be out of date” until a successful read begins beyond
+the cache window. Refresh errors retain the counts and offer Retry. The marker uses
 the current Better Auth secret and cookie helpers, `SameSite=Lax`, `Path=/`, and
 `Secure` in production, and is script-readable so stream envelopes can renew it.
 The transport sets a short-lived pending claim before a household mutation or
@@ -448,7 +452,7 @@ without a valid marker (`x-cubby-read-marker` can carry it, verifiable for one
 day). Background and derived notifications never mint member markers, and reads
 never call a freshness Durable Object.
 
-Invalidated operation queries send `x-cubby-read-consistency: strong` on their
+Except for these shell queries, invalidated operation queries send `x-cubby-read-consistency: strong` on their
 refetch, and invalidation state keeps that bypass for inactive baselines fetched
 later, including infinite queries. Batching groups by headers, so a strong
 refetch cannot fall into a cached batch.
@@ -483,7 +487,10 @@ inactive baselines because streamed sections may need them to hydrate.
 
 **Pacing.** The first ring refreshes immediately; later rings coalesce into at
 most one refresh every five seconds plus a trailing refresh, and a slow read
-finishes before another starts. Own mutations keep their immediate invalidation.
+finishes before another starts. Own mutations keep their immediate invalidation. A browser mutation carries a
+per-call nonce on its committed rings. Its originating tab skips queries already
+covered by that receipt, even if the ring arrives first. Additional affected
+queries, other tabs, and writes without a reconciled receipt follow the ring.
 A hidden tab keeps its socket, drops rings and resynchronizes on return.
 Reconnect and resume resynchronize immediately, bypassing the throttle; initial
 subscription reuses the SSR baseline. Background refetch feedback appears after
@@ -520,12 +527,14 @@ server-enforced and disclosed. Verify server operation and SQL counts as well as
 HTTP request counts when changing list loading; more concurrency is not a
 substitute for shared work.
 
-### One list read
+### Row pages and exact summaries
 
-Every entity page reads complete rows, counts with membership completeness,
-full-filter totals and canonical `fields` envelopes in one `entity.list`
-request. Loading and errors apply to the whole page; there is no client
-field-readiness tracking, enrichment patching or separate summary request.
+Filtered rosters and embedded relation tables request complete projected rows and canonical
+`fields` envelopes with `includeCount: false` and `includeTotals: false`. The mounted list starts
+a separate `entity.list` count read after the row page arrives. That read returns the exact count,
+unresolved membership and full-filter totals. Pending and failed summaries leave counts and totals
+absent while rows, actions and continuation stay available. Explicit grouping keeps the section
+summaries and membership order with the rows. Pivot reads its group summaries directly.
 
 - **Demand.** Generic rosters request declared demand: visible columns, row
   consumers, row-action read fields and named renderers' `display.readFields`,
@@ -547,7 +556,8 @@ field-readiness tracking, enrichment patching or separate summary request.
   its whole binding, so split outputs with different inputs.
 - **Round trips.** Each sequential statement costs a production round trip
   (about 50–75 ms through Hyperdrive). `listScaffold.list` starts id-only loads
-  (quality, display images, pending suggestion counts) beside the row load and awaits display-only prepares
+  (quality, display images, pending suggestion counts) beside the row load for grouped and
+  ungrouped ID pages. It awaits display-only prepares
   at hydration; prepared values a binding projects load with the page
   ([derived-field contract](../../../docs/entities.md#filters-and-search)).
   Production list spans report `db.query.busy_intervals`.
@@ -561,12 +571,11 @@ field-readiness tracking, enrichment patching or separate summary request.
 - **Identity.** Product pages carry storage IDs through USDA and pricing
   enrichment. Multi-record identity resolution uses `resolveLiveShortcodes` /
   `resolveAllOrThrow` once per entity and bounded page.
-- **Detail relations.** A relation section's count is its own list read's
-  `meta.totalCount` and its default columns come from `listHidden`
-  ([detail sections](../../../docs/entities.md#one-declaration-several-consumers));
-  add no count or column-roster read. Embedded relation tables use the same
-  projection compiler. Inspector and relation headings request graph branch
-  counts with a zero item budget.
+- **Detail relations.** A relation gutter takes the exact count and money total from its scoped
+  summary. Its default columns come from `listHidden`
+  ([detail sections](../../../docs/entities.md#one-declaration-several-consumers)).
+  Embedded relation tables use the same projection compiler. Inspector and relation headings
+  request graph branch counts with a zero item budget.
 
 ### Machinery summaries
 

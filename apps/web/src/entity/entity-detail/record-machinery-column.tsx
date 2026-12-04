@@ -5,7 +5,11 @@ import {
   isAuditableEntity,
 } from "@cubby/schemas/entity-manifest";
 import { machineryCountLine } from "@cubby/schemas/field-envelope-presentation";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useId } from "react";
 import { z } from "zod";
@@ -19,6 +23,7 @@ import {
   useMachinery,
 } from "~/entity/machinery/record-machinery";
 import { entityMetadata } from "~/entity/metadata";
+import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { auditLog } from "~/integrations/tanstack-query/generated/domains/auditLog.gen";
 import { formatInstant, formatRelative } from "~/lib/date-format";
 import { useDisplayNow } from "~/ui/hooks/use-display-now";
@@ -178,6 +183,20 @@ function AuditedProvenance({
   own: OwnFacts;
 }) {
   const hydrated = useHydrated();
+  // Activity already loads this page. Fetch a creation separately only if
+  // older pages might contain it.
+  const history = useInfiniteQuery({
+    ...cursorQueryOptions(auditLog.list, {
+      entityKind: entity,
+      entityId: own.id,
+      limit: 20,
+    }),
+    enabled: hydrated,
+  });
+  const first = history.data?.pages[0];
+  const origin = history.data?.pages
+    .flatMap((page) => page.entries)
+    .find((entry) => entry.action === "create");
   const created = useQuery({
     ...auditLog.list.queryOptions({
       entityKind: entity,
@@ -185,21 +204,13 @@ function AuditedProvenance({
       action: "create",
       limit: 1,
     }),
-    enabled: hydrated,
-  });
-  const latest = useQuery({
-    ...auditLog.list.queryOptions({
-      entityKind: entity,
-      entityId: own.id,
-      limit: 1,
-    }),
-    enabled: hydrated,
+    enabled: hydrated && !origin && Boolean(history.hasNextPage),
   });
   return (
     <ProvenanceFacts
       own={own}
-      origin={created.data?.entries[0]}
-      latest={latest.data?.entries[0]}
+      origin={origin ?? created.data?.entries[0]}
+      latest={first?.entries[0]}
     />
   );
 }

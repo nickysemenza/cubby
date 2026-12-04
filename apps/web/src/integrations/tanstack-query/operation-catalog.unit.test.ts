@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
+import { badgeMayBeStale, noteBadgeWrite } from "~/lib/read-consistency";
 
 import { calendarHouseholdRipple, exactRippleTags } from "./cache-tags";
 import { invalidateOperationTags } from "./operation-cache";
@@ -77,6 +78,49 @@ describe("operation catalog", () => {
     } finally {
       client.clear();
       restore();
+    }
+  });
+  it("keeps a badge provisional until a successful read starts beyond the cache window", async () => {
+    const client = new QueryClient();
+    vi.useFakeTimers();
+    vi.stubGlobal("window", {});
+    const headersRead: (string | null)[] = [];
+    const restore = overrideOperationDispatch(
+      async (_op, _input, { headers }) => {
+        headersRead.push(new Headers(headers).get("x-cubby-read-consistency"));
+        return { ok: true, data: {} };
+      },
+    );
+    try {
+      const dashboard = defineOperationDomain(
+        defineContract("dashboard", {
+          counts: query({
+            input: z.undefined(),
+            output: z.object({}),
+            cache: { tags: [["dashboard"]] },
+          }),
+        }),
+      );
+      const options = dashboard.counts.queryOptions();
+      const badge = client.getQueryCache().build(client, options);
+      noteBadgeWrite();
+      await client.fetchQuery(options);
+      expect(badgeMayBeStale(badge)).toBe(true);
+      await invalidateOperationTags(client, exactRippleTags([["dashboard"]]), {
+        removeInactive: true,
+      });
+      expect(client.getQueryCache().get(badge.queryHash)).toBe(badge);
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(badgeMayBeStale(badge)).toBe(true);
+      badge.invalidate();
+      await client.fetchQuery(options);
+      expect(headersRead).toEqual([null, null]);
+      expect(badgeMayBeStale(badge)).toBe(false);
+    } finally {
+      restore();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+      client.clear();
     }
   });
   it("recognizes only complete registered finite operation keys", () => {

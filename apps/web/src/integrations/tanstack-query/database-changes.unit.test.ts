@@ -1,7 +1,11 @@
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { MUTATION_ORIGIN_HEADER } from "~/lib/doorbell";
+
+import { entityRipple } from "./cache-tags";
 import { subscribeDatabaseChanges } from "./database-changes";
+import { beginLocalWrite, claimLocalWrite } from "./mutation-origin";
 import {
   invalidateDatabaseChanges,
   matchesDatabaseChanges,
@@ -31,13 +35,14 @@ class Socket extends EventTarget {
     Socket.current = this;
   }
   close() {}
-  ring(changes: Record<string, string[] | null>) {
+  ring(changes: Record<string, string[] | null>, origin?: string) {
     this.dispatchEvent(
       new MessageEvent("message", {
         data: JSON.stringify({
           type: "ring",
           topic: "household.changed",
           changes,
+          origin,
         }),
       }),
     );
@@ -169,6 +174,22 @@ describe("household change invalidation", () => {
     expect(invalidate).not.toHaveBeenCalled();
     expect(queryA.state.isInvalidated).toBe(false);
     expect(queryB.state.isInvalidated).toBe(false);
+    // The socket can beat the receipt. Only the tags reconciled by this
+    // mutation are covered; an extra audit category still reaches the tab.
+    const audit = cached(client, "auditLog.list", {}, [["auditLog"]]);
+    const headers = new Headers();
+    const finishWrite = beginLocalWrite(headers);
+    Socket.current.ring(
+      { imageJob: ["IPR-A3F2"], auditLog: null },
+      headers.get(MUTATION_ORIGIN_HEADER)!,
+    );
+    const receipt = {};
+    finishWrite?.(receipt);
+    claimLocalWrite({ result: { receipt } })?.(entityRipple("imageJob"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(queryA.state.isInvalidated).toBe(false);
+    expect(audit.state.isInvalidated).toBe(true);
+    invalidate.mockClear();
     Socket.current.dispatchEvent(new Event("close"));
     await vi.advanceTimersByTimeAsync(1000);
     Socket.current.dispatchEvent(new Event("open"));

@@ -512,6 +512,23 @@ const CANONICAL_UUID =
 export const canonicalUuids = (values: readonly string[]): string[] =>
   values.filter((value) => CANONICAL_UUID.test(value));
 
+/** Match mixed storage IDs and public codes through their respective indexes. */
+export const idOrShortcodeIn = (
+  table: { id: AnyColumn; shortcode: AnyColumn },
+  values: readonly string[],
+): SQL => {
+  const ids = canonicalUuids(values);
+  const codes = values.filter((value) => !CANONICAL_UUID.test(value));
+  return (
+    or(
+      ids.length ? sql`${table.id} = ANY(${uuidArrayParam(ids)})` : undefined,
+      codes.length
+        ? sql`${table.shortcode} = ANY(${textArrayParam(codes)})`
+        : undefined,
+    ) ?? sql`false`
+  );
+};
+
 /**
  * Equality against one value or any of a set — the server half of a
  * multi-select column filter (see `oneOrMany`).

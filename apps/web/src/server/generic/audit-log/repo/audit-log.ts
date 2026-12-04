@@ -9,7 +9,10 @@ import { backgroundResultAlertEntities } from "@cubby/schemas/entity-roster";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { mergeDatabaseChanges, type DatabaseChanges } from "~/lib/doorbell";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { entityIdentity } from "~/server/db/entity-identity-schema";
+import { inHttpRequest } from "~/server/db/freshness/member-marker";
 import { unwrapDb, runAfterCommit } from "~/server/db/helpers/core";
 import { kernelApplyProvenance } from "~/server/db/kernel-apply-context";
 import { auditLog } from "~/server/db/schema";
@@ -236,6 +239,15 @@ const auditActorColumns = (actor: ActorContext) => ({
   runId: actor.runId ?? actor.receiptRunId ?? null,
 });
 
+// The audit shares its writer's transaction. Its notification must preserve
+// known subject identities when the transaction unions all producers' hints.
+const auditSubjectShortcode = () =>
+  inHttpRequest()
+    ? sql<
+        string | null
+      >`(select ${entityIdentity.shortcode} from ${entityIdentity} where ${entityIdentity.id} = ${auditLog}.${sql.identifier(auditLog.entityId.name)})`
+    : sql<null>`null`;
+
 /**
  * Insert an audit log entry.
  */
@@ -254,7 +266,7 @@ export async function logAuditEntry(
       ...auditActorColumns(actor),
       provenance: kernelApplyProvenance(entry.entityKind, entry.entityId),
     })
-    .returning({ id: auditLog.id });
+    .returning({ id: auditLog.id, shortcode: auditSubjectShortcode() });
   if (inserted) {
     captureAuditId(inserted.id);
     if (
@@ -274,6 +286,9 @@ export async function logAuditEntry(
     await recordChange(db, {
       kind: "source",
       categories: [entry.entityKind, "auditLog"],
+      changes: {
+        [entry.entityKind]: inserted.shortcode ? [inserted.shortcode] : null,
+      },
     });
   }
 }
@@ -328,11 +343,12 @@ export async function logAuditEntries(
   const inserted = await unwrapDb(db).execute<{
     id: string;
     entityKind: AuditEntityKind;
+    shortcode: string | null;
   }>(
     sql`INSERT INTO ${auditLog} (${auditRecordColumns})
       SELECT ${auditRecordColumns} FROM jsonb_to_recordset(${JSON.stringify(auditRecords)}::jsonb)
         AS record(${auditRecordTypes})
-      RETURNING ${sql.identifier(auditLog.id.name)} AS id, ${sql.identifier(auditLog.entityKind.name)} AS "entityKind"`,
+      RETURNING ${sql.identifier(auditLog.id.name)} AS id, ${sql.identifier(auditLog.entityKind.name)} AS "entityKind", ${auditSubjectShortcode()} AS shortcode`,
     "objects",
   );
   for (const row of inserted) captureAuditId(row.id);
@@ -356,8 +372,16 @@ export async function logAuditEntries(
         db: committed,
       }),
     );
-  await recordChange(db, {
-    kind: "source",
-    categories: [...inserted.map((row) => row.entityKind), "auditLog"],
-  });
+  if (inHttpRequest()) {
+    const changes: DatabaseChanges = { auditLog: null };
+    for (const row of inserted)
+      mergeDatabaseChanges(changes, {
+        [row.entityKind]: row.shortcode ? [row.shortcode] : null,
+      });
+    await recordChange(db, {
+      kind: "source",
+      categories: Object.keys(changes),
+      changes,
+    });
+  }
 }

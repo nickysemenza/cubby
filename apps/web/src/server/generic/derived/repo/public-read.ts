@@ -8,6 +8,7 @@ import { fieldResolutionsSchema } from "@cubby/schemas/field-resolution";
 import { parseShortcode } from "@cubby/shared";
 import { z } from "zod";
 
+import { mapConcurrently } from "~/lib/concurrency-limiter";
 import type { RepositoryQueryInput } from "~/server/db/repository-access.boundary";
 import { repositoryReadBinding } from "~/server/entity-kernel/read.boundary";
 import { entityFieldEnvelopeProjectors } from "~/server/generated/entity-field-envelope-projectors.gen";
@@ -410,9 +411,8 @@ export async function publicFieldEnvelopeBatch<
   };
   for (const root of roots) collect(root);
   const facts = new Map<ShortcodeEntity, PageFieldReadContexts>();
-  // Each kind can fan out into several fact reads. Keep one kind in flight
-  // so embedded projections cannot exhaust the invocation's socket reserve.
-  for (const [kind, codes] of requested) {
+  // Each request role has two connections for independent reads.
+  await mapConcurrently([...requested], 2, async ([kind, codes]) => {
     const existing = new Map(
       [...(contexts?.get(kind) ?? [])].map(([code, context]) => [
         canonicalCode(code),
@@ -431,7 +431,7 @@ export async function publicFieldEnvelopeBatch<
       loaded = await read.fieldReads(db, missing, keys);
     }
     facts.set(kind, new Map([...existing, ...(loaded ?? [])]));
-  }
+  });
   const serialize = <N extends z.ZodObject>(node: ReadNode<N>): z.output<N> => {
     let row = node.row;
     for (const child of node.children)

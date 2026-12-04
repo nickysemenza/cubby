@@ -16,9 +16,8 @@ import { z } from "zod";
 
 import { HubRow } from "~/entity/navigation/hub-row";
 import { hubTabForPath } from "~/entity/navigation/hubs";
-import { NavigationCountBadge } from "~/entity/navigation/navigation-count-badge";
+import { NavigationBadgeLink } from "~/entity/navigation/navigation-count-badge";
 import { QuickActionsMenu } from "~/entity/navigation/quick-actions-menu";
-import { WorkNavStatus } from "~/entity/navigation/work-nav-status";
 import { preloadCommandMenu } from "~/features/command-menu/command-menu-loader";
 import { MainNav } from "~/features/shell/main-nav";
 import { useDatabaseChanges } from "~/integrations/tanstack-query/use-database-changes";
@@ -473,21 +472,28 @@ function SidebarRailGroupFallback({ group }: { group: NavGroup }) {
 function SidebarFullLeaf({ item, active }: { item: NavItem; active: boolean }) {
   const Icon = item.icon;
   return (
-    <Link
-      {...navItemLinkProps(item, active)}
-      className={cn(
-        "flex h-(--nav-row-height) min-w-0 items-center gap-2 rounded-lg px-2 text-sm transition-colors hover:bg-sidebar-accent hover:text-foreground-strong",
-        active && ["font-medium text-foreground-strong", navActiveClass(item)],
+    <NavigationBadgeLink
+      item={item}
+      render={(badge) => (
+        <Link
+          {...navItemLinkProps(item, active)}
+          className={cn(
+            "flex h-(--nav-row-height) min-w-0 items-center gap-2 rounded-lg px-2 text-sm transition-colors hover:bg-sidebar-accent hover:text-foreground-strong",
+            active && [
+              "font-medium text-foreground-strong",
+              navActiveClass(item),
+            ],
+          )}
+        >
+          <Icon
+            className={cn("size-3.5 shrink-0", navIconClass(item))}
+            weight={active ? "bold" : "regular"}
+          />
+          <span className="min-w-0 truncate">{item.label}</span>
+          {badge}
+        </Link>
       )}
-    >
-      <Icon
-        className={cn("size-3.5 shrink-0", navIconClass(item))}
-        weight={active ? "bold" : "regular"}
-      />
-      <span className="min-w-0 truncate">{item.label}</span>
-      {item.entity && <NavigationCountBadge entity={item.entity} />}
-      {item.to === "/work" && <WorkNavStatus />}
-    </Link>
+    />
   );
 }
 

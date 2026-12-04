@@ -711,10 +711,10 @@ Relation sections may declare a web `createLabel` for the scoped create action; 
 still owns the prefilled reference. Location leads with its Inventory table, ahead of Child
 locations, which offers Add child location with the parent prefilled. The first relation streams
 immediately; later relations wait for one batched graph count, keeping fragment destinations
-mounted. A loaded relation's gutter carries its total from the first page's `meta.totalCount`; at
-zero the band is a one-line ghost cell with the declared `empty` copy or "None", its create action
-reachable, and its table never mounts. Visibility and folding flags are absent from declarations
-and catalogs; pagination and show-more behavior are declaration-owned.
+mounted. A loaded relation's gutter shows the exact scoped count when available. At zero the band
+is a one-line ghost cell with the declared `empty` copy or "None" and its create action reachable.
+Visibility and folding flags are absent from declarations and catalogs; pagination and show-more
+behavior are declaration-owned.
 
 #### Connection map
 
@@ -1751,9 +1751,10 @@ eligibility and refusal rules; selection never grants permission to mutate.
 
 ## List reads
 
-Each canonical page is one `entity.list` request returning complete rows, `meta.hasNextPage`,
-full-filter `meta.sums` / `meta.totalLabels`, and grouping and membership metadata. Governed values
-live only in each row's typed `fields` envelopes. Filtering, sorting, grouping, pagination and exact
+Each canonical row page is one `entity.list` request returning complete projected rows,
+`meta.hasNextPage` and the requested grouping and membership metadata. Full-filter
+`meta.sums` and `meta.totalLabels` follow the [counts and totals](#counts-and-totals) contract.
+Governed values live only in each row's typed `fields` envelopes. Filtering, sorting, grouping, pagination and exact
 counts stay server-owned. Web and Apple show whole-page loading and errors; repository batch bindings
 never expose partial rows, field readiness, deferred groups or group retries. Browser roster
 behavior (query keys, virtualization, declared demand on the client) is owned by
@@ -1877,27 +1878,31 @@ rows. Routed label and owner expressions are deduplicated base columns outside t
 
 ### Counts and totals
 
-List inputs default `includeCount` to true for API, MCP and native callers. Standalone browser
-rosters send `includeCount: false`: selection fetches one extra candidate, trims it before
-hydration, and reports continuation through `meta.hasNextPage`; `meta.totalCount` is absent, never
-zero or the loaded length. Exact relation pages and explicitly grouped pages keep exact counts;
-view-count reads load exact totals on request. Full-filter financial sums keep complete semantics.
-Complete scaffold pages and kernel-selected pages (including MCP summaries) include full-population
-totals; raw selected projections and count-only reads skip them.
+API, MCP and native list pages default to exact counts and full-filter totals. Browser rosters
+request `includeCount: false`. Filtered rosters and embedded relation tables also request
+`includeTotals: false`. An ungrouped rows-first page selects one extra candidate, trims it before
+hydration and reports continuation through `meta.hasNextPage`. An uncounted page omits
+`meta.totalCount`. Grouped pages return exact section counts, metrics and membership order.
 
-The scaffold selects relation-loaded page ids with a window count, so a nonempty page evaluates its
-filter once for both rows and exact total; an empty first page has a total of zero, and later empty
-pages count separately. Count-only reads, custom selectors and group summaries keep their own paths.
-Tracing reports the combined phase as `entity.list.core.pageWithCount`. SQL-backed diagnostics carry
-sample/count intent to their repository: counts load no presentation payloads and samples limit rows
-before hydration while keeping the exact total. Algorithmic detectors may need complete input.
-Finding samples use the same eligibility predicate as counts, ordered by creation time then id; only
-selected proposed fixes are parsed, and a malformed selected fix fails visibly.
+After rows arrive, a filtered roster or relation table reads the same filter, nesting and
+membership scope with `readIntent: "count"` and `includeTotals: true`. This returns exact
+count, unresolved membership and declared full-filter totals and their completeness. Flat
+evidence metrics accompany this summary. The browser leaves pending or failed values absent.
+Raw selected projections omit totals. View counts and internal count-only reads skip totals unless
+requested.
+
+When a relation loader requests an exact page count, selection uses a window count. An empty
+first page proves zero and a later empty page counts separately. The combined selection appears in
+tracing as `entity.list.core.pageWithCount`. SQL-backed diagnostics carry
+sample/count intent to their repository: counts load no presentation payloads and samples limit
+rows before hydration while keeping the exact total. Algorithmic detectors may need complete
+input. Finding samples use the same eligibility predicate as counts, ordered by creation time
+then id; only selected proposed fixes are parsed, and a malformed selected fix fails visibly.
 
 MCP `entity_read.list` keeps its summary, compact, explicit-field and full contracts on the same page
-selector and canonical schemas, loading only bindings its projection needs plus the full-population
-summary. Unknown fields fail before reading; required selected fields must load before schema
-defaults run. Compact output omits media payloads and counters, long text and nested collections.
+selector and canonical schemas, loading the bindings its projection needs and, by default, the
+full-population summary. Unknown fields fail before reading; required selected fields must load before
+schema defaults run. Compact output omits media payloads and counters, long text and nested collections.
 External USDA data stays a bounded batch inside the Product page read.
 
 ### Write receipts and collection patches

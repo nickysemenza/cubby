@@ -228,6 +228,7 @@ interface ListRequest<Filters extends object> {
   pagination: PaginationParams;
   /** Existing callers retain exact counts; browser rosters may select one extra row. */
   includeCount?: boolean;
+  includeTotals?: boolean;
   /** Internal narrow readers can omit list-level contributor summaries. */
   includeMetrics?: boolean;
   readIntent?: ListReadIntent;
@@ -240,6 +241,7 @@ interface ListRequest<Filters extends object> {
 
 /** What a list request reads, so `scaffold.context` prepares only that. */
 export interface ListContextRequest<Filters extends object> {
+  includeTotals?: boolean;
   includeMetrics?: boolean;
   preparation?: ListPreparationScope;
   filters: Filters;
@@ -254,6 +256,7 @@ interface ListHydration<Row, Out> {
    * `context` holds the request's prepared derived-field data.
    */
   derived?: boolean;
+  physicalColumns?: ReadonlySet<string>;
   storedKeys?: readonly string[];
   hydrate: (
     rows: Row[],
@@ -853,8 +856,10 @@ export function listScaffold<
           Extract<ListSelection<Row>, { load: unknown }>["load"]
         >;
         select?: never;
+        physicalColumns?: never;
       }
     | {
+        physicalColumns: ReadonlySet<string>;
         select: NonNullable<
           Extract<
             ListSelection<Row>,
@@ -868,19 +873,38 @@ export function listScaffold<
       return {
         load: (where, projection) => load(db, where, projection, context),
       };
+    const columns = readColumns(projection, context);
+    const physical = getTableColumns(table);
     return {
-      select: async (page, projection) =>
+      physicalColumns: new Set(
+        Object.keys(columns).filter((key) => columns[key] === physical[key]),
+      ),
+      select: async (page) =>
         // SAFETY: closed reads carry identity and requested physical columns.
         // plan.read guards omitted keys; withPageFields only requires identity
         // on that path. Bindings and field facts retain complete row inputs.
         (await unwrapDb(db)
-          .select(readColumns(projection, context))
+          .select(columns)
           .from(listTable)
           .where(page.where)
           .orderBy(...page.orderBy)
           .limit(page.limit)
           .offset(page.offset)) as Row[],
     };
+  };
+  // Flat evidence metrics need the full population. A rows-first read moves
+  // them to its exact summary. Grouped pages already compute them per section.
+  const readsEvidence = <Filters extends object>(
+    request: ListContextRequest<Filters>,
+  ) => {
+    if (!generatedEntityListFields[entity].evidenceMetrics.length) return false;
+    const grouped = listGroupByFromFilters(request.filters).length > 0;
+    return request.readIntent === "count"
+      ? request.includeTotals === true &&
+          request.includeMetrics !== false &&
+          !grouped
+      : grouped ||
+          (request.includeMetrics !== false && request.includeTotals !== false);
   };
   const searchable = isSearchableEntity(entity);
   // A scored entity's `dataStatus`/`dataGap` filters and `dataQualityScore`
@@ -1187,9 +1211,14 @@ export function listScaffold<
         ),
       );
       const counting = request.readIntent === "count";
+      const evidence = readsEvidence(request);
       const requested = Object.keys(derivedFields).filter(
         (key) =>
           filtered.has(key) ||
+          (evidence &&
+            generatedEntityListFields[entity].metrics.some(
+              (metric) => metric.key === key,
+            )) ||
           (!counting &&
             (request.sorts?.some((sort) => sort.orderBy === key) === true ||
               listGroupByFromFilters(request.filters).some(
@@ -1213,9 +1242,7 @@ export function listScaffold<
           ...(!counting && listGroupByFromFilters(request.filters).length
             ? [groupTitlesPrepare]
             : []),
-          ...(!counting &&
-          (request.includeMetrics !== false ||
-            listGroupByFromFilters(request.filters).length > 0)
+          ...(evidence
             ? generatedEntityListFields[entity].evidenceMetrics.map((metric) =>
                 rowsPrepare(rowsSql, metric.rows),
               )
@@ -1786,7 +1813,8 @@ export function listScaffold<
         override.context ?? (await scaffold.context(db, scoped))
       ).withReader(request.reader);
       const totals =
-        request.readIntent !== "count" && request.projection === undefined
+        (request.includeTotals ?? request.readIntent !== "count") &&
+        request.projection === undefined
           ? scaffold.totalSummary(db, request.filters, context)
           : undefined;
       const [page, summary] = await Promise.all([
@@ -1797,7 +1825,9 @@ export function listScaffold<
           ...override,
           context,
           tieBreaker: readDeclaration.tieBreaker,
-          ...readRows(db, context, projection),
+          ...(request.readIntent === "count"
+            ? {}
+            : readRows(db, context, projection)),
           derived: true,
           storedKeys: plan.storedKeys(projection),
           hydrate: (rows, selected, hydration, prefetched) =>
@@ -1830,7 +1860,10 @@ export function listScaffold<
           and(inArray(table.shortcode, [...codes]), scaffold.plan({}).where),
         );
       return (
-        await withPageFields(db, entity, rows, () => [], { projection: keys })
+        await withPageFields(db, entity, rows, () => [], {
+          projection: keys,
+          physicalColumns: "all",
+        })
       ).fieldReads;
     },
 
@@ -1884,7 +1917,11 @@ export function listScaffold<
       const hydrate = () =>
         plan.read(db, rows, projection, context, "live", prefetched, "detail");
       return includeFieldReads
-        ? withPageFields(db, entity, rows, hydrate, { stored, demand })
+        ? withPageFields(db, entity, rows, hydrate, {
+            stored,
+            demand,
+            physicalColumns: selection.physicalColumns,
+          })
         : { data: await hydrate() };
     },
 
@@ -2243,6 +2280,13 @@ export function listScaffold<
           ...(spec.storedKeys ?? []),
         ]),
       ];
+      const prefetchPage = (ids: readonly string[]) => {
+        storedMeta = storedKeys.length
+          ? loadStoredDerived(db, entity, ids, storedKeys)
+          : undefined;
+        storedMeta?.catch(() => undefined); // Hydration surfaces the rejection.
+        prefetched = spec.prefetch?.(ids, projection, storedMeta);
+      };
       const readLoadedPage =
         loadIds && !spec.count
           ? () =>
@@ -2274,13 +2318,7 @@ export function listScaffold<
                     ? ids.length > page.limit
                     : page.offset + page.limit < count;
                 const pageIds = ids.slice(0, page.limit).map((row) => row.id);
-                // The envelope's stored meta needs only ids: read it beside the rows.
-                storedMeta = storedKeys.length
-                  ? loadStoredDerived(db, entity, pageIds, storedKeys)
-                  : undefined;
-                prefetched = spec.prefetch?.(pageIds, projection, storedMeta);
-                // Awaited after hydration; this only keeps an early failure handled.
-                storedMeta?.catch(() => undefined);
+                prefetchPage(pageIds);
                 const data = await loadIds(pageIds, projection);
                 span.setAttributes({
                   "db.result_count": data.length,
@@ -2290,15 +2328,12 @@ export function listScaffold<
                 return { data, count, hasNextPage };
               })
           : undefined;
-      return withListReadTracing(
-        { entity, fields: projection.length },
-        async () => {
+      const [pageResult, unresolvedCount] = await Promise.all([
+        withListReadTracing({ entity, fields: projection.length }, async () => {
           const groupedPage =
-            (group.length > 0 ||
-              (request.includeMetrics !== false &&
-                generatedEntityListFields[entity].evidenceMetrics.length >
-                  0)) &&
-            readIntent === "page"
+            (readIntent === "page" && group.length > 0) ||
+            ((readIntent === "page" || readIntent === "count") &&
+              readsEvidence(request))
               ? await readGroupedQuery({
                   db,
                   source,
@@ -2332,11 +2367,12 @@ export function listScaffold<
                         context,
                       ),
                     })),
-                  order: recordOrder,
-                  limit: take,
+                  order: readIntent === "count" ? [sql`NULL`] : recordOrder,
+                  limit: readIntent === "count" ? 0 : take,
                   offset: skip,
                 })
               : null;
+          if (groupedPage?.ids.length) prefetchPage(groupedPage.ids);
           const result = groupedPage
             ? {
                 count:
@@ -2345,19 +2381,28 @@ export function listScaffold<
                     : undefined,
                 // A zero page size reads only the summaries; it has no next page.
                 hasNextPage:
-                  take > 0 && skip + take < groupedPage.membershipCount,
+                  readIntent !== "count" &&
+                  take > 0 &&
+                  skip + take < groupedPage.membershipCount,
                 data:
                   groupedPage.ids.length === 0
                     ? []
-                    : await selectRows(
-                        {
-                          ...page,
-                          where: and(where, inArray(table.id, groupedPage.ids)),
-                          orderBy: [],
-                          limit: groupedPage.ids.length,
-                          offset: 0,
-                        },
-                        projection,
+                    : await (
+                        loadIds
+                          ? loadIds(groupedPage.ids, projection)
+                          : selectRows(
+                              {
+                                ...page,
+                                where: and(
+                                  where,
+                                  inArray(table.id, groupedPage.ids),
+                                ),
+                                orderBy: [],
+                                limit: groupedPage.ids.length,
+                                offset: 0,
+                              },
+                              projection,
+                            )
                       ).then((rows) => {
                         const keyed = new Map(
                           rows.map((row) => [
@@ -2408,15 +2453,11 @@ export function listScaffold<
                 }),
             ...(batches === undefined ? {} : { batches }),
           };
-          const unresolvedCount = includeCount
-            ? await scaffold.unresolvedCount(db, request.filters, context)
-            : undefined;
           if (readIntent === "count" || data.length === 0)
             return {
               data: [],
               count,
               hasNextPage,
-              unresolvedCount,
               ...grouped,
             };
           return withListReadTracing({ rows: data.length }, async () => {
@@ -2434,6 +2475,7 @@ export function listScaffold<
             const complete = withEnvelope
               ? await withPageFields(db, entity, data, hydrate, {
                   stored: storedMeta,
+                  physicalColumns: spec.physicalColumns,
                   projection,
                   demand,
                 })
@@ -2444,7 +2486,6 @@ export function listScaffold<
                 ...complete,
                 count,
                 hasNextPage,
-                unresolvedCount,
                 ...grouped,
               };
             const codeOf = (row: Out) => {
@@ -2469,12 +2510,15 @@ export function listScaffold<
               fieldReads: complete.fieldReads,
               count,
               hasNextPage,
-              unresolvedCount,
               ...grouped,
             };
           });
-        },
-      );
+        }),
+        includeCount
+          ? scaffold.unresolvedCount(db, request.filters, context)
+          : undefined,
+      ]);
+      return { ...pageResult, unresolvedCount };
     },
   };
   const { list: _executeList, ...publicScaffold } = scaffold;

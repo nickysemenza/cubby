@@ -76,11 +76,15 @@ export class DatabaseFreshnessDurableObject
     return acceptDoorbell(this.ctx, request);
   }
 
-  async publishChanges(changes: DatabaseChanges): Promise<void> {
+  async publishChanges(
+    changes: DatabaseChanges,
+    origin?: string,
+  ): Promise<void> {
     const ring = doorbellRing.parse({
       type: "ring",
       topic: "household.changed",
       changes,
+      origin,
     });
     ringDoorbell(this.ctx, ring);
   }

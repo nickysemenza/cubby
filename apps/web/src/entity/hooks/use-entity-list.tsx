@@ -10,7 +10,12 @@ import type {
   ListResultMembership,
 } from "@cubby/schemas/pagination";
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import {
+  skipToken,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { useSearch } from "@tanstack/react-router";
 import { constructRow } from "@tanstack/react-table";
 import type { ReactNode } from "react";
@@ -66,7 +71,7 @@ import {
   listFieldPresentation,
   listGroupingMenuKey,
 } from "~/entity/metadata";
-import { listEntities } from "~/entity/model/list-contracts";
+import { listEntities, listSummaryInput } from "~/entity/model/list-contracts";
 import { useProblemContinuation } from "~/entity/problems/problem-continuation";
 import { useBatchCommands } from "~/entity/table/batch-command";
 import type { RowLinkResolver } from "~/entity/table/column-helpers";
@@ -666,42 +671,31 @@ export function useEntityList<
     () => readProjection?.(queryClient, entity, listVisibility),
     [entity, queryClient, readProjection, listVisibility],
   );
-  const pageQueryOptions = useMemo(
-    (): ListQueryOptionsFn<TFilters, TRow> =>
-      requestedFields && selectedQueryOptions
-        ? (params) =>
-            selectedQueryOptions({ ...params, fields: requestedFields })
-        : queryOptions,
-    [queryOptions, requestedFields, selectedQueryOptions],
-  );
   const [resultMembership, setResultMembership] =
     useState<ListResultMembership>("known");
-  const primarySearchKey = metadata.summary.primarySearch?.key;
-  const hasActiveFilter = listReadNeedsCount(
-    primarySearchKey,
-    tableState.columnFilters.map((filter) => filter.id),
-  );
-  const infiniteResult = useInfiniteTableList<TFilters, TRow>({
-    queryOptions: pageQueryOptions,
+  const infiniteResult = useEntityListPages({
+    entity,
+    scoped: scopeFilters !== undefined,
+    primarySearchKey: metadata.summary.primarySearch?.key,
+    requestedFields,
+    selectedQueryOptions,
+    currentFilters,
+    queryOptions,
     buildFilters: effectiveBuildFilters,
     tableState,
     groupBy,
+    resultMembership,
+    summaryOnly,
     nesting: serverTree
       ? listRootsScope(queryClient, entity, groupBy ?? [])
       : undefined,
-    resultMembership,
-    summaryOnly,
-    // A counted page reports its unresolved membership, and only a result filter
-    // has any. Counting filtered lists makes the footer's state exact: a number
-    // when one applies, nothing otherwise. Unfiltered pages still defer the scan.
-    includeCount: summaryOnly || Boolean(scopeFilters || hasActiveFilter),
   });
-
   const {
     data,
+    groups,
     totalCount,
     sums,
-    groups,
+    metrics,
     isLoading,
     error,
     timing,
@@ -907,7 +901,7 @@ export function useEntityList<
       groupBy,
       groups,
       margins: infiniteResult.margins ?? [],
-      metrics: infiniteResult.metrics,
+      metrics,
       totalCount,
       drillFilters: (path) => groupPathFilters(drill, path),
       drill: (path) => {
@@ -921,7 +915,7 @@ export function useEntityList<
     groupBy,
     groups,
     infiniteResult.margins,
-    infiniteResult.metrics,
+    metrics,
     metadata,
     queryClient,
     setColumnFilters,
@@ -1317,18 +1311,110 @@ export function useEntityList<
     mappingsMap,
     data,
     requestDelete: presentationState.requestDelete,
-    // Withhold until the first response lands — the underlying query hooks
-    // default totalCount to 0 pre-response, which would otherwise flash
-    // "0 …" in the eyebrow before the real count arrives.
     totalCount: isLoading ? undefined : totalCount,
     sums,
     totalLabels: infiniteResult.totalLabels,
-    metrics: infiniteResult.metrics,
+    metrics,
     unresolvedCount: infiniteResult.unresolvedCount,
     resultMembership,
     setResultMembership,
     inspection,
     groupSummary,
+  };
+}
+
+function useEntityListPages<TFilters extends object, TRow extends BaseListRow>({
+  entity,
+  scoped,
+  primarySearchKey,
+  requestedFields,
+  selectedQueryOptions,
+  currentFilters,
+  queryOptions,
+  buildFilters,
+  tableState,
+  groupBy,
+  nesting,
+  resultMembership,
+  summaryOnly,
+}: Parameters<typeof useInfiniteTableList<TFilters, TRow>>[0] & {
+  entity: BrowserRoutedEntity;
+  scoped: boolean;
+  primarySearchKey?: string;
+  requestedFields?: string[];
+  selectedQueryOptions?: ListQueryOptionsFn<TFilters, TRow>;
+  currentFilters: TFilters;
+}) {
+  const deferSummary =
+    !summaryOnly &&
+    (scoped || tableState.columnFilters.length > 0) &&
+    listEntities.some((kind) => kind === entity);
+  const pageQueryOptions = useMemo(
+    (): ListQueryOptionsFn<TFilters, TRow> => (params) => {
+      const page = deferSummary ? { ...params, includeTotals: false } : params;
+      return requestedFields && selectedQueryOptions
+        ? selectedQueryOptions({ ...page, fields: requestedFields })
+        : queryOptions(page);
+    },
+    [deferSummary, queryOptions, requestedFields, selectedQueryOptions],
+  );
+  const infiniteResult = useInfiniteTableList<TFilters, TRow>({
+    queryOptions: pageQueryOptions,
+    buildFilters,
+    tableState,
+    groupBy,
+    nesting,
+    resultMembership,
+    summaryOnly,
+    includeCount:
+      summaryOnly ||
+      (!deferSummary &&
+        (scoped ||
+          listReadNeedsCount(
+            primarySearchKey,
+            tableState.columnFilters.map(({ id }) => id),
+          ))),
+  });
+
+  // Wait for usable rows before admitting the summary so operation batching
+  // cannot hold the row response behind a full-population scan.
+  const summaryPlan = deferSummary
+    ? queryOptions(
+        listSummaryInput(currentFilters, {
+          nesting,
+          groupBy,
+          resultMembership:
+            resultMembership === "known" ? undefined : resultMembership,
+        }),
+      )
+    : undefined;
+  const summary = useQuery({
+    queryKey: summaryPlan?.queryKey ?? ["entity-list-summary", "disabled"],
+    meta: summaryPlan?.meta,
+    enabled:
+      summaryPlan !== undefined &&
+      Boolean(infiniteResult.pages) &&
+      !infiniteResult.error,
+    queryFn: summaryPlan
+      ? ({ signal, client, queryKey }) =>
+          summaryPlan.execute(
+            signal,
+            client.getQueryState(queryKey)?.isInvalidated
+              ? "strong"
+              : undefined,
+          )
+      : skipToken,
+  });
+  const exact =
+    summaryPlan && summary.isSuccess ? summary.data.meta : undefined;
+  if (!deferSummary) return infiniteResult;
+  return {
+    ...infiniteResult,
+    totalCount: infiniteResult.totalCount ?? exact?.totalCount,
+    sums: exact?.sums,
+    metrics: infiniteResult.metrics ?? exact?.metrics,
+    totalLabels: exact?.totalLabels,
+    unresolvedCount: exact?.unresolvedCount,
   };
 }
 

@@ -6,63 +6,81 @@ import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQ
 import { formatCount } from "~/lib/number-format";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
 
+import {
+  BadgeLink,
+  BadgeWarning,
+  useBadgeMayBeStale,
+  type BadgeLinkProps,
+} from "./badge-link";
+
 /**
- * Quiet by default: healthy work shows nothing at any backlog size, and a failed
- * read claims nothing here because the page itself says the status is unknown.
+ * A missed publication or refresh failure preserves the last count.
  * It never polls; this read must not keep a scale-to-zero database awake.
  * Shell chrome renders before any page loader's reads settle, so the signal
  * stays empty until hydration even when a page streamed the same reads.
  */
 function useWorkNavStatus() {
   const hydrated = useHydrated();
-  const { data } = useQuery({
-    ...workQueue.status.queryOptions({}),
+  const statusOptions = workQueue.status.queryOptions({});
+  const needsOptions = machinery.needsYou.queryOptions({ summary: true });
+  const statusBehind = useBadgeMayBeStale(statusOptions.queryKey);
+  const needsBehind = useBadgeMayBeStale(needsOptions.queryKey);
+  const status = useQuery({
+    ...statusOptions,
     refetchInterval: false,
   });
   // Home's Needs-you read: one cached query, one count.
   const needsYou = useQuery({
-    ...machinery.needsYou.queryOptions({ summary: true }),
+    ...needsOptions,
     refetchInterval: false,
   });
   // The count is the last good publication; Home and Work say how old.
-  if (!hydrated) return { needsYou: 0, stuck: false, behind: false };
+  if (!hydrated) return { needsYou: undefined, stuck: false, behind: false };
   return {
-    needsYou: needsYou.data?.count ?? 0,
-    stuck: Boolean(data?.stuckCount),
-    behind: needsYou.isError,
+    needsYou: needsYou.data?.count,
+    stuck: Boolean(status.data?.stuckCount),
+    behind:
+      needsYou.isError ||
+      status.isError ||
+      (needsYou.data !== undefined && needsBehind) ||
+      (status.data !== undefined && statusBehind),
   };
 }
 
 /** The Work row's trailing signal: a static warning glyph, then the needs-you count. */
-export function WorkNavStatus() {
+export function WorkBadgeLink(link: BadgeLinkProps) {
   const { needsYou, stuck, behind } = useWorkNavStatus();
-  if (!needsYou && !stuck && !behind) return null;
-  return (
-    <span className="ml-auto flex shrink-0 items-center gap-1 pl-1 font-mono text-xs text-foreground-strong tabular-nums">
-      {stuck || behind ? (
-        <>
-          <WarningIcon
-            aria-hidden
-            className="size-3.5 shrink-0 text-warning-ink"
-          />
-          <span className="sr-only">
-            {[
-              stuck ? "background work stuck" : null,
-              behind ? "needs you out of date" : null,
-            ]
-              .filter(Boolean)
-              .join(", ")}
-          </span>
-        </>
-      ) : null}
-      {needsYou ? (
-        <>
-          <span aria-hidden="true">{formatCount(needsYou)}</span>
-          <span className="sr-only">{formatCount(needsYou)} need you</span>
-        </>
-      ) : null}
-    </span>
-  );
+  const label = [
+    stuck && "Background work stuck",
+    behind && "May be out of date",
+  ]
+    .filter(Boolean)
+    .join(", ");
+  const badge =
+    needsYou || stuck || behind ? (
+      <span
+        className={
+          link.railLabel
+            ? "absolute -top-1 -right-1 flex items-center"
+            : "ml-auto flex shrink-0 items-center gap-1 pl-1 font-mono text-xs text-foreground-strong tabular-nums"
+        }
+      >
+        {(stuck || behind) && <BadgeWarning label={label} />}
+        {needsYou !== undefined &&
+          (needsYou > 0 || (behind && !link.railLabel)) &&
+          (link.railLabel ? (
+            <span className="size-1.5 rounded-full bg-foreground-strong">
+              <span className="sr-only">{formatCount(needsYou)} need you</span>
+            </span>
+          ) : (
+            <>
+              <span aria-hidden="true">{formatCount(needsYou)}</span>
+              <span className="sr-only">{formatCount(needsYou)} need you</span>
+            </>
+          ))}
+      </span>
+    ) : null;
+  return <BadgeLink {...link} badge={badge} stale={behind} />;
 }
 
 /**
@@ -86,26 +104,5 @@ export function WorkTabStatus({ part }: { part: "needsYou" | "stuck" }) {
       <WarningIcon aria-hidden className="size-3.5 shrink-0 text-warning-ink" />
       <span className="sr-only">, background work stuck</span>
     </>
-  );
-}
-
-/** The collapsed rail's form of the same signal, labelled for its icon-only link. */
-export function WorkNavDot() {
-  const { needsYou, stuck, behind } = useWorkNavStatus();
-  if (!needsYou && !stuck && !behind) return null;
-  return (
-    <span
-      className={`absolute top-1 right-1 size-1.5 rounded-full ${stuck || behind ? "bg-warning-ink" : "bg-foreground-strong"}`}
-    >
-      <span className="sr-only">
-        {[
-          needsYou ? `${formatCount(needsYou)} need you` : null,
-          stuck ? "background work stuck" : null,
-          behind ? "needs you out of date" : null,
-        ]
-          .filter(Boolean)
-          .join(", ")}
-      </span>
-    </span>
   );
 }

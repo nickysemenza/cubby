@@ -6,6 +6,7 @@ import {
   textArrayParam,
 } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { idOrShortcodeIn } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   financialAccount,
@@ -62,10 +63,8 @@ export const accountCore = defineReadIndex(financialAccount, {
   values: (row) => (row.deletedAt ? [] : [row.id, row.shortcode]),
   project: (row) =>
     JSON.stringify(accountCoreColumns.map((field) => row[field])),
-  where: (
-    values,
-  ) => sql`(${financialAccount.id}::text = ANY(${textArrayParam(values)})
-    OR ${financialAccount.shortcode} = ANY(${textArrayParam(values)})) AND ${notDeleted(financialAccount)}`,
+  where: (values) =>
+    sql`${idOrShortcodeIn(financialAccount, values)} AND ${notDeleted(financialAccount)}`,
 });
 
 /** One lookup value per transaction: its absolute amount and effective day. */
