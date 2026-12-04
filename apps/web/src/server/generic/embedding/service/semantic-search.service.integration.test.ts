@@ -15,12 +15,18 @@ import {
   queryEmbeddingAsk,
 } from "~/server/generic/embedding/module";
 import { getEntityEmbeddingReadiness } from "~/server/generic/embedding/repo/entity-embedding";
+import { photoVectorId } from "~/server/generic/embedding/repo/semantic/hash";
+import {
+  findVisualProductMatches,
+  syncPhotoEmbeddings,
+} from "~/server/generic/embedding/service/photo-embedding-sync";
 import { findSimilarEntitiesWorkflow } from "~/server/generic/embedding/service/semantic-similarity";
 import { getSemanticEmbeddingConfig } from "~/server/generic/embedding/service/semantic/config";
 import { embedQuery } from "~/server/generic/embedding/service/semantic/embeddings";
 import {
   createInMemoryVectorizeIndex,
   entityVectorId,
+  productionVectorStore,
   type VectorStorePort,
 } from "~/server/generic/embedding/service/semantic/vector-store";
 import { requestEmbeddingRefreshWorkflow } from "~/server/generic/search/operations/search.server";
@@ -30,6 +36,7 @@ import {
   refreshSearchDocument,
   selectUnembeddedSearchDocumentRefs,
 } from "~/server/generic/search/repo/search-document";
+import { searchDocumentPdfs } from "~/server/generic/search/service/document-search.service";
 import {
   hydrateSearchHitRefs,
   readSearchHitRefs,
@@ -421,5 +428,209 @@ describe("semantic search background tasks", () => {
   it("unembeddedEntities is 0 when semantic embeddings are unconfigured", async () => {
     await seedSearchDocumentsFixtureRaw(ctx.db, "product", 2);
     expect(await countUnembeddedEntities(ctx.db)).toBe(0);
+  });
+
+  it("searchDocumentPdfs filters to cubby/documents/ and verifies live Image and owning Product records in Postgres", async () => {
+    const { entityAttachment, image } = await import("~/server/db/schema");
+    const { insertWithShortcode } =
+      await import("~/server/generic/shortcode/repo/shortcode-utils");
+    const { env } = await import("~/env");
+
+    const owner = await createProduct(
+      ctx.db,
+      makeProductInput({ name: "Espresso Grinder Pro" }),
+      ctx.actor,
+    );
+    const livePdf = await insertWithShortcode(ctx.db, "image", {
+      key: `${env.R2_KEY_PREFIX}/documents/grinder-manual.pdf`,
+      filename: "grinder-manual.pdf",
+      contentType: "application/pdf",
+      size: 2048,
+      status: "UPLOADED",
+      sha256: "a".repeat(64),
+    });
+    const deletedPdf = await insertWithShortcode(ctx.db, "image", {
+      key: `${env.R2_KEY_PREFIX}/documents/old-manual.pdf`,
+      filename: "old-manual.pdf",
+      contentType: "application/pdf",
+      size: 1024,
+      status: "UPLOADED",
+      sha256: "b".repeat(64),
+      deletedAt: new Date(),
+    });
+    await getDb(ctx.db).insert(entityAttachment).values({
+      entityKind: "product",
+      entityId: owner.entityId,
+      imageId: livePdf.id,
+      role: "attachment",
+      purpose: "item",
+      sortOrder: 0,
+    });
+
+    const unavailable = await searchDocumentPdfs(
+      ctx.db,
+      { query: "burr calibration", limit: 8 },
+      null,
+    );
+    expect(unavailable).toEqual({ status: "unavailable", results: [] });
+
+    const out = await searchDocumentPdfs(
+      ctx.db,
+      { query: "burr calibration", limit: 8 },
+      {
+        search: async () => ({
+          search_query: "burr calibration",
+          chunks: [
+            {
+              id: "c1",
+              type: "text",
+              score: 0.91,
+              text: "Step 3: Turn the burr collar clockwise for fine espresso grind.",
+              item: { key: livePdf.key },
+            },
+            {
+              id: "c2",
+              type: "text",
+              score: 0.95,
+              text: "Soft-deleted PDF should never surface.",
+              item: { key: deletedPdf.key },
+            },
+            {
+              id: "c3",
+              type: "text",
+              score: 0.99,
+              text: "Foreign bucket prefix should be rejected.",
+              item: { key: "other-prefix/documents/secret.pdf" },
+            },
+          ],
+        }),
+      },
+    );
+
+    expect(out.status).toBe("ready");
+    expect(out.results).toHaveLength(1);
+    expect(out.results[0]).toMatchObject({
+      id: livePdf.shortcode,
+      filename: "grinder-manual.pdf",
+      owner: {
+        entityKind: "product",
+        id: owner.id,
+        title: "Espresso Grinder Pro",
+      },
+    });
+    expect(out.results[0]?.snippet).toContain("burr collar clockwise");
+    // Ensure unused schema import warning is avoided while keeping table reference explicit.
+    expect(image.key.name).toBe("key");
+  });
+
+  it("syncPhotoEmbeddings embeds uploaded photos into photo:<id>, skips PDFs/AVIFs, resolves live Products, and cleans up tombstones", async () => {
+    const { entityAttachment, image } = await import("~/server/db/schema");
+    const { eq } = await import("drizzle-orm");
+    const { insertWithShortcode } =
+      await import("~/server/generic/shortcode/repo/shortcode-utils");
+
+    const owner = await createProduct(
+      ctx.db,
+      makeProductInput({ name: "Ceramic Pour Over" }),
+      ctx.actor,
+    );
+    const photo = await insertWithShortcode(ctx.db, "image", {
+      key: "cubby/images/pour-over.jpg",
+      filename: "pour-over.jpg",
+      contentType: "image/jpeg",
+      size: 4096,
+      status: "UPLOADED",
+      sha256: "1".repeat(64),
+    });
+    const subjectPhoto = await insertWithShortcode(ctx.db, "image", {
+      key: "cubby/images/query-photo.jpg",
+      filename: "query-photo.jpg",
+      contentType: "image/jpeg",
+      size: 4096,
+      status: "UPLOADED",
+      sha256: "2".repeat(64),
+    });
+    const pdfDoc = await insertWithShortcode(ctx.db, "image", {
+      key: "cubby/documents/skip-me.pdf",
+      filename: "skip-me.pdf",
+      contentType: "application/pdf",
+      size: 4096,
+      status: "UPLOADED",
+      sha256: "3".repeat(64),
+    });
+    const avifPhoto = await insertWithShortcode(ctx.db, "image", {
+      key: "cubby/images/skip-me.avif",
+      filename: "skip-me.avif",
+      contentType: "image/avif",
+      size: 4096,
+      status: "UPLOADED",
+      sha256: "4".repeat(64),
+    });
+    await getDb(ctx.db).insert(entityAttachment).values({
+      entityKind: "product",
+      entityId: owner.entityId,
+      imageId: photo.id,
+      role: "attachment",
+      purpose: "item",
+      sortOrder: 0,
+    });
+
+    const vectorIndex = createInMemoryVectorizeIndex();
+    setCfEnv(
+      fromPartial<Env>({
+        ...gatewayEgressEnv(),
+        VECTORIZE: vectorIndex,
+      }),
+    );
+    const config = getSemanticEmbeddingConfig();
+    const sharedVector = Array.from({ length: config.dimensions }, (_, i) =>
+      i === 0 ? 1 : 0,
+    );
+    const port = {
+      configured: () => true,
+      config: () => config,
+      vectorStore: productionVectorStore,
+      embedImages: async (items: readonly unknown[]) =>
+        items.map(() => sharedVector),
+      fetchRendition: async () => ({
+        base64: Buffer.from("jpeg").toString("base64"),
+        mimeType: "image/jpeg",
+      }),
+    };
+
+    const firstPass = await syncPhotoEmbeddings(ctx.db, null, undefined, port);
+    expect(firstPass.done).toBe(true);
+
+    const storedVectors = await vectorIndex.getByIds([
+      photoVectorId(photo.id),
+      photoVectorId(subjectPhoto.id),
+      photoVectorId(pdfDoc.id),
+      photoVectorId(avifPhoto.id),
+    ]);
+    expect(storedVectors.map((v) => v.id).sort()).toEqual(
+      [photoVectorId(photo.id), photoVectorId(subjectPhoto.id)].sort(),
+    );
+
+    const visualHits = await findVisualProductMatches(
+      ctx.db,
+      { imageId: subjectPhoto.id, topK: 10 },
+      {
+        configured: () => true,
+        vectorStore: productionVectorStore,
+        embedImages: port.embedImages,
+      },
+    );
+    expect(visualHits).toHaveLength(1);
+    expect(visualHits[0]?.productId).toBe(owner.entityId);
+    expect(visualHits[0]?.imageId).toBe(photo.id);
+
+    // Soft-delete the photo and confirm tombstone cleanup removes photo:<id>.
+    await getDb(ctx.db)
+      .update(image)
+      .set({ deletedAt: new Date() })
+      .where(eq(image.id, photo.id));
+    await syncPhotoEmbeddings(ctx.db, null, undefined, port);
+    const afterDelete = await vectorIndex.getByIds([photoVectorId(photo.id)]);
+    expect(afterDelete).toHaveLength(0);
   });
 });

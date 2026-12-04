@@ -890,6 +890,18 @@ export const { definition, readSchemas } = defineEntityModel(
           kind: "json",
           nullable: true,
         },
+        {
+          output: false,
+          key: "photoVectorHash",
+          kind: "text",
+          nullable: true,
+        },
+        {
+          output: false,
+          key: "photoEmbeddedAt",
+          kind: "timestamp",
+          nullable: true,
+        },
         // Server-composed text for the evidence above (`display.detailLabelPath`).
         labelField("provenanceEvidenceLabel", "Image provenance evidence"),
       ],
@@ -984,6 +996,8 @@ export const { definition, readSchemas } = defineEntityModel(
           enum: { values: ["original_missing", "extraction_failed"] },
         },
         "metadataError",
+        "photoVectorHash",
+        "photoEmbeddedAt",
         { key: "createdAt" },
         { key: "updatedAt", specialized: "updated-at" },
         "deletedAt",
@@ -1017,6 +1031,17 @@ export const { definition, readSchemas } = defineEntityModel(
         { on: ["key"], unique: true, where: "{deletedAt} IS NULL" },
         { on: ["createdAt"] },
         { on: ["status"] },
+        {
+          name: "Image_photo_embedding_pending_idx",
+          on: ["updatedAt"],
+          where:
+            "{deletedAt} IS NULL AND {status} = 'UPLOADED' AND {contentType} <> 'application/pdf' AND {contentType} <> 'image/avif' AND {sha256} IS NOT NULL AND ({photoVectorHash} IS NULL OR {photoEmbeddedAt} IS NULL)",
+        },
+        {
+          name: "Image_photo_vector_cleanup_idx",
+          on: ["id"],
+          where: "{deletedAt} IS NOT NULL AND {photoEmbeddedAt} IS NOT NULL",
+        },
       ],
       checks: [
         { column: "status" },

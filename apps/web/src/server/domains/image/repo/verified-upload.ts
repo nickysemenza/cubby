@@ -24,13 +24,23 @@ export async function persistVerifiedUpload<Row extends Upload>(
     const { ensureCurrentImageWork } =
       await import("~/server/domains/image-processing/repo/image-processing-submission");
     const transactionDb = databaseForTransaction(tx);
+    let hasEmbeddablePhoto = false;
     for (const row of rows)
       if (
         row.status === "UPLOADED" &&
         row.contentType.startsWith("image/") &&
         row.sha256
-      )
+      ) {
         await ensureCurrentImageWork(transactionDb, row.id, row.sha256, runId);
+        if (row.contentType !== "image/avif") hasEmbeddablePhoto = true;
+      }
+    if (hasEmbeddablePhoto) {
+      const { productionEmbeddingRefreshPort, schedulePhotoEmbeddingSync } =
+        await import("~/server/workflows/background-tasks/embedding");
+      if (productionEmbeddingRefreshPort.configured()) {
+        await schedulePhotoEmbeddingSync(transactionDb);
+      }
+    }
     return rows;
   });
 }

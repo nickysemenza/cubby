@@ -1,4 +1,5 @@
 import type {
+  DocumentSearchHit,
   SearchDestination,
   SearchResultGroup,
   SearchType,
@@ -87,6 +88,7 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
     useEntityPreview();
   const [draft, setDraft] = useState(query);
   const relatedHeadingId = useId();
+  const documentsHeadingId = useId();
   const initialQuery = useRef(query);
   const didAttachInput = useRef(false);
   const inputRef = useCallback((node: HTMLInputElement | null) => {
@@ -134,6 +136,15 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
     }),
     enabled: relatedShouldSearch,
   });
+  const documentsShouldSearch =
+    relatedShouldSearch && (type === "all" || type === "image");
+  const documents = useQuery({
+    ...search.documents.queryOptions({
+      query: documentsShouldSearch ? relatedDraft : "inactive-search",
+      limit: 8,
+    }),
+    enabled: documentsShouldSearch,
+  });
   // Related results belong to the current draft and arrive independently.
   const waitingForDraft = draft !== debouncedDraft;
   const relatedResults = useMemo(() => {
@@ -141,6 +152,15 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
     const primaryRefs = new Set((primary.data ?? []).map((group) => group.key));
     return related.data.groups.filter((group) => !primaryRefs.has(group.key));
   }, [draft, primary.data, related.data, relatedDraft]);
+  const documentResults = useMemo(() => {
+    if (
+      !documentsShouldSearch ||
+      relatedDraft !== draft ||
+      documents.data?.status !== "ready"
+    )
+      return [];
+    return documents.data.results;
+  }, [documents.data, documentsShouldSearch, draft, relatedDraft]);
   // Session-only; nothing here persists across reloads.
   const [recents, setRecents] = useState<string[]>([]);
   const hasQuery = draft.trim().length > 0;
@@ -218,6 +238,25 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
                 onPrefetch={onRowHover}
                 onPrefetchEnd={onRowHoverEnd}
               />
+            </section>
+          )}
+          {documentResults.length > 0 && (
+            <section
+              aria-labelledby={documentsHeadingId}
+              className="border-t-2 border-foreground pt-2"
+            >
+              <Row align="baseline" justify="between" className="mb-1">
+                <h2
+                  id={documentsHeadingId}
+                  className="font-heading text-base font-bold"
+                >
+                  Documents
+                </h2>
+                <span className="text-xs font-medium text-muted-foreground">
+                  PDF manuals & receipts
+                </span>
+              </Row>
+              <DocumentSearchResults results={documentResults} />
             </section>
           )}
           {relatedDraft === draft ? (
@@ -521,6 +560,76 @@ function ProductSearchRow({
       {expanded && hasChildren && (
         <ProductFamilyLinks id={regionId} group={group} />
       )}
+    </div>
+  );
+}
+
+function DocumentSearchResults({
+  results,
+}: {
+  results: readonly DocumentSearchHit[];
+}) {
+  return (
+    <div className="divide-y divide-border rounded-md border border-border bg-card">
+      {results.map((hit) => {
+        const destination: SearchDestination = hit.owner
+          ? {
+              entityKind: hit.owner.entityKind,
+              id: hit.owner.id,
+              title: hit.owner.title,
+              subtitle: hit.filename,
+              typeHint: null,
+              imageUrl: null,
+              facts: [],
+            }
+          : {
+              entityKind: "image",
+              id: hit.id,
+              title: hit.filename,
+              subtitle: null,
+              typeHint: null,
+              imageUrl: null,
+              facts: [],
+            };
+        return (
+          <div
+            key={hit.id}
+            className="flex flex-col gap-0.5 px-2.5 py-2 hover:bg-muted/45"
+          >
+            <div className="flex items-baseline justify-between gap-2">
+              <div className="min-w-0 flex-1 truncate">
+                <Link
+                  {...getSearchResultRoute(destination)}
+                  className="text-sm font-medium hover:text-primary"
+                >
+                  {hit.filename}
+                </Link>
+                {hit.owner ? (
+                  <span className="ml-2 text-xs text-muted-foreground">
+                    on {hit.owner.title} ({hit.owner.id})
+                  </span>
+                ) : null}
+              </div>
+              <div className="flex shrink-0 items-baseline gap-2">
+                <a
+                  href={hit.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-xs font-medium text-muted-foreground hover:text-primary"
+                >
+                  Open PDF
+                </a>
+                <span className="font-mono text-2xs text-muted-foreground">
+                  {hit.id}
+                </span>
+              </div>
+            </div>
+            <p className="line-clamp-2 text-xs text-muted-foreground">
+              {hit.snippet}
+            </p>
+          </div>
+        );
+      })}
     </div>
   );
 }

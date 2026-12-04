@@ -14,6 +14,10 @@ export async function scheduleSearchRepair(db: Database): Promise<void> {
     key: "default",
     memberRequested: true,
   });
+  await startPass(db, "photo-embedding.sync", {
+    key: "default",
+    memberRequested: true,
+  });
   await wakeAfterCommit(db);
 }
 export async function readSearchRepairProgress(db: Database) {

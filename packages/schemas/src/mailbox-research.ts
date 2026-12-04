@@ -880,6 +880,7 @@ export const mailAttachmentOriginal = z.strictObject({
   mimeType: z.string().regex(/^(?:application\/pdf|image\/[A-Za-z0-9.+-]+)$/u),
   checksum: z.string().regex(/^[a-f0-9]{64}$/u),
   dataBase64: z.string().max(Math.ceil(MAIL_ATTACHMENT_MAX_BYTES / 3) * 4),
+  markdownText: z.string().max(32_000).optional(),
 });
 export type MailAttachmentOriginal = z.infer<typeof mailAttachmentOriginal>;
 

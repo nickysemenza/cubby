@@ -1,0 +1,99 @@
+import type {
+  ConversionResponse,
+  MarkdownDocument,
+} from "@cloudflare/workers-types";
+import { getErrorMessage } from "@cubby/shared";
+import { createLogger } from "@cubby/worker-tracing";
+
+import { getAi } from "~/server/cf-env";
+import { TraceNames, withTrace } from "~/server/observability/tracing";
+
+const log = createLogger("markdown-conversion");
+
+const MAX_MARKDOWN_CHARS = 30_000;
+
+export interface PdfMarkdownResult {
+  markdown: string;
+  tokens: number;
+}
+
+export interface PdfMarkdownPort {
+  readonly toMarkdown: (file: {
+    name: string;
+    blob: Blob;
+  }) => Promise<ConversionResponse>;
+}
+
+const productionPdfMarkdownPort = (): PdfMarkdownPort | null => {
+  const ai = getAi();
+  if (!ai) return null;
+  return {
+    toMarkdown: (file) =>
+      ai.toMarkdown(
+        {
+          name: file.name,
+          // SAFETY: Workers runtime `Blob` matches `@cloudflare/workers-types`'s `Blob`
+          // structurally at runtime; TypeScript only sees distinct libdom vs workers-types
+          // `ReadableStream` overloads.
+          blob: file.blob as unknown as MarkdownDocument["blob"],
+        },
+        {
+          conversionOptions: {
+            output: { format: "markdown" },
+            pdf: { metadata: false },
+          },
+        },
+      ),
+  };
+};
+
+/**
+ * Convert a PDF attachment to structured Markdown via Workers AI `env.AI.toMarkdown()`.
+ * Returns `null` when Workers AI is unavailable or conversion fails so callers fall
+ * back cleanly to passing the raw PDF document to the model.
+ */
+export async function convertPdfToMarkdown(
+  bytes: Uint8Array,
+  filename: string,
+  port?: PdfMarkdownPort | null,
+): Promise<PdfMarkdownResult | null> {
+  if (bytes.byteLength === 0) return null;
+  const resolvedPort = port === undefined ? productionPdfMarkdownPort() : port;
+  if (!resolvedPort) return null;
+
+  return withTrace(TraceNames.api("workers-ai", "toMarkdown"), async (span) => {
+    span.setAttributes({
+      "ai.provider": "cloudflare",
+      "ai.operation": "toMarkdown",
+      "document.bytes": bytes.byteLength,
+    });
+    try {
+      const normalizedBytes = new Uint8Array(bytes.byteLength);
+      normalizedBytes.set(bytes);
+      const result = await resolvedPort.toMarkdown({
+        name: filename || "document.pdf",
+        blob: new Blob([normalizedBytes], { type: "application/pdf" }),
+      });
+      if (result.format === "error") {
+        log.warn("Workers AI toMarkdown returned error", {
+          filename,
+          error: result.error,
+        });
+        return null;
+      }
+      const trimmed = result.data.trim();
+      if (!trimmed) return null;
+      const markdown =
+        trimmed.length > MAX_MARKDOWN_CHARS
+          ? trimmed.slice(0, MAX_MARKDOWN_CHARS).trimEnd()
+          : trimmed;
+      return { markdown, tokens: result.tokens };
+    } catch (error) {
+      log.warn("Workers AI toMarkdown failed; falling back to raw PDF", {
+        filename,
+        error: getErrorMessage(error),
+      });
+      return null;
+    }
+  });
+}

@@ -3,7 +3,6 @@ import type {
   VectorizeQueryOptions,
   VectorizeVector,
 } from "@cloudflare/workers-types";
-import type { SearchableEntity } from "@cubby/schemas/search";
 import { searchableEntitySchema } from "@cubby/schemas/search";
 import { chunk } from "es-toolkit";
 import { z } from "zod";
@@ -12,6 +11,12 @@ import { getVectorIndex } from "~/server/cf-env";
 import { WorkRetryableError } from "~/server/kernel/work-errors";
 
 export { entityVectorId } from "~/server/generic/embedding/repo/semantic/hash";
+
+const vectorEntityKindSchema = z.union([
+  searchableEntitySchema,
+  z.literal("photo"),
+]);
+type VectorEntityKind = z.infer<typeof vectorEntityKindSchema>;
 
 interface VectorizeMutation {
   mutationId: string;
@@ -39,11 +44,11 @@ export interface PhysicalVectorMatch {
 }
 interface StoredVector {
   id: string;
-  entityKind: SearchableEntity;
+  entityKind: VectorEntityKind;
   values: number[];
 }
 interface VectorQueryOptions {
-  entityKinds?: SearchableEntity[];
+  entityKinds?: VectorEntityKind[];
   topK: number;
 }
 
@@ -172,13 +177,13 @@ const cosine = (a: number[], b: number[]): number => {
 
 /** The only filter shape the production store emits (see `queryOptions`). */
 const entityKindFilterSchema = z.object({
-  entityType: z.object({ $in: z.array(searchableEntitySchema) }),
+  entityType: z.object({ $in: z.array(vectorEntityKindSchema) }),
 });
-const storedMetadataSchema = z.object({ entityType: searchableEntitySchema });
+const storedMetadataSchema = z.object({ entityType: vectorEntityKindSchema });
 
 const filterEntityKinds = (
   options: VectorizeQueryOptions | undefined,
-): Set<SearchableEntity> | undefined => {
+): Set<VectorEntityKind> | undefined => {
   const parsed = entityKindFilterSchema.safeParse(options?.filter);
   return parsed.success ? new Set(parsed.data.entityType.$in) : undefined;
 };

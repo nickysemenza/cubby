@@ -18,6 +18,7 @@ import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { listOperations } from "~/server/entity-kernel/list-operations";
 import { loadEntityReadBinding } from "~/server/entity-kernel/read-binding";
 import { findSimilarEntitiesWorkflow } from "~/server/generic/embedding/service/semantic-similarity";
+import { searchDocumentPdfs } from "~/server/generic/search/service/document-search.service";
 import {
   findGroupedSearchHits,
   findRelatedSearchGroups,
@@ -167,6 +168,7 @@ export const searchHandlers = implementOperationDomain(searchContract, {
     };
   },
   similar: (context, input) => findSimilarEntitiesWorkflow(context.db, input),
+  documents: (context, input) => searchDocumentPdfs(context.db, input),
 });
 
 export const searchStreamHandlers = implementSubscriptionDomain(

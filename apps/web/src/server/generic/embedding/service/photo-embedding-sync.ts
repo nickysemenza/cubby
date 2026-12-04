@@ -1,0 +1,299 @@
+import type {
+  ImageId,
+  ImageShortcode,
+  ProductId,
+} from "@cubby/schemas/identifiers";
+import { getErrorMessage } from "@cubby/shared";
+import { encodeBase64 } from "@cubby/shared/base64";
+import {
+  fetchExternalResponse,
+  readResponseWithLimit,
+} from "@cubby/shared/external-fetch";
+import { createLogger } from "@cubby/worker-tracing";
+import { chunk } from "es-toolkit";
+
+import { analysisImageUrl } from "~/lib/image-url";
+import { getR2PublicUrl } from "~/server/clients/r2-public-url";
+import type { Database } from "~/server/db";
+import {
+  clearRetiredPhotoVectorTombstones,
+  loadImagesForVisualLookup,
+  markImagesPhotoEmbedded,
+  resolveVisualProductMatches,
+  selectPendingPhotoEmbeddingBatch,
+  selectRetiredPhotoVectorTombstones,
+  type VisualProductMatch,
+} from "~/server/generic/embedding/repo/photo-embedding";
+import {
+  photoEmbeddingHash,
+  photoVectorId,
+} from "~/server/generic/embedding/repo/semantic/hash";
+import { getSemanticEmbeddingConfig } from "~/server/generic/embedding/service/semantic/config";
+import {
+  embedImages,
+  semanticEmbeddingsConfigured,
+  type MultimodalImageInput,
+} from "~/server/generic/embedding/service/semantic/embeddings";
+import {
+  productionVectorStore,
+  type VectorStorePort,
+} from "~/server/generic/embedding/service/semantic/vector-store";
+import type { Claim, Json, PassResult } from "~/server/kernel/define";
+
+const log = createLogger("photo-embedding-sync");
+
+const PHOTO_PAGE_SIZE = 16;
+const PHOTO_PROVIDER_BATCH = 8;
+const PHOTO_DELETE_BATCH = 100;
+const PHOTO_EMBED_MAX_EDGE = 512;
+const PHOTO_EMBED_MAX_BYTES = 1_500_000;
+
+export interface PhotoEmbeddingSyncPort {
+  readonly configured: () => boolean;
+  readonly config: typeof getSemanticEmbeddingConfig;
+  readonly vectorStore: VectorStorePort;
+  readonly embedImages: typeof embedImages;
+  readonly fetchRendition: (key: string) => Promise<MultimodalImageInput>;
+}
+
+const productionPhotoEmbeddingSyncPort: PhotoEmbeddingSyncPort = {
+  configured: semanticEmbeddingsConfigured,
+  config: getSemanticEmbeddingConfig,
+  vectorStore: productionVectorStore,
+  embedImages,
+  fetchRendition: async (key) => {
+    const renditionUrl = analysisImageUrl(
+      getR2PublicUrl(key),
+      PHOTO_EMBED_MAX_EDGE,
+    );
+    const response = await fetchExternalResponse(renditionUrl);
+    if (!response.ok) {
+      throw new Error(
+        `Photo embedding rendition fetch failed: HTTP ${response.status} ${response.statusText}`.trimEnd(),
+      );
+    }
+    const bytes = await readResponseWithLimit(response, PHOTO_EMBED_MAX_BYTES);
+    return { base64: encodeBase64(bytes), mimeType: "image/jpeg" };
+  },
+};
+
+/**
+ * Single-writer multimodal photo vector sync pass (`photo-embedding.sync`, key `default`).
+ *
+ * Embeds all uploaded, non-PDF/non-AVIF `Image` rows into `photo:<imageId>` with
+ * `{ entityType: "photo" }` on `cubby-embeddinggemma-2-512` (never colliding with
+ * PR 1's `image:<id>` text vectors) and deletes soft-deleted photo tombstones.
+ */
+export async function syncPhotoEmbeddings(
+  db: Database,
+  cursor: Json | null,
+  claim?: Claim,
+  port: PhotoEmbeddingSyncPort = productionPhotoEmbeddingSyncPort,
+): Promise<PassResult> {
+  if (!port.configured()) return { cursor, done: true };
+
+  const config = port.config();
+  const pending = await selectPendingPhotoEmbeddingBatch(db, PHOTO_PAGE_SIZE);
+  let casMissed = false;
+  let embeddedAny = false;
+
+  if (pending.length > 0) {
+    const loaded: Array<{
+      row: (typeof pending)[number];
+      media: MultimodalImageInput;
+      photoVectorHash: string;
+    }> = [];
+
+    for (const row of pending) {
+      try {
+        const [media, hash] = await Promise.all([
+          port.fetchRendition(row.key),
+          photoEmbeddingHash({
+            sha256: row.sha256,
+            model: config.model,
+            dimensions: config.dimensions,
+          }),
+        ]);
+        loaded.push({ row, media, photoVectorHash: hash });
+      } catch (error) {
+        log.warn("Skipping photo embedding rendition fetch failure", {
+          imageId: row.id,
+          key: row.key,
+          error: getErrorMessage(error),
+        });
+      }
+    }
+
+    for (const batch of chunk(loaded, PHOTO_PROVIDER_BATCH)) {
+      const vectors = await port.embedImages(
+        batch.map((item) => item.media),
+        {
+          db,
+          config,
+          operation: "photoEmbeddingSync",
+        },
+      );
+      if (claim) await claim.renew();
+      await port.vectorStore.upsert(
+        batch.map((item, index) => ({
+          id: photoVectorId(item.row.id),
+          entityKind: "photo",
+          values: vectors[index]!,
+        })),
+      );
+      const markedCount = await markImagesPhotoEmbedded(
+        db,
+        batch.map((item) => ({
+          id: item.row.id,
+          sha256: item.row.sha256,
+          photoVectorHash: item.photoVectorHash,
+        })),
+      );
+      if (markedCount > 0) embeddedAny = true;
+      if (markedCount < batch.length) casMissed = true;
+    }
+  }
+
+  const tombstones = await selectRetiredPhotoVectorTombstones(
+    db,
+    PHOTO_DELETE_BATCH,
+  );
+  if (tombstones.length > 0) {
+    await port.vectorStore.deleteByIds(
+      tombstones.map((id) => photoVectorId(id)),
+    );
+    await clearRetiredPhotoVectorTombstones(db, tombstones);
+  }
+
+  const moreWork =
+    casMissed ||
+    (pending.length === PHOTO_PAGE_SIZE && embeddedAny) ||
+    tombstones.length === PHOTO_DELETE_BATCH;
+  return { cursor, done: !moreWork };
+}
+
+export interface VisualLookupPort {
+  readonly configured: () => boolean;
+  readonly vectorStore: VectorStorePort;
+  readonly embedImages: typeof embedImages;
+}
+
+const productionVisualLookupPort: VisualLookupPort = {
+  configured: semanticEmbeddingsConfigured,
+  vectorStore: productionVectorStore,
+  embedImages,
+};
+
+/**
+ * Find visually similar catalog Products for a subject image via `photo:<imageId>`
+ * vectors in Vectorize, resolved against live Postgres `Image` + `Product` rows.
+ * Uses `queryById` when the subject already has a stored vector, or embeds the
+ * supplied JPEG bytes on the fly when provided.
+ */
+export async function findVisualProductMatches(
+  db: Database,
+  input: {
+    imageId?: ImageId;
+    excludeImageIds?: readonly ImageId[];
+    excludeSourceHashes?: readonly string[];
+    media?: MultimodalImageInput;
+    topK?: number;
+    minSimilarity?: number;
+  },
+  port: VisualLookupPort = productionVisualLookupPort,
+): Promise<VisualProductMatch[]> {
+  if (!port.configured()) return [];
+  const topK = Math.min(Math.max(input.topK ?? 20, 1), 40);
+
+  try {
+    let rawMatches = input.imageId
+      ? await port.vectorStore
+          .queryById(photoVectorId(input.imageId), {
+            entityKinds: ["photo"],
+            topK,
+          })
+          .catch(() => [])
+      : [];
+
+    if (rawMatches.length === 0 && input.media) {
+      const [vector] = await port.embedImages([input.media], {
+        db,
+        operation: "visualProductLookup",
+        interactive: true,
+      });
+      if (vector) {
+        rawMatches = await port.vectorStore.query(vector, {
+          entityKinds: ["photo"],
+          topK,
+        });
+      }
+    }
+
+    if (rawMatches.length === 0) return [];
+    const excludeImageIds: ImageId[] = [
+      ...(input.imageId ? [input.imageId] : []),
+      ...(input.excludeImageIds ?? []),
+    ];
+    return resolveVisualProductMatches(db, rawMatches, {
+      excludeImageIds,
+      excludeSourceHashes: input.excludeSourceHashes,
+      minSimilarity: input.minSimilarity,
+    });
+  } catch (error) {
+    log.warn("Visual photo lookup unavailable; falling back", {
+      error: getErrorMessage(error),
+    });
+    return [];
+  }
+}
+
+export type VisualSimilarityByProduct = Map<ProductId, number>;
+
+const VISUAL_GROUP_LOOKUP_IMAGE_LIMIT = 3;
+
+/**
+ * Look up visually similar catalog Products for a set of photo shortcodes (e.g. a
+ * `photo_inventory` proposal group), merging up to 3 subject photos by keeping
+ * the strongest visual similarity per Product.
+ */
+export async function findVisualProductMatchesForShortcodes(
+  db: Database,
+  shortcodes: readonly ImageShortcode[],
+  port: VisualLookupPort = productionVisualLookupPort,
+): Promise<ReadonlyMap<ProductId, number>> {
+  if (!port.configured() || shortcodes.length === 0) return new Map();
+  const images = await loadImagesForVisualLookup(db, shortcodes);
+  if (images.length === 0) return new Map();
+
+  const excludeImageIds = images.map((entry) => entry.id);
+  const excludeSourceHashes = images
+    .map((entry) => entry.sha256)
+    .filter((hash): hash is string => hash !== null);
+
+  const perImage = await Promise.all(
+    images.slice(0, VISUAL_GROUP_LOOKUP_IMAGE_LIMIT).map((entry) =>
+      findVisualProductMatches(
+        db,
+        {
+          imageId: entry.id,
+          excludeImageIds,
+          excludeSourceHashes,
+          topK: 15,
+          minSimilarity: 0.6,
+        },
+        port,
+      ),
+    ),
+  );
+
+  const bestByProduct = new Map<ProductId, number>();
+  for (const matches of perImage) {
+    for (const match of matches) {
+      const existing = bestByProduct.get(match.productId);
+      if (existing === undefined || match.similarity > existing) {
+        bestByProduct.set(match.productId, match.similarity);
+      }
+    }
+  }
+  return bestByProduct;
+}

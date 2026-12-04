@@ -284,7 +284,7 @@ flowchart LR
   Ops --> Kernel["Entity kernel"] --> Repo["Repositories"] --> PG[("PostgreSQL<br/>Neon / Hyperdrive")]
   Ops --> DOs["Durable Objects: images, USDA,<br/>AI funding and cache, feeds"] --> R2[("R2 MEDIA_BUCKET<br/>+ Vectorize")]
   R2 -. "Event Notifications" .-> BG
-  Ops --> CF["Cloudflare bindings:<br/>env.IMAGES, env.BROWSER,<br/>env.TELEMETRY"]
+  Ops --> CF["Cloudflare bindings:<br/>env.IMAGES, env.BROWSER,<br/>env.DOCS_SEARCH, env.TELEMETRY"]
   Pi & Ops --> Models(["Models: Claude and OpenAI credit,<br/>ChatGPT plan, AI Gateway, Workers AI"])
 
   classDef client fill:#eef6ff,stroke:#5b8def

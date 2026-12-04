@@ -1,0 +1,4 @@
+ALTER TABLE "Image" ADD COLUMN "photoVectorHash" text;--> statement-breakpoint
+ALTER TABLE "Image" ADD COLUMN "photoEmbeddedAt" timestamp;--> statement-breakpoint
+CREATE INDEX "Image_photo_embedding_pending_idx" ON "Image" ("updatedAt") WHERE "deletedAt" IS NULL AND "status" = 'UPLOADED' AND "contentType" <> 'application/pdf' AND "contentType" <> 'image/avif' AND "sha256" IS NOT NULL AND ("photoVectorHash" IS NULL OR "photoEmbeddedAt" IS NULL);--> statement-breakpoint
+CREATE INDEX "Image_photo_vector_cleanup_idx" ON "Image" ("id") WHERE "deletedAt" IS NOT NULL AND "photoEmbeddedAt" IS NOT NULL;

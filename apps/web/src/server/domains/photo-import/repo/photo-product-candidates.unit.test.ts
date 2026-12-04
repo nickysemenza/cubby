@@ -195,4 +195,74 @@ describe("photo product candidate ranking", () => {
       "PRD-9C3R",
     ]);
   });
+
+  it("surfaces a visually similar Product with bounded weight that cannot override exact identifiers or variant conflicts", () => {
+    const visualOnly = {
+      id: parseEntityId("product", crypto.randomUUID()),
+      shortcode: "PRD-2V8K",
+      name: "Cast Iron Skillet 10 inch",
+      brandName: "IronCraft",
+      brandId: null,
+      visualSimilarity: 0.9,
+      hasOwnPhoto: true,
+      hasPhotoImport: false,
+      hasPurchase: false,
+      hasInventory: false,
+    };
+    const conflictingVisual = {
+      id: parseEntityId("product", crypto.randomUUID()),
+      shortcode: "PRD-6M9P",
+      name: "ForgeWear tan work boots size 11",
+      brandName: "ForgeWear",
+      brandId,
+      visualSimilarity: 0.95,
+      hasOwnPhoto: true,
+      hasPhotoImport: false,
+      hasPurchase: false,
+      hasInventory: false,
+    };
+    const exactIdMatch = {
+      id: parseEntityId("product", crypto.randomUUID()),
+      shortcode: "PRD-3X4Q",
+      name: "ForgeWear tan work boots size 9",
+      brandName: "ForgeWear",
+      brandId,
+      exactIdentifier: true,
+      matchedIdentifiers: ["012345678905"],
+      hasOwnPhoto: false,
+      hasPhotoImport: false,
+      hasPurchase: true,
+      hasInventory: false,
+    };
+    const ranked = rankPhotoProductCandidates(
+      {
+        name: "ForgeWear tan work boots size 9",
+        brandName: "ForgeWear",
+        brandId,
+      },
+      [visualOnly, conflictingVisual, exactIdMatch],
+      [],
+      new Map([
+        [
+          conflictingVisual.id,
+          comparison("same", "different", "proposal", conflictingVisual.name),
+        ],
+        [
+          exactIdMatch.id,
+          comparison("same", "same", "proposal", exactIdMatch.name),
+        ],
+      ]),
+    );
+    expect(ranked[0]?.shortcode).toBe("PRD-3X4Q");
+    const visualHit = ranked.find((item) => item.shortcode === "PRD-2V8K");
+    expect(visualHit?.factors).toContainEqual({
+      label: "Visual photo similarity",
+      points: 41,
+    });
+    const conflictHit = ranked.find((item) => item.shortcode === "PRD-6M9P");
+    expect(conflictHit?.factors).toContainEqual({
+      label: "Explicit variant conflict",
+      points: -80,
+    });
+  });
 });

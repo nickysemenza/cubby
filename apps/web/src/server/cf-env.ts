@@ -213,6 +213,9 @@ export const getAi = () => currentEnv()?.AI;
  */
 export const getBrowser = () => currentEnv()?.BROWSER;
 
+/** The Cloudflare AI Search binding over R2 PDF documents (`cubby-documents`). */
+export const getDocsSearch = () => currentEnv()?.DOCS_SEARCH;
+
 /** The binding's Universal endpoint for Cubby's gateway (`env.AI.gateway("cubby")`). */
 export const getAiGateway = (gatewayId: string = CUBBY_AI_GATEWAY_ID) =>
   currentEnv()?.AI?.gateway(gatewayId);

@@ -54,6 +54,7 @@ function purchaseRepairMessages(
 export const purchaseReceiptRequest = (args: {
   evidenceUrl: string;
   mediaType: string;
+  markdownText?: string;
 }): AiChatRequest => ({
   systemPrompts: [purchaseImportPromptText.receiptExtraction],
   messages: [
@@ -77,6 +78,14 @@ export const purchaseReceiptRequest = (args: {
                 mimeType: args.mediaType,
               },
             },
+        ...(args.markdownText
+          ? [
+              {
+                type: "text" as const,
+                content: `Extracted PDF Markdown (verify all line amounts and grand total against the document):\n${args.markdownText}`,
+              },
+            ]
+          : []),
         { type: "text", content: "Extract this confirmed receipt." },
       ],
     } satisfies AiMessage,

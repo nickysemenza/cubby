@@ -1,0 +1,235 @@
+import {
+  parseEntityId,
+  type ImageId,
+  type ImageShortcode,
+  type ProductId,
+} from "@cubby/schemas/identifiers";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  or,
+  sql,
+} from "drizzle-orm";
+
+import type { Database } from "~/server/db/database";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
+import {
+  repositoryQueries as unwrapDb,
+  type RepositoryQueryTransaction as DrizzleTransaction,
+} from "~/server/db/repository-access.boundary";
+import { entityAttachment, image, product } from "~/server/db/schema";
+import { parsePhotoVectorId } from "~/server/generic/embedding/repo/semantic/hash";
+
+export interface PendingPhotoEmbeddingRow {
+  id: ImageId;
+  key: string;
+  sha256: string;
+  contentType: string;
+}
+
+export async function loadImagesForVisualLookup(
+  db: Database | DrizzleTransaction,
+  shortcodes: readonly ImageShortcode[],
+): Promise<Array<{ id: ImageId; sha256: string | null }>> {
+  const unique = [...new Set(shortcodes)];
+  if (!unique.length) return [];
+  const rows = await unwrapDb(db)
+    .select({ id: image.id, sha256: image.sha256 })
+    .from(image)
+    .where(and(inArray(image.shortcode, unique), notDeleted(image)));
+  return rows.map((row) => ({
+    id: parseEntityId("image", row.id),
+    sha256: row.sha256,
+  }));
+}
+
+/**
+ * Live, uploaded, non-PDF/non-AVIF Image rows whose multimodal visual vector is
+ * missing or stale. Includes unattached Run photos (e.g. `photo_inventory`), not
+ * just `EntityAttachment`-linked photos.
+ */
+export async function selectPendingPhotoEmbeddingBatch(
+  db: Database | DrizzleTransaction,
+  limit = 16,
+): Promise<PendingPhotoEmbeddingRow[]> {
+  const rows = await unwrapDb(db)
+    .select({
+      id: image.id,
+      key: image.key,
+      sha256: image.sha256,
+      contentType: image.contentType,
+    })
+    .from(image)
+    .where(
+      and(
+        notDeleted(image),
+        eq(image.status, "UPLOADED"),
+        ne(image.contentType, "application/pdf"),
+        ne(image.contentType, "image/avif"),
+        isNotNull(image.sha256),
+        or(isNull(image.storageStatus), ne(image.storageStatus, "missing")),
+        or(isNull(image.photoVectorHash), isNull(image.photoEmbeddedAt)),
+      ),
+    )
+    .orderBy(desc(image.updatedAt), asc(image.id))
+    .limit(limit);
+  return rows
+    .filter(
+      (row): row is typeof row & { sha256: string } => row.sha256 !== null,
+    )
+    .map((row) => ({
+      ...row,
+      id: parseEntityId("image", row.id),
+    }));
+}
+
+/**
+ * Optimistic CAS after upserting `photo:<imageId>` vectors: only marks rows
+ * whose `sha256` still matches what was embedded and that remain live.
+ */
+export async function markImagesPhotoEmbedded(
+  db: Database | DrizzleTransaction,
+  entries: ReadonlyArray<{
+    id: ImageId;
+    sha256: string;
+    photoVectorHash: string;
+  }>,
+): Promise<number> {
+  if (!entries.length) return 0;
+  const rows = await unwrapDb(db).execute<{ id: string }>(sql`
+    UPDATE "Image" i
+    SET "photoVectorHash" = input."photoVectorHash",
+        "photoEmbeddedAt" = now()
+    FROM jsonb_to_recordset(${JSON.stringify(entries)}::jsonb)
+      AS input(id uuid, sha256 text, "photoVectorHash" text)
+    WHERE i.id = input.id
+      AND i.sha256 = input.sha256
+      AND ${notDeleted("i")}
+    RETURNING i.id::text AS id
+  `);
+  return rows.rows.length;
+}
+
+export async function selectRetiredPhotoVectorTombstones(
+  db: Database | DrizzleTransaction,
+  limit = 100,
+): Promise<ImageId[]> {
+  const rows = await unwrapDb(db)
+    .select({ id: image.id })
+    .from(image)
+    .where(and(isNotNull(image.deletedAt), isNotNull(image.photoEmbeddedAt)))
+    .orderBy(asc(image.id))
+    .limit(limit);
+  return rows.map((row) => parseEntityId("image", row.id));
+}
+
+export async function clearRetiredPhotoVectorTombstones(
+  db: Database | DrizzleTransaction,
+  ids: readonly ImageId[],
+): Promise<void> {
+  if (!ids.length) return;
+  await unwrapDb(db).execute(sql`
+    UPDATE "Image"
+    SET "photoEmbeddedAt" = NULL, "photoVectorHash" = NULL
+    WHERE id = ANY(${uuidArrayParam(ids)})
+      AND "deletedAt" IS NOT NULL
+  `);
+}
+
+export interface VisualProductMatch {
+  productId: ProductId;
+  imageId: ImageId;
+  similarity: number;
+}
+
+/**
+ * Resolve `photo:<imageId>` Vectorize matches to live owning Products in Postgres.
+ * Excludes self-matches by image ID and content `sha256`, ignores soft-deleted
+ * images/attachments/products, and deduplicates by Product keeping the highest
+ * visual similarity.
+ */
+export async function resolveVisualProductMatches(
+  db: Database | DrizzleTransaction,
+  matches: ReadonlyArray<{ id: string; similarity: number }>,
+  options?: {
+    excludeImageIds?: readonly ImageId[];
+    excludeSourceHashes?: readonly string[];
+    minSimilarity?: number;
+  },
+): Promise<VisualProductMatch[]> {
+  const minSimilarity = options?.minSimilarity ?? 0.55;
+  const scoreByImageId = new Map<string, number>();
+  for (const match of matches) {
+    if (match.similarity < minSimilarity) continue;
+    const imageId = parsePhotoVectorId(match.id);
+    if (!imageId) continue;
+    const existing = scoreByImageId.get(imageId);
+    if (existing === undefined || match.similarity > existing) {
+      scoreByImageId.set(imageId, match.similarity);
+    }
+  }
+  const imageIds = [...scoreByImageId.keys()].map((id) =>
+    parseEntityId("image", id),
+  );
+  if (!imageIds.length) return [];
+
+  const excludeImageIds = new Set<string>(options?.excludeImageIds ?? []);
+  const excludeHashes = new Set<string>(options?.excludeSourceHashes ?? []);
+
+  const rows = await unwrapDb(db)
+    .select({
+      imageId: image.id,
+      sha256: image.sha256,
+      productId: product.id,
+    })
+    .from(image)
+    .innerJoin(
+      entityAttachment,
+      and(
+        eq(entityAttachment.imageId, image.id),
+        notDeleted(entityAttachment),
+        or(
+          isNull(entityAttachment.purpose),
+          eq(entityAttachment.purpose, "item"),
+        ),
+      ),
+    )
+    .innerJoin(
+      product,
+      and(eq(product.id, entityAttachment.entityId), notDeleted(product)),
+    )
+    .where(
+      and(
+        inArray(image.id, imageIds),
+        notDeleted(image),
+        eq(image.status, "UPLOADED"),
+        ne(image.contentType, "application/pdf"),
+        ne(image.contentType, "image/avif"),
+      ),
+    );
+
+  const bestByProduct = new Map<ProductId, VisualProductMatch>();
+  for (const row of rows) {
+    if (excludeImageIds.has(row.imageId)) continue;
+    if (row.sha256 && excludeHashes.has(row.sha256)) continue;
+    const similarity = scoreByImageId.get(row.imageId);
+    if (similarity === undefined) continue;
+    const productId = parseEntityId("product", row.productId);
+    const imageId = parseEntityId("image", row.imageId);
+    const existing = bestByProduct.get(productId);
+    if (!existing || similarity > existing.similarity) {
+      bestByProduct.set(productId, { productId, imageId, similarity });
+    }
+  }
+
+  return [...bestByProduct.values()].sort(
+    (left, right) => right.similarity - left.similarity,
+  );
+}

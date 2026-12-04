@@ -249,3 +249,34 @@ export const searchDebugOutSchema = z.object({
   semantic: z.array(searchHitSchema),
   results: z.array(searchHitSchema),
 });
+
+export const documentSearchInputSchema = z.object({
+  query: searchQueryInputFields.query,
+  limit: z.number().int().min(1).max(20).default(8),
+});
+export type DocumentSearchInput = z.infer<typeof documentSearchInputSchema>;
+
+const documentSearchOwnerSchema = z.object({
+  entityKind: searchableEntitySchema,
+  id: searchableEntityIdSchema,
+  title: z.string(),
+});
+export type DocumentSearchOwner = z.infer<typeof documentSearchOwnerSchema>;
+
+/** A PDF document hit returned by AI Search and verified against live Postgres records. */
+const documentSearchHitSchema = z.object({
+  id: searchableEntityIdSchema,
+  filename: z.string(),
+  url: z.url(),
+  snippet: z.string(),
+  score: z.number(),
+  owner: documentSearchOwnerSchema.nullable(),
+});
+export type DocumentSearchHit = z.infer<typeof documentSearchHitSchema>;
+
+export const documentSearchOutSchema = z.object({
+  status: z.enum(["ready", "unavailable"]),
+  results: z.array(documentSearchHitSchema),
+  detail: z.string().optional(),
+});
+export type DocumentSearchOut = z.infer<typeof documentSearchOutSchema>;

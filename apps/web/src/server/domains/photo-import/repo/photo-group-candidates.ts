@@ -28,6 +28,7 @@ import {
   photoProductCandidates,
   selectedPhotoProductComparison,
   type ProductVariantComparator,
+  type VisualProductMatchLookup,
 } from "./photo-product-candidates";
 import { listPhotoGroupProposals } from "./run/proposals";
 
@@ -130,6 +131,7 @@ export async function photoRunCandidates(
   actor: ActorContext,
   compareVariants: ProductVariantComparator,
   groupKeys?: readonly string[],
+  findVisualMatches?: VisualProductMatchLookup,
 ) {
   const proposals = groupKeys
     ? review.proposals.filter((proposal) =>
@@ -169,6 +171,7 @@ export async function photoRunCandidates(
         actor,
         compareVariants,
         rejectedCandidates.map((item) => item.id),
+        findVisualMatches,
       );
       const selectedId =
         proposal.product.kind === "existing"

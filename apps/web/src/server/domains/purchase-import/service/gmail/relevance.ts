@@ -11,6 +11,7 @@ import {
 } from "@cubby/shared/external-fetch";
 
 import { scrubErrorMessage } from "~/lib/error-diagnostics";
+import { convertPdfToMarkdown } from "~/server/ai/markdown-conversion";
 import type { AiChatRequest } from "~/server/ai/policy/feature-identity";
 import { MAILBOX_RELEVANCE_FEATURE } from "~/server/ai/policy/features";
 import {
@@ -198,6 +199,7 @@ const readAttachmentContext = async (
   attachment: GmailOrderMailAttachment,
   availableBytes: number,
   onBytes: (count: number) => void,
+  convertPdf: typeof convertPdfToMarkdown = convertPdfToMarkdown,
 ): Promise<{
   part: MailContentPart;
   encoded: string;
@@ -215,6 +217,19 @@ const readAttachmentContext = async (
   onBytes(bytes.byteLength);
   if (bytes.byteLength < attachment.size || bytes.byteLength > availableBytes)
     return null;
+  if (mimeType === "application/pdf") {
+    const converted = await convertPdf(bytes, attachment.filename);
+    if (converted) {
+      return {
+        part: {
+          type: "text",
+          content: `Attachment ${attachment.filename} (PDF extracted to Markdown):\n${converted.markdown}`,
+        },
+        encoded,
+        imageBytes: null,
+      };
+    }
+  }
   const part: MailContentPart = mimeType.startsWith("text/")
     ? {
         type: "text",
@@ -235,6 +250,7 @@ const readAttachmentContext = async (
 export type RelevanceImagePorts = {
   fetcher?: typeof fetch;
   prepareImage?: typeof prepareModelImage;
+  convertPdf?: typeof convertPdfToMarkdown;
   onEvidence?: (evidence: MailImageEvidence) => void;
 };
 
@@ -416,6 +432,7 @@ export async function interpretMailRelevance(
       (count) => {
         acquiredBytes = Math.min(MAX_ORIGINAL_BYTES, acquiredBytes + count);
       },
+      ports.convertPdf,
     );
     if (!context) {
       complete = false;
