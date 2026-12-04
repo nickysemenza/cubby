@@ -809,10 +809,19 @@ function usePickerPaging({
     onLoadMore();
   };
   const onScroll: React.UIEventHandler<HTMLDivElement> = (event) => {
+    if (
+      !hasNextPage ||
+      !onLoadMore ||
+      isLoading ||
+      isFetchingNextPage ||
+      error ||
+      requested.current
+    )
+      return;
     const list = event.currentTarget;
     if (
       list.scrollTop > 0 &&
-      list.scrollHeight - list.scrollTop - list.clientHeight < 64
+      list.scrollHeight - list.scrollTop - list.clientHeight < 240
     )
       loadMore();
   };

@@ -593,15 +593,20 @@ Scope controls stay usable while the first page loads. Actions that depend on
 the result scope wait for its rows. Search and the command menu show searching
 feedback during debounce and display matches for the current term and kind.
 
-- Browser tables share a 50-record page unless a measured constraint requires
-  otherwise; smaller pages repeat population reads to fill the runway.
+- Browser tables share a 100-record default page unless a measured constraint
+  requires otherwise; smaller pages repeat population reads to fill the runway.
 - Desktop page tables start inside a CSS `60vh` bound until the pane is
   measured; an unbounded first layout would mount the whole page and page early.
   Embedded tables keep the cap.
-- A full opening viewport does not start prefetch at scroll offset zero; an
-  undersized viewport fills at once. Automatic paging pauses when every server
-  group is collapsed. The virtualizer owns scroll offset and pane measurement: do
-  not add row observers, scroll listeners or resize cycles for read scheduling.
+- A full opening viewport with at least 1.5 screens of rows does not start
+  prefetch at scroll offset zero; a thinner opening buffer fills at once.
+  Infinite scroll prefetches three panes ahead (60-row floor) on tables and
+  900 px ahead on shelves, clears settled in-flight guards when TanStack Query
+  reaches `idle` so chained page fetches never stall, and renders a loading
+  status row with quiet skeletons (or inline retry on next-page error) at the
+  end of loaded pages. Automatic paging pauses when every server group is
+  collapsed. The virtualizer owns scroll offset and pane measurement: do not
+  add row observers, scroll listeners or resize cycles for read scheduling.
 - An entity with `presentation.state` opens grouped by the `phase` grouping
   (Needs you, Active, Recently finished). Its `list.initialFilter` filters
   `phase` to those three, so "Recently finished" is bounded by the declared
@@ -628,11 +633,34 @@ feedback during debounce and display matches for the current term and kind.
   sections get none, and so do entities without a dialog create. The row opens
   the existing capture editor seeded from the server's group path
   (`groupCaptureRequest`); it adds no read and writes nothing itself.
-- Desktop virtualization keeps twelve extra items beyond each edge. An open inline
-  editor keeps its row mounted by stable occurrence key through save, cancel and
-  focus restoration, and draft and focus survive scrolling away, without
-  mounting intervening rows or creating paging demand. Changing row-action
-  resolvers must not recreate the name editor's component.
+- Desktop virtualization uses a constant-budget directional pixel runway
+  (352 px per side at rest; 528 px ahead and 176 px trailing while scrolling)
+  and collapses horizontally offscreen center columns beyond 280 px into
+  `<td colSpan />` spacers once initial column fitting completes. Fixed-height
+  table cell content wrappers apply CSS `contain: strict` (cleared on offscreen
+  fit clones), and card grids apply `content-visibility: auto` with an intrinsic
+  size hint so offscreen items skip layout and paint. An open inline editor
+  keeps its row mounted by stable occurrence key through save, cancel and focus
+  restoration, and draft and focus survive scrolling away, without mounting
+  intervening rows or creating paging demand. Changing row-action resolvers must
+  not recreate the name editor's component.
+- **Resting render budgets in repeated surfaces.** Every repeated row, card,
+  tile, timeline marker and section header keeps resting overlays and media
+  subscriptions out of its idle tree:
+  - Use `LazyTooltip`, `LazyPopover` and `LazyMoreMenu` (or lazy hover/click
+    activation) instead of eager Base UI `Tooltip`, `Popover`, `HoverCard` or
+    `DropdownMenu` roots inside repeated items.
+  - Subscribe to media queries through `useMediaQuery` (`ui/hooks/use-media-query.ts`)
+    so the app shares one native `MediaQueryList` listener per query.
+  - Keep ancestor wrapper shapes around stateful children constant across hover,
+    focus and row-activity changes so activating a row or cell rail never
+    remounts an open inline editor or drops focus.
+  - Register scroll listeners `{ passive: true }` and defer layout geometry reads
+    (`scrollLeft`, `scrollHeight`, `getBoundingClientRect`) to
+    `requestAnimationFrame` so they never force a synchronous reflow after a
+    virtualizer `flushSync` commit.
+  - Avoid per-item Zod schema parsing in hot render loops when the row type
+    already satisfies the transport contract.
 
 ### Filters, counts and pivots
 

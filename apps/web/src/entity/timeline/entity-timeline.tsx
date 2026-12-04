@@ -44,11 +44,7 @@ import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { PrevNextButtons } from "~/ui/navigation/prev-next-buttons";
 import { Button } from "~/ui/primitives/button";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "~/ui/primitives/tooltip";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
 import { KeyNumbers } from "~/ui/records/key-numbers";
 import {
   RecordDot,
@@ -656,30 +652,28 @@ function LifecyclesView({
                   );
                 })}
                 {row.markers.map((marker) => (
-                  <Tooltip
+                  <LazyTooltip
                     key={`${marker.date}:${marker.kind}:${marker.link?.entity ?? ""}:${marker.link?.id ?? ""}`}
+                    content={() => (
+                      <>
+                        <DateDisplay start={marker.date} /> ·{" "}
+                        {kindLabel(marker.kind)}
+                      </>
+                    )}
                   >
-                    <TooltipTrigger
-                      render={
-                        <span
-                          className="absolute top-3.5 size-3 -translate-x-1/2 rounded-full border-2 border-background"
-                          style={{
-                            left: `${position(marker.date)}%`,
-                            backgroundColor: kindColor(marker.kind),
-                          }}
-                        >
-                          <span className="sr-only">
-                            {formatCalendarDay(marker.date, "dateShort")} ·{" "}
-                            {kindLabel(marker.kind)}
-                          </span>
-                        </span>
-                      }
-                    />
-                    <TooltipContent>
-                      <DateDisplay start={marker.date} /> ·{" "}
-                      {kindLabel(marker.kind)}
-                    </TooltipContent>
-                  </Tooltip>
+                    <span
+                      className="absolute top-3.5 size-3 -translate-x-1/2 rounded-full border-2 border-background"
+                      style={{
+                        left: `${position(marker.date)}%`,
+                        backgroundColor: kindColor(marker.kind),
+                      }}
+                    >
+                      <span className="sr-only">
+                        {formatCalendarDay(marker.date, "dateShort")} ·{" "}
+                        {kindLabel(marker.kind)}
+                      </span>
+                    </span>
+                  </LazyTooltip>
                 ))}
               </div>
             </div>

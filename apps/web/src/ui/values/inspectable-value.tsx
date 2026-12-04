@@ -10,6 +10,9 @@ import {
   PopoverTrigger,
 } from "~/ui/primitives/popover";
 
+const triggerClass =
+  "max-w-full cursor-help rounded-sm text-left underline decoration-muted-foreground/50 decoration-dotted underline-offset-4 outline-none hover:decoration-foreground focus-visible:ring-2 focus-visible:ring-ring";
+
 /** Explicit readable/raw pairs only; essential information stays in the label. */
 export function InspectableValue({
   children,
@@ -20,8 +23,40 @@ export function InspectableValue({
   value: string;
   className?: string;
 }) {
+  const [activated, setActivated] = useState(false);
   const [mode, setMode] = useState<"closed" | "preview" | "pinned">("closed");
   const triggerId = useId();
+  // Mount only a plain button at rest so repeated table cells pay zero Popover fibers.
+  if (!activated) {
+    return (
+      <button
+        id={triggerId}
+        type="button"
+        aria-haspopup="dialog"
+        aria-expanded={false}
+        className={cn(triggerClass, className)}
+        onPointerEnter={(event) => {
+          if (event.pointerType === "touch") return;
+          if (event.currentTarget.closest("[data-table-scrolling]")) return;
+          setActivated(true);
+          setMode("preview");
+        }}
+        onFocus={(event) => {
+          if (event.currentTarget.matches(":focus-visible")) {
+            setActivated(true);
+            setMode("preview");
+          }
+        }}
+        onClick={() => {
+          setActivated(true);
+          setMode("pinned");
+        }}
+      >
+        {children}
+        <span className="sr-only"> — inspect raw value</span>
+      </button>
+    );
+  }
   return (
     <Popover
       open={mode !== "closed"}
@@ -52,10 +87,7 @@ export function InspectableValue({
             return;
           if (event.currentTarget.matches(":focus-visible")) setMode("preview");
         }}
-        className={cn(
-          "max-w-full cursor-help rounded-sm text-left underline decoration-muted-foreground/50 decoration-dotted underline-offset-4 outline-none hover:decoration-foreground focus-visible:ring-2 focus-visible:ring-ring",
-          className,
-        )}
+        className={cn(triggerClass, className)}
       >
         {children}
         <span className="sr-only"> — inspect raw value</span>

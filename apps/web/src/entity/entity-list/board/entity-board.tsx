@@ -50,11 +50,9 @@ import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { ListLoadingSkeleton } from "~/ui/feedback/loading-skeletons";
 import { useHydratedLoading } from "~/ui/hooks/use-hydrated";
 import { Panel } from "~/ui/layout/panel";
-import { MoreMenuTrigger } from "~/ui/navigation/more-menu-trigger";
+import { LazyMoreMenu } from "~/ui/navigation/more-menu-trigger";
 import { Button } from "~/ui/primitives/button";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
@@ -504,62 +502,63 @@ function BoardGroup({
             manualOrder={Boolean(view.reorder) && !capped && acceptsPlacement}
             menu={
               canMove ? (
-                <DropdownMenu>
-                  <MoreMenuTrigger
-                    size="icon-xs"
-                    disabled={pending}
-                    aria-label={`Move ${String(row[metadata.summary.titleField] ?? row.id)}`}
-                    className="shrink-0 opacity-0 group-focus-within/card:opacity-100 group-hover/card:opacity-100 data-[popup-open]:opacity-100 pointer-coarse:opacity-100"
-                  />
-                  <DropdownMenuContent align="end" className="w-auto min-w-40">
-                    {view.reorder && !capped && acceptsPlacement && (
-                      <>
-                        <DropdownMenuItem
-                          disabled={index === 0}
-                          onClick={() =>
-                            move(row.id, {
-                              ...destination,
-                              before: rows[index - 1]?.id,
-                            })
-                          }
-                        >
-                          Earlier
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          disabled={index === rows.length - 1}
-                          onClick={() =>
-                            move(row.id, {
-                              ...destination,
-                              before: rows[index + 2]?.id,
-                            })
-                          }
-                        >
-                          Later
-                        </DropdownMenuItem>
-                        <DropdownMenuSeparator />
-                      </>
-                    )}
-                    <DropdownMenuGroup>
-                      <DropdownMenuLabel>Move to</DropdownMenuLabel>
-                      {groups
-                        .filter(
-                          (candidate) =>
-                            candidate.key !== group.key &&
-                            (candidate.key !== FILTER_NONE || acceptsNoValue),
-                        )
-                        .map((candidate) => (
+                <LazyMoreMenu
+                  size="icon-xs"
+                  disabled={pending}
+                  aria-label={`Move ${String(row[metadata.summary.titleField] ?? row.id)}`}
+                  className="shrink-0 opacity-0 group-focus-within/card:opacity-100 group-hover/card:opacity-100 data-[popup-open]:opacity-100 pointer-coarse:opacity-100"
+                  contentClassName="w-auto min-w-40"
+                  items={() => (
+                    <>
+                      {view.reorder && !capped && acceptsPlacement && (
+                        <>
                           <DropdownMenuItem
-                            key={candidate.key}
+                            disabled={index === 0}
                             onClick={() =>
-                              void moveToGroup(row.id, candidate.key)
+                              move(row.id, {
+                                ...destination,
+                                before: rows[index - 1]?.id,
+                              })
                             }
                           >
-                            {candidate.label}
+                            Earlier
                           </DropdownMenuItem>
-                        ))}
-                    </DropdownMenuGroup>
-                  </DropdownMenuContent>
-                </DropdownMenu>
+                          <DropdownMenuItem
+                            disabled={index === rows.length - 1}
+                            onClick={() =>
+                              move(row.id, {
+                                ...destination,
+                                before: rows[index + 2]?.id,
+                              })
+                            }
+                          >
+                            Later
+                          </DropdownMenuItem>
+                          <DropdownMenuSeparator />
+                        </>
+                      )}
+                      <DropdownMenuGroup>
+                        <DropdownMenuLabel>Move to</DropdownMenuLabel>
+                        {groups
+                          .filter(
+                            (candidate) =>
+                              candidate.key !== group.key &&
+                              (candidate.key !== FILTER_NONE || acceptsNoValue),
+                          )
+                          .map((candidate) => (
+                            <DropdownMenuItem
+                              key={candidate.key}
+                              onClick={() =>
+                                void moveToGroup(row.id, candidate.key)
+                              }
+                            >
+                              {candidate.label}
+                            </DropdownMenuItem>
+                          ))}
+                      </DropdownMenuGroup>
+                    </>
+                  )}
+                />
               ) : null
             }
           />

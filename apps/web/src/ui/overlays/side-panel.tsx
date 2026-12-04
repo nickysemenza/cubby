@@ -12,6 +12,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
+import { useMediaQuery } from "~/ui/hooks/use-media-query";
 import {
   DisclosureBody,
   DisclosureRoot,
@@ -433,19 +434,10 @@ export function SidePanelSection({
 }
 
 const DOCK_QUERY = "(min-width: 1280px)";
-const subscribeDock = (listener: () => void) => {
-  const query = globalThis.matchMedia?.(DOCK_QUERY);
-  query?.addEventListener("change", listener);
-  return () => query?.removeEventListener("change", listener);
-};
 
 /** Whether panels dock beside their list (xl) or present as a sheet. */
 function useSidePanelDocked(): boolean {
-  return useSyncExternalStore(
-    subscribeDock,
-    () => globalThis.matchMedia?.(DOCK_QUERY).matches ?? false,
-    () => false,
-  );
+  return useMediaQuery(DOCK_QUERY, false);
 }
 
 /**

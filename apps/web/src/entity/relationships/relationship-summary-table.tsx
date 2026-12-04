@@ -459,12 +459,20 @@ export const RelationshipSummaryTable: FC<RelationshipSummaryTableProps> = ({
   const infiniteScroll = useMemo<InfiniteScrollControls<SummaryTableRow>>(
     () => ({
       fetchNextPage: () => {
-        void query.fetchNextPage();
+        if (query.isFetchingNextPage || query.isFetchNextPageError) return;
+        void query.fetchNextPage({ cancelRefetch: false });
       },
       // Placeholder rows belong to the previous scope — never page into the new
       // query off their metadata.
-      hasNextPage: !query.isPlaceholderData && query.hasNextPage,
+      hasNextPage:
+        !query.isPlaceholderData &&
+        !query.isFetchNextPageError &&
+        query.hasNextPage,
       isFetchingNextPage: query.isFetchingNextPage,
+      isFetchNextPageError: query.isFetchNextPageError,
+      retryNextPage: () => {
+        void query.fetchNextPage({ cancelRefetch: false });
+      },
       isTransitioning: query.isPlaceholderData,
       // No select-all on an aggregate table; the loaded set is the whole answer.
       loadAllPages: async () => rows,
@@ -474,6 +482,7 @@ export const RelationshipSummaryTable: FC<RelationshipSummaryTableProps> = ({
       query.fetchNextPage,
       query.hasNextPage,
       query.isFetchingNextPage,
+      query.isFetchNextPageError,
       query.isPlaceholderData,
       rows,
     ],

@@ -2,20 +2,14 @@ import type { Entity } from "@cubby/schemas/entity";
 import type { imageChainExplanation } from "@cubby/schemas/field-explanation";
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import type { z } from "zod";
 
 import { fieldExplanation } from "~/integrations/tanstack-query/generated/domains/fieldExplanation.gen";
 import { SourceStack } from "~/ui/derived/source-stack";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { Image } from "~/ui/media/image";
-import { Button } from "~/ui/primitives/button";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-  PopoverTitle,
-} from "~/ui/primitives/popover";
+import { LazyPopover, PopoverTitle } from "~/ui/primitives/popover";
 import { Description } from "~/ui/text/description";
 
 import { ExplanationEntityLink } from "./why-value";
@@ -110,46 +104,27 @@ export function ImageChainPopover({
   id: string;
   children: ReactNode;
 }) {
-  const [mounted, setMounted] = useState(false);
-  const [open, setOpen] = useState(false);
-  // Mount the Base UI Popover only once clicked so resting table rows keep a
-  // single plain button with zero popover fibers or subscriptions.
-  if (!mounted) {
-    return (
-      <button
-        type="button"
-        className="inline-flex h-auto cursor-pointer items-center justify-center rounded-sm p-0"
-        aria-label="Why this image"
-        aria-haspopup="dialog"
-        onClick={(event) => {
-          event.stopPropagation();
-          setMounted(true);
-          setOpen(true);
-        }}
-      >
-        {children}
-      </button>
-    );
-  }
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
-        render={
-          <Button
-            variant="ghost"
-            className="h-auto p-0"
-            aria-label="Why this image"
-          />
-        }
-      >
-        {children}
-      </PopoverTrigger>
-      <PopoverContent className="max-h-[85dvh] w-[min(28rem,calc(100vw-1rem))] overflow-y-auto">
-        <PopoverTitle className="mb-3 text-sm font-semibold">
-          Display image sources
-        </PopoverTitle>
-        {open ? <RecordImageChain entity={entity} id={id} /> : null}
-      </PopoverContent>
-    </Popover>
+    <LazyPopover
+      stopPropagation
+      contentClassName="max-h-[85dvh] w-[min(28rem,calc(100vw-1rem))] overflow-y-auto"
+      trigger={
+        <button
+          type="button"
+          className="inline-flex h-auto cursor-pointer items-center justify-center rounded-sm p-0"
+          aria-label="Why this image"
+        >
+          {children}
+        </button>
+      }
+      content={() => (
+        <>
+          <PopoverTitle className="mb-3 text-sm font-semibold">
+            Display image sources
+          </PopoverTitle>
+          <RecordImageChain entity={entity} id={id} />
+        </>
+      )}
+    />
   );
 }

@@ -19,11 +19,6 @@ export const WAITING_VALUE_NODE = (
   </span>
 );
 
-/** A computed value Cubby has not published: the one missing-value phrase. */
-export function WaitingValue() {
-  return WAITING_VALUE_NODE;
-}
-
 /** Marks stay in the value flow, independent of hover-only cell controls. */
 export function FieldValueMark({
   envelope,
@@ -61,7 +56,7 @@ export function FieldValueMark({
         </>
       ) : null}
       <span className="min-w-0 truncate">
-        {missing ? <WaitingValue /> : children}
+        {missing ? WAITING_VALUE_NODE : children}
       </span>
       {!missing && stale ? (
         <span className="shrink-0 font-sans text-xs text-muted-foreground">

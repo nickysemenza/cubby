@@ -11,7 +11,6 @@ import { fieldEnvelope, fieldValueOf } from "@cubby/schemas/field-envelope";
 import { isDisplayableImageFile } from "@cubby/schemas/image";
 import { locationType } from "@cubby/schemas/location";
 import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
-import { DotsThreeIcon } from "@phosphor-icons/react/dist/csr/DotsThree";
 import { EyeIcon } from "@phosphor-icons/react/dist/csr/Eye";
 import { ImageIcon } from "@phosphor-icons/react/dist/csr/Image";
 import type { QueryClient } from "@tanstack/react-query";
@@ -19,15 +18,7 @@ import { Link } from "@tanstack/react-router";
 import type { RowData } from "@tanstack/react-table";
 import { cn } from "cn";
 import { uniqBy } from "es-toolkit";
-import {
-  Fragment,
-  type ReactNode,
-  type SyntheticEvent,
-  useContext,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { Fragment, type ReactNode, useContext } from "react";
 import { z } from "zod";
 
 import {
@@ -63,13 +54,9 @@ import {
 } from "~/entity/suggestions/field-suggestion";
 import { suggestTargetsFor } from "~/entity/suggestions/suggestion-targets";
 import { Row } from "~/ui/layout/row";
-import { MoreMenuTrigger } from "~/ui/navigation/more-menu-trigger";
+import { LazyMoreMenu } from "~/ui/navigation/more-menu-trigger";
 import { Button } from "~/ui/primitives/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-} from "~/ui/primitives/dropdown-menu";
+import { DropdownMenuItem } from "~/ui/primitives/dropdown-menu";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 import { tryFormatAmount } from "~/ui/text/format-amount";
 import { NoneValue } from "~/ui/text/none-value";
@@ -783,54 +770,8 @@ export function createActionsColumn<T extends { id: string | number }>(
  * press and stay mounted for later ones.
  */
 function RowActionsMenu({ items }: { items: () => ReactNode }) {
-  const [activated, setActivated] = useState(false);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  // The plain button unmounts as the menu's trigger replaces it; keyboard
-  // focus moves with it so the closing menu returns focus to the row.
-  const refocus = useRef(false);
-  useLayoutEffect(() => {
-    if (!activated || !refocus.current) return;
-    refocus.current = false;
-    triggerRef.current?.focus({ preventScroll: true });
-  }, [activated]);
-  if (!activated) {
-    const activate = (event: SyntheticEvent<HTMLButtonElement>) => {
-      event.stopPropagation();
-      refocus.current = event.currentTarget === document.activeElement;
-      setActivated(true);
-    };
-    return (
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-sm"
-        aria-label="Row actions"
-        aria-haspopup="menu"
-        aria-expanded={false}
-        onClick={activate}
-        onKeyDown={(event) => {
-          if (event.key !== "ArrowDown") return;
-          event.preventDefault();
-          activate(event);
-        }}
-      >
-        <DotsThreeIcon aria-hidden />
-      </Button>
-    );
-  }
   return (
-    <DropdownMenu defaultOpen>
-      <MoreMenuTrigger
-        ref={triggerRef}
-        aria-label="Row actions"
-        size="icon-sm"
-        onClick={(e) => e.stopPropagation()}
-      />
-      {/* Portal clicks bubble through the React tree to the row. */}
-      <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
-        {items()}
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <LazyMoreMenu aria-label="Row actions" stopPropagation items={items} />
   );
 }
 

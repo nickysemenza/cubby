@@ -6,11 +6,7 @@ import { z } from "zod";
 
 import { formatCount } from "~/lib/number-format";
 import { useCellSurface } from "~/ui/data-table/cell-surface";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "~/ui/primitives/popover";
+import { LazyPopover } from "~/ui/primitives/popover";
 import { BooleanValue, EnumPill } from "~/ui/text/enum-pill";
 import JsonRenderer from "~/ui/text/json-renderer";
 import { NoneValue } from "~/ui/text/none-value";
@@ -102,23 +98,20 @@ function StructuredValue({
       </div>
     );
   return (
-    <Popover>
-      <PopoverTrigger
-        render={
-          <button
-            type="button"
-            aria-label={`Show ${summary} details`}
-            className="block max-w-full truncate text-left text-primary hover:underline"
-            onClick={(event) => event.stopPropagation()}
-          />
-        }
-      >
-        {summary}
-      </PopoverTrigger>
-      <PopoverContent className="max-h-80 w-[min(32rem,80vw)] overflow-auto">
-        <JsonRenderer input={value.raw} />
-      </PopoverContent>
-    </Popover>
+    <LazyPopover
+      stopPropagation
+      contentClassName="max-h-80 w-[min(32rem,80vw)] overflow-auto"
+      trigger={
+        <button
+          type="button"
+          aria-label={`Show ${summary} details`}
+          className="block max-w-full truncate text-left text-primary hover:underline"
+        >
+          {summary}
+        </button>
+      }
+      content={() => <JsonRenderer input={value.raw} />}
+    />
   );
 }
 

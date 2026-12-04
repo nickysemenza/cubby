@@ -19,13 +19,9 @@ import { rowLineClasses } from "~/ui/data-table/density";
 import type { CubbyRow as Row } from "~/ui/data-table/table-features";
 import { showErrorToast } from "~/ui/feedback/error-details";
 import { ProgressMeter } from "~/ui/feedback/progress-meter";
-import { MoreMenuTrigger } from "~/ui/navigation/more-menu-trigger";
+import { LazyMoreMenu } from "~/ui/navigation/more-menu-trigger";
 import { Button } from "~/ui/primitives/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-} from "~/ui/primitives/dropdown-menu";
+import { DropdownMenuItem } from "~/ui/primitives/dropdown-menu";
 import { TableCell, TableRow } from "~/ui/primitives/table";
 import { StateBadge } from "~/ui/records/state-badge";
 import { DateDisplay } from "~/ui/values/date-display";
@@ -220,15 +216,13 @@ export function BatchRow<TItem extends RowData>({
     if (meta?.entityColumnRole === "action" && offered.length > 0)
       return (
         <span className="flex justify-end">
-          <DropdownMenu>
-            <MoreMenuTrigger
-              aria-label={`Actions for every active member of ${title}`}
-              size="icon-sm"
-              disabled={running !== null}
-              onClick={(event) => event.stopPropagation()}
-            />
-            <DropdownMenuContent align="end">
-              {offered.map((command) => {
+          <LazyMoreMenu
+            aria-label={`Actions for every active member of ${title}`}
+            size="icon-sm"
+            disabled={running !== null}
+            stopPropagation
+            items={() =>
+              offered.map((command) => {
                 const { label, icon: Icon } = verbDef(command.verb);
                 return (
                   <DropdownMenuItem
@@ -239,9 +233,9 @@ export function BatchRow<TItem extends RowData>({
                     {label} all
                   </DropdownMenuItem>
                 );
-              })}
-            </DropdownMenuContent>
-          </DropdownMenu>
+              })
+            }
+          />
         </span>
       );
     return null;

@@ -3,12 +3,8 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { countLabel } from "@cubby/shared/pluralize";
 
 import { formatCurrency } from "~/lib/number-format";
-import { WaitingValue } from "~/ui/derived/value-mark";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "~/ui/primitives/tooltip";
+import { WAITING_VALUE_NODE } from "~/ui/derived/value-mark";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
 import { NoneValue } from "~/ui/text/none-value";
 
 /** Cost renders only its canonical snapshot; its shared explanation owns source details. */
@@ -17,24 +13,19 @@ export function ProductCostValue({
 }: {
   envelope: EntityFieldEnvelopeRead<"product", "output">["fields"]["cost"];
 }) {
-  if (envelope.result.kind === "missing") return <WaitingValue />;
+  if (envelope.result.kind === "missing") return WAITING_VALUE_NODE;
   const cost = fieldValueOf(envelope);
   if (!cost) return <NoneValue />;
   if (cost.kind === "item") return formatCurrency(cost.amount);
   const explanation = `${countLabel(cost.chargeCount, "charge")}. Latest dated charge: ${cost.latestCharge === null ? "not recorded" : formatCurrency(cost.latestCharge)}. Average of positive actual charges; not a monthly rate.`;
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <button
-            type="button"
-            aria-label={`${formatCurrency(cost.amount)} per charge. ${explanation}`}
-          />
-        }
+    <LazyTooltip content={explanation} side="top">
+      <button
+        type="button"
+        aria-label={`${formatCurrency(cost.amount)} per charge. ${explanation}`}
       >
         {formatCurrency(cost.amount)} / charge
-      </TooltipTrigger>
-      <TooltipContent side="top">{explanation}</TooltipContent>
-    </Tooltip>
+      </button>
+    </LazyTooltip>
   );
 }

@@ -6,6 +6,8 @@ import {
   useSyncExternalStore,
 } from "react";
 
+import { useMediaQuery } from "~/ui/hooks/use-media-query";
+
 export type RowIdentity = { id: string; parsed: ParsedShortcode | null };
 
 const rowIdentities = new WeakMap<object, RowIdentity | null>();
@@ -167,42 +169,7 @@ export function useRowActive(): boolean {
 
 const COARSE_POINTER = "(pointer: coarse)";
 
-/**
- * One media query for every row: each mounted row and cell rail reads it, and
- * a per-hook `matchMedia` allocated a query and listener per mount. The one
- * change listener stays attached so the cached match never goes stale.
- */
-const coarsePointer = (() => {
-  let query: MediaQueryList | null | undefined;
-  let matches = false;
-  const listeners = new Set<() => void>();
-  const ensure = () => {
-    if (query !== undefined) return;
-    query = globalThis.matchMedia?.(COARSE_POINTER) ?? null;
-    matches = query?.matches ?? false;
-    query?.addEventListener("change", (event) => {
-      matches = event.matches;
-      for (const listener of listeners) listener();
-    });
-  };
-  return {
-    subscribe(listener: () => void) {
-      ensure();
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    snapshot() {
-      ensure();
-      return matches;
-    },
-  };
-})();
-
 /** Touch has no hover, so every row keeps its controls on coarse pointers. */
 export function useCoarsePointer(): boolean {
-  return useSyncExternalStore(
-    coarsePointer.subscribe,
-    coarsePointer.snapshot,
-    () => false,
-  );
+  return useMediaQuery(COARSE_POINTER, false);
 }

@@ -75,10 +75,12 @@ function LazyTooltip({
   children,
   content,
   className,
+  side = "top",
 }: {
   children: ReactElement;
   content: ReactNode | (() => ReactNode);
   className?: string;
+  side?: TooltipPrimitive.Positioner.Props["side"];
 }) {
   const id = useId();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
@@ -116,6 +118,7 @@ function LazyTooltip({
         >
           <TooltipContent
             anchor={anchor}
+            side={side}
             id={id}
             role="tooltip"
             className={className}

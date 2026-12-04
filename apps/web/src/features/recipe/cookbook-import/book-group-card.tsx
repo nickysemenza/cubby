@@ -481,7 +481,7 @@ function BookTree({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 360,
-    overscan: 4,
+    overscan: 8,
   });
 
   const rowIndexById = useMemo(() => {
