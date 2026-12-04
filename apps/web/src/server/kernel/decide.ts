@@ -306,13 +306,10 @@ export async function decide(
       // A column a reconciler owns takes its decision through that
       // reconciler; the entity's writer applies only authored columns.
       if (
+        record &&
         decision.channel === "assignment" &&
         writers.field &&
-        !(
-          record &&
-          decision.field &&
-          ownsField(registry, record.entity, decision.field)
-        )
+        !(decision.field && ownsField(registry, record.entity, decision.field))
       )
         await writers.field(tx, decision);
     }
