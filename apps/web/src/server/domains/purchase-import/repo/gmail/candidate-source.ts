@@ -1,12 +1,15 @@
 import type { EmailCandidateSource } from "@cubby/schemas/email-candidates";
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 
 import { type Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
 import { email as emailTable, orderMail } from "~/server/db/retained-tables";
-import { retainedMailJoin } from "~/server/domains/mail/repo/retained-mail";
+import {
+  RETAINED_MAIL_PROVIDERS,
+  retainedMailJoin,
+} from "~/server/domains/mail/repo/retained-mail";
 
 /** Exact member, provider identity and retained bytes own this read-only evidence. */
 export async function loadCandidateSource(
@@ -24,7 +27,7 @@ export async function loadCandidateSource(
           emailTable.ledgerPartyId,
           parseEntityId("ledgerParty", input.ledgerPartyId),
         ),
-        eq(emailTable.provider, "gmail"),
+        inArray(emailTable.provider, [...RETAINED_MAIL_PROVIDERS]),
         eq(emailTable.classification, "related"),
         isNull(emailTable.contentClearedAt),
         notDeleted(emailTable),

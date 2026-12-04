@@ -26,6 +26,7 @@ dependency.
 | ChatGPT plan usage            | OpenAI OAuth + Responses API        | Worker `cubby`, SQLite Durable Object `ChatGptPlanDurableObject`, binding `CHATGPT_PLAN`            |
 | Semantic vectors              | Cloudflare Vectorize                | `cubby-openai-text-embedding-3-small-1536`                                                          |
 | Gmail discovery               | Google Cloud                        | Project `cubby-481519`, Gmail API, OAuth web client                                                 |
+| Inbound email                 | Cloudflare Email Routing            | Subdomain `cubby.nickysemenza.com`, `inbox@cubby.nickysemenza.com` → Worker `cubby`                 |
 | Errors                        | Sentry                              | Web/Workers project represented by the checked-in DSN; separate `cubby-apple` project               |
 | Worker logs and traces        | Cloudflare Workers Observability    | Native traces; logs also exported through `grafana-logs`                                            |
 | Operational and MCP telemetry | Cloudflare Workers Analytics Engine | Dataset `cubby_telemetry` (`TELEMETRY` binding); queried via Analytics Engine SQL API               |
@@ -378,6 +379,63 @@ Usage is fallback-only so ordinary fetches stay fast and cheap:
   and stylesheets to minimize browser time, and report per-request time via the
   `X-Browser-Ms-Used` response header.
 
+### Inbound email routing
+
+Household members can forward messages directly to a single inbox on the
+`cubby.nickysemenza.com` subdomain (`inbox@cubby.nickysemenza.com`, with
+optional `+tag` subaddressing such as `inbox+purchase@cubby.nickysemenza.com`,
+`inbox+recipe@cubby.nickysemenza.com`, or `inbox+manual@cubby.nickysemenza.com`)
+alongside scheduled Gmail discovery.
+
+One-time Cloudflare setup (scoped strictly to the `cubby.nickysemenza.com`
+subdomain so apex `nickysemenza.com` MX records stay untouched):
+
+1. In the Cloudflare dashboard for the `nickysemenza.com` zone, go to
+   **Email → Email Routing → Settings → Subdomains** and enable Email Routing on
+   `cubby.nickysemenza.com`. Cloudflare adds the required subdomain MX and SPF
+   TXT DNS records for `cubby.nickysemenza.com`.
+2. Under **Email → Email Routing → Routing rules** for `cubby.nickysemenza.com`:
+   - Route `inbox@cubby.nickysemenza.com` (and enable subdomain subaddressing or
+     use the subdomain catch-all rule) with action **Send to a Worker** → `cubby`.
+   - The Worker itself enforces the exact recipient allowlist (`INBOUND_EMAIL_ADDRESS`
+     and valid `+tag` subaddresses) and rejects every other local part with SMTP
+     `setReject(...)` before touching Postgres.
+3. Configure the authorized forwarding senders secret on Worker `cubby`:
+
+```bash
+cf workers secrets update INBOUND_EMAIL_ALLOWED_SENDERS --worker cubby
+```
+
+`INBOUND_EMAIL_ALLOWED_SENDERS` accepts a comma-separated list of authorized
+member forwarding addresses (synthetic example: `alice@example.com,bob@example.com`).
+If a member forwards from an address different from their Cubby sign-in email,
+map it explicitly with `sender=member` (synthetic example:
+`alice-personal@example.net=alice@example.com,bob@example.com`).
+
+Verification and runtime invariants:
+
+- Before opening Postgres or waking Neon through `HYPERDRIVE_BACKGROUND`,
+  `handleEmailInvocation` (`apps/web/src/server/worker/email.ts`) checks
+  `message.to` against `INBOUND_EMAIL_ADDRESS`, matches `message.from` and
+  `Return-Path` against `INBOUND_EMAIL_ALLOWED_SENDERS`, verifies the topmost
+  `Authentication-Results` header has `spf=pass` and an aligned `dkim=pass` with
+  no `dmarc=fail`, and enforces the 10 MiB raw message cap. Unconfigured,
+  unauthorized, forged, or oversized messages are rejected at SMTP time with zero
+  database access.
+- Accepted messages are parsed with `postal-mime` (10 attachment max, 3 MiB per
+  attachment, 8 MiB total attachment cap), deduplicated by deterministic
+  `Message-ID` hash, stored as `Email` (`provider = "inbound"`) + `OrderMail` +
+  R2-backed `OrderMailAttachment` rows owned by the matching household member
+  `LedgerParty`, and preserve any `+tag` in `OrderMail.content.headers["x-cubby-inbound-tag"]`.
+  Purchase-tagged forwards (`+purchase`, `+order`, `+receipt`) are admitted
+  directly into the existing Mail import pipeline; untagged forwards enter
+  retained mail classification.
+
+```bash
+dig +short MX cubby.nickysemenza.com
+dig +short TXT cubby.nickysemenza.com
+```
+
 ### Secrets and plaintext variables
 
 Set deployed Worker secrets interactively so their values do not enter shell
@@ -388,15 +446,17 @@ cf workers secrets update NAME --worker cubby
 cf workers secrets list --worker cubby
 ```
 
-| Name                   | Storage                        | Purpose                                                                                                                                           |
-| ---------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `BETTER_AUTH_SECRET`   | `cubby` Worker secret          | Better Auth signing/encryption and HMAC signing for `/api/uploads` & `/api/media-grants`                                                          |
-| `GOOGLE_CLIENT_SECRET` | `cubby` Worker secret          | Google OAuth confidential credential                                                                                                              |
-| `GOOGLE_CLIENT_ID`     | Checked-in Worker `vars` value | Public Google OAuth client identifier                                                                                                             |
-| `APNS_KEY_ID`          | `cubby` Worker secret          | APNs token-auth key id (Live Activities, import alerts and background result alerts)                                                              |
-| `APNS_TEAM_ID`         | `cubby` Worker secret          | Apple Developer team id that owns the APNs key                                                                                                    |
-| `APNS_PRIVATE_KEY`     | `cubby` Worker secret          | APNs `.p8` PKCS8 PEM; absent = pushes recorded unsent                                                                                             |
-| `AI_GATEWAY_API_KEY`   | Worker/local secret            | Cloudflare API token: authenticated REST inference, including named subscriber BYOK and paid third-party passthrough; Workers Observability reads |
+| Name                            | Storage                        | Purpose                                                                                                                                           |
+| ------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `BETTER_AUTH_SECRET`            | `cubby` Worker secret          | Better Auth signing/encryption and HMAC signing for `/api/uploads` & `/api/media-grants`                                                          |
+| `GOOGLE_CLIENT_SECRET`          | `cubby` Worker secret          | Google OAuth confidential credential                                                                                                              |
+| `GOOGLE_CLIENT_ID`              | Checked-in Worker `vars` value | Public Google OAuth client identifier                                                                                                             |
+| `APNS_KEY_ID`                   | `cubby` Worker secret          | APNs token-auth key id (Live Activities, import alerts and background result alerts)                                                              |
+| `APNS_TEAM_ID`                  | `cubby` Worker secret          | Apple Developer team id that owns the APNs key                                                                                                    |
+| `APNS_PRIVATE_KEY`              | `cubby` Worker secret          | APNs `.p8` PKCS8 PEM; absent = pushes recorded unsent                                                                                             |
+| `AI_GATEWAY_API_KEY`            | Worker/local secret            | Cloudflare API token: authenticated REST inference, including named subscriber BYOK and paid third-party passthrough; Workers Observability reads |
+| `INBOUND_EMAIL_ADDRESS`         | Checked-in Worker `vars` value | Canonical household inbound inbox address (`inbox@cubby.nickysemenza.com`)                                                                        |
+| `INBOUND_EMAIL_ALLOWED_SENDERS` | `cubby` Worker secret          | Comma-separated authorized household forwarding sender addresses (with optional `sender=member` mapping) checked before waking Neon               |
 
 OAuth client IDs, Cloudflare account IDs, resource IDs, public origins, and
 Sentry DSNs are identifiers, not credentials. They may be committed. OAuth

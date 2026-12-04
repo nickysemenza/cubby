@@ -555,7 +555,7 @@ export class PurchaseImportRunAgent
           return (
             mail.success &&
             (mail.data.externalKey !==
-              `gmail:${source.mailboxId}:${source.messageId}` ||
+              `${source.provider ?? "gmail"}:${source.mailboxId}:${source.messageId}` ||
               (mail.data.checksum !== undefined &&
                 mail.data.checksum !== source.checksum) ||
               (order.evidenceChecksum !== undefined &&

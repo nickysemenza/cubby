@@ -26,9 +26,11 @@ import {
   run as runTable,
 } from "~/server/db/retained-tables";
 import {
+  RETAINED_MAIL_PROVIDERS,
   retainedMailJoin,
   retainedMailProjection,
   type RetainedMail,
+  type RetainedMailProvider,
 } from "~/server/domains/mail/repo/retained-mail";
 import { runPurposePolicy } from "~/server/domains/run/repo/purpose-policy";
 
@@ -129,27 +131,36 @@ export async function assertReviewedPreparationOriginal(
 }
 
 export function parseMailSourceKey(externalKey: string) {
-  const [, mailboxId, messageId, attachmentId] =
-    /^gmail:(.+?):([^:]+)(?::attachment:(.+))?$/u.exec(externalKey) ?? [];
-  return { mailboxId, messageId, attachmentId };
+  const [, rawProvider, mailboxId, messageId, attachmentId] =
+    /^(gmail|inbound):(.+?):([^:]+)(?::attachment:(.+))?$/u.exec(externalKey) ??
+    [];
+  const provider: RetainedMailProvider | undefined =
+    rawProvider === "gmail" || rawProvider === "inbound"
+      ? rawProvider
+      : undefined;
+  return { provider, mailboxId, messageId, attachmentId };
 }
 
-const attachmentKeyPrefix = (mailboxId: string, messageId: string) =>
-  `gmail:${mailboxId}:${messageId}:attachment:`;
+const attachmentKeyPrefix = (
+  provider: RetainedMailProvider,
+  mailboxId: string,
+  messageId: string,
+) => `${provider}:${mailboxId}:${messageId}:attachment:`;
 
 /**
  * The stored provider ids an attachment key's segment may name. A read's
  * `attachmentId` is itself the attachment's source key
- * (`gmail:<mailboxId>:<messageId>:attachment:<part>`) while legacy rows hold
+ * (`<provider>:<mailboxId>:<messageId>:attachment:<part>`) while legacy rows hold
  * the bare part, so a key built from either nests the prefix zero or more
  * times; every depth names the same attachment.
  */
 function mailAttachmentIdCandidates(
+  provider: RetainedMailProvider,
   mailboxId: string,
   messageId: string,
   attachmentId: string,
 ): [bare: string, keyed: string] {
-  const prefix = attachmentKeyPrefix(mailboxId, messageId);
+  const prefix = attachmentKeyPrefix(provider, mailboxId, messageId);
   let part = attachmentId;
   while (part.startsWith(prefix)) part = part.slice(prefix.length);
   return [part, `${prefix}${part}`];
@@ -157,7 +168,7 @@ function mailAttachmentIdCandidates(
 
 /**
  * An attachment source key in its stored form,
- * `gmail:<mailboxId>:<messageId>:attachment:<providerAttachmentId>` (the form
+ * `<provider>:<mailboxId>:<messageId>:attachment:<providerAttachmentId>` (the form
  * Email source identity matches in `email-sql.ts`), however deeply the caller
  * nested the attachment's own key. Other keys, and keys naming no retained
  * attachment, return unchanged for the source checks to refuse.
@@ -168,10 +179,11 @@ export async function canonicalMailSourceKey(
   source: z.infer<typeof importSourceIdentity>,
 ): Promise<string> {
   if (source.kind !== "mail_attachment") return source.externalKey;
-  const { mailboxId, messageId, attachmentId } = parseMailSourceKey(
+  const { provider, mailboxId, messageId, attachmentId } = parseMailSourceKey(
     source.externalKey,
   );
-  if (!mailboxId || !messageId || !attachmentId) return source.externalKey;
+  if (!provider || !mailboxId || !messageId || !attachmentId)
+    return source.externalKey;
   const rows = await getDb(db)
     .select({ id: orderMailAttachment.providerAttachmentId })
     .from(orderMailAttachment)
@@ -180,19 +192,24 @@ export async function canonicalMailSourceKey(
     .where(
       and(
         eq(orderMail.ledgerPartyId, ledgerPartyId),
-        eq(emailTable.provider, "gmail"),
+        eq(emailTable.provider, provider),
         notDeleted(emailTable),
         eq(emailTable.mailboxId, mailboxId),
         eq(emailTable.messageId, messageId),
         inArray(
           orderMailAttachment.providerAttachmentId,
-          mailAttachmentIdCandidates(mailboxId, messageId, attachmentId),
+          mailAttachmentIdCandidates(
+            provider,
+            mailboxId,
+            messageId,
+            attachmentId,
+          ),
         ),
       ),
     );
   const stored = rows.find((row) => row.id === attachmentId)?.id ?? rows[0]?.id;
   return stored
-    ? `${attachmentKeyPrefix(mailboxId, messageId)}${stored}`
+    ? `${attachmentKeyPrefix(provider, mailboxId, messageId)}${stored}`
     : source.externalKey;
 }
 
@@ -219,13 +236,18 @@ export async function readUnchangedMailSource(
       );
     return null;
   }
-  const { mailboxId, messageId, attachmentId } = parseMailSourceKey(
+  const { provider, mailboxId, messageId, attachmentId } = parseMailSourceKey(
     source.externalKey,
   );
   const isAttachment = source.kind === "mail_attachment";
-  if (!mailboxId || !messageId || Boolean(attachmentId) !== isAttachment)
+  if (
+    !provider ||
+    !mailboxId ||
+    !messageId ||
+    Boolean(attachmentId) !== isAttachment
+  )
     throw new ImportSourceUnavailable(
-      "A mail source key is gmail:<mailboxId>:<messageId>[:attachment:<attachmentId>].",
+      `A mail source key is (${RETAINED_MAIL_PROVIDERS.join("|")}):<mailboxId>:<messageId>[:attachment:<attachmentId>].`,
     );
   const database = getDb(db);
   const query = database
@@ -235,7 +257,7 @@ export async function readUnchangedMailSource(
     .where(
       and(
         eq(orderMail.ledgerPartyId, scope.ledgerPartyId),
-        eq(emailTable.provider, "gmail"),
+        eq(emailTable.provider, provider),
         notDeleted(emailTable),
         eq(emailTable.mailboxId, mailboxId),
         eq(emailTable.messageId, messageId),

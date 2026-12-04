@@ -47,6 +47,7 @@ import {
   readEmailPurchaseAssociations,
   readEmailAcceptedSourceOrders,
 } from "~/server/domains/email/repo/email-purchase-associations";
+import { RETAINED_MAIL_PROVIDERS } from "~/server/domains/mail/repo/retained-mail";
 import { readRemainingPhotoRunContext } from "~/server/domains/photo-import/repo/run/proposals";
 import { readOfferedPhotoPage } from "~/server/domains/photo-import/repo/run/run-state";
 import {
@@ -220,6 +221,7 @@ async function checkMailScope(
     .select({
       id: email.id,
       shortcode: email.shortcode,
+      provider: email.provider,
       keysChecksum: email.mailKeysChecksum,
       tracking: email.trackingKeys,
     })
@@ -228,7 +230,7 @@ async function checkMailScope(
       and(
         eq(email.runId, id),
         eq(email.ledgerPartyId, owner.party),
-        eq(email.provider, "gmail"),
+        inArray(email.provider, [...RETAINED_MAIL_PROVIDERS]),
         eq(email.mailboxId, claimed.mailboxId),
         eq(email.messageId, claimed.messageId),
         eq(email.checksum, claimed.checksum),
@@ -305,7 +307,7 @@ async function checkMailScope(
         printed?.links.some((link) => link.href === line.productUrl) === true,
       );
   };
-  const externalKey = `gmail:${claimed.mailboxId}:${claimed.messageId}`;
+  const externalKey = `${source.provider}:${claimed.mailboxId}:${claimed.messageId}`;
   const checkPackages = (packets: readonly RetainedShipmentEvidence[]) =>
     verifyClaimedPackages(
       packets,
