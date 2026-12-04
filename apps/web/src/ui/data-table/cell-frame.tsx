@@ -4,6 +4,8 @@ import {
   type ContextType,
   type ReactNode,
   useContext,
+  useLayoutEffect,
+  useRef,
   useState,
 } from "react";
 import { createPortal } from "react-dom";
@@ -23,6 +25,10 @@ type FrameProps = {
   className?: string;
 };
 
+type FrameRenderProps = Omit<FrameProps, "trailing"> & {
+  trailing: ReactNode | (() => ReactNode);
+};
+
 type DenseCell = NonNullable<ContextType<typeof DenseCellContext>>;
 
 /** Nested controls share their desktop cell's rail without wrapping its value. */
@@ -34,7 +40,7 @@ function isDesktopCell(cell: DenseCell | null): cell is DesktopFrameCell {
   return cell !== null && "floatingRail" in cell;
 }
 
-function frame(props: FrameProps, value: ReactNode, rail: ReactNode) {
+function frame(props: FrameRenderProps, value: ReactNode, rail: ReactNode) {
   return (
     <span
       data-cell-frame=""
@@ -62,6 +68,10 @@ function inlineRail(trailing: ReactNode) {
       {trailing}
     </span>
   );
+}
+
+function renderTrailing(trailing: FrameRenderProps["trailing"]) {
+  return typeof trailing === "function" ? trailing() : trailing;
 }
 
 /** Only the active row mounts these cell subscriptions and only its active cell owns a slot. */
@@ -103,29 +113,76 @@ export function DesktopCellRail({
  */
 export function CellFrame(props: FrameProps) {
   const cell = useContext(DenseCellContext);
-  if (props.overlay && isDesktopCell(cell)) {
+  return renderCellFrame(props, cell);
+}
+
+export function renderCellFrame(
+  props: FrameRenderProps,
+  cell: DenseCell | null,
+) {
+  if (!props.overlay) {
+    return frame(
+      props,
+      valueSlot(props.children),
+      inlineRail(renderTrailing(props.trailing)),
+    );
+  }
+  if (isDesktopCell(cell)) {
     const host = cell.floatingRail;
     return frame(
       props,
       valueSlot(props.children),
-      host === "in-flow"
-        ? inlineRail(props.trailing)
-        : host && createPortal(props.trailing, host),
+      host === "in-flow" ? (
+        inlineRail(renderTrailing(props.trailing))
+      ) : host ? (
+        <DesktopFloatingRail host={host} trailing={props.trailing} />
+      ) : null,
     );
   }
   return <StandaloneFrame {...props} />;
 }
 
-function StandaloneFrame(props: FrameProps) {
+/**
+ * Portals a nested rail control only when this frame sits inside the active
+ * cell's `<td>`. The row owns the shared `DenseCellContext` so activating a
+ * cell never wraps or remounts cell content.
+ */
+function DesktopFloatingRail({
+  host,
+  trailing,
+}: {
+  host: HTMLElement;
+  trailing: FrameRenderProps["trailing"];
+}) {
+  const [matchedHost, setMatchedHost] = useState<HTMLElement | null>(null);
+  const markerRef = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const hostCell = host.closest("td");
+    const ownCell = markerRef.current?.closest("td");
+    setMatchedHost(hostCell !== null && hostCell === ownCell ? host : null);
+  }, [host]);
+  return (
+    <>
+      <span ref={markerRef} hidden aria-hidden="true" />
+      {matchedHost === host && createPortal(renderTrailing(trailing), host)}
+    </>
+  );
+}
+
+function StandaloneFrame(props: FrameRenderProps) {
   const active = useRowActive();
   const coarse = useCoarsePointer();
-  if (!props.overlay || coarse)
-    return frame(props, valueSlot(props.children), inlineRail(props.trailing));
+  if (coarse)
+    return frame(
+      props,
+      valueSlot(props.children),
+      inlineRail(renderTrailing(props.trailing)),
+    );
   if (!active) return frame(props, valueSlot(props.children), null);
   return <FloatingFrame {...props} />;
 }
 
-function FloatingFrame(props: FrameProps) {
+function FloatingFrame(props: FrameRenderProps) {
   const active = useCellActive();
   const host = useContext(FloatingRail);
   const [slot, setSlot] = useState<HTMLElement | null>(null);
@@ -135,11 +192,11 @@ function FloatingFrame(props: FrameProps) {
       {valueSlot(props.children)}
     </FloatingRail.Provider>,
     host !== undefined
-      ? host && createPortal(props.trailing, host)
+      ? host && createPortal(renderTrailing(props.trailing), host)
       : active && (
           <span data-cell-rail="" className={FLOATING_RAIL_CLASS}>
             <span ref={setSlot} className="contents" />
-            {props.trailing}
+            {renderTrailing(props.trailing)}
           </span>
         ),
   );

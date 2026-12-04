@@ -1,13 +1,9 @@
 import { cn } from "cn";
-import { type ReactNode, useId, useState } from "react";
+import type { ReactNode } from "react";
 
 import { formatCurrency, formatExactCurrency } from "~/lib/number-format";
 import { useCellSurface } from "~/ui/data-table/cell-surface";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "~/ui/primitives/tooltip";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
 
 /** Full currency evidence stays associated with its trigger for keyboard and assistive access. */
 export function CurrencyTooltip({
@@ -21,22 +17,17 @@ export function CurrencyTooltip({
   details: ReactNode;
   className?: string;
 }) {
-  const [open, setOpen] = useState(false);
-  const id = useId();
   return (
-    <Tooltip open={open} onOpenChange={setOpen}>
-      <TooltipTrigger
-        render={<button type="button" aria-label={label} />}
-        aria-describedby={open ? id : undefined}
+    <LazyTooltip content={details} className="break-all">
+      <button
+        type="button"
+        aria-label={label}
         className={className}
         style={{ textAlign: "inherit" }}
       >
         {children}
-      </TooltipTrigger>
-      <TooltipContent id={id} role="tooltip" className="break-all">
-        {details}
-      </TooltipContent>
-    </Tooltip>
+      </button>
+    </LazyTooltip>
   );
 }
 

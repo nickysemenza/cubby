@@ -9,7 +9,6 @@ import { flexRender } from "@tanstack/react-table";
 import { cn } from "cn";
 import type { ReactNode } from "react";
 import {
-  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -21,7 +20,6 @@ import {
 import { entities, EntityIcon, isBrowserRoutedEntity } from "~/entity/entities";
 import { usePageIdentity, usePageWorkbenchTarget } from "~/entity/page/page";
 import type { QueryTiming } from "~/lib/query-timing";
-import { CellEditorRetentionContext } from "~/ui/data-table/cell-editor-retention";
 import { ColumnMarkContext } from "~/ui/data-table/column-presentation";
 import {
   StaticTable,
@@ -59,7 +57,6 @@ import {
   pinnedColumnWidthVariables,
   spacerWidthValue,
 } from "../../ui/data-table/column-layout";
-import type { ColumnRenderCache } from "../../ui/data-table/column-render-cache";
 import { DataTablePagination } from "../../ui/data-table/data-table-pagination";
 import type { RowLines } from "../../ui/data-table/density";
 import { collectTableEntityMediaRefs } from "../../ui/data-table/table-entity-media";
@@ -760,93 +757,8 @@ export default function RTable<TItem extends RowData>(
   );
 }
 
-function VirtualSelectionRowInner<TItem extends RowData>({
-  table,
-  row,
-  rowIndex,
-  height,
-  isCurrent,
-  isExpanded,
-  isDebugEnabled,
-  onRowClick,
-  onRowHover,
-  onRowHoverEnd,
-  rowClassName,
-  cellClassName,
-  columnsKey,
-  columnCache,
-  rowContentVersion,
-  unpaintedColumns,
-  virtualKey,
-  retainVirtualRow,
-}: {
-  virtualKey: string;
-  retainVirtualRow: (key: string) => () => void;
-  unpaintedColumns: ReadonlySet<string>;
-  table: ITable<TItem>;
-  row: Row<TItem>;
-  rowIndex: number;
-  height: string;
-  isCurrent: boolean;
-  isExpanded: boolean;
-  isDebugEnabled: boolean;
-  onRowClick?: (row: Row<TItem>) => void;
-  onRowHover?: (row: Row<TItem>) => void;
-  onRowHoverEnd?: (row: Row<TItem>) => void;
-  rowClassName: string;
-  cellClassName: string;
-  columnsKey: string;
-  columnCache: ColumnRenderCache;
-  rowContentVersion: unknown;
-}) {
-  const retainRow = useCallback(
-    () => retainVirtualRow(virtualKey),
-    [retainVirtualRow, virtualKey],
-  );
-  return (
-    <CellEditorRetentionContext value={retainRow}>
-      <table.Subscribe
-        source={table.atoms.rowSelection!}
-        selector={(selected) => selected[row.id] === true}
-      >
-        {(isSelected) => (
-          <DataRow
-            row={row}
-            rowIndex={rowIndex}
-            isSelected={isSelected}
-            isCurrent={isCurrent}
-            isExpanded={isExpanded}
-            isDebugEnabled={isDebugEnabled}
-            onRowClick={onRowClick}
-            onRowHover={onRowHover}
-            onRowHoverEnd={onRowHoverEnd}
-            rowClassName={rowClassName}
-            cellClassName={cellClassName}
-            columnsKey={columnsKey}
-            columnCache={columnCache}
-            unpaintedColumns={unpaintedColumns}
-            rowContentVersion={rowContentVersion}
-            height={height}
-          />
-        )}
-      </table.Subscribe>
-    </CellEditorRetentionContext>
-  );
-}
-
-// SAFETY: memo preserves the row component's generic props.
-const VirtualSelectionRow = memo(
-  VirtualSelectionRowInner,
-) as typeof VirtualSelectionRowInner;
-
 function renderEntityTableRow<TItem extends RowData>(
-  {
-    row,
-    rowIndex,
-    virtualKey,
-    height,
-    retainVirtualRow,
-  }: VirtualRecordRow<TItem>,
+  { row, rowIndex, virtualKey, height, isSelected }: VirtualRecordRow<TItem>,
   {
     entity,
     batchCommands,
@@ -855,7 +767,6 @@ function renderEntityTableRow<TItem extends RowData>(
     onRowHover,
     onRowHoverEnd,
     getRowClassName,
-    table,
   }: RTableProps<TItem>,
   {
     styles,
@@ -899,13 +810,12 @@ function renderEntityTableRow<TItem extends RowData>(
       />
     );
   return (
-    <VirtualSelectionRow
+    <DataRow
       key={virtualKey}
       virtualKey={virtualKey}
-      retainVirtualRow={retainVirtualRow}
-      table={table}
       row={row}
       rowIndex={rowIndex}
+      isSelected={isSelected}
       height={height}
       isCurrent={currentRowId === row.id}
       isExpanded={row.getIsExpanded()}
@@ -1330,6 +1240,7 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
             tableBody={
               <VirtualTableBody
                 ref={bodyRef}
+                table={table}
                 controller={controller}
                 columnHeadHeight={columnHeadHeight}
                 renderRecordRow={(entry) =>

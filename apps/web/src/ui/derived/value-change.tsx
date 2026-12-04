@@ -13,7 +13,7 @@ export type ValueChange = {
 };
 
 /** Compare the field's semantic value, never the record or its work/provenance envelope. */
-function semanticChangeValue(
+export function semanticChangeValue(
   value: unknown,
 ): string | number | boolean | null | undefined {
   if (value === null || value === undefined || typeof value !== "object")

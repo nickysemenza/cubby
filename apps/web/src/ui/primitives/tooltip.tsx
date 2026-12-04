@@ -1,6 +1,17 @@
 
 import { Tooltip as TooltipPrimitive } from "@base-ui/react/tooltip";
-import { createContext, useContext, useMemo, useState } from "react";
+import { useRender } from "@base-ui/react/use-render";
+import {
+  createContext,
+  type FocusEvent,
+  type PointerEvent,
+  type ReactElement,
+  type ReactNode,
+  useContext,
+  useId,
+  useMemo,
+  useState,
+} from "react";
 
 import { cn } from "cn";
 import { popoverElevationClassName } from "~/ui/overlays/popover-elevation";
@@ -56,6 +67,64 @@ function Tooltip({ lazy = true, onOpenChange, ...props }: TooltipProps) {
         />
       </TooltipLazyContext.Provider>
     </TooltipProvider>
+  );
+}
+
+/** The trigger keeps its DOM identity while its anchored popup mounts beside it. */
+function LazyTooltip({
+  children,
+  content,
+  className,
+}: {
+  children: ReactElement;
+  content: ReactNode | (() => ReactNode);
+  className?: string;
+}) {
+  const id = useId();
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const close = () => setAnchor(null);
+  const trigger = useRender({
+    render: children,
+    props: {
+      "aria-describedby": anchor ? id : undefined,
+      onPointerEnter(event: PointerEvent<HTMLElement>) {
+        if (event.pointerType === "touch") return;
+        if (event.currentTarget.closest("[data-table-scrolling]")) return;
+        setAnchor(event.currentTarget);
+      },
+      onPointerLeave(event: PointerEvent<HTMLElement>) {
+        if (!event.currentTarget.matches(":focus-visible, :has(:focus-visible)"))
+          close();
+      },
+      onFocus(event: FocusEvent<HTMLElement>) {
+        if (event.target.matches(":focus-visible"))
+          setAnchor(event.currentTarget);
+      },
+      onBlur: close,
+    },
+  });
+  return (
+    <>
+      {trigger}
+      {anchor && (
+        <Tooltip
+          lazy={false}
+          open
+          onOpenChange={(open) => {
+            if (!open) close();
+          }}
+        >
+          <TooltipContent
+            anchor={anchor}
+            id={id}
+            role="tooltip"
+            className={className}
+          >
+            {typeof content === "function" ? content() : content}
+          </TooltipContent>
+        </Tooltip>
+      )}
+    </>
   );
 }
 
@@ -118,4 +187,4 @@ function TooltipContent({
   );
 }
 
-export { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider };
+export { LazyTooltip, Tooltip, TooltipTrigger, TooltipContent, TooltipProvider };

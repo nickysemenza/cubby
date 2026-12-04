@@ -1,6 +1,6 @@
 import { NetworkIcon } from "@phosphor-icons/react/dist/csr/Network";
 import type { MouseEvent, ReactNode } from "react";
-import { useState } from "react";
+import { useContext, useState } from "react";
 
 import { useIsMobile } from "~/ui/hooks/use-mobile";
 import { Overlay } from "~/ui/overlays/overlay";
@@ -12,8 +12,9 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from "~/ui/primitives/popover";
+import { DenseCellContext } from "~/ui/values/stacked-value";
 
-import { CELL_RAIL_BUTTON_CLASS, CellFrame } from "./cell-frame";
+import { CELL_RAIL_BUTTON_CLASS, renderCellFrame } from "./cell-frame";
 
 function stopRowInteraction(event: MouseEvent<HTMLButtonElement>) {
   event.stopPropagation();
@@ -75,15 +76,24 @@ const iconTriggerGlyph = <NetworkIcon className="size-3" />;
  * content inside a `<button>` is invalid HTML and React reports it as a
  * hydration error.
  */
-export function TableCellWorkbench({
-  title,
-  description,
-  summary,
-  children,
-  trigger = "summary",
-  open: controlledOpen,
-  onOpenChange,
-}: {
+export function TableCellWorkbench(props: WorkbenchProps) {
+  const cell = useContext(DenseCellContext);
+  if (props.trigger === "icon") {
+    // The desktop cell owns the active rail. Its value keeps the same parent
+    // as the rail appears, including when focus is inside the summary.
+    return renderCellFrame(
+      {
+        overlay: true,
+        children: props.summary,
+        trailing: () => <WorkbenchControl {...props} />,
+      },
+      cell,
+    );
+  }
+  return <WorkbenchControl {...props} />;
+}
+
+type WorkbenchProps = {
   title: string;
   description?: string;
   summary: ReactNode;
@@ -91,7 +101,17 @@ export function TableCellWorkbench({
   trigger?: "summary" | "icon";
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
-}) {
+};
+
+function WorkbenchControl({
+  title,
+  description,
+  summary,
+  children,
+  trigger,
+  open: controlledOpen,
+  onOpenChange,
+}: WorkbenchProps) {
   const isMobile = useIsMobile();
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const open = controlledOpen ?? uncontrolledOpen;
@@ -100,62 +120,27 @@ export function TableCellWorkbench({
     onOpenChange?.(next);
   };
 
-  if (trigger === "icon") {
-    const body = open ? children : null;
-    return (
-      // The icon overlays the active row's cell (`CellFrame overlay`); the
-      // summary keeps the same parent either way, so a row becoming active
-      // never remounts it or drops focus inside it.
-      <CellFrame
-        overlay
-        trailing={
-          isMobile ? (
-            <>
-              <Button
-                {...iconTriggerProps(title)}
-                onClick={(event) => {
-                  stopRowInteraction(event);
-                  setOpen(true);
-                }}
-              >
-                {iconTriggerGlyph}
-              </Button>
-              <Overlay
-                placement="panel"
-                open={open}
-                onOpenChange={setOpen}
-                title={title}
-                description={description}
-                className="md:max-w-2xl"
-              >
-                {body}
-              </Overlay>
-            </>
-          ) : (
-            <Popover open={open} onOpenChange={setOpen}>
-              <PopoverTrigger render={<Button {...iconTriggerProps(title)} />}>
-                {iconTriggerGlyph}
-              </PopoverTrigger>
-              <WorkbenchPopoverContent title={title} description={description}>
-                {body}
-              </WorkbenchPopoverContent>
-            </Popover>
-          )
-        }
-      >
-        {summary}
-      </CellFrame>
-    );
-  }
-
+  const icon = trigger === "icon";
   if (isMobile) {
     return (
       <>
-        <SummaryTrigger
-          title={title}
-          summary={summary}
-          onClick={() => setOpen(true)}
-        />
+        {icon ? (
+          <Button
+            {...iconTriggerProps(title)}
+            onClick={(event) => {
+              stopRowInteraction(event);
+              setOpen(true);
+            }}
+          >
+            {iconTriggerGlyph}
+          </Button>
+        ) : (
+          <SummaryTrigger
+            title={title}
+            summary={summary}
+            onClick={() => setOpen(true)}
+          />
+        )}
         <Overlay
           placement="panel"
           open={open}
@@ -174,15 +159,19 @@ export function TableCellWorkbench({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         render={
-          <button
-            type="button"
-            aria-label={inspectLabel(title)}
-            className="inline-flex min-h-7 max-w-full items-center rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-primary"
-            onClick={stopRowInteraction}
-          />
+          icon ? (
+            <Button {...iconTriggerProps(title)} />
+          ) : (
+            <button
+              type="button"
+              aria-label={inspectLabel(title)}
+              className="inline-flex min-h-7 max-w-full items-center rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-primary"
+              onClick={stopRowInteraction}
+            />
+          )
         }
       >
-        {summary}
+        {icon ? iconTriggerGlyph : summary}
       </PopoverTrigger>
       <WorkbenchPopoverContent title={title} description={description}>
         {open ? children : null}
