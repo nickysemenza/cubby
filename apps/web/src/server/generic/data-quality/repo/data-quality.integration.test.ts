@@ -2,6 +2,7 @@ import { dataQuality } from "@cubby/schemas/data-quality-shape";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { eq, sql } from "drizzle-orm";
 import { buildEntity } from "tooling/factories/build";
+import { createRepoIdentity } from "tooling/factories/repo";
 import { taxonomyShortcode } from "tooling/product-category-fixtures";
 import { TEST_ACTOR, withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
@@ -14,11 +15,13 @@ import {
   entityExternalId,
   product,
   productCategory,
+  purchase,
 } from "~/server/db/schema";
 import { createExpense } from "~/server/domains/expense/repo/crud";
 import { createProductCategory } from "~/server/domains/product-category/repo/product-category";
 import { purchaseScaffold } from "~/server/domains/purchase/repo/purchase";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
+import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 import {
@@ -37,6 +40,7 @@ import {
 import { qualityCheck } from "./builders";
 import { clearDataException, setDataException } from "./exceptions";
 import { loadDataQualities } from "./hydrate";
+import { loadPublishedQuality, prepareQualityPublications } from "./stored";
 
 const page = { pageIndex: 0, pageSize: 50 };
 
@@ -86,6 +90,125 @@ describe("data quality: list filters, sort and hydration agree", () => {
     await publishQualityFixtures(ctx.db, "product");
     return listProductsFixture(...args);
   };
+
+  it("keeps logo and website research for Brands and recurring Vendors and retires parked waits live", async () => {
+    const brand = await createRepoIdentity(ctx, "vendor", {
+      name: "Synthetic catalog brand",
+      website: null,
+      orderEvidence: null,
+    });
+    const online = await createRepoIdentity(ctx, "vendor", {
+      name: "Synthetic online seller",
+      website: "https://example.com",
+      orderEvidence: "online_account",
+    });
+    const receipt = await createRepoIdentity(ctx, "vendor", {
+      name: "Synthetic receipt seller",
+      website: null,
+      orderEvidence: "receipt_only",
+    });
+    const local = await createRepoIdentity(ctx, "vendor", {
+      name: "Synthetic local seller",
+      website: null,
+      orderEvidence: "not_expected",
+    });
+    const branded = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Synthetic catalog item",
+        brandId: brand.output.id,
+      }),
+      ctx.actor,
+    );
+    const buy = (orderId: string) =>
+      createRepoIdentity(ctx, "purchase", {
+        vendorId: local.output.id,
+        orderId,
+      });
+    const states = async (ids: string[]) =>
+      new Map(
+        (await prepareQualityPublications(ctx.db, "vendor", ids)).map(
+          ({ entityId, checks }) => [
+            entityId,
+            [checks.vendor_logo, checks.vendor_website],
+          ],
+        ),
+      );
+    await buy("synthetic-one");
+    expect(
+      await states([
+        brand.entityId,
+        online.entityId,
+        receipt.entityId,
+        local.entityId,
+      ]),
+    ).toEqual(
+      new Map([
+        [brand.entityId, ["gap", "gap"]],
+        [online.entityId, ["gap", "pass"]],
+        [receipt.entityId, ["gap", "gap"]],
+        [local.entityId, ["not_applicable", "not_applicable"]],
+      ]),
+    );
+    await buy("synthetic-two");
+    expect((await states([local.entityId])).get(local.entityId)).toEqual([
+      "not_applicable",
+      "not_applicable",
+    ]);
+    const third = await buy("synthetic-three");
+    expect((await states([local.entityId])).get(local.entityId)).toEqual([
+      "gap",
+      "gap",
+    ]);
+    const [clock] = await unwrapDb(ctx.db).execute<{ time: string }>(
+      sql`SELECT clock_timestamp()::text AS time`,
+      "objects",
+    );
+    await setDataException(
+      ctx.db,
+      {
+        entityId: local.output.id,
+        check: "vendor_logo",
+        reason: "research_no_public_source",
+        checkedAt: new Date(clock!.time).toISOString(),
+        note: "No public logo for the synthetic seller.",
+      },
+      ctx.actor,
+    );
+    const waits = async () =>
+      (
+        await readRecordGaps(ctx.db, null, {
+          entity: ["vendor"],
+          order: "oldest",
+          limit: 10,
+          workClass: "evidence_wait",
+          cause: "kernel-gap/quality/evidence/evidence_wait",
+        })
+      ).items.filter(({ shortcode }) => shortcode === local.output.id);
+    expect(await waits()).toHaveLength(1);
+
+    // Leave the previous snapshots and exceptions in place.
+    await unwrapDb(ctx.db)
+      .update(purchase)
+      .set({ deletedAt: new Date() })
+      .where(eq(purchase.id, third.entityId));
+    await unwrapDb(ctx.db)
+      .update(product)
+      .set({ deletedAt: new Date() })
+      .where(eq(product.id, branded.entityId));
+    expect(await waits()).toEqual([]);
+    const live = await loadPublishedQuality(ctx.db, "vendor", [
+      local.entityId,
+      brand.entityId,
+    ]);
+    expect(
+      live.map(({ checks }) => [checks.vendor_logo, checks.vendor_website]),
+    ).toEqual([
+      ["not_applicable", "not_applicable"],
+      ["not_applicable", "not_applicable"],
+    ]);
+  });
+
   it("missing display images prevent perfect quality even without inventory", async () => {
     const row = await createProductFixture(
       ctx.db,

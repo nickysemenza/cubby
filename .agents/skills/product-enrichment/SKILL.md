@@ -36,12 +36,15 @@ second identifier solely because the other field is empty.
 
 A Product with `commodity: true` is interchangeable goods bought from any seller
 with no single listing (loose produce, bulk meat or fish, herb bunches); the
-brand, Identifier and `amazon_asin` checks do not apply to it. Set it only when
+brand, Identifier, Amazon ASIN and item-image checks do not apply to it. Set it only when
 that holds for every purchase on the Product: an unbranded good with a real
 listing (a cable, a mop pad) is not a commodity. An unknown brand stays
 `brandId: null` so the gap remains visible. Select the system Generic / Unbranded
 Vendor only when the item is explicitly unbranded; that selection does not set
 commodity or waive identifier research.
+
+The same checks skip service Products and `misc:` collections. See
+[Product quality rules](../../../docs/entities.md#entity-rules).
 
 Read a candidate immediately before every write. `imageCount` is the complete
 attachment count used by upload preconditions; `itemImageCount` and

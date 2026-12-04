@@ -53,11 +53,8 @@ the whole file.
   its brand/manufacturer claim to a Vendor reference.** That price is often the multipack/case listing (5.7× on a foam
   brush, 2.6× on a spray can); it is not uniformly high, so verify per item
   rather than blanket-clearing. The name is often a retailer SEO title too.
-- Only a stocked Product raises the `product_image` gap, so an unstocked
-  imageless product is not a worklist item and cannot carry an exception. Most
-  stocked imageless products are hand-inventory `misc:` bin rows describing a
-  bin's contents — there is no correct image for those; a stock photo would be
-  fabrication.
+- The `product_image` gap requires live inventory and an applicable Product.
+  Follow the [Product quality rules](../../../../docs/entities.md#entity-rules).
 - Run parallel enrichment agents on disjoint vendor sets, each with its own
   browser tab id, and verify every agent's writes with SQL afterwards. Prompt
   them to skip when they cannot verify: a wrong image is worse than no image.

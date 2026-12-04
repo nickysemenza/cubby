@@ -49,7 +49,6 @@ describe("stored Product quality", () => {
       ctx.db,
       makeProductInput({
         name: "Synthetic quality component",
-        commodity: true,
       }),
       ctx.actor,
     );
@@ -153,6 +152,15 @@ describe("stored Product quality", () => {
     );
     expect(await gaps()).toContain("product_image");
     expect(await gaps()).toContain("product_display_image");
+    await updateProduct(ctx.db, item.entityId, { commodity: true }, ctx.actor);
+    expect(await gaps()).not.toContain("product_image");
+    await updateProduct(
+      ctx.db,
+      item.entityId,
+      { commodity: false, name: "Misc: synthetic bin contents" },
+      ctx.actor,
+    );
+    expect(await gaps()).not.toContain("product_image");
   });
 
   it("parks a researched missing fact and reopens it only on that record's evidence", async () => {
