@@ -7,13 +7,12 @@ import {
   runPurpose,
   runStatus,
   sweepRunInput,
-  VISIBLE_RUN_PURPOSES,
 } from "@cubby/schemas/run-fields";
 import {
   runWorkSamples,
   readRunWorkPhase,
 } from "@cubby/schemas/run-work-progress";
-import { and, desc, eq, inArray, isNull, notInArray, sql } from "drizzle-orm";
+import { and, desc, inArray, isNull, notInArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -30,7 +29,6 @@ import {
   databaseForTransaction,
   isTransaction,
   unwrapDb,
-  withTransactionDatabase,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { email as emailTable, run as runTable } from "~/server/db/schema";
@@ -540,17 +538,6 @@ const runOpenedPopulationSql = () =>
     OR ${runTable.status} <> ${"completed"}
   )`;
 
-/**
- * The Runs a fresh Runs list shows: the opened population under the list's
- * `initialFilter` (no ephemeral grouping Runs, no routine kinds or passes),
- * without its phase bound, which only hides Runs finished before the
- * Recently finished window. The AI summary admission covers exactly these.
- */
-export const runDefaultPopulationSql = () =>
-  sql`${runOpenedPopulationSql()} AND ${runTable.trigger} <> ${"ephemeral"}
-    AND ${inArray(runTable.purpose, [...VISIBLE_RUN_PURPOSES])}
-    AND ${eq(runTable.routine, false)}`;
-
 export const runScaffold = listScaffold("run", runTable, {
   readSchema: runRepositoryReadSchema,
   // An explicit purpose or identity filter keeps hidden history directly accessible.
@@ -634,11 +621,3 @@ export const runRepository = defineRepository("run", {
   schemas: runSchemaBindings,
   scaffold: runScaffold,
 });
-
-/** One transaction for a Run's work step; services compose repo writes inside it. */
-export async function withRunTransaction<T>(
-  db: Database,
-  operation: (transactionDb: Database) => Promise<T>,
-): Promise<T> {
-  return withTransactionDatabase(db, operation);
-}

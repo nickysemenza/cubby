@@ -294,12 +294,10 @@ flowchart LR
   class PG,R2 store
 ```
 
-Purchases arrive two ways ([ADR 0010](docs/adr/0010-mail-import-unattended-burn-down-interactive.md)):
-Gmail discovery admits order Email into Mail import Runs that Pi works through
-the same public MCP tools a member uses, and a member's Claude or Codex session
-burns down the Research queue with its own browser. Follow the
-[Burn-down guide](docs/guide/burn-down.md) for research notes, collection patches, purchase
-reconciliation and wardrobe details.
+The behavioral diagrams cover [evidence intake](docs/import-evidence-convergence.md#evidence-intake),
+[reconciler publication](docs/entities.md#reconciler-publication),
+[executor authority](docs/jobs.md#scopes-asks-and-passes) and
+[Work queue routing](docs/guide/work-queue.md#choose-the-executor).
 
 ```sh
 pnpm install

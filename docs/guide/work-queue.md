@@ -69,6 +69,16 @@ lists. Deletions follow [member-session authority](../adr/0031-member-sessions-a
 
 ## Choose the executor
 
+```mermaid
+flowchart TD
+  Records["Records, gaps and actions"] --> Choice["Actionable member choice"] --> NeedsYou["Needs you"] --> Answer["Answer"]
+  Records --> Research["Accessible research action"] --> Gaps["machinery_read.gaps"]
+  Records --> Wait["Evidence wait"] --> Gaps
+  Gaps -->|Research selected by member| Session["Member session"]
+  Gaps -->|Evidence changes| Producer["Owning producer revisits the wait"]
+  Work["Run, Pass, Ask or dirty scope"] --> Background["Background Work read-only view"]
+```
+
 Use [open work](../jobs.md#open-work) and [session authority](../adr/0031-member-sessions-answer-record-gaps.md#authority).
 Optional Product and Vendor catalog research lives on the owning records and
 in `machinery_read.gaps`. Member research sessions work the records the member

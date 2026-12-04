@@ -557,33 +557,6 @@ export async function readPurchaserGroup(
   return provePurchaserGroup(mail, members, seller?.vendor.id, htmlText);
 }
 
-/** A member's answer for this original and its seller proof bound a new account. */
-export async function provenAccountForEmail(
-  db: Database,
-  source: { emailId: EmailId; checksum: string },
-) {
-  const decision = await readPurchaserDecision(db, source);
-  if (!decision) return;
-  const [mail] = await getDb(db)
-    .select(retainedMailProjection)
-    .from(orderMail)
-    .innerJoin(email, retainedMailJoin)
-    .where(
-      and(
-        eq(email.id, source.emailId),
-        eq(email.checksum, source.checksum),
-        eq(orderMail.rawChecksum, source.checksum),
-        notDeleted(email),
-      ),
-    )
-    .limit(1);
-  if (!mail) return;
-  const { senderProofVendor } = await import("./import-vendor");
-  const seller = await senderProofVendor(db, mail.sender);
-  if (!seller || (mail.vendorId && mail.vendorId !== seller.vendor.id)) return;
-  return { partyId: decision.partyId, vendorId: seller.vendor.id };
-}
-
 function provePurchaserGroup(
   mail: RetainedMail,
   members: readonly {

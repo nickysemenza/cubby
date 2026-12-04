@@ -85,9 +85,6 @@ export const recordSubject = (entity: string, id: string) => `${entity}:${id}`;
 export const driftSubject = (scope: ScopeRef | { kind: string }) =>
   "key" in scope ? `drift:${scope.kind}:${scope.key}` : `drift:${scope.kind}`;
 
-/** A record that existed at cutover; immutable. */
-export const legacyKey = (id: string) => `legacy:${id}`;
-
 /** UUID v8 from the immutable ownership key, never the record's contents. */
 export function recordIdentity(
   scope: ScopeRef,

@@ -117,8 +117,8 @@ A member approves a prepared file import from its Run or calls `run.commit_prepa
 
 Runs are started by Mail discovery (scheduled, or `purchase_import.discover_mail` on the
 member's instruction), photo uploads and a member's own
-`purchase_import.prepare`; nothing else on MCP starts research
-([ADR 0010](../adr/0010-mail-import-unattended-burn-down-interactive.md)).
+`purchase_import.prepare`. The [Work queue](../guide/work-queue.md#choose-the-executor)
+routes research to member-selected records.
 `run_read.work_snapshot` reads one Run. An owned `mail_discovery` Run includes
 `mailDiscovery`: its frozen mailbox scope, persisted Workflow checkpoint,
 current mailbox coverage, recorded AI-call usage/retries and failure diagnostics.
