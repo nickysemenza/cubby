@@ -26,11 +26,11 @@ import {
   product,
   sourceOrderObservation,
 } from "~/server/db/schema";
+import { createProvenProduct } from "~/server/domains/product/repo/crud";
 import {
   externalIdKey,
   findProductsByExternalIds,
   type ExternalIdPair,
-  type ProductHit,
 } from "~/server/domains/product/repo/find-by-external-ids";
 import { lockProductIdentifierParents } from "~/server/domains/product/repo/identifier-locks";
 import {
@@ -38,11 +38,12 @@ import {
   resolveProductIdentifierSource,
 } from "~/server/domains/product/repo/product-identifier-source";
 import {
-  findExactProductNameMatchesByName,
-  findProductIdentityReviewCandidatesByName,
-  type findExactProductNameMatches,
-  type findProductIdentityReviewCandidates,
+  assertProductCreationProof,
+  loadProductCreationFacts,
+  type IdentityGuardFacts,
+  type PendingOwner,
 } from "~/server/domains/product/repo/resolve-names";
+import { findExactProductNameMatchesByName } from "~/server/domains/product/repo/resolve-names";
 import { planLineMatch } from "~/server/domains/purchase-import/policy/accepted-source";
 import { type ExistingExpenseSnapshot } from "~/server/domains/purchase-import/policy/import-lines";
 import { importLineWritePolicy } from "~/server/domains/purchase-import/policy/import-plan";
@@ -54,10 +55,8 @@ import {
   type LineIdentityDecision,
 } from "~/server/domains/purchase-import/repo/writer-decisions";
 import { createAppError } from "~/server/errors/app-error";
-import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { resolveForRead } from "~/server/kernel/api";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
@@ -114,13 +113,6 @@ export async function existingExpenses(
   }));
 }
 
-type IdentityGuardFacts = {
-  owners: Map<string, ProductHit[]>;
-  exact: Awaited<ReturnType<typeof findExactProductNameMatches>>;
-  review: Awaited<ReturnType<typeof findProductIdentityReviewCandidates>>;
-};
-type PendingOwner = { request: ExternalIdPair; shortcode: string };
-
 function identityConflict(
   line: ExtractedPurchaseLine,
   request: ExternalIdPair,
@@ -132,75 +124,26 @@ function identityConflict(
   );
 }
 
-/** Guard reads for several created lines: one statement per read kind. */
-async function loadIdentityGuardFacts(
+const lineProof = (line: ExtractedPurchaseLine, source: string) => ({
+  line,
+  name: line.title,
+  identifiers: lineIdentifierRequests(source, line),
+});
+
+/** Load a batch once while keeping the proof keyed by its extracted line. */
+async function loadOrderProductProof(
   tx: DrizzleTransaction,
   entries: readonly { line: ExtractedPurchaseLine; source: string }[],
-): Promise<Map<ExtractedPurchaseLine, IdentityGuardFacts>> {
-  if (!entries.length) return new Map();
-  const owners = await findProductsByExternalIds(
-    tx,
-    entries.flatMap(({ line, source }) => lineIdentifierRequests(source, line)),
-  );
-  const titles = entries.map(({ line }) => line.title);
-  const exact = await findExactProductNameMatchesByName(tx, titles);
-  const review = await findProductIdentityReviewCandidatesByName(tx, titles);
-  return new Map(
-    entries.map(({ line }) => [
-      line,
-      {
-        owners,
-        exact: exact.get(line.title) ?? [],
-        review: review.get(line.title) ?? [],
-      },
-    ]),
-  );
-}
-
-/**
- * A created Product must not fork an Exact identity match (terminology). An
- * identifier another Product owns always refuses; exact names and strong live
- * brand/item candidates require a sourced Distinct-from decision. A distinct Product still
- * cannot take the identical name, which the (name, brandName) index holds.
- * `pending` holds identifiers this commit learned but has not written yet.
- */
-function assertNoUnreviewedIdentity(
-  line: ExtractedPurchaseLine,
-  source: string,
-  facts: IdentityGuardFacts,
-  distinctFrom: readonly ExplicitDistinctFrom[],
-  pending: readonly PendingOwner[] = [],
 ) {
-  for (const request of lineIdentifierRequests(source, line)) {
-    const owner =
-      facts.owners.get(externalIdKey(request))?.[0] ??
-      pending.find(
-        (held) =>
-          held.request.source === request.source &&
-          held.request.externalId === request.externalId &&
-          (request.kind === undefined || request.kind === held.request.kind),
-      );
-    if (owner)
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        `Line "${line.title}" carries ${request.kind} ${request.externalId}, which ${owner.shortcode} already owns; resolve the line to ${owner.shortcode} or merge instead of creating another Product.`,
-      );
-  }
-  const cleared = new Set(distinctFrom.map(({ productId }) => productId));
-  for (const match of new Map(
-    [...facts.exact, ...facts.review].map((row) => [row.id, row]),
-  ).values()) {
-    if (!cleared.has(match.id))
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        `Line "${line.title}" matches or resembles ${match.shortcode} ("${match.name}"); resolve the line to ${match.shortcode}, or mark it distinctFrom ${match.shortcode} with a Source showing the difference.`,
-      );
-    if (match.name === line.title && match.brandName === null)
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        `A distinct Product cannot take the identical name of ${match.shortcode} ("${match.name}"); give ${match.shortcode} its brandName or a distinguishing name first.`,
-      );
-  }
+  return new Map(
+    Array.from(
+      await loadProductCreationFacts(
+        tx,
+        entries.map(({ line, source }) => lineProof(line, source)),
+      ),
+      ([entry, facts]) => [entry.line, facts],
+    ),
+  );
 }
 
 const lineIdentifierSource = (
@@ -223,8 +166,12 @@ export async function assertNewLineProductIdentity(
   const source = lineIdentifiers(line).length
     ? await lineIdentifierSource(tx, line, vendorId)
     : "";
-  const facts = await loadIdentityGuardFacts(tx, [{ line, source }]);
-  assertNoUnreviewedIdentity(line, source, facts.get(line)!, distinctFrom);
+  const facts = await loadOrderProductProof(tx, [{ line, source }]);
+  assertProductCreationProof(
+    lineProof(line, source),
+    facts.get(line)!,
+    distinctFrom,
+  );
 }
 
 type LearnedIdentifier = {
@@ -293,11 +240,8 @@ async function readLearnedIdentifiers(
  * earlier line resolved reuses that Product; a second `new` line with the same
  * title reuses the Product this commit just created. Prepared existing
  * choices check live identity evidence and refuse conflicting owners.
- * Learned identifiers are written by `flush` after the last `resolve`.
- *
- * Lock order matches a per-line resolve: the issuer registers at the first
- * line that needs it, and a reviewed Product is locked at its first line that
- * learns an identifier. Products this commit creates take no lock.
+ * New Products commit with their identifiers. `flush` writes the identifiers
+ * learned for reviewed existing Products, locked at the first line that needs one.
  */
 export function lineProductResolver(
   tx: DrizzleTransaction,
@@ -319,8 +263,6 @@ export function lineProductResolver(
   );
   const sources = new Map<ExtractedPurchaseLine, string>();
   const guards = new Map<ExtractedPurchaseLine, IdentityGuardFacts>();
-  const storedOwners = new Map<string, string>();
-  const ownersRead = new Set<string>();
   let liveReviewed = new Map<string, string>();
   let started = false;
   let registered = false;
@@ -328,6 +270,7 @@ export function lineProductResolver(
   const shortcodes = new Map<string, string>();
   const locked = new Set<string>();
   const pendingOwners = new Map<string, ProductId>();
+  const createdClaims: PendingOwner[] = [];
   const pendingPrimaries = new Set<string>();
   const pending: (LearnedIdentifier & {
     productId: ProductId;
@@ -345,14 +288,6 @@ export function lineProductResolver(
       externalId,
     }));
   };
-  const readStoredOwners = async (identifiers: LearnedIdentifier[]) => {
-    const unread = identifiers.filter((id) => !ownersRead.has(learnedKey(id)));
-    if (!unread.length) return;
-    const { owners } = await readLearnedIdentifiers(tx, unread);
-    for (const identifier of unread) ownersRead.add(learnedKey(identifier));
-    for (const [key, owner] of owners) storedOwners.set(key, owner);
-  };
-
   // Reads that need no issuer, after the caller's locks.
   const start = async () => {
     started = true;
@@ -381,7 +316,7 @@ export function lineProductResolver(
         ).map((row) => [row.id, row.shortcode]),
       );
     const plain = creating.filter((line) => !lineIdentifiers(line).length);
-    for (const [line, facts] of await loadIdentityGuardFacts(
+    for (const [line, facts] of await loadOrderProductProof(
       tx,
       plain.map((line) => ({ line, source: "" })),
     ))
@@ -420,13 +355,8 @@ export function lineProductResolver(
         ? []
         : [{ line: created, source: known }];
     });
-    for (const [created, facts] of await loadIdentityGuardFacts(tx, identified))
+    for (const [created, facts] of await loadOrderProductProof(tx, identified))
       guards.set(created, facts);
-    await readStoredOwners(
-      identified.flatMap(({ line: created, source: known }) =>
-        learnedIdentifiers(created, known),
-      ),
-    );
     return source;
   };
 
@@ -460,40 +390,33 @@ export function lineProductResolver(
     productId: ProductId,
     line: ExtractedPurchaseLine,
     source: string,
-    reviewed: boolean,
     automatic: boolean,
     reviewedExisting?: LineIdentityDecision["reviewedExisting"],
   ) => {
     const identifiers = learnedIdentifiers(line, source);
     if (!identifiers.length) return;
-    let owners: ReadonlyMap<string, string> = storedOwners;
-    let primaries: ReadonlySet<string> = new Set();
-    if (reviewed) {
-      if (!locked.has(productId)) {
-        await lockProductIdentifierParents(tx, [
-          { entityId: productId, entityKind: "product" },
-        ]);
-        locked.add(productId);
-      }
-      ({ owners, primaries } = await readLearnedIdentifiers(
-        tx,
-        identifiers,
-        productId,
-      ));
-    } else await readStoredOwners(identifiers);
-    if (reviewed) {
-      const identified = await checkExactOwners(productId, line, source);
-      if (
-        reviewedExisting &&
-        !reviewedExisting.retainedMatch &&
-        !identified &&
-        identifiers.some((identifier) => !owners.has(learnedKey(identifier))) &&
-        !(await findExactProductNameMatchesByName(tx, [line.title]))
-          .get(line.title)
-          ?.some((match) => match.id === productId)
-      )
-        return;
+    if (!locked.has(productId)) {
+      await lockProductIdentifierParents(tx, [
+        { entityId: productId, entityKind: "product" },
+      ]);
+      locked.add(productId);
     }
+    const { owners, primaries } = await readLearnedIdentifiers(
+      tx,
+      identifiers,
+      productId,
+    );
+    const identified = await checkExactOwners(productId, line, source);
+    if (
+      reviewedExisting &&
+      !reviewedExisting.retainedMatch &&
+      !identified &&
+      identifiers.some((identifier) => !owners.has(learnedKey(identifier))) &&
+      !(await findExactProductNameMatchesByName(tx, [line.title]))
+        .get(line.title)
+        ?.some((match) => match.id === productId)
+    )
+      return;
     for (const identifier of identifiers) {
       const key = learnedKey(identifier);
       const owner = pendingOwners.get(key) ?? owners.get(key);
@@ -520,11 +443,13 @@ export function lineProductResolver(
     }
   };
 
-  const pendingGuardOwners = (): PendingOwner[] =>
-    pending.map(({ source, kind, externalId, productId }) => ({
+  const pendingGuardOwners = (): PendingOwner[] => [
+    ...createdClaims,
+    ...pending.map(({ source, kind, externalId, productId }) => ({
       request: { source, kind, externalId },
       shortcode: shortcodes.get(productId) ?? productId,
-    }));
+    })),
+  ];
 
   return {
     async resolve(
@@ -573,7 +498,6 @@ export function lineProductResolver(
           reviewedId,
           line,
           source,
-          true,
           decision.automatic ?? false,
           decision.reviewedExisting,
         );
@@ -590,37 +514,47 @@ export function lineProductResolver(
       }
       let facts = guards.get(line);
       if (!facts) {
-        facts = (await loadIdentityGuardFacts(tx, [{ line, source }])).get(
+        facts = (await loadOrderProductProof(tx, [{ line, source }])).get(
           line,
         )!;
         guards.set(line, facts);
       }
-      assertNoUnreviewedIdentity(
-        line,
-        source,
-        facts,
-        decision.distinctFrom ?? [],
-        pendingGuardOwners(),
+      const seenSlots = new Set<string>();
+      const externalIds = learnedIdentifiers(line, source).map((identifier) => {
+        const slot = `${identifier.source}/${identifier.kind}`;
+        const isPrimary = !seenSlots.has(slot);
+        seenSlots.add(slot);
+        return { ...identifier, isPrimary, url: line.productUrl };
+      });
+      const created = await createProvenProduct(
+        tx,
+        {
+          name: line.title,
+          brandId: null,
+          externalIds,
+          notes:
+            decision.distinctFrom
+              ?.map(({ url, quote }) => [quote, url].filter(Boolean).join("\n"))
+              .join("\n\n") || null,
+        },
+        {
+          kind: "order",
+          entry: lineProof(line, source),
+          facts,
+          pending: pendingGuardOwners(),
+          distinctFrom: decision.distinctFrom ?? [],
+        },
+        options.actor,
       );
-      const created = await insertWithShortcode(tx, "product", {
-        name: line.title,
-        brandId: null,
-        notes:
-          decision.distinctFrom
-            ?.map(({ url, quote }) => [quote, url].filter(Boolean).join("\n"))
-            .join("\n\n") || null,
-      });
-      await logAuditEntry(tx, options.actor, {
-        entityKind: "product",
-        entityId: created.id,
-        action: "create",
-        ...(created.notes
-          ? { changes: { notes: { from: null, to: created.notes } } }
-          : {}),
-      });
       onCreated?.(created.id);
       shortcodes.set(created.id, created.shortcode);
-      await learn(created.id, line, source, false, decision.automatic ?? false);
+      for (const identifier of externalIds) {
+        pendingOwners.set(learnedKey(identifier), created.id);
+        createdClaims.push({
+          request: identifier,
+          shortcode: created.shortcode,
+        });
+      }
       if (externalIdentity) byIdentity.set(externalIdentity, created.id);
       byIdentity.set(titleKey, created.id);
       return created.id;

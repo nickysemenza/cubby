@@ -97,9 +97,11 @@ photos, switch a photo between item and label, pick a different existing
 Product, or fix the name. Approve groups one at a time or as a batch, or
 discard them. The Run completes when every photo is approved or discarded.
 
-Approving a group receives Inventory at its Location owned by the Run's owner,
-unless the group names another person. A group approved without inventory adds
-the Product and photos only.
+Choose **Receive** to record stock at the selected Location for the Run's owner
+or another selected person. If that shelf already counts the Product, mark it
+counted or explicitly add copies to its existing entry. An already-stocked
+one-of-a-kind Product can stay counted or be moved with an inventory action.
+Evidence-only approval adds Product and photo evidence without changing stock.
 
 The first choice in each group is its outcome: **Create this Product** or
 **Attach to this Product**. Existing-Product comparisons are secondary and load
@@ -124,7 +126,9 @@ owned by `assertPhotoGroupReviewIntent` / `commitPhotoGroup` in
 Replaying a committed approval returns its receipt without creating another
 Product or Inventory entry.
 
-**Create Product** saves the displayed draft and attaches its photos.
+**Create Product** saves the displayed draft and attaches its photos. Approval
+saves verified label barcodes with either Product choice. A barcode owned by
+another Product requires a new identity choice before approval.
 **Attach photos** appends photos while preserving Product fields, gallery order,
 and cover. Select **Optional Product changes** to update specific name,
 category, Brand reference, model, notes, or tags in the same transaction; the

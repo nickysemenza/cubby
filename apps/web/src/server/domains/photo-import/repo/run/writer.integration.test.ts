@@ -1,3 +1,4 @@
+import { actorInRun } from "@cubby/schemas/context";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { generateShortcode } from "@cubby/shared";
 import { and, eq } from "drizzle-orm";
@@ -9,6 +10,7 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { getDb } from "~/server/db/helpers/core";
 import {
   entityAttachment,
+  entityExternalId,
   run as runTable,
   runOperation,
   photoRunImage,
@@ -174,7 +176,12 @@ describe("commitPhotoGroup", () => {
         ],
         product: {
           kind: "create",
-          create: { name: "Blue Denim Jacket" },
+          create: {
+            name: "Synthetic blue denim jacket",
+            externalIds: [
+              { source: "gtin", kind: "gtin_14", externalId: "012345678905" },
+            ],
+          },
         },
         inventory: {
           locationId: closet.id,
@@ -192,6 +199,20 @@ describe("commitPhotoGroup", () => {
     ]);
     expect(result.productId).toBeDefined();
     expect(result.inventoryId).toBeDefined();
+
+    const [created] = await getDb(ctx.db)
+      .select({ id: product.id })
+      .from(product)
+      .where(eq(product.shortcode, result.productId!));
+    expect(
+      await getDb(ctx.db)
+        .select({
+          externalId: entityExternalId.externalId,
+          isPrimary: entityExternalId.isPrimary,
+        })
+        .from(entityExternalId)
+        .where(eq(entityExternalId.entityId, created!.id)),
+    ).toEqual([{ externalId: "00012345678905", isPrimary: true }]);
 
     const attachments = await getDb(ctx.db)
       .select({
@@ -429,7 +450,7 @@ describe("commitPhotoGroup", () => {
       // payload, but the writer transaction can commit and only the ledger's
       // completion write fail — fresh work under that key duplicated it.
       ledger: "failed",
-      error: /already committed to run .* with a different image roster/,
+      error: /replayed with different input/,
     },
   ] as const)(
     "refuses a changed payload under a groupKey that already committed (ledger $ledger)",
@@ -439,22 +460,21 @@ describe("commitPhotoGroup", () => {
       const images = await seedImages(2);
       await seedTargets(run.id, images);
 
-      await commitPhotoGroup(
-        ctx.db,
-        buildCrudServices,
-        {
-          runId: run.shortcode,
-          groupKey: "group-drift",
-          review: {
-            observedName: "Synthetic reviewed item",
-            unresolvedReason: null,
-            stockIntent: "evidence" as const,
-          },
-          images: [{ id: images[0]!.shortcode, purpose: "item" }],
-          product: { kind: "create", create: { name: "Drift Cardigan" } },
+      const original = {
+        runId: run.shortcode,
+        groupKey: "group-drift",
+        review: {
+          observedName: "Synthetic reviewed item",
+          unresolvedReason: null,
+          stockIntent: "evidence" as const,
         },
-        ctx.actor,
-      );
+        images: [{ id: images[0]!.shortcode, purpose: "item" as const }],
+        product: {
+          kind: "create" as const,
+          create: { name: "Synthetic drift cardigan" },
+        },
+      };
+      await commitPhotoGroup(ctx.db, buildCrudServices, original, ctx.actor);
       if (ledger === "failed")
         await getDb(ctx.db)
           .update(runOperation)
@@ -484,6 +504,33 @@ describe("commitPhotoGroup", () => {
           ctx.actor,
         ),
       ).rejects.toThrow(error);
+      await expect(
+        commitPhotoGroup(
+          ctx.db,
+          buildCrudServices,
+          {
+            ...original,
+            product: {
+              kind: "create",
+              create: {
+                ...original.product.create,
+                externalIds: [
+                  {
+                    source: "gtin",
+                    kind: "gtin_14",
+                    externalId: "00012345678905",
+                  },
+                ],
+              },
+            },
+          },
+          ctx.actor,
+        ),
+      ).rejects.toThrow(/different input/);
+      expect(
+        (await commitPhotoGroup(ctx.db, buildCrudServices, original, ctx.actor))
+          .productId,
+      ).toBeTruthy();
       const pending = (await readTargetStates(run.id)).filter(
         (target) => target.state === "pending",
       );
@@ -491,15 +538,18 @@ describe("commitPhotoGroup", () => {
     },
   );
 
-  it("reports a name collision as data, with zero writes and no operation row", async () => {
+  it("rolls back name and barcode collisions and accepts a corrected Product target", async () => {
     const party = await seedMember();
     const run = await seedRun(party);
     const images = await seedImages(1);
     await seedTargets(run.id, images);
     const existing = await createProductIdentityFixture(
       ctx.db,
-      makeProductInput({ name: "Green Rain Boots" }),
-      ctx.actor,
+      makeProductInput({
+        name: "Synthetic green boots",
+        barcode: "00012345678905",
+      }),
+      actorInRun(ctx.actor, run.id),
     );
 
     const result = await commitPhotoGroup(
@@ -514,7 +564,7 @@ describe("commitPhotoGroup", () => {
           stockIntent: "evidence" as const,
         },
         images: [{ id: images[0]!.shortcode, purpose: "item" }],
-        product: { kind: "create", create: { name: "green rain boots" } },
+        product: { kind: "create", create: { name: "synthetic green boots" } },
       },
       ctx.actor,
     );
@@ -525,11 +575,62 @@ describe("commitPhotoGroup", () => {
     const targets = await readTargetStates(run.id);
     expect(targets.every((target) => target.state === "pending")).toBe(true);
 
-    const operations = await getDb(ctx.db)
-      .select({ id: runOperation.id })
-      .from(runOperation)
-      .where(eq(runOperation.runId, run.id));
-    expect(operations).toHaveLength(0);
+    const correction = {
+      runId: run.shortcode,
+      groupKey: "group-collision",
+      review: {
+        observedName: "Synthetic reviewed item",
+        unresolvedReason: null,
+        stockIntent: "evidence" as const,
+      },
+      images: [{ id: images[0]!.shortcode, purpose: "label" as const }],
+    };
+    const identifier = {
+      source: "gtin" as const,
+      kind: "gtin_14" as const,
+      externalId: "00012345678905",
+    };
+    const wrongTarget = await commitPhotoGroup(
+      ctx.db,
+      buildCrudServices,
+      {
+        ...correction,
+        product: {
+          kind: "create",
+          create: {
+            name: "Synthetic rubber footwear",
+            externalIds: [identifier],
+          },
+        },
+      },
+      ctx.actor,
+    );
+    expect(wrongTarget.conflict?.existingProductIds).toEqual([existing.id]);
+    expect(
+      await getDb(ctx.db)
+        .select({ id: product.id })
+        .from(product)
+        .where(eq(product.name, "Synthetic rubber footwear")),
+    ).toHaveLength(0);
+
+    const applied = await commitPhotoGroup(
+      ctx.db,
+      buildCrudServices,
+      {
+        ...correction,
+        product: { kind: "existing", existingId: existing.id },
+        review: {
+          ...correction.review,
+          productChanges: { externalIds: [identifier] },
+        },
+      },
+      ctx.actor,
+    );
+    expect(applied).toMatchObject({
+      outcome: "committed",
+      productId: existing.id,
+      fieldSuggestions: [],
+    });
   });
 
   it("commits a skip-only group and records the reason without attaching anything", async () => {
@@ -714,6 +815,17 @@ describe("commitPhotoGroup", () => {
         existingEntryId: entry!.shortcode,
       },
     };
+    await expect(
+      commitPhotoGroup(
+        ctx.db,
+        buildCrudServices,
+        {
+          ...input,
+          inventory: { locationId: location.id, quantity: 1, mode: "create" },
+        },
+        ctx.actor,
+      ),
+    ).rejects.toThrow(/already stocked/);
     const first = await commitPhotoGroup(
       ctx.db,
       buildCrudServices,

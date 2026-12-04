@@ -100,6 +100,7 @@ import {
   purchaseEventTargets,
   recordPurchaseValue as record,
 } from "~/server/domains/financial-transaction/repo/purchase-record";
+import { resolvePurchaseOwner } from "~/server/domains/purchase-import/policy/order-identity";
 import { paymentBankEventKey } from "~/server/domains/purchase-import/policy/payment-keys";
 import {
   orderEvidence,
@@ -120,6 +121,10 @@ import {
   bookingVendorCreations,
   bookingVendorSelection,
 } from "~/server/domains/vendor/policy/booking-vendor";
+import {
+  distinctVendorPairs,
+  vendorNameResolution,
+} from "~/server/domains/vendor/policy/vendor-identity";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { evaluateLiveQuality } from "~/server/generic/data-quality/repo/stored";
 import type { Reads } from "~/server/kernel/api";
@@ -190,6 +195,7 @@ import {
 const PURCHASE_CANDIDATE_DAYS = 14;
 
 type ChargeRoutingInput = Input & {
+  vendorDistinctions: ReadonlySet<string>;
   sellerCandidates: readonly string[] | null;
   sellerConfirmedUnknown: boolean;
   cashPurchaser: string | null;
@@ -333,7 +339,14 @@ const tableReads = [
     "deletedAt",
     "mergedIntoId",
   ]),
-  source.table(decision, ["subject", "channel", "kind", "value", "at"]),
+  source.table(decision, [
+    "subject",
+    "other",
+    "channel",
+    "kind",
+    "value",
+    "at",
+  ]),
 ];
 /**
  * Keep a record this scope does not re-derive. A member's decisions on its
@@ -2159,6 +2172,22 @@ export function createPurchaseEvent({
                     referenceIdsOf(key, "product"),
                     orderBindings,
                   )),
+                  vendorDistinctions: await (async () => {
+                    const subjects = input.vendors
+                      .filter((row) => !row.deletedAt && !row.systemKey)
+                      .map((row) => recordSubject("vendor", row.id));
+                    if (booked(key) || subjects.length < 2)
+                      return new Set<string>();
+                    return distinctVendorPairs(
+                      await scoped.select(
+                        decision,
+                        subjects.map(decisionKey),
+                        sql`${decision.channel} = ${"identity"}
+                        AND ${decision.subject} = ANY(${textArrayParam(subjects)})
+                        AND ${decision.other} = ANY(${textArrayParam(subjects)})`,
+                      ),
+                    );
+                  })(),
                   reviewPurchaseIds,
                   ...standingOf(key),
                   sourcesByTransaction,
@@ -2538,18 +2567,18 @@ export function createPurchaseEvent({
         ...transaction,
         amount: minorToMoney(transaction.amount),
       };
+      const ordinaryVendors = input.vendors.filter(
+        (row) => !row.deletedAt && !row.systemKey,
+      );
       const resolve = (name: string) => {
-        const key = statementMerchantKey(name);
-        const candidates = input.vendors.filter(
-          (row) =>
-            !row.deletedAt &&
-            [row.name, ...row.aliases].some(
-              (alias) => statementMerchantKey(alias) === key,
-            ),
+        const result = vendorNameResolution(
+          ordinaryVendors,
+          name,
+          input.vendorDistinctions,
         );
         return {
-          row: candidates.length === 1 ? candidates[0] : null,
-          candidates: candidates.length > 1 ? candidates : [],
+          row: result.kind === "match" ? result.row : null,
+          candidates: result.kind === "ambiguous" ? result.candidates : [],
         };
       };
       const sellerKey = statementSellerKey(
@@ -2979,13 +3008,23 @@ export function createPurchaseEvent({
         typeof value("purchaseId") === "string"
           ? c.reference("purchase", String(value("purchaseId")))
           : null;
+      const resolveBankTarget = (id: string) =>
+        resolvePurchaseOwner(
+          {
+            vendorId: vendorRow.id,
+            orderId: null,
+            date,
+            explicit: id,
+            explicitAuthority: "member",
+          },
+          { purchases: input.purchases },
+        );
       // A chosen Purchase that is gone is the member's to replace; booking a
       // new one would override their choice.
       if (
         typeof value("purchaseId") === "string" &&
-        !input.purchases.some(
-          (row) => row.id === explicitPurchase && !row.deletedAt,
-        )
+        (!explicitPurchase ||
+          resolveBankTarget(explicitPurchase).kind !== "existing")
       ) {
         c.gap.hold(
           "the Purchase chosen for this charge was removed; choose another Purchase or book it on its own",
@@ -3234,12 +3273,12 @@ export function createPurchaseEvent({
         retained(c);
         return c.done();
       }
-      const existingTarget = input.purchases.find(
-        (row) =>
-          row.id === targetPurchase &&
-          row.id !== existingPurchaseId &&
-          !row.deletedAt,
-      );
+      const targetOwner =
+        targetPurchase && targetPurchase !== existingPurchaseId
+          ? resolveBankTarget(targetPurchase)
+          : null;
+      const existingTarget =
+        targetOwner?.kind === "existing" ? targetOwner.purchase : undefined;
       const resolved = input.vendors.find((row) => row.id === vendorRow.id);
       const waiting =
         transaction.itemizationExpectation ??

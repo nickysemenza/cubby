@@ -876,6 +876,49 @@ it("shows exact-identifier evidence without hiding a conflicting size", async ()
 // Dirty input must survive a background saved snapshot; approval's blur barrier
 // must submit that input before reading the revision used for approval.
 // A successful sibling save must not acknowledge a rejected field draft.
+it("offers counted stock for an already-stocked singleton", async () => {
+  const productId = productShortcode.parse("PRD-4K7M");
+  const proposal: PhotoGroupProposal = {
+    ...proposedSweater,
+    product: {
+      kind: "existing",
+      existing: { id: productId, name: "Synthetic sweater", coverUrl: null },
+    },
+    review: {
+      observedName: "Synthetic sweater",
+      stockIntent: "receive",
+      unresolvedReason: null,
+    },
+  };
+  presentProposal(proposal);
+  restoreDispatch = overrideOperationDispatch(async (operation) => {
+    if (operation === "photoImport.productEvidence")
+      return {
+        ok: true,
+        data: mock(photoProductEvidence, {
+          overrides: { id: productId, stockReceiptAllowed: false },
+        }),
+      };
+    if (operation === "photoImport.candidatesBatch")
+      return { ok: true, data: { groups: [] } };
+    throw new Error(`Unexpected operation ${operation}`);
+  });
+  render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
+
+  expect(
+    await screen.findByRole("button", {
+      name: "Already counted · attach photos",
+    }),
+  ).toBeVisible();
+  expect(screen.queryByText("Receive into")).toBeNull();
+  await userEvent.click(
+    screen.getByRole("combobox", { name: "stock decision" }),
+  );
+  expect(
+    screen.getByRole("option", { name: /Yes, add to inventory/ }),
+  ).toHaveAttribute("aria-disabled", "true");
+});
+
 it("keeps a dirty field through refresh and saves it before approval", async () => {
   const proposal: PhotoGroupProposal = {
     ...proposedSweater,

@@ -12,7 +12,7 @@
 import { type RunId, runEntityId } from "@cubby/schemas/identifiers";
 import type { purchaseImportDebugEvent } from "@cubby/schemas/purchase-import-debug";
 import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { DrizzleClient, DrizzleTransaction } from "~/server/db";
@@ -32,6 +32,15 @@ const matchesKey = (key: OperationKey) =>
     eq(runOperation.runId, key.runId),
     eq(runOperation.operationId, key.operationId),
   );
+
+const matchesLease = (key: OperationKey, fingerprint?: string) =>
+  fingerprint === undefined
+    ? matchesKey(key)
+    : and(
+        matchesKey(key),
+        eq(runOperation.state, "started"),
+        eq(runOperation.inputFingerprint, fingerprint),
+      );
 
 // Fence status/retirement writes without blocking child Run foreign-key checks.
 async function lockOperationRun(client: Client, key: OperationKey) {
@@ -165,7 +174,7 @@ export async function reclaimOperation(
   client: Client,
   key: OperationKey,
   input: {
-    read: { state: string; inputFingerprint: string };
+    read: { state: string; inputFingerprint: string; updatedAt: Date };
     inputFingerprint: string;
   },
 ) {
@@ -182,6 +191,7 @@ export async function reclaimOperation(
         matchesKey(key),
         eq(runOperation.state, input.read.state),
         eq(runOperation.inputFingerprint, input.read.inputFingerprint),
+        sql`date_trunc('milliseconds', ${runOperation.updatedAt}) = ${input.read.updatedAt.toISOString()}::timestamptz`,
       ),
     )
     .returning({ id: runOperation.id });
@@ -193,6 +203,7 @@ export async function completeOperation(
   client: Client,
   key: OperationKey,
   result: OperationResult,
+  fingerprint?: string,
 ) {
   await client.transaction(async (tx) => {
     if (await lockOperationRun(tx, key))
@@ -206,7 +217,7 @@ export async function completeOperation(
         completedAt: new Date(),
         updatedAt: new Date(),
       })
-      .where(matchesKey(key));
+      .where(matchesLease(key, fingerprint));
   });
 }
 
@@ -235,6 +246,7 @@ export async function failOperation(
   key: OperationKey,
   error: string,
   result?: OperationResult,
+  fingerprint?: string,
 ) {
   await client.transaction(async (tx) => {
     if (await lockOperationRun(tx, key)) return;
@@ -246,7 +258,7 @@ export async function failOperation(
         result,
         updatedAt: new Date(),
       })
-      .where(matchesKey(key));
+      .where(matchesLease(key, fingerprint));
   });
 }
 

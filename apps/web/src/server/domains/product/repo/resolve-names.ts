@@ -25,6 +25,8 @@ import { product } from "~/server/db/schema";
 import {
   externalIdKey,
   findProductsByExternalIds,
+  type ExternalIdPair,
+  type ProductHit,
 } from "~/server/domains/product/repo/find-by-external-ids";
 import { resolveNames } from "~/server/entity-kernel/resolve";
 import { createAppError } from "~/server/errors/app-error";
@@ -219,16 +221,7 @@ export const findProductNameCandidatesByName = (
   names: readonly string[],
 ) => readProductNameMatches(db, names, true);
 
-/**
- * Live Products whose name or an alias equals `name` apart from letter case and
- * surrounding spaces (terminology "Exact identity match"), oldest first.
- */
-export const findExactProductNameMatches = async (
-  db: Database | DrizzleTransaction,
-  name: string,
-) => (await findExactProductNameMatchesByName(db, [name])).get(name) ?? [];
-
-/** `findExactProductNameMatches` for several names, keyed by each name as given. */
+/** Live exact name or alias matches, keyed by each supplied name. */
 export const findExactProductNameMatchesByName = async (
   db: Database | DrizzleTransaction,
   names: readonly string[],
@@ -239,19 +232,7 @@ export const findExactProductNameMatchesByName = async (
     ),
   );
 
-/** Live lexical review fence: independent of embeddings and background indexing.
- * Brand plus two substantive item words ranks a possible duplicate, never proves a variant. */
-export async function findProductIdentityReviewCandidates(
-  db: Database | DrizzleTransaction,
-  name: string,
-) {
-  return (
-    (await findProductIdentityReviewCandidatesByName(db, [name])).get(name) ??
-    []
-  );
-}
-
-/** `findProductIdentityReviewCandidates` for several names in one statement. */
+/** Live lexical review fence. Brand and item words can suggest a duplicate for review. */
 export async function findProductIdentityReviewCandidatesByName(
   db: Database | DrizzleTransaction,
   names: readonly string[],
@@ -320,3 +301,122 @@ export async function findProductIdentityReviewCandidatesByName(
 
 export const PRODUCT_IDENTITY_REVIEW_REASON =
   "Review similar brand/item identity before creating; compare photos, model, size and color.";
+
+export class PhotoProductIdentityConflict extends Error {
+  constructor(readonly existingProductIds: string[]) {
+    super(`Photo Product identity matches ${existingProductIds.join(", ")}.`);
+  }
+}
+
+export async function assertPhotoIdentifierOwnership(
+  tx: DrizzleTransaction,
+  identifiers: readonly ExternalIdPair[],
+  selectedId: string,
+) {
+  const owners = await findProductsByExternalIds(tx, identifiers);
+  const conflicts = [
+    ...new Set(
+      [...owners.values()].flatMap((rows) =>
+        rows.filter((row) => row.id !== selectedId).map((row) => row.shortcode),
+      ),
+    ),
+  ];
+  if (conflicts.length) throw new PhotoProductIdentityConflict(conflicts);
+}
+
+export type IdentityGuardFacts = {
+  owners: Awaited<ReturnType<typeof findProductsByExternalIds>>;
+  exact: ProductHit[];
+  review: ProductHit[];
+};
+export type PendingOwner = { request: ExternalIdPair; shortcode: string };
+
+/** Guard reads for several created lines: one statement per read kind. */
+export async function loadProductCreationFacts<
+  T extends { name: string; identifiers: readonly ExternalIdPair[] },
+>(
+  tx: DrizzleTransaction,
+  entries: readonly T[],
+): Promise<Map<T, IdentityGuardFacts>> {
+  if (!entries.length) return new Map();
+  const owners = await findProductsByExternalIds(
+    tx,
+    entries.flatMap((entry) => entry.identifiers),
+  );
+  const titles = entries.map((entry) => entry.name);
+  const exact = await findExactProductNameMatchesByName(tx, titles);
+  const review = await findProductIdentityReviewCandidatesByName(tx, titles);
+  return new Map(
+    entries.map((entry) => [
+      entry,
+      {
+        owners,
+        exact: exact.get(entry.name) ?? [],
+        review: review.get(entry.name) ?? [],
+      },
+    ]),
+  );
+}
+
+/**
+ * A created Product must not fork an Exact identity match (terminology). An
+ * identifier another Product owns always refuses; exact names and strong live
+ * brand/item candidates require a sourced Distinct-from decision. A distinct Product still
+ * cannot take the identical name, which the (name, brandName) index holds.
+ * `pending` holds identifiers this commit learned but has not written yet.
+ */
+export function assertProductCreationProof(
+  entry: { name: string; identifiers: readonly ExternalIdPair[] },
+  facts: IdentityGuardFacts,
+  distinctFrom: readonly { productId: string }[],
+  pending: readonly PendingOwner[] = [],
+  kind: "order" | "photo" | "vision" = "order",
+) {
+  for (const request of entry.identifiers) {
+    const owner =
+      facts.owners.get(externalIdKey(request))?.[0] ??
+      pending.find(
+        (held) =>
+          held.request.source === request.source &&
+          held.request.externalId === request.externalId &&
+          (request.kind === undefined || request.kind === held.request.kind),
+      );
+    if (owner) {
+      if (kind === "photo")
+        throw new PhotoProductIdentityConflict([owner.shortcode]);
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `Line "${entry.name}" carries ${request.kind} ${request.externalId}, which ${owner.shortcode} already owns; resolve the line to ${owner.shortcode} or merge instead of creating another Product.`,
+      );
+    }
+  }
+  const cleared = new Set(distinctFrom.map(({ productId }) => productId));
+  for (const match of new Map(
+    [...facts.exact, ...facts.review].map((row) => [row.id, row]),
+  ).values()) {
+    if (!cleared.has(match.id)) {
+      if (kind === "photo")
+        throw new PhotoProductIdentityConflict([
+          ...new Set(
+            [...facts.exact, ...facts.review]
+              .filter((row) => !cleared.has(row.id))
+              .map((row) => row.shortcode),
+          ),
+        ]);
+      if (kind === "vision")
+        throw createAppError(
+          "DUPLICATE_RECORD",
+          `“${entry.name}” matches an existing Product ${match.shortcode}; select the intended Product.`,
+        );
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `Line "${entry.name}" matches or resembles ${match.shortcode} ("${match.name}"); resolve the line to ${match.shortcode}, or mark it distinctFrom ${match.shortcode} with a Source showing the difference.`,
+      );
+    }
+    if (match.name === entry.name && match.brandName === null)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `A distinct Product cannot take the identical name of ${match.shortcode} ("${match.name}"); give ${match.shortcode} its brandName or a distinguishing name first.`,
+      );
+  }
+}

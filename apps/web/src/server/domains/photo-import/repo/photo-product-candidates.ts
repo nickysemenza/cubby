@@ -615,6 +615,7 @@ export async function loadPhotoProductEvidence(
           brandId: productBrandCodeSql(product.brandId),
           brandName: productBrandNameSql(product.brandId),
           model: product.model,
+          expectedQuantity: product.expectedQuantity,
           notes: product.notes,
           tags: product.tags,
           categoryId: product.categoryId,
@@ -736,6 +737,11 @@ export async function loadPhotoProductEvidence(
       .filter((entry) => entry.entityId === item.id)
       .map((entry) => entry.externalId),
     purchaseLineCount: expenseCountByProduct.get(item.id) ?? 0,
+    stockReceiptAllowed:
+      item.expectedQuantity !== 1 ||
+      !publicInventoryByProduct
+        .get(item.id)
+        ?.some((entry) => entry.placement === "stock"),
     quantity: quantities.get(item.id),
     inventoryEntries: publicInventoryByProduct.get(item.id) ?? [],
     ownPhotos: (galleries[item.id] ?? [])

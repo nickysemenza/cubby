@@ -1,17 +1,20 @@
-import type { VendorId } from "@cubby/schemas/identifiers";
-import { and, asc, eq, sql, type SQLWrapper } from "drizzle-orm";
+import { parseEntityId, type VendorId } from "@cubby/schemas/identifiers";
+import { and, asc, between, eq, sql, type SQLWrapper } from "drizzle-orm";
 
-import { plainDateDaysBetween } from "~/lib/household-date";
+import { plainDateDaysBetween, shiftPlainDate } from "~/lib/household-date";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
 import type { evidenceBinding } from "~/server/db/kernel-schema";
-import { expense, purchase } from "~/server/db/schema";
+import { expense, purchase, vendorAccount } from "~/server/db/schema";
 import type { Input } from "~/server/domains/financial-transaction/repo/purchase-event-input";
 import {
   normalizeOrderKey,
   ORDER_ID_REUSE_DAYS,
+  RECEIPT_DAYS,
+  resolvePurchaseOwner,
+  type PurchaseOwnerRequest,
 } from "~/server/domains/purchase-import/policy/order-identity";
 import {
   orderEventKey,
@@ -81,42 +84,95 @@ export const vendorOrderOwners = (owner: VendorOrderOwner) =>
       ? [owner.purchase]
       : owner.purchases;
 
-/**
- * The writer's target for an order id. Several owners resolve only to the
- * reviewed `targetPurchaseId`, and only while no other owner holds lines;
- * prepare and commit share this refusal.
- */
-export async function reviewedVendorOrderOwner(
+/** Commit callers run under the household money gate. Prepare reads the same proof. */
+export async function purchaseOwnerFor(
   db: Database | DrizzleTransaction,
-  input: { vendorId: VendorId; orderId: string | null },
-  targetPurchaseId: string | null | undefined,
+  request: PurchaseOwnerRequest,
 ) {
-  if (!input.orderId) return undefined;
-  const owner = await findVendorOrderOwner(db, {
-    vendorId: input.vendorId,
-    orderId: input.orderId,
-  });
-  if (owner.kind !== "ambiguous") return vendorOrderOwners(owner)[0];
-  const reviewed = owner.purchases.find((row) => row.id === targetPurchaseId);
-  if (reviewed) {
-    const others = owner.purchases.flatMap((row) =>
-      row.id === reviewed.id ? [] : [row.id],
-    );
-    const [lined] = await unwrapDb(db)
-      .select({ id: expense.id })
-      .from(expense)
-      .where(
-        and(
-          sql`${expense.purchaseId} = ANY(${uuidArrayParam(others)})`,
-          notDeleted(expense),
-        ),
+  const query = unwrapDb(db);
+  const orderId = request.orderId;
+  const owners = orderId
+    ? vendorOrderOwners(
+        await findVendorOrderOwner(db, { vendorId: request.vendorId, orderId }),
       )
-      .limit(1);
-    if (!lined) return reviewed;
-  }
-  throw new Error(
-    "Several Purchases of this Vendor carry this order ID. Choose a reviewed Purchase or review a source-order merge.",
-  );
+    : [];
+  const explicit =
+    request.explicit && !owners.some((row) => row.id === request.explicit)
+      ? (
+          await query
+            .select()
+            .from(purchase)
+            .where(
+              and(
+                eq(purchase.id, parseEntityId("purchase", request.explicit)),
+                notDeleted(purchase),
+              ),
+            )
+            .limit(1)
+        )[0]
+      : undefined;
+  const purchases = explicit ? [...owners, explicit] : owners;
+  const target =
+    purchases.find((row) => row.id === request.explicit) ?? owners[0];
+  const account =
+    request.partyId && target?.vendorAccountId && !target.purchaserOverrideId
+      ? (
+          await query
+            .select({ party: vendorAccount.ledgerPartyId })
+            .from(vendorAccount)
+            .where(
+              and(
+                eq(vendorAccount.id, target.vendorAccountId),
+                notDeleted(vendorAccount),
+              ),
+            )
+            .limit(1)
+        )[0]
+      : undefined;
+  const competing = owners.filter((row) => row.id !== request.explicit);
+  const lined =
+    request.explicit && owners.length > 1
+      ? await query
+          .select({ purchaseId: expense.purchaseId })
+          .from(expense)
+          .where(
+            and(
+              sql`${expense.purchaseId} = ANY(${uuidArrayParam(competing.map((row) => row.id))})`,
+              notDeleted(expense),
+            ),
+          )
+      : [];
+  const idless =
+    !orderId &&
+    request.date &&
+    request.amountMinor != null &&
+    request.explicit == null
+      ? await query
+          .select({ shortcode: purchase.shortcode })
+          .from(purchase)
+          .where(
+            and(
+              eq(purchase.vendorId, request.vendorId),
+              notDeleted(purchase),
+              between(
+                purchase.date,
+                shiftPlainDate(request.date, -RECEIPT_DAYS),
+                shiftPlainDate(request.date, RECEIPT_DAYS),
+              ),
+              sql`coalesce(${purchase.statedTotal}, (
+            SELECT sum(${expense.cost}) FROM ${expense}
+            WHERE ${expense.purchaseId} = ${purchase.id} AND ${notDeleted(expense)}
+          )) = ${request.amountMinor}`,
+            ),
+          )
+          .orderBy(asc(purchase.shortcode))
+      : [];
+  return resolvePurchaseOwner(request, {
+    purchases,
+    idless: idless.map((row) => row.shortcode),
+    partyOf: (row) => row.purchaserOverrideId ?? account?.party,
+    hasLiveExpense: (row) => lined.some((line) => line.purchaseId === row.id),
+  });
 }
 
 export function orderBindingScope(binding: Binding | undefined) {

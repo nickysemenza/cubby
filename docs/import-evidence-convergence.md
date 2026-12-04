@@ -1935,6 +1935,14 @@ multiple live owners requires a duplicate decision. Accepted distinct Purchases
 keep their own records and evidence. Vendor merge presents each shared order
 for a Same or Separate decision before applying any booking fold.
 
+Prepared orders, notices, statement booking and implicit Expense creation share
+the Purchase ownership rule. A reviewed source target must agree with the
+seller and purchaser. Compare printed order IDs when both records carry one.
+Statement booking retains member authority and its funding capacity checks.
+For an Expense without a printed ID, a live Purchase at the same Vendor within
+three days and with an equal total requires review. Pass its `purchaseId` to
+attach the Expense, or create a separate Purchase and select that one.
+
 Request line handles establish correspondence within
 one preparation. Accepted lines use canonical content and occurrence, so two
 identical lines on one receipt both survive. A review records explicit line

@@ -30,6 +30,7 @@ import {
   image,
   purchase,
 } from "~/server/db/schema";
+import { createExpense } from "~/server/domains/expense/repo/crud";
 import { readExpense } from "~/server/domains/expense/repo/crud";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import {
@@ -54,7 +55,6 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 
 import {
   deletePurchases,
-  findOrCreatePurchase,
   foldChargeInto,
   readPurchaseById,
   readPurchase,
@@ -145,8 +145,6 @@ describe("purchase list totals", () => {
  * `(vendorId, orderId) WHERE orderId IS NOT NULL AND live` index: one order is
  * one charge, while many `(vendorId, null)` charges coexist.
  */
-
-const page = { pageIndex: 0, pageSize: 100 };
 
 describe("purchase application workflows", () => {
   const ctx = withTestDb();
@@ -297,64 +295,31 @@ const expenseByShortcode = async (
   return row;
 };
 
-describe("purchase repository — findOrCreatePurchase", () => {
+describe("purchase repository — implicit Expense ownership", () => {
   const ctx = withTestDb();
 
-  it("is idempotent for one (vendorId, orderId) pair", async () => {
-    const vendorId = await findOrCreateVendor(ctx.db, "Amazon");
-
-    const first = await findOrCreatePurchase(ctx.db, {
-      vendorId,
-      orderId: "111-1234567-1234567",
-      date: "2024-03-01",
-    });
-    const again = await findOrCreatePurchase(ctx.db, {
-      vendorId,
-      orderId: "111-1234567-1234567",
-      date: "2024-03-01",
-    });
-    const padded = await findOrCreatePurchase(ctx.db, {
-      vendorId,
-      orderId: "  111-1234567-1234567  ",
-      date: "2024-03-01",
-    });
-
-    expect(again).toBe(first);
-    expect(padded).toBe(first);
-    expect(
-      (
-        await purchaseScaffold.read(ctx.db, {
-          filters: {},
-          sorts: [],
-          pagination: page,
-        })
-      ).count,
-    ).toBe(1);
-    expect((await readPurchaseById(ctx.db, first)).date).toBe("2024-03-01");
-  });
-
-  it("two concurrent calls for one order produce exactly one purchase", async () => {
-    const vendorId = await findOrCreateVendor(ctx.db, "Home Depot");
-
-    const [a, b] = await Promise.all([
-      findOrCreatePurchase(ctx.db, {
-        vendorId,
-        orderId: "WN63446464",
-        date: "2024-03-01",
-      }),
-      findOrCreatePurchase(ctx.db, {
-        vendorId,
-        orderId: "WN63446464",
-        date: "2024-03-01",
-      }),
+  it("converges simultaneous Expenses with equivalent printed IDs", async () => {
+    const write = (orderId: string) =>
+      createExpense(
+        ctx.db,
+        makeExpenseInput({
+          name: "Synthetic receipt line",
+          vendor: "Synthetic store",
+          orderId,
+          date: "2024-03-01",
+        }),
+        ctx.actor,
+      );
+    const [first, second] = await Promise.all([
+      write("Order ID: SYN-101"),
+      write("  syn-101  "),
     ]);
-
-    expect(a).toBe(b);
+    expect(first.output.purchaseId).toBeTruthy();
+    expect(second.output.purchaseId).toBe(first.output.purchaseId);
     const rows = await getDb(ctx.db)
-      .select({ id: purchase.id })
-      .from(purchase)
-      .where(eq(purchase.orderId, "WN63446464"));
-    expect(rows).toHaveLength(1);
+      .select({ date: purchase.date })
+      .from(purchase);
+    expect(rows).toEqual([{ date: "2024-03-01" }]);
   });
 });
 

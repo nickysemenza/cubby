@@ -1,11 +1,11 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import type { LocationId } from "@cubby/schemas/identifiers";
+import type { LocationId, ProductId } from "@cubby/schemas/identifiers";
 import type { InventoryReceiveExpenseInput } from "@cubby/schemas/inventory";
 import type { RawInventoryDetail } from "@cubby/schemas/inventory-raw-read";
 import { and, eq } from "drizzle-orm";
 
-import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers/core";
+import type { Database, DrizzleTransaction } from "~/server/db";
+import { boundTransaction, getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { expense, inventoryEntry, product } from "~/server/db/schema";
 import { resolveArrivedFindingsForPurchase } from "~/server/domains/purchase-import/repo/findings";
@@ -19,13 +19,41 @@ import {
 } from "./bulk";
 import { updateInventoryEntry } from "./crud";
 
-function validateReceivingChoice(
-  input: InventoryReceiveExpenseInput,
-  expectedQuantity: number | null,
-  stocked: Array<typeof inventoryEntry.$inferSelect>,
-  locationId: LocationId,
+/** Check receiving against live stock inside the same gated transaction as the write. */
+export async function assertReceivable(
+  tx: DrizzleTransaction,
+  {
+    productId,
+    locationId,
+    action,
+  }: {
+    productId: ProductId;
+    locationId: LocationId;
+    action:
+      | { kind: "create" }
+      | { kind: "move"; entryId: string }
+      | { kind: "add"; entryId: string; amount: { unit: string } };
+  },
 ) {
-  const action = input.action;
+  const [good] = await tx
+    .select({ expectedQuantity: product.expectedQuantity })
+    .from(product)
+    .where(and(eq(product.id, productId), notDeleted(product)));
+  if (!good)
+    throw createAppError(
+      "PRODUCT_NOT_FOUND",
+      "The receiving Product was deleted.",
+    );
+  const stocked = await tx
+    .select()
+    .from(inventoryEntry)
+    .where(
+      and(
+        eq(inventoryEntry.productId, productId),
+        eq(inventoryEntry.placement, "stock"),
+        notDeleted(inventoryEntry),
+      ),
+    );
   const existing =
     action.kind === "create"
       ? undefined
@@ -36,13 +64,13 @@ function validateReceivingChoice(
       "The selected inventory entry no longer belongs to this Expense Product; review receiving again.",
     );
   if (
-    expectedQuantity === 1 &&
+    good.expectedQuantity === 1 &&
     stocked.length > 0 &&
-    (action.kind !== "move" || stocked.length !== 1)
+    action.kind !== "move"
   ) {
     throw createAppError(
       "CONSTRAINT_VIOLATION",
-      "A one-of-a-kind Product already in inventory must be moved; review its existing entry.",
+      `A one-of-a-kind Product is already counted in ${stocked.map((row) => row.shortcode).join(", ")}. Move its existing entry or mark it counted.`,
     );
   }
   if (
@@ -56,20 +84,15 @@ function validateReceivingChoice(
       "The inventory location or unit changed; review the current entry before adding.",
     );
   }
-  if (
-    action.kind === "create" &&
-    stocked.some(
-      (row) =>
-        row.locationId === locationId &&
-        row.placement === "stock" &&
-        row.ownershipMode === "inherit",
-    )
-  ) {
+  const local =
+    action.kind === "create"
+      ? stocked.find((row) => row.locationId === locationId)
+      : undefined;
+  if (local)
     throw createAppError(
       "CONSTRAINT_VIOLATION",
-      "This Product is already stocked here; review and choose Add to count.",
+      `This Product is already stocked here in ${local.shortcode}; add to that entry or mark it counted.`,
     );
-  }
   return existing;
 }
 
@@ -104,7 +127,6 @@ export const receiveExpenseInventory = async (
       .select({
         id: product.id,
         shortcode: product.shortcode,
-        expectedQuantity: product.expectedQuantity,
       })
       .from(product)
       .where(and(eq(product.id, line.productId), notDeleted(product)));
@@ -118,19 +140,12 @@ export const receiveExpenseInventory = async (
         "CONSTRAINT_VIOLATION",
         "The Expense Product changed; review receiving again before stocking it.",
       );
-    const stocked = await transaction
-      .select()
-      .from(inventoryEntry)
-      .where(
-        and(eq(inventoryEntry.productId, good.id), notDeleted(inventoryEntry)),
-      );
     const action = input.action;
-    const existing = validateReceivingChoice(
-      input,
-      good.expectedQuantity,
-      stocked,
+    const existing = await assertReceivable(boundTransaction(transactionDb)!, {
+      productId: good.id,
       locationId,
-    );
+      action,
+    });
     let item: RawInventoryDetail | undefined;
     if (action.kind === "move" && existing) {
       item = await updateInventoryEntry(

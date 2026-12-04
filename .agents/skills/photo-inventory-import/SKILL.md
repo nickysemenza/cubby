@@ -44,8 +44,10 @@ removal is queued for every image automatically; cutouts appear only while
 image processing is enabled and a paired Apple device is connected, so a
 missing cutout is not an import failure.
 
-Record a legible barcode with an `entity.update product` `externalIds` add patch
-(`source: "gtin"`, `kind: "gtin_14"`) so a later order line matches it exactly — see
+Put each verified barcode from the label on the group's `externalIds`
+(`source: "gtin"`, `kind: "gtin_14"`), inside `product.create` or the existing
+Product's `review.productChanges`. Approval adds identifiers with the photos,
+so a later order line can match the Product exactly. See
 [product identity](../product-enrichment/references/product-identity.md).
 
 ## Group and identify

@@ -72,6 +72,7 @@ export const repositoryOwners = [
   "src/server/generic/problems/repo/problem-registry-validation.ts",
   "src/server/wasm.ts",
   "src/server/domains/vendor/repo/vendor-name-match.ts",
+  "src/server/domains/vendor/policy/vendor-identity.ts",
   "src/server/domains/shipment/repo/carrier-evidence.ts",
   "src/server/domains/purchase-import/repo/sender-attribution-read.ts",
   "src/server/domains/purchase-import/repo/email-decisions.ts",

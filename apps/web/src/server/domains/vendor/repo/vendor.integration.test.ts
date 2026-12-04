@@ -53,6 +53,7 @@ import {
   readPurchaseById,
   getPurchaseExpenses,
 } from "~/server/domains/purchase/repo/purchase";
+import { resolveProductBrandName } from "~/server/domains/vendor/repo/product-brand";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { loadRelatedPreviews } from "~/server/generic/entity-links/repo/related-view";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -93,6 +94,22 @@ const sameOrders = (preview: VendorMergePreviewOut) =>
     absorbed,
     choice: "same" as const,
   }));
+
+describe("Brand creation identity", () => {
+  const ctx = withTestDb();
+
+  it("requires a reviewed Vendor when only a loose seller key matches", async () => {
+    const { output: existing } = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Trail  Goods",
+    });
+    await expect(
+      resolveProductBrandName(ctx.db, "Synthetic Trail Goods"),
+    ).rejects.toThrow(existing.id);
+    await expect(
+      resolveProductBrandName(ctx.db, "synthetic trail  goods"),
+    ).resolves.toBe(existing.id);
+  });
+});
 
 describe("Brand lifecycle serialization", () => {
   const ctx = withTestDb();

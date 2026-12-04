@@ -1579,6 +1579,32 @@ describe("expense repository — charge grouping", () => {
       orderId,
     });
 
+  it("holds a vendor-only Expense when a booked statement lump could own it", async () => {
+    const vendorName = "Synthetic receipt shop";
+    const { output: first } = await createExpense(
+      ctx.db,
+      { ...chargeLine("Statement lump", vendorName, "SYN-LUMP"), cost: 12.34 },
+      ctx.actor,
+    );
+    const purchaseId = purchaseIdOf(first);
+    await expect(
+      createExpense(
+        ctx.db,
+        { ...chargeLine("Expense from receipt", vendorName), cost: 12.34 },
+        ctx.actor,
+      ),
+    ).rejects.toThrow(purchaseId);
+
+    const { output: draft } = await createExpense(
+      ctx.db,
+      { ...chargeLine("Expense pending receipt", null), cost: 12.34 },
+      ctx.actor,
+    );
+    await expect(
+      updateExpense(ctx.db, draft.id, { vendor: vendorName }, ctx.actor),
+    ).rejects.toThrow(purchaseId);
+  });
+
   it("files two lines of one order onto ONE charge, where they see each other", async () => {
     const orderId = "111-charge-0000001";
     const { output: first } = await createExpense(

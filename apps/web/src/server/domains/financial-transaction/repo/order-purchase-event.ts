@@ -29,6 +29,7 @@ import {
   canonicalOrderId,
   checkPurchaseMergeSet,
   normalizeOrderKey,
+  resolvePurchaseOwner,
 } from "~/server/domains/purchase-import/policy/order-identity";
 import {
   orderEventKey,
@@ -1124,15 +1125,29 @@ export function reconcileOrderPurchase(
     c.gap.evidence(pricedOrderLinesWait, "agent");
     return keepAcceptedManualGraph(input, c, manualSeeds);
   }
-  const otherOrderOwner = input.purchases.find(
-    (row) =>
-      !row.deletedAt &&
-      row.id !== purchaseIdentity.id &&
-      row.vendorId === orderVendor &&
-      row.orderId !== null &&
-      orderId !== null &&
-      normalizeOrderKey(row.orderId) === normalizeOrderKey(orderId),
+  const owner = resolvePurchaseOwner(
+    {
+      vendorId: orderVendor,
+      orderId,
+      date: accepted.date,
+      explicit: existingPurchase?.id,
+    },
+    { purchases: input.purchases },
   );
+  const otherOrderOwner =
+    orderId !== null
+      ? input.purchases.find(
+          (row) =>
+            row.id !== purchaseIdentity.id &&
+            (owner.kind === "existing"
+              ? row.id === owner.purchase.id
+              : owner.kind === "review" &&
+                owner.candidates.includes(row.shortcode)) &&
+            row.vendorId === orderVendor &&
+            row.orderId !== null &&
+            normalizeOrderKey(row.orderId) === normalizeOrderKey(orderId),
+        )
+      : undefined;
   if (
     otherOrderOwner &&
     c.decision("assignment", captureSubject(accepted), "purchaseId")?.kind !==

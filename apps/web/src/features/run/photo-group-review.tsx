@@ -2076,11 +2076,13 @@ function InventoryFields({
   save,
   busy,
   runLocation,
+  receiveBlockedReason,
 }: {
   proposal: PhotoGroupProposal;
   save: SaveGroup;
   busy: boolean;
   runLocation: RunLocation | null;
+  receiveBlockedReason: string | undefined;
 }) {
   const queryClient = useQueryClient();
   const metadata = useEntityMetadata("inventory");
@@ -2166,20 +2168,24 @@ function InventoryFields({
               value: "historical",
               label: "Historical or sold · no stock change",
             },
-            { value: "receive", label: "Yes, add to inventory" },
+            {
+              value: "receive",
+              label: "Yes, add to inventory",
+              disabledReason: receiveBlockedReason,
+            },
           ]}
           onValueChange={(intent) => {
             if (
               intent === "evidence" ||
               intent === "counted" ||
               intent === "historical" ||
-              intent === "receive"
+              (intent === "receive" && !receiveBlockedReason)
             )
               changeIntent(intent);
           }}
         />
       </div>
-      {review.stockIntent === "receive" ? (
+      {review.stockIntent === "receive" && !receiveBlockedReason ? (
         <Stack gap="sm">
           <Row gap="sm" align="end" className="min-w-0">
             <div className="flex min-w-0 flex-1 flex-col gap-1 text-xs">
@@ -2421,6 +2427,15 @@ function ProposalCard({
 }) {
   const [evidenceOpen, setEvidenceOpen] = useState(false);
   const currentProduct = useSelectedPhotoProduct(runId, proposal.product);
+  const stockAlreadyCounted =
+    currentProduct.data?.stockReceiptAllowed === false;
+  const receiveBlockedReason = stockAlreadyCounted
+    ? "This one-of-a-kind item is already counted."
+    : proposal.product.kind === "existing" && !currentProduct.data
+      ? currentProduct.isError
+        ? "Current stock could not be checked."
+        : "Checking current stock."
+      : undefined;
   const { state } = usePhotoDraft();
   const approving = state.approving !== null;
   const mergeTargets = proposals.filter(
@@ -2608,12 +2623,14 @@ function ProposalCard({
                 save={saveGroup}
                 busy={busy}
                 runLocation={usualRunLocation(proposals)}
+                receiveBlockedReason={receiveBlockedReason}
               />
             </section>
           </div>
         </div>
         {proposal.review?.stockIntent === "receive" &&
-        currentProduct.data?.inventoryEntries?.length ? (
+        (stockAlreadyCounted ||
+          currentProduct.data?.inventoryEntries?.length) ? (
           <div className="mt-3 space-y-2 text-xs">
             <p>
               Stock is already recorded for this Product. If these photos show

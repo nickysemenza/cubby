@@ -16,9 +16,8 @@ type Guidance = Pick<
  * The one definition of receiving defaults; web and native render it as-is.
  * Importing a purchase never stocks, so a Product that already has stock
  * prefills no quantity.
- * A one-of-a-kind item (`expectedQuantity === 1`) with exactly one entry moves
- * wherever it is received, mirroring `validateReceivingChoice`, which refuses
- * anything else for it.
+ * An already stocked one-of-a-kind item (`expectedQuantity === 1`) can move
+ * or stay counted. Receiving never offers another copy.
  */
 export function deriveReceivingGuidance(input: {
   expectedQuantity: number | null;
@@ -29,18 +28,16 @@ export function deriveReceivingGuidance(input: {
   >;
 }): Guidance {
   const alreadyCounted = input.stock.length > 0;
-  const sole =
-    input.expectedQuantity === 1 && input.stock.length === 1
-      ? input.stock[0]
-      : undefined;
+  const stockedSingleton = input.expectedQuantity === 1 && alreadyCounted;
+  const move = stockedSingleton ? input.stock[0] : undefined;
   return {
     alreadyCounted,
     defaultQuantity: alreadyCounted ? null : 1,
     defaultUnit: DEFAULT_RECEIVING_UNIT,
-    suggestedPlan: sole
-      ? { kind: "move", entryId: sole.id, fromLocationId: sole.locationId }
+    suggestedPlan: move
+      ? { kind: "move", entryId: move.id, fromLocationId: move.locationId }
       : { kind: "create" },
-    locationPlans: sole
+    locationPlans: stockedSingleton
       ? []
       : input.stock.map((entry) => ({
           locationId: entry.locationId,

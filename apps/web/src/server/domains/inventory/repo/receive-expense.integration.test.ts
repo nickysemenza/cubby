@@ -179,9 +179,19 @@ describe("atomic reviewed Expense receiving", () => {
         productId: f.good.entityId,
         locationId: f.place.entityId,
         amount: { value: 3, unit: "each" },
+        ownershipMode: "explicit",
+        ownerLedgerPartyId: null,
       },
       ctx.actor,
     );
+    await expect(
+      receive({
+        expenseId: f.line.shortcode,
+        expectedProductId: f.good.id,
+        locationId: f.place.id,
+        action: { kind: "create", amount: { value: 1, unit: "each" } },
+      }),
+    ).rejects.toThrow(/already stocked/);
     // The receiving page may still display 3; another explicit count is now 8.
     await getDb(ctx.db)
       .update(inventoryEntry)

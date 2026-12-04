@@ -92,6 +92,7 @@ export async function photoProductSuggestions(
   )) {
     if (
       field === "brandCreate" ||
+      field === "externalIds" ||
       (field === "brandId" && input.review.productChanges?.brandCreate) ||
       raw === undefined
     )
@@ -126,6 +127,7 @@ export async function assertPhotoProductReviewCurrent(
     if (
       value === undefined ||
       field === "brandCreate" ||
+      field === "externalIds" ||
       (field === "brandId" && review.productChanges?.brandCreate)
     )
       continue;
