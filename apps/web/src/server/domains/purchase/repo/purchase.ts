@@ -150,6 +150,7 @@ import {
 } from "~/server/domains/ledger-party/repo/ledger-party-reference";
 import { syncChangedEffectivePrices } from "~/server/domains/product/repo/price-sync";
 import { loadEffectiveProductPricesById } from "~/server/domains/product/repo/pricing";
+import { checkPurchaseMergeSet } from "~/server/domains/purchase-import/policy/order-identity";
 import { awaitingOrderDetailsSql } from "~/server/domains/purchase-import/repo/notice-purchase";
 import {
   canonicalOrderId,
@@ -2278,44 +2279,6 @@ export const foldChargeContents = async (
  * Refuses cross-vendor merges and sets carrying more than one order identity.
  * Order ids compare normalized, so `Trip ID: X` and `x` are one identity.
  */
-
-type PurchaseMergeViolation =
-  | { kind: "cross-vendor"; offendingIds: PurchaseId[] }
-  | { kind: "order-collision"; offendingIds: PurchaseId[]; orderIds: string[] };
-
-const checkPurchaseMergeSet = (
-  rows: Array<{ id: PurchaseId; vendorId: VendorId; orderId: string | null }>,
-  keeper: { id: PurchaseId; vendorId: VendorId },
-): PurchaseMergeViolation[] => {
-  const violations: PurchaseMergeViolation[] = [];
-
-  const crossVendor = rows.filter((r) => r.vendorId !== keeper.vendorId);
-  if (crossVendor.length > 0) {
-    violations.push({
-      kind: "cross-vendor",
-      offendingIds: crossVendor.map((r) => r.id),
-    });
-  }
-
-  const orderIdBearers = rows.filter((r) => r.orderId !== null);
-  const orderIdentities = new Set(
-    orderIdBearers.flatMap((row) =>
-      row.orderId === null ? [] : [normalizeOrderKey(row.orderId)],
-    ),
-  );
-  if (orderIdentities.size > 1) {
-    violations.push({
-      kind: "order-collision",
-      offendingIds: orderIdBearers.map((r) => r.id),
-      orderIds: orderIdBearers.flatMap((row) =>
-        row.orderId === null ? [] : [row.orderId],
-      ),
-    });
-  }
-
-  return violations;
-};
-
 export const mergePurchases = async (
   db: Database,
   input: MergePurchasesInput,

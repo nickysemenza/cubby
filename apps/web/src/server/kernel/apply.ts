@@ -1791,6 +1791,16 @@ async function applyBatch(
               throw new KernelRefusal(
                 `${plan.computed.scope.kind} ${plan.computed.scope.key}: merge refused (${verdict.reason})`,
               );
+            } else if (verdict.reason === "unknown-record") {
+              plan.gaps.push({
+                kind: "evidence",
+                input: "both records to exist before they can merge",
+                actor: "agent",
+                since: null,
+                until: null,
+                inputHash: null,
+                actions: [],
+              });
             } else {
               const [first, second] = [
                 recordSubject(recordEntity(merge.target), merge.survivorId),

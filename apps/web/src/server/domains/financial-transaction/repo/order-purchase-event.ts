@@ -27,6 +27,7 @@ import { sameLineTitle } from "~/server/domains/purchase-import/policy/import-li
 import { restatesOrderCapture } from "~/server/domains/purchase-import/policy/order-cancellation";
 import {
   canonicalOrderId,
+  checkPurchaseMergeSet,
   normalizeOrderKey,
 } from "~/server/domains/purchase-import/policy/order-identity";
 import {
@@ -769,14 +770,30 @@ export function reconcileOrderPurchase(
       .sort((a, b) => a.key.localeCompare(b.key));
     const [other] = booked;
     if (ownId && other && ownId !== other.id) {
+      const ownPurchase = input.purchases.find(
+        (row) => row.id === ownId && !row.deletedAt,
+      );
+      const otherPurchase = input.purchases.find(
+        (row) => row.id === other.id && !row.deletedAt,
+      );
+      const mergeViolations =
+        ownPurchase && otherPurchase
+          ? checkPurchaseMergeSet([ownPurchase, otherPurchase], ownPurchase)
+          : [];
       const decision = c.decision(
         "identity",
         recordSubject("purchase", ownId),
         recordSubject("purchase", other.id),
       );
-      if (decision?.kind === "distinct")
+      if (mergeViolations.length > 0)
+        c.gap.agent(
+          mergeViolations.some((v) => v.kind === "cross-vendor")
+            ? "the order and bank purchase belong to different vendors"
+            : "the order and bank purchase carry different order identifiers",
+        );
+      else if (decision?.kind === "distinct")
         c.gap.agent("the order and bank purchase remain distinct");
-      else
+      else if (ownPurchase && otherPurchase)
         c.merge(
           purchaseRecords,
           ownId,
@@ -1121,6 +1138,22 @@ export function reconcileOrderPurchase(
     c.decision("assignment", captureSubject(accepted), "purchaseId")?.kind !==
       "none"
   ) {
+    if (!existingPurchase) {
+      c.gap.agent("another Purchase already owns this vendor order reference");
+      return keep(c);
+    }
+    const mergeViolations = checkPurchaseMergeSet(
+      [existingPurchase, otherOrderOwner],
+      existingPurchase,
+    );
+    if (mergeViolations.length > 0) {
+      c.gap.agent(
+        mergeViolations.some((v) => v.kind === "cross-vendor")
+          ? "the order and existing purchase belong to different vendors"
+          : "the order and existing purchase carry different order identifiers",
+      );
+      return keep(c);
+    }
     const identity = c.decision(
       "identity",
       recordSubject("purchase", purchaseIdentity.id),

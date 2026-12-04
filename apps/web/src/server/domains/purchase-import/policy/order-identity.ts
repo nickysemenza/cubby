@@ -40,3 +40,44 @@ export function vendorOrderScopeKey(vendorId: string, orderId: string | null) {
   const key = orderId === null ? "" : normalizeOrderKey(orderId);
   return key ? `order:vendor:${vendorId}:${key}` : null;
 }
+
+type PurchaseMergeViolation<Id extends string = string> =
+  | { kind: "cross-vendor"; offendingIds: Id[] }
+  | { kind: "order-collision"; offendingIds: Id[]; orderIds: string[] };
+
+/**
+ * Purchases can merge only within one Vendor and without combining two
+ * distinct non-null vendor order identifiers.
+ */
+export const checkPurchaseMergeSet = <Id extends string, VId extends string>(
+  rows: readonly { id: Id; vendorId: VId; orderId: string | null }[],
+  keeper: { id: Id; vendorId: VId },
+): PurchaseMergeViolation<Id>[] => {
+  const violations: PurchaseMergeViolation<Id>[] = [];
+
+  const crossVendor = rows.filter((r) => r.vendorId !== keeper.vendorId);
+  if (crossVendor.length > 0) {
+    violations.push({
+      kind: "cross-vendor",
+      offendingIds: crossVendor.map((r) => r.id),
+    });
+  }
+
+  const orderIdBearers = rows.filter((r) => r.orderId !== null);
+  const orderIdentities = new Set(
+    orderIdBearers.flatMap((row) =>
+      row.orderId === null ? [] : [normalizeOrderKey(row.orderId)],
+    ),
+  );
+  if (orderIdentities.size > 1) {
+    violations.push({
+      kind: "order-collision",
+      offendingIds: orderIdBearers.map((r) => r.id),
+      orderIds: orderIdBearers.flatMap((row) =>
+        row.orderId === null ? [] : [row.orderId],
+      ),
+    });
+  }
+
+  return violations;
+};
