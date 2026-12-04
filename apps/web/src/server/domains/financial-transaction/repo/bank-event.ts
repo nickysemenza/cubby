@@ -1848,6 +1848,7 @@ export function createBankEvent({
               recordSubject("financialTransaction", row.id),
             )?.kind !== "distinct" &&
             (bulk ||
+              input.sameSourceTargets.has(row.id) ||
               !input.acceptedCandidates.has(row.id) ||
               peers.some(
                 (p) =>
