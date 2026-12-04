@@ -32,7 +32,6 @@ export const RETAINED_MAIL_CLASSIFICATION_FEATURE = "uncertain-mail";
 export const MAIL_CLASSIFIER_UNAVAILABLE_REASON =
   "Isolated classification exception: The model call could not complete.";
 export const retainedMailClassificationWait = {
-  unrelated: "Saved verdict awaits member approval to clear the retained body.",
   ambiguous:
     "The classifier abstained. A new original or member review in the Email classification queue can settle relevance.",
   invalid_evidence:

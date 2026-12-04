@@ -59,10 +59,12 @@ Daytime purchase discovery admits retained Emails whose relevance classifier
 still owes a verdict. The Reclassify Run uses the current checksum and reads
 stored Answers before requesting a model call. It admits up to 32 new classifier
 requests or unsent retries per household day through the funding ladder.
-Related verdicts apply to eligible originals. A saved Unrelated verdict waits
-for member approval with the Email undecided. Daily maintenance clears the
-retained body and unpromoted attachment files of an Email marked Unrelated
-when no accepted evidence protects the original.
+Saved Related and Unrelated verdicts apply to eligible originals, including
+retained evidence from a stopped history crawl. This replay uses the stored
+Answer and requires neither a Gmail fetch nor a model request. Daily maintenance
+clears Cubby's local snippet, body and unpromoted attachment files for Unrelated
+Email when no accepted evidence protects it. Cubby keeps the headers, checksum
+and decision history. Gmail keeps the original.
 For an unknown send, an exhausted retry or a classifier abstention, review the
 original in the Email classification queue or wait for new original evidence.
 

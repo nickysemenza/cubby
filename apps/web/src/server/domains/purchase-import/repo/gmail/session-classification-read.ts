@@ -29,10 +29,12 @@ const pendingClassificationCandidate = () => sql`
   AND ${email.classificationStage} IS DISTINCT FROM ${"resolution"}
   AND ${email.classificationVersion} IS DISTINCT FROM ${HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION}`;
 
-export const classificationPending = () => sql`
+const undecidedWithoutMemberDecision = () => sql`
   ${pendingClassificationCandidate()}
-  AND NOT ${historyHeldEmailSql()}
   AND (${emailMemberClassificationSql()}) IS NULL`;
+
+export const classificationPending = () => sql`
+  ${undecidedWithoutMemberDecision()} AND NOT ${historyHeldEmailSql()}`;
 
 export const heldByActiveImport = () => sql`EXISTS (
     SELECT 1 FROM "Run" holder WHERE holder.id = ${email.runId}
@@ -44,15 +46,15 @@ export const heldByActiveImport = () => sql`EXISTS (
       )})
   )`;
 
-const classificationAssignable = () =>
+const classificationAssignable = (pending = classificationPending()) =>
   and(
-    classificationPending(),
+    pending,
     sql`NOT ${heldByActiveImport()}`,
     sql`NOT ${emailAcceptedAssociationSql()}`,
   );
 
-const retainedClassificationAvailable = () => sql`
-  ${classificationAssignable()}
+export const retainedMailClassificationPending = () => sql`
+  ${classificationAssignable(undecidedWithoutMemberDecision())}
   AND ${email.orderMailId} IS NOT NULL AND ${email.contentClearedAt} IS NULL
   AND EXISTS (
     SELECT FROM "LedgerParty" owner
@@ -60,29 +62,17 @@ const retainedClassificationAvailable = () => sql`
       AND connected.provider_id=${"google"} AND connected.account_id=${email.mailboxId}
     WHERE owner.id=${email.ledgerPartyId} AND owner.kind=${"member"} AND ${notDeleted("owner")}
   )
-`;
-
-/** An abstention with an Answer is not a failed classification. */
-export const retainedMailClassificationPending = () => sql`
-  ${retainedClassificationAvailable()}
-  AND (${email.classification} IS NULL OR ${email.classificationReason} = ${MAIL_CLASSIFIER_UNAVAILABLE_REASON})
   AND NOT ${emailHasProtectingIntentSql(sql`${email.id}`, sql`${email.orderMailId}`)}
   AND EXISTS (SELECT FROM "OrderMail" original
     WHERE original.id = ${email.orderMailId} AND original."rawChecksum" = ${email.checksum}
       AND original."ledgerPartyId" = ${email.ledgerPartyId} AND original."hasRetainedText")
 `;
 
-export async function canClassifyRetainedMail(
-  db: Database,
-  id: typeof email.$inferSelect.id,
-) {
-  const [row] = await getDb(db)
-    .select({ id: email.id })
-    .from(email)
-    .where(and(eq(email.id, id), retainedMailClassificationPending()))
-    .limit(1);
-  return Boolean(row);
-}
+/** A saved verdict can apply to held history. A new question cannot reopen it. */
+export const retainedMailClassificationAwaitingAnswer = () => sql`
+  NOT ${historyHeldEmailSql()}
+  AND (${email.classification} IS NULL OR ${email.classificationReason} = ${MAIL_CLASSIFIER_UNAVAILABLE_REASON})
+`;
 
 function ownsMailbox(actor: ActorContext) {
   return sql`

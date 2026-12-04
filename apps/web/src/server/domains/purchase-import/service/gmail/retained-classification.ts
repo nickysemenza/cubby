@@ -7,8 +7,8 @@ import {
 import type { Database } from "~/server/db";
 import type { OwnedEmail } from "~/server/domains/purchase-import/repo/gmail/reclassify-state";
 import { readRetainedClassificationQuestion } from "~/server/domains/purchase-import/repo/gmail/retained-classification-admission";
-import { canClassifyRetainedMail } from "~/server/domains/purchase-import/repo/gmail/session-classification-read";
 import type { RunRow } from "~/server/domains/run/repo/ai-work-state";
+import { hasLiveMemberSessionAssignment } from "~/server/domains/run/repo/member-session";
 import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
 import {
   AskAbandonedError,
@@ -23,15 +23,7 @@ import {
   recordEmailClassificationApplication,
   recordEmailClassificationObservation,
 } from "../../repo/gmail/observations";
-import { isHistoryClassificationAvailable } from "./ingest";
 import { uncertainMailAsk } from "./uncertain-mail";
-
-async function isAvailable(db: Database, email: OwnedEmail) {
-  return (
-    (await canClassifyRetainedMail(db, email.id)) &&
-    (await isHistoryClassificationAvailable(db, email))
-  );
-}
 
 /** Apply the Ask's durable verdict to its exact retained revision. */
 export async function classifyRetainedEmail(
@@ -52,18 +44,21 @@ export async function classifyRetainedEmail(
       conflict: false,
       error: null,
     });
-  if (owner.trigger !== "scheduled" || !(await isAvailable(db, email)))
+  if (
+    owner.trigger !== "scheduled" ||
+    (await hasLiveMemberSessionAssignment(db, email.shortcode))
+  )
     return result("frozen");
   const question = {
     owner: { ledgerPartyId: email.ledgerPartyId, mailboxId: email.mailboxId },
     message: { messageId: email.messageId, checksum: email.checksum },
   };
   const inputHash = await inputHashOf(askEnvelope(uncertainMailAsk, question));
-  const saved = await readRetainedClassificationQuestion(db, inputHash);
-  if (saved?.stopped) return result("frozen");
+  const saved = await readRetainedClassificationQuestion(db, email, inputHash);
+  if (!saved) return result("frozen");
   let exhausted = false;
-  if (saved?.output == null && !saved?.sentWithoutAnswer) {
-    if (answerOnly) return result("frozen");
+  if (saved.output == null && !saved.sentWithoutAnswer) {
+    if (answerOnly || !saved.mayRequest) return result("frozen");
     try {
       await withAsk(db, uncertainMailAsk, question, {
         runId: owner.id,
@@ -95,10 +90,17 @@ export async function classifyRetainedEmail(
         recordHandlingReceipt: false,
       },
       async (tx, current, publication) => {
-        if (!current || !(await isAvailable(tx, current)))
+        if (
+          !current ||
+          (await hasLiveMemberSessionAssignment(tx, current.shortcode))
+        )
           return result("frozen");
-        const live = await readRetainedClassificationQuestion(tx, inputHash);
-        if (!live || live.stopped) return result("frozen");
+        const live = await readRetainedClassificationQuestion(
+          tx,
+          current,
+          inputHash,
+        );
+        if (!live) return result("frozen");
         const answer =
           live.output == null
             ? undefined
@@ -108,16 +110,11 @@ export async function classifyRetainedEmail(
           : exhausted
             ? retainedMailClassificationWait.exhausted
             : undefined;
-        // Disposal selects effective Unrelated Emails, so a saved negative stays evidence for review.
         const classification =
-          answer?.disposition === "classified" && answer.relevance === "related"
-            ? "related"
-            : "uncertain";
+          answer?.disposition === "classified" ? answer.relevance : "uncertain";
         const reason =
           answer?.disposition === "classified"
-            ? classification === "related"
-              ? `Isolated classification: ${answer.kind}`
-              : retainedMailClassificationWait.unrelated
+            ? `Isolated classification: ${answer.kind}`
             : answer
               ? retainedMailClassificationWait[
                   answer.reason === "classifier_unavailable"

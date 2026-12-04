@@ -6,6 +6,7 @@
  * name; completed coverage keeps chaining passes; one mailbox starves another. */
 import { runEntityId, runShortcode } from "@cubby/schemas/identifiers";
 import {
+  BROAD_MAIL_DEFERRED_REASON,
   MAIL_DISCOVERY_ADMISSION_WAIT,
   MAILBOX_RESEARCH_VERSION,
   MAIL_CLASSIFIER_UNAVAILABLE_REASON,
@@ -1795,6 +1796,7 @@ describe("scheduled Gmail discovery", () => {
               { id: "source-one" },
               { id: "source-two" },
               { id: "stopped-source" },
+              { id: "stopped-unsent" },
               { id: "sent-source" },
             ],
           }),
@@ -1811,11 +1813,15 @@ describe("scheduled Gmail discovery", () => {
     const stopped = retained.find(
       (mail) => mail.messageId === "stopped-source",
     );
+    const stoppedUnsent = retained.find(
+      (mail) => mail.messageId === "stopped-unsent",
+    );
     const sent = retained.find((mail) => mail.messageId === "sent-source");
     if (
       !source?.orderMailId ||
       !retry?.orderMailId ||
       !stopped?.orderMailId ||
+      !stoppedUnsent?.orderMailId ||
       !sent?.orderMailId
     )
       throw new Error("Synthetic retained original missing");
@@ -1879,14 +1885,17 @@ describe("scheduled Gmail discovery", () => {
         await import("../../service/gmail/retained-classification-admission");
       const { advanceReclassificationRun } =
         await import("../../service/gmail/reclassification-run");
-      for (const mail of [source, retry, stopped, sent]) {
+      for (const mail of [source, retry, stopped, stoppedUnsent, sent]) {
         const observation = await recordEmailClassificationObservation(ctx.db, {
           emailId: mail.id,
           checksum: mail.checksum,
           classification: "uncertain",
           stage: "model",
           classificationVersion: MAILBOX_RESEARCH_VERSION,
-          reason: MAIL_CLASSIFIER_UNAVAILABLE_REASON,
+          reason:
+            mail === stopped
+              ? BROAD_MAIL_DEFERRED_REASON
+              : MAIL_CLASSIFIER_UNAVAILABLE_REASON,
         });
         await recordEmailClassificationApplication(ctx.db, observation.id);
       }
@@ -1900,24 +1909,32 @@ describe("scheduled Gmail discovery", () => {
       await classify({ ledgerPartyId: party.id, mailboxId: source.mailboxId }, [
         { messageId: source.messageId, checksum: source.checksum! },
       ]);
+      // The exclusive broad fixture needs a vacant mailbox.
+      await getDb(ctx.db)
+        .update(run)
+        .set({ status: "completed", endedAt: new Date() })
+        .where(eq(run.purpose, "mail_discovery"));
       const stoppedRun = await ensureRun(ctx.db, ctx.actor, {
-        purpose: "mail_reclassify",
+        purpose: "mail_discovery",
         trigger: "manual",
         status: "running",
         execution: false,
         input: {
-          kind: "mail_reclassify",
-          mode: "relevance",
           mailboxId: stopped.mailboxId,
-          emails: [{ emailId: stopped.id, checksum: stopped.checksum }],
+          scopedQueries: [],
+          executionPolicy: "classification_only",
+        },
+        progress: {
+          ...mailboxDiscoveryProgress.parse(
+            (await readRun(params.runId)).progress,
+          ),
+          discoveryScope: { kind: "mailbox", mode: "broad" },
         },
       });
       model.mockResolvedValueOnce({
-        relevance: "related",
-        kind: "subscription",
-        evidence: [
-          { kind: "confirmation", quote: "Your service subscription renewed" },
-        ],
+        relevance: "unrelated",
+        kind: "other",
+        evidence: [],
       });
       await classifyUncertainMailFor(ctx.db, { runId: stoppedRun })(
         { ledgerPartyId: party.id, mailboxId: stopped.mailboxId },
@@ -1931,6 +1948,12 @@ describe("scheduled Gmail discovery", () => {
           endedAt: new Date(),
         })
         .where(eq(run.id, stoppedRun));
+      for (const mail of [stopped, stoppedUnsent])
+        await getDb(ctx.db)
+          .update(emailTable)
+          .set({ runId: stoppedRun })
+          .where(eq(emailTable.id, mail.id));
+      await setHistoricalMailImport(ctx.db, false);
       const { terminalAskError } =
         await import("~/server/kernel/ask-rejection");
       const retryId = await queueAsk(
@@ -1999,6 +2022,7 @@ describe("scheduled Gmail discovery", () => {
           retained: true,
           emails: [
             { emailId: source.id, answerOnly: true },
+            { emailId: stopped.id, answerOnly: true },
             { emailId: sent.id, answerOnly: true },
             { emailId: retry.id },
           ],
@@ -2019,6 +2043,9 @@ describe("scheduled Gmail discovery", () => {
         await withRunPassFixture(ctx.db, roster.id, () =>
           advanceReclassificationRun(ctx.db, { runId: roster.id, attempt: 1 }),
         );
+        await withRunPassFixture(ctx.db, roster.id, () =>
+          advanceReclassificationRun(ctx.db, { runId: roster.id, attempt: 1 }),
+        );
         expect(model).not.toHaveBeenCalled();
         model.mockResolvedValueOnce({
           relevance: "unrelated",
@@ -2033,8 +2060,8 @@ describe("scheduled Gmail discovery", () => {
           .from(emailTable)
           .where(eq(emailTable.id, retry.id));
         expect(recovered).toMatchObject({
-          classification: "uncertain",
-          classificationReason: retainedMailClassificationWait.unrelated,
+          classification: "unrelated",
+          contentClearedAt: null,
           orderMailId: retry.orderMailId,
         });
         const { disposeUnrelatedOriginals } =
@@ -2045,7 +2072,7 @@ describe("scheduled Gmail discovery", () => {
         const afterDisposal = await getDb(ctx.db).select().from(emailTable);
         expect(
           afterDisposal.find((mail) => mail.id === retry.id),
-        ).toMatchObject({ contentClearedAt: null });
+        ).toMatchObject({ contentClearedAt: expect.any(Date) });
         expect(afterDisposal.find((mail) => mail.id === sent.id)).toMatchObject(
           {
             classificationReason: retainedMailClassificationWait.sent,
@@ -2055,8 +2082,18 @@ describe("scheduled Gmail discovery", () => {
         expect(
           afterDisposal.find((mail) => mail.id === stopped.id),
         ).toMatchObject({
+          classification: "unrelated",
+          contentClearedAt: expect.any(Date),
+        });
+        expect(
+          afterDisposal.find((mail) => mail.id === stoppedUnsent.id),
+        ).toMatchObject({
           classificationReason: MAIL_CLASSIFIER_UNAVAILABLE_REASON,
           contentClearedAt: null,
+        });
+        expect(await readRun(stoppedRun)).toMatchObject({
+          status: "failed",
+          failureCode: "user_cancelled",
         });
         expect(model).toHaveBeenCalledOnce();
         expect(gmailClient).not.toHaveBeenCalled();

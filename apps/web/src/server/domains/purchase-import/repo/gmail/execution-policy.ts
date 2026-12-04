@@ -93,14 +93,16 @@ export async function retainedClassificationOwner(
   owner: { ledgerPartyId: string; mailboxId: string },
   inputHash: string,
   requester: string | null,
-): Promise<{ id: RunId; askCreatedAtMs: number } | null> {
+): Promise<{ id: RunId; askCreatedAtMs: number; retained: boolean } | null> {
   const [row] = (
     await getDb(db).execute<{
       id: RunId;
       paused: boolean;
       askCreatedAtMs: number;
+      retained: boolean;
     }>(sql`
     SELECT r.id, r.status=${"paused"} AS paused,
+      coalesce(r.input->>'retained'=${"true"}, false) AS retained,
       (extract(epoch FROM a."createdAt") * 1000)::float8 AS "askCreatedAtMs"
     FROM "Ask" a
     JOIN "AskScope" s ON s."askId"=a.id AND s."cancelledAt" IS NULL

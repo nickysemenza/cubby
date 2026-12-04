@@ -25,6 +25,7 @@ import {
   retainedClassificationOwner,
 } from "~/server/domains/purchase-import/repo/gmail/execution-policy";
 import { readEmail } from "~/server/domains/purchase-import/repo/gmail/persistence";
+import { readRetainedClassificationQuestion } from "~/server/domains/purchase-import/repo/gmail/retained-classification-admission";
 import { listMemberMailboxes } from "~/server/domains/purchase-import/repo/gmail/targets";
 import {
   type GmailMessage,
@@ -192,7 +193,7 @@ export const uncertainMailAsk = defineAsk({
       throw refusedBeforeSending(
         new WorkEvidenceObsoleteError("Classification lost its owning Run."),
       );
-    const { id: runId, askCreatedAtMs } = ownerRun;
+    const { id: runId, askCreatedAtMs, retained: retainedRoster } = ownerRun;
     const { current, evidence, changed } = await (async () => {
       const identity = { ...owner, messageId: message.messageId };
       const current = await readEmail(db, identity);
@@ -270,6 +271,18 @@ export const uncertainMailAsk = defineAsk({
     if (!(await retainedClassificationOwner(db, owner, ask.inputHash, runId)))
       throw refusedBeforeSending(
         new WorkEvidenceObsoleteError("Classification lost its owning Run."),
+      );
+    if (
+      retainedRoster &&
+      (!current ||
+        current.checksum !== message.checksum ||
+        !(await readRetainedClassificationQuestion(db, current, ask.inputHash))
+          ?.mayRequest)
+    )
+      throw refusedBeforeSending(
+        new WorkEvidenceObsoleteError(
+          "The original is no longer eligible for a classifier request.",
+        ),
       );
     signal.throwIfAborted();
     return {
