@@ -51,7 +51,9 @@ export function useMachineryActions(ref: MachineryRef) {
   return {
     pending: decide.isPending || approve.isPending,
     decided:
-      decide.isSuccess || (approve.isSuccess && approve.data.applied > 0),
+      decide.isSuccess ||
+      (approve.isSuccess &&
+        (approve.data.applied > 0 || approve.data.kept > 0)),
     notice: approve.isSuccess
       ? machineryApprovalNote(approve.data)
       : decide.isSuccess
@@ -255,7 +257,7 @@ function DriftApproval({
           <Button
             type="button"
             variant="outline"
-            disabled={pending}
+            disabled={pending || read.isError}
             onClick={() => {
               if (preview.token) commit(preview.token, true);
             }}

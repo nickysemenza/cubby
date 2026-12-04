@@ -46,8 +46,7 @@ export function classifiedGapSql(
        + coalesce(jsonb_array_length(${difference} #> '{bindings,remove}'), 0)
        + coalesce(jsonb_array_length(${difference}->'rejections'), 0)
        + coalesce(jsonb_array_length(${difference}->'merges'), 0) > 0
-      THEN CASE WHEN ${scopeKind} IN ('purchaseEvent', 'bankEvent')
-          AND NOT coalesce(${difference} @> '{"memberSweep":true}'::jsonb, false)
+      THEN CASE WHEN NOT coalesce(${difference} @> '{"memberSweep":true}'::jsonb, false)
         THEN ${hold.settlement_conflict} ELSE ${hold.identity_ambiguity} END
     END`;
   const holdKind = sql`CASE

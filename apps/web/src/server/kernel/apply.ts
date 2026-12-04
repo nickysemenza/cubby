@@ -1324,8 +1324,7 @@ async function stampScopes(q: Q, visits: readonly PendingPublication[]) {
         AS w(kind text, key text, seq bigint, token uuid, version int, rules text, basis jsonb, keys jsonb)
     ), retired AS (
       DELETE FROM "Drift" d USING wanted w, "ScopeState" s, "ScopeDirty" claim
-      WHERE w.kind IN ('purchaseEvent', 'bankEvent')
-        AND (d."scopeKind", d."scopeKey") = (w.kind, w.key)
+      WHERE (d."scopeKind", d."scopeKey") = (w.kind, w.key)
         AND (s."scopeKind", s."scopeKey") = (w.kind, w.key)
         AND (claim."scopeKind", claim."scopeKey", claim.seq, claim."claimToken") =
           (w.kind, w.key, w.seq, w.token)

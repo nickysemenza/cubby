@@ -247,6 +247,34 @@ it("archives superseded proposals and keeps independent gaps and dirty work", as
     ).toEqual([
       { gaps: [{ ...independent, actions: [kept] }], stage: "working" },
     ]);
+
+    await migrateDatabase(db, {
+      through: "20261203233130_seed_recorded_order_history_pass",
+    });
+    await client.query(
+      `INSERT INTO "ScopeState" ("scopeKind","scopeKey",version,rules,stage,gaps)
+        SELECT 'purchaseEvent', key, 1, 'synthetic-rules', 'needs_you',
+          CASE WHEN key = 'unrelated' THEN '[]'::jsonb ELSE $1::jsonb END
+        FROM unnest(ARRAY['routine','sweep','empty','unrelated']) key`,
+      [JSON.stringify([approval])],
+    );
+    await client.query(`INSERT INTO "Drift"
+      ("scopeKind","scopeKey",version,rules,"proposalHash","inputsHash",difference,"askCount")
+      SELECT 'purchaseEvent', key, 1, 'synthetic-rules', 'synthetic-hash', 'synthetic-input',
+        CASE WHEN key = 'sweep' THEN '{"memberSweep":true}'::jsonb ELSE '{}'::jsonb END, 0
+      FROM unnest(ARRAY['routine','sweep','empty','unrelated']) key`);
+    await client.query(`INSERT INTO "EvidenceBinding"
+      ("factKind","factId",basis,"eventKey","scopeKind","scopeKey")
+      VALUES ('manualEntry',gen_random_uuid(),'baseline','baseline:empty:purchaseEvent:empty','purchaseEvent','empty')`);
+    await migrateDatabase(db, {
+      through: "20261204004327_requeue-routine-drift",
+    });
+    expect(
+      (
+        await client.query(`SELECT "scopeKey", lane, "admittedAt" FROM "ScopeDirty"
+      WHERE reason = 'recheck-routine-drift'`)
+      ).rows,
+    ).toEqual([{ scopeKey: "routine", lane: "money", admittedAt: null }]);
   });
 });
 
@@ -658,7 +686,7 @@ describe("evidence-facts kernel", () => {
       name: "Synthetic original",
     });
     const scope = {
-      kind: "purchaseEvent",
+      kind: PURCHASE_SCOPE,
       key: "synthetic-record",
     };
     const q = repositoryQueries(ctx.db);
@@ -815,6 +843,15 @@ describe("evidence-facts kernel", () => {
       null,
       false,
     );
+    await markDirty(q, kernel.registry, {
+      keys: [],
+      discovers: [scope],
+      reason: "follow-up",
+    });
+    const [queued] = await q
+      .select()
+      .from(scopeDirty)
+      .where(eq(scopeDirty.scopeKey, scope.key));
     expect(
       await kernel.approveReviewedDrift(
         ctx.db,
@@ -823,7 +860,24 @@ describe("evidence-facts kernel", () => {
         false,
         true,
       ),
-    ).toMatchObject({ applied: 1 });
+    ).toMatchObject({ kept: 1 });
+    expect(
+      await q
+        .select()
+        .from(scopeDirty)
+        .where(eq(scopeDirty.scopeKey, scope.key)),
+    ).toEqual([queued]);
+    expect(
+      await q
+        .select()
+        .from(decision)
+        .where(eq(decision.proposalHash, current!.proposalHash)),
+    ).toContainEqual(
+      expect.objectContaining({
+        field: "approval",
+        value: expect.objectContaining({ keepRecorded: true }),
+      }),
+    );
     expect(await q.select().from(drift)).toEqual([]);
     reconcile.mockClear();
     await kernel.reconcileNow(ctx.db, [scope]);
@@ -5702,7 +5756,7 @@ describe("evidence-facts kernel", () => {
         [shown!.review],
         true,
       ),
-    ).toEqual({ applied: 0, stale: 1, busy: 0, missing: 0 });
+    ).toEqual({ applied: 0, kept: 0, stale: 1, busy: 0, missing: 0 });
     expect(await dirtyCount(ctx.db)).toBe(beforeClass);
     expect((await purchases(ctx.db))[0]).toEqual(unshown);
   });
@@ -5745,7 +5799,7 @@ describe("evidence-facts kernel", () => {
     await kernel.append(ctx.db, [charge(orders[1]!, 2500)]);
     expect(
       await kernel.approveReviewedDrift(ctx.db, ctx.actor, shown, true),
-    ).toEqual({ applied: 1, stale: 1, busy: 0, missing: 0 });
+    ).toEqual({ applied: 1, kept: 0, stale: 1, busy: 0, missing: 0 });
     expect(
       (await purchases(ctx.db)).map(({ merchant, amountMinor }) => ({
         merchant,

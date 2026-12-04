@@ -507,7 +507,7 @@ async function claimForApproval(
 
 class RefusedApproval extends Error {}
 
-export type ApprovalOutcome = "applied" | "stale" | "busy" | "missing";
+export type ApprovalOutcome = "applied" | "kept" | "stale" | "busy" | "missing";
 
 const disagreementsOf = (difference: unknown): unknown[] =>
   z
@@ -588,14 +588,27 @@ async function approveOne(
         return "stale";
       }
       if (options.keepRecorded) {
-        const claim = await claimForApproval(writes, registry, scope);
-        if (!claim) return "busy";
-        await writes.execute(sql`
-          DELETE FROM "ScopeDirty"
-          WHERE ("scopeKind", "scopeKey", seq, "claimToken") =
-            (${scope.kind}, ${scope.key}, ${claim.seq}, ${claim.token}::uuid)`);
+        const queued = await writes.execute<{ active: boolean }>(sql`
+          SELECT coalesce("claimDeadline" > clock_timestamp(), false) AND "claimToken" IS NOT NULL AS active
+          FROM "ScopeDirty" WHERE ("scopeKind", "scopeKey") = (${scope.kind}, ${scope.key})
+          FOR UPDATE`);
+        if (queued.rows[0]?.active) return "busy";
+        await decide(tx, registry, actor, [
+          {
+            channel: "assignment",
+            kind: "set",
+            subject: driftSubject(scope),
+            field: "approval",
+            value: {
+              proposalHash,
+              scope: options.approvalScope,
+              keepRecorded: true,
+            },
+            proposalHash,
+          },
+        ]);
         await retireProposal(writes, scope, acceptanceBasis(pair.visible));
-        return "applied";
+        return "kept";
       }
       if (
         disagreementsOf(current.difference).length ||
@@ -1072,7 +1085,7 @@ export async function approveReviewedDrift(
   group: boolean,
   keepRecorded = false,
 ): Promise<Record<ApprovalOutcome, number>> {
-  const counts = { applied: 0, stale: 0, busy: 0, missing: 0 };
+  const counts = { applied: 0, kept: 0, stale: 0, busy: 0, missing: 0 };
   for (const entry of reviewed) {
     const result = await approveOne(
       db,

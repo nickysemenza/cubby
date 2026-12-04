@@ -249,6 +249,7 @@ export const machineryContract = defineContract(
       }),
       output: z.object({
         applied: z.number().int().nonnegative(),
+        kept: z.number().int().nonnegative(),
         stale: z.number().int().nonnegative(),
         busy: z.number().int().nonnegative(),
         missing: z.number().int().nonnegative(),

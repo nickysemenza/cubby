@@ -3964,14 +3964,56 @@ describe("statement spending review and re-import", () => {
           scopeKey: key,
         });
     await emptyBaseline("bankEvent", observation!.occurrenceId);
-    await reconcileNow(ctx.db, [
-      { kind: "bankEvent", key: observation!.occurrenceId },
+    const bankScope = { kind: "bankEvent", key: observation!.occurrenceId };
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: `bank:${bankScope.key}`,
+        field: "accountId",
+        value: setup.account.output.id,
+        scopes: [bankScope],
+      },
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: `bank:${bankScope.key}`,
+        field: "kind",
+        value: "purchase",
+        scopes: [bankScope],
+      },
     ]);
+    await reconcileNow(ctx.db, [bankScope]);
     expect(await liveMoney()).toMatchObject({ transactions: 0 });
-    // The member's own create books nothing automatically.
+    const kernel = await productionKernel();
+    const [bankProposal] = await getDb(ctx.db)
+      .select()
+      .from(drift)
+      .where(eq(drift.scopeKey, bankScope.key));
+    expect(bankProposal).toBeDefined();
+    const [bankPreview] = await kernel.previewDrift(
+      ctx.db,
+      bankScope,
+      bankProposal!.proposalHash,
+      null,
+      false,
+    );
+    expect(bankPreview?.difference).toMatchObject({
+      inserts: [
+        expect.objectContaining({
+          table: "FinancialTransaction",
+          values: expect.objectContaining({ kind: "purchase" }),
+        }),
+      ],
+    });
     expect(
-      await decideObservation(setup, observation!.shortcode, "create"),
-    ).toMatchObject({ status: "waiting" });
+      await kernel.approveReviewedDrift(
+        ctx.db,
+        ctx.actor,
+        [bankPreview!.review],
+        false,
+      ),
+    ).toMatchObject({ applied: 1 });
     expect(await liveMoney()).toEqual({
       transactions: 1,
       purchases: 0,
@@ -3981,6 +4023,7 @@ describe("statement spending review and re-import", () => {
     const [transaction] = await getDb(ctx.db)
       .select()
       .from(financialTransaction);
+    expect(transaction?.amount).toBe(4250n);
     await emptyBaseline("purchaseEvent", transaction!.id);
     await decideObservation(setup, observation!.shortcode, "book");
     await decideStatement(

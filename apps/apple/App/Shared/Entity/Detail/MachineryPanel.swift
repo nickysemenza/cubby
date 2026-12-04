@@ -82,16 +82,16 @@ final class MachineryModel {
         }
     }
 
-    func approve(_ app: AppModel, subject: EntityRef, field: String?, token: String) async {
-        guard !pending, supported, approvalPreview?.token == token else { return }
+    func approve(_ app: AppModel, subject: EntityRef, field: String?, token: String, keepRecorded: Bool? = nil) async {
+        guard !pending, error == nil, supported, approvalPreview?.token == token else { return }
         pending = true
         error = nil
         defer { pending = false }
         do {
-            let result = try await app.client.approveMachineryDrift(.init(token: token))
+            let result = try await app.client.approveMachineryDrift(.init(token: token, keepRecorded: keepRecorded))
             notice = FieldEnvelopePresentation.approvalNote(result)
             approvalPreview = nil
-            if result.applied > 0 { app.recordEntityMutation(keys: [subject.entity]) }
+            if result.applied > 0 || result.kept > 0 { app.recordEntityMutation(keys: [subject.entity]) }
             await load(app, subject: subject, field: field)
         } catch {
             self.error = String(describing: error)
@@ -211,13 +211,22 @@ struct MachineryPanel: View {
                     }
                     if let token = model.approvalPreview?.token {
                         ToolbarItem(placement: .confirmationAction) {
-                            Button("Approve listed writes") {
+                            Button("Accept listed writes") {
                                 Task {
                                     await model.approve(app, subject: subject, field: field, token: token)
                                     if model.approvalPreview == nil { showingApproval = false }
                                 }
                             }
-                            .disabled(model.pending)
+                            .disabled(model.pending || model.error != nil)
+                        }
+                        ToolbarItem(placement: .automatic) {
+                            Button("Keep as recorded") {
+                                Task {
+                                    await model.approve(app, subject: subject, field: field, token: token, keepRecorded: true)
+                                    if model.approvalPreview == nil { showingApproval = false }
+                                }
+                            }
+                            .disabled(model.pending || model.error != nil)
                         }
                     }
                 }
