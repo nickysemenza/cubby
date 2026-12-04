@@ -3,6 +3,8 @@ import { productShortcode } from "@cubby/schemas/identifiers";
 import {
   productExternalIdCollisionInput,
   productExternalIdCollisionsOut,
+  productFetchPageMarkdownInput,
+  productFetchPageMarkdownOut,
   productLookupUpcOut,
 } from "@cubby/schemas/product";
 import {
@@ -182,6 +184,16 @@ export const productContract = defineContract(
         "Who owns each exact (source, kind, externalId) Product identifier, in request order, including missing slots. An identifier has at most one live owner. Pass productId — the product you are about to write these onto — and `unique` splits into `owned_by_this` and `owned_by_other`; without it, `unique` only means the id has ONE live owner, which reads as a clean pass even when that owner is a different product. Each result's `issuer` is the issuer source of the Vendor that owns `source` (null when no Vendor owns it); a new identifier under a Vendor-owned source other than its flagged issuer is refused.",
       input: productExternalIdCollisionInput,
       output: productExternalIdCollisionsOut,
+    }),
+    /** Fetch a public product page URL as readable Markdown, with Browser Run fallback. */
+    fetchPageMarkdown: query({
+      exposure: "capability",
+      description:
+        "Fetch a public product page URL and return its readable Markdown WITHOUT modifying any record. Uses a fast direct HTTP fetch first and falls back to Cloudflare Browser Run when the origin blocks plain HTTP or serves a JavaScript-only shell. Pass `useBrowserFallback: false` to disable headless rendering.",
+      openWorld: true,
+      input: productFetchPageMarkdownInput,
+      output: productFetchPageMarkdownOut,
+      cache: { tags: [] },
     }),
     /** Fetch every attached file from R2 and record its integrity state. */
     verifyImages: mutation({

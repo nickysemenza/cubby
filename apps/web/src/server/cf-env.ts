@@ -206,6 +206,13 @@ export const getImageProcessingNamespace = () => currentEnv()?.IMAGE_PROCESSING;
  */
 export const getAi = () => currentEnv()?.AI;
 
+/**
+ * The optional Cloudflare Browser Run binding (`env.BROWSER`) from the Worker
+ * environment, used as a JS-rendering fallback when direct fetches are blocked
+ * or return incomplete HTML.
+ */
+export const getBrowser = () => currentEnv()?.BROWSER;
+
 /** The binding's Universal endpoint for Cubby's gateway (`env.AI.gateway("cubby")`). */
 export const getAiGateway = (gatewayId: string = CUBBY_AI_GATEWAY_ID) =>
   currentEnv()?.AI?.gateway(gatewayId);

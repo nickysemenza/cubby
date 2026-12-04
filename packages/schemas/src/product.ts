@@ -672,6 +672,25 @@ export const productExternalIdCollisionInput = z.object({
     .max(100),
 });
 
+export const productFetchPageMarkdownInput = z.object({
+  url: z.url(),
+  useBrowserFallback: z.boolean().optional(),
+});
+
+export const productFetchPageMarkdownOut = z.object({
+  url: z.string(),
+  finalUrl: z.string(),
+  title: z.string().nullable(),
+  markdown: z.string(),
+  truncated: z.boolean(),
+  source: z.enum(["fetch", "browser_run"]),
+  status: z.number().int(),
+  browserMsUsed: z.number().int().nullable(),
+});
+export type ProductFetchPageMarkdownOut = z.infer<
+  typeof productFetchPageMarkdownOut
+>;
+
 /**
  * Fold duplicate products into one. A user action, never an import guess:
  * `Product_name_manufacturer_key` only stops an *exact* repeat, so the same
