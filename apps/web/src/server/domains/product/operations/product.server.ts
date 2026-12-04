@@ -81,7 +81,10 @@ import {
 } from "~/server/generic/derived/service/public-read";
 import { semanticProductCandidates } from "~/server/generic/embedding/service/semantic-search.service";
 import { shouldUseSemanticComboboxFallback } from "~/server/generic/embedding/service/semantic/combobox-fallback";
-import { SEMANTIC_MATCH_MIN_SIMILARITY } from "~/server/generic/embedding/service/semantic/constants";
+import {
+  SEMANTIC_MATCH_MIN_SIMILARITY,
+  SEMANTIC_RERANK_MIN_SCORE,
+} from "~/server/generic/embedding/service/semantic/constants";
 import {
   bindShortcodeResolver,
   resolveLiveShortcode,
@@ -138,8 +141,10 @@ export async function searchProducts(
   }
   const semantic = await semanticProductCandidates(context.db, nameQuery, 5);
   const semanticIds = (Array.isArray(semantic) ? semantic : [])
-    .filter(
-      (candidate) => candidate.similarity >= SEMANTIC_MATCH_MIN_SIMILARITY,
+    .filter((candidate) =>
+      candidate.reranked
+        ? candidate.similarity >= SEMANTIC_RERANK_MIN_SCORE
+        : candidate.similarity >= SEMANTIC_MATCH_MIN_SIMILARITY,
     )
     .map((candidate) => parseEntityId("product", candidate.item.entityId));
   const semanticItems = (

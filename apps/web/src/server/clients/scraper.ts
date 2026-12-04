@@ -25,7 +25,7 @@ import { wasm } from "~/server/wasm";
 const log = createLogger("scraper");
 
 /** HTTP statuses that indicate a bot block or challenge worth retrying via Browser Run. */
-const BROWSER_FALLBACK_STATUSES = new Set([403, 406, 429, 503]);
+const BROWSER_FALLBACK_STATUSES = new Set([402, 403, 406, 429, 503]);
 const DEFAULT_DIRECT_FETCH_TIMEOUT_MS = 10_000;
 const DEFAULT_BROWSER_TIMEOUT_MS = 25_000;
 const BROWSER_GOTO_TIMEOUT_MAX_MS = 15_000;

@@ -175,6 +175,22 @@ describe("inbound email policy", () => {
       code: "return_path_mismatch",
     });
 
+    const withoutAllowlist = verifyInboundEnvelope({
+      from: "alice@example.com",
+      to: INBOX,
+      rawSize: 4096,
+      headers: new Headers({
+        "authentication-results": VALID_AUTH_HEADER,
+        "return-path": "<alice@example.com>",
+      }),
+      configuredInbox: INBOX,
+    });
+    expect(withoutAllowlist).toMatchObject({
+      ok: true,
+      verifiedSender: "alice@example.com",
+      memberEmail: "alice@example.com",
+    });
+
     const oversized = verifyInboundEnvelope({
       from: "alice@example.com",
       to: INBOX,

@@ -117,8 +117,6 @@ export const productionWorker = defineWorker({
     BETTER_AUTH_SECRET: bindings.secret(),
     // Also queries Workers Observability and the Analytics Engine SQL API.
     AI_GATEWAY_API_KEY: bindings.secret(),
-    // Comma-separated authorized household forwarding senders (optional sender=member mapping).
-    INBOUND_EMAIL_ALLOWED_SENDERS: bindings.secret(),
     // Release identity: deploy uploads these with each Worker version
     // (`cf deploy --secrets-file`), so the build output stays commit-free.
     CUBBY_SOURCE_COMMIT: bindings.secret(),
@@ -155,7 +153,7 @@ export const productionWorker = defineWorker({
       name: "cubby-usda-releases",
     }),
     VECTORIZE: bindings.vectorize({
-      name: "cubby-openai-text-embedding-3-small-1536",
+      name: "cubby-embeddinggemma-2-512",
     }),
     BACKGROUND_QUEUE: bindings.queue({
       name: workerQueueNames.background,

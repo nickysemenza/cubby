@@ -217,15 +217,9 @@ export type SearchResultGroup = z.infer<typeof searchResultGroupSchema>;
 
 export const searchResultGroupsOut = z.array(searchResultGroupSchema);
 
-/** Pending corpus work can settle; an exhausted ANN budget cannot settle by waiting. */
-const semanticCoverageGap = z.enum(["pending", "budget_exceeded"]);
-export type SemanticCoverageGap = z.infer<typeof semanticCoverageGap>;
-
 /** Semantic results are separate so they cannot reorder lexical hits. */
 export const relatedSearchOutSchema = z.object({
   status: z.enum(["ready", "unavailable"]),
-  complete: z.boolean().optional(),
-  gap: semanticCoverageGap.optional(),
   reason: optionalAiUnavailableSchema.shape.reason.optional(),
   detail: optionalAiUnavailableSchema.shape.detail.optional(),
   results: z.array(searchHitSchema),
@@ -244,7 +238,6 @@ const similarEntityResultSchema = z.object({
 export const similarEntitiesOut = z.object({
   source: searchableEntityRefSchema,
   status: embeddingReadinessSchema,
-  complete: z.boolean().optional(),
   results: z.array(similarEntityResultSchema),
 });
 export type SimilarEntitiesOut = z.infer<typeof similarEntitiesOut>;

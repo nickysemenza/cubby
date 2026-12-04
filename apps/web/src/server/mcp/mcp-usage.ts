@@ -597,7 +597,7 @@ export async function listMcpUsageActivity(
         double1 AS registeredAtCall
       FROM ${dataset}
       WHERE ${conditions.join(" AND ")}
-      ORDER BY timestamp DESC, blob1 DESC
+      ORDER BY timestamp DESC, id DESC
       LIMIT ${limit + 1}`,
       activityRowSchema,
       options,

@@ -1,0 +1,188 @@
+# Cloudflare platform architecture
+
+Cubby runs as one Cloudflare Worker (`cubby`, placed in `aws:us-west-2` near Neon) serving the web app, operation API, MCP server, scheduled maintenance, queues and inbound email. All bindings are declared in [`apps/web/cloudflare.config.ts`](../../apps/web/cloudflare.config.ts).
+
+## Worker topology and bindings
+
+```mermaid
+flowchart LR
+  subgraph Entry["External triggers and clients"]
+    Web(["Web app<br/>cubby.nickysemenza.com"])
+    Apple(["iOS / macOS app<br/>and cubby CLI"])
+    Agents(["Claude / Codex<br/>MCP over OAuth"])
+    Cal(["Calendar apps<br/>webcal"])
+    Mail(["Cloudflare Email Routing<br/>inbox@cubby.nickysemenza.com"])
+    Cron(["Hourly cron<br/>mail check + maintenance"])
+  end
+
+  subgraph Worker["Worker cubby (aws:us-west-2)"]
+    HTTP["HTTP / SSR / API / MCP<br/>src/cf-server.ts"]
+    EmailH["email() handler<br/>src/server/worker/email.ts"]
+    QueueH["queue() + scheduled()<br/>cubby-background, cubby-telemetry"]
+    Ops["Contracts + operations<br/>+ Entity kernel"]
+    Pi["Hosted Pi<br/>PurchaseImportRunAgent DO"]
+  end
+
+  subgraph Data["Data and storage bindings"]
+    HD[("Hyperdrive x3<br/>HYPERDRIVE / CACHED / BACKGROUND")] --> PG[("Neon PostgreSQL")]
+    R2[("R2 MEDIA_BUCKET<br/>+ USDA_RELEASES")]
+    Vec[("Vectorize<br/>1536-dim embeddings")]
+    DOs["SQLite Durable Objects<br/>Images, USDA, AI Gateway Egress,<br/>AI Cache, ChatGPT Plan, Freshness, Feeds"]
+  end
+
+  subgraph Platform["Cloudflare platform bindings"]
+    Images["env.IMAGES<br/>vision renditions"]
+    Browser["env.BROWSER<br/>Browser Run Quick Actions"]
+    Loader["env.LOADER<br/>Dynamic Workers sandbox"]
+    AE[("env.TELEMETRY<br/>Analytics Engine cubby_telemetry")]
+    AI["env.AI + AI Gateway<br/>+ external model providers"]
+  end
+
+  Web & Apple & Agents & Cal --> HTTP --> Ops
+  Mail --> EmailH --> Ops
+  Cron --> QueueH --> Ops
+  Ops --> HD & R2 & Vec & DOs
+  Ops --> Images & Browser & AE & AI
+  QueueH --> Pi
+  Pi --> Loader
+  Pi -. "public operations" .-> Ops
+  R2 -- "R2 Event Notifications" --> QueueH
+
+  classDef client fill:#eef6ff,stroke:#5b8def
+  classDef entry fill:#f4f0ff,stroke:#8a6bd9
+  classDef store fill:#f2fbf2,stroke:#4a9a4a
+  classDef platform fill:#fff7ed,stroke:#c2410c
+  class Web,Apple,Agents,Cal,Mail,Cron client
+  class HTTP,EmailH,QueueH,Ops,Pi entry
+  class HD,PG,R2,Vec,DOs store
+  class Images,Browser,Loader,AE,AI platform
+```
+
+## Media uploads, R2 Event Notifications and `env.IMAGES`
+
+Clients upload and read binary objects through Worker-signed grants backed by the native `MEDIA_BUCKET` binding rather than S3 credentials. Object creation notifications push directly onto `cubby-background`, and image vision jobs stream originals from `MEDIA_BUCKET` into `env.IMAGES` without an outbound HTTP self-fetch.
+
+```mermaid
+flowchart LR
+  Client(["Web or Apple client"]) -- "1. Request upload grant" --> Ops["Operation API<br/>issue HMAC-signed grant"]
+  Client -- "2. PUT /api/uploads<br/>(signed grant)" --> Upload["Worker upload handler"]
+  Upload -- "stream write" --> R2[("MEDIA_BUCKET<br/>cubby/images/ · cubby/documents/")]
+  Client -- "GET /api/media-grants<br/>(private docs/attachments)" --> Grant["Worker download handler"]
+  Grant -- "stream read" --> R2
+
+  R2 -- "Event Notification<br/>object-create" --> Q["Queue<br/>cubby-background"]
+  Q --> Job["Image job runner<br/>describe / identify"]
+  Job -- "1. Stream original" --> R2
+  Job -- "2. <= 20 MB" --> Img["env.IMAGES<br/>scale-down JPEG"]
+  Job -- "> 20 MB fallback" --> Edge["Edge /cdn-cgi/image"]
+  Img -- "damaged PNG fallback" --> Wasm["In-process Rust/WASM<br/>PNG normalizer"]
+  Img & Edge & Wasm --> R2Out[("MEDIA_BUCKET<br/>analysis input JPEG")]
+  R2Out --> Vision(["Vision model<br/>via AI Gateway"])
+
+  classDef client fill:#eef6ff,stroke:#5b8def
+  classDef entry fill:#f4f0ff,stroke:#8a6bd9
+  classDef store fill:#f2fbf2,stroke:#4a9a4a
+  classDef platform fill:#fff7ed,stroke:#c2410c
+  class Client,Vision client
+  class Ops,Upload,Grant,Q,Job,Wasm entry
+  class R2,R2Out store
+  class Img,Edge platform
+```
+
+## Inbound Email Routing
+
+Email Routing is enabled only on the `cubby.nickysemenza.com` subdomain so apex domain mail records stay untouched. `handleEmailInvocation` runs a fail-closed envelope gate before reading the body stream or waking Neon through `HYPERDRIVE_BACKGROUND`.
+
+```mermaid
+flowchart TD
+  Sender(["Household member<br/>forwards email"]) --> MX["Subdomain MX<br/>inbox(+tag)@cubby.nickysemenza.com"]
+  MX --> Rule["Cloudflare Email Routing<br/>send_to_worker: cubby"]
+  Rule --> Gate{"Pre-DB fail-closed gate<br/>1. Maintenance mode off<br/>2. Recipient + optional +tag<br/>3. Return-Path matches sender<br/>4. Topmost Authentication-Results:<br/>   spf=pass, aligned dkim=pass, no dmarc=fail<br/>5. Raw size <= 10 MiB"}
+
+  Gate -- "Fail" --> Reject["SMTP setReject()<br/>zero Neon access"]
+  Gate -- "Pass" --> Member{"Resolve member in Postgres<br/>active LedgerParty + User email<br/>(or optional INBOUND_EMAIL_ALLOWED_SENDERS alias)"}
+  Member -- "Unknown sender" --> Reject
+  Member -- "Authorized member" --> Stream["Bounded body read <= 10 MiB<br/>+ PostalMime parse"]
+  Stream --> Stage["Stage attachments<br/>to MEDIA_BUCKET"]
+  Stage --> Persist[("Persist Email + OrderMail<br/>idempotent on Message-ID")]
+  Persist --> Intake["Mail import / triage<br/>evidence intake"]
+
+  classDef client fill:#eef6ff,stroke:#5b8def
+  classDef entry fill:#f4f0ff,stroke:#8a6bd9
+  classDef store fill:#f2fbf2,stroke:#4a9a4a
+  classDef reject fill:#fee2e2,stroke:#b91c1c
+  class Sender client
+  class MX,Rule,Gate,Member,Stream,Stage,Intake entry
+  class Persist store
+  class Reject reject
+```
+
+## Dynamic Workers (`env.LOADER`) and Browser Run (`env.BROWSER`)
+
+### Code Mode sandbox (`env.LOADER`)
+
+Hosted Pi executes multi-step read scripts inside an ephemeral V8 isolate loaded via `env.LOADER` with outbound networking disabled (`globalOutbound: null`). Every call back to Cubby crosses a typed host callback guarded by the coordinator's active Pass claim.
+
+```mermaid
+flowchart LR
+  Pi["PurchaseImportRunAgent DO<br/>holds active Pass claim"] -- "env.LOADER.load()<br/>globalOutbound: null<br/>CPU + subrequest + wall caps" --> Iso["Ephemeral Dynamic Worker<br/>runs agent read script"]
+  Iso -- "typed callback RPC" --> Fence{"Pass claim fence<br/>still active?"}
+  Fence -- "Yes" --> Tools["Read-only MCP tools<br/>+ public operations"]
+  Fence -- "No" --> Abort["Reject call"]
+  Tools --> Iso
+  Iso -- "bounded JSON output" --> Pi
+
+  classDef entry fill:#f4f0ff,stroke:#8a6bd9
+  classDef platform fill:#fff7ed,stroke:#c2410c
+  classDef reject fill:#fee2e2,stroke:#b91c1c
+  class Pi,Fence,Tools entry
+  class Iso platform
+  class Abort reject
+```
+
+### Browser Run fallback (`env.BROWSER`)
+
+Recipe scraping (`scrapeToImportRecipe`) and product page Markdown reads (`fetchPageMarkdownWithBrowserFallback`) always run a direct HTTP fetch first and invoke `env.BROWSER` Quick Actions only on bot-block statuses (`402`, `403`, `406`, `429`, `503`) or empty/JS-challenge shells. Initial URLs and final redirect URLs both pass SSRF validation (`validateExternalHttpUrl`).
+
+```mermaid
+flowchart TD
+  Req["Recipe scrape or<br/>product.fetchPageMarkdown"] --> SSRF1{"validateExternalHttpUrl<br/>block private / loopback IPs"}
+  SSRF1 -- "Blocked" --> Err["Reject URL"]
+  SSRF1 -- "Allowed" --> Fetch["Direct HTTP fetch"]
+  Fetch -- "200 + usable content" --> Out["Parse recipe HTML<br/>or return Markdown"]
+  Fetch -- "402 / 403 / 406 / 429 / 503<br/>or JS challenge shell" --> BR["env.BROWSER.quickAction<br/>content | markdown"]
+  BR --> SSRF2{"Re-validate<br/>meta.finalUrl"}
+  SSRF2 -- "Allowed" --> Out
+  SSRF2 -- "Blocked" --> Err
+
+  classDef entry fill:#f4f0ff,stroke:#8a6bd9
+  classDef platform fill:#fff7ed,stroke:#c2410c
+  classDef store fill:#f2fbf2,stroke:#4a9a4a
+  classDef reject fill:#fee2e2,stroke:#b91c1c
+  class Req,SSRF1,Fetch,SSRF2 entry
+  class BR platform
+  class Out store
+  class Err reject
+```
+
+## Telemetry and MCP usage (`env.TELEMETRY`)
+
+Request-level DB operation telemetry (`db_op`) and MCP tool invocations (`mcp_tool_call`) emit fire-and-forget data points to Workers Analytics Engine (`cubby_telemetry`), keeping analytics writes off Neon.
+
+```mermaid
+flowchart LR
+  MCP["POST /api/mcp<br/>tool dispatch"] -- "writeDataPoint<br/>index1 = mcp_tool_call" --> AE[("Workers Analytics Engine<br/>cubby_telemetry")]
+  Ops["HTTP / Queue / Cron<br/>DB operations"] -- "writeDataPoint<br/>index1 = db_op" --> AE
+  Ops -- "logs + traces" --> O11y[("Workers Observability<br/>+ Grafana sink")]
+  AE -- "Analytics Engine SQL API<br/>(AI_GATEWAY_API_KEY)" --> Usage["mcp.usageDashboard<br/>mcp.usageActivity"]
+  Usage --> UI(["Web app<br/>/ai?tab=usage"])
+
+  classDef client fill:#eef6ff,stroke:#5b8def
+  classDef entry fill:#f4f0ff,stroke:#8a6bd9
+  classDef platform fill:#fff7ed,stroke:#c2410c
+  classDef store fill:#f2fbf2,stroke:#4a9a4a
+  class UI client
+  class MCP,Ops,Usage entry
+  class AE platform
+  class O11y store
+```

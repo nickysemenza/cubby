@@ -30,20 +30,19 @@ import {
   type DerivedComputes,
   derivedSink,
 } from "~/server/generic/derived/repo/compute";
-import { SNAPSHOT_FOLLOW_UP_LIMIT } from "~/server/generic/derived/repo/snapshot-state";
 import { prepareProductConversionCoverage } from "~/server/generic/problems/service/problems.service";
 import {
   prepareSearchDocuments,
   publishPreparedSearchDocuments,
 } from "~/server/generic/search/repo/search-document";
 import {
-  enqueueEmbeddingRefs,
+  scheduleEmbeddingSync,
   productionEmbeddingRefreshPort,
 } from "~/server/workflows/background-tasks/embedding";
 
 /**
  * A record's search document: rebuilt from current sources and, for semantic
- * entities, admitted for embedding in the same publication.
+ * entities, schedules the singleton `embedding.sync` pass after publication.
  */
 const searchSink = (entity: SearchableEntity) =>
   derivedSink({
@@ -53,12 +52,7 @@ const searchSink = (entity: SearchableEntity) =>
         db,
         ids.map((entityId) => ({ entityKind: entity, entityId })),
       ),
-    publish: async (
-      tx,
-      ids,
-      prepared,
-      followUpLimit = SNAPSHOT_FOLLOW_UP_LIMIT,
-    ) => {
+    publish: async (tx, ids, prepared) => {
       const keep = new Set(ids);
       const current = {
         entries: prepared.entries.filter((entry) =>
@@ -69,9 +63,10 @@ const searchSink = (entity: SearchableEntity) =>
       await publishPreparedSearchDocuments(tx, current);
       if (
         isEmbeddableEntity(entity) &&
-        productionEmbeddingRefreshPort.configured()
+        productionEmbeddingRefreshPort.configured() &&
+        (current.entries.length > 0 || current.missing.length > 0)
       ) {
-        return enqueueEmbeddingRefs(tx, current, followUpLimit);
+        await scheduleEmbeddingSync(tx);
       }
     },
   });

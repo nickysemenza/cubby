@@ -12,8 +12,6 @@ import { productionVectorStore } from "~/server/generic/embedding/service/semant
 import { hydrateSearchHitRefs } from "~/server/generic/search/service/search.service";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
-import { getSemanticEmbeddingConfig } from "./semantic/config";
-
 /** Shared candidate/readiness/hydration path for public pair search and declared rails. */
 export async function findSemanticNeighbours(
   db: Database,
@@ -33,7 +31,6 @@ export async function findSemanticNeighbours(
     return {
       source: { entityKind: input.entity, entityId: input.id },
       status: readiness,
-      complete: false,
       results: [],
     };
   const candidates = await findSimilarEntities(
@@ -43,7 +40,6 @@ export async function findSemanticNeighbours(
     {
       targetType: input.target,
       limit: input.limit,
-      config: getSemanticEmbeddingConfig(),
     },
   );
   const hits = await hydrateSearchHitRefs(db, candidates.candidates);
@@ -52,8 +48,7 @@ export async function findSemanticNeighbours(
   );
   return {
     source: { entityKind: input.entity, entityId: input.id },
-    status: candidates.complete ? "ready" : "stale",
-    complete: candidates.complete,
+    status: "ready",
     results: candidates.candidates.flatMap((candidate) => {
       const hit = hitByRef.get(`${candidate.entityKind}:${candidate.entityId}`);
       if (!hit) return [];

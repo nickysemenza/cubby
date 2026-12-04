@@ -4,229 +4,170 @@ import {
   searchableEntities,
   type SearchableEntity,
   type SearchableEntityRef,
-  type SemanticCoverageGap,
 } from "@cubby/schemas/search";
-import {
-  and,
-  eq,
-  inArray,
-  isNotNull,
-  isNull,
-  sql,
-  type SQL,
-} from "drizzle-orm";
-import { chunk } from "es-toolkit";
-import { z } from "zod";
+import { and, eq, isNull, sql } from "drizzle-orm";
 
-import { normalizeSearchText } from "~/lib/search-normalization";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers/core";
-import { requested } from "~/server/db/helpers/requested";
+import { getDb, unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { entityIdentity, searchDocument } from "~/server/db/schema";
 import {
-  entityEmbedding,
-  entityIdentity,
-  searchDocument,
-} from "~/server/db/schema";
+  documentEmbeddingHash,
+  entityVectorId,
+  parseEntityVectorId,
+} from "~/server/generic/embedding/repo/semantic/hash";
 import type { SemanticEmbeddingConfig } from "~/server/generic/embedding/service/semantic/config";
 import type {
   PhysicalVectorMatch,
   VectorStorePort,
 } from "~/server/generic/embedding/service/semantic/vector-store";
-import {
-  searchCoverageIncomplete,
-  prepareSearchDocumentBodies,
-} from "~/server/generic/search/repo/search-document";
 
-import { vectorPayloadHash } from "./embedding-artifact";
-
-interface EntityEmbeddingCandidate extends SearchableEntityRef {
+export interface EntityEmbeddingCandidate extends SearchableEntityRef {
   similarity: number;
+  title: string;
+  subtitle: string | null;
+  semanticText: string;
 }
-/** Complete describes eligible corpus and budget, never exhaustive ANN recall. */
-export interface SemanticCandidateScan {
-  candidates: EntityEmbeddingCandidate[];
-  complete: boolean;
-  gap?: SemanticCoverageGap;
+
+export interface SearchDocumentContext extends SearchableEntityRef {
+  title: string;
+  subtitle: string | null;
+  semanticText: string;
 }
+
 const CANDIDATE_BUDGET = 100;
-const artifactIdSchema = z.uuid();
 
-async function selectedArtifacts(
+/** Load live SearchDocument title/subtitle/semanticText for a batch of entity refs. */
+export async function readSearchDocumentContexts(
   db: Database,
-  config: SemanticEmbeddingConfig,
-  where: SQL | undefined,
-  includeVectorHash = false,
-) {
-  if (!where) return [];
-  return getDb(db)
-    .select({
-      id: entityEmbedding.id,
-      entityKind: entityEmbedding.entityKind,
-      entityId: entityEmbedding.entityId,
-      text: entityEmbedding.embeddingText,
-      ...(includeVectorHash && { vectorHash: entityEmbedding.vectorHash }),
-    })
-    .from(entityEmbedding)
-    .innerJoin(
-      searchDocument,
-      and(
-        eq(searchDocument.entityKind, entityEmbedding.entityKind),
-        eq(searchDocument.entityId, entityEmbedding.entityId),
-      ),
-    )
-    .innerJoin(
-      entityIdentity,
-      and(
-        eq(entityIdentity.id, entityEmbedding.entityId),
-        eq(entityIdentity.kind, entityEmbedding.entityKind),
-      ),
-    )
-    .where(
-      and(
-        where,
-        eq(entityEmbedding.artifactState, "selected"),
-        isNull(entityEmbedding.deletedAt),
-        isNotNull(entityEmbedding.observedAt),
-        isNotNull(entityEmbedding.indexedAt),
-        isNotNull(entityEmbedding.artifactHash),
-        isNotNull(entityEmbedding.vectorHash),
-        eq(entityEmbedding.provider, config.provider),
-        eq(entityEmbedding.model, config.model),
-        eq(entityEmbedding.dimensions, config.dimensions),
-        isNull(searchDocument.deletedAt),
-        isNull(entityIdentity.deletedAt),
-      ),
-    );
-}
-
-async function currentArtifacts(
-  db: Database,
-  config: SemanticEmbeddingConfig,
-  where: SQL | undefined,
-  includeVectorHash = false,
-) {
-  if (!where) return [];
-  const rows = await selectedArtifacts(db, config, where, includeVectorHash);
-  return validateCurrentArtifacts(db, rows);
-}
-
-async function validateCurrentArtifacts(
-  db: Database,
-  rows: Awaited<ReturnType<typeof selectedArtifacts>>,
-) {
-  if (rows.length === 0) return [];
-  const bodies = await prepareSearchDocumentBodies(db, rows);
-  const liveText = new Map(
-    bodies.map(({ source, body }) => [
-      entityRefKey(source.entityKind, source.entityId),
-      body,
+  refs: readonly SearchableEntityRef[],
+): Promise<Map<string, SearchDocumentContext>> {
+  if (refs.length === 0) return new Map();
+  const unique = [
+    ...new Map(
+      refs.map((ref) => [entityRefKey(ref.entityKind, ref.entityId), ref]),
+    ).values(),
+  ];
+  const values = sql.join(
+    unique.map((ref) => sql`(${ref.entityKind}::text, ${ref.entityId}::uuid)`),
+    sql`, `,
+  );
+  const rows = await unwrapDb(db).execute<{
+    entityKind: SearchableEntity;
+    entityId: string;
+    title: string;
+    subtitle: string | null;
+    semanticText: string;
+  }>(sql`
+    WITH refs("entityKind", "entityId") AS (VALUES ${values})
+    SELECT sd."entityKind", sd."entityId"::text AS "entityId",
+      sd.title, sd.subtitle, sd."semanticText"
+    FROM refs
+    JOIN "SearchDocument" sd
+      ON sd."entityKind" = refs."entityKind"
+      AND sd."entityId" = refs."entityId"
+      AND ${notDeleted("sd")}
+    JOIN "Entity" e
+      ON e.id = sd."entityId"
+      AND e.kind = sd."entityKind"
+      AND ${notDeleted("e")}
+  `);
+  return new Map(
+    rows.rows.map((row) => [
+      entityRefKey(row.entityKind, row.entityId),
+      {
+        entityKind: row.entityKind,
+        entityId: row.entityId,
+        title: row.title,
+        subtitle: row.subtitle,
+        semanticText: row.semanticText,
+      },
     ]),
   );
-  const current = [];
-  for (const row of rows) {
-    const text = liveText.get(entityRefKey(row.entityKind, row.entityId));
-    if (
-      text !== undefined &&
-      normalizeSearchText(text) === normalizeSearchText(row.text)
-    )
-      current.push(row);
-  }
-  return current;
 }
 
-async function validatedScan(
+async function resolveLiveMatches(
   db: Database,
-  raw: PhysicalVectorMatch[],
+  raw: readonly PhysicalVectorMatch[],
   kinds: readonly SearchableEntity[],
   limit: number,
-  config: SemanticEmbeddingConfig,
   seed?: SearchableEntityRef,
-): Promise<SemanticCandidateScan> {
-  const ids = raw.flatMap(({ id }) => {
-    const parsed = artifactIdSchema.safeParse(id);
-    return parsed.success ? [parsed.data] : [];
-  });
-  const current = ids.length
-    ? await currentArtifacts(db, config, inArray(entityEmbedding.id, ids))
-    : [];
-  const byId = new Map(current.map((row) => [row.id, row]));
-  // Per candidate kind: unrelated queued search work cannot withhold completeness.
-  const incomplete = await searchCoverageIncomplete(db, config, kinds);
-  return scanValidatedMatches({ raw, byId, kinds, limit, seed, incomplete });
-}
-
-function scanValidatedMatches({
-  raw,
-  byId,
-  kinds,
-  limit,
-  seed,
-  incomplete,
-}: {
-  raw: readonly PhysicalVectorMatch[];
-  byId: ReadonlyMap<
-    string,
-    Awaited<ReturnType<typeof selectedArtifacts>>[number] | null
-  >;
-  kinds: readonly SearchableEntity[];
-  limit: number;
-  seed?: SearchableEntityRef;
-  incomplete: boolean;
-}): SemanticCandidateScan {
+): Promise<EntityEmbeddingCandidate[]> {
+  const parsed: Array<{ ref: SearchableEntityRef; similarity: number }> = [];
+  const allowed = new Set<SearchableEntity>(kinds);
   const seen = new Set<string>();
-  const candidates: EntityEmbeddingCandidate[] = [];
   for (const match of raw) {
-    const row = byId.get(match.id);
+    const ref = parseEntityVectorId(match.id);
+    if (!ref || !allowed.has(ref.entityKind)) continue;
     if (
-      !row ||
-      !kinds.includes(row.entityKind) ||
-      (seed &&
-        row.entityKind === seed.entityKind &&
-        row.entityId === seed.entityId)
+      seed &&
+      ref.entityKind === seed.entityKind &&
+      ref.entityId === seed.entityId
     )
       continue;
-    const key = entityRefKey(row.entityKind, row.entityId);
+    const key = entityRefKey(ref.entityKind, ref.entityId);
     if (seen.has(key)) continue;
     seen.add(key);
-    candidates.push({
-      entityKind: row.entityKind,
-      entityId: row.entityId,
-      similarity: match.similarity,
-    });
+    parsed.push({ ref, similarity: match.similarity });
   }
-  // Owed work can invalidate the artifacts that filled the budget, so the budget
-  // is judged only once the corpus has settled.
-  const gap: SemanticCoverageGap | undefined = incomplete
-    ? "pending"
-    : raw.length === CANDIDATE_BUDGET && candidates.length < limit
-      ? "budget_exceeded"
-      : undefined;
-  return {
-    candidates: candidates.slice(0, limit),
-    complete: !gap,
-    ...(gap ? { gap } : {}),
-  };
+  if (parsed.length === 0) return [];
+  const liveByKey = await readSearchDocumentContexts(
+    db,
+    parsed.map((item) => item.ref),
+  );
+  const candidates: EntityEmbeddingCandidate[] = [];
+  for (const { ref, similarity } of parsed) {
+    const doc = liveByKey.get(entityRefKey(ref.entityKind, ref.entityId));
+    if (!doc) continue;
+    candidates.push({ ...doc, similarity });
+    if (candidates.length >= limit) break;
+  }
+  return candidates;
 }
 
-/** Seed readiness is local; corpus gaps withhold completeness, not valid matches. */
+/** Single-row SearchDocument readiness check for one entity ref. */
 export async function getEntityEmbeddingReadiness(
   db: Database,
   ref: SearchableEntityRef,
   config: SemanticEmbeddingConfig,
 ): Promise<Exclude<EmbeddingReadiness, "unavailable">> {
-  const rows = await selectedArtifacts(
-    db,
-    config,
-    and(
-      eq(entityEmbedding.entityKind, ref.entityKind),
-      eq(entityEmbedding.entityId, ref.entityId),
-    ),
-  );
-  if (rows.length === 0) return "uncomputed";
-  return (await validateCurrentArtifacts(db, rows)).length ? "ready" : "stale";
+  const [row] = await getDb(db)
+    .select({
+      title: searchDocument.title,
+      semanticText: searchDocument.semanticText,
+      embeddingTextHash: searchDocument.embeddingTextHash,
+      embeddedTextHash: searchDocument.embeddedTextHash,
+    })
+    .from(searchDocument)
+    .innerJoin(
+      entityIdentity,
+      and(
+        eq(entityIdentity.id, searchDocument.entityId),
+        eq(entityIdentity.kind, searchDocument.entityKind),
+      ),
+    )
+    .where(
+      and(
+        eq(searchDocument.entityKind, ref.entityKind),
+        eq(searchDocument.entityId, ref.entityId),
+        isNull(searchDocument.deletedAt),
+        isNull(entityIdentity.deletedAt),
+      ),
+    )
+    .limit(1);
+  if (!row || !row.embeddedTextHash) return "uncomputed";
+  const expected =
+    row.embeddingTextHash ??
+    (await documentEmbeddingHash({
+      title: row.title,
+      text: row.semanticText,
+      model: config.model,
+      dimensions: config.dimensions,
+    }));
+  return row.embeddedTextHash === expected ? "ready" : "stale";
 }
 
-/** One fixed-budget ANN request; all physical matches pass the same database validation. */
+/** One fixed-budget ANN query filtered against live SearchDocument rows. */
 export async function findSemanticEntityCandidates(
   db: Database,
   vectorStore: VectorStorePort,
@@ -234,20 +175,21 @@ export async function findSemanticEntityCandidates(
   options: {
     entityKinds?: SearchableEntity[];
     limit: number;
-    config: SemanticEmbeddingConfig;
   },
-): Promise<SemanticCandidateScan> {
+): Promise<{ candidates: EntityEmbeddingCandidate[] }> {
   const kinds = options.entityKinds?.length
     ? options.entityKinds
     : [...searchableEntities];
   const raw = await vectorStore.query(query, {
     entityKinds: kinds,
-    topK: CANDIDATE_BUDGET,
+    topK: Math.min(CANDIDATE_BUDGET, Math.max(options.limit * 4, 24)),
   });
-  return validatedScan(db, raw, kinds, options.limit, options.config);
+  return {
+    candidates: await resolveLiveMatches(db, raw, kinds, options.limit),
+  };
 }
 
-/** Resolve the selected physical seed, then validate both its payload and every result. */
+/** Query Vectorize by the seed's deterministic ID and filter against live SearchDocument rows. */
 export async function findSimilarEntities(
   db: Database,
   vectorStore: VectorStorePort,
@@ -255,154 +197,22 @@ export async function findSimilarEntities(
   options: {
     targetType: SearchableEntity;
     limit: number;
-    config: SemanticEmbeddingConfig;
   },
-): Promise<SemanticCandidateScan> {
-  const results = await findSimilarEntitiesPage(
-    db,
-    vectorStore,
-    [seed],
-    options,
+): Promise<{ candidates: EntityEmbeddingCandidate[] }> {
+  const raw = await vectorStore.queryById(
+    entityVectorId(seed.entityKind, seed.entityId),
+    {
+      entityKinds: [options.targetType],
+      topK: Math.min(CANDIDATE_BUDGET, Math.max(options.limit * 4, 24)),
+    },
   );
-  const result = results.get(entityRefKey(seed.entityKind, seed.entityId));
-  if (result?.status === "rejected") throw result.reason;
-  return result?.value ?? { candidates: [], complete: false };
-}
-
-/** Share seed and hit validation within one page without reconstructing the corpus. */
-async function findSimilarEntitiesPage(
-  db: Database,
-  vectorStore: VectorStorePort,
-  seeds: readonly SearchableEntityRef[],
-  options: {
-    targetType: SearchableEntity;
-    limit: number;
-    config: SemanticEmbeddingConfig;
-  },
-): Promise<Map<string, PromiseSettledResult<SemanticCandidateScan>>> {
-  const results = new Map<
-    string,
-    PromiseSettledResult<SemanticCandidateScan>
-  >();
-  if (!seeds.length) return results;
-  const unique = [
-    ...new Map(
-      seeds.map((seed) => [entityRefKey(seed.entityKind, seed.entityId), seed]),
-    ).values(),
-  ];
-  const selected: Awaited<ReturnType<typeof currentArtifacts>> = [];
-  for (const batch of chunk(unique, CANDIDATE_BUDGET))
-    selected.push(
-      ...(await currentArtifacts(
-        db,
-        options.config,
-        requested(
-          batch.map((seed) => ({ entity: seed.entityKind, id: seed.entityId })),
-        ).match({
-          entity: sql`${entityEmbedding.entityKind}`,
-          id: sql`${entityEmbedding.entityId}`,
-        }),
-        true,
-      )),
-    );
-  const byRef = new Map(
-    selected.map((row) => [entityRefKey(row.entityKind, row.entityId), row]),
-  );
-  const byId = new Map<string, (typeof selected)[number] | null>(
-    selected.map((row) => [row.id, row]),
-  );
-  const observed = new Map(
-    (selected.length
-      ? await vectorStore.getByIds(selected.map((row) => row.id))
-      : []
-    ).map((row) => [row.id, row]),
-  );
-  const queried = new Set<string>();
-  for (const wave of chunk(unique, 4)) {
-    const scans = await Promise.allSettled(
-      wave.map(async (seed) => {
-        const artifact = byRef.get(
-          entityRefKey(seed.entityKind, seed.entityId),
-        );
-        const vector = artifact ? observed.get(artifact.id) : undefined;
-        if (
-          !artifact ||
-          !vector ||
-          vector.values.length !== options.config.dimensions ||
-          (await vectorPayloadHash(vector.values)) !== artifact.vectorHash
-        )
-          return null;
-        return {
-          seed,
-          raw: await vectorStore.queryById(artifact.id, {
-            entityKinds: [options.targetType],
-            topK: CANDIDATE_BUDGET,
-          }),
-        };
-      }),
-    );
-    const pending: { seed: SearchableEntityRef; raw: PhysicalVectorMatch[] }[] =
-      [];
-    for (const [index, scan] of scans.entries()) {
-      const seed = wave[index]!;
-      const key = entityRefKey(seed.entityKind, seed.entityId);
-      if (scan.status === "rejected") results.set(key, scan);
-      else if (scan.value) pending.push(scan.value);
-      else
-        results.set(key, {
-          status: "fulfilled",
-          value: { candidates: [], complete: false },
-        });
-    }
-    const ids = [
-      ...new Set(
-        pending.flatMap(({ raw }) =>
-          raw.flatMap(({ id }) => {
-            const parsed = artifactIdSchema.safeParse(id);
-            return parsed.success && !byId.has(parsed.data)
-              ? [parsed.data]
-              : [];
-          }),
-        ),
-      ),
-    ];
-    // Raw matches are compact; canonical bodies stay within the existing hit bound.
-    for (const batch of chunk(ids, CANDIDATE_BUDGET)) {
-      const current = await currentArtifacts(
-        db,
-        options.config,
-        inArray(entityEmbedding.id, batch),
-      );
-      for (const id of batch) byId.set(id, null);
-      for (const row of current) byId.set(row.id, row);
-    }
-    for (const { seed, raw } of pending) {
-      const key = entityRefKey(seed.entityKind, seed.entityId);
-      queried.add(key);
-      results.set(key, {
-        status: "fulfilled",
-        value: scanValidatedMatches({
-          raw,
-          byId,
-          kinds: [options.targetType],
-          limit: options.limit,
-          seed,
-          incomplete: false,
-        }),
-      });
-    }
-  }
-  // Check after live validation, so newly owed work cannot gain completeness.
-  if (
-    queried.size &&
-    (await searchCoverageIncomplete(db, options.config, [options.targetType]))
-  )
-    for (const key of queried) {
-      const result = results.get(key);
-      if (result?.status === "fulfilled") {
-        result.value.complete = false;
-        result.value.gap = "pending";
-      }
-    }
-  return results;
+  return {
+    candidates: await resolveLiveMatches(
+      db,
+      raw,
+      [options.targetType],
+      options.limit,
+      seed,
+    ),
+  };
 }

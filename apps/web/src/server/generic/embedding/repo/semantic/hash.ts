@@ -1,25 +1,66 @@
+import type {
+  SearchableEntity,
+  SearchableEntityRef,
+} from "@cubby/schemas/search";
+import { searchableEntitySchema } from "@cubby/schemas/search";
 import { prepareEmbeddingText } from "@cubby/shared/ai/embedding-input";
 import type { SupportedEmbeddingModel } from "@cubby/shared/ai/models";
 import { sha256Hex } from "@cubby/shared/sha256";
+import { z } from "zod";
 
-export async function embeddingTextHash(opts: {
-  entityKind: string;
-  provider: string;
+const uuidSchema = z.uuid();
+
+/** Deterministic Vectorize ID for an entity's text embedding. */
+export function entityVectorId(
+  entityKind: SearchableEntity,
+  entityId: string,
+): string {
+  return `${entityKind}:${entityId}`;
+}
+
+/** Parse a deterministic `<entityKind>:<uuid>` Vectorize ID, ignoring other namespaces. */
+export function parseEntityVectorId(id: string): SearchableEntityRef | null {
+  const separator = id.indexOf(":");
+  if (separator <= 0) return null;
+  const kind = searchableEntitySchema.safeParse(id.slice(0, separator));
+  if (!kind.success) return null;
+  const entityId = uuidSchema.safeParse(id.slice(separator + 1));
+  if (!entityId.success) return null;
+  return { entityKind: kind.data, entityId: entityId.data };
+}
+
+/** EmbeddingGemma 2 asymmetric prompt for search queries. */
+export function formatQueryEmbeddingText(query: string): string {
+  return `task: search result | query: ${query.trim()}`;
+}
+
+/** EmbeddingGemma 2 asymmetric prompt for indexed entity documents. */
+export function formatDocumentEmbeddingText(
+  title: string,
+  body: string,
+): string {
+  const cleanTitle = title.trim() || "none";
+  return `title: ${cleanTitle} | text: ${body.trim()}`;
+}
+
+/**
+ * Content hash of the exact embedding input plus model and dimension settings.
+ * Stored on `SearchDocument` so non-semantic edits (emoji, typeHint) do not
+ * trigger re-embedding and model/dimension upgrades invalidate old vectors.
+ */
+export async function documentEmbeddingHash(opts: {
+  title: string;
+  text: string;
   model: SupportedEmbeddingModel;
   dimensions: number;
-  text: string;
 }): Promise<string> {
-  const input = await prepareEmbeddingText(opts.text, opts.model);
+  const prompt = formatDocumentEmbeddingText(opts.title, opts.text);
+  const input = await prepareEmbeddingText(prompt, opts.model);
   return sha256Hex(
     JSON.stringify({
-      entityKind: opts.entityKind,
-      provider: opts.provider,
       model: opts.model,
       dimensions: opts.dimensions,
-      text: opts.text,
-      // Source freshness still compares full semantic text. Distinct omitted tails
-      // need distinct artifacts, while the model cache can reuse their prefix vector.
-      ...(input === opts.text ? {} : { input }),
+      input,
     }),
   );
 }

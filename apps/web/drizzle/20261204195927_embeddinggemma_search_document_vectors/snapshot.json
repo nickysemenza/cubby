@@ -1,0 +1,321 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "6800a7e0-f674-4afb-b79a-0c0befd78310",
+  "prevIds": [
+    "315b22f1-a75a-4361-8199-4b4acf4bd6d9"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "EntityEmbedding"
+      ],
+      "writes": [
+        "s|tbl|public.EntityEmbedding",
+        "n|tbl|public.EntityEmbedding",
+        "e|tbl|public.EntityEmbedding",
+        "n|rel|public.EntityEmbedding",
+        "n|type|public.EntityEmbedding"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SearchDocument",
+        "embeddingTextHash"
+      ],
+      "writes": [
+        "s|col|public.SearchDocument.embeddingTextHash",
+        "n|col|public.SearchDocument.embeddingTextHash",
+        "e|col|public.SearchDocument.embeddingTextHash"
+      ],
+      "reads": [
+        "n|tbl|public.SearchDocument",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SearchDocument",
+        "embeddedTextHash"
+      ],
+      "writes": [
+        "s|col|public.SearchDocument.embeddedTextHash",
+        "n|col|public.SearchDocument.embeddedTextHash",
+        "e|col|public.SearchDocument.embeddedTextHash"
+      ],
+      "reads": [
+        "n|tbl|public.SearchDocument",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SearchDocument",
+        "embeddedAt"
+      ],
+      "writes": [
+        "s|col|public.SearchDocument.embeddedAt",
+        "n|col|public.SearchDocument.embeddedAt",
+        "e|col|public.SearchDocument.embeddedAt"
+      ],
+      "reads": [
+        "n|tbl|public.SearchDocument",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "SearchDocument",
+        "SearchDocument_embedding_pending_idx"
+      ],
+      "writes": [
+        "s|idx|public.SearchDocument_embedding_pending_idx",
+        "n|idx|public.SearchDocument_embedding_pending_idx",
+        "e|idx|public.SearchDocument_embedding_pending_idx",
+        "n|rel|public.SearchDocument_embedding_pending_idx"
+      ],
+      "reads": [
+        "n|tbl|public.SearchDocument",
+        "n|sch|public",
+        "n|col|public.SearchDocument.updatedAt"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "SearchDocument",
+        "SearchDocument_vector_cleanup_idx"
+      ],
+      "writes": [
+        "s|idx|public.SearchDocument_vector_cleanup_idx",
+        "n|idx|public.SearchDocument_vector_cleanup_idx",
+        "e|idx|public.SearchDocument_vector_cleanup_idx",
+        "n|rel|public.SearchDocument_vector_cleanup_idx"
+      ],
+      "reads": [
+        "n|tbl|public.SearchDocument",
+        "n|sch|public",
+        "n|col|public.SearchDocument.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SearchDocument",
+        "name": "embeddingTextHash",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SearchDocument",
+        "name": "embeddedTextHash",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SearchDocument",
+        "name": "embeddedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SearchDocument",
+        "name": "SearchDocument_embedding_pending_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "updatedAt",
+            "isExpression": false,
+            "asc": false,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"deletedAt\" IS NULL AND (\"embeddedTextHash\" IS NULL OR (\"embeddingTextHash\" IS NOT NULL AND \"embeddedTextHash\" <> \"embeddingTextHash\"))",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SearchDocument",
+        "name": "SearchDocument_vector_cleanup_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"deletedAt\" IS NOT NULL AND \"embeddedAt\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"EntityEmbedding\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EntityEmbedding\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EntityEmbedding\",\"entityId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EntityEmbedding\",\"entityKind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EntityEmbedding\",\"embeddingText\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EntityEmbedding\",\"embeddingHash\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EntityEmbedding\",\"provider\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EntityEmbedding\",\"model\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EntityEmbedding\",\"dimensions\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EntityEmbedding\",\"artifactState\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EntityEmbedding\",\"artifactHash\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EntityEmbedding\",\"vectorHash\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EntityEmbedding\",\"submissionId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EntityEmbedding\",\"observedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EntityEmbedding\",\"indexedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EntityEmbedding\",\"deletionId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EntityEmbedding\",\"createdAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EntityEmbedding\",\"updatedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EntityEmbedding\",\"deletedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"EntityEmbedding_entity_model_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"EntityEmbedding_entity_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"EntityEmbedding_cleanup_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"EntityEmbedding_one_submission_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"EntityEmbedding\",\"EntityEmbedding_entity_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"EntityEmbedding\",\"EntityEmbedding_pkey\"]"
+    }
+  ]
+}

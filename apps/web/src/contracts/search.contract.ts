@@ -76,7 +76,7 @@ export const searchContract = defineContract(
     /** Nearest stored embeddings to one seed; ranks, never verifies. */
     similar: query({
       description:
-        "Products whose stored embedding is closest to one product seed — the only active public similarity direction; other declared pairs stay unavailable until their independent backtests pass. Pass the pair key plus the seed's id; results are nearest first with cosine similarity and the resolved source ref. Similarity ranks candidates but never verifies a match. Returns no results when the seed is uncomputed, stale, or embeddings are unavailable.",
+        "Records whose stored embedding is closest to one seed across active same-entity pairs (product, recipe, ingredient, location, project, vendor). Pass the pair key plus the seed's id; results are nearest first with similarity score and the resolved source ref. Similarity ranks candidates but never verifies a match. Returns no results when the seed is uncomputed, stale, or embeddings are unavailable.",
       input: similarEntitiesInputSchema,
       output: similarEntitiesMcpOut,
     }),

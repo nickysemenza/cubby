@@ -39,11 +39,12 @@ function dependenciesFor(
     findSemanticNeighbours: async () => ({
       source: { entityKind: "recipe", entityId: sourceId },
       status: "ready",
-      complete: true,
       results: [],
     }),
     readScalarOverlaps: async () => [],
     hydrateSearchHitRefs: async () => [],
+    readSearchDocumentContexts: async () => new Map(),
+    rerankContexts: async () => null,
   };
   return { ...dependencies, ...overrides };
 }
@@ -54,7 +55,6 @@ describe("getEntityRelatedness", () => {
       findSemanticNeighbours: async (): Promise<SimilarEntitiesOut> => ({
         source: { entityKind: "recipe", entityId: sourceId },
         status: "ready",
-        complete: true,
         results: [
           {
             similarity: 0.9,

@@ -67,13 +67,17 @@ export async function runEmailInvocation(
 
         // Fail-closed spam, recipient, sender, Return-Path, SPF/DKIM, and size gate
         // BEFORE reading the body stream, parsing MIME, or waking Neon/Hyperdrive.
+        // SAFETY: INBOUND_EMAIL_ALLOWED_SENDERS is an optional runtime Worker secret.
+        const allowedSendersRaw = (
+          env as Env & { INBOUND_EMAIL_ALLOWED_SENDERS?: string }
+        ).INBOUND_EMAIL_ALLOWED_SENDERS;
         const verified = verifyInboundEnvelope({
           from: message.from,
           to: message.to,
           rawSize: message.rawSize,
           headers: message.headers,
           configuredInbox: env.INBOUND_EMAIL_ADDRESS,
-          allowedSendersRaw: env.INBOUND_EMAIL_ALLOWED_SENDERS,
+          allowedSendersRaw,
         });
         if (!verified.ok) {
           span.setAttributes({

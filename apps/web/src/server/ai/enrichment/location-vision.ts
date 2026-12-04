@@ -80,7 +80,8 @@ const log = createLogger("ai.analysis");
 
 const MAX_ANALYSIS_IMAGES = 5;
 const DETECTED_ITEM_MATCH_BATCH_SIZE = 3;
-const SEMANTIC_PRODUCT_MATCH_THRESHOLD = 0.86;
+const SEMANTIC_PRODUCT_RERANK_THRESHOLD = 0.5;
+const SEMANTIC_PRODUCT_COSINE_THRESHOLD = 0.72;
 
 export interface LocationVisionAiPort {
   describeLocation: ReturnType<typeof getAiClient>["describeLocation"];
@@ -466,7 +467,10 @@ async function matchDetectedItems(
           if (
             semanticMatch &&
             semanticEntityId &&
-            semanticMatch.similarity >= SEMANTIC_PRODUCT_MATCH_THRESHOLD &&
+            semanticMatch.similarity >=
+              (semanticMatch.reranked
+                ? SEMANTIC_PRODUCT_RERANK_THRESHOLD
+                : SEMANTIC_PRODUCT_COSINE_THRESHOLD) &&
             semanticMatch.item.entityKind === "product" &&
             semanticShortcode != null &&
             !existingProductIds.has(semanticShortcode)

@@ -23,7 +23,6 @@ import {
 import type { AuditEntityKind, AuditFieldChange } from "@cubby/schemas/audit";
 import type { Amount } from "@cubby/schemas/codec";
 import { auditChannelSchema, type AuditChannel } from "@cubby/schemas/context";
-import { embeddingArtifactState } from "@cubby/schemas/derived-refresh";
 import {
   type EntityAttachmentRole,
   entityAttachmentRoleValues,
@@ -91,7 +90,6 @@ import {
   user,
   verification,
 } from "./auth.schema";
-import { vectorCleanupPendingSql } from "./entity-embedding-predicates";
 import {
   entityLinkKindCheckSql,
   entityLinkNoSelfCheckSql,
@@ -190,63 +188,6 @@ export const upcLookupCache = pgTable(
   (table) => [index("UpcLookupCache_status_idx").on(table.status)],
 );
 
-export const entityEmbedding = pgTable(
-  "EntityEmbedding",
-  {
-    id: pkUuid(),
-    ...entityRef<SearchableEntity>({ nullable: false }),
-    embeddingText: text("embeddingText").notNull(),
-    embeddingHash: text("embeddingHash").notNull(),
-    provider: text("provider").notNull(),
-    model: text("model").notNull(),
-    dimensions: integer("dimensions").notNull(),
-    artifactState: text("artifactState")
-      .notNull()
-      .default("prepared")
-      .$type<z.infer<typeof embeddingArtifactState>>(),
-    /** Old Worker bookkeeping never changes this artifact's captured input hash. */
-    artifactHash: text("artifactHash"),
-    vectorHash: text("vectorHash"),
-    submissionId: text("submissionId"),
-    observedAt: timestamp("observedAt", { mode: "date" }),
-    indexedAt: timestamp("indexedAt", { mode: "date" }),
-    deletionId: text("deletionId"),
-    ...baseTimestamps(),
-    ...softDeletedAt(),
-  },
-  (table) => [
-    // A rebuildable projection of one live identity (ADR 0006).
-    entityRefFk("EntityEmbedding_entity_fk", table),
-    uniqueIndex("EntityEmbedding_entity_model_key")
-      .on(
-        table.entityKind,
-        table.entityId,
-        table.provider,
-        table.model,
-        table.dimensions,
-      )
-      // One selected vector per source and config; an upload in flight sits beside it.
-      .where(
-        sql`${table.deletedAt} IS NULL AND ${table.artifactState} = ${sqlEnumConstant(embeddingArtifactState, "selected")}`,
-      ),
-    index("EntityEmbedding_entity_idx").on(table.entityKind, table.entityId),
-    index("EntityEmbedding_cleanup_idx")
-      .on(table.id)
-      .where(vectorCleanupPendingSql(table)),
-    uniqueIndex("EntityEmbedding_one_submission_key")
-      .on(
-        table.entityKind,
-        table.entityId,
-        table.provider,
-        table.model,
-        table.dimensions,
-      )
-      .where(
-        sql`${table.artifactState} IN (${sqlEnumConstant(embeddingArtifactState, "prepared")},${sqlEnumConstant(embeddingArtifactState, "submitting")},${sqlEnumConstant(embeddingArtifactState, "submitted")})`,
-      ),
-  ],
-);
-
 /**
  * Rebuildable, denormalized search projection. It is deliberately not an
  * authority for entity data: mutation side-effects refresh rows from the
@@ -273,6 +214,12 @@ export const searchDocument = pgTable(
     normalizedText: text("normalizedText").notNull(),
     searchVector: pgTsVector("searchVector").notNull(),
     sourceHash: text("sourceHash").notNull(),
+    /** Hash of the current document's embedding prompt (model + dims + title/semanticText). */
+    embeddingTextHash: text("embeddingTextHash"),
+    /** Hash of the vector last upserted to Vectorize for this document. */
+    embeddedTextHash: text("embeddedTextHash"),
+    /** When this document's vector was last upserted to Vectorize; cleared once removed. */
+    embeddedAt: timestamp("embeddedAt", { mode: "date" }),
     ...baseTimestamps(),
     ...softDeletedAt(),
   },
@@ -291,6 +238,16 @@ export const searchDocument = pgTable(
     index("SearchDocument_normalized_gist_idx")
       .using("gist", sql`${table.normalizedText} gist_trgm_ops`)
       .where(sql`${table.deletedAt} IS NULL`),
+    index("SearchDocument_embedding_pending_idx")
+      .on(table.updatedAt.desc())
+      .where(
+        sql`${table.deletedAt} IS NULL AND (${table.embeddedTextHash} IS NULL OR (${table.embeddingTextHash} IS NOT NULL AND ${table.embeddedTextHash} <> ${table.embeddingTextHash}))`,
+      ),
+    index("SearchDocument_vector_cleanup_idx")
+      .on(table.id)
+      .where(
+        sql`${table.deletedAt} IS NOT NULL AND ${table.embeddedAt} IS NOT NULL`,
+      ),
   ],
 );
 
