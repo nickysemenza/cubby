@@ -47,7 +47,6 @@ import {
   scopeCanRunNow,
 } from "~/server/domains/work/repo/background-work-admission";
 import { kernelWorkRows } from "~/server/domains/work/repo/kernel-diagnostics";
-import { catalogResearchWaits } from "~/server/generic/data-quality/repo/sql";
 import {
   askRecoveryPolicies,
   askFeatureIn,
@@ -71,8 +70,6 @@ import { productionKernel } from "~/server/kernel/kernel";
 import { passEligibleAt, passFreeAt } from "~/server/kernel/pass-timing";
 import { isoText } from "~/server/kernel/sql-time";
 import { jsonCursor } from "~/server/lib/json-cursor";
-
-const RESEARCH_WAIT_LABEL = "Research evidence";
 
 const groupCursor = jsonCursor(
   z.object({ group: z.string(), after: z.string() }),
@@ -187,7 +184,6 @@ export async function readBackgroundWork(
   ];
   // A targeted control lookup resolves the same visibility rules for just its candidate.
   const itemId = input.itemId;
-  const researchKey = sql`s."scopeKey" || ':' || md5(s.reason)`;
   const recovering = sql`"waitCause" IN ('late_answer_check', 'late_answer_cache', 'hosted_answer_publication')`;
   const itemisationWaitLabel = "Recorded Purchase itemisation";
   const waitingOnRun = sql`"waitCause" = 'run_paused'`;
@@ -261,16 +257,11 @@ export async function readBackgroundWork(
           )))
         ${itemId ? sql`AND md5('scope:bankEvent:' || s."scopeKey")=${itemId}` : sql``}
       ORDER BY s."scopeKey", (s."scopeKind" = ${STATEMENT_HISTORY_FAILURE_SCOPE}) DESC
-    ), research_waits AS MATERIALIZED (
-      SELECT DISTINCT s."scopeKey", ${researchKey} AS key, s.reason, s.at
-      FROM (${catalogResearchWaits()}) s
-      ${itemId ? sql`WHERE md5('scope:quality:' || ${researchKey})=${itemId}` : sql``}
     ), candidate_scopes AS MATERIALIZED (
       SELECT name AS "scopeKind", key AS "scopeKey" FROM kernel_work WHERE type = ${"scope"}
       UNION SELECT "scopeKind", "scopeKey" FROM candidate_ask_links
       UNION SELECT "scopeKind", "scopeKey" FROM pass_targets
       UNION SELECT 'bankEvent',id::text FROM history_rows
-      UNION SELECT 'quality',"scopeKey" FROM research_waits
     ), candidate_evidence AS MATERIALIZED (
       SELECT DISTINCT input->${"fact"}::text->>${"kind"}::text AS kind, input->${"fact"}::text->>${"id"}::text AS id
       FROM candidate_scopes c JOIN LATERAL (
@@ -405,10 +396,6 @@ export async function readBackgroundWork(
         NULL,NULL,h.reason,0,1,
         false,NULL,'bankEvent',h.id,h.at,true,false,false,false,false FROM history_rows h
       UNION ALL
-      SELECT ${"scope"}::text,${"quality"}::text,w.key,${RESEARCH_WAIT_LABEL},NULL,
-        NULL,NULL,w.reason,0,1,
-        false,NULL,'quality',w."scopeKey",w.at,false,false,false,false,false FROM research_waits w
-      UNION ALL
       SELECT ${"scope"}::text, 'importReview', 'purchase-itemisation', ${itemisationWaitLabel}, NULL,
         NULL,NULL,w.reason,0,1,false,NULL,NULL,NULL,w.at,false,false,false,false,false
       FROM (${recordedPurchaseItemisationWait(viewer.userId)}) w
@@ -505,7 +492,7 @@ export async function readBackgroundWork(
           WHEN uncertain THEN coalesce("waitCause", 'Retry state is being published')
           WHEN settling THEN 'Waiting for an answer or claim recovery'
           WHEN kind = ${"finding"}::text THEN 'Attempt limit reached · ' || "waitCause"
-          WHEN label IN ('Accepted bank history', ${RESEARCH_WAIT_LABEL}, ${itemisationWaitLabel}) THEN "waitCause"
+          WHEN label IN ('Accepted bank history', ${itemisationWaitLabel}) THEN "waitCause"
           WHEN NOT coalesce(${passesAttemptGate}, false) THEN 'Attempt limit reached'
           WHEN kind=${"run"}::text THEN "waitCause"
           WHEN "waitCause" IS NOT NULL AND ("availableAt" IS NULL OR "availableAt">${observed}) THEN

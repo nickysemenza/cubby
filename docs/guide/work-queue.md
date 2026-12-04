@@ -70,8 +70,9 @@ lists. Deletions follow [member-session authority](../adr/0031-member-sessions-a
 ## Choose the executor
 
 Use [open work](../jobs.md#open-work) and [session authority](../adr/0031-member-sessions-answer-record-gaps.md#authority).
-Product and Vendor public research waits for Member research sessions.
-Member sessions work the records the member selects.
+Optional Product and Vendor catalog research lives on the owning records and
+in `machinery_read.gaps`. Member research sessions work the records the member
+selects. Background Work tracks operational work and its dependencies.
 
 Missing Email originals wait for the mailbox. A Member session can retrieve
 and classify an accessible original. An executable purchaser or Purchase-link choice follows its
@@ -105,9 +106,9 @@ a domain search while independent logo research stays eligible. A known receipt
 sender can support discovery. Record a research wait when public sources have
 been checked or the record could not be identified. Include the evidence read
 time or live assignment. Completion verifies the saved outcome and checks that
-no other eligible work remains. Background Work and Evidence waits show the
-research outcome and its reopening condition. New evidence from outside the Run
-that parked a check can reopen it.
+no other eligible work remains. The owning record and `machinery_read.gaps`
+show the research wait and its reopening condition. New evidence from outside
+the Run that parked a check can reopen it.
 A possible duplicate belongs in Needs you, where a member can review a merge
 or keep the records separate. A dependent action still needs its own evidence.
 

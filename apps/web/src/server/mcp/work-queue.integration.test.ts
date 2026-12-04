@@ -521,6 +521,12 @@ describe("machinery.needsYou MCP read", () => {
     expect(await memberWaits()).toMatchObject([
       { reason: expect.stringContaining("Research found no public source") },
     ]);
+    const background = await readBackgroundWork(ctx.db, ctx.actor, {
+      summary: true,
+    });
+    expect(background.groups).not.toContainEqual(
+      expect.objectContaining({ label: "Research evidence" }),
+    );
     await createExpense(
       ctx.db,
       makeExpenseInput({
