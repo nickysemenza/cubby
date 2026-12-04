@@ -41,6 +41,20 @@ describe("paged row selection", () => {
       'Unknown test.list field "lable"; expected one of label',
     );
   });
+
+  it("preserves shortcode arrays and native dates in compact rows", () => {
+    const schema = z.object({
+      cluster: z.object({ sample: z.array(z.string()) }),
+      updatedAt: z.date(),
+    });
+    const selected = rowSelection("test.list", schema, {});
+    if (!selected) throw new Error("Expected compact row selection");
+    const value = {
+      cluster: { sample: ["PRD-000200"] },
+      updatedAt: new Date("2026-01-01T00:00:00.000Z"),
+    };
+    expect(selectRow(value, schema, selected)).toEqual(value);
+  });
 });
 
 const locationType = {

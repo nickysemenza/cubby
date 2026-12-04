@@ -14,7 +14,10 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, householdDaySql } from "~/server/db/helpers/query";
 import { related, outer } from "~/server/db/helpers/related";
 import { run, run as runTable } from "~/server/db/schema";
-import { currentCohortWaits } from "~/server/domains/run/repo/cohort-input";
+import {
+  cohortHasMemberChoice,
+  currentCohortWaits,
+} from "~/server/domains/run/repo/cohort-input";
 import { openRunImportReviews } from "~/server/domains/run/repo/import-review-read";
 import {
   attentionStatePredicate,
@@ -144,11 +147,14 @@ const cohortWorkWaitSource: WorkSource = {
     })
       .from(sql`(
       SELECT DISTINCT ON (shortcode, cause) *
-      FROM (${currentCohortWaits(scope.record ? sql`${scope.record.id}` : undefined)}) candidates
+      FROM (${currentCohortWaits(scope.record ? sql`${scope.record.id}` : undefined, { evidenceOnly: true })}) candidates
       ORDER BY shortcode, cause, ended DESC
     ) waiting`)
       .where(
-        sql`NOT waiting.attempted AND NOT waiting.unreported AND NOT waiting."memberHold" AND (waiting.shared OR waiting.owner = ${scope.memberPartyId ?? null}::uuid)`,
+        sql`CASE WHEN NOT waiting.attempted AND NOT waiting.unreported
+          AND (waiting.shared OR waiting.owner = ${scope.memberPartyId ?? null}::uuid)
+          THEN NOT ${cohortHasMemberChoice(sql`waiting.id`, sql`waiting.kind || ':' || waiting.id`)}
+          ELSE false END`,
       ),
   }),
 };

@@ -13,7 +13,13 @@ export function cohortInputAt(id: SQL, kind: SQL, previous: SQL) {
     (select max(a."createdAt") from "AuditLog" a where a."entityKind"=${kind} AND a."entityId"=${id}::uuid
       and a.provenance IS NULL and a."runId" IS DISTINCT FROM ${previous}::uuid),
     (select max(d.at) from "Decision" d where d."actorKind"=${decisionActorKind.enum.member} and ${subject} in (d.subject,d.other)),
-    (select max(ans."createdAt") from "AskScope" s join "Answer" ans on ans."askId"=s."askId"
+    (select max(ans."createdAt") from "AskScope" s
+      join "Ask" question on question.id=s."askId"
+      join lateral (
+        select answer."createdAt", answer."runId" from "Answer" answer
+        where answer."inputHash"=question."inputHash" and answer."askId"=question.id
+        offset 0
+      ) ans on true
       where s."scopeKey" in (${id}::text,${subject}) and not exists (
         select 1 from "Run" producer
         where producer.id in (ans."runId",s."runId") and (producer.id=${previous} or producer."parentRunId"=${previous}))),
@@ -33,6 +39,7 @@ export const cohortHasMemberChoice = (
 ) => sql`EXISTS (
   SELECT FROM "ScopeState" scope CROSS JOIN LATERAL jsonb_array_elements(scope.gaps) gap
   WHERE scope."mergedIntoKey" IS NULL
+    AND scope.gaps @> ${JSON.stringify([{ workClass: gapWorkClass.enum.member_hold }])}::jsonb
     AND gap->>'workClass'=${gapWorkClass.enum.member_hold}
     AND gap->>'holdKind' IN (${"duplicate"}, ${"settlement_conflict"}, ${"identity_ambiguity"})
     AND (gap->>'since')::timestamptz >= ${since}
@@ -66,18 +73,18 @@ export const scheduledCohortSourceWait = (
  * A completed assignment's wait is owed only until its next durable input.
  * Keep the run and record lookups keyed before checking intervening changes.
  */
-export function currentCohortWaits(record?: SQL) {
-  return sql`
-    SELECT binding.shortcode, binding.kind, session."ledgerPartyId" AS owner,
-      assignment.result #>> '{wait,reason}' AS reason,
-      assignment.result #> '{wait,shared}' = 'true'::jsonb AS shared,
-      coalesce(assignment.result #> '{wait,attempted}', 'false'::jsonb) = 'true'::jsonb AS attempted,
-      coalesce(assignment.result #> '{wait,unreported}', 'false'::jsonb) = 'true'::jsonb AS unreported,
-      assignment.result #>> '{wait,cause}' AS cause, session."endedAt" AS ended,
-      ${cohortHasMemberChoice(sql`binding.id`, sql`binding.kind || ':' || binding.id`)} AS "memberHold"
+export function currentCohortWaits(
+  record?: SQL,
+  { evidenceOnly = false } = {},
+) {
+  const assignments = sql`
+    SELECT assignment.*, session.id AS "cohortId",
+      session."ledgerPartyId" AS owner, session."endedAt" AS ended
     FROM "Run" session
     JOIN LATERAL (
-      SELECT assignment."operationId", assignment."startedAt", assignment.result
+      SELECT assignment."operationId", assignment."startedAt", assignment.result,
+        coalesce(assignment.result #> '{wait,attempted}', 'false'::jsonb) = 'true'::jsonb AS attempted,
+        coalesce(assignment.result #> '{wait,unreported}', 'false'::jsonb) = 'true'::jsonb AS unreported
       FROM "RunOperation" assignment
       WHERE assignment."runId" = session.id
         AND assignment.kind = 'member_session_assignment'
@@ -86,6 +93,32 @@ export function currentCohortWaits(record?: SQL) {
         AND coalesce((assignment.result #>> '{wait,until}')::timestamptz, 'infinity'::timestamptz) > now()
       OFFSET 0
     ) assignment ON true
+    -- Both routine values use the leading column of the live Run index.
+    WHERE session.routine IN (true, false) AND session.purpose = ${runPurpose.enum.agent_work} AND session.status IN (${runStatus.enum.completed}, ${runStatus.enum.needs_review}, ${runStatus.enum.failed}, ${runStatus.enum.dispatch_failed})
+      AND session."endedAt" IS NOT NULL AND ${notDeleted("session")}
+  `;
+  // Evidence reads keep newer attempt rows for the same cause, so an older
+  // evidence wait cannot supersede the latest outcome.
+  return sql`
+    ${
+      evidenceOnly
+        ? sql`
+      WITH waiting AS MATERIALIZED (${assignments}), relevant AS MATERIALIZED (
+        SELECT candidate.* FROM waiting candidate WHERE EXISTS (
+          SELECT FROM waiting evidence
+          WHERE NOT evidence.attempted AND NOT evidence.unreported
+            AND evidence.result->>'entityId' = candidate.result->>'entityId'
+            AND (evidence.result #>> '{wait,cause}') IS NOT DISTINCT FROM (candidate.result #>> '{wait,cause}')
+        )
+      )`
+        : sql``
+    }
+    SELECT binding.id, binding.shortcode, binding.kind, assignment.owner,
+      assignment.result #>> '{wait,reason}' AS reason,
+      assignment.result #> '{wait,shared}' = 'true'::jsonb AS shared,
+      assignment.attempted, assignment.unreported,
+      assignment.result #>> '{wait,cause}' AS cause, assignment.ended
+    FROM ${evidenceOnly ? sql`relevant` : sql`(${assignments})`} assignment
     JOIN LATERAL (
       SELECT binding.id, binding.shortcode, binding.kind FROM "Entity" binding
       WHERE binding.id = CASE WHEN pg_input_is_valid(assignment.result->>'entityId', ${"uuid"})
@@ -97,14 +130,10 @@ export function currentCohortWaits(record?: SQL) {
         AND ${record ? sql`binding.shortcode = ${record}` : sql`true`}
       OFFSET 0
     ) binding ON true
-    -- Both routine values use the leading column of the live Run index.
-    WHERE session.routine IN (true, false) AND session.purpose = ${runPurpose.enum.agent_work} AND session.status IN (${runStatus.enum.completed}, ${runStatus.enum.needs_review}, ${runStatus.enum.failed}, ${runStatus.enum.dispatch_failed})
-      AND session."endedAt" IS NOT NULL AND ${notDeleted("session")}
-      AND NOT (
-        coalesce(assignment.result #>> '{wait,unreported}' = 'true', false) AND
-        coalesce(${cohortInputAt(sql`binding.id`, sql`binding.kind`, sql`session.id`)}
+    WHERE CASE WHEN assignment.result #>> '{wait,unreported}' = 'true'
+        THEN NOT coalesce(${cohortInputAt(sql`binding.id`, sql`binding.kind`, sql`assignment."cohortId"`)}
           > assignment."startedAt", false)
-      )
+        ELSE true END
       AND NOT EXISTS (
         SELECT FROM "Decision" d
         WHERE d.at > assignment."startedAt" AND d."actorKind" = ${decisionActorKind.enum.member}
@@ -159,7 +188,7 @@ export function currentCohortWaits(record?: SQL) {
         SELECT FROM "SourceOrderObservation" original
         WHERE original."purchaseId" = binding.id
           AND original."createdAt" > assignment."startedAt"
-          AND original."runId" IS DISTINCT FROM session.id
+          AND original."runId" IS DISTINCT FROM assignment."cohortId"
       ) ELSE true END
   `;
 }

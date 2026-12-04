@@ -38,9 +38,12 @@ export const workAcceptedOrderOwners = acceptedOrderOwners(
 /** Resolve accepted-order evidence only for the Purchases named by the Work cause. */
 export const workAcceptedOrderOwnersFor = (purchases: SQL, name?: string) =>
   acceptedOrderOwners(
-    acceptedOrdersBoundToSql(
-      (purchaseId) => sql`${purchaseId} IN (${purchases})`,
-    ),
+    sql`(
+      WITH purchase_targets(id) AS MATERIALIZED (${purchases})
+      SELECT * FROM ${acceptedOrdersBoundToSql(
+        (purchaseId) => sql`${purchaseId} IN (SELECT id FROM purchase_targets)`,
+      )} accepted
+    )`,
     name,
   );
 

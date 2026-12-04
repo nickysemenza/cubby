@@ -19,10 +19,7 @@ import {
   repositoryQueries,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
-import {
-  catalogResearchWaits,
-  storedCatalogResearchWait,
-} from "~/server/generic/data-quality/repo/sql";
+import { storedCatalogResearchWait } from "~/server/generic/data-quality/repo/sql";
 
 import type { AskWaiters } from "./ask";
 export { retireObsoleteAsks } from "./ask";
@@ -195,7 +192,7 @@ export async function listWorkCauseKeys(
             AND ${notDeleted("e")} AND e."ledgerPartyId" = ${memberPartyId}::uuid
         )))
     UNION
-    SELECT 'quality', ${"evidence"} FROM (${catalogResearchWaits()}) live
+    SELECT 'quality', ${kernelGapKind.enum.evidence}::text
     UNION
     SELECT DISTINCT gap->>'feature', gap->>'kind' FROM (${memberAskRetryGaps(memberPartyId)}) retry
     UNION

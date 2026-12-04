@@ -779,6 +779,7 @@ const causeWorkAllowance = 350;
 function timeoutCause(
   source: WorkSource,
   descriptor: CauseDescriptor | undefined,
+  input: CauseInput,
   reason: "time_budget" | "statement_budget",
 ): CountedCause {
   // Discovery is an internal inventory. An unverified kernel result must not
@@ -789,7 +790,8 @@ function timeoutCause(
     source: source.id,
     reconciler: value?.reconciler ?? null,
     gapKind: value?.gapKind ?? null,
-    workClass: value?.workClass ?? "agent_work",
+    workClass:
+      value?.workClass ?? sourceClasses(source, input)[0] ?? "agent_work",
     label: value?.label ?? causeLabel(source, null, null),
     count: null,
     partialReason: reason,
@@ -900,7 +902,7 @@ async function readCauseSummary(
         continuation = { source: source.id, after };
         break;
       }
-      causes.push(timeoutCause(source, undefined, "time_budget"));
+      causes.push(timeoutCause(source, undefined, input, "time_budget"));
       attempted += 1;
       continue;
     }
@@ -937,6 +939,7 @@ async function readCauseSummary(
         const partial = timeoutCause(
           source,
           descriptor,
+          input,
           statements ? "statement_budget" : "time_budget",
         );
         if (!causes.some((cause) => cause.key === partial.key))

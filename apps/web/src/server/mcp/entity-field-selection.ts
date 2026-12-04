@@ -1,4 +1,3 @@
-import { dateTime } from "@cubby/schemas/codec";
 /**
  * `entity_read` get/list field selection and the compact preset, and the same
  * selection over any other paged read's published row schema. Both are
@@ -378,7 +377,7 @@ const selectedValue: z.ZodType<SelectedValue> = z.lazy(() =>
     z.string(),
     z.number(),
     z.boolean(),
-    dateTime,
+    z.date(),
     z.array(selectedValue),
     z.record(z.string(), selectedValue),
   ]),
