@@ -13,7 +13,7 @@ test("assigned expense explores multiple levels", async ({ page }) => {
 
   await gotoAuthenticatedPage(
     page,
-    `/entities?tab=explore&entity=expense&root=${fixture.expense.id}`,
+    `/graph?entity=expense&root=${fixture.expense.id}`,
   );
   await expect(page).toHaveURL((url) => url.pathname === "/graph");
   const showRecords = page.getByRole("button", {

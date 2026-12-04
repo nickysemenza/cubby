@@ -63,7 +63,7 @@ Inventory writes still require your approval.
 - **In Cubby**: each photo gets a written description when image work is on.
   A completed Apple description for the same source also clears the grouping
   prerequisite. Apple description jobs wait for a capable participating device.
-  Clef also proposes existing Products for supported single-object photos;
+  Image identification also proposes existing Products for supported single-object photos;
   open an image to see unconfirmed suggestions or why it abstained. No match
   changes a Product, attachment, or inventory without confirmation.
 - **On a connected Apple device**: each garment photo gets a background-removed

@@ -222,7 +222,7 @@ flowchart TB
     LEX(["Search / Cmd+K / Combobox<br/>Lexical FTS + trigram + Vectorize ANN"])
     REL(["Relatedness rails (search.similar)<br/>Vectorize queryById"])
     DOC(["PDF Search (search.documents)<br/>prefix guard + live Image & owner"])
-    VIS(["Image ID & photo_inventory<br/>photo:&lt;id&gt; ANN → live Product<br/>→ Clef compare / bounded score"])
+    VIS(["Image ID & photo_inventory<br/>photo:&lt;id&gt; ANN → live Product<br/>→ vision compare / bounded score"])
   end
 
   SD --> ES --> EG --> VZ
