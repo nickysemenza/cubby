@@ -223,12 +223,14 @@ export const databaseMetricAttributes = (
 export const withDatabaseRequestMetrics = <T>(
   span: Pick<AppSpan, "setAttributes">,
   run: () => Promise<T>,
+  onFinish?: (metrics: DatabaseOperationMetrics) => void,
 ): Promise<T> =>
   withDatabaseOperationMetrics(async (metrics) => {
     try {
       return await run();
     } finally {
       span.setAttributes(databaseMetricAttributes(metrics));
+      onFinish?.(metrics);
     }
   });
 

@@ -29,31 +29,29 @@ export type McpToolCallSurface = z.infer<typeof mcpToolCallSurfaceSchema>;
 export const mcpToolErrorKind = z.enum(["input", "refusal", "failure"]);
 export type McpToolErrorKind = z.infer<typeof mcpToolErrorKind>;
 
-export const mcpToolCallTelemetrySchema = z.strictObject({
-  ...telemetryEnvelope,
-  type: z.literal("mcp_tool_call"),
+/**
+ * Payload-free MCP / CLI agent tool-call event written synchronously to
+ * Workers Analytics Engine (`cubby_telemetry`). Strict so privacy fields
+ * (arguments, output, error text, session ids) are rejected at the seam.
+ */
+export const mcpToolCallEventSchema = z.strictObject({
+  eventId: z.uuid(),
+  release: z.string().min(1),
   toolName: z.string().min(1),
   outcome: mcpToolCallOutcomeSchema,
   registeredAtCall: z.boolean(),
   surface: mcpToolCallSurfaceSchema,
   userId: z.string().min(1),
   clientId: z.string().min(1).nullable(),
-  // Deliberately `.optional()`, not required: in-flight Cloudflare Queue
-  // messages minted by the currently-deployed worker (before this field
-  // existed) have no `entity` key at all. A required field would reject them
-  // on replay — this schema validates messages that can be up to a queue's
-  // retry window old, not just ones from the version deploying right now.
   entity: entitySchema.optional(),
-  // The in-app agent's Run. Optional so messages queued by the preceding
-  // deployment, and every external client's call, still validate. A message
-  // carrying it that an old isolate consumes during a deploy swap fails its
-  // strict parse and is dropped: one lost telemetry row, accepted.
   runId: z.uuid().optional(),
-  // Optional for messages queued by the preceding deployment, like `runId`.
   action: z.string().min(1).optional(),
   errorKind: mcpToolErrorKind.optional(),
+  durationMs: z.number().nonnegative().optional(),
+  resultBytes: z.number().int().nonnegative().optional(),
+  sqlStatements: z.number().int().nonnegative().optional(),
 });
-export type McpToolCallTelemetry = z.infer<typeof mcpToolCallTelemetrySchema>;
+export type McpToolCallEvent = z.infer<typeof mcpToolCallEventSchema>;
 
 /**
  * What carried one AI call. `gateway` is Cloudflare AI Gateway (API-billed),
@@ -122,10 +120,7 @@ const aiUsageTelemetrySchema = z.strictObject({
 });
 export type AiUsageTelemetry = z.infer<typeof aiUsageTelemetrySchema>;
 
-export const telemetryMessageV1Schema = z.discriminatedUnion("type", [
-  mcpToolCallTelemetrySchema,
-  aiUsageTelemetrySchema,
-]);
+export const telemetryMessageV1Schema = aiUsageTelemetrySchema;
 export type TelemetryMessageV1 = z.infer<typeof telemetryMessageV1Schema>;
 
 export const mcpTelemetryIdentitySchema = z.strictObject({
@@ -256,7 +251,7 @@ const mcpUsageDashboardOut = z.strictObject({
   clients: z.array(usageBreakdownSchema),
   surfaces: z.array(usageBreakdownSchema),
   // Which entity each call targeted, where derivable — see `entity` on
-  // `mcpToolCallTelemetrySchema`. A `delete_entity`/`merge_entity`/
+  // `mcpToolCallEventSchema`. A `delete_entity`/`merge_entity`/
   // `attach_entity`/`detach_entity` row without this would otherwise be
   // indistinguishable from every other row under the same collapsed
   // `toolName`; the "unknown" bucket covers tool families this can't be

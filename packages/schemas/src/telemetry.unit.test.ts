@@ -1,16 +1,9 @@
 import { describe, expect, it } from "vitest";
-import {
-  mcpToolCallTelemetrySchema,
-  telemetryMessageV1Schema,
-} from "./telemetry";
+import { mcpToolCallEventSchema, telemetryMessageV1Schema } from "./telemetry";
 
 const mcpEvent = {
-  version: 1 as const,
-  queueType: "telemetry" as const,
   eventId: "9d4f70aa-5c8f-4f24-b7f8-d67d28111d86",
-  occurredAt: "2026-08-02T16:00:00.000Z",
   release: "abcdef0",
-  type: "mcp_tool_call" as const,
   toolName: "search_products",
   outcome: "success" as const,
   registeredAtCall: true,
@@ -19,18 +12,35 @@ const mcpEvent = {
   clientId: "oauth-client-1",
 };
 
-describe("telemetryMessageV1Schema", () => {
-  it("dispatches the strict versioned union", () => {
-    const parsed = telemetryMessageV1Schema.parse(mcpEvent);
+const aiUsageEvent = {
+  version: 1 as const,
+  queueType: "telemetry" as const,
+  eventId: "9d4f70aa-5c8f-4f24-b7f8-d67d28111d86",
+  occurredAt: "2026-08-02T16:00:00.000Z",
+  release: "abcdef0",
+  type: "ai_usage" as const,
+  feature: "suggest",
+  provider: "openai",
+  model: "gpt-5-mini",
+  operation: "suggestCategory",
+  inputTokens: 100,
+  outputTokens: 20,
+  durationMs: 250,
+  cacheStatus: "none" as const,
+  transport: "gateway" as const,
+  entityKind: null,
+  entityId: null,
+  standardCost: 0.001,
+  chargedCost: 0.001,
+  costEvidence: null,
+};
 
-    expect(parsed.type).toBe("mcp_tool_call");
-  });
-
+describe("mcpToolCallEventSchema", () => {
   it.each(["arguments", "output", "errorText", "sessionId"])(
     "rejects privacy field %s",
     (field) => {
       expect(
-        mcpToolCallTelemetrySchema.safeParse({
+        mcpToolCallEventSchema.safeParse({
           ...mcpEvent,
           [field]: "must not enter telemetry",
         }).success,
@@ -38,49 +48,52 @@ describe("telemetryMessageV1Schema", () => {
     },
   );
 
+  it("accepts a valid entity and optional performance counters, and rejects unknown entities", () => {
+    const valid = mcpToolCallEventSchema.safeParse({
+      ...mcpEvent,
+      entity: "product",
+      durationMs: 42,
+      resultBytes: 512,
+      sqlStatements: 3,
+    });
+    expect(valid.success).toBe(true);
+    expect(
+      mcpToolCallEventSchema.safeParse({
+        ...mcpEvent,
+        entity: "not-a-real-entity",
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe("telemetryMessageV1Schema", () => {
+  it("parses ai_usage queue messages", () => {
+    const parsed = telemetryMessageV1Schema.parse(aiUsageEvent);
+    expect(parsed.type).toBe("ai_usage");
+  });
+
   it("rejects a message missing or mismatching queueType", () => {
-    // `queueType` is what makes the message format merge-ready: a consumer
-    // reading a single merged queue would route on it instead of `batch.queue`.
-    const { queueType: _dropped, ...withoutQueueType } = mcpEvent;
+    const { queueType: _dropped, ...withoutQueueType } = aiUsageEvent;
     expect(telemetryMessageV1Schema.safeParse(withoutQueueType).success).toBe(
       false,
     );
     expect(
       telemetryMessageV1Schema.safeParse({
-        ...mcpEvent,
+        ...aiUsageEvent,
         queueType: "background",
       }).success,
     ).toBe(false);
   });
 
-  it("rejects unsupported versions and event types", () => {
+  it("rejects unsupported versions and retired event types", () => {
     expect(
-      telemetryMessageV1Schema.safeParse({ ...mcpEvent, version: 2 }).success,
-    ).toBe(false);
-    expect(
-      telemetryMessageV1Schema.safeParse({ ...mcpEvent, type: "trace" })
+      telemetryMessageV1Schema.safeParse({ ...aiUsageEvent, version: 2 })
         .success,
     ).toBe(false);
-  });
-
-  it("accepts a message with no entity — in-flight queue messages minted before this field existed have none", () => {
-    // `mcpEvent` above already carries no `entity` key and parses; this test
-    // pins that down explicitly so a future edit can't silently make it
-    // required (which would reject those in-flight replays).
-    const result = mcpToolCallTelemetrySchema.safeParse(mcpEvent);
-    expect(result.success).toBe(true);
-    expect(result.success && result.data.entity).toBeUndefined();
-  });
-
-  it("accepts a valid entity and rejects a value outside the entity enum", () => {
     expect(
-      mcpToolCallTelemetrySchema.safeParse({ ...mcpEvent, entity: "product" })
-        .success,
-    ).toBe(true);
-    expect(
-      mcpToolCallTelemetrySchema.safeParse({
-        ...mcpEvent,
-        entity: "not-a-real-entity",
+      telemetryMessageV1Schema.safeParse({
+        ...aiUsageEvent,
+        type: "mcp_tool_call",
       }).success,
     ).toBe(false);
   });

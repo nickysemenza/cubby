@@ -658,7 +658,7 @@ and retained observations include pi's own `pi.usage` token totals per model
 (`purchase-agent/service/model-usage.ts`), which the Run page compares against
 the Run's `AiUsage` rows to expose calls the usage hook missed, such as
 compaction summaries; cost stays in `AiUsage`. The agent's MCP calls are
-recorded as `McpToolCall` with `surface: in_app_agent` and the Run.
+recorded in the `cubby_telemetry` Analytics Engine dataset with `surface: in_app_agent` and the Run.
 
 pi-durable owns migrations of its stored tool tasks. When upgrading it,
 validate preservation of live call identities, arguments and replay

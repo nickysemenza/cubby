@@ -119,8 +119,8 @@ export interface McpActionSpec<
   readonly batch?: McpBatchSpec<Projected>;
   readonly page?: McpPageSpec;
   /**
-   * The entity a call acted on, for `McpToolCall.entityKind` (a batch passes
-   * its first item). Absent, an input `entity` field is used.
+   * The entity a call acted on, for `mcp_tool_call` Analytics Engine telemetry
+   * (a batch passes its first item). Absent, an input `entity` field is used.
    */
   readonly telemetryEntity?: (input: MemberInput<Op>) => string | undefined;
 }

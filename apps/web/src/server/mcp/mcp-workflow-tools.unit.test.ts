@@ -8,7 +8,7 @@ import {
   recipeCostingExplain,
   rowDiagnostic,
 } from "@cubby/schemas/recipe-shared";
-import type { McpToolCallTelemetry } from "@cubby/schemas/telemetry";
+import type { McpToolCallEvent } from "@cubby/schemas/telemetry";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it, vi } from "vitest";
 
@@ -222,7 +222,7 @@ describe("MCP workflow tools", () => {
       clientId: "oauth-client-1",
       surface: "external_mcp" as const,
     };
-    const emit = vi.fn(async (_event: McpToolCallTelemetry) => undefined);
+    const emit = vi.fn((_event: McpToolCallEvent) => undefined);
     // An unknown problem type is answered before any database read.
     await callMcpTool(
       createMcpServer(),

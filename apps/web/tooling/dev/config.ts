@@ -91,6 +91,9 @@ export function localWorker(production: WorkerConfig, profile: DevProfile) {
       USDA_RELEASES: bindings.r2({ name: `${name}-usda-releases` }),
       BACKGROUND_QUEUE: bindings.queue({ name: queues.background }),
       TELEMETRY_QUEUE: bindings.queue({ name: queues.telemetry }),
+      TELEMETRY: bindings.analyticsEngineDataset({
+        name: `cubby_telemetry_dev_${profile.id}`,
+      }),
 
       ...(profile.integration && {
         AI: bindings.ai({ dev: { remote: true } }),
