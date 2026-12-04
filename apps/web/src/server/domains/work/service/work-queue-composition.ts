@@ -13,9 +13,9 @@ import { diagnosticWorkSources } from "~/server/domains/work/service/work-diagno
 import type { WorkQueueComposition } from "~/server/generic/work-queue/repo/work-queue";
 
 const scopeWorkSource = kernelGapWorkSource(
-  async (memberPartyId, cause) => {
+  async (memberPartyId, cause, options) => {
     const { scopeGapRecords } = await import("~/server/kernel/api");
-    return scopeGapRecords(memberPartyId, cause);
+    return scopeGapRecords(memberPartyId, cause, options);
   },
   async (db, scope) =>
     (await import("~/server/kernel/api")).listWorkCauseKeys(

@@ -14,7 +14,10 @@ import {
   run,
 } from "~/server/db/schema";
 import { financialTransactionWorkFacts } from "~/server/domains/financial-transaction/repo/work-facts";
-import { workAcceptedOrderOwnersFor } from "~/server/domains/purchase/repo/work-owners";
+import {
+  workAcceptedOrderOwnersFor,
+  workPurchaseTenderOwners,
+} from "~/server/domains/purchase/repo/work-owners";
 import { workRecordAuthority } from "~/server/domains/work/repo/record-owners";
 import {
   selectWorkCandidates,
@@ -86,11 +89,16 @@ export const kernelGapWorkSource = (
   readRecords: (
     memberPartyId: string | null,
     cause?: WorkScope["cause"],
+    options?: {
+      record?: { entity: string; shortcode: string };
+      workClass?: "agent_work";
+    },
   ) => Promise<SQL>,
   listCauses: NonNullable<WorkSource["listCauses"]>,
 ): WorkSource => ({
   id: "kernel-gap",
   entity: null,
+  mixedRecordSource: true,
   family: "reconciliation",
   executor: "dynamic",
   executors: ["agent", "external"],
@@ -101,10 +109,24 @@ export const kernelGapWorkSource = (
     { key: waiting, label: "Reconciler evidence wait" },
   ],
   candidates: async (db, scope) => {
-    // Record machinery already shows these same gaps.
-    if (scope.record || scope.view === "human" || scope.view === "problems")
+    // Record machinery already shows these same gaps on record detail views;
+    // Member-session eligibility and completion checks still read them here.
+    if (
+      (scope.record && !scope.memberWorkOnly) ||
+      scope.view === "human" ||
+      scope.view === "problems"
+    )
       return null;
-    const records = await readRecords(scope.memberPartyId ?? null, scope.cause);
+    const records = await readRecords(
+      scope.memberPartyId ?? null,
+      scope.cause,
+      scope.record
+        ? {
+            record: { entity: scope.record.entity, shortcode: scope.record.id },
+            workClass: "agent_work",
+          }
+        : undefined,
+    );
     const entity = sql`kernel_gap.entity`;
     const id = sql`kernel_gap.id`;
     const workClass = sql`kernel_gap.gap->>'workClass'`;
@@ -114,8 +136,14 @@ export const kernelGapWorkSource = (
       name: "kernel_work_records",
       sql: records,
     };
-    const { owners, shared } = workRecordAuthority(entity, id);
-    const acceptedOwners = workAcceptedOrderOwnersFor(sql`
+    const acceptedOwnersCte = "kernel_gap_accepted_order_owners";
+    const { owners, shared } = workRecordAuthority(
+      entity,
+      id,
+      acceptedOwnersCte,
+    );
+    const acceptedOwners = workAcceptedOrderOwnersFor(
+      sql`
       SELECT k.id FROM kernel_work_records k WHERE k.entity = ${entitySchema.enum.purchase}
       UNION ALL
       SELECT e."purchaseId" FROM kernel_work_records k
@@ -125,7 +153,9 @@ export const kernelGapWorkSource = (
       SELECT a."entityId" FROM kernel_work_records k
       JOIN "EntityAttachment" a ON a."imageId" = k.id AND ${notDeleted("a")}
       WHERE k.entity = ${entitySchema.enum.image} AND a."entityKind" = ${entitySchema.enum.purchase}
-    `);
+    `,
+      acceptedOwnersCte,
+    );
     return {
       ctes: [kernelRecords, acceptedOwners],
       query: selectWorkCandidates(
@@ -151,7 +181,19 @@ export const kernelGapWorkSource = (
       ).from(sql`kernel_work_records kernel_gap`).crossJoinLateral(sql`(
           SELECT CASE WHEN kernel_gap."scopeKind" = 'shipmentPacket'
             THEN ARRAY[split_part(kernel_gap."scopeKey", ':', 4)::uuid]
-            WHEN ${shared} THEN ARRAY[]::uuid[] ELSE ${owners} END AS owners
+            WHEN ${shared} THEN ARRAY[]::uuid[]
+            WHEN ${entity} = ${entitySchema.enum.purchase} AND kernel_gap."scopeKind" = 'purchaseEvent'
+              THEN ARRAY(SELECT DISTINCT owner FROM unnest(${owners} || ${workPurchaseTenderOwners(id)}) owner)
+            WHEN ${entity} = ${entitySchema.enum.expense} AND kernel_gap."scopeKind" = 'purchaseEvent'
+              THEN ARRAY(
+                SELECT DISTINCT owner FROM (
+                  SELECT unnest(${owners}) AS owner
+                  UNION ALL
+                  SELECT unnest(${workPurchaseTenderOwners(sql`e."purchaseId"`)})
+                  FROM "Expense" e WHERE e.id = ${id} AND ${notDeleted("e")} AND e."purchaseId" IS NOT NULL
+                ) purchase_expense_owners
+              )
+            ELSE ${owners} END AS owners
           OFFSET 0
         ) authority`),
     };
