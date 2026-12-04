@@ -29,6 +29,7 @@ import { and, or, type SQL, type SQLWrapper, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 import { z } from "zod";
 
+import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -468,10 +469,6 @@ async function loadOneRows(
   sourceIds: string[],
 ): Promise<PreviewRow[]> {
   const view = sqlRelatedView(relationKey);
-  const ids = sql.join(
-    sourceIds.map((id) => sql`${id}`),
-    sql`, `,
-  );
   const query = sql`
     WITH related AS (
       SELECT DISTINCT
@@ -482,7 +479,7 @@ async function loadOneRows(
         ${sql.raw(view.sort)} AS "sortValue"
       FROM ${sql.raw(`"${view.sourceTable}"`)} s
       ${compiledRelatedJoins(relationKey, true)}
-      WHERE s."shortcode" IN (${ids}) AND ${notDeleted("s")}
+      WHERE s."shortcode" = ANY(${textArrayParam(sourceIds)}) AND ${notDeleted("s")}
         ${viewWhere(view)}
     ), ranked AS (
       SELECT *,
@@ -514,25 +511,30 @@ export async function loadRelatedPreviews(
   const relationKeys = uniq(input.relationKeys).filter((key) =>
     allowed.has(key),
   );
-  if (input.sourceIds.length === 0 || relationKeys.length === 0) return [];
-  const loaded = await Promise.all(
-    relationKeys.map(async (key) => ({
-      relationKey: key,
-      rows: await loadOneRows(db, key, uniq(input.sourceIds)),
-    })),
-  );
-  const displayImages = await resolveEntityDisplayImages(
-    db,
-    loaded.flatMap(({ relationKey, rows }) => {
-      const targetEntity = sqlRelatedView(relationKey).targetEntity;
-      return rows.map((row) => ({
-        entityKind: targetEntity,
-        entityId: row.targetEntityId,
-      }));
+  const sourceIds = uniq(input.sourceIds);
+  if (sourceIds.length === 0 || relationKeys.length === 0) return [];
+  const loaded = await mapConcurrently(
+    relationKeys,
+    2,
+    async (relationKey) => ({
+      relationKey,
+      targetEntity: sqlRelatedView(relationKey).targetEntity,
+      rows: await loadOneRows(db, relationKey, sourceIds),
     }),
   );
-  return loaded.flatMap(({ relationKey, rows }) => {
-    const targetEntity = sqlRelatedView(relationKey).targetEntity;
+  const refs = new Map<string, { entityKind: Entity; entityId: string }>();
+  for (const { targetEntity, rows } of loaded) {
+    for (const { targetEntityId } of rows) {
+      refs.set(entityRefKey(targetEntity, targetEntityId), {
+        entityKind: targetEntity,
+        entityId: targetEntityId,
+      });
+    }
+  }
+  const displayImages = await resolveEntityDisplayImages(db, [
+    ...refs.values(),
+  ]);
+  return loaded.flatMap(({ relationKey, targetEntity, rows }) => {
     const grouped = new Map<string, RelatedPreviewGroup>();
     for (const row of rows) {
       const group = grouped.get(row.sourceId) ?? {

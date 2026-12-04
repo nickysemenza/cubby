@@ -55,11 +55,15 @@ export const listReadPlan = {
   groupBy: listGroupByDimensionsSchema.optional(),
   resultMembership: listResultMembership.optional(),
   includeCount: z.boolean().optional(),
+  /** Flat selected pages can skip full-population totals and contributor metrics. */
+  includeSummaries: z.boolean().optional(),
 };
 const entityListPlan = z.object({
   filters: z.record(z.string(), filterValue),
   ...listReadPlan,
   nesting: listNestingSchema.optional(),
+  /** Selected rows can omit action states and the fields needed to evaluate them. */
+  includeActions: z.boolean().optional(),
   fields: z
     .array(z.string().min(1))
     .min(1)

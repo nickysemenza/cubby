@@ -588,6 +588,7 @@ export async function claimCompanionImageCommands(
     if (commands.length) {
       const expires = await finalizeCompanionImageLeases(tx, {
         claims: commands,
+        deviceId: device.deviceId,
         leaseMs: input.leaseMs,
       });
       await ringDeviceWorkAt(tx, expires);

@@ -169,14 +169,20 @@ export async function readRunPasses(
         AND (owner.progress->'discoveryScope'->>'kind'=${"query"}
           OR owner.progress->'discoveryScope'->>'mode'=${"broad"})
     ), medians AS MATERIALIZED (
-      SELECT history.name,
+      SELECT names.name,
         CASE WHEN count(*) >= 3 THEN percentile_cont(0.5) WITHIN GROUP (ORDER BY (sample->>'ms')::float8) END AS "medianPageMs"
       FROM (SELECT DISTINCT name FROM selected
-        WHERE NOT EXISTS (SELECT 1 FROM requested_searches r WHERE r."runKey"=selected.key)) names
-      JOIN "Pass" history USING (name)
-      CROSS JOIN LATERAL jsonb_array_elements(history."durationHistory") sample
+        WHERE "doneAt" IS NULL AND "cancelledAt" IS NULL
+          AND NOT EXISTS (SELECT 1 FROM requested_searches r WHERE r."runKey"=selected.key)) names
+      CROSS JOIN LATERAL (
+        SELECT history."durationHistory" FROM "Pass" history
+        WHERE history.name = names.name AND history."updatedAt" > now() - interval '7 days'
+          AND jsonb_array_length(history."durationHistory") > 0
+        ORDER BY history."updatedAt" DESC NULLS LAST LIMIT 100
+      ) recent
+      CROSS JOIN LATERAL jsonb_array_elements(recent."durationHistory") sample
       WHERE (sample->>'at')::timestamptz > now() - interval '7 days'
-      GROUP BY history.name
+      GROUP BY names.name
     ), search_pace AS MATERIALIZED (
       SELECT requested.*, totals.completed
       FROM (SELECT DISTINCT "ledgerPartyId", mailbox FROM requested_searches) requested
@@ -190,7 +196,7 @@ export async function readRunPasses(
     )
     SELECT name, key AS "runId", cursor, ${iso("eligibleAt")} AS "availableAt", CASE WHEN "eligibleAt" > "freeAt" THEN ${"quiet_hours"} ELSE "waitCause" END AS "waitCause",
       attempts, "maxAttempts", "transientFailures", "lastError",
-      "medianPageMs",
+      CASE WHEN "doneAt" IS NULL AND "cancelledAt" IS NULL AND owner."runKey" IS NULL THEN "medianPageMs" END AS "medianPageMs",
       CASE WHEN "claimDeadline" IS NULL THEN NULL ELSE ${iso("claimDeadline")} END AS "claimDeadline",
       ${iso("updatedAt")} AS "updatedAt",
       "doneAt" IS NOT NULL AS done, "cancelledAt" IS NOT NULL AS cancelled,
@@ -262,10 +268,14 @@ function runPassMatches(
 }
 
 /** SQL true while `runId`'s Pass holds a live claim: its executor is mid-page. */
-export const runPassWorking = (runId: SQL, population = false): SQL<boolean> =>
+export const runPassWorking = (
+  runId: SQL,
+  population = false,
+  at = sql`now()`,
+): SQL<boolean> =>
   runPassMatches(
     runId,
-    sql`p."claimToken" IS NOT NULL AND p."claimDeadline" > now()`,
+    sql`p."claimToken" IS NOT NULL AND p."claimDeadline" > ${at}`,
     population,
   );
 

@@ -34,6 +34,26 @@ public struct EntityRow: Identifiable, Sendable, Hashable {
 }
 
 extension EntityDescriptor {
+    /// Inputs to the Spotlight title, subtitle, placement breadcrumb and thumbnail.
+    var spotlightFields: [String] {
+        let readKeys = Set(fields.compactMap(\.readKey))
+        var selected: Set<String> = ["id", titleField, "displayCover"]
+        if readKeys.contains("primaryPlacement") { selected.insert("primaryPlacement") }
+        for field in fields where field.mobileSlot == "subtitle" {
+            selected.insert(field.key)
+            for path in [field.readPath, field.labelPath, field.explanation?.projections["list"]] {
+                if let root = path?.prefix(while: { $0 != "." && $0 != "[" }) {
+                    selected.insert(String(root))
+                }
+            }
+            if field.reference != nil {
+                let stem = field.key.hasSuffix("Id") ? String(field.key.dropLast(2)) : field.key
+                selected.formUnion([stem, "\(stem)Name", "\(stem)Allocations"].filter(readKeys.contains))
+            }
+        }
+        return selected.sorted()
+    }
+
     /// What a reference to one of these reads as when no name came with it; never its code.
     public var linkedRecordLabel: String { "Linked \(singular.lowercased())" }
 

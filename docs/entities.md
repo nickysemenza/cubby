@@ -1797,7 +1797,8 @@ consumers use. Resolver evidence (`fieldResolutions`) joins a selected read only
 field or its declared dependencies has a resolution policy. A plain identity envelope must not
 admit unrelated stock, valuation or placement loaders; resolver-backed fields retain their effective
 values, stored assignment and provenance. The result carries `selectedFields` and honestly partial rows with canonical
-envelopes. The pure read plan is shared by SSR and the mounted list. Named list renderers contribute
+envelopes. Selected reads include the record id. `includeActions: false` omits action states
+and their read dependencies. The pure read plan is shared by SSR and the mounted list. Named list renderers contribute
 inputs from the shared renderer coverage catalog (visible fields, identity and image requirements,
 specialist and action dependencies); membership, sorting, grouping and totals keep independent server
 predicates. A route's `listReadProjection` adds only its specialist inputs. Selection-action
@@ -1808,7 +1809,10 @@ actions keep the complete-record default.
 A request for direct physical fields with no admitted bindings or field facts selects only those
 fields plus internal id and shortcode, using the scaffold's narrow single SELECT without unrelated
 row helpers. Published selected-field pages keep the declared full-filter summaries independently of
-row projection and `includeCount`. Selected reads compile envelope demand from the manifest,
+row projection and `includeCount` by default. A flat selected read can set `includeSummaries: false`
+to skip totals and contributor metrics. Spotlight pages through these rows in batches of 100,
+requesting its title, subtitle, placement and cover with counts, summaries and actions disabled.
+Selected reads compile envelope demand from the manifest,
 including projector and classification dependencies; governed fields keep assignment refusal and
 automatic ownership when neighbors are omitted; identity-only pages skip envelope facts. Contexts
 record covered fields so a narrow root cannot stand in for a wider nested read. Synthesized media

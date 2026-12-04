@@ -418,28 +418,39 @@ export function groupSearchCandidates(
   return groups;
 }
 
-async function composeSearchGroups(
+async function selectSearchGroups(
   db: Database,
   candidates: InternalSearchCandidate[],
   input: SearchQueryInput,
-): Promise<SearchResultGroup[]> {
-  if (candidates.length === 0) return [];
-  const relations = await loadCandidateRelations(db, candidates);
-  const relationByCandidate = new Map(
-    relations.map((relation) => [candidateKey(relation), relation.productId]),
-  );
+) {
   const exactShortcode = candidates.find(
     (candidate) =>
       candidate.matchKind === "exact" && candidate.matchField === "shortcode",
   );
   const sourceCandidates = exactShortcode ? [exactShortcode] : candidates;
-  const mutableGroups = groupSearchCandidates(
+  const groupingEnabled = !input.entityKinds?.length && !exactShortcode;
+  const relations = await loadCandidateRelations(
+    db,
+    sourceCandidates.filter((candidate) => {
+      const rule = grouping(candidate.entityKind);
+      return rule && (groupingEnabled || rule.role === "activity");
+    }),
+  );
+  const relationByCandidate = new Map(
+    relations.map((relation) => [candidateKey(relation), relation.productId]),
+  );
+  return groupSearchCandidates(
     sourceCandidates,
     relationByCandidate,
-    !input.entityKinds?.length && !exactShortcode,
-  );
+    groupingEnabled,
+  ).slice(0, input.limit);
+}
 
-  const selectedGroups = mutableGroups.slice(0, input.limit);
+async function hydrateSearchGroups(
+  db: Database,
+  selectedGroups: MutableGroup[],
+): Promise<SearchResultGroup[]> {
+  if (!selectedGroups.length) return [];
   const selectedProductIds = selectedGroups.flatMap((group) =>
     group.kind === "product" ? [group.productId] : [],
   );
@@ -534,13 +545,13 @@ export async function findGroupedSearchHits(
       { ...input, limit: rawLimit },
       MAX_GROUP_CANDIDATES,
     );
-    const groups = await composeSearchGroups(db, candidates, input);
+    const groups = await selectSearchGroups(db, candidates, input);
     if (
       groups.length >= input.limit ||
       candidates.length < rawLimit ||
       rawLimit === MAX_GROUP_CANDIDATES
     )
-      return groups;
+      return hydrateSearchGroups(db, groups);
     rawLimit = Math.min(rawLimit * 2, MAX_GROUP_CANDIDATES);
   }
 }
@@ -559,6 +570,9 @@ export async function findRelatedSearchGroups(
   if (related.status === "unavailable") return { ...coverage, groups: [] };
   return {
     ...coverage,
-    groups: await composeSearchGroups(db, results, input),
+    groups: await hydrateSearchGroups(
+      db,
+      await selectSearchGroups(db, results, input),
+    ),
   };
 }

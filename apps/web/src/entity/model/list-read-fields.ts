@@ -63,6 +63,7 @@ export function compileRepositoryReadSchema<const E extends string>(spec: {
   const envelope = spec.tree
     ? spec.envelopeList.extend({ childCount: listChildCountSchema })
     : spec.envelopeList;
+  const fields = spec.envelopeList.shape.fields;
   const merged = withEntityListMedia(mergeReadSchemas(spec.list, spec.detail));
   const read = spec.tree
     ? merged.extend({ childCount: listChildCountSchema })
@@ -70,6 +71,8 @@ export function compileRepositoryReadSchema<const E extends string>(spec: {
   return {
     entity: spec.entity,
     listKeys: new Set(Object.keys(envelope.shape)),
+    listEnvelopeKeys:
+      fields instanceof z.ZodObject ? Object.keys(fields.shape) : [],
     ...compileListReadSchema(read),
   } as const;
 }

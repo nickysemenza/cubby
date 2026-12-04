@@ -97,12 +97,11 @@ const stuck = sql`(${stuckReason}) IS NOT NULL`;
 const stuckGroups = sql`
   SELECT type, kind, ${stuckReason} AS reason, count(*)::int AS count
   FROM work WHERE ${stuck} GROUP BY type, kind, reason`;
-const waiting = sql`(attempts<max OR (type = ${"scope"} AND runnable) OR "waitCause" IN ('pass_retry', ${"attempt_limit_retrying"})) AND NOT unknown AND NOT coalesce("claimDeadline">now(),false)`;
-const lastFinished = sql`SELECT max(at) FROM (
-  SELECT "reconciledAt" AS at FROM "ScopeState"
-  UNION ALL SELECT "answeredAt" FROM "Ask"
-  UNION ALL SELECT "doneAt" FROM "Pass" WHERE name <> 'mail.check'
-) finished`;
+const lastFinished = sql`greatest(
+  (SELECT "reconciledAt" FROM "ScopeState" WHERE "reconciledAt" IS NOT NULL ORDER BY "reconciledAt" DESC NULLS LAST LIMIT 1),
+  (SELECT "answeredAt" FROM "Ask" WHERE "answeredAt" IS NOT NULL ORDER BY "answeredAt" DESC NULLS LAST LIMIT 1),
+  (SELECT "doneAt" FROM "Pass" WHERE "doneAt" IS NOT NULL AND name <> 'mail.check' ORDER BY "doneAt" DESC NULLS LAST LIMIT 1)
+)`;
 
 async function workQueueSql() {
   const { registry } = await productionKernel();
@@ -124,22 +123,31 @@ async function workQueueSql() {
 /** Household totals contain aggregate metadata only, including for private or unlinked work. */
 export async function readKernelHealth(db: Database, now: Date) {
   const work = await workQueueSql();
+  const minute = new Date(Math.floor(now.getTime() / 60_000) * 60_000);
+  const at = sql`${minute.toISOString()}::timestamp`;
   const {
     rows: [health],
   } = await repositoryQueries(db).execute<
-    Omit<WorkStatus, "readAt" | "stuckCount">
+    Pick<WorkStatus, "lastFinishedAt" | "stuckGroups"> & {
+      oldestWaitingAt: string | null;
+    }
   >(sql`
     WITH work AS MATERIALIZED (${work}), stuck_groups AS (${stuckGroups}) SELECT
-    ${isoText(sql`(${lastFinished})`)} AS "lastFinishedAt",
+    ${isoText(lastFinished)} AS "lastFinishedAt",
     coalesce((SELECT jsonb_agg(to_jsonb(g) ORDER BY type, kind, reason) FROM stuck_groups g), '[]'::jsonb) AS "stuckGroups",
-    coalesce(min("createdAt") FILTER (WHERE ${waiting} AND runnable AND (NOT routine OR ${!quietHoursEnd(now)})
-      AND "availableAt" <= ${now.toISOString()}::timestamp)
-      < ${new Date(now.getTime() - 5 * 60_000).toISOString()}::timestamp, false) AS behind
+    ${isoText(sql`min("createdAt") FILTER (WHERE
+      (attempts<max OR (type = ${"scope"} AND runnable) OR "waitCause" IN ('pass_retry', ${"attempt_limit_retrying"}))
+      AND NOT unknown AND ("claimDeadline" IS NULL OR "claimDeadline" <= ${at})
+      AND runnable AND (NOT routine OR ${!quietHoursEnd(minute)}) AND "availableAt" <= ${at})`)} AS "oldestWaitingAt"
     FROM work`);
   if (!health) throw new Error("Missing kernel health aggregate");
   return {
     readAt: now.toISOString(),
-    ...health,
+    lastFinishedAt: health.lastFinishedAt,
+    stuckGroups: health.stuckGroups,
+    behind:
+      health.oldestWaitingAt !== null &&
+      Date.parse(health.oldestWaitingAt) < now.getTime() - 5 * 60_000,
     stuckCount: health.stuckGroups.reduce(
       (total, group) => total + group.count,
       0,
@@ -171,7 +179,7 @@ export async function readKernelDiagnostics(
       coalesce("lastError", CASE WHEN unknown THEN 'Execution outcome is unknown' ELSE 'Attempt limit reached' END) AS error, ${isoText(sql`"updatedAt"`)} AS at
       FROM work WHERE ${stuck} ORDER BY "updatedAt" LIMIT 100`),
     q.execute<{ at: string | null }>(
-      sql`SELECT ${isoText(sql`(${lastFinished})`)} AS at`,
+      sql`SELECT ${isoText(lastFinished)} AS at`,
     ),
     q.execute<
       z.infer<typeof workDiagnostics>["retainedWriteFailures"][number]

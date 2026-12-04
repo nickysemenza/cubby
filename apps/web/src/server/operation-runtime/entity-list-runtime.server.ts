@@ -76,19 +76,37 @@ export const entityListHandlers = implementOperationDomain(entityListContract, {
         parsed.data,
       );
       if (input.fields !== undefined) {
+        const shape = schemas.listItem.shape;
+        for (const field of input.fields) {
+          if (
+            field === "fields" ||
+            !(
+              Object.hasOwn(shape, field) ||
+              Object.hasOwn(shape.fields.shape, field)
+            )
+          )
+            throw createAppError(
+              "INVALID_LIST_INPUT",
+              `Unknown list field: ${input.entity}.${field}`,
+            );
+        }
+        const includeActions = input.includeActions !== false;
         const result = await (
           await listOperations(input.entity)
         ).listFields(context, resolved, [
           ...new Set([
+            "id",
             ...input.fields,
-            ...entityActionReadFields(input.entity),
+            ...(includeActions ? entityActionReadFields(input.entity) : []),
           ]),
         ]);
         // SAFETY: the envelope builder validated each row against its selected
         // schema; re-parsing the page here only repeated that work. Only the
         // server-computed action states are added.
         return {
-          items: withEntityActionStates(input.entity, [...result.items]),
+          items: includeActions
+            ? withEntityActionStates(input.entity, [...result.items])
+            : result.items,
           meta: result.meta,
           selectedFields: input.fields,
         } as unknown as z.output<typeof schemas.selectedListOutput>;

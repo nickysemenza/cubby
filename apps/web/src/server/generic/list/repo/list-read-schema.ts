@@ -8,6 +8,7 @@ import type { compileListReadSchema } from "~/entity/model/list-read-fields";
 export type RepositoryReadSchema = ReturnType<typeof compileListReadSchema> & {
   readonly entity: ListEntity;
   readonly listKeys: ReadonlySet<string>;
+  readonly listEnvelopeKeys: readonly string[];
 };
 
 /** Pick actual loaded fields; a missing dependency must fail instead of producing partial success. */
