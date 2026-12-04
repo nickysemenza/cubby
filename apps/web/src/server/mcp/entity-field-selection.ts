@@ -439,19 +439,41 @@ function pick(value: SelectedValue, path: readonly string[]): SelectedValue {
   return selected === undefined ? undefined : { [key]: selected };
 }
 
-/** Combine two selections into a fresh accumulator without cloning unchanged subtrees. */
-function mergeInto(target: SelectedValue, right: SelectedValue): SelectedValue {
+/** Combine two selections without mutating input rows or cloning untouched subtrees. */
+function mergeSelection(
+  target: SelectedValue,
+  right: SelectedValue,
+): SelectedValue {
   if (Array.isArray(target) && Array.isArray(right)) {
-    for (let i = 0; i < right.length; i++)
-      target[i] = mergeInto(target[i], right[i]);
-    return target;
+    const length = Math.max(target.length, right.length);
+    const merged: SelectedValue[] = [];
+    for (let i = 0; i < length; i++) {
+      merged.push(
+        i < target.length && i < right.length
+          ? mergeSelection(target[i], right[i])
+          : i < right.length
+            ? right[i]
+            : target[i],
+      );
+    }
+    return merged;
   }
   if (!isSelectableRow(target) || !isSelectableRow(right)) return right;
+  const merged: SelectedObject = { ...target };
   for (const [key, value] of Object.entries(right))
-    target[key] = Object.hasOwn(target, key)
-      ? mergeInto(target[key], value)
+    merged[key] = Object.hasOwn(merged, key)
+      ? mergeSelection(merged[key], value)
       : value;
-  return target;
+  return merged;
+}
+
+/** Merge `right` into a fresh root accumulator without mutating input-row subtrees. */
+function mergeIntoRoot(output: SelectedObject, right: SelectedValue): void {
+  if (!isSelectableRow(right)) return;
+  for (const [key, value] of Object.entries(right))
+    output[key] = Object.hasOwn(output, key)
+      ? mergeSelection(output[key], value)
+      : value;
 }
 
 type CompactNode =
@@ -522,14 +544,14 @@ function selectItem(
       const selected = pick(source, key.split("."));
       if (selected === undefined) continue;
       const compact = applyCompactNode(root, selected);
-      if (compact !== undefined) mergeInto(output, compact);
+      if (compact !== undefined) mergeIntoRoot(output, compact);
     }
     // SAFETY: `output` starts with validated `id: string` and copies validated fields from `source`.
     return output as ListReadRow;
   }
   for (const path of selection.paths) {
     const selected = pick(source, path);
-    if (selected !== undefined) mergeInto(output, selected);
+    if (selected !== undefined) mergeIntoRoot(output, selected);
   }
   // SAFETY: `output` starts with validated `id: string` and copies validated fields from `source`.
   return output as ListReadRow;
@@ -648,7 +670,7 @@ export function selectRow(
     : {};
   for (const path of selection.paths) {
     const selected = pick(source, path);
-    if (selected !== undefined) mergeInto(output, selected);
+    if (selected !== undefined) mergeIntoRoot(output, selected);
   }
   return output;
 }

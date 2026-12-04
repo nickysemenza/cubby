@@ -76,9 +76,14 @@ const PURCHASE_LINE_LIMIT = 3;
 const READY_EXTRACTION_STATUS = "ready";
 const OWN_IMAGE_SOURCE = imageSourceEvidence.shape.value.enum.own;
 
-const sourceOrderLinesSchema = z.array(
-  extractedPurchaseLine.pick({ title: true, amount: true, lineKind: true }),
-);
+const sourceOrderLinesSchema = z
+  .array(
+    extractedPurchaseLine.pick({ title: true, amount: true, lineKind: true }),
+  )
+  .max(500)
+  // Preserve importExtractionOutcome's `ready` refinement: ready extractions
+  // reject any unpriced (null-amount) line.
+  .refine((lines) => lines.every((line) => line.amount !== null));
 
 type AssociationExpense = Pick<
   typeof expense.$inferSelect,
@@ -523,8 +528,9 @@ export async function findPhotoProductCandidates(
               sql<number>`CASE WHEN ${inArray(product.id, exactIds)} THEN 1 ELSE 0 END`,
             ),
             similarityDesc,
+            asc(product.id),
           ]
-        : [similarityDesc]),
+        : [similarityDesc, asc(product.id)]),
     )
     .limit(CANDIDATE_POOL_LIMIT)
     .as("matched_candidates");
@@ -671,7 +677,7 @@ async function loadTopProductOwnPhotos(
       shortcode: image.shortcode,
       key: image.key,
       capturedAt: image.capturedAt,
-      rn: sql<number>`row_number() OVER (PARTITION BY ${entityAttachment.entityId} ORDER BY ${entityAttachment.sortOrder} ASC, ${entityAttachment.createdAt} ASC)`.as(
+      rn: sql<number>`row_number() OVER (PARTITION BY ${entityAttachment.entityId} ORDER BY ${entityAttachment.sortOrder} ASC, ${entityAttachment.createdAt} ASC, ${entityAttachment.id} ASC)`.as(
         "rn",
       ),
     })

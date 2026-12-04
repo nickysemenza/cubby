@@ -89,26 +89,31 @@ function createPageLimiter(max: number): PageLimiter {
   let active = 0;
   const waiters: Array<() => void> = [];
   const release = () => {
-    active -= 1;
-    waiters.shift()?.();
+    // Transfer the slot directly to the next waiter so active stays reserved
+    // across the microtask hop and a new submission cannot exceed `max`.
+    const next = waiters.shift();
+    if (next) next();
+    else active -= 1;
+  };
+  const invoke = <V>(fn: () => Promise<V>): Promise<V> => {
+    let promise: Promise<V>;
+    try {
+      promise = fn();
+    } catch (error) {
+      release();
+      return Promise.reject(error);
+    }
+    return promise.finally(release);
   };
   return {
     run: <V>(fn: () => Promise<V>): Promise<V> => {
-      const start = (): Promise<V> => {
+      if (active < max) {
         active += 1;
-        let promise: Promise<V>;
-        try {
-          promise = fn();
-        } catch (error) {
-          release();
-          return Promise.reject(error);
-        }
-        return promise.finally(release);
-      };
-      if (active < max) return start();
+        return invoke(fn);
+      }
       return new Promise<void>((resolve) => {
         waiters.push(resolve);
-      }).then(start);
+      }).then(() => invoke(fn));
     },
   };
 }

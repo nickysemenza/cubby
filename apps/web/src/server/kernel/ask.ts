@@ -910,11 +910,18 @@ const withBatchGateLimiter = <T>(fn: () => Promise<T>): Promise<T> =>
 const askDbLimiter = new AsyncLocalStorage<{
   limiter: ReturnType<typeof createConcurrencyLimiter>;
   signal: AbortSignal;
+  held: boolean;
 }>();
 
 const runInAskDbGate = <T>(fn: () => Promise<T>): Promise<T> => {
   const scope = askDbLimiter.getStore();
-  return scope ? scope.limiter.run(fn, scope.signal) : fn();
+  // Re-entrant inside an already-held permit so nested hooks (e.g. admit /
+  // admitRoute invoking another Ask) cannot deadlock on the same limiter.
+  if (!scope || scope.held) return fn();
+  return scope.limiter.run(
+    () => askDbLimiter.run({ ...scope, held: true }, fn),
+    scope.signal,
+  );
 };
 
 export const withAskDbLimiter = <T>(fn: () => Promise<T>): Promise<T> =>
@@ -924,6 +931,7 @@ export const withAskDbLimiter = <T>(fn: () => Promise<T>): Promise<T> =>
         {
           limiter: createConcurrencyLimiter(2),
           signal: new AbortController().signal,
+          held: false,
         },
         fn,
       );

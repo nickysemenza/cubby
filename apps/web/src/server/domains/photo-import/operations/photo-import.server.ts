@@ -405,7 +405,6 @@ export const photoImportHandlers = implementOperationDomain(
       const boundaryTooLarge =
         boundaryGroup !== null &&
         utf8JsonBytes(boundaryGroup) > PHOTO_BOUNDARY_BYTES;
-      const end = cursor + limit;
       const summaries = source.images.map((image) => {
         const summary: z.infer<typeof photoRunContextImage> = {
           id: image.id,
@@ -427,6 +426,7 @@ export const photoImportHandlers = implementOperationDomain(
         }
         return summary;
       });
+      const end = cursor + summaries.length;
       const page = {
         runId: input.runId,
         ledgerPartyId: source.ledgerPartyId,

@@ -722,11 +722,12 @@ export async function listPhotoRunContextPage(
   const images = await loadPhotoRunContextImages(db, slice, {
     withImageUrls: options.withImageUrls,
   });
+  const dropped = slice.length - images.length;
   return {
     ...owner,
     defaults: run.input?.defaults ?? null,
-    totalImages: live.length,
-    totalAvailable: live.length,
+    totalImages: Math.max(0, live.length - dropped),
+    totalAvailable: Math.max(0, live.length - dropped),
     images,
   };
 }
@@ -817,11 +818,12 @@ export async function readRemainingPhotoRunContextPage(
       );
       return entry ? [entry] : [];
     });
+    const dropped = pageRows.length - pageImages.length;
     return {
       ...owner,
       images: pageImages,
       totalImages: roster.ordered.length,
-      totalAvailable: pendingRows.length,
+      totalAvailable: Math.max(0, pendingRows.length - dropped),
       defaults: run.input?.defaults ?? null,
       boundaryGroup: boundary
         ? ((
@@ -896,10 +898,6 @@ export async function readRemainingPhotoRunContext(
         : null,
     };
   });
-}
-
-export async function readPhotoRunDefaults(db: Database, publicId: string) {
-  return (await loadRun(db, publicId)).input?.defaults ?? null;
 }
 
 /** A batch destination fills missing receive decisions; member exceptions stay intact. */

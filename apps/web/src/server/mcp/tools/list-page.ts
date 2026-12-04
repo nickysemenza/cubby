@@ -806,10 +806,11 @@ export function pagedRead(
           ? { o: at.o + count, w: count }
           : { o: at.o + count };
 
-    // Incrementally select and measure rows so oversized pages never select or
-    // serialize discarded trailing rows or run O(log N) full-page stringify passes.
-    const emptyTruncatedBytes = bytes(
-      render([], after(Math.max(1, available.length)), true),
+    // Incrementally select and measure against the non-truncated complete
+    // envelope first so pages that fit without a continuation cursor are never
+    // cut prematurely; exact byte fit is verified below before returning.
+    const emptyCompleteBytes = bytes(
+      render([], next === "capped" ? null : next, incomplete),
     );
     const selected: unknown[] = [];
     let accBytes = 0;
@@ -820,7 +821,7 @@ export function pagedRead(
         utf8Bytes(JSON.stringify(projected)) + (index > 0 ? 1 : 0);
       if (
         index > 0 &&
-        emptyTruncatedBytes + accBytes + rowBytes > MCP_PAGE_MAX_BYTES
+        emptyCompleteBytes + accBytes + rowBytes > MCP_PAGE_MAX_BYTES
       ) {
         byteCapped = true;
         break;
@@ -883,14 +884,17 @@ export function pagedRead(
     query: string | undefined,
     callMember: (call: ReturnType<typeof memberRequest>) => Promise<unknown>,
   ) => {
+    const chunkCap = Math.min(size.max, detailCap);
+    const cursorWidth = (count: number) =>
+      Math.min(chunkCap, Math.max(1, count));
     let offset = at.o;
     let remaining = requested;
-    let windowSize = initialWindow;
+    let windowSize = Math.min(initialWindow, chunkCap);
     let base: Fields | null = null;
     let total: number | undefined;
     let incomplete = false;
     let more = false;
-    let envelopeBytes = 0;
+    let emptyFinalBytes = 0;
     let accBytes = 0;
     const collected: unknown[] = [];
     let byteCapped = false;
@@ -900,7 +904,7 @@ export function pagedRead(
         paging,
         { ...at, o: offset },
         Math.min(remaining, windowSize),
-        size.max,
+        chunkCap,
       );
       const result = await callMember(call);
       const parsed = outputObject.safeParse(result);
@@ -910,17 +914,12 @@ export function pagedRead(
       if (base === null) {
         base = envelopeOf(data);
         total = totalOf(data);
-        envelopeBytes = bytes({
+        emptyFinalBytes = bytes({
           ...base,
           [items]: [],
           pageSize: requested,
-          nextCursor: encodeCursor({
-            o: offset + requested,
-            w: requested,
-            q: query,
-          }),
+          nextCursor: null,
           ...(total === undefined ? {} : { totalCount: total }),
-          truncated: true,
         });
       }
       const available = all.slice(
@@ -934,7 +933,7 @@ export function pagedRead(
           utf8Bytes(JSON.stringify(projected)) + (collected.length > 0 ? 1 : 0);
         if (
           collected.length > 0 &&
-          envelopeBytes + accBytes + rowBytes > MCP_PAGE_MAX_BYTES
+          emptyFinalBytes + accBytes + rowBytes > MCP_PAGE_MAX_BYTES
         ) {
           byteCapped = true;
           break;
@@ -956,11 +955,13 @@ export function pagedRead(
         size.max,
       );
       incomplete = incomplete || data.truncated === true || next === "capped";
-      more = next !== null && next !== "capped";
+      more =
+        (next !== null && next !== "capped") ||
+        call.skip + available.length < all.length;
       if (byteCapped || !more || added === 0) break;
       const avgRowBytes = Math.max(1, accBytes / collected.length);
       const estimatedFit = Math.floor(
-        Math.max(0, MCP_PAGE_MAX_BYTES - envelopeBytes - accBytes) /
+        Math.max(0, MCP_PAGE_MAX_BYTES - emptyFinalBytes - accBytes) /
           avgRowBytes,
       );
       if (estimatedFit <= 0) {
@@ -969,7 +970,7 @@ export function pagedRead(
       }
       windowSize = Math.min(
         remaining,
-        Math.max(1, Math.min(detailCap, estimatedFit)),
+        Math.max(1, Math.min(chunkCap, estimatedFit)),
       );
     }
 
@@ -984,24 +985,27 @@ export function pagedRead(
     const truncated = byteCapped || incomplete || (more && remaining > 0);
     const nextPos: Position | null =
       more || byteCapped
-        ? { o: offset, w: Math.max(1, collected.length) }
+        ? { o: offset, w: cursorWidth(collected.length) }
         : null;
+    const candidate = renderCollected(truncated, nextPos);
+    if (bytes(candidate) <= MCP_PAGE_MAX_BYTES || collected.length <= 1) {
+      return candidate;
+    }
     while (
       collected.length > 1 &&
       bytes(
         renderCollected(true, {
           o: at.o + collected.length,
-          w: collected.length,
+          w: cursorWidth(collected.length),
         }),
       ) > MCP_PAGE_MAX_BYTES
     ) {
       collected.pop();
-      byteCapped = true;
     }
-    const finalNext: Position | null = byteCapped
-      ? { o: at.o + collected.length, w: collected.length }
-      : nextPos;
-    return renderCollected(byteCapped || truncated, finalNext);
+    return renderCollected(true, {
+      o: at.o + collected.length,
+      w: cursorWidth(collected.length),
+    });
   };
 
   return {
@@ -1066,7 +1070,11 @@ export function pagedRead(
         !hasGroupBy &&
         requested !== undefined &&
         requested > 0
-          ? Math.min(requested, at.w ?? detailCap)
+          ? Math.min(
+              requested,
+              size.max,
+              at.w !== undefined ? Math.min(at.w, detailCap) : detailCap,
+            )
           : requested;
 
       if (
@@ -1074,8 +1082,8 @@ export function pagedRead(
         !spec.refetch &&
         !hasGroupBy &&
         requested !== undefined &&
-        initialWindow !== undefined &&
-        initialWindow < requested
+        requested > 0 &&
+        initialWindow !== undefined
       ) {
         return readChunkedPages(
           at,
