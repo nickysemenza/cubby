@@ -9,7 +9,6 @@ import { financialTransactionWorkOwners } from "~/server/domains/financial-trans
 import {
   allocationCohort,
   duplicateSpendCohort,
-  paperworkCohort,
   settlementCohort,
 } from "~/server/domains/financial-transaction/repo/work-facts";
 import {
@@ -141,12 +140,6 @@ const moneyProblemSource = ({
 };
 
 export const moneyProblemWorkSources = (): WorkSource[] => [
-  moneyProblemSource({
-    id: paperworkCohort,
-    entity: "purchase",
-    reconciler: "purchaseEvent",
-    label: "Purchase totals differ from paperwork",
-  }),
   moneyProblemSource({
     id: settlementCohort,
     entity: "purchase",

@@ -944,6 +944,11 @@ total already include it. Preserve literal stated receipt totals; correct a
 total only when the receipt establishes that correction. Ambiguous reward or
 tender evidence stays unresolved; never change an amount to force a match.
 
+Work shows the owning order's priced-lines evidence wait on the Purchase.
+When no order owns a Purchase with discrepant paperwork, Work waits for priced
+paperwork that explains the recorded total. The difference stays visible in
+Purchase quality and does not authorize edits to accepted Expenses.
+
 Vendor paperwork excludes reimbursement Expenses; net spend includes their
 signed costs. Booking a vendor refund checks negative principal Expenses and
 prior vendor settlements. Discounts cannot be reused as refund evidence. Partly

@@ -1,3 +1,6 @@
+import { entitySchema } from "@cubby/schemas/entity";
+import { bindingBasis } from "@cubby/schemas/kernel/machinery";
+import { kernelGapKind } from "@cubby/schemas/kernel/stage";
 import { sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
@@ -18,7 +21,32 @@ export const financialTransactionWorkOwners = (id: SQL) =>
 
 export const allocationCohort = "financialTransactionAllocationDefects";
 export const transactionRefKeeperField = "transactionReferenceKeeper";
-export const paperworkCohort = "purchasesNotReconciling";
+export const pricedOrderLinesWait =
+  "priced order lines that conserve the accepted total";
+export const missingPurchasePaperwork =
+  "priced paperwork lines that explain the recorded Purchase total";
+
+export const purchaseHasOrderOwner = (id: SQL) => sql<boolean>`EXISTS (
+  SELECT FROM "RecordKey" owner
+  WHERE owner."scopeKind" = 'purchaseEvent' AND owner.entity = ${entitySchema.enum.purchase}
+    AND owner."entityId" = ${id} AND owner."mergedAt" IS NULL AND owner."rejectedAt" IS NULL
+    AND (starts_with(owner."scopeKey", 'order:') OR EXISTS (
+      SELECT FROM "EvidenceBinding" b WHERE b."factKind" = 'orderObservation'
+        AND (b."eventKey" = owner."scopeKey" OR
+          (b.basis = ${bindingBasis.enum.baseline} AND b."scopeKind" = 'purchaseEvent' AND b."scopeKey" = owner."scopeKey"))
+    ))
+)`;
+export const livePurchasePaperworkWait = (
+  kind: SQL,
+  key: SQL,
+  gap: SQL,
+) => sql<boolean>`(
+  ${kind} = 'purchaseEvent' AND starts_with(${key}, 'work:purchase:')
+    AND (${gap})->>'kind' = ${kernelGapKind.enum.evidence} AND (${gap})->>'input' = ${missingPurchasePaperwork}
+    AND NOT ${purchaseHasOrderOwner(sql`CASE WHEN pg_input_is_valid(split_part(${key}, ':', 3), 'uuid')
+      THEN split_part(${key}, ':', 3)::uuid END`)}
+)`;
+
 export const settlementCohort = "purchaseFinancialSettlementMismatches";
 export const duplicateSpendCohort = "duplicateSpendCandidates";
 export const refCohort = "duplicateFinancialTransactionSourceRefs";

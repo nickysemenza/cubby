@@ -18,6 +18,7 @@ import {
   recordPurchaseValue,
   retainPurchaseValue,
 } from "~/server/domains/financial-transaction/repo/purchase-record";
+import { pricedOrderLinesWait } from "~/server/domains/financial-transaction/repo/work-facts";
 import {
   planLineMatch,
   restatesRecordedLines,
@@ -1087,10 +1088,7 @@ export function reconcileOrderPurchase(
     (accepted.lines.some((line) => line.amountMinor === null) ||
       pricedTotal !== accepted.totalMinor)
   ) {
-    c.gap.evidence(
-      "priced order lines that conserve the accepted total",
-      "agent",
-    );
+    c.gap.evidence(pricedOrderLinesWait, "agent");
     return keepAcceptedManualGraph(input, c, manualSeeds);
   }
   const otherOrderOwner = input.purchases.find(

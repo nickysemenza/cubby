@@ -19,6 +19,7 @@ import {
   repositoryQueries,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
+import { livePurchasePaperworkWait } from "~/server/domains/financial-transaction/repo/work-facts";
 import { storedCatalogResearchWait } from "~/server/generic/data-quality/repo/sql";
 
 import type { AskWaiters } from "./ask";
@@ -190,7 +191,8 @@ export async function listWorkCauseKeys(
         OR (s."scopeKind" = 'bankEvent' AND starts_with(s."scopeKey", 'work:payment-notice:') AND EXISTS (
           SELECT 1 FROM "Email" e WHERE s."scopeKey" = 'work:payment-notice:' || e.id::text
             AND ${notDeleted("e")} AND e."ledgerPartyId" = ${memberPartyId}::uuid
-        )))
+        ))
+        OR ${livePurchasePaperworkWait(sql`s."scopeKind"`, sql`s."scopeKey"`, sql`idea`)})
     UNION
     SELECT 'quality', ${kernelGapKind.enum.evidence}::text
     UNION
