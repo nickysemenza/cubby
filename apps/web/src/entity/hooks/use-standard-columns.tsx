@@ -71,6 +71,20 @@ interface BaseListRow {
   createdAt?: string | Date;
 }
 
+const machineryByRow = new WeakMap<
+  object,
+  z.infer<typeof machineryListFields> | null
+>();
+
+function rowMachinery(row: object) {
+  const cached = machineryByRow.get(row);
+  if (cached !== undefined) return cached;
+  const work =
+    machineryListFields.safeParse(readPathValue(row, "machinery")).data ?? null;
+  machineryByRow.set(row, work);
+  return work;
+}
+
 const titleValueSchema = z.string().nullish().catch(null);
 const kindValueSchema = z.string().nullish().catch(null);
 
@@ -468,43 +482,32 @@ export function useStandardColumns<TData extends BaseListRow>({
         add(withManifestFilter(identityDefinition, titleField));
         add(
           withManifestFilter(
-            columnHelper.accessor(
-              (row) => {
-                const read = machineryListFields.safeParse(
-                  readPathValue(row, "machinery"),
+            columnHelper.accessor((row) => rowMachinery(row)?.stage ?? null, {
+              id: "machineryStage",
+              header: "Stage",
+              enableSorting: true,
+              meta: {
+                className: "w-52",
+              },
+              cell: ({ row }) => {
+                const work = rowMachinery(row.original);
+                if (!work) return null;
+                return (
+                  <span
+                    className="block truncate"
+                    title={work.firstGap ?? undefined}
+                  >
+                    {kernelStageLabel(work.stage)}
+                    {work.nextActor
+                      ? ` · ${kernelActorLabel(work.nextActor)}`
+                      : ""}
+                    {work.firstGap
+                      ? ` · ${work.firstGap.split(/\s+/).slice(0, 6).join(" ")}`
+                      : ""}
+                  </span>
                 );
-                return read.success ? read.data.stage : null;
               },
-              {
-                id: "machineryStage",
-                header: "Stage",
-                enableSorting: true,
-                meta: {
-                  className: "w-52",
-                },
-                cell: ({ row }) => {
-                  const read = machineryListFields.safeParse(
-                    readPathValue(row.original, "machinery"),
-                  );
-                  if (!read.success) return null;
-                  const work = read.data;
-                  return (
-                    <span
-                      className="block truncate"
-                      title={work.firstGap ?? undefined}
-                    >
-                      {kernelStageLabel(work.stage)}
-                      {work.nextActor
-                        ? ` · ${kernelActorLabel(work.nextActor)}`
-                        : ""}
-                      {work.firstGap
-                        ? ` · ${work.firstGap.split(/\s+/).slice(0, 6).join(" ")}`
-                        : ""}
-                    </span>
-                  );
-                },
-              },
-            ),
+            }),
             "machineryStage",
           ),
         );
@@ -524,11 +527,8 @@ export function useStandardColumns<TData extends BaseListRow>({
             withManifestFilter(
               columnHelper.accessor(
                 (row) => {
-                  const read = machineryListFields.safeParse(
-                    readPathValue(row, "machinery"),
-                  );
-                  if (!read.success) return null;
-                  const work = read.data;
+                  const work = rowMachinery(row);
+                  if (!work) return null;
                   return key === "actor"
                     ? work.nextActor
                     : key === "gap"
@@ -545,11 +545,8 @@ export function useStandardColumns<TData extends BaseListRow>({
                   enableSorting: key === "actor",
                   meta: { className: "w-40" },
                   cell: ({ row }) => {
-                    const read = machineryListFields.safeParse(
-                      readPathValue(row.original, "machinery"),
-                    );
-                    if (!read.success) return null;
-                    const work = read.data;
+                    const work = rowMachinery(row.original);
+                    if (!work) return null;
                     const value =
                       key === "gap"
                         ? work.firstGap

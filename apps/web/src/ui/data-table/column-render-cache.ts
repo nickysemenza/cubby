@@ -1,0 +1,110 @@
+import type { EntityFieldProvenance } from "@cubby/schemas/entity-fields";
+import type { QueryClient } from "@tanstack/react-query";
+import type { RowData } from "@tanstack/react-table";
+import { cn } from "cn";
+import type { CSSProperties } from "react";
+
+import { pinnedColumnPosition } from "./column-layout";
+import type { CubbyColumn, CubbyTable } from "./table-features";
+import type {
+  ColumnExplanation,
+  CubbyColumnMeta,
+  RowColumnExplanation,
+} from "./table-meta";
+
+// Counts, quantities and money read in mono at the one figure size, so
+// columns align by digit; dates keep the sans with tabular figures.
+const NUMERIC_CELL = "text-right font-mono text-xs tabular-nums";
+const MONO_CELL = "font-mono text-xs";
+
+/**
+ * Everything a body cell derives from its column alone. Entity-aware cells
+ * resolve `explanation` and `provenance` once per entry, keyed by identity.
+ */
+export type CachedColumnRenderMeta = {
+  columnId: string;
+  pinned: false | "start" | "end";
+  boundary: string | undefined;
+  inset: CSSProperties | undefined;
+  tdClassName: string;
+  denseCell: Readonly<{
+    linksTo: NonNullable<CubbyColumnMeta["linksTo"]> | null;
+    identity: boolean;
+  }>;
+  entityColumnRole: string | undefined;
+  isImageCell: boolean;
+  /** Declared provenance, unless the column handles its own workbench. */
+  provenance: EntityFieldProvenance | null;
+  explanation: ColumnExplanation | RowColumnExplanation<never> | undefined;
+  /** Where explanation metadata is read from. */
+  queryClient: QueryClient;
+};
+
+export type ColumnRenderCache = ReadonlyMap<string, CachedColumnRenderMeta>;
+
+type PinnableTable<TData extends RowData> = Pick<
+  CubbyTable<TData>,
+  "getStartVisibleLeafColumns" | "getEndVisibleLeafColumns"
+>;
+
+export function columnRenderMeta<TData extends RowData>(
+  table: PinnableTable<TData>,
+  queryClient: QueryClient,
+  cellClassName: string,
+  column: CubbyColumn<TData>,
+): CachedColumnRenderMeta {
+  const { pinned, boundary, inset } = pinnedColumnPosition(table, column);
+  const meta = column.columnDef.meta;
+  const isImageCell = meta?.entityColumnRole === "image";
+  return {
+    columnId: column.id,
+    pinned,
+    boundary,
+    inset,
+    tdClassName: cn(
+      cellClassName,
+      meta?.numeric && NUMERIC_CELL,
+      meta?.mono && MONO_CELL,
+      meta?.className,
+      // Pinned cells need an opaque surface to cover scrolled content, and
+      // must still take the row's hover wash like their neighbours.
+      pinned && "table-pinned-cell sticky z-10",
+      boundary,
+    ),
+    denseCell: Object.freeze({
+      linksTo: meta?.linksTo ?? null,
+      identity: meta?.entityColumnRole === "identity",
+    }),
+    entityColumnRole: meta?.entityColumnRole,
+    isImageCell,
+    provenance:
+      isImageCell || meta?.provenanceWorkbenchHandled
+        ? null
+        : (meta?.provenance ?? null),
+    explanation: meta?.explanation,
+    queryClient,
+  };
+}
+
+/**
+ * Column-static cell rendering for one table layout. Callers rebuild it when
+ * visible columns, pinning, sizing, metadata or `cellClassName` change:
+ * pinned insets read column sizes.
+ */
+export function buildColumnRenderCache<TData extends RowData>(
+  table: PinnableTable<TData> &
+    Pick<CubbyTable<TData>, "getVisibleLeafColumns">,
+  queryClient: QueryClient,
+  cellClassName: string,
+  unpaintedColumns?: ReadonlySet<string>,
+): ColumnRenderCache {
+  const cache = new Map<string, CachedColumnRenderMeta>();
+  for (const column of table.getVisibleLeafColumns()) {
+    if (unpaintedColumns?.has(column.id)) continue;
+    cache.set(
+      column.id,
+      columnRenderMeta(table, queryClient, cellClassName, column),
+    );
+  }
+  return cache;
+}

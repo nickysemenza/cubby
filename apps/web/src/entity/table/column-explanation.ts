@@ -1,8 +1,7 @@
 import type { EntityRef } from "@cubby/schemas/entity";
 import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
-import { parseShortcode } from "@cubby/shared";
+import type { ParsedShortcode } from "@cubby/shared";
 import type { QueryClient } from "@tanstack/react-query";
-import { z } from "zod";
 
 import { entityMetadata } from "~/entity/metadata";
 import type {
@@ -25,30 +24,53 @@ export function declaredColumnExplanation(
     : undefined;
 }
 
-const rowIdentitySchema = z.object({ id: z.string() });
-
-export const resolveColumnExplanation = <TData>(
+/**
+ * One column's explanation for any row. Metadata lookups run once per
+ * column and entity, not once per cell; a lookup that throws (metadata not
+ * yet admitted) is retried on the next row.
+ */
+export function columnExplanationResolver(
   queryClient: QueryClient,
-  explanation: ColumnExplanation | RowColumnExplanation<TData> | undefined,
-  row: TData,
-  columnId?: string,
+  explanation: ColumnExplanation | RowColumnExplanation<never> | undefined,
+  columnId: string,
   surface: "list" | "summary" = "list",
-): ColumnExplanation | undefined => {
-  const identity = rowIdentitySchema.safeParse(row);
-  const parsed = identity.success ? parseShortcode(identity.data.id) : null;
-  const resolved = explanation
-    ? "resolve" in explanation
-      ? explanation.resolve(row)
-      : explanation
-    : parsed && columnId
-      ? declaredColumnExplanation(queryClient, parsed.type, columnId)
-      : undefined;
-  if (!resolved) return undefined;
-  const field: EntityFieldModel["fields"][number] | undefined = entityMetadata(
-    queryClient,
-    resolved.entity,
-  ).fields.fields.find((candidate) => candidate.key === resolved.field);
-  const path =
-    field?.explanation?.projections?.[surface] ?? field?.explanation?.readPath;
-  return path ? { ...resolved, path } : resolved;
-};
+): (
+  row: unknown,
+  parsed: ParsedShortcode | null,
+) => ColumnExplanation | undefined {
+  const paths = new Map<string, string | undefined>();
+  const withPath = (resolved: ColumnExplanation): ColumnExplanation => {
+    const key = `${resolved.entity}\u0000${resolved.field}`;
+    let path = paths.get(key);
+    if (path === undefined && !paths.has(key)) {
+      const field: EntityFieldModel["fields"][number] | undefined =
+        entityMetadata(queryClient, resolved.entity).fields.fields.find(
+          (candidate) => candidate.key === resolved.field,
+        );
+      path =
+        field?.explanation?.projections?.[surface] ??
+        field?.explanation?.readPath;
+      paths.set(key, path);
+    }
+    return path ? { ...resolved, path } : resolved;
+  };
+  if (explanation && "resolve" in explanation)
+    return (row) => {
+      // SAFETY: the column's resolver was declared for this table's rows.
+      const resolved = explanation.resolve(row as never);
+      return resolved ? withPath(resolved) : undefined;
+    };
+  if (explanation) {
+    let resolved: { value: ColumnExplanation } | undefined;
+    return () => (resolved ??= { value: withPath(explanation) }).value;
+  }
+  const declared = new Map<string, ColumnExplanation | undefined>();
+  return (_row, parsed) => {
+    if (!parsed) return undefined;
+    if (declared.has(parsed.type)) return declared.get(parsed.type);
+    const found = declaredColumnExplanation(queryClient, parsed.type, columnId);
+    const value = found ? withPath(found) : undefined;
+    declared.set(parsed.type, value);
+    return value;
+  };
+}

@@ -35,8 +35,7 @@ import { useListBulkActions } from "./use-list-bulk-actions";
 import { useOptimisticDelete } from "./use-optimistic-delete";
 import {
   useRelatedPreviewColumnDefs,
-  useRelatedPreviewData,
-  useRelatedPreviewStateRef,
+  useRelatedPreviewStore,
 } from "./use-related-preview-columns";
 import { type FilterInput, useStandardColumns } from "./use-standard-columns";
 
@@ -202,7 +201,7 @@ export function useEntityListColumnVisibility({
  */
 export function useEntityListPresentation<TData extends BaseListRow>({
   entity,
-  data,
+  pages,
   columns: customColumns,
   filters,
   filterOptions,
@@ -222,7 +221,7 @@ export function useEntityListPresentation<TData extends BaseListRow>({
   subject,
 }: {
   entity: BrowserRoutedEntity;
-  data: readonly { id: string }[];
+  pages: readonly { items: readonly ListTreeNode[] }[] | undefined;
   columns: CubbyColumnCollection<TData>;
   filters?: FilterInput[];
   filterOptions?: RuntimeFilterOptions;
@@ -248,26 +247,43 @@ export function useEntityListPresentation<TData extends BaseListRow>({
   const columnHelper = useMemo(() => createCubbyColumnHelper<TData>(), []);
   const relatedViews = useEntityMetadata(entity).relatedViews;
   const { columnVisibility, setColumnVisibility } = visibility;
-  const sourceIds = useMemo(() => {
-    const ids: string[] = [];
-    const visit = (rows: readonly ListTreeNode[]) => {
-      for (const row of rows) {
-        ids.push(row.id);
-        const children = row.subRows;
-        if (children) visit(children);
-      }
-    };
-    visit(data);
-    return ids;
-  }, [data]);
-  const relatedStateRef = useRelatedPreviewStateRef();
+  const sourceIdPages = useMemo(() => {
+    const seen = new Set<string>();
+    return (pages ?? []).map(({ items }) => {
+      const ids: string[] = [];
+      const visit = (rows: readonly ListTreeNode[]) => {
+        for (const row of rows) {
+          if (seen.has(row.id)) continue;
+          seen.add(row.id);
+          ids.push(row.id);
+          if (row.subRows) visit(row.subRows);
+        }
+      };
+      visit(items);
+      return ids;
+    });
+  }, [pages]);
+  // Visibility is available before the table exists so hidden related columns
+  // never fetch preview data.
+  const visibleRelatedKeys = useMemo(
+    () =>
+      relatedViews
+        .filter((view) => columnVisibility[`related:${view.key}`] !== false)
+        .map((view) => view.key),
+    [columnVisibility, relatedViews],
+  );
+  const previewStore = useRelatedPreviewStore({
+    entity,
+    sourceIdPages,
+    visibleRelationKeys: visibleRelatedKeys,
+  });
   const relatedColumns = useRelatedPreviewColumnDefs({
     entity,
     relatedViews,
     columnHelper,
     filterOptions,
     supportsServerSorting,
-    relatedStateRef,
+    previewStore,
   });
   const combinedCustomColumns = useMemo(
     () =>
@@ -305,29 +321,10 @@ export function useEntityListPresentation<TData extends BaseListRow>({
     rowLink,
     subject,
   });
-  // Lifted here (rather than left to `useTableConfig`'s own internal
-  // fallback) because this hook needs to read visibility live, before the
-  // table exists, to decide which related columns are worth fetching preview
-  // data for. The caller feeds `columnVisibility`/`setColumnVisibility` back
-  // into `useTableConfig` as its controlled visibility state.
-  const visibleRelatedKeys = useMemo(
-    () =>
-      relatedViews
-        .filter((view) => columnVisibility[`related:${view.key}`] !== false)
-        .map((view) => view.key),
-    [columnVisibility, relatedViews],
-  );
-  const rowContentVersion = useRelatedPreviewData({
-    entity,
-    sourceIds,
-    visibleRelationKeys: visibleRelatedKeys,
-    relatedStateRef,
-  });
   return {
     allColumns,
     columnVisibility,
     setColumnVisibility,
     initialColumnVisibility: visibility.initialColumnVisibility,
-    rowContentVersion,
   };
 }

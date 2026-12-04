@@ -9,7 +9,7 @@ import { cva } from "class-variance-authority";
 import { cn } from "cn";
 import type { ComponentProps } from "react";
 import type { ReactNode } from "react";
-import { Suspense } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 
 import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import { EntityPill } from "~/entity/components/entity-pill";
@@ -30,11 +30,7 @@ import {
   type HoverPreviewEntity,
 } from "~/entity/preview/preview-entities";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
-import {
-  HoverCard,
-  HoverCardContent,
-  HoverCardTrigger,
-} from "~/ui/primitives/hover-card";
+import { HoverCard, HoverCardContent } from "~/ui/primitives/hover-card";
 import { Spinner } from "~/ui/primitives/spinner";
 import {
   Tooltip,
@@ -90,12 +86,21 @@ type PreviewRefLinkProps = {
   ariaLabel?: string;
 };
 
+/** Hover intent, as the Base UI preview card trigger had it. */
+const OPEN_DELAY_MS = 300;
+const CLOSE_DELAY_MS = 150;
+
 /**
  * A link to a record's detail page that, on hover/focus, opens a compact
  * preview hovercard (lazily fetched). The one place that owns "link +
  * preview": the inline variant and the dense recipe views (plain-text
  * children) both render through it. On touch there is no hover; the tap
  * navigates, so the preview is a pure pointer-device enhancement.
+ *
+ * Every reference cell of a table draws one, so at rest it is the link alone.
+ * The preview card mounts beside it on the first mouse hover (never while the
+ * table scrolls) or keyboard focus and anchors to the link; the link itself
+ * never remounts, so focus and its place stay put.
  */
 function PreviewRefLink({
   entity,
@@ -117,24 +122,54 @@ function PreviewRefLink({
     ? ({ target: "_blank", rel: "noopener noreferrer" } as const)
     : {};
   const inspected = useIsInspected(entity, id);
+  const linkRef = useRef<HTMLAnchorElement>(null);
+  const popupRef = useRef<HTMLDivElement>(null);
+  const [mounted, setMounted] = useState(false);
+  const [open, setOpen] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const schedule = (next: boolean, delay: number) => {
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setOpen(next), delay);
+  };
+  const close = () => {
+    clearTimeout(timer.current);
+    setOpen(false);
+  };
+  const intend = () => {
+    setMounted(true);
+    schedule(true, OPEN_DELAY_MS);
+  };
   return (
-    // Controlled closed, not unmounted, so the link keeps its focus and place.
-    <HoverCard {...(inspected ? { open: false } : {})}>
-      <HoverCardTrigger
-        // Open a touch faster than the 600ms default; close promptly.
-        delay={300}
-        closeDelay={150}
-        render={
-          <Link
-            {...browserEntityDetailLink(entity, id)}
-            state={recordOpeningState(id, { title, image: displayImage })}
-            className={linkClass}
-            aria-label={ariaLabel}
-            onClick={(event) => event.stopPropagation()}
-            onKeyDown={(event) => event.stopPropagation()}
-            {...newTab}
-          />
-        }
+    <>
+      <Link
+        {...browserEntityDetailLink(entity, id)}
+        ref={linkRef}
+        state={recordOpeningState(id, { title, image: displayImage })}
+        className={linkClass}
+        aria-label={ariaLabel}
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => {
+          event.stopPropagation();
+          if (event.key === "Escape") close();
+        }}
+        onPointerEnter={(event) => {
+          if (event.pointerType !== "mouse") return;
+          if (event.currentTarget.closest("[data-table-scrolling]")) return;
+          intend();
+        }}
+        onPointerLeave={(event) => {
+          if (event.pointerType === "mouse") schedule(false, CLOSE_DELAY_MS);
+        }}
+        onFocus={(event) => {
+          if (event.currentTarget.matches(":focus-visible")) intend();
+        }}
+        onBlur={(event) => {
+          const next = event.relatedTarget;
+          if (!(next instanceof Node && popupRef.current?.contains(next)))
+            close();
+        }}
+        {...newTab}
       >
         {showIdentityMark && (
           <EntityIdentityMark
@@ -144,19 +179,41 @@ function PreviewRefLink({
           />
         )}
         {children}
-      </HoverCardTrigger>
-      <HoverCardContent>
-        <Suspense
-          fallback={
-            <div className="flex justify-center py-4">
-              <Spinner className="text-muted-foreground" />
-            </div>
-          }
+      </Link>
+      {mounted && (
+        // Controlled closed while inspected, as the drawer already shows it.
+        <HoverCard
+          open={open && !inspected}
+          onOpenChange={(next) => {
+            if (!next) close();
+          }}
         >
-          <EntityPreviewContent entity={entity} id={id} />
-        </Suspense>
-      </HoverCardContent>
-    </HoverCard>
+          <HoverCardContent
+            anchor={linkRef}
+            ref={popupRef}
+            onPointerEnter={() => clearTimeout(timer.current)}
+            onPointerLeave={() => schedule(false, CLOSE_DELAY_MS)}
+            onBlur={(event) => {
+              const next = event.relatedTarget;
+              if (next instanceof Node && linkRef.current?.contains(next))
+                return;
+              if (!(next instanceof Node && event.currentTarget.contains(next)))
+                close();
+            }}
+          >
+            <Suspense
+              fallback={
+                <div className="flex justify-center py-4">
+                  <Spinner className="text-muted-foreground" />
+                </div>
+              }
+            >
+              <EntityPreviewContent entity={entity} id={id} />
+            </Suspense>
+          </HoverCardContent>
+        </HoverCard>
+      )}
+    </>
   );
 }
 

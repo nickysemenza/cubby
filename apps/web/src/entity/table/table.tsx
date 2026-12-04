@@ -6,10 +6,17 @@ import { ListIcon } from "@phosphor-icons/react/dist/csr/List";
 import { ListDashesIcon } from "@phosphor-icons/react/dist/csr/ListDashes";
 import type { RowData } from "@tanstack/react-table";
 import { flexRender } from "@tanstack/react-table";
-import type { VirtualItem } from "@tanstack/react-virtual";
 import { cn } from "cn";
 import type { ReactNode } from "react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { entities, EntityIcon, isBrowserRoutedEntity } from "~/entity/entities";
 import { usePageIdentity, usePageWorkbenchTarget } from "~/entity/page/page";
@@ -32,12 +39,12 @@ import {
 } from "~/ui/primitives/dropdown-menu";
 import {
   Table,
-  TableBody,
   TableCell,
   TableFooter,
   TableHeader,
   TableRow,
 } from "~/ui/primitives/table";
+import { TreeStatusRow } from "~/ui/tree/tree-status-row";
 import { CurrencyValue } from "~/ui/values/currency-value";
 
 import type { BulkActionPreview } from "../../ui/data-table/bulk-actions.types";
@@ -47,22 +54,14 @@ import {
 } from "../../ui/data-table/bulk/table-money";
 import { isNarrowTable } from "../../ui/data-table/column-kind-widths";
 import {
-  columnOffsetValue,
   pinnedColumnPosition,
   columnWidthValue,
   pinnedColumnWidthVariables,
   spacerWidthValue,
 } from "../../ui/data-table/column-layout";
+import type { ColumnRenderCache } from "../../ui/data-table/column-render-cache";
 import { DataTablePagination } from "../../ui/data-table/data-table-pagination";
-import { type RowLines, RowLinesContext } from "../../ui/data-table/density";
-import {
-  createRowActivityStore,
-  RowActivityStoreContext,
-} from "../../ui/data-table/row-activity";
-import {
-  SectionHeader,
-  type SectionColumnTotal,
-} from "../../ui/data-table/section-header";
+import type { RowLines } from "../../ui/data-table/density";
 import { collectTableEntityMediaRefs } from "../../ui/data-table/table-entity-media";
 import type {
   CubbyTable as ITable,
@@ -70,15 +69,16 @@ import type {
 } from "../../ui/data-table/table-features";
 import { isUnpaged } from "../../ui/data-table/table-features";
 import { useDataTableController } from "../../ui/data-table/use-data-table-controller";
-import type {
-  GroupColumnTotal,
-  GroupConfig,
-} from "../../ui/data-table/use-grouped-list";
+import type { GroupConfig } from "../../ui/data-table/use-grouped-list";
+import {
+  VirtualTableBody,
+  type VirtualTableBodyHandle,
+  type VirtualRecordRow,
+} from "../../ui/data-table/virtual-body";
 import {
   SidePanelLayout,
   TableRowStepContext,
 } from "../../ui/overlays/side-panel";
-import { TreeStatusRow } from "../../ui/tree/tree-status-row";
 import {
   type EntityActionsEntry,
   EntityActionsProvider,
@@ -130,18 +130,6 @@ function desktopPaneStyle({
     style["--row-accent"] = entities[entity].color.accent;
   }
   return style;
-}
-
-// Faint row guides every `rowHeight` px so the virtualized spacer (the gap the
-// renderer hasn't filled yet on a fast scroll) reads as empty table rows
-// instead of stark white. Uses the table's border token at low alpha; no
-// animation. Spacer heights are multiples of rowHeight, so lines align with
-// where real rows sit.
-function ghostRowsStyle(rowHeight: number): React.CSSProperties {
-  const line = "color-mix(in oklch, var(--border) 45%, transparent)";
-  return {
-    backgroundImage: `repeating-linear-gradient(to bottom, transparent 0, transparent ${rowHeight - 1}px, ${line} ${rowHeight - 1}px, ${line} ${rowHeight}px)`,
-  };
 }
 
 export interface RTableProps<TItem extends RowData> {
@@ -609,76 +597,6 @@ function PinnedFooterCell<TItem extends RowData>({
   );
 }
 
-function VirtualSelectionRow<TItem extends RowData>({
-  table,
-  row,
-  rowIndex,
-  height,
-  currentRowId,
-  isDebugEnabled,
-  onRowClick,
-  onRowHover,
-  onRowHoverEnd,
-  rowClassName,
-  cellClassName,
-  columnsKey,
-  rowContentVersion,
-  unpaintedColumns,
-  virtualKey,
-  retainVirtualRow,
-}: {
-  virtualKey: string;
-  retainVirtualRow: (key: string) => () => void;
-  unpaintedColumns: ReadonlySet<string>;
-  table: ITable<TItem>;
-  row: Row<TItem>;
-  rowIndex: number;
-  height: string;
-  currentRowId?: string;
-  isDebugEnabled: boolean;
-  onRowClick?: (row: Row<TItem>) => void;
-  onRowHover?: (row: Row<TItem>) => void;
-  onRowHoverEnd?: (row: Row<TItem>) => void;
-  rowClassName?: (row: Row<TItem>) => string | undefined;
-  cellClassName: string;
-  columnsKey: string;
-  rowContentVersion: unknown;
-}) {
-  const retainRow = useCallback(
-    () => retainVirtualRow(virtualKey),
-    [retainVirtualRow, virtualKey],
-  );
-  const classes = cn(rowClassName?.(row));
-  return (
-    <CellEditorRetentionContext value={retainRow}>
-      <table.Subscribe
-        source={table.atoms.rowSelection!}
-        selector={(selected) => selected[row.id] === true}
-      >
-        {(isSelected) => (
-          <DataRow
-            row={row}
-            rowIndex={rowIndex}
-            isSelected={isSelected}
-            isCurrent={currentRowId === row.id}
-            isExpanded={row.getIsExpanded()}
-            isDebugEnabled={isDebugEnabled}
-            onRowClick={onRowClick}
-            onRowHover={onRowHover}
-            onRowHoverEnd={onRowHoverEnd}
-            rowClassName={classes}
-            cellClassName={cellClassName}
-            columnsKey={columnsKey}
-            unpaintedColumns={unpaintedColumns}
-            rowContentVersion={rowContentVersion}
-            height={height}
-          />
-        )}
-      </table.Subscribe>
-    </CellEditorRetentionContext>
-  );
-}
-
 /**
  * Publishes the table's entity actions so its actions column can reach them,
  * and mounts their dialogs.
@@ -842,6 +760,169 @@ export default function RTable<TItem extends RowData>(
   );
 }
 
+function VirtualSelectionRowInner<TItem extends RowData>({
+  table,
+  row,
+  rowIndex,
+  height,
+  isCurrent,
+  isExpanded,
+  isDebugEnabled,
+  onRowClick,
+  onRowHover,
+  onRowHoverEnd,
+  rowClassName,
+  cellClassName,
+  columnsKey,
+  columnCache,
+  rowContentVersion,
+  unpaintedColumns,
+  virtualKey,
+  retainVirtualRow,
+}: {
+  virtualKey: string;
+  retainVirtualRow: (key: string) => () => void;
+  unpaintedColumns: ReadonlySet<string>;
+  table: ITable<TItem>;
+  row: Row<TItem>;
+  rowIndex: number;
+  height: string;
+  isCurrent: boolean;
+  isExpanded: boolean;
+  isDebugEnabled: boolean;
+  onRowClick?: (row: Row<TItem>) => void;
+  onRowHover?: (row: Row<TItem>) => void;
+  onRowHoverEnd?: (row: Row<TItem>) => void;
+  rowClassName: string;
+  cellClassName: string;
+  columnsKey: string;
+  columnCache: ColumnRenderCache;
+  rowContentVersion: unknown;
+}) {
+  const retainRow = useCallback(
+    () => retainVirtualRow(virtualKey),
+    [retainVirtualRow, virtualKey],
+  );
+  return (
+    <CellEditorRetentionContext value={retainRow}>
+      <table.Subscribe
+        source={table.atoms.rowSelection!}
+        selector={(selected) => selected[row.id] === true}
+      >
+        {(isSelected) => (
+          <DataRow
+            row={row}
+            rowIndex={rowIndex}
+            isSelected={isSelected}
+            isCurrent={isCurrent}
+            isExpanded={isExpanded}
+            isDebugEnabled={isDebugEnabled}
+            onRowClick={onRowClick}
+            onRowHover={onRowHover}
+            onRowHoverEnd={onRowHoverEnd}
+            rowClassName={rowClassName}
+            cellClassName={cellClassName}
+            columnsKey={columnsKey}
+            columnCache={columnCache}
+            unpaintedColumns={unpaintedColumns}
+            rowContentVersion={rowContentVersion}
+            height={height}
+          />
+        )}
+      </table.Subscribe>
+    </CellEditorRetentionContext>
+  );
+}
+
+// SAFETY: memo preserves the row component's generic props.
+const VirtualSelectionRow = memo(
+  VirtualSelectionRowInner,
+) as typeof VirtualSelectionRowInner;
+
+function renderEntityTableRow<TItem extends RowData>(
+  {
+    row,
+    rowIndex,
+    virtualKey,
+    height,
+    retainVirtualRow,
+  }: VirtualRecordRow<TItem>,
+  {
+    entity,
+    batchCommands,
+    currentRowId,
+    onRowClick,
+    onRowHover,
+    onRowHoverEnd,
+    getRowClassName,
+    table,
+  }: RTableProps<TItem>,
+  {
+    styles,
+    colSpan,
+    unpaintedColumns,
+    columnsKey,
+    columnCache,
+    isDebugEnabled,
+    rowContentVersion,
+  }: ReturnType<typeof useDataTableController<TItem>>,
+) {
+  const treeStatus = serverTreeStatusOf(row.original);
+  if (treeStatus)
+    return (
+      <TableRow
+        key={virtualKey}
+        className="border-b border-border"
+        style={{ height: height }}
+      >
+        <TableCell
+          colSpan={colSpan}
+          className="py-0"
+          style={{ paddingLeft: `${row.depth * 1.25 + 0.5}rem` }}
+        >
+          <TreeStatusRow status={treeStatus} />
+        </TableCell>
+      </TableRow>
+    );
+  const batch = serverTreeBatchOf(row.original);
+  if (batch && entity)
+    return (
+      <BatchRow
+        key={virtualKey}
+        entity={entity}
+        row={row}
+        batch={batch}
+        height={height}
+        cellClassName={styles.cell}
+        unpaintedColumns={unpaintedColumns}
+        commands={batchCommands}
+      />
+    );
+  return (
+    <VirtualSelectionRow
+      key={virtualKey}
+      virtualKey={virtualKey}
+      retainVirtualRow={retainVirtualRow}
+      table={table}
+      row={row}
+      rowIndex={rowIndex}
+      height={height}
+      isCurrent={currentRowId === row.id}
+      isExpanded={row.getIsExpanded()}
+      isDebugEnabled={isDebugEnabled}
+      onRowClick={onRowClick}
+      onRowHover={onRowHover}
+      onRowHoverEnd={onRowHoverEnd}
+      rowClassName={cn(styles.row, getRowClassName?.(row))}
+      unpaintedColumns={unpaintedColumns}
+      cellClassName={styles.cell}
+      columnsKey={columnsKey}
+      columnCache={columnCache}
+      rowContentVersion={rowContentVersion}
+    />
+  );
+}
+
 function DesktopTableView<TItem extends RowData>({
   table,
   isLoading,
@@ -984,17 +1065,7 @@ function DesktopTableView<TItem extends RowData>({
                 isDebugEnabled={isDebugEnabled}
               />
             </TableHeader>
-            <TableBody
-              inert={isTransitioning ? true : undefined}
-              aria-disabled={isTransitioning || undefined}
-              className={cn(
-                "transition-opacity duration-(--brand-motion-fast) ease-cozy",
-                // Delayed so a fast sort or filter never flickers.
-                isTransitioning && "opacity-55 delay-120",
-              )}
-            >
-              {tableBody}
-            </TableBody>
+            {tableBody}
             {embedded && (
               <PinnedTableFooter
                 table={table}
@@ -1108,16 +1179,12 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
     entity,
     onRowClick,
     currentRowId,
-    onRowHover,
-    onRowHoverEnd,
     infiniteScroll,
     refreshControls,
     groupConfig,
     rowDetail,
     nestToggle,
     rowLines = "single",
-    batchCommands,
-    getRowClassName,
     verticalAlign = "middle",
     embedded = false,
     showColumnMenu = false,
@@ -1128,21 +1195,7 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
     filterOptionHints,
     footerContent,
   } = props;
-  const [retainedRow, setRetainedRow] = useState<{ key: string } | null>(null);
-  const retainVirtualRow = useCallback((key: string) => {
-    const owner = { key };
-    setRetainedRow(owner);
-    return () => {
-      // Cancel/save focuses the trigger and can scroll it into view. Let the
-      // virtualizer observe that scroll before releasing its row, or the old
-      // range unmounts the newly focused trigger. A newer editor owns its lease.
-      requestAnimationFrame(() =>
-        setRetainedRow((current) => (current === owner ? null : current)),
-      );
-    };
-  }, []);
   const controller = useDataTableController({
-    retainedItemKey: retainedRow?.key ?? null,
     table,
     embedded,
     infiniteScroll,
@@ -1153,70 +1206,25 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
   });
   const pageIdentity = usePageIdentity();
   const workbenchTarget = usePageWorkbenchTarget();
-  const {
-    colSpan,
-    columnsKey,
-    columnSizeVars,
-    dConfig,
-    isDebugEnabled,
-    isFetchingNextPage,
-    isTransitioning,
-    measureElement,
-    resolveIndex,
-    rows,
-    rowContentVersion,
-    stickyIndex,
-    styles,
-    tableContainerRef,
-    tableContainerWidth,
-    totalSize,
-    unpaintedColumns,
-    virtualRows,
-    scrollToFlatRow,
-  } = controller;
+  const { rows, columnsKey, tableContainerRef, dConfig, isTransitioning } =
+    controller;
+  const bodyRef = useRef<VirtualTableBodyHandle>(null);
   const rowContextMenu = useRowContextMenu(table, rows);
-  const paintedColumns = table
-    .getVisibleLeafColumns()
-    .filter((column) => !unpaintedColumns.has(column.id));
-  // Inset from the table's start edge, the same sum the sticky offsets use.
-  const sectionColumnTotals = (
-    totals: readonly GroupColumnTotal[] | undefined,
-  ): SectionColumnTotal[] =>
-    (totals ?? []).flatMap((total) => {
-      const index = paintedColumns.findIndex(
-        (column) => column.id === total.columnId,
-      );
-      const column = paintedColumns[index];
-      if (!column) return [];
-      return [
-        {
-          columnId: total.columnId,
-          node: total.node,
-          numeric: column.columnDef.meta?.numeric ?? false,
-          width: columnWidthValue(column.id, columnSizeVars),
-          start: columnOffsetValue(
-            paintedColumns,
-            column.id,
-            "start",
-            columnSizeVars,
-          ),
-        },
-      ];
-    });
   const stepRow = useCallback(
     (direction: -1 | 1) => {
       const index = rows.findIndex((row) => row.id === currentRowId);
       const next = index < 0 ? undefined : rows[index + direction];
       if (!next || !onRowClick) return false;
-      scrollToFlatRow(index + direction);
+      bodyRef.current?.scrollToFlatRow(index + direction);
       onRowClick(next);
       return true;
     },
-    [rows, currentRowId, onRowClick, scrollToFlatRow],
+    [rows, currentRowId, onRowClick],
   );
   const columnHeadHeight = useColumnHeadHeight(
     tableContainerRef,
     groupConfig !== undefined,
+    dConfig.header,
   );
 
   // Embedded tables drop chrome that would carry no information: a toolbar
@@ -1249,9 +1257,10 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
         refreshControls={refreshControls}
       />
     ) : null;
-  const entityMediaRefs = collectTableEntityMediaRefs(
-    table.getVisibleLeafColumns(),
-    rows,
+  const entityMediaRefs = useMemo(
+    () => collectTableEntityMediaRefs(table.getVisibleLeafColumns(), rows),
+    // oxlint-disable-next-line react/exhaustive-deps -- columnsKey tracks the visible columns on the stable table
+    [rows, columnsKey],
   );
 
   const desktopToolbar = showToolbar ? (
@@ -1271,230 +1280,6 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
       showColumnMenu={showColumnMenu}
     />
   ) : null;
-
-  // One active row per table; see row-activity.
-  const [rowActivity] = useState(createRowActivityStore);
-  const renderTableBody = () => {
-    // Keep loaded rows usable after a failed refresh; status lives below the table.
-    if (isLoading && rows.length === 0)
-      return (
-        <>
-          {Array.from({ length: 10 }, (_, index) => (
-            <TableRow
-              key={`skeleton-${index}`}
-              aria-hidden
-              className="h-(--table-row-height) hover:bg-transparent"
-            >
-              {paintedColumns.map((column) => (
-                <TableCell
-                  key={column.id}
-                  className="h-(--table-row-height) border-b border-hairline-soft px-1 py-0"
-                >
-                  <div
-                    className={
-                      ["identity", "image", "selection"].includes(
-                        column.columnDef.meta?.entityColumnRole ?? "",
-                      )
-                        ? "size-3.5 rounded-xs bg-muted"
-                        : "h-2 w-2/3 rounded-xs bg-muted"
-                    }
-                  />
-                </TableCell>
-              ))}
-              <TableCell data-spacer />
-            </TableRow>
-          ))}
-        </>
-      );
-
-    const bottomSpacerStyle = infiniteScroll
-      ? undefined
-      : ghostRowsStyle(dConfig.row);
-
-    const renderVirtualRow = (virtualRow: VirtualItem) => {
-      const item = resolveIndex(virtualRow.index);
-      if (item.kind === "sentinel") {
-        return (
-          <TableRow
-            key="infinite-sentinel"
-            className="border-b border-hairline-soft bg-card hover:bg-card"
-            style={{ height: `${virtualRow.size}px` }}
-          >
-            <TableCell
-              colSpan={colSpan}
-              className="text-center text-xs text-muted-foreground"
-            >
-              {isFetchingNextPage ? "Loading more…" : null}
-            </TableCell>
-          </TableRow>
-        );
-      }
-      if (item.kind === "header") {
-        return (
-          <TableRow
-            key={`group-${item.key}`}
-            className="border-b-0 hover:bg-transparent"
-            style={{ height: `${virtualRow.size}px` }}
-          >
-            <TableCell
-              colSpan={colSpan}
-              className="sticky z-[25] p-0"
-              style={{ top: `${columnHeadHeight}px` }}
-            >
-              <SectionHeader
-                title={item.title}
-                labelContent={item.labelContent}
-                count={item.count}
-                depth={item.depth}
-                collapsed={item.collapsed}
-                onToggle={item.onToggle}
-                onFilter={item.onFilter}
-                onExclude={item.onExclude}
-                excludeReason={item.excludeReason}
-                aside={item.aside}
-                actions={item.actions}
-                columnTotals={sectionColumnTotals(item.columnTotals)}
-                labelledTotals={item.columnTotals?.filter(
-                  (total) =>
-                    !paintedColumns.some(
-                      (column) => column.id === total.columnId,
-                    ),
-                )}
-              />
-            </TableCell>
-          </TableRow>
-        );
-      }
-      if (item.kind === "add" || item.kind === "detail") {
-        const add = item.kind === "add";
-        const detailRow = add ? undefined : rows[item.rowIndex];
-        const key = add
-          ? `add-${item.key}`
-          : `detail-${item.occurrenceKey ?? detailRow?.id}`;
-        return (
-          <TableRow
-            key={key}
-            ref={add ? undefined : measureElement}
-            data-index={add ? undefined : virtualRow.index}
-            data-group-add-row={add ? "" : undefined}
-            className="border-b border-hairline-soft bg-card hover:bg-card"
-            style={add ? { height: `${virtualRow.size}px` } : undefined}
-          >
-            <TableCell colSpan={colSpan} className={add ? "h-full p-0" : "p-0"}>
-              {/* Pin full-width content to the pane so it stays readable during horizontal scrolling. */}
-              <div
-                className={cn("sticky left-0", add && "h-full")}
-                style={
-                  tableContainerWidth
-                    ? { width: `${tableContainerWidth}px` }
-                    : undefined
-                }
-              >
-                {add ? item.content : detailRow && rowDetail?.render(detailRow)}
-              </div>
-            </TableCell>
-          </TableRow>
-        );
-      }
-      // Grouped or not, a row item's `rowIndex` indexes `rows`.
-      const row = rows[item.rowIndex]!;
-      const treeStatus = serverTreeStatusOf(row.original);
-      if (treeStatus)
-        return (
-          <TableRow
-            key={item.occurrenceKey ?? row.id}
-            className="border-b border-border"
-            style={{ height: `${virtualRow.size}px` }}
-          >
-            <TableCell
-              colSpan={colSpan}
-              className="py-0"
-              style={{ paddingLeft: `${row.depth * 1.25 + 0.5}rem` }}
-            >
-              <TreeStatusRow status={treeStatus} />
-            </TableCell>
-          </TableRow>
-        );
-      const batch = serverTreeBatchOf(row.original);
-      if (batch && entity)
-        return (
-          <BatchRow
-            key={item.occurrenceKey ?? row.id}
-            entity={entity}
-            row={row}
-            batch={batch}
-            height={`${virtualRow.size}px`}
-            cellClassName={styles.cell}
-            unpaintedColumns={unpaintedColumns}
-            commands={batchCommands}
-          />
-        );
-      return (
-        <VirtualSelectionRow
-          key={item.occurrenceKey ?? row.id}
-          virtualKey={String(virtualRow.key)}
-          retainVirtualRow={retainVirtualRow}
-          table={table}
-          row={row}
-          rowIndex={item.rowIndex}
-          height={`${virtualRow.size}px`}
-          currentRowId={currentRowId}
-          isDebugEnabled={isDebugEnabled}
-          onRowClick={onRowClick}
-          onRowHover={onRowHover}
-          onRowHoverEnd={onRowHoverEnd}
-          rowClassName={(candidate) =>
-            cn(styles.row, getRowClassName?.(candidate))
-          }
-          unpaintedColumns={unpaintedColumns}
-          cellClassName={styles.cell}
-          columnsKey={columnsKey}
-          rowContentVersion={rowContentVersion}
-        />
-      );
-    };
-
-    // A detached sticky header starts the body, as before. Other retained
-    // rows can be disjoint from the viewport: fill every gap, not only its ends.
-    const stickyRow = virtualRows.find((row) => row.index === stickyIndex);
-    const detachedSticky = stickyRow && stickyRow.end < controller.scrollOffset;
-    const bodyRows: ReactNode[] = [];
-    let cursor = 0;
-    let gapIndex = 0;
-    if (detachedSticky) {
-      bodyRows.push(renderVirtualRow(stickyRow));
-      cursor = stickyRow.size;
-    }
-    const spacer = (key: string, height: number, bottom = false) => (
-      <tr key={key}>
-        <td
-          aria-label={
-            bottom ? "Virtualized rows below" : "Virtualized rows above"
-          }
-          colSpan={colSpan}
-          className="border-0 p-0"
-          style={{
-            height: `${height}px`,
-            ...(bottom ? bottomSpacerStyle : ghostRowsStyle(dConfig.row)),
-          }}
-        />
-      </tr>
-    );
-    for (const virtualRow of virtualRows) {
-      if (detachedSticky && virtualRow === stickyRow) continue;
-      const gap = virtualRow.start - cursor;
-      if (gap > 0) bodyRows.push(spacer(`gap-${gapIndex++}`, gap));
-      bodyRows.push(renderVirtualRow(virtualRow));
-      cursor = Math.max(cursor, virtualRow.start) + virtualRow.size;
-    }
-    if (totalSize > cursor)
-      bodyRows.push(spacer("gap-bottom", totalSize - cursor, true));
-    return (
-      <RowActivityStoreContext value={rowActivity}>
-        <RowLinesContext value={dConfig.lines}>{bodyRows}</RowLinesContext>
-      </RowActivityStoreContext>
-    );
-  };
 
   return (
     <EntityDisplayImagesProvider refs={entityMediaRefs}>
@@ -1542,7 +1327,19 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
             timing={timing}
             ariaLabel={ariaLabel}
             statusContent={statusContent}
-            tableBody={renderTableBody()}
+            tableBody={
+              <VirtualTableBody
+                ref={bodyRef}
+                controller={controller}
+                columnHeadHeight={columnHeadHeight}
+                renderRecordRow={(entry) =>
+                  renderEntityTableRow(entry, props, controller)
+                }
+                rowDetail={rowDetail}
+                isLoading={isLoading}
+                infiniteScroll={infiniteScroll}
+              />
+            }
             footerContent={footerContent}
             rowContextMenu={rowContextMenu}
           />
@@ -1559,16 +1356,19 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
 function useColumnHeadHeight(
   paneRef: React.RefObject<HTMLDivElement | null>,
   enabled: boolean,
+  headerHeight: number,
 ): number {
-  const [height, setHeight] = useState(0);
-  useEffect(() => {
+  const [height, setHeight] = useState(headerHeight);
+  useLayoutEffect(() => {
     const head = enabled ? paneRef.current?.querySelector("thead") : null;
-    if (!head || !globalThis.ResizeObserver) return;
-    const measure = () => setHeight(head.getBoundingClientRect().height);
+    if (!head) return;
+    const measure = () =>
+      setHeight(head.getBoundingClientRect().height || headerHeight);
     measure();
+    if (!globalThis.ResizeObserver) return;
     const observer = new ResizeObserver(measure);
     observer.observe(head);
     return () => observer.disconnect();
-  }, [enabled, paneRef]);
+  }, [enabled, paneRef, headerHeight]);
   return height;
 }

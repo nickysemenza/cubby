@@ -36,6 +36,8 @@ export function FieldValueMark({
   const stale =
     envelope?.result.kind === "cached" && envelope.result.freshness === "stale";
   const missing = envelope?.result.kind === "missing";
+  if (!inherited && !stale && !missing) return children;
+
   return (
     <span
       data-slot="derived-value"

@@ -24,7 +24,7 @@ import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import type { Header, RowData } from "@tanstack/react-table";
 import { flexRender } from "@tanstack/react-table";
 import { cn } from "cn";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useCallback, useMemo, useRef } from "react";
 
 import { EntityIcon } from "~/entity/entities";
 import { FieldProvenance } from "~/entity/fields/field-provenance";
@@ -62,6 +62,8 @@ import {
 } from "../../ui/data-table/table-meta";
 
 type HeaderStyles = { header: string; sortIcon: string };
+
+const headerDragModifiers = [restrictToHorizontalAxis];
 
 const sortIcon = (direction: false | "asc" | "desc", styles: HeaderStyles) =>
   direction === "desc" ? (
@@ -414,7 +416,15 @@ function SortableHeader<TData extends RowData>({
         numeric && "flex-row-reverse",
       )}
     >
-      <HeaderLabel label={headerLabel}>{headerContent(header)}</HeaderLabel>
+      <HeaderLabel label={headerLabel}>
+        {header.column.id === "select" ? (
+          <table.Subscribe source={table.atoms.rowSelection!}>
+            {() => headerContent(header)}
+          </table.Subscribe>
+        ) : (
+          headerContent(header)
+        )}
+      </HeaderLabel>
       {header.column.getIsFiltered() && (
         <FunnelSimpleIcon
           data-header-filtered=""
@@ -521,11 +531,18 @@ function SortableHeader<TData extends RowData>({
         />
       </div>
       {header.column.getCanResize() && (
-        <table.Subscribe source={table.atoms.columnResizing!}>
-          {(resizing) => (
+        <table.Subscribe
+          source={table.atoms.columnResizing!}
+          selector={(resize) =>
+            resize.isResizingColumn === header.column.id
+              ? (resize.deltaOffset ?? 0)
+              : null
+          }
+        >
+          {(deltaOffset) => (
             <ColumnResizeHandle
-              dragging={header.column.getIsResizing()}
-              deltaOffset={resizing.deltaOffset ?? 0}
+              dragging={deltaOffset !== null}
+              deltaOffset={deltaOffset ?? 0}
               onResizeStart={(event) => {
                 // A flexible column paints wider than its configured size (it
                 // shares pane slack). Seed the painted width first so the drag
@@ -551,7 +568,7 @@ function SortableHeader<TData extends RowData>({
   );
 }
 
-export default function TableHeaderLayout<TData extends RowData>({
+function TableHeaderLayout<TData extends RowData>({
   table,
   unpaintedColumns,
   styles,
@@ -567,19 +584,22 @@ export default function TableHeaderLayout<TData extends RowData>({
   // Header drags stay inside their pin region; the customizer moves columns
   // between regions. Declared groups stay whole: with no band painted, a drag
   // across a group's edge carries the group rather than silently doing nothing.
-  const onDragEnd = ({ active, over }: DragEndEvent) => {
-    if (!over) return;
-    const id = String(active.id);
-    const target = String(over.id);
-    const sameGroup =
-      table.getColumn(id)?.columnDef.meta?.columnGroup ===
-      table.getColumn(target)?.columnDef.meta?.columnGroup;
-    moveColumn(table, {
-      kind: sameGroup ? "reorder" : "reorder-group",
-      id,
-      over: target,
-    });
-  };
+  const onDragEnd = useCallback(
+    ({ active, over }: DragEndEvent) => {
+      if (!over) return;
+      const id = String(active.id);
+      const target = String(over.id);
+      const sameGroup =
+        table.getColumn(id)?.columnDef.meta?.columnGroup ===
+        table.getColumn(target)?.columnDef.meta?.columnGroup;
+      moveColumn(table, {
+        kind: sameGroup ? "reorder" : "reorder-group",
+        id,
+        over: target,
+      });
+    },
+    [table],
+  );
 
   const start = table.getStartHeaderGroups();
   const center = table.getCenterHeaderGroups();
@@ -587,19 +607,22 @@ export default function TableHeaderLayout<TData extends RowData>({
   const depth = Math.max(start.length, center.length, end.length);
   const painted = (column: { id: string }) => !unpaintedColumns?.has(column.id);
 
+  const visibleColumns = table.getVisibleLeafColumns();
+  const items = useMemo(
+    () =>
+      visibleColumns
+        .filter((column) => !unpaintedColumns?.has(column.id))
+        .map((column) => column.id),
+    [visibleColumns, unpaintedColumns],
+  );
+
   return (
     <DndContext
       {...dndProps}
-      modifiers={[restrictToHorizontalAxis]}
+      modifiers={headerDragModifiers}
       onDragEnd={onDragEnd}
     >
-      <SortableContext
-        items={table
-          .getVisibleLeafColumns()
-          .filter(painted)
-          .map((column) => column.id)}
-        strategy={horizontalListSortingStrategy}
-      >
+      <SortableContext items={items} strategy={horizontalListSortingStrategy}>
         {Array.from({ length: depth }, (_, index) => {
           const leading = [
             ...(start[index]?.headers ?? []),
@@ -645,3 +668,5 @@ export default function TableHeaderLayout<TData extends RowData>({
     </DndContext>
   );
 }
+
+export default TableHeaderLayout;

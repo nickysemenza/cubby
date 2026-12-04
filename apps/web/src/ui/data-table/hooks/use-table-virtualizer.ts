@@ -2,14 +2,12 @@ import {
   defaultRangeExtractor,
   useVirtualizer,
   type Range,
-  type VirtualItem,
 } from "@tanstack/react-virtual";
 import {
   useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
-  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -52,7 +50,7 @@ type GroupedItem =
 
 /** First estimate for a row detail; the rendered element is then measured. */
 const ROW_DETAIL_ESTIMATE = 160;
-const TABLE_OVERSCAN = 4;
+const TABLE_OVERSCAN = 12;
 
 /**
  * The viewport height the server lays the first rows out for. Neither the
@@ -174,6 +172,7 @@ function tableVirtualItemKey(
 }
 
 interface UseTableVirtualizerArgs {
+  tableContainerRef: React.RefObject<HTMLDivElement | null>;
   /** Number of data rows (flat list length). */
   rowCount: number;
   /** Stable TanStack row ids in flat row order. */
@@ -183,9 +182,7 @@ interface UseTableVirtualizerArgs {
   /** Per-row height from the active density config. */
   rowHeight: number;
   /**
-   * A section header band's fixed height at or above `md`, border included:
-   * the single-line row height (`--table-row-height`). Budgeted without
-   * measuring, so the band must not grow.
+   * A section header band's fixed height, including its hairline.
    */
   headerHeight: number;
   /** Add one virtual trailing row for infinite-scroll loading/status. */
@@ -193,52 +190,11 @@ interface UseTableVirtualizerArgs {
   /**
    * Scroll offset to start the pane at, from the router's scroll-restoration
    * cache. Read by the caller (which owns the router coupling) so this hook
-   * stays testable without a router; see useDataTableController.
+   * stays testable without a router.
    */
   initialOffset?: number;
   /** Stable occurrence key of the row owning an open inline editor. */
   retainedItemKey?: string | null;
-}
-
-interface UseTableVirtualizerResult {
-  /** The scroll pane the virtualizer measures and the rows scroll inside. */
-  tableContainerRef: React.RefObject<HTMLDivElement | null>;
-  /** The bordered wrapper the pane is bounded inside. */
-  paneWrapperRef: React.RefObject<HTMLDivElement | null>;
-  /**
-   * Pixel ceiling for the pane so it ends at the bottom of the viewport, or
-   * null before the first measurement (and on mobile).
-   */
-  paneMaxHeight: number | null;
-  /** Rows that fit in the pane's measured height. */
-  paneRows: number;
-  /** Current pane offset. */
-  scrollOffset: number;
-  /**
-   * The offset paging admits rows for: a pending restore's target until the
-   * pane reaches it, so pages load until the restored offset fits.
-   */
-  pagingOffset: number;
-  /** Size of the index space: rows plus any interleaved group headers. */
-  virtualRowCount: number;
-  virtualRows: VirtualItem[];
-  /** End of the normal rendered range, excluding manually retained items. */
-  lastRangeIndex: number;
-  /** Total scroll height the spacer rows must fill. */
-  totalSize: number;
-  /** Resolve a `virtualRow.index` to its render target (header or flat row). */
-  resolveIndex: (index: number) => ResolvedVirtualIndex;
-  /** Map a flat row index into the virtualizer index space (-1 if absent). */
-  flatRowToVirtualIndex: (rowIndex: number) => number;
-  /**
-   * The section header pinned above the visible rows, or null. It stays in
-   * `virtualRows` after scrolling out of range so it can stick.
-   */
-  stickyIndex: number | null;
-  /** Scroll a virtualizer index into view. */
-  scrollToIndex: (index: number, options?: { align?: "auto" }) => void;
-  /** Ref for a variable-height item (a row detail); needs `data-index`. */
-  measureElement: (element: Element | null) => void;
 }
 
 /**
@@ -288,9 +244,7 @@ function useScrollRestore(
 }
 
 /**
- * Owns the virtualizer setup for the desktop data table: pane/toolbar refs,
- * toolbar-height measurement, the virtualizer instance, and the grouped-vs-flat
- * index math.
+ * Virtualizes the table body in the controller's scroll pane.
  *
  * The rows scroll inside the table's own pane, not the window. That is what
  * lets the column header stay put on a HORIZONTAL scroll (a window-scrolled
@@ -299,6 +253,7 @@ function useScrollRestore(
  * needs, since the pane's own scrollTop is already the right origin.
  */
 export function useTableVirtualizer({
+  tableContainerRef,
   rowCount,
   rowKeys,
   groupedItems,
@@ -307,37 +262,8 @@ export function useTableVirtualizer({
   trailingSentinel = false,
   initialOffset = 0,
   retainedItemKey = null,
-}: UseTableVirtualizerArgs): UseTableVirtualizerResult {
-  const tableContainerRef = useRef<HTMLDivElement>(null);
+}: UseTableVirtualizerArgs) {
   const hydrated = useHydrated();
-
-  // The pane is bounded to whatever is left of the viewport beneath it, so the
-  // rows scroll inside the table instead of the page. Measured from the
-  // wrapper's own top rather than a hardcoded chrome height, because the page
-  // header above it differs per route. No scroll listener is needed: once the
-  // pane fits the viewport the page itself stops scrolling, so this offset only
-  // moves on resize.
-  const paneWrapperRef = useRef<HTMLDivElement>(null);
-  const [paneMaxHeight, setPaneMaxHeight] = useState<number | null>(null);
-
-  useEffect(() => {
-    const el = paneWrapperRef.current;
-    if (!el) return;
-    const measure = () => {
-      const top = el.getBoundingClientRect().top + window.scrollY;
-      // A floor keeps the table usable on a short viewport (or a tall page
-      // header) instead of collapsing to a couple of rows.
-      setPaneMaxHeight(Math.max(320, Math.round(window.innerHeight - top - 8)));
-    };
-    measure();
-    window.addEventListener("resize", measure);
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => {
-      window.removeEventListener("resize", measure);
-      ro.disconnect();
-    };
-  }, []);
 
   // Always virtualize for consistent rendering
   const baseCount = groupedItems ? groupedItems.length : rowCount;
@@ -345,7 +271,10 @@ export function useTableVirtualizer({
   const getItemKey = useCallback(
     (index: number) =>
       tableVirtualItemKey(index, rowKeys, groupedItems, trailingSentinel),
-    [groupedItems, rowKeys, trailingSentinel],
+    // The virtualizer caches its layout by key resolver. Rebuild the fixed
+    // estimates on density changes while preserving measured detail rows.
+    // oxlint-disable-next-line react/exhaustive-deps -- geometry invalidates the item layout
+    [groupedItems, rowKeys, trailingSentinel, rowHeight, headerHeight],
   );
   const headerIndexes = useMemo(
     () =>
@@ -375,7 +304,12 @@ export function useTableVirtualizer({
     },
     [headerIndexes, retainedIndex],
   );
-  const rowVirtualizer = useVirtualizer({
+  const rowVirtualizer = useVirtualizer<HTMLDivElement, Element>({
+    useFlushSync: true,
+    onChange: ({ scrollElement, isScrolling }) => {
+      if (scrollElement?.hasAttribute("data-table-scrolling") !== isScrolling)
+        scrollElement?.toggleAttribute("data-table-scrolling", isScrolling);
+    },
     getScrollElement: () => tableContainerRef.current,
     initialRect: FIRST_PAINT_PANE,
     // The router restores a tracked element's scrollTop on `onRendered`, which
@@ -400,6 +334,10 @@ export function useTableVirtualizer({
     rangeExtractor,
   });
 
+  useEffect(() => {
+    const pane = tableContainerRef.current;
+    return () => pane?.removeAttribute("data-table-scrolling");
+  }, [tableContainerRef]);
   const virtualRows = rowVirtualizer.getVirtualItems();
   const totalSize = rowVirtualizer.getTotalSize();
 
@@ -410,41 +348,28 @@ export function useTableVirtualizer({
   );
   const scrollOffset = rowVirtualizer.scrollOffset ?? 0;
 
+  const paneHeight = rowVirtualizer.scrollElement
+    ? (rowVirtualizer.scrollRect?.height ?? 0)
+    : 0;
+  const scrollToFlatRow = useCallback(
+    (rowIndex: number) => {
+      const index = flatRowToVirtualIndex(rowIndex, groupedItems);
+      if (index >= 0) rowVirtualizer.scrollToIndex(index, { align: "auto" });
+    },
+    [groupedItems, rowVirtualizer],
+  );
+
   return {
-    tableContainerRef,
-    paneWrapperRef,
-    paneMaxHeight,
-    // An unattached pane reports the first-paint seed. Estimate paging from
-    // the window until a pane attaches, then honor measured zero-height
-    // (hidden) panes too.
-    paneRows: Math.ceil(
-      (rowVirtualizer.scrollElement
-        ? (rowVirtualizer.scrollRect?.height ?? 0)
-        : (globalThis.window?.innerHeight ?? 800) * 0.6) / rowHeight,
-    ),
-    scrollOffset,
-    // Not rendered from: the hydrating render reads the browser's restoration
-    // cache, which the server never saw.
+    paneHeight,
+    paneRows: Math.ceil(paneHeight / rowHeight),
     pagingOffset: pendingOffset > 0 ? pendingOffset : scrollOffset,
     virtualRowCount: baseCount,
     virtualRows,
-    lastRangeIndex: rowVirtualizer.range
-      ? (defaultRangeExtractor({
-          ...rowVirtualizer.range,
-          count: rowVirtualizer.options.count,
-          overscan: rowVirtualizer.options.overscan,
-        }).at(-1) ?? -1)
-      : -1,
+    lastVisibleIndex: rowVirtualizer.range?.endIndex ?? -1,
     totalSize,
-    resolveIndex: (index) =>
+    resolveIndex: (index: number) =>
       resolveVirtualIndex(index, groupedItems, trailingSentinel, rowCount),
-    flatRowToVirtualIndex: (rowIndex) =>
-      flatRowToVirtualIndex(rowIndex, groupedItems),
-    stickyIndex: rowVirtualizer.range
-      ? stickyHeaderIndex(headerIndexes, rowVirtualizer.range.startIndex)
-      : null,
-    scrollToIndex: (index, options) =>
-      rowVirtualizer.scrollToIndex(index, options),
+    scrollToFlatRow,
     measureElement: rowVirtualizer.measureElement,
   };
 }
