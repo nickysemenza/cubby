@@ -25,6 +25,7 @@ import { getErrorMessage } from "@cubby/shared";
 import { z } from "zod";
 
 import type { TimelineEntity } from "~/entity/generated/entity-timelines.gen";
+import { scopedChangeIds } from "~/lib/doorbell";
 import { deleteStoredObjects } from "~/server/clients/s3";
 import { runAfterCommit } from "~/server/db/helpers/core";
 import {
@@ -130,7 +131,7 @@ const aggregates = (
 const writeWithChange = async <
   E extends EntityKernelEntity,
   S extends EntityBindingSchemas,
-  TResult extends { entityId: EntityInternalId<E> },
+  TResult extends { output: { id: string } },
 >(
   context: EntityKernelContext,
   binding: EntityKernelCoreBinding<E, S>,
@@ -155,6 +156,9 @@ const writeWithChange = async <
     await recordChange(transactionDb, {
       kind: "source",
       categories: [binding.entity],
+      changes: {
+        [binding.entity]: scopedChangeIds(binding.entity, [result.output.id]),
+      },
     });
     return result;
   });

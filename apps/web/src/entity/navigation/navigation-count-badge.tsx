@@ -8,6 +8,15 @@ import { useQuery } from "@tanstack/react-query";
 import { dashboard } from "~/integrations/tanstack-query/generated/domains/dashboard.gen";
 import { formatCount } from "~/lib/number-format";
 
+import {
+  BadgeLink,
+  BadgeWarning,
+  useBadgeMayBeStale,
+  type BadgeLinkProps,
+} from "./badge-link";
+import type { NavItem } from "./nav-items";
+import { WorkBadgeLink } from "./work-nav-status";
+
 const localCountKeys = dashboardLocalCounts.keyof();
 
 function navigationCount(
@@ -23,21 +32,42 @@ function navigationCount(
 }
 
 /** Counts label roster destinations only; an absent response field stays absent. */
-export function NavigationCountBadge({
+function CountBadgeLink({
   entity,
-}: {
-  entity: BrowserRoutedEntity | undefined;
-}) {
-  const query = useQuery({
-    ...dashboard.counts.queryOptions(),
-    enabled: entity !== undefined,
-  });
+  ...link
+}: BadgeLinkProps & { entity: BrowserRoutedEntity }) {
+  const options = dashboard.counts.queryOptions();
+  const query = useQuery(options);
+  const behind = useBadgeMayBeStale(options.queryKey);
   const count = navigationCount(query.data, entity);
-  if (count === undefined) return null;
+  const stale = query.isError || (behind && count !== undefined);
   return (
-    <span className="ml-auto shrink-0 pl-1 font-mono text-xs text-muted-foreground/80 tabular-nums">
-      <span aria-hidden="true">{formatCount(count)}</span>
-      <span className="sr-only">{formatCount(count)} records</span>
-    </span>
+    <BadgeLink
+      {...link}
+      stale={stale}
+      badge={
+        (count !== undefined || stale) && (
+          <span className="ml-auto flex shrink-0 items-center gap-1 pl-1 font-mono text-xs text-muted-foreground/80 tabular-nums">
+            {stale && <BadgeWarning />}
+            {count !== undefined && (
+              <>
+                <span aria-hidden="true">{formatCount(count)}</span>
+                <span className="sr-only">{formatCount(count)} records</span>
+              </>
+            )}
+          </span>
+        )
+      }
+    />
   );
+}
+
+export function NavigationBadgeLink({
+  item,
+  ...link
+}: BadgeLinkProps & { item: NavItem }) {
+  if (item.to === "/work") return <WorkBadgeLink {...link} />;
+  if (item.entity && !link.railLabel)
+    return <CountBadgeLink entity={item.entity} {...link} />;
+  return link.railLabel ? <BadgeLink {...link} /> : link.render(null);
 }

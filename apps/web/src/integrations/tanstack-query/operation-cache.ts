@@ -7,6 +7,7 @@ import type { Query, QueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 
 import type { DatabaseChanges } from "~/lib/doorbell";
+import { isShellBadgeKey } from "~/lib/read-consistency";
 
 import {
   EMPTY_INVALIDATION_TAG_SET,
@@ -48,7 +49,11 @@ export async function invalidateOperationTags(
   // Evict inactive baselines immediately; unrelated active refreshes cannot
   // hold navigation or a newly opened editor hostage.
   if (options?.removeInactive)
-    queryClient.removeQueries({ predicate, type: "inactive" });
+    queryClient.removeQueries({
+      predicate: (query) =>
+        predicate(query) && !isShellBadgeKey(query.queryKey),
+      type: "inactive",
+    });
   await queryClient.invalidateQueries({ predicate });
 }
 
@@ -67,7 +72,7 @@ export const cancelQueriesByTags = (
  * Inactive queries can still own streamed markup awaiting hydration: invalidation
  * preserves that baseline, and mount and detail loaders refetch it before reuse.
  */
-async function rereadQueries(
+export async function rereadQueries(
   queryClient: QueryClient,
   predicate: (query: Query) => boolean,
 ) {

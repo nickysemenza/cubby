@@ -1,4 +1,5 @@
 import { relationshipSources } from "@cubby/schemas/connected-view-definitions";
+import { dataQuality } from "@cubby/schemas/data-quality";
 import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/definition";
 import { onDetailSurface } from "@cubby/schemas/entity-detail-summary";
 import { type EntityFieldModel } from "@cubby/schemas/entity-fields";
@@ -30,11 +31,6 @@ import {
 } from "~/entity/editing/entity-edit-dialog";
 import type { EditableEntity } from "~/entity/editing/types";
 import { isGeneratedBrowserCrudEntity } from "~/entity/entity-contracts";
-import {
-  entityDisplayImageKey,
-  useEntityDisplayImages,
-  type EntityDisplayImagesQueryOptions,
-} from "~/entity/entity-media/entity-display-images";
 import { readRecordField } from "~/entity/entity-references";
 import { featureRegistry } from "~/entity/feature-registry";
 import {
@@ -43,6 +39,7 @@ import {
 } from "~/entity/fields/explanation/image-chain";
 import { WhyValue } from "~/entity/fields/explanation/why-value";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
+import { rowDisplayCover } from "~/entity/model/row-display-cover";
 import type { DetailHeroActions } from "~/entity/page/entity-page-header";
 import { Page } from "~/entity/page/page";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
@@ -179,7 +176,6 @@ function orderSections(
 interface GenericEntityDetailOperations {
   list?: EntityRelationTableOperations;
   timeline?: EntityTimelineOperations;
-  displayImages?: EntityDisplayImagesQueryOptions;
   imageChain?: ImageChainQueryOptions;
   graph?: Pick<typeof entityGraph, "graph">;
 }
@@ -634,6 +630,8 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
       <RecordQualityProvider
         entity={entity}
         id={record.id}
+        quality={readRecordField(record, "dataQuality", dataQuality.nullish())}
+        resolution={fieldEnvelopeFor(record, "dataQuality")}
         renderedSections={renderedSections}
         visibleFields={renderedFields}
       >
@@ -705,24 +703,11 @@ function FullEntityDetail<E extends GenericDetailEntity>({
 
   const { images } = detailFiles(entity, record, bag);
   const heroImages = detail.hero.images ? images : undefined;
-  // A local gallery is not the canonical cover: logos and related-record
-  // fallbacks are resolved at this page boundary, just as for record pills.
-  const imageRef = { entityKind: entity, entityId: bag.id };
-  // A chosen emoji is the record's mark: it replaces the canonical cover, while
-  // the record's own gallery stays in the hero.
   const emoji = recordEmojiOf(entity, record);
-  const displayImages = useEntityDisplayImages(
-    entityMetadata(queryClient, entity).descriptor.displayImages &&
-      !heroImages?.length &&
-      !emoji
-      ? [imageRef]
-      : [],
-    undefined,
-    operations.displayImages,
-  );
-  const heroDisplayImage = emoji
-    ? undefined
-    : displayImages[entityDisplayImageKey(imageRef)];
+  const heroDisplayImage =
+    emoji || heroImages?.length
+      ? undefined
+      : (rowDisplayCover(record).image ?? undefined);
   // `edit` is the page's own affordance (the hero button); every other
   // declared verb is offered from the registry, on the plate.
   const declaredVerbs = heroActions.filter(

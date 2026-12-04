@@ -66,6 +66,9 @@ describe("member read routing", () => {
       (await selectOperationContext(writer, "context", routing)).readConsistency
         .reason,
     ).toBe("fresh-after-write");
+    expect(
+      (await selectOperationContext(writer, "shell-badge", routing)).db,
+    ).toBe(cachedDb);
     expect((await selectOperationContext(other, "context", routing)).db).toBe(
       cachedDb,
     );
@@ -74,6 +77,9 @@ describe("member read routing", () => {
       (await selectOperationContext(other, "context", routing)).readConsistency
         .reason,
     ).toBe("invalid-marker");
+    expect(
+      (await selectOperationContext(other, "shell-badge", routing)).db,
+    ).toBe(db);
     const differentSession = {
       ...writer,
       auth: { ...writer.auth, sessionId: "other-session" },

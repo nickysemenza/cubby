@@ -32,11 +32,14 @@ export async function withPageFields<Row>(
     stored: started,
     projection,
     demand: suppliedDemand,
+    physicalColumns,
   }: {
     /** The page's stored meta, when the caller started it with the page ids. */
     stored?: Promise<PageStoredMeta>;
     projection?: readonly string[];
     demand?: ReadDemand;
+    /** Unmodified table columns selected by the caller, before hydration. */
+    physicalColumns?: "all" | ReadonlySet<string>;
   } = {},
 ): Promise<{ data: Row[]; fieldReads: PageFieldReadContexts }> {
   const identities = rows.map((row) => {
@@ -47,7 +50,10 @@ export async function withPageFields<Row>(
       raw: rowValues.parse(row),
     };
   });
-  const ids = identities.map((identity) => identity.internalId);
+  const rawRows = new Map(
+    identities.map((identity) => [identity.internalId, identity.raw]),
+  );
+  const ids = [...rawRows.keys()];
   const demand = suppliedDemand ?? compileReadDemand(entity, projection);
   const shortcodeEntity = z.enum(shortcodeEntities).safeParse(entity);
   const [data, storedRows, assignments] = await Promise.all([
@@ -61,10 +67,8 @@ export async function withPageFields<Row>(
       ? loadCurrentAssignmentFacts(
           db,
           shortcodeEntity.data,
-          ids,
-          new Map(
-            identities.map((identity) => [identity.internalId, identity.raw]),
-          ),
+          rawRows,
+          physicalColumns,
           demand.facts.assignments,
         )
       : Promise.resolve(new Map<string, CurrentReadFacts>()),

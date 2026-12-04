@@ -23,6 +23,7 @@ import type {
   PgUpdateSetSource,
 } from "drizzle-orm/pg-core";
 
+import { scopedChangeIds } from "~/lib/doorbell";
 import {
   settleFieldEdits,
   splitFieldsValues,
@@ -308,12 +309,19 @@ export async function bulkPatchEntities<
         : [];
     });
     await logAuditEntries(tx, actor, auditEntries);
-    await recordChange(tx, { kind: "source", categories: [spec.entity] });
+    const updatedShortcodes = before.map((row) =>
+      parseShortcodeFor(spec.entity, row.shortcode),
+    );
+    await recordChange(tx, {
+      kind: "source",
+      categories: [spec.entity],
+      changes: {
+        [spec.entity]: scopedChangeIds(spec.entity, updatedShortcodes),
+      },
+    });
     return {
       updatedIds: before.map((row) => parseEntityId(spec.entity, row.id)),
-      updatedShortcodes: before.map((row) =>
-        parseShortcodeFor(spec.entity, row.shortcode),
-      ),
+      updatedShortcodes,
     };
   });
 }

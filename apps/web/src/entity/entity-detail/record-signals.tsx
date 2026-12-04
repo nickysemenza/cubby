@@ -25,7 +25,7 @@ import {
 import { WhyValue } from "~/entity/fields/explanation/why-value";
 import { useMachinery } from "~/entity/machinery/record-machinery";
 import { entityMetadata } from "~/entity/metadata";
-import { recordSuggestionScope } from "~/entity/suggestions/queue/record-scope";
+import { recordSuggestionPage } from "~/entity/suggestions/queue/record-scope";
 import {
   RecordWorkQueueRow,
   useRecordWorkQueue,
@@ -124,11 +124,7 @@ function useNeedsYou<E extends GenericDetailEntity>(
       : [];
   // The first page `RecordProposals` reads, so the two share one request.
   const proposals = useQuery({
-    ...suggestions.list.queryOptions({
-      ...recordSuggestionScope(record.id),
-      offset: 0,
-      limit: 50,
-    }),
+    ...suggestions.list.queryOptions(recordSuggestionPage(record.id)),
     enabled: hydrated,
   });
   const pending =
@@ -687,7 +683,7 @@ export function RecordNeedsBar<E extends GenericDetailEntity>({
                   id={assessment.id}
                   field="dataQuality"
                   label={check.label}
-                  resolution={assessment.query.data?.envelope}
+                  resolution={assessment.resolution}
                 />
               ) : null}
             </NeedsItem>

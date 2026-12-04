@@ -279,11 +279,10 @@ export function createOperationDispatch(
         stage = "dispatch";
         const { readable, writable } = new TransformStream<BatchLine>();
         const writer = writable.getWriter();
-        // Below the request-local five-client pool, so an item's own nested
-        // reads still find a connection.
+        // Each request role (strong and bounded-stale) has two connections.
         void settleConcurrently(
           batch,
-          4,
+          2,
           async (item) => {
             const dispatched = await dispatchOperation(
               principal,

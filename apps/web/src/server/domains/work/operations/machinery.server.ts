@@ -896,8 +896,8 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
   },
   runNow: (context, input) =>
     runBackgroundWorkNow(context.db, context.actorContext, input.itemId),
-  needsYou: (context, input) =>
-    workRead(context.db, async () => {
+  needsYou: (context, input) => {
+    const read = async () => {
       const kernel = await import("~/server/kernel/api");
       const memberPartyId = (await context.currentParty())?.id ?? null;
       const page = await kernel.needsYou(context.db, {
@@ -905,7 +905,9 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
         memberPartyId,
       });
       return hydrateEmailImportHolds(context.db, memberPartyId, page);
-    }),
+    };
+    return input.summary ? read() : workRead(context.db, read);
+  },
   gaps: (context, input) =>
     withWorkStatementLimit(6, () =>
       workRead<Awaited<ReturnType<typeof readRecordGaps>>>(

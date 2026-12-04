@@ -66,6 +66,7 @@ import {
 import { displayableImageSql } from "~/server/domains/image/repo/image-displayability";
 import { hydrateImageReadProjection } from "~/server/domains/image/repo/image-read-projection";
 import { sourceTransactionDisplayImages } from "~/server/domains/transaction-import/repo/display-image-source";
+import type { PageFieldReadContexts } from "~/server/generic/derived/repo/read-context";
 import {
   compileTraversal,
   renderJoins,
@@ -1091,13 +1092,12 @@ const resolvedImageRepresentations = (
   return representations;
 };
 
-/** Every direct attachment of the given subjects, in display order. */
-const directAttachments = async (
+/** Every live direct attachment row of the given subjects, in display order. */
+const directAttachmentRows = (
   db: Database | DrizzleTransaction,
   entityIds: readonly string[],
-): Promise<Map<string, RawEntityAttachmentRead[]>> => {
-  if (entityIds.length === 0) return new Map();
-  const rows = await unwrapDb(db)
+) =>
+  unwrapDb(db)
     .select({
       entityId: entityAttachment.entityId,
       attachmentRole: entityAttachment.role,
@@ -1118,11 +1118,12 @@ const directAttachments = async (
       asc(entityAttachment.createdAt),
       asc(image.id),
     );
+
+const groupAttachments = (
+  rows: Awaited<ReturnType<typeof directAttachmentRows>>,
+  representations: ReadonlyMap<string, ImageRepresentations>,
+): Map<string, RawEntityAttachmentRead[]> => {
   const attachments = new Map<string, RawEntityAttachmentRead[]>();
-  const representations = await loadImageRepresentations(
-    db,
-    rows.map((row) => row.shortcode),
-  );
   mapImages(rows).forEach((item, index) => {
     const row = rows[index];
     if (!row) return;
@@ -1138,6 +1139,22 @@ const directAttachments = async (
   return attachments;
 };
 
+/** Every direct attachment of the given subjects, in display order. */
+const directAttachments = async (
+  db: Database | DrizzleTransaction,
+  entityIds: readonly string[],
+): Promise<Map<string, RawEntityAttachmentRead[]>> => {
+  if (entityIds.length === 0) return new Map();
+  const rows = await directAttachmentRows(db, entityIds);
+  return groupAttachments(
+    rows,
+    await loadImageRepresentations(
+      db,
+      rows.map((row) => row.shortcode),
+    ),
+  );
+};
+
 /** Resolve directly owned files from the storage declared by the manifest. */
 export const resolveEntityAttachments = async (
   db: Database | DrizzleTransaction,
@@ -1148,7 +1165,36 @@ export const resolveEntityAttachments = async (
     ? new Map()
     : directAttachments(db, entityIds);
 
-/** Universal public read projection. One shortcode lookup and one image query per batch. */
+const storageId = z.string();
+
+/** Storage ids of rows that a live repository read of `entityKind` returned
+ * with field contexts; null when any row lacks one. That read applies the same
+ * not-deleted filter as the shortcode lookup it replaces. */
+const contextStorageIds = (
+  entityKind: Entity,
+  rows: readonly PublicEntityRow[],
+  contexts: PageFieldReadContexts,
+): Map<string, string> | null => {
+  const ids = new Map<string, string>();
+  for (const row of rows) {
+    const code = parseShortcode(row.id);
+    const id = storageId.safeParse(
+      code?.type === entityKind
+        ? contexts.get(code.shortcode)?.raw.id
+        : undefined,
+    );
+    if (!id.success) return null;
+    ids.set(row.id, id.data);
+  }
+  return ids;
+};
+
+/**
+ * Universal public read projection: one image query per batch, plus one
+ * shortcode lookup unless `contexts` from this entity's live repository read
+ * already carry every row's storage id. Detail reads load attachment rows
+ * beside the image query, which also returns their representations.
+ */
 export async function withUniversalEntityMedia<
   E extends Exclude<Entity, "usda-food">,
 >(
@@ -1156,6 +1202,7 @@ export async function withUniversalEntityMedia<
   entityKind: E,
   rows: readonly unknown[],
   detail: boolean,
+  contexts?: PageFieldReadContexts,
 ): Promise<
   Array<
     PublicEntityRow & {
@@ -1165,26 +1212,34 @@ export async function withUniversalEntityMedia<
   >
 > {
   const parsed = rows.map((row) => publicEntityRowSchema.parse(row));
-  // Independent reads: the emoji and the shortcode resolution share a round trip.
+  const known = contexts
+    ? contextStorageIds(entityKind, parsed, contexts)
+    : null;
+  // Independent reads: the emoji and any shortcode lookup share a round trip.
   const [publicRows, resolved] = await Promise.all([
     withRecordEmoji(db, entityKind, parsed),
-    resolveLiveShortcodes(
-      db,
-      parsed.map((row) => row.id),
-      entityKind,
-    ),
+    known ??
+      resolveLiveShortcodes(
+        db,
+        parsed.map((row) => row.id),
+        entityKind,
+      ),
   ]);
   const refs = publicRows.flatMap((row) => {
     const entityId = resolved.get(row.id);
     return entityId === undefined ? [] : [{ entityKind, entityId }];
   });
   const entityIds = refs.map((ref) => ref.entityId);
-  const [lists, attachments] = await Promise.all([
-    resolveEntityDisplayImageLists(db, refs),
-    detail
-      ? resolveEntityAttachments(db, entityKind, entityIds)
-      : Promise.resolve(new Map<string, RawEntityAttachmentRead[]>()),
+  const attach =
+    detail &&
+    entityManifest[entityKind].imageStorage !== false &&
+    entityIds.length > 0;
+  const [media, attachmentRows] = await Promise.all([
+    resolveEntityDisplayMedia(db, refs, { attachments: attach }),
+    attach ? directAttachmentRows(db, entityIds) : Promise.resolve([]),
   ]);
+  const lists = media.displayImages;
+  const attachments = groupAttachments(attachmentRows, media.representations);
   return hydrateImageReadProjection(
     db,
     publicRows.map((row) => {

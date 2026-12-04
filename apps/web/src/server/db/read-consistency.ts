@@ -1,4 +1,4 @@
-import { HYPERDRIVE_CACHE_POLICY } from "./freshness/hyperdrive-cache-policy";
+import { HYPERDRIVE_CACHE_POLICY } from "~/lib/hyperdrive-cache-policy";
 
 export type MemberReadMarker =
   | { kind: "absent" }
@@ -22,6 +22,7 @@ export function decideReadConsistency(options: {
   browser: boolean;
   marker: MemberReadMarker;
   forceStrong?: boolean;
+  shellBadge?: boolean;
   now?: number;
 }): ReadConsistencyDecision {
   if (!options.boundedStaleAvailable)
@@ -33,6 +34,7 @@ export function decideReadConsistency(options: {
   if (options.marker.kind === "absent" && !options.browser)
     return { consistency: "strong", reason: "marker-required" };
   if (
+    !(options.browser && options.shellBadge) &&
     options.marker.kind === "valid" &&
     (options.now ?? Date.now()) <
       options.marker.lastWriteAt +

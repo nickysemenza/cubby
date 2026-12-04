@@ -1,14 +1,18 @@
 import {
   dataCheck,
   dataCheckPresentation,
+  dataCheckAssessed,
+  dataCheckKind,
+  dataCheckLabel,
+  type DataQuality,
   scoredEntities,
   type ScoredEntity,
 } from "@cubby/schemas/data-quality";
 import type { Entity } from "@cubby/schemas/entity";
 import { shortcodeEntities } from "@cubby/schemas/entity-roster";
+import type { ReadableFieldEnvelope } from "@cubby/schemas/field-envelope";
 import type { FieldExplanationOutput } from "@cubby/schemas/field-explanation";
 import { countLabel } from "@cubby/shared/pluralize";
-import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
 import { MinusCircleIcon } from "@phosphor-icons/react/dist/csr/MinusCircle";
 import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
 import { useQuery } from "@tanstack/react-query";
@@ -17,23 +21,23 @@ import { cn } from "cn";
 import { createContext, useContext, useId, type ReactNode } from "react";
 
 import { WhyValue } from "~/entity/fields/explanation/why-value";
-import { recordSuggestionScope } from "~/entity/suggestions/queue/record-scope";
-import { fieldExplanation } from "~/integrations/tanstack-query/generated/domains/fieldExplanation.gen";
+import { recordSuggestionPage } from "~/entity/suggestions/queue/record-scope";
 import { suggestions } from "~/integrations/tanstack-query/generated/domains/suggestions.gen";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { Button } from "~/ui/primitives/button";
+import { dataQualityStatusLabel } from "~/lib/data-quality-options";
 import { Ledger, LedgerCell, LedgerRow } from "~/ui/records/ledger";
 
 type Breakdown = NonNullable<FieldExplanationOutput["qualityBreakdown"]>;
-export type RecordQualityCheck = Breakdown["checks"][number];
+export type RecordQualityCheck = Pick<
+  Breakdown["checks"][number],
+  "check" | "label" | "kind" | "weight" | "state" | "stateLabel"
+>;
 const EMPTY_CHECKS: readonly RecordQualityCheck[] = [];
 const QualityContext = createContext<{
   entity: Entity;
   id: string;
   prefix: string;
   checks: readonly RecordQualityCheck[];
-  resolution?: FieldExplanationOutput["envelope"];
+  resolution?: ReadableFieldEnvelope;
 } | null>(null);
 const scored = new Set<Entity>(scoredEntities);
 const isScored = (entity: Entity): entity is ScoredEntity => scored.has(entity);
@@ -54,14 +58,8 @@ export function QualityResult({
   check: RecordQualityCheck;
   aside?: boolean;
 }) {
-  const Icon =
-    check.state === "satisfied"
-      ? CheckIcon
-      : check.state === "excepted"
-        ? MinusCircleIcon
-        : WarningCircleIcon;
-  // A satisfied check stays visible without asking for attention; a diagnostic
-  // gap reads no louder.
+  const Icon = check.state === "excepted" ? MinusCircleIcon : WarningCircleIcon;
+  // A diagnostic gap stays quiet beside its evidence.
   const tone =
     check.state !== "gap" || (check.kind === "missing" && check.weight === 0)
       ? "text-muted-foreground"
@@ -152,8 +150,7 @@ function QualityCheckRows({
 
 /**
  * A section's failing checks and accepted exceptions, beside the evidence the
- * section owns. Every check, satisfied ones included, also reads in the
- * machinery column.
+ * section owns. The explanation lists every applicable check.
  */
 export function QualitySectionChecks({ section }: { section: string }) {
   const context = useContext(QualityContext);
@@ -166,9 +163,6 @@ export function QualitySectionChecks({ section }: { section: string }) {
     }) ?? EMPTY_CHECKS;
   return <QualityCheckRows checks={checks} />;
 }
-
-/** Enough rows to cover one record's pending Suggestions, impact first. */
-const IMPACT_READ_LIMIT = 100;
 
 /**
  * "N Suggestions would fix this": pending Suggestions on the record that
@@ -187,11 +181,7 @@ function SuggestionsImpactLink({
   const kind = shortcodeEntities.find((candidate) => candidate === entity);
   const checks = new Set(failing.map((check) => check.check));
   const list = useQuery({
-    ...suggestions.list.queryOptions({
-      ...recordSuggestionScope(id),
-      sort: [{ orderBy: "impact", direction: "desc" }],
-      limit: IMPACT_READ_LIMIT,
-    }),
+    ...suggestions.list.queryOptions(recordSuggestionPage(id)),
     enabled: kind !== undefined && checks.size > 0,
   });
   const fixing =
@@ -210,6 +200,7 @@ function SuggestionsImpactLink({
       search={{ record: `${kind}:${id}` }}
       className="text-primary underline-offset-2 hover:underline"
     >
+      {list.data?.next ? "At least " : ""}
       {countLabel(fixing, "Suggestion")} would fix this
     </Link>
   );
@@ -219,6 +210,8 @@ type RecordQualityProps = {
   entity: Entity;
   id: string;
   children: ReactNode;
+  quality?: DataQuality | null;
+  resolution?: ReadableFieldEnvelope;
   visibleFields?: readonly string[];
   visibleSections?: readonly string[];
   renderedSections?: readonly string[];
@@ -228,30 +221,17 @@ type RecordQualityProps = {
 interface QualityAssessment {
   entity: Entity;
   id: string;
-  query: ReturnType<typeof useFieldExplanation>;
-  /** Every check the read evaluated, placed on this surface or not. */
+  status?: DataQuality["status"];
+  resolution?: ReadableFieldEnvelope;
+  /** Gaps and recorded exceptions carried by the detail projection. */
   all: readonly RecordQualityCheck[];
   checks: readonly RecordQualityCheck[];
-  orphaned: readonly RecordQualityCheck[];
   unresolved: readonly RecordQualityCheck[];
   attention: readonly RecordQualityCheck[];
   anchor: (check: RecordQualityCheck) => string;
 }
 
 const AssessmentContext = createContext<QualityAssessment | null>(null);
-
-function useFieldExplanation(entity: Entity, id: string) {
-  const hydrated = useHydrated();
-  return useQuery({
-    ...fieldExplanation.explain.queryOptions({
-      entityKind: entity,
-      entityId: id,
-      field: "dataQuality",
-      surface: "detail",
-    }),
-    enabled: hydrated,
-  });
-}
 
 /** Opens the check's anchor: its field or result row, opening what holds it. */
 export function QualityIssueLink({
@@ -299,39 +279,15 @@ export function useQualityAssessment() {
 function QualityStatusLine() {
   const assessment = useContext(AssessmentContext);
   if (!assessment) return null;
-  const { entity, id, query, attention } = assessment;
-  if (query.isPending)
-    return (
-      <output className="text-xs text-muted-foreground">
-        Loading quality checks…
-      </output>
-    );
-  if (query.isError)
-    return (
-      <div>
-        <ErrorDisplay error={query.error} title="quality checks" />
-        <Button
-          size="xs"
-          variant="outline"
-          onClick={() => void query.refetch()}
-        >
-          Retry quality checks
-        </Button>
-      </div>
-    );
-  const breakdown = query.data?.qualityBreakdown;
-  if (!breakdown) return null;
+  const { entity, id, attention, resolution } = assessment;
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-      {breakdown.status === "not_assessed" ? (
-        <span>Quality not assessed</span>
-      ) : null}
       <WhyValue
         entity={entity}
         id={id}
         field="dataQuality"
         label="Quality checks"
-        resolution={query.data?.envelope}
+        resolution={resolution}
       />
       {attention.length > 0 ? (
         <SuggestionsImpactLink entity={entity} id={id} failing={attention} />
@@ -344,16 +300,41 @@ function AssessedRecordQuality({
   entity,
   id,
   children,
+  quality,
+  resolution,
   visibleFields,
   visibleSections,
   renderedSections,
 }: RecordQualityProps) {
   const prefix = useId();
-  const result = useFieldExplanation(entity, id);
-  const breakdown = result.data?.qualityBreakdown;
-  // The summary covers every check, so the counts and issue links do too; a
-  // check this surface does not place keeps its result in a fallback list.
-  const allChecks = breakdown?.checks ?? EMPTY_CHECKS;
+  // The detail projection lists gaps and recorded exceptions; the full set
+  // of applicable checks and their controls belongs to the explanation.
+  const gaps = new Set(quality?.gaps.map((gap) => gap.check));
+  const allChecks: RecordQualityCheck[] = [];
+  for (const raw of new Set([
+    ...gaps,
+    ...(quality?.exceptions
+      .filter((exception) => exception.state === "active")
+      .map((exception) => exception.check) ?? []),
+  ])) {
+    const parsed = dataCheck.safeParse(raw);
+    if (!parsed.success) continue;
+    const check = parsed.data;
+    const gap = gaps.has(check);
+    const kind = dataCheckKind[check];
+    allChecks.push({
+      check,
+      kind,
+      label: dataCheckLabel[check],
+      weight: dataCheckAssessed[check] ? 1 : 0,
+      state: gap ? "gap" : "excepted",
+      stateLabel: gap
+        ? kind === "defect"
+          ? "Defect"
+          : "Missing data"
+        : "Accepted exception",
+    });
+  }
   const placed = (check: RecordQualityCheck) => {
     const placement = placementOf(check);
     if (!placement) return false;
@@ -365,7 +346,6 @@ function AssessedRecordQuality({
     );
   };
   const checks = allChecks.filter(placed);
-  const orphaned = allChecks.filter((check) => !placed(check));
   // An unscored check only caps a record just short of 100, so it stays
   // beside its evidence rather than asking the member for anything here.
   const unresolved = allChecks.filter((check) => check.state === "gap");
@@ -385,18 +365,18 @@ function AssessedRecordQuality({
         id,
         prefix,
         // Beside a field or a section: what fails and what was accepted.
-        checks: checks.filter((check) => check.state !== "satisfied"),
-        resolution: result.data?.envelope,
+        checks,
+        resolution,
       }}
     >
       <AssessmentContext
         value={{
           entity,
           id,
-          query: result,
+          status: quality?.status,
+          resolution,
           all: allChecks,
           checks,
-          orphaned,
           unresolved,
           attention,
           anchor,
@@ -408,63 +388,39 @@ function AssessedRecordQuality({
   );
 }
 
-/**
- * Satisfied checks of every evaluated check, and the open gaps; null until
- * the record is assessed.
- */
 export function useQualityTally() {
   const assessment = useContext(AssessmentContext);
-  const breakdown = assessment?.query.data?.qualityBreakdown;
-  if (
-    !assessment ||
-    !breakdown ||
-    breakdown.status === "not_assessed" ||
-    assessment.all.length === 0
-  )
-    return null;
+  if (!assessment) return null;
   return {
-    satisfied: assessment.all.filter((check) => check.state === "satisfied")
-      .length,
-    total: assessment.all.length,
+    label: assessment.status
+      ? dataQualityStatusLabel(assessment.status)
+      : "Waiting",
     gaps: assessment.unresolved.length,
     asking: assessment.attention.length > 0,
   };
 }
 
-/** "Quality 11/12 · 1 gap": the column's heading and the narrow strip's. */
 export function QualityTally() {
   const tally = useQualityTally();
   return (
     <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-1.5">
       Quality
-      {tally ? (
-        <>
-          <span className="font-mono font-normal text-muted-foreground tabular-nums">
-            {tally.satisfied}/{tally.total}
-          </span>
-          {tally.gaps > 0 ? (
-            <span
-              className={cn(
-                "font-normal",
-                tally.asking ? "text-warning-ink" : "text-muted-foreground",
-              )}
-            >
-              · {countLabel(tally.gaps, "gap")}
-            </span>
-          ) : null}
-        </>
-      ) : null}
+      {tally && (
+        <span
+          className={cn(
+            "font-normal",
+            tally.asking ? "text-warning-ink" : "text-muted-foreground",
+          )}
+        >
+          {tally.gaps ? countLabel(tally.gaps, "gap") : tally.label}
+        </span>
+      )}
     </span>
   );
 }
 
-const STATE_ORDER = { gap: 0, excepted: 1, satisfied: 2 } as const;
-
 /**
- * Every check the read evaluated, open ones first and satisfied ones
- * included, each with its state at the row's end; then how the record is
- * assessed. Failing checks and accepted exceptions also read beside their
- * field or section. Absent on an entity whose records carry no checks.
+ * Gaps and recorded exceptions beside the link to the full assessment.
  */
 export function RecordQualityChecks() {
   const assessment = useContext(AssessmentContext);
@@ -473,17 +429,9 @@ export function RecordQualityChecks() {
   const { all, checks, attention, anchor } = assessment;
   const placed = new Set(checks);
   const asked = new Set(attention);
-  // A result drawn nowhere else keeps its anchor here, so Needs you links and
-  // fragments land on it: a satisfied section check, and a check this surface
-  // places nowhere that Needs you does not list. A field's check anchors to
-  // the field's row.
+  // Checks without a field, section or Needs you row keep their anchor here.
   const anchoredHere = (check: RecordQualityCheck) =>
-    placed.has(check)
-      ? check.state === "satisfied" && !anchor(check).includes("-field-")
-      : !asked.has(check);
-  const ordered = [...all].sort(
-    (a, b) => STATE_ORDER[a.state] - STATE_ORDER[b.state],
-  );
+    !placed.has(check) && !asked.has(check);
   return (
     <section
       aria-labelledby={heading}
@@ -493,9 +441,9 @@ export function RecordQualityChecks() {
       <h3 id={heading} className="text-xs font-medium">
         <QualityTally />
       </h3>
-      {ordered.length > 0 ? (
+      {all.length > 0 ? (
         <ul className="grid min-w-0 gap-0.5">
-          {ordered.map((check) => (
+          {all.map((check) => (
             <li
               key={check.check}
               id={anchoredHere(check) ? anchor(check) : undefined}

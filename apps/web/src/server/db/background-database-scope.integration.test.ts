@@ -7,6 +7,7 @@ import { z } from "zod";
 import { afterResponse } from "~/server/cf-env";
 import { type Database, db, withInvocationDb } from "~/server/db";
 import { resolveDatabaseRuntime } from "~/server/db/database-runtime";
+import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { tracePool } from "~/server/db/db-pg-tracing";
 import {
   getDb,
@@ -226,27 +227,40 @@ it("returns PostgreSQL's statement timeout to an interactive caller and keeps ba
   });
   expect(await setting(ctx.db)).toBe(baseline);
 
-  const cached = tracePool(
-    new pg.Pool({
-      connectionString: ctx.databaseUrl,
-      options: "-c statement_timeout=30000",
-      max: 1,
-    }),
-    "bounded-stale",
-    30_000,
-  );
-  try {
-    const read = () =>
-      cached.query<{ autocommit: boolean }>(
-        "SELECT transaction_timestamp() = statement_timestamp() AS autocommit",
-      );
-    const ordinary = await withOperationReadBudget(true, undefined, read);
-    expect(ordinary.rows).toEqual([{ autocommit: true }]);
-    const shorter = await withOperationReadBudget(true, 2_000, read);
-    expect(shorter.rows).toEqual([{ autocommit: false }]);
-    const reused = await withOperationReadBudget(true, undefined, read);
-    expect(reused.rows).toEqual([{ autocommit: true }]);
-  } finally {
-    await cached.end();
+  for (const role of ["strong", "bounded-stale"] as const) {
+    const capped = tracePool(
+      new pg.Pool({
+        connectionString: ctx.databaseUrl,
+        options: "-c statement_timeout=30000",
+        max: 1,
+      }),
+      role,
+      30_000,
+    );
+    try {
+      const read = () =>
+        capped.query<{ autocommit: boolean }>(
+          "SELECT transaction_timestamp() = statement_timestamp() AS autocommit",
+        );
+      await withDatabaseOperationMetrics(async (metrics) => {
+        const ordinary = await withOperationReadBudget(true, undefined, read);
+        expect(ordinary.rows).toEqual([{ autocommit: true }]);
+        expect(metrics.queryCount).toBe(1);
+      });
+      await withDatabaseOperationMetrics(async (metrics) => {
+        const shorter = await withOperationReadBudget(true, 2_000, read);
+        expect(shorter.rows).toEqual([{ autocommit: false }]);
+        expect(metrics.queryCount).toBe(3);
+      });
+      await expect(
+        withOperationReadBudget(true, 1_100, () =>
+          capped.query("SELECT pg_sleep(1)"),
+        ),
+      ).rejects.toMatchObject({ code: "57014" });
+      const reused = await withOperationReadBudget(true, undefined, read);
+      expect(reused.rows).toEqual([{ autocommit: true }]);
+    } finally {
+      await capped.end();
+    }
   }
 });

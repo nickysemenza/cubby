@@ -21,7 +21,7 @@ export type DoorbellSessionEntry = CachedDoorbellSession & {
 export interface DatabaseFreshnessRpc {
   lastMailCheck(): Promise<string | undefined>;
   acknowledgeMailCheck(key: string): Promise<void>;
-  publishChanges(changes: DatabaseChanges): Promise<void>;
+  publishChanges(changes: DatabaseChanges, origin?: string): Promise<void>;
   armWakeRecovery(input: {
     token: string;
     admitted?: true;

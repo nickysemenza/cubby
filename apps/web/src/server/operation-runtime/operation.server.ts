@@ -2,6 +2,7 @@ import { createLogger } from "@cubby/worker-tracing";
 import { z } from "zod";
 
 import type { QueryReadPolicy } from "~/contracts/define";
+import { MUTATION_ORIGIN_HEADER, mutationOrigin } from "~/lib/doorbell";
 import {
   CLOUDFLARE_OBSERVABILITY_URL,
   describeErrorCauses,
@@ -20,6 +21,7 @@ import type {
   PublicOperationError,
   OperationResult,
 } from "~/lib/operation-result";
+import { isShellBadgeRead } from "~/lib/read-consistency";
 import { noteRequestOperation } from "~/server/db/db-observability";
 import {
   recordDatabaseWrite,
@@ -531,7 +533,10 @@ export function resolveOperation<Kind extends OperationKind>(
 /** Bind the verified principal to the span and to the request's freshness member. */
 export function enterOperationSpan(span: AppSpan, principal: Principal): void {
   const { auth, actorContext } = principal.context;
-  registerFreshnessMember(auth);
+  const origin = mutationOrigin.safeParse(
+    principal.context.headers.get(MUTATION_ORIGIN_HEADER),
+  );
+  registerFreshnessMember(auth, origin.success ? origin.data : undefined);
   span.setAttributes({
     "cubby.authenticated": true,
     ...actorSpanAttributes(auth.sessionId, actorContext),
@@ -715,7 +720,9 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
               ? "strong"
               : options.readPolicy === "financialEntity"
                 ? inputReadPolicy(state.entity, slots)
-                : "context";
+                : isShellBadgeRead(definition.id, input)
+                  ? "shell-badge"
+                  : "context";
         const context = await selectOperationContext(
           principal.context,
           readPolicy,

@@ -3,7 +3,7 @@ import {
   entityFieldAssignmentKeys,
 } from "@cubby/schemas/entity-fields";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
-import { parseShortcode } from "@cubby/shared";
+import { minorToMoney, parseShortcode } from "@cubby/shared";
 import { getTableColumns, sql, type AnyColumn } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
@@ -36,10 +36,11 @@ const identityRows = z.array(
 export async function loadCurrentAssignmentFacts(
   db: RepositoryQueryInput,
   entity: ShortcodeEntity,
-  ids: readonly string[],
-  projected: ReadonlyMap<string, CurrentReadFacts> = new Map(),
+  rawRows: ReadonlyMap<string, CurrentReadFacts>,
+  physicalColumns: "all" | ReadonlySet<string> | undefined,
   requested?: readonly string[],
 ): Promise<ReadonlyMap<string, CurrentReadFacts>> {
+  if (!rawRows.size) return new Map();
   const table = alias(SHORTCODE_TABLE[entity], "assignment_facts");
   const storedColumns: Readonly<Record<string, AnyColumn | undefined>> =
     getTableColumns(table);
@@ -61,25 +62,58 @@ export async function loadCurrentAssignmentFacts(
         throw new Error(
           `Current ${entity}.${key} requires its declared amount columns`,
         );
-      return value ? [{ key, value }] : [];
+      return value ? [{ key, value, specialized: storage?.specialized }] : [];
     });
-  if (!ids.length) return new Map();
-  const columns = slots.flatMap(({ key, value }) => [sql`${key}::text`, value]);
-  const rows = slots.length
-    ? await repositoryQueries(db).execute(
-        sql`
+  const stored = new Map<string, Record<string, unknown>>();
+  const missingIds = new Set<string>();
+  const missingSlots = new Set<(typeof slots)[number]>();
+  for (const [id, row] of rawRows) {
+    const saved: Record<string, unknown> = {};
+    const has = (key: string) =>
+      (physicalColumns === "all" || physicalColumns?.has(key)) &&
+      Object.hasOwn(row, key);
+    for (const slot of slots) {
+      const { key, specialized } = slot;
+      if (specialized === "amount-columns") {
+        if (has(`${key}Value`) && has(`${key}Unit`)) {
+          const value = row[`${key}Value`];
+          saved[key] =
+            value === null ? null : { value, unit: row[`${key}Unit`] };
+          continue;
+        }
+      } else if (has(key)) {
+        const value = row[key];
+        saved[key] =
+          specialized === "minor-unit-money" && value !== null
+            ? minorToMoney(z.bigint().parse(value))
+            : value instanceof Date
+              ? value.toISOString()
+              : value;
+        continue;
+      }
+      missingSlots.add(slot);
+      missingIds.add(id);
+    }
+    stored.set(id, saved);
+  }
+  if (missingIds.size) {
+    const columns = [...missingSlots].flatMap(({ key, value }) => [
+      sql`${key}::text`,
+      value,
+    ]);
+    const rows = await repositoryQueries(db).execute(
+      sql`
     SELECT ${table.id} AS id, jsonb_build_object(${sql.join(columns, sql`, `)}) AS raw
     FROM ${SHORTCODE_TABLE[entity]} AS ${sql.identifier("assignment_facts")}
-    WHERE ${table.id} = ANY(${uuidArrayParam(ids)})`,
-        "objects",
-      )
-    : [];
-  const stored = new Map(
-    intentRows.parse(rows).map((fact) => [fact.id, fact.raw]),
-  );
-  const facts = ids.map((id) => ({
+    WHERE ${table.id} = ANY(${uuidArrayParam([...missingIds])})`,
+      "objects",
+    );
+    for (const { id, raw } of intentRows.parse(rows))
+      stored.set(id, { ...raw, ...stored.get(id) });
+  }
+  const facts = [...rawRows].map(([id, row]) => ({
     id,
-    raw: { ...projected.get(id), ...stored.get(id) },
+    raw: { ...row, ...stored.get(id) },
   }));
   const references = model.fields.filter(
     (field) =>

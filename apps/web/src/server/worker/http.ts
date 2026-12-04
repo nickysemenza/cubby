@@ -177,6 +177,9 @@ async function dispatchHttp(
       mcp: classifyHttpWorkload(url.pathname) === "mcp",
       strong: env.HYPERDRIVE.connectionString,
       boundedStale: env.HYPERDRIVE_CACHED.connectionString,
+      strongStatementTimeoutMs: testDurationOverrideMs(
+        env.CUBBY_TEST_STRONG_STATEMENT_TIMEOUT_MS,
+      ),
       boundedStaleStatementTimeoutMs: Number(
         env.HYPERDRIVE_CACHED_STATEMENT_TIMEOUT_MS,
       ),

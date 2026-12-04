@@ -287,7 +287,7 @@ export async function selectOperationContext<
   Context extends ReturnType<typeof requireActor>,
 >(
   context: Context,
-  policy: "context" | "strong",
+  policy: "context" | "strong" | "shell-badge",
   routing: DatabaseReadRouting = {
     // Only the root request handle has a cached peer. A scoped transaction
     // or injected database must never escape to another database's pool.
@@ -304,6 +304,7 @@ export async function selectOperationContext<
             context.requestOrigin === "ui" &&
             context.actorContext.channel === "web",
           marker: await routing.readMarker(context.headers, context.auth),
+          shellBadge: policy === "shell-badge",
           forceStrong: context.headers.get(STRONG_READ_HEADER) === "strong",
         });
   const selected =

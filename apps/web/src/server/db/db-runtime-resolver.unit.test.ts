@@ -89,6 +89,36 @@ describe("DatabaseRuntimeResolver", () => {
     ]);
   });
 
+  it.each(["http", "background"] as const)(
+    "applies a verified strong-login timeout only to HTTP pools in a %s scope",
+    (kind) => {
+      const timeouts: Array<number | undefined> = [];
+      const scope: RequestDatabaseRuntimeScope = {
+        kind,
+        connections: { ...connections, strongStatementTimeoutMs: 30_000 },
+        runtimes: {},
+      };
+      const resolver = new DatabaseRuntimeResolver({
+        requestScope: () => scope,
+        moduleRuntime: () => undefined,
+        createRuntime: (
+          _connection,
+          _max,
+          _role,
+          _ordinal,
+          _idle,
+          _checkout,
+          originTimeout,
+        ) => {
+          timeouts.push(originTimeout);
+          return databaseRuntime();
+        },
+      });
+      resolver.resolve("strong");
+      expect(timeouts).toEqual([kind === "http" ? 30_000 : undefined]);
+    },
+  );
+
   it("uses the shared module runtime outside a Worker request", () => {
     const moduleRuntime = databaseRuntime();
     const resolver = new DatabaseRuntimeResolver({

@@ -5,6 +5,9 @@ import { z } from "zod";
  * changed". Clients read the actual state through ordinary operations, so a
  * missed ring costs latency, never correctness.
  */
+export const MUTATION_ORIGIN_HEADER = "x-cubby-mutation-origin";
+export const mutationOrigin = z.uuid();
+
 export const DOORBELL_PATH = "/api/doorbell";
 
 export const doorbellTopic = z.enum([
@@ -21,6 +24,22 @@ const databaseChanges = z.record(
   z.array(z.string().min(1)).max(200).nullable(),
 );
 export type DatabaseChanges = z.infer<typeof databaseChanges>;
+
+/** Entities whose detail reads display ancestor/parent fields from another record of the same type. */
+const HIERARCHICAL_CHANGE_ENTITIES = new Set<string>([
+  "location",
+  "productCategory",
+  "project",
+  "product",
+]);
+
+/** Keep category-wide hints for hierarchical entities so open child details refresh on parent edits. */
+export function scopedChangeIds(
+  entity: string,
+  ids: readonly string[],
+): string[] | null {
+  return HIERARCHICAL_CHANGE_ENTITIES.has(entity) ? null : [...ids];
+}
 
 /** Savepoint and notification batches use the same bounded, null-absorbing union. */
 export function mergeDatabaseChanges(
@@ -42,6 +61,7 @@ export const doorbellRing = z.object({
   topic: doorbellTopic,
   /** A refetch hint; absent means the subscriber rereads everything it shows. */
   changes: databaseChanges.optional(),
+  origin: mutationOrigin.optional(),
 });
 export type DoorbellRing = z.infer<typeof doorbellRing>;
 

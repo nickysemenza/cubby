@@ -472,6 +472,44 @@ function QualityCheckRow({
   );
 }
 
+/** A property inspector loads the controls for its checks only while open. */
+function PropertyQualityChecks({
+  entity,
+  id,
+  checks,
+}: {
+  entity: Entity;
+  id: string;
+  checks: readonly Pick<ExplainedCheck, "check">[];
+}) {
+  const query = useQuery(
+    fieldExplanation.explain.queryOptions({
+      entityKind: entity,
+      entityId: id,
+      field: "dataQuality",
+      surface: "detail",
+    }),
+  );
+  if (query.isError)
+    return (
+      <ErrorDisplay
+        title="quality checks"
+        error={query.error}
+        onRetry={() => void query.refetch()}
+      />
+    );
+  const keys = new Set(checks.map((check) => check.check));
+  return (
+    <Ledger>
+      {query.data?.qualityBreakdown?.checks
+        .filter((check) => keys.has(check.check))
+        .map((check) => (
+          <QualityCheckRow key={check.check} check={check} entityId={id} />
+        ))}
+    </Ledger>
+  );
+}
+
 function QualityCalculation({
   breakdown,
   entityId,
@@ -539,9 +577,7 @@ type WhyValueProps = {
   resolution?: ReadableFieldEnvelope | null;
   onSet?: () => void;
   pendingSuggestion?: ReactNode;
-  qualityChecks?: NonNullable<
-    FieldExplanationOutput["qualityBreakdown"]
-  >["checks"];
+  qualityChecks?: readonly Pick<ExplainedCheck, "check">[];
 };
 
 export function WhyValue({
@@ -812,15 +848,11 @@ export function WhyValueContents({
             </section>
           ) : null}
           {!result.data.qualityBreakdown && qualityChecks?.length ? (
-            <Ledger>
-              {qualityChecks.map((check) => (
-                <QualityCheckRow
-                  key={check.check}
-                  check={check}
-                  entityId={id}
-                />
-              ))}
-            </Ledger>
+            <PropertyQualityChecks
+              entity={entity}
+              id={id}
+              checks={qualityChecks}
+            />
           ) : null}
           {visibleSources(result.data).length > 0 ? (
             <section className="grid gap-2 border-t border-border pt-3">

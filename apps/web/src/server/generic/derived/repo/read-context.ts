@@ -27,6 +27,7 @@ export type CurrentReadFacts = Readonly<z.output<typeof currentReadFacts>>;
 export type FieldReadContext = Readonly<{
   /** Governed output keys whose assignment facts were loaded. */
   covered: readonly string[];
+  /** The live base row, storage `id` included, plus current assignment facts. */
   raw: CurrentReadFacts;
   stored: ReadonlyMap<string, StoredDerivedRead>;
 }>;

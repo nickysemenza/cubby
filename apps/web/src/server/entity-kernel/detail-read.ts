@@ -73,9 +73,16 @@ export function defineEntityGet<
       });
     }
     // The breadcrumb reads reference and placement fields, which media
-    // never changes, so both start together and share round trips.
+    // never changes, so both start together and share round trips. The
+    // page's field contexts carry the storage id media would otherwise resolve.
     const [[item], breadcrumb] = await Promise.all([
-      withUniversalEntityMedia(context.db, binding.entity, [record], true),
+      withUniversalEntityMedia(
+        context.db,
+        binding.entity,
+        [record],
+        true,
+        page.fieldReads,
+      ),
       detailBreadcrumb(context.db, binding.entity, record),
     ]);
     const media = {
