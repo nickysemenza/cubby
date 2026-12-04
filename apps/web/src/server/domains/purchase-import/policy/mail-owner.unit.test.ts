@@ -204,9 +204,6 @@ describe("isOwnMail", () => {
   });
 });
 
-// Only seller- and order-bound evidence names the purchaser: a third party's
-// resend of member B's receipt to member A, or a signed-in page quoting no
-// order id, must not bind A's Vendor Account.
 describe("purchaserProof", () => {
   const owner: MailOwnerContext = {
     evidence,
@@ -228,27 +225,42 @@ describe("purchaserProof", () => {
     orderId: "SYN-100",
   };
 
-  it("refuses a third-party resend and an id-less signed-in quote", () => {
-    const resend = mail({
-      from: "Receipt Relay <relay@resend.example>",
-      to: "samexample@gmail.com",
-    });
+  it.each([
+    "receipts@messaging.squareup.com",
+    "receipts@mail.memberful.com",
+    "receipts@shopifyemail.com",
+    "receipts@stripe.com",
+    "receipts@exploretock.com",
+    "receipts@email.seller.example",
+  ])("attributes a direct order receipt from %s to the owner", (from) => {
     expect(
-      purchaserProof({ ...base, mail: resend, sellerSender: false }),
-    ).toEqual({ absent: "ambiguous" });
+      purchaserProof({ ...base, mail: mail({ ...vendorToOwner, from }) }),
+    ).toEqual({ partyId: base.sourcePartyId, basis: "direct_mail" });
+  });
+
+  it.each<[string, Record<string, string>]>([
+    ["personal sender", { from: "receipts@gmail.com" }],
+    ["personal sender header", { sender: "receipts@icloud.com" }],
+    ["household sender", { from: "alex@home.example.test" }],
+    ["household Cc", { cc: "alex@home.example.test" }],
+    ["household Bcc", { bcc: "alex@home.example.test" }],
+    ["forwarded copy", { "x-forwarded-to": "samexample@gmail.com" }],
+  ])("holds a receipt with %s", (_, headers) => {
     expect(
       purchaserProof({
         ...base,
-        mail: mail(vendorToOwner),
-        sellerSender: true,
+        mail: mail({ ...vendorToOwner, ...headers }),
       }),
-    ).toEqual({ partyId: "LPY-SAM", basis: "direct_mail" });
+    ).toEqual({ absent: "ambiguous" });
+  });
+
+  it("holds third-party mail despite a signed-in quote without an order id", () => {
     expect(
       purchaserProof({
         ...base,
+        judgment: "third_party",
         orderId: null,
-        mail: resend,
-        sellerSender: false,
+        mail: mail(vendorToOwner),
         session: {
           partyId: "LPY-SAM" as LedgerPartyId,
           quote: "Order placed",

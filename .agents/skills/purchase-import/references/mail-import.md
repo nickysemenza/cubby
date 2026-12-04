@@ -194,10 +194,11 @@ recovery when Code Mode is unavailable.
      ID. Cubby links both posted legs or waits for missing postings in the
      Email’s Machinery. A statement-ready or minimum-due message supplies no
      payment evidence. Use the offered answer for a proved settlement conflict.
-   - **A forwarded or shared copy, or any Email not addressed by the vendor
-     to this mailbox's owner alone**: holding the mailbox never proves who
-     bought it. `commit` binds a Vendor Account only on purchaser evidence and
-     otherwise refuses `PURCHASER_EVIDENCE_REQUIRED`. With
+   - **Missing purchaser evidence**. A direct order Email from a non-personal
+     domain supports the mailbox owner when no other household member is
+     addressed and there is no forwarding evidence, household sender or
+     third-party judgment. `commit` otherwise needs a purchaser decision or
+     authenticated order evidence and can refuse `PURCHASER_EVIDENCE_REQUIRED`. With
      `absent=household_forward` (the other member sent or forwarded it and
      their Mail import runs) resolve it `unresolved`, category
      `missing_evidence`, `waitingOn` its order: the other member's original

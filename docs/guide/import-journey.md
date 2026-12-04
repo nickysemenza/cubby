@@ -21,9 +21,9 @@ member's relationship with a Vendor, not proof of a login. Importing or linking
 purchase evidence creates or reuses it only for the member that evidence proves
 bought the order: the member's own purchaser decision, the order page of a
 vendor account signed in in that member's browser on the Vendor's own site and
-naming the order id, or the seller's own mail addressed directly to that
-member's mailbox and no other member's. Holding the mailbox,
-the Run or the Email never proves it. Without that proof an import waits for
+naming the order id, or a direct order Email from a non-personal domain. The
+Email must address the mailbox owner in To, with no other household recipient,
+household sender, forward or third-party judgment. Without purchaser evidence an import waits for
 the other member's original (when their Mail import runs) or asks the member
 who bought it; payment matching then uses the bound member's cards. Cubby
 creates a missing Vendor after researching its identity; an existing Vendor
@@ -82,7 +82,7 @@ If the session cannot classify the evidence, release its claim and send the
 remaining selection together to `purchase_import.email_reclassify` with
 `fallback: true`.
 
-A shared platform sender domain never identifies the seller by itself. Confirm
+A shared platform or personal mail domain cannot identify the seller by itself. Confirm
 an exact address on a Vendor to attribute its mail and search it; removing the
 attribution records an exclusion that automatic learning cannot reverse.
 Conflicting receipts mark a learned mapping disputed without rewriting earlier

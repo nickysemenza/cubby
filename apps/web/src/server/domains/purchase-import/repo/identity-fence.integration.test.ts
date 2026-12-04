@@ -473,19 +473,20 @@ describe("member prepare and commit identity fences", () => {
           checksum: checksum("d"),
           sender,
         });
-        // A platform relay proves no buyer: the member answers who bought it.
-        const [row] = await getDb(ctx.db)
-          .select({ shortcode: emailTable.shortcode })
-          .from(emailTable)
-          .where(eq(emailTable.orderMailId, mail.id));
-        const { purchaserQuestionActions } =
-          await import("~/server/domains/purchase-import/repo/purchaser-evidence");
-        const { decide } = await import("~/server/kernel/api");
-        const [answer] =
-          (await purchaserQuestionActions(ctx.db, [row!.shortcode])).get(
-            row!.shortcode,
-          ) ?? [];
-        await decide(ctx.db, ctx.actor, [answer!]);
+        if (!sender?.includes("@")) {
+          const [row] = await getDb(ctx.db)
+            .select({ shortcode: emailTable.shortcode })
+            .from(emailTable)
+            .where(eq(emailTable.orderMailId, mail.id));
+          const { purchaserQuestionActions } =
+            await import("~/server/domains/purchase-import/repo/purchaser-evidence");
+          const { decide } = await import("~/server/kernel/api");
+          const [answer] =
+            (await purchaserQuestionActions(ctx.db, [row!.shortcode])).get(
+              row!.shortcode,
+            ) ?? [];
+          await decide(ctx.db, ctx.actor, [answer!]);
+        }
         await memberImport(ctx.db, ctx.actor, {
           key,
           orders: [

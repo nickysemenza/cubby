@@ -2,7 +2,7 @@ import type { MailCoverageRow } from "@cubby/schemas/mail-coverage";
 
 import {
   broadcastSender,
-  SHARED_SENDER_DOMAINS,
+  distinctWebsiteDomain,
   vendorWebsiteDomain,
 } from "~/lib/vendor/domains";
 
@@ -12,11 +12,10 @@ export type VendorMailIdentity = {
 };
 
 export const vendorSearchTerms = (vendor: VendorMailIdentity): string[] => {
-  const domain = vendorWebsiteDomain(vendor.website);
   return [
     ...new Set(
       [
-        domain && !SHARED_SENDER_DOMAINS.has(domain) ? domain : null,
+        distinctWebsiteDomain(vendor.website),
         ...vendor.orderEmailSenders.filter(
           (address) => !broadcastSender(address),
         ),
@@ -38,13 +37,13 @@ export const vendorSearchGap = (
 ): NonNullable<MailCoverageRow["searchGap"]> => {
   const domain = vendorWebsiteDomain(vendor.website);
   const unattributed = vendor.orderEmailSenders.filter(
-    (address) => !attributed(address),
+    (address) => !broadcastSender(address) && !attributed(address),
   ).length;
   const site = !vendor.website
     ? "no website"
     : !domain
       ? "a website that isn't a web address"
-      : SHARED_SENDER_DOMAINS.has(domain)
+      : !distinctWebsiteDomain(vendor.website)
         ? `a website on ${domain}, which many senders share`
         : null;
   const sender =
