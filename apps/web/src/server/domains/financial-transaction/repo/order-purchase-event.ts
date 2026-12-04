@@ -36,7 +36,10 @@ import {
   createOrderPaymentMatcher,
 } from "~/server/domains/purchase-import/policy/payment-keys";
 import { corroboratesRecordedInvoiceBreakdown } from "~/server/domains/purchase-import/policy/recorded-invoice-breakdown";
-import { replacementAttributions } from "~/server/domains/purchase-import/policy/replacement-attributions";
+import {
+  replacementAttributions,
+  reviewedAttributionPrefix,
+} from "~/server/domains/purchase-import/policy/replacement-attributions";
 import { replacementLineFields } from "~/server/domains/purchase-import/policy/replacement-lines";
 import {
   orderBindingScope,
@@ -972,6 +975,15 @@ export function reconcileOrderPurchase(
         scopeChoices.set(field, choice);
     }
   const header = scopeChoices;
+  // The replacement writer's exact split is authoritative for this capture.
+  const hasReviewedAttributions = seeds.some(
+    (seed) =>
+      seed.target === attributionRecords &&
+      seed.decision &&
+      seed.naturalKey.startsWith(
+        reviewedAttributionPrefix(accepted.observation.id),
+      ),
+  );
   const printedOrderId = canonicalOrderId(candidate.orderId);
   const storedOrderId = existingPurchase?.orderId;
   const orderId = !printedOrderId
@@ -1003,15 +1015,19 @@ export function reconcileOrderPurchase(
         displayLabel:
           existingPurchase &&
           existingPurchase.vendorId === orderVendor &&
-          input.expenses.some(
-            (row) =>
-              row.purchaseId === existingPurchase.id &&
-              !row.deletedAt &&
-              row.lineBasis === "item_line",
-          )
+          (hasReviewedAttributions ||
+            input.expenses.some(
+              (row) =>
+                row.purchaseId === existingPurchase.id &&
+                !row.deletedAt &&
+                row.lineBasis === "item_line",
+            ))
             ? existingPurchase.displayLabel
             : candidate.merchant,
-        date: accepted.date ?? existingPurchase?.date ?? null,
+        date:
+          hasReviewedAttributions && existingPurchase
+            ? existingPurchase.date
+            : (accepted.date ?? existingPurchase?.date ?? null),
         statedTotal:
           accepted.totalMinor ?? existingPurchase?.statedTotal ?? null,
         defaultTrade:
@@ -1508,7 +1524,7 @@ export function reconcileOrderPurchase(
     ),
   ];
   const carriedAttributions =
-    oldLump && !accepted.policy.unpriced
+    oldLump && !accepted.policy.unpriced && !hasReviewedAttributions
       ? replacementAttributions({
           allocations: input.lumpAttributions.filter(
             (row) => row.expenseId === oldLump.id && row.basis === "recorded",
@@ -1846,6 +1862,7 @@ export function reconcileOrderPurchase(
       );
       if (
         typeof owner === "string" &&
+        (!hasReviewedAttributions || order.refund) &&
         !input.attributions.some(
           (share) =>
             share.expenseId === prior?.id &&

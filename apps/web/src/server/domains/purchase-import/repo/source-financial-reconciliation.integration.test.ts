@@ -15,6 +15,14 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import {
+  drift,
+  evidenceBinding,
+  factKey,
+  manualEntry,
+  recordKey,
+  scopeState,
+} from "~/server/db/kernel-schema";
+import {
   email,
   expense,
   financialAccount,
@@ -35,6 +43,8 @@ import {
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { loadExpenseAllocations } from "~/server/domains/household-contribution/repo/allocation";
 import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
+import { reconcileNow } from "~/server/kernel/api";
+import { heldBaselineGap } from "~/server/kernel/held-gap";
 import {
   createProductIdentityFixture,
   makeProductInput,
@@ -1187,7 +1197,9 @@ describe("accepted source financial reconciliation", () => {
         vendorId: vendor.id,
         vendorAccountId: account.id,
         orderId: candidate.orderId,
-        date: "2026-09-01",
+        purchaserOverrideId: party.id,
+        date: "2026-09-02",
+        displayLabel: "Synthetic recorded order label",
       });
       const aggregate = await createPurchaseEventRecord(ctx.db, "expense", {
         purchaseId: recorded.id,
@@ -1240,6 +1252,49 @@ describe("accepted source financial reconciliation", () => {
         checksum,
       });
       const database = getDb(ctx.db);
+      const [owner] = await database
+        .select()
+        .from(recordKey)
+        .where(
+          and(
+            eq(recordKey.entity, "expense"),
+            eq(recordKey.entityId, aggregate.id),
+          ),
+        );
+      if (!owner) throw new Error("Synthetic aggregate has no event owner");
+      const scope = { kind: owner.scopeKind, key: owner.scopeKey };
+      const [snapshot] = await database
+        .insert(manualEntry)
+        .values({
+          entity: "expense",
+          userId: ctx.actor.userId,
+          payload: {
+            purchaseEvent: scope.key,
+            acceptedScope: scope,
+            table: "Expense",
+            naturalKey: owner.naturalKey,
+            values: {
+              purchaseId: recorded.id,
+              lineBasis: "allocation",
+              cost: "4000",
+            },
+          },
+        })
+        .returning({ id: manualEntry.id });
+      if (!snapshot) throw new Error("Synthetic aggregate snapshot is missing");
+      await database.insert(factKey).values({
+        key: `purchaseEvent:${scope.key}`,
+        factKind: "manualEntry",
+        factId: snapshot.id,
+      });
+      await database.insert(evidenceBinding).values({
+        scopeKind: scope.kind,
+        scopeKey: scope.key,
+        factKind: "manualEntry",
+        factId: snapshot.id,
+        eventKey: aggregate.id,
+        basis: "baseline",
+      });
       const [original] = await database
         .select()
         .from(email)
@@ -1332,14 +1387,65 @@ describe("accepted source financial reconciliation", () => {
 
       await keepRecordedOrderReviewPage(ctx.db);
       await keepRecordedOrderReviewPage(ctx.db);
+      await reconcileNow(ctx.db, [scope]);
+      expect(await database.select().from(drift)).toEqual([]);
 
+      const clean = total === 40;
+      if (clean) {
+        // A fresh visit must also clear a proposal left by the older reconciler.
+        await database.insert(drift).values({
+          scopeKind: scope.kind,
+          scopeKey: scope.key,
+          version: 1,
+          rules: "synthetic",
+          proposalHash: "synthetic",
+          inputsHash: "synthetic",
+          difference: {
+            memberSweep: false,
+            inserts: [
+              { table: "ExpenseAttribution", naturalKey: "line:1:beneficiary" },
+            ],
+          },
+        });
+        const gap = heldBaselineGap(scope, "synthetic");
+        await database
+          .update(scopeState)
+          .set({
+            stage: "waiting",
+            nextActor: gap.actor,
+            firstGap: gap.input,
+            gaps: [gap],
+          })
+          .where(
+            and(
+              eq(scopeState.scopeKind, scope.kind),
+              eq(scopeState.scopeKey, scope.key),
+            ),
+          );
+        await reconcileNow(ctx.db, [scope]);
+      }
+      expect(await database.select().from(drift)).toEqual([]);
+      expect(
+        await database
+          .select({ id: recordKey.entityId })
+          .from(recordKey)
+          .where(
+            and(
+              eq(recordKey.scopeKey, scope.key),
+              eq(recordKey.scopeKind, scope.kind),
+              eq(recordKey.entity, "ExpenseAttribution"),
+              sql`starts_with(${recordKey.naturalKey}, ${`review:${observation.id}:`})`,
+            ),
+          ),
+      ).toHaveLength(clean ? 4 : 0);
       expect(await readAllocations()).toEqual(bankBefore);
       const [after] = await database
         .select()
         .from(purchase)
         .where(eq(purchase.id, recorded.id));
-      const clean = total === 40;
       expect(after?.statedTotal).toBe(clean ? 4000n : null);
+      expect(after?.date).toBe(recorded.date);
+      expect(after?.displayLabel).toBe(recorded.displayLabel);
       const [review] = await database
         .select()
         .from(runFinding)

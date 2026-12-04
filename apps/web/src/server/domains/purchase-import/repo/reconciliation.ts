@@ -89,6 +89,7 @@ import {
   orderSourceHeadField,
   reviewedOrderHead,
 } from "~/server/domains/purchase-import/policy/payment-keys";
+import { reviewedAttributionPrefix } from "~/server/domains/purchase-import/policy/replacement-attributions";
 import {
   acceptedOrderLinesSql,
   acceptedOrders,
@@ -1477,7 +1478,7 @@ async function applySourceOrderReconciliation(
       ))
         reject("ExpenseAttribution", priorShare.id);
       for (const allocation of action.allocations) {
-        const shareKey = `review:${head.id}:${entry.binding.lineIndex}:${allocation.role}:${allocation.ledgerPartyId ?? "unattributed"}`;
+        const shareKey = `${reviewedAttributionPrefix(head.id)}${entry.binding.lineIndex}:${allocation.role}:${allocation.ledgerPartyId ?? "unattributed"}`;
         assign(
           `purchaseEvent:${scope.key}`,
           `record:ExpenseAttribution:${shareKey}`,
