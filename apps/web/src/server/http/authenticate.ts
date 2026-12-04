@@ -1,6 +1,7 @@
 import type { AuditChannel } from "@cubby/schemas/context";
 import { runEntityId, userId } from "@cubby/schemas/identifiers";
 
+import { DOORBELL_PATH } from "~/lib/doorbell";
 import { DECISION_DEADLINE_MS } from "~/server/ai/policy/decision-deadline";
 import { AppError } from "~/server/errors/app-error";
 import { appleClientUpdateRequired } from "~/server/http/apple-client-gate";
@@ -178,6 +179,7 @@ export interface AuthPorts {
   context(options: {
     headers: Headers;
     actor: RequestActor;
+    preferDoorbellDeviceCache?: boolean;
   }): Promise<AuthenticatedRequestContext>;
   /** The delegation's grant is live and the actor, a member, started its Run. */
   delegationHolds(
@@ -407,10 +409,20 @@ export function createAuthenticator(ports: AuthPorts) {
     hooks.onVerified?.();
     // Downstream origin-derived work (calendar feed URLs) sees this server's
     // origin; the rule above already refused a cookie request from another.
+    const requestUrl = new URL(request.url);
     const headers = new Headers(request.headers);
-    headers.set("origin", new URL(request.url).origin);
+    headers.set("origin", requestUrl.origin);
+    const preferDoorbellDeviceCache =
+      requestUrl.pathname === DOORBELL_PATH ||
+      requestUrl.pathname === "/api/operations/imageProcessing.pull";
     const context = await withTrace("auth.context", () =>
-      ports.context({ headers, actor: verified.actor }),
+      ports.context({
+        headers,
+        actor: verified.actor,
+        ...(preferDoorbellDeviceCache
+          ? { preferDoorbellDeviceCache: true }
+          : {}),
+      }),
     );
     // A household party authorizes agent credentials. A verified interactive
     // login identifies the member even before they have a ledger-party record.
