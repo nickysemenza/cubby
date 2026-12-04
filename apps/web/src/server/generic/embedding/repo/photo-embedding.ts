@@ -54,11 +54,13 @@ export async function loadImagesForVisualLookup(
 /**
  * Live, uploaded, non-PDF/non-AVIF Image rows whose multimodal visual vector is
  * missing or stale. Includes unattached Run photos (e.g. `photo_inventory`), not
- * just `EntityAttachment`-linked photos.
+ * just `EntityAttachment`-linked photos. `excludeIds` lets one sync run step
+ * past rows whose renditions already failed instead of re-selecting them.
  */
 export async function selectPendingPhotoEmbeddingBatch(
   db: Database | DrizzleTransaction,
   limit = 16,
+  excludeIds: readonly ImageId[] = [],
 ): Promise<PendingPhotoEmbeddingRow[]> {
   const rows = await unwrapDb(db)
     .select({
@@ -77,6 +79,9 @@ export async function selectPendingPhotoEmbeddingBatch(
         isNotNull(image.sha256),
         or(isNull(image.storageStatus), ne(image.storageStatus, "missing")),
         or(isNull(image.photoVectorHash), isNull(image.photoEmbeddedAt)),
+        excludeIds.length > 0
+          ? sql`NOT (${image.id} = ANY(${uuidArrayParam(excludeIds)}))`
+          : undefined,
       ),
     )
     .orderBy(desc(image.updatedAt), asc(image.id))

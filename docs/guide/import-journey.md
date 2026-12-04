@@ -170,7 +170,7 @@ standing alias asks once per cohort when both accounts are live.
 
 Automatically apply uniquely supported matches, booking and itemized
 replacement when identity, attribution and money reconcile under the writer's
-contract. Jev/Clef can propose ambiguous relationships; review explains the
+contract. Cubby can propose ambiguous relationships; review explains the
 choice, supporting evidence and changes. Conflicts with accepted facts need
 explicit reconciliation. Evidence convergence
 owns the financial rules; [Product identity](product-identity-journey.md) owns

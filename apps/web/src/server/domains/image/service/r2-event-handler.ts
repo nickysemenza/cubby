@@ -33,6 +33,20 @@ const productionPorts: R2EventHandlerPorts = {
   publishImageMetadataExtraction,
 };
 
+/**
+ * An object-create notification routinely lands before the client finalizes
+ * its `PUT /api/uploads` staging row. Redeliver a few times with short backoff
+ * so the row can reach `UPLOADED` before the notification is dropped.
+ */
+const PENDING_RETRY_ATTEMPTS = 3;
+const PENDING_RETRY_BASE_DELAY_SECONDS = 10;
+
+function pendingRetryDelaySeconds(attempts: number | undefined): number | null {
+  const delivered = attempts ?? 1;
+  if (delivered > PENDING_RETRY_ATTEMPTS) return null;
+  return PENDING_RETRY_BASE_DELAY_SECONDS * 2 ** (delivered - 1);
+}
+
 function isTrackedMediaKey(key: string, keyPrefix: string): boolean {
   return (
     key.startsWith(`${keyPrefix}/images/`) ||
@@ -44,7 +58,9 @@ function isTrackedMediaKey(key: string, keyPrefix: string): boolean {
  * Handle Cloudflare R2 Event Notifications delivered on `cubby-background`.
  *
  * Notifications never authorize attachment or promote PENDING staging rows:
- * application finalization owns publication. For already-UPLOADED rows whose
+ * application finalization owns publication. A notification that races a
+ * still-PENDING row is redelivered with bounded backoff (up to
+ * `PENDING_RETRY_ATTEMPTS`) before it is acked. For already-UPLOADED rows whose
  * bytes are still unverified (or previously marked missing), this verifies
  * integrity and schedules EXIF metadata extraction idempotently.
  */
@@ -67,6 +83,12 @@ export async function handleR2EventNotifications(
 
     try {
       const row = await ports.getImageForR2EventByKey(db, event.object.key);
+      if (row?.status === "PENDING") {
+        const delaySeconds = pendingRetryDelaySeconds(message.attempts);
+        if (delaySeconds === null) message.ack();
+        else message.retry({ delaySeconds });
+        continue;
+      }
       if (
         !row ||
         row.status !== "UPLOADED" ||

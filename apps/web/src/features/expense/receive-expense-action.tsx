@@ -5,9 +5,7 @@ import { expenseShortcode } from "@cubby/schemas/identifiers";
 import { useState } from "react";
 import { z } from "zod";
 
-import { EXPENSE_RECEIVE_READ_FIELDS } from "~/entity/actions/action-read-fields";
 import { VerbMenuItem } from "~/entity/actions/action-verb-ui";
-import { defineEntityAction } from "~/entity/actions/entity-action-definition";
 import type {
   EntityActionHandles,
   EntityActionResolutionContext,
@@ -40,7 +38,7 @@ type Receivable = NonNullable<ReturnType<typeof asReceivable>>;
  * settlement section opens. Receiving stays an explicit act; linking a Product
  * never moves stock on its own.
  */
-function useReceiveExpenseAction(): EntityActionHandles {
+export function useReceiveExpenseAction(): EntityActionHandles {
   const [target, setTarget] = useState<Receivable | null>(null);
   const stage = (row: EntityActionRow) => {
     const expense = asReceivable(row);
@@ -87,14 +85,3 @@ function useReceiveExpenseAction(): EntityActionHandles {
     ) : null,
   };
 }
-
-export const receiveExpenseActionDefinition = defineEntityAction({
-  verb: "receive",
-  entities: ["expense"],
-  arity: "single",
-  surfaces: ["row", "inspector", "detail"],
-  group: "primary",
-  priority: 45,
-  readFields: EXPENSE_RECEIVE_READ_FIELDS,
-  use: useReceiveExpenseAction,
-});

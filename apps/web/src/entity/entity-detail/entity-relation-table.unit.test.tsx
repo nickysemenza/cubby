@@ -5,7 +5,7 @@ import {
 } from "@cubby/schemas/purchase";
 import { testShortcode } from "@cubby/schemas/testing";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   createEditorBrowserTestHarness as createBrowserTestHarness,
@@ -163,6 +163,10 @@ describe("EntityRelationTable", () => {
   });
 
   it("shows the same movement evidence on inverse product purchase rows", async () => {
+    // jsdom has no layout. Give the pane room to paint the trailing Movement column.
+    using _width = vi
+      .spyOn(HTMLElement.prototype, "clientWidth", "get")
+      .mockReturnValue(4096);
     const row = mock(purchaseListItem, {
       seed: 11,
       overrides: {

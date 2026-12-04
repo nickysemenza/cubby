@@ -133,78 +133,51 @@ export function VirtualTableBody<TItem extends RowData>({
     return { startWidth, endWidth, totalWidth: x + endWidth, spans };
     // oxlint-disable-next-line react/exhaustive-deps -- `columnsKey` and `columnSizeVars` capture visibility, order, pinning and fitted widths.
   }, [columnsKey, columnSizeVars, table, unpaintedColumns]);
-  const [centerColumnWindow, setCenterColumnWindow] =
-    useState<CenterColumnWindow | null>(null);
+  const windowAt = useCallback(
+    (scrollLeft: number): CenterColumnWindow | null => {
+      // A deterministic desktop estimate also works for SSR and its first client render.
+      const width = tableContainerWidth || 1024;
+      const { spans, startWidth, endWidth, totalWidth } = centerLayout;
+      if (spans.length <= 2 || totalWidth <= width + HORIZONTAL_OVERSCAN_PX)
+        return null;
+      const left = scrollLeft + startWidth - HORIZONTAL_OVERSCAN_PX;
+      const right = scrollLeft + width - endWidth + HORIZONTAL_OVERSCAN_PX;
+      const first = spans.findIndex((span) => span.right >= left);
+      const last = spans.findLastIndex((span) => span.left <= right);
+      const start = first < 0 ? spans.length - 1 : first;
+      return start === 0 && last === spans.length - 1
+        ? null
+        : { start, end: Math.max(start, last) };
+    },
+    [centerLayout, tableContainerWidth],
+  );
+  const [centerColumnWindow, setCenterColumnWindow] = useState(() =>
+    windowAt(0),
+  );
+
   useEffect(() => {
     const pane = tableContainerRef.current;
-    const { spans, startWidth, endWidth, totalWidth } = centerLayout;
-    if (!pane || tableContainerWidth <= 0 || spans.length <= 2) {
-      setCenterColumnWindow(null);
-      return;
-    }
-    if (totalWidth <= tableContainerWidth + HORIZONTAL_OVERSCAN_PX) {
-      setCenterColumnWindow(null);
-      return;
-    }
-    const compute = (scrollLeft: number): CenterColumnWindow | null => {
-      const viewLeft = scrollLeft + startWidth - HORIZONTAL_OVERSCAN_PX;
-      const viewRight =
-        scrollLeft + tableContainerWidth - endWidth + HORIZONTAL_OVERSCAN_PX;
-      let start = spans.length;
-      let end = -1;
-      for (let i = 0; i < spans.length; i++) {
-        const span = spans[i]!;
-        if (span.right >= viewLeft && span.left <= viewRight) {
-          if (i < start) start = i;
-          end = i;
-        }
-      }
-      if (start > end) return { start: 0, end: 0 };
-      if (start === 0 && end === spans.length - 1) return null;
-      return { start, end };
+    if (!pane) return;
+    let frame = 0;
+    const update = () => {
+      frame = 0;
+      const next = windowAt(pane.scrollLeft);
+      setCenterColumnWindow((current) =>
+        current?.start === next?.start && current?.end === next?.end
+          ? current
+          : next,
+      );
     };
-    let lastScrollLeft = pane.scrollLeft;
-    const apply = () => {
-      const next = compute(pane.scrollLeft);
-      setCenterColumnWindow((current) => {
-        if (current === null && next === null) return current;
-        if (
-          current !== null &&
-          next !== null &&
-          current.start === next.start &&
-          current.end === next.end
-        )
-          return current;
-        return next;
-      });
-    };
-    // Defer initial culling by two frames so `useRenderedColumnWidths` gets
-    // one full-column sample pass on mount before offscreen center cells collapse.
-    let frame1 = 0;
-    let frame2 = 0;
-    let scrollFrame = 0;
-    frame1 = requestAnimationFrame(() => {
-      frame2 = requestAnimationFrame(apply);
-    });
-    // Defer `scrollLeft` reads to rAF: reading layout geometry synchronously in
-    // a scroll listener after `useVirtualizer`'s `flushSync` forces a full table reflow.
     const onScroll = () => {
-      if (scrollFrame) return;
-      scrollFrame = requestAnimationFrame(() => {
-        scrollFrame = 0;
-        if (pane.scrollLeft === lastScrollLeft) return;
-        lastScrollLeft = pane.scrollLeft;
-        apply();
-      });
+      if (!frame) frame = requestAnimationFrame(update);
     };
+    update();
     pane.addEventListener("scroll", onScroll, { passive: true });
     return () => {
-      cancelAnimationFrame(frame1);
-      cancelAnimationFrame(frame2);
-      cancelAnimationFrame(scrollFrame);
+      cancelAnimationFrame(frame);
       pane.removeEventListener("scroll", onScroll);
     };
-  }, [centerLayout, tableContainerRef, tableContainerWidth]);
+  }, [tableContainerRef, windowAt]);
   const [retainedRow, setRetainedRow] = useState<{ key: string } | null>(null);
   const retainVirtualRow = useCallback((key: string) => {
     const owner = { key };

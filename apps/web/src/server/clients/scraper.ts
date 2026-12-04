@@ -340,6 +340,22 @@ function detectJsShellOrChallenge(
   return null;
 }
 
+/**
+ * Run the direct fetch, mapping transport failures (bot-tarpit timeouts,
+ * HTTP/2 resets, TLS and DNS errors) to a Browser Run fallback reason. URL
+ * policy and body-limit refusals stay fatal.
+ */
+async function directFetchOrFailureReason(
+  fetch: () => Promise<Response>,
+): Promise<Response | string> {
+  try {
+    return await fetch();
+  } catch (error) {
+    if (error instanceof ExternalFetchError) throw error;
+    return `direct fetch failed: ${getErrorMessage(error)}`;
+  }
+}
+
 const scrapeRecipe = async (
   url: string,
   options?: ScraperFetchOptions,
@@ -363,12 +379,16 @@ const scrapeRecipe = async (
   }
 
   let directFailureReason: string | null = null;
-  const response = await fetchResponse(fetchUrl, {
-    method: "GET",
-    timeoutMs: directTimeoutMs,
-  });
+  const response = await directFetchOrFailureReason(() =>
+    fetchResponse(fetchUrl, {
+      method: "GET",
+      timeoutMs: directTimeoutMs,
+    }),
+  );
 
-  if (!response.ok) {
+  if (typeof response === "string") {
+    directFailureReason = response;
+  } else if (!response.ok) {
     if (!BROWSER_FALLBACK_STATUSES.has(response.status)) {
       throw new Error(`Recipe source returned ${response.status}`);
     }
@@ -479,18 +499,22 @@ export const fetchPageMarkdownWithBrowserFallback = async (
     markdown: string;
   } | null = null;
 
-  const response = await fetchResponse(validatedUrl, {
-    method: "GET",
-    headers: {
-      Accept: "text/markdown, text/html, text/plain;q=0.9, */*;q=0.1",
-    },
-    timeoutMs: directTimeoutMs,
-    onRedirect: (target) => {
-      finalUrl = target.toString();
-    },
-  });
+  const response = await directFetchOrFailureReason(() =>
+    fetchResponse(validatedUrl, {
+      method: "GET",
+      headers: {
+        Accept: "text/markdown, text/html, text/plain;q=0.9, */*;q=0.1",
+      },
+      timeoutMs: directTimeoutMs,
+      onRedirect: (target) => {
+        finalUrl = target.toString();
+      },
+    }),
+  );
 
-  if (!response.ok) {
+  if (typeof response === "string") {
+    directFailureReason = response;
+  } else if (!response.ok) {
     if (!BROWSER_FALLBACK_STATUSES.has(response.status)) {
       throw new Error(`Page source returned ${response.status}`);
     }

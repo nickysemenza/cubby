@@ -35,7 +35,7 @@ An Email or record that stays open until a fact nobody has yet arrives, and reop
 _Avoid_: Hold, parked, deferred
 
 **Member hold**:
-An answerable choice about likely duplicates, a settlement conflict, an identity ambiguity, or new spending. A spending hold gives the price for its batch.
+An answerable choice about likely duplicates, a settlement conflict, or an identity ambiguity.
 _Avoid_: Hold, held for review
 
 ## Decisions

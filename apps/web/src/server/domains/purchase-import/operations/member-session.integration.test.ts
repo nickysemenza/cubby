@@ -599,7 +599,9 @@ describe("Member session assignments", () => {
     ).toEqual({ completed: true, runCompleted: true });
   });
 
-  it("surfaces and claims purchaseEvent agent_work gaps while preserving authority, quality-only, and display-image guards", async () => {
+  const assertPurchaseEventClaim = async (
+    keyKind: "order key" | "transaction key",
+  ) => {
     const member = await insertWithShortcode(ctx.db, "ledgerParty", {
       kind: "member",
       name: "Synthetic purchase claim member",
@@ -658,7 +660,7 @@ describe("Member session assignments", () => {
         payments: [],
       },
     });
-    const scopeKey = orderEventKey({
+    const orderKey = orderEventKey({
       ledgerPartyId: member.id,
       vendorId: vendor.entityId,
       orderKey: `vendor:${vendor.entityId}/order/syn-claim-1001`,
@@ -667,6 +669,7 @@ describe("Member session assignments", () => {
       sourceClaimId: null,
       extraction,
     });
+    const scopeKey = keyKind === "order key" ? orderKey : crypto.randomUUID();
     const [observation] = await getDb(ctx.db)
       .insert(sourceOrderObservation)
       .values({
@@ -1224,5 +1227,13 @@ describe("Member session assignments", () => {
         memberPartyId: member.id,
       }),
     ).toBe(false);
-  });
+  };
+
+  it.each(["order key", "transaction key"] as const)(
+    "surfaces and claims purchaseEvent agent_work with a %s while preserving authority and quality guards",
+    async (keyKind) => {
+      expect.hasAssertions();
+      await assertPurchaseEventClaim(keyKind);
+    },
+  );
 });

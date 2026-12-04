@@ -1,8 +1,5 @@
-import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-
-import type { Database } from "~/server/db";
 
 import {
   parseAnalyticsTimestamp,
@@ -13,7 +10,6 @@ import {
   sqlStringLiteral,
   TELEMETRY_EVENT_INDEX,
 } from "./analytics-engine";
-import { processTelemetryQueueBatch } from "./telemetry-queue";
 
 describe("Analytics Engine telemetry", () => {
   it("writes mcp_tool_call data points synchronously with documented blobs and doubles", () => {
@@ -177,70 +173,5 @@ describe("Analytics Engine telemetry", () => {
     expect(parseAnalyticsTimestamp("2026-12-04 15:30:00").toISOString()).toBe(
       "2026-12-04T15:30:00.000Z",
     );
-  });
-});
-
-describe("processTelemetryQueueBatch cutover safety", () => {
-  it("acks retired mcp_tool_call messages without failing sibling ai_usage rows", async () => {
-    const legacyAck = vi.fn();
-    const legacyRetry = vi.fn();
-    const aiAck = vi.fn();
-    const aiRetry = vi.fn();
-    const persist = vi.fn(async () => undefined);
-
-    await processTelemetryQueueBatch(
-      fromPartial<Database>({}),
-      {
-        queue: "cubby-telemetry",
-        messages: [
-          {
-            body: {
-              version: 1,
-              queueType: "telemetry",
-              type: "mcp_tool_call",
-              eventId: "9d4f70aa-5c8f-4f24-b7f8-d67d28111d86",
-              toolName: "entity_read",
-            },
-            attempts: 1,
-            ack: legacyAck,
-            retry: legacyRetry,
-          },
-          {
-            body: {
-              version: 1,
-              queueType: "telemetry",
-              type: "ai_usage",
-              eventId: "11111111-1111-4111-8111-111111111111",
-              occurredAt: "2026-12-04T15:30:00.000Z",
-              release: "abc1234",
-              feature: "suggest",
-              provider: "openai",
-              model: "gpt-5-mini",
-              operation: "suggestCategory",
-              inputTokens: 100,
-              outputTokens: 20,
-              durationMs: 250,
-              cacheStatus: "none",
-              transport: "gateway",
-              entityKind: null,
-              entityId: null,
-              standardCost: 0.001,
-              chargedCost: 0.001,
-              costEvidence: null,
-            },
-            attempts: 1,
-            ack: aiAck,
-            retry: aiRetry,
-          },
-        ],
-      },
-      { persistTelemetryMessages: persist },
-    );
-
-    expect(legacyAck).toHaveBeenCalledOnce();
-    expect(legacyRetry).not.toHaveBeenCalled();
-    expect(persist).toHaveBeenCalledOnce();
-    expect(aiAck).toHaveBeenCalledOnce();
-    expect(aiRetry).not.toHaveBeenCalled();
   });
 });

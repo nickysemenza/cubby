@@ -7,7 +7,7 @@ import type {
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import { z } from "zod";
 
 import { captureRequest } from "~/entity/editing/editor-requests";
@@ -101,8 +101,16 @@ function useNoCreateNew() {
 function useProductCreateNew(
   openDialog: (name: string) => Promise<ComboboxItem<ProductShortcode>>,
 ) {
-  const { useUpcAwareCreate } = featureRegistry().components;
-  return useUpcAwareCreate(openDialog);
+  const client = useQueryClient();
+  return useCallback(
+    (term: string) =>
+      featureRegistry().components.createFromProductTerm(
+        client,
+        openDialog,
+        term,
+      ),
+    [client, openDialog],
+  );
 }
 
 type ManifestPickerEntity = Exclude<EntitySearchEntity, "location" | "product">;

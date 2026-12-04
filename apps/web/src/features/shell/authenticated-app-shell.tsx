@@ -7,6 +7,7 @@ import { Link, useLocation, useRouter } from "@tanstack/react-router";
 import { cn } from "cn";
 import {
   type ReactNode,
+  memo,
   Suspense,
   useId,
   useMemo,
@@ -16,7 +17,12 @@ import { z } from "zod";
 
 import { HubRow } from "~/entity/navigation/hub-row";
 import { hubTabForPath } from "~/entity/navigation/hubs";
-import { NavigationBadgeLink } from "~/entity/navigation/navigation-count-badge";
+import {
+  NavigationBadgeLink,
+  useNavigationCounts,
+  type NavigationCount,
+  type NavigationCountFor,
+} from "~/entity/navigation/navigation-count-badge";
 import { QuickActionsMenu } from "~/entity/navigation/quick-actions-menu";
 import { preloadCommandMenu } from "~/features/command-menu/command-menu-loader";
 import { MainNav } from "~/features/shell/main-nav";
@@ -196,6 +202,7 @@ function WorkspaceSidebar({
   onToggle: () => void;
   onSearchClick: () => void;
 }) {
+  const countFor = useNavigationCounts();
   const activeTo = useActiveTo();
   const [foldedGroups, setFoldedGroups] = useLocalStorage(
     "app-shell:sidebar-fold-overrides",
@@ -263,6 +270,7 @@ function WorkspaceSidebar({
       >
         {topNavItems.map((item) => (
           <SidebarTopLeaf
+            {...countFor(item)}
             key={item.to}
             item={item}
             active={activeTo === item.to}
@@ -271,6 +279,7 @@ function WorkspaceSidebar({
         ))}
         {navGroups.map((group) => (
           <SidebarGroup
+            countFor={countFor}
             key={group.id}
             group={group}
             expanded={expanded}
@@ -335,10 +344,12 @@ function WorkspaceSidebar({
 }
 
 function SidebarTopLeaf({
+  count,
+  stale,
   item,
   active,
   expanded,
-}: {
+}: NavigationCount & {
   item: NavItem;
   active: boolean;
   expanded: boolean;
@@ -352,7 +363,12 @@ function SidebarTopLeaf({
       </div>
       {expanded && (
         <div className="hidden lg:block">
-          <SidebarFullLeaf item={item} active={active} />
+          <SidebarFullLeaf
+            count={count}
+            stale={stale}
+            item={item}
+            active={active}
+          />
         </div>
       )}
     </>
@@ -360,12 +376,14 @@ function SidebarTopLeaf({
 }
 
 function SidebarGroup({
+  countFor,
   group,
   expanded,
   activeTo,
   folded,
   onToggleFolded,
 }: {
+  countFor: NavigationCountFor;
   group: NavGroup;
   expanded: boolean;
   activeTo: string | undefined;
@@ -376,12 +394,17 @@ function SidebarGroup({
     <>
       <div className={cn("md:block", expanded && "lg:hidden")}>
         <Suspense fallback={<SidebarRailGroupFallback group={group} />}>
-          <RailGroupFlyout group={group} activeTo={activeTo} />
+          <RailGroupFlyout
+            countFor={countFor}
+            group={group}
+            activeTo={activeTo}
+          />
         </Suspense>
       </div>
       {expanded && (
         <div className="hidden lg:block">
           <SidebarExpandedDomainGroup
+            countFor={countFor}
             group={group}
             activeTo={activeTo}
             folded={folded}
@@ -398,11 +421,13 @@ function SidebarGroup({
  * mode keeps the flyout.
  */
 function SidebarExpandedDomainGroup({
+  countFor,
   group,
   activeTo,
   folded,
   onToggleFolded,
 }: {
+  countFor: NavigationCountFor;
   group: NavGroup;
   activeTo: string | undefined;
   folded: boolean;
@@ -444,6 +469,7 @@ function SidebarExpandedDomainGroup({
           .filter((item) => !folded || item.to === activeTo)
           .map((item) => (
             <SidebarFullLeaf
+              {...countFor(item)}
               key={item.to}
               item={item}
               active={activeTo === item.to}
@@ -469,10 +495,17 @@ function SidebarRailGroupFallback({ group }: { group: NavGroup }) {
   );
 }
 
-function SidebarFullLeaf({ item, active }: { item: NavItem; active: boolean }) {
+const SidebarFullLeaf = memo(function SidebarFullLeaf({
+  item,
+  active,
+  count,
+  stale,
+}: NavigationCount & { item: NavItem; active: boolean }) {
   const Icon = item.icon;
   return (
     <NavigationBadgeLink
+      count={count}
+      stale={stale}
       item={item}
       render={(badge) => (
         <Link
@@ -495,7 +528,7 @@ function SidebarFullLeaf({ item, active }: { item: NavItem; active: boolean }) {
       )}
     />
   );
-}
+});
 
 function SidebarRailLeafFallback({ item }: { item: NavItem }) {
   const Icon = item.icon;

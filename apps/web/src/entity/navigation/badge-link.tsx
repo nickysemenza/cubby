@@ -53,10 +53,11 @@ export function BadgeLink({
   const label = [railLabel, stale && "May be out of date"]
     .filter(Boolean)
     .join(" · ");
+  if (!label) return render(badge);
   return (
     <Tooltip>
-      <TooltipTrigger disabled={!label} render={render(badge)} />
-      {label && <TooltipContent side="right">{label}</TooltipContent>}
+      <TooltipTrigger render={render(badge)} />
+      <TooltipContent side="right">{label}</TooltipContent>
     </Tooltip>
   );
 }

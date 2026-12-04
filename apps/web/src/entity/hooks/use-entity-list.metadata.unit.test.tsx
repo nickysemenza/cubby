@@ -7,9 +7,10 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
+import { preloadEntityActions } from "~/entity/actions/entity-actions";
 import { createTextColumn } from "~/entity/table/column-helpers";
 import { installFeatures } from "~/features/registry";
 import type { RuntimeFilterOptions } from "~/ui/combobox/filter-option-types";
@@ -27,6 +28,9 @@ import { useEntityList } from "./use-entity-list";
 
 // This isolated renderer bypasses the authenticated route that installs features.
 installFeatures();
+beforeAll(async () => {
+  await preloadEntityActions("product");
+});
 
 interface MetadataRow {
   id: string;

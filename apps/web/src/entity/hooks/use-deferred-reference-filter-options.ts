@@ -255,18 +255,20 @@ export function useDeferredEntityRosters(
     },
     [],
   );
-  const inheritedImages = useEntityDisplayImageMap();
-  const images = useEntityDisplayImages(
-    references.flatMap(({ target, tags }, index) =>
-      tags
-        ? []
-        : (rosters[index]?.items ?? []).map((item) => ({
-            entityKind: target,
-            entityId: item.id,
-          })),
-    ),
-    inheritedImages,
+  const refs = useMemo(
+    () =>
+      references.flatMap(({ target, tags }, index) =>
+        tags
+          ? []
+          : (rosters[index]?.items ?? []).map((item) => ({
+              entityKind: target,
+              entityId: item.id,
+            })),
+      ),
+    [references, rosters],
   );
+  const inheritedImages = useEntityDisplayImageMap(refs);
+  const images = useEntityDisplayImages(refs, inheritedImages);
   return useMemo(
     () =>
       Object.fromEntries(

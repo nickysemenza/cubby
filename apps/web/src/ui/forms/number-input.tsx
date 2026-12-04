@@ -4,8 +4,6 @@ import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { cn } from "cn";
 import type * as React from "react";
 
-import { useHydrationGate } from "~/ui/hooks/use-hydrated";
-
 type Props = Omit<
   React.ComponentProps<typeof NumberField.Input>,
   "value" | "onChange" | "size" | "min" | "max" | "step"
@@ -40,7 +38,6 @@ export function NumberInput({
   format,
   ...props
 }: Props) {
-  const gate = useHydrationGate(disabled);
   const buttonClass =
     "flex shrink-0 items-center justify-center px-2 text-muted-foreground hover:text-foreground disabled:opacity-50";
   return (
@@ -53,7 +50,7 @@ export function NumberInput({
       max={max}
       step={step}
       format={format}
-      disabled={gate.disabled}
+      disabled={disabled}
       required={required}
       name={name}
       id={id}
@@ -71,7 +68,7 @@ export function NumberInput({
         )}
         <NumberField.Input
           {...props}
-          {...gate}
+          disabled={disabled}
           inputMode={inputMode}
           className={cn(
             "w-full min-w-0 bg-transparent px-2.5 py-1 text-sm outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed max-sm:text-base",

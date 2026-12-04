@@ -15,8 +15,8 @@ import type { WorkActionTable } from "~/entity/work-queue/work-actions";
 import type { FinancialTransactionFormFields } from "~/features/finance/financial-transaction-form";
 import type { SpendingCategoryMergeReview } from "~/features/finance/spending-classification-review";
 import type { EntityPhotosSection } from "~/features/image/entity-photos-section";
+import type { createFromProductTerm } from "~/features/product/create-from-product-term";
 import type { ProductDiscardDialog } from "~/features/product/product-discard-dialog";
-import type { useUpcAwareCreate } from "~/features/product/use-upc-aware-create";
 import type { createUnitMappingsColumn } from "~/features/units/unit-mappings-column";
 import type { VendorMergeReview } from "~/features/vendor/vendor-problem-actions";
 
@@ -83,10 +83,14 @@ export interface FeatureRegistry {
       ComponentProps<typeof SpendingCategoryMergeReview>
     >;
     VendorMergeReview: ComponentType<ComponentProps<typeof VendorMergeReview>>;
-    FinancialTransactionFormFields: typeof FinancialTransactionFormFields;
-    EntityPhotosSection: typeof EntityPhotosSection;
+    FinancialTransactionFormFields: ComponentType<
+      ComponentProps<typeof FinancialTransactionFormFields>
+    >;
+    EntityPhotosSection: ComponentType<
+      ComponentProps<typeof EntityPhotosSection>
+    >;
     createUnitMappingsColumn: typeof createUnitMappingsColumn;
-    useUpcAwareCreate: typeof useUpcAwareCreate;
+    createFromProductTerm: typeof createFromProductTerm;
   };
 }
 

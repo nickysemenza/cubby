@@ -4,6 +4,7 @@ import {
 } from "@cubby/schemas/dashboard";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { useQuery } from "@tanstack/react-query";
+import { useCallback } from "react";
 
 import { dashboard } from "~/integrations/tanstack-query/generated/domains/dashboard.gen";
 import { formatCount } from "~/lib/number-format";
@@ -31,16 +32,27 @@ function navigationCount(
   return key.success ? counts[key.data] : undefined;
 }
 
-/** Counts label roster destinations only; an absent response field stays absent. */
-function CountBadgeLink({
-  entity,
-  ...link
-}: BadgeLinkProps & { entity: BrowserRoutedEntity }) {
+export type NavigationCount = { count?: number; stale?: boolean };
+export type NavigationCountFor = (item: NavItem) => NavigationCount;
+
+export function useNavigationCounts(): NavigationCountFor {
   const options = dashboard.counts.queryOptions();
-  const query = useQuery(options);
+  const { data, isError } = useQuery(options);
   const behind = useBadgeMayBeStale(options.queryKey);
-  const count = navigationCount(query.data, entity);
-  const stale = query.isError || (behind && count !== undefined);
+  return useCallback(
+    (item) => {
+      const count = navigationCount(data, item.entity);
+      return { count, stale: isError || (behind && count !== undefined) };
+    },
+    [data, isError, behind],
+  );
+}
+
+function CountBadgeLink({
+  count,
+  stale,
+  ...link
+}: BadgeLinkProps & NavigationCount) {
   return (
     <BadgeLink
       {...link}
@@ -64,10 +76,12 @@ function CountBadgeLink({
 
 export function NavigationBadgeLink({
   item,
+  count,
+  stale,
   ...link
-}: BadgeLinkProps & { item: NavItem }) {
+}: BadgeLinkProps & NavigationCount & { item: NavItem }) {
   if (item.to === "/work") return <WorkBadgeLink {...link} />;
   if (item.entity && !link.railLabel)
-    return <CountBadgeLink entity={item.entity} {...link} />;
+    return <CountBadgeLink count={count} stale={stale} {...link} />;
   return link.railLabel ? <BadgeLink {...link} /> : link.render(null);
 }

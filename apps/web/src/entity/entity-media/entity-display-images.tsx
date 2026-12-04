@@ -17,6 +17,8 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useLayoutEffect,
+  useSyncExternalStore,
   useRef,
   useState,
 } from "react";
@@ -120,14 +122,41 @@ const coalescedDisplayImagesQueryOptions: EntityDisplayImagesQueryOptions = (
   };
 };
 
-const CoveredImageRefsContext = createContext<ReadonlySet<string>>(new Set());
-const RegisterImageRefContext = createContext<
-  ((ref: EntityRef) => () => void) | null
->(null);
-
 const EMPTY_IMAGES: EntityDisplayImageMap = {};
-const EntityDisplayImagesContext =
-  createContext<EntityDisplayImageMap>(EMPTY_IMAGES);
+function createImageStore(initial: EntityDisplayImageMap) {
+  let images = initial;
+  const listeners = new Map<string, Set<() => void>>();
+  return {
+    get: (key: string) => images[key],
+    subscribe(key: string, notify: () => void) {
+      const group = listeners.get(key) ?? new Set<() => void>();
+      group.add(notify);
+      listeners.set(key, group);
+      return () => {
+        group.delete(notify);
+        if (!group.size) listeners.delete(key);
+      };
+    },
+    publish(next: EntityDisplayImageMap) {
+      if (images === next) return;
+      const previous = images;
+      images = next;
+      for (const [key, group] of listeners) {
+        if (previous[key] !== next[key]) for (const notify of group) notify();
+      }
+    },
+  };
+}
+
+type ImageStore = ReturnType<typeof createImageStore>;
+interface ImageScope {
+  owner: (key: string) => ImageStore | undefined;
+  collector?: { store: ImageStore; register: (ref: EntityRef) => () => void };
+}
+const EntityDisplayImagesContext = createContext<ImageScope>({
+  owner: () => undefined,
+});
+const noop = () => {};
 
 export const entityDisplayImageKey = (ref: EntityRef): string =>
   entityRefKey(ref.entityKind, ref.entityId);
@@ -225,8 +254,7 @@ export function EntityDisplayImagesProvider({
   queryOptions?: EntityDisplayImagesQueryOptions;
   children: ReactNode;
 }) {
-  const inherited = useContext(EntityDisplayImagesContext);
-  const inheritedCovered = useContext(CoveredImageRefsContext);
+  const parent = useContext(EntityDisplayImagesContext);
   const [mounted, setMounted] = useState<
     ReadonlyMap<string, { ref: EntityRef; count: number }>
   >(new Map());
@@ -248,16 +276,21 @@ export function EntityDisplayImagesProvider({
         return next;
       });
   }, []);
-  const covered = useMemo(() => {
-    const keys = new Set(inheritedCovered);
-    for (const ref of refs) keys.add(entityDisplayImageKey(ref));
-    for (const key of Object.keys(seeded ?? EMPTY_IMAGES)) keys.add(key);
-    return keys;
-  }, [inheritedCovered, refs, seeded]);
-  const combinedSeeded = useMemo(
-    () => ({ ...inherited, ...(seeded ?? EMPTY_IMAGES) }),
-    [inherited, seeded],
-  );
+  const previousKeys = useRef<ReadonlySet<string>>(new Set());
+  const localRefs = useMemo(() => {
+    const keys = new Set([
+      ...refs.map(entityDisplayImageKey),
+      ...Object.keys(seeded ?? EMPTY_IMAGES),
+    ]);
+    const previous = previousKeys.current;
+    return previous.size === keys.size &&
+      [...keys].every((key) => previous.has(key))
+      ? previous
+      : keys;
+  }, [refs, seeded]);
+  useLayoutEffect(() => {
+    previousKeys.current = localRefs;
+  }, [localRefs]);
   const requestedRefs = useMemo(
     () =>
       collectMountedRefs && mounted.size
@@ -265,24 +298,31 @@ export function EntityDisplayImagesProvider({
         : refs,
     [collectMountedRefs, refs, mounted],
   );
+  const inherited = useEntityDisplayImageMap(requestedRefs);
+  const combinedSeeded = useMemo(
+    () => ({ ...inherited, ...seeded }),
+    [inherited, seeded],
+  );
   const images = useEntityDisplayImages(
     requestedRefs,
     combinedSeeded,
     queryOptions,
   );
-  const content = (
-    <CoveredImageRefsContext.Provider value={covered}>
-      <EntityDisplayImagesContext.Provider value={images}>
-        {children}
-      </EntityDisplayImagesContext.Provider>
-    </CoveredImageRefsContext.Provider>
+  const [store] = useState(() => createImageStore(images));
+  useLayoutEffect(() => store.publish(images), [store, images]);
+  // A nested collection owns its declared keys. Unrelated keys keep their
+  // ancestor subscription, including thumbnails registered with the root.
+  const scope = useMemo<ImageScope>(
+    () => ({
+      owner: (key) => (localRefs.has(key) ? store : parent.owner(key)),
+      collector: collectMountedRefs ? { store, register } : parent.collector,
+    }),
+    [collectMountedRefs, localRefs, parent, store, register],
   );
-  return collectMountedRefs ? (
-    <RegisterImageRefContext.Provider value={register}>
-      {content}
-    </RegisterImageRefContext.Provider>
-  ) : (
-    content
+  return (
+    <EntityDisplayImagesContext value={scope}>
+      {children}
+    </EntityDisplayImagesContext>
   );
 }
 
@@ -290,22 +330,61 @@ export function useEntityDisplayImage(
   ref: EntityRef,
   seeded?: ImageUrlSummary | null,
 ): ImageUrlSummary | null {
-  const register = useContext(RegisterImageRefContext);
-  const covered = useContext(CoveredImageRefsContext).has(
-    entityDisplayImageKey(ref),
-  );
-  const { entityKind, entityId } = ref;
-  // Collection owners declare their complete batch; only otherwise-uncovered
-  // mounted references join the shell batch. No pill owns a network query.
-  useEffect(() => {
-    if (!covered && seeded === undefined)
-      return register?.({ entityKind, entityId });
-  }, [register, covered, entityKind, entityId, seeded]);
-  const images = useContext(EntityDisplayImagesContext);
+  const scope = useContext(EntityDisplayImagesContext);
   const key = entityDisplayImageKey(ref);
-  return Object.hasOwn(images, key) ? (images[key] ?? null) : (seeded ?? null);
+  const owner = scope.owner(key);
+  const register = scope.collector?.register;
+  const { entityKind, entityId } = ref;
+  useEffect(() => {
+    if (!owner && seeded === undefined)
+      return register?.({ entityKind, entityId });
+  }, [register, owner, entityKind, entityId, seeded]);
+  const store = owner ?? scope.collector?.store;
+  const subscribe = useCallback(
+    (notify: () => void) => store?.subscribe(key, notify) ?? noop,
+    [store, key],
+  );
+  const snapshot = () => store?.get(key);
+  const image = useSyncExternalStore(subscribe, snapshot, snapshot);
+  return image === undefined ? (seeded ?? null) : image;
 }
 
-export function useEntityDisplayImageMap(): EntityDisplayImageMap {
-  return useContext(EntityDisplayImagesContext);
+/** Subscribe only to the keys this collection actually displays. */
+export function useEntityDisplayImageMap(
+  refs: readonly EntityRef[],
+): EntityDisplayImageMap {
+  const scope = useContext(EntityDisplayImagesContext);
+  const selection = useMemo(() => {
+    const entries = [...new Set(refs.map(entityDisplayImageKey))].flatMap(
+      (key) => {
+        const store = scope.owner(key) ?? scope.collector?.store;
+        return store ? [{ key, store }] : [];
+      },
+    );
+    let previous = EMPTY_IMAGES;
+    return {
+      subscribe(notify: () => void) {
+        const cleanups = entries.map(({ key, store }) =>
+          store.subscribe(key, notify),
+        );
+        return () => cleanups.forEach((cleanup) => cleanup());
+      },
+      snapshot() {
+        if (entries.every(({ key, store }) => store.get(key) === previous[key]))
+          return previous;
+        const next: EntityDisplayImageMap = {};
+        for (const { key, store } of entries) {
+          const image = store.get(key);
+          if (image !== undefined) next[key] = image;
+        }
+        previous = next;
+        return next;
+      },
+    };
+  }, [refs, scope]);
+  return useSyncExternalStore(
+    selection.subscribe,
+    selection.snapshot,
+    selection.snapshot,
+  );
 }

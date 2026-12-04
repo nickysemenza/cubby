@@ -35,11 +35,3 @@ export function useCreateInventoryMutation({
     }),
   );
 }
-
-export function useProductLookupInvalidation() {
-  const queryClient = useQueryClient();
-
-  return () => {
-    void invalidateOperationTags(queryClient, ripple.productLookup);
-  };
-}

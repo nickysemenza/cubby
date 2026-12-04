@@ -22,16 +22,22 @@ import {
   navIconClass,
   navActiveClass,
 } from "./nav-items";
-import { NavigationBadgeLink } from "./navigation-count-badge";
+import {
+  NavigationBadgeLink,
+  type NavigationCount,
+  type NavigationCountFor,
+} from "./navigation-count-badge";
 
 export function SidebarRailGroup({
   group,
   activeTo,
   expanded = false,
+  countFor,
 }: {
   group: NavGroup;
   activeTo: string | undefined;
   expanded?: boolean;
+  countFor: NavigationCountFor;
 }) {
   const children = group.children;
   const active = children.some((item) => item.to === activeTo);
@@ -78,6 +84,7 @@ export function SidebarRailGroup({
           <DropdownMenuLabel>{group.label}</DropdownMenuLabel>
           {children.map((item) => (
             <SidebarFlyoutItem
+              {...countFor(item)}
               key={item.to}
               item={item}
               active={item.to === activeTo}
@@ -122,15 +129,19 @@ export function SidebarRailLeaf({
 }
 
 function SidebarFlyoutItem({
+  count,
+  stale,
   item,
   active,
-}: {
+}: NavigationCount & {
   item: NavItem;
   active: boolean;
 }) {
   const Icon = item.icon;
   return (
     <NavigationBadgeLink
+      count={count}
+      stale={stale}
       item={item}
       render={(badge) => (
         <DropdownMenuItem

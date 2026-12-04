@@ -251,7 +251,7 @@ The household project tracker is a self-contained module:
   alone does not make maintenance a renovation.
   A **Standing household project** is an ongoing Project for routine
   consumption. Its scope is separate from
-  [automatic Expense project routing](how-values-are-determined.md), which
+  [automatic Expense project routing](#inheritance-and-explicit-choices), which
   decides which Expenses default to it.
 - **Task** — `task.projectId` is nullable by design; project-less top-level
   open tasks are the Inbox saved filter on `/tasks?view=list` (plus
@@ -776,7 +776,7 @@ answer for an open or Cubby-held field is saved by its Automatic rule; anything
 else waits: a Guess in the field's picker, a Disagreement, or a member action in
 the queue. One table holds every family. A replaced Suggestion nobody decided on
 is deleted rather than kept as history.
-_Avoid_: proposal, Jev suggestion, recommendation
+_Avoid_: proposal, model suggestion, recommendation
 
 **Cubby-set**:
 A field value Cubby's Automatic rule wrote that no member has kept. Cubby may
@@ -837,10 +837,11 @@ dismissal anywhere in its history keeps later publications out of it.
 _Avoid_: bucket, key (alone)
 
 **Decision model**:
-The closed-set classifier behind every Suggestion and Mail triage: Jev for
-text, Clef only for questions with images. Stored stages and user-facing text
-say "decision"; the record's model names which one answered.
-_Avoid_: Jev (when Clef may have answered an image question)
+The closed-set classifier behind every Suggestion and Mail triage, using the
+text classifier for text questions and the vision classifier for questions with
+images. Stored stages and user-facing text say "decision"; the record's model
+names which one answered.
+_Avoid_: frontier model, chat model
 
 **Correction**:
 A member's fix of a Cubby-set value, recorded from the edit itself as a Miss with
@@ -913,7 +914,7 @@ _Avoid_: mail sync, Gmail scan
 
 **Classification-only backfill**:
 A Mail discovery pass over mailbox history that decides Relevance with rules and the decision model alone and imports nothing, so Relevance can be reviewed before any Mail import.
-_Avoid_: dry run, Jev-only scan
+_Avoid_: dry run, classifier-only scan
 
 **Mail import**:
 Unattended interpretation of classified Emails into Purchases, Expenses and Product resolutions.

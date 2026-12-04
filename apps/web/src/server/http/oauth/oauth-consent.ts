@@ -1,6 +1,6 @@
 import type { UserId } from "@cubby/schemas/identifiers";
 import type { ConnectedApp } from "@cubby/schemas/oauth";
-import { and, count, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, count, desc, eq, isNull, lt, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
@@ -158,13 +158,20 @@ export async function revokeConnectedApp(
  * registration happens before the user ever reaches the consent screen, so a
  * few failed attempts pile up quickly. Only unowned (dynamically registered)
  * clients are eligible; a client with an owner was created on purpose.
+ * `createdBefore` spares registrations whose connect flow may still be in
+ * flight (the scheduled sweep passes it; the Member's manual cleanup does not).
  */
 export async function pruneOrphanedOAuthClients(
   db: Database,
+  options: { createdBefore?: Date } = {},
 ): Promise<{ deleted: string[] }> {
   const deleted = await unwrapDb(db)
     .delete(oauthClient)
-    .where(orphanedClient)
+    .where(
+      options.createdBefore
+        ? and(orphanedClient, lt(oauthClient.createdAt, options.createdBefore))
+        : orphanedClient,
+    )
     .returning({ clientId: oauthClient.clientId });
 
   return { deleted: deleted.map((row) => row.clientId) };

@@ -1,7 +1,6 @@
 import { useCallback } from "react";
 
 import { VerbMenuItem } from "../../entity/actions/action-verb-ui";
-import { defineEntityAction } from "../../entity/actions/entity-action-definition";
 import type {
   EntityActionHandles,
   EntityActionRow,
@@ -16,7 +15,7 @@ import { useDuplicateRecipe } from "./use-duplicate-recipe";
  * ownership explicit, while the registry only decides which surfaces resolve
  * them.
  */
-function useDuplicateRecipeEntityAction(): EntityActionHandles {
+export function useDuplicateRecipeEntityAction(): EntityActionHandles {
   const { duplicateRecipe, isPending } = useDuplicateRecipe();
 
   const run = useCallback(
@@ -49,15 +48,3 @@ function useDuplicateRecipeEntityAction(): EntityActionHandles {
         : { status: "available" },
   };
 }
-
-export const recipeEntityActionDefinitions = [
-  defineEntityAction({
-    verb: "duplicate",
-    entities: ["recipe"],
-    arity: "single",
-    surfaces: ["row", "inspector", "detail"],
-    group: "primary",
-    priority: 100,
-    use: useDuplicateRecipeEntityAction,
-  }),
-] as const;

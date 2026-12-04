@@ -1,0 +1,71 @@
+import { imageOut, partitionEntityFiles } from "@cubby/schemas/image";
+import { publicImageUrl } from "@cubby/schemas/image-summary";
+import { lazy, Suspense } from "react";
+import { z } from "zod";
+
+import type {
+  EntityEditorMediaInput,
+  EntityEditorMediaOutput,
+} from "~/entity/editing/editor-presentations";
+import type { PendingImage } from "~/entity/entity-media/pending-image-upload";
+
+const ProductIdentifyAction = lazy(() =>
+  import("./product-editor-fields").then((m) => ({
+    default: m.ProductIdentifyAction,
+  })),
+);
+const ProductManualsField = lazy(() =>
+  import("./product-editor-fields").then((m) => ({
+    default: m.ProductManualsField,
+  })),
+);
+
+export const attachedImageWithContentType = imageOut.extend({
+  purpose: z.enum(["item", "label"]).nullable(),
+});
+export const asPendingImage = (
+  image: z.output<typeof attachedImageWithContentType>,
+): PendingImage => ({
+  id: image.id,
+  url: publicImageUrl(image) ?? "",
+  filename: image.filename,
+  key: image.key,
+  ...(image.purpose ? { purpose: image.purpose } : {}),
+});
+
+/**
+ * Product's `EntityEditorPresentation.media` hook: `IdentifyProductButton`
+ * as `actions`, `record.labelImages`' displayable images merged into the
+ * gallery as `extraExistingImages`, and the manuals dropzone as `documents`.
+ */
+export function productMedia({
+  form,
+  record,
+  pendingImages,
+  existingImages,
+}: EntityEditorMediaInput): EntityEditorMediaOutput {
+  const labelImages = z
+    .array(attachedImageWithContentType)
+    .catch([])
+    .parse(record?.labelImages);
+  const extraExistingImages =
+    partitionEntityFiles(labelImages).images.map(asPendingImage);
+  return {
+    actions: (
+      <Suspense fallback={null}>
+        <ProductIdentifyAction
+          form={form}
+          existingImages={existingImages}
+          pendingImages={pendingImages}
+          creating={!record}
+        />
+      </Suspense>
+    ),
+    extraExistingImages,
+    documents: (
+      <Suspense fallback={null}>
+        <ProductManualsField form={form} record={record} />
+      </Suspense>
+    ),
+  };
+}
