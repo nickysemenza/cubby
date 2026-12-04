@@ -1870,6 +1870,13 @@ export const paymentMatching: Pick<
         accepted.scope.kind === "purchaseEvent"
           ? accepted.scope.key
           : resolvedEvent;
+      const matchedFacts = new Map(
+        (plan.matches ?? []).flatMap((match) =>
+          plan.payments[match.paymentIndex]!.facts.map(
+            (fact) => [fact.id, match.transactionId] as const,
+          ),
+        ),
+      );
       const changedBaseline = plan.rows.some((payment) => {
         const baseline = bindingFor(
           input,
@@ -1877,18 +1884,16 @@ export const paymentMatching: Pick<
           payment.id,
         );
         if (baseline?.basis !== "baseline") return false;
-        const match = plan.matches?.find(
-          (row) => row.paymentIndex === payment.evidenceIndex,
-        );
+        const transactionId = matchedFacts.get(payment.id);
         return (
-          (match ? paymentBankEventKey(match.transactionId) : null) !==
+          (transactionId ? paymentBankEventKey(transactionId) : null) !==
             baseline.eventKey &&
           c.decision(
             "identity",
             event,
             recordSubject(
               "financialTransaction",
-              match?.transactionId ?? baseline.eventKey.replace(/^bank:/u, ""),
+              transactionId ?? baseline.eventKey.replace(/^bank:/u, ""),
             ),
           )?.kind !== "same"
         );
@@ -1920,21 +1925,21 @@ export const paymentMatching: Pick<
             "proven",
           );
       }
-      for (const match of plan.matches ?? []) {
-        const payment = plan.rows.find(
-          (row) =>
-            row.evidenceIndex === match.paymentIndex &&
-            paymentAmountKey(row.amountMinor) === input.key,
-        );
-        if (!payment) continue;
+      for (const payment of plan.rows) {
+        const transactionId = matchedFacts.get(payment.id);
+        if (
+          !transactionId ||
+          paymentAmountKey(payment.amountMinor) !== input.key
+        )
+          continue;
         const decision = c.decision(
           "identity",
           event,
-          recordSubject("financialTransaction", match.transactionId),
+          recordSubject("financialTransaction", transactionId),
         );
         c.bind(
           { kind: retainedPaymentEvidence.kind, id: payment.id },
-          paymentBankEventKey(match.transactionId),
+          paymentBankEventKey(transactionId),
           decision?.kind === "same" ? "decision" : "proven",
         );
       }

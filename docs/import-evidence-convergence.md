@@ -444,7 +444,9 @@ An Evidence wait naming a Vendor and order ID can reopen on the live,
 owner-eligible Purchase that already holds that order. An extraction without an
 order ID must target that Purchase or link to it. Discovery admits at most five
 of these preexisting-order waits per household routine window. Each Run consumes
-its slot when its admission commits.
+its slot when its admission commits. The same retained Email and exact order
+wait can use each Purchase evidence revision once, including when that evidence
+first arrives after the wait.
 
 Explicit Purchase merges and Vendor folds consolidate booked Expenses only
 when both Purchases have the same normalized order id at the same Vendor

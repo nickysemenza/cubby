@@ -52,20 +52,15 @@ const affectedLine = z.object({
   retainedLine: extractedPurchaseLine,
 });
 type LearnedSku = { productId: ProductId; source: string; externalId: string };
-type ReconsiderationTarget = ProductId | LearnedSku;
 
 /** One authoritative new issuer SKU can revisit an older automatic abstention. */
 async function affectedLines(
   db: Database,
   actor: ActorContext,
-  targets: readonly ReconsiderationTarget[],
+  targets: readonly LearnedSku[],
 ) {
   const requested = requestedRows(
-    targets.map((target) =>
-      typeof target === "string"
-        ? { productId: target, source: null, externalId: null }
-        : target,
-    ),
+    targets,
     { productId: "uuid", source: "text", externalId: "text" },
     "requested_products",
   );
@@ -82,9 +77,8 @@ async function affectedLines(
       SELECT DISTINCT issuer."vendorId", identifier."externalId", identifier.source, item.id, item.shortcode, item.name
       FROM "EntityExternalId" identifier
       JOIN ${requested.from} ON ${requested.col("productId")}=identifier."entityId"
-        AND (${requested.col("source")} IS NULL OR (
-          ${requested.col("source")}=identifier.source AND ${requested.col("externalId")}=identifier."externalId"
-        ))
+        AND ${requested.col("source")}=identifier.source
+        AND ${requested.col("externalId")}=identifier."externalId"
       JOIN "ExternalSource" issuer ON issuer.slug=identifier.source AND issuer.issuer
       JOIN "Product" item ON item.id=identifier."entityId" AND ${notDeleted("item")}
       WHERE identifier."entityKind"=${entitySchema.enum.product} AND identifier.kind=${externalIdKind.enum.retailer_sku}
@@ -142,7 +136,7 @@ async function affectedLines(
 async function reconsiderRetainedImportProducts(
   db: Database,
   actor: ActorContext,
-  targets: readonly ReconsiderationTarget[],
+  targets: readonly LearnedSku[],
 ) {
   await householdWrite(db, async (database) => {
     const candidates = (await affectedLines(database, actor, targets)).map(
@@ -197,7 +191,7 @@ async function reconsiderRetainedImportProducts(
 export async function reconsiderRetainedImportProductsAfterCommit(
   tx: DrizzleTransaction,
   actor: ActorContext,
-  targets: ReconsiderationTarget[],
+  targets: LearnedSku[],
 ) {
   await runAfterCommit(tx, {
     key: `retained-import-products:${actor.userId}`,

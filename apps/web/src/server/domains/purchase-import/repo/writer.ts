@@ -430,6 +430,32 @@ export function lineProductResolver(
     return source;
   };
 
+  const checkExactOwners = async (
+    productId: ProductId,
+    line: ExtractedPurchaseLine,
+    source: string,
+    knownOwners?: IdentityGuardFacts["owners"],
+  ) => {
+    const requests = lineIdentifierRequests(source, line);
+    const hits = knownOwners ?? (await findProductsByExternalIds(tx, requests));
+    let corroborated = false;
+    for (const request of requests) {
+      for (const hit of hits.get(externalIdKey(request)) ?? []) {
+        if (hit.id !== productId)
+          throw identityConflict(line, request, hit.shortcode);
+        corroborated = true;
+      }
+      if (request.kind) {
+        const pendingOwner = pendingOwners.get(
+          learnedKey({ ...request, kind: request.kind }),
+        );
+        if (pendingOwner && pendingOwner !== productId)
+          throw identityConflict(line, request, shortcodes.get(pendingOwner)!);
+      }
+    }
+    return corroborated;
+  };
+
   const learn = async (
     productId: ProductId,
     line: ExtractedPurchaseLine,
@@ -455,39 +481,18 @@ export function lineProductResolver(
         productId,
       ));
     } else await readStoredOwners(identifiers);
-    if (reviewedExisting) {
-      const requests = lineIdentifierRequests(source, line);
-      const hits = await findProductsByExternalIds(tx, requests);
-      let identitySupported = reviewedExisting.retainedMatch;
-      for (const request of requests) {
-        for (const hit of hits.get(externalIdKey(request)) ?? []) {
-          if (hit.id !== productId)
-            throw identityConflict(line, request, hit.shortcode);
-          identitySupported = true;
-        }
-        if (request.kind) {
-          const pendingOwner = pendingOwners.get(
-            learnedKey({ ...request, kind: request.kind }),
-          );
-          if (pendingOwner && pendingOwner !== productId)
-            throw identityConflict(
-              line,
-              request,
-              shortcodes.get(pendingOwner)!,
-            );
-        }
-      }
+    if (reviewed) {
+      const identified = await checkExactOwners(productId, line, source);
       if (
-        !identitySupported &&
+        reviewedExisting &&
+        !reviewedExisting.retainedMatch &&
+        !identified &&
         identifiers.some((identifier) => !owners.has(learnedKey(identifier))) &&
         !(await findExactProductNameMatchesByName(tx, [line.title]))
           .get(line.title)
           ?.some((match) => match.id === productId)
       )
-        throw createAppError(
-          "CONSTRAINT_VIOLATION",
-          `Line "${line.title}" needs matching Product identity evidence before learning identifiers on ${shortcodes.get(productId)}.`,
-        );
+        return;
     }
     for (const identifier of identifiers) {
       const key = learnedKey(identifier);
@@ -541,8 +546,11 @@ export function lineProductResolver(
       const resolvedEarlier = externalIdentity
         ? byIdentity.get(externalIdentity)
         : null;
-      if (resolvedEarlier && !decision.reviewedExisting)
-        return parseEntityId("product", resolvedEarlier);
+      if (!decision.productId && resolvedEarlier) {
+        const id = parseEntityId("product", resolvedEarlier);
+        await checkExactOwners(id, line, source, guards.get(line)?.owners);
+        return id;
+      }
       if (decision.productId) {
         const reviewedId = parseEntityId("product", decision.productId);
         const shortcode =
@@ -575,7 +583,11 @@ export function lineProductResolver(
       if (decision.lineKind !== "principal" || !decision.promote) return null;
       const titleKey = `title:${line.title.trim().toLowerCase()}`;
       const createdEarlier = byIdentity.get(titleKey);
-      if (createdEarlier) return parseEntityId("product", createdEarlier);
+      if (createdEarlier) {
+        const id = parseEntityId("product", createdEarlier);
+        await checkExactOwners(id, line, source, guards.get(line)?.owners);
+        return id;
+      }
       let facts = guards.get(line);
       if (!facts) {
         facts = (await loadIdentityGuardFacts(tx, [{ line, source }])).get(
@@ -690,6 +702,12 @@ export function lineProductResolver(
   };
 }
 
+function hasGoodsEvidence(line: ExtractedPurchaseLine) {
+  if (line.lineKind !== "principal") return false;
+  if (line.costType) return line.costType !== "services";
+  return Boolean(line.sku || line.productUrl || line.imageUrl);
+}
+
 /** Prepared member choices use the same identity locks and identifier learning as reviewed source repair. */
 export async function resolvePreparedImportProducts(
   db: Database,
@@ -788,11 +806,7 @@ export async function resolvePreparedImportProducts(
     }[] = [];
     for (const choice of choices) {
       const resolution = choice.resolution;
-      if (
-        resolution.kind === "expense_only" &&
-        choice.line.lineKind === "principal" &&
-        choice.line.costType !== "services"
-      )
+      if (resolution.kind === "expense_only" && hasGoodsEvidence(choice.line))
         throw createAppError(
           "CONSTRAINT_VIOLATION",
           `Goods line "${choice.line.title}" requires a Product resolution.`,

@@ -53,15 +53,29 @@ export function completePaymentMatches(
       .filter((charge) => matchesPaymentCharge(payment, charge))
       .map((charge) => charge.id),
   );
-  const owners = new Map<string, number>();
-  const assigned = new Map<number, string>();
+  const assigned = uniquePaymentAssignment(eligible);
+  if (typeof assigned === "string") return null;
+
+  return payments.map((payment, paymentIndex) => ({
+    transactionId: assigned.get(paymentIndex)!,
+    paymentIndex,
+    amountMinor: payment.amountMinor,
+  }));
+}
+
+/** Find one complete assignment and reject any interchangeable assignment. */
+export function uniquePaymentAssignment<Choice extends string | number>(
+  eligible: readonly (readonly Choice[])[],
+) {
+  const owners = new Map<Choice, number>();
+  const assigned = new Map<number, Choice>();
 
   // Find an augmenting path. A charge already used by another payment can be
   // taken if that payment can move along the path to a free charge.
-  const augment = (root: number, excluded?: string) => {
+  const augment = (root: number, excluded?: Choice) => {
     const queue = [root];
     const visited = new Set(queue);
-    const previous = new Map<string, number>();
+    const previous = new Map<Choice, number>();
     for (const payment of queue) {
       for (const charge of eligible[payment]!) {
         if (previous.has(charge) || (payment === root && charge === excluded))
@@ -71,7 +85,7 @@ export function completePaymentMatches(
         if (owner === undefined || owner === root) {
           // With the root's edge excluded, only test for an alternative.
           if (excluded !== undefined) return true;
-          let next: string | undefined = charge;
+          let next: Choice | undefined = charge;
           while (next !== undefined) {
             const index = previous.get(next)!;
             const displaced = assigned.get(index);
@@ -90,17 +104,13 @@ export function completePaymentMatches(
     return false;
   };
 
-  for (const index of eligible.keys()) if (!augment(index)) return null;
+  for (const index of eligible.keys()) if (!augment(index)) return "incomplete";
   // Every different complete assignment omits some matched edge. Removing
   // that edge frees its charge and leaves only its payment to augment.
   for (const [index, charge] of assigned)
-    if (augment(index, charge)) return null;
+    if (augment(index, charge)) return "ambiguous";
 
-  return payments.map((payment, paymentIndex) => ({
-    transactionId: assigned.get(paymentIndex)!,
-    paymentIndex,
-    amountMinor: payment.amountMinor,
-  }));
+  return assigned;
 }
 
 /** What a corrected Order proof still needs from current evidence. */

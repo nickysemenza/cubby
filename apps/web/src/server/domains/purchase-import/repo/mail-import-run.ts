@@ -290,6 +290,7 @@ type MailImportAdmission = {
     outcomeId: string;
     settledAt: Date;
     evidence: string;
+    orderKey?: string;
     preexistingOrder?: true;
   };
   /** An agent-routed gap was recorded under an older importer revision. */
@@ -944,8 +945,12 @@ async function admissionRevision(
   if (input.waitRecheck)
     return sha256Hex(
       JSON.stringify(
-        input.waitRecheck.preexistingOrder
-          ? ["order-wait", input.waitRecheck.evidence]
+        input.waitRecheck.orderKey
+          ? [
+              "order-wait",
+              input.waitRecheck.orderKey,
+              input.waitRecheck.evidence,
+            ]
           : [
               "waiting-on",
               input.waitRecheck.outcomeId,
@@ -1099,7 +1104,7 @@ export async function admitMailImport(
       const senderRevision = await admissionRevision(input, sources);
       const oldOrder = input.waitRecheck?.preexistingOrder === true;
       if (
-        !(await currentPreexistingOrderWait(
+        !(await currentExactOrderWait(
           tx,
           sources,
           input.waitRecheck,
@@ -1520,10 +1525,13 @@ const waitRecheckRevisionSql = sql`encode(sha256(convert_to('["waiting-on",' || 
 const waitingOn = (field: string) =>
   sql.raw(`newest.result #>> '{mailOutcome,judgment,waitingOn,${field}}'`);
 
-const preexistingOrderWait = sql<boolean>`(${waitingOn("kind")} = ${"order"}
-  AND ${waitingOn("vendorId")} IS NOT NULL AND settled.at <= newest."completedAt")`;
-const preexistingOrderKey = sql`${waitingOn("vendorId")} || ':' || ${normalizedOrderIdSql(waitingOn("orderId"))}`;
-const preexistingOrderRevision = sql`encode(sha256(convert_to('["order-wait",' || to_json(${preexistingOrderKey})::text || ']', 'UTF8')), 'hex')`;
+const exactOrderWait = sql<boolean>`(${waitingOn("kind")} = ${"order"}
+  AND ${waitingOn("vendorId")} IS NOT NULL)`;
+const preexistingOrderWait = sql<boolean>`(${exactOrderWait} AND settled.at <= newest."completedAt")`;
+const exactOrderKey = sql`${waitingOn("vendorId")} || ':' || ${normalizedOrderIdSql(waitingOn("orderId"))}`;
+// An exact wait can move from newer to preexisting after its successor
+// repeats the wait. Both paths spend the same Purchase evidence revision.
+const exactOrderRevision = sql`encode(sha256(convert_to('["order-wait",' || to_json(${exactOrderKey})::text || ',' || to_json(settled.evidence)::text || ']', 'UTF8')), 'hex')`;
 
 /**
  * The newest evidence that settles what an unresolved outcome waits on, with
@@ -1592,13 +1600,13 @@ const waitedSourceSettledSql = sql`SELECT at, evidence FROM (
 ) source WHERE at IS NOT NULL ORDER BY at DESC, evidence LIMIT 1`;
 
 /** Admission rechecks this original's current wait after taking the write gate. */
-async function currentPreexistingOrderWait(
+async function currentExactOrderWait(
   tx: DrizzleTransaction,
   sources: readonly RetainedMail[],
   wait: MailImportAdmission["waitRecheck"],
   revision: string | undefined,
 ) {
-  if (!wait?.preexistingOrder) return true;
+  if (!wait?.orderKey) return !wait?.preexistingOrder;
   const [source, other] = sources;
   if (!source || other || !revision) return false;
   const [current] = await tx
@@ -1615,8 +1623,12 @@ async function currentPreexistingOrderWait(
         noLiveMailImportHolder,
         notDeleted(emailTable),
         sql`newest.result #>> '{mailOutcome,id}' = ${wait.outcomeId}`,
-        preexistingOrderWait,
-        sql`${preexistingOrderKey} = ${wait.evidence}`,
+        exactOrderWait,
+        wait.preexistingOrder
+          ? preexistingOrderWait
+          : sql`settled.at > newest."completedAt"`,
+        sql`${exactOrderKey} = ${wait.orderKey}`,
+        sql`settled.evidence = ${wait.evidence}`,
         unattemptedSenderMapping(sql`${revision}`),
       ),
     );
@@ -1919,10 +1931,9 @@ export async function importPendingEmails(
                 "outcomeId",
               ),
               settledAt: sql<string>`settled.at::text`.as("settledAt"),
-              evidence: sql<string>`CASE WHEN ${preexistingOrderWait}
-                THEN ${preexistingOrderKey} ELSE settled.evidence END`.as(
-                "evidence",
-              ),
+              evidence: sql<string>`settled.evidence`.as("evidence"),
+              orderKey: sql<string | null>`CASE WHEN ${exactOrderWait}
+                THEN ${exactOrderKey} END`.as("orderKey"),
               preexistingOrder: preexistingOrderWait.as("preexistingOrder"),
             })
             .from(emailTable)
@@ -1961,9 +1972,13 @@ export async function importPendingEmails(
                 // Admission's own eligibility: without it, a row admission refuses
                 // is re-admitted on every discovery pass.
                 sql`CASE WHEN ${preexistingOrderWait}
-                  THEN ${untouchedAutomaticUnresolved()} AND ${unattemptedSenderMapping(preexistingOrderRevision)}
-                  ELSE ${untouchedAutomaticUnresolved(false, sql`settled.at`)} AND ${unattemptedSenderMapping(waitRecheckRevisionSql)}
+                  THEN ${untouchedAutomaticUnresolved()}
+                  ELSE ${untouchedAutomaticUnresolved(false, sql`settled.at`)}
                   END`,
+                unattemptedSenderMapping(
+                  sql`CASE WHEN ${exactOrderWait} THEN ${exactOrderRevision}
+                    ELSE ${waitRecheckRevisionSql} END`,
+                ),
               ),
             )
             .orderBy(asc(emailTable.createdAt), asc(emailTable.id)),
@@ -1995,6 +2010,7 @@ export async function importPendingEmails(
                 outcomeId: row.outcomeId,
                 settledAt: new Date(row.settledAt.replace(" ", "T") + "Z"),
                 evidence: row.evidence,
+                ...(row.orderKey ? { orderKey: row.orderKey } : {}),
                 ...(row.preexistingOrder ? { preexistingOrder: true } : {}),
               },
             }),

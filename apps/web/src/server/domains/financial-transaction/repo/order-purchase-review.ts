@@ -384,8 +384,8 @@ async function readWokenOrderTargets(
   db: Database,
   email: { emailId: string; checksum: string },
   exactOrder?: { vendorId: VendorId; ledgerPartyId: LedgerPartyId },
-): Promise<ShortcodeFor<"purchase">[]> {
-  const rows = await getDb(db).execute<{ shortcode: string }>(sql`
+) {
+  const rows = await getDb(db).execute<{ shortcode: string | null }>(sql`
     WITH wait AS (
       SELECT o.result #> '{mailOutcome,judgment,waitingOn}' AS on_
       FROM "RunOperation" o
@@ -395,7 +395,7 @@ async function readWokenOrderTargets(
       ORDER BY o."completedAt" DESC, o.id DESC LIMIT 1
     )
     SELECT DISTINCT p.shortcode FROM wait
-    JOIN ${purchase} p ON ${notDeleted("p")} AND (${
+    ${exactOrder ? sql`LEFT JOIN` : sql`JOIN`} ${purchase} p ON ${notDeleted("p")} AND (${
       exactOrder
         ? sql`wait.on_->>'kind' = ${"order"}
           AND p."vendorId" = ${exactOrder.vendorId}
@@ -420,8 +420,17 @@ async function readWokenOrderTargets(
           AND (wait.on_->>'accountId' IS NULL OR t."accountId"::text = wait.on_->>'accountId')))
     `
     })
-    WHERE jsonb_typeof(wait.on_) = 'object'`);
-  return rows.rows.map((row) => parseShortcodeFor("purchase", row.shortcode));
+    WHERE ${
+      exactOrder
+        ? sql`wait.on_->>'kind' = ${"order"} AND wait.on_->>'vendorId' IS NOT NULL`
+        : sql`jsonb_typeof(wait.on_) = 'object'`
+    }`);
+  return {
+    hasWait: rows.rows.length > 0,
+    targets: rows.rows.flatMap(({ shortcode }) =>
+      shortcode ? [parseShortcodeFor("purchase", shortcode)] : [],
+    ),
+  };
 }
 
 /**
@@ -582,7 +591,7 @@ async function assertExistingOrdersReviewed(
             emailId: mail.emailId,
             checksum: mail.rawChecksum,
           })
-        ).filter(
+        ).targets.filter(
           (id) => !distinct.has(id) && !unreviewed.some((row) => row.id === id),
         )
       : [];
@@ -726,11 +735,16 @@ export async function reviewOrderTarget(
   );
   const target = chosen ?? ordered;
   if (orderId === null && input.mail) {
-    const waited = await readWokenOrderTargets(
+    const { hasWait, targets: waited } = await readWokenOrderTargets(
       db,
       { emailId: input.mail.emailId, checksum: input.mail.rawChecksum },
       { vendorId: input.vendorId, ledgerPartyId: input.ledgerPartyId },
     );
+    if (input.phase === "commit" && hasWait && !waited.length)
+      throw createAppError(
+        "ORDER_IDENTITY_CANDIDATE",
+        "This Email's order wait has no live Purchase for the reviewed Vendor and purchaser. Resolve the wait before importing an order without its printed ID.",
+      );
     if (waited.length && !waited.some((code) => code === target?.shortcode))
       throw createAppError(
         "ORDER_IDENTITY_CANDIDATE",

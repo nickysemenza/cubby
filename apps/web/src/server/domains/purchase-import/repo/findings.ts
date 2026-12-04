@@ -400,17 +400,17 @@ async function applyAggregateReplacement(
   const aggregate = preview.row;
   const audit = [];
   const { reviewedLineIdentities } = fix;
-  const products = lineProductResolver(
-    tx,
-    targetPurchase.vendorId,
-    fix.lines.map((line, lineIndex) => ({
-      line,
-      decision: reviewedLineIdentities[lineIndex]!,
-    })),
-    { actor },
-  );
-  for (const [lineIndex, line] of fix.lines.entries()) {
-    const identity = fix.reviewedLineIdentities[lineIndex]!;
+  const entries = fix.lines.map((line, lineIndex) => {
+    const identity = reviewedLineIdentities[lineIndex]!;
+    const decision = identity.productId
+      ? { ...identity, reviewedExisting: { retainedMatch: false } }
+      : identity;
+    return { line, decision };
+  });
+  const products = lineProductResolver(tx, targetPurchase.vendorId, entries, {
+    actor,
+  });
+  for (const [lineIndex, { line, decision: identity }] of entries.entries()) {
     const productId = await products.resolve(line, identity);
     const quantity = receiptProductQuantity(productId, line, identity);
     const { costMinor, ...fields } = replacementLineFields({

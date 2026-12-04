@@ -1014,9 +1014,8 @@ describe("caller-driven purchase import", () => {
                 printedGrandTotal: 10,
                 lines: [
                   {
-                    title: "Synthetic service",
+                    title: "Synthetic labor",
                     amount: 10,
-                    costType: "services" as const,
                     lineKind: "principal",
                   },
                 ],
@@ -3015,12 +3014,49 @@ describe("shared purchase-import prepare and commit", () => {
     await expect(
       choose("valve-expense-only", { kind: "expense_only" }),
     ).rejects.toThrow("requires a Product resolution");
+    const unproven = order("VALVE-UNPROVEN", [
+      {
+        ...line,
+        title: "Synthetic unclassified valve fixture",
+        sku: "VALVE-UNPROVEN",
+        costType: undefined,
+      },
+    ]);
+    const { commitInput: unprovenInput } = await prepareMemberImport(
+      ctx.db,
+      ctx.actor,
+      {
+        key: "valve-unproven",
+        orders: [unproven],
+      },
+    );
+    const commitUnproven = (
+      operationId: string,
+      resolution: (typeof unprovenInput.resolutions)[number]["resolution"],
+    ) =>
+      commitPurchaseImport(
+        ctx.db,
+        {
+          ...unprovenInput,
+          _runExecution: { ...unprovenInput._runExecution, operationId },
+          resolutions: [{ ...unprovenInput.resolutions[0]!, resolution }],
+        },
+        ctx.actor,
+      );
     await expect(
-      choose("valve-unproven", {
+      commitUnproven("goods-without-type", { kind: "expense_only" }),
+    ).rejects.toThrow("requires a Product resolution");
+    await expect(
+      commitUnproven("valve-unproven-choice", {
         kind: "existing",
         productId: parseShortcodeFor("product", foreign.shortcode),
       }),
-    ).rejects.toThrow("matching Product identity evidence");
+    ).resolves.toMatchObject({ items: [{ outcome: "created" }] });
+    const learned = await getDb(ctx.db)
+      .select()
+      .from(entityExternalId)
+      .where(eq(entityExternalId.entityId, foreign.id));
+    expect(learned).toEqual([]);
     await expect(choose("valve-reviewed", useSelected)).resolves.toMatchObject({
       items: [{ outcome: "created" }],
     });
@@ -3037,6 +3073,7 @@ describe("shared purchase-import prepare and commit", () => {
       { orderId: "VALVE-OLDER", productId: selected.id },
       { orderId: "VALVE-OLDER", productId: null },
       { orderId: "VALVE-OLDER", productId: null },
+      { orderId: "VALVE-UNPROVEN", productId: foreign.id },
     ]);
   });
 
