@@ -42,6 +42,7 @@ import { RouteErrorComponent } from "~/ui/feedback/route-error";
 import { RouteNotFound } from "~/ui/feedback/route-not-found";
 import { appearanceScript, useAppearanceSync } from "~/ui/hooks/use-appearance";
 import { useDebug } from "~/ui/hooks/use-debug";
+import { useHydrated } from "~/ui/hooks/use-hydrated";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 import { Toaster } from "~/ui/primitives/sonner";
 
@@ -207,34 +208,8 @@ function RootComponent() {
         (match) => match.routeId === "/_authenticated" || match.routeId === "/",
       ),
   });
-  const [commandMenuOpen, setCommandMenuOpen] = React.useState(false);
-  // Only mount (and thus fetch the chunk for) the command menu once it's first
-  // requested. `mounted` latches true so it stays mounted after the first open.
-  const [commandMenuMounted, setCommandMenuMounted] = React.useState(false);
-
-  const openCommandMenu = React.useCallback(() => {
-    markCommandMenuOpen();
-    preloadCommandMenu();
-    setCommandMenuMounted(true);
-    setCommandMenuOpen(true);
-  }, []);
-
-  // Shell-owned ⌘K hotkey (toggles), so the shortcut works before the lazily
-  // loaded menu has mounted. The menu no longer registers its own listener.
-  React.useEffect(() => {
-    if (nativeWorkspace) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "k" && (e.metaKey || e.ctrlKey)) {
-        e.preventDefault();
-        if (!commandMenuOpen) markCommandMenuOpen();
-        preloadCommandMenu();
-        setCommandMenuMounted(true);
-        setCommandMenuOpen((prev) => !prev);
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [commandMenuOpen, nativeWorkspace]);
+  const menu = React.useRef<CommandMenuHandle>(null);
+  const openCommandMenu = React.useCallback(() => menu.current?.open(), []);
 
   const routeContent = (
     <PerfProfiler id="route">
@@ -289,14 +264,7 @@ function RootComponent() {
           </div>
         )}
         {!nativeWorkspace && <BottomNav />}
-        {!nativeWorkspace && commandMenuMounted && (
-          <React.Suspense fallback={null}>
-            <GlobalCommandMenu
-              open={commandMenuOpen}
-              onOpenChange={setCommandMenuOpen}
-            />
-          </React.Suspense>
-        )}
+        {!nativeWorkspace && <CommandMenuHost ref={menu} />}
         <Toaster />
         <ErrorDetailsDialogHost />
         <PerfOverlayMount />
@@ -304,6 +272,50 @@ function RootComponent() {
       </Provider>
     </IconContext.Provider>
   );
+}
+
+type CommandMenuHandle = { open: () => void };
+
+function CommandMenuHost({ ref }: { ref: React.Ref<CommandMenuHandle> }) {
+  const [commandMenuOpen, setCommandMenuOpen] = React.useState(false);
+  // Only mount (and thus fetch the chunk for) the command menu once it's first
+  // requested. `mounted` latches true so it stays mounted after the first open.
+  const [commandMenuMounted, setCommandMenuMounted] = React.useState(false);
+
+  const openCommandMenu = React.useCallback(() => {
+    markCommandMenuOpen();
+    preloadCommandMenu();
+    setCommandMenuMounted(true);
+    setCommandMenuOpen(true);
+  }, []);
+
+  // Shell-owned ⌘K hotkey (toggles), so the shortcut works before the lazily
+  // loaded menu has mounted. The menu no longer registers its own listener.
+  React.useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "k" && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        if (!commandMenuOpen) markCommandMenuOpen();
+        preloadCommandMenu();
+        setCommandMenuMounted(true);
+        setCommandMenuOpen((prev) => !prev);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [commandMenuOpen]);
+
+  React.useImperativeHandle(ref, () => ({ open: openCommandMenu }), [
+    openCommandMenu,
+  ]);
+  return commandMenuMounted ? (
+    <React.Suspense fallback={null}>
+      <GlobalCommandMenu
+        open={commandMenuOpen}
+        onOpenChange={setCommandMenuOpen}
+      />
+    </React.Suspense>
+  ) : null;
 }
 
 /** A quiet progress rule only for navigations slow enough for users to notice. */
@@ -364,9 +376,23 @@ function RootDocument({ children }: { children: React.ReactNode }) {
         <HeadContent />
       </head>
       <body>
-        {children}
+        <HydrationBoundary>{children}</HydrationBoundary>
         <Scripts />
       </body>
     </html>
+  );
+}
+
+// The stable children keep their SSR markup when the boundary becomes interactive.
+function HydrationBoundary({ children }: { children: React.ReactNode }) {
+  const hydrated = useHydrated();
+  return (
+    <div
+      className="contents"
+      inert={!hydrated}
+      data-hydrating={hydrated ? undefined : ""}
+    >
+      {children}
+    </div>
   );
 }

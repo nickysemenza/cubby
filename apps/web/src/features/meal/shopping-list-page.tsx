@@ -14,7 +14,7 @@ import { DatePickerInput } from "~/ui/dates/date-picker-input";
 import { EmptyState } from "~/ui/feedback/empty-state";
 import { ListLoadingSkeleton } from "~/ui/feedback/loading-skeletons";
 import { QuerySection } from "~/ui/feedback/query-section";
-import { useHydrated, useHydrationGate } from "~/ui/hooks/use-hydrated";
+import { useHydrated } from "~/ui/hooks/use-hydrated";
 import { Row } from "~/ui/layout/row";
 import { Section } from "~/ui/layout/section";
 import { Stack } from "~/ui/layout/stack";
@@ -224,7 +224,6 @@ function ShoppingListContent({
   onToggleCheck: (key: string) => void;
 }) {
   const { data } = useSuspenseQuery(options);
-  const toggleGate = useHydrationGate(false);
   const { rows, unexpanded, buyCount, remaining } = useShoppingRows(
     data,
     checked,
@@ -261,13 +260,10 @@ function ShoppingListContent({
                 // Free-form meal names — opt out of the mono-uppercase stamp.
                 "h-auto min-h-11 cursor-pointer px-2 py-1 font-sans text-xs tracking-normal normal-case sm:min-h-0",
                 isOut && "border-dashed text-muted-foreground line-through",
-                toggleGate["data-hydrating"] !== undefined &&
-                  "disabled:opacity-100",
               )}
               render={
                 <button
                   type="button"
-                  {...toggleGate}
                   aria-label={`Toggle ${m.name || formatCalendarDay(m.date, "weekdayNumeric")}`}
                   onClick={() => onToggleExcluded(m.id)}
                 />

@@ -6,7 +6,6 @@ import { useCallback, useMemo, useState } from "react";
 import { entityDetailFor } from "~/entity/entity-detail";
 
 import { VerbMenuItem } from "../../entity/actions/action-verb-ui";
-import { defineEntityAction } from "../../entity/actions/entity-action-definition";
 import type {
   EntityActionHandles,
   EntityActionRow,
@@ -43,7 +42,7 @@ const asBulkAddProduct = (row: EntityActionRow): BulkAddProduct => {
   };
 };
 
-function useAddToInventoryAction(): EntityActionHandles {
+export function useAddToInventoryAction(): EntityActionHandles {
   const [staged, setStaged] = useState<BulkAddProduct[]>([]);
 
   const stage = useCallback((rows: readonly EntityActionRow[]) => {
@@ -127,16 +126,3 @@ function StagedAddToInventoryDialog({
     />
   );
 }
-
-export const addToInventoryActionDefinition = defineEntityAction({
-  verb: "addToInventory",
-  entities: ["product"],
-  // A selection shares its location while retaining per-row quantities.
-  arity: "both",
-  // Cancelling the staged location and quantities leaves selection intact.
-  preserveSelection: true,
-  group: "primary",
-  priority: 100,
-  surfaces: ["row", "selection", "inspector", "detail", "palette-quick"],
-  use: useAddToInventoryAction,
-});

@@ -3,6 +3,7 @@ import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { entitySummary } from "@cubby/schemas/entity-summary";
 import { testShortcode } from "@cubby/schemas/testing";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -91,7 +92,8 @@ async function renderListPage(
     route: { path: entities[entity].routes.list, component: Page },
   });
   await harness.loadRouter();
-  return render(<div />, { wrapper: harness.routerWrapper });
+  const wrapper = harness.routerWrapper;
+  return act(async () => render(<div />, { wrapper }));
 }
 
 /** A layout, group or sort control, behind the toolbar's Display popover. */

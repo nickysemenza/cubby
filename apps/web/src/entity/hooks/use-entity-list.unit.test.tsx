@@ -6,9 +6,10 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
+import { preloadEntityActions } from "~/entity/actions/entity-actions";
 import { installFeatures } from "~/features/registry";
 import type { BulkActionsConfig } from "~/ui/data-table/bulk-actions.types";
 import { createCubbyColumnCollection } from "~/ui/data-table/table-features";
@@ -16,6 +17,9 @@ import { createCubbyColumnCollection } from "~/ui/data-table/table-features";
 import { useEntityList } from "./use-entity-list";
 
 installFeatures();
+beforeAll(async () => {
+  await preloadEntityActions("product");
+});
 
 interface TestRow {
   id: string;

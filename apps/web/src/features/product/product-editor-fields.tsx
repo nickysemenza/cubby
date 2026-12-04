@@ -4,8 +4,7 @@ import {
   externalIdKind,
 } from "@cubby/schemas/external-id";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { imageOut, partitionEntityFiles } from "@cubby/schemas/image";
-import { publicImageUrl } from "@cubby/schemas/image-summary";
+import { partitionEntityFiles } from "@cubby/schemas/image";
 import type { UnitMappingInput } from "@cubby/schemas/unitmapping";
 import type { UsdaFoodListRow } from "@cubby/schemas/usda";
 import { redundantTokens } from "@cubby/shared/redundant-tokens";
@@ -51,13 +50,13 @@ import { FieldError } from "~/ui/primitives/field";
 import { Spinner } from "~/ui/primitives/spinner";
 import { Description } from "~/ui/text/description";
 
-import type {
-  EntityEditorMediaInput,
-  EntityEditorMediaOutput,
-} from "../../entity/editing/editor-presentations";
 import type { SpecializedIntentRendererProps } from "../../entity/editing/entity-primitive-fields";
 import { mergeOwnedIds } from "../../entity/editing/shared-id-field";
 import type { EntityEditRecord } from "../../entity/editing/types";
+import {
+  attachedImageWithContentType,
+  asPendingImage,
+} from "./product-editor-media";
 import { useProductBrandIngress } from "./use-product-brand-ingress";
 
 /** The label of the Brand currently selected in the form's `brandId`, so
@@ -582,7 +581,7 @@ function productIdentityFormPort(
  * otherwise the model would be asked to read a photo the operator is mid-
  * detaching (the regression `IdentifyProductButton`'s own doc comment names).
  */
-function ProductIdentifyAction({
+export function ProductIdentifyAction({
   form,
   existingImages,
   pendingImages,
@@ -607,19 +606,6 @@ function ProductIdentifyAction({
   );
 }
 
-const attachedImageWithContentType = imageOut.extend({
-  purpose: z.enum(["item", "label"]).nullable(),
-});
-const asPendingImage = (
-  image: z.output<typeof attachedImageWithContentType>,
-): PendingImage => ({
-  id: image.id,
-  url: publicImageUrl(image) ?? "",
-  filename: image.filename,
-  key: image.key,
-  ...(image.purpose ? { purpose: image.purpose } : {}),
-});
-
 /**
  * The product `media` hook's `documents` slot: manuals share the Product
  * `images` relation with item/label photos, distinguished only by content
@@ -630,7 +616,7 @@ const asPendingImage = (
  * the image side) — each writer tracks and replaces only the slice of the
  * shared array it previously contributed.
  */
-function ProductManualsField({
+export function ProductManualsField({
   form,
   record,
 }: {
@@ -672,34 +658,4 @@ function ProductManualsField({
       }
     />
   );
-}
-
-/**
- * Product's `EntityEditorPresentation.media` hook: `IdentifyProductButton`
- * as `actions`, `record.labelImages`' displayable images merged into the
- * gallery as `extraExistingImages`, and the manuals dropzone as `documents`.
- */
-export function productMedia({
-  form,
-  record,
-  pendingImages,
-  existingImages,
-}: EntityEditorMediaInput): EntityEditorMediaOutput {
-  const labelImages = z
-    .array(attachedImageWithContentType)
-    .catch([])
-    .parse(record?.labelImages);
-  const extraExistingImages =
-    partitionEntityFiles(labelImages).images.map(asPendingImage);
-  return {
-    actions: (
-      <ProductIdentifyAction
-        form={form}
-        existingImages={existingImages}
-        pendingImages={pendingImages}
-      />
-    ),
-    extraExistingImages,
-    documents: <ProductManualsField form={form} record={record} />,
-  };
 }

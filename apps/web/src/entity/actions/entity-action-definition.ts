@@ -52,6 +52,8 @@ export interface EntityActionDefinition {
    * the entity requests them, so an embedded table's row menu still has them.
    */
   readFields?: readonly string[];
+  /** Start loading the implementation alongside other actions for this entity. */
+  preload?: () => Promise<unknown>;
   use: (entity: never) => EntityActionHandles;
 }
 

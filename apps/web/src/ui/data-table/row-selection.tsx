@@ -2,11 +2,9 @@ import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
 import type { RowData, RowSelectionState } from "@tanstack/react-table";
 import { cn } from "cn";
 
-import { useHydrationGate } from "~/ui/hooks/use-hydrated";
 import {
   Checkbox,
   checkboxClassName,
-  checkboxHydratingClassName,
   checkboxIndicatorClassName,
 } from "~/ui/primitives/checkbox";
 
@@ -65,7 +63,6 @@ function SelectColumnHeader<T extends RowData>({
 function SelectColumnCell<T extends RowData>({
   row,
 }: Pick<CubbyCellContext<T>, "row">) {
-  const gate = useHydrationGate(false);
   // A row the table won't select gets no checkbox at all, rather than one
   // that silently ignores the click. `enableRowSelection` can be a
   // predicate (a tree whose children belong to a different entity than the
@@ -82,12 +79,7 @@ function SelectColumnCell<T extends RowData>({
       data-slot="checkbox"
       data-checked={selected ? "" : undefined}
       data-unchecked={selected ? undefined : ""}
-      className={cn(
-        checkboxClassName,
-        gate["data-hydrating"] !== undefined && checkboxHydratingClassName,
-        TABLE_CHECKBOX_CLASS,
-      )}
-      {...gate}
+      className={cn(checkboxClassName, TABLE_CHECKBOX_CLASS)}
       onClick={(e) => {
         e.stopPropagation();
         row.getToggleSelectedHandler({ selectChildren: false })({

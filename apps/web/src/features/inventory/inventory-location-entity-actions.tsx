@@ -4,10 +4,7 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { useNavigate } from "@tanstack/react-router";
 import { useCallback } from "react";
 
-import { INVENTORY_DIALOG_READ_FIELDS } from "~/entity/actions/action-read-fields";
-
 import { VerbMenuItem } from "../../entity/actions/action-verb-ui";
-import { defineEntityAction } from "../../entity/actions/entity-action-definition";
 import type {
   EntityActionHandles,
   EntityActionRow,
@@ -69,7 +66,7 @@ const asLocationItem = (row: EntityActionRow) => {
   return parsed.success ? parsed.data : null;
 };
 
-function useMoveInventoryEntityAction(): EntityActionHandles {
+export function useMoveInventoryEntityAction(): EntityActionHandles {
   const staged = useStagedDialogAction(asInventoryItem);
 
   return {
@@ -114,7 +111,7 @@ function useMoveInventoryEntityAction(): EntityActionHandles {
 
 const QR_UNAVAILABLE = "Rooms and areas do not support QR labels.";
 
-function usePrintLocationLabelsAction(): EntityActionHandles {
+export function usePrintLocationLabelsAction(): EntityActionHandles {
   const navigate = useNavigate();
   const availability: EntityActionHandles["availability"] = useCallback(
     ({ rows }) => {
@@ -174,7 +171,7 @@ function usePrintLocationLabelsAction(): EntityActionHandles {
   };
 }
 
-function useMoveLocationUnderAction(): EntityActionHandles {
+export function useMoveLocationUnderAction(): EntityActionHandles {
   const staged = useStagedDialogAction(asLocationItem);
   return {
     run: staged.stage,
@@ -209,41 +206,3 @@ function useMoveLocationUnderAction(): EntityActionHandles {
       ) : null,
   };
 }
-
-export const inventoryLocationEntityActionDefinitions = [
-  defineEntityAction({
-    id: "move-inventory",
-    readFields: INVENTORY_DIALOG_READ_FIELDS,
-    verb: "moveTo",
-    entities: ["inventory"],
-    arity: "both",
-    surfaces: ["row", "selection", "inspector", "detail"],
-    group: "organize",
-    priority: 100,
-    use: useMoveInventoryEntityAction,
-  }),
-  defineEntityAction({
-    id: "print-location-labels",
-    readFields: ["type"],
-    verb: "printLabel",
-    entities: ["location"],
-    arity: "both",
-    surfaces: ["row", "selection", "inspector", "detail"],
-    group: "organize",
-    priority: 100,
-    placement: { inspector: "overflow", detail: "overflow" },
-    preserveSelection: true,
-    use: usePrintLocationLabelsAction,
-  }),
-  defineEntityAction({
-    id: "move-location-under",
-    readFields: ["parent"],
-    verb: "moveUnder",
-    entities: ["location"],
-    arity: "both",
-    surfaces: ["row", "selection"],
-    group: "organize",
-    priority: 200,
-    use: useMoveLocationUnderAction,
-  }),
-] as const;

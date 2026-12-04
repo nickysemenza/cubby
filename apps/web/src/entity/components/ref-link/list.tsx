@@ -40,7 +40,6 @@ type ListRefLinkProps = {
 
 export function ListRefLink(props: ListRefLinkProps) {
   const { items, compact, maxItems, resolveImages = true } = props;
-  const inheritedImages = useEntityDisplayImageMap();
 
   const refs = useMemo(
     () =>
@@ -53,6 +52,7 @@ export function ListRefLink(props: ListRefLinkProps) {
           ),
     [items, props.entity],
   );
+  const inheritedImages = useEntityDisplayImageMap(refs);
   const images = useEntityDisplayImages(
     resolveImages ? refs : [],
     inheritedImages,

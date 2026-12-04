@@ -11,10 +11,8 @@ import { Disclosure } from "~/ui/layout/disclosure";
 import { Stack } from "~/ui/layout/stack";
 import { Description } from "~/ui/text/description";
 
-import type { EntityDetailFieldRenderers } from "../../entity/display/detail-field-renderers/index";
-
 /** Allocated projects retain their per-share amounts; proposals use the shared queue. */
-function ExpenseProjectField({ expense }: { expense: ExpenseOut }) {
+export function ExpenseProjectField({ expense }: { expense: ExpenseOut }) {
   const queryClient = useQueryClient();
   const metadata = useEntityMetadata("expense");
   const projectField = metadata.fields.fields.find(
@@ -63,7 +61,7 @@ function ExpenseProjectField({ expense }: { expense: ExpenseOut }) {
   );
 }
 
-function ExpenseCategoryField({ expense }: { expense: ExpenseOut }) {
+export function ExpenseCategoryField({ expense }: { expense: ExpenseOut }) {
   const queryClient = useQueryClient();
   const metadata = useEntityMetadata("expense");
   const categoryField = metadata.fields.fields.find(
@@ -91,14 +89,5 @@ function ExpenseCategoryField({ expense }: { expense: ExpenseOut }) {
     </Stack>
   );
 }
-
-export const expenseDetailFields = {
-  "expense-spending-category": (expense) => ({
-    value: <ExpenseCategoryField expense={expense} />,
-  }),
-  "expense-project": (expense) => ({
-    value: <ExpenseProjectField expense={expense} />,
-  }),
-} satisfies EntityDetailFieldRenderers<"expense">;
 
 type ExpenseOut = DetailRecordOf<"expense">;
