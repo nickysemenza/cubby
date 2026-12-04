@@ -3,7 +3,8 @@ import { MAIL_READ_RESPONSE_MAX_BYTES } from "@cubby/schemas/mailbox-research";
 import { photoInventoryToolInputs } from "@cubby/schemas/purchase-agent-services";
 import type { RunProgressStamp } from "@cubby/schemas/run-fields";
 import { sha256Hex } from "@cubby/shared/sha256";
-import type { Context, JsonValue } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
+import type { JsonValue } from "@earendil-works/chord/json";
 import {
   defineTool,
   type HookApi,
@@ -69,6 +70,7 @@ export async function continueMailImportOnYield({
     .safeParse(work);
   if (!pending.success) return undefined;
   return {
+    kind: "continue" as const,
     continue: `The Mail import batch still has unfinished work. Do not end the batch because one Email is blocked. Correct input validation using the tool's describe action. If this Email cannot be settled and escalation is unavailable, resolve this Email unresolved with the concrete reason, then claim the next Email. Stop only when no runnable Email remains or a blocker affects the entire Run. Call claim_next_import_work for its evidence. Current Email: ${JSON.stringify(pending.data.email)}`,
   };
 }

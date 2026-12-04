@@ -1,5 +1,6 @@
 /**
- * The decision-tier runner: closed-set questions placed with Jev (text) or Clef (images)
+ * The decision-tier runner: closed-set questions placed with Jev (text),
+ * Clef (images), or OpenAI Decisions (Luna candidate) via pi-ai `classify()`
  * through shared egress. The chat-tier counterpart is `run-feature.ts`.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -17,7 +18,18 @@ import {
   VISION_DECISION_MODEL,
   type SupportedDecisionModel,
 } from "@cubby/shared/ai/models";
+import {
+  cubbyPiClassifierProviders,
+  piTokenUsage,
+} from "@cubby/shared/ai/pi-providers";
 import { retryAfterMs } from "@cubby/shared/retry";
+import {
+  createModels,
+  type ClassifierChoiceAnswer,
+  type ClassifierContext,
+  type ClassifierResult,
+  type ImageContent,
+} from "@earendil-works/pi-ai";
 import { Effect } from "effect";
 import { z } from "zod";
 
@@ -94,25 +106,13 @@ function retryDelay(
   return elapsedMs + delayMs < DECISION_DEADLINE_MS ? delayMs : null;
 }
 
-const decisionChoiceResponseSchema = z.object({
-  answers: z.object({
-    selection: z.object({
-      type: z.literal("choice"),
-      choice: z.string(),
-      confidence: z.number().finite().min(0).max(1),
-      probabilities: z.record(z.string(), z.number().finite().min(0).max(1)),
-    }),
-  }),
-  usage: z
-    .object({
-      input_tokens: z.number().int().nonnegative().optional(),
-      output_tokens: z.number().int().nonnegative().optional(),
-    })
-    .optional(),
-});
-export type DecisionChoiceResponse = z.infer<
-  typeof decisionChoiceResponseSchema
->;
+export interface DecisionChoiceResponse {
+  answers: { selection: ClassifierChoiceAnswer };
+  usage?: {
+    input_tokens?: number;
+    output_tokens?: number;
+  };
+}
 
 export interface DecisionChoiceResult {
   selectedIndex: number | null;
@@ -136,49 +136,150 @@ export type DecisionPort = (
   input: DecisionChoiceInput,
 ) => Promise<DecisionChoiceResponse>;
 
-/** The answer in a successful response body, whichever wire shape carries it. */
-function parseDecisionResponse(
-  body: string,
-  questionKeys: readonly string[],
-): DecisionQuestionsResponse {
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+const isUnitInterval = (value: number) =>
+  Number.isFinite(value) && value >= 0 && value <= 1;
+
+const workersAiRunPayloadSchema = z.object({
+  model: z.string(),
+  input: z.record(z.string(), z.unknown()),
+});
+
+function decisionImagesToImageContent(
+  images: DecisionQuestionsInput["images"],
+): ImageContent[] | undefined {
+  if (!images?.length) return undefined;
+  return images.map((image) => {
+    if (typeof image === "string") {
+      const match = /^data:(image\/(?:png|jpeg|webp));base64,(.*)$/i.exec(
+        image,
+      );
+      if (!match)
+        throw new Error(
+          "Clef images require embedded PNG, JPEG, or WebP data URLs.",
+        );
+      return {
+        type: "image",
+        mimeType: match[1]!.toLowerCase(),
+        data: match[2]!,
+      };
+    }
+    return {
+      type: "image",
+      mimeType: image.content_type,
+      data: image.base64,
+    };
+  });
+}
+
+/**
+ * Rewrite pi-ai's `POST .../run` (`{ model, input }`) to Cubby's native
+ * `POST .../run/${model}` payload so AI Gateway cache keys and Jev BYOK
+ * headers (`cf-aig-no-wholesale`) stay byte-identical.
+ */
+function rewriteWorkersAiRequest(
+  expectedModel: string,
+  selector: string | undefined,
+  body: BodyInit | null | undefined,
+  rawImages: DecisionQuestionsInput["images"],
+  imagesFirst: boolean,
+): string {
+  const parsed = workersAiRunPayloadSchema.parse(JSON.parse(String(body)));
+  if (parsed.model !== expectedModel) {
+    throw new Error(
+      `Unexpected Workers AI classifier model: expected ${expectedModel}, got ${parsed.model}`,
+    );
+  }
+  const { state: wrappedState, images: wireImages, ...rest } = parsed.input;
+  const state =
+    isRecord(wrappedState) && typeof wrappedState.state === "string"
+      ? wrappedState.state
+      : wrappedState;
+  const images =
+    wireImages !== undefined ? (rawImages ?? wireImages) : undefined;
+  const rewritten = imagesFirst
+    ? {
+        ...(images !== undefined ? { images } : {}),
+        state,
+        ...rest,
+        ...(selector ? { model: selector } : {}),
+      }
+    : {
+        state,
+        ...(images !== undefined ? { images } : {}),
+        ...rest,
+        ...(selector ? { model: selector } : {}),
+      };
+  return JSON.stringify(rewritten);
+}
+
+/**
+ * pi-ai's `cloudflare-workers-ai-system-one` expects Cloudflare's REST
+ * `{ result: ... }` envelope. Direct `AI.run(..., { returnRawResponse: true })`
+ * responses omit that outer wrapper (`{ answers, usage }` or
+ * `{ state: "Completed", result }`), so normalize them for pi-ai.
+ */
+function normalizeWorkersAiResponseBody(rawBody: string): string {
   let decoded: unknown;
   try {
-    decoded = JSON.parse(body);
+    decoded = JSON.parse(rawBody);
   } catch {
-    // SILENT: a non-JSON body fails every shape below and is quoted there.
-    decoded = undefined;
+    // SILENT: let pi-ai reject non-JSON bodies with its parse error.
+    return rawBody;
   }
-  const schema = z.object({
-    answers: z.record(
-      z.string(),
-      decisionChoiceResponseSchema.shape.answers.shape.selection,
-    ),
-    usage: decisionChoiceResponseSchema.shape.usage,
-  });
-  const run = z
-    .object({
-      result: z.object({ state: z.literal("Completed"), result: schema }),
-    })
-    .safeParse(decoded);
-  const enveloped = z.object({ result: schema }).safeParse(decoded);
-  const direct = schema.safeParse(decoded);
-  const result = run.success
-    ? run.data.result.result
-    : enveloped.success
-      ? enveloped.data.result
-      : direct.success
-        ? direct.data
-        : undefined;
-  if (
-    result &&
-    Object.keys(result.answers).length === questionKeys.length &&
-    questionKeys.every((key) => result.answers[key])
-  )
-    return result;
-  // The raw body carries an unfinished run's state and the API's `errors`.
-  throw new Error(
-    `Decision model returned an invalid choice response. Unexpected question set or answer. Body: ${body}`,
-  );
+  if (!isRecord(decoded)) return rawBody;
+  if ("success" in decoded) return rawBody;
+  if ("result" in decoded && !("state" in decoded)) return rawBody;
+  return JSON.stringify({ result: decoded });
+}
+
+/** Validate pi-ai's parsed classifier answers against Cubby's choice bounds. */
+function readClassifierResult(
+  result: ClassifierResult,
+  questionKeys: readonly string[],
+  rawBody: string | undefined,
+): DecisionQuestionsResponse {
+  const bodySuffix = rawBody ? ` Body: ${rawBody}` : "";
+  if (result.stopReason !== "stop") {
+    const detail = result.errorMessage ?? `stopReason=${result.stopReason}`;
+    throw new Error(
+      `Decision model returned an invalid choice response. Unexpected question set or answer. ${detail}${bodySuffix}`,
+    );
+  }
+  const answers: DecisionQuestionsResponse["answers"] = {};
+  for (const key of questionKeys) {
+    const answer = result.answers[key];
+    if (
+      answer?.type !== "choice" ||
+      !isUnitInterval(answer.confidence) ||
+      Object.values(answer.probabilities).some((p) => !isUnitInterval(p))
+    ) {
+      throw new Error(
+        `Decision model returned an invalid choice response. Unexpected question set or answer.${bodySuffix}`,
+      );
+    }
+    answers[key] = answer;
+  }
+  if (Object.keys(result.answers).length !== questionKeys.length) {
+    throw new Error(
+      `Decision model returned an invalid choice response. Unexpected question set or answer.${bodySuffix}`,
+    );
+  }
+  return {
+    answers,
+    usage: result.usage
+      ? {
+          input_tokens:
+            result.usage.input +
+            result.usage.cacheRead +
+            result.usage.cacheWrite,
+          output_tokens: result.usage.output,
+        }
+      : undefined,
+  };
 }
 
 function requestDecision(
@@ -188,13 +289,19 @@ function requestDecision(
   applicationCacheStatus: ApplicationCacheStatus,
 ): Promise<DecisionQuestionsResponse> {
   const startedAt = performance.now();
-  const selector = getDecisionModelConfig(feature.model).selector;
   const questionKeys = Object.keys(input.questions);
-  const body = JSON.stringify(selector ? { ...input, model: selector } : input);
+  const images = decisionImagesToImageContent(input.images);
+  const context: ClassifierContext = {
+    state: { state: input.state },
+    ...(images ? { images } : {}),
+    questions: input.questions,
+  };
+  const rawImages = input.images;
+  const imagesFirst = Object.keys(input)[0] === "images";
   // Suspended async frames retain their parameters even after the last use.
-  // Keep combined evidence out of that frame; only the retry body must survive.
+  // Keep combined evidence out of that frame; only the classifier request must survive.
   return sendDecisionRequest(
-    { body, questionKeys, startedAt },
+    { context, rawImages, imagesFirst, questionKeys, startedAt },
     ctx,
     feature,
     applicationCacheStatus,
@@ -202,12 +309,19 @@ function requestDecision(
 }
 
 async function sendDecisionRequest(
-  request: { body: string; questionKeys: readonly string[]; startedAt: number },
+  request: {
+    context: ClassifierContext;
+    rawImages?: DecisionQuestionsInput["images"];
+    imagesFirst: boolean;
+    questionKeys: readonly string[];
+    startedAt: number;
+  },
   ctx: AiRunContext,
   feature: AiDecisionFeature,
   applicationCacheStatus: ApplicationCacheStatus,
 ): Promise<DecisionQuestionsResponse> {
-  const { body: requestBody, questionKeys, startedAt } = request;
+  const { context, rawImages, imagesFirst, questionKeys, startedAt } = request;
+  const config = getDecisionModelConfig(feature.model);
   const metadata: GatewayMetadata = {
     feature: feature.feature,
     operation: ctx.operation,
@@ -216,7 +330,11 @@ async function sendDecisionRequest(
   let transport: AiUsageTransport = "unknown";
   // The last attempt's response; a throttled retry replaces the earlier one.
   let gateway: GatewayResponseInfo | undefined;
-  const fetch = gatewayFetch("workers-ai", {
+  const routedFetch = gatewayFetch(config.gatewayProvider, {
+    // OpenAI Decisions accepts API keys only, never ChatGPT plan tokens.
+    ...(config.gatewayProvider === "openai"
+      ? { funding: "paid" as const }
+      : {}),
     beforePaidRequest: ctx.beforePaidRequest,
     collectPayload: feature.collectPayload,
     ...(feature.cache
@@ -230,15 +348,95 @@ async function sendDecisionRequest(
     },
   });
 
+  // Captured inside the fetch shim before pi-ai collapses HTTP or admission
+  // failures into `stopReason: "error"`.
+  const attemptState: {
+    failedFetch?: { error: UnparsedError };
+    httpFailure?: { response: Response; body: string };
+    lastResponseBody?: string;
+  } = {};
+  const resetAttemptState = () => {
+    attemptState.failedFetch = undefined;
+    attemptState.httpFailure = undefined;
+    attemptState.lastResponseBody = undefined;
+  };
+
+  const models = createModels();
+  for (const provider of cubbyPiClassifierProviders((route) => {
+    return async (input, init) => {
+      attemptState.failedFetch = undefined;
+      attemptState.httpFailure = undefined;
+      attemptState.lastResponseBody = undefined;
+      let targetInput: RequestInfo | URL = input;
+      let targetInit: RequestInit | undefined = init;
+      if (route === "workers-ai") {
+        targetInput = `${gatewayBaseURL("workers-ai")}/run/${feature.model}`;
+        targetInit = {
+          ...init,
+          body: rewriteWorkersAiRequest(
+            feature.model,
+            config.selector,
+            init?.body,
+            rawImages,
+            imagesFirst,
+          ),
+        };
+      }
+      let response: Response;
+      try {
+        response = await routedFetch(targetInput, targetInit);
+      } catch (error: UnparsedError) {
+        attemptState.failedFetch = { error };
+        throw error;
+      }
+      const rawBody = await response.text().catch(() => "");
+      if (!response.ok) {
+        attemptState.httpFailure = { response, body: rawBody };
+        return new Response(rawBody, {
+          status: response.status,
+          statusText: response.statusText,
+          headers: response.headers,
+        });
+      }
+      attemptState.lastResponseBody = rawBody;
+      const bodyForPi =
+        route === "workers-ai"
+          ? normalizeWorkersAiResponseBody(rawBody)
+          : rawBody;
+      return new Response(bodyForPi, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: response.headers,
+      });
+    };
+  })) {
+    models.setProvider(provider);
+  }
+  const piModelId = config.piModelId ?? feature.model;
+  const resolved = models.getModelOfType(
+    "classifier",
+    config.gatewayProvider,
+    piModelId,
+  );
+  if (!resolved) {
+    throw new Error(
+      `pi-ai does not declare classifier ${config.gatewayProvider}/${piModelId}`,
+    );
+  }
+
   let attempt = 0;
+  let lastResult: ClassifierResult | undefined;
   /** One usage row per request, unless admission made it wait before any send. */
   const recordUsage = (parsed?: DecisionQuestionsResponse, waited = false) =>
     call(async () => {
-      if (!waited || gateway)
+      if (!waited || gateway) {
+        const usage = lastResult ? piTokenUsage(lastResult) : undefined;
         await recordFeatureUsage(feature, ctx, {
           transport,
-          inputTokens: parsed?.usage?.input_tokens ?? null,
-          outputTokens: parsed?.usage?.output_tokens ?? null,
+          ...(usage ?? {
+            inputTokens: parsed?.usage?.input_tokens ?? null,
+            outputTokens: parsed?.usage?.output_tokens ?? null,
+          }),
           durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
           applicationCacheStatus,
           attempt,
@@ -246,43 +444,48 @@ async function sendDecisionRequest(
           gatewayLogId: gateway?.gatewayLogId,
           gatewayCacheStatus: gateway?.gatewayCacheStatus,
         });
+      }
     }).pipe(Effect.andThen(Effect.annotateCurrentSpan({ attempt, transport })));
   const refused = (error: UnparsedError) => Effect.fail(new Thrown(error));
   return runEffect(
     Effect.gen(function* () {
       for (;;) {
         attempt += 1;
-        const { response, body } = yield* Effect.tryPromise({
-          try: async (signal) => {
-            const response = await fetch(
-              `${gatewayBaseURL("workers-ai")}/run/${feature.model}`,
-              {
-                method: "POST",
-                headers: { "content-type": "application/json" },
-                body: requestBody,
-                signal,
-              },
-            );
-            return { response, body: await response.text().catch(() => "") };
-          },
+        resetAttemptState();
+        lastResult = undefined;
+        const result = yield* Effect.tryPromise({
+          try: (signal) =>
+            models.classify(resolved, context, { maxRetries: 0, signal }),
           catch: (error) => new Thrown(error),
         });
-        if (response.ok)
-          return yield* call(() => parseDecisionResponse(body, questionKeys));
-        const stopped = gatewayProviderStop(response.status, body);
-        if (stopped) return yield* refused(stopped);
-        const elapsedMs = performance.now() - startedAt;
-        const delayMs = retryDelay(response, attempt, elapsedMs);
-        if (delayMs === null)
-          return yield* refused(
-            Object.assign(
-              new Error(
-                `Decision request failed (${response.status}): ${body}`,
+        lastResult = result;
+        if (attemptState.failedFetch)
+          return yield* refused(attemptState.failedFetch.error);
+        if (attemptState.httpFailure) {
+          const { response, body } = attemptState.httpFailure;
+          const stopped = gatewayProviderStop(response.status, body);
+          if (stopped) return yield* refused(stopped);
+          const elapsedMs = performance.now() - startedAt;
+          const delayMs = retryDelay(response, attempt, elapsedMs);
+          if (delayMs === null)
+            return yield* refused(
+              Object.assign(
+                new Error(
+                  `Decision request failed (${response.status}): ${body}`,
+                ),
+                { status: response.status },
               ),
-              { status: response.status },
-            ),
-          );
-        yield* Effect.sleep(delayMs);
+            );
+          yield* Effect.sleep(delayMs);
+          continue;
+        }
+        return yield* call(() =>
+          readClassifierResult(
+            result,
+            questionKeys,
+            attemptState.lastResponseBody,
+          ),
+        );
       }
     }).pipe(
       Effect.timeoutOrElse({
@@ -299,7 +502,7 @@ async function sendDecisionRequest(
           route:
             providerFor(feature.model) === "typesafe"
               ? "typesafe-byok"
-              : "workers-ai",
+              : config.gatewayProvider,
           feature: feature.feature,
           operation: ctx.operation,
           gatewayLogId: gateway?.gatewayLogId,
@@ -546,9 +749,14 @@ export function decisionModelFor(
     DecisionChoicePrompt,
   input = buildChoiceInput(args),
 ): SupportedDecisionModel {
-  // Media requires vision even with a text override. An injected port keeps
-  // the declared feature model unless its caller explicitly overrides it.
-  if (input.images?.length) return VISION_DECISION_MODEL;
+  // Media requires vision even with a text-only override; an explicit vision
+  // override (Clef or Luna Decisions) stays pinned for grading/replay.
+  if (input.images?.length) {
+    return args.decisionModel &&
+      getDecisionModelConfig(args.decisionModel).vision
+      ? args.decisionModel
+      : VISION_DECISION_MODEL;
+  }
   return (
     args.decisionModel ?? (args.port ? args.feature.model : DECISION_MODEL)
   );
@@ -661,7 +869,10 @@ async function runDecisionChoiceInternal(
     );
     return validate(result.value);
   }
-  if (input.images?.length) {
+  if (
+    input.images?.length &&
+    getDecisionModelConfig(feature.model).gatewayProvider === "workers-ai"
+  ) {
     const selector = getDecisionModelConfig(feature.model).selector;
     const body = JSON.stringify({
       model: feature.model,

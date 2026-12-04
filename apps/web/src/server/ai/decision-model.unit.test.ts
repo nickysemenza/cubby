@@ -75,6 +75,17 @@ async function resetDecisionTransport() {
               "cf-aig-collect-log-payload",
               String(body.controls.collectPayload ?? true),
             );
+            if (body.provider === "openai") {
+              return globalThis.fetch(
+                `https://synthetic.invalid/openai/${body.endpoint}`,
+                {
+                  method: "POST",
+                  headers,
+                  signal: request.signal,
+                  body: JSON.stringify(body.query),
+                },
+              );
+            }
             return globalThis.fetch("https://synthetic.invalid/ai/run", {
               method: "POST",
               headers,
@@ -535,6 +546,113 @@ describe("runDecisionChoice", () => {
       expect(sentBody).not.toHaveProperty("options.gateway");
     },
   );
+
+  it("routes pinned OpenAI Decisions Luna over /openai/decisions for text and images and surfaces refusals", async () => {
+    vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
+    await resetDecisionTransport();
+    const { runDecisionChoice: request } = await import("./decision-model");
+    const sent: { url: string; body: Record<string, unknown> }[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      sent.push({ url: String(url), body });
+      if (sent.length === 3) {
+        return Response.json({
+          answers: [{ name: "selection", type: "refusal", refusal: "policy" }],
+          usage: { input_tokens: 50, output_tokens: 0 },
+        });
+      }
+      return Response.json({
+        answers: [
+          {
+            name: "selection",
+            type: "choice",
+            choice: "c1",
+            confidence: 0.92,
+            probabilities: [
+              { value: "c0", probability: 0.05 },
+              { value: "c1", probability: 0.92 },
+              { value: "none", probability: 0.03 },
+            ],
+          },
+        ],
+        usage: { input_tokens: 120, output_tokens: 0 },
+      });
+    });
+
+    const tokens: {
+      inputTokens: number | null;
+      outputTokens: number | null;
+    }[] = [];
+    const textResult = await request({
+      ...base,
+      decisionModel: "classifier:gpt-6-luna",
+      subject: "pick blue",
+      choices: ["red", "blue"],
+      onTokenUsage: (usage) => tokens.push(usage),
+    });
+    expect(textResult).toEqual({
+      selectedIndex: 1,
+      confidence: "high",
+      probability: 0.92,
+      ranked: [
+        { index: 1, probability: 0.92 },
+        { index: 0, probability: 0.05 },
+      ],
+    });
+    expect(tokens).toEqual([{ inputTokens: 120, outputTokens: 0 }]);
+    expect(sent[0]).toMatchObject({
+      url: "https://synthetic.invalid/openai/decisions",
+      body: {
+        model: "gpt-6-luna",
+        input: JSON.stringify({ state: "pick blue" }),
+        questions: [
+          expect.objectContaining({
+            type: "choice",
+            name: "selection",
+          }),
+        ],
+      },
+    });
+
+    // Vision-capable pinned Luna stays pinned on image questions and forwards input_image parts.
+    await request({
+      ...base,
+      decisionModel: "classifier:gpt-6-luna",
+      subject: "inspect photo",
+      choices: ["red", "blue"],
+      images: [{ content_type: "image/png", base64: "aGVsbG8=" }],
+    });
+    expect(sent[1]).toMatchObject({
+      url: "https://synthetic.invalid/openai/decisions",
+      body: {
+        model: "gpt-6-luna",
+        input: [
+          {
+            role: "user",
+            content: [
+              {
+                type: "input_text",
+                text: JSON.stringify({ state: "inspect photo" }),
+              },
+              {
+                type: "input_image",
+                image_url: "data:image/png;base64,aGVsbG8=",
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    await expect(
+      request({
+        ...base,
+        decisionModel: "classifier:gpt-6-luna",
+        subject: "refused",
+        choices: ["red", "blue"],
+      }),
+    ).rejects.toThrow(/refused/i);
+  });
 
   it.each([{ answers: {} }, answerFor("c0", { c0: 1.1, none: -0.1 })])(
     "rejects malformed flat Clef answers: %j",

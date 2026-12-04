@@ -40,7 +40,7 @@ describe("purchase agent host observation", () => {
     });
   });
 
-  it.each([1, 2])(
+  it.each([1, 2, 3])(
     "reads schema %s transcripts without resuming retained tasks",
     async (version) => {
       const stub = env.PURCHASE_IMPORT_RUN.getByName(
@@ -93,9 +93,18 @@ describe("purchase agent host observation", () => {
         }, context);
         await pi.close(context);
         const sql = state.storage.sql;
-        // pi-durable ≥1.4 opens SQLite at schema 2. Keep a schema-1 fixture by
-        // rebuilding the task table without `sleeping` so cold reads still cover
-        // retained pre-migration stores without resuming tasks.
+        // pi-durable ≥1.8 opens SQLite at schema 3. Keep schema-1 and schema-2
+        // fixtures so cold reads still cover retained pre-migration stores
+        // without resuming tasks.
+        if (version < 3) {
+          sql.exec(
+            "UPDATE pi_documents SET kind = json_quote(kind), key_value = json_quote(key_value)",
+          );
+          sql.exec(
+            "UPDATE pi_durable_schema SET version = ? WHERE singleton = 1",
+            version,
+          );
+        }
         if (version === 1) {
           sql.exec(`CREATE TABLE pi_tasks_v1 (
           id INTEGER PRIMARY KEY, conversation_id INTEGER NOT NULL, kind TEXT NOT NULL,
@@ -107,14 +116,14 @@ describe("purchase agent host observation", () => {
           sql.exec("INSERT INTO pi_tasks_v1 SELECT * FROM pi_tasks");
           sql.exec("DROP TABLE pi_tasks");
           sql.exec("ALTER TABLE pi_tasks_v1 RENAME TO pi_tasks");
-          sql.exec(
-            "UPDATE pi_durable_schema SET version = 1 WHERE singleton = 1",
-          );
         }
         sql.exec(
-          "INSERT INTO pi_tasks (id, conversation_id, kind, status, abort_requested, background, record) VALUES (99, ?, 'synthetic.retained', ?, 0, 0, ?)",
+          "INSERT INTO pi_tasks (id, conversation_id, kind, status, abort_requested, background, record) VALUES (99, ?, ?, ?, 0, 0, ?)",
           ROOT_CONVERSATION_ID,
-          version === 2 ? "sleeping" : "pending",
+          version < 3
+            ? JSON.stringify("synthetic.retained")
+            : "synthetic.retained",
+          version >= 2 ? "sleeping" : "pending",
           JSON.stringify({
             checkpoint: "synthetic-checkpoint",
             arguments: { preserved: true },
@@ -179,7 +188,7 @@ describe("purchase agent host observation", () => {
             .toArray(),
         ).toEqual([
           {
-            status: version === 2 ? "sleeping" : "pending",
+            status: version >= 2 ? "sleeping" : "pending",
             record: JSON.stringify({
               checkpoint: "synthetic-checkpoint",
               arguments: { preserved: true },
@@ -194,14 +203,14 @@ describe("purchase agent host observation", () => {
         expect(
           sql.exec("SELECT version FROM pi_durable_schema").toArray(),
         ).toEqual([{ version }]);
-        if (version !== 2) return;
+        if (version !== 3) return;
         sql.exec(
-          "UPDATE pi_durable_schema SET version = 3 WHERE singleton = 1",
+          "UPDATE pi_durable_schema SET version = 4 WHERE singleton = 1",
         );
-        expect(() => readStoredAgentConversation(sql)).toThrow(/schema 3/);
+        expect(() => readStoredAgentConversation(sql)).toThrow(/schema 4/);
         expect(
           sql.exec("SELECT version FROM pi_durable_schema").toArray(),
-        ).toEqual([{ version: 3 }]);
+        ).toEqual([{ version: 4 }]);
       });
     },
   );

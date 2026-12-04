@@ -1,11 +1,19 @@
 import type { AgentImportRunPurpose } from "@cubby/schemas/import-run-agent";
 import { sha256Hex } from "@cubby/shared/sha256";
+import type { Context } from "@earendil-works/chord/context";
 import type { CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
 import {
   CodemodeSourceError,
   parseCodemodeSource,
 } from "@earendil-works/pi-codemode/source";
-import { wrapSection, type ToolRegistration } from "@earendil-works/pi-durable";
+import {
+  wrapSection,
+  type JsonObject,
+  type NestedToolCall,
+  type NestedToolExecutionResult,
+  type ToolExecutionResult,
+  type ToolRegistration,
+} from "@earendil-works/pi-durable";
 import {
   createCodemodeExtension,
   CodemodeStoreDoc,
@@ -82,13 +90,23 @@ function boundedReadCodeTool(
   tool: ToolRegistration,
   purpose: AgentImportRunPurpose,
   currentClaim: () => Promise<string | null>,
-) {
+): ToolRegistration {
   return {
     ...tool,
     deferred: true,
     description: `Use top-level await and text(value) to call the Cubby catalog. Inspect inputs with describeTool. The current claim, writer proof and funding apply to each call. Keep only the evidence you need. A failed script retains completed calls. Limits: ${limits[purpose].calls} calls, ${limits[purpose].writes} writes, ${limits[purpose].targets} affected records, ${limits[purpose].wallMs / 1000} seconds, 16 MiB VM memory and 2,000 output tokens.`,
     execute: async (raw, api, context) => {
-      const fail = (code: string) => ({
+      const failTool = (code: string): ToolExecutionResult => ({
+        isError: true,
+        diagnostics: [
+          {
+            severity: "error" as const,
+            code,
+            message: code.replaceAll("_", " "),
+          },
+        ],
+      });
+      const failNested = (code: string): NestedToolExecutionResult => ({
         taskId: api.taskId,
         isError: true,
         diagnostics: [
@@ -100,13 +118,13 @@ function boundedReadCodeTool(
         ],
       });
       const input = codeInput.safeParse(raw);
-      if (!input.success) return fail("script_source_limit");
+      if (!input.success) return failTool("script_source_limit");
       let source: ReturnType<typeof parseCodemodeSource>;
       try {
         source = parseCodemodeSource(input.data.code);
       } catch (error) {
         if (error instanceof CodemodeSourceError)
-          return fail("script_invalid_source");
+          return failTool("script_invalid_source");
         throw error;
       }
       const budget = limits[purpose];
@@ -134,6 +152,107 @@ function boundedReadCodeTool(
       }, context);
       let serial = Promise.resolve();
       let ended = false;
+      function executeTool(
+        name: string,
+        args: JsonObject,
+        ctx: Context,
+        callOptions?: {
+          readonly key?: string;
+          readonly progress?: boolean;
+          readonly wait?: true;
+        },
+      ): Promise<NestedToolExecutionResult>;
+      function executeTool(
+        name: string,
+        args: JsonObject,
+        ctx: Context,
+        callOptions: {
+          readonly key?: string;
+          readonly progress?: boolean;
+          readonly wait: false;
+        },
+      ): Promise<NestedToolCall>;
+      function executeTool(
+        name: string,
+        args: JsonObject,
+        ctx: Context,
+        callOptions?: {
+          readonly key?: string;
+          readonly progress?: boolean;
+          readonly wait?: boolean;
+        },
+      ): Promise<NestedToolExecutionResult | NestedToolCall> {
+        const execute = async (): Promise<NestedToolExecutionResult> => {
+          const key = callOptions?.key;
+          if (!key || !codeCatalogTool(name))
+            return failNested("script_tool_refused");
+          const disposition = scriptActionDisposition(
+            name,
+            typeof args.action === "string" ? args.action : "",
+            purpose === "agent_work",
+          );
+          if (disposition === "refused")
+            return failNested("script_tool_refused");
+          const write = disposition === "write";
+          const fingerprint = await sha256Hex(JSON.stringify([name, args]));
+          const refusal = await api.commit(async (tx) => {
+            const state = await tx.doc(ScriptAdmission, api.taskId);
+            if (state.stopped) return state.stopped;
+            if (ended || Date.now() >= state.deadline)
+              return (state.stopped = "script_deadline");
+            if (state.calls[key])
+              return state.calls[key] === fingerprint
+                ? ""
+                : "script_replay_conflict";
+            if (Object.keys(state.calls).length >= budget.calls)
+              return (state.stopped = "script_call_limit");
+            if (write && !state.claim)
+              return (state.stopped = "script_claim_required");
+            if (write && state.writes >= budget.writes)
+              return (state.stopped = "script_write_limit");
+            state.calls[key] = fingerprint;
+            if (write) state.writes++;
+            return "";
+          }, ctx);
+          if (refusal) return failNested(refusal);
+          const result = await api.executeTool(name, args, ctx, {
+            key: callOptions?.key,
+            progress: callOptions?.progress,
+          });
+          const bytes = new TextEncoder().encode(
+            JSON.stringify(result.structuredOutput ?? result.diagnostics ?? []),
+          ).byteLength;
+          const overflow = await api.commit(async (tx) => {
+            const state = await tx.doc(ScriptAdmission, api.taskId);
+            if (!Object.hasOwn(state.resultSizes, key)) {
+              state.resultSizes[key] = bytes;
+              state.returnedBytes += bytes;
+            }
+            if (
+              result.diagnostics?.some(
+                (entry) => entry.code === "read_output_limit",
+              ) ||
+              bytes > 256 * 1024 ||
+              state.returnedBytes > 1024 * 1024
+            )
+              state.stopped = "script_result_limit";
+            return state.stopped;
+          }, ctx);
+          return overflow ? failNested(overflow) : result;
+        };
+        const call = serial.then(execute);
+        serial = call.then(
+          () => {},
+          () => {},
+        );
+        if (callOptions?.wait === false) {
+          return Promise.resolve({
+            taskId: api.taskId,
+            result: () => call,
+          });
+        }
+        return call;
+      }
       let result: Awaited<ReturnType<typeof tool.execute>>;
       try {
         result = await tool.execute(
@@ -149,88 +268,18 @@ function boundedReadCodeTool(
                 ),
               };
             },
-            executeTool: (name, args, ctx, callOptions) => {
-              const execute = async () => {
-                const key = callOptions?.key;
-                if (!key || !codeCatalogTool(name))
-                  return fail("script_tool_refused");
-                const disposition = scriptActionDisposition(
-                  name,
-                  typeof args.action === "string" ? args.action : "",
-                  purpose === "agent_work",
-                );
-                if (disposition === "refused")
-                  return fail("script_tool_refused");
-                const write = disposition === "write";
-                const fingerprint = await sha256Hex(
-                  JSON.stringify([name, args]),
-                );
-                const refusal = await api.commit(async (tx) => {
-                  const state = await tx.doc(ScriptAdmission, api.taskId);
-                  if (state.stopped) return state.stopped;
-                  if (ended || Date.now() >= state.deadline)
-                    return (state.stopped = "script_deadline");
-                  if (state.calls[key])
-                    return state.calls[key] === fingerprint
-                      ? ""
-                      : "script_replay_conflict";
-                  if (Object.keys(state.calls).length >= budget.calls)
-                    return (state.stopped = "script_call_limit");
-                  if (write && !state.claim)
-                    return (state.stopped = "script_claim_required");
-                  if (write && state.writes >= budget.writes)
-                    return (state.stopped = "script_write_limit");
-                  state.calls[key] = fingerprint;
-                  if (write) state.writes++;
-                  return "";
-                }, ctx);
-                if (refusal) return fail(refusal);
-                const result = await api.executeTool(
-                  name,
-                  args,
-                  ctx,
-                  callOptions,
-                );
-                const bytes = new TextEncoder().encode(
-                  JSON.stringify(
-                    result.structuredOutput ?? result.diagnostics ?? [],
-                  ),
-                ).byteLength;
-                const overflow = await api.commit(async (tx) => {
-                  const state = await tx.doc(ScriptAdmission, api.taskId);
-                  if (!Object.hasOwn(state.resultSizes, key)) {
-                    state.resultSizes[key] = bytes;
-                    state.returnedBytes += bytes;
-                  }
-                  if (
-                    result.diagnostics?.some(
-                      (entry) => entry.code === "read_output_limit",
-                    ) ||
-                    bytes > 256 * 1024 ||
-                    state.returnedBytes > 1024 * 1024
-                  )
-                    state.stopped = "script_result_limit";
-                  return state.stopped;
-                }, ctx);
-                return overflow ? fail(overflow) : result;
-              };
-              const call = serial.then(execute);
-              serial = call.then(
-                () => {},
-                () => {},
-              );
-              return call;
-            },
+            executeTool,
           },
           context,
         );
       } finally {
         ended = true;
       }
+      if ("kind" in result) return result;
       // Pi retains detailed call records outside the model-visible content.
       // The Run projection exposes them; the model only needs counts and errors.
       const state = await api.snapshot(ScriptAdmission, api.taskId, context);
-      if (state?.stopped) return { ...result, ...fail(state.stopped) };
+      if (state?.stopped) return { ...result, ...failTool(state.stopped) };
       const details = nestedCalls.safeParse(result.details);
       return details.success
         ? {

@@ -1,9 +1,13 @@
 import { FLEX_RATE_MULTIPLIER, type AiCostEvidence } from "./pricing";
 import {
   createProvider,
+  isModelType,
   type Api,
+  type ClassifierApi,
+  type ClassifierModel,
   type Model,
   type Provider,
+  type ProviderClassifier,
   type ProviderStreams,
   type AssistantMessage,
   type AssistantMessageEventStream,
@@ -13,8 +17,11 @@ import {
 } from "@earendil-works/pi-ai";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
+import { cloudflareWorkersAISystemOneApi } from "@earendil-works/pi-ai/api/cloudflare-workers-ai-system-one.lazy";
+import { openAIDecisionsApi } from "@earendil-works/pi-ai/api/openai-decisions.lazy";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
+import { cloudflareWorkersAIProvider } from "@earendil-works/pi-ai/providers/cloudflare-workers-ai";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 
 import { z } from "zod";
@@ -31,10 +38,14 @@ import {
   type ChatGatewayProvider,
   type ChatTier,
   chatTierOf,
-  openAiChatModelSchema,
+  type DecisionGatewayProvider,
   getChatModelConfig,
+  getDecisionModelConfig,
+  openAiChatModelSchema,
+  openAiDecisionModelSchema,
   supportedChatModelSchema,
   type SupportedChatModel,
+  workersAiDecisionModelSchema,
 } from "./models";
 
 /**
@@ -52,8 +63,14 @@ export type GatewayFetchFor = (
   funding?: InferenceFunding,
 ) => typeof fetch;
 
+export type ClassifierGatewayFetchFor = (
+  provider: DecisionGatewayProvider,
+  /** Marks the call unbilled: e.g. a gateway cache HIT pi-ai must not price. */
+  onUnbilledResponse?: () => void,
+) => typeof fetch;
+
 /** Providers SDKs refuse to run without some key; the shims strip it. */
-function gatewayAuth(route: ChatGatewayProvider) {
+function gatewayAuth(route: ChatGatewayProvider | DecisionGatewayProvider) {
   return {
     apiKey: {
       name: `Cubby ${route} Gateway transport`,
@@ -69,6 +86,20 @@ const comparisonCosts = new WeakMap<object, number>();
 /** Answers OpenAI served at the flex tier, which pi priced at its rates. */
 const flexMessages = new WeakSet<object>();
 const comparisonEvidence = new WeakMap<object, AiCostEvidence["standard"]>();
+
+function costRatesFor(cost: Model<Api>["cost"], prompt: number) {
+  return (
+    (cost.tiers ?? [])
+      .filter((tier) => prompt > tier.inputTokensAbove)
+      .reduce<NonNullable<Model<Api>["cost"]["tiers"]>[number] | undefined>(
+        (widest, tier) =>
+          widest && widest.inputTokensAbove >= tier.inputTokensAbove
+            ? widest
+            : tier,
+        undefined,
+      ) ?? cost
+  );
+}
 
 function throughFetch(
   streams: ProviderStreams,
@@ -104,16 +135,7 @@ function throughFetch(
         message.usage.input +
         message.usage.cacheRead +
         message.usage.cacheWrite;
-      const rates =
-        (model.cost.tiers ?? [])
-          .filter((tier) => prompt > tier.inputTokensAbove)
-          .reduce<NonNullable<Model<Api>["cost"]["tiers"]>[number] | undefined>(
-            (widest, tier) =>
-              widest && widest.inputTokensAbove >= tier.inputTokensAbove
-                ? widest
-                : tier,
-            undefined,
-          ) ?? model.cost;
+      const rates = costRatesFor(model.cost, prompt);
       // pi prices a flex answer at the published flex rates; the message
       // carries no tier, so the halved cost is the evidence of it.
       const full =
@@ -297,6 +319,129 @@ function catalogModels<TApi extends Api>(
     if (!model) throw new Error(`pi-ai does not declare ${id}`);
     return { ...model, baseUrl };
   });
+}
+
+function throughClassifierFetch(
+  classifier: ProviderClassifier,
+  fetchForCall: (onUnbilledResponse: () => void) => typeof fetch,
+): ProviderClassifier {
+  return {
+    classify: async (model, context, options) => {
+      const capturedAt = new Date().toISOString();
+      let unbilled = false;
+      const markUnbilled = () => {
+        unbilled = true;
+      };
+      const fetchFn = fetchForCall(markUnbilled);
+      // A gateway cache HIT replays a stored answer the gateway does not bill;
+      // its tokens stay as evidence and its transport stays `gateway`.
+      const result = await classifier.classify(model, context, {
+        ...options,
+        fetch: async (input, init) => {
+          const response = await fetchFn(input, init);
+          if (gatewayResponseInfo(response).gatewayCacheStatus === "hit")
+            markUnbilled();
+          return response;
+        },
+      });
+      if (result.usage) {
+        const prompt =
+          result.usage.input + result.usage.cacheRead + result.usage.cacheWrite;
+        const rates = costRatesFor(model.cost, prompt);
+        comparisonEvidence.set(result, {
+          source: "estimate",
+          pricingSource: "pi_sdk",
+          pricingSnapshot: {
+            provider: model.provider,
+            model: model.id,
+            capturedAt,
+            rates: {
+              input: rates.input,
+              output: rates.output,
+              cache_read: rates.cacheRead,
+              cache_write: rates.cacheWrite,
+            },
+          },
+        });
+        if (unbilled) {
+          if (result.usage.cost.total !== 0 || !comparisonCosts.has(result))
+            comparisonCosts.set(result, result.usage.cost.total);
+          result.usage.cost = {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            total: 0,
+          };
+        }
+      }
+      return result;
+    },
+  };
+}
+
+function catalogClassifierModels(
+  provider: Provider,
+  ids: readonly string[],
+  providerId: DecisionGatewayProvider,
+  baseUrl: string,
+): ClassifierModel<ClassifierApi>[] {
+  const models = (provider.getAllModels?.() ?? []).filter((model) =>
+    isModelType(model, "classifier"),
+  );
+  return ids.map((id) => {
+    const model = models.find((candidate) => candidate.id === id);
+    if (!model) throw new Error(`pi-ai does not declare classifier ${id}`);
+    return { ...model, provider: providerId, baseUrl };
+  });
+}
+
+/**
+ * Cubby's decision models as pi-ai classifier providers, one per AI Gateway
+ * route: Workers AI System One (`typesafe/jev`, `@cf/cloudflare/clef`) and
+ * OpenAI Decisions (`gpt-6-luna`, API-key route only, never ChatGPT plan).
+ */
+export function cubbyPiClassifierProviders(
+  fetchFor: ClassifierGatewayFetchFor,
+): Provider[] {
+  return [
+    createProvider({
+      id: "workers-ai",
+      name: "Cloudflare Workers AI through Cubby AI Gateway",
+      auth: gatewayAuth("workers-ai"),
+      models: catalogClassifierModels(
+        cloudflareWorkersAIProvider(),
+        workersAiDecisionModelSchema.options,
+        "workers-ai",
+        gatewayBaseURL("workers-ai"),
+      ),
+      classifiers: {
+        "cloudflare-workers-ai-system-one": throughClassifierFetch(
+          cloudflareWorkersAISystemOneApi(),
+          (onUnbilledResponse) => fetchFor("workers-ai", onUnbilledResponse),
+        ),
+      },
+    }),
+    createProvider({
+      id: "openai",
+      name: "OpenAI Decisions through Cubby AI Gateway",
+      auth: gatewayAuth("openai"),
+      models: catalogClassifierModels(
+        openaiProvider(),
+        openAiDecisionModelSchema.options.map(
+          (id) => getDecisionModelConfig(id).piModelId ?? id,
+        ),
+        "openai",
+        gatewayBaseURL("openai"),
+      ),
+      classifiers: {
+        "openai-decisions": throughClassifierFetch(
+          openAIDecisionsApi(),
+          (onUnbilledResponse) => fetchFor("openai", onUnbilledResponse),
+        ),
+      },
+    }),
+  ];
 }
 
 export function cubbyPiProviders(fetchFor: GatewayFetchFor): Provider[] {
@@ -577,17 +722,19 @@ function fundingOptions(
  * reported tokens remains billable. */
 export function piTokenUsage(message: {
   stopReason: AssistantMessage["stopReason"];
-  usage: Pick<
+  usage?: Pick<
     AssistantMessage["usage"],
     "input" | "output" | "cacheRead" | "cacheWrite" | "totalTokens"
   > &
     Partial<Pick<AssistantMessage["usage"], "cost">>;
 }) {
+  const usage = message.usage;
   const unknown =
-    (message.stopReason === "error" || message.stopReason === "aborted") &&
-    message.usage.totalTokens === 0;
+    !usage ||
+    ((message.stopReason === "error" || message.stopReason === "aborted") &&
+      usage.totalTokens === 0);
   return {
-    costEvidence: message.usage.cost
+    costEvidence: usage?.cost
       ? {
           standard: unknown
             ? null
@@ -608,12 +755,12 @@ export function piTokenUsage(message: {
       : null,
     standardCost: unknown
       ? null
-      : (comparisonCosts.get(message) ?? message.usage.cost?.total ?? null),
-    chargedCost: unknown ? null : (message.usage.cost?.total ?? null),
-    inputTokens: unknown ? null : message.usage.input,
-    outputTokens: unknown ? null : message.usage.output,
-    cacheReadTokens: unknown ? null : message.usage.cacheRead,
-    cacheWriteTokens: unknown ? null : message.usage.cacheWrite,
+      : (comparisonCosts.get(message) ?? usage.cost?.total ?? null),
+    chargedCost: unknown ? null : (usage.cost?.total ?? null),
+    inputTokens: unknown ? null : usage.input,
+    outputTokens: unknown ? null : usage.output,
+    cacheReadTokens: unknown ? null : usage.cacheRead,
+    cacheWriteTokens: unknown ? null : usage.cacheWrite,
     ...(flexMessages.has(message) ? { serviceTier: "flex" as const } : {}),
   };
 }
