@@ -903,14 +903,14 @@ describe("composed Work queue engine", () => {
         islandCount: 1,
       },
     ]);
-    const conversion = (view: WorkQueueInput["view"]) =>
+    const conversion = (filters: Pick<WorkQueueInput, "view" | "executor">) =>
       readComposedQueue(ctx.db, {
-        input: { view, reason: "ingredientsWithPartialCoverage" },
+        input: { ...filters, reason: "ingredientsWithPartialCoverage" },
         memberPartyId: null,
         memberOnly: false,
       });
-    expect((await conversion("agent")).items).toEqual([]);
-    expect((await conversion("problems")).items).toMatchObject([
+    expect((await conversion({ executor: "agent" })).items).toEqual([]);
+    expect((await conversion({ view: "problems" })).items).toMatchObject([
       {
         id: conversionProduct.shortcode,
         executor: "external",

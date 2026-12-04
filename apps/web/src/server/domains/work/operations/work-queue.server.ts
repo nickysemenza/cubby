@@ -79,6 +79,7 @@ export const workQueueHandlers = implementOperationDomain(workQueueContract, {
             input,
             memberPartyId: (await context.currentParty())?.id ?? null,
             memberOnly: false,
+            excludeUnlinkedAgentWork: true,
           };
           return readWorkCauses(db, read);
         },
