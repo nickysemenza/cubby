@@ -570,7 +570,7 @@ async function claimForApproval(
 }
 
 /** Why a proposal was replaced instead of applied; it must be reviewed again. */
-export type SupersededReason =
+type SupersededReason =
   | "retired"
   | "rules-changed"
   | "proposal-changed"
@@ -578,7 +578,7 @@ export type SupersededReason =
   | "now-clean";
 
 /** Why a current proposal was not applied. */
-export type RefusalReason =
+type RefusalReason =
   | "no-derivation"
   | "disagreement"
   | "needs-member"
@@ -616,7 +616,7 @@ export type ApprovalOutcome =
       detail: string | null;
     };
 
-export type ApprovalStatus = ApprovalOutcome["status"];
+type ApprovalStatus = ApprovalOutcome["status"];
 
 /**
  * Rolls the approval back, including a deferred authority Decision, and
@@ -1235,9 +1235,7 @@ export async function previewDrift(
 }
 
 /** Apply the exact previewed set; never expand membership during approval. */
-export type ReviewedApprovalCount =
-  | Exclude<ApprovalStatus, "superseded">
-  | "stale";
+type ReviewedApprovalCount = Exclude<ApprovalStatus, "superseded"> | "stale";
 
 /** Each reviewed proposal's outcome, bound to the record its preview showed. */
 export type ReviewedApproval = {

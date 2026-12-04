@@ -113,7 +113,7 @@ export const researchDuplicateMerge = z.object({
 });
 
 /** A gap's stable machine cause: what the producer is waiting on, never member text. */
-export const gapCauseCode = z.string().regex(/^[a-z][\w.-]{2,63}$/u);
+const gapCauseCode = z.string().regex(/^[a-z][\w.-]{2,63}$/u);
 
 /**
  * How a held baseline carries a gap across a visit:
@@ -122,7 +122,7 @@ export const gapCauseCode = z.string().regex(/^[a-z][\w.-]{2,63}$/u);
  *   and its input is not compared.
  * - `standing`: replaced on every visit unless an accepted output holds it.
  */
-export const gapRoster = z.enum(["stable", "candidates", "standing"]);
+const gapRoster = z.enum(["stable", "candidates", "standing"]);
 export type GapRoster = z.infer<typeof gapRoster>;
 
 /** One missing input a reconciler declared, in its order. */

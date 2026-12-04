@@ -54,6 +54,19 @@ it("stores each gap's class, roster and cause and restates the row", async () =>
       ],
       [
         "purchaseEvent",
+        "order:synthetic",
+        "v1",
+        "waiting",
+        [
+          gap({
+            kind: "evidence",
+            input: "priced order lines that conserve the accepted total",
+            actor: "agent",
+          }),
+        ],
+      ],
+      [
+        "purchaseEvent",
         "payment:synthetic",
         "v1",
         "needs_you",
@@ -222,6 +235,20 @@ it("stores each gap's class, roster and cause and restates the row", async () =>
             actor: "agent",
             roster: "stable",
             cause: "fields.decision",
+          },
+        ],
+      },
+      {
+        key: "order:synthetic",
+        stage: "waiting",
+        nextActor: "agent",
+        gaps: [
+          {
+            workClass: "evidence_wait",
+            holdKind: null,
+            actor: "agent",
+            roster: "stable",
+            cause: "purchaseEvent.evidence",
           },
         ],
       },

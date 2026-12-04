@@ -145,7 +145,7 @@ const MONEY_TABLES = new Set([
  * settlement conflict, or identity ambiguity after a member sweep. Anything
  * else is agent work.
  */
-export function heldBaselineHold(difference: unknown): MemberHoldKind | null {
+function heldBaselineHold(difference: unknown): MemberHoldKind | null {
   const parsed = storedDifference.safeParse(difference);
   if (!parsed.success) return null;
   const change = parsed.data;

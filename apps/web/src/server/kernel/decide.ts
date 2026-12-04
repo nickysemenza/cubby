@@ -55,13 +55,13 @@ export type StoredDecision = DecisionInput & {
 };
 
 /** A `set`/`none` assignment of one authored field on a shortcode-entity record. */
-export type AuthoredFieldDecision = Omit<
+type AuthoredFieldDecision = Omit<
   StoredDecision,
   "channel" | "kind" | "field"
 > & { channel: "assignment"; kind: "set" | "none"; field: string };
 
 /** A rejection of a shortcode-entity record no reconciler owns. */
-export type RecordRejectDecision = Omit<StoredDecision, "channel" | "kind"> & {
+type RecordRejectDecision = Omit<StoredDecision, "channel" | "kind"> & {
   channel: "rejection";
   kind: "reject";
 };

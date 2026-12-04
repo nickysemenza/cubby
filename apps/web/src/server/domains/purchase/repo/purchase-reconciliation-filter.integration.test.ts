@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 
 import { entitySchema } from "@cubby/schemas/entity";
-import { kernelStage } from "@cubby/schemas/kernel/stage";
+import { kernelStage, type KernelGap } from "@cubby/schemas/kernel/stage";
 import type { PaginationParams, SortParams } from "@cubby/schemas/pagination";
 import type { PurchaseFilters } from "@cubby/schemas/purchase";
 import { rawPurchaseListItemOut } from "@cubby/schemas/purchase-raw-read";
@@ -14,6 +14,7 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import type { Database } from "~/server/db";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import { pricedOrderLinesWait } from "~/server/domains/financial-transaction/repo/work-facts";
 import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
 import { listWorkCauseKeys, needsYou, reconcileNow } from "~/server/kernel/api";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
@@ -114,10 +115,23 @@ describe("purchase reconciliation=mismatch filter", () => {
       UNION ALL
       SELECT 'purchaseEvent', 'order:synthetic-work', ${entitySchema.enum.expense}, ${"line"}, id
       FROM "Expense" WHERE "purchaseId" = ${purchase.id}`);
+    const orderWait = {
+      kind: "evidence",
+      input: pricedOrderLinesWait,
+      workClass: "evidence_wait",
+      holdKind: null,
+      cause: "purchaseEvent.order.priced-order-lines-wait",
+      roster: "stable",
+      actor: "agent",
+      since: null,
+      until: null,
+      actions: [],
+      inputHash: null,
+    } satisfies KernelGap;
     await repositoryQueries(ctx.db).execute(sql`
-      INSERT INTO "ScopeState" ("scopeKind", "scopeKey", version, rules, stage, gaps)
+      INSERT INTO "ScopeState" ("scopeKind", "scopeKey", version, rules, stage, "nextActor", "firstGap", gaps)
       VALUES ('purchaseEvent', 'order:synthetic-work', 1, 'synthetic', ${kernelStage.enum.waiting},
-        '[{"kind":"evidence","actor":"agent","input":"priced order lines that conserve the accepted total","actions":[]}]')`);
+        ${orderWait.actor}, ${orderWait.input}, ${JSON.stringify([orderWait])}::jsonb)`);
     expect(await waits()).toMatchObject([
       {
         shortcode: purchase.shortcode,

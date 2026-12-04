@@ -491,16 +491,6 @@ export type GapOptions = {
   actions?: readonly KernelGapAction[];
 };
 
-/** One candidate pair's standing, first match wins. */
-export type PairBasis<X extends string> =
-  | { state: "same"; decision: DecisionInForce }
-  | { state: "distinct"; decision: DecisionInForce }
-  /** The reconciler's declared proof that the pair is distinct. */
-  | { state: "excluded"; basis: X }
-  /** The reconciler's declared proof rule that the pair is the same. */
-  | { state: "proven"; proof: string }
-  | { state: "open" };
-
 /**
  * What a subject's candidate pairs resolve to:
  * - `conflict`: two or more pairs are decided same.
@@ -510,14 +500,14 @@ export type PairBasis<X extends string> =
  * - `open`: undecided pairs to ask same or distinct about, and only those.
  * - `none`: every pair is distinct or excluded.
  */
-export type PairResolution<T> =
+type PairResolution<T> =
   | { kind: "conflict"; rows: readonly T[] }
   | { kind: "same"; row: T; decision: DecisionInForce }
   | { kind: "proven"; row: T; proof: string }
   | { kind: "open"; rows: readonly T[] }
   | { kind: "none" };
 
-export type PairClassifier<T, X extends string> = {
+type PairClassifier<T, X extends string> = {
   /** The other subject of the identity pair. */
   other(row: T): string;
   /** An undecided pair's standing before any proof. */
@@ -526,7 +516,7 @@ export type PairClassifier<T, X extends string> = {
   prove?(open: readonly T[]): { row: T; proof: string } | null;
 };
 
-export type PairClasses<T> = {
+type PairClasses<T> = {
   same: readonly { row: T; decision: DecisionInForce }[];
   open: readonly T[];
 };

@@ -95,7 +95,7 @@ const emptyInputSchema = z.object({});
 
 export type ToolArguments = AgentToolArguments;
 export type ToolEntityExtractor = (params: ToolArguments) => string | undefined;
-export type ToolExtra = Parameters<ToolCallback<typeof emptyInputSchema>>[1];
+type ToolExtra = Parameters<ToolCallback<typeof emptyInputSchema>>[1];
 type JsonObject = Extract<JSONType, { [key: string]: JSONType }>;
 
 type McpOperationId = OperationIdOfKind<"query" | "mutation">;

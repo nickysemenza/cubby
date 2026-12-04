@@ -227,7 +227,7 @@ export type ProofCorrection = {
   to: string;
 };
 
-export function isolatedInsert(computed: Computed, diff: Difference) {
+function isolatedInsert(computed: Computed, diff: Difference) {
   if (
     diff.inserts.length !== 1 ||
     !isEmptyDifference({ ...diff, inserts: [] }) ||
@@ -246,7 +246,7 @@ export function isolatedInsert(computed: Computed, diff: Difference) {
  * to another event. Null for any record, ownership, baseline, decision or ask
  * effect, so those keep their own ruling.
  */
-export function proofCorrections(
+function proofCorrections(
   computed: Computed,
   diff: Difference,
 ): ProofCorrection[] | null {
