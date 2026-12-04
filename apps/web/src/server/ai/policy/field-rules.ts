@@ -26,11 +26,18 @@ export const emptyFieldProposalSql = (value: SQL) =>
   sql`(coalesce(${value}, 'null'::jsonb) IN ('null'::jsonb, '[]'::jsonb)
     OR (jsonb_typeof(${value}) = 'string' AND (${value} #>> '{}') ~ '^[[:space:]]*$'))`;
 
+// These schema constants are fixed. Inline them to preserve page query budgets.
+const fieldScopeSql = sql.raw(`'${FIELDS_SCOPE}'`);
+const decisionGapSql = sql.raw(`'${kernelGapKind.enum.decision}'`);
+const proposalActionKindsSql = sql.raw(
+  `'${decisionKind.enum.set}', '${decisionKind.enum.veto}'`,
+);
+
 /** Hide old inferred offers while their scopes wait for ordinary reconciliation. */
 export const visibleFieldGapSql = (scope: SQL, gap: SQL) => sql`(
-  ${scope} <> ${FIELDS_SCOPE} OR ${gap}->>'kind' <> ${kernelGapKind.enum.decision} OR NOT EXISTS (
+  ${scope} <> ${fieldScopeSql} OR ${gap}->>'kind' <> ${decisionGapSql} OR NOT EXISTS (
     SELECT FROM jsonb_array_elements(${gap}->'actions') action
-    HAVING count(*) > 0 AND bool_and(coalesce(action->>'kind' IN (${decisionKind.enum.set}, ${decisionKind.enum.veto}), false)
+    HAVING count(*) > 0 AND bool_and(coalesce(action->>'kind' IN (${proposalActionKindsSql}), false)
       AND ${emptyFieldProposalSql(sql`action->'value'`)})
   ))`;
 

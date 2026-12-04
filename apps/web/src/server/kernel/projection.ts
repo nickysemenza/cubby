@@ -20,6 +20,7 @@ import { z } from "zod";
 import { visibleFieldGapSql } from "~/server/ai/policy/field-rules";
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { financialClaimGroupVisible } from "~/server/domains/financial-transaction/repo/work-facts";
 import { fromIso, isoText } from "~/server/kernel/sql-time";
 
@@ -99,7 +100,7 @@ const scopeState = (columns: SQL) => sql`LEFT JOIN LATERAL (
         CROSS JOIN LATERAL (SELECT
           CASE WHEN first_gap.hidden AND stored.stage IN (${STAGE.needsYou}, ${STAGE.waiting}) THEN
             CASE WHEN visible.gap IS NULL THEN ${STAGE.done}
-              WHEN visible.gap->>'workClass' = ${gapWorkClass.enum.member_hold}
+              WHEN visible.gap->>'workClass' = ${sqlEnumConstant(gapWorkClass, "member_hold")}
                 OR (visible.gap->>'workClass' IS NULL AND visible.gap->>'actor' = 'you')
               THEN ${STAGE.needsYou} ELSE ${STAGE.waiting} END
             ELSE stored.stage END AS stage,
