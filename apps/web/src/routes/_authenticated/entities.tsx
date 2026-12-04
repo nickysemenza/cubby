@@ -5,8 +5,7 @@ import {
   taskShortcode,
   recipeShortcode,
 } from "@cubby/schemas/identifiers";
-import { parseShortcode } from "@cubby/shared";
-import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { lazy, Suspense, useMemo, useCallback } from "react";
 import { z } from "zod";
 
@@ -37,21 +36,7 @@ import { useTabParam } from "~/ui/hooks/use-tab-param";
 import { Stack } from "~/ui/layout/stack";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/ui/primitives/tabs";
 
-const tabSchema = z.enum([
-  "records",
-  "recipes",
-  "work",
-  "schema",
-  "integrity",
-  "explore",
-]);
-const graphRefSearchSchema = z.string().refine((value) => {
-  const separator = value.indexOf(":");
-  if (separator < 1) return false;
-  const entity = entitySchema.safeParse(value.slice(0, separator));
-  const shortcode = parseShortcode(value.slice(separator + 1));
-  return entity.success && shortcode?.type === entity.data;
-});
+const tabSchema = z.enum(["records", "recipes", "work", "schema", "integrity"]);
 const searchSchema = z.object({
   ...entityRecordsInputSchema.omit({ direction: true }).partial().shape,
   recordsDirection: z.enum(["asc", "desc"]).optional(),
@@ -81,26 +66,10 @@ const searchSchema = z.object({
   entity: entitySchema.optional().catch(undefined),
   // Schema tab sub-sheet; the entities sheet is the default and stays off the URL.
   sheet: schemaSheetSchema.optional().catch(undefined),
-  root: z.string().optional().catch(undefined),
-  // Explore lives at /graph; these carry an old explore link through the redirect.
-  selected: graphRefSearchSchema.optional().catch(undefined),
-  destination: graphRefSearchSchema.optional().catch(undefined),
 });
 
 export const Route = createFileRoute("/_authenticated/entities")({
   validateSearch: searchSchema,
-  beforeLoad: ({ search }) => {
-    if (search.tab === "explore")
-      throw redirect({
-        to: "/graph",
-        search: {
-          entity: search.entity,
-          root: search.root,
-          selected: search.selected,
-          destination: search.destination,
-        },
-      });
-  },
   component: EntitiesRoute,
   head: () => ({ meta: [{ title: pageTitle("Entities") }] }),
 });
@@ -150,7 +119,6 @@ function EntitiesRoute() {
           className="h-auto max-w-full flex-wrap justify-start gap-2 [&>[data-slot=tabs-trigger]]:flex-none"
         >
           <TabsTrigger value="records">Records</TabsTrigger>
-          <TabsTrigger value="explore">Explore records</TabsTrigger>
           <TabsTrigger value="schema">Schema</TabsTrigger>
           <TabsTrigger value="integrity">Integrity</TabsTrigger>
           <TabsTrigger value="work">Projects &amp; tasks</TabsTrigger>

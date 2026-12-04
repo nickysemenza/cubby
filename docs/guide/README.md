@@ -14,8 +14,8 @@ Documentation.
   between existing records and how a member reviews them.
 - [Burn-down](burn-down.md) explains how a Claude or Codex session completes
   research and reconciliation from the Work queue.
-- [How values are determined](how-values-are-determined.md) lists every field
-  explanation. It is generated from entity declarations.
+- [Inheritance and explicit choices](terminology.md#inheritance-and-explicit-choices)
+  explains how fields inherit across records and how overrides work.
 - [Import a wardrobe from photos](wardrobe-import.md) walks through
   photographing clothes, agent grouping, and approving Products and Inventory.
 - [Connect Calendar](caldav.md) subscribes a calendar app to Cubby over CalDAV.

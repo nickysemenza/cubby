@@ -24,5 +24,3 @@ Answer once per cause. Source-account descriptors and statement sellers save
 source or Vendor aliases. Standing purchasers belong to their Vendor Account
 or household cash Account. Follow-ups use stored Answers without sending new
 Asks. Accepted history stands.
-
-## Record proposals

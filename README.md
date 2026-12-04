@@ -1,131 +1,96 @@
 # 🥡 cubby
 
-A household system for one home. It connects the pantry and recipes, meals and
-nutrition, belongings and where they live, the garden, projects and upkeep, and
-the money behind all of it.
+A household system for one two-person home. It connects the pantry and recipes, meals and nutrition, belongings and locations, the garden, projects and upkeep, and the money behind all of them across the web app, native iOS and macOS apps, Apple Calendar, forwarded email, and MCP agents.
 
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/nickysemenza/cubby)
 
-Cubby is built for our household and nobody else. It is public on GitHub only
-by accident. There are no sign-ups, no tenants, no billing, no social features
-and no in-app buying. The native iOS/macOS app ships through internal
-TestFlight, not the App Store. People use it in the web app, the native app, and
-agent sessions over MCP.
+Cubby is built for our home and nobody else. There are no sign-ups, no tenants, no billing, no social features, and no App Store distribution. The native iOS and macOS app ships through internal TestFlight.
 
-## How we use it
+## Ethos
 
-- **What can I cook tonight, and what will it cost?** Recipes are joined to
-  what we own and what it cost. The answer comes from stock plus staples marked
-  "usually on hand".
-- **Meal planning and logging.** Put recipes on the calendar, build a shopping
-  list against stock, and log who ate what for per-person nutrition
-  (`cubby-meal-logging`).
-- **Where is X?** A location tree (house → room → shelf → bin) with printable
-  QR labels, and barcode scanning and deliberate recount passes in the native app.
-- **Orders and receipts.** Import retailer orders, receipt photos, order emails
-  and financial provider evidence, then reconcile purchases against card charges
-  (`purchase-import`).
-- **Belongings from photos.** Photograph a closet or a shelf, review the
-  proposed products, then create inventory (`photo-inventory-import`,
-  `product-enrichment`).
-- **Garden.** Import a seasonal plan, track plantings by bed, and log harvests
-  and notes with photos (`garden-plan-import`).
-- **Projects and upkeep.** Renovations, yearly maintenance, tasks with
-  dependencies, tool use, and what each project cost
-  (`log-household-maintenance`).
-- **Who paid for what.** A contribution ledger compares each member's
-  spending, transfers and consumption.
-- **Where the money went.** Spend by Spending Category and a funder → project
-  → category money flow, split line by line rather than per charge.
-- **What will we spend?** A cash-flow projection carries recent monthly spend
-  forward and adds project estimates, planned expenses and what-if scenarios.
-- **Calendar.** Meals, task due dates, expenses and project spans in one
-  planner, plus `webcal://` feeds for Apple Calendar.
+### It just works automatically
 
-### Tenets
+Gmail discovery, forwarded `inbox@` mail, bank statements, and closet photos ingest, classify, itemize, reconcile, and fill fields automatically. Reversible writes happen quietly in the background without waiting on a member.
 
-These are standing decisions. A backlog idea that contradicts one is rejected,
-not deferred.
+### Dynamic layering
 
-1. **Inventory is a ballpark, not a ledger.** Nothing changes inventory as a
-   side effect. Cooking a recipe, logging a meal, or importing an order never
-   deducts or receives stock. Counts are corrected only by a deliberate
-   recount.
-2. **`fdc_id` belongs to the Product, not the Ingredient.** A USDA link
-   describes something you can buy. Ingredient nutrition always resolves
-   through a product (`ingredient → product → fdc_id`).
-3. **Rare, interactive work stays interactive.** Imports done a few times a
-   year run with a human watching and get no queue, retries or dead-letter
-   queue. The background queue is only for frequent, unattended or slow work. New automatic work waits from 23:00 to 07:00 Pacific so Neon can sleep. Member requests and work already in progress can finish overnight.
-   Derived data that is cheap to compute is computed at the source.
-4. **One trusted household.** There is no multi-user coordination,
-   restore/undo, reservations or locking. Any member may see household-wide
-   data, including MCP analytics attribution. Speed and recoverability win over ceremony.
-5. **All money lives on `Expense`.** Spend is always `SUM(Expense.cost)`.
-   `Purchase.statedTotal` is a soft reconciliation cue, never summed and never
-   a reason to reject a write. Card transactions are settlement evidence, not
-   spend.
+Set a fact once at its natural level and let it flow down. Category and Vendor context resolve Spending Category and Project on each Expense. For example, milk at a cafe becomes Coffee, food defaults to Household, and tax and shipping follow their items. Cardholder and funding periods fill Purchase purchaser, Expense funder and beneficiary, and Inventory owner. Parent Projects and Product Categories flow defaults into child Tasks and Products, and each Ingredient resolves USDA nutrition and cost through a Product. Every derived value shows "Why this value" and can be overridden locally without breaking the layer above.
 
-6. **Never retain unrelated mail’s content.** Keep sender, subject and received
-   date for every scanned Email; unrelated mail keeps no body or attachments.
-7. **Cubby acts.** [Member-session authority](docs/adr/0031-member-sessions-answer-record-gaps.md#authority)
-   and [open work](docs/guide/work-queue.md#open-work) define what agents settle and when to ask.
-8. **[Accepted history stands](docs/adr/0032-accepted-history-stands.md).**
-9. **Small changes stay small.** Work scales with changed inputs.
-10. **[One answer covers its group](docs/guide/entity-connections.md#standing-answers).**
-11. **One owner per concept.** Fix matches, links and questions at their owner.
+### Small Needs you and standing answers
+
+Member edits teach Cubby on sibling records. Needs you holds only real ambiguity: duplicates, settlement conflicts, and unknown identity. One standing answer settles the whole group, and accepted history stands.
+
+### Awesome without overkill
+
+One Cloudflare Worker runs the web app, API, MCP server, email intake, queues, and maintenance. Neon PostgreSQL sleeps overnight from 23:00 to 07:00 Pacific. AI calls run on a funding-first ladder across free credits and plans before paid billing. Native Cloudflare bindings replace extra services, and daily screens never require knowing the underlying schema.
+
+## What it does
+
+- **Food, recipes, and nutrition.** Recipes join to stocked Products, staples, unit mappings, and USDA FoodData Central for per-person meal nutrition and recipe cost. Import recipes from URLs with Browser Run scraping or from EPUB cookbooks.
+- **Belongings, photos, and QR labels.** A nested Location tree holds Inventory with printable QR labels, barcode scanning, and deliberate recounts. Photograph a closet or shelf for photo inventory Runs and Visual identify against existing Products.
+- **Orders, mail, and documents.** Gmail discovery, forwarded `inbox@cubby.nickysemenza.com` mail, retailer orders, receipts, and bank statements converge on the same Purchase. PDF invoices and manuals are indexed with OCR and Cloudflare AI Search.
+- **Money and spending.** `Expense` is the single spend ledger. Contribution reports compare each member's outlay, transfers, and consumption, spending views split orders line by line, and cash-flow projections add planned expenses and project estimates.
+- **Projects, upkeep, and garden.** Track renovations, annual maintenance, task dependencies, and tool cost per use. Plan garden beds, track plantings from sowed to finished, and log dated notes and harvests with photos.
+- **Calendar and two-way CalDAV.** A 7-view calendar combines meals, tasks, expenses, and project spans. Two-way CalDAV and `webcal://` feeds run from a SQLite Durable Object so Calendar.app never wakes Neon.
+- **Multimodal search.** Global search combines PostgreSQL full-text and trigram matching with 512d EmbeddingGemma 2 text and photo vectors, BGE reranking, PDF AI Search, and visual photo similarity.
+- **Agents and MCP.** In-app Pi and external Claude Code or Codex sessions share one OAuth MCP contract, identical tool authority, and the household playbooks in [.agents/skills/](.agents/skills).
+
+## Tenets
+
+These are standing decisions. Any proposal that contradicts one is rejected.
+
+1. **Trusted two-person home.** There are no locks, reservations, multi-tenant gates, or undo stacks. Any member sees household data, including MCP analytics. Speed and recoverability beat ceremony.
+2. **Inventory is a ballpark, not a ledger.** Cooking a recipe, logging a meal, or importing an order never deducts or receives stock. Only a deliberate recount updates counts.
+3. **All money lives on `Expense`.** Spend is always `SUM(Expense.cost)`. `Purchase.statedTotal` is a reconciliation cue, never summed, and card transactions are settlement evidence rather than spend.
+4. **Product is the shared hub and owns `fdc_id`.** Groceries, clothes, tools, appliances, books, and seed packets are all Products. Ingredient nutrition always resolves through a Product to USDA FoodData Central.
+5. **Cubby acts first, accepted history stands, and nights stay quiet.** [Member-session authority](docs/adr/0031-member-sessions-answer-record-gaps.md#authority) and [open work](docs/guide/work-queue.md#open-work) govern automatic writes, [accepted history stands](docs/adr/0032-accepted-history-stands.md), and [one answer covers its group](docs/guide/entity-connections.md#standing-answers). New automatic work waits from 23:00 to 07:00 Pacific so Neon can sleep.
+6. **Never retain unrelated mail bodies.** Keep sender, subject, and received date for every scanned Email, and drop body and attachments when unrelated.
+7. **Awesome without overkill.** Rare interactive imports stay interactive with no queue or dead-letter plumbing. Cheap derived values compute at the source, and work scales only with changed inputs.
 
 ## Entities
 
-Every entity has a public **shortcode** such as `PRD-4K7M`. It appears in URLs,
-on QR labels and as the `id` over MCP. Shortcodes are case-insensitive and are
-never reused. Printed `P-` and `L-` labels still resolve.
-
-Everything hangs off **Product**. It covers groceries, clothes, tools,
-appliances, books and seed packets alike. ProductCategory says what kind of
-thing a Product is, its optional Brand names a Vendor, and Inventory says where
-it is and how much. A Purchase names its Seller using that same Vendor roster. The other
-areas (food, garden, work, money) attach to that core. Arrows say why each link
-exists, and colors match the sections below: yellow things and places, green
-food, lime garden, blue work, red money, purple people and system. The tables
-give cardinality.
+Every entity has a permanent, case-insensitive shortcode such as `PRD-4K7M` used in URLs, QR labels, and MCP calls. Legacy `P-` and `L-` printed labels still resolve.
 
 ```mermaid
 flowchart TB
-  ProductCategory -- "says what kind of thing" --> Product
-  Inventory -- "how much we have of" --> Product
+  ProductCategory -- "classifies" --> Product
+  Inventory -- "counts" --> Product
   Inventory -- "kept at" --> Location
   Location -- "nested inside" --> Location
-  Image -- "photos of (and most others)" --> Product
+  Image -- "depicts" --> Product
   Recipe -- "calls for" --> Ingredient
-  Cookbook -- "where it came from" --> Recipe
-  Meal -- "what we cooked, scaled" --> Recipe
+  Cookbook -- "source of" --> Recipe
+  Meal -- "cooked or logged" --> Recipe
   Plant -- "grown as" --> Planting
-  GardenEntry -- "notes or harvest from" --> Planting
-  Project -- "broken into" --> Task
-  Vendor -- "markets the brand of" --> Product
-  Vendor -- "sold us" --> Purchase
-  VendorAccount -- "a member buys from" --> Vendor
+  GardenEntry -- "notes or harvest" --> Planting
+  Project -- "contains" --> Task
+  Vendor -- "brands" --> Product
+  Vendor -- "sold" --> Purchase
+  VendorAccount -- "member buys from" --> Vendor
+  Email -- "evidences" --> Purchase
+  Purchase -- "ships as" --> Shipment
+  Vendor -- "carries" --> Shipment
   Purchase -- "itemized into" --> Expense
-  SpendingCategory -- "what it was for" --> Expense
-  TransactionImport -- "retains observations" --> SourceTransactionRecord
-  SourceTransactionRecord -- "evidences" --> FinancialTransaction
-  FinancialAccount -- "has transactions" --> FinancialTransaction
-  FinancialTransaction -- "paid for" --> Purchase
-  LedgerTransfer -- "reimburses between" --> LedgerParty
+  SpendingCategory -- "categorizes" --> Expense
+  TransactionImport -- "retains" --> SourceTransactionRecord
+  SourceOccurrence -- "groups" --> SourceTransactionRecord
+  SourceOccurrence -- "accepted as" --> FinancialTransaction
+  FinancialAccount -- "holds" --> FinancialTransaction
+  FinancialTransaction -- "allocates to" --> Purchase
+  LedgerTransfer -- "moves between" --> LedgerParty
   Device -- "owned by" --> LedgerParty
   Ingredient -- "bought as" --> Product
   Product -. "nutrition from" .-> USDA[USDA food]
   Product -- "seed packet grows" --> Plant
-  Cookbook -- "is a physical copy of" --> Product
-  ProductCategory -- "default spending bucket" --> SpendingCategory
+  Cookbook -- "physical copy" --> Product
+  ProductCategory -- "default bucket" --> SpendingCategory
   Planting -- "planted in" --> Location
   Task -- "schedules" --> Planting
-  Project -- "used as a tool" --> Product
+  Project -- "uses tool" --> Product
   Task -- "maintains" --> Product
   Expense -- "bought or returned" --> Product
   Expense -- "spent on" --> Project
-  LedgerParty -- "paid for or shares" --> Expense
+  LedgerParty -- "funded or consumed" --> Expense
   LedgerParty -- "ate" --> Meal
   LedgerParty -- "owns" --> Inventory
   FinancialAccount -- "belongs to" --> LedgerParty
@@ -141,139 +106,47 @@ flowchart TB
   class Ingredient,Recipe,Cookbook,Meal,USDA food
   class Plant,Planting,GardenEntry garden
   class Project,Task work
-  class Vendor,VendorAccount,Purchase,Expense,SpendingCategory,FinancialAccount,FinancialTransaction money
+  class Vendor,VendorAccount,Email,Purchase,Shipment,Expense,SpendingCategory,FinancialAccount,FinancialTransaction,TransactionImport,SourceTransactionRecord,SourceOccurrence money
   class LedgerParty,LedgerTransfer,Device,Run people
 ```
 
-### Things and places
+| Domain             | Entities                                                                                                                                                                                                                                                                                                        | Role                                                                                                  |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| Things and places  | `Product` (`PRD-`), `ProductCategory` (`CAT-`), `Location` (`LOC-`), `Inventory` (`INV-`), `Image` (`IMG-`)                                                                                                                                                                                                     | Shared catalog, unit mappings, storage tree, stock estimates, and attached photos or PDFs.            |
+| Food               | `Ingredient` (`ING-`), `Recipe` (`RCP-`), `Cookbook` (`CKB-`), `Meal` (`MEL-`), USDA food                                                                                                                                                                                                                       | Recipe structure, sub-recipes, EPUB provenance, meal portions, and live nutrition or cost.            |
+| Garden             | `Plant` (`PLANT-`), `Planting` (`PLT-`), `GardenEntry` (`GDE-`)                                                                                                                                                                                                                                                 | Cultivars with verdicts, dated bed plantings, and harvest or note logs with photos.                   |
+| Work               | `Project` (`PRJ-`), `Task` (`TSK-`)                                                                                                                                                                                                                                                                             | Renovations, annual maintenance, task dependencies, trade defaults, and tool links.                   |
+| Money and evidence | `Vendor` (`VEN-`), `VendorAccount` (`VACCT-`), `Email`, `Purchase` (`PUR-`), `Shipment` (`SHIP-`), `Expense` (`EXP-`), `SpendingCategory` (`SPC-`), `FinancialAccount` (`FAC-`), `FinancialTransaction` (`FTX-`), `TransactionImport` (`TIM-`), `SourceTransactionRecord` (`STR-`), `SourceOccurrence` (`SOC-`) | Orders, itemized spend, shipping timelines, immutable bank observations, and settlement allocations.  |
+| People and system  | `LedgerParty` (`LPY-`), `LedgerTransfer` (`LTR-`), `Device` (`DEV-`), `Run` (`RUN-`)                                                                                                                                                                                                                            | Members, guests, household attribution, reimbursements, Apple devices, and coordinated work sessions. |
 
-| Entity                     | What it is                                                                                                                                                | Relates to                                                                                                                                                                                                                                                           | Typical use                                                        |
-| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| **Product** `PRD-`         | Any one thing we can buy or own (a SKU), or a name-only `misc:` placeholder. Two copies share a Product; a different size or color is a different Product | N:1 Vendor (Brand), ProductCategory, Ingredient; 1:N unit mappings (`1 cup = 120 g`, `1 bag = $4`); 1:N Inventory, Expense; kit parts. Referenced by `projectTool`, Task subject, Plant (seed packet), Location (a bought planter), Device, Cookbook (physical copy) | The shared core: stock, spend, recipes, nutrition, tools, wardrobe |
-| **ProductCategory** `CAT-` | What kind of thing a Product is (Food › Baking, Books, Tools › Consumables), up to 3 levels deep                                                          | Tree; 1:N Product; N:1 SpendingCategory mapping                                                                                                                                                                                                                      | Browsing, analytics, spending and stock-tracking defaults          |
-| **Location** `LOC-`        | A place in the house or garden: Home → room → shelf → bin, bed, planter                                                                                   | Self tree (one Home root, an "Unknown" holding spot); 1:N Inventory, Planting, GardenEntry                                                                                                                                                                           | QR labels, arranging, "where is it?"                               |
-| **Inventory** `INV-`       | How much of one Product is at one Location                                                                                                                | N:1 Product, N:1 Location (unique pair); optional owner LedgerParty                                                                                                                                                                                                  | Stock estimate, valued on read through unit mappings               |
-| **Image** `IMG-`           | A stored photo or document                                                                                                                                | N:M to almost every entity via attachments; sightings per member device                                                                                                                                                                                              | Product photos, receipts, invoices, garden photos                  |
+Field-level vocabulary and inheritance rules live in [docs/guide/terminology.md](docs/guide/terminology.md). The compiled relationship graph and delete or merge behavior live at `/entities?tab=integrity` in the app.
 
-### Food
+### Example scenarios
 
-| Entity                | What it is                                                                         | Relates to                                                                               | Typical use                                                   |
-| --------------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| **Ingredient** `ING-` | The brand-free recipe concept ("flour"), with aliases and a "usually on hand" flag | 1:N Product; 1:1 Recipe when it is a sub-recipe                                          | Recipe lines, staples, shopping                               |
-| **Recipe** `RCP-`     | Something we cook                                                                  | 1:N sections → 1:N lines (ingredient + amount); N:1 Cookbook; forked from another Recipe | Scaling, cost and calorie totals, prep sheets, guided cooking |
-| **Cookbook** `CKB-`   | The book an EPUB-imported recipe set came from                                     | 1:N Recipe; N:1 Product (the physical copy, human-confirmed)                             | EPUB import, recipe provenance                                |
-| **Meal** `MEL-`       | One eating occasion on a day: cooked, eating out, takeout                          | N:M Recipe via MealRecipe (with scale); portions and direct food entries per LedgerParty | Planning calendar, shopping list, per-person nutrition        |
-| **USDA food**         | A FoodData Central reference food, served from a per-release Durable Object        | Linked loosely from Product by `fdc_id` or barcode                                       | Nutrition facts                                               |
-
-### Garden
-
-| Entity                 | What it is                                                        | Relates to                                                                | Typical use                                       |
-| ---------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------- |
-| **Plant** `PLANT-`     | A cultivar or species, with our yes/maybe/no verdict              | 1:N Planting; 1:N seed-packet Product; N:1 Ingredient                     | What we grow and whether it's worth growing again |
-| **Planting** `PLT-`    | One instance of a plant being grown: planned → growing → finished | N:1 Plant, Location, Task, seed Product                                   | Bed plans, sow and transplant dates               |
-| **GardenEntry** `GDE-` | A dated note or harvest at a garden area                          | N:1 Location; N:M Planting; 1:N Image (the only home for planting photos) | Season log                                        |
-
-### Work
-
-| Entity             | What it is                                                        | Relates to                                                                                               | Typical use                               |
-| ------------------ | ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
-| **Project** `PRJ-` | A household undertaking: renovation, garden season, yearly upkeep | 1:N Task, Expense; parent Project; N:M blocked-by Project; N:M Product via `projectTool`                 | Planning, cost rollups, tool cost per use |
-| **Task** `TSK-`    | A unit of work, with a trade                                      | N:1 Project (none means Inbox); subtasks; N:M blocked-by Task; N:1 subject Product (the item maintained) | To-dos, maintenance history               |
-
-### Money
-
-| Entity                          | What it is                                                                                          | Relates to                                                                        | Typical use                                                                                      |
-| ------------------------------- | --------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| **Vendor** `VEN-`               | Somewhere money goes (identity only)                                                                | 1:N Purchase, VendorAccount; default SpendingCategory                             | Vendor roster                                                                                    |
-| **VendorAccount** `VACCT-`      | One member's purchasing relationship with a vendor, including guest checkout and in-store purchases | N:1 Vendor; 1:N Purchase                                                          | Member-scoped purchases, order-history and mail imports                                          |
-| **Purchase** `PUR-`             | One order or receipt: order id, date, literal stated total, invoice                                 | N:1 Vendor; 1:N Expense; N:M FinancialTransaction; N:1 Run that imported it       | Grouping lines from one checkout                                                                 |
-| **Shipment** `SHIP-`            | One package and its source-backed tracking observations                                             | Optional Purchase; carrier Vendor; additional carrier/tracking references         | Shipping evidence, handoffs and package timelines                                                |
-| **Expense** `EXP-`              | A spend line, and **the only place money lives**                                                    | N:1 Purchase, Project, Product, SpendingCategory; attribution to LedgerParty      | Every spend total; `lineKind` covers principal, tax, shipping, discount, fee, tip and adjustment |
-| **SpendingCategory** `SPC-`     | What money was spent on                                                                             | Tree; 1:N Expense, Purchase, FinancialTransaction                                 | Budget views, classification                                                                     |
-| **FinancialAccount** `FAC-`     | A card or bank account                                                                              | 1:N FinancialTransaction; owner LedgerParty                                       | Statement import                                                                                 |
-| **FinancialTransaction** `FTX-` | A charge, refund or payment from a statement, as evidence only                                      | N:1 FinancialAccount; N:M Purchase via allocations that sum exactly to its amount | Reconciliation: match / mismatch / pending                                                       |
-
-### Financial evidence
-
-| Entity                             | What it is                                                                              | Relates to                                                                                             | Typical use                                                                   |
-| ---------------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
-| **SourceTransactionRecord** `STR-` | One retained provider observation or revision, never spending                           | TransactionImport membership; resolved FinancialAccount; settlement references to FinancialTransaction | Generic evidence browsing and reviewed reconciliation judgments               |
-| **TransactionImport** `TIM-`       | One immutable source file or MCP snapshot, resumable across chunks                      | N:M SourceTransactionRecord                                                                            | Inspect retained counts, scope, and completion separately from reconciliation |
-| **SourceOccurrence** `SOC-`        | One bank event: its current judgment, selected record, account and accepted transaction | 1:N SourceTransactionRecord; N:1 FinancialTransaction                                                  | Identity review before money is accepted                                      |
-
-Provider facts remain immutable; the evidence lifecycle
-owns supported edits and deletion guards.
-
-### People and system
-
-| Entity                    | What it is                                                                             | Relates to                                                                   | Typical use                                           |
-| ------------------------- | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ----------------------------------------------------- |
-| **LedgerParty** `LPY-`    | A household member, guest or the household itself                                      | Expense attribution, meal portions, owns Inventory, Device, FinancialAccount | Who paid, who ate, who owns it                        |
-| **LedgerTransfer** `LTR-` | Value moving between parties, such as a reimbursement                                  | From and to LedgerParty                                                      | Contribution positions (advisory only, never "debts") |
-| **Device** `DEV-`         | One install of the native app                                                          | N:1 LedgerParty; N:1 hardware Product                                        | Photo-library sightings                               |
-| **Run** `RUN-`            | A reviewable session of coordinated work: vendor sync, photo batch, Mail import, Sweep | N:1 Vendor; predecessor Run; 1:N Purchase                                    | Import provenance and review                          |
-
-Field-level vocabulary is in [docs/guide/terminology.md](docs/guide/terminology.md). The
-full compiled relationship graph, including delete and merge behavior, is at
-`/entities?tab=integrity` in the app.
-
-## Example scenarios
-
-These walkthroughs use made-up data.
-
-1. **Weeknight chili.** A Meal on Tuesday gets one MealRecipe ("Chili", scale
-   1.5). Two LedgerParties each get a portion in grams, and nutrition sums per
-   person. The pantry Inventory does not change.
-2. **Online order.** One order becomes a Purchase with three principal
-   Expenses (each linked to a Product), plus a tax line and a shipping line.
-   Later a card statement row becomes a FinancialTransaction, allocated in full
-   to that Purchase. The reconciliation reads `match`.
-3. **A return.** The refund is a negative Expense with `productQuantity` −1 on
-   the original Purchase. The refund charge is allocated to the same Purchase.
-4. **Closet photos.** A member uploads 20 photos to a `photo_inventory` Run.
-   The agent pairs each shirt with its size-label photo and proposes Products.
-   After approval, each becomes Inventory at "Closet shelf", owned by that
-   member.
-5. **Garden season.** A spring plan creates bed Locations, a "Garden 2027"
-   Project, the Task "Sow tomatoes indoors", and a planned tomato Planting in
-   bed A. The Planting is later edited to `growing`. A harvest GardenEntry with
-   a photo is logged at bed A.
-6. **Furnace filter.** "Changed the furnace filter" becomes a done Task in the
-   yearly maintenance Project. Its subject Product is the furnace.
-7. **Shared groceries.** One member pays for a grocery Purchase. Its Expenses
-   are attributed to the household. A LedgerTransfer records the other member's
-   reimbursement, and both positions update.
-8. **Cookbook night.** An EPUB import creates a Cookbook and its Recipes. Each
-   recipe line resolves to an Ingredient, and each Ingredient resolves to the
-   Products we stock. Suggestions then lists the recipes we can make from stock
-   and staples, with a cost.
-9. **Group trip.** A member books a $1,200 cabin for four on their card. Two
-   friends repay $300 each by payment app; each repayment is a Credit on the
-   cabin Purchase. The other member repays their share as a LedgerTransfer.
-   The trip Project nets to the household's $600.
+1. **Email order meets bank charge.** An order confirmation arrives through Gmail or `inbox@`, creating a Purchase with itemized principal, tax, and shipping Expenses. Category and Vendor context set Spending Category and Project, tax and shipping follow their principal items, and the bank statement's FinancialTransaction later allocates to the same Purchase with status `match`.
+2. **Cookbook night to meal log.** An EPUB import creates a Cookbook and Recipes whose lines resolve through Ingredients to stocked Products and USDA nutrition. Logging portions for two members computes per-person calories and cost without deducting pantry Inventory.
+3. **Closet photos converge with orders.** Uploading 20 photos to a `photo_inventory` Run runs visual similarity and label OCR, proposes Products, and receives member-owned Inventory into a shelf Location upon approval. When a matching store order imports later, both merge into one Product.
+4. **Shared groceries and a group trip.** One member buys a $1,200 cabin on their card. Two friends repay $300 each as negative Credit Expenses on the Purchase, and the other member records a LedgerTransfer, netting the trip Project to $600 for the household.
+5. **Upkeep and garden season.** Changing a furnace filter logs a done Task inheriting trade from the yearly maintenance Project and pointing at the furnace Product. A seasonal plan creates bed Locations, a garden Project, Tasks, and a tomato Planting that later collects harvest GardenEntries with photos.
 
 ## Working on it
 
-TanStack Start + React on Cloudflare Workers, Drizzle + PostgreSQL (Neon via
-Hyperdrive), R2, Rust → WASM for ingredient parsing and unit conversion, and a
-SwiftUI app.
+TanStack Start and React on Cloudflare Workers, Drizzle and PostgreSQL on Neon via Hyperdrive, R2, Rust compiled to WASM for ingredient parsing and unit conversion, and a SwiftUI app.
 
-| Path                                                                          | What                                                                    |
-| ----------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| [apps/web](apps/web)                                                          | The main app, shared operation HTTP API and MCP server (Worker `cubby`) |
-| [apps/apple](apps/apple)                                                      | Native iOS/macOS app, `CubbyKit`, `cubby` CLI                           |
-| [packages/](packages), [recipebridge/](recipebridge), [cubby-ffi/](cubby-ffi) | Shared schemas, WASM and Swift FFI                                      |
+| Path                                                                          | What                                                                        |
+| ----------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| [apps/web](apps/web)                                                          | Web app, shared operation HTTP API, CalDAV, and MCP server (Worker `cubby`) |
+| [apps/apple](apps/apple)                                                      | Native iOS and macOS app, `CubbyKit`, and `cubby` CLI                       |
+| [packages/](packages), [recipebridge/](recipebridge), [cubby-ffi/](cubby-ffi) | Shared schemas, WASM, and Swift FFI                                         |
 
-Everything runs in one Cloudflare Worker. Every client and background job
-reaches the same contracts, and every entity write goes through the entity
-kernel:
+Every client and background job calls the same contracts, and every entity write goes through the entity kernel:
 
 ```mermaid
 flowchart LR
   Agents(["Claude / Codex<br/>sessions"]) --> MCP["/api/mcp"]
   Web(["Web app"]) --> SSR["Pages +<br/>server functions"]
   Apple(["iOS / macOS app,<br/>cubby CLI"]) --> HTTP["/api/operations/{operationId}<br/>+ /api/uploads"]
-  Cal(["Calendar apps"]) --> Feeds["webcal feeds"]
+  Cal(["Calendar apps"]) --> Feeds["CalDAV +<br/>webcal feeds"]
   Gmail(["Gmail + forwarded mail<br/>inbox@cubby.nickysemenza.com"]) -- "discovery /<br/>Email Routing" --> BG["Cron, queues +<br/>Email Worker"]
 
   MCP & SSR & HTTP & Feeds & BG --> Ops["Contracts +<br/>operations"]
@@ -282,7 +155,7 @@ flowchart LR
   Pi -. "same public MCP tools" .-> MCP
 
   Ops --> Kernel["Entity kernel"] --> Repo["Repositories"] --> PG[("PostgreSQL<br/>Neon / Hyperdrive")]
-  Ops --> DOs["Durable Objects: images, USDA,<br/>AI funding and cache, feeds"] --> R2[("R2 MEDIA_BUCKET<br/>+ Vectorize")]
+  Ops --> DOs["Durable Objects: images, USDA,<br/>AI funding and cache, calendar feeds"] --> R2[("R2 MEDIA_BUCKET<br/>+ Vectorize")]
   R2 -. "Event Notifications" .-> BG
   Ops --> CF["Cloudflare bindings:<br/>env.IMAGES, env.BROWSER,<br/>env.DOCS_SEARCH, env.TELEMETRY"]
   Pi & Ops --> Models(["Models: Claude and OpenAI credit,<br/>ChatGPT plan, AI Gateway, Workers AI"])
@@ -297,12 +170,7 @@ flowchart LR
   class Loader,CF platform
 ```
 
-The architecture and behavioral diagrams cover
-[Cloudflare platform architecture](docs/guide/cloudflare-platform.md),
-[evidence intake](docs/guide/import-journey.md#evidence-intake),
-[reconciler publication](docs/guide/work-queue.md#reconciler-publication),
-[executor authority](docs/guide/work-queue.md#scopes-asks-and-passes) and
-[Work queue routing](docs/guide/work-queue.md#choose-the-executor).
+Architecture and workflow guides cover [Cloudflare platform architecture](docs/guide/cloudflare-platform.md), [evidence intake](docs/guide/import-journey.md#evidence-intake), [reconciler publication](docs/guide/work-queue.md#reconciler-publication), [executor authority](docs/guide/work-queue.md#scopes-asks-and-passes), [Work queue routing](docs/guide/work-queue.md#choose-the-executor), [Connect Calendar](docs/guide/caldav.md), and [Member sessions](docs/guide/burn-down.md).
 
 ```sh
 pnpm install
@@ -311,35 +179,11 @@ pnpm check      # generate, types, lint, format, knip
 pnpm test       # fast tests
 ```
 
-**MCP.** Agents reach production Cubby through connectors at
-`https://cubby.nickysemenza.com/api/mcp`: Claude Code uses the claude.ai custom
-connector and Codex uses the ChatGPT connector. Both use OAuth, so never add a
-static `Authorization` header. Only local development talks to
-`cubby-localhost`: copy `.mcp.json.example` to `.mcp.json`, then run
-`claude mcp login cubby-localhost` or `codex mcp login cubby-localhost`.
+**MCP.** Agents connect to production at `https://cubby.nickysemenza.com/api/mcp` via the claude.ai custom connector for Claude Code or the ChatGPT connector for Codex. Both use OAuth, so never add a static `Authorization` header. Local development uses `cubby-localhost`. Copy `.mcp.json.example` to `.mcp.json`, then run `claude mcp login cubby-localhost` or `codex mcp login cubby-localhost`.
 
 Further docs:
 
-- [AGENTS.md](AGENTS.md): minimal agent constraints. Household playbooks live in
-  [.agents/skills/](.agents/skills) (`.claude/skills` links there) and are read
-  outside the repository via the `playbook` tool.
-- [Product ethos (web)](apps/web/PRODUCT.md), [web design ethos](apps/web/DESIGN.md),
-  [product ethos (Apple)](apps/apple/PRODUCT.md), [Apple design ethos](apps/apple/DESIGN.md),
-  and [GLOSSARY.md](GLOSSARY.md).
-- [Architecture decision records](docs/adr/README.md) and operations runbooks
-  ([production migrations](docs/runbooks/production-migrations.md),
-  [DO SQL](docs/runbooks/durable-object-sql.md),
-  [Sentry triage](docs/runbooks/sentry-triage.md),
-  [recover R2 orphans](docs/runbooks/recover-r2-orphans.md),
-  [AI cost accounting](docs/runbooks/ai-cost-accounting.md),
-  [ChatGPT plan](docs/runbooks/chatgpt-plan.md)).
-- [GitHub Issues](https://github.com/nickysemenza/cubby/issues): the backlog and
-  [Project board](https://github.com/users/nickysemenza/projects/2).
-
-## Import and Burn-down flows
-
-Sources arrive in any order, and later evidence supports the same Purchase and
-exact Product variant. [Evidence arrives in any order](docs/guide/import-journey.md)
-walks through mail, retailer history, receipts, statements and photos, and the
-[Burn-down guide](docs/guide/burn-down.md) covers research and reconciliation
-from the Work queue.
+- [AGENTS.md](AGENTS.md) and household playbooks in [.agents/skills/](.agents/skills). `.claude/skills` symlinks there, and external agents read playbooks through the `playbook` tool.
+- [Product ethos (web)](apps/web/PRODUCT.md), [web design ethos](apps/web/DESIGN.md), [product ethos (Apple)](apps/apple/PRODUCT.md), [Apple design ethos](apps/apple/DESIGN.md), and [GLOSSARY.md](GLOSSARY.md).
+- [Architecture decision records](docs/adr/README.md) and runbooks for [production migrations](docs/runbooks/production-migrations.md), [DO SQL](docs/runbooks/durable-object-sql.md), [Sentry triage](docs/runbooks/sentry-triage.md), [recover R2 orphans](docs/runbooks/recover-r2-orphans.md), [AI cost accounting](docs/runbooks/ai-cost-accounting.md), and [ChatGPT plan](docs/runbooks/chatgpt-plan.md).
+- [GitHub Issues](https://github.com/nickysemenza/cubby/issues) and the [Project board](https://github.com/users/nickysemenza/projects/2).

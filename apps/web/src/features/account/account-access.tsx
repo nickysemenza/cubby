@@ -10,7 +10,6 @@ import { TerminalIcon } from "@phosphor-icons/react/dist/csr/Terminal";
 import {
   type UseQueryResult,
   useMutation,
-  useQuery,
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { type ElementType, useState } from "react";
@@ -21,7 +20,6 @@ import {
   API_KEY_CONFIG_ID,
   unwrapAuth,
 } from "~/features/account/account-queries";
-import { OrphanedClientMaintenance } from "~/features/account/orphaned-client-maintenance";
 import { oauth } from "~/integrations/tanstack-query/generated/domains/oauth.gen";
 import { authClient } from "~/lib/auth-client";
 import { copyTextWithToast } from "~/lib/clipboard";
@@ -288,16 +286,10 @@ function ConnectedAppsList() {
   );
   useSectionCount(apps.length);
   const [pending, setPending] = useState<ConnectedApp | null>(null);
-  const orphans = useQuery(oauth.countOrphanedClients.queryOptions(null));
   const revoke = useActionMutation({
     mutationFn: oauth.revokeConnectedApp.mutationOptions,
     success: "Access revoked",
     onSuccess: () => setPending(null),
-  });
-  const prune = useActionMutation({
-    mutationFn: oauth.pruneOrphanedClients.mutationOptions,
-    success: (data) =>
-      `Removed ${data.deleted.length} abandoned registration(s)`,
   });
 
   return (
@@ -373,13 +365,6 @@ function ConnectedAppsList() {
           />
         ))}
       </RecordList>
-      <OrphanedClientMaintenance
-        count={orphans.data}
-        error={orphans.error}
-        isCleaning={prune.isPending}
-        onCleanup={() => prune.mutate(null)}
-        onRetry={() => void orphans.refetch()}
-      />
       <ConfirmDialog
         title={`Revoke ${pending?.name ?? pending?.clientId ?? "app"}?`}
         description="Its access and refresh tokens are revoked immediately and it loses access to your data. Reconnecting requires signing in and granting consent again."
