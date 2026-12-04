@@ -323,9 +323,19 @@ export async function embedImages(
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          input: images.map((item) => ({
-            image: `data:${item.mimeType};base64,${item.base64}`,
-          })),
+          messages: images.map((item) => [
+            {
+              role: "user",
+              content: [
+                {
+                  type: "image_url",
+                  image_url: {
+                    url: `data:${item.mimeType};base64,${item.base64}`,
+                  },
+                },
+              ],
+            },
+          ]),
           dimensions: config.dimensions,
         }),
       });

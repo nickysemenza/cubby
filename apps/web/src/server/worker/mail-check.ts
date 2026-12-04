@@ -8,6 +8,11 @@ import {
   repositoryTransactionDatabase,
 } from "~/server/db/repository-access.boundary";
 import { requestDerivedRebuild } from "~/server/generic/derived/repo/rebuild";
+import {
+  EMBEDDING_SYNC_KEY,
+  embeddingSyncPass,
+  photoEmbeddingSyncPass,
+} from "~/server/generic/embedding/module";
 import { NEEDS_YOU_DECIDE, startPass } from "~/server/kernel/api";
 import { releaseParkedProbes } from "~/server/kernel/claim";
 import type { Claim } from "~/server/kernel/define";
@@ -83,6 +88,8 @@ export async function startMailCheck(db: Database, check: MailCheck) {
           await startPass(tx, pass, { revive: true });
         for (const pass of [NEEDS_YOU_DECIDE, purchaseDiscoveryPass])
           await startPass(tx, pass);
+        for (const pass of [embeddingSyncPass, photoEmbeddingSyncPass])
+          await startPass(tx, pass, { key: EMBEDDING_SYNC_KEY, revive: true });
         await requestDerivedRebuild(tx, { force: false });
       }
       if ("admitted" in check) await check.admitted(tx);
