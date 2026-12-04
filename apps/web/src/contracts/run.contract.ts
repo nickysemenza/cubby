@@ -269,7 +269,7 @@ export const runContract = defineContract(
     }),
     memberSessionComplete: mutation({
       description:
-        "Complete one assigned record only after a matching same-Run outcome receipt and no remaining Agent work on that record.",
+        "Complete one assigned record after a matching session receipt or committed lease write and no remaining Agent work.",
       input: z.strictObject({ run: runShortcode, record: z.string().min(1) }),
       output: z.object({ completed: z.boolean(), runCompleted: z.boolean() }),
       invalidates: ["runOnly"],
