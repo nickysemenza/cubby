@@ -408,14 +408,12 @@ because `Test report` does not wait for it.
 
 ### Test report
 
-`Test report` waits for the test lanes (not Validation, Rust or Apple) and runs
-on `ubuntu-latest`. `apps/web/tooling/ci-report/tool-versions.ts` resolves
-`vitest`, `@vitest/ui`, `vite` and `playwright` from `pnpm-lock.yaml`, and the
-job caches only those packages across runs.
-`apps/web/tooling/ci-report/vitest.merge.config.ts` reads project names and
-roots from the downloaded Vitest blobs so merging avoids loading runtime Vite
-plugins. Vitest and Playwright shard merges run concurrently and assemble an
-index page linking the Vitest and Playwright HTML reports. It publishes that
+`Test report` waits for the test lanes (not Validation, Rust or Apple), runs on
+`ubuntu-latest`, installs the web workspace dependency closure with
+`--ignore-scripts` (skipping postinstall generation and package install
+scripts), and merges every Vitest and Playwright shard blob into one report
+(`vitest --merge-reports`, `playwright merge-reports`): an index page linking
+the Vitest and Playwright HTML reports. It publishes that
 directory to the Nx cache Worker, which serves it at `/reports/{run}/{attempt}/`,
 and uploads it as a 14-day artifact. Uploads share an eight-request limit and
 retry transient failures twice. Workflows set `NX_CACHE_URL` as a plain value
