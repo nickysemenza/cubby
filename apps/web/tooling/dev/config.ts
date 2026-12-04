@@ -31,6 +31,7 @@ export function localWorker(production: WorkerConfig, profile: DevProfile) {
   for (const key of [
     "AI",
     "IMAGES",
+    "BROWSER",
     "VECTORIZE",
     "HYPERDRIVE",
     "HYPERDRIVE_CACHED",
@@ -98,6 +99,7 @@ export function localWorker(production: WorkerConfig, profile: DevProfile) {
 
       ...(profile.integration && {
         AI: bindings.ai({ dev: { remote: true } }),
+        BROWSER: bindings.browser({ dev: { remote: true } }),
         VECTORIZE: bindings.vectorize({
           name: profile.integration.vectorizeIndex,
           dev: { remote: true },

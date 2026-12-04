@@ -170,7 +170,7 @@ const UNREACHABLE = "http://127.0.0.1:9";
 
 /**
  * The current compiled Worker without production-only remote bindings (AI,
- * Vectorize), so starting it never needs Cloudflare credentials, keeping only
+ * Browser Run, Vectorize), so starting it never needs Cloudflare credentials, keeping only
  * the queue consumers the profile routes `real`. Throws when the compiled
  * Worker's queue consumers and the profile's routes disagree, so a renamed
  * or added production consumer cannot silently stop running in tests.
@@ -188,6 +188,7 @@ async function compiledWebWorkerConfig(
   const {
     ai: _ai,
     images: _images,
+    browser: _browser,
     vectorize: _vectorize,
     ...config
   } = compiled;

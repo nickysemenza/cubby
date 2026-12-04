@@ -30,6 +30,7 @@ import {
   productStreamsContract,
 } from "~/contracts/product.contract";
 import { abortError } from "~/lib/concurrency-limiter";
+import { fetchPageMarkdownWithBrowserFallback } from "~/server/clients/scraper";
 import { recomputeRecipesForPriceAffectedProducts } from "~/server/domains/expense/repo/price-affected-recipes";
 import { verifyProductImages } from "~/server/domains/image/service/image-verification.service";
 import { previewProductAddToInventory } from "~/server/domains/product/repo/add-to-inventory-preview";
@@ -515,6 +516,10 @@ export const productHandlers = implementOperationDomain(productContract, {
     productExternalIdCollisionsOut.parse(
       await findProductExternalIdCollisions(context.db, input),
     ),
+  fetchPageMarkdown: (_context, input) =>
+    fetchPageMarkdownWithBrowserFallback(input.url, {
+      useBrowserFallback: input.useBrowserFallback,
+    }),
   verifyImages: async (context, input) => {
     const id = await productShortcodes.one(context.db, input.id);
     const verified = await verifyProductImages(context.db, id);

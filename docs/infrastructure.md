@@ -22,6 +22,7 @@ dependency.
 | Product lookup                | Main Worker + PostgreSQL            | `UpcLookupCache` table, upcitemdb fallback (no key)                                      |
 | USDA food data                | Cloudflare Workers + R2             | Worker `cubby`: Durable Object `UsdaReleaseDurableObject`, R2 `cubby-usda-releases`      |
 | AI routing                    | Cloudflare AI Gateway               | Gateway `cubby`, Workers AI binding `AI`                                                 |
+| Browser rendering             | Cloudflare Browser Run              | Worker `cubby`, binding `BROWSER` (Quick Actions fallback)                               |
 | ChatGPT plan usage            | OpenAI OAuth + Responses API        | Worker `cubby`, SQLite Durable Object `ChatGptPlanDurableObject`, binding `CHATGPT_PLAN` |
 | Semantic vectors              | Cloudflare Vectorize                | `cubby-openai-text-embedding-3-small-1536`                                               |
 | Gmail discovery               | Google Cloud                        | Project `cubby-481519`, Gmail API, OAuth web client                                      |
@@ -340,6 +341,42 @@ into the `IMAGES` binding (`env.IMAGES`) for bounded JPEG output (staying within
 Images Free's 5,000 unique transforms/month), falling back to the edge HTTP
 path for >20 MB originals and to Rust/WASM (`recipebridge`) for damaged PNGs
 and private email attachments; subject cutouts remain on Apple Vision.
+
+### Browser Run
+
+[`apps/web/cloudflare.config.ts`](../apps/web/cloudflare.config.ts) declares the
+`BROWSER` binding (`bindings.browser({})`), exposed to Worker code as
+`env.BROWSER` (`BrowserRun` via `getBrowser()` in `apps/web/src/server/cf-env.ts`).
+No separate API token or Puppeteer/Playwright bundle is required: `scraper.ts`
+calls the Workers-native Quick Actions binding methods
+`env.BROWSER.quickAction("content", ...)` and
+`env.BROWSER.quickAction("markdown", ...)` (supported on compatibility dates
+`2026-03-24` and later).
+
+Usage is fallback-only so ordinary fetches stay fast and cheap:
+
+- Recipe scraping (`scrapeToImportRecipe`) runs a plain HTTP fetch first and
+  falls back to `quickAction("content", ...)` only when the origin returns a
+  bot-block status (`403`, `406`, `429`, `503`) or HTML without usable recipe
+  content. Manual HTML paste (`recipe.parseHtml`) remains the escape hatch when
+  a site blocks automated browsers as well.
+- Product enrichment exposes an opt-in page-Markdown fetch
+  (`product_enrichment_read.fetch_page_markdown` ->
+  `fetchPageMarkdownWithBrowserFallback`) that converts direct HTTP HTML to
+  Markdown first and falls back to `quickAction("markdown", ...)` on bot-block
+  statuses or JavaScript-only/challenge shells.
+- Every URL (and any `meta.finalUrl` redirect target returned by Browser Run)
+  passes `@cubby/shared/external-fetch` `validateExternalHttpUrl` before being
+  fetched or accepted, blocking loopback, private/link-local IPs, credentials,
+  and non-HTTP(S) schemes.
+- Local development (`apps/web/tooling/dev/config.ts`) and `workerd-harness`
+  omit `BROWSER` by default; integration-enabled dev profiles bind it with
+  `dev: { remote: true }`.
+- Billing: Workers Paid includes **10 free browser hours/month** across Browser
+  Run, then `$0.09` per additional browser hour. Quick Actions are billed on
+  browser hours only (no concurrent-browser charge), block images, media, fonts,
+  and stylesheets to minimize browser time, and report per-request time via the
+  `X-Browser-Ms-Used` response header.
 
 ### Secrets and plaintext variables
 
