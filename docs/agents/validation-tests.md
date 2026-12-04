@@ -524,10 +524,10 @@ pnpm test:e2e:sim -- --input-journey
 ```
 
 The backend arrival-order matrix covers retailer capture ordering without a Mac
-UI run; [Mac import checks](../../apps/web/tooling/mac-import-e2e.md) cover
-fixture signing, host requirements and artifact boundaries. The same journey
-runs on the hosted simulator job, which keeps checksum-listed evidence in its
-run bundle:
+UI run. The [Mac Product evidence journey](../../apps/web/tooling/mac-import-e2e.md)
+checks valuation explanations, purchase relations and native table navigation in
+the signed fixture. The iOS input journey also runs on the hosted simulator job,
+which keeps checksum-listed evidence in its run bundle:
 
 ```sh
 gh workflow run journeys.yaml --ref "$(git branch --show-current)" -f journey=simulator-inputs

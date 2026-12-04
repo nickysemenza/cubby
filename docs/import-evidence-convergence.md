@@ -1722,8 +1722,9 @@ use minor units.
 
 ## Validation boundaries
 
-The [Mac import runner](../apps/web/tooling/mac-import-e2e.md) exercises native
-capture, photo approval and product import end to end.
+The [Mac Product evidence journey](../apps/web/tooling/mac-import-e2e.md) opens
+valuation explanations and follows Product and Purchase evidence in both
+directions in the signed Mac fixture.
 
 ## Reviewing statement outcomes
 
