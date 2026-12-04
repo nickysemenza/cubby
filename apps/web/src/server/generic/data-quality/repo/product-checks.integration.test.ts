@@ -20,6 +20,7 @@ import {
   detachProductComponents,
 } from "~/server/domains/product/repo/product-components";
 import { readRecordWorkQueue } from "~/server/domains/work/service/work-queue-read";
+import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { compileProblemFilters } from "~/server/generic/problems/repo/problem-filter-semantics";
 import { drainStoredDerived } from "~/server/testing/background-queue";
 import {
@@ -198,6 +199,17 @@ describe("stored Product quality", () => {
           { pageIndex: 0, pageSize: 50 },
         )
       ).data.some((row) => row.id === item.id);
+    expect(await offersCategory()).toBe(false);
+
+    await logAuditEntry(ctx.db, ctx.actor, {
+      entityKind: "product",
+      entityId: item.entityId,
+      action: "update",
+      changes: {
+        model: { from: null, to: null },
+      },
+    });
+    await refresh();
     expect(await offersCategory()).toBe(false);
 
     await updateProduct(

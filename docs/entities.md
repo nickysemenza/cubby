@@ -2952,7 +2952,8 @@ retained and sibling sources are exhausted; restoring the original or recording 
 linked order for the same member, vendor and exact order reference clears it. A Research gap
 can record that the search found no public source or could not identify the record. Cubby
 publishes an Evidence wait for that check until the record gains its own new identity evidence,
-source attachment, or external identifier. Enabling exceptions requires an
+source attachment, or external identifier. An audit entry with unchanged values is not new
+evidence. Enabling exceptions requires an
 allowed-reason list per check (`EXCEPTION_REASONS` in `generic/data-quality/repo/exception-reasons.ts`,
 exposed as `exceptionReasons`). An exception goes with its entity when the entity is removed or
 merged away.
