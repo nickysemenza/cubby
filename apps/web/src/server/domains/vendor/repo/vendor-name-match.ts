@@ -16,10 +16,7 @@ import {
 export const vendorNamedSql = (name: string) =>
   sql`(${nameMatchesAnySql(trimTextSql(vendor.name), [name])} OR ${textArraySomeSql(vendor.aliases, (value) => nameMatchesAnySql(trimTextSql(value), [name]))})`;
 
-export const vendorPair = (left: string, right: string): [string, string] =>
-  left < right
-    ? [`vendor:${left}`, `vendor:${right}`]
-    : [`vendor:${right}`, `vendor:${left}`];
+export { vendorPair } from "~/server/domains/vendor/policy/vendor-identity";
 
 async function readVendorPairDecisions(db: RepositoryQueryInput) {
   const rows = await repositoryQueries(db)

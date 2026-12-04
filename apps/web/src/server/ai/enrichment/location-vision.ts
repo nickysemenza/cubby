@@ -41,7 +41,12 @@ import {
 import { readModelAnswer } from "~/server/ai/repo/model-answer";
 import { getAiClient } from "~/server/clients/ai";
 import type { Database } from "~/server/db";
-import { getDb, runBeforeCommitDatabase } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  getDb,
+  runBeforeCommitDatabase,
+  withHouseholdWrite,
+} from "~/server/db/helpers/core";
 import {
   entityAttachment,
   image as imageTable,
@@ -51,6 +56,7 @@ import {
   getInventoryByLocationIds,
   insertInventoryEntry,
 } from "~/server/domains/inventory/repo/crud";
+import { assertReceivable } from "~/server/domains/inventory/repo/receive";
 import { readLocationAiDescription } from "~/server/domains/location/repo/ai-description";
 import {
   findLocationsNeedingAiDescription,
@@ -58,11 +64,10 @@ import {
 } from "~/server/domains/location/repo/crud";
 import {
   readProductById,
-  quickCreateProductRecord,
+  createProvenProduct,
 } from "~/server/domains/product/repo/crud";
 import { findProductByNameWithBrandClaim } from "~/server/domains/product/repo/lookup";
 import { resolveProductBrandName } from "~/server/domains/vendor/repo/product-brand";
-import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { semanticProductCandidates } from "~/server/generic/embedding/service/semantic-search.service";
 import {
@@ -637,76 +642,75 @@ export async function approveDetectedInventoryItem(
   input: ApproveDetectedInventoryItemRequest,
   actor: ActorContext,
 ): Promise<ApproveDetectedInventoryItemOut> {
-  const productName = itemProductName(input.item);
-  const existingInventory = await getInventoryByLocationIds(db, [
-    input.locationId,
-  ]);
+  return withHouseholdWrite(db, async (tx) => {
+    const txDb = databaseForTransaction(tx);
+    const productName = itemProductName(input.item);
+    let productId: ProductId | null = input.productId
+      ? await resolveOrThrow(txDb, "product", input.productId)
+      : null;
+    let productShortcode = input.productId ?? null;
+    let productNameForToast = productName;
+    let createdProduct = false;
 
-  let productId: ProductId | null = input.productId
-    ? await resolveOrThrow(db, "product", input.productId)
-    : null;
-  let productShortcode = input.productId ?? null;
-  let productNameForToast = productName;
-  let createdProduct = false;
-
-  if (productId) {
-    const product = await readProductById(db, productId);
-    productNameForToast = product.name;
-  } else {
-    const matched = await findProductByNameWithBrandClaim(
-      db,
-      productName,
-      input.item.manufacturer,
-    );
-    if (matched) {
-      productId = await resolveOrThrow(db, "product", matched.id);
-      productShortcode = matched.id;
-      productNameForToast = matched.name;
+    if (productId) {
+      const product = await readProductById(txDb, productId);
+      productNameForToast = product.name;
     } else {
-      const { output: created, entityId } = await quickCreateProductRecord(
-        db,
-        {
-          name: productName,
-          brandId: await resolveProductBrandName(db, input.item.manufacturer),
-        },
-        actor,
+      const matched = await findProductByNameWithBrandClaim(
+        txDb,
+        productName,
+        input.item.manufacturer,
       );
-      productId = entityId;
-      productShortcode = created.id;
-      productNameForToast = created.name;
-      createdProduct = true;
+      if (matched) {
+        productId = await resolveOrThrow(txDb, "product", matched.id);
+        productShortcode = matched.id;
+        productNameForToast = matched.name;
+      } else {
+        const created = await createProvenProduct(
+          tx,
+          {
+            name: productName,
+            brandId: await resolveProductBrandName(
+              txDb,
+              input.item.manufacturer,
+            ),
+          },
+          { kind: "vision" },
+          actor,
+        );
+        productId = created.id;
+        productShortcode = parseShortcodeFor("product", created.shortcode);
+        productNameForToast = created.name;
+        createdProduct = true;
+      }
     }
-  }
 
-  if (
-    existingInventory.some((entry) => entry.product.id === productShortcode)
-  ) {
-    throw createAppError(
-      "DUPLICATE_RECORD",
-      `${productNameForToast} is already inventoried at this location.`,
-    );
-  }
-
-  const createdInventory = await insertInventoryEntry(
-    db,
-    {
+    await assertReceivable(tx, {
       productId,
       locationId: input.locationId,
-      amount: {
-        value: Math.max(input.item.estimatedQuantity, 1),
-        unit: input.item.unit,
+      action: { kind: "create" },
+    });
+    const createdInventory = await insertInventoryEntry(
+      txDb,
+      {
+        productId,
+        locationId: input.locationId,
+        amount: {
+          value: Math.max(input.item.estimatedQuantity, 1),
+          unit: input.item.unit,
+        },
       },
-    },
-    actor,
-  );
+      actor,
+    );
 
-  return {
-    inventoryId: createdInventory.shortcode,
-    productId: productShortcode!,
-    productName: productNameForToast,
-    createdProduct,
-    sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
-  };
+    return {
+      inventoryId: createdInventory.shortcode,
+      productId: productShortcode!,
+      productName: productNameForToast,
+      createdProduct,
+      sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
+    };
+  });
 }
 
 /** Select the locations the description backfill will publish, as one

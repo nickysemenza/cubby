@@ -46,6 +46,7 @@ import {
   type ExpenseLineRoleClassifier,
 } from "~/server/domains/expense/repo/line-role-classifier";
 import {
+  createPurchaseEventRecord,
   createPurchaseEventRecords,
   updatePurchaseEventRecords,
 } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
@@ -58,9 +59,12 @@ import {
   syncChangedEffectivePrices,
 } from "~/server/domains/product/repo/price-sync";
 import { loadEffectiveProductPricesById } from "~/server/domains/product/repo/pricing";
+import {
+  canonicalOrderId,
+  purchaseOwnerFor,
+} from "~/server/domains/purchase-import/repo/order-identity";
 import { foreignExpenseOriginSql } from "~/server/domains/purchase-import/repo/writer-policy";
 import {
-  findOrCreatePurchase,
   foldChargeInto,
   renameChargeOrderId,
 } from "~/server/domains/purchase/repo/purchase";
@@ -239,6 +243,7 @@ const resolveCharge = async (
     vendor?: string | null;
     orderId?: string | null;
     date?: string | null;
+    amountMinor: bigint | null;
   },
   current?: ChargeResolutionCurrent,
 ): Promise<PurchaseId | null | undefined> => {
@@ -288,15 +293,31 @@ const resolveCharge = async (
       "A dated Expense is required to create its Purchase.",
     );
   }
-  const target = await findOrCreatePurchase(tx, {
+  const orderId = canonicalOrderId(
+    data.orderId === undefined ? (current?.orderId ?? null) : requestedOrderId,
+  );
+  const owner = await purchaseOwnerFor(tx, {
     vendorId,
-    orderId:
-      data.orderId === undefined
-        ? (current?.orderId ?? null)
-        : requestedOrderId,
-    // An existing purchase's date is purchase-level truth, not line-level input.
+    orderId,
     date: data.date,
+    amountMinor: data.amountMinor,
   });
+  if (owner.kind === "review")
+    throw createAppError(
+      "ORDER_IDENTITY_CANDIDATE",
+      `${owner.candidates.join(", ")} may already hold this spending. Pass purchaseId to attach the Expense, or create a separate Purchase first.`,
+    );
+  const target =
+    owner.kind === "existing"
+      ? owner.purchase.id
+      : (
+          await createPurchaseEventRecord(
+            tx,
+            "purchase",
+            { vendorId, orderId, date: data.date },
+            actor,
+          )
+        ).id;
 
   await foldSupersededCharge(tx, actor, current, target);
 
@@ -675,7 +696,7 @@ export const updateExpense = defineMutationWriter({
               and(eq(expense.id, state.id), notDeleted(expense)),
             ),
         },
-        columns: { purchaseId: true, date: true },
+        columns: { purchaseId: true, date: true, cost: true },
         with: {
           purchase: {
             columns: { id: true, orderId: true, deletedAt: true },
@@ -739,6 +760,10 @@ export const updateExpense = defineMutationWriter({
               {
                 ...data,
                 date: data.date === undefined ? existing?.date : data.date,
+                amountMinor:
+                  data.cost === undefined
+                    ? (existing?.cost ?? null)
+                    : nullableWholeCentToMinor(data.cost),
               },
               current,
             );
@@ -988,7 +1013,10 @@ export async function createExpenses(
       purchaseIds.push(
         data.purchaseId
           ? explicitPurchaseIds[explicit++]!
-          : ((await resolveCharge(tx, actor, data)) ?? null),
+          : ((await resolveCharge(tx, actor, {
+              ...data,
+              amountMinor: nullableWholeCentToMinor(data.cost),
+            })) ?? null),
       );
     const projectIds = await resolveOptional(
       tx,

@@ -18,6 +18,7 @@ import {
   photoRunImageState,
   photoGroupReview,
   photoRunImageCommitReceipt,
+  commitPhotoGroupInput,
   commitPhotoGroupProduct,
   photoGroupProposalList,
   proposePhotoGroupsInput,
@@ -102,13 +103,16 @@ import {
   type PhotoRunImageRoster,
   type RunImage,
 } from "~/server/domains/photo-import/repo/run/run-state";
+import {
+  assertPhotoGroupReviewIntent,
+  commitPhotoGroup,
+  photoGroupBusinessFingerprint,
+} from "~/server/domains/photo-import/repo/run/writer";
 import { getProductCoverImageUrlsByProductIds } from "~/server/domains/product/repo/crud";
 import type { KernelServicesFor } from "~/server/entity-kernel/adapter";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { canonicalJson } from "~/server/lib/canonical-json";
-
-import { assertPhotoGroupReviewIntent, commitPhotoGroup } from "./writer";
 
 function normalizeReview(review: PhotoGroupReview | null | undefined) {
   if (!review) return undefined;
@@ -890,7 +894,12 @@ async function upsertProposal(
     group.review.fieldDecisionRevisions = Object.fromEntries(
       Object.entries(group.review.productChanges ?? {}).flatMap(
         ([field, value]) => {
-          if (value === undefined || field === "brandCreate") return [];
+          if (
+            value === undefined ||
+            field === "brandCreate" ||
+            field === "externalIds"
+          )
+            return [];
           const same = retained?.fieldSuggestions?.some(
             (candidate) =>
               candidate.field === field &&
@@ -1801,6 +1810,29 @@ async function reconcileCommittedProposal(
     })
   )
     return null;
+  const receipts = [...imagesById.values()].flatMap((target) => {
+    const receipt = photoRunImageCommitReceipt.safeParse(target.diff);
+    return receipt.success && receipt.data.groupKey === row.groupKey
+      ? [receipt.data]
+      : [];
+  });
+  if (receipts.length !== roster.images.length + roster.skip.length)
+    return null;
+  const modern = receipts.some(
+    (receipt) => receipt.inputFingerprint !== undefined,
+  );
+  if (modern) {
+    const fingerprint = await photoGroupBusinessFingerprint(
+      commitPhotoGroupInput.parse(await commitInputFor(db, run, row, roster)),
+    );
+    if (receipts.some((receipt) => receipt.inputFingerprint !== fingerprint))
+      return null;
+  } else if (
+    row.productCreate?.externalIds?.length ||
+    row.review?.productChanges?.externalIds?.length
+  ) {
+    return null;
+  }
   const productCodes = new Set(
     attached.flatMap((receipt) => receipt?.productId ?? []),
   );
@@ -1812,6 +1844,8 @@ async function reconcileCommittedProposal(
   const productId = productCode
     ? await resolveOrThrow(db, "product", productCode)
     : row.productId;
+  if (row.productKind === "existing" && productId !== row.productId)
+    return null;
   const fieldSuggestions = attached.find(
     (receipt) => receipt?.fieldSuggestions,
   )?.fieldSuggestions;

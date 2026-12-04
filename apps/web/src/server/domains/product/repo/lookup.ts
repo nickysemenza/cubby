@@ -10,7 +10,16 @@ import {
   rawProductOutput,
 } from "@cubby/schemas/product-raw-read";
 import { type FoodLookupParam, foodLookupParam } from "@cubby/usda";
-import { and, eq, ilike, inArray, isNotNull, type SQL, sql } from "drizzle-orm";
+import {
+  and,
+  isNull,
+  eq,
+  ilike,
+  inArray,
+  isNotNull,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { match } from "ts-pattern";
 
@@ -256,7 +265,7 @@ export const findProductByNameWithBrandClaim = async (
           notDeleted(vendor),
           claim.generic
             ? eq(vendor.systemKey, GENERIC_BRAND_SYSTEM_KEY)
-            : vendorNamedSql(claim.name),
+            : and(isNull(vendor.systemKey), vendorNamedSql(claim.name)),
         ),
       )
       .limit(2);

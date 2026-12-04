@@ -40,12 +40,12 @@ export async function executeLeasedOperation<T extends object | null>(
     kind: string;
     payload: unknown;
     /**
-     * Only for `work` that is a single transaction: a `failed` row holds no
-     * partial side effects, so a changed payload may take the operation over.
+     * Single-transaction writers can take over a failed row only after checking
+     * their business receipt. A failed completion write can follow a real commit.
      */
-    retryFailedWithChangedInput?: boolean;
+    retryFailedWithChangedInput?: () => Promise<boolean>;
   },
-  work: () => Promise<T>,
+  work: (attempt: { exactRetry: boolean }) => Promise<T>,
 ): Promise<T> {
   const key = {
     runId: runEntityId.parse(input.runId),
@@ -58,11 +58,13 @@ export async function executeLeasedOperation<T extends object | null>(
     { ...key, kind: input.kind, inputFingerprint: fingerprint },
     { ifAbsent: true },
   );
+  let exactRetry = false;
   if (!inserted) {
     const recorded = await readOperation(database, key);
     const takesOverFailed =
-      input.retryFailedWithChangedInput === true &&
-      recorded?.state === "failed";
+      recorded?.state === "failed" &&
+      recorded.inputFingerprint !== fingerprint &&
+      (await input.retryFailedWithChangedInput?.()) === true;
     if (
       !recorded ||
       (recorded.inputFingerprint !== fingerprint && !takesOverFailed)
@@ -71,6 +73,7 @@ export async function executeLeasedOperation<T extends object | null>(
         "RUN_OPERATION_REPLAY_CONFLICT",
         "Operation id was replayed with different input. Reuse it only for the exact original request, or choose a new operation id for a changed request.",
       );
+    exactRetry = recorded.inputFingerprint === fingerprint;
     if (recorded.state === "completed") {
       // SAFETY: the unique operation row is written only by this generic call
       // with the same fingerprint, so its completed JSON has work's T shape.
@@ -90,14 +93,16 @@ export async function executeLeasedOperation<T extends object | null>(
       throw new Error("Import operation is already in progress");
   }
   try {
-    const result = await work();
-    await completeOperation(database, key, result);
+    const result = await work({ exactRetry });
+    await completeOperation(database, key, result, fingerprint);
     return result;
   } catch (error) {
     await failOperation(
       database,
       key,
       error instanceof Error ? error.message : "unknown",
+      undefined,
+      fingerprint,
     );
     throw error;
   }

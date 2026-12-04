@@ -11,6 +11,7 @@ import {
 import { rawProductDetail } from "./product-raw-read";
 import { APPLE_APP_IDENTITIES } from "@cubby/shared/apple-app-identity";
 import { z } from "zod";
+import { gtin, GTIN_KIND, GTIN_SOURCE } from "./external-id";
 import { suggestionChildHandle } from "./suggestion-reference";
 import { productSummaryWithCover } from "./product-fields";
 
@@ -63,6 +64,7 @@ const photoFieldSuggestionReferences = z.array(
 /** A committed group's receipt survives a failed operation-ledger completion. */
 export const photoRunImageCommitReceipt = z.object({
   groupKey: z.string().min(1),
+  inputFingerprint: z.string().optional(),
   productId: productShortcode.optional(),
   purpose: productImagePurpose.optional(),
   inventoryId: inventoryShortcode.optional(),
@@ -97,6 +99,23 @@ const photoGroupProductFields = z.object({
     .optional()
     .describe(
       "Propose the marketed Brand visible on labels when no Vendor matches. Cite supporting photos in group evidence; do not leave Brand only in name or notes. Created only at member approval. Omit a non-null brandId.",
+    ),
+  externalIds: z
+    .array(
+      z.object({
+        source: z.literal(GTIN_SOURCE),
+        kind: z.literal(GTIN_KIND),
+        externalId: gtin,
+      }),
+    )
+    .max(12)
+    .refine(
+      (ids) => new Set(ids.map((id) => id.externalId)).size === ids.length,
+      "List each verified barcode once.",
+    )
+    .optional()
+    .describe(
+      "Verified barcodes read from the photographed item. Approval adds them to the Product.",
     ),
   model: z.string().trim().max(200).nullable().optional(),
   notes: z.string().trim().max(4_000).nullable().optional(),
@@ -711,6 +730,8 @@ const rawPhotoProductEvidence = photoProductCandidate
     brandId: vendorShortcode.nullable(),
     brandName: z.string().nullable(),
     model: z.string().nullable(),
+    /** Existing one-of-a-kind stock can stay counted or move. */
+    stockReceiptAllowed: z.boolean().optional(),
     identifiers: z.array(z.string()),
     notes: rawProductDetail.shape.notes,
     tags: rawProductDetail.shape.tags,

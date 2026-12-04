@@ -3,17 +3,14 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { and, eq, isNull } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { vendor } from "~/server/db/schema";
+import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
 import { vendorNamedSql } from "~/server/domains/vendor/repo/vendor-name-match";
-import {
-  enterVendorNameWrite,
-  reportVendorNameWrite,
-} from "~/server/domains/vendor/repo/vendor-name-write";
+import { enterVendorNameWrite } from "~/server/domains/vendor/repo/vendor-name-write";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 export const GENERIC_BRAND_SYSTEM_KEY = "generic-unbranded";
 
@@ -38,9 +35,9 @@ export async function resolveProductBrandName(
   const claim = parseBrandClaim(raw);
   if (!claim) return null;
   const { name, generic } = claim;
-  return withTransactionDatabase(db, async (tx) => {
-    const database = getDb(tx);
-    const matches = await database
+  return withTransaction(db, async (tx) => {
+    await enterVendorNameWrite(tx);
+    const matches = await tx
       .select({ id: vendor.id, shortcode: vendor.shortcode })
       .from(vendor)
       .where(
@@ -62,17 +59,16 @@ export async function resolveProductBrandName(
         "CONSTRAINT_VIOLATION",
         "The system Generic / Unbranded brand is missing.",
       );
-    await enterVendorNameWrite(tx);
-    const { row, created } = await findOrCreateWithShortcode(tx, "vendor", {
-      where: and(
-        notDeleted(vendor),
-        isNull(vendor.systemKey),
-        vendorNamedSql(name),
-      ),
-      values: () => ({ name }),
+    const id = await findOrCreateVendor(tx, name, {
+      website: null,
+      brand: true,
     });
-    if (created) await reportVendorNameWrite(tx, row.id, ["name"]);
-    return parseShortcodeFor("vendor", row.shortcode);
+    const [created] = await tx
+      .select({ shortcode: vendor.shortcode })
+      .from(vendor)
+      .where(eq(vendor.id, id))
+      .limit(1);
+    return parseShortcodeFor("vendor", created!.shortcode);
   });
 }
 

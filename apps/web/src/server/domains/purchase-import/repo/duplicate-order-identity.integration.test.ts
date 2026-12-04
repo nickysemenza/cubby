@@ -11,17 +11,18 @@ import {
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { expense, purchase, run } from "~/server/db/schema";
+import { createExpense } from "~/server/domains/expense/repo/crud";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { normalizeOrderKey } from "~/server/domains/purchase-import/policy/order-identity";
 import { acceptedOrders } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { normalizedOrderIdSql } from "~/server/domains/purchase-import/repo/order-identity-sql";
 import {
-  findOrCreatePurchase,
   mergePurchases,
   renameChargeOrderId,
 } from "~/server/domains/purchase/repo/purchase";
 import { decide, recordSubject } from "~/server/kernel/api";
+import { makeExpenseInput } from "~/server/testing/repo.fixtures";
 
 import {
   mailSource,
@@ -452,24 +453,27 @@ describe("one order from two source documents", () => {
     });
     expect(reviewed.committed.items[0]?.purchaseId).toBe(owners.case?.[0]);
 
-    await expect(
-      findOrCreatePurchase(ctx.db, {
-        vendorId: vendor.id,
-        orderId: "ws-2",
-        date: "2026-10-01",
-      }),
-    ).rejects.toThrow(/Several purchases for this vendor carry order id/);
+    const writeExpense = (orderId: string) =>
+      createExpense(
+        ctx.db,
+        makeExpenseInput({
+          name: "Synthetic order charge",
+          vendor: vendor.name,
+          orderId,
+          date: "2026-10-01",
+        }),
+        ctx.actor,
+      );
+    await expect(writeExpense("ws-2")).rejects.toThrow(
+      /already hold this spending/,
+    );
     const single = await createPurchaseEventRecord(ctx.db, "purchase", {
       vendorId: vendor.id,
       orderId: "one-1",
     });
-    expect(
-      await findOrCreatePurchase(ctx.db, {
-        vendorId: vendor.id,
-        orderId: " ONE-1",
-        date: "2026-10-01",
-      }),
-    ).toBe(single.id);
+    expect((await writeExpense(" ONE-1")).output.purchaseId).toBe(
+      single.shortcode,
+    );
     const other = await createPurchaseEventRecord(ctx.db, "purchase", {
       vendorId: vendor.id,
       orderId: "two-2",

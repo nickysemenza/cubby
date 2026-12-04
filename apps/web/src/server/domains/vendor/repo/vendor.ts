@@ -121,6 +121,10 @@ import { repointShipmentCarrierReferences } from "~/server/domains/shipment/repo
 import { assertReviewedSpendingClassification } from "~/server/domains/spending-category/repo/spending-classification-review-authorization";
 import { foldVendorAccountsInto } from "~/server/domains/vendor-account/repo/vendor-account";
 import { vendorPurchaseFolds } from "~/server/domains/vendor/policy/purchase-folds";
+import {
+  preferredVendor,
+  vendorNameResolution,
+} from "~/server/domains/vendor/policy/vendor-identity";
 import { vendorStatementLabels } from "~/server/domains/vendor/repo/merchant-vendor-inference";
 import { vendorSearch } from "~/server/domains/vendor/repo/search-read-vendor";
 import {
@@ -547,16 +551,6 @@ export const sellerVendorOptions = async (
   return [...named, ...others];
 };
 
-function preferredVendor<Row extends { name: string }>(
-  rows: readonly Row[],
-  name: string,
-) {
-  return (
-    rows.find((row) => row.name === name.trim()) ??
-    (rows.length === 1 ? rows[0] : undefined)
-  );
-}
-
 /** Resolve the requested merchant labels together without creating records. */
 export const resolveVendorNames = async (
   db: Database,
@@ -597,6 +591,7 @@ export async function vendorIdentityMatches(
     names: readonly string[];
     website: string | null;
     excludeIds?: readonly VendorId[];
+    ordinaryOnly?: boolean;
   },
 ) {
   const site = distinctWebsiteDomain(input.website);
@@ -614,7 +609,12 @@ export async function vendorIdentityMatches(
       createdAt: vendor.createdAt,
     })
     .from(vendor)
-    .where(notDeleted(vendor));
+    .where(
+      and(
+        notDeleted(vendor),
+        input.ordinaryOnly ? isNull(vendor.systemKey) : undefined,
+      ),
+    );
   const excluded = new Set(input.excludeIds ?? []);
   const distinct = excluded.size ? await readDistinctVendorPairs(db) : null;
   return rows.flatMap((row) => {
@@ -651,6 +651,7 @@ export const findOrCreateVendor = async (
     distinctFrom?: readonly string[];
     excludeIds?: readonly VendorId[];
     actor?: ActorContext;
+    brand?: boolean;
   },
 ): Promise<VendorId> => {
   const trimmed = name.trim();
@@ -661,26 +662,26 @@ export const findOrCreateVendor = async (
       names: [trimmed],
       website: null,
       excludeIds: identity?.excludeIds,
+      ordinaryOnly: identity?.brand,
     });
-    const named = byName.filter((row) => !cleared.has(row.shortcode));
-    const preferred = preferredVendor(named, trimmed);
-    if (preferred) return preferred.id;
-    const distinct = await readDistinctVendorPairs(tx);
-    const remaining = named.filter(
-      (row) =>
-        !named.some(
-          (other) =>
-            other.id !== row.id &&
-            statementMerchantKey(other.name) ===
-              statementMerchantKey(trimmed) &&
-            distinct.has(vendorPair(other.id, row.id).join("|")),
-        ),
+    const distinct =
+      byName.length > 1 && !identity?.brand
+        ? await readDistinctVendorPairs(tx)
+        : new Set<string>();
+    const named = vendorNameResolution(
+      byName,
+      trimmed,
+      distinct,
+      identity?.distinctFrom,
+      {
+        allowLoose: !identity?.brand,
+      },
     );
-    if (remaining.length === 1 && remaining[0]) return remaining[0].id;
-    if (named.length > 1)
+    if (named.kind === "match") return named.row.id;
+    if (named.kind === "ambiguous")
       throw createAppError(
         "CONSTRAINT_VIOLATION",
-        `Vendor name "${trimmed}" matches ${named.map(({ shortcode }) => shortcode).join(", ")}. Name the intended Vendor by id.`,
+        `${identity?.brand ? "Brand" : "Vendor"} name "${trimmed}" matches ${named.candidates.map(({ shortcode }) => shortcode).join(", ")}. Name the intended Vendor by id.`,
       );
 
     const bySite = identity?.website

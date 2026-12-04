@@ -4,7 +4,11 @@ import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
-import { aiAnalysis, location as locationTable } from "~/server/db/schema";
+import {
+  aiAnalysis,
+  inventoryEntry,
+  location as locationTable,
+} from "~/server/db/schema";
 import { deleteImages } from "~/server/domains/image/repo/image";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { buildEntityReport } from "~/server/generic/entity-report/repo";
@@ -14,9 +18,15 @@ import {
   createLocationFixture,
   insertEntityAttachments,
   makeLocationInput,
+  createProductIdentityFixture,
+  makeProductInput,
 } from "~/server/testing/repo.fixtures";
 
-import { describeLocation, type LocationVisionAiPort } from "./location-vision";
+import {
+  approveDetectedInventoryItem,
+  describeLocation,
+  type LocationVisionAiPort,
+} from "./location-vision";
 
 /**
  * `describeLocation` writes the description before it returns, so a client cannot read "what it
@@ -242,5 +252,60 @@ describe("describeLocation previous description", () => {
       kind: "records",
       rows: [{ title: "Paint cans and a tarp" }],
     });
+  });
+});
+
+// Concurrent approvals used to check the shelf before either inserted stock.
+describe("location vision stock approval", () => {
+  const ctx = withTestDb();
+
+  it("receives one entry across two simultaneous approvals of the same Product", async () => {
+    const product = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic packaged soap" }),
+      ctx.actor,
+    );
+    const location = await createLocationFixture(
+      ctx.db,
+      makeLocationInput({ name: "Synthetic supply shelf" }),
+      ctx.actor,
+    );
+    const approve = () =>
+      approveDetectedInventoryItem(
+        ctx.db,
+        {
+          locationId: location.entityId,
+          productId: product.id,
+          item: {
+            name: "Synthetic packaged soap",
+            manufacturer: "",
+            estimatedQuantity: 1,
+            unit: "each",
+            confidence: "high",
+            evidence: "Synthetic printed label",
+            isMisc: false,
+          },
+        },
+        ctx.actor,
+      );
+    const results = await Promise.allSettled([approve(), approve()]);
+    expect(results.map((result) => result.status).sort()).toEqual([
+      "fulfilled",
+      "rejected",
+    ]);
+    expect(results).toContainEqual(
+      expect.objectContaining({
+        status: "rejected",
+        reason: expect.objectContaining({
+          message: expect.stringContaining("already stocked"),
+        }),
+      }),
+    );
+    expect(
+      await getDb(ctx.db)
+        .select({ amount: inventoryEntry.amountValue })
+        .from(inventoryEntry)
+        .where(eq(inventoryEntry.productId, product.entityId)),
+    ).toEqual([{ amount: 1 }]);
   });
 });

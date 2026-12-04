@@ -55,15 +55,17 @@ import {
 import { readEmailPurchaseAssociations } from "~/server/domains/email/repo/email-purchase-associations";
 import { emailPurchaseAssociationsSql } from "~/server/domains/email/repo/email-sql";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
-import { ORDER_ID_REUSE_DAYS } from "~/server/domains/purchase-import/policy/order-identity";
+import {
+  RECEIPT_DAYS,
+  resolvePurchaseOwner,
+} from "~/server/domains/purchase-import/policy/order-identity";
 import { acceptedOrdersBoundTo } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { type RetainedMailSource } from "~/server/domains/purchase-import/repo/import-scope";
 import type { MailRuleCandidate } from "~/server/domains/purchase-import/repo/mail-rule-evidence";
 import {
   canonicalOrderId,
-  findVendorOrderOwner,
   normalizeOrderKey,
-  reviewedVendorOrderOwner,
+  purchaseOwnerFor,
   vendorOrderIdsSql,
 } from "~/server/domains/purchase-import/repo/order-identity";
 import { matchingOrderIdSql } from "~/server/domains/purchase-import/repo/order-identity-sql";
@@ -80,12 +82,6 @@ export const ORDER_REVIEW_CANDIDATES_MAX = 5;
 /** Days before and after an Email that a statement booking may sit. */
 const LUMP_DAYS_BEFORE = 10;
 const LUMP_DAYS_AFTER = 3;
-/**
- * Days either side of the order's date that another source of the same
- * order may have dated it (order vs. receipt or shipment day).
- */
-const RECEIPT_DAYS = 3;
-
 /**
  * A live Purchase that may be the order this Email describes, shown to the
  * coordinator so it targets the Purchase instead of creating a second one.
@@ -572,10 +568,8 @@ async function assertExistingOrdersReviewed(
           : null,
     },
   );
-  const distinct = new Set(input.distinctFrom);
-  const unreviewed = candidates.filter(
+  const plausible = candidates.filter(
     (candidate) =>
-      !distinct.has(candidate.id) &&
       !candidate.differentLines &&
       (candidate.basis === "thread"
         ? candidate.orderId === null ||
@@ -591,14 +585,33 @@ async function assertExistingOrdersReviewed(
             emailId: mail.emailId,
             checksum: mail.rawChecksum,
           })
-        ).targets.filter(
-          (id) => !distinct.has(id) && !unreviewed.some((row) => row.id === id),
-        )
+        ).targets
       : [];
-  if (woken.length)
+  const owner = resolvePurchaseOwner(
+    {
+      vendorId: input.vendorId,
+      orderId,
+      date: receiptDate,
+      distinctFrom: input.distinctFrom,
+    },
+    {
+      purchases: [],
+      idless: [...new Set([...plausible.map(({ id }) => id), ...woken])],
+    },
+  );
+  if (owner.kind !== "review") return;
+  const unreviewed = plausible.filter(({ id }) =>
+    owner.candidates.includes(id),
+  );
+  const unreviewedWakes = woken.filter(
+    (id) =>
+      owner.candidates.includes(id) &&
+      !unreviewed.some((candidate) => candidate.id === id),
+  );
+  if (unreviewedWakes.length)
     throw createAppError(
       "ORDER_IDENTITY_CANDIDATE",
-      `${woken.join(", ")} (the evidence that reopened this Email's wait) may already hold this order. Prepare again with targetPurchaseId set to it, or name it in distinctFromPurchases.`,
+      `${unreviewedWakes.join(", ")} (the evidence that reopened this Email's wait) may already hold this order. Prepare again with targetPurchaseId set to it, or name it in distinctFromPurchases.`,
     );
   const describe = (candidate: OrderReviewCandidate) =>
     `${candidate.id} (${
@@ -619,45 +632,6 @@ async function assertExistingOrdersReviewed(
         input.phase === "commit" ? "prepare again with " : "set "
       }targetPurchaseId to the same order or name each in distinctFromPurchases. A Purchase with the same line amounts and an accepted source is this order: link the Email to it instead of importing.`,
     );
-}
-
-type TargetRow = typeof purchase.$inferSelect;
-
-/** The writer's own target fences, checked at prepare and again at commit. */
-function assertReviewedTarget(
-  input: {
-    vendorId: VendorId;
-    orderId: string | null;
-    targetPurchaseId?: string | null;
-  },
-  found: {
-    chosen: TargetRow | undefined;
-    ordered: TargetRow | undefined;
-    claim: { purchaseId: string } | undefined;
-  },
-) {
-  const { chosen, ordered, claim } = found;
-  if (input.targetPurchaseId && !chosen)
-    throw new Error("The reviewed Purchase target no longer exists.");
-  // A fresh no-ID original may converge on the reviewed Purchase that already
-  // knows its order id; accepting the source preserves that known identity.
-  if (
-    chosen &&
-    (chosen.vendorId !== input.vendorId ||
-      (chosen.orderId !== null &&
-        input.orderId !== null &&
-        normalizeOrderKey(chosen.orderId) !== normalizeOrderKey(input.orderId)))
-  )
-    throw new Error(
-      "The reviewed Purchase target has a different vendor or order identity.",
-    );
-  if (chosen && ordered && chosen.id !== ordered.id)
-    throw new Error(
-      "Another Purchase already owns this vendor order. Review the two Purchases before importing.",
-    );
-  const target = chosen ?? ordered;
-  if (target && claim && claim.purchaseId !== target.id)
-    throw new Error("This source already belongs to a different Purchase.");
 }
 
 /**
@@ -712,28 +686,37 @@ export async function reviewOrderTarget(
     { lock: input.phase === "commit" ? "update" : "share", writable: true },
   );
   const claim = retained?.association;
-  const ordered = await reviewedVendorOrderOwner(
-    db,
-    { vendorId: input.vendorId, orderId },
-    requestedId,
-  );
-  const [chosen] = requestedId
-    ? await database
-        .select()
-        .from(purchase)
-        .where(
-          and(
-            eq(purchase.id, parseEntityId("purchase", requestedId)),
-            notDeleted(purchase),
-          ),
-        )
-        .limit(1)
-    : [];
-  assertReviewedTarget(
-    { vendorId: input.vendorId, orderId, targetPurchaseId: requestedId },
-    { chosen, ordered, claim },
-  );
-  const target = chosen ?? ordered;
+  const resolution = await purchaseOwnerFor(db, {
+    vendorId: input.vendorId,
+    orderId,
+    explicit: requestedId,
+    partyId: input.ledgerPartyId,
+    date: input.candidate.orderedAt
+      ? householdLocalDate(new Date(input.candidate.orderedAt))
+      : null,
+  });
+  if (resolution.kind === "review") {
+    const messages = {
+      ambiguous_order:
+        "Several Purchases of this Vendor carry this order ID. Choose a reviewed Purchase or review a source-order merge.",
+      target_conflict: resolution.candidates.length
+        ? "The reviewed Purchase target has a different vendor or order identity."
+        : "The reviewed Purchase target no longer exists.",
+      other_party:
+        "This printed order ID needs an ownership decision for the source account.",
+      reused_order_id:
+        "This Vendor reused a printed order ID outside the order date window. Review the Purchases before importing.",
+      idless_candidates: "Another Purchase may already hold this order.",
+    };
+    throw createAppError(
+      "ORDER_IDENTITY_CANDIDATE",
+      messages[resolution.reason],
+    );
+  }
+  const target =
+    resolution.kind === "existing" ? resolution.purchase : undefined;
+  if (target && claim && claim.purchaseId !== target.id)
+    throw new Error("This source already belongs to a different Purchase.");
   if (orderId === null && input.mail) {
     const { hasWait, targets: waited } = await readWokenOrderTargets(
       db,
@@ -751,38 +734,6 @@ export async function reviewOrderTarget(
         `This Email waits for the order held by ${waited.join(", ")}. Link it there or prepare again with that Purchase as the target.`,
       );
   }
-  const [account] = target?.vendorAccountId
-    ? await database
-        .select({ owner: vendorAccount.ledgerPartyId })
-        .from(vendorAccount)
-        .where(
-          and(
-            eq(vendorAccount.id, target.vendorAccountId),
-            notDeleted(vendorAccount),
-          ),
-        )
-        .limit(1)
-    : [];
-  const targetParty = target?.purchaserOverrideId ?? account?.owner;
-  if (targetParty && targetParty !== input.ledgerPartyId)
-    throw createAppError(
-      "ORDER_IDENTITY_CANDIDATE",
-      "This printed order ID needs an ownership decision for the source account.",
-    );
-  const printedDay = input.candidate.orderedAt
-    ? householdLocalDate(new Date(input.candidate.orderedAt))
-    : null;
-  if (
-    !requestedId &&
-    ordered?.date &&
-    printedDay &&
-    Math.abs(plainDateDaysBetween(ordered.date, printedDay)) >
-      ORDER_ID_REUSE_DAYS
-  )
-    throw createAppError(
-      "ORDER_IDENTITY_CANDIDATE",
-      "This Vendor reused a printed order ID outside the order date window. Review the Purchases before importing.",
-    );
   const expenses = target
     ? await database
         .select({ id: expense.id, updatedAt: expense.updatedAt })
@@ -900,11 +851,13 @@ export async function bookUnconfirmedOrder(
     mode: input.memberRequested ? "member" : "background",
   });
   await lockPartySettlement(tx, input.ledgerPartyId);
-  const owner = await findVendorOrderOwner(tx, {
+  const owner = await purchaseOwnerFor(tx, {
     vendorId: input.vendorId,
     orderId: input.orderKey,
+    date: input.day,
+    partyId: input.ledgerPartyId,
   });
-  if (owner.kind !== "none") return null;
+  if (owner.kind !== "new") return null;
   const accounts = await tx
     .select({ id: vendorAccount.id })
     .from(vendorAccount)

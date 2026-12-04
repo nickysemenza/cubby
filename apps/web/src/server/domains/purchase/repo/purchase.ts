@@ -155,6 +155,7 @@ import { awaitingOrderDetailsSql } from "~/server/domains/purchase-import/repo/n
 import {
   canonicalOrderId,
   findVendorOrderOwner,
+  purchaseOwnerFor,
   normalizeOrderKey,
   vendorOrderOwners,
 } from "~/server/domains/purchase-import/repo/order-identity";
@@ -758,45 +759,6 @@ export const getPurchaseExpenses = async (
   return read.data.map((row) => rawExpenseOut.parse(row));
 };
 
-/**
- * Import upsert. Resolve the Vendor's printed ID under the money gate.
- */
-export const findOrCreatePurchase = async (
-  db: Database | DrizzleTransaction,
-  input: { vendorId: VendorId; orderId?: string | null; date: string },
-): Promise<PurchaseId> =>
-  withTransactionOn(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "money", mode: "member" });
-    const orderId = canonicalOrderId(input.orderId ?? null);
-
-    if (orderId === null) {
-      const created = await createPurchaseEventRecord(tx, "purchase", {
-        vendorId: input.vendorId,
-        orderId: null,
-        date: input.date,
-      });
-      return created.id;
-    }
-
-    const owner = await findVendorOrderOwner(tx, {
-      vendorId: input.vendorId,
-      orderId,
-    });
-    if (owner.kind === "one") return owner.purchase.id;
-    if (owner.kind === "ambiguous")
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        `Several purchases for this vendor carry order id ${orderId} (${owner.purchases.map((row) => row.shortcode).join(", ")}). Merge them before adding another charge.`,
-      );
-    return (
-      await createPurchaseEventRecord(tx, "purchase", {
-        vendorId: input.vendorId,
-        orderId,
-        date: input.date,
-      })
-    ).id;
-  });
-
 export const createPurchase = defineMutationWriter({
   entity: "purchase",
   read: async (
@@ -912,7 +874,13 @@ export async function createPurchases(
     const key = JSON.stringify([vendorId, normalizeOrderKey(orderId)]);
     if (
       batchOrderKeys.has(key) ||
-      (await findVendorOrderOwner(tx, { vendorId, orderId })).kind !== "none"
+      (
+        await purchaseOwnerFor(tx, {
+          vendorId,
+          orderId,
+          date: data.date ?? null,
+        })
+      ).kind !== "new"
     )
       throw createAppError(
         "PURCHASE_MERGE_ORDER_COLLISION",

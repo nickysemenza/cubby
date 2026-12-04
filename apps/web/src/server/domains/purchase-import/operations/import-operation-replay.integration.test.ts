@@ -176,7 +176,7 @@ describe("RunOperation rows written by earlier code", () => {
           operationId: "photo-group:g1",
           kind: "commit_photo_group",
           payload: corrected,
-          retryFailedWithChangedInput: true,
+          retryFailedWithChangedInput: async () => true,
         },
         work,
       ),

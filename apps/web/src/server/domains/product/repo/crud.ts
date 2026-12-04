@@ -159,6 +159,7 @@ import {
   currentProductConversionCoverageCondition,
   markProductConversionCoverageInputStale,
 } from "~/server/domains/product/repo/conversion-coverage";
+import type { ExternalIdPair } from "~/server/domains/product/repo/find-by-external-ids";
 import {
   loadPrimaryGtins,
   productHasGtin,
@@ -170,6 +171,12 @@ import { buildNutritionDisplay } from "~/server/domains/product/repo/nutrition-d
 import { productSellerMembershipsSql } from "~/server/domains/product/repo/product-counterparties";
 import { assertProductIdentifierIssuerSources } from "~/server/domains/product/repo/product-identifier-source";
 import { productSpendingEvidenceSql } from "~/server/domains/product/repo/product-spending";
+import {
+  assertProductCreationProof,
+  loadProductCreationFacts,
+  type IdentityGuardFacts,
+  type PendingOwner,
+} from "~/server/domains/product/repo/resolve-names";
 import { productSearch as productSearchRead } from "~/server/domains/product/repo/search-read-product";
 import { serviceCategorySql } from "~/server/domains/product/repo/service-category";
 import { loadProductDisplay } from "~/server/domains/product/repo/stock-facts";
@@ -205,6 +212,7 @@ import {
   resolveLiveShortcodes,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { enterWriteTransaction } from "~/server/kernel/gate";
 import { liveAliasSqlText } from "~/server/lib/live-row";
 
 import { assertProductCategoryChange } from "./classification";
@@ -1534,17 +1542,23 @@ type InsertProductData = Partial<
   updatedAt?: Date;
 };
 
-async function insertProductRecord<TOutput>(
-  db: Database,
+type ProductCreationProof =
+  | { kind: "manual" | "scan" | "photo" | "vision" }
+  | {
+      kind: "order";
+      entry: { name: string; identifiers: readonly ExternalIdPair[] };
+      facts: IdentityGuardFacts;
+      pending: readonly PendingOwner[];
+      distinctFrom: readonly { productId: string }[];
+    };
+
+export async function createProvenProduct(
+  tx: DrizzleTransaction,
   data: InsertProductData,
+  proof: ProductCreationProof,
   actor: ActorContext,
-  reads: ProductCreateReads = defaultProductCreateReads,
-  readOutput?: (
-    tx: DrizzleTransaction,
-    row: typeof product.$inferSelect,
-  ) => Promise<TOutput>,
-  translateDuplicateError = true,
-): Promise<{ output: RawProductOutput | TOutput; entityId: ProductId }> {
+): Promise<typeof product.$inferSelect> {
+  await enterWriteTransaction(tx, { lane: "catalog", mode: "member" });
   const {
     ingredientId,
     unitMappings,
@@ -1562,167 +1576,185 @@ async function insertProductRecord<TOutput>(
 
   const incomingGtin = resolvePrimaryProductCodeInput(barcode);
 
-  // Use a transaction to ensure atomicity. On a unique violation (e.g. another
-  // product already claims this barcode), translate the raw DB error into a
-  // clear CONFLICT message — the duplicate lookups in the catch run on `db`
-  // because the tx is aborted by then.
-  //
-  // The data-quality read stays INSIDE the tx (as `updateProduct` does): run
-  // after commit, a failure there threw from a create whose row already
-  // existed, so the caller saw "failed" and re-created it. In-tx, that read
-  // failing rolls the insert back and "failed" means failed.
+  // A bare barcode becomes a GTIN identifier row rather than a column, and
+  // is folded into the payload so it cannot be lost to (or lose to) an
+  // explicit `externalIds` on the same call.
+  const desiredExternalIds =
+    incomingGtin === undefined || incomingGtin === null
+      ? (externalIds ?? [])
+      : foldGtinIntoExternalIds(externalIds ?? [], incomingGtin);
+  if (proof.kind === "order")
+    assertProductCreationProof(
+      proof.entry,
+      proof.facts,
+      proof.distinctFrom,
+      proof.pending,
+    );
+  else if (proof.kind === "photo" || proof.kind === "vision") {
+    const entry = { name: data.name, identifiers: desiredExternalIds };
+    const facts = await loadProductCreationFacts(tx, [entry]);
+    assertProductCreationProof(entry, facts.get(entry)!, [], [], proof.kind);
+  }
+  const categoryId = await resolveProductCategory(
+    tx,
+    data.categoryId ?? null,
+    impliedProductFeature({
+      fdc_id: data.fdc_id,
+      ingredientId,
+      hasIsbn: externalIdsContainIsbn(desiredExternalIds),
+    }),
+  );
+  await assertExternalIdsAvailable(tx, desiredExternalIds);
+  const fields = holdFieldsValues(
+    "product",
+    {
+      ...columnData,
+      brandId: await resolveProductBrand(tx, data.brandId),
+      categoryId,
+      ingredientId: ingredientId ?? null,
+    },
+    "create",
+  );
+  // An explicit `shortcode` only comes from the import/restore path, which
+  // replays an existing code; everything else mints one through
+  // `insertWithShortcode` so it gets collision retry.
+  const newProduct = shortcode
+    ? await insertPayloadWithIdentity(tx, product, "product", {
+        ...fields.values,
+        shortcode,
+      })
+    : await insertWithShortcode(tx, "product", fields.values);
+  await fields.settle(tx, actor, newProduct);
+  await lockProductIdentifierParents(tx, [
+    { entityId: newProduct.id, entityKind: "product" },
+  ]);
+
+  if (unitMappings && unitMappings.length > 0) {
+    await tx.insert(productUnitMappings).values(
+      unitMappings.map((mapping) => ({
+        productId: newProduct.id,
+        ...unitMappingColumns(mapping),
+        source: mapping.source,
+      })),
+    );
+  }
+
+  if (desiredExternalIds.length > 0) {
+    await assertProductIdentifierIssuerSources(
+      tx,
+      desiredExternalIds.map((eid) => eid.source.trim().toLowerCase()),
+    );
+    await ensureExternalSources(
+      tx,
+      desiredExternalIds.map((eid) => eid.source.trim().toLowerCase()),
+    );
+    await tx.insert(entityExternalId).values(
+      desiredExternalIds.map((eid) => ({
+        entityId: newProduct.id,
+        entityKind: "product" as const,
+        source: eid.source.trim().toLowerCase(),
+        kind: eid.kind,
+        externalId: eid.externalId,
+        url: storedExternalIdUrl(eid),
+        isPrimary: eid.isPrimary ?? true,
+      })),
+    );
+  }
+
+  const newSkus = desiredExternalIds
+    .filter(({ kind }) => kind === "retailer_sku")
+    .map(({ source, externalId }) => ({
+      productId: newProduct.id,
+      source: source.trim().toLowerCase(),
+      externalId,
+    }));
+  if (newSkus.length)
+    await (
+      await import("~/server/domains/purchase-import/repo/retained-product-reconsideration")
+    ).reconsiderRetainedImportProductsAfterCommit(tx, actor, newSkus);
+
+  if (pendingImageIds && pendingImageIds.length > 0) {
+    // `pendingImageIds` are public `IMG-` codes; both the join-table write
+    // and the read-back below key on `Image.id`, so resolve once and use
+    // the uuids for both.
+    const resolvedImageIds = await resolveAllPresent(
+      tx,
+      "image",
+      pendingImageIds,
+    );
+
+    await associatePendingImages(
+      tx,
+      galleryBinding("product"),
+      newProduct.id,
+      resolvedImageIds,
+    );
+    if (pendingImagePurposes) {
+      const resolvedByCode = await resolveLiveShortcodes(
+        tx,
+        pendingImageIds,
+        "image",
+      );
+      for (const [imageShortcode, purpose] of Object.entries(
+        pendingImagePurposes,
+      )) {
+        const imageId = resolvedByCode.get(imageShortcode);
+        if (!imageId) continue;
+        await tx
+          .update(entityAttachment)
+          .set({ purpose })
+          .where(
+            and(
+              eq(entityAttachment.entityId, newProduct.id),
+              eq(entityAttachment.imageId, imageId),
+              notDeleted(entityAttachment),
+            ),
+          );
+      }
+    }
+  }
+
+  await logAuditEntry(tx, actor, {
+    entityKind: "product",
+    entityId: newProduct.id,
+    action: "create",
+    ...(proof.kind === "order" && newProduct.notes
+      ? { changes: { notes: { from: null, to: newProduct.notes } } }
+      : {}),
+  });
+  return newProduct;
+}
+
+async function insertProductRecord<TOutput>(
+  db: Database,
+  data: InsertProductData,
+  actor: ActorContext,
+  reads: ProductCreateReads = defaultProductCreateReads,
+  readOutput?: (
+    tx: DrizzleTransaction,
+    row: typeof product.$inferSelect,
+  ) => Promise<TOutput>,
+  kind: "manual" | "scan" = "manual",
+): Promise<{ output: RawProductOutput | TOutput; entityId: ProductId }> {
+  // Read inside the transaction so a failed reread rolls back the create.
   try {
     return await withTransaction(db, async (tx) => {
-      // A bare barcode becomes a GTIN identifier row rather than a column, and
-      // is folded into the payload so it cannot be lost to (or lose to) an
-      // explicit `externalIds` on the same call.
-      const desiredExternalIds =
-        incomingGtin === undefined || incomingGtin === null
-          ? (externalIds ?? [])
-          : foldGtinIntoExternalIds(externalIds ?? [], incomingGtin);
-      const categoryId = await resolveProductCategory(
-        tx,
-        data.categoryId ?? null,
-        impliedProductFeature({
-          fdc_id: data.fdc_id,
-          ingredientId,
-          hasIsbn: externalIdsContainIsbn(desiredExternalIds),
-        }),
-      );
-      await assertExternalIdsAvailable(tx, desiredExternalIds);
-      const fields = holdFieldsValues(
-        "product",
-        {
-          ...columnData,
-          brandId: await resolveProductBrand(tx, data.brandId),
-          categoryId,
-          ingredientId: ingredientId ?? null,
-        },
-        "create",
-      );
-      // An explicit `shortcode` only comes from the import/restore path, which
-      // replays an existing code; everything else mints one through
-      // `insertWithShortcode` so it gets collision retry.
-      const newProduct = shortcode
-        ? await insertPayloadWithIdentity(tx, product, "product", {
-            ...fields.values,
-            shortcode,
-          })
-        : await insertWithShortcode(tx, "product", fields.values);
-      await fields.settle(tx, actor, newProduct);
-      await lockProductIdentifierParents(tx, [
-        { entityId: newProduct.id, entityKind: "product" },
-      ]);
-
-      if (unitMappings && unitMappings.length > 0) {
-        await tx.insert(productUnitMappings).values(
-          unitMappings.map((mapping) => ({
-            productId: newProduct.id,
-            ...unitMappingColumns(mapping),
-            source: mapping.source,
-          })),
-        );
-      }
-
-      if (desiredExternalIds.length > 0) {
-        await assertProductIdentifierIssuerSources(
-          tx,
-          desiredExternalIds.map((eid) => eid.source.trim().toLowerCase()),
-        );
-        await ensureExternalSources(
-          tx,
-          desiredExternalIds.map((eid) => eid.source.trim().toLowerCase()),
-        );
-        await tx.insert(entityExternalId).values(
-          desiredExternalIds.map((eid) => ({
-            entityId: newProduct.id,
-            entityKind: "product" as const,
-            source: eid.source.trim().toLowerCase(),
-            kind: eid.kind,
-            externalId: eid.externalId,
-            url: storedExternalIdUrl(eid),
-            isPrimary: eid.isPrimary ?? true,
-          })),
-        );
-      }
-
-      const newSkus = desiredExternalIds
-        .filter(({ kind }) => kind === "retailer_sku")
-        .map(({ source, externalId }) => ({
-          productId: newProduct.id,
-          source: source.trim().toLowerCase(),
-          externalId,
-        }));
-      if (newSkus.length)
-        await (
-          await import("~/server/domains/purchase-import/repo/retained-product-reconsideration")
-        ).reconsiderRetainedImportProductsAfterCommit(tx, actor, newSkus);
-
-      if (pendingImageIds && pendingImageIds.length > 0) {
-        // `pendingImageIds` are public `IMG-` codes; both the join-table write
-        // and the read-back below key on `Image.id`, so resolve once and use
-        // the uuids for both.
-        const resolvedImageIds = await resolveAllPresent(
-          tx,
-          "image",
-          pendingImageIds,
-        );
-
-        await associatePendingImages(
-          tx,
-          galleryBinding("product"),
-          newProduct.id,
-          resolvedImageIds,
-        );
-        if (pendingImagePurposes) {
-          const resolvedByCode = await resolveLiveShortcodes(
-            tx,
-            pendingImageIds,
-            "image",
-          );
-          for (const [imageShortcode, purpose] of Object.entries(
-            pendingImagePurposes,
-          )) {
-            const imageId = resolvedByCode.get(imageShortcode);
-            if (!imageId) continue;
-            await tx
-              .update(entityAttachment)
-              .set({ purpose })
-              .where(
-                and(
-                  eq(entityAttachment.entityId, newProduct.id),
-                  eq(entityAttachment.imageId, imageId),
-                  notDeleted(entityAttachment),
-                ),
-              );
-          }
-        }
-      }
-
-      await logAuditEntry(tx, actor, {
-        entityKind: "product",
-        entityId: newProduct.id,
-        action: "create",
-      });
-
-      if (readOutput)
-        return {
-          output: await readOutput(tx, newProduct),
-          entityId: newProduct.id,
-        };
+      const row = await createProvenProduct(tx, data, { kind }, actor);
       return {
-        output: await reads.readWrittenProduct(tx, newProduct.id),
-        entityId: newProduct.id,
+        output: readOutput
+          ? await readOutput(tx, row)
+          : await reads.readWrittenProduct(tx, row.id),
+        entityId: row.id,
       };
     });
   } catch (error) {
-    if (translateDuplicateError) {
+    if (kind === "manual") {
       await throwIfDuplicateProduct(
         db,
         {
           name: data.name,
           brandId: data.brandId ?? null,
-          upc: incomingGtin ?? undefined,
+          upc: resolvePrimaryProductCodeInput(data.barcode) ?? undefined,
         },
         error,
       );
@@ -2445,7 +2477,7 @@ export const quickCreateProductRecord = async (
     actor,
     defaultProductCreateReads,
     undefined,
-    false,
+    "scan",
   );
 
 /**

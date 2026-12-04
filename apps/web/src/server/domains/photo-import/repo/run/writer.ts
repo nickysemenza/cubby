@@ -8,10 +8,8 @@
  * `.agents/skills/photo-inventory-import/SKILL.md` for the workflow this serves.
  */
 import { type ActorContext, actorInRun } from "@cubby/schemas/context";
-import { productCreateInput } from "@cubby/schemas/entities/product";
 import {
   runEntityId,
-  parseShortcodeFor,
   type ImageId,
   type ImageShortcode,
   type LedgerPartyId,
@@ -29,16 +27,15 @@ import {
 import { and, count, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import type { Database } from "~/server/db";
-import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import type { Database, DrizzleTransaction } from "~/server/db";
+import { getDb, databaseForTransaction } from "~/server/db/helpers/core";
+import { withHouseholdWrite } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
-  auditLog,
   run as runTable,
   photoRunImage,
   inventoryEntry,
   photoGroupProposal,
-  product,
 } from "~/server/db/schema";
 import { attachExistingImageToEntity } from "~/server/domains/image/repo/image";
 import {
@@ -46,23 +43,29 @@ import {
   updateInventoryEntry,
 } from "~/server/domains/inventory/repo/crud";
 import { inventoryAmountSql } from "~/server/domains/inventory/repo/helpers";
+import { assertReceivable } from "~/server/domains/inventory/repo/receive";
 import {
   assertPhotoProductReviewCurrent,
   photoProductSuggestions,
 } from "~/server/domains/photo-import/repo/run/photo-review-evidence";
-import { createProductWithSideEffects } from "~/server/domains/product/repo/write/product-orchestration";
-import { createProductWriteActions } from "~/server/domains/product/repo/write/product-writes";
+import { createProvenProduct } from "~/server/domains/product/repo/crud";
+import {
+  assertPhotoIdentifierOwnership,
+  PhotoProductIdentityConflict,
+} from "~/server/domains/product/repo/resolve-names";
+import { createProductReceiptActions } from "~/server/domains/product/repo/write/product-writes";
 import { executeLeasedOperation } from "~/server/domains/run/repo/operation";
 import { assertRunCapability } from "~/server/domains/run/repo/purpose-policy";
 import { loadRunScopeByShortcode } from "~/server/domains/run/repo/run-control";
 import { resolveProductBrandName } from "~/server/domains/vendor/repo/product-brand";
 import type { KernelServicesFor } from "~/server/entity-kernel/adapter";
+import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import {
   resolveAllOrThrow,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { nameOrAliasSql } from "~/server/lib/name-alias-match";
+import { jsonSnapshot, sha256CanonicalJson } from "~/server/lib/canonical-json";
 
 /**
  * Bookkeeping recorded on `PhotoRunImage.commitReceipt` for an attached (or skipped)
@@ -119,51 +122,6 @@ export function assertPhotoGroupReviewIntent(
 }
 
 /**
- * Live Products whose `name` or an `aliases[]` entry exactly (case-insensitive)
- * matches `name`, excluding Products this SAME run already created — a
- * crash-window retry of a `product.create` group must be able to re-enter
- * this preflight without being told its own earlier product collides with
- * the name it is about to reuse.
- */
-async function findProductNameConflicts(
-  db: Database,
-  runId: string,
-  name: string,
-): Promise<string[]> {
-  const nameKey = name.trim().toLowerCase();
-  const ownProductIds = new Set(
-    (
-      await getDb(db)
-        .select({ entityId: auditLog.entityId })
-        .from(auditLog)
-        .where(
-          and(
-            eq(auditLog.runId, runEntityId.parse(runId)),
-            eq(auditLog.entityKind, "product"),
-            eq(auditLog.action, "create"),
-          ),
-        )
-    ).map((row) => row.entityId),
-  );
-  const matches = await getDb(db)
-    .select({ id: product.id, shortcode: product.shortcode })
-    .from(product)
-    .where(
-      and(
-        notDeleted(product),
-        nameOrAliasSql({
-          name: product.name,
-          aliases: product.aliases,
-          names: [nameKey],
-        }),
-      ),
-    );
-  return matches
-    .filter((row) => !ownProductIds.has(row.id))
-    .map((row) => parseShortcodeFor("product", row.shortcode));
-}
-
-/**
  * A target row is a replay of THIS group when it already carries this exact
  * group's terminal state — an attach completed and attributed to this group,
  * or a skip recorded for this group. Anything else (still pending, completed
@@ -173,16 +131,47 @@ function isReplayMatch(
   isSkip: boolean,
   target: LockedTarget | undefined,
   groupKey: string,
+  fingerprint: string,
+  exactRetry: boolean,
 ): boolean {
   if (!target) return false;
   const commitReceipt = photoRunImageCommitReceipt.safeParse(
     target.commitReceipt ?? {},
   );
-  if (!commitReceipt.success || commitReceipt.data.groupKey !== groupKey)
+  if (
+    !commitReceipt.success ||
+    commitReceipt.data.groupKey !== groupKey ||
+    (commitReceipt.data.inputFingerprint === undefined
+      ? !exactRetry
+      : commitReceipt.data.inputFingerprint !== fingerprint)
+  )
     return false;
   return isSkip
     ? target.state === "skipped"
     : target.state === "completed" && target.outcome === "attached";
+}
+
+export function photoGroupBusinessFingerprint(input: CommitPhotoGroupInput) {
+  const {
+    brandCreateInputFingerprint,
+    fieldSuggestions,
+    productChanges,
+    stockIntent,
+  } = input.review ?? {};
+  return sha256CanonicalJson(
+    jsonSnapshot.parse({
+      images: input.images,
+      skip: input.skip ?? [],
+      product: input.product,
+      inventory: input.inventory,
+      review: {
+        brandCreateInputFingerprint,
+        fieldSuggestions,
+        productChanges,
+        stockIntent,
+      },
+    }),
+  );
 }
 
 type LockedTargets = {
@@ -205,6 +194,8 @@ async function lockTargets(
   skips: ResolvedSkip[],
   groupKey: string,
   runStatus: string,
+  fingerprint: string,
+  exactRetry: boolean,
 ): Promise<LockedTargets> {
   const imageIds = [...attaches, ...skips].map((entry) => entry.imageId);
   const lockedTargets: LockedTarget[] = await getDb(txDb)
@@ -234,10 +225,22 @@ async function lockTargets(
 
   const allReplayed =
     attaches.every((entry) =>
-      isReplayMatch(false, targetByImageId.get(entry.imageId), groupKey),
+      isReplayMatch(
+        false,
+        targetByImageId.get(entry.imageId),
+        groupKey,
+        fingerprint,
+        exactRetry,
+      ),
     ) &&
     skips.every((entry) =>
-      isReplayMatch(true, targetByImageId.get(entry.imageId), groupKey),
+      isReplayMatch(
+        true,
+        targetByImageId.get(entry.imageId),
+        groupKey,
+        fingerprint,
+        exactRetry,
+      ),
     );
   const allReviewable = [...attaches, ...skips].every((entry) => {
     const state = targetByImageId.get(entry.imageId)?.state;
@@ -246,6 +249,15 @@ async function lockTargets(
       (runStatus === "needs_review" && state === "unresolved")
     );
   });
+  const committed = await committedGroupTargets(txDb, scope, groupKey);
+  if (
+    committed.length &&
+    (!allReplayed || committed.length !== imageIds.length)
+  )
+    throw createAppError(
+      "RUN_OPERATION_REPLAY_CONFLICT",
+      `Group ${groupKey} was already committed to run ${scope.public.shortcode} with a different input or image roster.`,
+    );
   if (!allReplayed && !allReviewable) {
     throw new Error(
       "This group's images have conflicting target states; some were already settled or belong to a different group",
@@ -253,6 +265,21 @@ async function lockTargets(
   }
   return { targetByImageId, allReplayed };
 }
+
+const committedGroupTargets = (
+  db: Database,
+  scope: RunScope,
+  groupKey: string,
+) =>
+  getDb(db)
+    .select({ id: photoRunImage.id })
+    .from(photoRunImage)
+    .where(
+      and(
+        eq(photoRunImage.runId, scope.public.runId),
+        sql`${photoRunImage.commitReceipt}->>'groupKey' = ${groupKey}`,
+      ),
+    );
 
 /** Reconstruct a prior commit's result from the already-completed target rows — no writes. */
 function buildReplayOutput(
@@ -306,6 +333,7 @@ async function resolvePhotoBrand(
 
 /** Resolve the group's target Product — an existing one by id, or a brand-new one. */
 async function resolveProduct(
+  tx: DrizzleTransaction,
   txDb: Database,
   servicesFor: KernelServicesFor,
   input: CommitPhotoGroupInput,
@@ -331,8 +359,13 @@ async function resolveProduct(
         txDb,
         input.review.productChanges,
       );
-      const { brandCreate: _brandCreate, ...changes } =
-        input.review.productChanges;
+      const {
+        brandCreate: _brandCreate,
+        externalIds,
+        ...changes
+      } = input.review.productChanges;
+      if (externalIds?.length)
+        await assertPhotoIdentifierOwnership(tx, externalIds, id);
       if (brandId !== undefined) changes.brandId = brandId;
       const suggestions = [...(input.review.fieldSuggestions ?? [])].filter(
         (suggestion) =>
@@ -353,9 +386,19 @@ async function resolveProduct(
         });
         suggestions.push(...createdBrandSuggestions);
       }
-      await createProductWriteActions(txDb, crud.usdaClient).updateProduct(
+      await createProductReceiptActions(txDb, crud.usdaClient).updateProduct(
         id,
-        changes,
+        {
+          ...changes,
+          ...(externalIds?.length
+            ? {
+                externalIds: externalIds.map((key) => ({
+                  op: "add" as const,
+                  key,
+                })),
+              }
+            : {}),
+        },
         actor,
       );
       const { fieldPlan } = await import("~/server/ai/fields/repo/plan");
@@ -388,25 +431,28 @@ async function resolveProduct(
     }
     return { id: input.product.existingId };
   }
-  const crud = servicesFor(txDb);
-  const created = await createProductWithSideEffects(
+  const {
+    brandCreate: _brandCreate,
+    externalIds,
+    ...data
+  } = input.product.create;
+  const created = await createProvenProduct(
+    tx,
     {
-      db: txDb,
-      product: createProductWriteActions(txDb, crud.usdaClient),
-      recipeCosting: crud.services.recipeCosting,
-      upcLookupClient: crud.upcLookupClient,
-    },
-    productCreateInput.parse({
-      name: input.product.create.name,
-      categoryId: input.product.create.categoryId ?? null,
+      ...data,
       brandId: await resolvePhotoBrand(txDb, input.product.create),
-      model: input.product.create.model ?? null,
-      notes: input.product.create.notes ?? null,
-      tags: input.product.create.tags ?? [],
-    }),
+      categoryId: data.categoryId
+        ? await resolveOrThrow(tx, "productCategory", data.categoryId)
+        : null,
+      externalIds: externalIds?.map((id, index) => ({
+        ...id,
+        isPrimary: index === 0,
+      })),
+    },
+    { kind: "photo" },
     actor,
   );
-  return { id: created.output.id };
+  return { id: created.shortcode };
 }
 
 /**
@@ -417,6 +463,7 @@ async function resolveProduct(
  * `commitPhotoGroupInventory`).
  */
 async function receiveInventory(
+  tx: DrizzleTransaction,
   txDb: Database,
   scope: RunScope,
   input: CommitPhotoGroupInput,
@@ -456,6 +503,13 @@ async function receiveInventory(
     throw new Error("Adding Inventory requires an explicit existing entry");
   if (input.inventory.mode !== "add" && targetEntryId)
     throw new Error("An existing Inventory entry requires add mode");
+  await assertReceivable(tx, {
+    productId,
+    locationId,
+    action: targetEntryId
+      ? { kind: "add", entryId: targetEntryId, amount: { unit: "each" } }
+      : { kind: "create" },
+  });
   const targetId = targetEntryId
     ? await resolveOrThrow(txDb, "inventory", targetEntryId)
     : null;
@@ -541,6 +595,7 @@ async function attachImages(
 async function markTargets(
   txDb: Database,
   groupKey: string,
+  inputFingerprint: string,
   attaches: ResolvedAttach[],
   skips: ResolvedSkip[],
   targetByImageId: Map<string, LockedTarget>,
@@ -559,6 +614,7 @@ async function markTargets(
     }
     const commitReceipt = photoRunImageCommitReceipt.parse({
       groupKey,
+      inputFingerprint,
       productId: productShortcodeStr,
       purpose: entry.purpose,
       inventoryId: inventoryShortcodeStr,
@@ -585,7 +641,7 @@ async function markTargets(
         state: "skipped",
         outcome: "skipped",
         skipReason: entry.reason,
-        commitReceipt: { groupKey },
+        commitReceipt: { groupKey, inputFingerprint },
         completedAt: now,
         updatedAt: now,
       })
@@ -653,16 +709,19 @@ async function completeRunIfDone(
 }
 
 async function doCommit(
-  txDb: Database,
+  tx: DrizzleTransaction,
   servicesFor: KernelServicesFor,
   scope: RunScope,
   input: CommitPhotoGroupInput,
   actor: ActorContext,
+  fingerprint: string,
+  exactRetry: boolean,
   proposalRevision?: Pick<
     typeof photoGroupProposal.$inferSelect,
     "id" | "updatedAt"
   >,
 ): Promise<CommitPhotoGroupOutput> {
+  const txDb = databaseForTransaction(tx);
   const skip = input.skip ?? [];
   const imageIds = await resolveAllOrThrow(txDb, "image", [
     ...input.images.map((image) => image.id),
@@ -691,6 +750,27 @@ async function doCommit(
     .for("update");
   const runStatus = lockedRun?.status ?? scope.public.status;
 
+  const { targetByImageId, allReplayed } = await lockTargets(
+    txDb,
+    scope,
+    attaches,
+    skips,
+    input.groupKey,
+    runStatus,
+    fingerprint,
+    exactRetry,
+  );
+  if (allReplayed) {
+    return buildReplayOutput(scope, input, attaches, skips, targetByImageId);
+  }
+
+  // A photo run stopped for review can still accept the human's decision on
+  // its unresolved targets. Other terminal states permit only exact replay.
+  if (runStatus !== "running" && runStatus !== "needs_review") {
+    throw new Error(
+      `Photo-inventory run ${scope.public.shortcode} is not open for review (status: ${runStatus})`,
+    );
+  }
   if (proposalRevision) {
     const [current] = await getDb(txDb)
       .select({
@@ -715,52 +795,13 @@ async function doCommit(
       );
   }
 
-  const { targetByImageId, allReplayed } = await lockTargets(
-    txDb,
-    scope,
-    attaches,
-    skips,
-    input.groupKey,
-    runStatus,
-  );
-  if (allReplayed) {
-    return buildReplayOutput(scope, input, attaches, skips, targetByImageId);
-  }
-
-  // A photo run stopped for review can still accept the human's decision on
-  // its unresolved targets. Other terminal states permit only exact replay.
-  if (runStatus !== "running" && runStatus !== "needs_review") {
-    throw new Error(
-      `Photo-inventory run ${scope.public.shortcode} is not open for review (status: ${runStatus})`,
-    );
-  }
-  // A `failed` ledger row may take over with a changed payload, but "failed"
-  // can also mean this transaction committed and only the ledger's completion
-  // write failed. Targets carrying this groupKey prove the earlier commit
-  // landed; running fresh work under the same key would duplicate it.
-  const [alreadyCommitted] = await getDb(txDb)
-    .select({ id: photoRunImage.id })
-    .from(photoRunImage)
-    .where(
-      and(
-        eq(photoRunImage.runId, scope.public.runId),
-        sql`${photoRunImage.commitReceipt}->>'groupKey' = ${input.groupKey}`,
-      ),
-    )
-    .limit(1);
-  if (alreadyCommitted) {
-    throw new Error(
-      `Group ${input.groupKey} was already committed to run ${scope.public.shortcode} with a different image roster; use a new groupKey`,
-    );
-  }
-
   // A skip-only group (e.g. a discarded proposal) touches no Product: it must
   // not mint a `create` Product nobody will ever see.
   let productShortcodeStr: string | undefined;
   let inventoryShortcodeStr: string | undefined;
   let fieldSuggestions: CommitPhotoGroupOutput["fieldSuggestions"];
   if (groupTouchesProduct(input)) {
-    const resolved = await resolveProduct(txDb, servicesFor, input, actor);
+    const resolved = await resolveProduct(tx, txDb, servicesFor, input, actor);
     productShortcodeStr = resolved.id;
     fieldSuggestions = resolved.fieldSuggestions;
     const productId = await resolveOrThrow(
@@ -769,6 +810,7 @@ async function doCommit(
       productShortcodeStr,
     );
     inventoryShortcodeStr = await receiveInventory(
+      tx,
       txDb,
       scope,
       input,
@@ -781,6 +823,7 @@ async function doCommit(
   const images = await markTargets(
     txDb,
     input.groupKey,
+    fingerprint,
     attaches,
     skips,
     targetByImageId,
@@ -834,58 +877,43 @@ export async function commitPhotoGroup(
   // already flipped the run to `completed`, and must still resolve as a
   // replay. `doCommit` enforces "running" only for genuinely new work.
 
-  // Preflight BEFORE any operation row: a name/alias collision on a NEW
-  // Product is reported as data, with zero writes, and never touches the
-  // replay ledger — routing it through `executeLeasedOperation` would either
-  // replay the conflict forever (if reported under this operation id) or
-  // reject a corrected payload sent under the same groupKey.
-  if (input.product.kind === "create" && groupTouchesProduct(input)) {
-    const conflicts = await findProductNameConflicts(
+  const fingerprint = await photoGroupBusinessFingerprint(input);
+  try {
+    return await executeLeasedOperation(
       db,
-      scope.public.runId,
-      input.product.create.name,
+      {
+        runId: scope.public.runId,
+        operationId: `photo-group:${input.groupKey}`,
+        kind: "commit_photo_group",
+        payload: input,
+        retryFailedWithChangedInput: async () =>
+          !(await committedGroupTargets(db, scope, input.groupKey)).length,
+      },
+      ({ exactRetry }) =>
+        withHouseholdWrite(db, async (tx) => {
+          const result = await doCommit(
+            tx,
+            servicesFor,
+            scope,
+            input,
+            actorInRun(actor, runEntityId.parse(scope.public.runId)),
+            fingerprint,
+            exactRetry,
+            proposalRevision,
+          );
+          await settle?.(databaseForTransaction(tx), result);
+          return result;
+        }),
     );
-    if (conflicts.length > 0) {
-      return commitPhotoGroupOutput.parse({
-        runId: scope.public.shortcode,
-        groupKey: input.groupKey,
-        outcome: "conflict",
-        images: [],
-        conflict: { existingProductIds: conflicts },
-        runStatus: scope.public.status,
-      });
-    }
+  } catch (error) {
+    if (!(error instanceof PhotoProductIdentityConflict)) throw error;
+    return commitPhotoGroupOutput.parse({
+      runId: scope.public.shortcode,
+      groupKey: input.groupKey,
+      outcome: "conflict",
+      images: [],
+      conflict: { existingProductIds: error.existingProductIds },
+      runStatus: scope.public.status,
+    });
   }
-
-  return executeLeasedOperation(
-    db,
-    {
-      runId: scope.public.runId,
-      operationId: `photo-group:${input.groupKey}`,
-      kind: "commit_photo_group",
-      payload: input,
-      // The whole commit is one transaction, so a failed attempt left no
-      // partial writes: a corrected payload (e.g. an edited proposal) under
-      // the same groupKey may run instead of being refused forever.
-      retryFailedWithChangedInput: true,
-    },
-    () =>
-      withTransactionDatabase(db, async (transactionDb) => {
-        // The commit's record writes dirty kernel scopes: the gate before
-        // its Run and target row locks.
-        await (
-          await import("~/server/kernel/api")
-        ).enterHouseholdGate(transactionDb);
-        const result = await doCommit(
-          transactionDb,
-          servicesFor,
-          scope,
-          input,
-          actorInRun(actor, runEntityId.parse(scope.public.runId)),
-          proposalRevision,
-        );
-        await settle?.(transactionDb, result);
-        return result;
-      }),
-  );
 }
