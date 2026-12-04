@@ -6,9 +6,13 @@
  * name; completed coverage keeps chaining passes; one mailbox starves another. */
 import { runEntityId, runShortcode } from "@cubby/schemas/identifiers";
 import {
+  BROAD_MAIL_DEFERRED_REASON,
   MAIL_DISCOVERY_ADMISSION_WAIT,
+  MAILBOX_RESEARCH_VERSION,
+  MAIL_CLASSIFIER_UNAVAILABLE_REASON,
   mailboxDiscoveryInput,
   mailboxDiscoveryProgress,
+  retainedMailClassificationWait,
 } from "@cubby/schemas/mailbox-research";
 import { mailResearchRunInput } from "@cubby/schemas/run-fields";
 import { eq, sql } from "drizzle-orm";
@@ -28,7 +32,7 @@ import {
   MAILBOX_TRIAGE_FEATURE,
 } from "~/server/ai/policy/features";
 import { account } from "~/server/db/auth.schema";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { ask as askTable, kernelPass } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
@@ -1785,19 +1789,49 @@ describe("scheduled Gmail discovery", () => {
   it("uses the refetched Reclassify evidence while the older original is retained", async () => {
     const { params, party } = await seed();
     const seam = {
-      ...ports(gmail()),
+      ...ports(
+        gmail({
+          listMessages: async () => ({
+            messages: [
+              { id: "source-one" },
+              { id: "source-two" },
+              { id: "stopped-source" },
+              { id: "stopped-unsent" },
+              { id: "sent-source" },
+            ],
+          }),
+        }),
+      ),
       triage: async () => "uncertain" as const,
       relevance: async () => ({ classification: "uncertain" as const }),
     };
     await listMailDiscovery(ctx.db, params, seam);
     await saveMailDiscoveryBatch(ctx.db, params, 0, seam);
-    const [source] = await getDb(ctx.db).select().from(emailTable);
-    if (!source?.orderMailId)
+    const retained = await getDb(ctx.db).select().from(emailTable);
+    const source = retained.find((mail) => mail.messageId === "source-one");
+    const retry = retained.find((mail) => mail.messageId === "source-two");
+    const stopped = retained.find(
+      (mail) => mail.messageId === "stopped-source",
+    );
+    const stoppedUnsent = retained.find(
+      (mail) => mail.messageId === "stopped-unsent",
+    );
+    const sent = retained.find((mail) => mail.messageId === "sent-source");
+    if (
+      !source?.orderMailId ||
+      !retry?.orderMailId ||
+      !stopped?.orderMailId ||
+      !stoppedUnsent?.orderMailId ||
+      !sent?.orderMailId
+    )
       throw new Error("Synthetic retained original missing");
     const { normalizeMessage } = await import("../../repo/gmail/normalize");
     const { originalChecksum } = await import("../../repo/gmail/checksum");
-    const { classifyUncertainMailFor, uncertainMailEvidence } =
-      await import("../../service/gmail/uncertain-mail");
+    const {
+      classifyUncertainMailFor,
+      uncertainMailAsk,
+      uncertainMailEvidence,
+    } = await import("../../service/gmail/uncertain-mail");
     const raw = await gmail().getMessage(source.messageId);
     if (!raw.payload) throw new Error("Synthetic Gmail payload missing");
     raw.payload.body = {
@@ -1841,6 +1875,232 @@ describe("scheduled Gmail discovery", () => {
         reason: "ambiguous",
       });
       expect(model).toHaveBeenCalledOnce();
+
+      // A completed discovery may have retained the Email before its Ask answered.
+      const {
+        recordEmailClassificationObservation,
+        recordEmailClassificationApplication,
+      } = await import("../../repo/gmail/observations");
+      const { admitRetainedMailClassification } =
+        await import("../../service/gmail/retained-classification-admission");
+      const { advanceReclassificationRun } =
+        await import("../../service/gmail/reclassification-run");
+      for (const mail of [source, retry, stopped, stoppedUnsent, sent]) {
+        const observation = await recordEmailClassificationObservation(ctx.db, {
+          emailId: mail.id,
+          checksum: mail.checksum,
+          classification: "uncertain",
+          stage: "model",
+          classificationVersion: MAILBOX_RESEARCH_VERSION,
+          reason:
+            mail === stopped
+              ? BROAD_MAIL_DEFERRED_REASON
+              : MAIL_CLASSIFIER_UNAVAILABLE_REASON,
+        });
+        await recordEmailClassificationApplication(ctx.db, observation.id);
+      }
+      model.mockResolvedValueOnce({
+        relevance: "related",
+        kind: "subscription",
+        evidence: [
+          { kind: "confirmation", quote: "Your service subscription renewed" },
+        ],
+      });
+      await classify({ ledgerPartyId: party.id, mailboxId: source.mailboxId }, [
+        { messageId: source.messageId, checksum: source.checksum! },
+      ]);
+      // The exclusive broad fixture needs a vacant mailbox.
+      await getDb(ctx.db)
+        .update(run)
+        .set({ status: "completed", endedAt: new Date() })
+        .where(eq(run.purpose, "mail_discovery"));
+      const stoppedRun = await ensureRun(ctx.db, ctx.actor, {
+        purpose: "mail_discovery",
+        trigger: "manual",
+        status: "running",
+        execution: false,
+        input: {
+          mailboxId: stopped.mailboxId,
+          scopedQueries: [],
+          executionPolicy: "classification_only",
+        },
+        progress: {
+          ...mailboxDiscoveryProgress.parse(
+            (await readRun(params.runId)).progress,
+          ),
+          discoveryScope: { kind: "mailbox", mode: "broad" },
+        },
+      });
+      model.mockResolvedValueOnce({
+        relevance: "unrelated",
+        kind: "other",
+        evidence: [],
+      });
+      await classifyUncertainMailFor(ctx.db, { runId: stoppedRun })(
+        { ledgerPartyId: party.id, mailboxId: stopped.mailboxId },
+        [{ messageId: stopped.messageId, checksum: stopped.checksum }],
+      );
+      await getDb(ctx.db)
+        .update(run)
+        .set({
+          status: "failed",
+          failureCode: "user_cancelled",
+          endedAt: new Date(),
+        })
+        .where(eq(run.id, stoppedRun));
+      for (const mail of [stopped, stoppedUnsent])
+        await getDb(ctx.db)
+          .update(emailTable)
+          .set({ runId: stoppedRun })
+          .where(eq(emailTable.id, mail.id));
+      await setHistoricalMailImport(ctx.db, false);
+      const { terminalAskError } =
+        await import("~/server/kernel/ask-rejection");
+      const retryId = await queueAsk(
+        ctx.db,
+        uncertainMailAsk,
+        {
+          owner: { ledgerPartyId: party.id, mailboxId: retry.mailboxId },
+          message: { messageId: retry.messageId, checksum: retry.checksum },
+        },
+        { runId },
+      );
+      await getDb(ctx.db)
+        .update(askTable)
+        .set({
+          lastError: terminalAskError("Synthetic failure before a send"),
+          availableAt: sql`'infinity'`,
+        })
+        .where(eq(askTable.id, retryId));
+      const sentId = await queueAsk(
+        ctx.db,
+        uncertainMailAsk,
+        {
+          owner: { ledgerPartyId: party.id, mailboxId: sent.mailboxId },
+          message: { messageId: sent.messageId, checksum: sent.checksum },
+        },
+        { runId },
+      );
+      await getDb(ctx.db)
+        .update(askTable)
+        .set({
+          sentAt: new Date(),
+          lastError: terminalAskError("Synthetic missing answer after a send"),
+          availableAt: sql`'infinity'`,
+        })
+        .where(eq(askTable.id, sentId));
+      model.mockClear();
+      await getDb(ctx.db)
+        .update(run)
+        .set({ status: "completed", endedAt: new Date() })
+        .where(eq(run.id, runId));
+      const gmailClient = vi.spyOn(
+        await import("../../repo/gmail/provider"),
+        "gmailProviderForUser",
+      );
+      vi.stubGlobal(
+        Symbol.for("cubby.test.admission-clock-offset"),
+        Date.parse("2026-01-15T18:00:00Z") - Date.now(),
+      );
+      try {
+        const admit = () =>
+          admitRetainedMailClassification(ctx.db, (work) =>
+            withTransactionDatabase(ctx.db, work),
+          );
+        await admit();
+        await admit();
+        const rosters = await getDb(ctx.db)
+          .select()
+          .from(run)
+          .where(
+            sql`starts_with(${run.clientKey}, 'retained-mail-classification:')`,
+          );
+        expect(rosters).toHaveLength(1);
+        const [roster] = rosters;
+        if (!roster) throw new Error("Missing retained classification Run");
+        expect(roster.input).toMatchObject({
+          retained: true,
+          emails: [
+            { emailId: source.id, answerOnly: true },
+            { emailId: stopped.id, answerOnly: true },
+            { emailId: sent.id, answerOnly: true },
+            { emailId: retry.id },
+          ],
+        });
+        await withRunPassFixture(ctx.db, roster.id, () =>
+          advanceReclassificationRun(ctx.db, { runId: roster.id, attempt: 1 }),
+        );
+        const [classified] = await getDb(ctx.db)
+          .select()
+          .from(emailTable)
+          .where(eq(emailTable.id, source.id));
+        expect(classified).toMatchObject({
+          classification: "related",
+          orderMailId: source.orderMailId,
+        });
+        expect(gmailClient).not.toHaveBeenCalled();
+        expect(model).not.toHaveBeenCalled();
+        await withRunPassFixture(ctx.db, roster.id, () =>
+          advanceReclassificationRun(ctx.db, { runId: roster.id, attempt: 1 }),
+        );
+        await withRunPassFixture(ctx.db, roster.id, () =>
+          advanceReclassificationRun(ctx.db, { runId: roster.id, attempt: 1 }),
+        );
+        expect(model).not.toHaveBeenCalled();
+        model.mockResolvedValueOnce({
+          relevance: "unrelated",
+          kind: "other",
+          evidence: [],
+        });
+        await withRunPassFixture(ctx.db, roster.id, () =>
+          advanceReclassificationRun(ctx.db, { runId: roster.id, attempt: 1 }),
+        );
+        const [recovered] = await getDb(ctx.db)
+          .select()
+          .from(emailTable)
+          .where(eq(emailTable.id, retry.id));
+        expect(recovered).toMatchObject({
+          classification: "unrelated",
+          contentClearedAt: null,
+          orderMailId: retry.orderMailId,
+        });
+        const { disposeUnrelatedOriginals } =
+          await import("../../repo/gmail/persistence");
+        if (!seam.storage)
+          throw new Error("Missing synthetic disposal storage");
+        await disposeUnrelatedOriginals(ctx.db, seam.storage);
+        const afterDisposal = await getDb(ctx.db).select().from(emailTable);
+        expect(
+          afterDisposal.find((mail) => mail.id === retry.id),
+        ).toMatchObject({ contentClearedAt: expect.any(Date) });
+        expect(afterDisposal.find((mail) => mail.id === sent.id)).toMatchObject(
+          {
+            classificationReason: retainedMailClassificationWait.sent,
+            contentClearedAt: null,
+          },
+        );
+        expect(
+          afterDisposal.find((mail) => mail.id === stopped.id),
+        ).toMatchObject({
+          classification: "unrelated",
+          contentClearedAt: expect.any(Date),
+        });
+        expect(
+          afterDisposal.find((mail) => mail.id === stoppedUnsent.id),
+        ).toMatchObject({
+          classificationReason: MAIL_CLASSIFIER_UNAVAILABLE_REASON,
+          contentClearedAt: null,
+        });
+        expect(await readRun(stoppedRun)).toMatchObject({
+          status: "failed",
+          failureCode: "user_cancelled",
+        });
+        expect(model).toHaveBeenCalledOnce();
+        expect(gmailClient).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+        gmailClient.mockRestore();
+      }
     } finally {
       credit.mockRestore();
       model.mockRestore();

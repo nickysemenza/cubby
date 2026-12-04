@@ -77,10 +77,6 @@ const exceptionPrefix = "Isolated classification exception: ";
 export const isolatedClassificationException = (reason: string) =>
   exceptionPrefix + reason;
 
-export const unavailableMailClassifierReason = isolatedClassificationException(
-  "The model call could not complete.",
-);
-
 export const isIsolatedClassificationException = (reason: string | null) =>
   reason?.startsWith(exceptionPrefix) ?? false;
 

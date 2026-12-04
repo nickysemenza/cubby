@@ -16,6 +16,7 @@ import {
   type MailboxDiscoveryScope,
   type MailboxDiscoveryStartOutput,
   MAIL_DISCOVERY_ADMISSION_WAIT,
+  MAIL_CLASSIFIER_UNAVAILABLE_REASON,
   HISTORICAL_MAIL_IMPORT_OFF,
   HISTORICAL_MAIL_IMPORT_OFF_LABEL,
 } from "@cubby/schemas/mailbox-research";
@@ -118,10 +119,7 @@ import type { startMailImport } from "../../repo/mail-import-run";
 import { ingestGmailMessages } from "../../service/gmail/ingest";
 import type { MailRelevance } from "../../service/gmail/relevance";
 import type { MailTriage } from "../../service/gmail/triage";
-import {
-  isIsolatedClassificationException,
-  unavailableMailClassifierReason,
-} from "../../service/gmail/uncertain-mail-decision";
+import { isIsolatedClassificationException } from "../../service/gmail/uncertain-mail-decision";
 
 /** A history deletion only handles an identity Cubby already knows. */
 export async function recordDeletedHistoryEvent(
@@ -1251,7 +1249,7 @@ async function mailAdmissionBatches(
       id &&
       !(
         classification === "uncertain" &&
-        reason === unavailableMailClassifierReason
+        reason === MAIL_CLASSIFIER_UNAVAILABLE_REASON
       )
         ? [
             {

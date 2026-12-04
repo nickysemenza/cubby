@@ -55,6 +55,15 @@ export async function executeReclassificationTarget(
       "Reclassification Email is outside its member/mailbox roster",
     );
   if (current.checksum !== target.checksum) return result("changed");
+  if (input.retained) {
+    const { classifyRetainedEmail } = await import("./retained-classification");
+    return classifyRetainedEmail(
+      db,
+      owner,
+      current,
+      target.answerOnly === true,
+    );
+  }
   if (input.fallback && !(await isHistoryClassificationAvailable(db, current)))
     return result("frozen");
   if (

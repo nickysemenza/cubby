@@ -29,6 +29,19 @@ import { controlledMailDateRange } from "./mail-coverage-control";
 
 export const MAILBOX_RESEARCH_VERSION = "2026-10-11.1";
 export const RETAINED_MAIL_CLASSIFICATION_FEATURE = "uncertain-mail";
+export const MAIL_CLASSIFIER_UNAVAILABLE_REASON =
+  "Isolated classification exception: The model call could not complete.";
+export const retainedMailClassificationWait = {
+  ambiguous:
+    "The classifier abstained. A new original or member review in the Email classification queue can settle relevance.",
+  invalid_evidence:
+    "The classifier could not verify its proof. Review the original in the Email classification queue or wait for a new original.",
+  original_changed:
+    "Relevance waits for the current original. A member can read it from the Email classification queue.",
+  sent: "A sent classifier request has no recovered answer. Review the original in the Email classification queue or wait for a new original.",
+  exhausted:
+    "The classifier used its recovery attempt. Review the original in the Email classification queue or wait for a new original.",
+} as const;
 /** One Reclassify request records at most this many Emails in its Run. */
 export const EMAIL_RECLASSIFY_LIMIT = 200;
 export const MAIL_HISTORY_FALLBACK_LIMIT = 10_000;

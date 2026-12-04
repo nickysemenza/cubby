@@ -228,6 +228,8 @@ type AskRow = {
 export type AskWaiters = {
   /** An inline host may keep its current item until its uncertain send settles. */
   waitForUnknown?: boolean;
+  /** A new producer owner may make one attempt after a terminal, unsent Ask. */
+  retryUnsent?: true;
   /** A retained host request may have transmitted before kernel ownership existed. */
   initialOutcome?: "unknown";
   scopes?: readonly ScopeRef[];
@@ -268,7 +270,7 @@ async function ensureAsk(
   const result = await q.execute<AskRow>(sql`
     INSERT INTO "Ask" (id,"inputHash", feature, producer, "promptVersion", input, "maxAttempts",executor, hosted, state)
     VALUES (coalesce(${preferredId ?? null}::uuid,gen_random_uuid()),${inputHash}, ${kind.feature}, ${kind.producer}, ${kind.promptVersion},
-      ${JSON.stringify(envelope)}::jsonb, ${kind.maxAttempts},${kind.produce || kind.queuedExternally ? null : "external"}, ${kind.hosted ?? false}, ${waiters.initialOutcome === "unknown" ? ASK.unknown : ASK.queued})
+      ${JSON.stringify(envelope)}::jsonb, ${waiters.retryUnsent ? 1 : kind.maxAttempts},${kind.produce || kind.queuedExternally ? null : "external"}, ${kind.hosted ?? false}, ${waiters.initialOutcome === "unknown" ? ASK.unknown : ASK.queued})
     ON CONFLICT ("inputHash") DO UPDATE SET "updatedAt" = now()
     RETURNING id, state, attempts, "maxAttempts", "waitCause", "lastError", ${isoText(sql`"availableAt"`)} AS "availableAt",
       ${isoText(sql`"claimDeadline"`)} AS "claimDeadline",
@@ -277,10 +279,12 @@ async function ensureAsk(
   let row = result.rows[0]!;
   if (kind.runOwner && waiters.runId && settledWithoutAnswer(row.lastError)) {
     const { rows: reopened } = await q.execute<AskRow>(sql`
-      UPDATE "Ask" a SET "lastError" = NULL, attempts = 0, "availableAt" = now(), "sentAt" = NULL
+      UPDATE "Ask" a SET "lastError" = NULL,
+        attempts = ${waiters.retryUnsent ? sql`a."maxAttempts" - 1` : sql`0`},
+        "availableAt" = now(), "sentAt" = NULL
       FROM (SELECT ${waiters.runId}::uuid AS "runId") requester
       WHERE a.id = ${row.id}::uuid AND a."cancelledAt" IS NULL AND ${settledWithoutAnswerSql(sql`a`)}
-        AND ${memberRunForPassSql(sql`requester`)}
+        AND ${waiters.retryUnsent ? sql`a."sentAt" IS NULL` : memberRunForPassSql(sql`requester`)}
         AND EXISTS (SELECT 1 FROM "Run" r WHERE r.id = requester."runId" AND r.status = ${"running"}
           AND r."retiredAt" IS NULL AND ${notDeleted("r")})
         AND NOT EXISTS (SELECT 1 FROM "AskScope" s WHERE s."askId" = a.id AND s."runId" = requester."runId")

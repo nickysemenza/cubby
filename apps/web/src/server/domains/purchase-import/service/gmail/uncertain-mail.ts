@@ -5,7 +5,10 @@ import {
   runEntityId,
   type RunId,
 } from "@cubby/schemas/identifiers";
-import { type MailboxClassificationDecision } from "@cubby/schemas/mailbox-research";
+import {
+  MAIL_CLASSIFIER_UNAVAILABLE_REASON,
+  type MailboxClassificationDecision,
+} from "@cubby/schemas/mailbox-research";
 import { z } from "zod";
 
 import { mapConcurrently } from "~/lib/concurrency-limiter";
@@ -22,6 +25,7 @@ import {
   retainedClassificationOwner,
 } from "~/server/domains/purchase-import/repo/gmail/execution-policy";
 import { readEmail } from "~/server/domains/purchase-import/repo/gmail/persistence";
+import { readRetainedClassificationQuestion } from "~/server/domains/purchase-import/repo/gmail/retained-classification-admission";
 import { listMemberMailboxes } from "~/server/domains/purchase-import/repo/gmail/targets";
 import {
   type GmailMessage,
@@ -57,7 +61,6 @@ import {
   isolatedClassificationException,
   retainedMailDecision,
   uncertainMailFeature,
-  unavailableMailClassifierReason,
   type UncertainMailDecision,
 } from "./uncertain-mail-decision";
 
@@ -190,7 +193,7 @@ export const uncertainMailAsk = defineAsk({
       throw refusedBeforeSending(
         new WorkEvidenceObsoleteError("Classification lost its owning Run."),
       );
-    const { id: runId, askCreatedAtMs } = ownerRun;
+    const { id: runId, askCreatedAtMs, retained: retainedRoster } = ownerRun;
     const { current, evidence, changed } = await (async () => {
       const identity = { ...owner, messageId: message.messageId };
       const current = await readEmail(db, identity);
@@ -268,6 +271,18 @@ export const uncertainMailAsk = defineAsk({
     if (!(await retainedClassificationOwner(db, owner, ask.inputHash, runId)))
       throw refusedBeforeSending(
         new WorkEvidenceObsoleteError("Classification lost its owning Run."),
+      );
+    if (
+      retainedRoster &&
+      (!current ||
+        current.checksum !== message.checksum ||
+        !(await readRetainedClassificationQuestion(db, current, ask.inputHash))
+          ?.mayRequest)
+    )
+      throw refusedBeforeSending(
+        new WorkEvidenceObsoleteError(
+          "The original is no longer eligible for a classifier request.",
+        ),
       );
     signal.throwIfAborted();
     return {
@@ -394,7 +409,7 @@ export async function classifyIsolatedGmail(
     invalid_evidence: isolatedClassificationException(
       "A quote could not be verified against this Email.",
     ),
-    classifier_unavailable: unavailableMailClassifierReason,
+    classifier_unavailable: MAIL_CLASSIFIER_UNAVAILABLE_REASON,
     original_changed: isolatedClassificationException(
       "The original is unavailable or changed.",
     ),

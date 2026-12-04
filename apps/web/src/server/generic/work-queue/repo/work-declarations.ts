@@ -268,7 +268,7 @@ export const selectWorkGapCandidates = (
     where: SQL | undefined;
     columns: Omit<WorkCandidateColumns, "reason" | "reasonKeys">;
     ctes?: WorkCandidates["ctes"];
-    reason?: string;
+    reason?: string | SQL;
   },
 ): WorkCandidates => {
   const {
@@ -328,7 +328,7 @@ export const selectPublishedQualityWork = (
   source: Pick<WorkSource, "id" | "family" | "executor">,
   table: PgTable,
   columns: Omit<WorkCandidateColumns, "reason" | "reasonKeys">,
-  options: { reason?: string; eligible?: SQL } = {},
+  options: { reason?: string | SQL; eligible?: SQL } = {},
 ): WorkCandidates => {
   const name = sql.identifier(getTableName(table));
   const checks = workQueueGapChecks(gapView(entity));
