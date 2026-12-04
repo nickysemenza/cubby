@@ -27,7 +27,10 @@ import { z } from "zod";
 import type { TimelineEntity } from "~/entity/generated/entity-timelines.gen";
 import { scopedChangeIds } from "~/lib/doorbell";
 import { deleteStoredObjects } from "~/server/clients/s3";
-import { runAfterCommit } from "~/server/db/helpers/core";
+import {
+  runAfterCommit,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import {
   canUpdateColumns,
   updateColumns,
@@ -57,7 +60,7 @@ import {
   withChildCounts,
   withDisplayImages,
 } from "~/server/generic/list/repo/list-read-adapters";
-import { householdWrite } from "~/server/kernel/gate";
+import { entityGateLane, householdWrite } from "~/server/kernel/gate";
 
 import type {
   EntityBindingSchemas,
@@ -163,7 +166,11 @@ const writeWithChange = async <
     });
     return result;
   };
-  return alreadyGated ? apply(context.db) : householdWrite(context.db, apply);
+  if (alreadyGated) return apply(context.db);
+  const lane = entityGateLane(binding.entity);
+  return lane
+    ? householdWrite(context.db, apply, { lane })
+    : withTransactionDatabase(context.db, apply);
 };
 
 /**
@@ -609,7 +616,8 @@ const buildEntityOperations = <
         skipped: { entity: E; id: string; message: string }[];
       };
       try {
-        updated = await householdWrite(context.db, async (db) => {
+        const lane = entityGateLane(binding.entity);
+        const runBulk = async (db: EntityKernelContext["db"]) => {
           const writeContext = {
             ...context,
             db,
@@ -644,7 +652,7 @@ const buildEntityOperations = <
             for (const id of input.ids) {
               offending = id;
               try {
-                await householdWrite(db, async (rowDb) => {
+                const runRow = async (rowDb: EntityKernelContext["db"]) => {
                   const rowContext = {
                     ...writeContext,
                     db: rowDb,
@@ -672,7 +680,9 @@ const buildEntityOperations = <
                     ),
                   );
                   await updateRow(rowContext, { id, data });
-                });
+                };
+                if (lane) await householdWrite(db, runRow, { lane });
+                else await withTransactionDatabase(db, runRow);
                 updatedReferences.push({ entity: binding.entity, id });
               } catch (error) {
                 const refusal = isPolicyRefusal(error)
@@ -693,7 +703,10 @@ const buildEntityOperations = <
               categories: [binding.entity],
             });
           return { updatedReferences, skipped };
-        });
+        };
+        updated = lane
+          ? await householdWrite(context.db, runBulk, { lane })
+          : await withTransactionDatabase(context.db, runBulk);
       } catch (error) {
         const pg = findPgError(error);
         const message = `Bulk ${binding.entity} update failed${offending ? ` at row ${offending}` : ""}; ${input.ids.length} selected rows. ${pg ? `SQLSTATE ${pg.code}: ${pg.message ?? ""} ${pg.detail ?? ""}. ` : ""}${getErrorMessage(error)}`;

@@ -123,6 +123,7 @@ export {
 } from "./ask";
 export {
   enterHouseholdGate,
+  entityGateLane,
   householdWrite,
   HouseholdWriteBusyError,
 } from "./gate";

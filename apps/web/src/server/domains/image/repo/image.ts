@@ -2270,10 +2270,14 @@ export async function withImageVerificationScope<T>(
     await import("~/server/db/pi-write-context");
   if (!hasPiWriteScope()) return work(db, false);
   const { householdWrite } = await import("~/server/kernel/gate");
-  return householdWrite(db, async (tx) => {
-    await checkPiWriteScope(tx);
-    return work(tx, true);
-  });
+  return householdWrite(
+    db,
+    async (tx) => {
+      await checkPiWriteScope(tx);
+      return work(tx, true);
+    },
+    { lane: "catalog" },
+  );
 }
 
 export const updateImageIntegrity = async (

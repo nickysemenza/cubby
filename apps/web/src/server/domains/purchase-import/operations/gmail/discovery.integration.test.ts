@@ -2363,6 +2363,17 @@ describe("scheduled Gmail discovery", () => {
         }),
       ]),
     );
+    const rawBroadEmails = await getDb(ctx.db).select().from(emailTable);
+    expect(rawBroadEmails).toMatchObject([
+      { classification: null, orderMailId: null },
+    ]);
+    // Broad historyAcquisition leaves emailState dirty for async batched reconciliation.
+    await (
+      await import("~/server/kernel/api")
+    ).reconcileNow(
+      ctx.db,
+      rawBroadEmails.map((row) => ({ kind: "emailState", key: row.id })),
+    );
     expect(await getDb(ctx.db).select().from(emailTable)).toMatchObject([
       { classification: "uncertain", orderMailId: null },
     ]);

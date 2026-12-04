@@ -44,7 +44,8 @@ export async function reclassificationReceipt(
         ? !after || after.deletedAt || after.status === "deleted"
           ? "removed"
           : "frozen"
-        : after?.classification === before.classification
+        : (observed?.classification ?? after?.classification) ===
+            before.classification
           ? "confirmed"
           : "replaced";
   return {

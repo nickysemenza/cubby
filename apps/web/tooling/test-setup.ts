@@ -36,7 +36,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { type Pool } from "pg";
 import { afterEach, beforeEach, expect } from "vitest";
 import { Database } from "../src/server/db/database";
-import { tracePool } from "../src/server/db/db-pg-tracing";
+import { setOwnedWriteGuard, tracePool } from "../src/server/db/db-pg-tracing";
 import { drizzleSchema as schema } from "../src/server/db/drizzle-schema";
 import type {
   EntityCreateInput,
@@ -47,8 +47,17 @@ import type { EntityKernelEntity } from "../src/server/entity-kernel/contracts";
 import type { CreatableEntity, EntityOverrides } from "./factories/build";
 import { z } from "zod";
 
-// globalSetup runs before test.env; the full relational schema must stay lazy.
+let ownedWriteGuardInstalled = false;
+
+// globalSetup runs before test.env; the full relational schema and owned-column
+// guard must stay lazy so they load only after the test environment is active.
 async function loadTestRelations() {
+  if (!ownedWriteGuardInstalled) {
+    ownedWriteGuardInstalled = true;
+    // oxlint-disable-next-line no-restricted-imports -- Called only after the test environment is installed.
+    const { guardOwnedWrites } = await import("../src/server/db/owned-columns");
+    setOwnedWriteGuard(guardOwnedWrites);
+  }
   // oxlint-disable-next-line no-restricted-imports -- Called only after the test environment is installed.
   return (await import("../src/server/db/schema")).relationalSchema;
 }

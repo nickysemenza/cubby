@@ -269,7 +269,7 @@ export function createEntityReader<
         actor: ActorContext,
       ) =>
         withTransactionOn(db, async (tx) => {
-          await enterKernelWrite(tx);
+          await enterKernelWrite(tx, config.entity);
           // A created record's `fields` columns are the creator's decisions,
           // which the kernel applies; the insert leaves them DEFAULT.
           const fields = holdFieldsValues(
@@ -314,10 +314,21 @@ export function createEntityReader<
   return { getByID, getByIDOrNull, getByShortcode, createWriter };
 }
 
-/** The household write gate first, before the writer locks any record. */
-async function enterKernelWrite(tx: DrizzleTransaction): Promise<void> {
-  const { enterHouseholdGate } = await import("~/server/kernel/api");
-  await enterHouseholdGate(databaseForTransaction(tx));
+/** Take the entity's lane write gate before locking rows, when the entity is gated. */
+async function enterKernelWrite(
+  tx: DrizzleTransaction,
+  entity: string,
+): Promise<void> {
+  const { enterHouseholdGate, entityGateLane } =
+    await import("~/server/kernel/api");
+  const lane = entityGateLane(entity);
+  if (lane)
+    await enterHouseholdGate(
+      databaseForTransaction(tx),
+      "member",
+      undefined,
+      lane,
+    );
 }
 
 /**
@@ -448,9 +459,8 @@ export function createEntityCrud<
     ) => Promise<TResult>,
   ): Promise<TOut | TResult> {
     return withTransactionOn(db, async (tx) => {
-      // The write dirties kernel scopes; the gate before the rows that
-      // `prepare` and the relation writers lock.
-      await enterKernelWrite(tx);
+      // Take the entity's lane write gate before locking rows, when gated.
+      await enterKernelWrite(tx, config.entity);
       await config.prepare?.(tx, id, data);
       const before = await fetchStoredRow(tx, id);
       if (!before) {

@@ -118,11 +118,12 @@ export async function repositoryAdmitHouseholdGate(
   await admitHouseholdGate(q);
 }
 
-/** A write under the household gate, taken before any row lock. */
+/** A write under a lane-scoped household gate, taken before any row lock. */
 export function repositoryHouseholdWriteDatabase<T>(
   db: Database,
   run: (transactionDb: Database) => Promise<T>,
   mode?: "member" | "background" | "queued",
+  lane?: "money" | "mail" | "catalog",
 ): Promise<T> {
-  return withHouseholdWriteDatabase(db, run, mode);
+  return withHouseholdWriteDatabase(db, run, mode, lane);
 }

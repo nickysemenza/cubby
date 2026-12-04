@@ -52,12 +52,37 @@ claim discards the speculative result. Commit records the resulting values,
 bindings, decisions, work and downstream invalidations together. A failure
 cannot publish money without publishing the evidence that accounts for it.
 
-The gate covers the transaction that reads a proposed destructive or financial
-effect as well as the write. A second writer must not slip between that read
-and acceptance. Only member writers queue, for up to 10 seconds within a
+The write gate is split by lane into three independent transaction-scoped
+advisory locks so background mail and catalog work never queue interactive
+money writes or ordinary non-money entity CRUD:
+
+- **`money`** (`cubby:household-write`): covers money-lane reconciler applies,
+  financial reconciliation, settlement allocations, spending mutations, and
+  transactions that read a proposed destructive or financial effect before
+  accepting it. A second money writer must not slip between that read and
+  acceptance.
+- **`mail`** (`cubby:mail-write`): covers mail evidence publication, Gmail
+  discovery batch ingestion, and `emailState` reconciler applies. Mail
+  publication leaves `emailState` dirty for batched asynchronous reconciliation
+  instead of running synchronous per-message reconciles under any gate.
+- **`catalog`** (`cubby:catalog-write`): covers `fields` reconciler applies and
+  catalog-lane derived writes.
+
+Ordinary non-money entity CRUD (Products, Recipes, Tasks, Locations, Inventory,
+Garden records, Projects, etc.) runs in plain read-committed transactions
+without taking a write gate; only when a write dirties a watched kernel key
+does `markDirty` admit the affected lane's gate (or reuse whichever lane gate
+the transaction already holds, preventing cross-lane blocking and lock-order
+inversion).
+
+Within each lane, only member writers queue, for up to 10 seconds within a
 20-second transaction budget. Background writers probe and yield to queued
 members. A failed probe rolls back a background transaction holding locks.
-Finish external awaits before taking the gate.
+Finish external awaits before taking any gate.
+
+Owned-column SQL enforcement (`owned-columns.ts`) is enforced in integration
+tests via the traced test pool rather than lexing every production Worker
+statement at runtime.
 
 ### Durable work
 

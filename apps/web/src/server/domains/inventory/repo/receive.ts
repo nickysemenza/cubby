@@ -5,13 +5,16 @@ import type { RawInventoryDetail } from "@cubby/schemas/inventory-raw-read";
 import { and, eq } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { boundTransaction, getDb } from "~/server/db/helpers/core";
+import {
+  boundTransaction,
+  getDb,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { expense, inventoryEntry, product } from "~/server/db/schema";
 import { resolveArrivedFindingsForPurchase } from "~/server/domains/purchase-import/repo/findings";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { householdWrite } from "~/server/kernel/gate";
 
 import {
   addInventoryEntries,
@@ -102,7 +105,7 @@ export const receiveExpenseInventory = async (
   input: InventoryReceiveExpenseInput,
   actor: ActorContext,
 ) =>
-  householdWrite(db, async (transactionDb) => {
+  withTransactionDatabase(db, async (transactionDb) => {
     const transaction = getDb(transactionDb);
     const expenseId = await resolveOrThrow(
       transactionDb,

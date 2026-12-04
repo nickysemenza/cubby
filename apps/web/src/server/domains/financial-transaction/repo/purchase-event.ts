@@ -2263,7 +2263,12 @@ export function createPurchaseEvent({
             baseline: "fact" in authority && !!data.acceptedScope,
           });
       };
-      for (const entry of input.manuals)
+      const orderedManuals = [...input.manuals].sort(
+        (left, right) =>
+          left.createdAt.getTime() - right.createdAt.getTime() ||
+          left.id.localeCompare(right.id),
+      );
+      for (const entry of orderedManuals)
         addSeed(entry.payload, { fact: entry.id });
       const manualSeeds = [...seeds];
       for (const [field, decision] of c.assignments(subject)) {

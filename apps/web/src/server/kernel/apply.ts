@@ -922,12 +922,25 @@ type PendingPublication = {
   fenceSeq?: number;
 };
 
+const gateLaneFor = (reconciler: Pick<Reconciler, "scope" | "lane">) =>
+  reconciler.scope === "emailState" ? ("mail" as const) : reconciler.lane;
+
 /** Capture the changes attributable to one page while no other writer can raise its fences. */
-async function siblingFences(q: Q, siblings: readonly PendingPublication[]) {
+async function siblingFences(
+  q: Q,
+  siblings: readonly PendingPublication[],
+  lane?: Parameters<typeof readGatedKeyRevs>[2],
+) {
   return {
-    revisions: await readGatedKeyRevs(q, [
-      ...new Set(siblings.flatMap(({ computed }) => [...computed.keys.keys()])),
-    ]),
+    revisions: await readGatedKeyRevs(
+      q,
+      [
+        ...new Set(
+          siblings.flatMap(({ computed }) => [...computed.keys.keys()]),
+        ),
+      ],
+      lane,
+    ),
     claims: await claimedRows(
       q,
       siblings.map(({ claim }) => claim),
@@ -2628,11 +2641,12 @@ async function applyPage(
   try {
     const results = await repositoryTransactionDatabase(db, async (tx) => {
       const q = repositoryQueries(tx);
+      const lane = gateLaneFor(reconciler);
       await admitApply(q, {
-        lane: reconciler.lane,
+        lane,
         mode: options.mode,
       });
-      if (siblings.length) before = await siblingFences(q, siblings);
+      if (siblings.length) before = await siblingFences(q, siblings, lane);
       try {
         return await repositoryTransactionDatabase(tx, (nested) =>
           applyBatch(
@@ -2646,6 +2660,7 @@ async function applyPage(
                   after = await siblingFences(
                     repositoryQueries(nested),
                     siblings,
+                    lane,
                   );
                 }
               : undefined,
@@ -2750,9 +2765,10 @@ async function runLocked(
         try {
           const result = await repositoryTransactionDatabase(db, async (tx) => {
             const q = repositoryQueries(tx);
+            const lane = gateLaneFor(reconciler);
             advance("gate");
             await admitApply(q, {
-              lane: reconciler.lane,
+              lane,
               mode: options.mode,
               nonblockingGate: options.mode === "background",
             });
@@ -2774,6 +2790,7 @@ async function runLocked(
                   ...(await mergeOutputKeys(q, [prepared!], options)),
                 ]),
               ].sort(),
+              lane,
             );
             advance("compute");
             const [computed] = await computeBatch(

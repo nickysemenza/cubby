@@ -77,53 +77,54 @@ export async function classifyRetainedEmail(
       exhausted = true;
     }
   }
-  return (
-    (await publishGmailEvidence(
-      db,
-      {
-        ...question.owner,
-        messageId: email.messageId,
-        expected: email,
-        runId: owner.id,
-        executionPolicy: "classification_only",
-        sessionClassification: true,
-        recordHandlingReceipt: false,
-      },
-      async (tx, current, publication) => {
-        if (
-          !current ||
-          (await hasLiveMemberSessionAssignment(tx, current.shortcode))
-        )
-          return result("frozen");
-        const live = await readRetainedClassificationQuestion(
-          tx,
-          current,
-          inputHash,
-        );
-        if (!live) return result("frozen");
-        const answer =
-          live.output == null
-            ? undefined
-            : uncertainMailAsk.output.parse(live.output);
-        const wait = live.sentWithoutAnswer
-          ? retainedMailClassificationWait.sent
-          : exhausted
-            ? retainedMailClassificationWait.exhausted
-            : undefined;
-        const classification =
-          answer?.disposition === "classified" ? answer.relevance : "uncertain";
-        const reason =
-          answer?.disposition === "classified"
-            ? `Isolated classification: ${answer.kind}`
-            : answer
-              ? retainedMailClassificationWait[
-                  answer.reason === "classifier_unavailable"
-                    ? "exhausted"
-                    : answer.reason
-                ]
-              : wait;
-        if (!reason) return result("frozen");
-        const observation = await recordEmailClassificationObservation(tx, {
+  const outcome = await publishGmailEvidence(
+    db,
+    {
+      ...question.owner,
+      messageId: email.messageId,
+      expected: email,
+      runId: owner.id,
+      executionPolicy: "classification_only",
+      sessionClassification: true,
+      recordHandlingReceipt: false,
+    },
+    async (tx, current, publication) => {
+      if (
+        !current ||
+        (await hasLiveMemberSessionAssignment(tx, current.shortcode))
+      )
+        return result("frozen");
+      const live = await readRetainedClassificationQuestion(
+        tx,
+        current,
+        inputHash,
+      );
+      if (!live) return result("frozen");
+      const answer =
+        live.output == null
+          ? undefined
+          : uncertainMailAsk.output.parse(live.output);
+      const wait = live.sentWithoutAnswer
+        ? retainedMailClassificationWait.sent
+        : exhausted
+          ? retainedMailClassificationWait.exhausted
+          : undefined;
+      const classification =
+        answer?.disposition === "classified" ? answer.relevance : "uncertain";
+      const reason =
+        answer?.disposition === "classified"
+          ? `Isolated classification: ${answer.kind}`
+          : answer
+            ? retainedMailClassificationWait[
+                answer.reason === "classifier_unavailable"
+                  ? "exhausted"
+                  : answer.reason
+              ]
+            : wait;
+      if (!reason) return result("frozen");
+      const observation = await recordEmailClassificationObservation(
+        tx,
+        {
           emailId: current.id,
           runId: owner.id,
           checksum: current.checksum,
@@ -132,14 +133,22 @@ export async function classifyRetainedEmail(
           reason,
           classificationVersion: MAILBOX_RESEARCH_VERSION,
           promptVersion: uncertainMailAsk.promptVersion,
-        });
-        publication.recordObservation(observation);
-        await recordEmailClassificationApplication(tx, observation.id);
-        return result(
-          classification === current.classification ? "confirmed" : "replaced",
-          classification,
-        );
-      },
-    )) ?? result("frozen")
+        },
+        undefined,
+        undefined,
+        current,
+      );
+      publication.recordObservation(observation);
+      await recordEmailClassificationApplication(tx, observation.id);
+      return result(
+        classification === current.classification ? "confirmed" : "replaced",
+        classification,
+      );
+    },
   );
+  if (outcome && outcome.outcome !== "frozen") {
+    const { reconcileNow } = await import("~/server/kernel/api");
+    await reconcileNow(db, [{ kind: "emailState", key: email.id }]);
+  }
+  return outcome ?? result("frozen");
 }
