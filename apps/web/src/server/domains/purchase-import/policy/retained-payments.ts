@@ -3,7 +3,7 @@ import { groupBy } from "es-toolkit";
 import type { purchasePaymentEvidence } from "~/server/db/retained-tables";
 import { uniquePaymentAssignment } from "~/server/domains/purchase-import/policy/payment-match";
 
-export type RetainedPayment = Readonly<
+type RetainedPayment = Readonly<
   Pick<
     typeof purchasePaymentEvidence.$inferSelect,
     "amountMinor" | "chargedAt" | "cardLastFour" | "tender"
