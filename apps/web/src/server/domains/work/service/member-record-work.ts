@@ -28,6 +28,7 @@ export async function memberRecordHasWork(
     id,
     memberPartyId,
     memberOnly: true,
+    memberWorkOnly: true,
   });
   return work.items.some(memberCanWork);
 }
@@ -48,6 +49,7 @@ export async function memberRecordStillOwed(
     id,
     memberPartyId,
     memberOnly: true,
+    memberWorkOnly: true,
   });
   if (
     work.meta.incompleteDiagnosticSources?.length ||

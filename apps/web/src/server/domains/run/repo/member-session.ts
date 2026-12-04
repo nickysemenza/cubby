@@ -1,15 +1,22 @@
-import type { ActorContext } from "@cubby/schemas/context";
+import { auditLogActionSchema } from "@cubby/schemas/audit";
+import { auditChannelSchema, type ActorContext } from "@cubby/schemas/context";
+import { entitySchema } from "@cubby/schemas/entity";
 import { runShortcode, type RunId } from "@cubby/schemas/identifiers";
-import { runStatus } from "@cubby/schemas/run-fields";
+import {
+  commitPurchaseImportOut,
+  importOperationStatusOut,
+} from "@cubby/schemas/purchase-import";
+import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { workQueueGapViews } from "@cubby/schemas/work-queue";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { entityIdentity, run, runOperation } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import {
   assignmentEndsAt,
@@ -27,12 +34,72 @@ import { householdWrite, resolveForRead } from "~/server/kernel/api";
 const KIND = "member_session_assignment";
 const operationId = (id: string) => `member-session:${id}`;
 
+const commitOutcome = commitPurchaseImportOut.shape.items.element.shape.outcome;
+const operationState = importOperationStatusOut.shape.state;
+
 const completedReceipt = (condition = sql`true`) =>
   sql<boolean>`EXISTS (SELECT 1 FROM "RunOperation" receipt WHERE receipt."runId" = "RunOperation"."runId" AND receipt.kind IN ('target_outcome', 'member_session_evidence') AND receipt.state = ${runStatus.enum.completed} AND receipt."completedAt" >= "RunOperation"."startedAt" AND receipt."completedAt" <= ${assignmentEndsAt()} AND receipt.result #>> '{target,state}' = ${runStatus.enum.completed} AND receipt.result #>> '{target,entityId}' = "RunOperation".result->>'entityId' AND receipt.result #>> '{target,entityKind}' = "RunOperation".result->>'entityKind' AND ${condition})`;
-const completed = completedReceipt();
+
+const changedAuditRow = sql`(change.action <> ${auditLogActionSchema.enum.update} OR EXISTS (
+  SELECT 1 FROM jsonb_each(coalesce(change.changes, '{}'::jsonb)) AS field(key, value)
+  WHERE field.value->'from' IS DISTINCT FROM field.value->'to'
+))`;
+
+/** Committed member-authored writes on the assigned record (or a Purchase's Expenses) during the lease. */
+const completedMemberAudit = sql<boolean>`(
+  EXISTS (
+    SELECT 1 FROM "AuditLog" change
+    WHERE change."entityKind" = "RunOperation".result->>'entityKind'
+      AND change."entityId" = ("RunOperation".result->>'entityId')::uuid
+      AND change."userId" = "Run"."actorUserId"
+      AND change.channel <> ${sqlEnumConstant(auditChannelSchema, "system")}
+      AND change.provenance IS NULL
+      AND change."createdAt" >= "RunOperation"."startedAt"
+      AND change."createdAt" <= ${assignmentEndsAt()}
+      AND ${changedAuditRow}
+  )
+  OR (
+    "RunOperation".result->>'entityKind' = ${entitySchema.enum.purchase}
+    AND EXISTS (
+      SELECT 1 FROM "AuditLog" change
+      JOIN "Expense" line ON line.id = change."entityId"
+      WHERE change."entityKind" = ${entitySchema.enum.expense}
+        AND line."purchaseId" = ("RunOperation".result->>'entityId')::uuid
+        AND ${notDeleted("line")}
+        AND change."userId" = "Run"."actorUserId"
+        AND change.channel <> ${sqlEnumConstant(auditChannelSchema, "system")}
+        AND change.provenance IS NULL
+        AND change."createdAt" >= "RunOperation"."startedAt"
+        AND change."createdAt" <= ${assignmentEndsAt()}
+        AND ${changedAuditRow}
+    )
+  )
+)`;
+
+/** Committed Purchase itemizations run on their own file_import/mail_import Run owned by the same member. */
+const completedPurchaseImport = sql<boolean>`(
+  "RunOperation".result->>'entityKind' = ${entitySchema.enum.purchase}
+  AND EXISTS (
+    SELECT 1 FROM "Run" import_run
+    JOIN "RunOperation" commit_op ON commit_op."runId" = import_run.id
+    CROSS JOIN LATERAL jsonb_array_elements(coalesce(commit_op.result->'items', '[]'::jsonb)) item
+    WHERE import_run."actorUserId" = "Run"."actorUserId"
+      AND import_run.purpose IN (${sqlEnumConstant(runPurpose, "file_import")}, ${sqlEnumConstant(runPurpose, "mail_import")})
+      AND ${notDeleted("import_run")}
+      AND import_run."retiredAt" IS NULL
+      AND commit_op.kind = 'commit_purchase_import'
+      AND commit_op.state = ${sqlEnumConstant(operationState, "completed")}
+      AND commit_op."completedAt" >= "RunOperation"."startedAt"
+      AND commit_op."completedAt" <= ${assignmentEndsAt()}
+      AND item->>'purchaseId' = "RunOperation".result->>'record'
+      AND item->>'outcome' IN (${sqlEnumConstant(commitOutcome, "created")}, ${sqlEnumConstant(commitOutcome, "updated")})
+  )
+)`;
+
+const completed = sql<boolean>`(${completedReceipt()} OR ${completedMemberAudit} OR ${completedPurchaseImport})`;
 const completedResearchOutcome =
   completedReceipt(sql`split_part(receipt."operationId", ':', 1)
-  IN ('research-wait', 'research-exception', 'research-duplicate')`);
+  IN ('research-wait', 'research-exception', 'research-duplicate', 'field-research')`);
 
 export async function hasLiveMemberSessionAssignment(
   db: Database,
@@ -289,10 +356,14 @@ export async function completeMemberSessionAssignment(
     researchReceipt: boolean,
   ) => Promise<boolean>,
 ) {
-  const incomplete = () =>
+  const incomplete = (hasReceipt: boolean, remaining: boolean) =>
     createAppError(
       "MACHINERY_DECISION_NOT_OFFERED",
-      "A matching session receipt and no remaining Agent work are required.",
+      !hasReceipt && remaining
+        ? "A matching session receipt and no remaining Agent work are required."
+        : !hasReceipt
+          ? "A matching session receipt is required before completing this assignment."
+          : "Completion requires no remaining Agent work on this record.",
     );
   const checkedAt = new Date();
   const requireAssignment = async (source: Database) => {
@@ -327,20 +398,43 @@ export async function completeMemberSessionAssignment(
     return assignment;
   };
   const current = await requireAssignment(db);
+  const target = z
+    .object({ entityId: z.uuid(), entityKind: z.string() })
+    .parse(current.result);
+  const purchaseVersion =
+    target.entityKind === "purchase"
+      ? await unwrapDb(db).execute<{ version: string }>(sql`
+          SELECT xmin::text AS version FROM "Purchase"
+          WHERE id = ${target.entityId}::uuid
+        `)
+      : null;
   const remaining = await work(db, record, current.researchOutcome);
-  if (!current.hasReceipt || remaining) throw incomplete();
+  if (!current.hasReceipt || remaining)
+    throw incomplete(current.hasReceipt, remaining);
   return householdWrite(db, async (tx) => {
     const q = getDb(tx);
     const assignment = await requireAssignment(tx);
-    if (!assignment.hasReceipt) throw incomplete();
-    const target = z
-      .object({ entityId: z.uuid(), entityKind: z.string() })
-      .parse(assignment.result);
+    if (!assignment.hasReceipt) throw incomplete(false, false);
     await assertRecordWorkUnchanged(
       tx,
       [{ id: target.entityId, entity: target.entityKind }],
       checkedAt,
     );
+    if (target.entityKind === "purchase") {
+      // Expense writers touch the Purchase without adding a Purchase audit row.
+      // Compare row versions: their timestamps can precede the preflight read.
+      const { rows } = await unwrapDb(tx).execute<{ changed: number }>(sql`
+        SELECT 1 FROM "Purchase"
+        WHERE id = ${target.entityId}::uuid
+          AND xmin::text IS DISTINCT FROM ${purchaseVersion?.rows[0]?.version ?? null}
+        LIMIT 1
+      `);
+      if (rows.length)
+        throw createAppError(
+          "RECORD_WORK_STALE",
+          "A record changed during the work check. Refresh it and try again.",
+        );
+    }
     const research = workQueueGapViews.find(
       (view) => view.family === "research" && view.entity === target.entityKind,
     );
