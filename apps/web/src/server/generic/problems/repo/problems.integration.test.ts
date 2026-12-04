@@ -68,9 +68,18 @@ async function declaredProblems(db: Database, cohort: string) {
   ).rows;
 }
 
-describe("problems — charges not reconciling", () => {
+describe("Purchase Needs review view", () => {
   const ctx = withTestDb();
-  const paperwork = () => declaredProblems(ctx.db, "purchasesNotReconciling");
+  const paperwork = async () => {
+    await publishQualityFixtures(ctx.db, "purchase");
+    return (
+      await purchaseScaffold.read(ctx.db, {
+        filters: { reconciliation: "mismatch" },
+        sorts: [],
+        pagination: page,
+      })
+    ).data.map((row) => row.id);
+  };
 
   const seedLine = (overrides: Partial<ExpenseCreateInput>) =>
     unwrap(createRepoEntity(ctx, "expense", makeExpenseInput(overrides)));
@@ -78,7 +87,7 @@ describe("problems — charges not reconciling", () => {
   const setStated = (id: PurchaseShortcode, statedTotal: number) =>
     unwrap(updatePurchase(ctx.db, id, { statedTotal }, ctx.actor));
 
-  it("declares paperwork gaps without modifying a matching or mismatched Purchase", async () => {
+  it("lists paperwork mismatches without modifying matching or mismatched Purchases", async () => {
     const big = await seedLine({
       name: "big gap line",
       cost: 300,
@@ -129,7 +138,7 @@ describe("problems — charges not reconciling", () => {
     const read = () =>
       Promise.all(scopedIds.map((id) => readPurchaseById(ctx.db, id)));
     const before = await read();
-    expect((await paperwork()).map((row) => row.id).sort()).toEqual(
+    expect((await paperwork()).sort()).toEqual(
       [bigCharge.id, smallCharge.id].sort(),
     );
     expect(await read()).toEqual(before);
@@ -189,7 +198,7 @@ describe("problems — charges not reconciling", () => {
       [rowKey("FinancialTransaction", refund.id)],
       "synthetic settlement inserted",
     );
-    expect(await paperwork()).toHaveLength(1);
+    expect(await paperwork()).toEqual([charge.id]);
 
     await updateBankTransactionsWhere(
       ctx.db,
