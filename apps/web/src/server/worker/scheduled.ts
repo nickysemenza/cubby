@@ -1,3 +1,4 @@
+import { getErrorMessage } from "@cubby/shared";
 import { createLogger } from "@cubby/worker-tracing";
 
 import {
@@ -7,14 +8,40 @@ import {
 } from "~/lib/household-date";
 import { TELEMETRY_SCHEMA_VERSION } from "~/lib/http-cache";
 import { withCfEnv } from "~/server/cf-env";
-import { db, withInvocationDb } from "~/server/db";
+import { db, withInvocationDb, type Database } from "~/server/db";
 import { isMaintenanceMode } from "~/server/http/maintenance";
 import { withInvocationTrace } from "~/server/observability/tracing";
 import { CRON_SCHEDULES } from "~/server/worker-identity";
 
+import { withInvocationDbOperationMetric } from "./db-operation-metric";
 import { forwardToPlaced } from "./placed";
 
 const cronLog = createLogger("cron");
+
+/** Abandoned dynamic OAuth registrations older than this are pruned on the mail-check tick. */
+const ORPHANED_OAUTH_CLIENT_MIN_AGE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Best-effort sweep of self-registered OAuth clients that never reached
+ * consent; a failure is logged and never fails the mail check.
+ */
+async function pruneAbandonedOAuthClients(database: Database) {
+  try {
+    const { pruneOrphanedOAuthClients } =
+      await import("~/server/http/oauth/oauth-consent");
+    const { deleted } = await pruneOrphanedOAuthClients(database, {
+      createdBefore: new Date(Date.now() - ORPHANED_OAUTH_CLIENT_MIN_AGE_MS),
+    });
+    if (deleted.length > 0)
+      cronLog.info("pruned abandoned OAuth client registrations", {
+        count: deleted.length,
+      });
+  } catch (error) {
+    cronLog.warn("abandoned OAuth client prune failed", {
+      error: getErrorMessage(error),
+    });
+  }
+}
 
 type ScheduledController = { scheduledTime: number; cron: string };
 
@@ -75,12 +102,25 @@ async function runScheduledInvocation(
           }))
         )
           return;
-        const { waitingForEarlierPass } = await withInvocationDb(
-          env.HYPERDRIVE_BACKGROUND.connectionString,
-          async () => {
-            const { startMailCheck } = await import("./mail-check");
-            return startMailCheck(db, { day, scheduledKey: key });
+        const { waitingForEarlierPass } = await withInvocationDbOperationMetric(
+          env,
+          {
+            route: `scheduled:${controller.cron}`,
+            workload: placed ? "scheduled.placed" : "scheduled",
           },
+          () =>
+            withInvocationDb(
+              env.HYPERDRIVE_BACKGROUND.connectionString,
+              async () => {
+                const { startMailCheck } = await import("./mail-check");
+                const started = await startMailCheck(db, {
+                  day,
+                  scheduledKey: key,
+                });
+                await pruneAbandonedOAuthClients(db);
+                return started;
+              },
+            ),
         );
         if (!waitingForEarlierPass) await owner.acknowledgeMailCheck(key);
       },

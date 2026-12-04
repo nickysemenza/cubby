@@ -145,11 +145,10 @@ export async function getMcpUsageDashboard(
   return {
     window,
     observationStartedAt: usage.observationStartedAt,
+    // Retention caps every window at 90 days, so `"lifetime"` is complete only
+    // when observation predates that horizon like any other window.
     observationComplete:
-      window === "lifetime" ||
-      (!!usage.observationStartedAt &&
-        !!since &&
-        usage.observationStartedAt <= since),
+      !!usage.observationStartedAt && usage.observationStartedAt <= since,
     totals,
     daily: Object.entries(dailyByDay).map(([day, rows]) => ({
       day,

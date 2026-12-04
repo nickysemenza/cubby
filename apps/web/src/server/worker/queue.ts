@@ -8,15 +8,14 @@ import { z } from "zod";
 
 import { quietHoursEnd } from "~/lib/household-date";
 import { TELEMETRY_SCHEMA_VERSION } from "~/lib/http-cache";
-import { getSourceRelease, withCfEnv } from "~/server/cf-env";
+import { withCfEnv } from "~/server/cf-env";
 import { db, withInvocationDb } from "~/server/db";
-import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { recordDatabaseWrite } from "~/server/db/freshness/client";
-import { recordDbOperationMetric } from "~/server/observability/analytics-engine";
 import { withInvocationTrace } from "~/server/observability/tracing";
 import { QUEUE_NAMES } from "~/server/worker-identity";
 import type { BackgroundQueueBatch } from "~/server/workflows/background-queue-types";
 
+import { withInvocationDbOperationMetric } from "./db-operation-metric";
 import { forwardToPlaced } from "./placed";
 
 type QueueDelivery = Omit<BackgroundQueueBatch, "queue"> & {
@@ -198,11 +197,14 @@ async function runQueueInvocation(
 
         // One shared two-socket pool per invocation, closed when it finishes
         // (docs/infrastructure.md#background-connection-budget).
-        const queueStartedAt = performance.now();
-        let queueStatus: "ok" | "error" = "ok";
-        await withDatabaseOperationMetrics(async (dbMetrics) => {
-          try {
-            await withInvocationDb(
+        await withInvocationDbOperationMetric(
+          env,
+          {
+            route: `queue:${batch.queue}`,
+            workload: placed ? "queue.placed" : "queue",
+          },
+          () =>
+            withInvocationDb(
               env.HYPERDRIVE_BACKGROUND.connectionString,
               async () => {
                 if (batch.queue === QUEUE_NAMES.telemetry) {
@@ -254,33 +256,8 @@ async function runQueueInvocation(
                   },
                 );
               },
-            );
-          } catch (error) {
-            queueStatus = "error";
-            throw error;
-          } finally {
-            if (
-              dbMetrics.queryCount > 0 ||
-              dbMetrics.acquireCount > 0 ||
-              queueStatus === "error"
-            ) {
-              recordDbOperationMetric(
-                {
-                  route: `queue:${batch.queue}`,
-                  workload: placed ? "queue.placed" : "queue",
-                  status: queueStatus,
-                  release: getSourceRelease(env).commit,
-                  durationMs: Math.max(
-                    0,
-                    Math.round(performance.now() - queueStartedAt),
-                  ),
-                  metrics: dbMetrics,
-                },
-                env.TELEMETRY,
-              );
-            }
-          }
-        });
+            ),
+        );
       },
       {
         "cubby.workload": placed ? "queue.placed" : "queue",

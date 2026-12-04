@@ -2519,26 +2519,6 @@ const missingSearchDocumentWhere = and(
 );
 
 /** Live images with no live SearchDocument, which the maintenance embeddings step cannot see. */
-export async function selectImageIdsMissingSearchDocument(
-  db: Database,
-  options: { afterId?: string; limit: number },
-): Promise<ImageId[]> {
-  const rows = await getDb(db)
-    .select({ id: image.id })
-    .from(image)
-    .where(
-      and(
-        missingSearchDocumentWhere,
-        options.afterId
-          ? gt(image.id, parseEntityId("image", options.afterId))
-          : undefined,
-      ),
-    )
-    .orderBy(asc(image.id))
-    .limit(options.limit);
-  return rows.map((row) => parseEntityId("image", row.id));
-}
-
 export async function countImagesMissingSearchDocument(
   db: Database,
 ): Promise<number> {

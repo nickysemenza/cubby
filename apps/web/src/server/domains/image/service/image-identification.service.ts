@@ -38,6 +38,7 @@ import {
   IDENTIFICATION_RENDITION_EDGE,
   MAX_IDENTIFICATION_RENDITION_BYTES,
 } from "~/server/domains/image-processing/service/cloud-limits";
+import { fetchAnalysisRendition } from "~/server/domains/image/repo/analysis-rendition";
 import {
   imageIdentificationCandidates,
   imageIdentificationCategories,
@@ -45,7 +46,6 @@ import {
   getVerifiedImageRendition,
 } from "~/server/domains/image/repo/image-identification";
 import { inspectImageFile } from "~/server/domains/image/repo/image-integrity";
-import { fetchAnalysisRendition } from "~/server/domains/image/service/image-description.service";
 import {
   recordImageDescriptionInput,
   reserveImageAnalysisInput,

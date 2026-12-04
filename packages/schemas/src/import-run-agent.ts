@@ -89,7 +89,7 @@ export const importRunAgentManifest = {
   photo_inventory: {
     model: QUALITY_MODEL,
     effort: "medium",
-    readCode: false,
+    readCode: true,
     agentTools: RUN_AGENT_TOOLS,
     workItemContext: "photo_page",
   },

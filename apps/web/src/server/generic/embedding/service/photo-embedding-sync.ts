@@ -1,20 +1,18 @@
-import type {
-  ImageId,
-  ImageShortcode,
-  ProductId,
+import {
+  parseEntityId,
+  type ImageId,
+  type ImageShortcode,
+  type ProductId,
 } from "@cubby/schemas/identifiers";
 import { getErrorMessage } from "@cubby/shared";
 import { encodeBase64 } from "@cubby/shared/base64";
-import {
-  fetchExternalResponse,
-  readResponseWithLimit,
-} from "@cubby/shared/external-fetch";
 import { createLogger } from "@cubby/worker-tracing";
 import { chunk } from "es-toolkit";
 
 import { analysisImageUrl } from "~/lib/image-url";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import type { Database } from "~/server/db";
+import { fetchAnalysisRendition } from "~/server/domains/image/repo/analysis-rendition";
 import {
   clearRetiredPhotoVectorTombstones,
   loadImagesForVisualLookup,
@@ -47,6 +45,8 @@ const PHOTO_PROVIDER_BATCH = 8;
 const PHOTO_DELETE_BATCH = 100;
 const PHOTO_EMBED_MAX_EDGE = 512;
 const PHOTO_EMBED_MAX_BYTES = 1_500_000;
+/** Bounds the per-run skip list carried in the Pass cursor. */
+const PHOTO_SKIP_LIMIT = 512;
 
 export interface PhotoEmbeddingSyncPort {
   readonly configured: () => boolean;
@@ -62,20 +62,44 @@ const productionPhotoEmbeddingSyncPort: PhotoEmbeddingSyncPort = {
   vectorStore: productionVectorStore,
   embedImages,
   fetchRendition: async (key) => {
-    const renditionUrl = analysisImageUrl(
-      getR2PublicUrl(key),
-      PHOTO_EMBED_MAX_EDGE,
-    );
-    const response = await fetchExternalResponse(renditionUrl);
-    if (!response.ok) {
-      throw new Error(
-        `Photo embedding rendition fetch failed: HTTP ${response.status} ${response.statusText}`.trimEnd(),
-      );
-    }
-    const bytes = await readResponseWithLimit(response, PHOTO_EMBED_MAX_BYTES);
+    const sourceUrl = getR2PublicUrl(key);
+    const bytes = await fetchAnalysisRendition({
+      sourceUrl,
+      renditionUrl: analysisImageUrl(sourceUrl, PHOTO_EMBED_MAX_EDGE),
+      sourceKey: key,
+      maxEdge: PHOTO_EMBED_MAX_EDGE,
+      maxBytes: PHOTO_EMBED_MAX_BYTES,
+    });
     return { base64: encodeBase64(bytes), mimeType: "image/jpeg" };
   },
 };
+
+/** Image ids whose rendition failed earlier in this sync run. */
+function skippedImageIds(cursor: Json | null): ImageId[] {
+  if (!cursor || typeof cursor !== "object" || Array.isArray(cursor)) return [];
+  const raw = cursor.skippedImageIds;
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((value) => {
+    if (typeof value !== "string") return [];
+    try {
+      return [parseEntityId("image", value)];
+    } catch {
+      return [];
+    }
+  });
+}
+
+function withSkippedImageIds(
+  cursor: Json | null,
+  skipped: readonly ImageId[],
+): Json | null {
+  if (skipped.length === 0) return cursor;
+  const base =
+    cursor && typeof cursor === "object" && !Array.isArray(cursor)
+      ? cursor
+      : {};
+  return { ...base, skippedImageIds: [...skipped] };
+}
 
 /**
  * Single-writer multimodal photo vector sync pass (`photo-embedding.sync`, key `default`).
@@ -83,6 +107,10 @@ const productionPhotoEmbeddingSyncPort: PhotoEmbeddingSyncPort = {
  * Embeds all uploaded, non-PDF/non-AVIF `Image` rows into `photo:<imageId>` with
  * `{ entityType: "photo" }` on `cubby-embeddinggemma-2-512` (never colliding with
  * PR 1's `image:<id>` text vectors) and deletes soft-deleted photo tombstones.
+ *
+ * Renditions that fail are recorded in the cursor's `skippedImageIds` and
+ * excluded from later pages of the same run, so an unrenderable image cannot
+ * starve newer photos behind it. A fresh run retries them.
  */
 export async function syncPhotoEmbeddings(
   db: Database,
@@ -93,9 +121,15 @@ export async function syncPhotoEmbeddings(
   if (!port.configured()) return { cursor, done: true };
 
   const config = port.config();
-  const pending = await selectPendingPhotoEmbeddingBatch(db, PHOTO_PAGE_SIZE);
+  const skipped = skippedImageIds(cursor);
+  const pending = await selectPendingPhotoEmbeddingBatch(
+    db,
+    PHOTO_PAGE_SIZE,
+    skipped,
+  );
   let casMissed = false;
   let embeddedAny = false;
+  let skippedAny = false;
 
   if (pending.length > 0) {
     const loaded: Array<{
@@ -121,6 +155,8 @@ export async function syncPhotoEmbeddings(
           key: row.key,
           error: getErrorMessage(error),
         });
+        skipped.push(row.id);
+        skippedAny = true;
       }
     }
 
@@ -165,11 +201,16 @@ export async function syncPhotoEmbeddings(
     await clearRetiredPhotoVectorTombstones(db, tombstones);
   }
 
+  const skipBudgetLeft = skipped.length < PHOTO_SKIP_LIMIT;
   const moreWork =
     casMissed ||
-    (pending.length === PHOTO_PAGE_SIZE && embeddedAny) ||
+    (pending.length === PHOTO_PAGE_SIZE &&
+      (embeddedAny || (skippedAny && skipBudgetLeft))) ||
     tombstones.length === PHOTO_DELETE_BATCH;
-  return { cursor, done: !moreWork };
+  return {
+    cursor: withSkippedImageIds(cursor, skipped.slice(0, PHOTO_SKIP_LIMIT)),
+    done: !moreWork,
+  };
 }
 
 export interface VisualLookupPort {
