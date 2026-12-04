@@ -644,9 +644,41 @@ async function approveOne(
         ]);
         if (!authorized?.visible.desired || !authorized.hidden.desired)
           throw new RefusedApproval();
-        plan = driftPlan(authorized.visible, authorized.hidden);
-        if ((await proposalOf(writes, plan)).proposalHash !== proposalHash)
+        const accepted = driftPlan(authorized.visible, authorized.hidden);
+        // Book supplies decision authority to the exact statement bindings shown in the preview.
+        const bindingKey = ({
+          fact,
+          eventKey,
+        }: Difference["bindingsAdd"][number]) =>
+          canonicalJson([fact.kind, fact.id, eventKey]);
+        const reviewedProof = new Set(
+          plan.diff.bindingsAdd
+            .filter(
+              ({ fact, basis }) =>
+                basis === "proven" &&
+                (fact.kind === "sourceOccurrence" ||
+                  fact.kind === "statementObservation"),
+            )
+            .map(bindingKey),
+        );
+        const replay =
+          scope.kind === "purchaseEvent"
+            ? {
+                ...accepted,
+                diff: {
+                  ...accepted.diff,
+                  bindingsAdd: accepted.diff.bindingsAdd.map((binding) =>
+                    binding.basis === "decision" &&
+                    reviewedProof.has(bindingKey(binding))
+                      ? { ...binding, basis: "proven" as const }
+                      : binding,
+                  ),
+                },
+              }
+            : accepted;
+        if ((await proposalOf(writes, replay)).proposalHash !== proposalHash)
           throw new RefusedApproval();
+        plan = accepted;
       }
       const claimed = await claimForApproval(writes, registry, scope);
       if (!claimed) {

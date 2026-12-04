@@ -4008,6 +4008,86 @@ describe("statement spending review and re-import", () => {
     expect(await getDb(ctx.db).select().from(drift)).toEqual([]);
     await expectFixedPoint();
   });
+  it("books a deferred charge only after the member accepts its exact Drift preview", async () => {
+    const setup = await fixture("deferred-drift-charge");
+    const [evidence] = await getDb(ctx.db)
+      .select()
+      .from(sourceTransactionRecord);
+    const charge = await seedBankTransaction(ctx.db, {
+      accountId: setup.account.entityId,
+      amount: 4250n,
+      postedDate: "2026-05-04",
+      status: "posted",
+      kind: "purchase",
+      merchant: "Synthetic Orchard",
+      rawDescription: "Synthetic Orchard",
+    });
+    const scope = { kind: "purchaseEvent", key: charge.id };
+    await householdWrite(ctx.db, (tx) =>
+      withKernelApply(null, async () => {
+        await repositoryQueries(tx).execute(sql`
+          UPDATE "SourceOccurrence" SET "acceptedTransactionId" = ${charge.id}::uuid,
+            "accountId" = ${setup.account.entityId}::uuid WHERE id = ${evidence!.occurrenceId}::uuid`);
+        await repositoryQueries(tx)
+          .insert(recordKey)
+          .values({
+            scopeKind: "bankEvent",
+            scopeKey: evidence!.occurrenceId,
+            entity: "financialTransaction",
+            entityId: charge.id,
+            naturalKey: `accepted:${charge.id}`,
+          });
+        await repositoryQueries(tx)
+          .insert(evidenceBinding)
+          .values({
+            scopeKind: scope.kind,
+            scopeKey: scope.key,
+            eventKey: `baseline:empty:${scope.kind}:${scope.key}`,
+            basis: "baseline",
+            factKind: "manualEntry",
+            factId: crypto.randomUUID(),
+          });
+      }),
+    );
+    const kernel = await productionKernel();
+    await kernel.reconcileNow(ctx.db, [scope]);
+    expect(await liveMoney()).toMatchObject({ purchases: 0, allocated: 0n });
+    const [proposal] = await getDb(ctx.db)
+      .select()
+      .from(drift)
+      .where(eq(drift.scopeKey, scope.key));
+    expect(proposal).toBeDefined();
+    const [preview] = await kernel.previewDrift(
+      ctx.db,
+      scope,
+      proposal!.proposalHash,
+      null,
+      false,
+    );
+    expect(preview?.difference).toMatchObject({
+      bindings: {
+        add: expect.arrayContaining([
+          expect.objectContaining({
+            basis: "proven",
+            fact: expect.objectContaining({ kind: "statementObservation" }),
+          }),
+        ]),
+      },
+    });
+    expect(
+      await kernel.approveReviewedDrift(
+        ctx.db,
+        ctx.actor,
+        [preview!.review],
+        false,
+      ),
+    ).toMatchObject({ applied: 1 });
+    expect(await liveMoney()).toMatchObject({
+      purchases: 1,
+      cost: 4250n,
+      allocated: 4250n,
+    });
+  });
   it("rejects a statement row by deleting only a transaction no other row holds", async () => {
     const setup = await fixture("reject-solo", "member", 42.5, false);
     await withKernelApply(null, () =>
