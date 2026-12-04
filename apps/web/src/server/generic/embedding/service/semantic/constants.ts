@@ -1,10 +1,20 @@
 export const SEMANTIC_MIN_QUERY_LENGTH = 3;
 
 /**
- * The cosine similarity a semantic-only hit needs before a caller treats it as
- * related. Vector lookup always returns its nearest neighbours, so without a
- * floor an empty or unrelated corpus still yields "matches" (a different
- * brand's shoe for a Product's acquisition Expense). Lexical hits do not pass
- * through this floor; it only bounds what meaning alone may propose.
+ * Reranker relevance floor for entity matching (product combobox fallback and
+ * location vision lookup) when cross-encoder scores from bge-reranker-base are
+ * available.
  */
-export const SEMANTIC_MATCH_MIN_SIMILARITY = 0.75;
+export const SEMANTIC_RERANK_MIN_SCORE = 0.25;
+
+/**
+ * Reranker relevance floor for global "Related meaning" results: drops
+ * clearly unrelated ANN noise while keeping broad topical matches.
+ */
+export const SEMANTIC_SEARCH_RERANK_MIN_SCORE = 0.1;
+
+/**
+ * Fallback cosine similarity floor used when reranking is unavailable or
+ * skipped (such as provider-free preparation).
+ */
+export const SEMANTIC_MATCH_MIN_SIMILARITY = 0.55;

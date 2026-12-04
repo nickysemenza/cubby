@@ -9,6 +9,7 @@ import {
   type ChatTier,
   DECISION_MODEL,
   DEFAULT_EMBEDDING_MODEL,
+  DEFAULT_RERANKER_MODEL,
   FAST_MODEL,
   type OpenAiEffort,
   QUALITY_MODEL,
@@ -16,6 +17,7 @@ import {
   type SupportedChatModel,
   type SupportedDecisionModel,
   type SupportedEmbeddingModel,
+  type SupportedRerankerModel,
 } from "@cubby/shared/ai/models";
 import type { z } from "zod";
 
@@ -55,8 +57,8 @@ export interface AiChatRequest {
   messages: AiMessage[];
 }
 
-/** Embeddings share the catalog, while retaining their vector runner. */
-type AiTier = ChatTier | "decision" | "embedding";
+/** Embeddings and rerankers share the catalog, while retaining their own runners. */
+type AiTier = ChatTier | "decision" | "embedding" | "reranker";
 
 /**
  * The model id each tier's features are stamped with. Chat tiers name their
@@ -69,7 +71,11 @@ export const MODEL_FOR_TIER = {
   quality: QUALITY_MODEL,
   decision: DECISION_MODEL,
   embedding: DEFAULT_EMBEDDING_MODEL,
-} as const satisfies Record<AiTier, AiModel | SupportedEmbeddingModel>;
+  reranker: DEFAULT_RERANKER_MODEL,
+} as const satisfies Record<
+  AiTier,
+  AiModel | SupportedEmbeddingModel | SupportedRerankerModel
+>;
 
 export interface AiFeatureShared {
   /** False retains usage metadata without archiving source prompts or replies. */
@@ -99,6 +105,7 @@ type AiChatFeatureTier = {
 type AiDecisionFeatureTier = { tier: "decision" };
 
 type AiEmbeddingFeatureTier = { tier: "embedding" };
+type AiRerankerFeatureTier = { tier: "reranker" };
 
 // `model` is derived from {@link MODEL_FOR_TIER}, never written by hand; it
 // is typed per family so a chat runner can only ever be handed a chat model.
@@ -110,8 +117,14 @@ export type AiDecisionFeature = AiFeatureShared &
   AiDecisionFeatureTier & { model: SupportedDecisionModel };
 export type AiEmbeddingFeature = AiFeatureShared &
   AiEmbeddingFeatureTier & { model: typeof DEFAULT_EMBEDDING_MODEL };
+export type AiRerankerFeature = AiFeatureShared &
+  AiRerankerFeatureTier & { model: typeof DEFAULT_RERANKER_MODEL };
 /** One feature's full declaration. A discriminated union on `tier`. */
-export type AiFeature = AiChatFeature | AiDecisionFeature | AiEmbeddingFeature;
+export type AiFeature =
+  | AiChatFeature
+  | AiDecisionFeature
+  | AiEmbeddingFeature
+  | AiRerankerFeature;
 
 /** Distribute over {@link AiChatFeature}'s union so `switch (spec.tier)`
  * still narrows after the extra field is intersected on. Only chat features
@@ -140,6 +153,7 @@ export function defineFeature<
       | (AiChatFeatureTier & { request: (...args: never[]) => AiChatRequest })
       | AiDecisionFeatureTier
       | AiEmbeddingFeatureTier
+      | AiRerankerFeatureTier
     ),
 >(declaration: S): S & { model: (typeof MODEL_FOR_TIER)[S["tier"]] } {
   // SAFETY: indexing `MODEL_FOR_TIER` with a `S["tier"]`-typed value yields

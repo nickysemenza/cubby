@@ -3,40 +3,45 @@ import {
   type SupportedEmbeddingModel,
 } from "./models";
 
-let tokenizer: Promise<import("js-tiktoken/lite").Tiktoken> | undefined;
-const loadTokenizer = () =>
-  (tokenizer ??= Promise.all([
-    import("js-tiktoken/lite"),
-    import("js-tiktoken/ranks/cl100k_base"),
-  ]).then(([{ Tiktoken }, { default: ranks }]) => new Tiktoken(ranks)));
+const utf8Encoder = new TextEncoder();
 
 /**
  * One-vector semantic input. Builders order identity before free-form notes.
- * Bound tokenizer work as well as provider input; never modify stored source text.
+ *
+ * Byte-pair and SentencePiece tokens cannot outnumber UTF-8 bytes, so capping
+ * cleanly at a Unicode scalar boundary within `maxInputTokens` UTF-8 bytes
+ * guarantees every input fits the model's context window in O(limit) time
+ * without loading a model-specific tokenizer.
  */
 export async function prepareEmbeddingText(
   text: string,
   model: SupportedEmbeddingModel,
 ): Promise<string> {
   const { maxInputTokens } = getEmbeddingModelConfig(model);
-  // Byte-pair tokens cannot outnumber UTF-8 bytes. Most inputs need no tokenizer.
+  const byteBudget = Math.min(maxInputTokens, 8191);
   if (
-    text.length <= maxInputTokens &&
-    new TextEncoder().encode(text).length <= maxInputTokens
-  )
-    return text;
-  const encoder = await loadTokenizer();
-  const candidate = text.slice(0, maxInputTokens * 4);
-  const tokens = encoder.encode(candidate, [], []).slice(0, maxInputTokens);
-  let prepared = encoder.decode(tokens);
-  // A token boundary can split a Unicode scalar. Keep a true source prefix and
-  // recheck after decoding so replacement bytes never violate the token limit.
-  while (
-    !text.startsWith(prepared) ||
-    encoder.encode(prepared, [], []).length > maxInputTokens
+    text.length <= byteBudget &&
+    utf8Encoder.encode(text).length <= byteBudget
   ) {
-    tokens.pop();
-    prepared = encoder.decode(tokens);
+    return text;
   }
-  return prepared;
+  let bytes = 0;
+  let end = 0;
+  for (let i = 0; i < text.length;) {
+    const codePoint = text.codePointAt(i)!;
+    const codeUnits = codePoint > 0xffff ? 2 : 1;
+    const charBytes =
+      codePoint <= 0x7f
+        ? 1
+        : codePoint <= 0x7ff
+          ? 2
+          : codePoint <= 0xffff
+            ? 3
+            : 4;
+    if (bytes + charBytes > byteBudget) break;
+    bytes += charBytes;
+    i += codeUnits;
+    end = i;
+  }
+  return text.slice(0, end);
 }

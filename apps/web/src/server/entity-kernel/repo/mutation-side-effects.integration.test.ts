@@ -34,10 +34,9 @@ import {
 import { createTask } from "~/server/domains/task/repo/crud";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import {
-  getEntityEmbeddingDeletedAtForRef,
-  seedEntityEmbedding,
+  getSearchDocumentDeletedAtForRef,
+  seedSearchDocumentEmbedding,
 } from "~/server/generic/embedding/repo/entity-embedding";
-import { getSemanticEmbeddingConfig } from "~/server/generic/embedding/service/semantic/config";
 import {
   getSearchDocumentEmbeddingText,
   refreshSearchDocument,
@@ -197,24 +196,18 @@ describe("mutation side effects integration", () => {
       makeProductInput({ name: "Manifest deleted embedding" }),
       ctx.actor,
     );
-    const config = getSemanticEmbeddingConfig();
-    // `seedEntityEmbedding` writes only against a live `SearchDocument` whose
-    // `semanticText` matches, so project the document first and seed from it.
     await refreshSearchDocument(ctx.db, "product", product.entityId);
-    const text = await getSearchDocumentEmbeddingText(
-      ctx.db,
-      "product",
-      product.entityId,
-    );
-    if (!text) throw new Error("product search document must exist");
-    await seedEntityEmbedding(ctx.db, { ...text, config });
+    await seedSearchDocumentEmbedding(ctx.db, {
+      entityKind: "product",
+      entityId: product.entityId,
+    });
 
-    // Embedding cleanup lives in the repo delete cascade (not the mutation
-    // side-effect), so it covers EVERY delete caller — including direct repo
-    // deletes that skip runMutationSideEffects.
+    // Search-artifact cleanup lives in the repo delete cascade (not the
+    // mutation side-effect), so it covers EVERY delete caller — including
+    // direct repo deletes that skip runMutationSideEffects.
     await deleteProducts(ctx.db, [product.entityId], ctx.actor);
 
-    const deletedAt = await getEntityEmbeddingDeletedAtForRef(ctx.db, {
+    const deletedAt = await getSearchDocumentDeletedAtForRef(ctx.db, {
       entityKind: "product",
       entityId: product.entityId,
     });

@@ -6,45 +6,21 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  unwrapDb,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { entityEmbedding, searchDocument } from "~/server/db/schema";
+import { searchDocument } from "~/server/db/schema";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import {
   getOrphanedSearchDocumentRefs,
   type SearchDocumentCursor,
 } from "~/server/generic/search/repo/search-document";
 
-async function softDeleteEntityEmbeddingsTx(
-  tx: DrizzleTransaction,
-  entityKind: SearchableEntity,
-  entityIds: string[],
-): Promise<void> {
-  if (entityIds.length === 0) return;
-  const changed = await tx
-    .update(entityEmbedding)
-    .set({ deletedAt: new Date(), artifactState: "retired" })
-    .where(
-      and(
-        eq(entityEmbedding.entityKind, entityKind),
-        inArray(entityEmbedding.entityId, entityIds),
-        notDeleted(entityEmbedding),
-      ),
-    )
-    .returning({ id: entityEmbedding.id });
-  if (changed.length) {
-    const { databaseForTransaction } = await import("~/server/db/helpers/core");
-    const { scheduleVectorCleanup } = await import("./embedding-work");
-    await scheduleVectorCleanup(databaseForTransaction(tx));
-    await recordChange(tx, {
-      kind: "projection",
-      categories: ["search", "relatedData", "problems"],
-    });
-  }
-}
-
-/** Revalidate persisted candidates and retire both artifacts atomically. */
+/** Revalidate persisted candidates and retire orphaned search documents atomically. */
 export async function retireStillOrphanedSearchArtifacts(
   db: Database,
   refs: ReadonlyArray<{ entityKind: SearchableEntity; entityId: string }>,
@@ -60,8 +36,6 @@ export async function retireStillOrphanedSearchArtifacts(
       ]);
     }
     for (const [entityKind, ids] of byType) {
-      // Orphan publication already owns its Job; acquiring search here would
-      // reverse the ordinary search-before-orphans family order.
       await retireSearchArtifactsTx(tx, entityKind, ids);
     }
     return stillOrphaned.length;
@@ -69,12 +43,8 @@ export async function retireStillOrphanedSearchArtifacts(
 }
 
 /**
- * Transactional removal cascade for every derived search artifact.
- *
- * `SearchDocument` and `EntityEmbedding` describe the same live entity at two
- * retrieval layers, so a removal must retire both rows atomically. Keep this
- * as the one removal-module entry point rather than teaching every delete and
- * merge path about the individual index tables.
+ * Transactional removal cascade for SearchDocument (which also serves as the
+ * tombstone for Vectorize cleanup via `embedding.sync`).
  */
 export async function softDeleteEntitySearchArtifactsTx(
   tx: DrizzleTransaction,
@@ -82,8 +52,6 @@ export async function softDeleteEntitySearchArtifactsTx(
   entityIds: string[],
 ): Promise<void> {
   if (entityIds.length === 0) return;
-  // Removal re-tickets the record's search mark through its trigger, so a
-  // drain page prepared before it cannot republish the record (ADR 0021).
   await retireSearchArtifactsTx(tx, entityKind, entityIds);
 }
 
@@ -92,7 +60,6 @@ async function retireSearchArtifactsTx(
   entityKind: SearchableEntity,
   entityIds: string[],
 ): Promise<void> {
-  await softDeleteEntityEmbeddingsTx(tx, entityKind, entityIds);
   const changed = await tx
     .update(searchDocument)
     .set({ deletedAt: new Date() })
@@ -103,26 +70,36 @@ async function retireSearchArtifactsTx(
         notDeleted(searchDocument),
       ),
     )
-    .returning({ id: searchDocument.entityId });
-  if (changed.length)
+    .returning({
+      id: searchDocument.entityId,
+      embeddedAt: searchDocument.embeddedAt,
+    });
+  if (changed.length) {
+    if (changed.some((row) => row.embeddedAt !== null)) {
+      const { startPass } = await import("~/server/kernel/api");
+      await startPass(databaseForTransaction(tx), "embedding.sync", {
+        key: "default",
+      });
+    }
     await recordChange(tx, {
       kind: "projection",
       categories: ["search", "relatedData", "problems"],
     });
+  }
 }
 
-export async function getEntityEmbeddingDeletedAtForRef(
+export async function getSearchDocumentDeletedAtForRef(
   db: Database | DrizzleTransaction,
   ref: SearchableEntityRef,
 ): Promise<Date | null | undefined> {
-  const row = await unwrapDb(db).query.entityEmbedding.findFirst({
+  const row = await unwrapDb(db).query.searchDocument.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
           table,
           and(
-            eq(entityEmbedding.entityKind, ref.entityKind),
-            eq(entityEmbedding.entityId, ref.entityId),
+            eq(searchDocument.entityKind, ref.entityKind),
+            eq(searchDocument.entityId, ref.entityId),
           ),
         ),
     },
@@ -134,55 +111,36 @@ export async function getEntityEmbeddingDeletedAtForRef(
 const RECONCILE_PAGE_SIZE = 500;
 
 /**
- * One keyset page of `SearchDocument` refs soft-deleted since `since`, for
- * the daily Vectorize reconcile: each ref's vector is safe to `deleteByIds`.
- *
- * includes-deleted: intentionally reads soft-deleted `SearchDocument` rows —
- * that is the whole point, finding vectors Vectorize should drop.
- * `EntityEmbedding.deletedAt` cannot stand in for this: an entity that was
- * embedded but never got a slim `EntityEmbedding` row (create-then-delete
- * before its first refresh, or a truncated table) has no soft-delete marker
- * there to find, only in `SearchDocument`.
- *
- * DISTINCT on (entityKind, entityId) and the NOT EXISTS guard both exist for
- * the same reason: `SearchDocument_live_entity_key` is a partial unique index
- * (`WHERE "deletedAt" IS NULL`), so `markSearchDocumentMissing` followed by a
- * later successful refresh inserts a second, live row for the same entity
- * rather than reviving the old one — the old row stays soft-deleted forever.
- * A naive "soft-deleted since X" scan would return that stale row and delete
- * a live entity's vector. NOT EXISTS excludes any entity that also has a live
- * twin; DISTINCT collapses the (rarer) case of two soft-deleted rows for one
- * entity into a single ref.
+ * One keyset page of `SearchDocument` refs soft-deleted since `since`,
+ * excluding any entity that also has a newer live twin.
  */
 export async function selectRecentlySoftDeletedSearchRefs(
   db: Database | DrizzleTransaction,
   options: { since: Date; cursor?: SearchDocumentCursor; limit?: number },
 ): Promise<{
-  refs: Array<{ entityKind: SearchableEntity; entityId: string }>;
+  refs: SearchableEntityRef[];
   nextCursor: SearchDocumentCursor | null;
 }> {
   const limit = Math.min(
     Math.max(options.limit ?? RECONCILE_PAGE_SIZE, 1),
     RECONCILE_PAGE_SIZE,
   );
-  const cursor = options.cursor
-    ? sql`AND (sd."entityKind", sd."entityId") > (${options.cursor.entityKind}, ${options.cursor.entityId}::uuid)`
+  const cursorSql = options.cursor
+    ? sql`AND (d."entityKind", d."entityId") > (${options.cursor.entityKind}, ${options.cursor.entityId}::uuid)`
     : sql``;
-  const result = await unwrapDb(db).execute<{
-    entityKind: SearchableEntity;
-    entityId: string;
-  }>(sql`
-    SELECT DISTINCT sd."entityKind", sd."entityId"::text AS "entityId"
-    FROM "SearchDocument" sd
-    WHERE sd."deletedAt" > ${options.since}
+  const result = await unwrapDb(db).execute<SearchableEntityRef>(sql`
+    SELECT d."entityKind", d."entityId"::text AS "entityId"
+    FROM "SearchDocument" d
+    WHERE d."deletedAt" >= ${options.since}
+      ${cursorSql}
       AND NOT EXISTS (
         SELECT 1 FROM "SearchDocument" live
-        WHERE live."entityKind" = sd."entityKind"
-          AND live."entityId" = sd."entityId"
+        WHERE live."entityKind" = d."entityKind"
+          AND live."entityId" = d."entityId"
           AND ${notDeleted("live")}
       )
-      ${cursor}
-    ORDER BY sd."entityKind", sd."entityId"::text
+    GROUP BY d."entityKind", d."entityId"
+    ORDER BY d."entityKind", d."entityId"
     LIMIT ${limit}
   `);
   const last = result.rows.at(-1);

@@ -1288,7 +1288,7 @@ async function placeEmbeddings(
       throw wrapAiGatewayError(error, {
         model: spec.model,
         provider: providerFor(spec.model),
-        route: "openai",
+        route: "workers-ai",
         feature: spec.feature,
         operation: ctx.operation,
         gatewayLogId: gateway?.gatewayLogId,

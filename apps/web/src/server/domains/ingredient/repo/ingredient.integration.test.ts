@@ -7,13 +7,9 @@ import { describe, expect, it } from "vitest";
 
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
-import {
-  entityEmbedding,
-  ingredient,
-  plant,
-  product,
-} from "~/server/db/schema";
+import { ingredient, plant, product, searchDocument } from "~/server/db/schema";
 import { getAuditLog } from "~/server/generic/audit-log/repo/audit-log-read";
+import { refreshSearchDocument } from "~/server/generic/search/repo/search-document";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
   createPlantFixture,
@@ -195,24 +191,13 @@ describe("ingredient", () => {
   // Removal-path invariant (root AGENTS.md, guard-enforced): `mergeIngredients`
   // is the only removal path in the repo that HARD-deletes its absorbed rows
   // rather than soft-deleting them — which made it easy to miss that the
-  // absorbed ingredients' EntityEmbedding rows still need cleanup in the same
-  // transaction. Mirrors the seed/assert shape of
-  // inventory/embedding-cascade-invariant.integration.test.ts.
-  it("mergeIngredients cleans up the absorbed ingredients' embeddings (no orphans)", async () => {
+  // absorbed ingredients' SearchDocument rows still need cleanup in the same
+  // transaction.
+  it("mergeIngredients cleans up the absorbed ingredients' search documents (no orphans)", async () => {
     const keeper = await findOrCreateIngredient(ctx.db, "embed cascade keeper");
     const alias = await findOrCreateIngredient(ctx.db, "embed cascade alias");
 
-    await getDb(ctx.db)
-      .insert(entityEmbedding)
-      .values({
-        entityKind: "ingredient",
-        entityId: alias.id,
-        embeddingText: `ingredient ${alias.id}`,
-        embeddingHash: `hash-${alias.id}`,
-        provider: "test",
-        model: "test",
-        dimensions: 3,
-      });
+    await refreshSearchDocument(ctx.db, "ingredient", alias.id);
 
     await mergeIngredients(
       ctx.db,
@@ -220,17 +205,16 @@ describe("ingredient", () => {
       ctx.actor,
     );
 
-    // The alias row is HARD-deleted, so its embedding can't be re-read by id —
-    // the only observable proof of cleanup is that its embedding row was
-    // soft-deleted in the same transaction, asserted directly against the
-    // table rather than through a detector.
-    const embeddingRow = await getDb(ctx.db).query.entityEmbedding.findFirst({
+    // The alias row is HARD-deleted, so its search document can't be re-read
+    // by id — verify its SearchDocument row was soft-deleted in the same
+    // transaction.
+    const docRow = await getDb(ctx.db).query.searchDocument.findFirst({
       where: {
         RAW: (table: PgTable) =>
-          relationalSql(table, eq(entityEmbedding.entityId, alias.id)),
+          relationalSql(table, eq(searchDocument.entityId, alias.id)),
       },
     });
-    expect(embeddingRow?.deletedAt).not.toBeNull();
+    expect(docRow?.deletedAt).not.toBeNull();
   });
 
   it("merge fails loud on an unknown alias id (no silent no-op)", async () => {

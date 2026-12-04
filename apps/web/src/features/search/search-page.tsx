@@ -245,14 +245,6 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
                   </Disclosure>
                 ) : null}
               </div>
-            ) : related.data?.complete === false ? (
-              <p className="text-xs text-muted-foreground">
-                {related.data.gap === "pending"
-                  ? "Related matches are incomplete while search data updates."
-                  : related.data.gap === "budget_exceeded"
-                    ? "Related matches are incomplete because the search candidate limit was reached."
-                    : "Related matches are incomplete."}
-              </p>
             ) : null
           ) : null}
         </Stack>

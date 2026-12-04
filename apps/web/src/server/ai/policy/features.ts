@@ -66,6 +66,7 @@ import {
   type AiDecisionFeature,
   type AiEmbeddingFeature,
   type AiFeature,
+  type AiRerankerFeature,
   type AiStructuredFeature,
 } from "~/server/ai/policy/feature-identity";
 
@@ -667,15 +668,22 @@ export const SEMANTIC_QUERY_FEATURE = defineFeature({
   feature: "semantic-query",
   tier: "embedding",
   cache: true,
-  promptVersion: "1",
+  promptVersion: "2",
 }) satisfies AiEmbeddingFeature;
 
 export const ENTITY_EMBEDDING_FEATURE = defineFeature({
   feature: "entity-embedding",
   tier: "embedding",
   cache: true,
-  promptVersion: "1",
+  promptVersion: "2",
 }) satisfies AiEmbeddingFeature;
+
+export const SEARCH_RERANK_FEATURE = defineFeature({
+  feature: "search-rerank",
+  tier: "reranker",
+  cache: true,
+  promptVersion: "1",
+}) satisfies AiRerankerFeature;
 
 /** Typed runtime catalog: routing, schemas and pure request renderers.
  * Decision targets reuse the field/selection declarations rendered by decision-catalog.ts.
@@ -718,6 +726,7 @@ export const AI_FEATURES = [
   PURCHASE_IMPORT_REPAIR_FEATURE,
   SEMANTIC_QUERY_FEATURE,
   ENTITY_EMBEDDING_FEATURE,
+  SEARCH_RERANK_FEATURE,
 ] as const satisfies readonly AiFeature[];
 
 interface LocationAnalysisImageInput {

@@ -14,34 +14,34 @@ export const relatednessPairRegistry = {
     active: true,
     capabilities: ["semantic", "rail", "problems"] as const,
   },
-  expense_to_product: {
-    source: "expense",
-    target: "product",
-    active: false,
-    capabilities: ["semantic"] as const,
-  },
   ingredient_to_ingredient: {
     source: "ingredient",
     target: "ingredient",
-    active: false,
+    active: true,
     capabilities: ["semantic", "rail"] as const,
   },
   recipe_to_recipe: {
     source: "recipe",
     target: "recipe",
-    active: false,
+    active: true,
     capabilities: ["semantic", "rail"] as const,
   },
   vendor_to_vendor: {
     source: "vendor",
     target: "vendor",
-    active: false,
+    active: true,
     capabilities: ["semantic", "rail"] as const,
   },
   location_to_location: {
     source: "location",
     target: "location",
-    active: false,
+    active: true,
+    capabilities: ["semantic", "rail"] as const,
+  },
+  project_to_project: {
+    source: "project",
+    target: "project",
+    active: true,
     capabilities: ["semantic", "rail"] as const,
   },
 } as const satisfies Record<
@@ -63,6 +63,11 @@ export type ActiveRelatednessPair = {
 
 export const activeRelatednessPairKeys = [
   "product_to_product",
+  "ingredient_to_ingredient",
+  "recipe_to_recipe",
+  "vendor_to_vendor",
+  "location_to_location",
+  "project_to_project",
 ] as const satisfies readonly [
   ActiveRelatednessPair,
   ...ActiveRelatednessPair[],

@@ -101,7 +101,12 @@ function stubInferenceFetch(inference: typeof fetch) {
             models: { "typesafe/jev": { cost: decisionCost } },
           },
           "cloudflare-workers-ai": {
-            models: { "@cf/cloudflare/clef": { cost: decisionCost } },
+            models: {
+              "@cf/cloudflare/clef": { cost: decisionCost },
+              "@cf/google/embeddinggemma-2": {
+                cost: { input: 0.012, output: 0 },
+              },
+            },
           },
         })
       : inference(input, init),
@@ -255,14 +260,14 @@ describe("AiUsage accounting", () => {
       Promise.resolve(
         new Response(
           JSON.stringify({
-            object: "list",
-            model: "text-embedding-3-small",
-            data: [0, 1].map((index) => ({
-              object: "embedding",
-              index,
-              embedding: Array.from({ length: 1536 }, () => 0.5),
-            })),
-            usage: { prompt_tokens: 4, total_tokens: 4 },
+            result: {
+              data: [0, 1].map((index) => ({
+                object: "embedding",
+                index,
+                embedding: Array.from({ length: 512 }, () => 0.5),
+              })),
+              usage: { prompt_tokens: 4, total_tokens: 4 },
+            },
           }),
           {
             status: 200,
@@ -289,16 +294,15 @@ describe("AiUsage accounting", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       feature: "entity-embedding",
-      provider: "openai",
-      model: "text-embedding-3-small",
+      provider: "cloudflare",
+      model: "@cf/google/embeddinggemma-2",
       operation: "entityEmbeddingBackfill",
       runId,
       inputTokens: 4,
       cacheStatus: "none",
       gatewayLogId: "log-embedding",
       transport: "gateway",
-      chargedCost: 0,
-      costEvidence: { billingReason: "subscriber_credit" },
+      costEvidence: { billingReason: "standard" },
     });
     expect(rows[0]?.standardCost).toBeGreaterThan(0);
   });

@@ -155,7 +155,7 @@ export const productionWorker = defineWorker({
       name: "cubby-usda-releases",
     }),
     VECTORIZE: bindings.vectorize({
-      name: "cubby-openai-text-embedding-3-small-1536",
+      name: "cubby-embeddinggemma-2-512",
     }),
     BACKGROUND_QUEUE: bindings.queue({
       name: workerQueueNames.background,

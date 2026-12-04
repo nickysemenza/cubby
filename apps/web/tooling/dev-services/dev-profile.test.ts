@@ -70,7 +70,7 @@ test("integrations require a checkout-isolated vector index", () => {
     () =>
       resolveDevProfile("/tmp/cubby", {
         CUBBY_DEV_PROFILE: "integrations",
-        CUBBY_DEV_VECTORIZE_INDEX: "cubby-openai-text-embedding-3-small-1536",
+        CUBBY_DEV_VECTORIZE_INDEX: "cubby-embeddinggemma-2-512",
       }),
     /integrations/u,
   );

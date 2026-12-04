@@ -5,10 +5,10 @@ import type { ActorContext } from "@cubby/schemas/context";
  * ## The invariant
  *
  * Root AGENTS.md: every path that removes an entity must soft-delete that
- * entity's `SearchDocument` and `EntityEmbedding` rows **in the same
- * transaction**. A live search artifact pointing at a removed id is permanent
- * damage — soft deletes aren't restorable, diagnostics flag it forever, and
- * until then search can return a result that no longer resolves.
+ * entity's `SearchDocument` rows **in the same transaction** (so `embedding.sync`
+ * retires its Vectorize slot). A live search artifact pointing at a removed id
+ * is permanent damage — soft deletes aren't restorable, diagnostics flag it
+ * forever, and until then search can return a result that no longer resolves.
  *
  * ## Why it lives here
  *
