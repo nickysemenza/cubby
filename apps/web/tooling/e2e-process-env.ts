@@ -7,9 +7,6 @@ export function localTestEnvironment(
   overrides: Readonly<Record<string, string>> = {},
 ) {
   return {
-    R2_ACCESS_KEY_ID: "e2e",
-    R2_SECRET_ACCESS_KEY: "e2e",
-    R2_ENDPOINT: "http://localhost:9000",
     R2_BUCKET_NAME: "e2e-bucket",
     R2_PUBLIC_URL: "http://localhost:9000",
     UPC_UPSTREAM_DISABLED: "true",

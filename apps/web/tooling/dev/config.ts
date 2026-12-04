@@ -87,7 +87,7 @@ export function localWorker(production: WorkerConfig, profile: DevProfile) {
         id: "00000000000000000000000000000000",
         dev: { connectionString: profile.databaseUrl },
       }),
-      LOCAL_DEV_STORAGE: bindings.r2({ name: `${name}-storage` }),
+      MEDIA_BUCKET: bindings.r2({ name: `${name}-storage` }),
       USDA_RELEASES: bindings.r2({ name: `${name}-usda-releases` }),
       BACKGROUND_QUEUE: bindings.queue({ name: queues.background }),
       TELEMETRY_QUEUE: bindings.queue({ name: queues.telemetry }),

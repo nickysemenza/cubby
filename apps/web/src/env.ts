@@ -7,9 +7,7 @@ export const env = createEnv({
     NODE_ENV: z
       .enum(["development", "test", "production"])
       .default("development"),
-    R2_ACCESS_KEY_ID: z.string().min(1),
-    R2_SECRET_ACCESS_KEY: z.string().min(1),
-    R2_ENDPOINT: z.string().url(),
+    APP_ORIGIN: z.string().url().optional(),
     R2_BUCKET_NAME: z.string().min(1),
     R2_PUBLIC_URL: z.string().url(),
     R2_KEY_PREFIX: z.string().min(1).default("cubby-dev"),
@@ -41,9 +39,7 @@ export const env = createEnv({
     // E2E_DATABASE_URL takes precedence - it won't be overwritten by Vite's .env loading
     DATABASE_URL: process.env.E2E_DATABASE_URL || process.env.DATABASE_URL,
     NODE_ENV: process.env.NODE_ENV,
-    R2_ACCESS_KEY_ID: process.env.R2_ACCESS_KEY_ID,
-    R2_SECRET_ACCESS_KEY: process.env.R2_SECRET_ACCESS_KEY,
-    R2_ENDPOINT: process.env.R2_ENDPOINT,
+    APP_ORIGIN: process.env.APP_ORIGIN,
     R2_BUCKET_NAME: process.env.R2_BUCKET_NAME,
     R2_PUBLIC_URL: process.env.R2_PUBLIC_URL,
     R2_KEY_PREFIX: process.env.R2_KEY_PREFIX,

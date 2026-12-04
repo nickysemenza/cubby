@@ -452,9 +452,6 @@ importers:
       agents:
         specifier: 0.33.0
         version: 0.33.0(ecb1bb2cc2f9a58c566ef7c158edea08)
-      aws4fetch:
-        specifier: ^1.0.20
-        version: 1.0.20
       basic-auth:
         specifier: ^3.0.0
         version: 3.0.0
@@ -7145,9 +7142,6 @@ packages:
   attr-accept@4.0.1:
     resolution: {integrity: sha512-rOKAGOwbnTUvwTL8rNA0hWnU3uX9tOI20di4KjR5I1ez/RJmnA37W3zz4EMxGC2YnI289yPjRy63CdAZeQFZ4Q==}
     engines: {node: '>= 22'}
-
-  aws4fetch@1.0.20:
-    resolution: {integrity: sha512-/djoAN709iY65ETD6LKCtyyEI04XIBP5xVvfmNxsEP0uJB5tyaGBztSryRr4HqMStr9R06PisQE7m9zDTXKu6g==}
 
   babel-dead-code-elimination@1.0.12:
     resolution: {integrity: sha512-GERT7L2TiYcYDtYk1IpD+ASAYXjKbLTDPhBtYj7X1NuRMDTMtAx9kyBenub1Ev41lo91OHCKdmP+egTDmfQ7Ig==}
@@ -17076,8 +17070,6 @@ snapshots:
   atomically@1.7.0: {}
 
   attr-accept@4.0.1: {}
-
-  aws4fetch@1.0.20: {}
 
   babel-dead-code-elimination@1.0.12(@types/babel__core@7.20.5)(supports-color@7.2.0):
     dependencies:

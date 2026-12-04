@@ -94,7 +94,6 @@
     "@xmldom/xmldom": "^0.9.12",
     "@xyflow/react": "^12.12.1",
     "agents": "0.33.0",
-    "aws4fetch": "^1.0.20",
     "basic-auth": "^3.0.0",
     "better-auth": "1.7.10",
     "chrono-node": "^2.10.3",

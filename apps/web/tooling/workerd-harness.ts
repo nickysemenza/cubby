@@ -141,10 +141,12 @@ export interface WorkerdHarnessOptions {
   databaseUrl: string;
   /** Omitted: storage is unreachable (port 9 refuses connections). */
   objectStorage?: {
-    /** S3 endpoint the Worker writes through. */
+    /** Origin of public object URLs and test fixture seeding. */
     endpoint: string;
     /** Origin of public object URLs the Worker itself fetches back. */
     publicUrl: string;
+    /** Connects the local HTTP media server to the Worker's live MEDIA_BUCKET. */
+    attachBucket?: (bucket: R2Bucket) => void;
   };
   /** Required by, and only by, a profile with `googleProvider`. */
   googleProviderUrl?: string;
@@ -330,12 +332,9 @@ export async function workerdHarnessOptions(
           E2E_AUTH_TEST_MODE: "true",
 
           DATABASE_URL: options.databaseUrl,
-          R2_ENDPOINT: storage.endpoint,
           R2_PUBLIC_URL: storage.publicUrl,
           R2_BUCKET_NAME: "e2e-bucket",
           R2_KEY_PREFIX: "e2e",
-          R2_ACCESS_KEY_ID: "dummy",
-          R2_SECRET_ACCESS_KEY: "dummy",
           // Seeded into the harness's USDA_RELEASES bucket after listen().
           USDA_ACTIVE_RELEASE: SYNTHETIC_USDA_RELEASE,
           UPC_UPSTREAM_DISABLED: "true",
@@ -437,16 +436,21 @@ export async function startWorkerdHarness(options: WorkerdHarnessOptions) {
   // is ready, so a scenario starts only once the seeded release has loaded.
   const env = await harness
     .getWorker<{
+      MEDIA_BUCKET: R2Bucket;
       USDA_RELEASES: R2Bucket;
       USDA_RELEASE: { getByName(name: string): UsdaReleaseStatus };
+      BACKGROUND_QUEUE: BackgroundQueueProducer;
     }>()
     .getEnv();
-  // Node scenario writers use this harness's real queue producer and its
-  // declared consumer profile, rather than falling back to handler execution.
-  const { BACKGROUND_QUEUE } = await harness
-    .getWorker<{ BACKGROUND_QUEUE: BackgroundQueueProducer }>()
-    .getEnv();
-  setCfEnv(fromPartial<Env>({ BACKGROUND_QUEUE }));
+  options.objectStorage?.attachBucket?.(env.MEDIA_BUCKET);
+  // Node scenario writers use this harness's real queue producer and R2 bucket
+  // rather than falling back to handler execution.
+  setCfEnv(
+    fromPartial<Env>({
+      BACKGROUND_QUEUE: env.BACKGROUND_QUEUE,
+      MEDIA_BUCKET: env.MEDIA_BUCKET,
+    }),
+  );
   cleanup.defer(() => setCfEnv(undefined));
   await seedUsdaRelease(env.USDA_RELEASES, SYNTHETIC_USDA_RELEASE);
   await waitForUsdaRelease(

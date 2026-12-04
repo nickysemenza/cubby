@@ -47,24 +47,20 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 describe("purchase-agent transaction", () => {
   const ctx = withTestDb();
   const published: string[] = [];
-  /** Object paths R2 was asked to DELETE (the S3 API goes through `fetch`). */
+  /** Object keys R2 was asked to delete through `env.MEDIA_BUCKET`. */
   const storageDeletes: string[] = [];
 
   beforeEach(() => {
     published.length = 0;
     storageDeletes.length = 0;
-    const realFetch = globalThis.fetch;
-    vi.stubGlobal(
-      "fetch",
-      async (input: RequestInfo | URL, init?: RequestInit) => {
-        const request = new Request(input, init);
-        if (request.method !== "DELETE") return realFetch(input, init);
-        storageDeletes.push(new URL(request.url).pathname);
-        return new Response(null, { status: 204 });
-      },
-    );
     setCfEnv(
       fromPartial<Env>({
+        MEDIA_BUCKET: {
+          delete: async (keys: string | string[]) => {
+            if (Array.isArray(keys)) storageDeletes.push(...keys);
+            else storageDeletes.push(keys);
+          },
+        },
         BACKGROUND_QUEUE: {
           send: async () => {},
           sendBatch: async (
@@ -79,7 +75,6 @@ describe("purchase-agent transaction", () => {
   });
   afterEach(() => {
     setCfEnv(undefined);
-    vi.unstubAllGlobals();
   });
 
   const requestContext = () =>
@@ -302,9 +297,7 @@ describe("purchase-agent transaction", () => {
         entity: "location",
         ids: [parseShortcodeFor("location", created.item.id)],
       });
-      expect(
-        storageDeletes.map((path) => path.endsWith(`/${photo.key}`)),
-      ).toEqual([true]);
+      expect(storageDeletes).toEqual([photo.key]);
     },
   );
 });

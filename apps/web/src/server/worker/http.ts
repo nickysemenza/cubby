@@ -154,6 +154,20 @@ async function dispatchHttp(
   env: Env,
   url: URL,
 ): Promise<Response> {
+  if (url.pathname === "/api/uploads")
+    return withTrace("cf.r2UploadGrant", async () =>
+      (await import("~/server/http/r2-grants")).handleR2UploadRequest(
+        request,
+        env,
+      ),
+    );
+  if (url.pathname === "/api/media-grants")
+    return withTrace("cf.r2DownloadGrant", async () =>
+      (await import("~/server/http/r2-grants")).handleR2DownloadRequest(
+        request,
+        env,
+      ),
+    );
   if (
     ["/.well-known/caldav", "/.well-known/caldav/", "/api/caldav"].includes(
       url.pathname,

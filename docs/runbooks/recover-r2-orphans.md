@@ -7,11 +7,9 @@ creates orphans that are unrecoverable from the database — silently.
 
 Recovery is a bucket listing, not a query:
 
-1. Sign a `list-type=2` GET with `aws4fetch` (the repo's S3 client — not
-   `@aws-sdk/client-s3`) against `$R2_ENDPOINT/$R2_BUCKET_NAME`, paging on
-   `NextContinuationToken`. Put the script under `apps/web/tooling/checks/` (ESM,
-   top-level `await` is fine); a scratchpad script outside `apps/web` cannot
-   resolve the workspace's dependencies.
+1. List keys in bucket `foo` under prefix `cubby/images/` using the Cloudflare
+   CLI (`cf r2 objects list --bucket-name foo --prefix cubby/images/`) or a
+   temporary Worker/API listing script.
 2. Subtract `SELECT key FROM "Image"` **including soft-deleted rows** — they
    still name their object.
 3. Ignore two prefixes that a naive diff over-reports ~4×: `vendors/*` (vendor

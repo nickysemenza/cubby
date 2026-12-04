@@ -386,7 +386,7 @@ struct PhotoImportRunUploaderTests {
         journal.pending["pending"]?.url = try #require(
             URL(
                 string:
-                    "https://uploads.example/x?X-Amz-Date=\(expired ? "20000101" : "20990101")T000000Z&X-Amz-Expires=60"
+                    "https://uploads.example/api/uploads?token=test&exp=\(expired ? "946684800" : "4102444800")"
             ))
         try journal.save(at: checkpoint)
         let renewed = PhotoImportRunUploader(

@@ -1,0 +1,135 @@
+import { parseEntityId } from "@cubby/schemas/identifiers";
+import type { R2EventNotification } from "@cubby/schemas/queue-messages";
+import { fromPartial } from "@total-typescript/shoehorn";
+import { describe, expect, it, vi } from "vitest";
+
+import type { Database } from "~/server/db";
+
+import {
+  handleR2EventNotifications,
+  type R2EventHandlerPorts,
+} from "./r2-event-handler";
+
+function makeEvent(
+  overrides: Partial<R2EventNotification> = {},
+): R2EventNotification {
+  return {
+    account: "synthetic-account",
+    action: "PutObject",
+    bucket: "foo",
+    object: {
+      key: "cubby/images/sample-1.jpg",
+      size: 1024,
+      eTag: "etag-1",
+    },
+    eventTime: "2026-12-04T00:00:00Z",
+    ...overrides,
+  };
+}
+
+describe("handleR2EventNotifications", () => {
+  it("verifies unverified UPLOADED rows and schedules metadata extraction idempotently", async () => {
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const row = {
+      id: parseEntityId("image", "00000000-0000-4000-8000-000000000001"),
+      key: "cubby/images/sample-1.jpg",
+      status: "UPLOADED" as const,
+      contentType: "image/jpeg",
+      size: 1024,
+      width: null,
+      height: null,
+      detectedContentType: null,
+      sha256: null,
+      storageStatus: "unverified" as const,
+      verifiedAt: null,
+    };
+    const ports: R2EventHandlerPorts = {
+      getImageForR2EventByKey: vi.fn(async () => row),
+      verifyImageRows: vi.fn(async () => [
+        { imageId: row.id, storageStatus: "available" as const },
+      ]),
+      publishImageMetadataExtraction: vi.fn(async () => undefined),
+    };
+
+    const wrote = await handleR2EventNotifications(
+      fromPartial<Database>({}),
+      [{ event: makeEvent(), message: { body: makeEvent(), ack, retry } }],
+      { bucketName: "foo", keyPrefix: "cubby", captureException: vi.fn() },
+      ports,
+    );
+
+    expect(wrote).toBe(true);
+    expect(ports.verifyImageRows).toHaveBeenCalledWith(expect.anything(), [
+      row,
+    ]);
+    expect(ports.publishImageMetadataExtraction).toHaveBeenCalledWith(
+      expect.anything(),
+      row.id,
+      "image/jpeg",
+      "r2.objectCreate",
+    );
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
+  });
+
+  it("ignores PENDING staging rows and already-verified duplicates", async () => {
+    const ackPending = vi.fn();
+    const ackVerified = vi.fn();
+    const retry = vi.fn();
+    const ports: R2EventHandlerPorts = {
+      getImageForR2EventByKey: vi
+        .fn()
+        .mockResolvedValueOnce({
+          id: parseEntityId("image", "00000000-0000-4000-8000-000000000002"),
+          key: "cubby/images/pending.jpg",
+          status: "PENDING",
+          contentType: "image/jpeg",
+          size: 512,
+          width: null,
+          height: null,
+          detectedContentType: null,
+          sha256: null,
+          storageStatus: "unverified",
+          verifiedAt: null,
+        })
+        .mockResolvedValueOnce({
+          id: parseEntityId("image", "00000000-0000-4000-8000-000000000003"),
+          key: "cubby/images/verified.jpg",
+          status: "UPLOADED",
+          contentType: "image/jpeg",
+          size: 512,
+          width: 100,
+          height: 100,
+          detectedContentType: "image/jpeg",
+          sha256: "abc",
+          storageStatus: "available",
+          verifiedAt: new Date("2026-12-04T00:00:00Z"),
+        }),
+      verifyImageRows: vi.fn(async () => []),
+      publishImageMetadataExtraction: vi.fn(async () => undefined),
+    };
+
+    const wrote = await handleR2EventNotifications(
+      fromPartial<Database>({}),
+      [
+        {
+          event: makeEvent({ object: { key: "cubby/images/pending.jpg" } }),
+          message: { body: {}, ack: ackPending, retry },
+        },
+        {
+          event: makeEvent({ object: { key: "cubby/images/verified.jpg" } }),
+          message: { body: {}, ack: ackVerified, retry },
+        },
+      ],
+      { bucketName: "foo", keyPrefix: "cubby", captureException: vi.fn() },
+      ports,
+    );
+
+    expect(wrote).toBe(false);
+    expect(ports.verifyImageRows).not.toHaveBeenCalled();
+    expect(ackPending).toHaveBeenCalledTimes(1);
+    expect(ackVerified).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
+  });
+});
