@@ -1668,17 +1668,28 @@ no quantity and the Product association is unchanged.
 A retained observation that disagrees with a Purchase's lines or total keeps
 the recorded ledger when the Purchase has an accepted order or recorded item
 lines and the Email arrived by acceptance. The history receipt names the
-reviewed observation fingerprint. The history pass processes bounded pages at
-deployment and during routine mail checks. After its final page it waits for
-new retained order evidence. The source stays on its Email and carries
-no new accepted order or payment authority. Competing Purchase keys first
-present an identity choice in Needs you, remembered for each Email and
-Purchase pair. First-order Emails with resolved identity wait together in
-Background Work for the member’s itemisation policy. Keeping a first-order
-Purchase as recorded resolves its identity and places the finding in that wait.
-Emails received after acceptance and imports without a proved Email receipt time stay in order review. Refunds, cancellations and adjustments retain their settlement
-owner. Explicit source-order review offers the recorded and
-proposed Expenses with the reviewed basis.
+reviewed observation fingerprint. The source stays on its Email and carries
+no new accepted order or payment authority. Competing Purchase keys present
+an identity choice in Needs you, remembered for each Email and Purchase pair.
+
+The recorded-order Pass visits retained findings in bounded pages when new
+evidence arrives and during routine mail checks. It can replace one recorded
+vendor aggregate with the first order Email's priced lines. The current
+original, immutable extraction, Purchase identity and source and payment
+ownership must agree. The writer requires complete USD lines that sum to
+both the printed total and recorded spend, and checks the stated total and
+statement allocations where present. Printed payments must match the
+recorded charges. The receipt can fill an absent stated total. The shared
+replacement writer preserves exact beneficiary and funder cents and bank
+allocations before closing the finding.
+
+Incomplete or conflicting first-order findings stay on the Purchase for
+Member session research, a member review or a named evidence wait. Keeping a
+first-order Purchase as recorded resolves the identity question and keeps
+that research available. Emails received after acceptance and imports without
+a proved Email receipt time stay in order review. Refunds, cancellations and
+adjustments retain their settlement owner. Explicit source-order review
+offers the recorded and proposed Expenses with the reviewed basis.
 Stored `replace_aggregate_line` approvals remain applicable through their
 reviewed-snapshot consumer. Photo groups remain editable and require approval
 before Product and inventory writes. Imported source claims alone do not

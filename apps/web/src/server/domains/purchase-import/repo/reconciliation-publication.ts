@@ -12,6 +12,7 @@ import {
   storedImportFix,
 } from "@cubby/schemas/purchase-import";
 import { and, eq, or, sql, type SQL } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -57,7 +58,10 @@ import {
   importReviewHistory as runFinding,
   importReviewRows,
 } from "~/server/domains/run/repo/import-review-read";
-import { presentedReviewStatus } from "~/server/domains/run/repo/import-review-read";
+import {
+  findingHasExpired,
+  presentedReviewStatus,
+} from "~/server/domains/run/repo/import-review-read";
 import { reportServerError } from "~/server/errors/report-error";
 import { enterWriteTransaction } from "~/server/kernel/gate";
 
@@ -100,6 +104,7 @@ function observationFingerprint(observation: Observation, purchaseId: string) {
 }
 
 const reviewRows = importReviewRows("review");
+const original = alias(sourceOrderObservation, "original");
 
 const matchingPurchases = (vendor: SQL, order: SQL) => sql`
   SELECT p.id, p.shortcode FROM "Purchase" p
@@ -378,40 +383,61 @@ export async function keepRecordedOrderReviewPage(
             !finding ||
             fix?.kind !== "reconcile_source_order" ||
             !fix.observationId ||
+            finding.ledgerPartyId !== row.partyId ||
             fix.purchaseId !== finding.entityId ||
             fix.retainedPreparation
           )
             return;
-          const [observation] = await tx
-            .select()
-            .from(sourceOrderObservation)
+          const [retained] = await tx
+            .select({
+              observation: original,
+              firstOrder: firstOrderItemisationSql(
+                sql`${finding.entityId}::uuid`,
+              ),
+            })
+            .from(original)
             .where(
               and(
-                eq(sourceOrderObservation.id, fix.observationId),
-                eq(sourceOrderObservation.ledgerPartyId, finding.ledgerPartyId),
-                eq(sourceOrderObservation.checksum, fix.source.checksum),
-                eq(sourceOrderObservation.sourceKind, fix.source.kind),
-                eq(
-                  sourceOrderObservation.sourceExternalKey,
-                  fix.source.externalKey,
-                ),
-                eq(sourceOrderObservation.orderKey, fix.orderKey),
+                eq(original.id, fix.observationId),
+                eq(original.ledgerPartyId, finding.ledgerPartyId),
+                eq(original.checksum, fix.source.checksum),
+                eq(original.sourceKind, fix.source.kind),
+                eq(original.sourceExternalKey, fix.source.externalKey),
+                eq(original.orderKey, fix.orderKey),
               ),
             );
           if (
-            !observation ||
+            !retained ||
             !(await sourceObservationOwnsPurchase(
               tx,
-              observation,
+              retained.observation,
               parseEntityId("purchase", finding.entityId),
             ))
           )
             return;
+          const { observation, firstOrder } = retained;
           const disposition = await recordedOrderDisposition(
             tx,
             observation,
             finding.entityId,
           );
+          if (firstOrder) {
+            if (
+              disposition === "review" &&
+              !findingHasExpired(finding.expiresAt)
+            ) {
+              const { itemiseRecordedSourceOrder } =
+                await import("~/server/domains/purchase-import/repo/reconciliation");
+              await itemiseRecordedSourceOrder(
+                tx,
+                finding.id,
+                fix,
+                observation,
+                finding.ledgerPartyId,
+              );
+            }
+            return;
+          }
           if (
             disposition !== "keep" &&
             (disposition !== "identity" ||
@@ -437,7 +463,7 @@ export async function keepRecordedOrderReviewPage(
         await import("~/server/kernel/failure");
       if (stopsPage(classifyWorkFailure(error))) throw error;
       reportServerError(error, {
-        operation: "recorded-order-history.close-finding",
+        operation: "recorded-order-history.review-finding",
       });
     }
   }

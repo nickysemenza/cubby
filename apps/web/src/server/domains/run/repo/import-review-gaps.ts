@@ -305,6 +305,7 @@ export async function answerImportReview(
     actorUserId: string | null;
     authority?: "automatic";
     historyFingerprint?: string;
+    appliedFix?: z.infer<ReturnType<typeof z.json>>;
     retainGap?: boolean;
     metadata?: z.infer<ReturnType<typeof z.json>>;
     status: "applied" | "rejected" | "superseded";
@@ -313,7 +314,13 @@ export async function answerImportReview(
   await lockImportReview(tx, id);
   const gap = await readGap(tx, id);
   if (!gap) throw new Error("Import review is no longer available.");
-  if (input.authority !== "automatic" || input.historyFingerprint) {
+  if (input.appliedFix !== undefined)
+    gap.review.proposedFix = await compactFix(tx, input.appliedFix);
+  if (
+    input.authority !== "automatic" ||
+    input.historyFingerprint ||
+    input.appliedFix !== undefined
+  ) {
     await tx.insert(decision).values({
       channel: "assignment",
       kind: "set",

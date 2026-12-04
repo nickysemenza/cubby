@@ -88,3 +88,9 @@ export const workPurchaseOwners = (id: SQL, source?: string): SQL => sql`ARRAY(
     FROM (SELECT ${workPurchaseSourceOwners(id, source)} AS owners OFFSET 0) original
   ) authority CROSS JOIN LATERAL unnest(authority.owners) owner
 )`;
+
+/** An unknown or different owner cannot authorize a financial correction. */
+export const purchaseEvidenceAuthority = (owners: SQL, party: SQL) =>
+  sql<boolean>`cardinality(${owners}) > 0 AND NOT EXISTS (
+    SELECT FROM unnest(${owners}) owner WHERE owner IS DISTINCT FROM ${party}
+  )`;

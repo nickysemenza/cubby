@@ -28,7 +28,6 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { openScopeWorkWhere } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION } from "~/server/domains/image-processing/repo/processor-policy";
-import { recordedPurchaseItemisationWait } from "~/server/domains/purchase-import/repo/work-sources";
 import { loadRunController } from "~/server/domains/run/repo/control-scope";
 import {
   PREPARED_IMPORT_WAIT,
@@ -185,7 +184,6 @@ export async function readBackgroundWork(
   // A targeted control lookup resolves the same visibility rules for just its candidate.
   const itemId = input.itemId;
   const recovering = sql`"waitCause" IN ('late_answer_check', 'late_answer_cache', 'hosted_answer_publication')`;
-  const itemisationWaitLabel = "Recorded Purchase itemisation";
   const waitingOnRun = sql`"waitCause" = 'run_paused'`;
   const autoRetry = sql`"waitCause" IN ('pass_retry', ${"attempt_limit_retrying"})`;
   const passesAttemptGate = sql`(attempts<maximum OR kind = ${"scope"} OR ${autoRetry})`;
@@ -396,10 +394,6 @@ export async function readBackgroundWork(
         NULL,NULL,h.reason,0,1,
         false,NULL,'bankEvent',h.id,h.at,true,false,false,false,false FROM history_rows h
       UNION ALL
-      SELECT ${"scope"}::text, 'importReview', 'purchase-itemisation', ${itemisationWaitLabel}, NULL,
-        NULL,NULL,w.reason,0,1,false,NULL,NULL,NULL,w.at,false,false,false,false,false
-      FROM (${recordedPurchaseItemisationWait(viewer.userId)}) w
-      UNION ALL
       SELECT ${"run"}::text, 'preparedImport', r.id::text, 'Prepared imports', NULL,
         NULL,NULL,${PREPARED_IMPORT_WAIT},0,1,false,r.id,NULL,NULL,r."startedAt",false,false,false,false,false
       FROM ready_preparations r
@@ -492,7 +486,7 @@ export async function readBackgroundWork(
           WHEN uncertain THEN coalesce("waitCause", 'Retry state is being published')
           WHEN settling THEN 'Waiting for an answer or claim recovery'
           WHEN kind = ${"finding"}::text THEN 'Attempt limit reached · ' || "waitCause"
-          WHEN label IN ('Accepted bank history', ${itemisationWaitLabel}) THEN "waitCause"
+          WHEN label = 'Accepted bank history' THEN "waitCause"
           WHEN NOT coalesce(${passesAttemptGate}, false) THEN 'Attempt limit reached'
           WHEN kind=${"run"}::text THEN "waitCause"
           WHEN "waitCause" IS NOT NULL AND ("availableAt" IS NULL OR "availableAt">${observed}) THEN

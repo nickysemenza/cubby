@@ -15,6 +15,7 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import {
+  email,
   expense,
   financialAccount,
   financialTransactionAllocation,
@@ -49,6 +50,7 @@ import {
   memberImport,
   retainedMailFixture,
 } from "../operations/order-import.fixtures";
+import { startImportRunFixture } from "../service/import-run.fixtures";
 import { acceptedOrders } from "./accepted-order-read";
 import { reviewImportEvidence } from "./findings";
 import {
@@ -1113,13 +1115,6 @@ describe("accepted source financial reconciliation", () => {
           eq(expense.purchaseId, accepted.id),
         );
       }
-      const { recordedPurchaseItemisationWait } =
-        await import("./work-sources");
-      const readWait = () =>
-        database.execute<{ reason: string }>(
-          recordedPurchaseItemisationWait(ctx.actor.userId),
-        );
-      expect((await readWait()).rows).toEqual([]);
       const before = await state();
       const {
         keepRecordedOrderReviewPage,
@@ -1151,13 +1146,12 @@ describe("accepted source financial reconciliation", () => {
       );
       expect(await database.select().from(scopeDirty)).toEqual(queued);
       expect(await state()).toEqual(before);
-      expect((await readWait()).rows.map(({ reason }) => reason)).toEqual(
-        firstOrder
-          ? [
-              "Waiting for a member decision on itemising recorded Purchases from order Emails (2 findings)",
-            ]
-          : [],
-      );
+      await keepRecordedOrderReviewPage(ctx.db);
+      const [kept] = await database
+        .select()
+        .from(runFinding)
+        .where(eq(runFinding.id, one.id));
+      expect(kept?.status).toBe(firstOrder ? "open" : "dismissed");
       await propose(
         "same-source-reextraction",
         "e".repeat(64),
@@ -1167,6 +1161,226 @@ describe("accepted source financial reconciliation", () => {
       expect(
         await retainedOrderIdentityOffers(ctx.db, one.ledgerPartyId),
       ).toEqual([]);
+    },
+  );
+
+  it.each([40, 45])(
+    "reviews first order Email with a printed total of %s against recorded spending",
+    async (total) => {
+      const party = await insertWithShortcode(ctx.db, "ledgerParty", {
+        name: "Synthetic first-order member",
+        kind: "member",
+        userId: ctx.actor.userId,
+      });
+      const vendor = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic first-order vendor",
+      });
+      const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+        vendorId: vendor.id,
+        ledgerPartyId: party.id,
+      });
+      const run = await startImportRunFixture(ctx.db, {
+        vendorAccountId: account.id,
+        ledgerPartyId: party.id,
+      });
+      const recorded = await createPurchaseEventRecord(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        vendorAccountId: account.id,
+        orderId: candidate.orderId,
+        date: "2026-09-01",
+      });
+      const aggregate = await createPurchaseEventRecord(ctx.db, "expense", {
+        purchaseId: recorded.id,
+        name: "Synthetic recorded charge",
+        cost: 4000n,
+        costType: "services",
+        date: "2026-09-01",
+        lineBasis: "allocation",
+        lineKind: "principal",
+      });
+      await insertPurchaseEventRows(ctx.db, "ExpenseAttribution", [
+        {
+          expenseId: aggregate.id,
+          role: "beneficiary",
+          ledgerPartyId: party.id,
+          weight: 1,
+        },
+        {
+          expenseId: aggregate.id,
+          role: "funder",
+          ledgerPartyId: party.id,
+          weight: 1,
+        },
+      ]);
+      const card = await insertWithShortcode(ctx.db, "financialAccount", {
+        name: "Synthetic first-order card",
+        identity: { kind: "credit_card", network: "visa" },
+        ledgerPartyId: party.id,
+      });
+      const charge = await seedBankTransaction(ctx.db, {
+        accountId: card.id,
+        kind: "purchase",
+        status: "posted",
+        amount: 4000n,
+        postedDate: "2026-09-02",
+      });
+      await insertPurchaseEventRows(ctx.db, "FinancialTransactionAllocation", [
+        {
+          transactionId: charge.id,
+          purchaseId: recorded.id,
+          amountMinor: 4000n,
+        },
+      ]);
+      const checksum = "c".repeat(64);
+      const mail = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        mailboxId: "synthetic-first-order-mailbox",
+        messageId: "synthetic-first-order-message",
+        receivedAt: new Date("2026-09-02T12:00:00Z"),
+        checksum,
+      });
+      const database = getDb(ctx.db);
+      const [original] = await database
+        .select()
+        .from(email)
+        .where(eq(email.orderMailId, mail.id));
+      const source = {
+        kind: "mail_message" as const,
+        externalKey:
+          "gmail:synthetic-first-order-mailbox:synthetic-first-order-message",
+        checksum,
+      };
+      const [claim] = await database
+        .insert(importSourceClaim)
+        .values({
+          ...source,
+          ledgerPartyId: party.id,
+          vendorAccountId: account.id,
+          firstRunId: run.id,
+          lastRunId: run.id,
+        })
+        .returning();
+      const observation = await withTransaction(ctx.db, (tx) =>
+        recordSourceOrderObservation(
+          tx,
+          {
+            sourceClaimId: claim!.id,
+            orderKey: candidate.orderId!,
+            purchaseId: recorded.id,
+          },
+          {
+            vendorId: vendor.id,
+            runId: run.id,
+            source,
+            extraction: {
+              status: "ready",
+              candidate: {
+                ...candidate,
+                printedGrandTotal: total,
+                lines: [
+                  { ...candidate.lines[0]!, amount: 13.33 },
+                  {
+                    ...candidate.lines[0]!,
+                    title: "Synthetic second item",
+                    amount: total - 13.33,
+                  },
+                ],
+                payments: [{ ...candidate.payments[0]!, amount: total }],
+              },
+            },
+            primaryDocumentImageId: null,
+            screenshotImageId: null,
+          },
+        ),
+      );
+      await database
+        .update(sourceOrderObservation)
+        .set({ emailId: original!.id })
+        .where(eq(sourceOrderObservation.id, observation.id));
+      const { publishSourceOrderReconciliation, keepRecordedOrderReviewPage } =
+        await import("./reconciliation-publication");
+      const finding = await publishSourceOrderReconciliation(
+        ctx.db,
+        {
+          observationId: observation.id,
+          purchaseId: recorded.id,
+          runId: run.id,
+        },
+        ctx.actor,
+      );
+      const liveExpenses = () =>
+        database
+          .select()
+          .from(expense)
+          .where(
+            and(
+              eq(expense.purchaseId, recorded.id),
+              sql`${expense.deletedAt} IS NULL`,
+            ),
+          );
+      const readAllocations = () =>
+        database
+          .select()
+          .from(financialTransactionAllocation)
+          .where(eq(financialTransactionAllocation.purchaseId, recorded.id));
+      const bankBefore = await readAllocations();
+      const expensesBefore = await liveExpenses();
+      const attributionsBefore = await loadExpenseAllocations(ctx.db, {
+        expenseIds: [aggregate.id],
+        includeFuture: true,
+      });
+
+      await keepRecordedOrderReviewPage(ctx.db);
+      await keepRecordedOrderReviewPage(ctx.db);
+
+      expect(await readAllocations()).toEqual(bankBefore);
+      const [after] = await database
+        .select()
+        .from(purchase)
+        .where(eq(purchase.id, recorded.id));
+      const clean = total === 40;
+      expect(after?.statedTotal).toBe(clean ? 4000n : null);
+      const [review] = await database
+        .select()
+        .from(runFinding)
+        .where(eq(runFinding.id, finding.id));
+      expect(review?.status).toBe(clean ? "applied" : "open");
+      expect(await database.select().from(importSourceOrder)).toMatchObject(
+        clean
+          ? [{ purchaseId: recorded.id, acceptedObservationId: observation.id }]
+          : [],
+      );
+      expect(
+        await readRecordGaps(ctx.db, party.id, {
+          cause: "order-source-review///agent_work",
+          order: "valuable",
+          limit: 5,
+        }),
+      ).toMatchObject({
+        items: clean ? [] : [{ shortcode: recorded.shortcode }],
+      });
+      const items = await liveExpenses();
+      expect(items.map((row) => row.lineBasis)).toEqual(
+        clean ? ["item_line", "item_line"] : ["allocation"],
+      );
+      expect(items.map((row) => row.cost).sort()).toEqual(
+        clean ? [1333n, 2667n] : [4000n],
+      );
+      expect(clean ? [] : items).toEqual(clean ? [] : expensesBefore);
+      const shares = await loadExpenseAllocations(ctx.db, {
+        expenseIds: items.map((row) => row.id),
+        includeFuture: true,
+      });
+      for (const role of ["beneficiary", "funder"]) {
+        const cents = (rows: typeof shares) =>
+          rows
+            .filter(
+              (row) => row.role === role && row.ledgerPartyId === party.id,
+            )
+            .reduce((sum, row) => sum + row.cents, 0n);
+        expect(cents(shares)).toBe(cents(attributionsBefore));
+        expect(cents(shares)).toBe(4000n);
+      }
     },
   );
 
