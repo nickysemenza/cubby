@@ -259,3 +259,6 @@ export function boundReplacementAttributions(input: {
         a.partyCode.localeCompare(b.partyCode),
     );
 }
+/** Record keys for the complete attribution plan accepted with an order review. */
+export const reviewedAttributionPrefix = (observationId: string) =>
+  `review:${observationId}:`;

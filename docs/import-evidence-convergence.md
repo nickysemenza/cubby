@@ -1660,6 +1660,8 @@ proposed identities and exact beneficiary/funder amounts. Approval binds the
 full proposal and original graph. Recompute the preview under the settlement
 lock before recording the approval and its order-event decisions. Changed
 proposals or edited originals fail.
+Replay uses the accepted line attributions and preserves the recorded Purchase
+date.
 An itemized Purchase keeps its display label when the source resolves to its
 existing Vendor. A matched Expense keeps its title when only case or whitespace
 differs. The receipt retains its original text. An accepted Expense keeps its
