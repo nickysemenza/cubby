@@ -75,7 +75,7 @@ wasm = [
 [dev-dependencies]
 # Native-target tests (cargo test): the costing + food-mapping modules are pure
 # serde/ingredient code, so the parity suite runs without a wasm runtime.
-rstest = "0.28"
+rstest = "0.29"
 
 # The shared no-panic gate (see the workspace Cargo.toml). Tests legitimately
 # unwrap/expect — allowed via `#![cfg_attr(test, allow(...))]` in lib.rs and
