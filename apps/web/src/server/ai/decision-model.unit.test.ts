@@ -688,6 +688,17 @@ describe("runDecisionChoice", () => {
       ...answerFor("c0", { c0: 0.9, none: 0.1 }),
       usage: { input_tokens: 1.5, output_tokens: 0 },
     },
+    {
+      ...answerFor("c0", { c0: 0.9, none: 0.1 }),
+      usage: {
+        input_tokens: 10,
+        input_tokens_details: { cached_tokens: 1.5 },
+      },
+    },
+    {
+      ...answerFor("c0", { c0: 0.9, none: 0.1 }),
+      usage: { input_tokens: 2_147_483_648 },
+    },
   ])("rejects malformed flat Clef answers: %j", async (response) => {
     vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
     await resetDecisionTransport();
@@ -700,6 +711,29 @@ describe("runDecisionChoice", () => {
         choices: ["one"],
       }),
     ).rejects.toThrow("Decision model returned an invalid choice response.");
+  });
+
+  it("preserves omitted Workers AI output_tokens as null instead of zero", async () => {
+    vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
+    await resetDecisionTransport();
+    const { runDecisionChoice: request } = await import("./decision-model");
+    vi.stubGlobal("fetch", async () =>
+      Response.json({
+        ...answerFor("c0", { c0: 0.9, none: 0.1 }),
+        usage: { input_tokens: 10 },
+      }),
+    );
+    const tokens: {
+      inputTokens: number | null;
+      outputTokens: number | null;
+    }[] = [];
+    await request({
+      ...base,
+      decisionModel: "@cf/cloudflare/clef",
+      choices: ["one"],
+      onTokenUsage: (usage) => tokens.push(usage),
+    });
+    expect(tokens).toEqual([{ inputTokens: 10, outputTokens: null }]);
   });
 
   it("keeps the input's trial model through a throttled retry", async () => {

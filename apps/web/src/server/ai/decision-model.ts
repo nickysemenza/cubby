@@ -236,34 +236,39 @@ function normalizeWorkersAiResponseBody(rawBody: string): string {
   return JSON.stringify({ result: decoded });
 }
 
-function isNonNegativeInt(value: unknown): boolean {
-  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+const PG_INT32_MAX = 2_147_483_647;
+
+function isPgNonNegativeInt(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= PG_INT32_MAX
+  );
 }
 
 /**
  * Unwrap raw Workers AI / OpenAI Decisions payload and reject extra answer keys
- * or non-integer token counts before pi-ai drops unknown keys or accepts
- * fractional numbers into integer telemetry columns.
+ * or non-integer / out-of-range token counts before pi-ai drops unknown keys or
+ * coerces omitted/fractional numbers. Returns the raw optional token totals so
+ * omitted counts stay `undefined` (recorded as `null`) rather than `0`.
  */
 function validateRawDecisionPayload(
   route: "workers-ai" | "openai",
-  rawBody: string | undefined,
+  rawBody: string,
   questionKeys: readonly string[],
   bodySuffix: string,
-): void {
-  if (!rawBody) return;
-  let decoded: unknown;
-  try {
-    decoded = JSON.parse(rawBody);
-  } catch {
-    throw new Error(
-      `Decision model returned an invalid choice response. Unexpected question set or answer.${bodySuffix}`,
-    );
-  }
+): DecisionQuestionsResponse["usage"] {
   const invalid = () =>
     new Error(
       `Decision model returned an invalid choice response. Unexpected question set or answer.${bodySuffix}`,
     );
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(rawBody);
+  } catch {
+    throw invalid();
+  }
   if (!isRecord(decoded)) throw invalid();
   let payload: Record<string, unknown> = decoded;
   if (route === "workers-ai") {
@@ -303,21 +308,34 @@ function validateRawDecisionPayload(
     }
   }
   const rawUsage = payload.usage;
-  if (rawUsage !== undefined) {
-    if (!isRecord(rawUsage)) throw invalid();
+  if (rawUsage === undefined) return undefined;
+  if (!isRecord(rawUsage)) throw invalid();
+  const inputTokens = rawUsage.input_tokens;
+  const outputTokens = rawUsage.output_tokens;
+  if (inputTokens !== undefined && !isPgNonNegativeInt(inputTokens))
+    throw invalid();
+  if (outputTokens !== undefined && !isPgNonNegativeInt(outputTokens))
+    throw invalid();
+  const details = rawUsage.input_tokens_details;
+  if (details !== undefined) {
+    if (!isRecord(details)) throw invalid();
     if (
-      rawUsage.input_tokens !== undefined &&
-      !isNonNegativeInt(rawUsage.input_tokens)
+      details.cached_tokens !== undefined &&
+      !isPgNonNegativeInt(details.cached_tokens)
     ) {
       throw invalid();
     }
     if (
-      rawUsage.output_tokens !== undefined &&
-      !isNonNegativeInt(rawUsage.output_tokens)
+      details.cache_write_tokens !== undefined &&
+      !isPgNonNegativeInt(details.cache_write_tokens)
     ) {
       throw invalid();
     }
   }
+  return {
+    ...(inputTokens !== undefined ? { input_tokens: inputTokens } : {}),
+    ...(outputTokens !== undefined ? { output_tokens: outputTokens } : {}),
+  };
 }
 
 /** Validate pi-ai's parsed classifier answers against Cubby's choice bounds. */
@@ -334,7 +352,23 @@ function readClassifierResult(
       `Decision model returned an invalid choice response. Unexpected question set or answer. ${detail}${bodySuffix}`,
     );
   }
-  validateRawDecisionPayload(route, rawBody, questionKeys, bodySuffix);
+  const rawUsage =
+    rawBody !== undefined
+      ? validateRawDecisionPayload(route, rawBody, questionKeys, bodySuffix)
+      : undefined;
+  if (
+    result.usage &&
+    !(
+      isPgNonNegativeInt(result.usage.input) &&
+      isPgNonNegativeInt(result.usage.output) &&
+      isPgNonNegativeInt(result.usage.cacheRead) &&
+      isPgNonNegativeInt(result.usage.cacheWrite)
+    )
+  ) {
+    throw new Error(
+      `Decision model returned an invalid choice response. Unexpected question set or answer.${bodySuffix}`,
+    );
+  }
   const answers: DecisionQuestionsResponse["answers"] = {};
   for (const key of questionKeys) {
     const answer = result.answers[key];
@@ -356,15 +390,18 @@ function readClassifierResult(
   }
   return {
     answers,
-    usage: result.usage
-      ? {
-          input_tokens:
-            result.usage.input +
-            result.usage.cacheRead +
-            result.usage.cacheWrite,
-          output_tokens: result.usage.output,
-        }
-      : undefined,
+    usage:
+      rawBody !== undefined
+        ? rawUsage
+        : result.usage
+          ? {
+              input_tokens:
+                result.usage.input +
+                result.usage.cacheRead +
+                result.usage.cacheWrite,
+              output_tokens: result.usage.output,
+            }
+          : undefined,
   };
 }
 
