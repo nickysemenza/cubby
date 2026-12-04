@@ -9,6 +9,7 @@ import { parseShortcodeFor } from "@cubby/shared";
 import { eq, inArray } from "drizzle-orm";
 
 import type { DrizzleClient, DrizzleTransaction } from "~/server/db";
+import { databaseForTransaction } from "~/server/db/helpers/core";
 import { run as runTable } from "~/server/db/schema";
 import { waitForMailImportPermission } from "~/server/domains/purchase-import/repo/controlled-mail-import";
 import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/mail-run-kernel";
@@ -20,7 +21,6 @@ import {
   releaseUnsettledMailRunSources,
   transferMailRunSources,
 } from "~/server/domains/purchase-import/repo/mail-run-membership";
-import { dispatchStartedRun } from "~/server/domains/run/repo/coordinator-dispatch";
 import type {
   RunPurposeLifecycle,
   RunTargetRow,
@@ -203,10 +203,10 @@ async function retryTransientMailImport(tx: DrizzleTransaction, runId: RunId) {
       unsettled.map((source) => source.orderMailId),
     ),
   );
-  await dispatchStartedRun(tx, {
-    id: successorId,
-    eventId: dispatchEventId,
-    purpose: locked.purpose,
+  const { startRunPass } = await import("~/server/workflows/runs/run-pass");
+  await startRunPass(databaseForTransaction(tx), {
+    runId: successorId,
+    coordinator: { eventId: dispatchEventId, purpose: locked.purpose },
   });
   return successorId;
 }

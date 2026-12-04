@@ -1,8 +1,6 @@
 import { runEntityId } from "@cubby/schemas/identifiers";
 import { importRunAgentIdentity } from "@cubby/schemas/import-run-agent";
-import { purchaseAgentEvent } from "@cubby/schemas/purchase-import";
 import { runStatusEnded } from "@cubby/schemas/run-work-progress";
-import { z } from "zod";
 
 import { fundingResumeAt } from "~/server/ai/budget-window";
 import { resumeFundingPausedRuns } from "~/server/ai/funding-wait";
@@ -12,19 +10,13 @@ import { deliverPurchaseDispatch } from "~/server/domains/purchase-agent/service
 import { coordinatorEnvironment } from "~/server/domains/purchase-import/operations/agent-services";
 import { readRun } from "~/server/domains/run/repo/ai-work-state";
 import { pendingFundingResumeAt } from "~/server/domains/run/repo/execution-context";
+import { coordinatorCursor } from "~/server/domains/run/repo/run-execution";
 import type { Claim, PassResult } from "~/server/kernel/api";
 import { ClaimLapsedError } from "~/server/kernel/claim";
 import { call, leased, runEffect } from "~/server/lib/effect-runtime";
 
 // Leave the full ten-minute gateway deadline and room for settlement.
 const SEND_WINDOW_MS = 2 * 60_000;
-
-const dispatchCursor = z.object({
-  runId: z.uuid(),
-  events: z.array(purchaseAgentEvent).default([]),
-  drainAdmitted: z.literal(true).optional(),
-  coordinator: z.literal(true),
-});
 
 /** Advance one coordinator slice under the same Run Pass as other execution. */
 export async function runCoordinatorPage(
@@ -33,7 +25,7 @@ export async function runCoordinatorPage(
   claim: Claim,
 ): Promise<PassResult> {
   const sendBefore = Date.now() + SEND_WINDOW_MS;
-  const { drainAdmitted, ...cursor } = dispatchCursor.parse(raw);
+  const { drainAdmitted, ...cursor } = coordinatorCursor.parse(raw);
   const env = getCoordinatorHostEnv();
   if (!env)
     throw new Error("Purchase dispatch host environment is unavailable");

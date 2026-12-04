@@ -13,6 +13,10 @@ import {
   repositoryQueries,
   repositoryTransactionDatabase,
 } from "~/server/db/repository-access.boundary";
+import {
+  coordinatorPassSql,
+  RUN_EXECUTE_PASS,
+} from "~/server/domains/run/repo/run-execution";
 import { ClaimLapsedError, drainWorkState } from "~/server/kernel/claim";
 import { touchDrainWork, withExplicitDrain } from "~/server/kernel/context";
 import { definePass } from "~/server/kernel/define";
@@ -81,7 +85,7 @@ export const drainPass = definePass({
               await claim.fenced(async (tx) => {
                 await repositoryQueries(tx).execute(sql`
                   WITH due AS (
-                    SELECT key FROM "Pass" WHERE name=${"run.execute"} AND cursor ? ${"coordinator"}
+                    SELECT key FROM "Pass" p WHERE name=${RUN_EXECUTE_PASS} AND ${coordinatorPassSql(sql`p`)}
                       AND "doneAt" IS NULL AND "cancelledAt" IS NULL
                       AND attempts < "maxAttempts" AND "claimToken" IS NULL
                       AND "availableAt" <= now()
@@ -89,7 +93,7 @@ export const drainPass = definePass({
                   )
                   UPDATE "Pass" p SET "admittedAt"=coalesce(p."admittedAt",now()),
                     cursor=p.cursor || '{"drainAdmitted":true}'::jsonb
-                  FROM due WHERE p.name=${"run.execute"} AND p.key=due.key`);
+                  FROM due WHERE p.name=${RUN_EXECUTE_PASS} AND p.key=due.key`);
               });
             }
             const state = await drainWorkState(db, registry);

@@ -125,7 +125,6 @@ import {
 } from "~/server/domains/purchase-import/repo/order-identity-sql";
 import { learnAcceptedSenders } from "~/server/domains/purchase-import/repo/sender-attribution";
 import { readSenderAttributions } from "~/server/domains/purchase-import/repo/sender-attribution-read";
-import { dispatchStartedRun } from "~/server/domains/run/repo/coordinator-dispatch";
 import {
   actorSnapshot,
   assertRunParent,
@@ -1327,15 +1326,13 @@ export async function admitMailImport(
           );
         }
         await recordChange(tx, { kind: "source", categories: ["email"] });
-        await dispatchStartedRun(
-          tx,
-          {
-            id: row.id,
-            eventId: row.dispatchEventId!,
-            purpose: row.purpose,
-          },
-          input.memberRequested,
-        );
+        const { startRunPass } =
+          await import("~/server/workflows/runs/run-pass");
+        await startRunPass(databaseForTransaction(tx), {
+          runId: row.id,
+          coordinator: { eventId: row.dispatchEventId!, purpose: row.purpose },
+          memberRequested: input.memberRequested,
+        });
         return [{ created: true, row }];
       };
       const admitted = [...existing];

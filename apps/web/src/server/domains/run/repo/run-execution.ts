@@ -11,7 +11,10 @@ import { TARGETED_MAIL_SEARCH_WAIT_KIND } from "@cubby/schemas/execution";
  * uses the same Pass claim and retains its provider-page checkpoint.
  */
 import { askState, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
-import { importOperationStatusOut } from "@cubby/schemas/purchase-import";
+import {
+  importOperationStatusOut,
+  purchaseAgentEvent,
+} from "@cubby/schemas/purchase-import";
 import {
   isExecutedRunPurpose,
   runPurpose,
@@ -107,6 +110,18 @@ export const runPassCursor = z.object({
   answerWait: z.object({ pending: z.number(), seconds: z.number() }).optional(),
 });
 export type RunPassCursor = z.infer<typeof runPassCursor>;
+
+/** A coordinator Run's Pass cursor: its queued agent events, drained in order. */
+export const coordinatorCursor = z.object({
+  coordinator: z.literal(true),
+  runId: z.uuid(),
+  events: z.array(purchaseAgentEvent).default([]),
+  drainAdmitted: z.literal(true).optional(),
+});
+
+/** Whether the Pass row aliased `pass` carries coordinator work. */
+export const coordinatorPassSql = (pass: SQL) =>
+  sql`coalesce(${pass}.cursor ? ${"coordinator"}, false)`;
 
 /** Where a Run's Pass stands; `null` when the Run has no Pass row. */
 export type RunPassState = {
