@@ -539,6 +539,13 @@ export const { definition, readSchemas } = defineEntityModel({
         on: ["lane", "runAt"],
         where: "{state} = 'pending'",
       },
+      {
+        // Serves `id = $1 OR "askId" = $2` lookups/updates via BitmapOr and
+        // direct Ask-to-job joins without scanning the full table.
+        name: "ImageProcessingJob_askId_idx",
+        on: ["askId"],
+        where: "{askId} IS NOT NULL",
+      },
     ],
     checks: [
       {

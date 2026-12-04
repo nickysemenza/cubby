@@ -15,8 +15,7 @@ import type { Claim, PassResult } from "~/server/kernel/api";
 import { ClaimLapsedError } from "~/server/kernel/claim";
 import { call, leased, runEffect } from "~/server/lib/effect-runtime";
 
-// Leave the full ten-minute gateway deadline and room for settlement.
-const SEND_WINDOW_MS = 2 * 60_000;
+const SEND_WINDOW_MS = 120_000;
 
 /** Advance one coordinator slice under the same Run Pass as other execution. */
 export async function runCoordinatorPage(

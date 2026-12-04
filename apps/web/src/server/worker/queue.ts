@@ -56,6 +56,7 @@ export async function runPlacedQueue(
   queue: string,
   bodies: readonly unknown[],
   env: Env,
+  forwardId?: string,
 ) {
   const outcomes: z.infer<typeof outcomesSchema> = [];
   const messages = bodies.map((body, index) => ({
@@ -70,7 +71,7 @@ export async function runPlacedQueue(
       };
     },
   }));
-  await runQueueInvocation({ queue, messages }, env, true);
+  await runQueueInvocation({ queue, messages }, env, true, forwardId);
   // A delivery that returns without settling a message acknowledges it.
   return Response.json(
     bodies.map((_, index) => outcomes[index] ?? { action: "ack" }),
@@ -114,6 +115,7 @@ async function runQueueInvocation(
   batch: QueueDelivery,
   env: Env,
   placed: boolean,
+  forwardId?: string,
 ) {
   return withCfEnv(env, () =>
     withInvocationTrace(
@@ -185,6 +187,7 @@ async function runQueueInvocation(
       },
       {
         "cubby.workload": placed ? "queue.placed" : "queue",
+        ...(forwardId ? { "cubby.forward.id": forwardId } : {}),
         "messaging.destination.name": batch.queue,
         "messaging.batch.message_count": batch.messages.length,
         "service.version": env.CF_VERSION_METADATA.id,

@@ -1,0 +1,3 @@
+CREATE INDEX "FinancialTransaction_merchant_key_idx" ON "FinancialTransaction" ((btrim(regexp_replace(lower("merchant"), '\s+', ' ', 'g')))) WHERE "deletedAt" IS NULL AND "merchant" IS NOT NULL AND "ledgerTransferId" IS NULL AND "status" <> 'void';--> statement-breakpoint
+CREATE INDEX "ImageProcessingJob_askId_idx" ON "ImageProcessingJob" ("askId") WHERE "askId" IS NOT NULL;--> statement-breakpoint
+CREATE INDEX "SourceTransactionRecord_live_statementDate_idx" ON "SourceTransactionRecord" ("statementDate" DESC NULLS LAST,"shortcode","id") WHERE "deletedAt" IS NULL;

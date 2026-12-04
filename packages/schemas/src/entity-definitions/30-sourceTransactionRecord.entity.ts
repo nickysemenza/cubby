@@ -997,6 +997,13 @@ export const { definition, readSchemas } = defineEntityModel({
         on: ["statementDate"],
       },
       {
+        // Serves the default list page (`statementDate DESC NULLS LAST, shortcode ASC, id ASC`)
+        // and live `count(*)` Index-Only Scans without heap-filtering or sorting ties.
+        name: "SourceTransactionRecord_live_statementDate_idx",
+        on: [{ column: "statementDate", desc: true }, "shortcode", "id"],
+        where: "{deletedAt} IS NULL",
+      },
+      {
         name: "SourceTransactionRecord_descriptor_date_amount_idx",
         on: ["source", "accountDescriptor", "statementDate", "providerAmount"],
       },

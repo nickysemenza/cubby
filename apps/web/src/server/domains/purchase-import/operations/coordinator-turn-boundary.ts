@@ -13,13 +13,25 @@ export class TurnBoundaryReached extends WorkDeferredError {
 
 type Pause = Exclude<CoordinatorPage, { state: "idle" }>;
 
+/**
+ * Cap consecutive model turns inside one Durable Object `work` RPC so fast
+ * models checkpoint cleanly, resetting the per-RPC CPU budget and letting V8
+ * collect heap between pages.
+ */
+const MAX_TURNS_PER_PAGE = 6;
+
 export class CoordinatorTurnBoundary {
   private page?: AbortController;
   private pending?: { pause: Pause; resume: () => void };
   private checkpointAt = Infinity;
+  private pageTurns = 0;
+
+  constructor(private readonly maxTurnsPerPage = MAX_TURNS_PER_PAGE) {}
 
   get checkpointRequested() {
-    return Date.now() >= this.checkpointAt;
+    return (
+      Date.now() >= this.checkpointAt || this.pageTurns > this.maxTurnsPerPage
+    );
   }
 
   get parked(): Pause | undefined {
@@ -27,6 +39,7 @@ export class CoordinatorTurnBoundary {
   }
 
   startPage(): AbortController {
+    this.pageTurns = 0;
     return (this.page = new AbortController());
   }
 
@@ -35,13 +48,20 @@ export class CoordinatorTurnBoundary {
   }
 
   async beforeTurn(signal: AbortSignal, daylight: boolean, until?: Date) {
-    if (until && until.getTime() > Date.now()) {
-      await this.park({ state: "waiting", at: until.getTime() }, signal);
-    } else if (daylight) {
+    if (until !== undefined) {
+      if (until.getTime() > Date.now())
+        await this.park({ state: "waiting", at: until.getTime() }, signal);
+      return;
+    }
+    if (daylight) {
       await this.park({ state: "daylight" }, signal);
-    } else if (this.checkpointRequested) {
+    } else if (
+      this.checkpointRequested ||
+      this.pageTurns >= this.maxTurnsPerPage
+    ) {
       await this.park({ state: "checkpoint" }, signal);
     }
+    this.pageTurns++;
   }
 
   finishPage(page: AbortController) {

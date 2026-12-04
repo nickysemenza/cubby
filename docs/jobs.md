@@ -231,9 +231,10 @@ Vacancies wake eligible live waiters immediately in queue order and bump their w
 
 The coordinator advances under a fenced `run.execute` claim. Pi's scheduler
 notification ends the slice when it parks or finishes. A page allows new model
-sends for two minutes from claim entry, including startup, then parks at the next
-unsent turn. The continuation spends no Ask attempt. A turn already in flight finishes
-under its original claim. Four coordinator pages can hold claims at once.
+sends for two minutes from claim entry, including startup, and up to six
+consecutive model turns, then parks at the next unsent turn. The continuation
+spends no Ask attempt. A turn already in flight finishes under its original
+claim. Four coordinator pages can hold claims at once.
 A parked page releases its claim and can wake at the named deadline, including
 the held lease of a model Ask or the next funding retry. A coordinator with a
 funding retry due checks source availability. A usable source releases the

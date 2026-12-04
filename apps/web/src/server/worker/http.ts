@@ -50,6 +50,7 @@ import {
 } from "~/server/observability/tracing";
 import { testDurationOverrideMs } from "~/server/testing/test-duration-override";
 import {
+  FORWARD_ID_HEADER,
   isPlacedRequest,
   PLACED_PATH,
   placedEventSchema,
@@ -287,13 +288,16 @@ async function finishResponse(
 
 async function runPlacedEvent(request: Request, env: Env) {
   const event = placedEventSchema.parse(await request.json());
+  const forwardId = request.headers.get(FORWARD_ID_HEADER) ?? undefined;
   const startedAt = performance.now();
   try {
+    // Keep getExecutionCtx() undefined (matching direct queue/cron invocations)
+    // so afterResponse() awaits successor wakes before recovery tokens ack.
     return withPlacement(
       request,
       event.event === "queue"
-        ? await runPlacedQueue(event.queue, event.bodies, env)
-        : await runPlacedScheduled(event, env),
+        ? await runPlacedQueue(event.queue, event.bodies, env, forwardId)
+        : await runPlacedScheduled(event, env, forwardId),
     );
   } catch (error) {
     // Preserve the callee's original stack before the caller sees only a
@@ -304,6 +308,7 @@ async function runPlacedEvent(request: Request, env: Env) {
         contexts: {
           background_execution: {
             event: event.event,
+            ...(forwardId ? { forward_id: forwardId } : {}),
             duration_ms: Math.round(performance.now() - startedAt),
             execution_outcome: "unknown",
           },

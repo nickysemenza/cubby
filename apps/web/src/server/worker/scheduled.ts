@@ -29,8 +29,9 @@ export async function handleScheduledInvocation(
 export async function runPlacedScheduled(
   controller: ScheduledController,
   env: Env,
+  forwardId?: string,
 ) {
-  await runScheduledInvocation(controller, env, true);
+  await runScheduledInvocation(controller, env, true, forwardId);
   return new Response(null, { status: 204 });
 }
 
@@ -38,6 +39,7 @@ async function runScheduledInvocation(
   controller: ScheduledController,
   env: Env,
   placed: boolean,
+  forwardId?: string,
 ) {
   return withCfEnv(env, () =>
     withInvocationTrace(
@@ -84,6 +86,7 @@ async function runScheduledInvocation(
       },
       {
         "cubby.workload": placed ? "scheduled.placed" : "scheduled",
+        ...(forwardId ? { "cubby.forward.id": forwardId } : {}),
         "cloudflare.cron": controller.cron,
         "cloudflare.scheduled_time": controller.scheduledTime,
         "service.version": env.CF_VERSION_METADATA.id,

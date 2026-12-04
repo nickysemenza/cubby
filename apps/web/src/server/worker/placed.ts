@@ -16,6 +16,8 @@ export const PLACED_PATH = "/__internal/background";
 const KEY_HEADER = "x-cubby-background-key";
 // Cloudflare documents `cf-placement` on the callee's request; the callee echoes it.
 const PLACEMENT_HEADER = "x-cubby-placement";
+// Joins the caller's forwarding span/error with the placed callee invocation.
+export const FORWARD_ID_HEADER = "x-cubby-forward-id";
 
 // Service binding requests carry no caller identity a public request cannot
 // forge, and the binding drops `props`, so the caller proves itself with a key
@@ -58,6 +60,8 @@ export function isPlacedRequest(request: Request, env: Env) {
 export async function forwardToPlaced(env: Env, event: PlacedEvent) {
   if (!env.BACKGROUND_WORKER) return null;
   const startedAt = performance.now();
+  const forwardId = crypto.randomUUID();
+  annotateActiveSpan({ "cubby.forward.id": forwardId });
   let response: Response | undefined;
   try {
     const forwarded: Response = await env.BACKGROUND_WORKER.fetch(
@@ -67,6 +71,7 @@ export async function forwardToPlaced(env: Env, event: PlacedEvent) {
         headers: {
           "content-type": "application/json",
           [KEY_HEADER]: forwardKey(env),
+          [FORWARD_ID_HEADER]: forwardId,
         },
         body: JSON.stringify(event),
       },
@@ -79,6 +84,7 @@ export async function forwardToPlaced(env: Env, event: PlacedEvent) {
     if (response.status === 404) {
       annotateActiveSpan({
         "cubby.forward": "fallback",
+        "cubby.forward.id": forwardId,
         "cloudflare.forwarded_placement": placement,
       });
       Sentry.captureException(
@@ -88,6 +94,7 @@ export async function forwardToPlaced(env: Env, event: PlacedEvent) {
     }
     annotateActiveSpan({
       "cubby.forward": "placed",
+      "cubby.forward.id": forwardId,
       "cloudflare.forwarded_placement": placement,
     });
     if (!response.ok)
@@ -105,6 +112,7 @@ export async function forwardToPlaced(env: Env, event: PlacedEvent) {
         contexts: {
           background_forward: {
             event: event.event,
+            forward_id: forwardId,
             phase: response ? "response" : "fetch",
             status: response?.status,
             duration_ms: Math.round(performance.now() - startedAt),
