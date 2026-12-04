@@ -198,6 +198,11 @@ export const deleteStoredObjects = async (
   }
 };
 
+/** Read a raw R2 object body from `env.MEDIA_BUCKET` (for streaming `env.IMAGES`). */
+export const getMediaObject = async (
+  key: string,
+): Promise<R2ObjectBody | null> => requireMediaBucket().get(key);
+
 /** Read an R2 object through the native `MEDIA_BUCKET` binding. Deliberately used
  * only by explicit verification/import workflows; normal entity reads must not fetch storage. */
 export const getS3Object = async (key: string): Promise<Response> => {

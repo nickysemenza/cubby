@@ -333,8 +333,13 @@ Object copies the active one into its own SQLite storage. Publishing a release
 is in [development](development.md).
 
 Cloudflare DNS and the R2 custom-domain configuration must route
-`media.nickysemenza.com` to the main bucket. Image delivery depends on
-Cloudflare Image Resizing at that origin.
+`media.nickysemenza.com` to the main bucket. Client image display still uses
+Cloudflare Image Resizing (`/cdn-cgi/image`) at that origin. Server-side vision
+analysis renditions stream originals up to 20 MB straight from `MEDIA_BUCKET`
+into the `IMAGES` binding (`env.IMAGES`) for bounded JPEG output (staying within
+Images Free's 5,000 unique transforms/month), falling back to the edge HTTP
+path for >20 MB originals and to Rust/WASM (`recipebridge`) for damaged PNGs
+and private email attachments; subject cutouts remain on Apple Vision.
 
 ### Secrets and plaintext variables
 

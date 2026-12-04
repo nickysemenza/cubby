@@ -23,7 +23,11 @@ import {
   imageIdentificationScopePrompt,
 } from "~/server/ai/policy/prompts/image-identification";
 import type { AiRunContext } from "~/server/ai/usage";
-import { getR2PublicUrl } from "~/server/clients/r2-public-url";
+import { getImages } from "~/server/cf-env";
+import {
+  extractKeyFromUrl,
+  getR2PublicUrl,
+} from "~/server/clients/r2-public-url";
 import { imageAnalysisKey, uploadToS3 } from "~/server/clients/s3";
 import type { Database } from "~/server/db";
 import {
@@ -62,6 +66,7 @@ export async function readImageIdentificationRendition(
   const bytes = await fetchAnalysisRendition({
     sourceUrl: url,
     renditionUrl: analysisImageUrl(url, IDENTIFICATION_RENDITION_EDGE),
+    sourceKey: extractKeyFromUrl(url) ?? undefined,
     maxEdge: IDENTIFICATION_RENDITION_EDGE,
     maxBytes: MAX_IDENTIFICATION_RENDITION_BYTES,
     fetcher,
@@ -93,7 +98,11 @@ export async function identifyOriginalImage(
     source.contentType === "image/avif"
       ? await getVerifiedImageRendition(db, input.imageId)
       : null;
-  if (source.contentType === "image/avif" && !normalizedRendition)
+  if (
+    source.contentType === "image/avif" &&
+    !normalizedRendition &&
+    !getImages()
+  )
     throw new Error("format_unsupported: AVIF has no verified JPEG rendition");
   const original = await readImageIdentificationRendition(
     getR2PublicUrl(normalizedRendition?.key ?? source.key),

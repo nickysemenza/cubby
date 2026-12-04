@@ -15,6 +15,7 @@ import { fundingResumeAt } from "~/server/ai/budget-window";
 import { readAiFundingStatus } from "~/server/ai/funding";
 import { aiGatewayRateLimitDelayMs } from "~/server/ai/gateway-error";
 import { IMAGE_DESCRIPTION_FEATURE } from "~/server/ai/policy/features";
+import { getImages } from "~/server/cf-env";
 import {
   generatePresignedDownloadUrl,
   generatePresignedUploadUrl,
@@ -150,7 +151,11 @@ export async function dispatchImageProcessingWakeup(
         claimed.originalContentType === "image/avif"
           ? await getVerifiedImageRendition(db, claimed.imageId)
           : null;
-      if (claimed.originalContentType === "image/avif" && !rendition)
+      if (
+        claimed.originalContentType === "image/avif" &&
+        !rendition &&
+        !getImages()
+      )
         throw new UnsupportedImageError(
           "format_unsupported: AVIF has no verified JPEG rendition",
         );

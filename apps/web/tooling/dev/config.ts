@@ -30,6 +30,7 @@ export function localWorker(production: WorkerConfig, profile: DevProfile) {
   const env = { ...production.env };
   for (const key of [
     "AI",
+    "IMAGES",
     "VECTORIZE",
     "HYPERDRIVE",
     "HYPERDRIVE_CACHED",
