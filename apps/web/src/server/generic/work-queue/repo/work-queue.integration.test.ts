@@ -949,7 +949,6 @@ describe("composed Work queue engine", () => {
     const general = await ingredientQueue({});
     expect(general.items).toEqual([]);
     expect(general.causes).toEqual([]);
-    expect((await ingredientQueue({ view: "agent" })).items).toEqual([]);
     const pendingProject = await createRepoEntity(ctx, "project", {
       name: "Synthetic source pending project",
       kind: "household",

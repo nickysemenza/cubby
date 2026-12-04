@@ -337,7 +337,14 @@ class PurchaseImportRunAgentHost
     // Only an agent this isolate already constructed for Run work streams
     // live; opening a cold harness resumes its pending tasks, so every other
     // observation stays a snapshot of retained storage.
-    if (request.method === "GET" && pathname === "/stream" && this.agent) {
+    const historical = this.ctx.id.name?.startsWith("agent-work:");
+    if (historical && request.method !== "GET") return retired();
+    if (
+      !historical &&
+      request.method === "GET" &&
+      pathname === "/stream" &&
+      this.agent
+    ) {
       const agent = this.agent;
       return this.admit(async () => {
         if (await this.fenced()) return retired();
@@ -529,6 +536,7 @@ class PurchaseImportRunAgentHost
   }
 
   async work(claim: PurchaseCoordinatorClaim): Promise<CoordinatorPage> {
+    if (this.ctx.id.name?.startsWith("agent-work:")) return { state: "idle" };
     assertNotInMaintenance(this.env);
     return this.runUnderClaim<CoordinatorPage>(
       claim,
@@ -616,6 +624,7 @@ class PurchaseImportRunAgentHost
     input: DispatchInput,
     claim: PurchaseCoordinatorClaim,
   ): ReturnType<PurchaseImportRunAgentRpc["dispatch"]> {
+    if (this.ctx.id.name?.startsWith("agent-work:")) return { accepted: false };
     assertNotInMaintenance(this.env);
     return withInvocationTrace(
       "purchase-agent.dispatch",

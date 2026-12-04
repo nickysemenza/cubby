@@ -2843,6 +2843,19 @@ describe("shared purchase-import prepare and commit", () => {
     expect(
       prepared.orders[0]?.lines.map((entry) => entry.requiresProductResolution),
     ).toEqual([false, false]);
+    const { readBackgroundWork } =
+      await import("~/server/domains/work/repo/background-work-read");
+    const background = await readBackgroundWork(ctx.db, ctx.actor, {});
+    expect(background.items).toContainEqual(
+      expect.objectContaining({
+        label: "Prepared imports",
+        reason: "Prepared, waiting for a member to approve and import",
+        state: "waiting",
+        canRunNow: false,
+        run: { entity: "run", id: prepared.runId },
+      }),
+    );
+
     const input = { ...commitInput, resolutions: [] };
     const onProductsCreated = vi.fn(async () => {});
     const commit = () =>

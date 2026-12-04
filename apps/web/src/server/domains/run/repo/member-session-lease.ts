@@ -1,23 +1,15 @@
-import { runPurpose } from "@cubby/schemas/run-fields";
 import { sql, type SQLWrapper } from "drizzle-orm";
 
-import { run, runOperation } from "~/server/db/retained-tables";
+import { runOperation } from "~/server/db/retained-tables";
 
 export const MEMBER_ASSIGNMENT_LEASE_MS = 30 * 60_000;
 const leaseInterval = (milliseconds: number) =>
   sql`make_interval(secs => ${milliseconds / 1_000})`;
-const cohortLeaseEnd = (startedAt: SQLWrapper) =>
-  sql`${startedAt} + ${leaseInterval(60 * 60_000)}`;
-
-/** Keep the effective lease boundary on the assignment, including after closure. */
+/** Keep the lease boundary after the assignment closes. */
 export function assignmentEndsAt(
-  purpose: SQLWrapper = run.purpose,
-  runStartedAt: SQLWrapper = run.startedAt,
-  assignmentUpdatedAt: SQLWrapper = runOperation.updatedAt,
+  updatedAt: SQLWrapper = runOperation.updatedAt,
 ) {
-  return sql<Date>`CASE WHEN ${purpose} = ${runPurpose.enum.agent_work}
-    THEN ${cohortLeaseEnd(runStartedAt)}
-    ELSE ${assignmentUpdatedAt} + ${leaseInterval(MEMBER_ASSIGNMENT_LEASE_MS)} END`.mapWith(
+  return sql<Date>`${updatedAt} + ${leaseInterval(MEMBER_ASSIGNMENT_LEASE_MS)}`.mapWith(
     runOperation.updatedAt,
   );
 }

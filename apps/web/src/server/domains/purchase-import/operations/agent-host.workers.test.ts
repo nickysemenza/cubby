@@ -43,9 +43,8 @@ describe("purchase agent host observation", () => {
   it.each([1, 2])(
     "reads schema %s transcripts without resuming retained tasks",
     async (version) => {
-      const stub = env.PURCHASE_IMPORT_RUN.getByName(
-        importRunAgentIdentity(crypto.randomUUID(), "photo_inventory"),
-      );
+      const runId = crypto.randomUUID();
+      const stub = env.PURCHASE_IMPORT_RUN.getByName(`agent-work:${runId}`);
       const usage = (input: number) => ({
         input,
         output: 7,
@@ -93,6 +92,12 @@ describe("purchase agent host observation", () => {
         }, context);
         await pi.close(context);
         const sql = state.storage.sql;
+        sql.exec("CREATE TABLE cubby_state (key TEXT PRIMARY KEY, value TEXT)");
+        sql.exec(
+          "INSERT INTO cubby_state VALUES ('identity', ?)",
+          JSON.stringify({ runId, purpose: "agent_work" }),
+        );
+
         // pi-durable ≥1.4 opens SQLite at schema 2. Keep a schema-1 fixture by
         // rebuilding the task table without `sleeping` so cold reads still cover
         // retained pre-migration stores without resuming tasks.
@@ -188,9 +193,11 @@ describe("purchase agent host observation", () => {
         ]);
         expect(
           sql
-            .exec("SELECT name FROM sqlite_master WHERE name = 'cubby_state'")
+            .exec("SELECT value FROM cubby_state WHERE key = 'identity'")
             .toArray(),
-        ).toEqual([]);
+        ).toEqual([
+          { value: JSON.stringify({ runId, purpose: "agent_work" }) },
+        ]);
         expect(
           sql.exec("SELECT version FROM pi_durable_schema").toArray(),
         ).toEqual([{ version }]);

@@ -176,15 +176,6 @@ export const runHandlers = implementOperationDomain(runContract, {
       ({ readMemberSession }) =>
         readMemberSession(context.db, context.actorContext, input.run),
     ),
-  memberSessionAssignments: (context, input) =>
-    import("~/server/domains/run/repo/member-session").then(
-      ({ readMemberSessionAssignments }) =>
-        readMemberSessionAssignments(
-          context.db,
-          context.actorContext,
-          input.records,
-        ),
-    ),
   transcript: async (context, input) => {
     const party = await memberParty(context);
     const conversation = await (

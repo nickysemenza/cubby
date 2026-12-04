@@ -5,7 +5,7 @@ import { householdDaySql } from "~/server/db/helpers/query";
 import { email } from "~/server/db/schema";
 import { emailScaffold } from "~/server/domains/email/repo/email";
 import { historyHeldEmailSql } from "~/server/domains/email/repo/email-sql";
-import { cohortMailClassificationAvailable } from "~/server/domains/purchase-import/repo/gmail/session-classification-read";
+import { memberMailClassificationAvailable } from "~/server/domains/purchase-import/repo/gmail/session-classification-read";
 import {
   gapDeclaration,
   gapPublicationRead,
@@ -18,7 +18,7 @@ import type { WorkSource } from "~/server/generic/work-queue/repo/work-source";
 const declaration = gapDeclaration("email", "dynamic");
 const relevance = "email_relevance_undecided";
 const route = (relevance: ReturnType<typeof sql>) =>
-  sql`CASE WHEN ${relevance} AND ${cohortMailClassificationAvailable()}
+  sql`CASE WHEN ${relevance} AND ${memberMailClassificationAvailable()}
     THEN ${"agent"} ELSE ${"external"} END`;
 
 /** Mail import owns Email quality and reads the retained source under mailbox authority. */
@@ -47,7 +47,6 @@ export const emailWorkSources: WorkSource[] = [
           },
           {
             eligible: sql`NOT ${historyHeldEmailSql()}`,
-            agentCheck: scope.view === "agent" ? relevance : undefined,
           },
         );
       const readGap = gapPublicationRead({ scope, entity: "email" });

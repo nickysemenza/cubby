@@ -286,13 +286,6 @@ export const workQueueList = defineRelationList({
       label: "Automatic",
       filters: { executor: "automatic" },
     },
-    // Fresh imports are where agent work pays off; newest first.
-    {
-      key: "agent",
-      label: "Agent",
-      filters: { executor: "agent" },
-      sort: { orderBy: "date", direction: "desc" },
-    },
     {
       key: "research",
       label: "Missing facts",

@@ -925,7 +925,7 @@ describe("Agent work authority", () => {
       }
       const result = await web({
         data: {
-          view: "agent",
+          executor: "agent",
           entity,
           order: "oldest",
           limit: 1,

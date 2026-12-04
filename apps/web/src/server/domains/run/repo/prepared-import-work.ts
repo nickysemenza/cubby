@@ -45,12 +45,12 @@ export async function publishPreparedImport(
     { kind: PREPARED_IMPORT_SCOPE, key: runId },
     preparation
       ? {
-          kind: "decision",
+          kind: ready ? "evidence" : "decision",
           input: ready
             ? PREPARED_IMPORT_WAIT
             : "Review Product choices on the prepared import Run, then approve and import",
-          actor: ready ? "agent" : "you",
-          workClass: ready ? "agent_work" : "member_hold",
+          actor: ready ? "source:member approval" : "you",
+          workClass: ready ? "evidence_wait" : "member_hold",
           ...(ready ? {} : { holdKind: "identity_ambiguity", cohort: runId }),
           since,
           until: null,
@@ -86,7 +86,7 @@ export async function repairPreparedImportWork(db: Database) {
       ) receipt ON true
       WHERE r.purpose=${"file_import"} AND r.status=${"running"} AND r."retiredAt" IS NULL AND ${notDeleted("r")}
         AND NOT EXISTS (SELECT FROM "ScopeState" s WHERE s."scopeKind"=${PREPARED_IMPORT_SCOPE} AND s."scopeKey"=r.id::text
-          AND (s."mergedIntoKey" IS NOT NULL OR s.gaps->0->>'workClass' IS DISTINCT FROM ${"evidence_wait"}))
+          AND (s."mergedIntoKey" IS NOT NULL OR s.gaps->0->>'workClass' IS DISTINCT FROM ${"agent_work"}))
         AND NOT EXISTS (SELECT FROM "RunOperation" o WHERE o."runId"=r.id AND o.kind='commit_purchase_import')
       ORDER BY r.id LIMIT 100 FOR NO KEY UPDATE OF r SKIP LOCKED
     `);

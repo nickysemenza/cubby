@@ -13,6 +13,7 @@ import {
   type BackgroundWork,
 } from "@cubby/schemas/kernel/background-work";
 import { askState, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
+import { gapWorkClass } from "@cubby/schemas/kernel/stage";
 import {
   MAIL_DISCOVERY_ADMISSION_WAIT,
   mailboxDiscoveryProgress,
@@ -29,6 +30,10 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION } from "~/server/domains/image-processing/repo/processor-policy";
 import { recordedPurchaseItemisationWait } from "~/server/domains/purchase-import/repo/work-sources";
 import { loadRunController } from "~/server/domains/run/repo/control-scope";
+import {
+  PREPARED_IMPORT_WAIT,
+  preparedImportWaitingSql,
+} from "~/server/domains/run/repo/run-execution";
 import {
   HOSTED_TURN_RETIREMENT_PASS,
   PURCHASE_AGENT_TURN_FEATURE,
@@ -292,7 +297,16 @@ export async function readBackgroundWork(
       SELECT c."scopeKind", c."scopeKey", ${"run"}::text,
         CASE WHEN pg_input_is_valid(c."scopeKey", ${"uuid"}::text) THEN c."scopeKey"::uuid END
       FROM candidate_scopes c WHERE c."scopeKind"=${"run"}::text
+    ), ready_preparations AS MATERIALIZED (
+      SELECT r.id, r."startedAt" FROM "Run" r
+      WHERE ${notDeleted("r")} AND r."retiredAt" IS NULL
+        AND ${workRunVisibleTo(sql`r`, viewer.userId)}
+        AND ${preparedImportWaitingSql({ id: sql`r.id`, purpose: sql`r.purpose`, status: sql`r.status` })}
+        AND EXISTS (SELECT FROM "ScopeState" s WHERE s."scopeKind" = 'preparedImport'
+          AND s."scopeKey" = r.id::text AND s."mergedIntoKey" IS NULL
+          AND s.gaps->0->>'workClass' = ${gapWorkClass.enum.evidence_wait})
     ), candidate_runs AS MATERIALIZED (
+      SELECT id FROM ready_preparations UNION
       SELECT p."runId" AS id FROM open_passes p WHERE p."runId" IS NOT NULL
       UNION SELECT "runId" FROM candidate_ask_links WHERE "runId" IS NOT NULL
       UNION SELECT target.id FROM candidate_records target WHERE target.entity=${"run"}::text AND target.id IS NOT NULL
@@ -398,6 +412,10 @@ export async function readBackgroundWork(
       SELECT ${"scope"}::text, 'importReview', 'purchase-itemisation', ${itemisationWaitLabel}, NULL,
         NULL,NULL,w.reason,0,1,false,NULL,NULL,NULL,w.at,false,false,false,false,false
       FROM (${recordedPurchaseItemisationWait(viewer.userId)}) w
+      UNION ALL
+      SELECT ${"run"}::text, 'preparedImport', r.id::text, 'Prepared imports', NULL,
+        NULL,NULL,${PREPARED_IMPORT_WAIT},0,1,false,r.id,NULL,NULL,r."startedAt",false,false,false,false,false
+      FROM ready_preparations r
       UNION ALL
       SELECT ${"pass"}::text::text, p.name, p.key,
         CASE WHEN p.name='fields.reconcile' AND target."scopeKey" LIKE 'run:%' THEN 'Run summary'
@@ -588,7 +606,7 @@ export async function readBackgroundWork(
         WHERE state=${"waiting"}::text AND routine AND (${recovering} OR (runnable AND ${passesAttemptGate} AND NOT uncertain))) AS "nextRoutineAt",
       coalesce((SELECT jsonb_agg(jsonb_build_object(
         ${"id"}::text, g."groupId", ${"kind"}::text, g.kind, ${"label"}::text, g.label, ${"workClass"}::text, CASE WHEN g.routine THEN ${"routine"}::text ELSE ${"immediate"}::text END,
-        ${"actor"}::text, CASE WHEN g.kind=${"run"}::text OR g.name IN (${"image.process"}, ${"image.process.lift"}) THEN ${"agent"}::text END, ${"state"}::text, g.state, ${"reason"}::text, g.reason, ${"count"}::text, g.count, ${"unknownTargetCount"}::text, g.unknown,
+        ${"actor"}::text, CASE WHEN (g.kind=${"run"}::text AND g.name <> ${"preparedImport"}) OR g.name IN (${"image.process"}, ${"image.process.lift"}) THEN ${"agent"}::text END, ${"state"}::text, g.state, ${"reason"}::text, g.reason, ${"count"}::text, g.count, ${"unknownTargetCount"}::text, g.unknown,
         ${"canRunNowCount"}::text, g.actionable, ${"nextEligibleAt"}::text, ${isoText(sql`g."nextEligibleAt"`)}, ${"samples"}::text, coalesce(s.samples, '[]'::jsonb)
       ) ORDER BY CASE g.state WHEN ${"active"}::text THEN 0 WHEN ${"eligible"}::text THEN 1 ELSE 2 END,
         g."nextEligibleAt", g.label, g.reason, g."groupId")
@@ -596,7 +614,7 @@ export async function readBackgroundWork(
       coalesce((SELECT jsonb_agg(jsonb_build_object(
         ${"id"}::text, "itemId", ${"kind"}::text, kind, ${"label"}::text, label, ${"producer"}::text, name,
         ${"workClass"}::text, CASE WHEN routine THEN ${"routine"}::text ELSE ${"immediate"}::text END,
-        ${"actor"}::text, CASE WHEN kind=${"run"}::text OR name IN (${"image.process"}, ${"image.process.lift"}) THEN ${"agent"}::text END, ${"state"}::text, state, ${"reason"}::text, "displayReason", ${"canRunNow"}::text, "canRunNow",
+        ${"actor"}::text, CASE WHEN (kind=${"run"}::text AND name <> ${"preparedImport"}) OR name IN (${"image.process"}, ${"image.process.lift"}) THEN ${"agent"}::text END, ${"state"}::text, state, ${"reason"}::text, "displayReason", ${"canRunNow"}::text, "canRunNow",
         ${"eligibleAt"}::text, CASE WHEN ${visibleEligibility} THEN ${isoText(sql`"availableAt"`)} END,
         ${"record"}::text, CASE WHEN "recordCode" IS NULL THEN NULL ELSE jsonb_build_object(${"entity"}::text, "recordKind", ${"id"}::text, "recordCode") END,
         ${"run"}::text, CASE WHEN "runCode" IS NULL THEN NULL ELSE jsonb_build_object(${"entity"}::text, ${"run"}::text, ${"id"}::text, "runCode") END

@@ -139,20 +139,9 @@ const buildQueueFilters = (
   state: TableStateReturn,
   specs: readonly FilterSpecCore[],
 ): QueueFilters => {
-  const filters = workCauseQueueInput.parse(
+  return workCauseQueueInput.parse(
     buildFiltersFromManifest(specs, state.getColumnFilterValues),
   );
-  const excluded = filters.executorExclude;
-  return {
-    ...filters,
-    view: filters.view === "agent" ? undefined : filters.view,
-    executorExclude: [
-      ...new Set([
-        ...(Array.isArray(excluded) ? excluded : excluded ? [excluded] : []),
-        "agent",
-      ]),
-    ],
-  };
 };
 const queueQueryPlan: ListQueryOptionsFn<
   QueueFilters,
@@ -267,9 +256,7 @@ const OWNER_ROSTER: readonly DeferredEntityRoster[] = [
 ];
 const multiselect = { filterType: "multiselect" as const, exclude: true };
 
-const queueViews = workQueueList.views.filter(
-  (tab) => tab.key !== "agent" && tab.key !== "human",
-);
+const queueViews = workQueueList.views.filter((tab) => tab.key !== "human");
 const FILTER_FIELDS: readonly FilterBarField[] = [
   {
     key: "view",

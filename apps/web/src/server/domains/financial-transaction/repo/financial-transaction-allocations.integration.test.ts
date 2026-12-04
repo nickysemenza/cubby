@@ -418,7 +418,7 @@ describe("settlement allocations — write path", () => {
       "financialTransactionAllocationDefects/bankEvent/decision/agent_work";
     const causeRead = {
       input: {
-        view: "agent",
+        executor: "agent",
         order: "oldest",
         reason: ["financialTransactionAllocationDefects"],
         limit: 25,

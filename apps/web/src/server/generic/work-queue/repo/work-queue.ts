@@ -564,7 +564,9 @@ function causeFilters(
   const owners = oneOrManyValues(input.owner);
   const filters = and(
     ...composition.deferrals.map((deferral) => sql`NOT (${deferral})`),
-    read.recordsOnly ? sql`entity IS NOT NULL AND id IS NOT NULL` : undefined,
+    read.recordsOnly
+      ? sql`entity IS NOT NULL AND id IS NOT NULL`
+      : sql`(executor <> ${"agent"} OR (entity IS NOT NULL AND id IS NOT NULL))`,
     read.memberOnly ? memberWorkFence(read.memberPartyId) : undefined,
     !read.memberOnly
       ? sql`(source <> ${"kernel-gap"} OR shared OR NOT (${resolvedOwners})

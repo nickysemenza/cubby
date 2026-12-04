@@ -443,34 +443,3 @@ export async function readMemberSession(
     })),
   };
 }
-
-/** Active claims owned by this member; another member's Run stays private. */
-export async function readMemberSessionAssignments(
-  db: Database,
-  actor: ActorContext,
-  records: string[],
-) {
-  if (!records.length) return { claimed: [] };
-  const rows = await getDb(db)
-    .select({ result: runOperation.result, expiresAt: assignmentEndsAt() })
-    .from(runOperation)
-    .innerJoin(run, eq(run.id, runOperation.runId))
-    .where(
-      and(
-        eq(run.purpose, "member_session"),
-        eq(run.status, "running"),
-        eq(run.actorUserId, actor.userId),
-        isNull(run.retiredAt),
-        eq(runOperation.kind, KIND),
-        eq(runOperation.state, "started"),
-        liveRecordAssignment(),
-        inArray(runOperation.operationId, records.map(operationId)),
-      ),
-    );
-  return {
-    claimed: rows.map((row) => ({
-      record: z.object({ record: z.string() }).parse(row.result).record,
-      expiresAt: row.expiresAt.toISOString(),
-    })),
-  };
-}

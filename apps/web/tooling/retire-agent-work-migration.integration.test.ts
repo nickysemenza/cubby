@@ -8,7 +8,7 @@ it("retires open cohort execution while preserving receipts and member work", as
     await client.query(`
       CREATE TABLE "Run" (
         id int PRIMARY KEY, purpose text, status text, "endedAt" timestamp,
-        "updatedAt" timestamp, "failureCode" text
+        "updatedAt" timestamp, "failureCode" text, "parentRunId" int
       );
       CREATE TABLE "Pass" (
         id int PRIMARY KEY, name text, "runId" int, "doneAt" timestamp,
@@ -20,12 +20,21 @@ it("retires open cohort execution while preserving receipts and member work", as
         (1, 'agent_work', 'running', NULL),
         (2, 'agent_work', 'needs_review', '2030-01-01'),
         (3, 'mail_discovery', 'paused', NULL),
-        (4, 'member_session', 'running', NULL);
+        (4, 'member_session', 'running', NULL),
+        (5, 'sweep', 'running', NULL);
+      UPDATE "Run" SET "parentRunId" = 1 WHERE id = 5;
       INSERT INTO "Pass" (id, name, "runId", "claimToken", "claimPartition") VALUES
         (1, 'agent-work.admission', NULL, 'claimed', 'synthetic'),
         (2, 'run.execute', 1, 'claimed', 'synthetic'),
         (3, 'run.execute', 3, NULL, NULL),
-        (4, 'purchase.recorded-order-history', NULL, NULL, NULL);
+        (4, 'purchase.recorded-order-history', NULL, NULL, NULL),
+        (5, 'run.execute', 5, 'claimed', 'synthetic');
+      CREATE TABLE "ScopeState" (
+        "scopeKind" text, rules text, "mergedIntoKey" text, "nextActor" text,
+        "firstGap" text, gaps jsonb
+      );
+      INSERT INTO "ScopeState" ("scopeKind", rules, gaps) VALUES
+        ('preparedImport', 'work-publication', '[{"kind":"decision","workClass":"agent_work","since":"synthetic"}]');
       INSERT INTO "RunOperation" VALUES
         (1, 1, '{"wait":"synthetic evidence"}'),
         (2, 2, '{"outcome":"synthetic receipt"}'),
@@ -46,6 +55,19 @@ it("retires open cohort execution while preserving receipts and member work", as
     await client.query("COMMIT");
 
     expect((await receipts()).rows).toEqual(before.rows);
+    expect(
+      (await client.query('SELECT gaps->0 AS gap FROM "ScopeState"')).rows,
+    ).toEqual([
+      {
+        gap: {
+          kind: "evidence",
+          workClass: "evidence_wait",
+          actor: "source:member approval",
+          input: "Prepared, waiting for a member to approve and import",
+          since: "synthetic",
+        },
+      },
+    ]);
     const runs = await client.query(
       'SELECT status, "failureCode" FROM "Run" ORDER BY id',
     );
@@ -54,6 +76,7 @@ it("retires open cohort execution while preserving receipts and member work", as
       { status: "needs_review", failureCode: null },
       { status: "paused", failureCode: null },
       { status: "running", failureCode: null },
+      { status: "failed", failureCode: "work_retired" },
     ]);
     const passes = await client.query(
       'SELECT "cancelledAt" IS NOT NULL AS cancelled, "claimToken" FROM "Pass" ORDER BY id',
@@ -63,6 +86,7 @@ it("retires open cohort execution while preserving receipts and member work", as
       { cancelled: true, claimToken: null },
       { cancelled: false, claimToken: null },
       { cancelled: false, claimToken: null },
+      { cancelled: true, claimToken: null },
     ]);
   });
 });
