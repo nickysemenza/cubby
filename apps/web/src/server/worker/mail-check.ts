@@ -91,6 +91,14 @@ export async function startMailCheck(db: Database, check: MailCheck) {
     },
   );
 
+  // Recover after the admission transaction and before the schedule is acknowledged.
+  // A retry can find the mail receipt already filed.
+  if (scheduled) {
+    const { resumeFundingPausedRuns } =
+      await import("~/server/ai/funding-wait");
+    await resumeFundingPausedRuns(db);
+  }
+
   const maintenance = daily
     ? scheduled
       ? await Sentry.withMonitor("daily-maintenance", () => launch(db), {
