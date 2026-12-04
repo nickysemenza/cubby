@@ -40,6 +40,15 @@ const chatGatewayProviderSchema = gatewayProviderSchema.extract([
 ]);
 export type ChatGatewayProvider = z.infer<typeof chatGatewayProviderSchema>;
 
+/** The gateway route a decision model's wire format rides. */
+const decisionGatewayProviderSchema = gatewayProviderSchema.extract([
+  "workers-ai",
+  "openai",
+]);
+export type DecisionGatewayProvider = z.infer<
+  typeof decisionGatewayProviderSchema
+>;
+
 interface ModelDeclaration {
   provider: AiProvider;
   /** The pricing snapshot's provider id this model is priced under. */
@@ -64,15 +73,19 @@ interface EmbeddingModelDeclaration extends ModelDeclaration {
 }
 
 /**
- * A closed-set decision model on the gateway's native Workers AI route
- * (`ai/jev.ts`).
+ * A closed-set decision model: Jev/Clef on the gateway's native Workers AI
+ * route, or OpenAI Decisions (Luna) on the API-key `/openai/decisions` route.
  */
 interface DecisionModelDeclaration extends ModelDeclaration {
   role: "decision";
-  provider: "typesafe" | "cloudflare";
+  provider: "typesafe" | "cloudflare" | "openai";
+  /** `workers-ai` is `/workers-ai/run/<model>`; `openai` is `/openai/decisions`. */
+  gatewayProvider: DecisionGatewayProvider;
   vision: boolean;
   /** Clef (the vision model) requires this selector in addition to its route model id. */
   selector?: string;
+  /** pi-ai classifier model id when it differs from Cubby's `AI_MODELS` key. */
+  piModelId?: string;
 }
 
 /**
@@ -141,13 +154,23 @@ export const AI_MODELS = {
     role: "decision",
     provider: "typesafe",
     catalogProvider: "cloudflare-ai-gateway",
+    gatewayProvider: "workers-ai",
     vision: false,
   },
   "@cf/cloudflare/clef": {
     role: "decision",
     provider: "cloudflare",
     catalogProvider: "cloudflare-workers-ai",
+    gatewayProvider: "workers-ai",
     selector: "clef",
+    vision: true,
+  },
+  "classifier:gpt-6-luna": {
+    role: "decision",
+    provider: "openai",
+    catalogProvider: "openai",
+    gatewayProvider: "openai",
+    piModelId: "gpt-6-luna",
     vision: true,
   },
   "claude-sonnet-5": {
@@ -213,6 +236,16 @@ export const supportedDecisionModelSchema = z.enum(
 export type SupportedDecisionModel = z.infer<
   typeof supportedDecisionModelSchema
 >;
+
+/** Decision models reached over Workers AI System One. */
+export const workersAiDecisionModelSchema = z.enum(
+  idsWhere({ role: "decision", gatewayProvider: "workers-ai" }),
+);
+
+/** Decision models reached over OpenAI's Decisions API. */
+export const openAiDecisionModelSchema = z.enum(
+  idsWhere({ role: "decision", gatewayProvider: "openai" }),
+);
 
 /** Chat models reached over OpenAI's Responses API. */
 export const openAiChatModelSchema = z.enum(
