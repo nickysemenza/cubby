@@ -273,6 +273,9 @@ describe("category-based service Products", () => {
         "product_external_id",
       );
       expect(quality.gaps.map((gap) => gap.check)).not.toContain(
+        "product_brand",
+      );
+      expect(quality.gaps.map((gap) => gap.check)).not.toContain(
         "product_orphaned",
       );
       const charges = await productPricingSummary(ctx.db, service.id);

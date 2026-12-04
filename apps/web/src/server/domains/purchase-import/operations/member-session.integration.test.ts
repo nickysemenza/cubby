@@ -29,6 +29,7 @@ describe("Member session assignments", () => {
   it("serializes competing sessions, recovers an expired assignment, and requires a matching receipt for completion", async () => {
     const vendor = await createRepoIdentity(ctx, "vendor", {
       name: "Synthetic session vendor",
+      orderEvidence: "receipt_only",
     });
     const id = vendor.output.id;
     const now = Date.now();

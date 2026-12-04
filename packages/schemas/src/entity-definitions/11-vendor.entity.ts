@@ -1799,6 +1799,11 @@ export const { definition, readSchemas } = defineEntityModel({
           match: { vendorId: "id" },
           columns: ["deletedAt"],
         },
+        {
+          table: "Product",
+          match: { brandId: "id" },
+          columns: ["brandId", "deletedAt"],
+        },
       ],
 
       checks: [

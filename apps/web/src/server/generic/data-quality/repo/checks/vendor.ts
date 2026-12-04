@@ -3,6 +3,7 @@ import {
   type EntityQualityCheckState,
 } from "@cubby/schemas/data-quality-shape";
 import { imageAssociationRole } from "@cubby/schemas/image-processing";
+import { vendorOrderEvidence } from "@cubby/schemas/vendor-import-fields";
 import { and, sql } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -12,7 +13,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { outer } from "~/server/db/helpers/related";
 import { vendor } from "~/server/db/retained-tables";
-import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { sqlEnumConstant, sqlEnumList } from "~/server/db/sql-enum";
 import { displayableImageSql } from "~/server/domains/image/repo/image-displayability";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
@@ -22,6 +23,10 @@ const logoRole = sqlEnumConstant(
   imageAssociationRole,
   imageAssociationRole.enum.logo,
 );
+const availableOrderEvidence = sqlEnumList(vendorOrderEvidence, [
+  vendorOrderEvidence.enum.online_account,
+  vendorOrderEvidence.enum.receipt_only,
+]);
 
 const VENDOR_QUALITY_RULES_VERSION = 2;
 
@@ -30,8 +35,24 @@ type VendorQualityRecord = Awaited<
 >[number];
 const observed = qualityCheck.observed<VendorQualityRecord>;
 const when = qualityCheck.when<VendorQualityRecord>;
-const vendorColumn = (column: string) =>
-  sql`"Vendor".${sql.identifier(column)}`;
+
+const livePurchases = (t: typeof vendor) => sql`
+  SELECT 1 FROM "Purchase" dq_vendor_purchase
+  WHERE dq_vendor_purchase."vendorId" = ${outer(t.id)}
+    AND ${notDeleted("dq_vendor_purchase")}
+`;
+
+const catalogResearchApplies = (t: typeof vendor) => sql`
+  ${t.systemKey} IS NULL AND (
+    ${t.orderEvidence} IN (${availableOrderEvidence})
+    OR EXISTS (
+      SELECT 1 FROM "Product" dq_brand_product
+      WHERE dq_brand_product."brandId" = ${outer(t.id)}
+        AND ${notDeleted("dq_brand_product")}
+    )
+    OR EXISTS (${livePurchases(t)} OFFSET 2)
+  )
+`;
 
 const hasDisplayableLogo = (t: typeof vendor) => sql`EXISTS (
         SELECT 1 FROM "EntityAttachment" dq_vendor_attachment
@@ -47,11 +68,11 @@ const hasDisplayableLogo = (t: typeof vendor) => sql`EXISTS (
 const liveChecks = (t: typeof vendor) => ({
   vendor_logo: sql<
     Exclude<EntityQualityCheckState, "waived">
-  >`CASE WHEN ${t.systemKey} IS NOT NULL THEN ${entityQualityCheckState.enum.not_applicable}::text
+  >`CASE WHEN (${catalogResearchApplies(t)}) IS NOT TRUE THEN ${entityQualityCheckState.enum.not_applicable}::text
     WHEN ${hasDisplayableLogo(t)} THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
   vendor_website: sql<
     Exclude<EntityQualityCheckState, "waived">
-  >`CASE WHEN ${t.systemKey} IS NOT NULL THEN ${entityQualityCheckState.enum.not_applicable}::text
+  >`CASE WHEN (${catalogResearchApplies(t)}) IS NOT TRUE THEN ${entityQualityCheckState.enum.not_applicable}::text
     WHEN ${hasTextSql(sql`${t.website}`)} THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
 });
 
@@ -90,15 +111,11 @@ async function loadVendorQualityRecords(
       shortcode: vendor.shortcode,
       orderEvidence: vendor.orderEvidence,
       itemizationExpectation: vendor.itemizationExpectation,
-      hasLivePurchase: sql<boolean>`EXISTS (
-        SELECT 1 FROM "Purchase" dq_vendor_purchase
-        WHERE dq_vendor_purchase."vendorId" = ${vendorColumn("id")}
-          AND ${notDeleted("dq_vendor_purchase")}
-      )`,
+      hasLivePurchase: sql<boolean>`EXISTS (${livePurchases(vendor)})`,
       ...liveChecks(vendor),
       hasDisplayImage: sql<boolean>`${entityDisplayImagePresenceSql(
         "vendor",
-        vendorColumn("id"),
+        outer(vendor.id),
       )}`,
     })
     .from(vendor)
