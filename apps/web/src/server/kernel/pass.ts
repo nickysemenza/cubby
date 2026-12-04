@@ -34,7 +34,12 @@ import {
   type ClaimedPass,
   type ClaimTarget,
 } from "./claim";
-import { touchDrainWork, withPassPage, type PassSizing } from "./context";
+import {
+  kernelSliceExpired,
+  touchDrainWork,
+  withPassPage,
+  type PassSizing,
+} from "./context";
 import type { Claim, Json, Pass, PassResult } from "./define";
 import { enterHouseholdGate, type WriteMode, type WriteBudget } from "./gate";
 import type { KernelRegistry } from "./registry";
@@ -345,7 +350,8 @@ export async function runClaimedPages(
     !result.waitForDaylight &&
     result.availableAt === undefined &&
     !result.itemError &&
-    passPageHasTime(claim)
+    passPageHasTime(claim) &&
+    !kernelSliceExpired()
   ) {
     const settled = result;
     await publishPassPage(settled, () =>
@@ -354,7 +360,8 @@ export async function runClaimedPages(
         await claim.checkpoint!(tx, settled.cursor);
       }),
     );
-    if (!passPageHasTime(claim)) return { cursor: settled.cursor, done: false };
+    if (!passPageHasTime(claim) || kernelSliceExpired())
+      return { cursor: settled.cursor, done: false };
     result = await page(settled.cursor);
   }
   return result;

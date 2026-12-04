@@ -208,6 +208,50 @@ type Tracked = {
   references: Map<string, string[]>;
 };
 
+type DemandState = {
+  readonly loadedReferences: ReadonlySet<string>;
+  readonly answers: ReadonlyMap<string, AnswerRead>;
+  readonly loadedSubjects: ReadonlySet<string>;
+  readonly wantedReferences: Set<string>;
+  readonly wantedAnswers: Map<
+    string,
+    { kind: AskKind; envelope: AskEnvelope; scopes: Set<string> }
+  >;
+  readonly wantedSubjects: Map<string, Set<string>>;
+};
+
+/** Record a scope's unloaded demands and report whether any require another round. */
+function collectScopeDemands(
+  scopeKey: string,
+  tracked: Tracked,
+  demand: DemandState,
+): boolean {
+  let needsLoad = false;
+  for (const ref of tracked.references.keys())
+    if (!demand.loadedReferences.has(ref)) {
+      demand.wantedReferences.add(ref);
+      needsLoad = true;
+    }
+  for (const [text, request] of tracked.answers)
+    if (!demand.answers.has(text)) {
+      const wanted = demand.wantedAnswers.get(text) ?? {
+        ...request,
+        scopes: new Set<string>(),
+      };
+      wanted.scopes.add(scopeKey);
+      demand.wantedAnswers.set(text, wanted);
+      needsLoad = true;
+    }
+  for (const subject of tracked.subjects)
+    if (!demand.loadedSubjects.has(subject)) {
+      const wanted = demand.wantedSubjects.get(subject) ?? new Set<string>();
+      wanted.add(scopeKey);
+      demand.wantedSubjects.set(subject, wanted);
+      needsLoad = true;
+    }
+  return needsLoad;
+}
+
 async function computeBatchInPhase(
   q: Q,
   registry: KernelRegistry,
@@ -400,6 +444,7 @@ async function computeBatchInPhase(
   }
 
   const decisions = new Map<string, DecisionRow[]>();
+  const decisionsBySlot = new Map<string, Map<string, DecisionRow>>();
   const loadedSubjects = new Set<string>();
   const usedBy = new Map<string, Tracked>(
     scopes.map((scope) => [
@@ -420,10 +465,23 @@ async function computeBatchInPhase(
   const shortcodeOwners = new Map<string, string>();
   const entityReferences = new Map<string, EntityReference>();
   const loadedReferences = new Set<string>();
+  const sortedScopes = [...scopes].sort((a, b) =>
+    a.key < b.key ? -1 : a.key > b.key ? 1 : 0,
+  );
+  const hasCoalesceCreation = reconciler.writes.some(
+    (target) =>
+      !isBindingWrite(target) && target.coalesceCreation !== undefined,
+  );
+  // Scopes that need no additional inputs and share no coalesced creation or
+  // newly minted shortcode are invariant across subsequent demand-loading rounds.
+  const settledScopes = new Set<string>();
 
-  let results = new Map<string, { desired: Desired | null; error: unknown }>();
+  const results = new Map<
+    string,
+    { desired: Desired | null; error: unknown }
+  >();
   for (let round = 0; ; round++) {
-    results = new Map();
+    if (hasCoalesceCreation) results.clear();
     const wantedAnswers = new Map<
       string,
       { kind: AskKind; envelope: AskEnvelope; scopes: Set<string> }
@@ -438,11 +496,11 @@ async function computeBatchInPhase(
       string,
       { inputs: ColumnValues[]; value: ColumnValues }
     >();
-    for (const scope of [...scopes].sort((a, b) =>
-      a.key < b.key ? -1 : a.key > b.key ? 1 : 0,
-    )) {
+    for (const scope of sortedScopes) {
+      if (settledScopes.has(scope.key)) continue;
       if (skipped.has(scope.key)) {
         results.set(scope.key, { desired: null, error: null });
+        if (!hasCoalesceCreation) settledScopes.add(scope.key);
         continue;
       }
       const tracked = usedBy.get(scope.key)!;
@@ -459,6 +517,7 @@ async function computeBatchInPhase(
         continue;
       }
       const prior = history.get(scope.key);
+      const shortcodeCountBefore = shortcodeOwners.size;
       const pure = createPure(registry, reconciler, {
         scope,
         shortcodeOwners,
@@ -482,36 +541,38 @@ async function computeBatchInPhase(
         answerText: (envelope) =>
           answerText(envelope, retainedFor(envelope, scope.key)?.inputHash),
         decisions,
+        decisionsBySlot,
         tracked,
         released,
         creations,
         creationValues,
       });
+      let failedReconcile = false;
       try {
         results.set(scope.key, {
           desired: reconciler.reconcile(inputs.get(scope.key), pure),
           error: null,
         });
       } catch (error) {
+        failedReconcile = true;
         results.set(scope.key, { desired: null, error });
       }
-      for (const ref of tracked.references.keys())
-        if (!loadedReferences.has(ref)) wantedReferences.add(ref);
-      for (const [text, request] of tracked.answers)
-        if (!answers.has(text)) {
-          const wanted = wantedAnswers.get(text) ?? {
-            ...request,
-            scopes: new Set<string>(),
-          };
-          wanted.scopes.add(scope.key);
-          wantedAnswers.set(text, wanted);
-        }
-      for (const subject of tracked.subjects)
-        if (!loadedSubjects.has(subject)) {
-          const wanted = wantedSubjects.get(subject) ?? new Set<string>();
-          wanted.add(scope.key);
-          wantedSubjects.set(subject, wanted);
-        }
+      const scopeNeedsLoad = collectScopeDemands(scope.key, tracked, {
+        loadedReferences,
+        answers,
+        loadedSubjects,
+        wantedReferences,
+        wantedAnswers,
+        wantedSubjects,
+      });
+      if (
+        !hasCoalesceCreation &&
+        !failedReconcile &&
+        !scopeNeedsLoad &&
+        shortcodeOwners.size === shortcodeCountBefore
+      ) {
+        settledScopes.add(scope.key);
+      }
     }
     for (const code of shortcodeOwners.keys())
       if (!loadedReferences.has(code)) wantedReferences.add(code);
@@ -575,6 +636,7 @@ async function computeBatchInPhase(
         q,
         wantedSubjects,
         decisions,
+        decisionsBySlot,
         loadedSubjects,
         ledger,
         revisions,
@@ -823,6 +885,7 @@ async function loadDecisions(
   q: Q,
   wanted: ReadonlyMap<string, Set<string>>,
   decisions: Map<string, DecisionRow[]>,
+  decisionsBySlot: Map<string, Map<string, DecisionRow>>,
   loaded: Set<string>,
   ledger: KeyLedger,
   revisions: Revisions,
@@ -859,15 +922,25 @@ async function loadDecisions(
   for (const subject of subjects) {
     loaded.add(subject);
     decisions.set(subject, []);
+    decisionsBySlot.set(subject, new Map());
   }
+  const indexDecision = (subject: string, row: DecisionRow) => {
+    decisions.get(subject)!.push(row);
+    if (row.channel === "veto") return;
+    const bySlot = decisionsBySlot.get(subject)!;
+    const key = `${row.channel}\u0000${row.slot}`;
+    if (!bySlot.has(key)) bySlot.set(key, row);
+  };
   for (const { atText, revs: _revs, ...rest } of result.rows) {
     if (rest.id === null) continue;
     const row = { ...rest, at: atText };
-    if (decisions.has(row.subject)) decisions.get(row.subject)!.push(row);
+    if (decisions.has(row.subject)) indexDecision(row.subject, row);
     if (row.other && decisions.has(row.other))
-      decisions
-        .get(row.other)!
-        .push({ ...row, subject: row.other, slot: row.subject });
+      indexDecision(row.other, {
+        ...row,
+        subject: row.other,
+        slot: row.subject,
+      });
   }
   for (const [subject, scopes] of wanted)
     for (const scope of scopes)
@@ -956,6 +1029,7 @@ function createPure(
     answerText(envelope: AskEnvelope): string;
     answers: ReadonlyMap<string, AnswerRead>;
     decisions: ReadonlyMap<string, readonly DecisionRow[]>;
+    decisionsBySlot: ReadonlyMap<string, ReadonlyMap<string, DecisionRow>>;
     tracked: Tracked;
     released: ReadonlySet<string>;
   },
@@ -1127,11 +1201,12 @@ function createPure(
   };
 
   const inForce = (
-    rows: readonly DecisionRow[],
+    subject: string,
     channel: string,
     slot: string | null,
   ): DecisionInForce | null => {
     if (channel === "veto") {
+      const rows = state.decisions.get(subject) ?? [];
       const prefix = `${slot ?? ""}${VETO_SEPARATOR}`;
       const vetoes = rows.filter(
         (row) =>
@@ -1149,10 +1224,9 @@ function createPure(
         at: new Date(newest.at),
       };
     }
-    const row = rows.find(
-      (candidate) =>
-        candidate.channel === channel && candidate.slot === (slot ?? ""),
-    );
+    const row = state.decisionsBySlot
+      .get(subject)
+      ?.get(`${channel}\u0000${slot ?? ""}`);
     if (!row || row.kind === "release") return null;
     return {
       id: row.id,
@@ -1170,14 +1244,13 @@ function createPure(
     classifier,
   ) => {
     state.tracked.subjects.add(subject);
-    const decided = state.decisions.get(subject) ?? [];
     const same: {
       row: (typeof candidates)[number];
       decision: DecisionInForce;
     }[] = [];
     const open: (typeof candidates)[number][] = [];
     for (const row of candidates) {
-      const decision = inForce(decided, "identity", classifier.other(row));
+      const decision = inForce(subject, "identity", classifier.other(row));
       if (decision?.kind === "same") same.push({ row, decision });
       else if (decision?.kind === "distinct") continue;
       else if (classifier.classify(row).state === "open") open.push(row);
@@ -1280,7 +1353,7 @@ function createPure(
         state.released.has(`${subject}\u0000${slot ?? ""}`)
       )
         return null;
-      return inForce(state.decisions.get(subject) ?? [], channel, slot ?? null);
+      return inForce(subject, channel, slot ?? null);
     },
     identityDecisions(subject) {
       state.tracked.subjects.add(subject);

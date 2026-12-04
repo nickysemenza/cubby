@@ -1304,6 +1304,19 @@ export const { definition, readSchemas } = defineEntityModel(
             },
           ],
         },
+        // Matches `merchantVendorCandidatesSql` (`merchant-vendor-inference.ts`) so
+        // unmatched SourceTransactionRecord and FinancialTransaction list pages
+        // probe normalized merchant history by index instead of scanning transactions.
+        {
+          name: "FinancialTransaction_merchant_key_idx",
+          on: [
+            {
+              sql: "(btrim(regexp_replace(lower({merchant}), '\\s+', ' ', 'g')))",
+            },
+          ],
+          where:
+            "{deletedAt} IS NULL AND {merchant} IS NOT NULL AND {ledgerTransferId} IS NULL AND {status} <> 'void'",
+        },
       ],
       checks: [
         {

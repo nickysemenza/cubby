@@ -49,7 +49,7 @@ import type { KernelRegistry } from "./registry";
 import { wakeAfterCommit, wakeAtDeadline, wakeClaimRecovery } from "./wake";
 
 export const KERNEL_SLICE_MS = 20_000;
-const SCOPE_BATCH = 64;
+const SCOPE_BATCH = 32;
 const ASK_BATCH = 4;
 const RETRY_READ_STATEMENT_MS = 1_500;
 const RETRY_READ_TRANSACTION_MS = 2_000;
@@ -191,9 +191,16 @@ export async function runKernel(
         }
         while (Date.now() < deadline) {
           const scopes = await runScopeBatch(db, registry);
+          ran += scopes.ran;
+          if (Date.now() >= deadline) break;
           const asks = await runQueuedAsks(db, registry, ASK_BATCH);
+          ran += asks;
+          if (Date.now() >= deadline) break;
           ranDrain = false;
           const passes = (await runOnePass(db, registry, onPage)) ? 1 : 0;
+          ran += passes;
+          if (ranDrain && !inExplicitDrain()) break;
+          if (Date.now() >= deadline) break;
           let retries = 0;
           if (
             outer &&
@@ -204,14 +211,13 @@ export async function runKernel(
               admitAutomaticRetries(db, registry),
             );
             retries = admitted ?? 0;
+            ran += retries;
           }
           const round = scopes.ran + asks + passes + retries;
           if (!round && !scopes.charged) {
             exhausted = false;
             break;
           }
-          ran += round;
-          if (ranDrain && !inExplicitDrain()) break;
         }
         if (outer && admitted !== null && (retryCandidates || pending.owed)) {
           await attemptAskRetries(db, () =>

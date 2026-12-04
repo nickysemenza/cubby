@@ -1,0 +1,160 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "233968e0-5a5f-4b21-82ad-20d86e978f6a",
+  "prevIds": [
+    "d460c849-12b6-48cb-b00c-7d3a07186af4"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "FinancialTransaction",
+        "FinancialTransaction_merchant_key_idx"
+      ],
+      "writes": [
+        "s|idx|public.FinancialTransaction_merchant_key_idx",
+        "n|idx|public.FinancialTransaction_merchant_key_idx",
+        "e|idx|public.FinancialTransaction_merchant_key_idx",
+        "n|rel|public.FinancialTransaction_merchant_key_idx"
+      ],
+      "reads": [
+        "n|tbl|public.FinancialTransaction",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ImageProcessingJob",
+        "ImageProcessingJob_askId_idx"
+      ],
+      "writes": [
+        "s|idx|public.ImageProcessingJob_askId_idx",
+        "n|idx|public.ImageProcessingJob_askId_idx",
+        "e|idx|public.ImageProcessingJob_askId_idx",
+        "n|rel|public.ImageProcessingJob_askId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ImageProcessingJob",
+        "n|sch|public",
+        "n|col|public.ImageProcessingJob.askId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "SourceTransactionRecord",
+        "SourceTransactionRecord_live_statementDate_idx"
+      ],
+      "writes": [
+        "s|idx|public.SourceTransactionRecord_live_statementDate_idx",
+        "n|idx|public.SourceTransactionRecord_live_statementDate_idx",
+        "e|idx|public.SourceTransactionRecord_live_statementDate_idx",
+        "n|rel|public.SourceTransactionRecord_live_statementDate_idx"
+      ],
+      "reads": [
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|col|public.SourceTransactionRecord.statementDate",
+        "n|col|public.SourceTransactionRecord.shortcode",
+        "n|col|public.SourceTransactionRecord.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "FinancialTransaction",
+        "name": "FinancialTransaction_merchant_key_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "(btrim(regexp_replace(lower(\"merchant\"), '\\s+', ' ', 'g')))",
+            "isExpression": true,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"deletedAt\" IS NULL AND \"merchant\" IS NOT NULL AND \"ledgerTransferId\" IS NULL AND \"status\" <> 'void'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ImageProcessingJob",
+        "name": "ImageProcessingJob_askId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "askId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"askId\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceTransactionRecord",
+        "name": "SourceTransactionRecord_live_statementDate_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "statementDate",
+            "isExpression": false,
+            "asc": false,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "shortcode",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"deletedAt\" IS NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

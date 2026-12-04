@@ -181,6 +181,7 @@ describe("Worker event composition", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]?.contexts?.background_execution).toEqual({
       event: "queue",
+      forward_id: expect.any(String),
       duration_ms: expect.any(Number),
       execution_outcome: "unknown",
     });
@@ -240,6 +241,7 @@ describe("Worker event composition", () => {
     await sentryClient?.flush(1000);
     expect(sent[0]?.contexts?.background_forward).toEqual({
       event: "queue",
+      forward_id: expect.any(String),
       phase: "response",
       status: 503,
       duration_ms: expect.any(Number),
@@ -261,6 +263,7 @@ describe("Worker event composition", () => {
     expect(sent).toHaveLength(2);
     expect(sent[1]?.contexts?.background_forward).toEqual({
       event: "queue",
+      forward_id: expect.any(String),
       phase: "fetch",
       duration_ms: expect.any(Number),
       execution_outcome: "unknown",

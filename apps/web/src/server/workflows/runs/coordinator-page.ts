@@ -15,8 +15,10 @@ import type { Claim, PassResult } from "~/server/kernel/api";
 import { ClaimLapsedError } from "~/server/kernel/claim";
 import { call, leased, runEffect } from "~/server/lib/effect-runtime";
 
-// Leave the full ten-minute gateway deadline and room for settlement.
-const SEND_WINDOW_MS = 2 * 60_000;
+// Bound one coordinator RPC's send window so fast turns checkpoint cleanly and
+// reset Durable Object CPU/memory budgets; an in-flight turn still finishes
+// under the full gateway deadline before parking at the next boundary.
+const SEND_WINDOW_MS = 45_000;
 
 /** Advance one coordinator slice under the same Run Pass as other execution. */
 export async function runCoordinatorPage(
