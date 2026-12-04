@@ -149,13 +149,7 @@ export function EmailReview({ record }: { record: DetailRecordOf<"email"> }) {
                       },
                       {
                         label: "Diagnostic Run",
-                        value: (
-                          <EntityRefLink
-                            entity="run"
-                            id={result.runId}
-                            name={result.runId}
-                          />
-                        ),
+                        value: <EntityRefLink entity="run" id={result.runId} />,
                       },
                     ]}
                   />

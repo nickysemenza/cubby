@@ -556,6 +556,7 @@
         "cubby/no-native-select": "error",
         "cubby/no-raw-value-control": "error",
         "cubby/no-native-number-date-input": "error",
+        "cubby/no-placeholder-entity-ref-name": "error",
         "cubby/no-raw-details": "error"
       }
     },

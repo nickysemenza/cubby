@@ -89,7 +89,7 @@ function RelatedRecords({
                     <EntityRefLink
                       entity={item.entityKind}
                       id={item.entityId}
-                      name={label}
+                      name={node?.label}
                       displayImage={node?.image ?? null}
                     />
                   ) : (

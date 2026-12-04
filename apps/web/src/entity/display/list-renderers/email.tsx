@@ -54,7 +54,6 @@ const purchaseLinks: ListRenderer<"email"> = (helper) =>
                           <EntityRefLink
                             entity="purchase"
                             id={link.purchaseId}
-                            name={link.purchaseId}
                           />
                           <span
                             className={cn("text-2xs", STATE_CLASS[link.state])}

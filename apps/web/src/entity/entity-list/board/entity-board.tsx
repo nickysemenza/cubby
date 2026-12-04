@@ -632,6 +632,8 @@ function BoardCard({
 }) {
   const queryClient = useQueryClient();
   const metadata = useEntityMetadata(entity);
+  const rawTitle = row[metadata.summary.titleField];
+  const cardTitle = typeof rawTitle === "string" ? rawTitle : undefined;
   const drag = useDraggable({
     id: row.id,
     data: { groupKey },
@@ -684,11 +686,7 @@ function BoardCard({
         <span className="min-w-0 flex-1 truncate">
           {/* The dense form holds a long name to the card's one line. */}
           <DenseCellContext value={{ linksTo: null }}>
-            <EntityRefLink
-              entity={entity}
-              id={row.id}
-              name={String(row[metadata.summary.titleField] ?? row.id)}
-            />
+            <EntityRefLink entity={entity} id={row.id} name={cardTitle} />
           </DenseCellContext>
         </span>
         {menu}

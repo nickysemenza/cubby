@@ -252,13 +252,7 @@ export function CommandButton({
       {commands
         .runsFor(request.success ? request.data : command.request)
         .map((id) => (
-          <EntityRefLink
-            key={id}
-
-            entity="run"
-            id={id}
-            name={id}
-          />
+          <EntityRefLink key={id} entity="run" id={id} />
         ))}
     </Row>
   );

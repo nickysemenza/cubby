@@ -4,6 +4,7 @@ import { entityRoster } from "@cubby/schemas/entity-roster";
 import { shortcodeSchema } from "@cubby/schemas/identifiers";
 import { imageUrlSummary } from "@cubby/schemas/image-summary";
 import { skipToken, useQuery } from "@tanstack/react-query";
+import { cn } from "cn";
 import { useMemo } from "react";
 import { z } from "zod";
 
@@ -61,6 +62,7 @@ type ByIdRefLinkProps = {
   entityId: string;
   name?: string | null;
   bare?: boolean;
+  className?: string;
 };
 
 /**
@@ -73,6 +75,7 @@ export function ByIdRefLink({
   entityId,
   name,
   bare,
+  className,
 }: ByIdRefLinkProps) {
   const hydrated = useHydrated();
   // Legacy audit references carried UUIDs for these kinds; only public record
@@ -133,7 +136,13 @@ export function ByIdRefLink({
 
   if (name && isNamedEntity(entityKind)) {
     return (
-      <ChipRefLink entity={entityKind} id={entityId} name={name} bare={bare} />
+      <ChipRefLink
+        entity={entityKind}
+        id={entityId}
+        name={name}
+        bare={bare}
+        className={className}
+      />
     );
   }
 
@@ -142,7 +151,10 @@ export function ByIdRefLink({
   const active = titled && !untitled ? titleQuery : query;
   if (isNamedEntity(entityKind) && (!hydrated || active.isPending)) {
     return (
-      <output aria-busy="true" className="inline-flex items-center">
+      <output
+        aria-busy="true"
+        className={cn("inline-flex items-center", className)}
+      >
         <span
           aria-hidden="true"
           className="h-3.5 w-24 rounded-md bg-muted motion-safe:animate-pulse"
@@ -162,6 +174,7 @@ export function ByIdRefLink({
         entity={titled}
         id={entityId}
         bare={bare}
+        className={className}
         emoji={label?.emoji ?? undefined}
         qualifier={label?.qualifier}
         fact={label?.fact}
@@ -187,6 +200,7 @@ export function ByIdRefLink({
         id={survivor ?? entityId}
         replaced={survivor ? entityId : null}
         bare={bare}
+        className={className}
         emoji={record.success ? record.data.emoji : undefined}
         qualifier={
           record.success ? recordQualifier(entityKind, record.data) : null
@@ -232,6 +246,7 @@ export function ByIdRefLink({
         data={query.data as never}
         replaced={survivorOf(entityId, query.data) ? entityId : null}
         bare={bare}
+        className={className}
       />
     );
   }
@@ -239,7 +254,13 @@ export function ByIdRefLink({
   // A fetchable type with no data → the entity was deleted.
   if (isFetchableEntity(entityKind))
     return (
-      <ChipRefLink entity={entityKind} id={entityId} name={entityId} deleted />
+      <ChipRefLink
+        entity={entityKind}
+        id={entityId}
+        name={entityId}
+        className={className}
+        deleted
+      />
     );
   // An audit row carrying an entityKind outside our union → just label it.
   return <span className="text-sm text-muted-foreground">{entityKind}</span>;

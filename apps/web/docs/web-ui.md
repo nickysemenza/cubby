@@ -247,9 +247,12 @@ and cookbook shortcodes keep their own detail destinations.
 
 `EntityRefLink` renders a record pill by default; table name columns use `bare`.
 Resolve shortcode-only record references through the pill, including references
-embedded in prose and report cells. The pill owns image size, text, fallback
-marks, wrapping and slot order. Declarations own labels, identity data, the
-qualifier and the fact
+embedded in prose and report cells. Callers without a real title omit `name`
+rather than passing an id fallback or a synthesized type-and-code label
+(`cubby/no-placeholder-entity-ref-name`); `EntityRefLink` also treats blank,
+code, and type-plus-code placeholder names as absent. The pill owns image size,
+text, fallback marks, wrapping and slot order. Declarations own labels, identity
+data, the qualifier and the fact
 ([record pill slots](../../../docs/entities.md#record-pill-slots)). A surface
 declares which slots its pills draw by wrapping them in `RecordPillHost`
 (`prose`, `mixed`, `feed` or `columns`); with no host a pill shows the qualifier and
