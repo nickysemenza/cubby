@@ -13,14 +13,14 @@ and [session authority](../../../docs/guide/work-queue.md#session-authority).
 
 ## Choose the original
 
-| Source                                   | Procedure                                                                                                                                               |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Admitted Email                           | Follow the [Mail Run instructions](references/mail-import.md). Read its retained bytes and checksum.                                                    |
-| Missing order original or package notice | Follow [order mail](references/order-mail.md). Search the exact order in authorized sources; a package can corroborate identity without proving money.  |
-| Receipt photo                            | Use [receipt extraction](references/receipt-extraction.md) and the [extraction contract](references/extraction.md).                                     |
-| Signed-in retailer history or export     | Enumerate every requested page. Keep each order's stable external key, original and checksum through read-back.                                         |
-| Possible duplicate order or Expense      | Use the [duplicate review](references/duplicates.md) before proposing a merge.                                                                          |
-| Ownership or payment conflict            | Read the [settlement proof](references/financial-settlement.md). The mailbox, device, Run owner and search rank cannot establish who purchased or paid. |
+| Source                                   | Procedure                                                                                                                                                                                                                                                                                                      |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Admitted Email                           | Follow the [Mail Run instructions](references/mail-import.md). Read its retained bytes and checksum.                                                                                                                                                                                                           |
+| Missing order original or package notice | Follow [order mail](references/order-mail.md). Search the exact order in authorized sources; a package can corroborate identity without proving money.                                                                                                                                                         |
+| Receipt photo                            | Use [receipt extraction](references/receipt-extraction.md) and the [extraction contract](references/extraction.md).                                                                                                                                                                                            |
+| Signed-in retailer history or export     | Follow [retailer browser evidence](../record-work/references/retailer-browser-evidence.md) in Google Chrome via computer use (verify signed-in order history or ask the member to sign in). Enumerate every requested page and keep each order's stable external key, original and checksum through read-back. |
+| Possible duplicate order or Expense      | Use the [duplicate review](references/duplicates.md) before proposing a merge.                                                                                                                                                                                                                                 |
+| Ownership or payment conflict            | Read the [settlement proof](references/financial-settlement.md). The mailbox, device, Run owner and search rank cannot establish who purchased or paid.                                                                                                                                                        |
 
 Read the Run with `run_read.work_snapshot`. For a targeted mailbox import,
 use `purchase_import_read.mail_coverage` and `purchase_import_read.mail_match_preview`. Use
@@ -28,8 +28,11 @@ use `purchase_import_read.mail_coverage` and `purchase_import_read.mail_match_pr
 A whole-mailbox `purchase_import.crawl_mail_history` requires Historical mailbox import on.
 Only the member controls the household setting with
 `purchase_import.set_mail_history`. Use the retained
-original for purchase facts and public sources for catalog identity. Name
-inaccessible originals in the [Evidence wait](../../../docs/guide/work-queue.md#open-work).
+original or signed-in retailer order detail for purchase facts, and first-party
+retailer or manufacturer listings before general public search for catalog
+identity. Name inaccessible originals in the
+[Evidence wait](../../../docs/guide/work-queue.md#open-work); keep a signed-out
+retailer or unavailable browser host distinct from a missing original.
 
 ## Prepare and commit an order
 
