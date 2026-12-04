@@ -1,0 +1,3 @@
+CREATE INDEX "Run_live_routine_startedAt_idx" ON "Run" ("routine","startedAt" DESC NULLS LAST,"shortcode","id") WHERE "deletedAt" IS NULL;--> statement-breakpoint
+CREATE INDEX "Run_mail_discovery_completed_endedAt_idx" ON "Run" ("ledgerPartyId","endedAt" DESC NULLS LAST) WHERE "deletedAt" IS NULL AND "purpose" = 'mail_discovery' AND "status" = 'completed' AND "endedAt" IS NOT NULL;--> statement-breakpoint
+CREATE INDEX "Ask_stuck_id_idx" ON "Ask" ("id") WHERE "cancelledAt" IS NULL AND ("state" = 'unknown' OR ("state" = 'queued' AND "attempts" >= "maxAttempts"));

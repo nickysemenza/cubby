@@ -34,6 +34,7 @@ import {
   repositoryQueries,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   memberRunForPassSql,
   PASS_DEPLOY_FENCE,
@@ -165,7 +166,8 @@ export async function readRunPasses(
     ), requested_searches AS MATERIALIZED (
       SELECT selected.key AS "runKey", owner."ledgerPartyId", owner.input->>'mailboxId' AS mailbox
       FROM selected JOIN "Run" owner ON owner.id=selected.key::uuid AND ${notDeleted("owner")}
-      WHERE owner.purpose=${"mail_discovery"}
+      WHERE selected."doneAt" IS NULL AND selected."cancelledAt" IS NULL
+        AND owner.purpose=${"mail_discovery"}
         AND (owner.progress->'discoveryScope'->>'kind'=${"query"}
           OR owner.progress->'discoveryScope'->>'mode'=${"broad"})
     ), medians AS MATERIALIZED (
@@ -189,8 +191,9 @@ export async function readRunPasses(
       CROSS JOIN LATERAL (
         SELECT count(*)::int AS completed FROM "Run" history
         WHERE history."ledgerPartyId"=requested."ledgerPartyId" AND history.input->>'mailboxId'=requested.mailbox
-          AND ${notDeleted("history")} AND history.purpose=${"mail_discovery"} AND history.status=${"completed"}
+          AND ${notDeleted("history")} AND history.purpose=${sqlEnumConstant(runPurpose, "mail_discovery")} AND history.status=${sqlEnumConstant(runStatus, "completed")}
           AND history.progress->'discoveryScope'->>'kind'=${"query"}
+          AND history."endedAt" IS NOT NULL
           AND history."endedAt">=now()-make_interval(mins=>${MAIL_SEARCH_PACE_MINUTES})
       ) totals
     )

@@ -14,6 +14,7 @@ import { z } from "zod";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { openAskWorkWhere } from "~/server/db/kernel-schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 
 /**
  * Rejections of the request's own content (malformed, too large, an
@@ -68,8 +69,8 @@ export const askRejectedSql = (a: SQL): SQL => sql`(NOT ${a}.hosted
 /** SQL true when an `"Ask"` row counts toward Stuck: unknown, or out of attempts and not settled. */
 export const askStuckSql = (a: SQL): SQL => sql`(${a}."cancelledAt" IS NULL
   AND NOT ${settledWithoutAnswerSql(a)}
-  AND (${a}.state = ${askState.enum.unknown}
-    OR (${a}.state = ${askState.enum.queued} AND ${a}.attempts >= ${a}."maxAttempts"
+  AND (${a}.state = ${sqlEnumConstant(askState, "unknown")}
+    OR (${a}.state = ${sqlEnumConstant(askState, "queued")} AND ${a}.attempts >= ${a}."maxAttempts"
       AND NOT ${askRejectedSql(a)})))`;
 
 const terminalMarker = "AskProducerSettled";

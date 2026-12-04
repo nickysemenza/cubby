@@ -246,6 +246,12 @@ export const ask = pgTable(
     index("Ask_work_open_idx")
       .on(table.state, table.availableAt, table.id)
       .where(openAskWorkWhere(sql`${table.state}`, sql`${table.cancelledAt}`)),
+    // Tiny partial index so Run stalled checks probe AskScope by stuck Ask ids instead of hashing all AskScope rows.
+    index("Ask_stuck_id_idx")
+      .on(table.id)
+      .where(
+        sql`${table.cancelledAt} IS NULL AND (${table.state} = ${sqlEnumConstant(askState, "unknown")} OR (${table.state} = ${sqlEnumConstant(askState, "queued")} AND ${table.attempts} >= ${table.maxAttempts}))`,
+      ),
     index("Ask_answeredAt_idx")
       .on(table.answeredAt.desc())
       .where(sql`${table.answeredAt} IS NOT NULL`),
