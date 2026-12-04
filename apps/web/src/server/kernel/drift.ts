@@ -1037,7 +1037,7 @@ export async function previewDrift(
     record: string | null;
     difference: Json;
     askCount: number;
-    estimatedCostMicros: number | null;
+    estimatedCostMicros: string | number | null;
   }>(sql`
     WITH visible AS (
       ${
@@ -1068,15 +1068,26 @@ export async function previewDrift(
     .filter(
       (row) => !changeClass || changeClassOf(row.difference) === changeClass,
     )
-    .map(({ scopeKey, proposalHash, inputsHash, rules, ...row }) => ({
-      ...row,
-      review: {
-        scope: { kind: scope.kind, key: scopeKey },
+    .map(
+      ({
+        scopeKey,
         proposalHash,
         inputsHash,
         rules,
-      },
-    }));
+        estimatedCostMicros,
+        ...row
+      }) => ({
+        ...row,
+        estimatedCostMicros:
+          estimatedCostMicros === null ? null : Number(estimatedCostMicros),
+        review: {
+          scope: { kind: scope.kind, key: scopeKey },
+          proposalHash,
+          inputsHash,
+          rules,
+        },
+      }),
+    );
 }
 
 /** Apply the exact previewed set; never expand membership during approval. */
