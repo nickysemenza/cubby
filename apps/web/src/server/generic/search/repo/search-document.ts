@@ -1,13 +1,9 @@
 export { requestedRows as searchRequestedRows } from "~/server/db/helpers/requested";
 import { embeddingArtifactState } from "@cubby/schemas/derived-refresh";
 import { entityRefKey, entitySchema } from "@cubby/schemas/entity";
-import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import { entityMembership } from "@cubby/schemas/entity-manifest";
-import { entitySummary } from "@cubby/schemas/entity-summary";
 import {
   embeddableEntities,
-  searchDestinationSchema,
-  type SearchDestination,
   type SearchableEntity,
   type SearchableEntityRef,
   searchableEntities,
@@ -34,12 +30,7 @@ import { uuidArrayParam, columnArrayParam } from "~/server/db/helpers/query";
 import { requested as requestedRecords } from "~/server/db/helpers/requested";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { loadSelectedDescriptions } from "~/server/domains/image/repo/image-description-selection";
-import { loadEntityReadBinding } from "~/server/entity-kernel/read-binding";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import {
-  publicFieldEnvelopeRows,
-  selectedFieldEnvelopeSchema,
-} from "~/server/generic/derived/repo/public-read";
 import { getEmbeddingTextsForRefs } from "~/server/generic/embedding/repo/entity-embedding-refresh";
 import type { SemanticEmbeddingConfig } from "~/server/generic/embedding/service/semantic/config";
 import type { SearchableEntityText } from "~/server/generic/search/repo/search-read-port";
@@ -61,7 +52,6 @@ interface SearchDocumentSource {
   title: string;
   subtitle: string | null;
   typeHint: string | null;
-  fieldFacts?: SearchDestination["fieldFacts"];
   aliases: string[];
   keywords: string[];
 }
@@ -294,52 +284,6 @@ export async function countSearchDocumentSources(
   return result.rows[0]?.count ?? 0;
 }
 
-/** Publish the same public field envelopes used by the compact search renderer. */
-async function searchDocumentFieldFacts(
-  db: Database | DrizzleTransaction,
-  entity: SearchableEntity,
-  codes: string[],
-) {
-  const declared = entitySummary[entity].searchFacts;
-  if (!declared.length) return [];
-  const { repository, schemas } = await loadEntityReadBinding(entity);
-  const { scaffold } = repository;
-  const keys = [
-    ...new Set(
-      declared.flatMap((key) => {
-        const field = entityFieldModels[entity].fields.find(
-          (item) => item.key === key,
-        );
-        return [
-          field?.readKey,
-          field?.display.readPath?.split(/[.[]/u)[0],
-        ].filter(
-          (name): name is string =>
-            !!name && name in scaffold.readSchema.schema.shape,
-        );
-      }),
-    ),
-  ];
-  if (!keys.length) return [];
-  const { data, fieldReads } = await scaffold.get(db, codes, keys);
-  const rows = await publicFieldEnvelopeRows({
-    db,
-    entity,
-    rows: data,
-    contexts: fieldReads,
-    schema: selectedFieldEnvelopeSchema(schemas.list, keys),
-  });
-  return rows.map(
-    (row) =>
-      [
-        row.id,
-        searchDestinationSchema.shape.fieldFacts
-          .unwrap()
-          .parse(JSON.parse(JSON.stringify(row))),
-      ] as const,
-  );
-}
-
 async function getSearchDocumentSources(
   db: Database | DrizzleTransaction,
   entityKinds: SearchableEntity[],
@@ -365,28 +309,10 @@ async function getSearchDocumentSources(
     ORDER BY source."entityKind", source."entityId"::uuid
     ${limit}
   `);
-  const factsByCode = new Map(
-    (
-      await Promise.all(
-        [...new Set(result.rows.map((row) => row.entityKind))].map((entity) =>
-          searchDocumentFieldFacts(
-            db,
-            entity,
-            result.rows
-              .filter((row) => row.entityKind === entity)
-              .map((row) => row.shortcode),
-          ),
-        ),
-      )
-    ).flat(),
-  );
   return result.rows.map((row) => {
     const keywords = textList(row.keywords ?? []);
     return {
       ...row,
-      ...(factsByCode.has(row.shortcode) && {
-        fieldFacts: factsByCode.get(row.shortcode),
-      }),
       aliases: textList(row.aliases ?? []),
       keywords:
         query.ports.get(row.entityKind)?.normalizeKeywords?.(keywords) ??
@@ -655,7 +581,6 @@ async function upsertSearchDocumentBatch(
         body,
         normalizedText,
         sourceHash,
-        fieldFacts: source.fieldFacts ?? {},
       };
     }),
   );
@@ -665,7 +590,7 @@ async function upsertSearchDocumentBatch(
     sql`
     WITH retired AS MATERIALIZED (
       SELECT d."entityKind", d."entityId", d.title, d.subtitle, d."typeHint",
-        d.aliases, d.keywords, d.body, d."normalizedText", d."sourceHash", d."fieldFacts", d."semanticText", d."searchVector"
+        d.aliases, d.keywords, d.body, d."normalizedText", d."sourceHash", d."semanticText", d."searchVector"
       FROM "SearchDocument" d
       JOIN jsonb_to_recordset(${JSON.stringify(missing)}::jsonb)
         AS wanted("entityKind" text, "entityId" uuid)
@@ -675,20 +600,20 @@ async function upsertSearchDocumentBatch(
     INSERT INTO "SearchDocument" (
       "entityKind", "entityId", title, subtitle, "typeHint",
       aliases, keywords, body, "semanticText", "normalizedText",
-      "searchVector", "sourceHash", "fieldFacts"
+      "searchVector", "sourceHash"
     )
     SELECT input."entityKind", input."entityId", input.title,
       input.subtitle, input."typeHint", input.aliases, input.keywords,
       input.body, CASE WHEN input.missing THEN input."semanticText" ELSE input.body END, input."normalizedText",
       coalesce(input."searchVector", setweight(to_tsvector('simple', left(input.title, ${SEARCH_VECTOR_PART_CHARS})), 'A') ||
       setweight(to_tsvector('simple', left(concat_ws(' ', input.subtitle, array_to_string(input.aliases, ' '), array_to_string(input.keywords, ' ')), ${SEARCH_VECTOR_PART_CHARS})), 'B') ||
-      setweight(to_tsvector('simple', left(input.body, ${SEARCH_VECTOR_PART_CHARS})), 'D')), input."sourceHash", input."fieldFacts"
+      setweight(to_tsvector('simple', left(input.body, ${SEARCH_VECTOR_PART_CHARS})), 'D')), input."sourceHash"
     -- Stream the live-row check and each conflict in the same lock order.
     FROM (
       SELECT i.*, NULL::text AS "semanticText", NULL::tsvector AS "searchVector", false AS missing
       FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS i("entityKind" text, "entityId" uuid,
         title text, subtitle text, "typeHint" text, aliases text[], keywords text[], body text,
-        "normalizedText" text, "sourceHash" text, "fieldFacts" jsonb)
+        "normalizedText" text, "sourceHash" text)
       UNION ALL
       SELECT retired.*, true FROM retired
       ORDER BY "entityKind", "entityId" OFFSET 0
@@ -711,7 +636,6 @@ async function upsertSearchDocumentBatch(
       body = EXCLUDED.body, "semanticText" = EXCLUDED."semanticText",
       "normalizedText" = EXCLUDED."normalizedText",
       "searchVector" = EXCLUDED."searchVector",
-      "fieldFacts" = EXCLUDED."fieldFacts",
       "sourceHash" = EXCLUDED."sourceHash", "updatedAt" = now(),
       "deletedAt" = NULL
     WHERE NOT EXISTS (SELECT 1 FROM retired WHERE retired."entityKind" = EXCLUDED."entityKind" AND retired."entityId" = EXCLUDED."entityId")

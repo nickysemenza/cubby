@@ -2,29 +2,11 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "9fe94f17-888d-4be3-aa79-b412f8cfd571",
+  "id": "a407a6f5-3ef3-4b74-894c-6612c7005078",
   "prevIds": [
     "50889e89-8813-4e97-ba79-defef4f33635"
   ],
   "footprints": [
-    {
-      "statementType": "add_column",
-      "statementTarget": [
-        "column",
-        "public",
-        "SearchDocument",
-        "fieldFacts"
-      ],
-      "writes": [
-        "s|col|public.SearchDocument.fieldFacts",
-        "n|col|public.SearchDocument.fieldFacts",
-        "e|col|public.SearchDocument.fieldFacts"
-      ],
-      "reads": [
-        "n|tbl|public.SearchDocument",
-        "n|sch|public"
-      ]
-    },
     {
       "statementType": "create_index",
       "statementTarget": [
@@ -66,22 +48,6 @@
     }
   ],
   "deltas": [
-    {
-      "op": "create",
-      "row": {
-        "schema": "public",
-        "table": "SearchDocument",
-        "name": "fieldFacts",
-        "type": "jsonb",
-        "typeSchema": null,
-        "notNull": true,
-        "dimensions": 0,
-        "default": "'{}'",
-        "generated": null,
-        "identity": null,
-        "entityType": "columns"
-      }
-    },
     {
       "op": "create",
       "row": {

@@ -1,3 +1,4 @@
+import { entityRefKey } from "@cubby/schemas/entity";
 import { rawSearchInventoryPlacement } from "@cubby/schemas/inventory-raw-read";
 import {
   type SearchComponentPlacement,
@@ -14,6 +15,7 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { inventoryScaffold } from "~/server/domains/inventory/repo/crud";
+import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
 import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
 import {
@@ -25,8 +27,6 @@ import {
   findLexicalSearchCandidates,
   findRelatedSearchCandidates,
   hydrateSearchHitRefs,
-  readSearchHitRefs,
-  hydrateHits,
   type InternalSearchCandidate,
   type InternalSearchHit,
 } from "~/server/generic/search/service/search.service";
@@ -67,7 +67,6 @@ const destinationFromHit = (hit: SearchHit): SearchDestination => ({
   typeHint: hit.typeHint,
   imageUrl: hit.imageUrl,
   facts: hit.facts,
-  fieldFacts: hit.fieldFacts,
 });
 
 const destinationFromInternalHit = (
@@ -243,6 +242,27 @@ async function loadComponentPlacements(
     if (rows.length > 0) byParent.set(edge.parentProductId, rows);
   }
   return byParent;
+}
+
+async function addCandidateImages(
+  db: Database,
+  candidates: InternalSearchCandidate[],
+) {
+  const images = await resolveEntityDisplayImages(db, candidates);
+  return new Map(
+    candidates.map((candidate) => {
+      const { entityId, ...hit } = candidate;
+      return [
+        candidateKey(candidate),
+        {
+          ...hit,
+          imageUrl:
+            images.get(entityRefKey(candidate.entityKind, entityId))?.url ??
+            null,
+        } satisfies SearchHit,
+      ];
+    }),
+  );
 }
 
 const matchRank = (hit: Pick<SearchHit, "matchKind">) =>
@@ -423,53 +443,39 @@ async function composeSearchGroups(
   const selectedProductIds = selectedGroups.flatMap((group) =>
     group.kind === "product" ? [group.productId] : [],
   );
-  const visible = selectedGroups.flatMap((group) =>
-    group.kind === "entity"
-      ? [group.candidate]
-      : [group.bestCandidate, ...group.activityCandidates],
-  );
-  const productIds = new Set([
-    ...selectedProductIds,
-    ...selectedGroups.flatMap((group) =>
-      group.kind === "entity" && group.linkedProductId
-        ? [group.linkedProductId]
-        : [],
+  const productRefs = [
+    ...new Set([
+      ...selectedProductIds,
+      ...selectedGroups.flatMap((group) =>
+        group.kind === "entity" && group.linkedProductId
+          ? [group.linkedProductId]
+          : [],
+      ),
+    ]),
+  ];
+  const [
+    productHits,
+    placementsByProduct,
+    componentPlacementsByProduct,
+    hitByCandidate,
+  ] = await Promise.all([
+    hydrateSearchHitRefs(
+      db,
+      productRefs.map((entityId) => ({ entityKind: "product", entityId })),
+    ),
+    loadProductPlacements(db, selectedProductIds),
+    loadComponentPlacements(db, selectedProductIds),
+    addCandidateImages(
+      db,
+      selectedGroups.flatMap((group) =>
+        group.kind === "entity"
+          ? [group.candidate]
+          : [group.bestCandidate, ...group.activityCandidates],
+      ),
     ),
   ]);
-  const knownProducts = sourceCandidates.filter(
-    (hit) => hit.entityKind === "product" && productIds.has(hit.entityId),
-  );
-  for (const hit of knownProducts) productIds.delete(hit.entityId);
-  const [display, placementsByProduct, componentPlacementsByProduct] =
-    await Promise.all([
-      readSearchHitRefs(
-        db,
-        Array.from(productIds, (entityId) => ({
-          entityKind: "product",
-          entityId,
-        })),
-      ).then((linked) => {
-        const candidatesByKey = new Map(
-          [...visible, ...knownProducts, ...linked].map((hit) => [
-            candidateKey(hit),
-            hit,
-          ]),
-        );
-        return hydrateHits(db, [...candidatesByKey.values()]);
-      }),
-      loadProductPlacements(db, selectedProductIds),
-      loadComponentPlacements(db, selectedProductIds),
-    ]);
-  const hitByCandidate = new Map(
-    display.map(({ entityId, ...hit }) => [
-      candidateKey({ entityKind: hit.entityKind, entityId }),
-      hit,
-    ]),
-  );
   const productById = new Map(
-    display
-      .filter((hit) => hit.entityKind === "product")
-      .map((hit) => [hit.entityId, destinationFromInternalHit(hit)]),
+    productHits.map((hit) => [hit.entityId, destinationFromInternalHit(hit)]),
   );
   const result: SearchResultGroup[] = [];
   for (const group of selectedGroups) {

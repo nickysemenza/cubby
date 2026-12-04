@@ -1974,11 +1974,10 @@ or chunk-averaging retrieval.
 
 `presentation.searchFacts` declares zero to two ordered list-field keys for Cmd+K and full search;
 generation rejects unreadable fields. They are separate from hit subtitle/placement context and
-hover-preview rosters; choose facts that add context beyond title and subtitle. Search document
-publication projects the declared public field envelopes alongside title and subtitle. Lexical and
-related search return those facts directly from the published document. Grouped search loads
-Inventory's field context explicitly for stock placements, so a search-first request never depends
-on another route having initialized that scaffold. The shared
+hover-preview rosters; choose facts that add context beyond title and subtitle. Grouped search
+hydrates only returned records through the selected-field list reader, batched by kind; rows never
+query data. Grouped search loads Inventory's field context explicitly for stock placements, so a
+search-first request never depends on another route having initialized that scaffold. The shared
 compact field renderer owns formatting; missing values leave positions empty and zero and false stay
 values. Source transaction records declare statement date and reported amount; Purchase uses
 Expense-backed recorded spend.
