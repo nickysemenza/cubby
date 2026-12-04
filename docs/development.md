@@ -153,7 +153,7 @@ Start streams   →  cancellable workflow streams
   full nutrient table (`usdaFoodListRow`); a single-food read returns it.
 - Purchase imports run in the web Worker: Pi's Mail import and photo agents
   (one Durable Object per Run), and a member's Claude/Codex Burn-down through
-  the public MCP tools ([ADR 0010](adr/0010-mail-import-unattended-burn-down-interactive.md)).
+  the public MCP tools ([executor flow](jobs.md#scopes-asks-and-passes)).
   The map of queue events, Run services and owning files is
   [`apps/web/src/server/domains/purchase-import/service/README.md`](../apps/web/src/server/domains/purchase-import/service/README.md).
 - Jev text decisions use AI Gateway's Workers AI route with the TypeSafe

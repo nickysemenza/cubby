@@ -30,15 +30,11 @@ import { mcpToolCall, oauthClient, user } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { jsonCursor } from "~/server/lib/json-cursor";
 
-const unrecordedEntityKind = z.enum(["unknown"]);
 const externalSurface = sqlEnumConstant(
   mcpToolCallSurfaceSchema,
   mcpToolCallSurfaceSchema.enum.external_mcp,
 );
-const unknownEntityKind = sqlEnumConstant(
-  unrecordedEntityKind,
-  unrecordedEntityKind.enum.unknown,
-);
+const unknownEntityKind = "unknown";
 
 export function mcpUsageSince(window: McpUsageWindow): Date | null {
   if (window === "lifetime") return null;

@@ -6,6 +6,16 @@ See [accepted history](adr/0032-accepted-history-stands.md) for revisits and Swe
 
 ## Scopes, Asks and Passes
 
+```mermaid
+flowchart TD
+  Wake["Cron, queue or member drain"] --> Runner["Worker runner"]
+  Runner --> Scope["ScopeDirty"]
+  Runner --> Pass["Pass"] --> Pi["Hosted Pi"] --> Ops["Public operations"] --> Receipts["Receipts"]
+  Runner --> Ask["Ask"] --> Answer["Answer"] --> Scope
+  Device["Apple device"] --> ImageClaim["Claim image job"] --> ImageResult["Publish image result"]
+  Member["Member MCP session on Mac"] --> Claims["Claim selected records"] --> Chrome["Research in Chrome"] --> Ops
+```
+
 A dirty scope reconciles a record from its declared inputs. An Ask owns a
 producer request and its retained Answer. A Pass owns resumable work whose
 checkpoint does not belong to one record's reconciler. All three use a claim

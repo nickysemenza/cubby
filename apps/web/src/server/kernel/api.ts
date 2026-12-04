@@ -48,7 +48,6 @@ import type {
   Pass,
   ScopeRef,
 } from "./define";
-import { askEnvelope, inputHashOf } from "./envelope";
 import type { MergeVerdict } from "./identity";
 import { productionKernel, type Kernel } from "./kernel";
 import type { MachineryListRow } from "./projection";
@@ -141,7 +140,6 @@ export {
   driftSubject,
   hashCanonical,
   indexKey,
-  legacyKey,
   ownerKey,
   recordIdentity,
   recordSubject,
@@ -322,11 +320,6 @@ export async function machinery(
   options?: { field?: string },
 ): Promise<Machinery> {
   return (await productionKernel()).machinery(db, viewer, ref, options);
-}
-
-/** The identity used for bounded transport admission and exact Answer reuse. */
-export function askInputHash<I, O>(kind: AskKind<I, O>, input: I) {
-  return inputHashOf(askEnvelope(kind, input));
 }
 
 export async function withAsk<I, O>(

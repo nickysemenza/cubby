@@ -1,7 +1,6 @@
 # Purchase import: Mail import, member imports and Burn-down
 
-[ADR 0010](../../../../../../../docs/adr/0010-mail-import-unattended-burn-down-interactive.md)
-splits purchase work in two (vocabulary: [terminology](../../../../../../../docs/guide/terminology.md#purchase-research)):
+Purchase work follows the [Work queue's executor rules](../../../../../../../docs/guide/work-queue.md#choose-the-executor).
 
 - **Mail import** (unattended): Gmail discovery classifies and retains order
   Email, and a Pi agent turns it into Purchases, Expenses, Product resolutions
@@ -462,6 +461,14 @@ the same rule as other retained Emails.
 a member-confirmed unrelated disposal, which deletes the retained copy unless a reviewed
 decision or import uses it; the daily catch-up retries a disposal lost after
 its disposition, and a repeated `unrelated` resolve replays without the copy.
+
+The `target_outcome` RunOperation freezes the Email's checksum, outcome and
+producer. One receipt captures every Purchase reached by a multi-order commit.
+Imported totals come from the recorded Expense lines, including credits. Linked
+outcomes retain the target order IDs and Vendor names for replay across databases.
+Exact operation replay reuses the stored receipt. The
+[grading playbook](../../../../../../../.agents/skills/decision-grading/SKILL.md#mail-import-outcomes)
+owns how to compare outcomes and attribute model usage.
 
 A Mail import Run may read its member's retained Emails from the mailboxes it
 admitted, but writes (prepare, commit, resolve) only the Emails on its roster

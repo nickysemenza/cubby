@@ -71,8 +71,10 @@ recovery when Code Mode is unavailable.
        correction and preserves the member's decision.
    - `source_held` (a pre-payment notice waiting on its receipt) and
      `transient_failure` wait automatically; `source_held` names its
-     `waitingOn` the same way, since a wait that names nothing never reopens;
-     `invalid_extraction`, `attempt_limit` and `unknown` are agent work.
+     `waitingOn` the same way, since a wait that names nothing never reopens.
+   - `invalid_extraction`, `attempt_limit` and `unknown` route to manual agent
+     research in `machinery_read.gaps`. A member selects those records for a
+     Member session.
      `disposition` is always an object, never a bare word:
      `{"kind":"unresolved","category":"missing_evidence","reason":"what is missing","waitingOn":{"kind":"order","orderId":"…","vendorId":"VEN-…"}}`.
      The claim's `known` holds the lookups an Email usually starts with:

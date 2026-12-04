@@ -95,16 +95,13 @@ after one spelling was chosen per source (`authorize.net` became
 
 `EntityExternalId(id, entityId, entityKind, source, kind, externalId, url,
 isPrimary, createdAt, updatedAt, deletedAt)` holds every identifier an outside
-system gave an entity. The kinds are the keys of `EXTERNAL_ID_KINDS` in
-`packages/schemas/src/external-id.ts`, each declaring the entity kinds it may
+system gave an entity. The kinds are the keys of
+[`EXTERNAL_ID_KINDS`](../../packages/schemas/src/external-id.ts), each declaring the entity kinds it may
 attach to and whether it has a primary slot:
 
 - Product identifiers: `asin`, `retailer_sku`, `internet_number`,
   `item_number`, `catalog_number`, `manufacturer_part`, `gtin_14`.
-- `settlement_ref` on `financialTransaction`: one card charge can name several
-  orders, so it has no primary slot and `isPrimary` is NULL.
-- `page` on expense, task, project, and recipe (Notion); `folder` on project
-  (Drive).
+- Project identifiers: `folder` (Google Drive).
 
 The table enforces `(entityKind, kind)` against the declared pairs, `isPrimary`
 NOT NULL exactly on kinds with a primary slot, and a 14-digit form for
@@ -117,18 +114,10 @@ recipebridge `scan_code_gtin14` rule — because
 Postgres `lpad` truncates longer input and a truncated value would collide with
 a real barcode).
 
-Rows soft-delete with their entity, in the same transaction, through the
-entity's delete policy. That is what lets a settlement reference be recorded
-again after the transaction that held it is deleted, and it is why the unique
-index is partial. The `settlement_reference` predicate
-(`repo/financial-reconciliation.ts`) reads live `settlement_ref` rows with `EXISTS`; the structured
-`FINANCIAL_TRANSACTION_SOURCE_REF_CONFLICT` refusal stays a repository
-pre-check, with the unique violation mapped to it as a backstop.
-
-Accepted settlement lookup compares canonical and legacy observation references
-with an explicit `= ANY(ARRAY[...])`. This keeps all three keys of the existing
-live `(source, kind, externalId)` index searchable; a column-valued `IN` list
-expands to an `OR` and repeatedly scans references for the source and kind.
+Rows soft-delete with their entity in the same transaction through the
+entity's delete policy. The partial unique index permits reuse after deletion.
+The [financial evidence contract](../import-evidence-convergence.md#financial-evidence-entities)
+owns settlement references.
 
 ## Rejected alternatives
 
@@ -143,8 +132,6 @@ expands to an `OR` and repeatedly scans references for the source and kind.
 - A `kind` column per external id with no source registry. Source names would
   stay free text, and the five tables would keep spelling the same source
   differently.
-- Primary slots for every kind. `settlement_ref` has many legitimate
-  references per transaction and no meaning for "primary".
 
 ## Consequences
 

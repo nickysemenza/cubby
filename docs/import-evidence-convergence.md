@@ -8,6 +8,23 @@ admission, the coordinator) is in the
 [purchase-import module guide](../apps/web/src/server/domains/purchase-import/service/README.md);
 spending categories are in [spending classification](spending-classification.md).
 
+## Evidence intake
+
+```mermaid
+flowchart TD
+  Gmail["Gmail discovery"] --> Email["Retained Email"] --> MailRun["mail_import Run"]
+  MailRun --> Order["SourceOrderObservation"] --> PurchaseEvent["purchaseEvent"]
+  MailRun --> Payment["PurchasePaymentEvidence"] --> PurchaseEvent
+  MailRun --> Catalog["Vendor and Product resolution"] --> PurchaseEvent
+  Bank["Monarch or bank statement"] --> SourceRecord["SourceTransactionRecord"] --> Occurrence["SourceOccurrence"]
+  Occurrence --> BankEvent["bankEvent"] --> Transaction["FinancialTransaction"] --> PurchaseEvent
+  Manual["ManualEntry"] --> BankEvent
+  Manual --> PurchaseEvent
+  PurchaseEvent --> Spending["Purchase, Expense and allocations"]
+  Upload["Apple photo upload"] --> Images["Image and ImageSighting"] --> PhotoRun["photo_inventory Run"]
+  PhotoRun --> Review["Photo review writer"] --> Stock["Product and Inventory"]
+```
+
 Source-reference invalidation checks include removed observations: a retained
 reference to a deleted, ignored or superseded observation invalidates current
 advice. The source/external-ID lookup index therefore includes tombstones; the

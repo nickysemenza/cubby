@@ -323,8 +323,8 @@ the entity kernel.
 
 ## Field resolution and overrides
 
-ADR 0021 defines one typed `fields.<readKey>` envelope for governed and derived fields; ordinary
-fields stay simple. Before adding an inherited value or override, trace an existing field through
+Governed and derived fields use one typed `fields.<readKey>` envelope. Before adding
+an inherited value or override, trace an existing field through
 its stored intent, effective envelope result and provenance, and declared `resolution` actions, and
 reuse that contract. Domain rules supply the fallback; the generic framework owns its presentation
 and assignment intent. Generic form controls alone do not establish reuse of the resolution
@@ -2376,6 +2376,23 @@ an unchanged live value is never reported as superseded.
 
 ### Reconciler publication
 
+```mermaid
+flowchart TD
+  Inputs["Observation, Answer or Decision"] --> Keys["KeyRev and ScopeDep"] --> Dirty["ScopeDirty"]
+  Dirty --> Compute["Claim and compute"]
+  Compute -->|Unchanged accepted inputs| Stamp["Update policy stamp"] --> State["ScopeState"]
+  Compute -->|Open unbooked scope or changed inputs| Plan["Plan effects"]
+  Sweep["Member-initiated scoped Sweep"] -->|Preview| Plan
+  Plan -->|Ordinary acceptance guard allows publication| Publish["Fenced publication"]
+  Plan -->|Protected change needs review| Drift["Drift proposal"]
+  Drift --> Approve["Guarded approval"]
+  Approve -->|Matching effect| Publish
+  Approve -->|Changed effect| Recheck["Refresh or retire proposal"] --> State
+  Drift --> Keep["Keep as recorded"] --> State
+  Publish --> Records["Records, RecordKey and EvidenceBinding"]
+  Publish --> State
+```
+
 Only a member-initiated scoped Sweep can preview a rewrite of accepted
 history with unchanged evidence. Delegated Sweeps and changed follow-ups to other scopes
 use the ordinary acceptance guard. Compare declared lookup projections
@@ -3504,9 +3521,8 @@ The Product's `brand` relation and the Vendor's `branded-products` relation are 
 Product's purchased-from `vendors` relation and the Vendor's `products` purchase evidence. Vendor
 merge repoints Product Brand references and pending photo Brand references; deleting an in-use Brand
 blocks until they are reassigned. Pending photo create drafts and existing-Product Brand edits store
-their selection in the proposal's Brand FK, following Vendor merge and delete policy; a null edit
-placeholder preserves an explicit clear and an omitted Brand edit is no change. Original manufacturer
-evidence stays in the proposal's read-only `sourceManufacturer` column. Proposal persistence locks
+their selection in `PhotoGroupProposal.productCreateBrandId`, following Vendor merge and delete
+policy. A null edit placeholder preserves an explicit clear and an omitted Brand edit is no change. Proposal persistence locks
 selected live Brands against concurrent merge/delete; unresolved non-null references fail.
 
 The Vendor list shows a derived Role: Seller for a live Purchase reference, Brand for a live Product
@@ -3776,9 +3792,8 @@ These are live canonical reads; any future stored projection must keep dynamic m
 complete invalidation. Passive record reads never discover or publish advice. Similar-Product
 browsing stays informational; photo-import choices stay in their Run.
 
-The **Changes by Cubby** tab is the generic audit of automatic decisions, newest first, with family and
-review-status filters, and Workbench bookmarks redirect to the queue or the Product
-detail. Field rows offer Keep and "Wrong, clear it" (`suggestion.fieldAuthority`), and editing a
+**Changes by Cubby** (`/work/suggestions`) shows automatic decisions newest first, with family and
+review-status filters. Field rows offer Keep and "Wrong, clear it" (`suggestion.fieldAuthority`), and editing a
 value there is the correction. Automatic-rule receipts enter through the Suggestion declarations.
 Report incorrect results as Wrong feedback. Applied effects remain, and affected records link
 to their domain actions.
