@@ -25,7 +25,7 @@ const shortName = (action: { name: string }) => action.name.split(".")[1]!;
 
 /** Full schema details for requested actions in a generated capability tool. */
 export function describeMcpActions(
-  tool: Pick<CompiledTool, "actions" | "actionJson">,
+  tool: Pick<CompiledTool, "actions" | "actionInputJson">,
   names: readonly string[],
   sibling?: Pick<CompiledTool, "name" | "actions">,
 ) {
@@ -48,7 +48,7 @@ export function describeMcpActions(
       return {
         action: shortName(action),
         description: action.spec.description,
-        inputSchema: tool.actionJson.get(shortName(action))!,
+        inputSchema: tool.actionInputJson(name)!,
         outputSchema: safeToJsonSchema(action.output, "output"),
       };
     }),

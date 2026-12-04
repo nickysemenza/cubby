@@ -668,7 +668,7 @@ the current matrix.
   the page-ID prefetch. Nested image hydration validates every candidate and
   replaces stale representations without changing original values or gallery
   size.
-- Related previews send at most 1000 source IDs per request and none when no
+- Related previews send at most 50 unique source IDs per request and none when no
   relation is visible; loading and raw errors belong to the affected batch's
   cells. Connection evidence loads only for visible rows.
 - Product kit enrichment batches the loaded roster through `kitComponentRows`.

@@ -316,16 +316,44 @@ struct ClientQueryTests {
         #expect(row == nil)
     }
 
-    /// The enum filter travels as a JSON string literal.
-    @Test func stockedProductsSendsTheEnumFilterAsAPlainLiteral() async throws {
-        let (request, body) = try await captureBody(
-            returning: try Fixtures.data(named: "products-list.json")
-        ) { client in
-            _ = try await client.stockedProducts(page: 2, pageSize: 20)
+    @Test func spotlightReadsOnlyStockedProductPresentation() async throws {
+        typealias F = FieldEnvelopeFixture
+        let row = F.row(
+            [
+                "id": "PRD-2345", "name": "Sample product",
+                "displayCover": [
+                    "image": ["id": "IMG-2345", "url": "https://example.test/cover.jpg"], "count": 1,
+                ],
+            ],
+            fields: [
+                "brandId": F.envelope(
+                    assignment: F.value("VEN-2345"), result: F.live(F.decision("VEN-2345"))),
+                "brandName": F.envelope(result: F.live(F.decision("Sample brand"))),
+                "primaryPlacement": F.envelope(result: F.live(F.decision(["path": "Kitchen › Shelf"]))),
+            ])
+        let payload: JSONValue = [
+            "items": .array([row]), "meta": ["pageIndex": 1, "pageSize": 100, "hasNextPage": true],
+        ]
+        let (request, body) = try await captureBody(returning: JSONEncoder().encode(payload)) { client in
+            let page = try await client.spotlightPage(EntityCatalog[.product], page: 2, pageSize: 100)
+            let row = try #require(page.items.first)
+            #expect(row.title == "Sample product")
+            #expect(row.subtitle == "Sample brand")
+            #expect(row.raw.pathText("primaryPlacement.path") == "Kitchen › Shelf")
+            #expect(row.imageURL?.absoluteString == "https://example.test/cover.jpg")
+            #expect(page.meta.totalCount == nil && page.meta.hasNextPage)
         }
         #expect(request.url?.path == "/api/operations/entity.list")
-        #expect(body["pagination"] == ["pageIndex": 1, "pageSize": 20])
+        #expect(body["pagination"] == ["pageIndex": 1, "pageSize": 100])
         #expect(body["filters"] == ["relatedInventoryPresenceFilter": "has"])
+        #expect(body["includeCount"] == false)
+        #expect(body["includeActions"] == false)
+        #expect(body["includeSummaries"] == false)
+        #expect(
+            body["fields"] == [
+                "brandId", "brandName", "category", "categoryId", "displayCover", "id", "name",
+                "primaryPlacement",
+            ])
     }
 
     @Test func inventoryMoveReturnsTheSurvivingMergedEntry() async throws {

@@ -249,11 +249,8 @@ export interface ListContextRequest<Filters extends object> {
 }
 
 interface ListHydration<Row, Out> {
-  /**
-   * Rows → API items, batched over the page (quality, images, labels).
-   * `context` holds the request's prepared derived-field data.
-   */
-  derived?: boolean;
+  /** Public envelope facts to load alongside the row value bindings. */
+  envelopeFields?: ListProjection;
   physicalColumns?: ReadonlySet<string>;
   storedKeys?: readonly string[];
   hydrate: (
@@ -738,27 +735,49 @@ export function listScaffold<
         phase.recentBy === null || phase.recentDays === null
           ? null
           : scalarSql(phase.recentBy, context);
+      const minute = new Date(Math.floor(Date.now() / 60_000) * 60_000);
+      const recentCutoff = sql`${minute.toISOString()}::timestamp - make_interval(days => ${phase.recentDays}::int)`;
+      const stalled =
+        phase.stalled === null ? null : scalarSql(phase.stalled, context);
+      const stateMatch = (options: readonly string[]) =>
+        derivedValueMatch(entity, derivedSql, phase.state, context, {
+          options,
+        }) ?? among(state, options);
       const value = sql`(CASE${phase.needs.length ? sql` WHEN ${among(state, phase.needs)} THEN ${"needs"}::text` : sql``}${
-        phase.stalled === null
+        stalled === null
           ? sql``
-          : sql` WHEN (${scalarSql(phase.stalled, context)}) IS TRUE THEN ${"needs"}::text`
+          : sql` WHEN (${stalled}) IS TRUE THEN ${"needs"}::text`
       }${phase.active.length ? sql` WHEN ${among(state, phase.active)} THEN ${"active"}::text` : sql``}${
         recentBy === null
           ? sql``
-          : sql` WHEN ${recentBy} < now() - make_interval(days => ${phase.recentDays}::int) THEN ${"older"}::text`
+          : sql` WHEN ${recentBy} < ${recentCutoff} THEN ${"older"}::text`
       } ELSE ${"finished"}::text END)`;
       return {
         sql: value,
         match: (selection) => {
           if (!("options" in selection)) return undefined;
           if (
-            selection.options.every((option) => option === "needs") &&
-            phase.stalled === null &&
-            phase.needs.length
-          )
-            return derivedValueMatch(entity, derivedSql, phase.state, context, {
-              options: phase.needs,
-            });
+            selection.options.every(
+              (option) => option === "active" || option === "needs",
+            )
+          ) {
+            const needs = selection.options.includes("needs");
+            const active = selection.options.includes("active");
+            // Needs wins over Active for both overlapping states and stalled rows.
+            const options = [
+              ...(needs ? phase.needs : []),
+              ...(active
+                ? phase.active.filter(
+                    (state) => needs || !phase.needs.includes(state),
+                  )
+                : []),
+            ];
+            const matches = stateMatch(options);
+            if (!stalled || (!active && !needs)) return matches;
+            return needs
+              ? sql`((${matches}) OR (${stalled}) IS TRUE)`
+              : sql`((${matches}) AND (${stalled}) IS NOT TRUE)`;
+          }
           // The opening phase filter accepts every recent row. For older
           // rows, only an active state, a needs state or a stall can admit it.
           if (
@@ -769,12 +788,9 @@ export function listScaffold<
             !selection.options.includes("older")
           ) {
             const options = [...phase.needs, ...phase.active];
-            const ongoing =
-              derivedValueMatch(entity, derivedSql, phase.state, context, {
-                options,
-              }) ?? among(state, options);
-            return sql`(${recentBy} IS NULL OR ${recentBy} >= now() - make_interval(days => ${phase.recentDays}::int)
-              OR (${ongoing}) IS TRUE ${phase.stalled ? sql`OR (${scalarSql(phase.stalled, context)}) IS TRUE` : sql``})`;
+            const ongoing = stateMatch(options);
+            return sql`(${recentBy} IS NULL OR ${recentBy} >= ${recentCutoff}
+              OR (${ongoing}) IS TRUE ${stalled ? sql`OR (${stalled}) IS TRUE` : sql``})`;
           }
           return undefined;
         },
@@ -1828,7 +1844,12 @@ export function listScaffold<
           ...(request.readIntent === "count"
             ? {}
             : readRows(db, context, projection)),
-          derived: true,
+          // Complete list envelopes may include fields with detail-only value bindings.
+          // Fetch their facts with the page without admitting those bindings.
+          envelopeFields:
+            request.projection === undefined
+              ? [...projection, ...options.readSchema.listEnvelopeKeys]
+              : projection,
           storedKeys: plan.storedKeys(projection),
           hydrate: (rows, selected, hydration, prefetched) =>
             plan.read(db, rows, selected, hydration, "stored", prefetched),
@@ -2272,11 +2293,12 @@ export function listScaffold<
       let prefetched: ListPagePrefetch | undefined;
       let storedMeta: Promise<PageStoredMeta> | undefined;
       // The id/count projection binds no fields, so it carries no envelope.
-      const demand = compileReadDemand(entity, projection);
-      const withEnvelope = Boolean(spec.derived) && demand.facts !== null;
+      const demand =
+        spec.envelopeFields && compileReadDemand(entity, spec.envelopeFields);
+      const withEnvelope = demand?.facts != null;
       const storedKeys = [
         ...new Set([
-          ...(withEnvelope ? (demand.facts?.stored ?? []) : []),
+          ...(demand?.facts?.stored ?? []),
           ...(spec.storedKeys ?? []),
         ]),
       ];

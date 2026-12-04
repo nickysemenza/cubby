@@ -12,6 +12,7 @@ import {
   searchStreamsContract,
 } from "~/contracts/search.contract";
 import { listEntities } from "~/entity/model/list-contracts";
+import { mapConcurrently } from "~/lib/concurrency-limiter";
 import type { Database } from "~/server/db";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { listOperations } from "~/server/entity-kernel/list-operations";
@@ -36,53 +37,60 @@ async function withSearchFacts(
   context: EntityKernelContext,
   groups: SearchResultGroup[],
 ): Promise<SearchResultGroup[]> {
-  await Promise.all(
-    listEntities.map(async (entity) => {
-      const hits = groups
-        .filter((group) => group.primary.entityKind === entity)
-        .map((group) => group.primary);
-      if (!hits.length) return;
-      const fields = entityFieldModels[entity].fields;
-      const binding = await loadEntityReadBinding(entity);
-      const allowed = new Set(
-        Object.keys(binding.repository.scaffold.readSchema.schema.shape),
-      );
-      const keys = [
-        ...new Set(
-          entitySummary[entity].searchFacts.flatMap((key) => {
-            const field = fields.find((item) => item.key === key);
-            return field
-              ? [
-                  ...(field.readKey ? [field.readKey] : []),
-                  ...(field.display.readPath
-                    ? [field.display.readPath.split(/[.[]/u)[0]]
-                    : []),
-                ]
-              : [];
-          }),
-        ),
-      ].filter((key): key is string => key !== undefined && allowed.has(key));
-      if (!keys.length) return;
-      const result = await (
-        await listOperations(entity)
-      ).listFields(
-        context,
-        {
-          filters: { ids: hits.map((hit) => hit.id) },
-          includeCount: false,
-          pagination: { pageIndex: 0, pageSize: hits.length },
-        },
-        keys,
-      );
-      for (const hit of hits) {
-        const row = result.items.find((item) => item.id === hit.id);
-        if (row)
-          hit.fieldFacts = searchDestinationSchema.shape.fieldFacts.parse(
-            JSON.parse(JSON.stringify(row)),
-          );
-      }
-    }),
-  );
+  const hitsByKind = new Map<string, SearchResultGroup["primary"][]>();
+  for (const { primary } of groups) {
+    const hits = hitsByKind.get(primary.entityKind) ?? [];
+    hits.push(primary);
+    hitsByKind.set(primary.entityKind, hits);
+  }
+  const batches = listEntities.flatMap((entity) => {
+    const hits = hitsByKind.get(entity);
+    return hits && entitySummary[entity].searchFacts.length
+      ? [{ entity, hits }]
+      : [];
+  });
+  await mapConcurrently(batches, 2, async ({ entity, hits }) => {
+    const fields = entityFieldModels[entity].fields;
+    const binding = await loadEntityReadBinding(entity);
+    const allowed = new Set(
+      Object.keys(binding.repository.scaffold.readSchema.schema.shape),
+    );
+    const keys = [
+      ...new Set(
+        entitySummary[entity].searchFacts.flatMap((key) => {
+          const field = fields.find((item) => item.key === key);
+          return field
+            ? [
+                ...(field.readKey ? [field.readKey] : []),
+                ...(field.display.readPath
+                  ? [field.display.readPath.split(/[.[]/u)[0]]
+                  : []),
+              ]
+            : [];
+        }),
+      ),
+    ].filter((key): key is string => key !== undefined && allowed.has(key));
+    if (!keys.length) return;
+    const result = await (
+      await listOperations(entity)
+    ).listFields(
+      context,
+      {
+        filters: { ids: hits.map((hit) => hit.id) },
+        includeCount: false,
+        pagination: { pageIndex: 0, pageSize: hits.length },
+      },
+      keys,
+    );
+    const rowsById = new Map(result.items.map((row) => [row.id, row]));
+    for (const hit of hits) {
+      const row = rowsById.get(hit.id);
+      if (row)
+        hit.fieldFacts = searchDestinationSchema.shape.fieldFacts.parse(
+          JSON.parse(JSON.stringify(row)),
+        );
+    }
+  });
   return groups;
 }
 

@@ -76,7 +76,7 @@ function buildEntityReadContracts<const D extends Definition>(definition: D) {
       listItem.partial().extend({
         id: listItem.shape.id,
         fields: listItem.shape.fields.partial(),
-        actions: entityActionStates,
+        actions: entityActionStates.optional(),
       }),
     ),
     meta: paginatedMetaSchema,

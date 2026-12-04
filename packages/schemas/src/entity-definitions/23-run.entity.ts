@@ -1650,6 +1650,12 @@ export const { definition, readSchemas } = defineEntityModel({
     ],
     indexes: [
       {
+        // Compact partial index for live Run count(*) Index-Only Scans.
+        name: "Run_live_id_idx",
+        on: ["id"],
+        where: "{deletedAt} IS NULL",
+      },
+      {
         // Narrow the opening population before evaluating the live phase.
         name: "Run_live_routine_purpose_trigger_idx",
         on: ["routine", "purpose", "trigger"],

@@ -18,6 +18,7 @@
  * `repo/device.ts`) specifically to stay out of that cycle.
  */
 import { generateShortcode } from "@cubby/shared";
+import { COMPANION_DEVICE_SYNC_MS } from "@cubby/shared/client-constants";
 import { and, eq } from "drizzle-orm";
 
 import { type Database } from "~/server/db/database";
@@ -51,7 +52,15 @@ const selectByInstallationId = (
   installationId: string,
 ) =>
   tx
-    .select({ id: device.id, appVersion: device.appVersion })
+    .select({
+      deviceId: device.id,
+      appVersion: device.appVersion,
+      osVersion: device.osVersion,
+      automaticWork: device.automaticWork,
+      remotePaused: device.remotePaused,
+      appleIntelligenceAvailable: device.appleIntelligenceAvailable,
+      lastSeenAt: device.lastSeenAt,
+    })
     .from(device)
     .where(and(eq(device.installationId, installationId), notDeleted(device)))
     .limit(1);
@@ -78,52 +87,29 @@ export async function upsertDeviceFromHello(
 ): Promise<
   DeviceParticipation & { deviceId: string; appVersionChanged: boolean }
 > {
-  return withTransaction(db, async (transactionDb) => {
-    const tx = unwrapDb(transactionDb);
-    const now = new Date();
-    const [existing] = await selectByInstallationId(tx, hello.installationId);
-    let id = existing?.id;
-    let createdDevice = false;
-    if (!id) {
-      for (let attempt = 0; attempt < MAX_SHORTCODE_RETRIES; attempt++) {
-        try {
-          const created = await repositoryTransaction(
-            transactionDb,
-            (savepoint) =>
-              insertPayloadWithIdentity(savepoint, device, "device", {
-                shortcode: generateShortcode("device"),
-                installationId: hello.installationId,
-                name: hello.name,
-                platform: hello.platform,
-                appVersion: hello.appVersion,
-                osVersion: hello.osVersion,
-                automaticWork: hello.automaticWork,
-                remotePaused: false,
-                lastSeenAt: now,
-              }),
-          );
-          id = created.id;
-          createdDevice = true;
-          break;
-        } catch (error) {
-          if (findPgError(error)?.code !== "23505") throw error;
-          // The rejected payload's savepoint also releases its identity.
-          const [winner] = await selectByInstallationId(
-            tx,
-            hello.installationId,
-          );
-          if (winner) {
-            id = winner.id;
-            break;
-          }
-          if (!isEntityShortcodeCollision(error, "Device")) throw error;
-        }
-      }
-      if (!id)
-        throw new Error(
-          `Could not create Device ${hello.installationId}: shortcode retries exhausted`,
-        );
-    }
+  const now = new Date();
+  const refresh = async (
+    tx: RepositoryQueryClient,
+    current: Awaited<ReturnType<typeof selectByInstallationId>>[number],
+  ) => {
+    const appVersionChanged = current.appVersion !== hello.appVersion;
+    if (
+      !appVersionChanged &&
+      current.osVersion === hello.osVersion &&
+      current.automaticWork === hello.automaticWork &&
+      (hello.appleIntelligenceAvailable === undefined ||
+        current.appleIntelligenceAvailable ===
+          hello.appleIntelligenceAvailable) &&
+      current.lastSeenAt &&
+      now.getTime() - current.lastSeenAt.getTime() < COMPANION_DEVICE_SYNC_MS
+    )
+      return {
+        deviceId: current.deviceId,
+        automaticWork: current.automaticWork,
+        remotePaused: current.remotePaused,
+        appVersionChanged,
+      };
+
     const [updated] = await tx
       .update(device)
       .set({
@@ -137,23 +123,60 @@ export async function upsertDeviceFromHello(
           : { appleIntelligenceAvailable: hello.appleIntelligenceAvailable }),
         lastSeenAt: now,
       })
-      .where(eq(device.id, id))
+      .where(eq(device.id, current.deviceId))
       .returning({
         deviceId: device.id,
         automaticWork: device.automaticWork,
         remotePaused: device.remotePaused,
       });
-    if (createdDevice)
+    return { ...updated!, appVersionChanged };
+  };
+
+  const q = unwrapDb(db);
+  const [existing] = await selectByInstallationId(q, hello.installationId);
+  if (existing) return refresh(q, existing);
+
+  return withTransaction(db, async (transactionDb) => {
+    const tx = unwrapDb(transactionDb);
+    for (let attempt = 0; attempt < MAX_SHORTCODE_RETRIES; attempt++) {
+      const created = await repositoryTransaction(transactionDb, (savepoint) =>
+        insertPayloadWithIdentity(savepoint, device, "device", {
+          shortcode: generateShortcode("device"),
+          installationId: hello.installationId,
+          name: hello.name,
+          platform: hello.platform,
+          appVersion: hello.appVersion,
+          osVersion: hello.osVersion,
+          automaticWork: hello.automaticWork,
+          remotePaused: false,
+          appleIntelligenceAvailable: hello.appleIntelligenceAvailable,
+          lastSeenAt: now,
+        }),
+      ).catch(async (error: unknown) => {
+        if (findPgError(error)?.code !== "23505") throw error;
+        // The rejected payload's savepoint also releases its identity.
+        const [winner] = await selectByInstallationId(tx, hello.installationId);
+        if (winner)
+          return { ...(await refresh(tx, winner)), appVersionChanged: true };
+        if (!isEntityShortcodeCollision(error, "Device")) throw error;
+        return null;
+      });
+      if (!created) continue;
+      if ("deviceId" in created) return created;
       await recordChange(transactionDb, {
         kind: "source",
         categories: ["device"],
       });
-    // SAFETY: `id` was just found-or-created live, in the same transaction.
-    return {
-      ...updated!,
-      // A new install or app version may succeed where an older build failed.
-      appVersionChanged: existing?.appVersion !== hello.appVersion,
-    };
+      return {
+        deviceId: created.id,
+        automaticWork: created.automaticWork,
+        remotePaused: created.remotePaused,
+        appVersionChanged: true,
+      };
+    }
+    throw new Error(
+      `Could not create Device ${hello.installationId}: shortcode retries exhausted`,
+    );
   });
 }
 

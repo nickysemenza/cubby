@@ -91,39 +91,39 @@ const runRead = {
       missing: "null",
       includeDeleted: true,
     },
-    vendorId: {
-      kind: "lookup",
-      missing: "null",
-      includeDeleted: true,
-    },
-    ledgerPartyId: {
-      kind: "lookup",
-      missing: "null",
-      includeDeleted: true,
-    },
-    predecessorRunId: { kind: "lookup", missing: "null", includeDeleted: true },
-    parentRunId: { kind: "lookup", missing: "null", includeDeleted: true },
   },
   bindings: (bind) => {
-    const actors = bind.batch(async ({ db, rows }) => {
-      const [vendors, parties] = await Promise.all([
-        lookupEntityReferences(
-          db,
-          "vendor",
-          rows.map((row) => row.vendorId),
-          {
-            includeDeleted: true,
-          },
-        ),
-        lookupEntityReferences(
-          db,
-          "ledgerParty",
-          rows.map((row) => row.ledgerPartyId),
-          { includeDeleted: true },
-        ),
+    const vendors = bind.batch(({ db, rows }) =>
+      lookupEntityReferences(
+        db,
+        "vendor",
+        rows.map((row) => row.vendorId),
+        { includeDeleted: true },
+      ),
+    );
+    const parties = bind.batch(({ db, rows }) =>
+      lookupEntityReferences(
+        db,
+        "ledgerParty",
+        rows.map((row) => row.ledgerPartyId),
+        { includeDeleted: true },
+      ),
+    );
+    const actors = bind.batch(async (page) => {
+      const [vendorRefs, partyRefs] = await Promise.all([
+        vendors.load(page),
+        parties.load(page),
       ]);
-      return { vendors, parties };
+      return { vendors: vendorRefs, parties: partyRefs };
     });
+    const relatedRuns = bind.batch(({ db, rows }) =>
+      lookupEntityReferences(
+        db,
+        "run",
+        rows.flatMap((row) => [row.parentRunId, row.predecessorRunId]),
+        { includeDeleted: true },
+      ),
+    );
     const costs = bind.batch(async ({ db, rows }) => {
       const values = rows.length
         ? await unwrapDb(db)
@@ -246,13 +246,7 @@ const runRead = {
         return importId ? [importId] : [];
       });
       const orderMailIds = [...new Set([...subjectIds.values()].flat())];
-      const [runs, imports, subjects] = await Promise.all([
-        lookupEntityReferences(
-          db,
-          "run",
-          rows.flatMap((row) => [row.parentRunId, row.predecessorRunId]),
-          { includeDeleted: true },
-        ),
+      const [imports, subjects] = await Promise.all([
         lookupEntityReferences(db, "transactionImport", importIds, {
           includeDeleted: true,
         }),
@@ -279,7 +273,6 @@ const runRead = {
         ),
       );
       return {
-        runs,
         importCodeOf: new Map(
           [...imports].map(([id, entry]) => [id, String(entry.id)]),
         ),
@@ -295,14 +288,15 @@ const runRead = {
       };
     });
     const phrases = bind.batch(async (page) => {
-      const [actor, outcome, step, line, link] = await Promise.all([
+      const [actor, outcome, step, line, link, runs] = await Promise.all([
         actors.load(page),
         outcomes.load(page),
         steps.load(page),
         lineage.load(page),
         links.load(page),
+        relatedRuns.load(page),
       ]);
-      return { actor, outcome, step, line, link };
+      return { actor, outcome, step, line, link, runs };
     });
     const summaries = bind.batch(async ({ db, rows }) =>
       readRunAiSummaries(db, rows),
@@ -316,7 +310,7 @@ const runRead = {
       const successor = line.successorOf.get(row.id) ?? null;
       const rollup = line.rollupOf.get(parseShortcodeFor("run", row.shortcode));
       const linked = (id: string | null) => {
-        const found = id ? link.runs.get(id) : undefined;
+        const found = id ? loaded.runs.get(id) : undefined;
         return found
           ? { entity: "run", code: found.id, label: found.name }
           : null;
@@ -450,6 +444,39 @@ const runRead = {
           };
         },
       ),
+      vendors.fields(
+        rawRunOut.pick({ vendorId: true, vendorName: true }),
+        (row, refs) => {
+          const vendor = row.vendorId ? refs.get(row.vendorId) : undefined;
+          return {
+            vendorId: vendor?.id ?? null,
+            vendorName: vendor?.name ?? null,
+          };
+        },
+      ),
+      parties.fields(
+        rawRunOut.pick({ ledgerPartyId: true, ledgerPartyName: true }),
+        (row, refs) => {
+          const party = row.ledgerPartyId
+            ? refs.get(row.ledgerPartyId)
+            : undefined;
+          return {
+            ledgerPartyId: party?.id ?? null,
+            ledgerPartyName: party?.name ?? null,
+          };
+        },
+      ),
+      relatedRuns.fields(
+        rawRunOut.pick({ parentRunId: true, predecessorRunId: true }),
+        (row, refs) => ({
+          parentRunId: row.parentRunId
+            ? (refs.get(row.parentRunId)?.id ?? null)
+            : null,
+          predecessorRunId: row.predecessorRunId
+            ? (refs.get(row.predecessorRunId)?.id ?? null)
+            : null,
+        }),
+      ),
       actors.fields(
         rawRunOut.pick({ iconEntity: true }),
         (row, { vendors, parties }) => {
@@ -548,7 +575,7 @@ export const runScaffold = listScaffold("run", runTable, {
       : sql`true`;
   },
   derived: {
-    stalled: listReadValue(() => runStalledSql(new Date(), true)),
+    stalled: listReadValue(() => runStalledSql({ population: true })),
     needsAttention: listReadValue(() => runNeedsAttentionSql()),
     displayStatus: listReadValue(() => ({
       sql: runDisplayStatusSql(),
