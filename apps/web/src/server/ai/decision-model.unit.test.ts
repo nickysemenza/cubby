@@ -1,4 +1,5 @@
 import { runEntityId } from "@cubby/schemas/identifiers";
+import { runProviderGateway } from "@cubby/shared/ai/gateway-request";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -75,6 +76,23 @@ async function resetDecisionTransport() {
               "cf-aig-collect-log-payload",
               String(body.controls.collectPayload ?? true),
             );
+            if (body.provider === "openai") {
+              return runProviderGateway({
+                accountId: "acct",
+                gatewayId: "cubby",
+                token: "dev-token",
+                provider: body.provider,
+                request: {
+                  input: `https://synthetic.invalid/openai/${body.endpoint}`,
+                  init: { method: "POST" },
+                  endpoint: body.endpoint,
+                  headers,
+                  query: async () => body.query,
+                  signal: request.signal,
+                },
+                controls: body.controls,
+              });
+            }
             return globalThis.fetch("https://synthetic.invalid/ai/run", {
               method: "POST",
               headers,
@@ -536,22 +554,187 @@ describe("runDecisionChoice", () => {
     },
   );
 
-  it.each([{ answers: {} }, answerFor("c0", { c0: 1.1, none: -0.1 })])(
-    "rejects malformed flat Clef answers: %j",
-    async (response) => {
-      vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-      await resetDecisionTransport();
-      const { runDecisionChoice: request } = await import("./decision-model");
-      vi.stubGlobal("fetch", async () => Response.json(response));
-      await expect(
-        request({
-          ...base,
-          decisionModel: "@cf/cloudflare/clef",
-          choices: ["one"],
-        }),
-      ).rejects.toThrow("Decision model returned an invalid choice response.");
+  it("routes pinned OpenAI Decisions Luna over subscriber-credit BYOK passthrough for text and images and surfaces refusals", async () => {
+    vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
+    await resetDecisionTransport();
+    const { runDecisionChoice: request } = await import("./decision-model");
+    const sent: {
+      url: string;
+      headers: Headers;
+      body: Record<string, unknown>;
+    }[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      sent.push({
+        url: String(url),
+        headers: new Headers(init?.headers),
+        body,
+      });
+      if (sent.length === 3) {
+        return Response.json({
+          answers: [{ name: "selection", type: "refusal", refusal: "policy" }],
+          usage: { input_tokens: 50, output_tokens: 0 },
+        });
+      }
+      return Response.json({
+        answers: [
+          {
+            name: "selection",
+            type: "choice",
+            choice: "c1",
+            confidence: 0.92,
+            probabilities: [
+              { value: "c0", probability: 0.05 },
+              { value: "c1", probability: 0.92 },
+              { value: "none", probability: 0.03 },
+            ],
+          },
+        ],
+        usage: { input_tokens: 120, output_tokens: 0 },
+      });
+    });
+
+    const tokens: {
+      inputTokens: number | null;
+      outputTokens: number | null;
+    }[] = [];
+    const textResult = await request({
+      ...base,
+      decisionModel: "classifier:gpt-6-luna",
+      subject: "pick blue",
+      choices: ["red", "blue"],
+      onTokenUsage: (usage) => tokens.push(usage),
+    });
+    expect(textResult).toEqual({
+      selectedIndex: 1,
+      confidence: "high",
+      probability: 0.92,
+      ranked: [
+        { index: 1, probability: 0.92 },
+        { index: 0, probability: 0.05 },
+      ],
+    });
+    expect(tokens).toEqual([{ inputTokens: 120, outputTokens: 0 }]);
+    expect(sent[0]).toMatchObject({
+      url: "https://gateway.ai.cloudflare.com/v1/acct/cubby/openai/decisions",
+      body: {
+        model: "gpt-6-luna",
+        input: JSON.stringify({ state: "pick blue" }),
+        questions: [
+          expect.objectContaining({
+            type: "choice",
+            name: "selection",
+          }),
+        ],
+      },
+    });
+    expect(sent[0]!.headers.get("cf-aig-byok-alias")).toBe("subscriber-credit");
+    expect(sent[0]!.headers.get("cf-aig-no-wholesale")).toBe("true");
+    expect(sent[0]!.headers.get("cf-aig-authorization")).toBe(
+      "Bearer dev-token",
+    );
+    expect(sent[0]!.headers.get("authorization")).toBeNull();
+
+    // Vision-capable pinned Luna stays pinned on image questions and forwards input_image parts.
+    await request({
+      ...base,
+      decisionModel: "classifier:gpt-6-luna",
+      subject: "inspect photo",
+      choices: ["red", "blue"],
+      images: [{ content_type: "image/png", base64: "aGVsbG8=" }],
+    });
+    expect(sent[1]).toMatchObject({
+      url: "https://gateway.ai.cloudflare.com/v1/acct/cubby/openai/decisions",
+      body: {
+        model: "gpt-6-luna",
+        input: [
+          {
+            role: "user",
+            content: [
+              {
+                type: "input_text",
+                text: JSON.stringify({ state: "inspect photo" }),
+              },
+              {
+                type: "input_image",
+                image_url: "data:image/png;base64,aGVsbG8=",
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    await expect(
+      request({
+        ...base,
+        decisionModel: "classifier:gpt-6-luna",
+        subject: "refused",
+        choices: ["red", "blue"],
+      }),
+    ).rejects.toThrow(/refused/i);
+  });
+
+  it.each([
+    { answers: {} },
+    answerFor("c0", { c0: 1.1, none: -0.1 }),
+    {
+      answers: {
+        ...answerFor("c0", { c0: 0.9, none: 0.1 }).answers,
+        extra: answerFor("c0", { c0: 0.9, none: 0.1 }).answers.selection,
+      },
     },
-  );
+    {
+      ...answerFor("c0", { c0: 0.9, none: 0.1 }),
+      usage: { input_tokens: 1.5, output_tokens: 0 },
+    },
+    {
+      ...answerFor("c0", { c0: 0.9, none: 0.1 }),
+      usage: {
+        input_tokens: 10,
+        input_tokens_details: { cached_tokens: 1.5 },
+      },
+    },
+    {
+      ...answerFor("c0", { c0: 0.9, none: 0.1 }),
+      usage: { input_tokens: 2_147_483_648 },
+    },
+  ])("rejects malformed flat Clef answers: %j", async (response) => {
+    vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
+    await resetDecisionTransport();
+    const { runDecisionChoice: request } = await import("./decision-model");
+    vi.stubGlobal("fetch", async () => Response.json(response));
+    await expect(
+      request({
+        ...base,
+        decisionModel: "@cf/cloudflare/clef",
+        choices: ["one"],
+      }),
+    ).rejects.toThrow("Decision model returned an invalid choice response.");
+  });
+
+  it("preserves omitted Workers AI output_tokens as null instead of zero", async () => {
+    vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
+    await resetDecisionTransport();
+    const { runDecisionChoice: request } = await import("./decision-model");
+    vi.stubGlobal("fetch", async () =>
+      Response.json({
+        ...answerFor("c0", { c0: 0.9, none: 0.1 }),
+        usage: { input_tokens: 10 },
+      }),
+    );
+    const tokens: {
+      inputTokens: number | null;
+      outputTokens: number | null;
+    }[] = [];
+    await request({
+      ...base,
+      decisionModel: "@cf/cloudflare/clef",
+      choices: ["one"],
+      onTokenUsage: (usage) => tokens.push(usage),
+    });
+    expect(tokens).toEqual([{ inputTokens: 10, outputTokens: null }]);
+  });
 
   it("keeps the input's trial model through a throttled retry", async () => {
     vi.useFakeTimers();
