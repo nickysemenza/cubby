@@ -73,7 +73,7 @@ describe("handleR2EventNotifications", () => {
     expect(retry).not.toHaveBeenCalled();
   });
 
-  it("ignores PENDING staging rows and already-verified duplicates", async () => {
+  it("ignores PENDING staging rows past the retry budget and already-verified duplicates", async () => {
     const ackPending = vi.fn();
     const ackVerified = vi.fn();
     const retry = vi.fn();
@@ -115,7 +115,7 @@ describe("handleR2EventNotifications", () => {
       [
         {
           event: makeEvent({ object: { key: "cubby/images/pending.jpg" } }),
-          message: { body: {}, ack: ackPending, retry },
+          message: { body: {}, attempts: 4, ack: ackPending, retry },
         },
         {
           event: makeEvent({ object: { key: "cubby/images/verified.jpg" } }),
@@ -131,5 +131,43 @@ describe("handleR2EventNotifications", () => {
     expect(ackPending).toHaveBeenCalledTimes(1);
     expect(ackVerified).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
+  });
+
+  it("redelivers a notification that races a still-PENDING staging row", async () => {
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const ports: R2EventHandlerPorts = {
+      getImageForR2EventByKey: vi.fn(async () => ({
+        id: parseEntityId("image", "00000000-0000-4000-8000-000000000004"),
+        key: "cubby/images/racing.jpg",
+        status: "PENDING" as const,
+        contentType: "image/jpeg",
+        size: 512,
+        width: null,
+        height: null,
+        detectedContentType: null,
+        sha256: null,
+        storageStatus: "unverified" as const,
+        verifiedAt: null,
+      })),
+      verifyImageRows: vi.fn(async () => []),
+      publishImageMetadataExtraction: vi.fn(async () => undefined),
+    };
+
+    await handleR2EventNotifications(
+      fromPartial<Database>({}),
+      [
+        {
+          event: makeEvent({ object: { key: "cubby/images/racing.jpg" } }),
+          message: { body: {}, attempts: 2, ack, retry },
+        },
+      ],
+      { bucketName: "foo", keyPrefix: "cubby", captureException: vi.fn() },
+      ports,
+    );
+
+    expect(ack).not.toHaveBeenCalled();
+    expect(retry).toHaveBeenCalledWith({ delaySeconds: 20 });
+    expect(ports.verifyImageRows).not.toHaveBeenCalled();
   });
 });

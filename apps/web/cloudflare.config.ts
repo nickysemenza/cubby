@@ -128,6 +128,9 @@ export const productionWorker = defineWorker({
     E2E_AUTH_TEST_MODE: bindings.text("false"),
     APP_ORIGIN: bindings.text("https://cubby.nickysemenza.com"),
     INBOUND_EMAIL_ADDRESS: bindings.text("inbox@cubby.nickysemenza.com"),
+    // INBOUND_EMAIL_ALLOWED_SENDERS is an optional secret, typed on `Env` in
+    // worker-environment.d.ts: `bindings.secret()` would make `cf deploy`
+    // refuse to deploy wherever it is unset.
     R2_BUCKET_NAME: bindings.text("foo"),
     R2_PUBLIC_URL: bindings.text("https://media.nickysemenza.com"),
     R2_KEY_PREFIX: bindings.text("cubby"),

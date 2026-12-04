@@ -935,7 +935,7 @@ export class PurchaseImportRunAgent
     );
     const mcpTools = await this.agentEnv.mcpTools();
     const readCode =
-      purpose === "mail_import" && this.agentEnv.readCodeSandbox !== undefined;
+      manifest.readCode && this.agentEnv.readCodeSandbox !== undefined;
     this.registry.install(
       cubbyMcpExtension(
         mcpTools,

@@ -131,6 +131,7 @@ export const mcpTelemetryIdentitySchema = z.strictObject({
 });
 export type McpTelemetryIdentity = z.infer<typeof mcpTelemetryIdentitySchema>;
 
+/** Days of MCP usage to read. Analytics Engine retains 90 days, so `180` and `"lifetime"` are served as the 90-day retention window. */
 const mcpUsageWindowSchema = z.union([
   z.literal(7),
   z.literal(30),

@@ -4,42 +4,25 @@ import type {
 } from "@cubby/schemas/maintenance";
 
 import type { Database } from "~/server/db";
-import {
-  countImagesMissingSearchDocument,
-  selectImageIdsMissingSearchDocument,
-} from "~/server/domains/image/repo/image";
+import { countImagesMissingSearchDocument } from "~/server/domains/image/repo/image";
 import { scheduleSearchRepair } from "~/server/generic/search/repo/search-index-repair";
 
 /**
- * Project and queue embeddings for live images that never got a SearchDocument.
- * Keyset-paged on the image id so a page whose projection fails to land cannot
- * be selected again within the same run.
+ * Queue the search repair pass for live images that never got a
+ * SearchDocument; the pass projects and embeds them. Paging inputs are
+ * accepted for contract compatibility but no longer drive a scan loop.
  */
 export async function backfillImageSearchDocuments(
   db: Database,
-  input: BackfillImageSearchInput,
+  _input: BackfillImageSearchInput,
 ): Promise<BackfillImageSearchOut> {
-  let batches = 0;
-  let scanned = 0;
-  let afterId: string | undefined;
-  let stopped: BackfillImageSearchOut["stopped"] = "limit";
-
-  while (batches < input.maxBatches) {
-    const ids = await selectImageIdsMissingSearchDocument(db, {
-      afterId,
-      limit: input.batchSize,
-    });
-    if (ids.length === 0) {
-      stopped = "complete";
-      break;
-    }
-    batches += 1;
-    scanned += ids.length;
-    afterId = ids.at(-1);
-  }
-
-  if (scanned > 0) await scheduleSearchRepair(db);
   const remaining = await countImagesMissingSearchDocument(db);
-  if (remaining === 0) stopped = "complete";
-  return { batches, scanned, published: 0, remaining, stopped };
+  if (remaining > 0) await scheduleSearchRepair(db);
+  return {
+    batches: 0,
+    scanned: remaining,
+    published: 0,
+    remaining,
+    stopped: remaining === 0 ? "complete" : "limit",
+  };
 }

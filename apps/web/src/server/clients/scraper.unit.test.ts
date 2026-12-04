@@ -129,6 +129,27 @@ describe("scrapeToImportRecipe", () => {
     },
   );
 
+  it("falls back to Browser Run when the direct fetch fails at the network layer", async () => {
+    const fetchResponse = vi.fn(async () => {
+      throw new TypeError("Network connection lost.");
+    });
+    const browser = createBrowserMock(() =>
+      browserJsonResponse({
+        success: true,
+        result: SYNTHETIC_RECIPE_HTML,
+        meta: { status: 200, finalUrl: "https://recipes.example.test/tarpit" },
+      }),
+    );
+
+    const recipe = await scrapeToImportRecipe(
+      "https://recipes.example.test/tarpit",
+      { fetchResponse, browser: browser.binding },
+    );
+
+    expect(recipe.meta.title).toBe("Synthetic Pan Bread");
+    expect(browser.quickAction).toHaveBeenCalledTimes(1);
+  });
+
   it("falls back to Browser Run when direct fetch returns HTML without recipe JSON-LD", async () => {
     const fetchResponse = vi.fn(async () =>
       htmlResponse("<html><body><div id='app'>Loading...</div></body></html>"),

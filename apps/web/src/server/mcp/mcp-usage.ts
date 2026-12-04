@@ -39,9 +39,18 @@ const datasetName = (options?: AnalyticsEngineSqlOptions): string => {
   return name;
 };
 
-export function mcpUsageSince(window: McpUsageWindow): Date | null {
-  if (window === "lifetime") return null;
-  return new Date(Date.now() - window * 24 * 60 * 60 * 1000);
+/**
+ * Analytics Engine keeps data points for 90 days, so no window reaches further
+ * back: `"lifetime"` and `180` both mean "every retained call" (the last 90 days).
+ */
+const ANALYTICS_ENGINE_RETENTION_DAYS = 90;
+
+export function mcpUsageSince(window: McpUsageWindow): Date {
+  const days =
+    window === "lifetime"
+      ? ANALYTICS_ENGINE_RETENTION_DAYS
+      : Math.min(window, ANALYTICS_ENGINE_RETENTION_DAYS);
+  return new Date(Date.now() - days * 24 * 60 * 60 * 1000);
 }
 
 const surfaceLabels: Record<McpToolCallSurface, string> = {
@@ -234,9 +243,7 @@ export async function getMcpUsageAggregateData(
   const dataset = datasetName(options);
   const indexFilter = `index1 = ${sqlStringLiteral(TELEMETRY_EVENT_INDEX.mcpToolCall)}`;
   const since = mcpUsageSince(window);
-  const periodWhere = since
-    ? `${indexFilter} AND timestamp >= ${sqlDateTimeLiteral(since)}`
-    : indexFilter;
+  const periodWhere = `${indexFilter} AND timestamp >= ${sqlDateTimeLiteral(since)}`;
 
   const successLiteral = sqlStringLiteral(
     mcpToolCallOutcomeSchema.enum.success,
@@ -552,8 +559,9 @@ export async function listMcpUsageActivity(
   const conditions: string[] = [
     `index1 = ${sqlStringLiteral(TELEMETRY_EVENT_INDEX.mcpToolCall)}`,
   ];
-  const since = mcpUsageSince(input.window);
-  if (since) conditions.push(`timestamp >= ${sqlDateTimeLiteral(since)}`);
+  conditions.push(
+    `timestamp >= ${sqlDateTimeLiteral(mcpUsageSince(input.window))}`,
+  );
   if (input.toolName) {
     conditions.push(`blob2 = ${sqlStringLiteral(input.toolName)}`);
   }
