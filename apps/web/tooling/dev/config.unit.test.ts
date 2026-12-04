@@ -15,6 +15,7 @@ it("derives retry bindings from the selected ports without retaining production 
         exportName: "Store",
       }),
       AI: bindings.ai({}),
+      IMAGES: bindings.images({}),
       VECTORIZE: bindings.vectorize({ name: "synthetic-production-index" }),
       ACCESS_TOKEN: bindings.secret(),
     },
@@ -36,6 +37,7 @@ it("derives retry bindings from the selected ports without retaining production 
   });
   expect(worker.domains).toEqual([]);
   expect(worker.env.AI).toBeUndefined();
+  expect(runtimeBindings.get("IMAGES")).toBeUndefined();
   expect(worker.env.VECTORIZE).toBeUndefined();
   expect(runtimeBindings.get("ACCESS_TOKEN")).toBeUndefined();
 });

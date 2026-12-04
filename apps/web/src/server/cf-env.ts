@@ -255,6 +255,9 @@ export const getAppOrigin = () => currentEnv()?.APP_ORIGIN;
 export const getMediaBucket = (): Env["MEDIA_BUCKET"] | undefined =>
   currentEnv()?.MEDIA_BUCKET;
 
+/** Cloudflare Images transformation binding (`env.IMAGES`), absent in offline dev/tests. */
+export const getImages = (): Env["IMAGES"] | undefined => currentEnv()?.IMAGES;
+
 /** Worker signing secret for stateless HMAC capabilities (R2 upload/download grants). */
 export const getSigningSecret = (): string | undefined =>
   currentEnv()?.BETTER_AUTH_SECRET;

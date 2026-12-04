@@ -1,10 +1,15 @@
 import { deflateSync } from "node:zlib";
 
+import type { R2ObjectBody } from "@cloudflare/workers-types";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it, vi } from "vitest";
 
 import { inspectImageFile } from "~/server/domains/image/repo/image-integrity";
 
-import { fetchAnalysisRendition } from "./image-description.service";
+import {
+  fetchAnalysisRendition,
+  MAX_IMAGES_BINDING_INPUT_BYTES,
+} from "./image-description.service";
 
 const SOURCE_URL = "https://images.example.com/a.png";
 const RENDITION_URL =
@@ -157,6 +162,108 @@ describe("fetchAnalysisRendition", () => {
     await expect(fetchRendition(fetcher as typeof fetch)).rejects.toThrow(
       /HTTP 422.*ERROR 9516/,
     );
+  });
+
+  it("streams MEDIA_BUCKET directly into env.IMAGES without an outbound HTTP fetch", async () => {
+    const outputBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+    const output = vi.fn(async () => ({
+      response: () => new Response(outputBytes, { status: 200 }),
+    }));
+    const transform = vi.fn(() => ({ output }));
+    const input = vi.fn(() => ({ transform }));
+    const images = fromPartial<Env["IMAGES"]>({ input });
+    const readMediaObject = vi.fn(async () =>
+      fromPartial<R2ObjectBody>({
+        size: 128,
+        body: new Response(new Uint8Array([1, 2, 3])).body!,
+      }),
+    );
+    const fetcher = vi.fn();
+
+    const bytes = await fetchAnalysisRendition({
+      sourceUrl: SOURCE_URL,
+      renditionUrl: RENDITION_URL,
+      sourceKey: "cubby/images/sample.avif",
+      maxEdge: 2048,
+      maxBytes: 4 * 1024 * 1024,
+      images,
+      readMediaObject,
+      fetcher: fetcher as typeof fetch,
+    });
+
+    expect([...bytes]).toEqual([...outputBytes]);
+    expect(readMediaObject).toHaveBeenCalledWith("cubby/images/sample.avif");
+    expect(transform).toHaveBeenCalledWith({
+      width: 2048,
+      height: 2048,
+      fit: "scale-down",
+    });
+    expect(output).toHaveBeenCalledWith({ format: "image/jpeg", quality: 85 });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("falls back to in-process Rust PNG normalization when env.IMAGES refuses a damaged PNG", async () => {
+    const damaged = damagedMetadataPng(1500, 3000);
+    const images = fromPartial<Env["IMAGES"]>({
+      input: () => ({
+        transform: () => ({
+          output: async () => {
+            throw Object.assign(new Error("ERROR 9516: decode failed"), {
+              code: 9516,
+            });
+          },
+        }),
+      }),
+    });
+    const bytes = await fetchAnalysisRendition({
+      sourceUrl: SOURCE_URL,
+      renditionUrl: RENDITION_URL,
+      sourceKey: "cubby/images/damaged.png",
+      maxEdge: 2048,
+      maxBytes: 4 * 1024 * 1024,
+      images,
+      readMediaObject: async () =>
+        fromPartial<R2ObjectBody>({
+          size: damaged.byteLength,
+          body: new Response(damaged).body!,
+        }),
+      readStoredObject: async () => new Response(damaged, { status: 200 }),
+    });
+    const inspected = await inspectImageFile(bytes, "image/jpeg");
+    expect(inspected).toMatchObject({
+      detectedContentType: "image/jpeg",
+      width: 1024,
+      height: 2048,
+    });
+  });
+
+  it("falls back to the HTTP rendition path when an original exceeds the 20 MB IMAGES binding ceiling", async () => {
+    const cancel = vi.fn(async () => undefined);
+    const images = fromPartial<Env["IMAGES"]>({
+      input: vi.fn(),
+    });
+    const fetcher = vi.fn(
+      async () => new Response(new Uint8Array([9, 8, 7]), { status: 200 }),
+    );
+    const bytes = await fetchAnalysisRendition({
+      sourceUrl: SOURCE_URL,
+      renditionUrl: RENDITION_URL,
+      sourceKey: "cubby/images/huge.jpg",
+      maxEdge: 2048,
+      maxBytes: 4 * 1024 * 1024,
+      images,
+      readMediaObject: async () =>
+        fromPartial<R2ObjectBody>({
+          size: MAX_IMAGES_BINDING_INPUT_BYTES + 1,
+          body: { cancel },
+        }),
+      fetcher: fetcher as typeof fetch,
+    });
+
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(images.input).not.toHaveBeenCalled();
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect([...bytes]).toEqual([9, 8, 7]);
   });
 });
 

@@ -199,6 +199,7 @@ export const productionWorker = defineWorker({
     }),
 
     AI: bindings.ai({}),
+    IMAGES: bindings.images({}),
     CF_VERSION_METADATA: bindings.versionMetadata(),
   },
   exports: {

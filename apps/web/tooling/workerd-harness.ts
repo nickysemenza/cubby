@@ -185,7 +185,12 @@ async function compiledWebWorkerConfig(
       { cause: error },
     );
   });
-  const { ai: _ai, vectorize: _vectorize, ...config } = compiled;
+  const {
+    ai: _ai,
+    images: _images,
+    vectorize: _vectorize,
+    ...config
+  } = compiled;
 
   const routes = new Map<string, QueueRoute>(Object.entries(profile.queues));
   const consumers = config.queues?.consumers ?? [];
