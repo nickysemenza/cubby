@@ -601,6 +601,22 @@
         "**/*.test.tsx",
         "**/*.spec.ts",
         "**/*.spec.tsx",
+        "**/*.live-eval.ts",
+        "apps/web/src/ui/primitives/**",
+        "apps/web/src/ui/reui/**",
+        "apps/web/src/ui/values/currency-value.tsx"
+      ],
+      "rules": {
+        "cubby/no-undefined-money-class": "error"
+      }
+    },
+    {
+      "files": ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/*.spec.ts",
+        "**/*.spec.tsx",
         "apps/web/src/ui/data-table/column-layout.ts"
       ],
       "rules": {
@@ -722,6 +738,23 @@
       ],
       "rules": {
         "cubby/no-raw-pg-pool": "error"
+      }
+    },
+    {
+      "files": [
+        "apps/web/src/**/*.ts",
+        "apps/web/src/**/*.tsx",
+        "packages/*/src/**/*.ts"
+      ],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/*.spec.ts",
+        "**/*.spec.tsx",
+        "packages/shared/src/money.ts"
+      ],
+      "rules": {
+        "cubby/no-manual-cent-rounding": "error"
       }
     },
     {

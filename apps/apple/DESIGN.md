@@ -148,8 +148,7 @@ The pilot opens `/RUN-4K7M?nativeWorkspace=run-evidence#evidence` and accepts it
 
 The hosted sheet disables global web search and blocks SPA navigation outside its evidence document. Its header omits list breadcrumbs, and same-record hash navigation retains the pilot parameter. Ordinary routes strip it with a document replace before rendering so client search retention cannot restore it or promote a later Run link into hosted mode. Auth redirects retain that parameter and render only the auth-required bridge, while Swift also intercepts auth URLs before loading them. Bootstrap uses the resolved auth session-cookie descriptor. Hosted documents, Start commands and HTTP API calls share the `UPGRADE_REQUIRED` body with `reason: CLIENT_UPDATE_REQUIRED`. Related records hand off to native navigation. Retry replaces both the session host and the displayed WebKit view, so recovery cannot load an unattached browser.
 
-Photo import interaction, recovery, and device-work rules live in
-[Photos library deduplication](../../docs/photo-library-dedup.md#native-import-run-lifecycle).
+Photo import interaction, recovery, and device-work rules follow native photo-library deduplication.
 
 ## Density and feedback
 

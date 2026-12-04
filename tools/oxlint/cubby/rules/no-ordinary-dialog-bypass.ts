@@ -28,7 +28,7 @@ export const noOrdinaryDialogBypassRule = defineRule({
     docs: { description: "Ordinary dialogs and workspace panels use Overlay." },
     messages: {
       overlay:
-        "Use Overlay for ordinary dialogs/panels. DialogTrigger remains available. Specialized low-level surfaces require an exact-path exception with a documented reason in apps/web/DESIGN.md.",
+        "Use Overlay for ordinary dialogs/panels. DialogTrigger remains available. Specialized low-level surfaces require an exact-path exception with an inline comment explaining why.",
     },
   },
   createOnce(context) {

@@ -8,7 +8,6 @@ import {
   assertNoDevRoutes,
   assertWasmSplit,
 } from "./check-client-bundle";
-import { findBundledEffect } from "./check-server-closure";
 
 const fixturePath = (name: string) =>
   fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url));
@@ -70,23 +69,6 @@ describe("client bundle boundary", () => {
       await expect(assertWasmSplit(client, server)).rejects.toThrow(
         /compact_email_html/,
       );
-    } finally {
-      await rm(root, { recursive: true, force: true, maxRetries: 5 });
-    }
-  });
-
-  it("detects Effect runtime markers in first-request Worker closures", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "cubby-effect-closure-"));
-    try {
-      await writeFile(path.join(root, "clean.js"), "export const ok = 1;");
-      await writeFile(
-        path.join(root, "leaky.js"),
-        'const s = Symbol.for("effect/Effect/Yield"); export { s };',
-      );
-      expect(findBundledEffect(root, ["clean.js"])).toEqual([]);
-      expect(findBundledEffect(root, ["clean.js", "leaky.js"])).toEqual([
-        "leaky.js",
-      ]);
     } finally {
       await rm(root, { recursive: true, force: true, maxRetries: 5 });
     }

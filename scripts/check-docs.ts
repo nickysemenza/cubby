@@ -14,11 +14,7 @@ const files = (patterns: string[]) =>
 
 const wordBudgets = new Map(
   Object.entries({
-    ".agents/skills/cubby-adversarial-plan-review/SKILL.md": 400,
     ".agents/skills/cubby-meal-logging/SKILL.md": 550,
-    ".agents/skills/cubby-pr-ci-maintenance/SKILL.md": 500,
-    ".agents/skills/cubby-ui-design-audit/SKILL.md": 450,
-    ".agents/skills/decision-grading/SKILL.md": 2250,
     ".agents/skills/financial-evidence-import/SKILL.md": 2800,
     ".agents/skills/garden-plan-import/SKILL.md": 1150,
     ".agents/skills/log-household-maintenance/SKILL.md": 400,
@@ -26,18 +22,7 @@ const wordBudgets = new Map(
     ".agents/skills/product-enrichment/SKILL.md": 1900,
     ".agents/skills/purchase-import/SKILL.md": 800,
     ".agents/skills/record-work/SKILL.md": 300,
-    ".agents/skills/repo-audit/SKILL.md": 500,
-    "AGENTS.md": 1400,
-    "apps/apple/AGENTS.md": 2600,
-    "apps/web/AGENTS.md": 400,
-    "docs/agents/domain-rules.md": 4000,
-    "docs/agents/generic-paths.md": 4500,
-    "docs/agents/issues.md": 850,
-    "docs/agents/mcp.md": 3000,
-    "docs/agents/operations.md": 700,
-    "docs/agents/validation-quality.md": 1100,
-    "docs/agents/validation-tests.md": 5450,
-    "docs/agents/validation.md": 4000,
+    "AGENTS.md": 200,
   }),
 );
 const budgetedPatterns = [

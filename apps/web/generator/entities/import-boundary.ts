@@ -84,7 +84,7 @@ function loadDeclarationOverrideGlobs(
     throw new EntityDeclarationError(
       `${oxlintrcPath} has no "overrides" entry whose "files" list includes ` +
         `"${markerGlob}". The entity-declaration import-boundary override ` +
-        `(docs/entities.md) is missing or was renamed — update OVERRIDE_MARKER_GLOB ` +
+        `is missing or was renamed — update OVERRIDE_MARKER_GLOB ` +
         `in apps/web/generator/entities/import-boundary.ts to match.`,
     );
   }
@@ -305,7 +305,7 @@ export function validateEntityDeclarationImportBoundary(): void {
   if (violations.length > 0) {
     throw new EntityDeclarationError(
       `Entity declarations transitively import files the import-boundary override ` +
-        `in .oxlintrc.json does not cover (docs/entities.md). Add each one to that ` +
+        `in .oxlintrc.json does not cover. Add each one to that ` +
         `override's "files" list if it is a legitimate helper module, or fix the ` +
         `import if it reaches somewhere a declaration must not:\n` +
         violations

@@ -304,7 +304,7 @@ decision is never touched, and the automatic history's correction records the
 member's dismissal. Ambiguous order ids and amount matches remain suggestions.
 The link leaves relevance classification alone.
 
-The [Mail import service guide](../../apps/web/src/server/domains/purchase-import/service/README.md)
+The [import journey](../guide/import-journey.md)
 owns the `unsettled` Email lifecycle, attempt bounds and coordinator failure
 recovery.
 

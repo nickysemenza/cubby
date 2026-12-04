@@ -37,12 +37,10 @@ let package = Package(
             dependencies: [
                 "CubbyAPISupport"
             ],
-            // The provenance note beside the generated inputs is documentation, not a resource.
-            exclude: ["README.md"],
             // Line tables only: nothing here is ever stepped through, and full debug info for
-            // the generated client is what makes LLDB stall on launch (see apps/apple/AGENTS.md's
-            // "Debugging on device"). `unsafeFlags` is safe because CubbyKit is only ever
-            // consumed as a local path dependency, never as a versioned remote package.
+            // the generated client is what makes LLDB stall on launch. `unsafeFlags` is safe
+            // because CubbyKit is only ever consumed as a local path dependency, never as a
+            // versioned remote package.
             // Forward to the frontend so the driver's later default -g cannot override this.
             swiftSettings: [.unsafeFlags(["-Xfrontend", "-gline-tables-only"])]
         ),

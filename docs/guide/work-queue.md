@@ -5,13 +5,13 @@ uses the accessible total. Today on web and Apple shows the first five groups
 from the same digest. A group opens its records, evidence and current answer
 actions in Work Overview. A stuck model request shows its own retry and give-up
 actions.
-See [open work](../jobs.md#open-work) for routing.
+See [open work](#open-work) for routing.
 
 An exact approval previews the writes and Ask costs for one proposal or the
 visible group with the same change shape. Confirmation covers only the
 previewed proposals. The server skips any whose inputs or effects changed.
 From eligible record machinery, **Reconcile in a Sweep** opens a Run for
-review under the [accepted-history rule](../adr/0032-accepted-history-stands.md).
+review under the accepted-history rule.
 
 | Surface                                | Purpose                                                                                    |
 | -------------------------------------- | ------------------------------------------------------------------------------------------ |
@@ -21,8 +21,7 @@ review under the [accepted-history rule](../adr/0032-accepted-history-stands.md)
 | History (`/work/history`)              | Retained Runs and changes.                                                                 |
 | Settings → Maintenance                 | Upkeep and one-off repairs.                                                                |
 
-Work shows the next eligible time or the prerequisite it needs. See [wakes
-and progress](../jobs.md#wakes-and-progress) for schedules and explicit drains.
+Work shows the next eligible time or the prerequisite it needs.
 
 ## Standing rules
 
@@ -79,7 +78,7 @@ flowchart TD
   Work["Run, Pass, Ask or dirty scope"] --> Background["Background Work read-only view"]
 ```
 
-Use [open work](../jobs.md#open-work) and [session authority](../adr/0031-member-sessions-answer-record-gaps.md#authority).
+Use [open work](#open-work) and [session authority](#session-authority).
 Optional Product and Vendor catalog research lives on the owning records and
 in `machinery_read.gaps`. Member research sessions work the records the member
 selects. Background Work tracks operational work and its dependencies.
@@ -98,8 +97,7 @@ authority names an Evidence wait. A ready file preparation shows **Approve
 and import** in **Prepared orders** on its Run.
 A preparation with unresolved Product identities opens one Needs you item.
 Follow its Run link to choose Products and approve the batch. Stocking waits on
-eligible Product lines. Use the
-[order and settlement rules](../import-evidence-convergence.md) before writing.
+eligible Product lines. Use the order and settlement rules before writing.
 
 MCP reads offered answers with `machinery_read.needs_you`, research gaps and
 waits with `machinery_read.gaps`, and full record machinery with
@@ -119,14 +117,43 @@ sender can support discovery. Record a research wait when public sources have
 been checked or the record could not be identified. Include the evidence read
 time or live assignment. Completion verifies the saved outcome and checks that
 no other eligible work remains. The owning record and `machinery_read.gaps`
-show the research wait and its reopening condition. New evidence from outside
-the Run that parked a check can reopen it.
+show the research wait and its reopening condition. New evidence from outside the Run that parked a check can reopen it.
 A possible duplicate belongs in Needs you, where a member can review a merge
 or keep the records separate. A dependent action still needs its own evidence.
 
 When a prerequisite changes, recheck only affected work through its owning
 writer. Reuse Run references and preserve explicit stops and completed receipts.
-See [accepted history](../adr/0032-accepted-history-stands.md) and [kernel work](../jobs.md).
+
+## Scopes, Asks and Passes
+
+```mermaid
+flowchart TD
+  Wake["Cron, queue or member drain"] --> Runner["Worker runner"]
+  Runner --> Scope["ScopeDirty"]
+  Runner --> Pass["Pass"] --> Pi["Hosted Pi"] --> Ops["Public operations"] --> Receipts["Receipts"]
+  Runner --> Ask["Ask"] --> Answer["Answer"] --> Scope
+  Device["Apple device"] --> ImageClaim["Claim image job"] --> ImageResult["Publish image result"]
+  Member["Member MCP session on Mac"] --> Claims["Claim selected records"] --> Chrome["Research in Chrome"] --> Ops
+```
+
+## Reconciler publication
+
+```mermaid
+flowchart TD
+  Inputs["Observation, Answer or Decision"] --> Keys["KeyRev and ScopeDep"] --> Dirty["ScopeDirty"]
+  Dirty --> Compute["Claim and compute"]
+  Compute -->|Unchanged accepted inputs| Stamp["Update policy stamp"] --> State["ScopeState"]
+  Compute -->|Open unbooked scope or changed inputs| Plan["Plan effects"]
+  Sweep["Member-initiated scoped Sweep"] -->|Preview| Plan
+  Plan -->|Ordinary acceptance guard allows publication| Publish["Fenced publication"]
+  Plan -->|Protected change needs review| Drift["Drift proposal"]
+  Drift --> Approve["Guarded approval"]
+  Approve -->|Matching effect| Publish
+  Approve -->|Changed effect| Recheck["Refresh or retire proposal"] --> State
+  Drift --> Keep["Keep as recorded"] --> State
+  Publish --> Records["Records, RecordKey and EvidenceBinding"]
+  Publish --> State
+```
 
 ## Show the flow and its effects
 

@@ -37,7 +37,7 @@ export const validatePredicateBaseline = (
     for (const key of keys)
       if (!baseline[entity]?.includes(key))
         throw new EntityDeclarationError(
-          `${entity}.model.derived.${key} is a predicate outside predicate-baseline.json; declare a row set, inherited value, value or scope instead (docs/entities.md#filters-and-search).`,
+          `${entity}.model.derived.${key} is a predicate outside predicate-baseline.json; declare a row set, inherited value, value or scope instead.`,
         );
   for (const [entity, keys] of Object.entries(baseline))
     for (const key of keys)

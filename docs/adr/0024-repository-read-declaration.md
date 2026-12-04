@@ -3,7 +3,7 @@
 Status: Superseded in part by [ADR 0029](0029-evidence-facts-and-reconcilers.md). Accepted. Amends [ADR 0006](0006-durable-entity-identity-and-attachments.md)
 (reads stop following merge redirects) and builds on
 [ADR 0019](0019-domain-first-server-layout.md) (no module-level registries) and
-the [derived field contract](../entities.md#field-resolution-and-overrides).
+the derived field contract.
 
 ## Context
 

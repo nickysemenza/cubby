@@ -8,8 +8,7 @@ shows their evidence paths and scoped Suggestions.
 The Email owns the Email → Purchase link. Its order event, original checksum,
 accepted Purchase evidence and purchaser establish the match. A unique keyed
 match applies automatically under the owning proof. Amount and date supply
-candidates. [Settlement proof](../import-evidence-convergence.md#settling-existing-purchases-and-refunds)
-owns automatic charge pairing by payment chronology.
+candidates. Settlement proof owns automatic charge pairing by payment chronology.
 
 Use **Review and import** on the Email or **Emails** on the Purchase to inspect
 the evidence and choose a link or dismissal. Work offers executable choices
@@ -24,6 +23,6 @@ open for research and blocks completing it as unrelated.
 Answer once per cause. Source-account descriptors and statement sellers save
 source or Vendor aliases. Standing purchasers belong to their Vendor Account
 or household cash Account. Follow-ups use stored Answers without sending new
-Asks. [Accepted history](../adr/0032-accepted-history-stands.md) stands.
+Asks. Accepted history stands.
 
 ## Record proposals

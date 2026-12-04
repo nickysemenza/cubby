@@ -36,8 +36,7 @@ agent sessions over MCP.
 - **Who paid for what.** A contribution ledger compares each member's
   spending, transfers and consumption.
 - **Where the money went.** Spend by Spending Category and a funder → project
-  → category money flow, split line by line rather than per charge
-  ([finance analytics](docs/household-finance-analytics.md)).
+  → category money flow, split line by line rather than per charge.
 - **What will we spend?** A cash-flow projection carries recent monthly spend
   forward and adds project estimates, planned expenses and what-if scenarios.
 - **Calendar.** Meals, task due dates, expenses and project spans in one
@@ -51,7 +50,7 @@ not deferred.
 1. **Inventory is a ballpark, not a ledger.** Nothing changes inventory as a
    side effect. Cooking a recipe, logging a meal, or importing an order never
    deducts or receives stock. Counts are corrected only by a deliberate
-   [recount](docs/inventory-audit.md).
+   recount.
 2. **`fdc_id` belongs to the Product, not the Ingredient.** A USDA link
    describes something you can buy. Ingredient nutrition always resolves
    through a product (`ingredient → product → fdc_id`).
@@ -70,7 +69,7 @@ not deferred.
 6. **Never retain unrelated mail’s content.** Keep sender, subject and received
    date for every scanned Email; unrelated mail keeps no body or attachments.
 7. **Cubby acts.** [Member-session authority](docs/adr/0031-member-sessions-answer-record-gaps.md#authority)
-   and [open work](docs/jobs.md#open-work) define what agents settle and when to ask.
+   and [open work](docs/guide/work-queue.md#open-work) define what agents settle and when to ask.
 8. **[Accepted history stands](docs/adr/0032-accepted-history-stands.md).**
 9. **Small changes stay small.** Work scales with changed inputs.
 10. **[One answer covers its group](docs/guide/entity-connections.md#standing-answers).**
@@ -202,7 +201,7 @@ flowchart TB
 | **TransactionImport** `TIM-`       | One immutable source file or MCP snapshot, resumable across chunks                      | N:M SourceTransactionRecord                                                                            | Inspect retained counts, scope, and completion separately from reconciliation |
 | **SourceOccurrence** `SOC-`        | One bank event: its current judgment, selected record, account and accepted transaction | 1:N SourceTransactionRecord; N:1 FinancialTransaction                                                  | Identity review before money is accepted                                      |
 
-Provider facts remain immutable; the [evidence lifecycle](docs/import-evidence-convergence.md#financial-evidence-entities)
+Provider facts remain immutable; the evidence lifecycle
 owns supported edits and deletion guards.
 
 ### People and system
@@ -267,8 +266,7 @@ SwiftUI app.
 
 Everything runs in one Cloudflare Worker. Every client and background job
 reaches the same contracts, and every entity write goes through the entity
-kernel ([architecture](docs/development.md#architecture),
-[infrastructure](docs/infrastructure.md)):
+kernel:
 
 ```mermaid
 flowchart LR
@@ -294,9 +292,9 @@ flowchart LR
   class PG,R2 store
 ```
 
-The behavioral diagrams cover [evidence intake](docs/import-evidence-convergence.md#evidence-intake),
-[reconciler publication](docs/entities.md#reconciler-publication),
-[executor authority](docs/jobs.md#scopes-asks-and-passes) and
+The behavioral diagrams cover [evidence intake](docs/guide/import-journey.md#evidence-intake),
+[reconciler publication](docs/guide/work-queue.md#reconciler-publication),
+[executor authority](docs/guide/work-queue.md#scopes-asks-and-passes) and
 [Work queue routing](docs/guide/work-queue.md#choose-the-executor).
 
 ```sh
@@ -315,17 +313,21 @@ static `Authorization` header. Only local development talks to
 
 Further docs:
 
-- [AGENTS.md](AGENTS.md): agent rules and skill routing. Skills live in
-  [.agents/skills/](.agents/skills) (`.claude/skills` links there); MCP clients
-  outside the repository read the household ones as
-  [playbooks](docs/agents/mcp.md#playbooks).
-- [docs/development.md](docs/development.md): architecture, commands, testing,
-  deployment and the HTTP API.
-- [docs/local-development.md](docs/local-development.md): the dev session.
-- [GitHub Issues](https://github.com/nickysemenza/cubby/issues): the backlog;
-  [Project board](https://github.com/users/nickysemenza/projects/2) and
-  [agent workflow](docs/agents/issues.md).
-- [docs/README.md](docs/README.md): everything else.
+- [AGENTS.md](AGENTS.md): minimal agent constraints. Household playbooks live in
+  [.agents/skills/](.agents/skills) (`.claude/skills` links there) and are read
+  outside the repository via the `playbook` tool.
+- [Product ethos (web)](apps/web/PRODUCT.md), [web design ethos](apps/web/DESIGN.md),
+  [product ethos (Apple)](apps/apple/PRODUCT.md), [Apple design ethos](apps/apple/DESIGN.md),
+  and [GLOSSARY.md](GLOSSARY.md).
+- [Architecture decision records](docs/adr/README.md) and operations runbooks
+  ([production migrations](docs/runbooks/production-migrations.md),
+  [DO SQL](docs/runbooks/durable-object-sql.md),
+  [Sentry triage](docs/runbooks/sentry-triage.md),
+  [recover R2 orphans](docs/runbooks/recover-r2-orphans.md),
+  [AI cost accounting](docs/runbooks/ai-cost-accounting.md),
+  [ChatGPT plan](docs/runbooks/chatgpt-plan.md)).
+- [GitHub Issues](https://github.com/nickysemenza/cubby/issues): the backlog and
+  [Project board](https://github.com/users/nickysemenza/projects/2).
 
 ## Import and Burn-down flows
 

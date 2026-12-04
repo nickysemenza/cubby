@@ -1,6 +1,6 @@
 # ADR 0030 · Quiet hours for automatic work
 
-Status: Accepted. [Kernel work](../jobs.md#wakes-and-progress) owns drain and crawl execution.
+Status: Accepted. [Work queue routing](../guide/work-queue.md#scopes-asks-and-passes) owns drain and crawl execution.
 
 ## Decision
 

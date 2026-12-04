@@ -3,14 +3,12 @@ import { defineRule } from "@oxlint/plugins";
 import type { ESTree } from "@oxlint/plugins";
 
 /**
- * Enforcement for AGENTS.md "Generic by default": each rule flags a hand-rolled
- * form of something a shared generic path already does
- * (docs/agents/generic-paths.md). Files that still use the old form are listed
- * in a `.oxlintrc.json` override that turns the rule off for them — that list
- * is the shrink-only baseline: remove a file once it is migrated, never add one.
+ * Enforcement for AGENTS.md generic-by-default constraints: each rule flags a
+ * hand-rolled form of something a shared generic path already does. Files that
+ * still use the old form are listed in a `.oxlintrc.json` override that turns
+ * the rule off for them — that list is the shrink-only baseline: remove a
+ * file once it is migrated, never add one.
  */
-
-const CATALOG = "See docs/agents/generic-paths.md.";
 
 function memberPropertyName(node: ESTree.Node): string | undefined {
   if (node.type !== "MemberExpression" || node.computed) return undefined;
@@ -46,7 +44,8 @@ export const noRawConsoleRule = defineRule({
     type: "suggestion",
     docs: { description: "Use createLogger instead of raw console calls." },
     messages: {
-      rawConsole: `Use createLogger("<scope>") from @cubby/worker-tracing instead of console.{{method}}. ${CATALOG}`,
+      rawConsole:
+        'Use createLogger("<scope>") from @cubby/worker-tracing instead of console.{{method}}.',
     },
   },
   createOnce(context) {
@@ -74,8 +73,9 @@ export const noAdHocNumberFormatRule = defineRule({
       description: "Format and round numbers through lib/number-format.",
     },
     messages: {
-      intl: `Use the lib/number-format formatters (formatCurrency, formatCount, formatPercent, compact variants) instead of new Intl.NumberFormat. ${CATALOG}`,
-      toFixed: `Use roundTo / the lib/number-format formatters instead of toFixed. ${CATALOG}`,
+      intl: "Use the lib/number-format formatters (formatCurrency, formatCount, formatPercent, compact variants) instead of new Intl.NumberFormat.",
+      toFixed:
+        "Use roundTo / the lib/number-format formatters instead of toFixed.",
     },
   },
   createOnce(context) {
@@ -113,8 +113,10 @@ export const noAdHocCalendarDayRule = defineRule({
     type: "problem",
     docs: { description: "Derive calendar days through lib/household-date." },
     messages: {
-      isoDay: `toISOString() is a UTC day, the next household day from about 5pm Pacific. Use householdLocalDate(instant) or shiftPlainDate from ~/lib/household-date; for a deliberately UTC day, disable this line with the reason. ${CATALOG}`,
-      serverPicker: `~/lib/plain-date converts through the runtime zone, which is UTC on a Worker. Use ~/lib/household-date on the server. ${CATALOG}`,
+      isoDay:
+        "toISOString() is a UTC day, the next household day from about 5pm Pacific. Use householdLocalDate(instant) or shiftPlainDate from ~/lib/household-date; for a deliberately UTC day, disable this line with the reason.",
+      serverPicker:
+        "~/lib/plain-date converts through the runtime zone, which is UTC on a Worker. Use ~/lib/household-date on the server.",
     },
   },
   createOnce(context) {
@@ -156,7 +158,8 @@ export const noUnboundedPageSizeRule = defineRule({
     type: "problem",
     docs: { description: "Use listAll for unbounded reads." },
     messages: {
-      unbounded: `A literal pageSize of {{value}} bypasses MAX_PAGE_SIZE; use listAll (server) or useAllEntityRecords (client). ${CATALOG}`,
+      unbounded:
+        "A literal pageSize of {{value}} bypasses MAX_PAGE_SIZE; use listAll (server) or useAllEntityRecords (client).",
     },
   },
   createOnce(context) {
@@ -185,7 +188,8 @@ export const noKernelActionGuardRule = defineRule({
         "Use executeEntityAs instead of narrowing kernel results by hand.",
     },
     messages: {
-      guard: `Call executeEntityAs(ctx, action, command) instead of checking result.action by hand. ${CATALOG}`,
+      guard:
+        "Call executeEntityAs(ctx, action, command) instead of checking result.action by hand.",
     },
   },
   createOnce(context) {
@@ -212,7 +216,8 @@ export const noRawTableRule = defineRule({
       description: "Render tabular data through RTable or the relation table.",
     },
     messages: {
-      rawTable: `Use RTable or the generic relation table instead of a raw <table>; raw tables are for matrices, cross-tabs, and debug views (baseline them). ${CATALOG}`,
+      rawTable:
+        "Use RTable or the generic relation table instead of a raw <table>; raw tables are for matrices, cross-tabs, and debug views (baseline them).",
     },
   },
   createOnce(context) {
@@ -243,7 +248,8 @@ export const noRawValueControlRule = defineRule({
       description: "Choose values through Picker, not a raw value primitive.",
     },
     messages: {
-      rawValueControl: `Use Picker (mode "search", "choose", or "segmented"; \`multiple\` for several) instead of {{name}}; it owns rows, pictures, and keyboard behavior. ${CATALOG}`,
+      rawValueControl:
+        'Use Picker (mode "search", "choose", or "segmented"; `multiple` for several) instead of {{name}}; it owns rows, pictures, and keyboard behavior.',
     },
   },
   createOnce(context) {
@@ -285,7 +291,8 @@ export const noNativeSelectRule = defineRule({
       description: "Choose values through Picker instead of a native select.",
     },
     messages: {
-      nativeSelect: `Use Picker (mode="choose" for a short fixed list) or PickerField instead of a native <select>; it shows option icons and record pictures. ${CATALOG}`,
+      nativeSelect:
+        'Use Picker (mode="choose" for a short fixed list) or PickerField instead of a native <select>; it shows option icons and record pictures.',
     },
   },
   createOnce(context) {
@@ -330,8 +337,9 @@ export const noNativeNumberDateInputRule = defineRule({
         "Enter numbers and dates through NumberInput and DatePickerInput.",
     },
     messages: {
-      number: `Use NumberInput (ui/forms/number-input) instead of a type="number" input; it owns parsing, steppers and the hydration gate. ${CATALOG}`,
-      date: `Use DatePickerInput (ui/dates/date-picker-input) instead of a type="date" input; it offers typed entry and the shared calendar. ${CATALOG}`,
+      number:
+        'Use NumberInput (ui/forms/number-input) instead of a type="number" input; it owns parsing, steppers and the hydration gate.',
+      date: 'Use DatePickerInput (ui/dates/date-picker-input) instead of a type="date" input; it offers typed entry and the shared calendar.',
     },
   },
   createOnce(context) {
@@ -356,7 +364,8 @@ export const noRawDetailsRule = defineRule({
     type: "suggestion",
     docs: { description: "Collapse detail through Disclosure." },
     messages: {
-      details: `Use Disclosure (ui/layout/disclosure) instead of a raw <details>; it owns the chevron, focus ring and lazy body. ${CATALOG}`,
+      details:
+        "Use Disclosure (ui/layout/disclosure) instead of a raw <details>; it owns the chevron, focus ring and lazy body.",
     },
   },
   createOnce(context) {
@@ -536,7 +545,8 @@ export const noHandRolledRecordListRule = defineRule({
       description: "Render read-only record lists through RecordList.",
     },
     messages: {
-      recordList: `Use RecordList (ui/records/record-list.tsx) instead of a divide-y list; prose lists such as recipe ingredients may baseline. ${CATALOG}`,
+      recordList:
+        "Use RecordList (ui/records/record-list.tsx) instead of a divide-y list; prose lists such as recipe ingredients may baseline.",
     },
   },
   createOnce(context) {
@@ -560,7 +570,8 @@ export const noHandParsedCreateInputRule = defineRule({
     type: "suggestion",
     docs: { description: "Build test entities through the factories." },
     messages: {
-      handParsed: `Build entities with buildEntity / createEntity (apps/web/tooling/factories) instead of {{name}}.parse. ${CATALOG}`,
+      handParsed:
+        "Build entities with buildEntity / createEntity (apps/web/tooling/factories) instead of {{name}}.parse.",
     },
   },
   createOnce(context) {
@@ -782,6 +793,52 @@ export const noHardcodedColorClassRule = createClassTextRule({
     /(?:^|\s)(?:[a-z0-9[\]-]+:)*(?:bg|text|border|fill|stroke|ring|from|to|via)-\[(?:#|oklch|rgb|hsl)/iu.test(
       text,
     ),
+});
+
+/** Undefined `money` CSS class outside PageHeader's `[&_.money]` selector. */
+export const noUndefinedMoneyClassRule = createClassTextRule({
+  description:
+    "Use font-mono tabular-nums instead of the undefined money CSS class.",
+  messageId: "undefinedMoneyClass",
+  message:
+    "No global .money CSS class exists (only PageHeader matches [&_.money]). Use font-mono tabular-nums instead.",
+  match: (text) => /(?:^|\s)money(?:\s|$)/u.test(text),
+});
+
+/** Hand-rolled `Math.round(x * 100) / 100`: use `round2` or `roundTo`. */
+export const noManualCentRoundingRule = defineRule({
+  meta: {
+    type: "suggestion",
+    docs: {
+      description:
+        "Use @cubby/shared money helpers or ~/lib/round-to instead of Math.round(x * 100) / 100.",
+    },
+    messages: {
+      manualCentRounding:
+        "Use round2/cents/dollars from @cubby/shared (or roundTo from ~/lib/round-to for non-money values) instead of hand-rolled Math.round(x * 100) / 100.",
+    },
+  },
+  createOnce(context) {
+    return {
+      BinaryExpression(node) {
+        if (node.operator !== "/" || numericLiteral(node.right) !== 100) return;
+        if (
+          node.left.type !== "CallExpression" ||
+          node.left.arguments.length !== 1
+        )
+          return;
+        const callee = identifierMember(node.left.callee);
+        if (callee?.object !== "Math" || callee.property !== "round") return;
+        const arg = node.left.arguments[0];
+        if (arg?.type !== "BinaryExpression" || arg.operator !== "*") return;
+        if (
+          numericLiteral(arg.left) === 100 ||
+          numericLiteral(arg.right) === 100
+        )
+          context.report({ node, messageId: "manualCentRounding" });
+      },
+    };
+  },
 });
 
 /** Square icons/boxes use `size-N` instead of separate `h-N w-N`. */

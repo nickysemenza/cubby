@@ -13,6 +13,7 @@ import {
   noHardcodedSentryDsnRule,
   noInlineRgbaShadowRule,
   noKernelActionGuardRule,
+  noManualCentRoundingRule,
   noNativeNumberDateInputRule,
   noNativeSelectRule,
   noPlaceholderEntityRefNameRule,
@@ -26,6 +27,7 @@ import {
   noServerSetIntervalRule,
   noSuggestionTableInsertRule,
   noUnboundedPageSizeRule,
+  noUndefinedMoneyClassRule,
   preferSizeUtilityRule,
 } from "./rules/generic-paths.ts";
 import { noOrdinaryDialogBypassRule } from "./rules/no-ordinary-dialog-bypass.ts";
@@ -70,6 +72,8 @@ const cubbyPlugin = eslintCompatPlugin({
     "prefer-size-utility": preferSizeUtilityRule,
     "no-inline-rgba-shadow": noInlineRgbaShadowRule,
     "no-hardcoded-color-class": noHardcodedColorClassRule,
+    "no-undefined-money-class": noUndefinedMoneyClassRule,
+    "no-manual-cent-rounding": noManualCentRoundingRule,
     "no-raw-kbd": noRawKbdRule,
     "no-direct-column-layout": noDirectColumnLayoutRule,
     "no-direct-clipboard-write": noDirectClipboardWriteRule,
