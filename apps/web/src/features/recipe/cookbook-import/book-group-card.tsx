@@ -120,16 +120,19 @@ export function BookGroupCard({
     ready && name.length > 0
       ? [recipe.getCookbookDiff.queryOptions({ book: name })]
       : [];
-  const [existingQuery] = useQueries({ queries: existingQueries });
+  const existingData = useQueries({
+    queries: existingQueries,
+    combine: (results) => results[0]?.data,
+  });
   const existingByName = useMemo(
     () =>
       new Map<string, ExistingRecipe>(
-        (existingQuery?.data ?? []).map((row) => [
+        (existingData ?? []).map((row) => [
           normalize(row.title),
           { id: row.id, sig: row.sig, hasImage: row.hasImage },
         ]),
       ),
-    [existingQuery?.data],
+    [existingData],
   );
 
   const allSelected = flat.length > 0 && book.selected.size === flat.length;

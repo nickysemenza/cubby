@@ -213,7 +213,7 @@ struct NativeHTTPTransportTests {
             let gate = Gate()
             // Bound a regression where body collection prevents observation of received headers.
             let timeout = Task {
-                try await Task.sleep(for: .seconds(1)); gate.open()
+                try await Task.sleep(for: .seconds(1)); gate.open()  // clock-watchdog
             }
             defer { timeout.cancel() }
             let observer = HeaderObserver(trace: trace, gate: gate)

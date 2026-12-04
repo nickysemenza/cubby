@@ -9,6 +9,8 @@ import { PLAYBOOK_SKILLS, SKILLS_ROOT } from "./playbook-skills.ts";
 
 const GITHUB_BLOB = "https://github.com/nickysemenza/cubby/blob/main/";
 const LINK = /(?<!!)\[([^\]]*)\]\(([^)\s]+)\)/gu;
+const PLAYBOOK_SKILL_SET = new Set<string>(PLAYBOOK_SKILLS);
+const MAX_EXTERNAL_PLAYBOOK_BYTES = 60_000;
 
 interface PlaybookSkill {
   readonly name: string;
@@ -80,11 +82,29 @@ export async function collectPlaybooks(root: string): Promise<PlaybookBundle> {
     skills.push({ name, description, path, files });
   }
   // One hop: only the skills' own links, so docs-of-docs stay GitHub links.
+  let externalBytes = 0;
   for (const file of skills.flatMap((skill) => skill.files)) {
     for (const { path } of localTargets(root, file, sources.get(file) ?? "")) {
-      if (path.endsWith(".md") && !sources.has(path))
-        sources.set(path, await readFile(resolve(root, path), "utf8"));
+      const skillPrefix = `${SKILLS_ROOT}/`;
+      if (path.startsWith(skillPrefix)) {
+        const linkedSkill = path.slice(skillPrefix.length).split("/")[0] ?? "";
+        if (!PLAYBOOK_SKILL_SET.has(linkedSkill)) {
+          throw new Error(
+            `${file}: link ${path} drags engineering-only skill ${linkedSkill} into PLAYBOOK_FILES`,
+          );
+        }
+      }
+      if (path.endsWith(".md") && !sources.has(path)) {
+        const content = await readFile(resolve(root, path), "utf8");
+        externalBytes += Buffer.byteLength(content, "utf8");
+        sources.set(path, content);
+      }
     }
+  }
+  if (externalBytes > MAX_EXTERNAL_PLAYBOOK_BYTES) {
+    throw new Error(
+      `PLAYBOOK_FILES external 1-hop markdown (${externalBytes} B) exceeds MAX_EXTERNAL_PLAYBOOK_BYTES (${MAX_EXTERNAL_PLAYBOOK_BYTES} B).`,
+    );
   }
   const files: Record<string, string> = {};
   for (const [file, markdown] of [...sources].sort(([a], [b]) =>

@@ -149,6 +149,23 @@ export function findSentryOrchestrionInjection(root: string): string[] {
   );
 }
 
+/**
+ * Files in the first-request closure carrying Effect's core runtime. Effect
+ * belongs behind lazy handler imports (`server/lib/effect-runtime.ts`), not
+ * on the first-request page path.
+ */
+export function findBundledEffect(
+  root: string,
+  files: readonly string[],
+): string[] {
+  return files.filter((file) => {
+    const source = readFileSync(path.join(root, file), "utf8");
+    return (
+      source.includes("effect/Effect/Yield") || source.includes("effect/Fail")
+    );
+  });
+}
+
 /** Logs closure sizes; throws on leaked test code or unwanted instrumentation. */
 export function checkServerClosure(cwd: string, previewBuild: boolean) {
   const serverRoot = getWorkerBundleDir(cwd);
@@ -167,6 +184,11 @@ export function checkServerClosure(cwd: string, previewBuild: boolean) {
   if (report.browserDispatch.files.length === report.entry.files.length)
     throw new Error(
       "Browser dispatch chunk was not reached from the Worker entry. Update BROWSER_DISPATCH_CHUNK to match the emitted adapter before measuring its closure.",
+    );
+  const effect = findBundledEffect(serverRoot, report.firstRequest.files);
+  if (effect.length > 0)
+    throw new Error(
+      `Effect reached the Worker first-request closure (${effect.join(", ")} -> ${report.chainTo(effect[0]!).join(" -> ")}). Keep server/lib/effect-runtime.ts behind lazy handler imports.`,
     );
   const mb = (bytes: number) => `${(bytes / MB).toFixed(2)} MB`;
   console.log(

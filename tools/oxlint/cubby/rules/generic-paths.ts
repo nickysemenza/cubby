@@ -702,3 +702,388 @@ export const noPlaceholderEntityRefNameRule = defineRule({
     };
   },
 });
+
+function isNestedInClassSource(node: ESTree.Node): boolean {
+  for (let cur = node.parent; cur; cur = cur.parent) {
+    if (cur.type === "JSXOpeningElement") return true;
+    if (cur.type === "CallExpression" && isClassBuilder(cur)) return true;
+    if (cur.type === "Property" && isClassRecipe(cur)) return true;
+    if (cur.type === "VariableDeclarator" && isClassRecipe(cur)) return true;
+  }
+  return false;
+}
+
+function createClassTextRule({
+  description,
+  messageId,
+  message,
+  match,
+}: {
+  description: string;
+  messageId: string;
+  message: string;
+  match: (text: string) => boolean;
+}) {
+  return defineRule({
+    meta: {
+      type: "problem",
+      docs: { description },
+      messages: { [messageId]: message },
+    },
+    createOnce(context) {
+      const check = (node: ESTree.Node) => {
+        const text = classNameText(node);
+        if (text && match(text)) context.report({ node, messageId });
+      };
+      return {
+        JSXOpeningElement(node) {
+          check(node);
+        },
+        Property(node) {
+          if (!isNestedInClassSource(node) && isClassRecipe(node)) check(node);
+        },
+        VariableDeclarator(node) {
+          if (!isNestedInClassSource(node) && isClassRecipe(node)) check(node);
+        },
+        CallExpression(node) {
+          if (!isNestedInClassSource(node) && isClassBuilder(node)) check(node);
+        },
+      };
+    },
+  });
+}
+
+/** `dark:` utilities: dark appearance uses semantic tokens in styles.css. */
+export const noDarkVariantRule = createClassTextRule({
+  description: "Use semantic CSS theme tokens instead of dark: utilities.",
+  messageId: "darkVariant",
+  message:
+    "Use semantic CSS tokens from styles.css instead of dark: utilities; hosted workspaces pin theme tokens independently.",
+  match: (text) => /(?:^|\s)dark:[a-z0-9[-]/u.test(text),
+});
+
+/** Inline `shadow-[...rgba(...)]`: ambient/pin shadows belong in CSS tokens. */
+export const noInlineRgbaShadowRule = createClassTextRule({
+  description: "Use --shadow-* CSS tokens instead of inline rgba shadows.",
+  messageId: "inlineRgbaShadow",
+  message:
+    "Use a semantic shadow token (shadow-[var(--shadow-*)]) instead of an inline rgba/rgb shadow.",
+  match: (text) =>
+    /(?:^|\s)(?:[a-z0-9[\]-]+:)*shadow-\[[^\]]*rgba?\(/u.test(text),
+});
+
+/** Hardcoded hex/oklch/rgb/hsl color utilities in components. */
+export const noHardcodedColorClassRule = createClassTextRule({
+  description: "Use semantic design tokens instead of hardcoded color classes.",
+  messageId: "hardcodedColor",
+  message:
+    "Use semantic palette/tone tokens from brand.css or styles.css instead of hardcoded hex/oklch/rgb/hsl color classes.",
+  match: (text) =>
+    /(?:^|\s)(?:[a-z0-9[\]-]+:)*(?:bg|text|border|fill|stroke|ring|from|to|via)-\[(?:#|oklch|rgb|hsl)/iu.test(
+      text,
+    ),
+});
+
+/** Square icons/boxes use `size-N` instead of separate `h-N w-N`. */
+export const preferSizeUtilityRule = defineRule({
+  meta: {
+    type: "suggestion",
+    docs: {
+      description:
+        "Use size-N shorthand instead of matching h-N and w-N utilities.",
+    },
+    messages: {
+      preferSize:
+        "Use `{{prefix}}size-{{size}}` instead of separate `{{prefix}}h-{{size}}` and `{{prefix}}w-{{size}}`.",
+    },
+  },
+  createOnce(context) {
+    const checkLiteral = (node: ESTree.Node, text: string) => {
+      const tokens = text.trim().split(/\s+/u);
+      const tokenSet = new Set(tokens);
+      for (const token of tokens) {
+        const match = /^((?:[a-z0-9[\]-]+:)*)h-(\d+(?:\.\d+)?|px)$/u.exec(
+          token,
+        );
+        if (!match) continue;
+        const prefix = match[1] ?? "";
+        const size = match[2]!;
+        if (tokenSet.has(`${prefix}w-${size}`)) {
+          context.report({
+            node,
+            messageId: "preferSize",
+            data: { prefix, size },
+          });
+          return;
+        }
+      }
+    };
+    const isInClassString = (node: ESTree.Node): boolean => {
+      for (let cur: ESTree.Node | null = node.parent; cur; cur = cur.parent) {
+        if (cur.type === "JSXAttribute")
+          return (
+            cur.name.type === "JSXIdentifier" && cur.name.name === "className"
+          );
+        if (cur.type === "CallExpression" && isClassBuilder(cur)) return true;
+        if (cur.type === "Property" && isClassRecipe(cur)) return true;
+        if (cur.type === "VariableDeclarator" && isClassRecipe(cur))
+          return true;
+      }
+      return false;
+    };
+    return {
+      Literal(node) {
+        if (typeof node.value === "string" && isInClassString(node))
+          checkLiteral(node, node.value);
+      },
+      TemplateLiteral(node) {
+        if (!isInClassString(node)) return;
+        for (const quasi of node.quasis)
+          checkLiteral(node, quasi.value.cooked ?? quasi.value.raw);
+      },
+    };
+  },
+});
+
+/** Raw `<kbd>` outside `ui/primitives/kbd.tsx`. */
+export const noRawKbdRule = defineRule({
+  meta: {
+    type: "suggestion",
+    docs: { description: "Render keyboard hints through Kbd." },
+    messages: {
+      rawKbd:
+        "Use `Kbd` from `~/ui/primitives/kbd` instead of a raw `<kbd>` element.",
+    },
+  },
+  createOnce(context) {
+    return {
+      JSXOpeningElement(node) {
+        if (node.name.type === "JSXIdentifier" && node.name.name === "kbd")
+          context.report({ node, messageId: "rawKbd" });
+      },
+    };
+  },
+});
+
+/** Direct TanStack table column order/pin mutations outside `column-layout.ts`. */
+export const noDirectColumnLayoutRule = defineRule({
+  meta: {
+    type: "problem",
+    docs: {
+      description:
+        "Change table column order and pinning through column-layout helpers.",
+    },
+    messages: {
+      directLayout:
+        "Use `moveColumn` or `applyColumnLayout` from `~/ui/data-table/column-layout` instead of calling `.{{method}}()` directly so column groups and locked end columns stay intact.",
+    },
+  },
+  createOnce(context) {
+    return {
+      CallExpression(node) {
+        const method = memberPropertyName(node.callee);
+        if (
+          method === "setColumnOrder" ||
+          method === "setColumnPinning" ||
+          (method === "pin" &&
+            node.callee.type === "MemberExpression" &&
+            node.callee.object.type === "Identifier" &&
+            /col/iu.test(node.callee.object.name))
+        ) {
+          context.report({ node, messageId: "directLayout", data: { method } });
+        }
+      },
+    };
+  },
+});
+
+/** Direct `navigator.clipboard.writeText`: use `~/lib/clipboard` fallback ladder. */
+export const noDirectClipboardWriteRule = defineRule({
+  meta: {
+    type: "problem",
+    docs: { description: "Copy to clipboard through ~/lib/clipboard helpers." },
+    messages: {
+      directClipboard:
+        "Use `copyText`, `copyTextWithToast`, or `copyShortcodes` from `~/lib/clipboard` instead of `navigator.clipboard.writeText`.",
+    },
+  },
+  createOnce(context) {
+    return {
+      CallExpression(node) {
+        if (node.callee.type !== "MemberExpression" || node.callee.computed)
+          return;
+        if (memberPropertyName(node.callee) !== "writeText") return;
+        const inner = identifierMember(node.callee.object);
+        if (inner?.object === "navigator" && inner.property === "clipboard")
+          context.report({ node, messageId: "directClipboard" });
+      },
+    };
+  },
+});
+
+/** `setInterval` in server/Worker code: lease renewals use `leased`. */
+export const noServerSetIntervalRule = defineRule({
+  meta: {
+    type: "problem",
+    docs: {
+      description:
+        "Use leased() from effect-runtime instead of setInterval in server code.",
+    },
+    messages: {
+      setInterval:
+        "Use `leased` from `~/server/lib/effect-runtime` instead of `setInterval` in server code.",
+    },
+  },
+  createOnce(context) {
+    return {
+      CallExpression(node) {
+        const isDirect =
+          node.callee.type === "Identifier" &&
+          node.callee.name === "setInterval";
+        const isGlobal =
+          identifierMember(node.callee)?.object === "globalThis" &&
+          identifierMember(node.callee)?.property === "setInterval";
+        if (isDirect || isGlobal)
+          context.report({ node, messageId: "setInterval" });
+      },
+    };
+  },
+});
+
+/** Direct inserts into `suggestion`: reviewable work uses kernel gaps or Decisions. */
+export const noSuggestionTableInsertRule = defineRule({
+  meta: {
+    type: "problem",
+    docs: {
+      description: "Disallow direct inserts into the retired Suggestion queue.",
+    },
+    messages: {
+      suggestionInsert:
+        "Do not insert `suggestion` rows; publish reviewable work as a kernel gap, Decision, or domain scope (`insertSuggestionFixture` in tests).",
+    },
+  },
+  createOnce(context) {
+    return {
+      CallExpression(node) {
+        if (memberPropertyName(node.callee) !== "insert") return;
+        const target = node.arguments[0];
+        if (
+          (target?.type === "Identifier" && target.name === "suggestion") ||
+          (target && identifierMember(target)?.property === "suggestion")
+        )
+          context.report({ node, messageId: "suggestionInsert" });
+      },
+    };
+  },
+});
+
+/** Raw `new Pool(...)`: reuse `postgres-pool.ts` or request-scoped `db.ts`. */
+export const noRawPgPoolRule = defineRule({
+  meta: {
+    type: "problem",
+    docs: {
+      description: "Create pg Pools only in postgres-pool.ts and db.ts.",
+    },
+    messages: {
+      rawPool:
+        "Use the shared PostgreSQL pool/lease helpers (`tooling/postgres-pool.ts`, `tooling/test-database-lease.ts`, or `server/db.ts`) instead of `new Pool(...)`.",
+    },
+  },
+  createOnce(context) {
+    return {
+      NewExpression(node) {
+        const isPool =
+          (node.callee.type === "Identifier" && node.callee.name === "Pool") ||
+          identifierMember(node.callee)?.property === "Pool";
+        if (isPool) context.report({ node, messageId: "rawPool" });
+      },
+    };
+  },
+});
+
+/** Mutating `process.env.*` in server code: isolates share process globals. */
+export const noServerProcessEnvMutationRule = defineRule({
+  meta: {
+    type: "problem",
+    docs: {
+      description: "Disallow mutating process.env in server modules.",
+    },
+    messages: {
+      envMutation:
+        "Do not mutate `process.env` in server code; pass Worker `env` or function arguments explicitly.",
+    },
+  },
+  createOnce(context) {
+    const isProcessEnvMember = (node: ESTree.Node): boolean =>
+      node.type === "MemberExpression" &&
+      node.object.type === "MemberExpression" &&
+      !node.object.computed &&
+      node.object.object.type === "Identifier" &&
+      node.object.object.name === "process" &&
+      node.object.property.type === "Identifier" &&
+      node.object.property.name === "env";
+    return {
+      AssignmentExpression(node) {
+        if (isProcessEnvMember(node.left))
+          context.report({ node, messageId: "envMutation" });
+      },
+      UpdateExpression(node) {
+        if (isProcessEnvMember(node.argument))
+          context.report({ node, messageId: "envMutation" });
+      },
+    };
+  },
+});
+
+function createUrlLiteralRule({
+  description,
+  messageId,
+  message,
+  pattern,
+}: {
+  description: string;
+  messageId: string;
+  message: string;
+  pattern: RegExp;
+}) {
+  return defineRule({
+    meta: {
+      type: "problem",
+      docs: { description },
+      messages: { [messageId]: message },
+    },
+    createOnce(context) {
+      return {
+        Literal(node) {
+          if (typeof node.value === "string" && pattern.test(node.value))
+            context.report({ node, messageId });
+        },
+        TemplateElement(node) {
+          const text = node.value.cooked ?? node.value.raw;
+          if (pattern.test(text)) context.report({ node, messageId });
+        },
+      };
+    },
+  });
+}
+
+/** Sentry DSN is defined once in `packages/worker-tracing/src/sentry-dsn.ts`. */
+export const noHardcodedSentryDsnRule = createUrlLiteralRule({
+  description:
+    "Keep the Sentry DSN single-sourced in worker-tracing/sentry-dsn.",
+  messageId: "hardcodedDsn",
+  message:
+    "Import the Sentry DSN from `@cubby/worker-tracing/sentry-dsn` instead of hardcoding it.",
+  pattern: /ingest\.[^/\s"']*\.sentry\.io/iu,
+});
+
+/** AI provider/gateway URLs stay in `gateway-request.ts` and `chatgpt/session.ts`. */
+export const noDirectAiProviderUrlRule = createUrlLiteralRule({
+  description:
+    "Route AI provider requests through shared gateway/session helpers.",
+  messageId: "directAiUrl",
+  message:
+    "Use `@cubby/shared/ai/gateway-request` (or `server/ai/chatgpt/session.ts`) instead of hardcoding AI provider URLs.",
+  pattern:
+    /https?:\/\/(?:gateway\.ai\.cloudflare\.com|api\.openai\.com|api\.anthropic\.com)/iu,
+});

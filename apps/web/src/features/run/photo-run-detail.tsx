@@ -14,6 +14,7 @@ import { useWorkflowCommand } from "~/entity/hooks/use-workflow-command";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { photoImport } from "~/integrations/tanstack-query/generated/domains/photoImport.gen";
 import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
+import { copyText } from "~/lib/clipboard";
 import { settleConcurrently } from "~/lib/concurrency-limiter";
 import { ProgressMeter, countedProgress } from "~/ui/feedback/progress-meter";
 import { Disclosure } from "~/ui/layout/disclosure";
@@ -434,10 +435,12 @@ function PhotoRunGroupingControl({
   const autoStartAttempted = useRef(false);
   const start = useMutation(photoImport.startGrouping.mutationOptions());
   const copy = useMutation({
-    mutationFn: () =>
-      navigator.clipboard.writeText(
+    mutationFn: async () => {
+      const copied = await copyText(
         `Use the photo-inventory-import skill to group pending photos in ${run.publicId}. Read photo context and existing Product candidates, propose item groups for my review, and stop before approval.`,
-      ),
+      );
+      if (!copied) throw new Error("Copy failed");
+    },
   });
   const pending = run.targets.filter(
     (target) => target.targetType === "image" && target.state === "pending",

@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { typeChecker } from "cubby/tooling/type-checker";
 import { productionWorker } from "../../cloudflare.config.ts";
+import { durableSqlBinding } from "../../src/server/durable-sql-rpc.ts";
 import { test } from "vitest";
 import { cloudflare } from "@cloudflare/vite-plugin";
 import { isFileLoadingAllowed, resolveConfig } from "vite";
@@ -137,4 +138,74 @@ test("configured live exports match the actual Worker re-exports", () => {
     )
     .map(([name]) => name);
   assert.deepEqual(actual.sort(), live.sort());
+});
+
+test("productionWorker preserves safety invariants, connection budget, and DO SQLite parity", () => {
+  assert.equal(productionWorker.workersDev, false);
+  assert.equal(productionWorker.previewUrls, false);
+  assert.equal(productionWorker.observability?.redactQueryString, true);
+  assert.deepEqual(productionWorker.env.ALLOW_SIGNUP, {
+    type: "text",
+    value: "false",
+  });
+  assert.deepEqual(productionWorker.env.E2E_AUTH_TEST_MODE, {
+    type: "text",
+    value: "false",
+  });
+  assert.deepEqual(
+    productionWorker.env.HYPERDRIVE_STRONG_STATEMENT_TIMEOUT_MS,
+    {
+      type: "text",
+      value: "30000",
+    },
+  );
+  assert.deepEqual(
+    productionWorker.env.HYPERDRIVE_CACHED_STATEMENT_TIMEOUT_MS,
+    {
+      type: "text",
+      value: "30000",
+    },
+  );
+
+  // Secrets must never be declared as plaintext text bindings.
+  for (const [name, binding] of Object.entries(productionWorker.env)) {
+    if (
+      binding.type === "text" &&
+      /(?:SECRET|ACCESS_KEY|API_KEY|PASSWORD|TOKEN|PRIVATE_KEY)/u.test(name)
+    ) {
+      assert.fail(`Secret-shaped env var ${name} must not use bindings.text`);
+    }
+  }
+
+  // Queue concurrency budget keeps pooled background connections <= 32.
+  const queueConcurrency = (productionWorker.triggers ?? []).reduce(
+    (sum, trigger) =>
+      trigger.type === "queue" ? sum + (trigger.maxConcurrency ?? 1) : sum,
+    0,
+  );
+  assert.ok(
+    2 * (queueConcurrency + 1 + 4) <= 32,
+    `Queue concurrency (${queueConcurrency}) exceeds Hyperdrive origin budget`,
+  );
+
+  // `durableSqlBinding` covers every live SQLite Durable Object binding.
+  const liveSqliteExports = new Set(
+    Object.entries(productionWorker.exports)
+      .filter(
+        ([, decl]) =>
+          decl.type === "durable-object" &&
+          "storage" in decl &&
+          decl.storage === "sqlite",
+      )
+      .map(([name]) => name),
+  );
+  const sqliteBindings = Object.entries(productionWorker.env)
+    .filter(
+      ([, binding]) =>
+        binding.type === "durable-object" &&
+        liveSqliteExports.has(binding.exportName),
+    )
+    .map(([name]) => name)
+    .sort();
+  assert.deepEqual([...durableSqlBinding.options].sort(), sqliteBindings);
 });

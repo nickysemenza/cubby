@@ -1,10 +1,10 @@
 # Duplicate bookkeeping
 
 Apply a source-proved duplicate through its owning merge under
-[session authority](../../../../docs/adr/0031-member-sessions-answer-record-gaps.md#authority).
+[session authority](../../../../docs/guide/work-queue.md#session-authority).
 Read both originals, expenses, claims, allocations and merge impact. Identify
 the survivor and preserve both evidence trails. Research ambiguous candidates
-and route unresolved facts through [open work](../../../../docs/jobs.md#open-work).
+and route unresolved facts through [open work](../../../../docs/guide/work-queue.md#open-work).
 
 ## Purchases
 
@@ -16,7 +16,7 @@ when they share an order or project. Distinct shipments, refunds and adjustments
 may belong to one Purchase while representing different money: preserve those
 legs. A direct merge moves all lines and allocations on Purchases without
 order ids. Same-Vendor Purchases with the same normalized order id use the
-[booking and settlement rules](../../../../docs/import-evidence-convergence.md#mail-evidence-admission).
+mail-admission booking and settlement rules.
 Honor cross-Vendor and conflicting order-id refusals. Order ids compare
 normalized (label, case and leading `#` removed), so `Trip ID: X` and `x` are
 one identity, and the survivor keeps the id without its label.
@@ -49,14 +49,14 @@ folded in is refused for review. Replaying the duplicate's Email reaches the
 survivor without new spending.
 
 When owned originals explicitly connect a draft invoice to its paid order,
-follow the [invoice identity correction contract](../../../../docs/import-evidence-convergence.md#invoice-to-paid-order-identity-correction).
+follow the invoice-to-paid-order identity correction rules.
 The generic merge refusal still applies. An authorized maintenance correction
 needs a reviewed atomic procedure preserving source bindings and durable
 identity; the maintenance exception alone does not supply those guarantees.
 
 ## Expenses
 
-For an explicitly instructed deletion under [session authority](../../../../docs/adr/0031-member-sessions-answer-record-gaps.md#authority),
+For an explicitly instructed deletion under [session authority](../../../../docs/guide/work-queue.md#session-authority),
 `entity.delete` on Expense is limited to redundant lines with no ledger claims or
 source-owned references requiring transfer. Read the full record and incoming
 delete connections first, and establish from original evidence that the same

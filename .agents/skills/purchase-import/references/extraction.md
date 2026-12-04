@@ -15,8 +15,8 @@ currency as null and report the gap; preserve a published non-USD currency.
 For a complete non-USD purchase, preserve literal amounts and quantities; Cubby
 writes ordinary unpriced Expense lines and keeps any actual USD settlement
 aggregate separate. Never convert or allocate that aggregate across source items.
-See [foreign receipt itemization](../../../../docs/import-evidence-convergence.md#foreign-receipt-itemization-with-usd-accounting)
-for replay, Product correction and reviewed USD replacement rules.
+Keep replay, Product correction, and reviewed USD replacement explicit under the
+owning Purchase reconciliation rules.
 If items have no published amounts, never supply zero or a share of the total
 for an unknown price. A USD order that prints its grand total and item names
 but no item prices is `needs_review` with reason `unpriced_itemization`: give

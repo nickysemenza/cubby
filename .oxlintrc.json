@@ -177,111 +177,6 @@
       }
     },
     {
-      // Queue selection, item claiming and the Job and WorkItem tables stay
-      // inside generic/jobs. Drains use defineDrain and the work-items
-      // interface; external executors use external-claim; other readers use
-      // job-reads and operator. Tests and test support use those interfaces
-      // and generic/jobs/jobs.fixtures.ts. Only the owner and the files that
-      // declare or assemble the tables are exempt.
-      "files": ["apps/web/src/server/**/*.ts", "apps/web/tooling/**/*.ts"],
-      "excludeFiles": [
-        "apps/web/src/server/generic/jobs/**",
-        "apps/web/src/server/db/job-schema.ts",
-        "apps/web/src/server/db/retained-tables.ts",
-        "apps/web/src/server/db/schema.ts",
-        "apps/web/src/server/db/drizzle-schema.ts",
-        "apps/web/src/server/db/generated/entity-table-definitions.gen.ts",
-        "apps/web/src/server/db/generated/entity-tables.gen.ts",
-        "apps/web/src/server/db/generated/entity-edges.gen.ts"
-      ],
-      "rules": {
-        "no-restricted-imports": [
-          "error",
-          {
-            "patterns": [
-              {
-                "regex": "(^|/)db/(schema|retained-tables)(\\.ts)?$",
-                "importNames": [
-                  "job",
-                  "jobInvalidationCapture",
-                  "jobLaneAdmission",
-                  "workItem",
-                  "workTicket"
-                ],
-                "message": "Job and WorkItem tables belong to generic/jobs. Read Jobs through job-reads.ts, control them through operator.ts, and WorkItems through work-items.ts; tests use jobs.fixtures.ts. Whole-model consumers import drizzleSchema from db/drizzle-schema."
-              },
-              {
-                "regex": "(^|/)generated/entity-table(s|-definitions)\\.gen(\\.ts)?$",
-                "importNames": ["job"],
-                "message": "The Job table belongs to generic/jobs. Read Jobs through job-reads.ts."
-              },
-              {
-                "regex": "(^|/)db/job-schema(\\.ts)?$",
-                "message": "Job tables belong to generic/jobs. Use job-reads.ts, operator.ts or work-items.ts; tests use jobs.fixtures.ts."
-              },
-              {
-                "regex": "(^|/)generic/jobs/repo/(queue|work-claims)(\\.ts)?$",
-                "message": "The queue scheduler and item claiming are private to generic/jobs. Use producer.ts, operator.ts, job-reads.ts, work-items.ts or defineDrain; tests use jobs.fixtures.ts."
-              }
-            ]
-          }
-        ],
-        "no-restricted-properties": [
-          "error",
-          {
-            "object": "schema",
-            "property": "job",
-            "message": "Job and WorkItem tables belong to generic/jobs. Use its read, operator or work-item interfaces, or jobs.fixtures.ts in tests."
-          },
-          {
-            "object": "schema",
-            "property": "jobInvalidationCapture",
-            "message": "Job and WorkItem tables belong to generic/jobs. Use its read, operator or work-item interfaces, or jobs.fixtures.ts in tests."
-          },
-          {
-            "object": "schema",
-            "property": "jobLaneAdmission",
-            "message": "Job and WorkItem tables belong to generic/jobs. Use its read, operator or work-item interfaces, or jobs.fixtures.ts in tests."
-          },
-          {
-            "object": "schema",
-            "property": "workItem",
-            "message": "Job and WorkItem tables belong to generic/jobs. Use its read, operator or work-item interfaces, or jobs.fixtures.ts in tests."
-          },
-          {
-            "object": "schema",
-            "property": "workTicket",
-            "message": "Job and WorkItem tables belong to generic/jobs. Use its read, operator or work-item interfaces, or jobs.fixtures.ts in tests."
-          },
-          {
-            "object": "drizzleSchema",
-            "property": "job",
-            "message": "Job and WorkItem tables belong to generic/jobs. Use its read, operator or work-item interfaces, or jobs.fixtures.ts in tests."
-          },
-          {
-            "object": "drizzleSchema",
-            "property": "jobInvalidationCapture",
-            "message": "Job and WorkItem tables belong to generic/jobs. Use its read, operator or work-item interfaces, or jobs.fixtures.ts in tests."
-          },
-          {
-            "object": "drizzleSchema",
-            "property": "jobLaneAdmission",
-            "message": "Job and WorkItem tables belong to generic/jobs. Use its read, operator or work-item interfaces, or jobs.fixtures.ts in tests."
-          },
-          {
-            "object": "drizzleSchema",
-            "property": "workItem",
-            "message": "Job and WorkItem tables belong to generic/jobs. Use its read, operator or work-item interfaces, or jobs.fixtures.ts in tests."
-          },
-          {
-            "object": "drizzleSchema",
-            "property": "workTicket",
-            "message": "Job and WorkItem tables belong to generic/jobs. Use its read, operator or work-item interfaces, or jobs.fixtures.ts in tests."
-          }
-        ]
-      }
-    },
-    {
       "files": [
         "apps/web/src/integrations/tanstack-query/operation-overrides.ts"
       ],
@@ -661,6 +556,232 @@
         "react/exhaustive-deps": "off",
         "typescript/no-explicit-any": "off",
         "unicorn/no-new-array": "off"
+      }
+    },
+    {
+      "files": ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/*.spec.ts",
+        "**/*.spec.tsx",
+        "**/*.live-eval.ts",
+        "apps/web/src/ui/primitives/**",
+        "apps/web/src/ui/reui/**"
+      ],
+      "rules": {
+        "cubby/no-dark-variant": "error",
+        "cubby/prefer-size-utility": "error",
+        "cubby/no-inline-rgba-shadow": "error",
+        "cubby/no-hardcoded-color-class": "error",
+        "cubby/no-raw-kbd": "error",
+        "cubby/no-unstable-hook-default": "error",
+        "cubby/require-use-queries-combine": "error",
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "regex": "^d3(?:/|-|$)",
+                "message": "Use Nivo charts or shared UI visualizations instead of importing d3 directly."
+              },
+              {
+                "regex": "^drizzle-seed$",
+                "message": "Use buildEntity / createEntity and Faker from apps/web/tooling/factories instead of drizzle-seed."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/*.spec.ts",
+        "**/*.spec.tsx",
+        "apps/web/src/ui/data-table/column-layout.ts"
+      ],
+      "rules": {
+        "cubby/no-direct-column-layout": "error"
+      }
+    },
+    {
+      "files": ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/*.spec.ts",
+        "**/*.spec.tsx",
+        "apps/web/src/lib/clipboard.ts"
+      ],
+      "rules": {
+        "cubby/no-direct-clipboard-write": "error"
+      }
+    },
+    {
+      "files": [
+        "apps/web/src/routes/**/*.ts",
+        "apps/web/src/routes/**/*.tsx",
+        "apps/web/src/features/**/*.ts",
+        "apps/web/src/features/**/*.tsx"
+      ],
+      "excludeFiles": ["**/*.test.ts", "**/*.test.tsx"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "regex": "(^|/)ui/layout/page-wrapper(\\.tsx)?$",
+                "message": "Use Page from ~/entity/page/page instead of importing PageWrapper directly."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["apps/web/src/server/**/*.ts"],
+      "excludeFiles": ["**/*.test.ts", "**/*.live-eval.ts"],
+      "rules": {
+        "cubby/no-server-set-interval": "error",
+        "cubby/no-rqb-object-where": "error",
+        "cubby/no-server-process-env-mutation": "error"
+      }
+    },
+    {
+      "files": ["apps/web/src/server/**/*.ts", "packages/*/src/**/*.ts"],
+      "excludeFiles": ["**/*.test.ts", "**/*.live-eval.ts"],
+      "rules": {
+        "cubby/no-unparenthesized-sql-or-in-and": "error"
+      }
+    },
+    {
+      "files": ["apps/web/src/server/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.fixtures.ts",
+        "apps/web/src/server/testing/**"
+      ],
+      "rules": {
+        "cubby/no-suggestion-table-insert": "error"
+      }
+    },
+    {
+      "files": ["apps/web/src/server/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "apps/web/src/server/generic/list/repo/**"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "regex": "(^|/)db/helpers/query(\\.ts)?$",
+                "importNames": [
+                  "executeListQueryWithCount",
+                  "executeListQueryWithoutCount"
+                ],
+                "message": "Use listScaffold instead of executeListQueryWithCount / executeListQueryWithoutCount."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["apps/web/src/server/domains/run/repo/purpose-policy.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "regex": "run-purposes",
+                "message": "Keep run-purposes out of purpose-policy.ts so domain imports stay off the Worker Env graph."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["apps/web/**/*.ts", "apps/web/**/*.tsx", "packages/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/*.spec.ts",
+        "**/*.spec.tsx",
+        "apps/web/tooling/postgres-pool.ts",
+        "apps/web/src/server/db.ts",
+        "apps/web/src/server/db/database.ts"
+      ],
+      "rules": {
+        "cubby/no-raw-pg-pool": "error"
+      }
+    },
+    {
+      "files": [
+        "apps/web/src/**/*.ts",
+        "apps/web/src/**/*.tsx",
+        "packages/*/src/**/*.ts"
+      ],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "packages/worker-tracing/src/sentry-dsn.ts"
+      ],
+      "rules": {
+        "cubby/no-hardcoded-sentry-dsn": "error"
+      }
+    },
+    {
+      "files": [
+        "apps/web/src/**/*.ts",
+        "apps/web/src/**/*.tsx",
+        "packages/*/src/**/*.ts"
+      ],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "packages/shared/src/ai/gateway-request.ts",
+        "apps/web/src/server/ai/chatgpt/session.ts"
+      ],
+      "rules": {
+        "cubby/no-direct-ai-provider-url": "error"
+      }
+    },
+    {
+      "files": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/*.spec.ts",
+        "**/*.spec.tsx"
+      ],
+      "rules": {
+        "cubby/no-disabled-or-retried-tests": "error",
+        "cubby/no-pnpm-in-tests": "error",
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "drizzle-seed",
+                "message": "Use buildEntity / createEntity and Faker from apps/web/tooling/factories instead of drizzle-seed."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["apps/web/tests/e2e/**/*.spec.ts"],
+      "rules": {
+        "cubby/no-e2e-worker-scoped-use": "error"
       }
     }
   ]

@@ -433,3 +433,86 @@ test("relative dialog imports resolve against the caller", () => {
     [1, 2, 3],
   );
 });
+
+test("ui, react-query, and clipboard rules reject unmigrated patterns", () => {
+  const root = join(repoRoot, "apps", "web", "src");
+  const directory = mkdtempSync(join(root, ".lint-fixture-"));
+  const fixture = join(directory, "fixture.tsx");
+  writeFileSync(
+    fixture,
+    readFileSync(join(fixtureDirectory, "cubby-ui-rules.tsx.txt"), "utf8"),
+  );
+  try {
+    const byCode = new Map<string, number[]>();
+    for (const d of runOxlint(fixture)) {
+      const list = byCode.get(d.code) ?? [];
+      list.push(d.labels[0]?.span.line ?? 0);
+      byCode.set(d.code, list);
+    }
+    assert.deepEqual(byCode.get("cubby(no-unstable-hook-default)"), [2]);
+    assert.deepEqual(byCode.get("cubby(require-use-queries-combine)"), [3]);
+    assert.deepEqual(byCode.get("cubby(no-direct-clipboard-write)"), [12]);
+    assert.deepEqual(byCode.get("cubby(no-direct-column-layout)"), [13, 14]);
+    assert.deepEqual(byCode.get("cubby(no-dark-variant)"), [16]);
+    assert.deepEqual(byCode.get("cubby(prefer-size-utility)"), [16]);
+    assert.deepEqual(byCode.get("cubby(no-inline-rgba-shadow)"), [16]);
+    assert.deepEqual(byCode.get("cubby(no-hardcoded-color-class)"), [16]);
+    assert.deepEqual(byCode.get("cubby(no-raw-kbd)"), [17]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("server safety and boundary rules reject intervals, raw pools, RQB objects, and unparenthesized OR", () => {
+  const root = join(repoRoot, "apps", "web", "src", "server");
+  const directory = mkdtempSync(join(root, ".lint-fixture-"));
+  const fixture = join(directory, "fixture.ts");
+  writeFileSync(
+    fixture,
+    readFileSync(join(fixtureDirectory, "cubby-server-rules.txt"), "utf8"),
+  );
+  try {
+    const byCode = new Map<string, number[]>();
+    for (const d of runOxlint(fixture)) {
+      const list = byCode.get(d.code) ?? [];
+      list.push(d.labels[0]?.span.line ?? 0);
+      byCode.set(d.code, list);
+    }
+    assert.deepEqual(byCode.get("cubby(no-server-set-interval)"), [10]);
+    assert.deepEqual(byCode.get("cubby(no-server-process-env-mutation)"), [11]);
+    assert.deepEqual(byCode.get("cubby(no-suggestion-table-insert)"), [12]);
+    assert.deepEqual(byCode.get("cubby(no-rqb-object-where)"), [13]);
+    assert.deepEqual(byCode.get("cubby(no-raw-pg-pool)"), [14]);
+    assert.deepEqual(byCode.get("cubby(no-hardcoded-sentry-dsn)"), [15]);
+    assert.deepEqual(byCode.get("cubby(no-direct-ai-provider-url)"), [16]);
+    assert.deepEqual(
+      byCode.get("cubby(no-unparenthesized-sql-or-in-and)"),
+      [17],
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("hygiene rules reject skipped/retried tests, worker-splitting test.use, and spawning pnpm", () => {
+  const root = join(repoRoot, "apps", "web", "tests", "e2e");
+  const directory = mkdtempSync(join(root, ".lint-fixture-"));
+  const fixture = join(directory, "fixture.spec.ts");
+  writeFileSync(
+    fixture,
+    readFileSync(join(fixtureDirectory, "cubby-test-hygiene.txt"), "utf8"),
+  );
+  try {
+    const byCode = new Map<string, number[]>();
+    for (const d of runOxlint(fixture)) {
+      const list = byCode.get(d.code) ?? [];
+      list.push(d.labels[0]?.span.line ?? 0);
+      byCode.set(d.code, list);
+    }
+    assert.deepEqual(byCode.get("cubby(no-disabled-or-retried-tests)"), [7, 8]);
+    assert.deepEqual(byCode.get("cubby(no-e2e-worker-scoped-use)"), [9]);
+    assert.deepEqual(byCode.get("cubby(no-pnpm-in-tests)"), [11]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

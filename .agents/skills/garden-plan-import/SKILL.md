@@ -8,8 +8,7 @@ description: Turn a seasonal garden plan document (beds, per-bed per-season plan
 Cubby has no bespoke garden workflow — a plan becomes ordinary generic-entity
 records: `Location`s for beds, one `Project` for the season, `Task`s for its
 calendar rows and shopping lines, and planned `Planting`s. This skill is the
-playbook for that decomposition, not a new capability. See
-[docs/garden.md](../../../docs/garden.md) for the underlying model.
+playbook for that decomposition, not a new capability.
 
 ## Read this model first
 
@@ -24,15 +23,18 @@ Location (bed/planter/area) ──< Planting >── Plant (cultivar/species; ga
 - A Planting lives in **one** Location (`locationId`, nullable) and carries
   `status: planned | growing | finished`. **Every planting this skill creates
   is `status: "planned"`, even a plan row that says "plant now."** The import
-  captures the plan's _intent_; sowing it is a later, separate edit the
-  household makes (setting `sowedOn` and flipping `status`) — this skill
-  never claims work already done.
+  captures the plan's _intent_; sowing or transplanting is a later household edit
+  (setting `season` or `transplantedOn` and flipping `status`) — this skill
+  never claims work already done. Nursery-bought seedlings take `transplantedOn`
+  alone with `season` unset so timelines infer their start without inventing a
+  sow date.
 - One `Project` per garden year (`kind: "garden"`) holds every Task and
   planned Planting for that year. The year runs from the fall reset to the
   end of summer (Sept 1–Aug 31 where winters are mild), so a fall sowing and
-  the summer crop that follows it share a Project. Watering schedules, lessons learned, and
-  skip-lists that are prose, not a record, go in `Project.notes` wholesale —
-  do not decompose narrative into fake records to house it.
+  the summer crop that follows it share a Project. Put dates on `Project.dates`.
+  Watering schedules, lessons learned, and
+  skip-lists that are prose, not a record, go in `Project.notes` wholesale (append,
+  never overwrite) — do not decompose narrative into fake records to house it.
 - A `Task` exists for every calendar row and every shopping-list line. A
   planting's `taskId` points at the Task that will do the sowing/transplant,
   so "what does this plan still ask of me" is always `entity_read.list task
@@ -41,8 +43,9 @@ Location (bed/planter/area) ──< Planting >── Plant (cultivar/species; ga
   is one cultivar ("Sun Gold F1") or, with no cultivar, the species
   ("Fenugreek"); its `gardenGuideKey` is the crop. Plant verdicts
   (`yes | maybe | no`) carry the plan's grow/skip decisions; the reasoning
-  goes in `Plant.notes`. A crop-level "never here" is a species Plant with
-  verdict `no`.
+  goes in `Plant.notes`. Resolve undecided cultivars ("DiCicco or Belstar")
+  using the top pick with alternates noted in `Plant.notes`. A crop-level "never
+  here" is a species Plant with verdict `no`.
 - Seed packets and live plants become `Product`s only once **bought** — run
   `purchase-import` at that point, set `Product.growsPlantId` and the
   Planting's `sourceProductId`. A plan's shopping list is Task rows (vendor
@@ -51,21 +54,13 @@ Location (bed/planter/area) ──< Planting >── Plant (cultivar/species; ga
 - Bed grid positions (row/section within a bed) are not modelled — no child
   Locations, no position field. If the plan places "row 2 of bed 3," that
   detail lives in the Planting's `notes` or `quantity` text, not a new
-  Location.
-
-## Load references only when needed
-
-- Field-by-field mapping for Location/Project/Task/Planting, the
-  `gardenGuideKey` rule, and what to leave out:
-  [references/mapping.md](references/mapping.md).
-- A worked example (three plan rows → records) with placeholder shortcodes:
-  [references/fixtures.md](references/fixtures.md).
+  Location. Link `parentId` only when an existing or named parent yard/property
+  Location exists; do not invent a synthetic root.
 
 ## Default workflow
 
 1. Read the relevant tool input schema first when a required field or action is
-   uncertain; consult the catalog only if the schema is insufficient. The
-   focused mapping below is the normal path.
+   uncertain; consult the catalog only if the schema is insufficient.
 2. Read the whole plan document before writing anything. Note every bed
    name, every dated heading, every shopping line, and every plant-index
    entry (variety, source, seed stock) — a partial read produces a partial
@@ -78,11 +73,12 @@ Location (bed/planter/area) ──< Planting >── Plant (cultivar/species; ga
    carries `type: "bed"`) — the Product supplies identity and price, `type`
    states the form factor; the two are independent. Soil/condition notes
    from the plan go on `Location.notes`.
-4. Reuse the garden year's `Project` (`kind: "garden"`, dated Sept 1–Aug 31)
+4. Reuse the garden year's `Project` (`kind: "garden"`, `dates` Sept 1–Aug 31)
    if one exists; otherwise create it. Put watering schedules, lessons, and
    skip-lists in `notes`.
 5. Create a `Task` per calendar row and per shopping-list line, all under
-   that Project (`projectId`). Due dates come from the plan's headings.
+   that Project (`projectId`). Put heading dates on `Task.due` (calendar headings
+   like November use a date inside that window).
    Resolve `subjectProductId` with `entity_read.resolve` (`entity: "product"`) when a matching
    Product already exists; never create one for a not-yet-bought line.
 6. Resolve cultivars in one batch with `entity.resolve`
@@ -93,17 +89,16 @@ Location (bed/planter/area) ──< Planting >── Plant (cultivar/species; ga
    `notes`), and `daysFromSowMin/Max` or `daysFromTransplantMin/Max` only
    from a packet or vendor listing the plan cites (URL in `notes`) — crop
    estimates already live in `apps/web/src/lib/garden-practice.ts`.
-7. Create the planned Plantings: `status: "planned"`, `locationId`,
-   `plantId`, `quantity` (text, as the plan states it — count or weight),
-   `plannedWindow` (text, as the plan states timing), `taskId` pointing at
-   the Task from step 5 that will plant it. Leave `sowedOn`/`transplantedOn`
-   unset at import time (see [references/mapping.md](references/mapping.md)
-   for the later, normal shape of nursery-bought stock). No planned Planting
+7. Create the planned Plantings: `status: "planned"`, `locationId` (`null` if
+   unassigned), `plantId`, `quantity` (text, as stated — never parsed),
+   `plannedWindow` (text, as stated), `taskId` pointing at the Task from step 5,
+   and `sourceProductId` only when the seed Product already exists. Leave
+   `season` and `transplantedOn` unset at import time. No planned Planting
    carries photos — planting has no photo gallery.
 8. Create one end-of-season Task in the Project, "Review outcomes and
    verdicts", due at the season's end: it sets each Planting's
    `outcome` (`succeeded` if it yielded anything, else `failed`, reason in
-   `notes`), `status: finished`, `finishedOn`, and updates Plant verdicts.
+   `notes`), `status: finished`, ends `season`, and updates Plant verdicts.
 9. Verify in batches: list Plantings with the created `taskId` filters and
    Tasks with the Project filter, then compare counts and named rows to the
    plan. Do not make one verification read per row.

@@ -60,6 +60,8 @@ export function useSelectedPickerItems(
     queries: entity
       ? unresolved.map((id) => entityDetailFor(entity).queryOptions(id))
       : [],
+    combine: (entries) =>
+      entries.map(({ data, isError, error }) => ({ data, isError, error })),
   });
   return ids.map((id) => {
     const held = byId.get(id);
@@ -82,7 +84,7 @@ export function useSelectedPickerItems(
         : built;
     }
     const heldName = held && held.name !== held.id ? held : null;
-    if (result?.isError) {
+    if (result?.error) {
       return (
         heldName ?? {
           id,

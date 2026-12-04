@@ -12,7 +12,7 @@ member need not supply transaction or account candidates.
 Use `finance.converge` for source-proven genuine purchase payments. Its server
 policy checks identity, money, ownership, funding and accepted lineage; inspect
 its result rather than treating a nearby candidate or model ranking as proof.
-Use [open work](../../../../docs/jobs.md#open-work) for unresolved settlement.
+Use [open work](../../../../docs/guide/work-queue.md#open-work) for unresolved settlement.
 Nonpurchase
 financial Emails retain their financial association through `purchase_import.mail_resolve`;
 they must not create Purchase spending. Exact aggregate-to-itemized replacement
@@ -32,9 +32,8 @@ uses the reconciliation writer and refreshes the automatic booking fingerprint.
    [financial-evidence-import](../../financial-evidence-import/SKILL.md).
    Recording evidence lets Cubby's durable work match and book through shared
    rules. Inspect receipts and use the owning settlement action for a proved match.
-4. Report settled orders, posting waits, conflicts and coverage gaps. Use the
-   [settlement aging rule](../../../../docs/import-evidence-convergence.md#settlement-aging)
-   before investigating absent postings. Recheck on new evidence. A missing
+4. Report settled orders, posting waits, conflicts and coverage gaps. Allow normal
+   statement settlement aging before investigating absent postings. Recheck on new evidence. A missing
    charge remains a coverage gap unless the source window proves absence.
 
 ## Foreign receipts
@@ -45,7 +44,7 @@ or a basis for inferred conversion. Unknown USD item valuation does not create
 another charge. Reviewed actual USD itemization must replace the aggregate and
 reuse existing acquisitions atomically; source-claimed money keeps its existing
 explicit correction workflow. Foreign refunds require reviewed reconciliation.
-See the [owning contract](../../../../docs/import-evidence-convergence.md#foreign-receipt-itemization-with-usd-accounting).
+Original-currency expenses and the USD settlement aggregate remain decoupled unless explicitly replaced under review.
 
 ## Authority and signs
 
@@ -154,10 +153,8 @@ reject an otherwise exact date/amount/vendor match over them.
 ### Working the backlog through Transaction suggestions
 
 When settlement requires resolving statement Suggestions, follow the
-[statement backlog](../../financial-evidence-import/references/statement-backlog.md)
-workflow and
-[Reviewing statement outcomes](../../../../docs/import-evidence-convergence.md#reviewing-statement-outcomes).
-Retained holds, explicit booking classification and
+[statement backlog](../../financial-evidence-import/SKILL.md#working-the-statement-backlog)
+workflow. Retained holds, explicit booking classification and
 receipt replay use that same owning contract; a separate preview tool call is
 optional, and application revalidates current evidence.
 
@@ -386,8 +383,9 @@ candidate for review, never a settlement.
   the twin belongs to an order Cubby never booked. When proposing, rank the
   candidate purchase that still carries a shortfall first, then nearest date,
   one charge per purchase; tips skip the shortfall test.
-- Use [settlement proof](../../../../docs/import-evidence-convergence.md#settling-existing-purchases-and-refunds)
-  for repeated same-price purchases and charges.
+- Match repeated same-price purchases and charges by order ID, date proximity,
+  account/descriptor evidence, and remaining unsettled shortfall; leave ambiguous
+  twins for review rather than forcing a guess.
 - Link in batches of 25, not 50 — 50 exceeds the MCP response timeout, and the
   writes still land on a timeout, so re-query before resending. Read existing
   `notes` and append; never write allocations via direct SQL (the write path

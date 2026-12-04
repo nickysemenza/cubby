@@ -1807,7 +1807,7 @@ An outstanding statement Ask owns classification work until its answer arrives.
 Review a transaction kind only once returned evidence leaves a consequential
 classification unresolved.
 
-The [statement backlog workflow](../.agents/skills/financial-evidence-import/references/statement-backlog.md)
+The [statement backlog workflow](../.agents/skills/financial-evidence-import/SKILL.md#working-the-statement-backlog)
 owns the agent's review sequence. Direct finance previews retain their reviewed
 fingerprints and lineage contracts.
 

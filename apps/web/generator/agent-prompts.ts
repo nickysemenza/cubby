@@ -8,7 +8,6 @@ const sources = {
   extraction: ".agents/skills/purchase-import/references/extraction.md",
   extractionOutput:
     ".agents/skills/purchase-import/references/extraction-output.md",
-  audit: ".agents/skills/purchase-import/references/audit.md",
   receiptExtraction:
     ".agents/skills/purchase-import/references/receipt-extraction.md",
 } as const;

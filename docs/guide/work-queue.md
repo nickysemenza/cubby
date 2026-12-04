@@ -152,3 +152,22 @@ links to those owners and names the producer and current wait. Inspection reads 
 and retained transcripts. Commands check eligibility on write. Show the
 expected effect before a reviewed action and link the resulting receipt after
 publication. Resolved work leaves actionable views and stays in record history.
+
+## Open work
+
+Scope gaps, Asks, Passes, and Runs derive open work, while Run receipts and
+record Decisions preserve completed outcomes. Needs you surfaces only
+duplicates, settlement conflicts, and identity ambiguity when an offered answer
+exists. A Member session requires both an accessible source and an executable
+action, and Evidence waits name the blocking producer or prerequisite; optional
+fields without either create no Work.
+
+## Session authority
+
+In-app Pi and external member MCP sessions share tool authority over owned and
+ownerless records within current source access, writing through the owning
+writer, verifying read-back receipts, and preserving retired evidence across
+merges. Two actions require explicit member instruction: deleting household
+data (including marking a kept Email unrelated) and resuming a member-paused or
+stopped Run. Metered reads and paid web search apply only inside a Member
+session.

@@ -81,9 +81,19 @@ model number shared across sizes or colors only ranks candidates. Visible
 brand, features, color and size can establish a variant together. Record
 competing variants as unresolved. Create a Product when the catalog has no fit.
 
-For apparel specifically, load
-[the Apparel taxonomy](references/apparel.md) before naming or classifying —
-it lists the current root/group/type choices and the tag-transcription rules.
+For apparel, use existing types under root `Apparel` (never create a new root,
+group, or type; report unlisted types as gaps):
+
+- **Shoes** (pair = quantity 1, never 2): Sneakers, Boots, Sandals, Heels, Loafers, Dress shoes, Slippers.
+- **Clothes**: Tops, Shirts, Pants, Shorts, Jackets, Skirts, Sweaters, Dresses, Vests, Activewear, Underwear, Socks, Sleepwear, Swimwear, Hoodies & sweatshirts.
+- **Accessories**: Bags, Jewelry, Scarves, Sunglasses, Belts, Hats.
+
+Transcribe legible garment tag facts verbatim into `notes` (brand line, size,
+fit such as "Slim"/"Relaxed", fabric composition, origin), separate from the
+human-facing name (`Brand Model — Color, Size`, or `Gray crew-neck t-shirt — M`
+when the tag is missing/illegible; never use a vaguer placeholder than visible
+evidence supports). One exact variant (color + size) per Product; identical
+copies share one Product with inventory quantity >= 2.
 
 ## Propose the groups
 
@@ -188,7 +198,7 @@ itemized retailer order through connected Gmail or a retailer account, and a
 posted charge through a statement import. Only the order line can establish a
 Purchase-to-Product relationship; the statement can settle that Purchase but
 cannot identify the garment. Record uncertain Product matches with label,
-color, size and source-image evidence under [open work](../../../docs/jobs.md#open-work).
+color, size and source-image evidence under [open work](../../../docs/guide/work-queue.md#open-work).
 
 Candidate purchase lines and eligible unlinked Expenses expose
 `acceptedSourceLines` selectors containing `sourceOrderId` and `lineIndex`.

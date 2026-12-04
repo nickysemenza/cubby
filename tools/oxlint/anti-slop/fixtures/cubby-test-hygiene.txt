@@ -1,0 +1,11 @@
+import { spawnSync } from "node:child_process";
+declare const test: {
+  skip: () => void;
+  use: (opts: Record<string, unknown>) => void;
+  describe: { configure: (opts: Record<string, unknown>) => void };
+};
+test.skip();
+test.describe.configure({ retries: 1 });
+test.use({ viewport: { width: 800, height: 600 } });
+test.use({ signedIn: false });
+spawnSync("pnpm", ["check"]);
