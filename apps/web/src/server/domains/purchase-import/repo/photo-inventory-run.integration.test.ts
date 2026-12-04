@@ -81,7 +81,7 @@ describe("photo import finalize", () => {
     const response = await callMcpTool(
       server,
       "run_read",
-      { action: "run_context", runId: run.publicId },
+      { action: "run_context", input: { runId: run.publicId } },
       kernelRequestContext(entityKernel),
       { entityKernel },
     );
@@ -139,7 +139,7 @@ describe("photo import finalize", () => {
     const response = await callMcpTool(
       server,
       "run_read",
-      { action: "work_snapshot", runId: run.publicId },
+      { action: "work_snapshot", input: { runId: run.publicId } },
       kernelRequestContext(entityKernel),
       { entityKernel },
     );
@@ -199,10 +199,12 @@ describe("photo import finalize", () => {
         "run_read",
         {
           action: "run_context",
-          runId: run.publicId,
-          pageSize: 2,
-          resultDetail: "full",
-          cursor,
+          input: {
+            runId: run.publicId,
+            pageSize: 2,
+            resultDetail: "full",
+            cursor,
+          },
         },
         kernelRequestContext(entityKernel),
         { entityKernel },

@@ -161,7 +161,7 @@ describe("MCP protocol smoke", () => {
     const { client, connect } = httpClient({ mode: { pin: "2026-07-28" } });
     try {
       await connect();
-      const call = async (args: Record<string, string>) => {
+      const call = async (args: Record<string, unknown>) => {
         const result = await client.callTool({
           name: "playbook",
           arguments: args,
@@ -169,20 +169,26 @@ describe("MCP protocol smoke", () => {
         expect(result.isError).not.toBe(true);
         return result.structuredContent;
       };
-      expect(await call({ action: "list" })).toMatchObject({
+      expect(await call({ action: "list", input: {} })).toMatchObject({
         playbooks: expect.arrayContaining([
           expect.objectContaining({ name: "purchase-import" }),
         ]),
       });
       expect(
-        await call({ action: "get", name: "log-household-maintenance" }),
+        await call({
+          action: "get",
+          input: { name: "log-household-maintenance" },
+        }),
       ).toMatchObject({
         content: expect.stringMatching(
           /^---\nname: log-household-maintenance/u,
         ),
       });
       expect(
-        await call({ action: "read", path: "README.md", heading: "#tenets" }),
+        await call({
+          action: "read",
+          input: { path: "README.md", heading: "#tenets" },
+        }),
       ).toMatchObject({ content: expect.stringMatching(/Tenets/u) });
 
       const { contents } = await client.readResource({

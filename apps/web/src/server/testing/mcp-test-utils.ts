@@ -102,7 +102,7 @@ export function observedMcpRuntime(spies: {
 /**
  * Register one single-action tool backed by an ad hoc handler, for tests of
  * the shared adapter (errors, deadlines, batches, bookkeeping). The action is
- * `run`; call it as `{ action: "run", ...input }`. The handler runs through
+ * `run`; call it as `{ action: "run", input }`. The handler runs through
  * `runtime.executeOperation` (default: the shared runner with isolated
  * side-effect observers) as the ad hoc
  * operation `${name}.run`, the way a generated handler runs its operation.

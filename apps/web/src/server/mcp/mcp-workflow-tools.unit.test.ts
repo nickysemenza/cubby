@@ -301,15 +301,14 @@ describe("MCP workflow tools", () => {
     const server = createMcpServer();
     const unknown = await callMcpTool(server, "finance_read", {
       action: "analytics",
-      costMinn: 500,
+      input: { costMinn: 500 },
     });
     expect(unknown.isError).toBe(true);
     expect(JSON.stringify(unknown.content)).toContain("costMinn");
 
     const rejected = await callMcpTool(createMcpServer(), "search_read", {
       action: "similar",
-      pair: "expense_to_product",
-      sourceId: "PRD-2222",
+      input: { pair: "expense_to_product", sourceId: "PRD-2222" },
     });
     expect(rejected.isError).toBe(true);
     expect(JSON.stringify(rejected.content)).toContain("pair");
