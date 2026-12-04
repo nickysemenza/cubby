@@ -82,13 +82,21 @@ final class MachineryModel {
         }
     }
 
-    func approve(_ app: AppModel, subject: EntityRef, field: String?, token: String, keepRecorded: Bool? = nil) async {
+    func approve(
+        _ app: AppModel,
+        subject: EntityRef,
+        field: String?,
+        token: String,
+        keepRecorded: Bool? = nil
+    ) async {
         guard !pending, error == nil, supported, approvalPreview?.token == token else { return }
         pending = true
         error = nil
         defer { pending = false }
         do {
-            let result = try await app.client.approveMachineryDrift(.init(token: token, keepRecorded: keepRecorded))
+            let result = try await app.client.approveMachineryDrift(
+                .init(token: token, keepRecorded: keepRecorded)
+            )
             notice = FieldEnvelopePresentation.approvalNote(result)
             approvalPreview = nil
             if result.applied > 0 || result.kept > 0 { app.recordEntityMutation(keys: [subject.entity]) }
@@ -222,7 +230,9 @@ struct MachineryPanel: View {
                         ToolbarItem(placement: .automatic) {
                             Button("Keep as recorded") {
                                 Task {
-                                    await model.approve(app, subject: subject, field: field, token: token, keepRecorded: true)
+                                    await model.approve(
+                                        app, subject: subject, field: field, token: token, keepRecorded: true
+                                    )
                                     if model.approvalPreview == nil { showingApproval = false }
                                 }
                             }
