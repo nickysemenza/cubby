@@ -18,6 +18,7 @@ import {
 import { kernelStage } from "@cubby/schemas/kernel/stage";
 import type { WorkClass } from "@cubby/schemas/run-fields";
 import { sql, type SQL } from "drizzle-orm";
+import { z } from "zod";
 
 import { describeErrorCauses } from "~/lib/error-diagnostics";
 import type { UnparsedError } from "~/lib/error-utils";
@@ -68,7 +69,8 @@ import {
   firstStartAtSql,
   workAdmissionQuietHoursEnd,
 } from "~/server/kernel/quiet-hours";
-import { fromIso, isoText } from "~/server/kernel/sql-time";
+import { isoInstant, int8, decodeRows } from "~/server/kernel/sql-scalars";
+import { isoText } from "~/server/kernel/sql-time";
 import {
   WorkRetainedOriginalPendingError,
   WorkSupersededError,
@@ -523,6 +525,19 @@ export const scopeClaimOrder = (registry: KernelRegistry): Reconciler[] =>
  * `ScopeDirty_claim_idx`; the queue is never read whole. The caller's order is
  * the whole scheduling preference: no kind waits on another's backlog.
  */
+/** A lapsed lease is released with a NULL deadline: that row is reported, not claimed. */
+const scopeClaimRow = z.object({
+  scopeKind: z.string(),
+  scopeKey: z.string(),
+  seq: int8,
+  attempts: z.number().int(),
+  conflicts: z.number().int(),
+  updatedAt: isoInstant,
+  deadline: isoInstant.nullable(),
+  reason: z.string(),
+  routine: z.boolean(),
+});
+
 export async function claimScopeBatch(
   q: Q,
   kinds: readonly Reconciler[],
@@ -552,17 +567,7 @@ export async function claimScopeBatch(
     d."claimToken" IS NOT NULL
       AND coalesce(d."claimDeadline" <= now(), false) AS lapsed`;
   const release = sql`picked.lapsed AND NOT ${!!options.revive}`;
-  const result = await q.execute<{
-    scopeKind: string;
-    scopeKey: string;
-    seq: string | number;
-    attempts: number;
-    conflicts: number;
-    updatedAt: string;
-    deadline: string | null;
-    reason: string;
-    routine: boolean;
-  }>(sql`
+  const result = await q.execute(sql`
     WITH kinds (kind, lane, position) AS (VALUES ${order}),
     classes (routine) AS (VALUES (false), (true)),
     chosen AS MATERIALIZED (
@@ -605,22 +610,23 @@ export async function claimScopeBatch(
     RETURNING d."scopeKind", d."scopeKey", d.seq, d.attempts, d.conflicts, d.reason,
       d."admittedAt" IS NULL AS routine,
       ${isoText(sql`d."updatedAt"`)} AS "updatedAt", ${isoText(sql`d."claimDeadline"`)} AS deadline`);
-  for (const row of result.rows) {
+  const claimed = decodeRows(result, scopeClaimRow);
+  for (const row of claimed) {
     touchDrainWork("scope", row.scopeKind, row.scopeKey);
     if (!row.deadline) options.onLapse?.(row.scopeKind);
   }
-  return result.rows.flatMap((row) =>
+  return claimed.flatMap((row) =>
     row.deadline
       ? [
           {
             kind: row.scopeKind,
             key: row.scopeKey,
-            seq: Number(row.seq),
+            seq: row.seq,
             attempts: row.attempts,
             conflicts: row.conflicts,
             reason: row.reason,
-            dirtiedAt: fromIso(row.updatedAt) ?? new Date(),
-            deadline: new Date(row.deadline),
+            dirtiedAt: row.updatedAt,
+            deadline: row.deadline,
             token,
             routine: row.routine,
           },

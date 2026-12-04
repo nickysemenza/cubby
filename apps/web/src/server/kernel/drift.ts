@@ -17,7 +17,8 @@ import {
   repositoryQueries,
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
-import { fromIso, isoText } from "~/server/kernel/sql-time";
+import { isoInstant, int8, decodeRows } from "~/server/kernel/sql-scalars";
+import { isoText } from "~/server/kernel/sql-time";
 
 import { applyComputed, KernelRefusal, type ApplyGuard } from "./apply";
 import { CLAIM_LEASE_MS, type ClaimedScope } from "./claim";
@@ -473,19 +474,22 @@ async function retireProposal(
     FROM kept WHERE (s."scopeKind", s."scopeKey") = (kept."scopeKind", kept."scopeKey")`);
 }
 
+/** The approval claim always sets a lease, so its deadline is never null. */
+const approvalClaimRow = z.object({
+  seq: int8,
+  attempts: z.number().int(),
+  conflicts: z.number().int(),
+  updatedAt: isoInstant,
+  deadline: isoInstant,
+});
+
 async function claimForApproval(
   q: Q,
   registry: KernelRegistry,
   scope: ScopeRef,
 ): Promise<ClaimedScope | null> {
   const token = crypto.randomUUID();
-  const result = await q.execute<{
-    seq: string | number;
-    attempts: number;
-    conflicts: number;
-    updatedAt: string;
-    deadline: string;
-  }>(sql`
+  const result = await q.execute(sql`
     INSERT INTO "ScopeDirty" ("scopeKind", "scopeKey", lane, seq, reason, "claimToken", "claimDeadline", "claimedSeq", "admittedAt")
     VALUES (${scope.kind}, ${scope.key}, ${registry.laneOf(scope.kind)}, 1, ${"drift-approved"},
       ${token}::uuid, now() + make_interval(secs => ${CLAIM_LEASE_MS / 1000}), 1, now())
@@ -493,16 +497,16 @@ async function claimForApproval(
       "claimDeadline" = excluded."claimDeadline", "claimedSeq" = "ScopeDirty".seq
     WHERE "ScopeDirty"."claimToken" IS NULL OR "ScopeDirty"."claimDeadline" <= now()
     RETURNING seq, attempts, conflicts, ${isoText(sql`"updatedAt"`)} AS "updatedAt", ${isoText(sql`"claimDeadline"`)} AS deadline`);
-  const row = result.rows[0];
+  const [row] = decodeRows(result, approvalClaimRow);
   return row
     ? {
         kind: scope.kind,
         key: scope.key,
-        seq: Number(row.seq),
+        seq: row.seq,
         attempts: row.attempts,
         conflicts: row.conflicts,
-        dirtiedAt: fromIso(row.updatedAt) ?? new Date(),
-        deadline: new Date(row.deadline),
+        dirtiedAt: row.updatedAt,
+        deadline: row.deadline,
         token,
       }
     : null;
@@ -1021,6 +1025,18 @@ type DriftReview = {
   estimatedCostMicros: number | null;
 };
 
+const previewRow = z.object({
+  scopeKey: z.string(),
+  proposalHash: z.string(),
+  inputsHash: z.string(),
+  rules: z.string(),
+  record: z.string().nullable(),
+  // Stored difference JSON, already validated when it was written.
+  difference: z.custom<Json>(() => true),
+  askCount: z.number().int(),
+  estimatedCostMicros: int8.nullable(),
+});
+
 export async function previewDrift(
   db: Database,
   registry: KernelRegistry,
@@ -1029,16 +1045,7 @@ export async function previewDrift(
   memberPartyId: string | null,
   group: boolean,
 ): Promise<DriftReview[]> {
-  const rows = await repositoryQueries(db).execute<{
-    scopeKey: string;
-    proposalHash: string;
-    inputsHash: string;
-    rules: string;
-    record: string | null;
-    difference: Json;
-    askCount: number;
-    estimatedCostMicros: string | number | null;
-  }>(sql`
+  const result = await repositoryQueries(db).execute(sql`
     WITH visible AS (
       ${
         group
@@ -1059,35 +1066,25 @@ export async function previewDrift(
     WHERE p."scopeKind" = ${scope.kind}
       AND (p."scopeKey" = ${scope.key} OR o.shortcode IS NOT NULL)
     ORDER BY p."scopeKey"`);
-  const anchor = rows.rows.find(
+  const proposals = decodeRows(result, previewRow);
+  const anchor = proposals.find(
     (row) => row.scopeKey === scope.key && row.proposalHash === proposalHash,
   );
   if (!anchor || (group && !anchor.record)) return [];
   const changeClass = group ? changeClassOf(anchor.difference) : null;
-  return rows.rows
+  return proposals
     .filter(
       (row) => !changeClass || changeClassOf(row.difference) === changeClass,
     )
-    .map(
-      ({
-        scopeKey,
+    .map(({ scopeKey, proposalHash, inputsHash, rules, ...row }) => ({
+      ...row,
+      review: {
+        scope: { kind: scope.kind, key: scopeKey },
         proposalHash,
         inputsHash,
         rules,
-        estimatedCostMicros,
-        ...row
-      }) => ({
-        ...row,
-        estimatedCostMicros:
-          estimatedCostMicros === null ? null : Number(estimatedCostMicros),
-        review: {
-          scope: { kind: scope.kind, key: scopeKey },
-          proposalHash,
-          inputsHash,
-          rules,
-        },
-      }),
-    );
+      },
+    }));
 }
 
 /** Apply the exact previewed set; never expand membership during approval. */

@@ -11,6 +11,7 @@ import type { AskEnvelope } from "./envelope";
 import { DRIFT_GAP_INPUTS } from "./held-gap";
 import { canonicalJson, scopeDecisionKey } from "./keys";
 import { acceptedContentKey, type KeyLedger } from "./reads";
+import { int8Map } from "./sql-scalars";
 
 type Basis = NonNullable<typeof scopeState.$inferSelect.reconciliationBasis>;
 type RetainedRequest = {
@@ -26,7 +27,7 @@ type History = {
   hasOpenGap: boolean;
   decisionChanged: boolean;
   requests: RetainedRequest[];
-  revisions: Record<Key, number | string>;
+  revisions: Record<Key, number>;
   answered: string[];
 };
 
@@ -49,7 +50,9 @@ export async function readScopeHistory(
   q: Pick<RepositoryQueryClient, "execute">,
   scopes: readonly ScopeRef[],
 ) {
-  const result = await q.execute<History>(sql`
+  const result = await q.execute<
+    Omit<History, "revisions"> & { revisions: unknown }
+  >(sql`
     SELECT wanted.key, s."reconciliationBasis" AS basis,
       coalesce((
         SELECT jsonb_agg(jsonb_build_object(
@@ -116,7 +119,12 @@ export async function readScopeHistory(
       JOIN "Ask" a ON a."inputHash" = used.hash
       LEFT JOIN "Answer" result ON result."inputHash" = used.hash
     ) requests ON true`);
-  return new Map(result.rows.map((row) => [row.key, row]));
+  return new Map(
+    result.rows.map((row): [string, History] => [
+      row.key,
+      { ...row, revisions: int8Map.parse(row.revisions) },
+    ]),
+  );
 }
 
 const requestIdentity = ({ feature, input }: AskEnvelope) =>
@@ -164,7 +172,7 @@ export function changesAcceptedInput(
           facts.has(acceptedContentKey(key)) &&
           recorded.has(acceptedContentKey(key))
         ) &&
-        Number(history.revisions[key] ?? 0) !== Number(rev),
+        (history.revisions[key] ?? 0) !== rev,
     )
   )
     return true;

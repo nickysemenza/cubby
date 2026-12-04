@@ -26,6 +26,7 @@ import {
 } from "@cubby/schemas/run-fields";
 import { getTableColumns, getTableName, sql, type SQL } from "drizzle-orm";
 import { getTableConfig } from "drizzle-orm/pg-core";
+import { z } from "zod";
 
 import type { UnparsedError } from "~/lib/error-utils";
 import type { Database } from "~/server/db/database";
@@ -53,6 +54,7 @@ import { isEntityShortcodeCollision } from "~/server/entity-kernel/repo/entity-i
 import { findPgError } from "~/server/errors/db-errors";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { classifyWorkFailure } from "~/server/kernel/failure";
+import { int8, decodeRows } from "~/server/kernel/sql-scalars";
 import { isoText } from "~/server/kernel/sql-time";
 import { WorkTargetError } from "~/server/kernel/work-errors";
 import { call, leased, runEffect } from "~/server/lib/effect-runtime";
@@ -869,23 +871,28 @@ function gapContent(
   );
 }
 
+/** Scalars decode here; stored gap and basis JSON pass through unwalked. */
+const claimedRow = z.object({
+  kind: z.string(),
+  key: z.string(),
+  seq: int8,
+  live: z.boolean(),
+  attempts: z.number().int(),
+  drifted: z.boolean(),
+  basis: z.custom<typeof scopeState.$inferSelect.reconciliationBasis>(
+    () => true,
+  ),
+  gaps: z.custom<KernelGap[]>(() => true),
+  gapSince: z.string().nullable(),
+  links: z.array(z.string()),
+});
+
 async function claimedRows(
   q: Q,
   claimed: readonly ClaimedScope[],
   lock: boolean,
 ) {
-  const rows = await q.execute<{
-    kind: string;
-    key: string;
-    seq: string | number;
-    live: boolean;
-    attempts: number;
-    drifted: boolean;
-    basis: typeof scopeState.$inferSelect.reconciliationBasis;
-    gaps: KernelGap[];
-    gapSince: string | null;
-    links: string[];
-  }>(sql`
+  const result = await q.execute(sql`
     SELECT d."scopeKind" AS kind, d."scopeKey" AS key, d.seq, d.attempts,
       (d."claimToken" = wanted.token::uuid AND d."claimDeadline" > now()) AS live,
       EXISTS (SELECT 1 FROM "Drift" p WHERE p."scopeKind" = d."scopeKind" AND p."scopeKey" = d."scopeKey") AS drifted,
@@ -901,7 +908,9 @@ async function claimedRows(
     ) AS wanted(kind, key, token) ON d."scopeKind" = wanted.kind AND d."scopeKey" = wanted.key
     LEFT JOIN "ScopeState" s ON s."scopeKind" = d."scopeKind" AND s."scopeKey" = d."scopeKey"
     ORDER BY d."scopeKind", d."scopeKey" ${lock ? sql`FOR UPDATE OF d` : sql``}`);
-  return new Map(rows.rows.map((row) => [scopeId(row), row]));
+  return new Map(
+    decodeRows(result, claimedRow).map((row) => [scopeId(row), row]),
+  );
 }
 
 type PendingPublication = {
@@ -951,10 +960,10 @@ function advanceSiblingFences(
     if (
       previous?.live &&
       next?.live &&
-      Number(previous.seq) === fenceSeq &&
-      Number(next.seq) !== fenceSeq
+      previous.seq === fenceSeq &&
+      next.seq !== fenceSeq
     ) {
-      sibling.fenceSeq = Number(next.seq);
+      sibling.fenceSeq = next.seq;
       // Settle with the load's seq so a scope dirtied by a sibling runs again.
       sibling.claim = { ...sibling.claim, attempts: next.attempts };
     }
@@ -999,7 +1008,7 @@ async function fenceBatch(
       continue;
     }
     if (
-      Number(row.seq) !== (fenceSeq ?? claim.seq) ||
+      row.seq !== (fenceSeq ?? claim.seq) ||
       [...item.keys].some(([key, seen]) => (revisions.get(key) ?? 0) !== seen)
     ) {
       conflicted.push(claim);
@@ -2757,15 +2766,18 @@ async function runLocked(
               ].some((key) => !lockedRevisions.has(key))
             )
               throw new LockedReadChangedError();
-            const current = await q.execute<{ seq: string }>(
-              sql`SELECT seq FROM "ScopeDirty" WHERE "scopeKind"=${scope.kind} AND "scopeKey"=${scope.key}`,
+            const [current] = decodeRows(
+              await q.execute(
+                sql`SELECT seq FROM "ScopeDirty" WHERE "scopeKind"=${scope.kind} AND "scopeKey"=${scope.key}`,
+              ),
+              z.object({ seq: int8 }),
             );
             advance("publish");
             const result = await applyOne(
               tx,
               registry,
               computed!,
-              { ...claimed, seq: Number(current.rows[0]?.seq ?? claimed.seq) },
+              { ...claimed, seq: current?.seq ?? claimed.seq },
               options,
               proposals,
             );

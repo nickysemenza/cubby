@@ -318,7 +318,8 @@ export async function machinery(
             inputsHash: string;
             difference: unknown;
             askCount: number;
-            estimatedCostMicros: string | number | null;
+            // int8 under to_jsonb is a JSON number.
+            estimatedCostMicros: number | null;
           }>(sql`
           SELECT p."scopeKind" AS kind, p."scopeKey" AS key, p."proposalHash", p."inputsHash", p.difference, p."askCount", p."estimatedCostMicros"
           FROM "Drift" p JOIN ${wanted} w ON w.kind = p."scopeKind" AND w.key = p."scopeKey" LIMIT 1`),
@@ -432,7 +433,7 @@ export async function machinery(
                 inputHash: string;
                 model: string | null;
                 tier: string | null;
-                costMicros: string | number | null;
+                costMicros: number | null;
                 createdAt: string;
               }>(sql`
               SELECT "inputHash", model, tier, "costMicros", ${isoText(sql`"createdAt"`)} AS "createdAt"
@@ -509,7 +510,7 @@ export async function machinery(
           answer: {
             model: row?.model ?? null,
             tier: row?.tier ?? null,
-            costMicros: row?.costMicros == null ? null : Number(row.costMicros),
+            costMicros: row?.costMicros ?? null,
             inputHash: input.inputHash,
             rawError: rawText(ask?.lastError),
           },
@@ -765,16 +766,12 @@ export async function machinery(
               // SAFETY: the column stores the exact proposed difference.
               difference: proposal.difference as Json,
               askCount: proposal.askCount,
-              estimatedCostMicros:
-                proposal.estimatedCostMicros === null
-                  ? null
-                  : Number(proposal.estimatedCostMicros),
+              estimatedCostMicros: proposal.estimatedCostMicros,
             }
           : null,
         passes,
         totalCostMicros: answers.reduce(
-          (sum, row) =>
-            sum + (row.costMicros == null ? 0 : Number(row.costMicros)),
+          (sum, row) => sum + (row.costMicros ?? 0),
           0,
         ),
         resetPreview: options.field

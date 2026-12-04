@@ -46,6 +46,7 @@ import {
   indexKey,
   columnKey,
 } from "./keys";
+import { int8Map } from "./sql-scalars";
 
 type Q = Pick<RepositoryQueryClient, "select" | "execute">;
 
@@ -60,16 +61,15 @@ export const revisionsSource = (keys: readonly Key[]) =>
   sql`(SELECT coalesce(jsonb_object_agg(key, rev), '{}'::jsonb) AS revs FROM "KeyRev" WHERE key = ANY(${textArrayParam(keys)})) revisions`;
 
 /** Attach the shared revision map to one result row, including for an empty left join. */
-export const revisionsOnce = sql<Record<
-  string,
-  number | string
-> | null>`CASE WHEN row_number() OVER () = 1 THEN revisions.revs END`;
+export const revisionsOnce = sql<unknown>`CASE WHEN row_number() OVER () = 1 THEN revisions.revs END`;
+
+const storedRevisions = int8Map.nullish();
 
 /** Every key's revision from a `revisionsSource` value; an unstored key is 0. */
-export const parseRevisions = (
-  keys: readonly Key[],
-  value: Record<string, number | string> | null | undefined,
-) => new Map(keys.map((key) => [key, Number(value?.[key] ?? 0)]));
+export const parseRevisions = (keys: readonly Key[], value: unknown) => {
+  const revs = storedRevisions.parse(value);
+  return new Map(keys.map((key) => [key, revs?.[key] ?? 0]));
+};
 
 /**
  * The rows of `table` matching `where` and the revisions of `keys`, from one
@@ -930,10 +930,7 @@ export function createReads(
       const fresh = locked
         ? []
         : all.filter((key) => !observedRevisions.has(key));
-      const { rows } = await q.execute<{
-        revs: Record<string, number | string> | null;
-        row: T | null;
-      }>(sql`
+      const { rows } = await q.execute<{ revs: unknown; row: T | null }>(sql`
         SELECT ${revisionsOnce} AS revs, to_jsonb(candidate) AS row FROM ${revisionsSource(fresh)}
         LEFT JOIN LATERAL (${query}) candidate ON TRUE`);
       const revs = locked ?? observe(all, parseRevisions(fresh, rows[0]?.revs));

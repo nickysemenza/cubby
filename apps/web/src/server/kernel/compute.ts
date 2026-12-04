@@ -6,7 +6,7 @@
  * so a batch issues a bounded number of statements however many scopes it has.
  */
 import type { KernelActor, KernelGap } from "@cubby/schemas/kernel/stage";
-import { sourceActor } from "@cubby/schemas/kernel/stage";
+import { decisionKind, sourceActor } from "@cubby/schemas/kernel/stage";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { and, sql } from "drizzle-orm";
 
@@ -354,12 +354,7 @@ async function computeBatchInPhase(
     for (const scope of scopes) {
       const prior = history.get(scope.key);
       const decision = scopeDecisionKey(scope);
-      const observed = new Map(
-        Object.entries(prior?.revisions ?? {}).map(([key, rev]) => [
-          key,
-          Number(rev),
-        ]),
-      );
+      const observed = new Map(Object.entries(prior?.revisions ?? {}));
       ledger.record(scope.key, observed, [decision]);
       if (!prior?.reconciledAt || mode.visit.followups.has(scope.key)) continue;
       const acceptedOutput = hasAcceptedOutput(
@@ -462,8 +457,7 @@ async function computeBatchInPhase(
             ? null
             : (prior.basis.revisions ?? []).some(
                 ([key, rev]) =>
-                  keys.includes(key) &&
-                  Number(prior.revisions[key] ?? 0) !== rev,
+                  keys.includes(key) && (prior.revisions[key] ?? 0) !== rev,
               ),
         storedAnswersOnly:
           mode.visit?.storedAnswersOnly?.has(scope.key) ?? false,
@@ -830,9 +824,7 @@ async function loadDecisions(
     ORDER BY d.subject, d.channel, d.slot, d.at DESC, d.id DESC`;
   type Row = Omit<DecisionRow, "at"> & { other: string | null; atText: string };
   // Unlocked, one statement reads the revisions and the decisions; see `selectWithRevisions`.
-  const result = await q.execute<
-    Row & { revs?: Record<string, number | string> | null }
-  >(
+  const result = await q.execute<Row & { revs?: unknown }>(
     held
       ? inForce
       : sql`SELECT ${revisionsOnce} AS revs, decided.* FROM ${revisionsSource(keys)} LEFT JOIN LATERAL (${inForce}) decided ON true`,
@@ -1132,8 +1124,7 @@ function createPure(
     if (!row || row.kind === "release") return null;
     return {
       id: row.id,
-      // SAFETY: the column's CHECK holds this value to the decision kinds.
-      kind: row.kind as DecisionInForce["kind"],
+      kind: decisionKind.parse(row.kind),
       value: row.value,
       values: [],
       at: new Date(row.at),
