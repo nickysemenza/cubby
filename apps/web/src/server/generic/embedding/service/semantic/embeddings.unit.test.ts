@@ -173,4 +173,57 @@ describe("embedTexts over the AI Gateway (Workers AI EmbeddingGemma 2)", () => {
     expect(prepared.incomplete).toBe(true);
     expect(sent).toHaveLength(0);
   });
+
+  it("sends EmbeddingGemma 2 multimodal messages payload for embedImages and preserves order", async () => {
+    const { sent } = await embedTextsOverFakeGateway({
+      result: {
+        data: [
+          { object: "embedding", index: 1, embedding: embedding().fill(0.75) },
+          { object: "embedding", index: 0, embedding: embedding().fill(0.25) },
+        ],
+        usage: { prompt_tokens: 516, total_tokens: 516 },
+      },
+    });
+    const { embedImages } = await import("./embeddings");
+
+    const vectors = await embedImages(
+      [
+        { base64: "AAA=", mimeType: "image/jpeg" },
+        { base64: "BBB=", mimeType: "image/png" },
+      ],
+      { operation: "photoEmbeddingSync" },
+    );
+
+    expect(vectors).toHaveLength(2);
+    expect(vectors[0]?.[0]).toBe(0.25);
+    expect(vectors[1]?.[0]).toBe(0.75);
+    expect(sent).toHaveLength(1);
+    expect(JSON.parse(String(sent[0]?.init?.body))).toEqual({
+      messages: [
+        [
+          {
+            role: "user",
+            content: [
+              {
+                type: "image_url",
+                image_url: { url: "data:image/jpeg;base64,AAA=" },
+              },
+            ],
+          },
+        ],
+        [
+          {
+            role: "user",
+            content: [
+              {
+                type: "image_url",
+                image_url: { url: "data:image/png;base64,BBB=" },
+              },
+            ],
+          },
+        ],
+      ],
+      dimensions: 512,
+    });
+  });
 });
