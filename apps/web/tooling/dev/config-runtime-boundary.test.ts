@@ -12,7 +12,7 @@ import { typeChecker } from "cubby/tooling/type-checker";
 import { productionWorker } from "../../cloudflare.config.ts";
 import { test } from "vitest";
 import { cloudflare } from "@cloudflare/vite-plugin";
-import { isFileLoadingAllowed, resolveConfig } from "vite";
+import { DevEnvironment, isFileLoadingAllowed, resolveConfig } from "vite";
 
 // Repository programs deliberately omit worker-environment.d.ts. Even a
 // type-only import of list hydration would pull Env consumers into that graph.
@@ -75,7 +75,8 @@ test("Cloudflare config keeps the runtime Job limits and identity loadable", asy
     },
     "serve",
   );
-  const environmentConfig = { ...config, ...config.environments.ssr };
+  const environmentConfig = new DevEnvironment("ssr", config, { hot: false })
+    .config;
   for (const denied of config.server.fs.deny) {
     for (const runtimeRoot of [
       path.join(root, "src"),
