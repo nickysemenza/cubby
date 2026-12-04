@@ -90,14 +90,14 @@ describe("pi session recovery", () => {
     await harness.dispose();
   });
 
-  it("retains a replacement paused in storage initialization when failed startup finishes closing", async () => {
+  it("retains a replacement after failed startup finishes closing", async () => {
     const storage = new DurableMemoryStorage();
     const close = Promise.withResolvers<void>();
     storage.closeGate = close.promise;
     let first: Harness | undefined;
     const harness = host(storage, (pi) => {
       first ??= pi;
-      // The root is now lazy; fail the startup wake after the close listener is installed.
+      // Fail the startup wake after the close listener is installed.
       if (pi === first) {
         vi.spyOn(pi, "wake").mockImplementationOnce(() => {
           throw new Error("Synthetic startup failure");
@@ -107,13 +107,17 @@ describe("pi session recovery", () => {
     await expect(harness.pi()).rejects.toThrow("Synthetic startup failure");
     const entered = Promise.withResolvers<void>();
     const initialize = Promise.withResolvers<void>();
+    let storageEntered = false;
     vi.mocked(SqliteStorage.open).mockImplementationOnce(async () => {
+      storageEntered = true;
       entered.resolve();
       await initialize.promise;
       return fromPartial(storage);
     });
-    // agents ≥0.32 awaits the failed pi's close before reopening.
+    // Reopening waits for the failed session to close.
     const replacement = harness.pi();
+    await Promise.resolve();
+    expect(storageEntered).toBe(false);
     close.resolve();
     await first?.closed;
     await entered.promise;
