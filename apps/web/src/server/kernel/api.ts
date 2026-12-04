@@ -159,6 +159,10 @@ export { createKernel, type Kernel } from "./kernel";
 export async function scopeGapRecords(
   memberPartyId: string | null,
   selectedCause?: { reconciler?: string; gapKind?: string; workClass?: string },
+  options?: {
+    record?: { entity: string; shortcode: string };
+    workClass?: import("@cubby/schemas/kernel/stage").GapWorkClass;
+  },
 ): Promise<import("drizzle-orm").SQL> {
   const { scopeGapRecordsSql } = await import("./work");
   const { registry } = await productionKernel();
@@ -167,6 +171,13 @@ export async function scopeGapRecords(
     executableAgentOnly: true,
     selectedCause,
     retryMemberPartyId: memberPartyId,
+    ...(options?.workClass ? { workClass: options.workClass } : {}),
+    ...(options?.record
+      ? {
+          record: options.record,
+          entities: [options.record.entity],
+        }
+      : {}),
   });
 }
 

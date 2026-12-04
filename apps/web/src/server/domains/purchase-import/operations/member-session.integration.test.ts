@@ -1,6 +1,8 @@
 import { buildActorContext, systemActor } from "@cubby/schemas/context";
 import { entitySchema } from "@cubby/schemas/entity";
 import { userId } from "@cubby/schemas/identifiers";
+import { recordGapsPage } from "@cubby/schemas/kernel/work";
+import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
 import { eq, sql } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test-setup";
@@ -10,11 +12,25 @@ import { z } from "zod";
 import { readResearchBasis } from "~/server/ai/fields/research-record";
 import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
-import { run } from "~/server/db/schema";
+import { withKernelApply } from "~/server/db/kernel-apply-context";
+import {
+  evidenceBinding,
+  factKey,
+  recordKey,
+  scopeState,
+} from "~/server/db/kernel-schema";
+import {
+  financialTransactionAllocation,
+  run,
+  sourceOrderObservation,
+} from "~/server/db/schema";
 import { createExpense } from "~/server/domains/expense/repo/crud";
+import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
 import { attachExistingImageToEntity } from "~/server/domains/image/repo/image";
 import { updateProduct } from "~/server/domains/product/repo/crud";
 import { expireStaleRuns } from "~/server/domains/purchase-import/operations/run-review";
+import { orderEventKey } from "~/server/domains/purchase-import/policy/payment-keys";
+import { updatePurchase } from "~/server/domains/purchase/repo/purchase";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import {
   completeMemberSessionAssignment,
@@ -27,12 +43,19 @@ import {
   memberRecordHasWork,
   memberRecordStillOwed,
 } from "~/server/domains/work/service/member-record-work";
+import { readRecordWorkQueue } from "~/server/domains/work/service/work-queue-read";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
+import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
-import { householdWrite, resolveForRead } from "~/server/kernel/api";
+import {
+  decide,
+  householdWrite,
+  reconcileNow,
+  resolveForRead,
+} from "~/server/kernel/api";
 import { createMcpServer } from "~/server/mcp/server";
 import { createOperationDispatch } from "~/server/operation-runtime/operation-dispatch.server";
 import { callMcpTool, listMcpTools } from "~/server/testing/mcp-test-utils";
@@ -574,5 +597,632 @@ describe("Member session assignments", () => {
         async () => false,
       ),
     ).toEqual({ completed: true, runCompleted: true });
+  });
+
+  it("surfaces and claims purchaseEvent agent_work gaps while preserving authority, quality-only, and display-image guards", async () => {
+    const member = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic purchase claim member",
+      userId: ctx.actor.userId,
+    });
+    const otherUserId = userId.parse(crypto.randomUUID());
+    await getDb(ctx.db)
+      .insert(user)
+      .values({
+        id: otherUserId,
+        name: "Synthetic other purchase member",
+        email: `other-purchase-${otherUserId}@example.test`,
+        emailVerified: true,
+      });
+    const otherMember = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic other purchase party",
+      userId: otherUserId,
+    });
+    const otherActor = buildActorContext(otherUserId, "web");
+    const vendor = await createRepoIdentity(ctx, "vendor", {
+      name: "Synthetic online retailer",
+      orderEvidence: "online_account",
+    });
+    const order = await createRepoIdentity(ctx, "purchase", {
+      vendorId: vendor.output.id,
+      date: "2026-04-12",
+      orderId: "SYN-CLAIM-1001",
+    });
+    const lump = await createExpense(
+      ctx.db,
+      makeExpenseInput({
+        name: "Synthetic lump aggregate",
+        purchaseId: order.output.id,
+        cost: 25,
+        lineBasis: "allocation",
+      }),
+      ctx.actor,
+    );
+    const extraction = importExtractionOutcome.parse({
+      status: "ready",
+      candidate: {
+        orderId: "SYN-CLAIM-1001",
+        orderedAt: "2026-04-12",
+        merchant: "Synthetic online retailer",
+        currency: "USD",
+        printedGrandTotal: 25,
+        lines: [
+          {
+            title: "Synthetic retailer item",
+            quantity: 1,
+            amount: 25,
+            lineKind: "principal",
+          },
+        ],
+        payments: [],
+      },
+    });
+    const scopeKey = orderEventKey({
+      ledgerPartyId: member.id,
+      vendorId: vendor.entityId,
+      orderKey: `vendor:${vendor.entityId}/order/syn-claim-1001`,
+      sourceKind: "file",
+      sourceExternalKey: "synthetic-order-claim-1001",
+      sourceClaimId: null,
+      extraction,
+    });
+    const [observation] = await getDb(ctx.db)
+      .insert(sourceOrderObservation)
+      .values({
+        ledgerPartyId: member.id,
+        vendorId: vendor.entityId,
+        purchaseId: order.entityId,
+        orderKey: `vendor:${vendor.entityId}/order/syn-claim-1001`,
+        sourceExternalKey: "synthetic-order-claim-1001",
+        checksum: "a".repeat(64),
+        contentFingerprint: "synthetic-fingerprint-claim-1001",
+        extraction,
+        productBindings: [
+          {
+            lineIndex: 0,
+            productId: null,
+            stableLineId: "line-0",
+            createProduct: true,
+          },
+        ],
+      })
+      .returning({ id: sourceOrderObservation.id });
+    if (!observation) throw new Error("Synthetic order observation missing");
+    await getDb(ctx.db)
+      .insert(recordKey)
+      .values([
+        {
+          scopeKind: "purchaseEvent",
+          scopeKey,
+          entity: "purchase",
+          naturalKey: "purchase",
+          entityId: order.entityId,
+        },
+        {
+          scopeKind: "purchaseEvent",
+          scopeKey,
+          entity: "expense",
+          naturalKey: "order-total",
+          entityId: lump.entityId,
+        },
+      ]);
+    await getDb(ctx.db)
+      .insert(factKey)
+      .values({
+        key: `purchaseEvent:${scopeKey}`,
+        factKind: "orderObservation",
+        factId: observation.id,
+      });
+    await getDb(ctx.db)
+      .insert(evidenceBinding)
+      .values({
+        scopeKind: "purchaseEvent",
+        scopeKey: `payment:${observation.id}`,
+        factKind: "orderObservation",
+        factId: observation.id,
+        eventKey: scopeKey,
+        basis: "proven",
+      });
+
+    await reconcileNow(ctx.db, [{ kind: "purchaseEvent", key: scopeKey }]);
+
+    const quality = (
+      await loadDataQualities(ctx.db, "purchase", [order.entityId], "live")
+    ).get(order.entityId);
+    expect(quality?.gaps.map((gap) => gap.check)).toContain(
+      "purchase_itemization",
+    );
+
+    const request = requireActor(
+      createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
+    );
+    const otherRequest = requireActor(
+      createTestRequestContext(ctx.db, { auth: { userId: otherUserId } }),
+    );
+
+    const readResult = await callMcpTool(
+      createMcpServer(),
+      "machinery_read",
+      { action: "read", input: { entity: "purchase", id: order.output.id } },
+      request,
+      {},
+    );
+    expect(readResult.isError).not.toBe(true);
+    expect(readResult.structuredContent).toMatchObject({
+      machinery: {
+        stage: "waiting",
+        nextActor: "agent",
+        gaps: {
+          items: [
+            expect.objectContaining({
+              kind: "decision",
+              workClass: "agent_work",
+              actor: "agent",
+              cause:
+                "purchaseEvent.order.reviewed-product-identity-accepted-item",
+              input: "the reviewed Product identity for this accepted item",
+              actions: [],
+              declaredBy: expect.objectContaining({
+                scopeKind: "purchaseEvent",
+              }),
+            }),
+          ],
+        },
+      },
+    });
+
+    const gapsResult = await callMcpTool(
+      createMcpServer(),
+      "machinery_read",
+      {
+        action: "gaps",
+        input: {
+          entity: ["purchase"],
+          order: "oldest",
+          cause: "kernel-gap/purchaseEvent/decision/agent_work",
+          resultDetail: "full",
+        },
+      },
+      request,
+      {},
+    );
+    expect(gapsResult.isError).not.toBe(true);
+    expect(
+      recordGapsPage
+        .parse(gapsResult.structuredContent)
+        .items.map((item) => item.shortcode),
+    ).toContain(order.output.id);
+
+    // Record detail Work queue (without memberWorkOnly) keeps kernel gaps in the Machinery panel.
+    expect(
+      (
+        await readRecordWorkQueue(ctx.db, {
+          id: order.output.id,
+          memberPartyId: member.id,
+          memberOnly: false,
+        })
+      ).items.some((item) => item.key.startsWith("kernel-gap:")),
+    ).toBe(false);
+
+    const startResult = await callMcpTool(
+      createMcpServer(),
+      "run",
+      {
+        action: "member_session_start",
+        input: { records: [order.output.id] },
+      },
+      request,
+      {},
+    );
+    expect(startResult.isError).not.toBe(true);
+    const started = z
+      .object({ run: z.string() })
+      .parse(startResult.structuredContent);
+
+    // Unrelated Purchase edit satisfies receipt check, but completion stays refused while purchaseEvent agent work remains open.
+    await updatePurchase(
+      ctx.db,
+      order.output.id,
+      { notes: "Synthetic session check note" },
+      ctx.actor,
+    );
+    const prematureComplete = await callMcpTool(
+      createMcpServer(),
+      "run",
+      {
+        action: "member_session_complete",
+        input: { run: started.run, record: order.output.id },
+      },
+      request,
+      {},
+    );
+    expect(prematureComplete.isError).toBe(true);
+
+    // Other member cannot see or claim this private Purchase.
+    const otherGaps = await callMcpTool(
+      createMcpServer(),
+      "machinery_read",
+      {
+        action: "gaps",
+        input: {
+          entity: ["purchase"],
+          order: "oldest",
+          cause: "kernel-gap/purchaseEvent/decision/agent_work",
+          resultDetail: "full",
+        },
+      },
+      otherRequest,
+      {},
+    );
+    expect(
+      recordGapsPage
+        .parse(otherGaps.structuredContent)
+        .items.map((item) => item.shortcode),
+    ).not.toContain(order.output.id);
+    const otherStart = await callMcpTool(
+      createMcpServer(),
+      "run",
+      {
+        action: "member_session_start",
+        input: { records: [order.output.id] },
+      },
+      otherRequest,
+      {},
+    );
+    expect(otherStart.isError).toBe(true);
+
+    // A Purchase with ONLY a purchase_itemization quality gap and no agent work stays unclaimable.
+    const qualityOnlyOrder = await createRepoIdentity(ctx, "purchase", {
+      vendorId: vendor.output.id,
+      date: "2026-04-13",
+    });
+    expect(
+      await memberRecordHasWork(ctx.db, {
+        actor: ctx.actor,
+        id: qualityOnlyOrder.output.id,
+        memberPartyId: member.id,
+      }),
+    ).toBe(false);
+
+    // A Purchase with ONLY a member_hold or evidence_wait gap stays unclaimable.
+    const holdOrder = await createRepoIdentity(ctx, "purchase", {
+      vendorId: vendor.output.id,
+      date: "2026-04-13",
+    });
+    const waitOrder = await createRepoIdentity(ctx, "purchase", {
+      vendorId: vendor.output.id,
+      date: "2026-04-13",
+    });
+    await getDb(ctx.db)
+      .insert(recordKey)
+      .values([
+        {
+          scopeKind: "purchaseEvent",
+          scopeKey: `order:synthetic-hold-${holdOrder.entityId}`,
+          entity: "purchase",
+          naturalKey: "purchase",
+          entityId: holdOrder.entityId,
+        },
+        {
+          scopeKind: "purchaseEvent",
+          scopeKey: `order:synthetic-wait-${waitOrder.entityId}`,
+          entity: "purchase",
+          naturalKey: "purchase",
+          entityId: waitOrder.entityId,
+        },
+      ]);
+    await getDb(ctx.db)
+      .insert(scopeState)
+      .values([
+        {
+          scopeKind: "purchaseEvent",
+          scopeKey: `order:synthetic-hold-${holdOrder.entityId}`,
+          version: 1,
+          rules: "synthetic-hold",
+          stage: "needs_you",
+          gaps: [
+            {
+              kind: "decision",
+              input: "whether these order records are the same",
+              actor: "you",
+              workClass: "member_hold",
+              holdKind: "duplicate",
+              cause: "purchaseEvent.order.duplicate",
+              roster: "stable",
+              since: "2026-04-13T12:00:00.000Z",
+              until: null,
+              inputHash: null,
+              actions: [
+                {
+                  channel: "identity",
+                  kind: "distinct",
+                  subject: `purchase:${holdOrder.entityId}`,
+                  field: `purchase:${order.entityId}`,
+                  label: "Different purchases",
+                },
+              ],
+            },
+          ],
+        },
+        {
+          scopeKind: "purchaseEvent",
+          scopeKey: `order:synthetic-wait-${waitOrder.entityId}`,
+          version: 1,
+          rules: "synthetic-wait",
+          stage: "waiting",
+          gaps: [
+            {
+              kind: "evidence",
+              input: "the bank charge",
+              actor: "source:the bank",
+              workClass: "evidence_wait",
+              holdKind: null,
+              cause: "purchaseEvent.order.bank-charge",
+              roster: "stable",
+              since: "2026-04-13T12:00:00.000Z",
+              until: null,
+              inputHash: null,
+              actions: [],
+            },
+          ],
+        },
+      ]);
+    expect(
+      await memberRecordHasWork(ctx.db, {
+        actor: ctx.actor,
+        id: holdOrder.output.id,
+        memberPartyId: member.id,
+      }),
+    ).toBe(false);
+    expect(
+      await memberRecordHasWork(ctx.db, {
+        actor: ctx.actor,
+        id: waitOrder.output.id,
+        memberPartyId: member.id,
+      }),
+    ).toBe(false);
+
+    // Bank-booked Purchase owned only via another member's tender stays fenced from this member.
+    const otherAccount = await createRepoIdentity(ctx, "financialAccount", {
+      name: "Synthetic other member card",
+      identity: { kind: "cash" },
+      ledgerPartyId: otherMember.shortcode,
+    });
+    const tenderOnlyOrder = await createRepoIdentity(ctx, "purchase", {
+      vendorId: vendor.output.id,
+      date: "2026-04-13",
+    });
+    const otherCharge = await seedBankTransaction(ctx.db, {
+      accountId: otherAccount.entityId,
+      kind: "purchase",
+      status: "posted",
+      amount: 2500n,
+      transactionDate: "2026-04-13",
+      postedDate: "2026-04-13",
+    });
+    await withKernelApply(null, async () => {
+      await getDb(ctx.db).insert(financialTransactionAllocation).values({
+        purchaseId: tenderOnlyOrder.entityId,
+        transactionId: otherCharge.id,
+        amountMinor: 2500n,
+      });
+    });
+    await getDb(ctx.db)
+      .insert(recordKey)
+      .values({
+        scopeKind: "purchaseEvent",
+        scopeKey: `order:synthetic-tender-${tenderOnlyOrder.entityId}`,
+        entity: "purchase",
+        naturalKey: "purchase",
+        entityId: tenderOnlyOrder.entityId,
+      });
+    await getDb(ctx.db)
+      .insert(scopeState)
+      .values({
+        scopeKind: "purchaseEvent",
+        scopeKey: `order:synthetic-tender-${tenderOnlyOrder.entityId}`,
+        version: 1,
+        rules: "synthetic-tender-agent",
+        stage: "waiting",
+        gaps: [
+          {
+            kind: "decision",
+            input:
+              "how recorded aggregate spending transfers to the priced order lines",
+            actor: "agent",
+            workClass: "agent_work",
+            holdKind: null,
+            cause:
+              "purchaseEvent.order.how-recorded-aggregate-spending-transfers-pr",
+            roster: "stable",
+            since: "2026-04-13T12:00:00.000Z",
+            until: null,
+            inputHash: null,
+            actions: [],
+          },
+        ],
+      });
+    expect(
+      await memberRecordHasWork(ctx.db, {
+        actor: ctx.actor,
+        id: tenderOnlyOrder.output.id,
+        memberPartyId: member.id,
+      }),
+    ).toBe(false);
+    expect(
+      await memberRecordHasWork(ctx.db, {
+        actor: otherActor,
+        id: tenderOnlyOrder.output.id,
+        memberPartyId: otherMember.id,
+      }),
+    ).toBe(true);
+
+    // A Product with ONLY a product_display_image gap (non-orphaned, unstocked, brand/model/category filled) stays unclaimable.
+    const brand = await createRepoIdentity(ctx, "vendor", {
+      name: "Synthetic display-image brand",
+    });
+    const category = await createRepoIdentity(ctx, "productCategory", {
+      name: "Synthetic display-image category",
+    });
+    const displayImageOnly = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Synthetic display-image-only product",
+        brandId: brand.output.id,
+        model: "SYN-IMG-ONLY",
+        categoryId: category.output.id,
+      }),
+      ctx.actor,
+    );
+    await createExpense(
+      ctx.db,
+      makeExpenseInput({
+        name: "Synthetic display-image product expense",
+        purchaseId: qualityOnlyOrder.output.id,
+        productId: displayImageOnly.id,
+        cost: 10,
+      }),
+      ctx.actor,
+    );
+    const productQuality = (
+      await loadDataQualities(
+        ctx.db,
+        "product",
+        [displayImageOnly.entityId],
+        "live",
+      )
+    ).get(displayImageOnly.entityId);
+    expect(productQuality?.gaps.map((gap) => gap.check)).toEqual([
+      "product_display_image",
+    ]);
+    expect(
+      await memberRecordHasWork(ctx.db, {
+        actor: ctx.actor,
+        id: displayImageOnly.id,
+        memberPartyId: member.id,
+      }),
+    ).toBe(false);
+
+    // Resolving the accepted line's Product identity clears the purchaseEvent gap and allows session completion.
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: `purchaseEvent:${scopeKey}`,
+        field: "line:line-0",
+        value: { kind: "existing", productId: displayImageOnly.entityId },
+        scopes: [{ kind: "purchaseEvent", key: scopeKey }],
+      },
+    ]);
+    const [settledScope] = await reconcileNow(ctx.db, [
+      { kind: "purchaseEvent", key: scopeKey },
+    ]);
+    expect(
+      settledScope?.gaps.some((gap) => gap.workClass === "agent_work"),
+    ).toBe(false);
+    const settledQuality = (
+      await loadDataQualities(ctx.db, "purchase", [order.entityId], "live")
+    ).get(order.entityId);
+    expect(settledQuality?.gaps.map((gap) => gap.check)).not.toContain(
+      "purchase_itemization",
+    );
+    const completeResult = await callMcpTool(
+      createMcpServer(),
+      "run",
+      {
+        action: "member_session_complete",
+        input: { run: started.run, record: order.output.id },
+      },
+      request,
+      {},
+    );
+    expect(completeResult.isError).not.toBe(true);
+    expect(completeResult.structuredContent).toEqual({
+      completed: true,
+      runCompleted: true,
+    });
+
+    // Any kernel-gap with offered actions listed by machinery_read.gaps is claimable,
+    // while an optional fields gap with empty actions stays unclaimable.
+    const fieldsOrder = await createRepoIdentity(ctx, "purchase", {
+      vendorId: vendor.output.id,
+      date: "2026-04-14",
+    });
+    const emptyFieldsOrder = await createRepoIdentity(ctx, "purchase", {
+      vendorId: vendor.output.id,
+      date: "2026-04-14",
+    });
+    await getDb(ctx.db)
+      .insert(scopeState)
+      .values([
+        {
+          scopeKind: "fields",
+          scopeKey: `purchase:${fieldsOrder.entityId}`,
+          version: 1,
+          rules: "synthetic-fields-review",
+          stage: "waiting",
+          gaps: [
+            {
+              kind: "decision",
+              input: "Review Notes",
+              actor: "agent",
+              workClass: "agent_work",
+              holdKind: null,
+              cause: "fields.review",
+              roster: "stable",
+              since: "2026-04-14T12:00:00.000Z",
+              until: null,
+              inputHash: null,
+              actions: [
+                {
+                  channel: "assignment",
+                  kind: "set",
+                  subject: `purchase:${fieldsOrder.entityId}`,
+                  field: "notes",
+                  value: "Synthetic reviewed note",
+                  label: "Use this value",
+                },
+              ],
+            },
+          ],
+        },
+        {
+          scopeKind: "fields",
+          scopeKey: `purchase:${emptyFieldsOrder.entityId}`,
+          version: 1,
+          rules: "synthetic-empty-fields",
+          stage: "waiting",
+          gaps: [
+            {
+              kind: "decision",
+              input: "Optional field without offered action",
+              actor: "agent",
+              workClass: "agent_work",
+              holdKind: null,
+              cause: "fixture.empty-fields",
+              roster: "stable",
+              since: "2026-04-14T12:00:00.000Z",
+              until: null,
+              inputHash: null,
+              actions: [],
+            },
+          ],
+        },
+      ]);
+    expect(
+      await memberRecordHasWork(ctx.db, {
+        actor: ctx.actor,
+        id: fieldsOrder.output.id,
+        memberPartyId: member.id,
+      }),
+    ).toBe(true);
+    expect(
+      await memberRecordHasWork(ctx.db, {
+        actor: ctx.actor,
+        id: emptyFieldsOrder.output.id,
+        memberPartyId: member.id,
+      }),
+    ).toBe(false);
   });
 });

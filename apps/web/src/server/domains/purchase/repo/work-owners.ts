@@ -72,7 +72,7 @@ export const workPurchaseSourceOwners = (
   WHERE p.id = ${id} AND ${notDeleted(alias(purchase, "p"))}
 )`;
 
-const workPurchaseTenderOwners = (id: SQL): SQL => sql`ARRAY(
+export const workPurchaseTenderOwners = (id: SQL): SQL => sql`ARRAY(
   SELECT DISTINCT account."ledgerPartyId"
   FROM "FinancialTransactionAllocation" allocation
   JOIN "FinancialTransaction" transaction ON transaction.id = allocation."transactionId" AND ${notDeleted(alias(financialTransaction, "transaction"))}

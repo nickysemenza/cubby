@@ -12,9 +12,12 @@ import {
   workPurchaseSourceOwners,
 } from "~/server/domains/purchase/repo/work-owners";
 
-export const workExpenseSourceOwners = (id: SQL): SQL => sql`ARRAY(
+export const workExpenseSourceOwners = (
+  id: SQL,
+  source?: string,
+): SQL => sql`ARRAY(
   SELECT DISTINCT owner FROM "Expense" source_expense
-  CROSS JOIN LATERAL unnest(${workPurchaseSourceOwners(sql`source_expense."purchaseId"`)}) owner
+  CROSS JOIN LATERAL unnest(${workPurchaseSourceOwners(sql`source_expense."purchaseId"`, source)}) owner
   WHERE source_expense.id = ${id} AND ${notDeleted(alias(expense, "source_expense"))}
 )`;
 

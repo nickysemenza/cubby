@@ -41,7 +41,7 @@ const owners = {
   Record<
     ShortcodeEntity,
     {
-      source: (id: SQL) => SQL;
+      source: (id: SQL, acceptedOwners?: string) => SQL;
       tender?: (id: SQL) => SQL;
       shared?: (id: SQL) => SQL;
     }
@@ -59,7 +59,11 @@ const sourceOwnersFor = (table: SourceOwners, entity: ShortcodeEntity) =>
   table[entity];
 
 /** A variable-record source resolves the same authority as a static source. */
-export const workRecordAuthority = (kind: SQL, id: SQL) => {
+export const workRecordAuthority = (
+  kind: SQL,
+  id: SQL,
+  acceptedOwners?: string,
+) => {
   const tables = {
     financialAccount: "FinancialAccount",
     vendorAccount: "VendorAccount",
@@ -67,7 +71,7 @@ export const workRecordAuthority = (kind: SQL, id: SQL) => {
   };
   const scopedOwners = Object.entries(owners).map(([entity, declaration]) => {
     const table = Object.entries(tables).find(([key]) => key === entity)?.[1];
-    const scope = declaration.source(id);
+    const scope = declaration.source(id, acceptedOwners);
     return sql`WHEN ${entity} THEN ${
       table
         ? sql`(SELECT ${scope} FROM ${sql.identifier(table)} WHERE ${sql.identifier(table)}.id = ${id} AND ${notDeleted(table)})`

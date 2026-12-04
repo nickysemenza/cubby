@@ -303,7 +303,11 @@ async function queryRecordWork(
   record: RecordRead,
   read: Pick<WorkQueueRead, "memberPartyId" | "memberOnly" | "memberWorkOnly">,
 ): Promise<WorkQueueOut> {
-  const scope: WorkScope = { record, memberPartyId: read.memberPartyId };
+  const scope: WorkScope = {
+    record,
+    memberPartyId: read.memberPartyId,
+    memberWorkOnly: read.memberWorkOnly,
+  };
   const sources = composition.sources.filter(
     (source) =>
       !source.onlyInProblems &&

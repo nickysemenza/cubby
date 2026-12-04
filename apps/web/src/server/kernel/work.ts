@@ -179,6 +179,7 @@ export function scopeGapRecordsSql(
     };
     retryMemberPartyId?: string | null;
     entities?: readonly string[];
+    record?: { entity: string; shortcode: string };
     memberPartyId?: string | null;
   } = {},
 ): SQL {
@@ -324,8 +325,10 @@ export function scopeGapRecordsSql(
           : sql``
       }
     ), actionable AS MATERIALIZED (
-      SELECT m.*, coalesce(m."scopeKind" = 'purchaseEvent' AND m.gap->>'kind' = ${kernelGap.shape.kind.enum.evidence}
-        AND m.gap->>'input' = ${pricedOrderLinesWait}, false) AS "preferPurchase"
+      SELECT m.*, coalesce(m."scopeKind" = 'purchaseEvent' AND (
+        (starts_with(m."scopeKey", 'order:') AND m.gap->>'workClass' = ${gapWorkClass.enum.agent_work})
+        OR (m.gap->>'kind' = ${kernelGap.shape.kind.enum.evidence} AND m.gap->>'input' = ${pricedOrderLinesWait})
+      ), false) AS "preferPurchase"
       FROM member_scopes m WHERE NOT EXISTS (
         SELECT 1 FROM "ScopeDirty" d
         WHERE d."scopeKind" = m."scopeKind" AND d."scopeKey" = m."scopeKey"
@@ -347,6 +350,7 @@ export function scopeGapRecordsSql(
             options.executableAgentOnly
               ? sql`AND (
             m.gap->>'workClass' <> ${gapWorkClass.enum.agent_work}
+            OR (m."scopeKind" = 'purchaseEvent' AND starts_with(m."scopeKey", 'order:'))
             OR jsonb_array_length(coalesce(m.gap->'actions', '[]'::jsonb)) > 0
           )`
               : sql``
@@ -374,6 +378,7 @@ export function scopeGapRecordsSql(
               AND r."retiredAt" IS NULL AND r.status = ${"running"} AND r.purpose = ${"file_import"}
           ))
           ${options.entities ? sql`AND subject.entity IN (SELECT jsonb_array_elements_text(${JSON.stringify(options.entities)}::jsonb))` : sql``}
+          ${options.record ? sql`AND subject.entity = ${options.record.entity} AND subject.shortcode = ${options.record.shortcode}` : sql``}
       ) ranked
       ORDER BY entity, shortcode, cluster, since, "scopeKind", "scopeKey"
     )
