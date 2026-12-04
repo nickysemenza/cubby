@@ -259,7 +259,6 @@ export const mailboxDiscoveryInput = z.object({
   controlled: controlledMailDateRange.optional(),
 });
 /** A missing scope on retained work owns the whole mailbox until it is readmitted. */
-export const MAIL_DISCOVERY_CAPACITY = 4;
 export const HISTORICAL_MAIL_IMPORT_OFF = "historical_mail_import_off";
 export const HISTORICAL_MAIL_IMPORT_OFF_LABEL =
   "Historical mailbox import is off";

@@ -14,7 +14,11 @@ import {
 /** Exact member, provider identity and retained bytes own this read-only evidence. */
 export async function loadCandidateSource(
   db: Database,
-  input: { emailId: string; ledgerPartyId: string },
+  input: {
+    emailId: string;
+    ledgerPartyId: string;
+    allowPendingClassification?: boolean;
+  },
 ): Promise<EmailCandidateSource> {
   const [row] = await getDb(db)
     .select({ email: emailTable, original: orderMail })
@@ -28,7 +32,9 @@ export async function loadCandidateSource(
           parseEntityId("ledgerParty", input.ledgerPartyId),
         ),
         inArray(emailTable.provider, [...RETAINED_MAIL_PROVIDERS]),
-        eq(emailTable.classification, "related"),
+        input.allowPendingClassification
+          ? undefined
+          : eq(emailTable.classification, "related"),
         isNull(emailTable.contentClearedAt),
         notDeleted(emailTable),
       ),

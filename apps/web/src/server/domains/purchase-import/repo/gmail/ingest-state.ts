@@ -14,14 +14,12 @@ import { emailMemberClassificationSql } from "~/server/domains/email/repo/email-
 import { writeEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
 import { clearMissingOriginalResearchForEmail } from "~/server/domains/email/repo/missing-original-disposition";
 import { retainedEmailImportContentCondition } from "~/server/domains/purchase-import/repo/email-content";
-import { reconcileDeferredEmailState } from "~/server/domains/purchase-import/repo/gmail/admitted-source";
 import { recordChange } from "~/server/generic/changes/repo/change";
 
 /** Gmail ingest's own reads and writes on Email and its retained original. */
 
 /** The member's classification override for one Email, if any. */
 export async function readMemberClassification(db: Database, emailId: EmailId) {
-  await reconcileDeferredEmailState(db);
   const [member] = await getDb(db)
     .select({ classification: emailMemberClassificationSql() })
     .from(emailTable)
@@ -60,7 +58,7 @@ export async function restoreMissingOrderMailBody(
     const { enterHouseholdGate, emitWrites } =
       await import("~/server/kernel/api");
     const transaction = databaseForTransaction(tx);
-    await enterHouseholdGate(transaction);
+    await enterHouseholdGate(transaction, "member", undefined, "mail");
     const [restored] = await tx
       .update(orderMail)
       .set({

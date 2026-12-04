@@ -27,12 +27,17 @@ export async function recordDiscoveryEmailReceipt(
     observationId?: string | null;
     outcome?: z.infer<typeof discoveryEmailReceipt>["outcome"];
     /** The `runId` row, when the caller holds it locked in this transaction. */
-    run?: typeof run.$inferSelect;
+    run?: Pick<
+      typeof run.$inferSelect,
+      "id" | "purpose" | "ledgerPartyId" | "actorLedgerPartyShortcode"
+    >;
     /** The `observationId` row, when the caller wrote it in this transaction. */
     observation?: Pick<
       typeof emailClassificationObservation.$inferSelect,
       "id" | "classification" | "stage"
     > | null;
+    /** The Email row, when the caller already loaded or wrote it in this transaction. */
+    email?: typeof email.$inferSelect | null;
   },
 ) {
   if (!input.runId) return;
@@ -40,28 +45,38 @@ export async function recordDiscoveryEmailReceipt(
     input.run?.id === input.runId
       ? [input.run]
       : await getDb(db)
-          .select()
+          .select({
+            id: run.id,
+            purpose: run.purpose,
+            ledgerPartyId: run.ledgerPartyId,
+            actorLedgerPartyShortcode: run.actorLedgerPartyShortcode,
+          })
           .from(run)
           .where(eq(run.id, runEntityId.parse(input.runId)));
   if (owner?.purpose !== "mail_discovery") return;
   if (owner.ledgerPartyId !== input.ledgerPartyId)
     throw new Error("Discovery handling ownership changed");
-  const [current] = await getDb(db)
-    .select()
-    .from(email)
-    .where(
-      and(
-        eq(
-          email.ledgerPartyId,
-          parseEntityId("ledgerParty", input.ledgerPartyId),
-        ),
-        // The full mailbox identity makes this a point lookup on the unique key.
-        eq(email.provider, "gmail"),
-        eq(email.mailboxId, input.mailboxId),
-        eq(email.messageId, input.messageId),
-      ),
-    )
-    .limit(1);
+  const current =
+    input.email !== undefined
+      ? input.email
+      : (
+          await getDb(db)
+            .select()
+            .from(email)
+            .where(
+              and(
+                eq(
+                  email.ledgerPartyId,
+                  parseEntityId("ledgerParty", input.ledgerPartyId),
+                ),
+                // The full mailbox identity makes this a point lookup on the unique key.
+                eq(email.provider, "gmail"),
+                eq(email.mailboxId, input.mailboxId),
+                eq(email.messageId, input.messageId),
+              ),
+            )
+            .limit(1)
+        )[0];
   const handled = current ?? input.expected;
   if (!handled) return;
   if (
@@ -113,6 +128,60 @@ export async function recordDiscoveryEmailReceipt(
       key: `${owner.id}:${handled.id}:${handled.checksum ?? "missing"}:${receipt.outcome}`,
       receipt,
     })
+    .onConflictDoNothing();
+}
+
+/** Set-based discovery receipt insert for batched history-acquisition writes. */
+export async function recordDiscoveryEmailReceiptsBatch(
+  db: Database,
+  owner: Pick<
+    typeof run.$inferSelect,
+    "id" | "purpose" | "ledgerPartyId" | "actorLedgerPartyShortcode"
+  >,
+  mailboxId: string,
+  entries: readonly {
+    email: Pick<
+      typeof email.$inferSelect,
+      "id" | "shortcode" | "checksum" | "status" | "ledgerPartyId" | "mailboxId"
+    >;
+    observation: Pick<
+      typeof emailClassificationObservation.$inferSelect,
+      "id" | "classification" | "stage"
+    >;
+  }[],
+) {
+  if (owner.purpose !== "mail_discovery" || !entries.length) return;
+  const handledAt = new Date().toISOString();
+  const rows = entries.map(({ email: handled, observation }) => {
+    if (
+      handled.ledgerPartyId !== owner.ledgerPartyId ||
+      handled.mailboxId !== mailboxId
+    )
+      throw new Error("Discovery receipt is outside its member/mailbox scope");
+    const receipt = discoveryEmailReceipt.parse({
+      id: handled.shortcode,
+      emailId: handled.id,
+      sourceChecksum: handled.checksum,
+      handledAt,
+      observationId: observation.id,
+      outcome: "classified",
+      classification: observation.classification,
+      stage: observation.stage,
+      ownershipAtExecution: {
+        memberId: owner.actorLedgerPartyShortcode,
+        mailboxId,
+      },
+    });
+    return {
+      runId: owner.id,
+      emailId: handled.id,
+      key: `${owner.id}:${handled.id}:${handled.checksum ?? "missing"}:${receipt.outcome}`,
+      receipt,
+    };
+  });
+  await getDb(db)
+    .insert(mailHandlingReceipt)
+    .values(rows)
     .onConflictDoNothing();
 }
 

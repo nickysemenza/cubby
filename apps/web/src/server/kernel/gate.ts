@@ -1,13 +1,14 @@
 import type { KernelLane } from "@cubby/schemas/kernel/machinery";
 import { retryWithBackoff } from "@cubby/shared/retry";
 /**
- * The household write gate (ADR 0029 section 6): every transaction that
- * writes a money-lane column, raises or fences a kernel revision, or dirties a
- * scope takes this one transaction-scoped advisory lock at read committed.
- * `SET LOCAL` timeouts let Postgres release the gate when a Worker dies
- * mid-transaction.
+ * Lane-scoped household write gates (ADR 0029 section 6): every transaction
+ * that writes a money-lane column, publishes mail evidence, or applies a
+ * catalog scope takes its lane's transaction-scoped advisory lock at read
+ * committed (`money` vs `mail` vs `catalog`). Non-money entity CRUD skips the
+ * gate unless it dirties a watched kernel key. `SET LOCAL` timeouts let
+ * Postgres release any gate when a Worker dies mid-transaction.
  */
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import {
@@ -35,6 +36,51 @@ type Q = Pick<RepositoryQueryClient, "execute">;
 
 export type WriteMode = "background" | "member" | "queued";
 export type WriteBudget = "atomic" | "page" | "scope";
+export type GateLane = KernelLane | "mail";
+
+const MONEY_GATE_ENTITIES = new Set<string>([
+  "expense",
+  "purchase",
+  "financialTransaction",
+  "financialAccount",
+  "ledgerTransfer",
+  "sourceTransactionRecord",
+  "sourceOccurrence",
+  "transactionImport",
+  "spendingCategory",
+  "vendorAccount",
+  "shipment",
+]);
+
+/**
+ * Which write gate lane protects CRUD on `entity`, or `null` when non-money
+ * CRUD runs in an ordinary transaction without taking an advisory write gate.
+ */
+export function entityGateLane(entity: string): GateLane | null {
+  if (MONEY_GATE_ENTITIES.has(entity)) return "money";
+  if (entity === "email") return "mail";
+  return null;
+}
+
+const GATE_KEY: Record<GateLane, string> = {
+  money: "cubby:household-write",
+  mail: "cubby:mail-write",
+  catalog: "cubby:catalog-write",
+};
+
+const gateLockSql = (lane: GateLane): SQL => {
+  const key = GATE_KEY[lane];
+  return sql`locktype = 'advisory'
+    AND classid = ((hashtextextended(${key}, 0) >> 32) & 4294967295)::oid
+    AND objid = (hashtextextended(${key}, 0) & 4294967295)::oid
+    AND objsubid = 1`;
+};
+
+const gateAdvisoryLock = (lane: GateLane): SQL =>
+  sql`pg_advisory_xact_lock(hashtextextended(${GATE_KEY[lane]}, 0))`;
+
+const tryGateAdvisoryLock = (lane: GateLane): SQL =>
+  sql`pg_try_advisory_xact_lock(hashtextextended(${GATE_KEY[lane]}, 0))`;
 
 const ROUTINE_HOLD_MS = 1_500;
 const MEMBER_GATE_WAIT_MS = 10_000;
@@ -122,18 +168,17 @@ const writeLimits = (mode: WriteMode, budget: WriteBudget) => {
     || set_config(${LIMITS_MARK}, ${mode}, true) ELSE '' END`;
 };
 
-const GATE_LOCK = sql`pg_advisory_xact_lock(hashtextextended('cubby:household-write', 0))`;
-
 const effectiveMode = (mode: WriteMode): WriteMode =>
   mode === "member" && (inPassPage() || routineGate() || inWorkContext())
     ? "queued"
     : mode;
 
 /**
- * Top-level transactions known to hold the gate. A nested admission may be
- * rolled back to its savepoint, so only top-level acquisitions are recorded.
+ * Top-level transactions known to hold one or more lane gates. A nested
+ * admission may be rolled back to its savepoint, so only top-level
+ * acquisitions are recorded.
  */
-const gatedTransactions = new WeakSet<Q>();
+const gatedTransactions = new WeakMap<Q, Set<GateLane>>();
 
 const parentTransaction = (q: Q): Q | undefined => {
   if (!("rollback" in q)) return undefined;
@@ -142,41 +187,63 @@ const parentTransaction = (q: Q): Q | undefined => {
   return parent ? repositoryQueries(parent) : undefined;
 };
 
-/** Whether `q` runs inside a top-level transaction recorded as holding the gate. */
-const gateHeld = (q: Q): boolean => {
+/** Whether `q` runs inside a top-level transaction recorded as holding `lane`. */
+const gateHeld = (q: Q, lane: GateLane): boolean => {
   for (
     let candidate: Q | undefined = q;
     candidate && "rollback" in candidate;
     candidate = parentTransaction(candidate)
   )
-    if (gatedTransactions.has(candidate)) return true;
+    if (gatedTransactions.get(candidate)?.has(lane)) return true;
+  return false;
+};
+
+/** Whether `q` runs inside a top-level transaction holding any lane gate. */
+export const anyGateHeld = (q: Q): boolean => {
+  for (
+    let candidate: Q | undefined = q;
+    candidate && "rollback" in candidate;
+    candidate = parentTransaction(candidate)
+  ) {
+    const held = gatedTransactions.get(candidate);
+    if (held && held.size > 0) return true;
+  }
   return false;
 };
 
 /**
- * Take the gate in a statement of its own, ahead of a writer's revision reads
- * and kernel-keyed row writes. A revision read belongs in a later statement:
- * at read committed a statement's snapshot predates a gate wait inside it.
+ * Take a lane gate in a statement of its own, ahead of a writer's revision
+ * reads and kernel-keyed row writes. A revision read belongs in a later
+ * statement: at read committed a statement's snapshot predates a gate wait
+ * inside it.
  */
-export async function admitHouseholdGate(q: Q): Promise<void> {
-  await enterGate(q, "member", { requireFirstLock: false });
+export async function admitHouseholdGate(
+  q: Q,
+  lane: GateLane = "money",
+): Promise<void> {
+  await enterGate(q, "member", { lane, requireFirstLock: false });
 }
 
-/** Identify the household gate in pg_locks. */
-export const householdGateLock = sql`locktype = 'advisory'
-    AND classid = ((hashtextextended('cubby:household-write', 0) >> 32) & 4294967295)::oid
-    AND objid = (hashtextextended('cubby:household-write', 0) & 4294967295)::oid
-    AND objsubid = 1`;
+/** Identify the money-lane household gate in pg_locks. */
+export const householdGateLock = gateLockSql("money");
 
-/** Whether this transaction holds the household write gate. */
-export const holdsHouseholdGate = sql`EXISTS (
-  SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid() AND ${householdGateLock} AND granted
+/** Whether this transaction holds a given lane's write gate. */
+export const holdsGate = (lane: GateLane = "money") => sql`EXISTS (
+  SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid() AND ${gateLockSql(lane)} AND granted
+)`;
+
+/** Whether this transaction holds any lane's write gate. */
+export const holdsAnyGate = sql`EXISTS (
+  SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid() AND (
+    (${gateLockSql("money")}) OR (${gateLockSql("mail")}) OR (${gateLockSql("catalog")})
+  ) AND granted
 )`;
 
 async function enterGate(
   q: Q,
   requestedMode: WriteMode,
   {
+    lane = "money",
     requireFirstLock = true,
     probeOnly = false,
     budget = requestedMode === "member"
@@ -185,18 +252,19 @@ async function enterGate(
         ? "page"
         : "scope",
   }: {
+    lane?: GateLane;
     requireFirstLock?: boolean;
     probeOnly?: boolean;
     budget?: WriteBudget;
   } = {},
 ): Promise<void> {
-  if (gateHeld(q)) return;
+  if (gateHeld(q, lane)) return;
   const mode = effectiveMode(requestedMode);
   const started = performance.now();
   const member = mode === "member";
   const acquire = member
-    ? sql`CASE WHEN ${writeLimits(mode, budget)} IS NOT NULL THEN ${GATE_LOCK}::text IS NOT NULL END`
-    : sql`CASE WHEN pg_try_advisory_xact_lock(hashtextextended('cubby:household-write', 0))
+    ? sql`CASE WHEN ${writeLimits(mode, budget)} IS NOT NULL THEN ${gateAdvisoryLock(lane)}::text IS NOT NULL END`
+    : sql`CASE WHEN ${tryGateAdvisoryLock(lane)}
         THEN ${writeLimits(mode, budget)} IS NOT NULL
         ELSE false END`;
   try {
@@ -207,7 +275,7 @@ async function enterGate(
       first: boolean;
       acquired: boolean;
     }>(sql`
-      WITH state AS MATERIALIZED (SELECT ${holdsHouseholdGate} AS held,
+      WITH state AS MATERIALIZED (SELECT ${holdsGate(lane)} AS held,
         pg_current_xact_id_if_assigned() IS NULL AND NOT EXISTS (
           SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'advisory'
         ) AS first)
@@ -227,7 +295,14 @@ async function enterGate(
         });
       }
       const parent = parentTransaction(q);
-      if (parent && !("rollback" in parent)) gatedTransactions.add(q);
+      if (parent && !("rollback" in parent)) {
+        let held = gatedTransactions.get(q);
+        if (!held) {
+          held = new Set();
+          gatedTransactions.set(q, held);
+        }
+        held.add(lane);
+      }
       return;
     }
     if (mode === "queued" && state?.first && !probeOnly)
@@ -257,56 +332,62 @@ export async function enterHouseholdGate(
   db: Database | Q,
   mode: WriteMode = "member",
   budget?: WriteBudget,
+  lane: GateLane = "money",
 ): Promise<void> {
   await enterGate("execute" in db ? db : repositoryQueries(db), mode, {
+    lane,
     budget,
   });
 }
 
 /**
- * Catalog applies and inline revision writers may be nested in an existing
- * transaction. If they already own locks, background admission takes one
- * nonblocking probe so it can release those locks promptly on contention.
+ * Catalog and mail applies and inline revision writers may be nested in an
+ * existing transaction. If they already own locks, background admission takes
+ * one nonblocking probe so it can release those locks promptly on contention.
  */
 export function enterWriteTransaction(
   q: Q,
   options: {
-    lane: KernelLane | null;
+    lane: GateLane | null;
     mode: WriteMode;
     nonblockingGate?: boolean;
   },
 ): Promise<void> {
+  const lane: GateLane = options.lane ?? "money";
   return enterGate(q, options.mode, {
-    requireFirstLock:
-      options.lane === "money" || options.nonblockingGate === true,
+    lane,
+    requireFirstLock: lane === "money" || options.nonblockingGate === true,
     probeOnly: options.nonblockingGate ?? false,
   });
 }
 
 /**
- * The first statement of a gated transaction: a money-lane entry. A top-level
- * transaction records that it holds the gate for its nested entries.
+ * The first statement of a gated transaction. A top-level transaction records
+ * the lane it holds for its nested entries.
  */
 export async function openHouseholdWriteTransaction(
   q: Q,
   mode: WriteMode,
+  lane: GateLane = "money",
 ): Promise<void> {
-  await enterWriteTransaction(q, { lane: "money", mode });
+  await enterWriteTransaction(q, { lane, mode });
 }
 
 /**
- * A member or service write to money-lane columns: read committed, the gate,
- * and a lock timeout reported as {@link HouseholdWriteBusyError}.
+ * A member or service write under a lane-scoped write gate (default `money`):
+ * read committed, the lane's advisory lock, and a lock timeout reported as
+ * {@link HouseholdWriteBusyError}.
  */
 export async function householdWrite<T>(
   db: Database,
   work: (tx: Database) => Promise<T>,
-  options: { mode?: WriteMode } = {},
+  options: { mode?: WriteMode; lane?: GateLane } = {},
 ): Promise<T> {
   return repositoryTransactionDatabase(db, async (tx) => {
     await openHouseholdWriteTransaction(
       repositoryQueries(tx),
       options.mode ?? "member",
+      options.lane ?? "money",
     );
     return work(tx);
   });

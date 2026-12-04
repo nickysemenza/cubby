@@ -185,6 +185,26 @@ async function holdForMember(
   });
 }
 
+/**
+ * Dynamic backlog-aware pacing between broad-mail pages: slows down when
+ * pending `ScopeDirty` work grows so mail ingestion never outruns async
+ * `emailState` and downstream kernel reconciliation.
+ */
+export function computeBroadMailDelayMs(dirtyScopes: number): number {
+  if (dirtyScopes >= 512) return 60_000;
+  if (dirtyScopes >= 128) return 15_000;
+  if (dirtyScopes >= 32) return 5_000;
+  return 1_000;
+}
+
+async function broadMailPageDelayMs(db: Database): Promise<number> {
+  const { rows } = await repositoryQueries(db).execute<{ count: number }>(sql`
+    SELECT count(*)::int AS count FROM (
+      SELECT 1 FROM "ScopeDirty" LIMIT 512
+    ) backlog`);
+  return computeBroadMailDelayMs(Number(rows[0]?.count ?? 0));
+}
+
 async function advance(
   db: Database,
   claim: Claim,
@@ -268,7 +288,7 @@ async function advance(
       done: page.done,
       ...(cursor.broadMail &&
         nextMailPage.safeParse(page.cursor).success && {
-          availableAt: new Date(Date.now() + 1_000),
+          availableAt: new Date(Date.now() + (await broadMailPageDelayMs(db))),
         }),
     };
   }

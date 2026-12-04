@@ -707,6 +707,9 @@ describe("import order convergence", { timeout: 30_000 }, () => {
         ),
       );
     if (!owner) throw new Error("Synthetic aggregate has no booking owner");
+    // Anchor all synthetic observation/snapshot/payment timestamps strictly
+    // relative to capture.createdAt so ordering never races wall-clock `now()`.
+    const captureBase = capture.createdAt;
     const [snapshot] = await q
       .insert(manualEntry)
       .values({
@@ -723,7 +726,7 @@ describe("import order convergence", { timeout: 30_000 }, () => {
             cost: String(aggregate.cost),
           },
         },
-        createdAt: new Date(capture.createdAt.getTime() + 1_000),
+        createdAt: new Date(captureBase.getTime() + 1_000),
       })
       .returning({ id: manualEntry.id });
     if (!snapshot) throw new Error("Synthetic snapshot was not recorded");
@@ -828,7 +831,7 @@ describe("import order convergence", { timeout: 30_000 }, () => {
     await setOrderId(purchase.orderId);
     await q
       .update(schema.sourceOrderObservation)
-      .set({ createdAt: new Date(capture.createdAt.getTime() + 2_000) })
+      .set({ createdAt: new Date(captureBase.getTime() + 2_000) })
       .where(eq(schema.sourceOrderObservation.id, capture.id));
     expect((await plan()).bindingsRemove).toContainEqual(snapshotBinding);
     await withKernelApply(null, async () =>
@@ -853,7 +856,7 @@ describe("import order convergence", { timeout: 30_000 }, () => {
             cost: String(aggregate.cost),
           },
         },
-        createdAt: new Date(capture.createdAt.getTime() + 3_000),
+        createdAt: new Date(captureBase.getTime() + 3_000),
       })
       .returning({ id: manualEntry.id });
     if (!itemSnapshot) throw new Error("The item snapshot is missing");
@@ -875,7 +878,7 @@ describe("import order convergence", { timeout: 30_000 }, () => {
     await q
       .update(schema.sourceOrderObservation)
       .set({
-        createdAt: capture.createdAt,
+        createdAt: captureBase,
         extraction: {
           ...capture.extraction,
           candidate: {
@@ -1010,6 +1013,7 @@ describe("import order convergence", { timeout: 30_000 }, () => {
         sourceClaimId: claim.id,
         amountMinor: charge.amount,
         evidenceIndex: 42,
+        createdAt: captureBase,
       })
       .returning({ id: schema.purchasePaymentEvidence.id });
     if (!legacy) throw new Error("Synthetic legacy payment is missing");
@@ -1021,6 +1025,7 @@ describe("import order convergence", { timeout: 30_000 }, () => {
           orderObservationId,
           amountMinor: charge.amount,
           evidenceIndex,
+          createdAt: captureBase,
         })),
       )
       .returning({ id: schema.purchasePaymentEvidence.id });

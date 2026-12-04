@@ -19,7 +19,6 @@ import {
   orderMail,
   orderMailAttachment,
   emailCandidateObservation,
-  emailClassificationObservation,
 } from "~/server/db/schema";
 import {
   updateEmailStateWhere,
@@ -29,7 +28,6 @@ import { startMailImport } from "~/server/domains/purchase-import/repo/mail-impo
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { findPgError } from "~/server/errors/db-errors";
 import { classifyWorkFailure } from "~/server/kernel/failure";
-import { HouseholdWriteBusyError } from "~/server/kernel/gate";
 import { readPasses } from "~/server/kernel/pass.fixtures";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
 import { mailDiscoveryBackpressure } from "~/server/workflows/runs/lifecycle";
@@ -466,7 +464,7 @@ describe("Gmail final publication concurrency", () => {
       read,
     };
   }
-  it("fails a publication whose Email reconcile another claimant holds without committing its decision", async () => {
+  it("commits a publication without blocking when another claimant holds its emailState scope", async () => {
     const f = await fixture();
     await updateEmailStateWhere(
       ctx.db,
@@ -478,7 +476,9 @@ describe("Gmail final publication concurrency", () => {
       .from(emailTable)
       .where(eq(emailTable.orderMailId, f.source.id));
     if (!settled) throw new Error("Synthetic settled Email missing");
-    // A background worker holds this Email's emailState lease.
+    // A background worker holds this Email's emailState lease. Publication
+    // never runs synchronous emailState reconciliation under the gate; it
+    // commits its write and leaves emailState dirty for async batches.
     await getDb(ctx.db)
       .insert(scopeDirty)
       .values({
@@ -490,54 +490,44 @@ describe("Gmail final publication concurrency", () => {
         claimToken: crypto.randomUUID(),
         claimDeadline: new Date(Date.now() + 60_000),
       });
-    const before = {
-      ...(await state()),
-      predictions: await getDb(ctx.db)
-        .select()
-        .from(emailClassificationObservation),
-    };
     const save = vi.fn(saveEmail);
-    await expect(
-      publishGmailEvidence(
-        ctx.db,
-        {
+    await publishGmailEvidence(
+      ctx.db,
+      {
+        ledgerPartyId: f.party.id,
+        mailboxId: f.mailboxId,
+        messageId: f.messageId,
+        executionPolicy: "classification_only",
+        expected: settled,
+        recordHandlingReceipt: false,
+      },
+      async (tx) => {
+        await writeEmailStateWhere(
+          tx,
+          {
+            classification: "unrelated",
+            classificationStage: "model",
+            classificationVersion: "synthetic-next",
+          },
+          eq(emailTable.id, settled.id),
+        );
+        await save(tx, {
           ledgerPartyId: f.party.id,
           mailboxId: f.mailboxId,
           messageId: f.messageId,
-          executionPolicy: "classification_only",
-          expected: settled,
-          recordHandlingReceipt: false,
-        },
-        async (tx) => {
-          // The new verdict defers its reconcile; routing reads it next.
-          await writeEmailStateWhere(
-            tx,
-            {
-              classification: "unrelated",
-              classificationStage: "model",
-              classificationVersion: "synthetic-next",
-            },
-            eq(emailTable.id, settled.id),
-          );
-          await save(tx, {
-            ledgerPartyId: f.party.id,
-            mailboxId: f.mailboxId,
-            messageId: f.messageId,
-            checksum: settled.checksum,
-            classification: "related",
-            classificationStage: "model",
-            status: "pending",
-          });
-        },
-      ),
-    ).rejects.toBeInstanceOf(HouseholdWriteBusyError);
+          checksum: settled.checksum,
+          classification: "related",
+          classificationStage: "model",
+          status: "pending",
+        });
+      },
+    );
     expect(save).toHaveBeenCalledTimes(1);
-    expect({
-      ...(await state()),
-      predictions: await getDb(ctx.db)
-        .select()
-        .from(emailClassificationObservation),
-    }).toEqual(before);
+    const dirtyRows = await getDb(ctx.db)
+      .select()
+      .from(scopeDirty)
+      .where(eq(scopeDirty.scopeKey, settled.id));
+    expect(dirtyRows.some((row) => row.scopeKind === "emailState")).toBe(true);
   });
 
   it("defers discovery publication after database contention or connection loss", async () => {

@@ -37,14 +37,20 @@ import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/short
 
 import {
   deferEmailStateReconcile,
+  isRunLockedInGmailPublication,
   joinGmailPublication,
 } from "./admitted-source";
 
-/** {@link withHouseholdWrite}, joining an enclosing Gmail publication instead. */
+const withMailWrite = <T>(
+  db: Database,
+  work: (tx: DrizzleTransaction) => Promise<T>,
+) => withHouseholdWrite(db, work, "member", "mail");
+
+/** {@link withHouseholdWrite} on the mail lane, joining an enclosing Gmail publication instead. */
 const publicationHouseholdWrite = <T>(
   db: Database,
   work: (tx: DrizzleTransaction) => Promise<T>,
-) => joinGmailPublication(db, work, withHouseholdWrite);
+) => joinGmailPublication(db, work, withMailWrite);
 
 /** The caller holds the Email lock; stored unknown telemetry remains unknown. */
 export async function snapshotStoredEmailPrediction(
@@ -144,6 +150,7 @@ export async function recordEmailClassificationObservation(
   input: z.input<typeof emailClassificationObservationInput>,
   actor?: ActorContext,
   publication?: EmailClassificationPublicationEvidence,
+  lockedEmail?: typeof emailTable.$inferSelect,
 ) {
   const parsed = emailClassificationObservationInput.parse(input);
   const suppliedEvidence = emailClassificationPublicationEvidence.parse(
@@ -151,16 +158,42 @@ export async function recordEmailClassificationObservation(
   );
   const capture = suppliedEvidence.originalCapture;
   return publicationHouseholdWrite(db, async (tx) => {
-    const [initial] = await tx
-      .select()
-      .from(emailTable)
-      .where(eq(emailTable.id, parseEntityId("email", parsed.emailId)))
-      .limit(1);
-    if (!initial)
-      throw new Error("Email classification observation has no Email");
-    if (parsed.runId) {
-      const [owner] = await tx
+    const runAlreadyVerified = Boolean(
+      parsed.runId && isRunLockedInGmailPublication(db, parsed.runId),
+    );
+    let email: typeof emailTable.$inferSelect | undefined;
+    if (
+      lockedEmail &&
+      lockedEmail.id === parseEntityId("email", parsed.emailId)
+    ) {
+      email = lockedEmail;
+      if (parsed.runId && !runAlreadyVerified) {
+        const [owner] = await tx
+          .select({ id: run.id })
+          .from(run)
+          .where(
+            and(
+              eq(run.id, runEntityId.parse(parsed.runId)),
+              eq(run.ledgerPartyId, email.ledgerPartyId),
+            ),
+          )
+          .for("update")
+          .limit(1);
+        if (!owner)
+          throw new Error(
+            "Email classification observation Run ownership does not match",
+          );
+      }
+    } else if (parsed.runId && !runAlreadyVerified) {
+      const [initial] = await tx
         .select()
+        .from(emailTable)
+        .where(eq(emailTable.id, parseEntityId("email", parsed.emailId)))
+        .limit(1);
+      if (!initial)
+        throw new Error("Email classification observation has no Email");
+      const [owner] = await tx
+        .select({ id: run.id })
         .from(run)
         .where(
           and(
@@ -174,15 +207,24 @@ export async function recordEmailClassificationObservation(
         throw new Error(
           "Email classification observation Run ownership does not match",
         );
+      [email] = await tx
+        .select()
+        .from(emailTable)
+        .where(eq(emailTable.id, initial.id))
+        .for("update")
+        .limit(1);
+      if (!email || email.ledgerPartyId !== initial.ledgerPartyId)
+        throw new Error("Email classification observation ownership changed");
+    } else {
+      [email] = await tx
+        .select()
+        .from(emailTable)
+        .where(eq(emailTable.id, parseEntityId("email", parsed.emailId)))
+        .for("update")
+        .limit(1);
+      if (!email)
+        throw new Error("Email classification observation has no Email");
     }
-    const [email] = await tx
-      .select()
-      .from(emailTable)
-      .where(eq(emailTable.id, initial.id))
-      .for("update")
-      .limit(1);
-    if (!email || email.ledgerPartyId !== initial.ledgerPartyId)
-      throw new Error("Email classification observation ownership changed");
     if (
       capture &&
       (capture.binding.ledgerPartyId !== email.ledgerPartyId ||
@@ -356,8 +398,7 @@ export async function recordEmailClassificationApplication(
           emailIds.map((key) => ({ kind: "emailState", key })),
         );
     },
-    withHouseholdWrite,
-    { deferred: true },
+    withMailWrite,
   );
 }
 
@@ -408,7 +449,11 @@ export async function recordEmailRetrievalFailure(
 /** Persist a checksum-fenced immutable preview; selection grants no import authority. */
 export async function recordEmailCandidateObservation(
   db: Database,
-  input: { emailId: EmailId; preview: EmailCandidatePreview },
+  input: {
+    emailId: EmailId;
+    preview: EmailCandidatePreview;
+    allowPendingClassification?: boolean;
+  },
 ) {
   const preview = emailCandidatePreview.parse(input.preview);
   if (preview.status === "selected") {
@@ -432,7 +477,8 @@ export async function recordEmailCandidateObservation(
     if (
       !email ||
       !email.orderMailId ||
-      email.classification !== "related" ||
+      (!input.allowPendingClassification &&
+        email.classification !== "related") ||
       email.contentClearedAt ||
       email.checksum !== preview.checksum ||
       `${email.provider}:${email.mailboxId}:${email.messageId}` !==

@@ -57,12 +57,7 @@ async function writeEmailState(
     await import("~/server/kernel/api");
   const { emailStateColumns, emailPredictionEvidence } =
     await import("~/server/domains/email/repo/email-state");
-  const {
-    assertPublicationEmailStateProjected,
-    gmailPublicationTransaction,
-    deferEmailStateReconcile,
-    reconcileDeferredEmailState,
-  } =
+  const { gmailPublicationTransaction, deferEmailStateReconcile } =
     await import("~/server/domains/purchase-import/repo/gmail/admitted-source");
   // Inside a Gmail publication the write joins it (see `joinGmailPublication`).
   const write = (
@@ -70,10 +65,8 @@ async function writeEmailState(
   ) =>
     gmailPublicationTransaction(source)
       ? work(source)
-      : householdWrite(source, work);
+      : householdWrite(source, work, { lane: "mail" });
   return write(async (database) => {
-    // The after image and the previous prediction read derived columns.
-    await reconcileDeferredEmailState(source);
     const q = repositoryQueries(database);
     const authored = Object.fromEntries(
       Object.entries(values).filter(
@@ -138,6 +131,9 @@ async function writeEmailState(
             evidenceRow(emailPredictionEvidence, {
               ...input,
               application: "applied",
+              createdAt: new Date(
+                Math.max(Date.now(), (previous?.createdAt.getTime() ?? 0) + 1),
+              ),
             }),
           ]);
         }
@@ -154,7 +150,8 @@ async function writeEmailState(
         ...(requested.length ? {} : { after: rows }),
       });
     if (settle === "caller") return rows;
-    // A read-back needs the reconciled rows now.
+    // A read-back needs the reconciled rows now; inside a Gmail publication
+    // emailState reconciles asynchronously in batches of 32.
     if (
       settle === "readBack" ||
       !deferEmailStateReconcile(
@@ -162,12 +159,10 @@ async function writeEmailState(
         rows.map((row) => row.id),
       )
     ) {
-      const outcomes = await reconcileNow(
+      await reconcileNow(
         database,
         rows.map((row) => ({ kind: "emailState", key: row.id })),
       );
-      if (gmailPublicationTransaction(source))
-        assertPublicationEmailStateProjected(outcomes);
     }
     return settle === "readBack" && rows.length
       ? q

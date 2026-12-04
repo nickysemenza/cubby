@@ -68,14 +68,15 @@ export async function withEmailEvidenceWrite<T>(
     repositoryHouseholdWriteDatabase(
       db,
       async (transactionDb) => {
-        // Email intake and relevance correction can race with member review;
-        // the gate and their owning-row locks recheck the retained decisions.
+        // Email intake and relevance correction serialize on the mail lane so
+        // mail publication never queues interactive money writes or member CRUD.
         const scope = new EmailEvidenceScope();
         registered.set(scope, transactionDb);
         entry.scope = scope;
         return work(transactionDb, scope);
       },
       mode,
+      "mail",
     ),
   );
 }

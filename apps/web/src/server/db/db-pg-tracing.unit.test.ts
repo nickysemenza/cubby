@@ -13,6 +13,7 @@ import {
   tracePool,
   createObservedQuery,
   observePgPoolAndClientQueries,
+  setOwnedWriteGuard,
   type PgPoolConnectImplementation,
   type PgQueryImplementation,
 } from "./db-pg-tracing";
@@ -248,5 +249,41 @@ describe("node-postgres tracing adapters", () => {
       "select explicit callback",
     ]);
     expect(release).toHaveBeenCalledOnce();
+  });
+
+  it("skips owned-column SQL checking in production and enforces it when installed", async () => {
+    const executed = vi.fn(async () => queryResult());
+    const client = fromPartial<pg.PoolClient>({
+      query: executed,
+      release: vi.fn(),
+    });
+    const pool = tracePool(
+      fromPartial<pg.Pool>({
+        query: executed,
+        connect: vi.fn(async () => client),
+      }),
+      "strong",
+    );
+
+    // Default production path: no owned-write guard installed.
+    await pool.query('UPDATE "Email" SET classification = $1', ["related"]);
+    expect(executed).toHaveBeenCalledTimes(1);
+
+    const guard = vi.fn(async () => {
+      throw new Error("owned-column guard fired");
+    });
+    setOwnedWriteGuard(guard);
+    try {
+      await expect(
+        pool.query('UPDATE "Email" SET classification = $1', ["related"]),
+      ).rejects.toThrow("owned-column guard fired");
+      expect(guard).toHaveBeenCalledWith(
+        'UPDATE "Email" SET classification = $1',
+        ["related"],
+      );
+      expect(executed).toHaveBeenCalledTimes(1);
+    } finally {
+      setOwnedWriteGuard(null);
+    }
   });
 });

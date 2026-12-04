@@ -87,56 +87,60 @@ export async function appendEmailReviewWithInsertion(
       .nullable()
       .parse(input.metadata ?? null),
   };
-  return householdWrite(db, async (transactionDb) => {
-    const client = getDb(transactionDb);
-    const [previous] = await client
-      .select()
-      .from(emailReviewsRead)
-      .where(
-        and(
-          eq(emailReviewsRead.subjectId, input.subjectId),
-          eq(emailReviewsRead.operationId, input.operationId),
-        ),
-      )
-      .limit(1);
-    if (previous) {
-      if (!isEqual(immutable(values), immutable(previous)))
-        throw new Error("Immutable Email review retry changed its event");
-      return { event: previous, inserted: false };
-    }
-    const subject = input.emailId
-      ? recordSubject("email", input.emailId)
-      : `mailOriginal:${input.originalId ?? input.subjectId}`;
-    const [ref] = await decide(
-      transactionDb,
-      input.actorUserId
-        ? buildActorContext(
-            userId.parse(input.actorUserId),
-            input.authority === "member" ? "web" : "system",
-          )
-        : systemActor(),
-      [
-        {
-          channel: "assignment",
-          kind: "set",
-          subject,
-          field: `review:${input.subjectId}:${input.operationId}`,
-          value: jsonSnapshot.parse(values),
-          scopes: input.emailId
-            ? [{ kind: "emailState", key: input.emailId }]
-            : [],
-        },
-      ],
-    );
-    if (!ref) throw new Error("Email review decision returned no row");
-    const [event] = await client
-      .select()
-      .from(emailReviewsRead)
-      .where(eq(emailReviewsRead.id, ref.id))
-      .limit(1);
-    if (!event) throw new Error("Email review decision returned no row");
-    return { event, inserted: true };
-  });
+  return householdWrite(
+    db,
+    async (transactionDb) => {
+      const client = getDb(transactionDb);
+      const [previous] = await client
+        .select()
+        .from(emailReviewsRead)
+        .where(
+          and(
+            eq(emailReviewsRead.subjectId, input.subjectId),
+            eq(emailReviewsRead.operationId, input.operationId),
+          ),
+        )
+        .limit(1);
+      if (previous) {
+        if (!isEqual(immutable(values), immutable(previous)))
+          throw new Error("Immutable Email review retry changed its event");
+        return { event: previous, inserted: false };
+      }
+      const subject = input.emailId
+        ? recordSubject("email", input.emailId)
+        : `mailOriginal:${input.originalId ?? input.subjectId}`;
+      const [ref] = await decide(
+        transactionDb,
+        input.actorUserId
+          ? buildActorContext(
+              userId.parse(input.actorUserId),
+              input.authority === "member" ? "web" : "system",
+            )
+          : systemActor(),
+        [
+          {
+            channel: "assignment",
+            kind: "set",
+            subject,
+            field: `review:${input.subjectId}:${input.operationId}`,
+            value: jsonSnapshot.parse(values),
+            scopes: input.emailId
+              ? [{ kind: "emailState", key: input.emailId }]
+              : [],
+          },
+        ],
+      );
+      if (!ref) throw new Error("Email review decision returned no row");
+      const [event] = await client
+        .select()
+        .from(emailReviewsRead)
+        .where(eq(emailReviewsRead.id, ref.id))
+        .limit(1);
+      if (!event) throw new Error("Email review decision returned no row");
+      return { event, inserted: true };
+    },
+    { lane: "mail" },
+  );
 }
 
 export async function appendEmailReview(db: Database, input: Input) {

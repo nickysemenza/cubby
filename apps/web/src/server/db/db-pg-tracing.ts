@@ -26,7 +26,22 @@ import {
   nextDatabaseAcquireOrdinal,
 } from "./db-observability";
 import { databaseClientOrdinal } from "./db-pg-client";
-import { guardOwnedWrites } from "./owned-columns";
+
+type OwnedWriteGuard = (
+  sql: string,
+  params: readonly unknown[],
+) => Promise<void>;
+
+let ownedWriteGuard: OwnedWriteGuard | null = null;
+
+/**
+ * Install the SQL owned-column write guard (ADR 0029). Kept out of production
+ * query execution and enabled in test setup so write-boundary violations still
+ * fail integration tests without paying per-statement SQL lexing in Workers.
+ */
+export function setOwnedWriteGuard(guard: OwnedWriteGuard | null): void {
+  ownedWriteGuard = guard;
+}
 
 const log = createLogger("db-acquire");
 
@@ -305,11 +320,13 @@ const traceQuery = (
           finishQuery();
         }
       });
-    // Every statement passes the owned-column boundary first (ADR 0029).
+    const guard = ownedWriteGuard;
+    if (!guard) return execute();
+    // Test-only owned-column boundary check (ADR 0029).
     const text = typeof args[0] === "string" ? args[0] : args[0].text;
     const params =
       args[1] ?? (typeof args[0] === "string" ? undefined : args[0].values);
-    return guardOwnedWrites(text, params ?? []).then(execute);
+    return guard(text, params ?? []).then(execute);
   };
   return queryBridge(implementation);
 };

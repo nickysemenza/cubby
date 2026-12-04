@@ -658,7 +658,9 @@ export async function startMailDiscovery(
           !options.requestedBy.runId &&
           !options.requestedBy.agentId?.startsWith("pi:") &&
           options.requestedBy.channel !== "system",
-        memberRequested: options.broad,
+        memberRequested: Boolean(
+          options.broad && options.requestedBy && !options.scheduledBroad,
+        ),
         frozen: {
           ...(!options.broad && { emailAuditVersion: 1 as const }),
           mailboxId: target.mailboxId,
@@ -691,6 +693,7 @@ export async function reconcileHistoricalMailDiscovery(
     getDb(tx)
       .select({
         id: runTable.id,
+        trigger: runTable.trigger,
         input: runTable.input,
         progress: runTable.progress,
         broad: sql<boolean>`${runTable.progress} #>> '{discoveryScope,mode}' = ${"broad"}`,
@@ -737,7 +740,7 @@ export async function reconcileHistoricalMailDiscovery(
           runId: owner.id,
           purpose: "mail_discovery",
           automatic: true,
-          memberRequested: owner.broad === true,
+          memberRequested: owner.broad === true && owner.trigger === "manual",
         });
       else await parkHistoricalMailDiscovery(tx, owner.id);
     });
@@ -1038,29 +1041,37 @@ export async function saveMailDiscoveryBatch(
     // import was previously off. Limit the replay to this selected Gmail page.
     const pageImportMailIds =
       claimed.input.controlled && messageIds.length
-        ? (
-            await getDb(db)
-              .select({ id: emailTable.orderMailId })
-              .from(emailTable)
-              .where(
-                and(
-                  eq(emailTable.ledgerPartyId, claimed.ledgerPartyId),
-                  eq(emailTable.mailboxId, claimed.input.mailboxId),
-                  inArray(emailTable.messageId, messageIds),
-                  eq(emailTable.classification, "related"),
-                  inArray(emailTable.status, CONTROLLED_MAIL_SOURCE_STATUSES),
-                  isNotNull(emailTable.orderMailId),
-                  or(
-                    isNull(emailTable.classificationVersion),
-                    ne(
-                      emailTable.classificationVersion,
-                      HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION,
+        ? [
+            ...new Set([
+              ...ingested.orderMailIds,
+              ...(
+                await getDb(db)
+                  .select({ id: emailTable.orderMailId })
+                  .from(emailTable)
+                  .where(
+                    and(
+                      eq(emailTable.ledgerPartyId, claimed.ledgerPartyId),
+                      eq(emailTable.mailboxId, claimed.input.mailboxId),
+                      inArray(emailTable.messageId, messageIds),
+                      eq(emailTable.classification, "related"),
+                      inArray(
+                        emailTable.status,
+                        CONTROLLED_MAIL_SOURCE_STATUSES,
+                      ),
+                      isNotNull(emailTable.orderMailId),
+                      or(
+                        isNull(emailTable.classificationVersion),
+                        ne(
+                          emailTable.classificationVersion,
+                          HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION,
+                        ),
+                      ),
+                      notDeleted(emailTable),
                     ),
-                  ),
-                  notDeleted(emailTable),
-                ),
-              )
-          ).flatMap((row) => (row.id ? [row.id] : []))
+                  )
+              ).flatMap((row) => (row.id ? [row.id] : [])),
+            ]),
+          ]
         : ingested.orderMailIds;
     const retained = [
       ...new Set([...(page.retainedOrderMailIds ?? []), ...pageImportMailIds]),
@@ -1084,7 +1095,9 @@ export async function saveMailDiscoveryBatch(
       // History events raise their originals' kernel keys; the gate precedes
       // the Run lock, the order a kernel apply and cancellation take.
       if (!more && page.events.length)
-        await (await import("~/server/kernel/api")).enterHouseholdGate(tx);
+        await (
+          await import("~/server/kernel/api")
+        ).enterHouseholdGate(tx, "member", undefined, "mail");
       const [locked] = await getDb(tx)
         .select({ id: runTable.id, progress: runTable.progress })
         .from(runTable)

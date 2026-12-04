@@ -30,7 +30,7 @@ import type {
   ScopeRef,
 } from "./define";
 import { insertFactKeys, markDirty } from "./dirty";
-import { enterHouseholdGate } from "./gate";
+import { anyGateHeld, enterHouseholdGate, type GateLane } from "./gate";
 import { membershipKeys, relatedMemberships, rowIndexKeys } from "./index-keys";
 import { tableKey, columnKey } from "./keys";
 import type { KernelRegistry } from "./registry";
@@ -103,6 +103,18 @@ async function insertEvidence(
   throw new Error("Failed to reserve evidence identities");
 }
 
+const MAIL_EVIDENCE_KINDS = new Set([
+  "email",
+  "emailPrediction",
+  "mailOriginal",
+  "emailLinkEvent",
+]);
+
+function appendGateLane(kinds: Iterable<string>): GateLane {
+  for (const kind of kinds) if (!MAIL_EVIDENCE_KINDS.has(kind)) return "money";
+  return "mail";
+}
+
 export async function append(
   db: Database,
   registry: KernelRegistry,
@@ -123,8 +135,11 @@ export async function append(
     groups.set(row.evidence.kind, group);
   }
   return repositoryTransactionDatabase(db, async (tx) => {
-    await enterHouseholdGate(tx);
     const q = repositoryQueries(tx);
+    if (!anyGateHeld(q)) {
+      const lane = appendGateLane(groups.keys());
+      await enterHouseholdGate(tx, "member", undefined, lane);
+    }
     const facts: { kind: string; id: string; keys: Key[] }[] = [];
     const discovers: ScopeRef[] = [];
     // A predicate read of an evidence table depends on index membership.

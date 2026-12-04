@@ -27,7 +27,13 @@ import {
 import { MAX_SCOPE_ATTEMPTS } from "./claim";
 import { isRoutineScopeWork } from "./context";
 import type { Key, ScopeRef } from "./define";
-import { admitHouseholdGate, holdsHouseholdGate } from "./gate";
+import {
+  admitHouseholdGate,
+  anyGateHeld,
+  holdsAnyGate,
+  holdsGate,
+  type GateLane,
+} from "./gate";
 import type { KernelRegistry } from "./registry";
 import { int8, int8Map, decodeRows } from "./sql-scalars";
 
@@ -56,12 +62,13 @@ async function raiseKeys(q: Q, keys: readonly Key[], capture: boolean) {
 export async function readGatedKeyRevs(
   q: Q,
   keys: readonly Key[],
+  lane?: GateLane,
 ): Promise<Map<Key, number>> {
   const revs = new Map<Key, number>(keys.map((key) => [key, 0]));
   if (!keys.length) return revs;
   const [row] = decodeRows(
     await q.execute(sql`
-    SELECT ${holdsHouseholdGate} AS held, coalesce(
+    SELECT ${lane ? holdsGate(lane) : holdsAnyGate} AS held, coalesce(
       (SELECT jsonb_object_agg(key, rev) FROM "KeyRev" WHERE key = ANY(${textArrayParam(keys)})),
       '{}'::jsonb) AS revs`),
     z.object({ held: z.boolean(), revs: int8Map }),
@@ -100,7 +107,27 @@ export type DirtyInput = {
   routine?: boolean;
   /** An explicit member action may bring forward an exhausted scope. */
   revive?: boolean;
+  /** Gate lane to admit when the transaction does not already hold a lane gate. */
+  lane?: GateLane;
 };
+
+function inferDirtyGateLane(
+  registry: KernelRegistry,
+  input: DirtyInput,
+): GateLane {
+  if (input.lane) return input.lane;
+  const discovered = input.discovers ?? [];
+  if (discovered.length && !input.keys.length) {
+    if (discovered.every((scope) => scope.kind === "emailState")) return "mail";
+    if (
+      discovered.every(
+        (scope) => registry.reconcilers.get(scope.kind)?.lane === "catalog",
+      )
+    )
+      return "catalog";
+  }
+  return "money";
+}
 
 export type DirtiedScopes = {
   count: number;
@@ -121,7 +148,8 @@ export async function markDirty(
 ): Promise<DirtiedScopes> {
   if (!("rollback" in q))
     return repositorySavepoint(q, (tx) => markDirty(tx, registry, input));
-  await admitHouseholdGate(q);
+  if (!anyGateHeld(q))
+    await admitHouseholdGate(q, inferDirtyGateLane(registry, input));
   const revisions = await raiseKeys(
     q,
     input.keys,

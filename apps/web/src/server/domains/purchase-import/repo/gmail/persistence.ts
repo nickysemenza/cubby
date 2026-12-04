@@ -80,7 +80,6 @@ import { enterWriteTransaction } from "~/server/kernel/gate";
 import {
   deferClassificationRefresh,
   joinGmailPublication,
-  reconcileDeferredEmailState,
 } from "./admitted-source";
 import {
   orderMailAttachmentKey,
@@ -267,7 +266,27 @@ async function supersedeLegacyEmail(
   tx: DrizzleTransaction,
   input: { ledgerPartyId: string; mailboxId: string; messageId: string },
 ) {
-  if (input.mailboxId.startsWith(LEGACY_MAILBOX_PREFIX)) return false;
+  return supersedeLegacyEmails(tx, {
+    ledgerPartyId: input.ledgerPartyId,
+    mailboxId: input.mailboxId,
+    messageIds: [input.messageId],
+  });
+}
+
+/** Set-based legacy supersession for a batch of newly observed mailbox messages. */
+export async function supersedeLegacyEmails(
+  tx: DrizzleTransaction,
+  input: {
+    ledgerPartyId: string;
+    mailboxId: string;
+    messageIds: readonly string[];
+  },
+) {
+  if (
+    !input.messageIds.length ||
+    input.mailboxId.startsWith(LEGACY_MAILBOX_PREFIX)
+  )
+    return false;
   const superseded = await tx
     .update(emailTable)
     .set({ status: "excluded", updatedAt: new Date() })
@@ -284,7 +303,7 @@ async function supersedeLegacyEmail(
           emailTable.mailboxId,
           `${LEGACY_MAILBOX_PREFIX}${input.ledgerPartyId}`,
         ),
-        eq(emailTable.messageId, input.messageId),
+        inArray(emailTable.messageId, [...input.messageIds]),
         eq(emailTable.status, "pending"),
         isNull(emailTable.deletedAt),
         or(
@@ -304,11 +323,36 @@ async function supersedeLegacyEmail(
   return superseded.length > 0;
 }
 
+export async function readExistingGmailMessageIds(
+  db: Database,
+  input: {
+    ledgerPartyId: string;
+    mailboxId: string;
+    messageIds: readonly string[];
+  },
+): Promise<Set<string>> {
+  if (!input.messageIds.length) return new Set();
+  const rows = await getDb(db)
+    .select({ messageId: emailTable.messageId })
+    .from(emailTable)
+    .where(
+      and(
+        eq(
+          emailTable.ledgerPartyId,
+          parseEntityId("ledgerParty", input.ledgerPartyId),
+        ),
+        eq(emailTable.provider, "gmail"),
+        eq(emailTable.mailboxId, input.mailboxId),
+        inArray(emailTable.messageId, [...input.messageIds]),
+      ),
+    );
+  return new Set(rows.map((row) => row.messageId));
+}
+
 export async function readEmail(
   db: Database,
   input: { ledgerPartyId: string; mailboxId: string; messageId: string },
 ) {
-  await reconcileDeferredEmailState(db);
   const [row] = await getDb(db)
     .select()
     .from(emailTable)
@@ -360,8 +404,8 @@ export async function saveEmail(
     status: input.status,
     orderMailId: input.orderMailId,
   };
-  await publicationTransaction(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+  return publicationTransaction(db, async (tx) => {
+    await enterWriteTransaction(tx, { lane: "mail", mode: "member" });
     const { row, created } = await (
       await import("~/server/domains/purchase-import/repo/order-evidence")
     ).appendEmailIdentity(databaseForTransaction(tx), {
@@ -377,7 +421,7 @@ export async function saveEmail(
     });
     await supersedeLegacyEmail(tx, input);
     await recordChange(tx, { kind: "source", categories: ["email"] });
-    if (created) return;
+    if (created) return row;
     // Re-observing unchanged content never reopens a settled Email or reads as
     // an edit: its import outcome still holds, and its holder still owns it.
     const unchanged =
@@ -403,6 +447,8 @@ export async function saveEmail(
         row.id,
       );
     // Routine routing and provider removal cannot resolve historical ownership.
+    const nextUpdatedAt =
+      unchanged && status === row.status ? row.updatedAt : new Date();
     await writeEmailStateWhere(
       tx,
       {
@@ -410,7 +456,7 @@ export async function saveEmail(
         status,
         ...(unchanged && status === row.status
           ? {}
-          : { updatedAt: new Date() }),
+          : { updatedAt: nextUpdatedAt }),
       },
       and(
         eq(emailTable.id, row.id),
@@ -423,6 +469,16 @@ export async function saveEmail(
         ),
       ),
     );
+    return row.classificationVersion === HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION
+      ? row
+      : {
+          ...row,
+          status,
+          ...(fields.orderMailId !== undefined
+            ? { orderMailId: fields.orderMailId }
+            : {}),
+          updatedAt: nextUpdatedAt,
+        };
   });
 }
 
@@ -437,7 +493,7 @@ export async function markEmailRemoved(
   },
 ) {
   await publicationTransaction(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+    await enterWriteTransaction(tx, { lane: "mail", mode: "member" });
     const { row } = await (
       await import("~/server/domains/purchase-import/repo/order-evidence")
     ).appendEmailIdentity(databaseForTransaction(tx), {
@@ -481,8 +537,8 @@ export async function saveMailboxMetadata(
     mailboxId: input.mail.mailboxId,
     messageId: input.mail.messageId,
   };
-  await publicationTransaction(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+  return publicationTransaction(db, async (tx) => {
+    await enterWriteTransaction(tx, { lane: "mail", mode: "member" });
     const { row, created } = await (
       await import("~/server/domains/purchase-import/repo/order-evidence")
     ).appendEmailIdentity(databaseForTransaction(tx), {
@@ -509,16 +565,18 @@ export async function saveMailboxMetadata(
         ["orderMailId", "historyId", "executionPolicy", "searchOrigin"] as const
       ).some((key) => fields[key] !== row[key]) ||
       fields.searchExpiresAt?.getTime() !== row.searchExpiresAt?.getTime();
+    const nextUpdatedAt = changed ? new Date() : row.updatedAt;
     if (changed)
       await writeEmailStateWhere(
         tx,
-        { ...fields, updatedAt: new Date() },
+        { ...fields, updatedAt: nextUpdatedAt },
         eq(emailTable.id, row.id),
       );
     // A metadata replay saves no source. Legacy supersession still changes a
     // source row even when this mailbox's metadata is already current.
     if (created || changed || superseded)
       await recordChange(tx, { kind: "source", categories: ["email"] });
+    return changed ? { ...row, ...fields, updatedAt: nextUpdatedAt } : row;
   });
 }
 
@@ -546,7 +604,7 @@ export async function clearUnrelatedOriginal(
   storage: OrderMailAttachmentStorage,
 ): Promise<{ orderMailId: string; checksum: string } | null> {
   return publicationTransaction(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+    await enterWriteTransaction(tx, { lane: "mail", mode: "member" });
     const [original] = await readRetainedMailIdentity(
       tx,
       {
@@ -740,7 +798,9 @@ export async function disposeExpiredSearchOriginals(
   for (const candidate of expired) {
     try {
       const disposed = await withTransactionDatabase(db, async (tx) => {
-        await (await import("~/server/kernel/api")).enterHouseholdGate(tx);
+        await (
+          await import("~/server/kernel/api")
+        ).enterHouseholdGate(tx, "member", undefined, "mail");
         // Mail reads and controls lock Run before Email. A changed assignment is
         // preserved for the next pass instead of acquiring another Run out of order.
         if (candidate.runId)
@@ -804,7 +864,7 @@ class GmailPersistenceError extends Error {
   }
 }
 
-const dateFromInternalDate = (value: string | null): Date | null => {
+export const dateFromInternalDate = (value: string | null): Date | null => {
   if (!value) return null;
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) {
@@ -833,7 +893,7 @@ export const upsertOrderMail = async (
     }),
   };
   return publicationTransaction(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+    await enterWriteTransaction(tx, { lane: "mail", mode: "member" });
     const [email] = await tx
       .select({
         id: emailTable.id,
@@ -1184,7 +1244,12 @@ export const persistGmailEvents = async (
     // New events raise kernel keys: the gate is this transaction's first lock.
     await (
       await import("~/server/kernel/api")
-    ).enterHouseholdGate(databaseForTransaction(tx));
+    ).enterHouseholdGate(
+      databaseForTransaction(tx),
+      "member",
+      undefined,
+      "mail",
+    );
     const known = new Map(
       (
         await tx

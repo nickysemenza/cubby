@@ -116,7 +116,12 @@ export async function selectEmailEvidenceCandidate(
 /** Read-only persisted Email preview; no Run means no paid model request. */
 export async function extractEmailCandidatePreview(
   db: Database,
-  input: { emailId: string; ledgerPartyId: string; runId?: string },
+  input: {
+    emailId: string;
+    ledgerPartyId: string;
+    runId?: string;
+    allowPendingClassification?: boolean;
+  },
   ports: { choose?: EmailCandidateChoice } = {},
 ): Promise<EmailCandidatePreview> {
   const { productionCandidateChoice } =

@@ -9,7 +9,10 @@ import { z } from "zod";
 
 import { generatedEntityRelationListResultSchema } from "~/entity/generated/entity-relation-lists.gen";
 import { deleteStoredObjects } from "~/server/clients/s3";
-import { runAfterCommit } from "~/server/db/helpers/core";
+import {
+  runAfterCommit,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import { createAppError } from "~/server/errors/app-error";
 import { generatedEntityResolveCapabilities } from "~/server/generated/entity-kernel-entities.gen";
 import {
@@ -26,7 +29,7 @@ import {
   findRelatedSearchHits,
   findSearchHits,
 } from "~/server/generic/search/service/search.service";
-import { householdWrite } from "~/server/kernel/gate";
+import { entityGateLane, householdWrite } from "~/server/kernel/gate";
 
 import type { EntityKernelContext } from "./adapter";
 import {
@@ -211,18 +214,24 @@ export const resolveEntity = async (
       `${ENTITY_LABEL[entity]} resolve never creates rows; create the missing ${ENTITY_LABEL[entity]} explicitly or pick a candidate.`,
     );
   const resolved = command.create
-    ? await householdWrite(ctx.db, async (transactionDb) => {
-        const rows = await resolveNames(transactionDb, entity, requests, {
-          create: true,
-          actor: ctx.actorContext,
-        });
-        if (rows.some(({ row }) => row?.created))
-          await recordChange(transactionDb, {
-            kind: "source",
-            categories: [entity],
+    ? await (async () => {
+        const lane = entityGateLane(entity);
+        const runResolve = async (transactionDb: EntityKernelContext["db"]) => {
+          const rows = await resolveNames(transactionDb, entity, requests, {
+            create: true,
+            actor: ctx.actorContext,
           });
-        return rows;
-      })
+          if (rows.some(({ row }) => row?.created))
+            await recordChange(transactionDb, {
+              kind: "source",
+              categories: [entity],
+            });
+          return rows;
+        };
+        return lane
+          ? householdWrite(ctx.db, runResolve, { lane })
+          : withTransactionDatabase(ctx.db, runResolve);
+      })()
     : await resolveNames(ctx.db, entity, requests, { create: false });
   return entityResolveResultSchema.parse({
     action: "resolve",

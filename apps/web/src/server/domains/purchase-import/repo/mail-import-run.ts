@@ -1009,7 +1009,12 @@ export async function admitMailImport(
       // gate precedes its first row lock.
       await (
         await import("~/server/kernel/api")
-      ).enterHouseholdGate(databaseForTransaction(tx));
+      ).enterHouseholdGate(
+        databaseForTransaction(tx),
+        "member",
+        undefined,
+        "mail",
+      );
       await limitRetainedAdmission(databaseForTransaction(tx), discoveryClaim);
       const [parent] = input.parentRunId
         ? await tx

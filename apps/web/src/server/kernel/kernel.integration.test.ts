@@ -2971,6 +2971,20 @@ describe("evidence-facts kernel", () => {
     const background = () =>
       repositoryTransactionDatabase(ctx.db, (tx) =>
         enterWriteTransaction(repositoryQueries(tx), {
+          lane: "money",
+          mode: "background",
+        }),
+      );
+    const mailBackground = () =>
+      repositoryTransactionDatabase(ctx.db, (tx) =>
+        enterWriteTransaction(repositoryQueries(tx), {
+          lane: "mail",
+          mode: "background",
+        }),
+      );
+    const catalogBackground = () =>
+      repositoryTransactionDatabase(ctx.db, (tx) =>
+        enterWriteTransaction(repositoryQueries(tx), {
           lane: "catalog",
           mode: "background",
         }),
@@ -3000,6 +3014,9 @@ describe("evidence-facts kernel", () => {
       await expect(queued()).rejects.toMatchObject({
         name: "QueuedHouseholdGateBusyError",
       });
+      // Mail and catalog lanes have independent gates and never block on money.
+      await mailBackground();
+      await catalogBackground();
     } finally {
       release.resolve();
       await Promise.all([holder, member]);
