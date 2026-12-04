@@ -65,6 +65,8 @@ export type LineIdentityDecision = {
   promote: boolean;
   /** Automatic imports roll back if the exact identity changes during learning. */
   automatic?: boolean;
+  /** Prepared existing choices must support the identity before catalog learning. */
+  reviewedExisting?: { retainedMatch: boolean };
   /**
    * The resolution affirmatively said this line is not a stocked item
    * (`expense_only`); distinct from a line left without a Product for lack of

@@ -4,6 +4,117 @@ import {
   decideLineWrite,
   matchCompletePaymentSet,
 } from "~/server/domains/purchase-import/policy/import-lines";
+import { completePaymentMatches } from "~/server/domains/purchase-import/policy/payment-match";
+import { normalizePaymentSet } from "~/server/domains/purchase-import/policy/retained-payments";
+
+describe("retained payment legs", () => {
+  const chargedAt = new Date("2026-09-19T10:00:00.000Z");
+  const fact = (
+    evidenceIndex: number,
+    cardLastFour: string | null,
+    sourceClaimId = "receipt",
+  ) => ({
+    id: `${sourceClaimId}-${evidenceIndex}`,
+    evidenceIndex,
+    cardLastFour,
+    sourceClaimId,
+    amountMinor: 2_000n,
+    chargedAt,
+    tender: "card" as const,
+  });
+
+  it.each(["2222", null])(
+    "preserves each same-day equal-amount leg with second card %s",
+    (secondCard) => {
+      const payments = normalizePaymentSet([
+        fact(5, "1111"),
+        fact(8, secondCard),
+      ]);
+      if (payments === "conflicting_sources")
+        throw new Error("Valid split rejected");
+      expect(
+        payments.map(({ cardLastFour, facts }) => ({ cardLastFour, facts })),
+      ).toEqual([
+        {
+          cardLastFour: "1111",
+          facts: [{ id: "receipt-5", evidenceIndex: 5 }],
+        },
+        {
+          cardLastFour: secondCard,
+          facts: [{ id: "receipt-8", evidenceIndex: 8 }],
+        },
+      ]);
+      expect(
+        completePaymentMatches(
+          payments,
+          ["2222", "1111"].map((card) => ({
+            id: card,
+            amountMinor: 2_000n,
+            occurredAt: chargedAt,
+            cardLastFours: [card],
+            storedValue: false,
+          })),
+        ),
+      ).toMatchObject([
+        { transactionId: "1111", paymentIndex: 0 },
+        { transactionId: "2222", paymentIndex: 1 },
+      ]);
+    },
+  );
+
+  it("retains corroborating fact IDs across sources with different leg indices", () => {
+    const payments = normalizePaymentSet([
+      fact(5, "1111"),
+      fact(8, "2222"),
+      fact(1, "2222", "export"),
+      fact(2, "1111", "export"),
+    ]);
+    if (payments === "conflicting_sources")
+      throw new Error("Agreeing sources rejected");
+    expect(payments.map(({ facts }) => facts.map(({ id }) => id))).toEqual([
+      ["receipt-5", "export-2"],
+      ["receipt-8", "export-1"],
+    ]);
+  });
+
+  it("keeps the precise roster when another source cannot distinguish the legs", () => {
+    const payments = normalizePaymentSet([
+      fact(5, null),
+      fact(8, null),
+      fact(1, "2222", "export"),
+      fact(2, "1111", "export"),
+    ]);
+    if (payments === "conflicting_sources")
+      throw new Error("Agreeing sources rejected");
+    expect(
+      payments.map(({ cardLastFour, facts }) => [
+        cardLastFour,
+        facts.map(({ id }) => id),
+      ]),
+    ).toEqual([
+      ["2222", ["export-1"]],
+      ["1111", ["export-2"]],
+    ]);
+  });
+
+  it("keeps interchangeable facts ambiguous even when the set of charges is unique", () => {
+    const payments = normalizePaymentSet([fact(5, "1111"), fact(8, "1111")]);
+    if (payments === "conflicting_sources")
+      throw new Error("Valid split rejected");
+    expect(
+      completePaymentMatches(
+        payments,
+        ["one", "two"].map((id) => ({
+          id,
+          amountMinor: 2_000n,
+          occurredAt: chargedAt,
+          cardLastFours: ["1111"],
+          storedValue: false,
+        })),
+      ),
+    ).toBeNull();
+  });
+});
 
 describe("purchase import writer policy", () => {
   const lines = [
@@ -146,6 +257,42 @@ describe("purchase import writer policy", () => {
     expect(matchCompletePaymentSet(payments, transactions)).toHaveLength(2);
     expect(
       matchCompletePaymentSet(payments, transactions.slice(0, 1)),
+    ).toBeNull();
+
+    const datedPayment = (day: number) => ({
+      amount: 10,
+      chargedAt: `2026-01-0${day}T12:00:00Z`,
+    });
+    const datedCharge = (day: number) => ({
+      id: `charge-${day}`,
+      amount: 10,
+      occurredAt: new Date(datedPayment(day).chargedAt),
+      cardLastFours: [],
+      storedValue: false,
+    });
+    const overlapping = [datedCharge(1), datedCharge(5)];
+    for (const days of [
+      [1, 3],
+      [3, 1],
+    ]) {
+      expect(
+        matchCompletePaymentSet(days.map(datedPayment), overlapping),
+      ).toEqual(
+        days.map((day, paymentIndex) => ({
+          transactionId: day === 1 ? "charge-1" : "charge-5",
+          paymentIndex,
+          amount: 10,
+        })),
+      );
+    }
+    expect(
+      matchCompletePaymentSet([datedPayment(3), datedPayment(4)], overlapping),
+    ).toBeNull();
+    expect(
+      matchCompletePaymentSet(
+        [datedPayment(3), datedPayment(1)],
+        [datedCharge(5), datedCharge(9)],
+      ),
     ).toBeNull();
   });
 

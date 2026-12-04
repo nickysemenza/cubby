@@ -1,8 +1,9 @@
-import { type PaymentTender } from "@cubby/schemas/purchase-import";
+import { groupBy } from "es-toolkit";
 
 import type { purchasePaymentEvidence } from "~/server/db/retained-tables";
+import { uniquePaymentAssignment } from "~/server/domains/purchase-import/policy/payment-match";
 
-export type RetainedPayment = Readonly<
+type RetainedPayment = Readonly<
   Pick<
     typeof purchasePaymentEvidence.$inferSelect,
     "amountMinor" | "chargedAt" | "cardLastFour" | "tender"
@@ -10,7 +11,14 @@ export type RetainedPayment = Readonly<
 >;
 
 export type RetainedPaymentRow = RetainedPayment &
-  Pick<typeof purchasePaymentEvidence.$inferSelect, "sourceClaimId">;
+  Pick<
+    typeof purchasePaymentEvidence.$inferSelect,
+    "sourceClaimId" | "id" | "evidenceIndex"
+  >;
+
+type NormalizedPayment = RetainedPayment & {
+  facts: readonly Pick<RetainedPaymentRow, "id" | "evidenceIndex">[];
+};
 
 // Sources record the same payment at different precision (a full timestamp
 // and card on the page, a date only in an export), so they agree on amount
@@ -21,45 +29,88 @@ const paymentKey = (payment: RetainedPayment) =>
   // oxlint-disable-next-line cubby/no-ad-hoc-calendar-day -- same UTC day as the SQL side
   `${payment.amountMinor}|${payment.chargedAt?.toISOString().slice(0, 10) ?? ""}`;
 
+const compatible = (left: RetainedPayment, right: RetainedPayment) =>
+  (left.tender === right.tender ||
+    left.tender === "unknown" ||
+    right.tender === "unknown") &&
+  (left.cardLastFour === right.cardLastFour ||
+    left.cardLastFour === null ||
+    right.cardLastFour === null);
+
+const proofDetail = (set: readonly RetainedPayment[]) =>
+  set.reduce(
+    (count, row) =>
+      count +
+      Number(row.tender !== "unknown") +
+      Number(row.cardLastFour !== null),
+    0,
+  );
+
 export function normalizePaymentSet(
   rows: readonly RetainedPaymentRow[],
-): RetainedPayment[] | "conflicting_sources" {
-  const bySource = new Map<string, RetainedPayment[]>();
-  for (const row of rows) {
-    const set = bySource.get(row.sourceClaimId ?? "unclaimed") ?? [];
-    set.push(row);
-    bySource.set(row.sourceClaimId ?? "unclaimed", set);
-  }
-  const sets = [...bySource.values()];
-  const signature = (set: RetainedPayment[]) =>
-    set.map(paymentKey).sort().join(";");
-  const [first] = sets;
-  if (!first) return [];
-  if (!sets.every((set) => signature(set) === signature(first)))
-    return "conflicting_sources";
-  // Agreeing sources may differ in what they say paid: an order page omits a
-  // tender that the export names. A known tender is never left as a wildcard.
-  const knownTender = new Map<string, PaymentTender>();
-  const knownCard = new Map<string, string>();
-  for (const payment of sets.flat()) {
-    const key = paymentKey(payment);
-    if (payment.tender !== "unknown") {
-      const previous = knownTender.get(key);
-      if (previous && previous !== payment.tender) return "conflicting_sources";
-      knownTender.set(key, payment.tender);
+): NormalizedPayment[] | "conflicting_sources" {
+  const sourceCount = new Set(rows.map((row) => row.sourceClaimId)).size;
+  const byLeg = Object.values(groupBy(rows, paymentKey));
+  const payments: NormalizedPayment[] = [];
+  for (const group of byLeg) {
+    const [first, ...others] = Object.values(
+      groupBy(group, (row) => row.sourceClaimId ?? ""),
+    ).sort((left, right) => proofDetail(right) - proofDetail(left));
+    if (
+      !first ||
+      others.length + 1 !== sourceCount ||
+      others.some((set) => set.length !== first.length)
+    )
+      return "conflicting_sources";
+
+    const legs: NormalizedPayment[] = first.map((row) => ({
+      amountMinor: row.amountMinor,
+      chargedAt: row.chargedAt,
+      cardLastFour: row.cardLastFour,
+      tender: row.tender,
+      facts: [{ id: row.id, evidenceIndex: row.evidenceIndex }],
+    }));
+    for (const set of others) {
+      const assignment = uniquePaymentAssignment(
+        legs.map((leg) =>
+          set.flatMap((row, index) => (compatible(leg, row) ? [index] : [])),
+        ),
+      );
+      if (assignment === "incomplete") return "conflicting_sources";
+      // A second source can enrich a leg only when it identifies that leg
+      // uniquely. Its fact cannot be bound to an interchangeable leg.
+      if (assignment === "ambiguous") {
+        const represented = uniquePaymentAssignment(
+          legs.map((leg) =>
+            set.flatMap((row, index) =>
+              (row.tender === "unknown" || row.tender === leg.tender) &&
+              (row.cardLastFour === null ||
+                row.cardLastFour === leg.cardLastFour)
+                ? [index]
+                : [],
+            ),
+          ),
+        );
+        if (represented === "incomplete") return "conflicting_sources";
+        continue;
+      }
+      for (const [index, other] of assignment) {
+        const leg = legs[index]!;
+        const row = set[other]!;
+        legs[index] = {
+          ...leg,
+          tender: leg.tender === "unknown" ? row.tender : leg.tender,
+          cardLastFour: leg.cardLastFour ?? row.cardLastFour,
+          facts: [
+            ...leg.facts,
+            { id: row.id, evidenceIndex: row.evidenceIndex },
+          ],
+        };
+      }
     }
-    if (payment.cardLastFour) {
-      const previous = knownCard.get(key);
-      if (previous && previous !== payment.cardLastFour)
-        return "conflicting_sources";
-      knownCard.set(key, payment.cardLastFour);
-    }
+    payments.push(...legs);
   }
-  return first.map((payment) => ({
-    ...payment,
-    tender: knownTender.get(paymentKey(payment)) ?? payment.tender,
-    cardLastFour: knownCard.get(paymentKey(payment)) ?? payment.cardLastFour,
-  }));
+  return payments;
 }
 
 /**
@@ -69,9 +120,9 @@ export function normalizePaymentSet(
  * there is no window, and an amount alone is coincidence, not evidence.
  */
 export const anchorPayments = (
-  payments: readonly RetainedPayment[],
+  payments: readonly NormalizedPayment[],
   orderDate: string | null,
-): RetainedPayment[] =>
+): NormalizedPayment[] =>
   !orderDate || payments.some((payment) => payment.chargedAt)
     ? [...payments]
     : payments.map((payment) => ({

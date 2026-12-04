@@ -1646,12 +1646,17 @@ async function insertProductRecord<TOutput>(
         );
       }
 
-      if (desiredExternalIds.some(({ kind }) => kind === "retailer_sku"))
+      const newSkus = desiredExternalIds
+        .filter(({ kind }) => kind === "retailer_sku")
+        .map(({ source, externalId }) => ({
+          productId: newProduct.id,
+          source: source.trim().toLowerCase(),
+          externalId,
+        }));
+      if (newSkus.length)
         await (
           await import("~/server/domains/purchase-import/repo/retained-product-reconsideration")
-        ).reconsiderRetainedImportProductsAfterCommit(tx, actor, [
-          newProduct.id,
-        ]);
+        ).reconsiderRetainedImportProductsAfterCommit(tx, actor, newSkus);
 
       if (pendingImageIds && pendingImageIds.length > 0) {
         // `pendingImageIds` are public `IMG-` codes; both the join-table write
@@ -2087,10 +2092,28 @@ export async function updateProduct<TOutput>(
         });
       }
 
-      if (identifiersRequested || beforeProduct.name !== updated.name)
-        await (
-          await import("~/server/domains/purchase-import/repo/retained-product-reconsideration")
-        ).reconsiderRetainedImportProductsAfterCommit(tx, actor, [updated.id]);
+      if (identifiersRequested) {
+        const beforeSkus = new Set(
+          beforeExternalIds
+            .filter(({ kind }) => kind === "retailer_sku")
+            .map(({ source, externalId }) => `${source}\0${externalId}`),
+        );
+        const newSkus = currentExternalIdRows
+          .filter(
+            ({ kind, source, externalId }) =>
+              kind === "retailer_sku" &&
+              !beforeSkus.has(`${source}\0${externalId}`),
+          )
+          .map(({ source, externalId }) => ({
+            productId: updated.id,
+            source,
+            externalId,
+          }));
+        if (newSkus.length)
+          await (
+            await import("~/server/domains/purchase-import/repo/retained-product-reconsideration")
+          ).reconsiderRetainedImportProductsAfterCommit(tx, actor, newSkus);
+      }
       await recordChange(tx, { kind: "source", categories: ["product"] });
 
       if (readOutput) return readOutput(tx, updated);

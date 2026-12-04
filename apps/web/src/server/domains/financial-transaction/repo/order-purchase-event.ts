@@ -1919,15 +1919,12 @@ export function reconcileOrderPurchase(
   const payments = input.payments.filter((row) =>
     ownOrders.some((order) => paymentBelongsToOrder(row, order.observation)),
   );
-  const claimsByBankEvent = new Map<
-    string,
-    { count: number; orders: Map<string, OrderHead> }
-  >();
-  const paymentClaims = (eventKey: string) => {
+  const claimsByBankEvent = new Map<string, Map<string, OrderHead>>();
+  // Multiple captures of the same order can corroborate one bank movement.
+  const ordersClaimingPayment = (eventKey: string) => {
     const known = claimsByBankEvent.get(eventKey);
     if (known) return known;
     const orders = new Map<string, OrderHead>();
-    let count = 0;
     for (const order of sourceHeads) {
       if (
         input.payments.some(
@@ -1940,14 +1937,11 @@ export function reconcileOrderPurchase(
                 link.eventKey === eventKey,
             ),
         )
-      ) {
-        count++;
+      )
         orders.set(orderEventKey(order.observation), order);
-      }
     }
-    const claims = { count, orders };
-    claimsByBankEvent.set(eventKey, claims);
-    return claims;
+    claimsByBankEvent.set(eventKey, orders);
+    return orders;
   };
   const matched = new Map<string, bigint>();
   for (const payment of payments) {
@@ -1968,7 +1962,7 @@ export function reconcileOrderPurchase(
       (row) => row.id === transactionId && !row.deletedAt,
     );
     if (!transaction) continue;
-    const { orders } = paymentClaims(binding.eventKey);
+    const orders = ordersClaimingPayment(binding.eventKey);
     const combined = orders.size > 1;
     const amount = combined
       ? (ownOrders.find((row) =>
@@ -2068,10 +2062,11 @@ export function reconcileOrderPurchase(
     const transaction = input.transactions.find(
       (row) => row.id === transactionId,
     )!;
-    const { orders, count } = paymentClaims(paymentBankEventKey(transactionId));
+    const orders = ordersClaimingPayment(paymentBankEventKey(transactionId));
     const slices = [...orders].map(([orderKey, row]) => ({
       purchaseId: orderKey,
-      amountMinor: count > 1 ? (row.totalMinor ?? 0n) : transaction.amount,
+      amountMinor:
+        orders.size > 1 ? (row.totalMinor ?? 0n) : transaction.amount,
     }));
     const violation = allocationSetViolation({
       transactionAmountMinor: transaction.amount,

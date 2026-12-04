@@ -4,28 +4,40 @@ import { entitySchema } from "@cubby/schemas/entity";
 import { costTypeSchema } from "@cubby/schemas/expense-fields";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { externalIdKind } from "@cubby/schemas/external-id";
-import { parseShortcodeFor, type ProductId } from "@cubby/schemas/identifiers";
+import {
+  parseShortcodeFor,
+  productId,
+  type ProductId,
+} from "@cubby/schemas/identifiers";
 import {
   decisionActorKind,
   decisionChannel,
   decisionKind,
 } from "@cubby/schemas/kernel/stage";
-import type { preparedProductResolution } from "@cubby/schemas/purchase-import";
+import {
+  extractedPurchaseLine,
+  type preparedProductResolution,
+} from "@cubby/schemas/purchase-import";
 import { createLogger } from "@cubby/worker-tracing";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { scrubErrorMessage } from "~/lib/error-diagnostics";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { columnArrayParam } from "~/server/db/helpers/array-param";
 import { runAfterCommit } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { requestedRows } from "~/server/db/helpers/requested";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  externalIdKey,
+  findProductsByExternalIds,
+} from "~/server/domains/product/repo/find-by-external-ids";
 import {
   acceptedOrderLinesForObservationsSql,
   orderScopeFactSql,
 } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { commitAcceptedSourceOrderReconciliation } from "~/server/domains/purchase-import/repo/reconciliation";
+import { lineIdentifierRequests } from "~/server/domains/purchase-import/repo/writer-decisions";
 import { expenseProductExpectedSql } from "~/server/domains/purchase/repo/purchase-evidence-policy";
 import { householdWrite } from "~/server/kernel/api";
 
@@ -34,15 +46,24 @@ const affectedLine = z.object({
   sourceOrderId: z.uuid(),
   lineIndex: z.number().int().nonnegative(),
   productCode: z.string(),
+  productId,
   expenseCode: z.string(),
+  source: z.string(),
+  retainedLine: extractedPurchaseLine,
 });
+type LearnedSku = { productId: ProductId; source: string; externalId: string };
 
 /** One authoritative new issuer SKU can revisit an older automatic abstention. */
 async function affectedLines(
   db: Database,
   actor: ActorContext,
-  productIds: readonly ProductId[],
+  targets: readonly LearnedSku[],
 ) {
+  const requested = requestedRows(
+    targets,
+    { productId: "uuid", source: "text", externalId: "text" },
+    "requested_products",
+  );
   const acceptedLines = acceptedOrderLinesForObservationsSql(sql`
     observation."ledgerPartyId" IN (SELECT id FROM "LedgerParty" party
       WHERE party."userId"=${actor.userId} AND ${notDeleted("party")})
@@ -53,12 +74,14 @@ async function affectedLines(
     z.infer<typeof affectedLine>
   >(sql`
     WITH identifiers AS MATERIALIZED (
-      SELECT issuer."vendorId", identifier."externalId", item.shortcode, item.name
+      SELECT DISTINCT issuer."vendorId", identifier."externalId", identifier.source, item.id, item.shortcode, item.name
       FROM "EntityExternalId" identifier
+      JOIN ${requested.from} ON ${requested.col("productId")}=identifier."entityId"
+        AND ${requested.col("source")}=identifier.source
+        AND ${requested.col("externalId")}=identifier."externalId"
       JOIN "ExternalSource" issuer ON issuer.slug=identifier.source AND issuer.issuer
       JOIN "Product" item ON item.id=identifier."entityId" AND ${notDeleted("item")}
-      WHERE identifier."entityId"=ANY(${columnArrayParam(productIds)})
-        AND identifier."entityKind"=${entitySchema.enum.product} AND identifier.kind=${externalIdKind.enum.retailer_sku}
+      WHERE identifier."entityKind"=${entitySchema.enum.product} AND identifier.kind=${externalIdKind.enum.retailer_sku}
         AND ${notDeleted("identifier")}
         AND NOT EXISTS (
           SELECT 1 FROM "EntityExternalId" conflict
@@ -68,7 +91,8 @@ async function affectedLines(
         )
     )
     SELECT DISTINCT line."sourceOrderId", line."lineIndex", item.shortcode AS "productCode",
-      expense.shortcode AS "expenseCode"
+      item.id AS "productId", item.source, expense.shortcode AS "expenseCode",
+      line.extraction->'candidate'->'lines'->line."lineIndex" AS "retainedLine"
     FROM ${acceptedLines} line
     JOIN "SourceOrderObservation" observation ON observation.id=line."sourceOrderId"
     JOIN "Purchase" target ON target.id=line."purchaseId" AND target."vendorId"=observation."vendorId" AND ${notDeleted("target")}
@@ -109,14 +133,31 @@ async function affectedLines(
   return z.array(affectedLine).parse(rows);
 }
 
-export async function reconsiderRetainedImportProducts(
+async function reconsiderRetainedImportProducts(
   db: Database,
   actor: ActorContext,
-  productIds: readonly ProductId[],
+  targets: readonly LearnedSku[],
 ) {
-  if (!productIds.length) return;
   await householdWrite(db, async (database) => {
-    for (const line of await affectedLines(database, actor, productIds)) {
+    const candidates = (await affectedLines(database, actor, targets)).map(
+      (line) => ({
+        line,
+        requests: lineIdentifierRequests(line.source, line.retainedLine),
+      }),
+    );
+    const owners = await findProductsByExternalIds(
+      database,
+      candidates.flatMap(({ requests }) => requests),
+    );
+    for (const { line, requests } of candidates) {
+      if (
+        requests.some((request) =>
+          owners
+            .get(externalIdKey(request))
+            ?.some((owner) => owner.id !== line.productId),
+        )
+      )
+        continue;
       try {
         await commitAcceptedSourceOrderReconciliation(
           database,
@@ -150,15 +191,14 @@ export async function reconsiderRetainedImportProducts(
 export async function reconsiderRetainedImportProductsAfterCommit(
   tx: DrizzleTransaction,
   actor: ActorContext,
-  productIds: ProductId[],
+  targets: LearnedSku[],
 ) {
   await runAfterCommit(tx, {
     key: `retained-import-products:${actor.userId}`,
-    items: productIds,
-    flush: (db, ids) =>
-      reconsiderRetainedImportProducts(db, actor, [...new Set(ids)]).catch(
-        (error) =>
-          log.warn("Retained Product reconsideration failed", { error }),
+    items: targets,
+    flush: (db, targets) =>
+      reconsiderRetainedImportProducts(db, actor, targets).catch((error) =>
+        log.warn("Retained Product reconsideration failed", { error }),
       ),
   });
 }

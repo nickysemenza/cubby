@@ -1,3 +1,4 @@
+import type { ActorContext } from "@cubby/schemas/context";
 import { emailPurchaseDecisionInput } from "@cubby/schemas/email-actions";
 /**
  * Failures: search reaches a mailbox the member never connected, follows a
@@ -35,6 +36,7 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import * as s3 from "~/server/clients/s3";
 import { account } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
+import { decision } from "~/server/db/kernel-schema";
 import {
   importSourceClaim,
   sourceOrderObservation,
@@ -55,6 +57,7 @@ import {
   inventoryEntry,
   runOperation,
 } from "~/server/db/schema";
+import { decideEmailFinancialAssociation } from "~/server/domains/email/repo/email-financial-decisions";
 import { publishEmailLinkDecision } from "~/server/domains/email/repo/email-link-write";
 import {
   assertMemberDistinctForImport,
@@ -398,10 +401,11 @@ describe("public mail tool", () => {
       if (!retained) throw new Error("Synthetic source unavailable");
       return retained;
     };
-    const resolveRefund = (
+    const resolveRefund = async (
       retained: Awaited<ReturnType<typeof source>>,
       purchaseIds: string[],
       withSettlement: boolean,
+      actor: ActorContext = ctx.actor,
     ) =>
       resolveMail(
         ctx.db,
@@ -409,6 +413,21 @@ describe("public mail tool", () => {
           mailboxId,
           messageId: retained.messageId,
           checksum: retained.rawChecksum,
+          ...(actor.channel === "mcp"
+            ? {
+                _runExecution: { operationId: "synthetic-review-refund" },
+                expected: (
+                  await readMail(
+                    ctx.db,
+                    {
+                      mailboxId,
+                      messageId: retained.messageId,
+                    },
+                    actor,
+                  )
+                ).state,
+              }
+            : {}),
           disposition: {
             kind: "linked",
             event: "refunded",
@@ -416,13 +435,60 @@ describe("public mail tool", () => {
             ...(withSettlement ? { settlement } : {}),
           },
         }),
-        ctx.actor,
+        actor,
       );
     const [first, second] = purchases.map((row) => row.shortcode);
     if (!first || !second) throw new Error("Synthetic Purchases missing");
 
     const reviewedFirst = await source("reviewed-then-extended");
+    const session = {
+      ...ctx.actor,
+      channel: "mcp" as const,
+      agentId: "member-session:synthetic-refund",
+      oauthClientId: "synthetic-refund",
+    };
+    await expect(
+      resolveRefund(reviewedFirst, [first], true, session),
+    ).rejects.toMatchObject({
+      reason: "MAIL_REQUEST_REFUSED",
+      message: expect.stringContaining("member's review"),
+    });
+    const refundHistory = () =>
+      getDb(ctx.db)
+        .select()
+        .from(decision)
+        .where(
+          and(
+            eq(decision.subject, `email:${reviewedFirst.emailId}`),
+            eq(
+              decision.field,
+              `financial:${reviewedFirst.rawChecksum}:${refund.id}`,
+            ),
+          ),
+        );
+    expect(await refundHistory()).toEqual([]);
+    await decideEmailFinancialAssociation(ctx.db, session, {
+      emailId: reviewedFirst.emailId,
+      evidenceChecksum: reviewedFirst.rawChecksum,
+      transactionId: refund.id,
+      reviewedAccountId: refundAccount.id,
+      sourceAccountLabel: "Synthetic unverified label",
+      reviewReason: "Retained legacy session decision",
+    });
+    const [legacy] = await refundHistory();
+    expect(legacy).toMatchObject({ actorKind: "agent" });
     await resolveRefund(reviewedFirst, [first], true);
+    expect(await refundHistory()).toEqual(
+      expect.arrayContaining([
+        legacy,
+        expect.objectContaining({
+          actorKind: "member",
+          value: expect.objectContaining({
+            sourceAccountLabel: "Account ending 11111",
+          }),
+        }),
+      ]),
+    );
     await expect(resolveRefund(reviewedFirst, [second], false)).rejects.toThrow(
       "explain exactly the reviewed Purchases",
     );

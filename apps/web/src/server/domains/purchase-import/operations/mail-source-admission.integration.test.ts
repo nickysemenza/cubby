@@ -449,7 +449,10 @@ describe("Mail import source admission", () => {
             {
               stableOrderId: "household",
               stableLineId: "household:line-1",
-              resolution: { kind: "expense_only" },
+              resolution: {
+                kind: "unresolved",
+                reason: "Synthetic kettle identity is unconfirmed.",
+              },
             },
           ],
         },
@@ -580,7 +583,10 @@ describe("Mail import source admission", () => {
             {
               stableOrderId: key,
               stableLineId: `${key}:line-1`,
-              resolution: { kind: "expense_only" },
+              resolution: {
+                kind: "unresolved",
+                reason: "Synthetic kettle identity is unconfirmed.",
+              },
             },
           ],
         },
@@ -795,7 +801,10 @@ describe("Mail import source admission", () => {
           {
             stableOrderId: "supporting",
             stableLineId: "supporting:line-1",
-            resolution: { kind: "expense_only" },
+            resolution: {
+              kind: "unresolved",
+              reason: "Synthetic kettle identity is unconfirmed.",
+            },
           },
         ],
       },

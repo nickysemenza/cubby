@@ -16,6 +16,7 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import {
+  entityExternalId,
   expense,
   financialTransaction,
   financialTransactionAllocation,
@@ -866,7 +867,7 @@ describe("incomplete itemized purchase identity", () => {
   );
 
   it.each(["new", "existing"] as const)(
-    "retains a supported %s Product and original ordered context without an Expense",
+    "retains the %s Product binding and original ordered context without an Expense",
     async (kind) => {
       const { input, vendor } = await scope();
       const existing =
@@ -931,6 +932,16 @@ describe("incomplete itemized purchase identity", () => {
       ).toEqual([items[0]!.id]);
       expect(items).toHaveLength(1);
       const item = items[0]!;
+      const catalogIdentifiers = await getDb(ctx.db)
+        .select({ id: entityExternalId.id })
+        .from(entityExternalId)
+        .where(
+          and(
+            eq(entityExternalId.entityId, item.id),
+            notDeleted(entityExternalId),
+          ),
+        );
+      expect(catalogIdentifiers).toHaveLength(existing ? 0 : 1);
       expect(await listPurchaseProducts(ctx.db, savedPurchaseId)).toMatchObject(
         [{ productId: item.shortcode, source: "link", movementKinds: [] }],
       );

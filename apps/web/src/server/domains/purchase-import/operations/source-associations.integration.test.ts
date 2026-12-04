@@ -213,7 +213,7 @@ describe("retained mail source associations", () => {
     merchant: "Source association vendor",
     currency: "USD",
     printedGrandTotal: amount,
-    lines: [{ title, amount, lineKind: "principal" }],
+    lines: [{ title, amount, lineKind: "principal", costType: "services" }],
     payments: [],
     allShipmentsDelivered: false,
   });
@@ -448,6 +448,7 @@ describe("retained mail source associations", () => {
             {
               title: "Workshop item",
               amount: 10,
+              costType: "services" as const,
               lineKind: "unclassified" as const,
             },
             {

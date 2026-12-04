@@ -77,8 +77,14 @@ evidence or approval.
 Every
 order is household spending, but not every line is a stocked item: the import
 resolves prepared food, tickets, rides, donations, and paid labor or delivery
-as `expense_only` (no Product); software and subscriptions the household
-tracks or that ship goods keep their Product. A spending category with
+as `expense_only` (no Product). Principal lines with a goods classification
+or unclassified lines carrying Product identifiers or links require a Product
+resolution. Software and subscriptions the household tracks or that ship goods
+keep their Product. A reviewed choice preserves the selected binding when no
+exact identifier belongs to a competing Product. Learning a catalog identifier
+also requires corroborating Product identity evidence. A newly learned retailer SKU can resolve an
+older automatic abstention when the retained issuer, SKU and item title agree.
+A spending category with
 `productExpectation: not_allowed` (Restaurants) neither expects nor accepts a
 Product: every write that would leave a Product on such an Expense is refused
 (`domains/expense/repo/inheritance-validation.ts`), and a line-level category override is the

@@ -32,8 +32,10 @@ import {
 } from "~/server/db/schema";
 import { emailReviewsRead as emailReview } from "~/server/domains/email/repo/email-decision-sql";
 import { updateEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
+import { reviewOrderTarget } from "~/server/domains/financial-transaction/repo/order-purchase-review";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import { withEmailEvidenceWrite } from "~/server/domains/purchase-import/repo/email-evidence-write-scope";
 import { recordEmailClassificationObservation } from "~/server/domains/purchase-import/repo/gmail/observations";
 import { reviewEmailEvidence } from "~/server/domains/purchase-import/repo/mail-decision-review";
 import { paidRunPreflight } from "~/server/domains/purchase-import/service/execution-transport";
@@ -62,10 +64,15 @@ import {
 } from "../operations/import-orders";
 import {
   readMailImportOutcomes,
+  resolveMail,
   searchMail,
   settleMail,
 } from "../operations/mail-tool";
-import { retainedMailFixture } from "../operations/order-import.fixtures";
+import {
+  mailSource,
+  prepareMemberImport,
+  retainedMailFixture,
+} from "../operations/order-import.fixtures";
 import { reconcileSettledRun } from "../operations/run-review";
 import { startImportRunFixture } from "../service/import-run.fixtures";
 import { writeOutcomeReceipts } from "../service/run-outcome.fixtures";
@@ -647,6 +654,342 @@ describe("mail research admission", () => {
     expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
     expect(await owner()).toBe(successor);
   });
+  it("readmits preexisting exact-order waits within the window and fences an id-less second booking", async () => {
+    const orderId = "SYN-WAIT-9";
+    const subject = `Your order #${orderId} has shipped.`;
+    const text = subject;
+    const { party, mail } = await source({ subject, bodyText: text });
+    const seller = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic exact-wait shop",
+      orderEmailSenders: [mail.sender!],
+    });
+    const target = await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: seller.id,
+      orderId,
+      date: "2026-06-12",
+    });
+    const lateOrderId = "SYN-LATE-10";
+    const late = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      mailboxId: mail.mailboxId,
+      messageId: "synthetic-newer-order-wait",
+      checksum: "f".repeat(64),
+      sender: mail.sender,
+      subject: `Your order #${lateOrderId} has shipped.`,
+      bodyText: `Your order #${lateOrderId} has shipped.`,
+    });
+    const waiting = [
+      mail,
+      ...(await Promise.all(
+        Array.from({ length: 5 }, (_, index) =>
+          retainedMailFixture(ctx.db, {
+            ledgerPartyId: party.id,
+            mailboxId: mail.mailboxId,
+            messageId: `synthetic-old-wait-${index}`,
+            checksum: (index + 2).toString(16).repeat(64),
+            sender: mail.sender,
+            subject,
+            bodyText: text,
+          }),
+        ),
+      )),
+    ];
+    await getDb(ctx.db).insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: mail.mailboxId,
+      providerId: "google",
+      userId: ctx.actor.userId,
+      updatedAt: new Date(),
+    });
+    await setMailImport(ctx.db, { mailboxId: mail.mailboxId, enabled: true });
+    const candidate = {
+      orderId: null,
+      orderedAt: null,
+      merchant: seller.name,
+      currency: "USD",
+      printedGrandTotal: 9,
+      lines: [
+        {
+          title: "Synthetic bar clamp",
+          amount: 9,
+          lineKind: "principal" as const,
+        },
+      ],
+      payments: [],
+    };
+    const prepared = await prepareMemberImport(ctx.db, ctx.actor, {
+      key: "idless-old-wait",
+      orders: [
+        {
+          stableOrderId: "idless-old-wait",
+          vendorId: vendorShortcode.parse(seller.shortcode),
+          source: mailSource(mail),
+          distinctFromPurchases: [target.shortcode],
+          extraction: {
+            status: "ready",
+            candidate,
+          },
+        },
+      ],
+    });
+    const [holder] = await admitMailImport(ctx.db, {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      mailboxId: mail.mailboxId,
+      messageIds: [...waiting, late].map(({ id }) => id),
+      automatic: true,
+    });
+    if (!holder) throw new Error("The synthetic waits need a holder");
+    await getDb(ctx.db)
+      .insert(runOperation)
+      .values(
+        [...waiting, late].map((item) => ({
+          runId: holder.row.id,
+          operationId: `claim:${item.messageId}`,
+          kind: "claim_next_work" as const,
+          state: "completed" as const,
+          inputFingerprint: "synthetic",
+          result: {
+            kind: "email",
+            email: {
+              mailboxId: item.mailboxId,
+              messageId: item.messageId,
+              checksum: item.rawChecksum,
+            },
+            known: { senderVendor: { id: seller.shortcode } },
+          },
+        })),
+      );
+    const recordWait = async (
+      source: typeof mail,
+      runId: typeof holder.row.id,
+      waitedOrderId = orderId,
+    ) =>
+      settleMail(ctx.db, {
+        mail: source,
+        importRunId: runId,
+        status: "unsettled",
+        detail: "Waiting for the order's Purchase.",
+        judgment: {
+          kind: "unresolved",
+          reason: "Waiting for the order's Purchase.",
+          category: "missing_evidence",
+          waitingOn: {
+            kind: "order",
+            orderId: waitedOrderId,
+            vendorId: seller.id,
+          },
+        },
+      });
+    const finish = (id: typeof holder.row.id) =>
+      getDb(ctx.db)
+        .update(run)
+        .set({ status: "completed", endedAt: new Date(), clientKey: null })
+        .where(eq(run.id, id));
+    for (const item of waiting) await recordWait(item, holder.row.id);
+    await recordWait(late, holder.row.id, lateOrderId);
+    await finish(holder.row.id);
+    const lateTarget = await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: seller.id,
+      orderId: lateOrderId,
+      date: "2026-06-13",
+    });
+    // Evaluate the prepared target under the same gate the commit writer uses.
+    const reviewIdlessCommit = (vendorId: typeof seller.id) =>
+      withEmailEvidenceWrite(ctx.db, (db) =>
+        reviewOrderTarget(db, {
+          ledgerPartyId: party.id,
+          vendorId,
+          sourceKind: "mail_message",
+          sourceExternalKey: mailSource(mail).externalKey,
+          candidate,
+          mail,
+          distinctFrom: [target.id],
+          phase: "commit",
+          targetPurchaseId: null,
+          targetFingerprint: prepared.prepared.orders[0]!.targetFingerprint,
+          batch: [],
+          stableOrderId: "idless-old-wait",
+        }),
+      );
+    await expect(reviewIdlessCommit(seller.id)).rejects.toThrow(
+      "waits for the order held by",
+    );
+    const otherVendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic different wait shop",
+    });
+    await expect(reviewIdlessCommit(otherVendor.id)).rejects.toThrow(
+      "has no live Purchase for the reviewed Vendor and purchaser",
+    );
+
+    const outcomes = await getDb(ctx.db)
+      .select({
+        checksum: sql<string>`${runOperation.result} #>> '{mailOutcome,checksum}'`,
+        outcomeId: sql<string>`${runOperation.result} #>> '{mailOutcome,id}'`,
+      })
+      .from(runOperation)
+      .where(
+        and(
+          eq(runOperation.runId, holder.row.id),
+          eq(runOperation.kind, "target_outcome"),
+        ),
+      );
+    const admitWait = (item: typeof mail) =>
+      admitMailImport(ctx.db, {
+        ledgerPartyId: party.id,
+        userId: ctx.actor.userId,
+        mailboxId: item.mailboxId,
+        messageIds: [item.id],
+        expectedChecksums: [
+          { orderMailId: item.id, checksum: item.rawChecksum },
+        ],
+        automatic: true,
+        waitRecheck: {
+          outcomeId: outcomes.find(
+            ({ checksum }) => checksum === item.rawChecksum,
+          )!.outcomeId,
+          settledAt: target.createdAt,
+          evidence: `purchase:${target.id}:`,
+          orderKey: `${seller.id}:${orderId}`,
+          preexistingOrder: true,
+        },
+      });
+    for (const item of waiting.slice(0, 4))
+      expect(await admitWait(item)).toHaveLength(1);
+    const competing = await Promise.all(waiting.slice(4).map(admitWait));
+    expect(competing.flat()).toHaveLength(1);
+    // Newer evidence can still open a Run with every preexisting slot occupied.
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    const lateOwner = async () =>
+      (
+        await getDb(ctx.db)
+          .select({ runId: emailTable.runId })
+          .from(emailTable)
+          .where(eq(emailTable.orderMailId, late.id))
+      )[0]?.runId;
+    const lateSuccessor = await lateOwner();
+    if (!lateSuccessor || lateSuccessor === holder.row.id)
+      throw new Error("The newer Purchase did not reopen the wait");
+    await recordWait(late, lateSuccessor, lateOrderId);
+    await finish(lateSuccessor);
+
+    const owners = () =>
+      getDb(ctx.db)
+        .select({ id: emailTable.orderMailId, runId: emailTable.runId })
+        .from(emailTable)
+        .where(
+          inArray(
+            emailTable.orderMailId,
+            waiting.map(({ id }) => id),
+          ),
+        );
+    const reopened = (await owners()).filter(
+      (row) => row.runId !== holder.row.id,
+    );
+    expect(reopened).toHaveLength(5);
+    const [link, rewait] = reopened;
+    if (!link?.runId || !rewait?.runId)
+      throw new Error("Synthetic successor missing");
+    const linked = waiting.find(({ id }) => id === link.id);
+    if (!linked) throw new Error("Synthetic linked notice missing");
+    await expect(
+      resolveMail(
+        ctx.db,
+        {
+          mailboxId: linked.mailboxId,
+          messageId: linked.messageId,
+          checksum: linked.rawChecksum,
+          disposition: {
+            kind: "linked",
+            event: "shipped",
+            purchaseIds: [target.shortcode],
+          },
+        },
+        { ...ctx.actor, channel: "system", runId: link.runId },
+        undefined,
+        async () => ({
+          answers: {
+            selection: {
+              type: "choice",
+              choice: "c0",
+              confidence: 0.97,
+              probabilities: { c0: 0.97, c1: 0.015, c2: 0.015 },
+            },
+          },
+        }),
+      ),
+    ).resolves.toMatchObject({
+      status: "completed",
+      purchaseIds: [target.shortcode],
+    });
+    expect(
+      (
+        await readMailImportOutcomes(
+          ctx.db,
+          {
+            mailboxId: linked.mailboxId,
+            messageId: linked.messageId,
+          },
+          ctx.actor,
+        )
+      ).items,
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          judgment: expect.objectContaining({ kind: "linked" }),
+        }),
+      ]),
+    );
+    const unresolved = waiting.find(({ id }) => id === rewait.id);
+    if (!unresolved) throw new Error("Synthetic unsettled notice missing");
+    await recordWait(unresolved, rewait.runId);
+    await finish(rewait.runId);
+
+    const ordinary = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      mailboxId: mail.mailboxId,
+      messageId: "synthetic-ordinary-after-order-cap",
+      checksum: "b".repeat(64),
+    });
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    const afterRestart = await owners();
+    expect(
+      afterRestart.filter((row) => row.runId === holder.row.id),
+    ).toHaveLength(1);
+    expect(afterRestart).toEqual(expect.arrayContaining(reopened));
+    expect(
+      (
+        await getDb(ctx.db)
+          .select({ runId: emailTable.runId })
+          .from(emailTable)
+          .where(eq(emailTable.orderMailId, ordinary.id))
+      )[0]?.runId,
+    ).toBeTruthy();
+
+    const clock = Symbol.for("cubby.test.admission-clock-offset");
+    const offset = Reflect.get(globalThis, clock);
+    Reflect.set(globalThis, clock, Number(offset) + 86_400_000);
+    try {
+      expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+      expect(await lateOwner()).toBe(lateSuccessor);
+      expect((await owners()).find((row) => row.id === rewait.id)?.runId).toBe(
+        rewait.runId,
+      );
+      expect((await owners()).some((row) => row.runId === holder.row.id)).toBe(
+        false,
+      );
+    } finally {
+      Reflect.set(globalThis, clock, offset);
+    }
+    expect(
+      await getDb(ctx.db)
+        .select({ id: purchase.id })
+        .from(purchase)
+        .where(eq(purchase.vendorId, seller.id))
+        .orderBy(purchase.orderId),
+    ).toEqual([{ id: lateTarget.id }, { id: target.id }]);
+  });
+
   // An Evidence wait is no member or agent item; the bank charge it names
   // re-admits it once, and the same charge never re-admits it again.
   it("reopens a payment Evidence wait once when its bank charge is accepted, outside Needs you", async () => {

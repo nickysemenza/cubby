@@ -66,6 +66,7 @@ import {
   reviewedVendorOrderOwner,
   vendorOrderIdsSql,
 } from "~/server/domains/purchase-import/repo/order-identity";
+import { matchingOrderIdSql } from "~/server/domains/purchase-import/repo/order-identity-sql";
 import { recordRunWrites } from "~/server/domains/purchase-import/repo/run-audit";
 import { lockPartySettlement } from "~/server/domains/purchase-import/repo/settlement-lock";
 import { resolveImportSourceOrder } from "~/server/domains/purchase-import/repo/source-claim-family";
@@ -382,8 +383,9 @@ export async function readOrderReviewCandidates(
 async function readWokenOrderTargets(
   db: Database,
   email: { emailId: string; checksum: string },
-): Promise<ShortcodeFor<"purchase">[]> {
-  const rows = await getDb(db).execute<{ shortcode: string }>(sql`
+  exactOrder?: { vendorId: VendorId; ledgerPartyId: LedgerPartyId },
+) {
+  const rows = await getDb(db).execute<{ shortcode: string | null }>(sql`
     WITH wait AS (
       SELECT o.result #> '{mailOutcome,judgment,waitingOn}' AS on_
       FROM "RunOperation" o
@@ -393,7 +395,18 @@ async function readWokenOrderTargets(
       ORDER BY o."completedAt" DESC, o.id DESC LIMIT 1
     )
     SELECT DISTINCT p.shortcode FROM wait
-    JOIN ${purchase} p ON ${notDeleted("p")} AND (
+    ${exactOrder ? sql`LEFT JOIN` : sql`JOIN`} ${purchase} p ON ${notDeleted("p")} AND (${
+      exactOrder
+        ? sql`wait.on_->>'kind' = ${"order"}
+          AND p."vendorId" = ${exactOrder.vendorId}
+          AND wait.on_->>'vendorId' = p."vendorId"::text
+          AND ${matchingOrderIdSql(sql`p."orderId"`, sql`wait.on_->>'orderId'`)}
+          AND (p."purchaserOverrideId" IS NULL OR p."purchaserOverrideId" = ${exactOrder.ledgerPartyId})
+          AND (p."purchaserOverrideId" IS NOT NULL OR NOT EXISTS (
+            SELECT 1 FROM ${vendorAccount} account
+            WHERE account.id = p."vendorAccountId" AND ${notDeleted("account")}
+              AND account."ledgerPartyId" <> ${exactOrder.ledgerPartyId}))`
+        : sql`
       (wait.on_->>'kind' = ${"purchase"} AND p.id::text = wait.on_->>'purchaseId')
       OR (wait.on_->>'kind' = ${"payment"} AND EXISTS (
         SELECT 1 FROM ${financialTransactionAllocation} allocation
@@ -405,9 +418,19 @@ async function readWokenOrderTargets(
           AND coalesce(t."postedDate", t."transactionDate")
             BETWEEN (wait.on_->>'on')::date - 14 AND (wait.on_->>'on')::date + 14
           AND (wait.on_->>'accountId' IS NULL OR t."accountId"::text = wait.on_->>'accountId')))
-    )
-    WHERE jsonb_typeof(wait.on_) = 'object'`);
-  return rows.rows.map((row) => parseShortcodeFor("purchase", row.shortcode));
+    `
+    })
+    WHERE ${
+      exactOrder
+        ? sql`wait.on_->>'kind' = ${"order"} AND wait.on_->>'vendorId' IS NOT NULL`
+        : sql`jsonb_typeof(wait.on_) = 'object'`
+    }`);
+  return {
+    hasWait: rows.rows.length > 0,
+    targets: rows.rows.flatMap(({ shortcode }) =>
+      shortcode ? [parseShortcodeFor("purchase", shortcode)] : [],
+    ),
+  };
 }
 
 /**
@@ -568,7 +591,7 @@ async function assertExistingOrdersReviewed(
             emailId: mail.emailId,
             checksum: mail.rawChecksum,
           })
-        ).filter(
+        ).targets.filter(
           (id) => !distinct.has(id) && !unreviewed.some((row) => row.id === id),
         )
       : [];
@@ -711,6 +734,23 @@ export async function reviewOrderTarget(
     { chosen, ordered, claim },
   );
   const target = chosen ?? ordered;
+  if (orderId === null && input.mail) {
+    const { hasWait, targets: waited } = await readWokenOrderTargets(
+      db,
+      { emailId: input.mail.emailId, checksum: input.mail.rawChecksum },
+      { vendorId: input.vendorId, ledgerPartyId: input.ledgerPartyId },
+    );
+    if (input.phase === "commit" && hasWait && !waited.length)
+      throw createAppError(
+        "ORDER_IDENTITY_CANDIDATE",
+        "This Email's order wait has no live Purchase for the reviewed Vendor and purchaser. Resolve the wait before importing an order without its printed ID.",
+      );
+    if (waited.length && !waited.some((code) => code === target?.shortcode))
+      throw createAppError(
+        "ORDER_IDENTITY_CANDIDATE",
+        `This Email waits for the order held by ${waited.join(", ")}. Link it there or prepare again with that Purchase as the target.`,
+      );
+  }
   const [account] = target?.vendorAccountId
     ? await database
         .select({ owner: vendorAccount.ledgerPartyId })
