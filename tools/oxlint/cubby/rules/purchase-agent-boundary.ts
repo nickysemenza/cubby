@@ -10,11 +10,7 @@ import type { ESTree } from "@oxlint/plugins";
  * a binding, or a secret, and from reaching the Worker's environment, its
  * loopback bindings (`ctx.exports`), or ambient globals (`process`,
  * `globalThis`) under any spelling.
- * apps/web/src/server/domains/purchase-import/service/README.md#trust-boundary explains the boundary.
  */
-
-const BOUNDARY =
-  "See apps/web/src/server/domains/purchase-import/service/README.md#trust-boundary.";
 
 /** Packages the agent may import: its runtime and pure Cubby contracts. */
 const ALLOWED_PACKAGES = [
@@ -69,9 +65,11 @@ export const purchaseAgentBoundaryRule = defineRule({
         "Keep the purchase agent on its narrowed environment: no database, binding, secret, or raw env access.",
     },
     messages: {
-      import: `The purchase agent may not import "{{source}}": it reaches Cubby only through its narrowed environment (environment.ts), whose Run services the host implements. Add the capability as a run-scoped service instead. ${BOUNDARY}`,
-      dynamicImport: `The purchase agent may import only static, allowed modules. ${BOUNDARY}`,
-      env: `The purchase agent may not reach {{what}}: Worker environments, loopback bindings, and ambient globals are outside its narrowed environment (environment.ts). ${BOUNDARY}`,
+      import:
+        'The purchase agent may not import "{{source}}": it reaches Cubby only through its narrowed environment (environment.ts), whose Run services the host implements. Add the capability as a run-scoped service instead.',
+      dynamicImport:
+        "The purchase agent may import only static, allowed modules.",
+      env: "The purchase agent may not reach {{what}}: Worker environments, loopback bindings, and ambient globals are outside its narrowed environment (environment.ts).",
     },
   },
   createOnce(context) {

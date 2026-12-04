@@ -41,6 +41,36 @@ if grep -rnE --include='*.swift' 'rawValue [!=]= "' "${targets[@]}" | grep -v '/
   exit 1
 fi
 
+if grep -rnE --include='*.swift' '^\s*import\s+XCTest\b' "${targets[@]}"; then
+  echo "Use Swift Testing (import Testing, @Test, #expect) instead of XCTest." >&2
+  exit 1
+fi
+
+if grep -rnE --include='*.swift' '^\s*import\s+Combine\b' apps/apple/App; then
+  echo "Use @Observable instead of Combine in apps/apple/App." >&2
+  exit 1
+fi
+
+if grep -rnE --include='*.swift' '^\s*import\s+Sentry\b' apps/apple/CubbyKit; then
+  echo "Sentry is an app-target dependency only; CubbyKit must not import Sentry." >&2
+  exit 1
+fi
+
+if grep -rnE --include='*.swift' '\bTask\.sleep\b' apps/apple/CubbyKit/Tests apps/apple/App/Tests | grep -v 'clock-watchdog'; then
+  echo "Tests must await Gate or model hooks instead of sleeping on the clock." >&2
+  exit 1
+fi
+
+if grep -rnE --include='*.swift' '\.currency\(code:|numberStyle\s*=\s*\.currency' "${targets[@]}" | grep -v '/Tests/'; then
+  echo "Use Rust ValueFormat.currency (.usd) instead of Foundation currency styles." >&2
+  exit 1
+fi
+
+if grep -rnE --include='*.swift' 'api/operations/' "${targets[@]}" | grep -v '/Tests/' | grep -v 'NativeHTTPTransport\.swift'; then
+  echo "Route all /api/operations requests through NativeHTTPTransport." >&2
+  exit 1
+fi
+
 exit 0
 fi
 

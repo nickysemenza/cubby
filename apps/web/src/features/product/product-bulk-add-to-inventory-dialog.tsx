@@ -178,6 +178,17 @@ export const ProductBulkAddToInventoryDialog: FC<
       },
       (_, index) => ({ ...stockPage(index + 1), enabled: stockEnabled }),
     ),
+    combine: (results) =>
+      results.map(
+        ({ data, isPending, isFetching, isError, error, refetch }) => ({
+          data,
+          isPending,
+          isFetching,
+          isError,
+          error,
+          refetch,
+        }),
+      ),
   });
   const stockPages = [firstStockPage, ...remainingStockPages];
   const stock = {

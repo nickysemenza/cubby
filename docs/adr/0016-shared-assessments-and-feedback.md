@@ -11,9 +11,7 @@ and evidence fingerprint, Feedback recorded a member's verdict and optional
 correction, and typed domain handlers applied the actual field update, Email
 correction or Product merge. ADR 0025 replaced that storage with one
 `Suggestion` table whose `decisions` hold member and automatic decisions, and
-removed read publications and automatic correction propagation. The current
-contract lives in [Shared proposal queue and automatic decisions](../entities.md#shared-proposal-queue-and-automatic-decisions);
-the transfer-pair clean policy lives in the
-[household contribution ledger](../household-contribution-ledger.md#opposite-leg-clean-policy).
+removed read publications and automatic correction propagation. The proposal queue
+and opposite-leg transfer-pair clean policy remain the current contracts.
 
 The full text is in git history.

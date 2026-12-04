@@ -14,30 +14,15 @@ const files = (patterns: string[]) =>
 
 const wordBudgets = new Map(
   Object.entries({
-    ".agents/skills/cubby-adversarial-plan-review/SKILL.md": 400,
     ".agents/skills/cubby-meal-logging/SKILL.md": 550,
-    ".agents/skills/cubby-pr-ci-maintenance/SKILL.md": 500,
-    ".agents/skills/cubby-ui-design-audit/SKILL.md": 450,
-    ".agents/skills/decision-grading/SKILL.md": 2250,
-    ".agents/skills/financial-evidence-import/SKILL.md": 2600,
+    ".agents/skills/financial-evidence-import/SKILL.md": 2800,
     ".agents/skills/garden-plan-import/SKILL.md": 1150,
     ".agents/skills/log-household-maintenance/SKILL.md": 400,
-    ".agents/skills/photo-inventory-import/SKILL.md": 1950,
-    ".agents/skills/product-enrichment/SKILL.md": 1850,
+    ".agents/skills/photo-inventory-import/SKILL.md": 2050,
+    ".agents/skills/product-enrichment/SKILL.md": 1900,
     ".agents/skills/purchase-import/SKILL.md": 800,
     ".agents/skills/record-work/SKILL.md": 300,
-    ".agents/skills/repo-audit/SKILL.md": 500,
-    "AGENTS.md": 1400,
-    "apps/apple/AGENTS.md": 2600,
-    "apps/web/AGENTS.md": 400,
-    "docs/agents/domain-rules.md": 4000,
-    "docs/agents/generic-paths.md": 4500,
-    "docs/agents/issues.md": 850,
-    "docs/agents/mcp.md": 3000,
-    "docs/agents/operations.md": 700,
-    "docs/agents/validation-quality.md": 1100,
-    "docs/agents/validation-tests.md": 5450,
-    "docs/agents/validation.md": 4000,
+    "AGENTS.md": 200,
   }),
 );
 const budgetedPatterns = [
@@ -129,15 +114,8 @@ async function checkPrompt(errors: string[]) {
     "apps/web/src/server/domains/purchase-agent/service/import-run-workflows.ts",
     root,
   );
-  const referenceUrl = new URL("./import-run-skill-references.ts", workflowUrl);
   const hooks = registerHooks({
     resolve(specifier, context, next) {
-      if (
-        context.parentURL === workflowUrl.href &&
-        specifier === "./import-run-skill-references"
-      )
-        return { url: referenceUrl.href, shortCircuit: true };
-
       const match = /^cubby\/agent-skills\/(.+\.md)\?raw$/u.exec(specifier);
       return match
         ? {
@@ -147,24 +125,6 @@ async function checkPrompt(errors: string[]) {
         : next(specifier, context);
     },
     load(url, context, next) {
-      if (url === referenceUrl.href) {
-        const references = Object.fromEntries(
-          PLAYBOOK_SKILLS.map((name) => [
-            name,
-            Object.fromEntries(
-              files([`${SKILLS_ROOT}/${name}/references/*.md`]).map((path) => [
-                path,
-                read(path),
-              ]),
-            ),
-          ]),
-        );
-        return {
-          format: "module",
-          source: `export const skillReferences = ${JSON.stringify(references)};`,
-          shortCircuit: true,
-        };
-      }
       return url.startsWith(new URL(`${SKILLS_ROOT}/`, root).href) &&
         url.endsWith(".md")
         ? {

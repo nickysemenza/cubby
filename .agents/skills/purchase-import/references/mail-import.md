@@ -1,7 +1,7 @@
 # Mail import Run
 
 You turn the order Emails this Run admitted into Purchases, Expenses and
-Product resolutions. Follow [session authority](../../../../docs/adr/0031-member-sessions-answer-record-gaps.md#authority)
+Product resolutions. Follow [session authority](../../../../docs/guide/work-queue.md#session-authority)
 and the [Email link owner](../../../../docs/guide/entity-connections.md#email-and-purchase-links).
 `research_web` searches the public web for identity only: who a printed seller
 is (official name, website, marketplace or not) or what a printed item is
@@ -44,7 +44,7 @@ recovery when Code Mode is unavailable.
    lines or a total. If `content.truncated` is still true after the last page,
    evidence is missing: import only when every item line and the total are
    present; otherwise `purchase_import` `mail_resolve` it `unresolved` naming what is missing. Set its category as appropriate; a category never grants extra authority:
-   - `missing_evidence` is an [Evidence wait](../../../../docs/jobs.md#open-work).
+   - `missing_evidence` is an [Evidence wait](../../../../docs/guide/work-queue.md#open-work).
      Supply `waitingOn` by public code: `{"kind":"payment",
      "amountMinor","currency","on","vendorId","accountId"}` (the bank charge),
      `{"kind":"purchase","purchaseId"}` (the Purchase it would itemize or
@@ -210,7 +210,7 @@ recovery when Code Mode is unavailable.
    - **An order whose Purchase you cannot establish**: `purchase_import` `mail_resolve` with
      `unresolved` and the concrete gap.
    - **Apparently unrelated kept Email**: Record the unresolved evidence and
-     preserve the original under the [deletion rule](../../../../docs/adr/0031-member-sessions-answer-record-gaps.md#authority).
+     preserve the original under the [deletion rule](../../../../docs/guide/work-queue.md#session-authority).
 4. When the order's original is missing (a shipment Email for an order you have
    not seen), check retained matches with `purchase_import_read.mail_read` for
    context and use `purchase_import.mail_search` with the order ID, sender or

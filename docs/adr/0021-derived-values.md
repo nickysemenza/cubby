@@ -8,7 +8,5 @@ Accepted October 25, 2026.
 Declare each derived computation once and publish rebuildable results
 separately from saved member intent. The shared field envelope carries the
 current assignment, the effective result with its provenance, and work status.
-See [field resolution](../entities.md#field-resolution-and-overrides) and
-[stored results](../entities.md#stored-results).
 
 The full text is in git history.

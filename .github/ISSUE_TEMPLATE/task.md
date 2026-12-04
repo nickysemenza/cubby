@@ -18,5 +18,4 @@ for waiting work. Link Sentry issues when relevant.
 
 Describe what establishes completion and the focused validation needed.
 
-<!-- Label it, and close it from the PR that completes it (`Fixes #N`).
-Workflow: https://github.com/nickysemenza/cubby/blob/main/docs/agents/issues.md -->
+<!-- Label it, and close it from the PR that completes it (`Fixes #N`). -->

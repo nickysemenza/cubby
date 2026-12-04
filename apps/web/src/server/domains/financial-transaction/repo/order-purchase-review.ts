@@ -14,7 +14,7 @@ import {
   type ExtractedOrderCandidate,
 } from "@cubby/schemas/purchase-import";
 import { runStatus } from "@cubby/schemas/run-fields";
-import { minorToMoney, moneyToMinor } from "@cubby/shared";
+import { minorToMoney, moneyToMinor, round2 } from "@cubby/shared";
 import { sha256Hex } from "@cubby/shared/sha256";
 import {
   and,
@@ -216,7 +216,7 @@ export async function readOrderReviewCandidates(
       ? undefined
       : options.lumpAmount === null
         ? null
-        : Math.round(options.lumpAmount * 100) / 100;
+        : round2(options.lumpAmount);
   const lumps =
     input.receivedAt && lumpAmount !== null
       ? await candidates({

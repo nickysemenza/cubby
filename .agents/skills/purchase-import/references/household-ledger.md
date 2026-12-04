@@ -1,8 +1,6 @@
 # Shared costs, repayments and group trips
 
-The household contribution ledger
-([architecture](../../../../docs/household-contribution-ledger.md)) owns the
-model. This guide is the import recipe. Every amount below is synthetic.
+The household contribution ledger owns the underlying model; this guide is the import recipe. Every amount below is synthetic.
 
 ## Which record
 

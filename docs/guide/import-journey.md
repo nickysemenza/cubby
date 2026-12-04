@@ -68,11 +68,7 @@ and decision history. Gmail keeps the original.
 For an unknown send, an exhausted retry or a classifier abstention, review the
 original in the Email classification queue or wait for new original evidence.
 
-See [crawl scheduling](../jobs.md#wakes-and-progress). A Member session lists the
-work with `purchase_import_read.mail_classification_queue`, claims Email codes
-with `run.member_session_start`, reads the original with
-`purchase_import_read.mail_read`, then uses `purchase_import.classify_mail`
-at that original's checksum. See [classification and import holds](../adr/0011-email-as-a-first-class-entity.md).
+A Member session lists the work with `purchase_import_read.mail_classification_queue`, claims Email codes with `run.member_session_start`, reads the original with `purchase_import_read.mail_read`, then uses `purchase_import.classify_mail` at that original's checksum.
 Follow the queue's `nextCursor` even if a page has no claimable Emails.
 For an Email roster read independent of claim eligibility,
 use `entity.list` with `filters.pendingRelevance: true`. It reads in shortcode
@@ -108,8 +104,24 @@ retries automatically with the same model; other failures stop with the raw
 error. When every AI funding source refuses, Runs pause and resume when funding
 returns.
 
-The [purchase import service](../../apps/web/src/server/domains/purchase-import/service/README.md#mail-import-end-to-end)
-owns the admission, settlement, retry and coverage contracts.
+The purchase import service owns the admission, settlement, retry and coverage contracts.
+
+## Evidence intake
+
+```mermaid
+flowchart TD
+  Gmail["Gmail discovery"] --> Email["Retained Email"] --> MailRun["mail_import Run"]
+  MailRun --> Order["SourceOrderObservation"] --> PurchaseEvent["purchaseEvent"]
+  MailRun --> Payment["PurchasePaymentEvidence"] --> PurchaseEvent
+  MailRun --> Catalog["Vendor and Product resolution"] --> PurchaseEvent
+  Bank["Monarch or bank statement"] --> SourceRecord["SourceTransactionRecord"] --> Occurrence["SourceOccurrence"]
+  Occurrence --> BankEvent["bankEvent"] --> Transaction["FinancialTransaction"] --> PurchaseEvent
+  Manual["ManualEntry"] --> BankEvent
+  Manual --> PurchaseEvent
+  PurchaseEvent --> Spending["Purchase, Expense and allocations"]
+  Upload["Apple photo upload"] --> Images["Image and ImageSighting"] --> PhotoRun["photo_inventory Run"]
+  PhotoRun --> Review["Photo review writer"] --> Stock["Product and Inventory"]
+```
 
 ## Follow the evidence
 
@@ -158,7 +170,7 @@ Automatically apply uniquely supported matches, booking and itemized
 replacement when identity, attribution and money reconcile under the writer's
 contract. Jev/Clef can propose ambiguous relationships; review explains the
 choice, supporting evidence and changes. Conflicts with accepted facts need
-explicit reconciliation. [Evidence convergence](../import-evidence-convergence.md)
+explicit reconciliation. Evidence convergence
 owns the financial rules; [Product identity](product-identity-journey.md) owns
 exact variants, itemization and physical ownership.
 

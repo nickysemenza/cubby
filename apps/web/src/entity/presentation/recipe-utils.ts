@@ -10,6 +10,7 @@ import { formatEstimate } from "~/lib/nutrition-format";
 import type { CalculateTotalsResult } from "~/lib/recipe-costing";
 import { getRecipeIngredientName } from "~/lib/recipe-graph";
 import { formatRecipeTime } from "~/lib/recipe-time";
+import { roundTo } from "~/lib/round-to";
 import { wasm } from "~/lib/wasm";
 
 import { tryFormatAmount } from "../../ui/text/format-amount";
@@ -18,7 +19,7 @@ import { formatYield } from "./recipe-yield";
 /** Format a gram weight as a display amount, e.g. 184.2 → "184 g". The single
  * grams formatter for the prep sheet, matrix, and shopping list. */
 export const gramText = (grams: number): string =>
-  tryFormatAmount({ value: Math.round(grams * 100) / 100, unit: "g" });
+  tryFormatAmount({ value: roundTo(grams, 2), unit: "g" });
 
 /**
  * A component's full-batch yield for the "makes …" label — the recipe's own

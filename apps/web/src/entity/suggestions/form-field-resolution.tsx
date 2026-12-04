@@ -135,10 +135,17 @@ function BoundFormFieldResolution<TValues extends FieldValues>({
           },
         ]
       : [];
-  const explanations = useQueries({ queries: explanationQueries });
+  const explanation = useQueries({
+    queries: explanationQueries,
+    combine: (results) => ({
+      data: results[0]?.data,
+      isFetching: results[0]?.isFetching ?? false,
+      error: results[0]?.error ?? null,
+    }),
+  });
   if (!policy) return null;
   const resolution =
-    (savedBasis ? explanations[0]?.data?.envelope : null) ??
+    (savedBasis ? explanation.data?.envelope : null) ??
     context?.resolutionFor(field);
   const applyPatch = (input: unknown) => {
     const patch = patchSchema.parse(input);
@@ -250,16 +257,16 @@ function BoundFormFieldResolution<TValues extends FieldValues>({
           ) : null}
           <FormResolutionSource
             resolution={resolution}
-            explanation={savedBasis ? explanations[0]?.data : undefined}
+            explanation={savedBasis ? explanation.data : undefined}
             entity={resolvedEntity}
             field={field}
           />
-          {explanations[0]?.isFetching ? (
+          {explanation.isFetching ? (
             <Description size="xs">Loading source preview…</Description>
           ) : null}
-          {explanations[0]?.error ? (
+          {explanation.error ? (
             <p role="alert" className="text-xs text-destructive">
-              {explanations[0]?.error.message}
+              {explanation.error.message}
             </p>
           ) : null}
         </div>

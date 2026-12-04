@@ -1,6 +1,6 @@
 # ADR 0029: Records are reconciled from evidence, answers and decisions
 
-Status: Accepted. [Kernel work](../jobs.md) owns execution and open work.
+Status: Accepted. [Work queue flows](../guide/work-queue.md#scopes-asks-and-passes) own execution and open work.
 
 ## Decision
 
@@ -20,7 +20,7 @@ a catalog record through its declared creation policy; it cannot acquire the
 right to revise the member's catalog values. A money scope reads committed
 history through declared keys and publishes its own economic event. Order
 itemization and bank settlement share evidence without becoming two writers
-of spending. [Evidence convergence](../import-evidence-convergence.md) owns
+of spending. [Evidence convergence](../guide/import-journey.md#converge-on-the-financial-event) owns
 the matching, accounting and correspondence rules.
 
 Ownership is enforceable. The registry checks read/write relationships and
@@ -28,7 +28,7 @@ the traced repository checks the actual table, columns and transaction.
 Bounded reads cover absent candidates as well as positive matches. A catalog
 inference may read committed money history without imposing a circular
 derivation order. Ordinary current-value dependencies must remain acyclic.
-The [entity contract](../entities.md#background-derived-data) owns declarations
+The entity contract owns declarations
 and publication; the [kernel declarations](../../apps/web/src/server/kernel/define.ts)
 own the executable interface.
 
@@ -67,7 +67,7 @@ claim protocol, with a deadline, fenced publication and an explicit next
 eligibility or dependency. Runs attribute work and retain outcomes; starting a
 Run does not create another execution queue. Durable Object state accelerates
 execution. PostgreSQL holds the authoritative work and answers required for
-recovery. [Kernel work](../jobs.md#scopes-asks-and-passes) owns retries, unknown
+recovery. [Scopes, Asks and Passes](../guide/work-queue.md#scopes-asks-and-passes) owns retries, unknown
 sends, cost, settlement wakes and quiet-hour admission.
 
 ### Identity, merge and delete

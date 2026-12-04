@@ -1967,7 +1967,7 @@ export async function importPendingEmails(
                 noLiveMailImportHolder,
                 notDeleted(emailTable),
                 retainedEmailImportContentCondition(),
-                sql`settled.at > newest."completedAt" OR ${preexistingOrderWait}`,
+                sql`(settled.at > newest."completedAt" OR (${preexistingOrderWait}))`,
                 // Admission's own eligibility: without it, a row admission refuses
                 // is re-admitted on every discovery pass.
                 sql`CASE WHEN ${preexistingOrderWait}
@@ -2058,9 +2058,9 @@ export async function importPendingEmails(
                 noLiveMailImportHolder,
                 notDeleted(emailTable),
                 retainedEmailImportContentCondition(),
-                sql`(settled.evidence IS NULL AND (${canRecoverPurchaserGroup}))
+                sql`((settled.evidence IS NULL AND (${canRecoverPurchaserGroup}))
                   OR ((settled.at > newest."completedAt")
-                    AND (${unattemptedSenderMapping(waitRecheckRevisionSql)}))`,
+                    AND (${unattemptedSenderMapping(waitRecheckRevisionSql)})))`,
               ),
             )
             .orderBy(asc(emailTable.createdAt), asc(emailTable.id)),

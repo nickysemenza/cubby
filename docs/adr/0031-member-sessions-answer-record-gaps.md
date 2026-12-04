@@ -31,5 +31,6 @@ A Member session leases the records the member selected. Read eligibility
 outside the household gate. Publication checks the current lease and record.
 Completion verifies the session's receipt against the current record.
 Research publishes its own evidence and provenance. Producer Asks retain the
-identity of their exact prompt and inputs. See the
-[session procedure](../agents/operations.md#work-a-member-session).
+identity of their exact prompt and inputs. See
+[session authority](../guide/work-queue.md#session-authority) and the
+[record-work playbook](../../.agents/skills/record-work/SKILL.md).

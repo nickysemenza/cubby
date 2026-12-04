@@ -249,7 +249,15 @@ export function CookbookImport({
   const sourceQueries = loadCookbookId
     ? [recipe.getCookbookSource.queryOptions({ cookbookId: loadCookbookId })]
     : [];
-  const [source] = useQueries({ queries: sourceQueries });
+  const source = useQueries({
+    queries: sourceQueries,
+    combine: (results) => ({
+      data: results[0]?.data,
+      isError: results[0]?.isError ?? false,
+      error: results[0]?.error ?? null,
+    }),
+  });
+  const sourceData = source.data;
   const [seeded, setSeeded] = useState(false);
   // Opening an EPUB waits on this module; warming it on mount keeps a click
   // right after choosing a file (e.g. Retry photo) from racing the bind.
@@ -258,8 +266,8 @@ export function CookbookImport({
     loadEpubModule().catch(() => undefined);
   }, [loadEpubModule]);
   useEffect(() => {
-    if (!source?.data || seeded) return;
-    const { id, name, cookbook, report } = source.data;
+    if (!sourceData || seeded) return;
+    const { id, name, cookbook, report } = sourceData;
     setBooks((prev) =>
       prev.some((b) => b.cookbookId === id)
         ? prev
@@ -284,7 +292,7 @@ export function CookbookImport({
           ],
     );
     setSeeded(true);
-  }, [source?.data, seeded]);
+  }, [sourceData, seeded]);
 
   const setPhotoResult = useCallback(
     (source: string, id: string, result: PhotoResult) =>
@@ -1283,7 +1291,7 @@ export function CookbookImport({
         extracted. Review the recipes, then import.
       </Description>
 
-      {source?.isError && (
+      {source.isError && source.error && (
         <Row
           align="center"
           gap="xs"

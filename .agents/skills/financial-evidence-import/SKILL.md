@@ -16,9 +16,9 @@ Vendor; never save a person's name or a generic payment-app merchant string as a
 Vendor or Vendor alias.
 
 Record evidence and inspect its receipts. Use the existing settlement and
-identity writers under [session authority](../../../docs/adr/0031-member-sessions-answer-record-gaps.md#authority).
+identity writers under [session authority](../../../docs/guide/work-queue.md#session-authority).
 Research mapping and coverage from retained records and route gaps through
-[open work](../../../docs/jobs.md#open-work). Use [Purchase import](../purchase-import/SKILL.md)
+[open work](../../../docs/guide/work-queue.md#open-work). Use [Purchase import](../purchase-import/SKILL.md)
 for order and receipt itemization.
 
 ## Monarch MCP collection
@@ -85,7 +85,7 @@ for order and receipt itemization.
   provider account id, a last four backed by a card in force on the row's
   date, its card network and its issuer named in the descriptor, or an
   accepted-transaction match under the same provider account id
-  ([shared planner](../../../docs/import-evidence-convergence.md#shared-planner));
+  (per the shared financial planner);
   research a last-four-only candidate before using an offered account answer.
   Record a [standing answer](../../../docs/guide/entity-connections.md#standing-answers)
   for an independently proved descriptor.
@@ -220,13 +220,37 @@ workflow computations, not roster APIs. Judgment corrections use the declared
 `entity.update` fields on `sourceTransactionRecord`; obtain record IDs from
 retained reads before setting a reviewed successor. Exact replay preserves a selected head and withdrawal. Stronger holds survive revisions. For an actual explicit identity judgment, the same entity.update accepts identityResolution (distinct, accept_existing or assign) with expectedDisposition, the observation fingerprint, owner version, accepted owner, complete live historical transaction set, account and decision note from the reviewed read. Never invent that judgment merely to clear a hold; preserve the existing evidence-backed review. Re-read affected evidence before each write. Transaction imports remain
 read-only outside intake. Provider facts and memberships change only through
-recording source evidence. The [evidence lifecycle](../../../docs/import-evidence-convergence.md#financial-evidence-entities)
-owns create/merge restrictions and deletion guards.
+recording source evidence, preserving create/merge restrictions and deletion guards.
 
-When resolving statement gaps, follow the
-[statement backlog](references/statement-backlog.md). Read
-[Reviewing statement outcomes](../../../docs/import-evidence-convergence.md#reviewing-statement-outcomes)
-for decision authority, baseline drift, retained holds and graph read-back.
+## Working the statement backlog
+
+Recording normalized evidence discovers bank-event and purchase-event work;
+supported charges reconcile automatically, while each record's machinery surfaces
+unresolved inputs, decisions, and baseline drift.
+
+1. Read the current observation, occurrence identity, and any accepted
+   FinancialTransaction before deciding; equal amount, merchant, and nearby dates
+   are candidates only — preserve genuine repeated purchases and every source observation.
+2. Apply with `finance.apply` (`observationId` + `application` action: `create`,
+   `attach`, `supersede`, `void`, `book`, or `reject`). Supply `account` only when
+   established; name `transactionId` on attach/supersession; use explicit `fields`
+   (`amount`, `postedDate`, `status`); keep `kindOverride` distinct from provider
+   categories. Read `rejectedCandidateIds` on ambiguous identity gaps before picking
+   same vs distinct.
+3. Supported charges book one bare Purchase, aggregate Expense, and allocation;
+   preserve recorded splits and overrides. `application.booking` carries explicit
+   booking choices (`booking.spendingCategoryId` only when confident; never hold a
+   booking for an uncertain category — book Uncategorized and categorize later).
+   Never rewrite accepted money or attribution solely to satisfy baseline drift.
+4. Accept reviewed transfer pairs via `suggestions.review` (`verdict: "correct"`,
+   `intent: "apply"`, listed fingerprint, `application: { kind: "transfer_pair" }`);
+   cross-owner pairs use a LedgerTransfer. Handle payment-app person repayments via
+   the [household ledger](../purchase-import/references/household-ledger.md), never
+   inventing a Vendor from a person's name or booking artificial ATM/cash-balance spend.
+5. Reject non-transaction observations via `application: { action: "reject" }`.
+   Every genuine household charge is in scope; preserved holds and accepted ledger
+   rows require explicit correction commands or complete-window confirmation under
+   [Withdrawals](#withdrawals).
 
 ## Completion
 

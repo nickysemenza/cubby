@@ -196,8 +196,17 @@ export function FindSuggestionsDialog({
     () => (selectedEntity ? [entityMetadataQueryOptions(selectedEntity)] : []),
     [selectedEntity],
   );
-  const [metadata] = useQueries({ queries: metadataQueries });
-  const metadataSlice = metadata?.data?.primary;
+  const metadata = useQueries({
+    queries: metadataQueries,
+    combine: (results) => ({
+      primary: results[0]?.data?.primary,
+      isSuccess: results[0]?.isSuccess ?? false,
+      isPending: results[0]?.isPending ?? false,
+      error: results[0]?.error ?? null,
+      refetch: () => results[0]?.refetch(),
+    }),
+  });
+  const metadataSlice = metadata.primary;
   const entityFields = useMemo(
     () =>
       metadataSlice?.fields.fields.flatMap((field) =>
@@ -208,7 +217,7 @@ export function FindSuggestionsDialog({
     [metadataSlice],
   );
   const fieldsReady =
-    !families.has("field") || !selectedEntity || metadata?.isSuccess;
+    !families.has("field") || !selectedEntity || metadata.isSuccess;
   const input: SweepStartInput | null =
     families.size && fieldsReady
       ? {

@@ -1,0 +1,230 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import {
+  existsSync,
+  globSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, posix, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
+import { test } from "vitest";
+import { z } from "zod";
+
+const repoRoot = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  "../../../..",
+);
+const read = (relativePath: string) =>
+  readFileSync(join(repoRoot, relativePath), "utf8");
+
+test("pnpm-lock.yaml contains no private registry-gateway tarballs", () => {
+  const lockfile = read("pnpm-lock.yaml");
+  assert.equal(
+    lockfile.includes("registry-gateway"),
+    false,
+    "Remove registry-gateway tarball URLs from pnpm-lock.yaml before committing.",
+  );
+});
+
+test("package.json and pnpm-workspace.yaml contain no patchedDependencies", () => {
+  const pkg = JSON.parse(read("package.json")) as Record<string, unknown>;
+  assert.equal("patchedDependencies" in pkg, false);
+  const pnpm = (pkg.pnpm as Record<string, unknown> | undefined) ?? {};
+  assert.equal("patchedDependencies" in pnpm, false);
+  assert.equal(
+    /^\s*patchedDependencies\s*:/mu.test(read("pnpm-workspace.yaml")),
+    false,
+  );
+});
+
+test("apps/web keeps PWA manifests and native fieldwork routes absent", () => {
+  for (const forbidden of [
+    "apps/web/public/manifest.json",
+    "apps/web/public/manifest.webmanifest",
+    "apps/web/src/routes/_authenticated/scan.tsx",
+    "apps/web/src/routes/_authenticated/scan.index.tsx",
+    "apps/web/src/routes/_authenticated/inventory.session.tsx",
+    "apps/web/src/routes/_authenticated/locations.photo-pass.tsx",
+  ]) {
+    assert.equal(
+      existsSync(join(repoRoot, forbidden)),
+      false,
+      `${forbidden} must stay absent: native apps own fieldwork and web is not a PWA.`,
+    );
+  }
+  const manifests = globSync("apps/web/**/manifest.{json,webmanifest}", {
+    cwd: repoRoot,
+  });
+  assert.deepEqual(manifests, []);
+});
+
+test("apps/web/src/styles.css overrides every literal color across dark and hosted theme blocks", () => {
+  const css = read("apps/web/src/styles.css");
+  const extractBlock = (selector: RegExp) => {
+    const match = selector.exec(css);
+    assert.ok(match?.[1], `Missing theme block ${selector}`);
+    return match[1];
+  };
+  const declaredVars = (block: string) =>
+    new Set(
+      Array.from(block.matchAll(/--([a-z0-9-]+)\s*:/gu), (m) => m[1] ?? ""),
+    );
+  const rawColorLiteralVars = (block: string) => {
+    const vars = new Set<string>();
+    for (const declaration of block.split(";")) {
+      const colon = declaration.indexOf(":");
+      if (colon < 0) continue;
+      const key = /--([a-z0-9-]+)/u.exec(declaration.slice(0, colon))?.[1];
+      const value = declaration.slice(colon + 1);
+      if (
+        key &&
+        /(?:#[0-9a-fA-F]|oklch\(|rgb\()/u.test(value) &&
+        !value.includes("var(")
+      ) {
+        vars.add(key);
+      }
+    }
+    return vars;
+  };
+
+  const rootBlock = extractBlock(/^:root\s*\{([^}]+)\}/mu);
+  const darkBlock = extractBlock(/^:root\[data-theme="dark"\]\s*\{([^}]+)\}/mu);
+  const hostedBlock = extractBlock(
+    /^:root\[data-hosted-workspace\]\s*\{([^}]+)\}/mu,
+  );
+  const hostedDarkBlock = extractBlock(
+    /^:root\[data-hosted-workspace\]\[data-theme="dark"\]\s*\{([^}]+)\}/mu,
+  );
+
+  assert.deepEqual(
+    [...rawColorLiteralVars(rootBlock)].filter(
+      (name) => !declaredVars(darkBlock).has(name),
+    ),
+    [],
+    "Every literal color in :root must have a dark counterpart in :root[data-theme='dark'].",
+  );
+  assert.deepEqual(
+    [...rawColorLiteralVars(hostedBlock)].filter(
+      (name) => !declaredVars(hostedDarkBlock).has(name),
+    ),
+    [],
+    "Every literal color in :root[data-hosted-workspace] must have a dark counterpart.",
+  );
+});
+
+test("project.json cubby-checks:generate.outputs covers every generated artifact", () => {
+  const projectJsonRaw = read("project.json").replace(/^\s*\/\/.*$/gmu, "");
+  const project = z
+    .object({
+      targets: z.object({
+        generate: z.object({ outputs: z.array(z.string()) }),
+      }),
+    })
+    .parse(JSON.parse(projectJsonRaw));
+  const patterns = project.targets.generate.outputs.map((entry) =>
+    entry.replace(/^\{workspaceRoot\}\//u, ""),
+  );
+  const manifest = z
+    .array(z.string())
+    .parse(JSON.parse(read("apps/web/src/lib/generated/artifacts.gen.json")));
+  const uncovered = manifest.filter(
+    (artifactPath) =>
+      !patterns.some(
+        (pattern) =>
+          artifactPath === pattern ||
+          artifactPath.startsWith(`${pattern}/`) ||
+          posix.matchesGlob(artifactPath, pattern),
+      ),
+  );
+  assert.deepEqual(uncovered, []);
+});
+
+test("test-services.ts IntegreSQL image digest matches CI", () => {
+  const ci = read(".github/workflows/ci.yaml");
+  const testServices = read("apps/web/tooling/dev-services/test-services.ts");
+  const pattern = /ghcr\.io\/allaboutapps\/integresql@sha256:[0-9a-f]{64}/u;
+  const ciImage = pattern.exec(ci)?.[0];
+  const localImage = pattern.exec(testServices)?.[0];
+  assert.ok(ciImage, "Missing IntegreSQL digest in ci.yaml");
+  assert.equal(localImage, ciImage);
+});
+
+test("parse_statement_csv.py emits batches matching recordSourceTransactionRecordsInput", () => {
+  const work = mkdtempSync(join(tmpdir(), "cubby-parse-csv-"));
+  try {
+    const monarchCsv = join(work, "monarch.csv");
+    const monarchOut = join(work, "monarch.json");
+    writeFileSync(
+      monarchCsv,
+      [
+        "Date,Merchant,Category,Account,Original Statement,Notes,Amount,Status,Id",
+        "2026-03-01,Corner Market,Groceries,Primary Card,CORNER MARKET #12,, -42.50,posted,txn_1",
+        "2026-03-02,Refund Credit,Groceries,Primary Card,REFUND CREDIT,,10.00,pending,txn_2",
+      ].join("\n"),
+    );
+    execFileSync(
+      "python3",
+      [
+        join(
+          repoRoot,
+          ".agents/skills/financial-evidence-import/scripts/parse_statement_csv.py",
+        ),
+        monarchCsv,
+        "--output",
+        monarchOut,
+        "--id-column",
+        "Id",
+        "--status-column",
+        "Status",
+      ],
+      { encoding: "utf8" },
+    );
+    const parsedMonarch = JSON.parse(readFileSync(monarchOut, "utf8")) as {
+      batches: unknown[];
+    };
+    assert.equal(parsedMonarch.batches.length, 1);
+    const result = recordSourceTransactionRecordsInput.parse(
+      parsedMonarch.batches[0],
+    );
+    assert.equal(result.rows[0]?.providerAmount, -42.5);
+    assert.equal(result.rows[1]?.providerAmount, 10);
+
+    const appleCsv = join(work, "apple.csv");
+    const appleOut = join(work, "apple.json");
+    writeFileSync(
+      appleCsv,
+      [
+        "Transaction Date,Clearing Date,Description,Merchant,Category,Type,Amount (USD)",
+        "03/05/2026,03/06/2026,HARDWARE STORE,Hardware Store,Home,Purchase,19.99",
+      ].join("\n"),
+    );
+    execFileSync(
+      "python3",
+      [
+        join(
+          repoRoot,
+          ".agents/skills/financial-evidence-import/scripts/parse_statement_csv.py",
+        ),
+        appleCsv,
+        "--output",
+        appleOut,
+      ],
+      { encoding: "utf8" },
+    );
+    const parsedApple = JSON.parse(readFileSync(appleOut, "utf8")) as {
+      batches: unknown[];
+    };
+    const appleBatch = recordSourceTransactionRecordsInput.parse(
+      parsedApple.batches[0],
+    );
+    assert.equal(appleBatch.rows[0]?.providerAmount, -19.99);
+    assert.equal(appleBatch.import.dateKind, "transaction");
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});

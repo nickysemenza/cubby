@@ -262,7 +262,13 @@ function HeaderMenu<TData extends RowData>({
         {(canPin || canHide) && <DropdownMenuSeparator />}
         {canPin && (
           <DropdownMenuItem
-            onClick={() => column.pin(pinned ? false : "start")}
+            onClick={() =>
+              moveColumn(table, {
+                kind: "place",
+                id: column.id,
+                region: pinned ? "center" : "start",
+              })
+            }
           >
             {pinned ? (
               <PushPinSlashIcon aria-hidden="true" />

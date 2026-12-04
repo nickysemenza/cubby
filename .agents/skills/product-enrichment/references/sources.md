@@ -54,7 +54,7 @@ the whole file.
   brush, 2.6× on a spray can); it is not uniformly high, so verify per item
   rather than blanket-clearing. The name is often a retailer SEO title too.
 - The `product_image` gap requires live inventory and an applicable Product.
-  Follow the [Product quality rules](../../../../docs/entities.md#entity-rules).
+  Follow the [Product quality rules](../SKILL.md#product-quality-rules).
 - Run parallel enrichment agents on disjoint vendor sets, each with its own
   browser tab id, and verify every agent's writes with SQL afterwards. Prompt
   them to skip when they cannot verify: a wrong image is worse than no image.

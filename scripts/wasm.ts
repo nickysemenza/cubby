@@ -13,7 +13,7 @@ function requireWasmToolchain() {
   );
   if (missing.length > 0)
     throw new Error(
-      `WASM toolchain not found on PATH: ${missing.join(", ")}. cargo and rustc must be rustup's proxies (Homebrew: /opt/homebrew/opt/rustup/bin); see docs/local-development.md#toolchain.\nPATH=${process.env.PATH}`,
+      `WASM toolchain not found on PATH: ${missing.join(", ")}. cargo and rustc must be rustup's proxies (Homebrew: /opt/homebrew/opt/rustup/bin).\nPATH=${process.env.PATH}`,
     );
 }
 

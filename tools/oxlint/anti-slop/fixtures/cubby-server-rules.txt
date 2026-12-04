@@ -1,0 +1,18 @@
+import { and, sql } from "drizzle-orm";
+import { Pool } from "pg";
+export async function bad(
+  db: {
+    query: { item: { findMany: (a: unknown) => Promise<unknown[]> } };
+    insert: (t: unknown) => Promise<unknown>;
+  },
+  suggestion: unknown,
+) {
+  const id = setInterval(() => undefined, 1000);
+  process.env.FOO = "bar";
+  await db.insert(suggestion);
+  await db.query.item.findMany({ where: { id: 1 } });
+  const p = new Pool();
+  const dsn = "https://abc@o1.ingest.us.sentry.io/1";
+  const api = "https://api.openai.com/v1";
+  return [id, p, dsn, api, and(sql`a = 1 OR b = 2`), and(sql`(a = 1 OR b = 2)`)];
+}

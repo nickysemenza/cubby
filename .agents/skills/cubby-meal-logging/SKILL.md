@@ -33,28 +33,32 @@ nutrition mapping would alter unrelated recipes using the shared one.
 ## Resolve nutrition and lines
 
 Use the cheapest reliable source: exact existing Product/UPC, exact branded
-label plus USDA, a prep-matched generic USDA food, then an explicit
-`labelNutrition` estimate. Preserve actual UPC identity even when a generic
-`fdc_id` gives better nutrition. Skip trace seasonings and water; include oil or
-material seasoning. Repoint a wrongly linked Product, never a shared ingredient
-whose existing recipes must keep their nutrition.
+label plus USDA (verify GTIN by searching exact product/label), a prep-matched SR
+Legacy/Foundation `fdc_id` (raw nutrition on cooked portions can overstate
+calories; flag when no cooked entry exists), or explicit `labelNutrition` on a
+meal-dated Product for one-off estimates. For fresh generic foods, create
+`"<name> (generic)"` with `fdc_id` and ingredient link. Preserve actual UPC
+identity even when a generic `fdc_id` gives better nutrition. Skip trace
+seasonings and water; include oil or material seasoning. Repoint a wrongly linked
+Product, never a shared ingredient whose existing recipes must keep their
+nutrition.
 
-Use `nutrition_read.costing_explanation` lines to find missing coverage. A nutrient-free
-item requires zero `labelNutrition` to count as covered. Cost requires mappings
-from line unit to the priced unit. Read again until `persisted.stale: false`;
-a stale browser recipe table is not a data gap.
-
-Read [nutrition and portion details](references/nutrition-and-portions.md) for
-USDA choice, estimates, unit mapping, shared-batch changes, or uncertain yield.
+Use `nutrition_read.costing_explanation` lines to find missing coverage. A
+nutrient-free item requires a serving mass and all-zero macros in
+`labelNutrition` (rather than `usdaUnavailable`) to clear recipe coverage. Cost
+and volume units require complete conversion mappings to the priced/gram unit
+(e.g., both `1 scoop = 5 g` and `1 each = 500 g`). Read again until
+`persisted.stale: false`; a stale browser recipe table is not a data gap.
 
 ## Log and verify
 
-Add the recipe to the meal (normally `scale: 1`), get its `mealRecipeId`, then
-save a preparation for each eater. Record measured `grams` and actual batch
-yield when known; use `estimatedYieldGrams` for a guess and state its basis.
-When a later eater shares a batch originally sized for one person, enlarge the
-recipe quantities and yield to the true combined amount before adding their
-portion.
+Add the recipe to the meal (`scale: 1` unless logging a fraction of an authored
+multi-serving recipe), retain `mealRecipeId`, and save each eater's preparation.
+Set `actualYieldGrams` equal to `grams` for a single-eater plate; use
+`estimatedYieldGrams` for guesses and state the basis (ask when unknown yield is
+material). For shared batches, `grams` is each person's share, so enlarge
+ingredient quantities and batch yield proportionally before adding another
+eater's portion (confirmed first-eater grams stay valid).
 
 Verify `nutrition_read.daily_intake(date, partyId)` for every eater: it must be `logged`,
 have nutrition, and include the meal. Report per-meal kcal/protein/carbs/fat

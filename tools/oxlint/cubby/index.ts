@@ -3,17 +3,32 @@ import { eslintCompatPlugin } from "@oxlint/plugins";
 import {
   noAdHocCalendarDayRule,
   noAdHocNumberFormatRule,
+  noDarkVariantRule,
+  noDirectAiProviderUrlRule,
+  noDirectClipboardWriteRule,
+  noDirectColumnLayoutRule,
   noHandParsedCreateInputRule,
   noHandRolledRecordListRule,
+  noHardcodedColorClassRule,
+  noHardcodedSentryDsnRule,
+  noInlineRgbaShadowRule,
   noKernelActionGuardRule,
+  noManualCentRoundingRule,
   noNativeNumberDateInputRule,
   noNativeSelectRule,
   noPlaceholderEntityRefNameRule,
   noRawDetailsRule,
+  noRawKbdRule,
+  noRawPgPoolRule,
   noRawValueControlRule,
   noRawConsoleRule,
   noRawTableRule,
+  noServerProcessEnvMutationRule,
+  noServerSetIntervalRule,
+  noSuggestionTableInsertRule,
   noUnboundedPageSizeRule,
+  noUndefinedMoneyClassRule,
+  preferSizeUtilityRule,
 } from "./rules/generic-paths.ts";
 import { noOrdinaryDialogBypassRule } from "./rules/no-ordinary-dialog-bypass.ts";
 import { domainLayersRule } from "./rules/domain-layers.ts";
@@ -28,7 +43,20 @@ import { noRawEnumLiteralInSqlRule } from "./rules/no-raw-enum-literal-in-sql.ts
 import { noSwallowedCatchRule } from "./rules/no-swallowed-catch.ts";
 import { noUnsafeIdentifiersRule } from "./rules/no-unsafe-identifiers.ts";
 import { purchaseAgentBoundaryRule } from "./rules/purchase-agent-boundary.ts";
+import {
+  noUnstableHookDefaultRule,
+  requireUseQueriesCombineRule,
+} from "./rules/react-query-patterns.ts";
 import { requireSoftDeleteFilterRule } from "./rules/require-soft-delete-filter.ts";
+import {
+  noRqbObjectWhereRule,
+  noUnparenthesizedSqlOrInAndRule,
+} from "./rules/sql-and-rqb-safety.ts";
+import {
+  noDisabledOrRetriedTestsRule,
+  noE2eWorkerScopedUseRule,
+  noPnpmInTestsRule,
+} from "./rules/test-hygiene.ts";
 
 /** Cubby-specific Oxlint rules ported from one-off `scripts/check-*.ts` gates. */
 const cubbyPlugin = eslintCompatPlugin({
@@ -40,6 +68,28 @@ const cubbyPlugin = eslintCompatPlugin({
     "no-deep-relative-imports": noDeepRelativeImportsRule,
     "no-ad-hoc-calendar-day": noAdHocCalendarDayRule,
     "no-ad-hoc-number-format": noAdHocNumberFormatRule,
+    "no-dark-variant": noDarkVariantRule,
+    "prefer-size-utility": preferSizeUtilityRule,
+    "no-inline-rgba-shadow": noInlineRgbaShadowRule,
+    "no-hardcoded-color-class": noHardcodedColorClassRule,
+    "no-undefined-money-class": noUndefinedMoneyClassRule,
+    "no-manual-cent-rounding": noManualCentRoundingRule,
+    "no-raw-kbd": noRawKbdRule,
+    "no-direct-column-layout": noDirectColumnLayoutRule,
+    "no-direct-clipboard-write": noDirectClipboardWriteRule,
+    "no-server-set-interval": noServerSetIntervalRule,
+    "no-suggestion-table-insert": noSuggestionTableInsertRule,
+    "no-raw-pg-pool": noRawPgPoolRule,
+    "no-server-process-env-mutation": noServerProcessEnvMutationRule,
+    "no-hardcoded-sentry-dsn": noHardcodedSentryDsnRule,
+    "no-direct-ai-provider-url": noDirectAiProviderUrlRule,
+    "no-unstable-hook-default": noUnstableHookDefaultRule,
+    "require-use-queries-combine": requireUseQueriesCombineRule,
+    "no-rqb-object-where": noRqbObjectWhereRule,
+    "no-unparenthesized-sql-or-in-and": noUnparenthesizedSqlOrInAndRule,
+    "no-disabled-or-retried-tests": noDisabledOrRetriedTestsRule,
+    "no-e2e-worker-scoped-use": noE2eWorkerScopedUseRule,
+    "no-pnpm-in-tests": noPnpmInTestsRule,
     "no-error-toast-in-handler": noErrorToastInHandlerRule,
     "no-hand-parsed-create-input": noHandParsedCreateInputRule,
     "no-hand-rolled-plural": noHandRolledPluralRule,

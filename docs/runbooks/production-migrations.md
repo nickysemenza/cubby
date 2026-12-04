@@ -3,10 +3,7 @@
 Merging to `main` deploys production. The Deploy workflow applies every pending
 committed migration in `apps/web/drizzle/`, then deploys the already-built
 Worker. A migration failure stops the deployment. The runner uses only
-`PRODUCTION_DIRECT_DATABASE_URL`; it never falls back to `DATABASE_URL`. See
-[CI](../ci.md#deployment) for workflow execution and retries and the
-[domain rules](../agents/domain-rules.md#production-changes) for preservation
-requirements.
+`PRODUCTION_DIRECT_DATABASE_URL`; it never falls back to `DATABASE_URL`.
 
 Do not run production migrations by hand while a Deploy run is queued or
 running; Actions serialization does not cover operator shells.
@@ -34,8 +31,7 @@ Preservation is still required:
   ordinary household writes work. A temporary failure during the switch does
   not justify skipping the read-back.
 
-Derived data needs no migration-time backfill; its owner is
-[Background derived data](../entities.md#background-derived-data). Temporary
+Derived data needs no migration-time backfill. Temporary
 stale badges do not justify a staged deployment.
 
 ## Staged destructive migration (rare)

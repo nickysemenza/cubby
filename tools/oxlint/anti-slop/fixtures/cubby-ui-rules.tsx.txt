@@ -1,0 +1,21 @@
+import { useQueries, useQuery } from "@tanstack/react-query";
+const { data = [] } = useQuery({ queryKey: ["a"], queryFn: async () => [] });
+const rows = useQueries({ queries: [] });
+const ok = useQueries({ queries: [], combine: (r) => r });
+export function Demo({
+  table,
+  column,
+}: {
+  table: { setColumnOrder: (o: string[]) => void };
+  column: { pin: (p: string) => void };
+}) {
+  const copy = () => navigator.clipboard.writeText("x");
+  table.setColumnOrder([]);
+  column.pin("start");
+  return (
+    <div className="dark:bg-black h-4 w-4 shadow-[0_1px_2px_rgba(0,0,0,0.2)] bg-[#fff]">
+      <kbd onClick={copy}>K</kbd>
+      {data.length + rows.length + ok.length}
+    </div>
+  );
+}

@@ -23,8 +23,7 @@ FoodData Central release, most branded rows are superseded food revisions: the
   every USDA cache layer are deleted.
 - The DO is named by the release plus a schema generation (`2026-04.g1`), and
   the active name is a deploy var. Schema changes migrate the existing
-  instance in place, preserving its loaded release and progress. See
-  [Durable Object SQLite schemas](../development.md#durable-object-sqlite-schemas).
+  instance in place, preserving its loaded release and progress.
   Release activation and rollback remain a deploy.
 - A release loads itself: the DO pulls gzipped `FoodSummary` NDJSON shards from
   R2 in an alarm loop and reports its progress until ready.

@@ -1,3 +1,4 @@
+import { round2 } from "@cubby/shared";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 
@@ -57,9 +58,7 @@ export function CategorySpendingRemainders({
               search={{ view: "table" }}
             >
               All booked net:{" "}
-              {formatCurrency(
-                Math.round(data.totals.scope.current.net * 100) / 100,
-              )}
+              {formatCurrency(round2(data.totals.scope.current.net))}
               {data.totals.scope.current.unpricedCount ? " + unknown" : ""}
             </Link>
             . Parent totals include their children and must not be added

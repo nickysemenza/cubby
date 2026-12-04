@@ -116,7 +116,7 @@ a real barcode).
 
 Rows soft-delete with their entity in the same transaction through the
 entity's delete policy. The partial unique index permits reuse after deletion.
-The [financial evidence contract](../import-evidence-convergence.md#financial-evidence-entities)
+The [financial evidence contract](../guide/import-journey.md#converge-on-the-financial-event)
 owns settlement references.
 
 ## Rejected alternatives

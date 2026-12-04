@@ -44,12 +44,12 @@ literals.
 
 ## Apply an authorized repair
 
-Follow the [maintenance exception](../agents/domain-rules.md#production-changes)
+Follow the maintenance exception
 for a member-authorized data-only repair. Select the target rows first. Retain
 the relevant prior values privately and constrain the write to those rows and
 expected values. Execute one `INSERT`, `UPDATE`, or `DELETE` with `--write`.
 Check the reported rows written and query the rows again to verify the result
 and preservation. Cloudflare counts index updates in `rowsWritten`. If the
 write outcome is uncertain, read back before retrying.
-Use the [Durable Object schema migration workflow](../development.md#durable-object-sqlite-schemas)
+Use the Durable Object schema migration workflow
 for schema changes.

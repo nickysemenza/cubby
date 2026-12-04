@@ -8,6 +8,6 @@ Accepted October 10, 2026.
 Unattended Mail import uses the same public write tools as interactive
 research. Browser-based research belongs to a member-started session that can
 use the member's own browser. See [executor routing](../guide/work-queue.md#choose-the-executor)
-and the [Mail import coordinator](../../apps/web/src/server/domains/purchase-import/service/README.md#mail-import-end-to-end).
+and the [import journey](../guide/import-journey.md).
 
 The full text is in git history.

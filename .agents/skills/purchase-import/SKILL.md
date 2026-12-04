@@ -8,8 +8,8 @@ description: Import order Emails, receipts or vendor exports, configure a Vendor
 Use the source-backed import writer for an order. For a bank statement or
 Monarch collection start with [financial evidence import](../financial-evidence-import/SKILL.md).
 For a repayment use the [household ledger](references/household-ledger.md).
-Follow the [convergence rules](../../../docs/import-evidence-convergence.md)
-and [session authority](../../../docs/adr/0031-member-sessions-answer-record-gaps.md#authority).
+Follow Cubby's source convergence rules
+and [session authority](../../../docs/guide/work-queue.md#session-authority).
 
 ## Choose the original
 
@@ -29,7 +29,7 @@ A whole-mailbox `purchase_import.crawl_mail_history` requires Historical mailbox
 Only the member controls the household setting with
 `purchase_import.set_mail_history`. Use the retained
 original for purchase facts and public sources for catalog identity. Name
-inaccessible originals in the [Evidence wait](../../../docs/jobs.md#open-work).
+inaccessible originals in the [Evidence wait](../../../docs/guide/work-queue.md#open-work).
 
 ## Prepare and commit an order
 
@@ -45,9 +45,9 @@ inaccessible originals in the [Evidence wait](../../../docs/jobs.md#open-work).
    shipment alone establishes neither spending nor stock. Use publication of
    a Purchase header when supported while waiting for money evidence.
 3. Check existing Purchases before creating one. Resolve the printed ID against
-   the [order owner](../../../docs/import-evidence-convergence.md#mail-evidence-admission)
-   and accepted evidence, including a statement lump if present. Use the proved
-   target or record why the source is distinct. Preserve explicit link decisions.
+   the accepted order-owner evidence (including any statement lump) before
+   creating a new Purchase. Use the proved target or record why the source is
+   distinct. Preserve explicit link decisions.
 4. Prepare one extraction per order, with stable line handles and literal
    source references. Batch at most 50 orders. Use the same operation ID to
    recover a request whose outcome is unknown. Examine every line the writer
@@ -76,5 +76,3 @@ website helps find orders and logos; it does not prove a purchase or purchaser.
 Preserve a member's classifications and decisions.
 
 For missing Product metadata follow [Product enrichment](../product-enrichment/SKILL.md).
-For a blind sample of Email relevance or import accuracy follow
-[decision grading](../decision-grading/SKILL.md#email-relevance).

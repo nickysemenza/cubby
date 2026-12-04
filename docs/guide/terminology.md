@@ -93,7 +93,7 @@ here are **Inventory** for `InventoryEntry`, **Account** for `FinancialAccount`,
 **Transaction** for `FinancialTransaction`, and **USDA food** for an external
 FoodData Central record. **Merchant** is provider evidence text, never a Vendor.
 After a merge, the survivor keeps its shortcode. A merged-away shortcode refuses
-reads and writes with the survivor's code; it does not redirect ([ADR 0024](../adr/0024-repository-read-declaration.md)).
+reads and writes with the survivor's code; it does not redirect.
 
 ---
 
@@ -137,8 +137,7 @@ USDAFood  ←(loose link, fdc_id/barcode)──  Product  ──(optional FK, in
 - **USDAFood** (`usda_food`) — nutrition reference data from USDA FoodData
   Central, served from the active USDA release (not a row in the main DB).
   Linked to a Product for nutrition/cost intelligence; the link is _loose_
-  (resolved at query time, `fdc_id`-first then barcode) — see the USDA bullet in
-  [development](../development.md#architecture).
+  (resolved at query time, `fdc_id`-first then barcode).
 
 - **USDA release** — one immutable FoodData Central publication (identified by
   its publication date, e.g. `2026-04`) that Cubby serves in full. Exactly
@@ -197,7 +196,7 @@ House  →  Room  →  Shelf  →  Bin
   (`locationId`, nullable). Its display name is its Plant's.
   There are no lifecycle verbs — Edit is the only hero action, and
   `status`/`locationId`/`finishedOn` are ordinary editable fields. Its state
-  reads "Planned", "Growing", or "Finished" (`status`). See [planting dates and locations](../garden.md). A move is editing
+  reads "Planned", "Growing", or "Finished" (`status`). A move is editing
   `locationId` — the audit log/timeline is the location history, not a separate
   model. A planting has no photos of its own — see the entry below.
 - Nursery stock (bought as a seedling, never sown by the household) carries
@@ -381,8 +380,7 @@ FinancialAccount ──< FinancialTransaction >──< Allocation >──< Purch
     other_adjustment | unclassified`. Every kind participates in total, monthly, project,
     Purchase-reconciliation, and vendor spend. Cost-type and trade analytics
     read the joint allocation, so an adjustment's money follows the trade and
-    cost type of the principals it was charged on (see
-    [spending classification](../spending-classification.md)). Tool and affinity
+    cost type of the principals it was charged on. Tool and affinity
     analytics use only `principal`.
   - An unclassified amount remains visible as unresolved money. It is neither
     a principal nor an adjustment, cannot identify a Product, and does not
@@ -816,15 +814,13 @@ A missing input or decision that prevents a statement occurrence from becoming a
 FinancialTransaction or supported spending. The record's machinery shows its
 current evidence and actions. Applying an observation records durable decisions;
 Purchase and Expense records carry spending. A transaction alone adds no spend.
-See [evidence convergence](../import-evidence-convergence.md#statement-booking).
 _Avoid_: transaction suggestion, statement proposal
 
 **Transfer pair suggestion**:
 A Suggestion, in the `transfer_pair` family, that two opposite money movements
 on different accounts are one Ledger Transfer or Internal move. Accepting it
 creates any missing leg and pairs both; dismissing it suppresses that pair.
-Sweeps do not create them. Statement transfer creates and pairs share the
-[opposite-leg clean policy](../household-contribution-ledger.md#opposite-leg-clean-policy).
+Sweeps do not create them. Statement transfer creates and pairs follow the opposite-leg clean policy.
 _Avoid_: transfer match, auto-pair
 
 **Suggestion family**:

@@ -146,17 +146,17 @@ export const domainLayersRule = defineRule({
     },
     messages: {
       upward:
-        'A {{from}} module may not import "{{source}}" ({{to}}): roles import only the same or a lower layer (operations → service → repo → db). See docs/adr/0019-domain-first-server-layout.md.',
+        'A {{from}} module may not import "{{source}}" ({{to}}): roles import only the same or a lower layer (operations → service → repo → db).',
       repoAi:
-        'A repo module may not import "{{source}}": model calls belong in a service. See docs/adr/0019-domain-first-server-layout.md.',
+        'A repo module may not import "{{source}}": model calls belong in a service.',
       repoHttp:
-        'A repo module may not import "{{source}}": the request layer composes repos. Take a db-bound services factory (`KernelServicesFor`) from the caller instead. See docs/adr/0019-domain-first-server-layout.md.',
+        'A repo module may not import "{{source}}": the request layer composes repos. Take a db-bound services factory (`KernelServicesFor`) from the caller instead.',
       policyImpure:
-        'ai/policy/ may not import "{{source}}": AI policy declarations import only ai/policy/ and packages, types included, so repos can read them without model code. See docs/adr/0019-domain-first-server-layout.md.',
+        'ai/policy/ may not import "{{source}}": AI policy declarations import only ai/policy/ and packages, types included, so repos can read them without model code.',
       serviceDb:
-        'A service may not import "{{source}}": reach the database through a repo function. See docs/adr/0019-domain-first-server-layout.md.',
+        'A service may not import "{{source}}": reach the database through a repo function.',
       platformUpward:
-        'Platform and generic code may not import a domain\'s service or operations ("{{source}}"); depend on its repo or invert the call. See docs/adr/0019-domain-first-server-layout.md.',
+        'Platform and generic code may not import a domain\'s service or operations ("{{source}}"); depend on its repo or invert the call.',
       uiUpward:
         'ui/ may not import "{{source}}": shared UI stays independent of entity, feature and query code.',
       entityUpward:

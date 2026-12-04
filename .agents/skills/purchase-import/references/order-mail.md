@@ -45,9 +45,8 @@ Use tracking and Purchase evidence to distinguish a reused number. A carrier
 notice can establish a package while leaving its Purchase unknown; a notice
 without line prices supplies no itemization. Read back the events and links.
 
-The [Shipment contract](../../../../docs/import-evidence-convergence.md#shipments)
-owns carrier resolution, source revisions, package identity, merges and
-timeline publication. A corrected original retains its predecessor's evidence.
+`shipments.record` owns carrier resolution, source revisions, package identity,
+merges and timeline publication. A corrected original retains its predecessor's evidence.
 Use the exact observed carrier and tracking reference. Never substitute the
 seller or an inferred delivery day.
 

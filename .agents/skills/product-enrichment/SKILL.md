@@ -5,19 +5,18 @@ description: Research missing Product identity, identifiers, metadata or a repre
 
 # Enrich Cubby products
 
-Research the exact variant and use [session authority](../../../docs/adr/0031-member-sessions-answer-record-gaps.md#authority).
+Research the exact variant and use [session authority](../../../docs/guide/work-queue.md#session-authority).
 Read back stored results and provenance.
 
 ## Worklist and read shape
 
-For a resumed backlog or delegated sweep, load
-[resumption and worker handoffs](../../../docs/agents/operations.md#work-a-member-session) before assigning work
-or mutating queue members.
+For a resumed backlog or delegated sweep, lease records via
+[record-work](../record-work/SKILL.md) and assign workers disjoint record sets.
 
 For member-input triage, `machinery_read.needs_you` pages the kernel's record
 gaps with `pageSize` and `cursor`; `machinery_read.read` shows a record's complete
 evidence and actions. Research backlog uses the entity's `research-queue` saved
-view. Use the [open work rules](../../../docs/jobs.md#open-work) for unsettled facts.
+view. Use the [open work rules](../../../docs/guide/work-queue.md#open-work) for unsettled facts.
 
 Use supplied `PRD-` identifiers regardless of inventory. Enrichment never
 decides whether an import line becomes a Product and never receives inventory.
@@ -43,8 +42,14 @@ listing (a cable, a mop pad) is not a commodity. An unknown brand stays
 Vendor only when the item is explicitly unbranded; that selection does not set
 commodity or waive identifier research.
 
-The same checks skip service Products and `misc:` collections. See
-[Product quality rules](../../../docs/entities.md#entity-rules).
+### Product quality rules
+
+Brand, Identifier, Amazon ASIN, and item-image checks skip `commodity: true`
+goods, service Products (via inherited category feature), and `misc:`
+collections. The item-image check applies to supported Products with live
+inventory (including installed fixtures), while Brand and Identifier checks also
+apply to catalog-only goods; Category, valuation, and display-image checks use
+their own applicability rules.
 
 Read a candidate immediately before every write. `imageCount` is the complete
 attachment count used by upload preconditions; `itemImageCount` and

@@ -11,11 +11,11 @@
     // The default buildinfo path is beside this tsconfig, which is what keeps
     // parallel worktrees from clobbering each other's cache — do not point it
     "incremental": true,
-    "target": "ES2022",
+    "target": "ES2023",
     "jsx": "react-jsx",
     "module": "ESNext",
     "lib": [
-      "ES2022",
+      "ES2023",
       "ES2024.Promise",
       "ESNext.Disposable",
       "DOM",

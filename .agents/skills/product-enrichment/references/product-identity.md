@@ -101,7 +101,7 @@ Set `existingId` when the evidence proves one variant. Record competing variants
 as unresolved. Create a photo Product when no existing variant fits.
 
 **Merge.** Use `entity.merge` for a proved Product duplicate under
-[session authority](../../../../docs/adr/0031-member-sessions-answer-record-gaps.md#authority):
+[session authority](../../../../docs/guide/work-queue.md#session-authority):
 
 - Original evidence proves the same exact variant: a shared variant identifier,
   or an original order line explicitly bridges the two identifiers (for example,
@@ -115,7 +115,7 @@ as unresolved. Create a photo Product when no existing variant fits.
   quantity or money remains. Record the evidence and verify the survivor,
   identifiers, links, images and unchanged spend/stock after the merge.
 
-Use [open work](../../../../docs/jobs.md#open-work) to route an unresolved
+Use [open work](../../../../docs/guide/work-queue.md#open-work) to route an unresolved
 pair, citing both Products and the evidence in their `notes`.
 For Purchase and Expense duplicates, follow the
 [duplicate bookkeeping rules](../../purchase-import/references/duplicates.md).

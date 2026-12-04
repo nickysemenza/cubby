@@ -2,8 +2,7 @@
 
 Use Sentry for runtime evidence and [GitHub Issues](https://github.com/nickysemenza/cubby/issues)
 for planned work. These authenticated views cover the `cubby` and `cubby-apple`
-projects; keep private event details in Sentry. The
-[issue workflow](../agents/issues.md) owns discovery and PR attribution.
+projects; keep private event details in Sentry.
 
 ## GitHub coverage
 
@@ -30,5 +29,4 @@ link. Open an issue to inspect its External Links and activity.
   distinguish filtered events from rate-limited, invalid, and accepted events.
   Missing events do not establish that an error stopped occurring.
 
-For SDK configuration, source maps, and ingestion filtering, see
-[Infrastructure](../infrastructure.md).
+For SDK configuration, source maps, and ingestion filtering, see Sentry config in the repository.
