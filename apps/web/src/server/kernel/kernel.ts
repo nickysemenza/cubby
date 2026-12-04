@@ -178,6 +178,7 @@ export type Kernel = {
     actor: ActorContext,
     reviewed: readonly ReviewedDrift[],
     group: boolean,
+    keepRecorded?: boolean,
   ): Promise<Record<ApprovalOutcome, number>>;
   previewDrift: (
     ...args: [Database, ScopeRef, string, string | null, boolean]
@@ -467,8 +468,13 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
       ),
     approveDrift: (db, actor, scope, proposalHash) =>
       approveDrift(db, bound, actor, scope, proposalHash),
-    approveReviewedDrift: (db, actor, reviewed, group) =>
-      approveReviewedDrift(db, bound, actor, reviewed, group),
+    approveReviewedDrift: (
+      db,
+      actor,
+      reviewed,
+      group,
+      keepRecorded?: boolean,
+    ) => approveReviewedDrift(db, bound, actor, reviewed, group, keepRecorded),
     previewDrift: (db, scope, proposalHash, memberPartyId, group) =>
       previewDrift(db, bound, scope, proposalHash, memberPartyId, group),
     startPass,

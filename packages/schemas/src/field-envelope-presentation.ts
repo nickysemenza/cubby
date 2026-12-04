@@ -352,6 +352,7 @@ export const MACHINERY_DECIDED_NOTE =
 /** @public Approval reports what applied and what still requires another attempt. */
 export function machineryApprovalNote(result: {
   applied: number;
+  kept?: number;
   stale: number;
   busy: number;
   missing: number;
@@ -360,6 +361,7 @@ export function machineryApprovalNote(result: {
     result.applied
       ? `${plural(result.applied, "change applied", "changes applied")}.`
       : null,
+    result.kept ? `${result.kept} kept as recorded.` : null,
     result.stale
       ? `${plural(result.stale, "proposal changed", "proposals changed")}. Review the current difference and approve again.`
       : null,

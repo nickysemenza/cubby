@@ -1,8 +1,10 @@
-import type { KernelGap } from "@cubby/schemas/kernel/stage";
+import {
+  HELD_BASELINE_INPUT,
+  type KernelGap,
+} from "@cubby/schemas/kernel/stage";
 import { sql, type SQL } from "drizzle-orm";
 
 import { textArrayParam } from "~/server/db/helpers/array-param";
-import { HELD_BASELINE_INPUT } from "~/server/kernel/held-gap-classification";
 import { isoText } from "~/server/kernel/sql-time";
 
 import type { ScopeRef } from "./define";
@@ -39,6 +41,14 @@ export const heldBaselineGap = (
       field: "approval",
       value: { proposalHash },
       label: "Approve the change",
+    },
+    {
+      channel: "assignment",
+      kind: "set",
+      subject: driftSubject(scope),
+      field: "approval",
+      value: { proposalHash, keepRecorded: true },
+      label: "Keep as recorded",
     },
   ],
   inputHash: null,

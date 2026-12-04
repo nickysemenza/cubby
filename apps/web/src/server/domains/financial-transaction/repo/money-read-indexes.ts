@@ -30,6 +30,7 @@ import { defineReadIndex } from "~/server/kernel/api";
 
 export const accountAliases = defineReadIndex(financialAccount, {
   name: "financialAccount.statementAlias",
+  sharedLookup: true,
   standing: true,
   values: (account) =>
     account.deletedAt
@@ -372,6 +373,7 @@ const vendorNamesLike = (values: readonly string[]) =>
 /** Merchant-independent Vendor metadata consulted by name candidates and explicit references. */
 export const vendorIdentityRows = defineReadIndex(vendor, {
   name: "vendor.identityRow",
+  sharedLookup: true,
   acceptedProjection: 1,
   values: (row) => (row.deletedAt ? [] : [row.id]),
   project: (row) =>
@@ -383,6 +385,7 @@ export const vendorIdentityRows = defineReadIndex(vendor, {
 /** Vendor names and aliases by statement merchant key; an empty key is never read. */
 export const vendorMerchants = defineReadIndex(vendor, {
   name: "vendor.merchant",
+  sharedLookup: true,
   acceptedProjection: 1,
   standing: true,
   values: (row) =>

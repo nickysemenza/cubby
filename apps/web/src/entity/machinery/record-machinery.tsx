@@ -51,7 +51,9 @@ export function useMachineryActions(ref: MachineryRef) {
   return {
     pending: decide.isPending || approve.isPending,
     decided:
-      decide.isSuccess || (approve.isSuccess && approve.data.applied > 0),
+      decide.isSuccess ||
+      (approve.isSuccess &&
+        (approve.data.applied > 0 || approve.data.kept > 0)),
     notice: approve.isSuccess
       ? machineryApprovalNote(approve.data)
       : decide.isSuccess
@@ -77,8 +79,11 @@ export function useMachineryActions(ref: MachineryRef) {
           },
         ],
       }),
-    approveDrift: (token: string, onSuccess: () => void) =>
-      approve.mutate({ token }, { onSuccess }),
+    approveDrift: (
+      token: string,
+      onSuccess: () => void,
+      keepRecorded?: boolean,
+    ) => approve.mutate({ token, keepRecorded }, { onSuccess }),
   };
 }
 
@@ -184,8 +189,8 @@ export function MachineryPanelFor({
           scope={preview}
           pending={actions.pending}
           approvalError={actions.approvalError}
-          commit={(token) =>
-            actions.approveDrift(token, () => setPreview(null))
+          commit={(token, keepRecorded) =>
+            actions.approveDrift(token, () => setPreview(null), keepRecorded)
           }
           close={() => setPreview(null)}
         />
@@ -225,7 +230,7 @@ function DriftApproval({
   scope: "item" | "class";
   pending: boolean;
   approvalError: Error | null;
-  commit: (token: string) => void;
+  commit: (token: string, keepRecorded?: boolean) => void;
   close: () => void;
 }) {
   const read = useQuery({
@@ -247,13 +252,27 @@ function DriftApproval({
       size="lg"
       title="Review exact writes"
       description="Approval covers the proposals shown here. Cubby skips any proposal whose inputs or writes change."
+      footer={
+        preview?.token ? (
+          <Button
+            type="button"
+            variant="outline"
+            disabled={pending || read.isError}
+            onClick={() => {
+              if (preview.token) commit(preview.token, true);
+            }}
+          >
+            Keep as recorded
+          </Button>
+        ) : undefined
+      }
       primary={
         preview?.token
           ? {
               label:
                 preview.proposals.length === 1
-                  ? "Approve listed writes"
-                  : `Approve ${formatCount(preview.proposals.length)} proposals`,
+                  ? "Accept listed writes"
+                  : `Accept ${formatCount(preview.proposals.length)} proposals`,
               pending,
               disabled: read.isError,
               onClick: () => {

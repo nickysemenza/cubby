@@ -302,6 +302,9 @@ extension FieldEnvelopePresentation {
         if result.applied > 0 {
             parts.append("\(result.applied) \(result.applied == 1 ? "change applied" : "changes applied").")
         }
+        if result.kept > 0 {
+            parts.append("\(result.kept) kept as recorded.")
+        }
         if result.stale > 0 {
             parts.append(
                 "\(result.stale) \(result.stale == 1 ? "proposal changed" : "proposals changed"). Review the current difference and approve again."

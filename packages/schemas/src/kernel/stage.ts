@@ -169,3 +169,5 @@ export const gapCause = z.object({
 export const nextActor = (
   gaps: readonly Pick<KernelGap, "actor">[],
 ): KernelActor | null => gaps[0]?.actor ?? null;
+
+export const HELD_BASELINE_INPUT = "approval of the change to accepted records";
