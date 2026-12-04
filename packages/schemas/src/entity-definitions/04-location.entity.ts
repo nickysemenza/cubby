@@ -350,13 +350,6 @@ export const { definition, readSchemas } = defineEntityModel(
             // isn't possible, so without that gate this would select a backlog
             // nothing can drain.
             filters: [{ id: "dataGaps", value: ["location_ai_description"] }],
-            problem: {
-              key: "locationsWithoutAiDescription",
-              title: "Missing AI Descriptions",
-              description:
-                "Locations with photos that haven't been analyzed by AI yet. Run backfill to generate descriptions for all.",
-              emptyMessage: "All locations with photos have AI descriptions.",
-            },
             // Both hidden by default on this table, so the view has to reveal them —
             // otherwise it selects rows on a signal nothing on screen explains.
             layout: {

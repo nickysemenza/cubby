@@ -1,16 +1,12 @@
 import { entitySchema, type Entity } from "@cubby/schemas/entity";
-import { viewManifest } from "@cubby/schemas/entity-definitions/problems/view-problems";
+import { entitySummary } from "@cubby/schemas/entity-summary";
 import { describe, expect, it } from "vitest";
 
 import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
-import {
-  compileProblemFilters,
-  findUnexpandedRangeFilter,
-  problemFilterPatch,
-} from "~/server/generic/problems/repo/problem-filter-semantics";
+import { findUnexpandedRangeFilter } from "~/server/generic/problems/repo/problem-filter-semantics";
 
 import { getEntityFilters } from "../filter-manifest";
-import { buildFiltersFromManifest, isMultiFilterKind } from "../filters";
+import { isMultiFilterKind } from "../filters";
 import { isViewActive, viewsForEntity } from "./view-manifest";
 
 const queryClient = await metadataQueryClient();
@@ -18,6 +14,9 @@ const queryClient = await metadataQueryClient();
 type ViewFilterish = { id: string; value: string | string[] };
 const entityFromKey = (value: string): Entity | undefined =>
   entitySchema.safeParse(value).data;
+const savedViewsByEntity = Object.entries(entitySummary).map(
+  ([entity, summary]) => [entity, summary.list.savedViews] as const,
+);
 
 // A `.tsx` test, so it runs under the `ui` vitest project: cross-checking a
 // view's filter ids against the manifest means importing `filter-manifest.tsx`,
@@ -33,11 +32,11 @@ describe("view manifest", () => {
     // any preset outside its closed set, and `buildFiltersFromManifest` merges
     // that empty patch as a no-op. The compiler checks static presets; this
     // asks the runtime expander, which also covers `expandRef` presets.
-    for (const [entity, views] of Object.entries(viewManifest)) {
+    for (const [entity, views] of savedViewsByEntity) {
       const parsedEntity = entityFromKey(entity);
       if (!parsedEntity) continue;
       const specs = getEntityFilters(queryClient, parsedEntity);
-      for (const view of views ?? []) {
+      for (const view of views) {
         const unexpanded = findUnexpandedRangeFilter(specs, view.filters);
         // oxlint-disable-next-line vitest/valid-expect -- The second argument is an assertion label for this table-driven check.
         expect(
@@ -130,8 +129,8 @@ describe("isViewActive", () => {
  */
 describe("view filter values match the shape decodeFilters produces", () => {
   it.each(
-    Object.entries(viewManifest).flatMap(([entity, views]) =>
-      (views ?? []).flatMap((view) =>
+    savedViewsByEntity.flatMap(([entity, views]) =>
+      views.flatMap((view) =>
         view.filters.map(
           (filter) =>
             [entity, view.id, filter] satisfies [string, string, ViewFilterish],
@@ -147,54 +146,5 @@ describe("view filter values match the shape decodeFilters produces", () => {
     expect(spec, `no filter spec for ${filter.id}`).toBeDefined();
     if (!spec) return;
     expect(Array.isArray(filter.value)).toBe(isMultiFilterKind(spec.kind));
-  });
-});
-
-describe("problem-backed views", () => {
-  const backed = Object.entries(viewManifest).flatMap(([entity, views]) =>
-    (views ?? [])
-      .filter((view) => view.problem)
-      .flatMap((view) => {
-        const parsedEntity = entityFromKey(entity);
-        return parsedEntity ? [{ entity: parsedEntity, view }] : [];
-      }),
-  );
-
-  it.each(backed)(
-    "$entity/$view.id resolves to the canonical Problem assembly",
-    ({ entity, view }) => {
-      // The table and Problem runner start from exactly the same assembly. The
-      // UI compiler and server-safe compiler must therefore agree without a
-      // second `serverFilters` declaration that could drift.
-      const values = new Map(view.filters.map((f) => [f.id, f.value]));
-      expect(
-        buildFiltersFromManifest(
-          getEntityFilters(queryClient, entity),
-          (columnId) => values.get(columnId),
-        ),
-      ).toEqual(problemFilterPatch(entity, view.filters));
-    },
-  );
-
-  it("never pins a filter the repo layer would receive unresolved", () => {
-    // Server workflows resolve public shortcodes into uuids in their list
-    // callback BEFORE the repo sees them (`resolveLocationId` in
-    // routers/inventory.ts is the canonical example). The Problems service
-    // calls the repo list functions directly, on one pinned connection, so it
-    // skips that step — which is fine only while no view declares an id filter.
-    //
-    // A view that pinned `locationIdFilter` would hand a `LOC-` code to code
-    // expecting a uuid: it would match nothing and the section would silently
-    // read zero. Fail here instead, loudly, at the moment someone declares one.
-    for (const { entity, view } of backed) {
-      for (const field of Object.keys(
-        compileProblemFilters(entity, view.filters),
-      )) {
-        expect(
-          /Id$|IdFilter$/.test(field),
-          `view "${entity}/${view.id}" pins "${field}", which the repo expects already resolved — teach the service to resolve it first`,
-        ).toBe(false);
-      }
-    }
   });
 });

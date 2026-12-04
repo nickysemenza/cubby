@@ -842,7 +842,6 @@ const presentationJSON = (
           ? null
           : { kind: view.flow.kind, label: view.flow.label },
       columnVisibility: { ...view.layout?.columnVisibility },
-      problemKey: view.problem?.key ?? null,
       view: view.view,
       groupBy: view.groupBy,
       pin: view.pin === null ? null : { ...view.pin },

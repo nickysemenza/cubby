@@ -1,12 +1,10 @@
 import { vendorFiltersSchema } from "@cubby/schemas/vendor";
 import { MEMBER_RESEARCH_WAIT } from "@cubby/schemas/work-queue-policy";
-import { and, getTableName, sql } from "drizzle-orm";
+import { and, sql } from "drizzle-orm";
 
 import { vendor as table } from "~/server/db/schema";
 import { vendorScaffold } from "~/server/domains/vendor/repo/vendor";
-import { labelSql } from "~/server/generic/entity-graph/repo/record-label";
 import {
-  entityProblemSources,
   gapDeclaration,
   gapPublicationRead,
   recordScope,
@@ -40,16 +38,4 @@ const gapSource: WorkSource = {
     });
   },
 };
-export const vendorWorkSources = async (): Promise<WorkSource[]> => [
-  gapSource,
-  ...entityProblemSources("vendor", {
-    table,
-    columns: {
-      name: await labelSql("vendor", `"${getTableName(table)}"`),
-      owners: sql`ARRAY[]::uuid[]`,
-      shared: true,
-    },
-    scaffold: vendorScaffold,
-    parseFilters: vendorFiltersSchema.parse,
-  }),
-];
+export const vendorWorkSources = (): WorkSource[] => [gapSource];

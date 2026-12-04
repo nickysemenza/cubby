@@ -9,10 +9,7 @@ import {
   problemQueryDeclarations,
 } from "@cubby/schemas/entity-definitions/problems/problem-registry";
 import type { SortParams } from "@cubby/schemas/pagination";
-import type { ProblemKey, ProblemItem } from "@cubby/schemas/problems-raw-read";
-import { productWithoutMappingsSchema } from "@cubby/schemas/problems-raw-read";
-import { getMiscDisplayName } from "@cubby/shared";
-import { countLabel } from "@cubby/shared/pluralize";
+import type { ProblemKey } from "@cubby/schemas/problems-raw-read";
 import { z } from "zod";
 
 import {
@@ -36,36 +33,10 @@ import {
 } from "~/server/generic/problems/service/problem-diagnostics.service";
 import {
   PROBLEM_SAMPLE_SIZE as SAMPLE_SIZE,
-  type ListRow,
   type ProblemRunOptions,
   type ProblemRunResult,
   type ProblemRunStatus,
 } from "~/server/generic/problems/service/problem-execution.service";
-import {
-  field,
-  locationBadges,
-  manufacturerField,
-  problemRow,
-  type ProblemRowInput,
-  recordBadge,
-  selectedProblemCard,
-} from "~/server/generic/problems/service/problem-rows";
-
-/**
- * The Problems sections that are backed by a saved view rather than a bespoke
- * detector.
- *
- * These used to be hand-written SQL that re-stated a predicate the entity's own
- * list already expressed as filters — and the schemas said so out loud
- * (`productFilterFields.expectedQuantityMax` documents `-1` as the
- * "sold or returned more than was ever bought" worklist, which a detector
- * separately re-derived with a grouped HAVING). One question, two
- * implementations, two places to drift. Now the view declaration is the only
- * statement of the predicate and this runs it through the ordinary list path.
- *
- * The rows are a SAMPLE — page one — so every count downstream must read
- * `totals`, not `rows.length`. That is what `sectionTotals` is for.
- */
 
 const parsedFiltersFor = <E extends ListEntity>(
   entity: E,
@@ -77,17 +48,13 @@ const parsedFiltersFor = <E extends ListEntity>(
   }).filters;
 
 type EntityRead = {
-  intent: "sample" | "count" | "ids";
+  intent: "sample" | "count";
   sorts: SortParams[];
   pagination: { pageIndex: number; pageSize: number };
   fields?: readonly string[];
   diagnostic?: ProblemRunOptions["diagnostic"];
 };
 
-/**
- * Runs a view-backed Problem through the entity's own list scaffold, so the
- * Problem and the list share one read.
- */
 const readEntityProblem = async (
   db: Database,
   source: EntityProblemSource,
@@ -101,11 +68,8 @@ const readEntityProblem = async (
     filters: parsedFiltersFor(entity, source.filters),
     sorts,
     pagination,
-    readIntent: intent === "ids" ? "page" : intent,
-    projection:
-      intent === "ids"
-        ? ["id"]
-        : fields && selectedListProjection(scaffold.readSchema, fields),
+    readIntent: intent,
+    projection: fields && selectedListProjection(scaffold.readSchema, fields),
   } as const;
   const context = await scaffold.context(
     db,
@@ -187,170 +151,8 @@ const usesConversionCoverageProjection = (key: ProblemKey): boolean =>
   key === "productsWithIslandedMappings";
 
 /**
- * Required presenter inputs also own selected-list demand. Parse at that raw
- * row boundary rather than through strict card outputs: list codecs such as
- * `amount` do not round-trip through their own output schema.
- */
-const refSchema = z.object({ id: z.string(), name: z.string() });
-
-const unusedIngredientCardSchema = refSchema.extend({
-  product: z.array(refSchema),
-});
-
-const locationDescriptionCardSchema = refSchema.extend({
-  type: z.string().nullable(),
-  images: z.array(z.unknown()),
-});
-
-const negativeQuantityCardSchema = refSchema.extend({
-  brandName: z.string().nullable(),
-  quantityLedger: z.object({
-    expectedQuantity: z.number(),
-    acquiredUnits: z.number(),
-    exitedUnits: z.number(),
-    unknownAcquisitionLines: z.number().int(),
-    unknownExitLines: z.number().int(),
-  }),
-});
-
-const missingPriceCardSchema = refSchema.extend({
-  brandName: z.string().nullable(),
-  inventoryEntry: z.array(
-    z.object({
-      amount: z.object({ value: z.number() }),
-      location: refSchema,
-    }),
-  ),
-});
-
-const withoutMappingsCardSchema = productWithoutMappingsSchema
-  .omit({ isIngredient: true, ingredientId: true, usdaUnavailable: true })
-  .extend({
-    ingredient: z
-      .object({
-        id: productWithoutMappingsSchema.shape.ingredientId.unwrap(),
-      })
-      .nullable(),
-    usdaUnavailable: z.boolean().nullable(),
-  });
-
-const ingredientWithoutProductCardSchema = refSchema.extend({
-  ownRecipeCount: z.number(),
-});
-
-const unusedIngredient = (withProduct: boolean) =>
-  selectedProblemCard(unusedIngredientCardSchema, (r) =>
-    problemRow(
-      "ingredient",
-      r,
-      // The finding is "no recipe references this", not the ingredient's age.
-      [
-        field("Recipes", "None", "warning"),
-        withProduct ? null : field("Product", "None"),
-      ],
-      r.product.map((p) => recordBadge("product", p)),
-    ),
-  );
-
-const productMissingPrice = (miscBucket: boolean) =>
-  selectedProblemCard(missingPriceCardSchema, (r) => {
-    const quantity = r.inventoryEntry.reduce((n, e) => n + e.amount.value, 0);
-    return problemRow(
-      "product",
-      { id: r.id, name: miscBucket ? getMiscDisplayName(r.name) : r.name },
-      [
-        manufacturerField(r.brandName),
-        field("Unvalued", countLabel(quantity, "unit"), "warning"),
-      ],
-      locationBadges(r.inventoryEntry.map((e) => e.location)),
-    );
-  });
-
-const PROBLEM_ROW_PRESENTERS = {
-  unusedIngredientsWithProduct: unusedIngredient(true),
-  unusedIngredientsWithoutProduct: unusedIngredient(false),
-  // The list's `images` relation is soft-delete guarded and carries no
-  // content-type filter, so a PDF attachment still counts.
-  locationsWithoutAiDescription: selectedProblemCard(
-    locationDescriptionCardSchema,
-    (r) =>
-      problemRow("location", r, [
-        r.type ? field("Type", r.type) : null,
-        field("Photos", countLabel(r.images.length, "photo")),
-      ]),
-  ),
-  negativeExpectedQuantity: selectedProblemCard(
-    negativeQuantityCardSchema,
-    (r) => {
-      const ledger = r.quantityLedger;
-      const unknown = ledger.unknownAcquisitionLines + ledger.unknownExitLines;
-      return problemRow("product", r, [
-        manufacturerField(r.brandName),
-        field("Acquired", String(ledger.acquiredUnits)),
-        field("Gone", String(ledger.exitedUnits)),
-        field("Expected", String(ledger.expectedQuantity), "destructive"),
-        unknown > 0
-          ? field("No quantity", countLabel(unknown, "line"), "warning")
-          : null,
-      ]);
-    },
-  ),
-  productsMissingPrice: productMissingPrice(false),
-  unvaluedBucketProducts: productMissingPrice(true),
-  productsWithoutMappings: selectedProblemCard(
-    withoutMappingsCardSchema,
-    (r): ProblemItem<"productsWithoutMappings"> => ({
-      id: r.id,
-      name: r.name,
-      brandName: r.brandName,
-      createdAt: r.createdAt,
-      // The list embed is soft-delete guarded, so a deleted ingredient is no link.
-      isIngredient: r.ingredient != null,
-      ingredientId: r.ingredient?.id ?? null,
-      usdaUnavailable: r.usdaUnavailable ?? false,
-    }),
-  ),
-  // `ownRecipeCount`, not `appearsInRecipes.length` — the same non-cookbook
-  // population the filter selected on.
-  ingredientsWithoutProduct: selectedProblemCard(
-    ingredientWithoutProductCardSchema,
-    (r) =>
-      problemRow("ingredient", r, [
-        field("Recipes", String(r.ownRecipeCount)),
-        field("Product", "None", "warning"),
-      ]),
-  ),
-} satisfies Partial<
-  Record<
-    ProblemKey,
-    {
-      fields: readonly string[];
-      present: (
-        row: unknown,
-        context: unknown,
-      ) => ProblemRowInput | ProblemItem<"productsWithoutMappings">;
-    }
-  >
->;
-
-const hasRowPresenter = (
-  key: ProblemKey,
-): key is keyof typeof PROBLEM_ROW_PRESENTERS =>
-  Object.hasOwn(PROBLEM_ROW_PRESENTERS, key);
-
-/** The same registered card projection is used by grouped and single-type reads. */
-const presentProblemRows = (
-  key: ProblemKey,
-  rows: ListRow[],
-): readonly unknown[] => {
-  if (!hasRowPresenter(key)) return rows;
-  const present = PROBLEM_ROW_PRESENTERS[key];
-  return rows.map((row) => present.present(row, undefined));
-};
-
-/**
- * Entity-backed execution uses the ordinary list reader and registered card
- * presenter; the canonical executor selects this branch before loading it.
+ * Entity-backed execution runs the registered conversion-coverage list query
+ * and pairs it with the projection freshness check.
  */
 export const executeEntityProblem = async (
   db: Database,
@@ -378,7 +180,7 @@ export const executeEntityProblem = async (
   return {
     ...page,
     count: z.number().parse(page.count),
-    items: presentProblemRows(key, page.data),
+    items: page.data,
     source,
     status: projection
       ? statusForProjection(projection)
@@ -386,54 +188,20 @@ export const executeEntityProblem = async (
   };
 };
 
-/**
- * Every shortcode a view-backed section selects — the whole set, not the page
- * its card renders.
- *
- * Exists so a bulk action ("Delete all") can mean all. The card is handed
- * SAMPLE_SIZE rows, so wiring a bulk mutation to what it rendered would act on
- * twelve and say all; re-running the view's own filters here keeps membership
- * on the server, where it belongs.
- */
-export const findAllViewProblemIds = async (
+/** Count rows matching an entity list filter without hydrating row data. */
+export const countEntityFilter = async (
   db: Database,
-  key: ProblemKey,
-): Promise<string[]> => {
-  const { source } = entityProblemForKey(key);
-
-  // Paged rather than one huge fetch: these sections converge to zero, so the
-  // loop almost always runs once, and it can't be defeated by a population that
-  // outgrows a hand-picked ceiling.
-  const PAGE = 500;
-  const ids: string[] = [];
-  for (let pageIndex = 0; ; pageIndex++) {
-    const page = await readEntityProblem(db, source, {
-      intent: "ids",
-      sorts: toSortParams(source.sort),
-      pagination: { pageIndex, pageSize: PAGE },
-    });
-    ids.push(
-      ...page.data.map((row) => z.object({ id: z.string() }).parse(row).id),
-    );
-    if (!page.hasNextPage) return ids;
-  }
-};
-
-/**
- * How many rows a view-backed section selects, without fetching any of them.
- *
- * For callers that only ever render a number — the Settings → Maintenance card
- * — so they don't construct or execute relation hydration or table summaries.
- */
-export const countViewProblem = async (
-  db: Database,
-  key: ProblemKey,
+  entity: ListEntity,
+  filters: FilterAssembly,
 ): Promise<number> => {
-  const { source } = entityProblemForKey(key);
-  const { count } = await readEntityProblem(db, source, {
-    intent: "count",
-    sorts: [],
-    pagination: { pageIndex: 0, pageSize: SAMPLE_SIZE },
-  });
+  const { count } = await readEntityProblem(
+    db,
+    { kind: "entity", entity, filters },
+    {
+      intent: "count",
+      sorts: [],
+      pagination: { pageIndex: 0, pageSize: SAMPLE_SIZE },
+    },
+  );
   return z.number().parse(count);
 };

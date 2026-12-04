@@ -13,71 +13,25 @@ import { z } from "zod";
 import { locationRefOut } from "./location-fields";
 import { amount, baseKind, dateTime } from "./codec";
 import { money, moneyNullable } from "./money";
-import { type ShortcodeEntity } from "./entity-manifest";
-import { shortcodeEntities } from "./generated/entity-roster.gen";
 import { entityConnectionItem } from "./entity-connections";
 import { referentialLivenessViolationSchema } from "./entity-integrity";
 import {
-  anyShortcodeSchema,
   cookbookShortcode,
   financialAccountShortcode,
   financialTransactionShortcode,
   imageShortcode,
   ingredientShortcode,
-  mealShortcode,
   productShortcode,
   projectShortcode,
   recipeShortcode,
   taskShortcode,
   vendorShortcode,
-  nonEmptyTuple,
 } from "./identifiers";
-import {
-  plainDate,
-  type ProjectAttentionType,
-  projectAttentionItemSchema,
-} from "./project";
+import { plainDate, projectAttentionItemSchema } from "./project";
 import type { MemberDecision } from "./work-queue";
 import { imageMetadataOutcome } from "./image-capture-fields";
 
-const publicEntityIdSchema = anyShortcodeSchema(
-  nonEmptyTuple<ShortcodeEntity>(shortcodeEntities),
-);
-
 export { baseKind } from "./codec";
-
-const problemRowEntity = z.enum(
-  nonEmptyTuple<ShortcodeEntity>(shortcodeEntities),
-);
-
-/** A record the row names besides its own; the page links it as a chip. */
-const problemRowBadgeSchema = z.object({
-  label: z.string(),
-  entity: problemRowEntity,
-  id: publicEntityIdSchema,
-});
-
-/** One labelled fact of a Problems row; the page aligns rows' facts into columns. */
-const problemRowFieldSchema = z.object({
-  label: z.string(),
-  value: z.string(),
-  /** Set when this value is itself the defect (a missing brandName on an identity card). */
-  tone: z.enum(["warning", "destructive"]).nullable(),
-});
-
-/**
- * The uniform Problems row: the flagged record (public shortcode) plus the
- * labelled facts and record badges its detector computed. Detectors whose
- * section has no inline fix return this; the page renders every such section
- * the same way.
- */
-export const problemRowSchema = z.object({
-  entity: problemRowEntity,
-  id: publicEntityIdSchema,
-  name: z.string(),
-  fields: z.array(problemRowFieldSchema),
-  badges: z.array(problemRowBadgeSchema),
-});
 
 const productProblemFields = {
   id: productShortcode,
@@ -200,20 +154,6 @@ const toolUsedOutsideOwnershipSchema = withFieldEnvelopes(
   productPublicReadFields,
 );
 
-export const rawProductWithoutMappingsSchema = z.object({
-  ...productProblemFields,
-  createdAt: dateTime,
-  isIngredient: z.boolean(),
-  usdaUnavailable: z.boolean(),
-  ingredientId: ingredientShortcode.nullable(),
-});
-
-export const productWithoutMappingsSchema = withFieldEnvelopes(
-  rawProductWithoutMappingsSchema,
-  { brandName: productFieldEnvelopeFields.brandName },
-  productPublicReadFields,
-);
-
 /**
  * A product whose own NAME states a pack size it has no unit mapping for —
  * "Bagged Yellow Onions, 32 OZ" with no `1 each = 32 oz` edge, so it can show
@@ -327,31 +267,6 @@ const imageMetadataOutcomeProblemSchema = z.object({
 });
 
 // A planned meal whose cost rollup is knowingly incomplete: at least one of
-// its live recipes was costed and came back with fewer priced ingredients than
-// it has (`costCovered < ingredientCount`), including none — an `unavailable`
-// cost whose `coverage` records 0 of N. Legacy `unavailable` rows without
-// `coverage` are not reported until recomputed.
-//
-// Deliberately NOT `totals IS NULL`. That set is "the costing queue hasn't run
-// yet", it drains itself the moment the client opens, and `staleRecipeTotals`
-// already reports it in the maintenance card with a Fix button. This one does
-// not self-heal: the meal's cost stays understated until an ingredient gets a
-// price path, and `recipe-totals-gaps.ts` already ranks those fixes.
-const understatedCostMealSchema = z.object({
-  id: mealShortcode,
-  name: z.string().nullable(),
-  date: plainDate,
-  recipeCount: z.number().int(),
-  affectedRecipes: z.array(
-    z.object({
-      id: recipeShortcode,
-      name: z.string(),
-      costCovered: z.number().int().nonnegative(),
-      ingredientCount: z.number().int().nonnegative(),
-    }),
-  ),
-});
-
 export const staleIngredientParseSchema = z.object({
   // A RecipeSectionIngredient row id — an internal child row, not one of the
   // shortcode entities, so it stays a plain uuid string.
@@ -444,10 +359,9 @@ const sectionTotalsSchema = z.record(z.string(), z.number().int());
 /**
  * Which cost-grouped query a detector runs in. `fast` is DB-only (no WASM, no
  * network); `coverage` tolerates a per-product WASM call; `upc` calls the UPC
- * provider; `tracker` is the project-attention rules; `views` are sampled
- * pages of entity-list views with true totals in `sectionTotals`.
+ * provider; `tracker` is the derived project-attention drift rule.
  */
-export type ProblemLane = "fast" | "coverage" | "upc" | "tracker" | "views";
+export type ProblemLane = "fast" | "coverage" | "upc" | "tracker";
 
 /**
  * `defect` rows are unambiguously wrong and converge to zero; only they reach
@@ -460,23 +374,19 @@ const detector = <
   const L extends ProblemLane,
   const C extends ProblemClass,
   I extends z.ZodType,
-  const M extends string = never,
 >(
   lane: L,
   problemClass: C,
   item: I,
-  /** The `coverageTotalsSchema` key holding this detector's meter denominator. */
-  meter?: M,
-) => ({ lane, problemClass, item, meter });
+) => ({ lane, problemClass, item });
 
 /**
  * Every Problems detector: its cost lane, class, and row schema. The lane
- * schemas, `PROBLEM_CLASS`, the count payload, the coverage-meter totals, and
- * `ProblemItem` are all derived from this one table.
+ * schemas, `PROBLEM_CLASS`, the count payload, and `ProblemItem` are all
+ * derived from this one table.
  */
 export const rawProblemDetectors = {
   // --- fast lane ---
-  duplicateInventory: detector("fast", "defect", problemRowSchema),
   // Two rows for one brand and model split spend, stock, and identifiers
   // across both, and the group converges to zero once merged. No auto-fix:
   // which row survives decides which identifiers and name stand.
@@ -497,33 +407,6 @@ export const rawProblemDetectors = {
     "defect",
     rawPartiallyImportedCookbookSchema,
   ),
-  // Unambiguously wrong and converges to zero: the item was sold, so the shelf
-  // is stale and the location total is overstated by its full value. Not
-  // `coverage` — there is no denominator and no reported row is legitimately
-  // correct as it stands. No auto-fix: the entry is usually stale but may
-  // instead mean the disposal was mis-recorded, and deleting inventory has no
-  // restore path.
-  soldButStillStocked: detector("fast", "defect", problemRowSchema),
-  // Unambiguously wrong and converges to zero: the same physical thing is on
-  // the books twice and inventory valuation is overstated by a whole kit.
-  // Not `coverage` — there is no denominator, and no reported row is correct as
-  // it stands. No auto-fix: which side is the mistake is the operator's call
-  // (delete the parent's entry, or the parts', or fix the ledger), and deleting
-  // inventory has no restore path.
-  kitsCountedTwice: detector("fast", "defect", problemRowSchema),
-  // A negative itemized principal line in a disposal Purchase with no Product
-  // link. This is useful provenance coverage, but it is not uniformly a defect:
-  // apparel, collectibles, and other deliberately untracked goods legitimately
-  // remain productless. No auto-fix — guessing a Product would write false
-  // ownership history that `soldButStillStocked` would then trust.
-  unlinkedExitExpenses: detector("fast", "coverage", problemRowSchema),
-  // Negative lines with no Purchase are also ambiguous coverage: a family
-  // contribution or a neighbour's share of a shared cost can legitimately be
-  // productless, while a hand-entered cash sale may need provenance. There is
-  // no signal separating those cases, so keep every row available for review
-  // without adding it to the defect count. No auto-fix for the same reason as
-  // `unlinkedExitExpenses` above.
-  purchaselessExitExpenses: detector("fast", "coverage", problemRowSchema),
   // The edge asserts something that could not have happened, and the gate that
   // now rejects new ones means the list only shrinks. No auto-fix: detaching is
   // usually right, but a missing acquisition Expense produces the same row and
@@ -533,33 +416,11 @@ export const rawProblemDetectors = {
     "defect",
     rawToolUsedOutsideOwnershipSchema,
   ),
-  // Failed processing is actionable, while review-needed eligibility is an
-  // intentionally ambiguous human worklist; keep both under one attention
-  // section so the list and Problems page share one membership predicate.
-  imageProcessingIssues: detector("fast", "coverage", problemRowSchema),
   imageMetadataOutcomes: detector(
     "fast",
     "defect",
     imageMetadataOutcomeProblemSchema,
   ),
-  // A cooked meal with nothing planned is unfinished, and it converges to zero
-  // two ways: plan a recipe, or re-kind it to what it actually was. Not
-  // `coverage` — there is no denominator and no backlog being worked through,
-  // just a row that is either finished or mislabelled. No auto-fix: only the
-  // cook knows which of the two resolutions is true.
-  // The number on the meal is wrong, not merely unfinished, and it stays wrong
-  // until someone gives an ingredient a price path. Converges to zero; no
-  // auto-fix, because the fix is a pricing decision.
-  understatedCostMeals: detector("fast", "defect", understatedCostMealSchema),
-  // A recipe you can't cook from. Converges to zero once typed in, and the
-  // book sources that legitimately have none are excluded rather than
-  // tolerated, so a row here is always real work.
-  unknownParkedItems: detector("fast", "defect", problemRowSchema),
-  // Priced product, unpriceable unit. Converges to zero (add the conversion
-  // edge) and production sits at zero today, so a row is a regression in some
-  // write path rather than a backlog — the `referentialLivenessViolations`
-  // shape. No auto-fix: only a human knows how many rolls are in the pack.
-  inventoryWithoutPricePath: detector("fast", "defect", problemRowSchema),
   // COVERAGE for the same reason as `productsWithTitleDerivableSize` below: a
   // household keeps buying weight-sold groceries, so new rows keep arriving no
   // matter how diligently the backlog is worked. Classing it `defect` would put
@@ -656,67 +517,10 @@ export const rawProblemDetectors = {
     rawProductWithBetterUpcDataSchema,
   ),
   // --- tracker lane ---
-  overdueTasks: detector("tracker", "defect", projectAttentionItemSchema),
-  stalledProjects: detector("tracker", "defect", projectAttentionItemSchema),
-  projectsMissingBudget: detector(
-    "tracker",
-    "defect",
-    projectAttentionItemSchema,
-  ),
-  projectsSpendBelowEstimate: detector(
-    "tracker",
-    "defect",
-    projectAttentionItemSchema,
-  ),
-  pastDuePlannedExpenses: detector(
-    "tracker",
-    "defect",
-    projectAttentionItemSchema,
-  ),
-  unclassifiedExpenses: detector(
-    "tracker",
-    "defect",
-    projectAttentionItemSchema,
-  ),
-  blockedWorkProjects: detector(
-    "tracker",
-    "defect",
-    projectAttentionItemSchema,
-  ),
   projectsWithDateDrift: detector(
     "tracker",
     "defect",
     projectAttentionItemSchema,
-  ),
-  // --- views lane ---
-  ingredientsWithoutProduct: detector(
-    "views",
-    "coverage",
-    problemRowSchema,
-    "ingredientsWithoutProduct",
-  ),
-  productsWithoutMappings: detector(
-    "views",
-    "defect",
-    rawProductWithoutMappingsSchema,
-  ),
-  productsMissingPrice: detector("views", "defect", problemRowSchema),
-  // Misc buckets are *expected* to be unpriced — the `product/unpriced-buckets` view
-  // already partitions them out for exactly this reason; classing them here is
-  // what finally keeps them out of the total.
-  unvaluedBucketProducts: detector("views", "coverage", problemRowSchema),
-  locationsWithoutAiDescription: detector("views", "defect", problemRowSchema),
-  // Recorded exits exceed recorded acquisitions, but acquisition history is
-  // intentionally incomplete for goods owned before Cubby's ledger began.
-  // Keep the arithmetic visible as coverage without claiming that an inferred
-  // acquisition should be invented. A human can add source-backed history or
-  // correct a genuine quantity error when evidence exists.
-  negativeExpectedQuantity: detector("views", "coverage", problemRowSchema),
-  unusedIngredientsWithProduct: detector("views", "coverage", problemRowSchema),
-  unusedIngredientsWithoutProduct: detector(
-    "views",
-    "coverage",
-    problemRowSchema,
   ),
 };
 
@@ -733,10 +537,6 @@ export const problemDetectors = {
   toolsUsedOutsideOwnership: {
     ...rawProblemDetectors.toolsUsedOutsideOwnership,
     item: toolUsedOutsideOwnershipSchema,
-  },
-  productsWithoutMappings: {
-    ...rawProblemDetectors.productsWithoutMappings,
-    item: productWithoutMappingsSchema,
   },
   productsWithTitleDerivableSize: {
     ...rawProblemDetectors.productsWithTitleDerivableSize,
@@ -767,10 +567,6 @@ export const problemLiveReadProjections = {
   toolsUsedOutsideOwnership: {
     entity: "product",
     schema: toolUsedOutsideOwnershipSchema,
-  },
-  productsWithoutMappings: {
-    entity: "product",
-    schema: productWithoutMappingsSchema,
   },
   productsWithTitleDerivableSize: {
     entity: "product",
@@ -829,12 +625,6 @@ const problemsFastFields = laneFields("fast");
 const problemsCoverageFields = laneFields("coverage");
 const problemsUpcFields = laneFields("upc");
 const problemsTrackerFields = laneFields("tracker");
-const problemsViewsFields = laneFields("views");
-
-export const problemsFastSchema = z.object({
-  ...problemsFastFields,
-  sectionTotals: sectionTotalsSchema,
-});
 
 /**
  * The catalog-level truthfulness signal for filters backed by the conversion
@@ -855,37 +645,6 @@ export type ProductConversionCoverageFreshness = z.infer<
   typeof conversionCoverageFreshnessSchema
 >;
 
-const problemsTrackerSchema = z.object({
-  incompleteProjectIds: z.array(projectShortcode),
-  ...problemsTrackerFields,
-  sectionTotals: sectionTotalsSchema,
-});
-export type ProblemsTracker = z.infer<typeof problemsTrackerSchema>;
-
-/**
- * Attention rule type → the `ProblemsTracker` key its rows land in. The single
- * source for the service's split and the Problems page's per-rule grouping;
- * `satisfies` makes a new rule type a compile error until it has a slice.
- */
-export const TRACKER_PROBLEM_KEY_BY_TYPE = {
-  overdue_task: "overdueTasks",
-  stalled_project: "stalledProjects",
-  missing_budget: "projectsMissingBudget",
-  spend_below_estimate: "projectsSpendBelowEstimate",
-  past_due_planned_expense: "pastDuePlannedExpenses",
-  unclassified_expense: "unclassifiedExpenses",
-  blocked_work: "blockedWorkProjects",
-  date_window_drift: "projectsWithDateDrift",
-} as const satisfies Record<ProjectAttentionType, keyof ProblemsTracker>;
-
-export const projectAttentionProblemKeys = Object.values(
-  TRACKER_PROBLEM_KEY_BY_TYPE,
-);
-export const isProjectAttentionProblemKey = (
-  key: string,
-): key is (typeof projectAttentionProblemKeys)[number] =>
-  projectAttentionProblemKeys.some((candidate) => candidate === key);
-
 // Combined output schema for all problems: every detector key is required, so
 // lazy loading/cost grouping never makes fields appear optional on the
 // aggregate response.
@@ -894,10 +653,9 @@ const allProblemArrayFields = {
   ...problemsCoverageFields,
   ...problemsUpcFields,
   ...problemsTrackerFields,
-  ...problemsViewsFields,
 } satisfies { [K in ProblemKey]: ProblemRows<K> };
 
-export const allProblemsSchema = z.object({
+const allProblemsSchema = z.object({
   incompleteProjectIds: z.array(projectShortcode),
   ...allProblemArrayFields,
   sectionTotals: sectionTotalsSchema.default({}),
@@ -927,21 +685,12 @@ export { problemClasses as PROBLEM_CLASS };
  * routes its rows to the agent backlog. A new detector must declare one.
  */
 export const PROBLEM_DECISION = {
-  duplicateInventory: "stock",
   duplicateProductIdentities: "merge",
   orphanedProducts: "delete",
   unconnectedEntities: "delete",
   partiallyImportedCookbooks: null,
-  soldButStillStocked: "stock",
-  kitsCountedTwice: "stock",
-  unlinkedExitExpenses: null,
-  purchaselessExitExpenses: null,
   toolsUsedOutsideOwnership: "contradiction",
-  imageProcessingIssues: null,
   imageMetadataOutcomes: null,
-  understatedCostMeals: null,
-  unknownParkedItems: "stock",
-  inventoryWithoutPricePath: null,
   weightSoldProducts: null,
   duplicateVendors: "merge",
   productIdentifiersOutsideIssuer: null,
@@ -954,43 +703,8 @@ export const PROBLEM_DECISION = {
   productsWithIslandedMappings: null,
   productsWithTitleDerivableSize: null,
   productsWithBetterUpcData: null,
-  // Tasks, Projects and their budgets are a person's plans.
-  overdueTasks: "contradiction",
-  stalledProjects: "contradiction",
-  projectsMissingBudget: "personal",
-  projectsSpendBelowEstimate: "personal",
-  pastDuePlannedExpenses: "contradiction",
-  unclassifiedExpenses: null,
-  blockedWorkProjects: "contradiction",
   projectsWithDateDrift: "contradiction",
-  ingredientsWithoutProduct: null,
-  productsWithoutMappings: null,
-  productsMissingPrice: null,
-  unvaluedBucketProducts: null,
-  locationsWithoutAiDescription: null,
-  negativeExpectedQuantity: "stock",
-  unusedIngredientsWithProduct: "delete",
-  unusedIngredientsWithoutProduct: "delete",
 } as const satisfies Record<ProblemKey, MemberDecision | null>;
-
-type CoverageProblemKey = {
-  [K in ProblemKey]: Detectors[K]["problemClass"] extends "coverage"
-    ? K
-    : never;
-}[ProblemKey];
-
-export type DefectProblemKey = Exclude<ProblemKey, CoverageProblemKey>;
-
-/**
- * Defect detectors whose every row the Problems page's Fix button clears without
- * a decision. They still count as defects, but the page, badge and Fix button
- * report them apart from what needs a person: thousands of unindexed records
- * otherwise bury the dozens that need a decision. The web Fix-button registry is
- * typed against this list, so a key here without a task fails to compile.
- */
-export const AUTO_FIX_PROBLEM_KEYS = [
-  "locationsWithoutAiDescription",
-] as const satisfies readonly DefectProblemKey[];
 
 // SAFETY: one `z.number()` per detector key.
 const byTypeFields = mapDetectors(
@@ -1001,13 +715,8 @@ const byTypeFields = mapDetectors(
 const problemCountByType = z.object(byTypeFields);
 
 export const problemsCountSchema = z.object({
-  /**
-   * Defect rows that need a decision — what the homepage banner and Today show.
-   * Excludes `autoFixTotal`.
-   */
+  /** Defect rows that need a decision — what the homepage banner and Today show. */
   total: z.number().int(),
-  /** Defect rows the Problems page's Fix button clears (`AUTO_FIX_PROBLEM_KEYS`). */
-  autoFixTotal: z.number().int(),
   /** Coverage-backlog rows, reported separately so they never inflate `total`. */
   coverageTotal: z.number().int(),
   byType: problemCountByType,
@@ -1016,7 +725,6 @@ export const problemsCountSchema = z.object({
 });
 
 export type AllProblems = z.infer<typeof allProblemsSchema>;
-export type ProblemsFast = z.infer<typeof problemsFastSchema>;
 export type ProblemsCount = z.infer<typeof problemsCountSchema>;
 
 // Per-detector item types — the canonical shapes the problems repo's find*
@@ -1075,20 +783,10 @@ export const problemsPruneAliasesEventSchema = z.discriminatedUnion("type", [
   }),
 ]);
 
-export const deleteUnusedIngredientsInput = z
-  .object({
-    ingredientIds: z.array(ingredientShortcode).optional(),
-    allFromProblem: z
-      .enum(["unusedIngredientsWithProduct", "unusedIngredientsWithoutProduct"])
-      .optional(),
-    alsoDeleteProducts: z.boolean(),
-  })
-  .refine(
-    (input) =>
-      (input.ingredientIds === undefined) !==
-      (input.allFromProblem === undefined),
-    { message: "Provide exactly one of ingredientIds or allFromProblem" },
-  );
+export const deleteUnusedIngredientsInput = z.object({
+  ingredientIds: z.array(ingredientShortcode).min(1),
+  alsoDeleteProducts: z.boolean(),
+});
 
 export const deleteUnusedIngredientsOut = z.object({
   deleted: z.number(),

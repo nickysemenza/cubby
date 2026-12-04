@@ -1,6 +1,6 @@
 import { productFiltersSchema } from "@cubby/schemas/product";
 import { MEMBER_RESEARCH_WAIT } from "@cubby/schemas/work-queue-policy";
-import { and, getTableName, sql } from "drizzle-orm";
+import { and, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -14,7 +14,6 @@ import {
   currentProductConversionCoverageCondition,
 } from "~/server/domains/product/repo/conversion-coverage";
 import { productScaffold } from "~/server/domains/product/repo/crud";
-import { labelSql } from "~/server/generic/entity-graph/repo/record-label";
 import {
   entityProblemSources,
   gapDeclaration,
@@ -115,21 +114,13 @@ const conversionProblems = {
   productsWithIslandedMappings: conversionWork,
 };
 
-export const productWorkSources = async (): Promise<WorkSource[]> => [
+export const productWorkSources = (): WorkSource[] => [
   gapSource,
-  ...entityProblemSources("product", {
-    table,
-    columns: {
-      name: await labelSql("product", `"${getTableName(table)}"`),
-      owners: sql`ARRAY[]::uuid[]`,
-      shared: true,
-    },
-    published: conversionProblems,
-    scaffold: productScaffold,
-    parseFilters: productFiltersSchema.parse,
-  }).map((source): WorkSource =>
-    Object.hasOwn(conversionProblems, source.id)
-      ? { ...source, executor: "external", preserveReason: true }
-      : source,
+  ...entityProblemSources("product", conversionProblems).map(
+    (source): WorkSource => ({
+      ...source,
+      executor: "external",
+      preserveReason: true,
+    }),
   ),
 ];

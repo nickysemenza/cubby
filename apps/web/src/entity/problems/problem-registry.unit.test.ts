@@ -142,11 +142,13 @@ describe("Problem Query registry", () => {
     }
   });
 
-  it("resolves a Problem's relative date bounds on the household's day", () => {
-    const overdue = problemQuery("overdueTasks");
-    if (overdue?.source.kind !== "entity") throw new Error("overdueTasks");
+  it("resolves relative date bounds on the household's day", () => {
     expect(
-      compileProblemFilters("task", overdue.source.filters, "2026-03-01"),
+      compileProblemFilters(
+        "task",
+        [{ id: "dueDate", value: "..@today-1d" }],
+        "2026-03-01",
+      ),
     ).toMatchObject({ dueTo: "2026-02-28" });
   });
 });

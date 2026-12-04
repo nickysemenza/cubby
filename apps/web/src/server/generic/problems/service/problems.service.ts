@@ -1,5 +1,3 @@
-import { amount, dateTime } from "@cubby/schemas/codec";
-import { problemQueryDeclarations } from "@cubby/schemas/entity-definitions/problems/problem-registry";
 /** Problems service composes detector repos and cross-entity services without direct database access. */
 import {
   parseEntityId,
@@ -7,13 +5,8 @@ import {
   parseShortcodeFor,
   type RecipeId,
 } from "@cubby/schemas/identifiers";
+import { CULL_PENDING_IMAGES_DEFAULT_HOURS } from "@cubby/schemas/image";
 import {
-  CULL_PENDING_IMAGES_DEFAULT_HOURS,
-  imageProcessingIssue,
-} from "@cubby/schemas/image";
-import { measureEstimate, estimateCoverage } from "@cubby/schemas/nutrition";
-import {
-  allProblemsSchema,
   dryRunReparseOut,
   dryRunPruneAliasesOut,
   ingredientWithUnusedAliasesSchema,
@@ -21,26 +14,14 @@ import {
   ingredientWithPartialCoverageSchema,
   type MaintenanceCounts,
   type ProblemKey,
-  type ProblemsFast,
   productWithIslandedMappingsSchema,
-  TRACKER_PROBLEM_KEY_BY_TYPE,
-  projectAttentionProblemKeys,
-  isProjectAttentionProblemKey,
 } from "@cubby/schemas/problems-raw-read";
-import type {
-  ProjectAttentionItem,
-  ProjectAttentionIncompleteIds,
-} from "@cubby/schemas/project";
-import { projectAttentionTypeSchema } from "@cubby/schemas/project";
-import { rawPurchaseOut } from "@cubby/schemas/purchase-raw-read";
+import type { ProjectAttentionIncompleteIds } from "@cubby/schemas/project";
 import { isMiscProduct, isNonFoodCategory } from "@cubby/shared";
-import { countLabel } from "@cubby/shared/pluralize";
 import { sum, uniq, uniqBy } from "es-toolkit";
 import { z } from "zod";
 
-import { listEntities } from "~/entity/model/list-contracts";
 import { conversionCoverage, gradedKinds } from "~/lib/conversion-coverage";
-import { formatCurrency } from "~/lib/number-format";
 import { wasm } from "~/lib/wasm";
 import type { Database } from "~/server/db";
 import { countCullablePendingImages } from "~/server/domains/image/repo/image";
@@ -56,15 +37,12 @@ import { computeAttentionItems } from "~/server/domains/project/repo/attention";
 import { countStaleRecipeTotals } from "~/server/domains/recipe/repo/totals";
 import type { UsdaFoodBatchPort } from "~/server/domains/usda-food/repo/usda-helpers";
 import { batchEnrichWithFood } from "~/server/domains/usda-food/repo/usda-helpers";
-import { ENTITY_REPOSITORY_READ_SCHEMAS } from "~/server/generated/entity-bindings.gen";
-import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
 import {
   findIngredientsWithUnusedAliases,
   pruneUnusedAliases,
 } from "~/server/generic/problems/repo/detectors-ingredient";
 import {
   loadProductsForCoverage,
-  loadSoldButStockedPresenterTotals,
   synthesizeEffectiveMappings,
 } from "~/server/generic/problems/repo/detectors-product";
 import {
@@ -75,16 +53,7 @@ import {
 } from "~/server/generic/problems/repo/reparse";
 import { type UpcLookupBatchPort } from "~/server/generic/problems/service/problem-diagnostics.service";
 import { executeProblem } from "~/server/generic/problems/service/problem-execution.service";
-import {
-  field,
-  locationBadges,
-  manufacturerField,
-  problemRow,
-  type ProblemRowInput,
-  recordBadge,
-  selectedProblemCard,
-} from "~/server/generic/problems/service/problem-rows";
-import { countViewProblem } from "~/server/generic/problems/service/problem-views.service";
+import { countEntityFilter } from "~/server/generic/problems/service/problem-views.service";
 import { resolveLiveShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { traceAll } from "~/server/observability/tracing";
 
@@ -260,7 +229,9 @@ export const findMaintenanceCounts = (
   traceAll({
     productsWithNoImages: () => countProductsWithNoImagesWithGtin(db),
     locationsWithoutAiDescription: () =>
-      countViewProblem(db, "locationsWithoutAiDescription"),
+      countEntityFilter(db, "location", [
+        { id: "dataGaps", value: ["location_ai_description"] },
+      ]),
     staleRecipeTotals: () => countStaleRecipeTotals(db),
     cullablePendingImages: () =>
       countCullablePendingImages(db, CULL_PENDING_IMAGES_DEFAULT_HOURS),
@@ -408,447 +379,6 @@ const presentCoverageExactRows = async (
   });
 };
 
-const exactProblemPresentationRowSchema = z.object({
-  id: z.string(),
-  name: z.string().nullish(),
-  filename: z.string().nullish(),
-  processingIssue: imageProcessingIssue.nullish(),
-  brandName: z.string().nullish(),
-  expectedQuantity: z.number().nullish(),
-  inventoryEntry: z
-    .array(
-      z.object({
-        amount: z.object({ value: z.number().optional() }).optional(),
-        location: z
-          .object({ id: z.string().optional(), name: z.string().optional() })
-          .nullish(),
-      }),
-    )
-    .nullish(),
-  onHandUnits: z.number().nullish(),
-  cost: z.number().nullish(),
-  date: z.string().nullish(),
-  purchaseId: z.string().nullish(),
-  vendor: z.string().nullish(),
-  vendorId: z.string().nullish(),
-  projectName: z.string().nullish(),
-  primaryGtin: z.string().nullish(),
-  quantityLedger: z
-    .object({ expectedQuantity: z.number().optional() })
-    .nullish(),
-  createdAt: dateTime.nullish(),
-  recipes: z
-    .array(
-      z.object({
-        recipe: z
-          .object({
-            id: z.string(),
-            name: z.string(),
-            totals: z
-              .object({
-                cost: measureEstimate,
-              })
-              .nullish(),
-          })
-          .optional(),
-      }),
-    )
-    .nullish(),
-  amount: amount.optional(),
-  product: z
-    .object({
-      id: z.string(),
-      name: z.string(),
-      price: z.number().nullish(),
-    })
-    .optional(),
-  location: z.object({ id: z.string(), name: z.string() }).optional(),
-  website: z.string().nullish(),
-  purchaseCount: z.number().nullish(),
-  vendorName: z.string().nullish(),
-  orderId: z.string().nullish(),
-  orderUrl: z.string().nullish(),
-  statedTotal: z.number().nullish(),
-  expenseTotal: z.number().nullish(),
-  expenseCount: z.number().nullish(),
-  unpricedExpenseCount: z.number().nullish(),
-  reconciliation: rawPurchaseOut.shape.reconciliation.nullish(),
-  financialReconciliation:
-    rawPurchaseOut.shape.financialReconciliation.nullish(),
-});
-
-type FastProblemCard =
-  | ProblemsFast[FastEntityProblemKey][number]
-  | ProblemRowInput;
-type ExactProblemPresentationRow = z.infer<
-  typeof exactProblemPresentationRowSchema
->;
-type FastProblemHydration = {
-  soldTotals?: Map<
-    string,
-    {
-      soldQuantity: number;
-      proceeds: number;
-      servingLocations: { id: string; name: string }[];
-    }
-  >;
-};
-
-const inventoryLocations = (row: ExactProblemPresentationRow) =>
-  (row.inventoryEntry ?? []).flatMap((entry) =>
-    entry.location?.id && entry.location.name
-      ? [{ id: entry.location.id, name: entry.location.name }]
-      : [],
-  );
-
-type FastExactPresenter = {
-  fields: readonly string[];
-  present: (
-    row: unknown,
-    hydration: FastProblemHydration | undefined,
-  ) => FastProblemCard;
-};
-
-const selectedFastCard = <S extends z.ZodObject>(
-  schema: S,
-  present: (
-    row: z.output<S>,
-    hydration: FastProblemHydration | undefined,
-  ) => FastProblemCard,
-): FastExactPresenter => selectedProblemCard(schema, present);
-
-const productRef = (row: ExactProblemPresentationRow) => ({
-  id: row.id,
-  name: String(row.name),
-});
-
-const amountField = (row: ExactProblemPresentationRow) =>
-  row.amount ? field("Amount", `${row.amount.value} ${row.amount.unit}`) : null;
-
-/**
- * An inventory row names its product and links it; the location badge
- * carries the recount root.
- */
-const inventoryRow = (
-  row: ExactProblemPresentationRow,
-  fields: Parameters<typeof problemRow>[2],
-) =>
-  problemRow(
-    "inventory",
-    { id: row.id, name: row.product?.name ?? row.id },
-    fields,
-    [
-      ...(row.product ? [recordBadge("product", row.product)] : []),
-      ...(row.location ? locationBadges([row.location]) : []),
-    ],
-  );
-
-const exitExpenseFields = (row: ExactProblemPresentationRow) => [
-  field("Cost", formatCurrency(Math.abs(Number(row.cost)))),
-  row.date ? field("Sold", row.date) : null,
-];
-
-const fastExactPresenters = {
-  duplicateInventory: selectedFastCard(
-    exactProblemPresentationRowSchema
-      .pick({
-        id: true,
-        name: true,
-        brandName: true,
-        expectedQuantity: true,
-        inventoryEntry: true,
-      })
-      .required(),
-    (row) => {
-      const locations = inventoryLocations(row);
-      return problemRow(
-        "product",
-        productRef(row),
-        [
-          manufacturerField(row.brandName),
-          field(
-            "Entries",
-            `${countLabel(locations.length, "entry")} across ${countLabel(uniqBy(locations, (l) => l.id).length, "location")}`,
-            "warning",
-          ),
-          row.expectedQuantity != null
-            ? field("Expected", String(row.expectedQuantity))
-            : null,
-        ],
-        locationBadges(uniqBy(locations, (l) => l.id)),
-      );
-    },
-  ),
-  soldButStillStocked: selectedFastCard(
-    exactProblemPresentationRowSchema
-      .pick({
-        id: true,
-        name: true,
-        brandName: true,
-        onHandUnits: true,
-        inventoryEntry: true,
-      })
-      .required(),
-    (row, hydration) => {
-      const totals = hydration?.soldTotals?.get(row.id);
-      if (!totals) {
-        throw new Error(
-          `Canonical sold-but-stocked Problem selected ${row.id}, but bounded presentation hydration found no row`,
-        );
-      }
-      return problemRow(
-        "product",
-        productRef(row),
-        [
-          manufacturerField(row.brandName),
-          field("Sold", String(totals.soldQuantity)),
-          field("On a shelf", String(Number(row.onHandUnits ?? 0)), "warning"),
-          field("Recovered", formatCurrency(Math.abs(totals.proceeds))),
-        ],
-        locationBadges(
-          uniqBy(
-            [...inventoryLocations(row), ...totals.servingLocations],
-            (location) => location.id,
-          ),
-        ),
-      );
-    },
-  ),
-  unlinkedExitExpenses: selectedFastCard(
-    exactProblemPresentationRowSchema
-      .pick({
-        id: true,
-        name: true,
-        cost: true,
-        date: true,
-        vendor: true,
-        vendorId: true,
-        purchaseId: true,
-      })
-      .required(),
-    (row) =>
-      problemRow("expense", productRef(row), exitExpenseFields(row), [
-        // A chip whose name is its code resolves through a per-row lookup;
-        // naming it here keeps the section to one request.
-        ...(row.purchaseId
-          ? [
-              recordBadge("purchase", {
-                id: row.purchaseId,
-                name: row.vendor ? `${row.vendor} purchase` : "Purchase",
-              }),
-            ]
-          : []),
-        ...(row.vendorId && row.vendor
-          ? [recordBadge("vendor", { id: row.vendorId, name: row.vendor })]
-          : []),
-      ]),
-  ),
-  purchaselessExitExpenses: selectedFastCard(
-    exactProblemPresentationRowSchema
-      .pick({ id: true, name: true, cost: true, date: true, projectName: true })
-      .required(),
-    (row) =>
-      problemRow("expense", productRef(row), [
-        row.projectName ? field("Project", row.projectName) : null,
-        ...exitExpenseFields(row),
-      ]),
-  ),
-  imageProcessingIssues: selectedFastCard(
-    exactProblemPresentationRowSchema
-      .pick({ id: true, filename: true, processingIssue: true })
-      .required(),
-    (row) =>
-      problemRow(
-        "image",
-        { id: row.id, name: row.filename ?? "(unnamed image)" },
-        [
-          row.processingIssue === "failed"
-            ? field("Issue", "Processing failed", "destructive")
-            : field("Issue", "Cutout eligibility needs review", "warning"),
-        ],
-      ),
-  ),
-  kitsCountedTwice: selectedFastCard(
-    exactProblemPresentationRowSchema
-      .pick({
-        id: true,
-        name: true,
-        brandName: true,
-        onHandUnits: true,
-        quantityLedger: true,
-      })
-      .required(),
-    (row) =>
-      problemRow("product", productRef(row), [
-        manufacturerField(row.brandName),
-        field(
-          "Stocked",
-          `${Number(row.onHandUnits ?? 0)} as itself, plus its parts`,
-          "warning",
-        ),
-        field(
-          "Bought",
-          String(Number(row.quantityLedger?.expectedQuantity ?? 0)),
-        ),
-      ]),
-  ),
-  understatedCostMeals: selectedFastCard(
-    exactProblemPresentationRowSchema
-      .pick({ id: true, name: true, date: true, recipes: true })
-      .required(),
-    (row) => {
-      const affectedRecipes = (row.recipes ?? []).flatMap((entry) => {
-        const recipe = entry.recipe;
-        const cost = recipe?.totals?.cost;
-        const coverage = cost ? estimateCoverage(cost) : undefined;
-        return recipe && coverage && coverage.covered < coverage.total
-          ? [
-              {
-                id: recipe.id,
-                name: recipe.name,
-                costCovered: coverage.covered,
-                ingredientCount: coverage.total,
-              },
-            ]
-          : [];
-      });
-      return allProblemsSchema.shape.understatedCostMeals.element.parse({
-        id: row.id,
-        name: row.name ?? null,
-        date: row.date,
-        affectedRecipes,
-        recipeCount: affectedRecipes.length,
-      });
-    },
-  ),
-  unknownParkedItems: selectedFastCard(
-    exactProblemPresentationRowSchema
-      .pick({ id: true, amount: true, product: true, location: true })
-      .required(),
-    (row) => inventoryRow(row, [amountField(row)]),
-  ),
-  inventoryWithoutPricePath: selectedFastCard(
-    exactProblemPresentationRowSchema
-      .pick({ id: true, amount: true, product: true, location: true })
-      .required()
-      .extend({
-        product: exactProblemPresentationRowSchema.shape.product
-          .unwrap()
-          .extend({
-            price: z.number(),
-          }),
-      }),
-    (row) =>
-      // The price is what the unit WOULD be valued against — the row exists
-      // precisely because no conversion reaches it.
-      inventoryRow(row, [
-        amountField(row),
-        field(
-          "Unreachable price",
-          `${formatCurrency(row.product.price)} each`,
-          "warning",
-        ),
-      ]),
-  ),
-} satisfies Record<FastEntityProblemKey, FastExactPresenter>;
-
-/**
- * Card-only projections for exact fast Problems: the entity list already chose
- * these rows, so no predicate, grouping or ordering may enter here. The
- * projection is validated against the declared wire schema.
- */
-const presentSingleFastProblem = async (
-  db: Database,
-  key: FastEntityProblemKey,
-  page: ExactProblemPage,
-): Promise<unknown[]> => {
-  const hydration =
-    key === "soldButStillStocked"
-      ? {
-          soldTotals: await loadSoldButStockedPresenterTotals(
-            db,
-            page.data.map((row) => row.id),
-          ),
-        }
-      : undefined;
-  return allProblemsSchema.shape[key].parse(
-    page.data.map((row) => fastExactPresenters[key].present(row, hydration)),
-  );
-};
-
-const FAST_ENTITY_PROBLEM_KEYS = [
-  "duplicateInventory",
-  "soldButStillStocked",
-  "kitsCountedTwice",
-  "unlinkedExitExpenses",
-  "purchaselessExitExpenses",
-  "imageProcessingIssues",
-  "understatedCostMeals",
-  "unknownParkedItems",
-  "inventoryWithoutPricePath",
-] as const satisfies readonly ProblemKey[];
-
-type FastEntityProblemKey = (typeof FAST_ENTITY_PROBLEM_KEYS)[number];
-
-const isFastEntityProblemKey = (key: ProblemKey): key is FastEntityProblemKey =>
-  FAST_ENTITY_PROBLEM_KEYS.some((candidate) => candidate === key);
-
-for (const key of FAST_ENTITY_PROBLEM_KEYS) {
-  const fields = fastExactPresenters[key].fields;
-  const source = problemQueryDeclarations().find(
-    (entry) => entry.key === key,
-  )?.source;
-  const entity =
-    source?.kind === "entity"
-      ? listEntities.find((entity) => entity === source.entity)
-      : undefined;
-  if (!entity) throw new Error(`Selected Problem has no list entity: ${key}`);
-  selectedListProjection(ENTITY_REPOSITORY_READ_SCHEMAS[entity], fields);
-}
-
-/**
- * Household-tracker Problems are the attention rules the /projects overview
- * computes (computeAttentionItems), one Problem per rule.
- */
-type TrackerEntityProblemKey = Exclude<
-  (typeof projectAttentionProblemKeys)[number],
-  "projectsWithDateDrift"
->;
-
-const isTrackerEntityProblemKey = (
-  key: ProblemKey,
-): key is TrackerEntityProblemKey =>
-  key !== "projectsWithDateDrift" && isProjectAttentionProblemKey(key);
-
-/**
- * Presentation only. Membership, order and count come from the exact page;
- * each selected row is looked up in the rule engine's own output so the card
- * shows the same measurements and wording as the projects dashboard and MCP.
- */
-const presentTrackerProblem = (
-  key: TrackerEntityProblemKey,
-  page: ExactProblemPage,
-  items: readonly ProjectAttentionItem[],
-): ProjectAttentionItem[] => {
-  const entry = Object.entries(TRACKER_PROBLEM_KEY_BY_TYPE).find(
-    ([, problemKey]) => problemKey === key,
-  );
-  if (!entry) throw new Error(`No attention type declared for "${key}"`);
-  const type = projectAttentionTypeSchema.parse(entry[0]);
-  const byId = new Map(
-    items
-      .filter((item) => item.type === type)
-      .map((item) => [item.entityId, item]),
-  );
-  return page.data.flatMap((row) => {
-    const item = byId.get(z.object({ id: z.string() }).parse(row).id);
-    // A miss is a benign race: membership and the rule engine each evaluate
-    // `householdLocalDate()`, so a request straddling local midnight can
-    // disagree about "overdue". The count still comes from the page.
-    return item ? [item] : [];
-  });
-};
-
 /** Execute only one registry entry for focused MCP/problem consumers. */
 export const findEntityProblemByType = async (
   db: Database,
@@ -862,21 +392,14 @@ export const findEntityProblemByType = async (
   total: number;
   incompleteProjectIds?: ProjectAttentionIncompleteIds;
 }> => {
-  const attentionItems = isProjectAttentionProblemKey(key)
-    ? await computeAttentionItems(db)
-    : undefined;
+  const attentionItems =
+    key === "projectsWithDateDrift"
+      ? await computeAttentionItems(db)
+      : undefined;
   const result = await executeProblem(db, key, {
     diagnostic: { upcLookupClient, attentionItems },
     ...(page ? { pageIndex: page.pageIndex, sampleSize: page.pageSize } : {}),
-    fields: isTrackerEntityProblemKey(key) ? ["id"] : undefined,
   });
-  if (isFastEntityProblemKey(key)) {
-    return {
-      type: key,
-      items: await presentSingleFastProblem(db, key, result),
-      total: result.count,
-    };
-  }
   if (
     key === "ingredientsWithPartialCoverage" ||
     key === "productsWithIslandedMappings"
@@ -885,14 +408,6 @@ export const findEntityProblemByType = async (
       type: key,
       items: await presentCoverageExactRows(db, usdaClient, key, result),
       total: result.count,
-    };
-  }
-  if (attentionItems !== undefined && isTrackerEntityProblemKey(key)) {
-    return {
-      type: key,
-      items: presentTrackerProblem(key, result, attentionItems.items),
-      total: result.count,
-      incompleteProjectIds: attentionItems.incompleteProjectIds,
     };
   }
   return {

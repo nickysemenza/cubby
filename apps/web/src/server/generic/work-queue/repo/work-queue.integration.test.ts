@@ -41,13 +41,9 @@ import { resolveFilterTokens } from "~/server/entity-kernel/filter-tokens";
 import { needsYou } from "~/server/kernel/api";
 import { askBlockedGap } from "~/server/kernel/ask-gap";
 import { drainStoredDerived } from "~/server/testing/background-queue";
-import { publishAllQualityFixtures } from "~/server/testing/quality.fixtures";
 import {
   createIngredientFixture,
-  createInventoryFixture,
-  createLocationFixture,
   createProductIdentityFixture,
-  makeLocationInput,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
 import { readWorkQueueFixture as readComposedQueue } from "~/server/testing/work-queue.fixtures";
@@ -837,56 +833,9 @@ describe("composed Work queue engine", () => {
       memberOnly: false,
     });
     expect(excluded.meta.totalCount).toBe(0);
-    for (const name of ["Synthetic first shelf", "Synthetic second shelf"]) {
-      const location = await createLocationFixture(
-        ctx.db,
-        makeLocationInput({ name }),
-        ctx.actor,
-      );
-      await createInventoryFixture(
-        ctx.db,
-        {
-          productId: product.entityId,
-          locationId: location.entityId,
-          amount: { value: 1, unit: "each" },
-        },
-        ctx.actor,
-      );
-    }
-    await publishAllQualityFixtures(ctx.db);
-    const problems = (executor?: WorkExecutor) =>
-      readComposedQueue(ctx.db, {
-        input: {
-          family: "problem",
-          reason: ["productsMissingPrice", "duplicateInventory"],
-          query: "Synthetic source gap widget",
-          executor,
-        },
-        memberPartyId: null,
-        memberOnly: false,
-      });
-    expect(
-      (await problems()).items
-        .map((row) => ({ reason: row.reasonKeys[0], executor: row.executor }))
-        .sort((a, b) => a.reason!.localeCompare(b.reason!)),
-    ).toEqual([
-      { reason: "duplicateInventory", executor: "human" },
-      { reason: "productsMissingPrice", executor: "external" },
-    ]);
-    expect(
-      (await problems("external")).items.map((row) => row.reasonKeys),
-    ).toEqual([["productsMissingPrice"]]);
-    expect(
-      (await problems("human")).items.map((row) => row.reasonKeys),
-    ).toEqual([["duplicateInventory"]]);
     const linkedIngredient = await createIngredientFixture(
       ctx.db,
       { name: "Synthetic optional linked ingredient", aliases: [] },
-      ctx.actor,
-    );
-    await createIngredientFixture(
-      ctx.db,
-      { name: "Synthetic optional unlinked ingredient", aliases: [] },
       ctx.actor,
     );
     const conversionProduct = await insertWithShortcode(ctx.db, "product", {
@@ -922,33 +871,6 @@ describe("composed Work queue engine", () => {
         ],
       },
     ]);
-    await publishAllQualityFixtures(ctx.db);
-    const ingredientQueue = (input: Pick<WorkQueueInput, "view">) =>
-      readComposedQueue(ctx.db, {
-        input: {
-          ...input,
-          entity: "ingredient",
-          query: "Synthetic optional",
-          reason: [
-            "unusedIngredientsWithProduct",
-            "unusedIngredientsWithoutProduct",
-          ],
-        },
-        memberPartyId: null,
-        memberOnly: false,
-      });
-    const cleanup = await ingredientQueue({ view: "problems" });
-    expect(
-      cleanup.items.map((row) => row.actions.map((action) => action.id)),
-    ).toEqual(
-      expect.arrayContaining([
-        ["unusedIngredientsWithProduct:delete"],
-        ["unusedIngredientsWithoutProduct:delete"],
-      ]),
-    );
-    const general = await ingredientQueue({});
-    expect(general.items).toEqual([]);
-    expect(general.causes).toEqual([]);
     const pendingProject = await createRepoEntity(ctx, "project", {
       name: "Synthetic source pending project",
       kind: "household",

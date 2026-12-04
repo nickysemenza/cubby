@@ -62,10 +62,10 @@ families. A Purchase row's amount sums its live Expenses, including credits.
 
 ## Problems and declared actions
 
-Problems exposes declared repairs. A check already visible in Research appears
-once. A group action re-reads its own eligible records and uses the owning
-writer. Unused Ingredients are optional cleanup in Problems and Ingredient
-lists. Deletions follow [member-session authority](../adr/0031-member-sessions-answer-record-gaps.md#authority).
+Problems exposes declared repairs for cross-record integrity diagnostics and
+product conversion coverage. Saved views on entity lists own per-entity filter
+backlogs (such as unused Ingredients or unpriced Products). Deletions follow
+[member-session authority](../adr/0031-member-sessions-answer-record-gaps.md#authority).
 
 ## Choose the executor
 

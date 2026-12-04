@@ -248,7 +248,7 @@ export const imageFilterFields = {
     .describe("Only images whose import-run target is in one of these states."),
 };
 
-export const imageListFiltersSchema = z.object(imageFilterFields);
+const imageListFiltersSchema = z.object(imageFilterFields);
 export type ImageListFilters = z.infer<typeof imageListFiltersSchema>;
 
 export const importImageFromUrlSchema = z.object({

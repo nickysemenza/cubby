@@ -1,11 +1,9 @@
 import { PROBLEM_CLASS, type ProblemKey } from "@cubby/schemas/problems";
 
-import { entityProblemDeclarations } from "@cubby/schemas/entity-definitions/problems/view-problems";
 import {
   type ProblemQuery,
   validateProblemQueries,
 } from "@cubby/schemas/entity-definitions/problems/problem-query";
-import { basicProblemQueries } from "@cubby/schemas/entity-definitions/problems/queries/basic";
 import { derivedProblemQueries } from "@cubby/schemas/entity-definitions/problems/queries/derived";
 import { productCoverageProblemQueries } from "@cubby/schemas/entity-definitions/problems/queries/product-coverage";
 import { trackerProblemQueries } from "@cubby/schemas/entity-definitions/problems/queries/tracker";
@@ -25,8 +23,6 @@ export const expectedProblemKeys =
   Object.keys(PROBLEM_CLASS).filter(isProblemKey);
 
 const definitions: readonly ProblemQuery[] = [
-  ...entityProblemDeclarations(),
-  ...basicProblemQueries,
   ...productCoverageProblemQueries,
   ...trackerProblemQueries,
   ...derivedProblemQueries,

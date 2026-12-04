@@ -310,7 +310,6 @@ export function SavedViewTabs<TData extends RowData>({
           active: view === activeView,
           onSelect: () => applyView(view, appliers),
           description: view.description,
-          tone: view.tone,
         })),
       ]}
     />

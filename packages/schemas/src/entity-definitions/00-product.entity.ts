@@ -1030,13 +1030,6 @@ export const { definition, readSchemas } = defineEntityModel(
             // `placement = 'stock'` only. An installed, unpriced fixture no longer
             // appears here.
             filters: [{ id: "dataGaps", value: ["product_price"] }],
-            problem: {
-              key: "productsMissingPrice",
-              title: "Stocked products with no price",
-              description:
-                "On a shelf but carrying no price, so they are silently missing from every location's value.",
-              emptyMessage: "Every stocked product has a price.",
-            },
             layout: {
               columnVisibility: { dataGaps: true, price: true, location: true },
             },
@@ -1053,13 +1046,6 @@ export const { definition, readSchemas } = defineEntityModel(
               { id: "location", value: [FILTER_ANY] },
               { id: "price", value: "none-bucket" },
             ],
-            problem: {
-              key: "unvaluedBucketProducts",
-              title: "Unvalued misc buckets",
-              description:
-                "Bucket rows on a shelf with no price. Pricing one is optional — it just makes its location's total less of an underestimate.",
-              emptyMessage: "Every misc bucket carries a price.",
-            },
             layout: {
               columnVisibility: { price: true, location: true },
             },
@@ -1078,14 +1064,6 @@ export const { definition, readSchemas } = defineEntityModel(
               { id: "unitMappingQuality", value: "none" },
               { id: "categoryFeature", value: ["food", FILTER_NONE] },
             ],
-            problem: {
-              key: "productsWithoutMappings",
-              title: "Products with no conversion path",
-              description:
-                "No price, no USDA key, and no unit mapping — nothing can cost or convert these, so any recipe using them is under-covered.",
-              emptyMessage:
-                "Every food product has at least one conversion path.",
-            },
             layout: {
               columnVisibility: {
                 price: true,
@@ -1121,14 +1099,6 @@ export const { definition, readSchemas } = defineEntityModel(
             // ledger is a genuine contradiction. Reporting the bare number would
             // flatten those into the same red row.
             filters: [{ id: "ledgerExpectedQuantity", value: "negative" }],
-            problem: {
-              key: "negativeExpectedQuantity",
-              title: "Exits exceed recorded acquisitions",
-              description:
-                "Recorded exits exceed recorded arrivals. Older acquisitions may predate the ledger, so review the available history before correcting a quantity.",
-              emptyMessage:
-                "No product has more recorded exits than acquisitions.",
-            },
             layout: {
               columnVisibility: { ledgerExpectedQuantity: true },
             },

@@ -238,11 +238,16 @@ describe("stored Product quality", () => {
 
   it("keeps durable waivers across input changes, Research saved views, and record queues", async () => {
     const { item, kit } = await seed();
-    const queue = () =>
-      readWorkQueue(ctx.db, {
-        input: workQueueInput.parse({ entity: "product", pageSize: 100 }),
-        memberPartyId: null,
-        memberOnly: false,
+    const missingPriceView = entitySummary.product.list.savedViews.find(
+      (view) => view.id === "unpriced-stocked",
+    )!;
+    const missingPriceFilters = productFiltersSchema.parse(
+      compileProblemFilters("product", missingPriceView.filters),
+    );
+    const missingPriceList = () =>
+      listProductsFixture(ctx.db, missingPriceFilters, [], {
+        pageIndex: 0,
+        pageSize: 100,
       });
     const view = entitySummary.product.list.savedViews.find(
       (view) => view.id === "research-queue",
@@ -291,11 +296,9 @@ describe("stored Product quality", () => {
       ctx.actor,
     );
     await refresh();
-    expect(
-      (await queue()).items.some(
-        (row) => row.key === `productsMissingPrice:${item.id}`,
-      ),
-    ).toBe(false);
+    expect((await missingPriceList()).data.map((row) => row.id)).not.toContain(
+      item.id,
+    );
     await detachProductComponents(
       ctx.db,
       kit.entityId,
@@ -316,10 +319,8 @@ describe("stored Product quality", () => {
       ctx.actor,
     );
     await refresh();
-    expect(
-      (await queue()).items.some(
-        (row) => row.key === `productsMissingPrice:${item.id}`,
-      ),
-    ).toBe(true);
+    expect((await missingPriceList()).data.map((row) => row.id)).toContain(
+      item.id,
+    );
   });
 });

@@ -1,8 +1,6 @@
 import type { Entity } from "@cubby/schemas/entity";
 import type { homePinnedViews } from "@cubby/schemas/entity-roster";
 import type { ListGroupBy } from "@cubby/schemas/pagination";
-import { PROBLEM_CLASS } from "@cubby/schemas/problem-classification";
-import type { ProblemKey } from "@cubby/schemas/problems";
 import type { QueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 
@@ -18,10 +16,6 @@ import { entityMetadata, type EntityMetadataFor } from "~/entity/metadata";
  * shared link are the same thing by construction, the header controls stay
  * live (editing one just drops the active checkmark), and no filter is
  * applied that the chips can't show.
- *
- * This module adapts the requested slice and compares active table state.
- * The server Problems owner consumes aggregate canonical declarations from
- * view-problems; ordinary browser views never initialize that roster.
  */
 
 /** A view's pinned filter state, in the manifest's own vocabulary — the same
@@ -39,24 +33,7 @@ interface ViewLayout {
   columnSizing: Record<string, number>;
 }
 
-/**
- * Marks a view as ALSO being a Problems section, so one declaration produces
- * the saved view, the shareable URL, and the Problems card. The card's rows
- * come from the entity's ordinary list procedure, so converting a detector
- * deletes SQL rather than moving it.
- */
-interface ViewProblem {
-  /** Keeps `PROBLEM_CLASS` exhaustive — the class itself stays on the schema
-   *  side, because defect-vs-coverage is about meaning, not about selection. */
-  key: ProblemKey;
-  title: string;
-  description: string;
-  emptyMessage: string;
-}
-
 export interface ViewDefinition {
-  /** Alarm count derived from the declared Problems classification. */
-  tone?: "destructive" | "warning";
   id: string;
   label: string;
   description: string;
@@ -65,7 +42,6 @@ export interface ViewDefinition {
   /** Optional curated layout. Applying it replaces every layout slice after
    * normalization against the table's current code-defined columns. */
   layout?: ViewLayout;
-  problem?: ViewProblem;
   /** The list view (`?view=`) the saved view opens in. */
   view?: string;
   /** The `model.grouping` choice (`?groupBy=`) the saved view opens with. */
@@ -75,15 +51,6 @@ export interface ViewDefinition {
   /** A shortcut on another surface (the home "Your views" row). */
   pin?: { surface: "home"; order: number };
 }
-
-const isProblemKey = (key: string): key is ProblemKey =>
-  Object.hasOwn(PROBLEM_CLASS, key);
-
-const problemKey = (key: string): ProblemKey => {
-  if (!isProblemKey(key))
-    throw new Error(`Saved view names unknown Problem key ${key}.`);
-  return key;
-};
 
 type DeclaredView =
   | EntityMetadataFor<Entity>["summary"]["list"]["savedViews"][number]
@@ -107,12 +74,6 @@ export const toViewDefinition = (view: DeclaredView): ViewDefinition => {
       columnSizing: {},
       columnVisibility: { ...view.layout.columnVisibility },
     };
-  if (view.problem) {
-    const key = problemKey(view.problem.key);
-    definition.problem = { ...view.problem, key };
-    definition.tone =
-      PROBLEM_CLASS[key] === "defect" ? "destructive" : "warning";
-  }
   if (view.view) definition.view = view.view;
   if (view.groupBy)
     definition.groupBy = view.groupBy.map((group) => ({ ...group }));

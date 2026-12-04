@@ -13,7 +13,6 @@ import { deleteProducts } from "~/server/domains/product/repo/crud";
 import { findIngredientsWithUnusedAliases } from "~/server/generic/problems/repo/detectors-ingredient";
 import { findLinkedProductIds } from "~/server/generic/problems/repo/detectors-product";
 import { findStaleIngredientParses } from "~/server/generic/problems/repo/reparse";
-import { findAllViewProblemIds } from "~/server/generic/problems/service/problem-views.service";
 import {
   pruneUnusedIngredientAliasesBatch,
   reparseStaleIngredientParsesBatch,
@@ -37,13 +36,9 @@ export async function deleteUnusedIngredientsWorkflow(
   context: ProblemsWorkflowContext,
   input: z.output<typeof deleteUnusedIngredientsInput>,
 ) {
-  const shortcodes = input.ingredientIds
-    ? input.ingredientIds.map((id) => parseShortcodeFor("ingredient", id))
-    : input.allFromProblem
-      ? (await findAllViewProblemIds(context.db, input.allFromProblem)).map(
-          (id) => parseShortcodeFor("ingredient", id),
-        )
-      : [];
+  const shortcodes = input.ingredientIds.map((id) =>
+    parseShortcodeFor("ingredient", id),
+  );
   const entityIds = await resolveAllOrThrow(
     context.db,
     "ingredient",

@@ -81,7 +81,7 @@ type DerivedProblemSource = {
 
 export type ProblemSource = EntityProblemSource | DerivedProblemSource;
 
-type ProblemExecutionLane = "fast" | "views" | "coverage" | "upc" | "tracker";
+type ProblemExecutionLane = "fast" | "coverage" | "upc" | "tracker";
 
 type ProblemContinuation =
   | { kind: "entity-list" }

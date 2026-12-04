@@ -2002,14 +2002,6 @@ const buildMetadataSchemas = () => {
                   columnVisibility: z.record(nonEmptyString(), bool()),
                 }),
               ),
-              problem: orNull(
-                z.strictObject({
-                  key: nonEmptyString(),
-                  title: nonEmptyString(),
-                  description: nonEmptyString(),
-                  emptyMessage: nonEmptyString(),
-                }),
-              ),
             }),
           )
           .optional()
