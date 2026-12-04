@@ -1095,7 +1095,9 @@ export async function saveMailDiscoveryBatch(
       // History events raise their originals' kernel keys; the gate precedes
       // the Run lock, the order a kernel apply and cancellation take.
       if (!more && page.events.length)
-        await (await import("~/server/kernel/api")).enterHouseholdGate(tx);
+        await (
+          await import("~/server/kernel/api")
+        ).enterHouseholdGate(tx, "member", undefined, "mail");
       const [locked] = await getDb(tx)
         .select({ id: runTable.id, progress: runTable.progress })
         .from(runTable)
