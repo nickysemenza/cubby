@@ -2974,10 +2974,16 @@ shared by reads, search and sort, reference lookups, Run labels, filter options 
 graph. Every Purchase expects a Vendor Account; a missing one is an identity gap in the Purchase's
 Research queue, while attribution stays nullable. Account purchase previews follow that link (three
 newest live purchases and the full count). Vendor Accounts stay unassessed until they have
-actionable checks. Every live Vendor expects a displayable logo,
-including Vendors without purchases or accounts; the gap appears once in the Work queue as shared
-Research work, and an `unavailable` waiver closes it. Order-evidence and website checks keep their
-purchase-based applicability.
+actionable checks. Logo and website Research applies to non-system Vendors that are the Brand of a
+live Product, have Online account or Receipt only order evidence, or have at least three live
+Purchases. A Not expected order-evidence setting qualifies only through Brand use or the Purchase
+count. The order-evidence check applies to Vendors with a live Purchase.
+
+**Product.** Brand, Identifier, Amazon ASIN and item-image checks exclude commodities, service
+Products and `misc:` collections. The item-image check applies when a supported Product has live
+inventory, including installed fixtures. Brand and Identifier can apply to catalog-only goods.
+Use the Product's commodity flag for interchangeable goods and its inherited category feature for
+services. Category, valuation and display-image checks have their own applicability.
 
 ### Research and Work queue
 

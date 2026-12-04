@@ -115,25 +115,30 @@ const hasLiveCategory = (t: Product) => sql`EXISTS (
   WHERE dq_cat."id" = ${outer(t.categoryId)} AND ${notDeleted("dq_cat")}
 )`;
 
+const isMiscCollection = (t: Product) =>
+  sql<boolean>`lower(${t.name}) LIKE 'misc:%'`;
+const isService = (t: Product) => serviceCategorySql(outer(t.categoryId));
+const catalogResearchDoesNotApply = (t: Product) =>
+  sql`${t.commodity} OR ${isMiscCollection(t)} OR ${isService(t)}`;
+
 const liveChecks = (t: Product) => ({
   product_brand: sql<
     Exclude<EntityQualityCheckState, "waived">
-  >`CASE WHEN ${t.commodity} THEN ${entityQualityCheckState.enum.not_applicable}::text
+  >`CASE WHEN ${catalogResearchDoesNotApply(t)} THEN ${entityQualityCheckState.enum.not_applicable}::text
     WHEN ${t.brandId} IS NOT NULL THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
   product_external_id: sql<
     Exclude<EntityQualityCheckState, "waived">
-  >`CASE WHEN ${t.commodity} OR ${serviceCategorySql(sql`${outer(t.categoryId)}`)} THEN ${entityQualityCheckState.enum.not_applicable}::text
+  >`CASE WHEN ${catalogResearchDoesNotApply(t)} THEN ${entityQualityCheckState.enum.not_applicable}::text
     WHEN ${hasTextSql(sql`${t.model}`)} OR ${hasExternalId(t)} THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
   product_category: sql<
     Exclude<EntityQualityCheckState, "waived">
   >`CASE WHEN ${hasLiveCategory(t)} THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
   product_image: sql<
     Exclude<EntityQualityCheckState, "waived">
-  >`CASE WHEN NOT ${hasInventory(t)} THEN ${entityQualityCheckState.enum.not_applicable}::text
+  >`CASE WHEN NOT ${hasInventory(t)} OR ${catalogResearchDoesNotApply(t)} THEN ${entityQualityCheckState.enum.not_applicable}::text
     WHEN ${hasDisplayableImage(t)} THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
 });
 
-/** Bump when the rules or their declared scoring metadata change. */
 const PRODUCT_QUALITY_RULES_VERSION = 3;
 
 type ProductQualityRecord = Awaited<
@@ -156,10 +161,7 @@ export const productChecks = defineStoredEntityChecks({
     // Zero is known. Unstocked historical Products are never charged a price gap;
     // heterogeneous misc: buckets deliberately carry no valuation expectation.
     product_price: when(
-      (r) =>
-        !r.service &&
-        (r.hasStock || r.hasPrice) &&
-        !r.name.toLowerCase().startsWith("misc:"),
+      (r) => !r.service && !r.miscCollection && (r.hasStock || r.hasPrice),
       observed((r) => r.hasPrice),
     ),
     // Installed fixtures count as inventory for image and purchase evidence.
@@ -172,7 +174,8 @@ export const productChecks = defineStoredEntityChecks({
     ),
     product_display_image: observed((r) => r.hasDisplayImage),
     amazon_asin: when(
-      (r) => !r.commodity && r.hasAmazonPurchase,
+      (r) =>
+        !r.commodity && !r.service && !r.miscCollection && r.hasAmazonPurchase,
       observed((r) => r.hasAmazonId),
     ),
     product_unpurchased: when(
@@ -199,8 +202,8 @@ async function loadProductQualityRecords(
       commodity: product.commodity,
       acquisitionOrigin: product.acquisitionOrigin,
       price: product.price,
-      // Service Products are charges, not catalogued goods: no identifier or valuation.
-      service: sql<boolean>`${serviceCategorySql(sql`${product.categoryId}`)}`,
+      service: isService(product),
+      miscCollection: isMiscCollection(product),
       orphaned: sql<boolean>`${orphanedProductCondition(product)}`,
       hasInventory: sql<boolean>`${hasInventory(product)}`,
       hasStock: sql<boolean>`${hasStock(product)}`,

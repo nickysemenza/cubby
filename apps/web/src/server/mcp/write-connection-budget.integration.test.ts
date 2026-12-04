@@ -176,7 +176,10 @@ describe("MCP write connection budget", () => {
       action: "update",
       entity: "vendor",
       id: vendorId,
-      data: { website: "https://garden.example.test" },
+      data: {
+        website: "https://garden.example.test",
+        orderEvidence: "online_account",
+      },
     });
     await call("entity", {
       action: "merge",
