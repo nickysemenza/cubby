@@ -1,1 +1,0 @@
-ALTER TABLE "Ask" ADD COLUMN "includedRoute" text;

@@ -346,51 +346,52 @@ export async function migrateDatabase(
     throw new Error(
       `Refusing to migrate: --through=${options.through} is not an exact migration folder name.`,
     );
-  const applied = new Set(
-    await assertMigrationBookkeeping(db, migrations, migrationsFolder),
-  );
-  if (migrations.slice(boundary + 1).some((entry) => applied.has(entry.name)))
-    throw new Error(
-      `Refusing to migrate: database is already beyond --through=${options.through}. No migrations were applied.`,
-    );
-  // Bookkeeping and extension DDL must have the same bounded lock wait as SQL.
-  await db.transaction(async (tx) => {
-    await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
-    await ensureDbExtensions(tx);
-    // SAFETY: the native migrator accepts the node-postgres transaction HKT.
-    const migrationDb = tx as Parameters<typeof migrate>[1];
-    await migrate(
-      migrations.filter((entry) => applied.has(entry.name)),
-      migrationDb,
-      { migrationsFolder },
-    );
-  });
-  const pending = migrations
-    .slice(0, boundary + 1)
-    .filter((entry) => !applied.has(entry.name));
-  if (!pending.length) return;
-  const lateIndexDrops = pending
-    .flatMap((entry) => entry.sql)
-    .filter((statement) =>
-      statement.trimStart().startsWith("-- cubby:late-index-drop\n"),
-    );
-  for (const statement of lateIndexDrops) {
-    if (
-      !new RegExp(
-        String.raw`^\s*-- cubby:late-index-drop\s+DROP INDEX ${NAME};\s*$`,
-        "i",
-      ).test(statement)
-    )
-      throw new Error(
-        "A late index drop must contain one DROP INDEX statement.",
-      );
-  }
-  // All pending DDL, retained data and receipts share one rollback boundary.
+  // Baseline adoption, pending DDL and their receipts share one rollback boundary.
   // Historical files used concurrent indexes and repeatable batches. Keep their
   // immutable hashes while building indexes transactionally and draining batches.
   await retryingLockContention(
     () =>
       withLockDiagnostics(db, async (tx) => {
+        await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
+        const applied = new Set(
+          await assertMigrationBookkeeping(tx, migrations, migrationsFolder),
+        );
+        if (
+          migrations
+            .slice(boundary + 1)
+            .some((entry) => applied.has(entry.name))
+        )
+          throw new Error(
+            `Refusing to migrate: database is already beyond --through=${options.through}. No migrations were applied.`,
+          );
+        await ensureDbExtensions(tx);
+        // SAFETY: the native migrator accepts the node-postgres transaction HKT.
+        const migrationDb = tx as Parameters<typeof migrate>[1];
+        await migrate(
+          migrations.filter((entry) => applied.has(entry.name)),
+          migrationDb,
+          { migrationsFolder },
+        );
+        const pending = migrations
+          .slice(0, boundary + 1)
+          .filter((entry) => !applied.has(entry.name));
+        if (!pending.length) return;
+        const lateIndexDrops = pending
+          .flatMap((entry) => entry.sql)
+          .filter((statement) =>
+            statement.trimStart().startsWith("-- cubby:late-index-drop\n"),
+          );
+        for (const statement of lateIndexDrops) {
+          if (
+            !new RegExp(
+              String.raw`^\s*-- cubby:late-index-drop\s+DROP INDEX ${NAME};\s*$`,
+              "i",
+            ).test(statement)
+          )
+            throw new Error(
+              "A late index drop must contain one DROP INDEX statement.",
+            );
+        }
         // Background work touches these tables continuously, so a short wait
         // never finds them idle. A queued ACCESS EXCLUSIVE request holds back
         // new lockers and is granted once the in-flight statements finish.

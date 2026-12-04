@@ -1,1 +1,0 @@
-ALTER TABLE "FinancialTransaction" DROP CONSTRAINT "FinancialTransaction_posted_date_check", ADD CONSTRAINT "FinancialTransaction_posted_date_check" CHECK ("status" <> 'posted' OR coalesce("transactionDate", "postedDate") IS NOT NULL);

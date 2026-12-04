@@ -1,9 +1,6 @@
 import { MACHINERY_RAW_ERROR_BYTES } from "@cubby/schemas/kernel/machinery";
 import { askProducer, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { and, eq, inArray, sql } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/node-postgres";
-import { migrateDatabase } from "tooling/db-migrate";
-import { withMigrationDatabase } from "tooling/test-database-lease";
 import { withTestDb } from "tooling/test-setup";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 /**
@@ -170,113 +167,6 @@ import {
 } from "./testing/kernel.fixtures";
 import { ASK } from "./vocab";
 import { loadRunPasses } from "./work";
-
-it("archives superseded proposals and keeps independent gaps and dirty work", async () => {
-  await withMigrationDatabase(async (client) => {
-    const db = drizzle({ client, paramsInErrors: true });
-    await migrateDatabase(db, {
-      through: "20261201142932_usps_tracking_identity",
-    });
-    const retired = {
-      subject: "drift:bankEvent:synthetic-scope",
-      field: "approval",
-      value: { proposalHash: "retired-hash" },
-    };
-    const kept = { ...retired, value: { proposalHash: "independent-hash" } };
-    const approval = {
-      input: "approval of the change to accepted records",
-      actor: "you",
-      kind: "decision",
-      actions: [retired],
-    };
-    const independent = {
-      ...approval,
-      input: "Synthetic independent choice",
-      actions: [retired, kept],
-    };
-    const oldGaps = [approval, independent];
-    await client.query(
-      `INSERT INTO "ScopeState" ("scopeKind","scopeKey",version,rules,stage,gaps)
-        VALUES ('bankEvent','synthetic-scope',1,'synthetic-rules','needs_you',$1::jsonb)`,
-      [JSON.stringify(oldGaps)],
-    );
-    await client.query(`INSERT INTO "Drift"
-      ("scopeKind","scopeKey",version,rules,"proposalHash","inputsHash",difference,"askCount")
-      VALUES ('bankEvent','synthetic-scope',1,'synthetic-rules','retired-hash','synthetic-input','{}',0)`);
-    await client.query(`INSERT INTO "ScopeDirty" ("scopeKind","scopeKey",lane,reason)
-      VALUES ('bankEvent','synthetic-scope','money','synthetic independent work')`);
-    await client.query(`INSERT INTO "Pass" (name,key) VALUES
-      ('version.sweep','retired'), ('drift.reclassify','retired'), ('synthetic.independent','keep')`);
-    const dirty = () =>
-      client.query(`SELECT * FROM "ScopeDirty"`).then(({ rows }) => rows);
-    const before = await dirty();
-    const passes = () =>
-      client
-        .query(`SELECT name FROM "Pass" WHERE key <> 'retired' ORDER BY name`)
-        .then(({ rows }) => rows);
-    const beforePasses = await passes();
-
-    await migrateDatabase(db, { through: "20261201170407_accepted_history" });
-
-    expect(
-      (
-        await client.query(
-          `SELECT "previousGaps" FROM archive."AcceptedHistoryDrift"`,
-        )
-      ).rows,
-    ).toEqual([{ previousGaps: oldGaps }]);
-    expect((await client.query(`SELECT * FROM "Drift"`)).rows).toEqual([]);
-    expect(
-      (
-        await client.query(
-          `SELECT name FROM archive."AcceptedHistoryPass" ORDER BY name`,
-        )
-      ).rows,
-    ).toEqual([{ name: "drift.reclassify" }, { name: "version.sweep" }]);
-    expect(await passes()).toEqual(beforePasses);
-    expect(
-      (await client.query(`SELECT name FROM "Pass" WHERE key = 'retired'`))
-        .rows,
-    ).toEqual([]);
-    expect(await dirty()).toEqual(before);
-    expect(
-      (
-        await client.query(`SELECT gaps, stage FROM "ScopeState"
-      WHERE "scopeKind" = 'bankEvent' AND "scopeKey" = 'synthetic-scope'`)
-      ).rows,
-    ).toEqual([
-      { gaps: [{ ...independent, actions: [kept] }], stage: "working" },
-    ]);
-
-    await migrateDatabase(db, {
-      through: "20261203233130_seed_recorded_order_history_pass",
-    });
-    await client.query(
-      `INSERT INTO "ScopeState" ("scopeKind","scopeKey",version,rules,stage,gaps)
-        SELECT 'purchaseEvent', key, 1, 'synthetic-rules', 'needs_you',
-          CASE WHEN key = 'unrelated' THEN '[]'::jsonb ELSE $1::jsonb END
-        FROM unnest(ARRAY['routine','sweep','empty','unrelated']) key`,
-      [JSON.stringify([approval])],
-    );
-    await client.query(`INSERT INTO "Drift"
-      ("scopeKind","scopeKey",version,rules,"proposalHash","inputsHash",difference,"askCount")
-      SELECT 'purchaseEvent', key, 1, 'synthetic-rules', 'synthetic-hash', 'synthetic-input',
-        CASE WHEN key = 'sweep' THEN '{"memberSweep":true}'::jsonb ELSE '{}'::jsonb END, 0
-      FROM unnest(ARRAY['routine','sweep','empty','unrelated']) key`);
-    await client.query(`INSERT INTO "EvidenceBinding"
-      ("factKind","factId",basis,"eventKey","scopeKind","scopeKey")
-      VALUES ('manualEntry',gen_random_uuid(),'baseline','baseline:empty:purchaseEvent:empty','purchaseEvent','empty')`);
-    await migrateDatabase(db, {
-      through: "20261204004327_requeue-routine-drift",
-    });
-    expect(
-      (
-        await client.query(`SELECT "scopeKey", lane, "admittedAt" FROM "ScopeDirty"
-      WHERE reason = 'recheck-routine-drift'`)
-      ).rows,
-    ).toEqual([{ scopeKey: "routine", lane: "money", admittedAt: null }]);
-  });
-});
 
 const RUN = { budgetMs: 20_000 };
 
@@ -2928,7 +2818,6 @@ describe("evidence-facts kernel", () => {
   });
 
   it("funding release preserves the cursor of a running pass", async () => {
-    const legacyJobs = [{ kind: "run.execute", cursor: { page: 0 } }];
     const pass = definePass({
       name: "fixture.running-funding",
       async run(db) {
@@ -2939,12 +2828,12 @@ describe("evidence-facts kernel", () => {
     const kernel = createKernel([
       defineModule({ name: "passes", passes: [pass] }),
     ]);
-    await kernel.startPass(ctx.db, pass, { cursor: { page: 0, legacyJobs } });
+    await kernel.startPass(ctx.db, pass, { cursor: { page: 0 } });
     await runOnePass(ctx.db, kernel.registry);
     const result = await repositoryQueries(ctx.db).execute<{ cursor: unknown }>(
       sql`SELECT cursor FROM "Pass" WHERE name = ${pass.name}`,
     );
-    expect(result.rows).toEqual([{ cursor: { page: 1, legacyJobs } }]);
+    expect(result.rows).toEqual([{ cursor: { page: 1 } }]);
   });
 
   it("coalesces starts during and after a census into one restart at the floor", async () => {

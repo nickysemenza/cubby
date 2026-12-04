@@ -350,7 +350,7 @@ export async function rekeyMergedVendorOrders(
           ELSE tuple_key END AS new_key
       FROM roster
     )
-    SELECT cubby_move_order_scope_keys(jsonb_agg(to_jsonb(mapping)), false)
+    SELECT cubby_move_order_scope_keys(jsonb_agg(to_jsonb(mapping)))
     FROM mapping HAVING count(*) > 0
   `);
 }

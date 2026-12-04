@@ -67,6 +67,7 @@ function fixture(failure?: { text: string; code: string; times: number }) {
     has_name: true,
   }));
   const writes: string[] = [];
+  const rollbacks: string[] = [];
   const executed: string[] = [];
   const client = new Client();
   vi.spyOn(client, "query").mockImplementation(async (...args: unknown[]) => {
@@ -95,7 +96,13 @@ function fixture(failure?: { text: string; code: string; times: number }) {
       rows = [...applied];
     else if (text.includes("order by created_at desc limit 1"))
       rows = applied.slice(-1);
-    else {
+    else if (text === "rollback") rollbacks.push(text);
+    else if (
+      text !== "begin" &&
+      text !== "commit" &&
+      text !== "SELECT pg_backend_pid() AS pid" &&
+      !text.startsWith("SET LOCAL ")
+    ) {
       writes.push(text);
       if (statements.includes(text)) executed.push(text);
     }
@@ -107,6 +114,7 @@ function fixture(failure?: { text: string; code: string; times: number }) {
     entries,
     applied,
     writes,
+    rollbacks,
     executed,
   };
 }
@@ -133,7 +141,7 @@ it.each(["55P03", "40P01"])(
       migrationsFolder: state.migrationsFolder,
       lockRetryDelayMs: 0,
     });
-    expect(state.writes.some((text) => /^rollback/i.test(text))).toBe(true);
+    expect(state.rollbacks).toEqual(["rollback"]);
     // The whole pending series repeats after the rollback, not just its tail.
     expect(state.executed).toEqual([
       "SELECT 'synthetic_expand';",
@@ -156,7 +164,7 @@ it("fails at once on any other migration error, and bounds lock retries", async 
         lockRetryDelayMs: 0,
       }),
     ).rejects.toThrow("Failed query");
-    return state.writes.filter((text) => /^rollback/i.test(text)).length;
+    return state.rollbacks.length;
   };
   expect(await attempts("23505")).toBe(1);
   expect(await attempts("55P03")).toBe(6);

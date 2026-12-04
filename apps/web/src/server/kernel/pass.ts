@@ -127,9 +127,7 @@ export async function startPass(
     ON CONFLICT (name, key) DO UPDATE SET
       "admittedAt" = CASE WHEN ${finished} OR (${reviving}) THEN excluded."admittedAt" ELSE coalesce("Pass"."admittedAt", excluded."admittedAt") END,
       cursor = ${member ? sql`(SELECT ${promotedPassCursorSql(sql`kept`)} FROM (SELECT ` : sql``}CASE WHEN "Pass"."doneAt" IS NOT NULL OR "Pass"."cancelledAt" IS NOT NULL
-        THEN CASE WHEN "Pass".cursor ? ${"legacyJobs"} THEN
-          coalesce(nullif(excluded.cursor, 'null'::jsonb), '{}'::jsonb) || jsonb_build_object(${"legacyJobs"}::text, "Pass".cursor->${"legacyJobs"})
-          ELSE ${restartCursor(pass, sql`excluded.cursor`, sql`"Pass".cursor`)} END
+        THEN ${restartCursor(pass, sql`excluded.cursor`, sql`"Pass".cursor`)}
         ELSE ${
           pass.activeStart !== undefined
             ? sql`CASE WHEN ${restartNow} AND "Pass"."claimToken" IS NULL
@@ -312,7 +310,6 @@ function passClaim(
 const KERNEL_CURSOR_KEYS = [
   PASS_MEMBER_KEY,
   "restartCursor",
-  "legacyJobs",
   "censusStartedAt",
 ];
 
@@ -445,9 +442,6 @@ export async function runOnePass(
                   || jsonb_build_object(${"restartCursor"}::text, cursor->${"restartCursor"})
                 ELSE ${nextCursor} END`
               : nextCursor;
-          const kept = sql`CASE WHEN cursor ? ${"legacyJobs"} THEN
-              coalesce(nullif(${checkpoint}, 'null'::jsonb), '{}'::jsonb) || jsonb_build_object(${"legacyJobs"}::text, cursor->${"legacyJobs"})
-              ELSE ${checkpoint} END`;
           return repositoryQueries(tx).execute<{
             at: string | null;
             wait: boolean;
@@ -455,9 +449,9 @@ export async function runOnePass(
           }>(sql`
         UPDATE "Pass" SET cursor = CASE WHEN "wakeVersion" = ${claimed.wakeVersion} THEN
             CASE WHEN ${keepsPromotion} AND coalesce(cursor ? ${PASS_MEMBER_KEY}, false) AND NOT (${restart})
-              THEN coalesce(nullif(${kept}, 'null'::jsonb), '{}'::jsonb)
+              THEN coalesce(nullif(${checkpoint}, 'null'::jsonb), '{}'::jsonb)
                 || jsonb_build_object(${PASS_MEMBER_KEY}::text, cursor->${PASS_MEMBER_KEY})
-              ELSE ${kept} END
+              ELSE ${checkpoint} END
             ELSE cursor END,
           "doneAt" = CASE WHEN "wakeVersion" = ${claimed.wakeVersion} AND ${result.done} AND NOT (${restartPending}) THEN now() ELSE NULL END,
           "availableAt" = CASE WHEN "wakeVersion" = ${claimed.wakeVersion} THEN CASE WHEN ${restart} THEN ${restartAt} ELSE ${nextAt} END ELSE CASE WHEN "waitCause" = ${kernelWaitCause.enum.funding} THEN "availableAt" ELSE least("availableAt", now()) END END,

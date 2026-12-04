@@ -1,5 +1,3 @@
-import { readFile } from "node:fs/promises";
-
 import { imageId, type RunId } from "@cubby/schemas/identifiers";
 import { runStepDeclaration } from "@cubby/schemas/run-fields";
 import { eq, sql } from "drizzle-orm";
@@ -18,10 +16,7 @@ import {
 import { applyImageMetadataExtraction } from "~/server/domains/image/repo/image-metadata";
 import { extractImageMetadata } from "~/server/domains/image/service/image-metadata";
 import type { ExtractImageMetadataPorts } from "~/server/domains/image/service/image-metadata-extraction.service";
-import {
-  ensureRunSteps,
-  readRunSteps,
-} from "~/server/domains/run/repo/run-step";
+import { readRunSteps } from "~/server/domains/run/repo/run-step";
 import {
   advanceStepRun as advanceStepRunImplementation,
   retryRunStep,
@@ -103,31 +98,6 @@ describe("maintenance Run", () => {
     const launched = await launchMaintenanceRun(ctx.db, ctx.actor, "manual");
     return runIdOf(launched.runId);
   }
-
-  it("retires the pending mailbox step while keeping maintenance history", async () => {
-    const id = await startPass();
-    await ensureRunSteps(ctx.db, id, [
-      { key: "mail-discovery", label: "Inbox scans" },
-      { key: "calendar", label: "Calendar refresh" },
-    ]);
-    const migration = await readFile(
-      new URL(
-        "../../../../../drizzle/20261202165317_retire_maintenance_mail_step/migration.sql",
-        import.meta.url,
-      ),
-      "utf8",
-    );
-    await getDb(ctx.db).execute(sql.raw(migration));
-    expect(await readRunSteps(ctx.db, id)).toMatchObject([
-      {
-        key: "mail-discovery",
-        state: "done",
-        meta: { retired: true },
-        label: "Inbox scans",
-      },
-      { key: "calendar", state: "queued", label: "Calendar refresh" },
-    ]);
-  });
 
   async function drive(id: RunId, drivers: StepPlan, limit = 30) {
     const params = { runId: id, attempt: await attemptOf(id) };

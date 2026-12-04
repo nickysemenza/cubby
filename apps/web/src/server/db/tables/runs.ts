@@ -45,7 +45,6 @@ import {
   type RunStepState,
 } from "@cubby/schemas/run-step";
 import type {
-  SuggestionCorrection,
   SuggestionDecision,
   SuggestionFamily,
   SuggestionProducer,
@@ -593,7 +592,6 @@ export const suggestionTable = pgTable(
     entity: text("entity").notNull(),
     recordId: uuid("recordId"),
     field: text("field").notNull().default(""),
-    financeReviewFingerprint: text("financeReviewFingerprint"),
     evaluationId: uuid("evaluationId"),
     provenance: jsonb("provenance").$type<AiProvenance>(),
     acceptanceReceipt:
@@ -618,7 +616,6 @@ export const suggestionTable = pgTable(
       .notNull()
       .default(sql`'{}'::jsonb`),
     fingerprint: text("fingerprint"),
-    confirmedValue: jsonb("confirmedValue").$type<SuggestionCorrection>(),
     suppression: jsonb("suppression").$type<SuggestionSuppression>(),
     active: boolean("active").notNull().default(true),
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
