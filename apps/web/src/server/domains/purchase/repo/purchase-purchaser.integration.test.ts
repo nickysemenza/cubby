@@ -11,6 +11,7 @@ import { buildEntity } from "tooling/factories/build";
 import { createRepoEntity } from "tooling/factories/repo";
 import { insertSettlementTransaction } from "tooling/settlement-fixtures";
 import { seedEmailLinkDecision } from "tooling/shared-suggestion-fixtures";
+import { expectStatementBudget } from "tooling/statement-budget";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -244,9 +245,37 @@ describe("dated card attribution", () => {
     await updatePurchase(
       ctx.db,
       order.id,
-      { purchaserOverrideId: null, date: null, vendorAccountId: null },
+      { purchaserOverrideId: null },
       ctx.actor,
     );
+    expect((await readPurchaseById(ctx.db, orderId)).purchaserId).toBe(alex.id);
+    const entityKernel = entityKernelContextSchema.parse(
+      createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
+    );
+    const updated = await expectStatementBudget(
+      () =>
+        callMcpTool(
+          createMcpServer(),
+          "entity",
+          {
+            action: "update",
+            entity: "financialAccount",
+            id: account.id,
+            data: { primaryCardholderId: morgan.id },
+          },
+          kernelRequestContext(entityKernel),
+          { entityKernel },
+        ),
+      { statements: 20, parameters: 32 },
+    );
+    expect(updated.isError).not.toBe(true);
+    expect(updated.structuredContent).toMatchObject({
+      item: { id: account.id },
+    });
+    expect((await readPurchaseById(ctx.db, orderId)).purchaserId).toBe(
+      morgan.id,
+    );
+    await updatePurchase(ctx.db, order.id, { date: null }, ctx.actor);
     expect((await readPurchaseById(ctx.db, orderId)).purchaserId).toBeNull();
   });
   it("rejects invalid memberships and preserves live history references through party lifecycle actions", async () => {
