@@ -6,11 +6,16 @@ declare module "cloudflare:workers" {
   import type {
     DurableObjectState,
     ExecutionContext,
+    Rpc,
     WorkflowEvent,
     WorkflowStep,
   } from "@cloudflare/workers-types";
 
   export type { WorkflowEvent, WorkflowStep };
+
+  export abstract class RpcTarget implements Rpc.RpcTargetBranded {
+    [Rpc.__RPC_TARGET_BRAND]: never;
+  }
 
   export abstract class DurableObject<Environment> {
     protected readonly ctx: DurableObjectState;

@@ -790,13 +790,18 @@ details are absent from the model's tool-result text.
 Invalid native execution details render their validation diagnostic without
 failing the transcript read.
 
-The harness runs QuickJS on the coordinator's thread with 16 MiB of VM memory
-and 10,000 interrupt polls per execution. Scripts have a maximum 30-second
-deadline, 32 nested reads per execution attempt, 32,000 source characters and
-2,000 selected-output tokens plus the compact read-count and failure summary.
-QuickJS exposes no network, modules, process or Worker bindings. Computation
-blocks the coordinator until a tool await or the interrupt limit; this inline
-configuration uses the same compiled Worker module in replay and production.
+Code Mode runs each script in a fresh Cloudflare Dynamic Worker isolate via
+`env.LOADER` (`dynamic-worker-sandbox.ts`) with `globalOutbound: null`, empty
+`env`, no compatibility flags, a 2,000 ms CPU limit, and a 128 subrequest limit.
+Scripts have a maximum 30-second deadline, 32 nested reads per execution
+attempt, 32,000 source characters and 2,000 selected-output tokens plus the
+compact read-count and failure summary. The isolate exposes no network,
+timers, process or Worker bindings; its only host capability is a narrowed
+`RpcTarget` bridge that validates messages and enforces the coordinator Pass
+claim fence, tool allowlists, deadlines and `AbortSignal` on the host Durable
+Object. All durable state (`ScriptAdmission`, `CodemodeStoreDoc`, nested call
+records) stays in the host Durable Object, and the same Dynamic Workers path
+runs in replay, local tests and production.
 
 Compare identical synthetic corpus, models, effort and repeats with
 `MAIL_REPLAY_READ_CODE` unset and set to `1`. `MAIL_REPLAY_SCRIPTED=1` exercises

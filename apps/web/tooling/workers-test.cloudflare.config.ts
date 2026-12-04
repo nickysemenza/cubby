@@ -46,6 +46,7 @@ export const testWorker = defineWorker({
       worker: "cubby-calendar-test",
       exportName: "PurchaseImportRunAgent",
     }),
+    LOADER: bindings.workerLoader(),
   },
   exports: {
     ImageProcessingDurableObject: { type: "durable-object", storage: "sqlite" },
