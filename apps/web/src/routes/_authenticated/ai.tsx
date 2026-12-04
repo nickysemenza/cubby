@@ -6,13 +6,14 @@ import {
   AI_USAGE_DEFAULT_DAYS,
   AiUsagePage,
 } from "~/features/ai/ai-usage-page";
+import { DbMetrics } from "~/features/ai/db-metrics";
 import { DecisionsCatalog } from "~/features/ai/decisions-catalog";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { pageTitle } from "~/lib/page-title";
 import { useTabParam } from "~/ui/hooks/use-tab-param";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/ui/primitives/tabs";
 
-const tabSchema = z.enum(["decisions", "usage"]);
+const tabSchema = z.enum(["decisions", "usage", "database"]);
 
 const searchSchema = z.object({
   tab: tabSchema.optional().catch(undefined),
@@ -25,6 +26,12 @@ export const Route = createFileRoute("/_authenticated/ai")({
   // Starts the open tab's first read; the Usage tab's recent calls stay a
   // browser read because their search and filters keep previous rows.
   loader: ({ context, deps }) => {
+    if (deps.tab === "database") {
+      void context.queryClient.prefetchQuery(
+        ai.dbMetrics.queryOptions(undefined),
+      );
+      return;
+    }
     void (deps.tab === "usage"
       ? context.queryClient.prefetchQuery(
           ai.usageSummary.queryOptions({ days: AI_USAGE_DEFAULT_DAYS }),
@@ -52,6 +59,7 @@ function AiRoute() {
         >
           <TabsTrigger value="decisions">Decisions</TabsTrigger>
           <TabsTrigger value="usage">Usage</TabsTrigger>
+          <TabsTrigger value="database">Database</TabsTrigger>
         </TabsList>
         <TabsContent value="decisions">
           {tabs.value === "decisions" ? (
@@ -65,6 +73,9 @@ function AiRoute() {
               }
             />
           ) : null}
+        </TabsContent>
+        <TabsContent value="database">
+          {tabs.value === "database" && <DbMetrics />}
         </TabsContent>
         <TabsContent value="usage">
           {tabs.value === "usage" ? <AiUsagePage /> : null}

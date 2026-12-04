@@ -1,12 +1,16 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { preferredImageUrl } from "@cubby/schemas/image-summary";
 import { ImageIcon } from "@phosphor-icons/react/dist/csr/Image";
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
+import { image as imageOperations } from "~/integrations/tanstack-query/generated/domains/image.gen";
 import { Picker } from "~/ui/combobox/picker";
+import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { Panel } from "~/ui/layout/panel";
 import { Image } from "~/ui/media/image";
+import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/text/description";
 
 interface ImageDetailProps {
@@ -25,6 +29,8 @@ export function ImageDetailMedia({ image }: ImageDetailProps) {
       (preview === null &&
         fieldValueOf(image.fields.representations)?.preferredKind ===
           "transparent"));
+  if (image.status === "UPLOADED" && image.contentType === "application/pdf")
+    return <DocumentPreview key={image.id} image={image} />;
   return (
     <div className="space-y-2">
       {image.status === "UPLOADED" ? (
@@ -93,6 +99,53 @@ export function ImageDetailMedia({ image }: ImageDetailProps) {
           </div>
         )}
       </Panel>
+    </div>
+  );
+}
+
+function DocumentPreview({ image }: ImageDetailProps) {
+  const [expanded, setExpanded] = useState(false);
+  const text = useQuery({
+    ...imageOperations.readDocumentText.queryOptions({ id: image.id }),
+    enabled: expanded,
+    retry: false,
+    staleTime: Infinity,
+  });
+  const url = fieldValueOf(image.fields.url);
+  return (
+    <div className="space-y-2">
+      {url && (
+        <a
+          href={url}
+          target="_blank"
+          rel="noreferrer"
+          className="block text-sm underline"
+        >
+          Open {image.filename}
+        </a>
+      )}
+      <Button
+        type="button"
+        variant="outline"
+        aria-expanded={expanded}
+        onClick={() => setExpanded(!expanded)}
+      >
+        {expanded ? "Hide document text" : "Read document text"}
+      </Button>
+      {expanded &&
+        (text.isError ? (
+          <ErrorDisplay
+            title="document text"
+            error={text.error}
+            onRetry={() => void text.refetch()}
+          />
+        ) : text.data ? (
+          <pre className="max-h-96 overflow-auto text-sm whitespace-pre-wrap">
+            {text.data.markdown}
+          </pre>
+        ) : (
+          <output>Extracting text…</output>
+        ))}
     </div>
   );
 }

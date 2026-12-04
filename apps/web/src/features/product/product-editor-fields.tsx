@@ -58,6 +58,7 @@ import type {
 import type { SpecializedIntentRendererProps } from "../../entity/editing/entity-primitive-fields";
 import { mergeOwnedIds } from "../../entity/editing/shared-id-field";
 import type { EntityEditRecord } from "../../entity/editing/types";
+import { PrefillFromUrl } from "./prefill-from-url";
 import { useProductBrandIngress } from "./use-product-brand-ingress";
 
 /** The label of the Brand currently selected in the form's `brandId`, so
@@ -693,11 +694,14 @@ export function productMedia({
     partitionEntityFiles(labelImages).images.map(asPendingImage);
   return {
     actions: (
-      <ProductIdentifyAction
-        form={form}
-        existingImages={existingImages}
-        pendingImages={pendingImages}
-      />
+      <Stack gap="sm">
+        {!record && <PrefillFromUrl form={form} />}
+        <ProductIdentifyAction
+          form={form}
+          existingImages={existingImages}
+          pendingImages={pendingImages}
+        />
+      </Stack>
     ),
     extraExistingImages,
     documents: <ProductManualsField form={form} record={record} />,

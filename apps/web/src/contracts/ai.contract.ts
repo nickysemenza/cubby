@@ -17,6 +17,7 @@ import {
   fieldSuggestionsInput,
   fieldSuggestionsOut,
   decisionCatalogOut,
+  dbMetricsRowSchema,
   locationDescriptionSchema,
   productIdentificationInput,
   productIdentificationSchema,
@@ -115,6 +116,10 @@ export const aiContract = defineContract(
       output: fieldSuggestionsOut,
     }),
 
+    dbMetrics: query({
+      input: zod.undefined(),
+      output: zod.object({ rows: zod.array(dbMetricsRowSchema).nullable() }),
+    }),
     decisionCatalog: query({
       note: "The /ai Decisions tab; agents replay decisions through suggest_fields",
       input: zod.undefined(),

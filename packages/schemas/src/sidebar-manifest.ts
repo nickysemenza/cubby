@@ -306,11 +306,6 @@ export const SIDEBAR_SECTIONS = [
         sfSymbol: "lightbulb",
       },
       {
-        label: "Entity explorer",
-        route: "/entities",
-        sfSymbol: "point.3.connected.trianglepath.dotted",
-      },
-      {
         label: "Graph",
         route: "/graph",
         sfSymbol: "point.3.connected.trianglepath.dotted",
@@ -323,6 +318,16 @@ export const SIDEBAR_SECTIONS = [
     domain: null,
     defaultFolded: true,
     destinations: [
+      {
+        label: "Entity explorer",
+        route: "/entities",
+        sfSymbol: "point.3.connected.trianglepath.dotted",
+      },
+      {
+        label: "Mail coverage",
+        route: "/emails/coverage",
+        sfSymbol: "envelope",
+      },
       {
         label: "AI",
         route: "/ai",

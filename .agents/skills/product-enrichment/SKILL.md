@@ -60,6 +60,10 @@ adding another image; skip redundant catalog views.
 
 ## Research and identity
 
+Search uploaded manuals with `search_read.documents` using the model or a distinctive feature. Check the filename, owning Product and quoted passage before using a match as evidence. Use `image_read.read_document_text` with the returned IMG shortcode for up to 30,000 characters of extracted text.
+
+For a public manufacturer or retailer URL, try `product_enrichment_read.fetch_page_markdown` first. Verify the final URL and exact variant in the returned content. Use Chrome when the page requires a signed-in session or the extracted page omits the evidence you need.
+
 Park last. Attach any proved image and write the sourced facts before recording a research wait.
 An image attached after parking reopens the check.
 

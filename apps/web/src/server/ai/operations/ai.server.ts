@@ -29,6 +29,7 @@ import { applyFinanceCategorySuggestion } from "~/server/domains/financial-trans
 import { publicFieldEnvelopeBatch } from "~/server/generic/derived/repo/public-read";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { streamCoordinator } from "~/server/lib/bulk-stream";
+import { readDbMetrics } from "~/server/observability/db-metrics";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 import { implementSubscriptionDomain } from "~/server/operation-runtime/subscription-domain.server";
@@ -79,6 +80,7 @@ export const inferFieldSuggestions = async (
 };
 
 export const aiHandlers = implementOperationDomain(aiContract, {
+  dbMetrics: () => readDbMetrics(),
   describeLocation: async (context, input) => {
     return describeLocation(
       context.db,

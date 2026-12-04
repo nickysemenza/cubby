@@ -16,7 +16,10 @@ Keep the maintenance record, product identity, and inventory receipt separate.
    on another date is new.
 3. Resolve the durable Product by exact identity before linking
    `subjectProductId`. A cover, filter, cleaner, or accessory is not the
-   maintained subject. Create a Product only when identity and ownership are
+   maintained subject. When a manual can resolve the model, service interval, or
+   part number, search `search_read.documents` and verify the matching passage
+   and owning Product. Read more with `image_read.read_document_text` using the
+   PDF's IMG shortcode. Create a Product only when identity and ownership are
    established; use one complete `entity.create` and do not invent identifiers,
    price, or model.
 4. Resolve all dependencies, then send independent Task creates or updates in

@@ -10,7 +10,8 @@ final class SearchModel {
     struct ResultGroup: Identifiable, Equatable {
         let key: EntityKey
         let hits: [SearchHit]
-        var id: EntityKey { key }
+        var heading: String? = nil
+        var id: String { heading ?? key.rawValue }
     }
 
     enum Phase: Equatable {
@@ -158,11 +159,21 @@ final class SearchModel {
     }
 
     private func runSearch(_ text: String, scope: EntityKey?, generation: Int) async {
+        let query = String(text.prefix(SearchHit.maxQueryLength))
+        let includeMedia = scope == nil || scope == .image
+        async let photos = mediaGroup(query, documents: false, enabled: includeMedia)
+        async let documents = mediaGroup(query, documents: true, enabled: includeMedia)
         do {
             let hits = try await client.search(text, kinds: scope.map { [$0] }, limit: 30)
             try Task.checkCancellation()
             guard generation == searchGeneration else { return }
-            phase = hits.isEmpty ? .empty : .results(Self.group(hits))
+            var groups = Self.group(hits)
+            if !groups.isEmpty { phase = .results(groups) }
+            let supplementary = await [photos, documents].compactMap { $0 }
+            try Task.checkCancellation()
+            guard generation == searchGeneration else { return }
+            groups.append(contentsOf: supplementary)
+            phase = groups.isEmpty ? .empty : .results(groups)
             searchTask = nil
         } catch is CancellationError {
             // A later query or scope owns the visible result.
@@ -171,6 +182,30 @@ final class SearchModel {
             Diagnostics.report(error, context: "search.query")
             phase = .failed(error.userMessage)
             searchTask = nil
+        }
+    }
+
+    private func mediaGroup(_ query: String, documents: Bool, enabled: Bool) async -> ResultGroup? {
+        guard enabled else { return nil }
+        do {
+            let hits: [SearchHit]
+            if documents {
+                let response = try await client.searchDocuments(.init(query: query, limit: 6))
+                hits = response.results.map { document in
+                    SearchHit(
+                        id: document.id, entityKind: "image", title: document.filename,
+                        subtitle: document.snippet, typeHint: "PDF", imageUrl: nil, facts: [],
+                        matchKind: .semantic, matchField: .body, matchReason: "Document text",
+                        matchTerms: [])
+                }
+            } else {
+                hits = try await client.searchPhotos(.init(query: query, limit: 6)).results
+            }
+            return hits.isEmpty
+                ? nil : ResultGroup(key: .image, hits: hits, heading: documents ? "Documents" : "Photos")
+        } catch {
+            if !Task.isCancelled { Diagnostics.report(error, context: "search.media") }
+            return nil
         }
     }
 

@@ -53,6 +53,11 @@ export const searchContract = defineContract(
       input: searchQueryInputSchema,
       output: relatedSearchGroupsOutSchema,
     }),
+    photos: query({
+      exposure: "view",
+      input: documentSearchInputSchema,
+      output: relatedSearchOutSchema,
+    }),
     // Integrity/repair diagnostics.
     debug: query({
       description:
