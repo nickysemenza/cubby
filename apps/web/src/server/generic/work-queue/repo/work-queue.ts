@@ -8,7 +8,7 @@ import {
 } from "@cubby/schemas/data-quality";
 import { entityRefKey } from "@cubby/schemas/entity";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
-import type { LedgerPartyId } from "@cubby/schemas/identifiers";
+import { parseEntityId, type LedgerPartyId } from "@cubby/schemas/identifiers";
 import { gapWorkClass } from "@cubby/schemas/kernel/stage";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import { oneOrManyValues } from "@cubby/schemas/pagination";
@@ -96,6 +96,7 @@ type RecordRead = {
   entity: ShortcodeEntity;
   id: string;
   quality?: DataQuality;
+  entityId?: string;
 };
 
 const workQueueRowFields = workQueueOutSchema.shape.items.element.shape;
@@ -159,7 +160,7 @@ const admits = (
   };
   return (
     (!scope.record ||
-      !source.entity ||
+      source.mixedRecordSource ||
       source.entity === scope.record.entity) &&
     pick(input.family, input.familyExclude, source.family) &&
     pick(
@@ -177,15 +178,16 @@ const admits = (
   );
 };
 
-/** Candidate reads run four at a time; each prepares its own evidence. */
+/** Bound simultaneous database reads for one preparation stage. */
 async function boundedAll<T, R>(
   items: readonly T[],
   run: (item: T) => Promise<R>,
+  concurrency = 4,
 ): Promise<R[]> {
   const results: R[] = [];
-  for (let start = 0; start < items.length; start += 4)
+  for (let start = 0; start < items.length; start += concurrency)
     results.push(
-      ...(await Promise.all(items.slice(start, start + 4).map(run))),
+      ...(await Promise.all(items.slice(start, start + concurrency).map(run))),
     );
   return results;
 }
@@ -388,30 +390,33 @@ async function stateRowQuality<
   db: Database,
   entity: E,
   rows: Row[],
-  record?: WorkScope["record"],
-  setQuality?: SetRowQuality<Row>,
+  record: RecordRead,
+  setQuality: SetRowQuality<Row>,
 ) {
+  const recordId =
+    record.entity === entity && record.entityId
+      ? parseEntityId(entity, record.entityId)
+      : undefined;
   const ids = await resolveLiveShortcodes(
     db,
-    rows.flatMap((item) => (item.id ? [item.id] : [])),
+    rows.flatMap((item) =>
+      item.id && !(recordId && item.id === record.id) ? [item.id] : [],
+    ),
     entity,
   );
-  const liveId =
-    record?.entity === entity && record.quality
-      ? ids.get(record.id)
-      : undefined;
-  const requested = [...ids.values()].filter((id) => id !== liveId);
-  const qualities = setQuality
-    ? await loadPageDataQualities(db, entity, requested)
-    : await loadDataQualities(db, entity, requested, "stored");
-  if (liveId && record?.quality) qualities.set(liveId, record.quality);
+  if (recordId) ids.set(record.id, recordId);
+  const requested = [...ids.values()].filter(
+    (id) => !record.quality || id !== recordId,
+  );
+  const qualities = await loadPageDataQualities(db, entity, requested);
+  if (recordId && record.quality) qualities.set(recordId, record.quality);
   for (const item of rows) {
     const id = item.id ? ids.get(item.id) : undefined;
     const quality = id ? qualities.get(id) : undefined;
     if (!quality) continue;
     const gapView = rowGapView(item);
     if (!gapView) {
-      setQuality?.(item, quality, undefined);
+      setQuality(item, quality, undefined);
       continue;
     }
     const relevantChecks = new Set(workQueueGapChecks(gapView));
@@ -426,21 +431,25 @@ async function stateRowQuality<
       // Messages are sentences, so the plain-text reason reads as prose.
       item.reason = [...new Set(rowGaps.map((gap) => gap.message))].join(" ");
     }
-    setQuality?.(item, quality, rowGaps);
+    setQuality(item, quality, rowGaps);
   }
 }
 
 async function stateRowQualities<Row extends WorkQualityRow>(
   db: Database,
   items: Row[],
-  record?: WorkScope["record"],
-  setQuality?: SetRowQuality<Row>,
+  record: RecordRead,
+  setQuality: SetRowQuality<Row>,
 ) {
-  for (const entity of scoredEntities) {
+  const groups = scoredEntities.flatMap((entity) => {
     const rows = items.filter((item) => item.entity === entity);
-    if (rows.length > 0)
-      await stateRowQuality(db, entity, rows, record, setQuality);
-  }
+    return rows.length ? [{ entity, rows }] : [];
+  });
+  await boundedAll(
+    groups,
+    ({ entity, rows }) => stateRowQuality(db, entity, rows, record, setQuality),
+    2,
+  );
 }
 
 async function attachDisplayImages(db: Database, items: WorkQueueRow[]) {
@@ -473,10 +482,12 @@ export async function readRecordWorkQueueWith(
     const entityId = (
       await resolveLiveShortcodes(db, [parsed.shortcode], entity)
     ).get(parsed.shortcode);
-    if (entityId)
+    if (entityId) {
+      record.entityId = entityId;
       record.quality = (
         await loadDataQualities(db, entity, [entityId], "live")
       ).get(entityId);
+    }
   }
   return queryRecordWork(db, composition, record, read);
 }

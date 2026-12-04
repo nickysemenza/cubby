@@ -19,7 +19,11 @@ import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/db/generated/declared-edges.gen";
-import { withHouseholdWrite, withTransaction } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  withHouseholdWrite,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import { updateLiveAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { assertNoDependents } from "~/server/db/helpers/query";
@@ -35,12 +39,10 @@ import {
 } from "~/server/domains/project/repo/external-links";
 import {
   type MutationReceipt,
+  savedAuthoredColumns,
   defineMutationWriter,
 } from "~/server/entity-kernel/repo/repository";
-import {
-  createEntityReader,
-  createEntityRowFetcher,
-} from "~/server/entity-kernel/repo/repository";
+import { createEntityReader } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
 import {
   type AuditChangeMap,
@@ -62,6 +64,7 @@ import { policyDelete } from "~/server/generic/removal/repo/dispositions";
 import {
   resolveAllOrThrow,
   resolveOrThrow,
+  resolveRowOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
@@ -70,8 +73,6 @@ import { projectScaffold } from "./lookup";
 
 /** `projectUpdateData` has no standalone type export — derive it from the input. */
 type ProjectUpdateData = ProjectUpdateInput["data"];
-
-const fetchProjectById = createEntityRowFetcher(project);
 
 const projectReader = createEntityReader({
   entity: "project",
@@ -131,7 +132,7 @@ export const createProject = defineMutationWriter({
     data: ProjectCreateInput,
     actor: ActorContext,
   ) => {
-    const id = await withTransaction(db, async (tx) => {
+    const receipt = await withTransaction(db, async (tx) => {
       // Resolving THROUGH a LIVE-only lookup is the "exists and is live" check
       // itself — an FK proves the parent row exists, not that it's live.
       let parentProjectId: ProjectId | null = null;
@@ -173,7 +174,7 @@ export const createProject = defineMutationWriter({
         "create",
       );
       const created = await insertWithShortcode(tx, "project", fields.values);
-      await fields.settle(tx, actor, created.id);
+      await fields.settle(tx, actor, created);
       await setProjectExternalUrls(tx, created.id, {
         googleDriveFolderUrl: data.googleDriveFolderUrl,
       });
@@ -182,16 +183,20 @@ export const createProject = defineMutationWriter({
         entityId: created.id,
         action: "create",
       });
-      return created.id;
+      return {
+        entityId: created.id,
+        shortcode: created.shortcode,
+        savedColumns: savedAuthoredColumns(created, fields.values),
+      };
     });
-    return readOutput({ entityId: id });
+    return readOutput(receipt);
   },
 });
 
 async function projectSettingsAfterParentChange(
   tx: DrizzleTransaction,
   id: ProjectId,
-  before: NonNullable<Awaited<ReturnType<typeof fetchProjectById>>>,
+  before: typeof project.$inferSelect,
   data: ProjectUpdateData,
   parentProjectId: ProjectId | null | undefined,
 ) {
@@ -268,19 +273,15 @@ export const updateProject = defineMutationWriter({
     data: ProjectUpdateData,
     actor: ActorContext,
   ) => {
-    const id = await resolveOrThrow(db, "project", shortcode);
-
-    const before = await fetchProjectById(db, id);
-    if (!before) {
-      throw createAppError("PROJECT_NOT_FOUND", `Project ${id} not found`);
-    }
-    const beforeBlockedBy =
-      data.blockedByIds !== undefined
-        ? ((await projectDependencyIds(db, [id])).blockedBy.get(id) ?? [])
-        : undefined;
-
-    // The gate before the project rows the settings and field locks take.
-    await withHouseholdWrite(db, async (tx) => {
+    const receipt = await withHouseholdWrite(db, async (tx) => {
+      const before = await resolveRowOrThrow(tx, "project", shortcode);
+      const id = before.id;
+      const beforeBlockedBy =
+        data.blockedByIds !== undefined
+          ? ((
+              await projectDependencyIds(databaseForTransaction(tx), [id])
+            ).blockedBy.get(id) ?? [])
+          : undefined;
       let parentProjectId: ProjectId | null | undefined;
       if (data.parentProjectId !== undefined && data.parentProjectId !== null) {
         parentProjectId = await resolveOrThrow(
@@ -345,7 +346,7 @@ export const updateProject = defineMutationWriter({
         buildPartialUpdateValues(fields.values),
         id,
       );
-      await fields.settle(tx, actor, id, before);
+      await fields.settle(tx, actor, updatedRow, before);
       await setProjectExternalUrls(tx, id, {
         googleDriveFolderUrl: data.googleDriveFolderUrl,
       });
@@ -397,9 +398,14 @@ export const updateProject = defineMutationWriter({
           changes,
         });
       }
+      return {
+        entityId: id,
+        shortcode: updatedRow.shortcode,
+        savedColumns: savedAuthoredColumns(updatedRow, fields.values),
+      };
     });
 
-    return readOutput({ entityId: id });
+    return readOutput(receipt);
   },
 });
 

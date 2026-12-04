@@ -97,7 +97,7 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
     // component, and that return must not reopen the keyboard.
     if (initialQuery.current.trim().length === 0) node.focus();
   }, []);
-  const [debouncedDraft] = useDebouncedValue(draft, { wait: 150 });
+  const [debouncedDraft] = useDebouncedValue(draft, { wait: 70 });
   const [relatedDraft] = useDebouncedValue(draft, { wait: 450 });
   const entityKinds = type === "all" ? undefined : [type];
   const primaryShouldSearch = debouncedDraft.trim().length > 0;

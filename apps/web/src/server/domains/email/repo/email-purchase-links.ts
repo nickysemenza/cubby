@@ -13,6 +13,7 @@ import {
   emailPurchaseFact,
   emailRelationshipResult,
 } from "@cubby/schemas/email-relationship-facts";
+import { entitySchema } from "@cubby/schemas/entity";
 import type {
   EmailId,
   LedgerPartyId,
@@ -34,7 +35,11 @@ import {
   vendorAccount,
 } from "~/server/db/generated/entity-table-definitions.gen";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { householdDaySqlText, uuidArrayParam } from "~/server/db/helpers/query";
+import {
+  householdDaySqlText,
+  textArrayParam,
+  uuidArrayParam,
+} from "~/server/db/helpers/query";
 import { type RepositoryQueryTransaction as DrizzleTransaction } from "~/server/db/repository-access.boundary";
 import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
 import {
@@ -307,44 +312,97 @@ const inScope = (scope: EmailPurchaseScope, purchaseId: SQL): SQL => {
   }
 };
 
-/** The Email's sender-proof Vendor is the scope's Vendor. */
-const senderProofSql = (vendorId: VendorId): SQL => sql`EXISTS (
-  SELECT 1 FROM "OrderMail" original
-  WHERE original."id" = "Email"."orderMailId"
-    AND original."ledgerPartyId" = "Email"."ledgerPartyId"
-    AND original."vendorId" = ${vendorId}::uuid
+// The expression matches EmailReadSnapshot_facts_gin_idx. A scoped Purchase
+// probes the index with its id and kind in the same fact object.
+const snapshotFacts = sql`snapshot."relationshipFacts"->'facts'`;
+const computedRelationship = sql`snapshot.kind = ${entitySchema.enum.email} AND snapshot."relationshipFactsComputedAt" IS NOT NULL
+  AND snapshot."relationshipFactsDecision"#>>'{outcome,kind}' = 'value'
+  AND jsonb_typeof(${snapshotFacts}) = 'array'`;
+
+/** Membership sets are independent of the outer list row, including the current owner check. */
+function matchingRelationshipEmails(
+  scope: EmailPurchaseScope | null,
+  kinds: readonly string[] = [],
+): SQL {
+  const liveOwner = sql`LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted(liveAccount)}
+    JOIN "Email" owner_mail ON owner_mail.id = matched."entityId"
+      AND (account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = owner_mail."ledgerPartyId")`;
+  if (scope) {
+    const purchaseFact = (kind?: string) => {
+      const value =
+        scope.kind === "purchase"
+          ? sql`${JSON.stringify([{ purchaseId: scope.purchaseId, kind }])}::jsonb`
+          : sql`jsonb_build_array(jsonb_build_object('purchaseId', p.id ${kind ? sql`, ${"kind"}::text, ${kind}::text` : sql``}))`;
+      return sql`(${snapshotFacts}) @> ${value}`;
+    };
+    const matches = kinds.length
+      ? sql.join(kinds.map(purchaseFact), sql` OR `)
+      : purchaseFact();
+    return sql`"Email".id IN (
+      SELECT matched."entityId" FROM "Purchase" p
+      -- Keep each scoped Purchase as the index probe, even for a broad Vendor.
+      CROSS JOIN LATERAL (
+        SELECT snapshot."entityId" FROM "EmailReadSnapshot" snapshot
+        WHERE (${matches}) AND ${computedRelationship} OFFSET 0
+      ) matched
+      ${liveOwner}
+      WHERE ${notDeleted(livePurchase)} AND ${
+        scope.kind === "purchase"
+          ? sql`p.id = ${scope.purchaseId}::uuid`
+          : sql`p."vendorId" = ${scope.vendorId}::uuid`
+      }
+    )`;
+  }
+  // Start with snapshots containing the requested evidence. Expand their facts
+  // once per set to exclude deleted Purchases and another owner's accounts.
+  return sql`"Email".id IN (
+    SELECT matched."entityId" FROM (
+      SELECT snapshot."entityId", ${snapshotFacts} AS facts FROM "EmailReadSnapshot" snapshot
+      WHERE ${computedRelationship} AND (${sql.join(
+        kinds.map(
+          (kind) =>
+            sql`(${snapshotFacts}) @> ${JSON.stringify([{ kind }])}::jsonb`,
+        ),
+        sql` OR `,
+      )})
+    ) matched
+    CROSS JOIN LATERAL jsonb_to_recordset(CASE WHEN jsonb_typeof(matched.facts) = 'array'
+      THEN matched.facts ELSE '[]'::jsonb END) AS fact("purchaseId" uuid, kind text)
+    JOIN "Purchase" p ON p.id = fact."purchaseId" AND ${notDeleted(livePurchase)}
+    ${liveOwner}
+    WHERE fact.kind = ANY(${textArrayParam(kinds)})
+  )`;
+}
+
+const senderProofSql = (
+  vendorId: VendorId,
+): SQL => sql`("Email"."orderMailId", "Email"."ledgerPartyId") IN (
+  SELECT original.id, original."ledgerPartyId" FROM "OrderMail" original
+  WHERE original."vendorId" = ${vendorId}::uuid
+) IS TRUE`;
+
+/** A missing computation is not a successful no-match result. */
+const emailRelationshipResultExistsSql = sql`"Email".id IN (
+  SELECT snapshot."entityId" FROM "EmailReadSnapshot" snapshot WHERE ${computedRelationship}
 )`;
 
-/** Whether the correlated `"Email"` belongs in the scope's Emails section. */
 export const emailInScopeSql = (scope: EmailPurchaseScope): SQL => {
-  const matches = sql`EXISTS (
-    SELECT 1 FROM (${cachedEmailPurchaseEvidenceSql()}) evidence
-    WHERE ${inScope(scope, sql`evidence."purchaseId"`)}
-  )`;
-  const related = sql`CASE WHEN ${emailRelationshipResultExistsSql}
-    THEN ${matches} ELSE NULL::boolean END`;
+  const matches = matchingRelationshipEmails(scope);
+  const related = sql`CASE WHEN ${matches} THEN true WHEN ${emailRelationshipResultExistsSql} THEN false ELSE NULL::boolean END`;
   switch (scope.kind) {
     case "purchase":
-      // Eligibility is authoritative even while the candidate facts are missing.
-      // Do not count another account owner's mail as unresolved in this scope.
-      return sql`CASE WHEN ${emailRelationshipResultExistsSql} THEN ${matches}
-        WHEN NOT EXISTS (
-          SELECT 1 FROM ${purchase} p
-          LEFT JOIN ${vendorAccount} account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
-          WHERE p.id = ${scope.purchaseId}::uuid AND ${notDeleted("p")}
-            AND (account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = "Email"."ledgerPartyId")
-        ) THEN false ELSE NULL::boolean END`;
+      return sql`CASE WHEN ${matches} THEN true WHEN ${emailRelationshipResultExistsSql} OR NOT EXISTS (
+        SELECT 1 FROM ${purchase} p
+        LEFT JOIN ${vendorAccount} account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
+        WHERE p.id = ${scope.purchaseId}::uuid AND ${notDeleted("p")}
+          AND (account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = "Email"."ledgerPartyId")
+      ) THEN false ELSE NULL::boolean END`;
     case "vendor":
       return sql`(${related} OR ${senderProofSql(scope.vendorId)})`;
     case "vendorAccount":
       return sql`("Email"."ledgerPartyId" = ${scope.ownerId}::uuid AND (${related} OR ${senderProofSql(scope.vendorId)}))`;
   }
 };
-
-/** A missing computation is not a successful no-match result. */
-const emailRelationshipResultExistsSql = sql`EXISTS (
-  SELECT 1 FROM (${declaredStoredSourceSql("email", "relationshipFacts", sql`"Email".id`)}) v WHERE v."decidedBy"#>>'{outcome,kind}' = 'value' AND jsonb_typeof(v.value->'facts') = 'array'
-)`;
 
 /** Fixed typed facts, with current account-owner eligibility kept separate. */
 const cachedEmailPurchaseEvidenceSql = (
@@ -366,17 +424,12 @@ const cachedEmailPurchaseEvidenceSql = (
  * pair inside the scope (everywhere when unscoped), else `none`.
  */
 export const emailLinkStateSql = (scope: EmailPurchaseScope | null): SQL =>
-  sql`CASE WHEN ${emailRelationshipResultExistsSql} THEN (
-    SELECT CASE
-      WHEN bool_or(evidence."kind" IN (${KIND.accepted}, ${KIND.linked})) THEN ${STATE.linked}::text
-      WHEN bool_or(evidence."kind" = ${KIND.suggested}) THEN ${STATE.suggested}::text
-      WHEN bool_or(evidence."kind" = ${KIND.distinct}) THEN ${STATE.distinct}::text
-      WHEN bool_or(evidence."kind" = ${KIND.dismissed}) THEN ${STATE.dismissed}::text
-      ELSE ${STATE.none}::text
-    END
-    FROM (${cachedEmailPurchaseEvidenceSql()}) evidence
-    ${scope ? sql`WHERE ${inScope(scope, sql`evidence."purchaseId"`)}` : sql``}
-  ) ELSE NULL::text END`;
+  sql`CASE
+    WHEN ${matchingRelationshipEmails(scope, [KIND.accepted, KIND.linked])} THEN ${STATE.linked}::text
+    WHEN ${matchingRelationshipEmails(scope, [KIND.suggested])} THEN ${STATE.suggested}::text
+    WHEN ${matchingRelationshipEmails(scope, [KIND.distinct])} THEN ${STATE.distinct}::text
+    WHEN ${matchingRelationshipEmails(scope, [KIND.dismissed])} THEN ${STATE.dismissed}::text
+    WHEN ${emailRelationshipResultExistsSql} THEN ${STATE.none}::text ELSE NULL::text END`;
 
 /** Linked first, then suggestions to act on, then nothing, then dismissals. */
 export const emailLinkRankSql = (scope: EmailPurchaseScope | null): SQL =>
@@ -388,9 +441,8 @@ export const emailLinkRankSql = (scope: EmailPurchaseScope | null): SQL =>
 /** Ordinary linked/import-state reads reuse published evidence; command guards stay live. */
 export const cachedEmailLinkedSql = (): SQL<
   boolean | null
-> => sql`CASE WHEN ${emailRelationshipResultExistsSql} THEN EXISTS (
-  SELECT 1 FROM (${cachedEmailPurchaseEvidenceSql()}) evidence WHERE evidence.kind IN (${KIND.accepted}, ${KIND.linked})
-) ELSE NULL::boolean END`;
+> => sql`CASE WHEN ${matchingRelationshipEmails(null, [KIND.accepted, KIND.linked])} THEN true
+  WHEN ${emailRelationshipResultExistsSql} THEN false ELSE NULL::boolean END`;
 
 const evidenceRow = emailPurchaseFact.extend({ emailId: z.string() });
 type EvidenceRow = z.infer<typeof evidenceRow>;
@@ -446,10 +498,12 @@ export async function readEmailPurchaseEvidence(
           ? emailPurchaseEvidenceSql(accountOwnerScope)
           : sql`
         SELECT * FROM (${cachedEmailPurchaseEvidenceSql(accountOwnerScope)}) cached
-        WHERE ${emailRelationshipResultExistsSql}
         UNION ALL
         SELECT * FROM (${emailPurchaseEvidenceSql(accountOwnerScope)}) pending
-        WHERE NOT ${emailRelationshipResultExistsSql}
+        WHERE NOT EXISTS (
+          SELECT 1 FROM "EmailReadSnapshot" snapshot
+          WHERE snapshot."entityId" = "Email".id AND ${computedRelationship}
+        )
       `
       }
     ) evidence

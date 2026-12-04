@@ -90,7 +90,12 @@ export const productRepository = defineRepository("product", {
       data,
       ctx.actorContext,
     );
-    return { output, entityId, warnings: output.sideEffects.warnings };
+    return {
+      output,
+      entityId,
+      savedColumns: { name: output.name },
+      warnings: output.sideEffects.warnings,
+    };
   },
   update: async (ctx, shortcode, data) => {
     const entityId = await productShortcodes.one(ctx.db, shortcode);
@@ -118,7 +123,12 @@ export const productRepository = defineRepository("product", {
       data,
       ctx.actorContext,
     );
-    return { output, entityId, warnings: output.sideEffects.warnings };
+    return {
+      output,
+      entityId,
+      savedColumns: { name: output.name },
+      warnings: output.sideEffects.warnings,
+    };
   },
   delete: async (ctx, shortcodes) => {
     const ids = await productShortcodes.all(ctx.db, shortcodes);

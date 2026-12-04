@@ -2527,10 +2527,10 @@ sources. Scheduled windows admit the bulk Pass and it resumes at the last commit
 manual repair joins an active cursor. Each kernel page prepares at most 50
 identities, with adapters declaring a smaller `preparationBatchSize` (default
 20; the recipe ingredient graph stays at 20). The shared 90-second claim owns
-publication and cursor advancement in one transaction. Its page writes queue
-for the household write gate (Pass `gate: "queued"`: up to 15 seconds, inside
-the page's transaction budget) rather than failing at a member's 2-second
-limit, so an import and a snapshot can each make progress.
+publication and cursor advancement in one transaction. Its page writes probe
+the household write gate once with a non-blocking try-advisory lock (Pass
+`gate: "queued"`), rolling back and releasing the connection on contention so
+the Pass yields to durable retry without holding a transaction open.
 
 A page records its cursor attempt before compute, so isolate termination
 shrinks the next attempt after three tries, down to one identity. Repeated

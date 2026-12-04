@@ -12,7 +12,9 @@ import { projectRollupResult } from "@cubby/schemas/project-output-fields";
 import { shipmentEventSummarySchema } from "@cubby/schemas/shipment-fields";
 import { workDiagnosticFacts } from "@cubby/schemas/work-diagnostic-facts";
 import { foodSummary } from "@cubby/usda";
+import { sql } from "drizzle-orm";
 import {
+  index,
   pgTable,
   uuid,
   text,
@@ -66,7 +68,12 @@ function snapshotField<
 function readSnapshotTable<
   Name extends string,
   Columns extends Record<string, AnyPgColumnBuilder>,
->(tableName: Name, entity: Entity, columns: Columns) {
+>(
+  tableName: Name,
+  entity: Entity,
+  columns: Columns,
+  factsColumn?: keyof Columns & string,
+) {
   return pgTable(
     tableName,
     {
@@ -80,6 +87,14 @@ function readSnapshotTable<
         columns: [table.entityId, table.kind],
         foreignColumns: [entityIdentity.id, entityIdentity.kind],
       }).onDelete("cascade"),
+      ...(factsColumn
+        ? [
+            index(`${tableName}_facts_gin_idx`).using(
+              "gin",
+              sql`(${sql.identifier(factsColumn)}->'facts') jsonb_path_ops`,
+            ),
+          ]
+        : []),
     ],
   );
 }
@@ -174,6 +189,7 @@ export const emailReadSnapshot = readSnapshotTable(
       >(),
     ),
   },
+  "relationshipFacts",
 );
 
 /** Disposable shipment read results with independently published, typed columns. */

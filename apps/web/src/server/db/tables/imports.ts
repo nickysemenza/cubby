@@ -279,6 +279,7 @@ export const sourceOrderObservation = pgTable(
       )
       .where(sql`${table.purchaseId} IS NULL`),
     index("SourceOrderObservation_order_key_idx").on(table.orderKey),
+    index("SourceOrderObservation_run_idx").on(table.runId),
     index("SourceOrderObservation_email_idx").on(table.emailId),
     check(
       "SourceOrderObservation_checksum_check",

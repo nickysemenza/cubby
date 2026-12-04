@@ -2,7 +2,10 @@ import {
   entityFieldModels,
   type EntityFieldModel,
 } from "@cubby/schemas/entity-fields";
-import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
+import {
+  entityInspectorMetadata,
+  type ShortcodeEntity,
+} from "@cubby/schemas/entity-manifest";
 import type { entityMutationItem } from "@cubby/schemas/entity-mutation";
 import {
   getTableColumns,
@@ -40,6 +43,7 @@ export async function readMutationReceiptFields(
   options: {
     includeStoredCollections?: boolean;
     scaffold?: EntityListScaffold;
+    saved?: { id: string; columns?: Readonly<Record<string, unknown>> };
   } = {},
 ) {
   const table = SHORTCODE_TABLE[entity];
@@ -49,6 +53,7 @@ export async function readMutationReceiptFields(
   const columns: Readonly<Record<string, AnyColumn | undefined>> =
     getTableColumns(table);
   const model: EntityFieldModel = entityFieldModels[entity];
+  const carried: Record<string, string | number | boolean | null> = {};
   const selected: {
     key: string;
     value: SQL;
@@ -58,6 +63,31 @@ export async function readMutationReceiptFields(
     const stored = model.storage.find((column) => column.key === key);
     if (!field || (field.collection && !options.includeStoredCollections))
       continue;
+    const saved = options.saved?.columns?.[key];
+    const column = columns[key];
+    // Other columns may require SQL conversion (money, timestamps, references)
+    // or have been applied by a field decision after the authored write.
+    if (
+      key !== entityInspectorMetadata[entity].recordEmojiField &&
+      stored &&
+      !stored.specialized &&
+      !field.reference &&
+      column &&
+      [
+        "PgText",
+        "PgVarchar",
+        "PgEnumColumn",
+        "PgInteger",
+        "PgBoolean",
+      ].includes(column.columnType) &&
+      (saved === null ||
+        typeof saved === "string" ||
+        typeof saved === "number" ||
+        typeof saved === "boolean")
+    ) {
+      carried[key] = saved;
+      continue;
+    }
     const adapted = stored ? undefined : options.scaffold?.valueSql(key);
     const own =
       adapted ??
@@ -72,6 +102,8 @@ export async function readMutationReceiptFields(
       : own;
     selected.push({ key, value });
   }
+  if (options.saved && !selected.length)
+    return { item: { ...carried, id: options.saved.id } };
   const entries = selected.flatMap(({ key, value }) => [
     sql`${key}::text`,
     value,
@@ -85,8 +117,9 @@ export async function readMutationReceiptFields(
   const [row] = z.array(rowSchema).parse(result);
   if (!row) throw new Error(`Saved ${entity} is no longer live: ${entityId}`);
   const item: z.infer<typeof entityMutationItem> = {
-    id: row.id,
+    ...carried,
     ...row.values,
+    id: row.id,
   };
   return { item };
 }

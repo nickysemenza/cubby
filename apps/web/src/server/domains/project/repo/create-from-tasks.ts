@@ -85,7 +85,7 @@ export async function createProjectFromTasks(
       "create",
     );
     const created = await insertWithShortcode(tx, "project", fields.values);
-    await fields.settle(tx, actor, created.id);
+    await fields.settle(tx, actor, created);
     await setProjectExternalUrls(tx, created.id, {
       googleDriveFolderUrl: projectInput.googleDriveFolderUrl,
     });

@@ -65,6 +65,9 @@ export type ProductMutationSnapshot = Pick<RawProductDetail, "id"> & {
   ingredient: Pick<NonNullable<RawProductDetail["ingredient"]>, "id"> | null;
 };
 
+type ProductReceiptSnapshot = ProductMutationSnapshot &
+  Pick<RawProductDetail, "name">;
+
 export type ProductWriteResult<TOutput = RawProductDetail> = {
   output: TOutput;
   entityId: ProductId;
@@ -74,7 +77,7 @@ export type ProductWriteResult<TOutput = RawProductDetail> = {
 const readProductMutationSnapshot = async (
   db: Database,
   id: ProductId,
-): Promise<ProductMutationSnapshot> => {
+): Promise<ProductReceiptSnapshot> => {
   const current = await getDb(db).query.product.findFirst({
     where: {
       RAW: (table: PgTable) =>
@@ -83,13 +86,14 @@ const readProductMutationSnapshot = async (
           and(eq(productTable.id, id), notDeleted(productTable)),
         ),
     },
-    columns: { shortcode: true },
+    columns: { shortcode: true, name: true },
     with: { ingredient: { columns: { shortcode: true, deletedAt: true } } },
   });
   if (!current)
     throw createAppError("PRODUCT_NOT_FOUND", `Product ${id} not found`);
   return {
     id: productShortcode.parse(current.shortcode),
+    name: current.name,
     ingredient:
       current.ingredient && !current.ingredient.deletedAt
         ? { id: ingredientShortcode.parse(current.ingredient.shortcode) }
@@ -355,7 +359,7 @@ export const createProductWriteActions = (
 export const createProductReceiptActions = (
   db: Database,
   usdaClient: UsdaFoodLookupPort,
-): ProductWriteActions<ProductMutationSnapshot> => {
+): ProductWriteActions<ProductReceiptSnapshot> => {
   const references = async (
     data: Pick<
       ProductUpdateInput["data"],
@@ -395,8 +399,14 @@ export const createProductReceiptActions = (
         id,
         { ...data, ...(await references(data)) },
         actor,
-        (tx, row) =>
-          readProductMutationSnapshot(databaseForTransaction(tx), row.id),
+        async (tx, row) =>
+          row.ingredientId
+            ? readProductMutationSnapshot(databaseForTransaction(tx), row.id)
+            : {
+                id: productShortcode.parse(row.shortcode),
+                name: row.name,
+                ingredient: null,
+              },
       );
       await runAfterCommit(db, () => deleteStoredObjects(detachedImageKeys));
       return { output: product, entityId: id };

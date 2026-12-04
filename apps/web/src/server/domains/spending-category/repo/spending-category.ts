@@ -261,7 +261,7 @@ const create = defineMutationWriter({
         "spendingCategory",
         fields.values,
       );
-      await fields.settle(tx, actor, row.id);
+      await fields.settle(tx, actor, row);
       await logAuditEntry(tx, actor, {
         entityKind: "spendingCategory",
         entityId: row.id,

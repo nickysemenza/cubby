@@ -75,7 +75,7 @@ const copyMealsTx = async (
       "create",
     );
     const created = await insertWithShortcode(tx, "meal", fields.values);
-    await fields.settle(tx, actor, created.id);
+    await fields.settle(tx, actor, created);
     mealMap.set(source.id, created.id);
     shortcodeMap.set(source.id, parseShortcodeFor("meal", created.shortcode));
     await logAuditEntry(tx, actor, {

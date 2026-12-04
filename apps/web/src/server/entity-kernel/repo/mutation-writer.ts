@@ -14,9 +14,24 @@ type ReaderDb = Database | DrizzleTransaction;
 export type MutationReceipt<E extends ShortcodeEntity> = {
   entityId: EntityId<E>;
   shortcode?: string;
+  savedColumns?: Readonly<Record<string, unknown>>;
   detachedImageKeys?: string[];
   warnings?: readonly string[];
 };
+
+/** Only columns written by this statement can be echoed from RETURNING.
+ * Omitted and scope-owned fields can change later in the transaction. */
+export function savedAuthoredColumns(
+  row: object,
+  authored: object,
+): Record<string, unknown> {
+  const values: Readonly<Record<string, unknown>> = { ...row };
+  return Object.fromEntries(
+    Object.entries(authored)
+      .filter(([, value]) => value !== undefined)
+      .map(([key]) => [key, values[key]]),
+  );
+}
 
 /** One mutation body; only its final output reader varies between full and requested fields. */
 export function defineMutationWriter<

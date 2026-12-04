@@ -33,6 +33,7 @@ export interface WorkScope {
   readonly record?: {
     readonly entity: ShortcodeEntity;
     readonly id: string;
+    readonly entityId?: string;
     /** Fresh verdicts for this single-record read; never a publication. */
     readonly quality?: DataQuality;
   };
@@ -92,6 +93,8 @@ export interface WorkSource {
   readonly executors?: readonly WorkExecutor[];
   /** The record type of every row, or null when rows vary or have none. */
   readonly entity: ShortcodeEntity | null;
+  /** This mixed-entity source supplies candidates for individual records. */
+  readonly mixedRecordSource?: true;
   readonly link: WorkLink;
   readonly actions?: readonly WorkAction[];
   /** Admits gap reasons only; a reason filter of data checks keeps it. */

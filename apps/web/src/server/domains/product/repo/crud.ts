@@ -1609,7 +1609,7 @@ async function insertProductRecord<TOutput>(
             shortcode,
           })
         : await insertWithShortcode(tx, "product", fields.values);
-      await fields.settle(tx, actor, newProduct.id);
+      await fields.settle(tx, actor, newProduct);
       await lockProductIdentifierParents(tx, [
         { entityId: newProduct.id, entityKind: "product" },
       ]);
@@ -2009,7 +2009,7 @@ export async function updateProduct<TOutput>(
       let updated = hasScalarChanges
         ? await updateLiveAndReturn(tx, product, fields.values, id)
         : beforeProduct;
-      await fields.settle(tx, actor, id, beforeProduct);
+      await fields.settle(tx, actor, updated, beforeProduct);
       // The kernel applied the held `fields` columns in this transaction.
       if (fields.held.length)
         updated =

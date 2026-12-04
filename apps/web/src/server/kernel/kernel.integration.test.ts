@@ -3060,9 +3060,6 @@ describe("evidence-facts kernel", () => {
     const { kernel } = kernelWith();
     const held = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
-    const memberHeld = Promise.withResolvers<void>();
-    const releaseMember = Promise.withResolvers<void>();
-    const order: string[] = [];
     const holder = householdWrite(
       ctx.db,
       async (tx) => {
@@ -3079,64 +3076,44 @@ describe("evidence-facts kernel", () => {
       { mode: "background" },
     );
     await held.promise;
-    const background = repositoryTransactionDatabase(ctx.db, async (tx) => {
-      await enterWriteTransaction(repositoryQueries(tx), {
-        lane: "catalog",
-        mode: "queued",
-      });
-      order.push("background");
-    });
-    const queued = repositoryTransactionDatabase(ctx.db, async (tx) => {
-      await withPassPage(false, 0, () =>
-        markDirty(repositoryQueries(tx), kernel.registry, {
-          keys: ["synthetic:queued"],
-          reason: "synthetic",
+    const background = () =>
+      repositoryTransactionDatabase(ctx.db, (tx) =>
+        enterWriteTransaction(repositoryQueries(tx), {
+          lane: "catalog",
+          mode: "background",
         }),
       );
-      order.push("queued");
-    });
-    const completed = Promise.allSettled([holder, background, queued]);
-    const contenders = () =>
-      repositoryQueries(ctx.db).execute<{ n: number }>(sql`
-      SELECT count(*)::int AS n FROM pg_stat_activity
-      WHERE datname = current_database() AND pid <> pg_backend_pid()
-        AND xact_start IS NOT NULL
-        AND (query LIKE '%pg_try_advisory_xact_lock%' OR wait_event = 'advisory')`);
-    const waiters = () =>
-      repositoryQueries(ctx.db).execute<{ n: number }>(sql`
-      SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
-        AND objid = (hashtextextended('cubby:household-write', 0) & 4294967295)::oid`);
-    let member: Promise<void> | undefined;
+    const queued = () =>
+      repositoryTransactionDatabase(ctx.db, (tx) =>
+        withPassPage(false, 0, () =>
+          markDirty(repositoryQueries(tx), kernel.registry, {
+            keys: ["synthetic:queued"],
+            reason: "synthetic",
+          }),
+        ),
+      );
+    const member = householdWrite(ctx.db, async () => {});
     try {
-      await vi.waitUntil(async () => (await contenders()).rows[0]!.n >= 2, {
-        timeout: 2_500,
-        interval: 10,
+      await vi.waitUntil(
+        async () =>
+          (
+            await repositoryQueries(ctx.db).execute<{ n: number }>(sql`
+          SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+            AND objid = (hashtextextended('cubby:household-write', 0) & 4294967295)::oid`)
+          ).rows[0]!.n === 1,
+      );
+      await expect(background()).rejects.toMatchObject({
+        name: "HouseholdWriteBusyError",
       });
-      expect((await waiters()).rows[0]!.n).toBe(0);
-      member = householdWrite(ctx.db, async () => {
-        order.push("member");
-        memberHeld.resolve();
-        await releaseMember.promise;
+      await expect(queued()).rejects.toMatchObject({
+        name: "QueuedHouseholdGateBusyError",
       });
-      await vi.waitUntil(async () => (await waiters()).rows[0]!.n === 1, {
-        timeout: 2_500,
-        interval: 10,
-      });
-      release.resolve();
-      await memberHeld.promise;
-      expect(order).toEqual(["member"]);
-      expect((await waiters()).rows[0]!.n).toBe(0);
     } finally {
       release.resolve();
-      releaseMember.resolve();
-      await member;
-      expect((await completed).map((result) => result.status)).toEqual([
-        "fulfilled",
-        "fulfilled",
-        "fulfilled",
-      ]);
+      await Promise.all([holder, member]);
     }
-    expect(order.slice(1).sort()).toEqual(["background", "queued"]);
+    await background();
+    await queued();
   });
 
   it("a scheduled start revives a pass that spent its attempts", async () => {

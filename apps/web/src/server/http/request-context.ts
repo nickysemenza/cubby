@@ -38,6 +38,7 @@ import { createAppError } from "~/server/errors/app-error";
 // purchase agent's MCP tool calls unanswered (#2536).
 import { getAuth } from "~/server/http/auth";
 import { deferredService } from "~/server/http/deferred-service";
+import { memoizeInRequest } from "~/server/http/request-memo";
 import type { RequestOrigin } from "~/server/http/workload";
 import { annotateActiveSpan } from "~/server/observability/tracing";
 
@@ -153,8 +154,17 @@ async function resolveRequestDevice(
 export type { CurrentParty } from "~/server/domains/ledger-party/repo/current-member-party";
 
 /** Resolve the authenticated member's claimed ledger party at use time. */
-export const currentParty = (database: Database, authenticatedUserId: UserId) =>
-  currentMemberLedgerParty(database, { userId: authenticatedUserId });
+export const currentParty = (
+  database: Database,
+  authenticatedUserId: UserId,
+) => {
+  const read = () =>
+    currentMemberLedgerParty(database, { userId: authenticatedUserId });
+  // Transaction-bound handles must see their own uncommitted changes.
+  if (database !== db && database !== boundedStaleDb) return read();
+  const role = database === db ? "strong" : "bounded-stale";
+  return memoizeInRequest(`currentParty:${role}:${authenticatedUserId}`, read);
+};
 
 /**
  * Trace attributes naming the actor. The active span when the context is built
@@ -210,7 +220,7 @@ export const createRequestContext = async (opts: {
       ...crudServices,
       readConsistency,
       auth: { userId, sessionId },
-      currentParty: async () => await currentParty(crudServices.db, userId),
+      currentParty: () => currentParty(crudServices.db, userId),
       actorContext,
       requestOrigin,
       ...opts,
@@ -237,7 +247,7 @@ export const createRequestContext = async (opts: {
     readConsistency,
     auth: { userId: authenticatedUserId, sessionId },
     currentParty: authenticatedUserId
-      ? async () => await currentParty(crudServices.db, authenticatedUserId)
+      ? () => currentParty(crudServices.db, authenticatedUserId)
       : null,
     actorContext,
     requestOrigin,
@@ -314,6 +324,10 @@ export async function selectOperationContext<
   return {
     ...context,
     db: selected,
+    currentParty:
+      selected === context.db
+        ? context.currentParty
+        : () => currentParty(selected, context.auth.userId),
     readConsistency,
     services: {
       ...context.services,

@@ -42,6 +42,7 @@ export function pendingSuggestionRecordsSql(
   ids?: readonly string[],
   /** Reason suffixes the read admits; branches outside it are not planned. */
   admitted?: ReadonlySet<string>,
+  record?: { entity: string; shortcode: string; uuid: string },
 ) {
   const admits = (key: string) => !admitted || admitted.has(key);
   const pending = (families: readonly SuggestionFamily[]) =>
@@ -52,7 +53,9 @@ export function pendingSuggestionRecordsSql(
     ...(admits("field")
       ? [
           sql`SELECT ${"field"}::text AS family, split_part(s."scopeKey", ':', 1) AS entity, split_part(s."scopeKey", ':', 2) AS token
-      FROM "ScopeState" s WHERE s."scopeKind"='fields' AND EXISTS (
+      FROM "ScopeState" s WHERE s."scopeKind"='fields'
+      ${record ? sql`AND s."scopeKey" IN (${record.entity + ":" + record.uuid}, ${record.entity + ":" + record.shortcode})` : sql``}
+      AND EXISTS (
         SELECT 1 FROM jsonb_array_elements(s.gaps) gap
         CROSS JOIN LATERAL jsonb_array_elements(gap->'actions') action
         WHERE gap->>'kind' = ${"decision"}
@@ -67,6 +70,7 @@ export function pendingSuggestionRecordsSql(
           sql`SELECT ${UNAPPLIED_CORRECTION_REASON}::text AS family, s.entity, s."recordId"::text AS token
       FROM "Suggestion" s
       WHERE s.family NOT IN (${"field"}, ${"recommendation"}) AND s.status = ${suggestionStatus.enum.superseded}
+        ${record ? sql`AND s.entity = ${record.entity} AND s."recordId" = ${record.uuid}::uuid` : sql``}
         AND s.decisions <> '[]'::jsonb
         AND s.decisions @> ${JSON.stringify([{ authority: "member", correction: { present: true } }])}::jsonb
         ${ids ? sql`AND s.id = ANY(${uuidArrayParam(ids)})` : sql``}`,

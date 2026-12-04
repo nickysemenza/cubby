@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
 import { runEntityId } from "@cubby/schemas/identifiers";
 import { recordScopeKey } from "@cubby/schemas/kernel/capability";
 import type { KernelWaitCause } from "@cubby/schemas/kernel/machinery";
@@ -24,7 +26,10 @@ import { createLogger } from "@cubby/worker-tracing";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
-import { mapConcurrently } from "~/lib/concurrency-limiter";
+import {
+  createConcurrencyLimiter,
+  mapConcurrently,
+} from "~/lib/concurrency-limiter";
 import type { UnparsedError } from "~/lib/error-utils";
 import { askResponseClaims } from "~/server/ai/response-cache";
 import type { Database } from "~/server/db/database";
@@ -108,7 +113,6 @@ import { askEnvelope, inputHashOf, type AskEnvelope } from "./envelope";
 import {
   enterHouseholdGate,
   enterWriteTransaction,
-  BACKGROUND_GATE_WAIT_MS,
   HouseholdWriteBusyError,
   type WriteMode,
 } from "./gate";
@@ -690,8 +694,9 @@ async function publishAnswer(
     } catch (error) {
       if (
         !kind.hosted ||
+        "rollback" in repositoryQueries(db) ||
         !gateRefused(error) ||
-        Date.now() + delay + BACKGROUND_GATE_WAIT_MS >= deadline
+        Date.now() + delay >= deadline
       )
         throw error;
       const { rows } = await repositoryQueries(db)
@@ -710,7 +715,7 @@ async function publishAnswer(
       if (!rows[0]?.owned) throw error;
       retry = true;
       await new Promise((resolve) => setTimeout(resolve, delay));
-      if (Date.now() + BACKGROUND_GATE_WAIT_MS >= deadline) throw error;
+      if (Date.now() >= deadline) throw error;
     }
   }
 }
@@ -873,6 +878,28 @@ async function releaseRunOwnedClaim(db: Database, ask: ClaimedAsk) {
   if (rows[0]?.finished) await wakeAfterCommit(db);
   return inFlight("The answer waits for its requesting Run.");
 }
+
+/** Serializes gate-taking settlements within one concurrent Ask batch so siblings never self-contend. */
+const batchGateLimiter = new AsyncLocalStorage<{
+  limiter: ReturnType<typeof createConcurrencyLimiter>;
+  signal: AbortSignal;
+}>();
+
+const runInBatchGate = <T>(fn: () => Promise<T>): Promise<T> => {
+  const scope = batchGateLimiter.getStore();
+  return scope ? scope.limiter.run(fn, scope.signal) : fn();
+};
+
+const withBatchGateLimiter = <T>(fn: () => Promise<T>): Promise<T> =>
+  batchGateLimiter.getStore()
+    ? fn()
+    : batchGateLimiter.run(
+        {
+          limiter: createConcurrencyLimiter(1),
+          signal: new AbortController().signal,
+        },
+        fn,
+      );
 
 /**
  * Run claimed asks: admission, the response cache's in-flight claims, one
@@ -1053,202 +1080,212 @@ async function executeClaimedCalls(
       ))
     RETURNING a.id`);
   const sent = new Set(marked.rows.map((row) => row.id));
-  await Promise.all(
-    ready.map(async (sending) => {
-      const { index, cacheToken, route } = sending;
-      const entry = entries[index]!;
-      const { ask, kind } = entry;
-      if (!sent.has(ask.id)) {
-        await askResponseClaims.release(ask.inputHash, cacheToken);
-        if (kind.runOwner) {
-          results[index] = {
-            status: "failed",
-            error: await releaseRunOwnedClaim(db, ask),
-          };
-          return;
-        }
-        // A declaration can change while an included replay is in backoff.
-        // Its original uncertain send becomes unknown before any transport.
-        const unavailable = await settleUnavailableRoute(
-          db,
-          ask,
-          noCostAskRoute(route),
-          registry,
-        );
-        if (unavailable) {
-          results[index] = { status: "failed", error: unavailable };
-          return;
-        }
-        results[index] = {
-          status: "failed",
-          error: inFlight("The ask's claim lapsed before it was sent."),
-        };
-        return;
-      }
-      const lapsed = new AbortController();
-      /** Send the request and publish its answer; returns a failed request. */
-      const send = async () => {
-        const outcome = await runProduce(() =>
-          kind.produce!(entry.input, {
-            db,
-            signal: lapsed.signal,
-            ask: {
-              id: ask.id,
-              inputHash: ask.inputHash,
-              promptVersion: kind.promptVersion,
-            },
-            runId: fundingRuns.get(ask.id) ?? null,
-            attributedRunId: requesters.get(ask.id) ?? null,
-            includedRoute: route,
-          }),
-        );
-        let produced: Produced<unknown>;
-        try {
-          if (outcome.status === "failed") throw outcome.error;
-          produced = {
-            ...outcome.value,
-            output: kind.output.parse(outcome.value.output),
-            costMicros:
-              outcome.value.costMicros === undefined
-                ? outcome.costMicros
-                : outcome.value.costMicros,
-          };
-        } catch (error) {
-          return { error, outcome };
-        }
-        // Store the completed response before attempting database publication. A
-        // database failure must never cause another paid request for this hash.
-        const receipt = JSON.stringify(produced);
-        const cacheAnswer = (token: string) =>
-          askResponseClaims
-            .publish(ask.inputHash, token, receipt)
-            .catch(() => false);
-        let cached = await cacheAnswer(cacheToken);
-        try {
-          const output = await publishAnswer(
-            db,
-            registry,
-            kind,
-            ask,
-            produced,
-            requesters.get(ask.id) ?? null,
-            background || routineGate() ? "background" : "member",
-          );
-          results[index] = { status: "answered", output };
-        } catch (error) {
-          if (kind.hosted) {
-            const contention = gateRefused(error);
-            const invalid = !contention && invalidAnswerPublication(error);
-            if (contention && !cached) {
-              // The original cache write may have timed out after committing or
-              // lost its lease. Try to retain these same bytes before yielding.
-              const receiptClaim = await askResponseClaims
-                .claim(ask.inputHash)
-                .catch(() => null);
-              cached =
-                receiptClaim?.kind === "hit" ||
-                (await cacheAnswer(
-                  receiptClaim?.kind === "claimed"
-                    ? receiptClaim.token
-                    : cacheToken,
-                ));
-            }
-            const deferred = await deferAnswerRecovery(
-              db,
-              ask,
-              error,
-              invalid ? "invalid" : cached ? "cached" : "unknown",
-            );
+  // Producers can run concurrently. Their completed answers share the same
+  // write gate, so start only one publication transaction from this batch at a time.
+  await withBatchGateLimiter(() =>
+    Promise.all(
+      ready.map(async (sending) => {
+        const { index, cacheToken, route } = sending;
+        const entry = entries[index]!;
+        const { ask, kind } = entry;
+        if (!sent.has(ask.id)) {
+          await askResponseClaims.release(ask.inputHash, cacheToken);
+          if (kind.runOwner) {
             results[index] = {
               status: "failed",
-              error: contention && cached ? (deferred ?? error) : error,
-              uncertain: !cached && !invalid,
+              error: await releaseRunOwnedClaim(db, ask),
             };
-            return null;
+            return;
           }
-          if (!cached) {
-            await settleSent(
+          // A declaration can change while an included replay is in backoff.
+          // Its original uncertain send becomes unknown before any transport.
+          const unavailable = await settleUnavailableRoute(
+            db,
+            ask,
+            noCostAskRoute(route),
+            registry,
+          );
+          if (unavailable) {
+            results[index] = { status: "failed", error: unavailable };
+            return;
+          }
+          results[index] = {
+            status: "failed",
+            error: inFlight("The ask's claim lapsed before it was sent."),
+          };
+          return;
+        }
+        const lapsed = new AbortController();
+        /** Send the request and publish its answer; returns a failed request. */
+        const send = async () => {
+          const outcome = await runProduce(() =>
+            kind.produce!(entry.input, {
               db,
-              registry,
-              ask,
-              error,
-              { unsent: null, rejected: null },
-              kind.hosted ?? false,
+              signal: lapsed.signal,
+              ask: {
+                id: ask.id,
+                inputHash: ask.inputHash,
+                promptVersion: kind.promptVersion,
+              },
+              runId: fundingRuns.get(ask.id) ?? null,
+              attributedRunId: requesters.get(ask.id) ?? null,
+              includedRoute: route,
+            }),
+          );
+          let produced: Produced<unknown>;
+          try {
+            if (outcome.status === "failed") throw outcome.error;
+            produced = {
+              ...outcome.value,
+              output: kind.output.parse(outcome.value.output),
+              costMicros:
+                outcome.value.costMicros === undefined
+                  ? outcome.costMicros
+                  : outcome.value.costMicros,
+            };
+          } catch (error) {
+            return { error, outcome };
+          }
+          // Store the completed response before attempting database publication. A
+          // database failure must never cause another paid request for this hash.
+          const receipt = JSON.stringify(produced);
+          const cacheAnswer = (token: string) =>
+            askResponseClaims
+              .publish(ask.inputHash, token, receipt)
+              .catch(() => false);
+          let cached = await cacheAnswer(cacheToken);
+          try {
+            const output = await runInBatchGate(() =>
+              publishAnswer(
+                db,
+                registry,
+                kind,
+                ask,
+                produced,
+                requesters.get(ask.id) ?? null,
+                background || routineGate() ? "background" : "member",
+              ),
             );
-          } else {
-            await q.execute(sql`
+            results[index] = { status: "answered", output };
+          } catch (error) {
+            if (kind.hosted) {
+              const contention = gateRefused(error);
+              const invalid = !contention && invalidAnswerPublication(error);
+              if (contention && !cached) {
+                // The original cache write may have timed out after committing or
+                // lost its lease. Try to retain these same bytes before yielding.
+                const receiptClaim = await askResponseClaims
+                  .claim(ask.inputHash)
+                  .catch(() => null);
+                cached =
+                  receiptClaim?.kind === "hit" ||
+                  (await cacheAnswer(
+                    receiptClaim?.kind === "claimed"
+                      ? receiptClaim.token
+                      : cacheToken,
+                  ));
+              }
+              const deferred = await deferAnswerRecovery(
+                db,
+                ask,
+                error,
+                invalid ? "invalid" : cached ? "cached" : "unknown",
+              );
+              results[index] = {
+                status: "failed",
+                error: contention && cached ? (deferred ?? error) : error,
+                uncertain: !cached && !invalid,
+              };
+              return null;
+            }
+            if (!cached) {
+              await settleSent(
+                db,
+                registry,
+                ask,
+                error,
+                { unsent: null, rejected: null },
+                kind.hosted ?? false,
+              );
+            } else {
+              await q.execute(sql`
           UPDATE "Ask" SET state = ${ASK.queued},
             "sentAt" = NULL,
             "claimToken" = NULL, "claimDeadline" = NULL,
             "availableAt" = now() + interval '1 second', "lastError" = ${rawError(error)}
           WHERE id = ${ask.id}::uuid AND "claimToken" = ${ask.token}::uuid`);
-            await wakeAtDeadline(
-              db,
-              new Date(Date.now() + 1_000),
-              "kernel.ask-requeue",
-            );
+              await wakeAtDeadline(
+                db,
+                new Date(Date.now() + 1_000),
+                "kernel.ask-requeue",
+              );
+            }
+            results[index] = {
+              status: "failed",
+              error,
+              uncertain: !cached,
+            };
           }
-          results[index] = {
-            status: "failed",
+          return null;
+        };
+        // Both leases are held while the request is sent and its answer is
+        // published. A failed request leaves them before it is settled. Once
+        // both renewals have settled, one that returned false aborts the signal
+        // with ClaimLapsedError, as a Pass claim's does; a rejected one does not.
+        // Nothing aborts the request, which is still billed.
+        const renew = call(async () => {
+          const leases = await Promise.allSettled([
+            renewClaim(q, { table: "Ask", id: ask.id }, ask.token),
+            askResponseClaims.renew(ask.inputHash, cacheToken),
+          ]);
+          if (
+            leases.some((lease) => lease.status === "fulfilled" && !lease.value)
+          )
+            lapsed.abort(new ClaimLapsedError());
+        });
+        const failed = await runEffect(
+          leased(RENEW_EVERY_MS, renew, call(send)),
+        );
+        if (!failed) return;
+        const { error, outcome } = failed;
+        await askResponseClaims
+          .release(ask.inputHash, cacheToken)
+          // SILENT: an unreleased cache claim lapses on its own lease.
+          .catch(() => undefined);
+        await runInBatchGate(() =>
+          settleSent(
+            db,
+            registry,
+            ask,
             error,
-            uncertain: !cached,
-          };
-        }
-        return null;
-      };
-      // Both leases are held while the request is sent and its answer is
-      // published. A failed request leaves them before it is settled. Once
-      // both renewals have settled, one that returned false aborts the signal
-      // with ClaimLapsedError, as a Pass claim's does; a rejected one does not.
-      // Nothing aborts the request, which is still billed.
-      const renew = call(async () => {
-        const leases = await Promise.allSettled([
-          renewClaim(q, { table: "Ask", id: ask.id }, ask.token),
-          askResponseClaims.renew(ask.inputHash, cacheToken),
-        ]);
-        if (
-          leases.some((lease) => lease.status === "fulfilled" && !lease.value)
-        )
-          lapsed.abort(new ClaimLapsedError());
-      });
-      const failed = await runEffect(leased(RENEW_EVERY_MS, renew, call(send)));
-      if (!failed) return;
-      const { error, outcome } = failed;
-      await askResponseClaims
-        .release(ask.inputHash, cacheToken)
-        // SILENT: an unreleased cache claim lapses on its own lease.
-        .catch(() => undefined);
-      await settleSent(
-        db,
-        registry,
-        ask,
-        error,
-        outcome.status === "failed"
-          ? outcome
-          : { unsent: null, rejected: null },
-        kind.hosted ?? false,
-      );
-      const rejected =
-        outcome.status === "failed" &&
-        !kind.hosted &&
-        rejectsContent(outcome.rejected)
-          ? outcome.rejected
-          : null;
-      results[index] = {
-        status: "failed",
-        error:
-          rejected instanceof Error
-            ? new AskRejectedError(
-                `The ${kind.feature} request is not sent again: ${rejected.message}`,
-                { cause: error },
-              )
-            : error,
-        uncertain: !(
+            outcome.status === "failed"
+              ? outcome
+              : { unsent: null, rejected: null },
+            kind.hosted ?? false,
+          ),
+        );
+        const rejected =
           outcome.status === "failed" &&
-          (outcome.unsent || outcome.rejected)
-        ),
-      };
-    }),
+          !kind.hosted &&
+          rejectsContent(outcome.rejected)
+            ? outcome.rejected
+            : null;
+        results[index] = {
+          status: "failed",
+          error:
+            rejected instanceof Error
+              ? new AskRejectedError(
+                  `The ${kind.feature} request is not sent again: ${rejected.message}`,
+                  { cause: error },
+                )
+              : error,
+          uncertain: !(
+            outcome.status === "failed" &&
+            (outcome.unsent || outcome.rejected)
+          ),
+        };
+      }),
+    ),
   );
   return results;
 }
@@ -1542,10 +1579,12 @@ export async function runQueuedAsks(
       ask: { ...ask, maxAttempts: kind.maxAttempts },
     });
   }
-  await Promise.all([
-    executeClaimed(db, registry, entries, null, true),
-    ...claimedProducers.map((execute) => execute()),
-  ]);
+  await withBatchGateLimiter(() =>
+    Promise.all([
+      executeClaimed(db, registry, entries, null, true),
+      ...claimedProducers.map((execute) => execute()),
+    ]),
+  );
   return claimed.length;
 }
 
@@ -1978,8 +2017,9 @@ export async function expireAsks(
             LAPSED_SEND_ERROR,
           );
         }).catch(async (error: UnparsedError) => {
+          if (!isHouseholdGateRefusal(error)) throw error;
           const hosted = inspected.filter((row) => row.hosted);
-          if (!hosted.length || !isHouseholdGateRefusal(error)) throw error;
+          if (!hosted.length) return false;
           await mapConcurrently(hosted, 4, async (row) => {
             await deferAnswerRecovery(
               db,
@@ -2100,25 +2140,27 @@ async function settleUnavailableRoute(
   if (!held.rows.length) return null;
   const kinds =
     registry ?? (await (await import("./kernel")).productionKernel()).registry;
-  return repositoryTransactionDatabase(db, async (tx) => {
-    await enterHouseholdGate(tx);
-    const { rows } = await repositoryQueries(tx).execute<{
-      inputHash: string;
-    }>(sql`UPDATE "Ask" SET "includedRoute" = NULL, executor = NULL
-      WHERE ${changed} RETURNING "inputHash"`);
-    if (!rows[0]) return null;
-    const error = new AskUnknownError(
-      "The included retry route is unavailable",
-      rows[0].inputHash,
-    );
-    await settleUncertainSends(
-      tx,
-      kinds,
-      sql`a.id = ${claim.id}::uuid AND a."claimToken" = ${claim.token}::uuid`,
-      rawError(error),
-    );
-    return error;
-  });
+  return runInBatchGate(() =>
+    repositoryTransactionDatabase(db, async (tx) => {
+      await enterHouseholdGate(tx);
+      const { rows } = await repositoryQueries(tx).execute<{
+        inputHash: string;
+      }>(sql`UPDATE "Ask" SET "includedRoute" = NULL, executor = NULL
+        WHERE ${changed} RETURNING "inputHash"`);
+      if (!rows[0]) return null;
+      const error = new AskUnknownError(
+        "The included retry route is unavailable",
+        rows[0].inputHash,
+      );
+      await settleUncertainSends(
+        tx,
+        kinds,
+        sql`a.id = ${claim.id}::uuid AND a."claimToken" = ${claim.token}::uuid`,
+        rawError(error),
+      );
+      return error;
+    }),
+  );
 }
 
 /** Fence a producer's handoff to transport after its local preparation and admission. */
@@ -2238,61 +2280,63 @@ export async function settleExternalAsk<I, O>(
 ): Promise<
   { status: "settled" | "replayed"; output: O } | { status: "refused" }
 > {
-  return repositoryTransactionDatabase(db, async (tx) => {
-    // The gate precedes the Ask row: commitAnswer and batch filing take the
-    // gate before they touch Ask rows.
-    await enterHouseholdGate(tx, "background");
-    const q = repositoryQueries(tx);
-    const result = await q.execute<{
-      inputHash: string;
-      input: unknown;
-      state: string;
-      token: string | null;
-      executor: string | null;
-      cancelled: boolean;
-    }>(sql`
+  return runInBatchGate(() =>
+    repositoryTransactionDatabase(db, async (tx) => {
+      // The gate precedes the Ask row: commitAnswer and batch filing take the
+      // gate before they touch Ask rows.
+      await enterHouseholdGate(tx, "background");
+      const q = repositoryQueries(tx);
+      const result = await q.execute<{
+        inputHash: string;
+        input: unknown;
+        state: string;
+        token: string | null;
+        executor: string | null;
+        cancelled: boolean;
+      }>(sql`
       SELECT "inputHash",input,state,"claimToken" AS token,executor,"cancelledAt" IS NOT NULL AS cancelled FROM "Ask" WHERE id=${claim.id}::uuid AND feature=${kind.feature} FOR UPDATE`);
-    const row = result.rows[0];
-    if (!row) return { status: "refused" };
-    const [stored] = await q
-      .select()
-      .from(answer)
-      .where(sql`${answer.inputHash}=${row.inputHash}`);
-    if (stored)
-      return stored.claimToken === claim.token &&
-        stored.executor === claim.executor
-        ? { status: "replayed", output: kind.output.parse(stored.output) }
-        : { status: "refused" };
-    if (
-      row.cancelled ||
-      row.token !== claim.token ||
-      row.executor !== claim.executor ||
-      ![askState.enum.queued, askState.enum.sent, askState.enum.unknown].some(
-        (state) => state === row.state,
+      const row = result.rows[0];
+      if (!row) return { status: "refused" };
+      const [stored] = await q
+        .select()
+        .from(answer)
+        .where(sql`${answer.inputHash}=${row.inputHash}`);
+      if (stored)
+        return stored.claimToken === claim.token &&
+          stored.executor === claim.executor
+          ? { status: "replayed", output: kind.output.parse(stored.output) }
+          : { status: "refused" };
+      if (
+        row.cancelled ||
+        row.token !== claim.token ||
+        row.executor !== claim.executor ||
+        ![askState.enum.queued, askState.enum.sent, askState.enum.unknown].some(
+          (state) => state === row.state,
+        )
       )
-    )
-      return { status: "refused" };
-    const input = kind.input.parse(
-      z.object({ input: z.unknown() }).parse(row.input).input,
-    );
-    if (!(await options.validate(tx, input))) return { status: "refused" };
-    const output = kind.output.parse(produced.output);
-    const { append } = await import("./append");
-    await append(tx, registry, await options.evidence(tx, output), {
-      runId: options.runId,
-    });
-    await commitAnswer(
-      tx,
-      registry,
-      kind,
-      { id: claim.id, inputHash: row.inputHash },
-      { ...produced, output },
-      options.runId ?? null,
-      "background",
-    );
-    await q.execute(
-      sql`UPDATE "Answer" SET "claimToken"=${claim.token}::uuid,executor=${claim.executor} WHERE "inputHash"=${row.inputHash}`,
-    );
-    return { status: "settled", output };
-  });
+        return { status: "refused" };
+      const input = kind.input.parse(
+        z.object({ input: z.unknown() }).parse(row.input).input,
+      );
+      if (!(await options.validate(tx, input))) return { status: "refused" };
+      const output = kind.output.parse(produced.output);
+      const { append } = await import("./append");
+      await append(tx, registry, await options.evidence(tx, output), {
+        runId: options.runId,
+      });
+      await commitAnswer(
+        tx,
+        registry,
+        kind,
+        { id: claim.id, inputHash: row.inputHash },
+        { ...produced, output },
+        options.runId ?? null,
+        "background",
+      );
+      await q.execute(
+        sql`UPDATE "Answer" SET "claimToken"=${claim.token}::uuid,executor=${claim.executor} WHERE "inputHash"=${row.inputHash}`,
+      );
+      return { status: "settled", output };
+    }),
+  );
 }

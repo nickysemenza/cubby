@@ -5,6 +5,7 @@ import {
   mailResearchRunInput,
   runDisplayStatus,
   runPurpose,
+  runStatus,
   sweepRunInput,
   VISIBLE_RUN_PURPOSES,
 } from "@cubby/schemas/run-fields";
@@ -560,9 +561,28 @@ export const runScaffold = listScaffold("run", runTable, {
       : sql`true`;
   },
   derived: {
-    stalled: listReadValue(() => runStalledSql()),
+    stalled: listReadValue(() => runStalledSql(new Date(), true)),
     needsAttention: listReadValue(() => runNeedsAttentionSql()),
-    displayStatus: listReadValue(() => runDisplayStatusSql()),
+    displayStatus: listReadValue(() => ({
+      sql: runDisplayStatusSql(),
+      match: (selection) => {
+        if (!("options" in selection)) return undefined;
+        const options = selection.options;
+        // Only these statuses can become Retried, Paused or Waiting for funding.
+        const exceptional = [
+          runStatus.enum.failed,
+          runStatus.enum.needs_review,
+          runStatus.enum.paused_auth,
+        ];
+        const direct = runStatus.options.filter(
+          (status) =>
+            !exceptional.some((item) => item === status) &&
+            options.includes(status),
+        );
+        return sql`(${inArray(runTable.status, direct)} OR
+          (${inArray(runTable.status, exceptional)} AND ${runDisplayStatusSql()} = ANY(${textArrayParam(options)})))`;
+      },
+    })),
   },
   read: {
     ...runRead,

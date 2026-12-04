@@ -501,7 +501,8 @@ Native workspace routes have no shell indicator.
 reauthentication after the five-minute lease, and the next ring after an idle
 lease closes the socket, so the tab reconnects and rereads once. Delivery is
 best-effort: a visible page catches up on the next pointer, keyboard or scroll
-interaction once a minute has passed since its last full sync. An idle page
+interaction once five minutes have passed while the socket is open, or one
+minute otherwise, since its last full sync. An idle page
 issues no recovery reads. These are client-cache synchronizations, not proof that
 background computation finished. Notification failures never fail an accepted
 save, and strong reads never wait for or trigger derived computation.

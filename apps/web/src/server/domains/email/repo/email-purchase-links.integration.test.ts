@@ -18,7 +18,12 @@ import {
 import { emailLinkDecisionsRead } from "~/server/domains/email/repo/email-decision-sql";
 import { publishEmailLinkDecision } from "~/server/domains/email/repo/email-link-write";
 import { decideEmailPurchase } from "~/server/domains/email/repo/email-purchase-decision";
-import { emailPurchaseChoiceBasis } from "~/server/domains/email/repo/email-purchase-links";
+import {
+  emailPurchaseChoiceBasis,
+  emailInScopeSql,
+  emailLinkStateSql,
+  cachedEmailLinkedSql,
+} from "~/server/domains/email/repo/email-purchase-links";
 import { emailPredictionEvidence } from "~/server/domains/email/repo/email-state";
 import { setMemberLoginParty } from "~/server/domains/ledger-party/repo/member-login";
 import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/mail-run-kernel";
@@ -121,12 +126,32 @@ describe("Email Purchase link decisions", () => {
 
   it("persists a member link across new evidence without creating spending", async () => {
     const f = await fixture();
+    const scope = { kind: "purchase", purchaseId: f.purchase.id } as const;
+    const scoped = () =>
+      getDb(ctx.db)
+        .select({
+          matched: emailInScopeSql(scope),
+          state: emailLinkStateSql(scope),
+          linked: cachedEmailLinkedSql(),
+          vendor: emailInScopeSql({ kind: "vendor", vendorId: f.vendor.id }),
+        })
+        .from(email)
+        .where(eq(email.id, f.mail.id));
+    await getDb(ctx.db)
+      .delete(emailReadSnapshot)
+      .where(eq(emailReadSnapshot.entityId, f.mail.id));
+    expect(await scoped()).toEqual([
+      { matched: null, state: null, linked: null, vendor: true },
+    ]);
     await decideEmailPurchase(ctx.db, await command(f, "linked"), ctx.actor);
     expect(await facts(f.mail.id)).toMatchObject({
       linked: true,
       linkState: "linked",
       purchaseLinks: [{ purchaseId: f.purchase.shortcode, state: "linked" }],
     });
+    expect(await scoped()).toEqual([
+      { matched: true, state: "linked", linked: true, vendor: true },
+    ]);
     const [receipt] = await getDb(ctx.db)
       .select()
       .from(emailLinkDecisionsRead)
@@ -169,6 +194,9 @@ describe("Email Purchase link decisions", () => {
       [parseShortcodeFor("purchase", f.purchase.shortcode)],
       ctx.actor,
     );
+    expect(await scoped()).toEqual([
+      { matched: false, state: "none", linked: false, vendor: true },
+    ]);
     expect(
       (await getDb(ctx.db).select().from(emailLinkDecisionsRead))[0],
     ).toMatchObject({ active: false });

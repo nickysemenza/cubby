@@ -37,8 +37,9 @@ declare module "cloudflare:workers" {
   export const env: Env;
 }
 
-/** Local provider seam is absent from deployed Worker bindings. */
 interface Env {
+  HYPERDRIVE_STRONG_STATEMENT_TIMEOUT_MS: string;
+  /** Local development and provider harness overrides. */
   DATABASE_URL?: string;
   UPC_UPSTREAM_DISABLED?: string;
   E2E_GOOGLE_PROVIDER_URL?: string;

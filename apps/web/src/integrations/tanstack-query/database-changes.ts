@@ -187,11 +187,13 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
   function catchUp() {
     // A commit can lose its hint. Recover on actual use, never by idle polling;
     // scoped rings cannot establish that other loaded records are current.
+    const recoveryAgeMs =
+      socket?.readyState === WebSocket.OPEN ? 300_000 : 60_000;
     if (
       refreshing ||
       document.visibilityState !== "visible" ||
       navigator.onLine === false ||
-      Date.now() - lastRecovery < 60_000
+      Date.now() - lastRecovery < recoveryAgeMs
     )
       return;
     resync = true;

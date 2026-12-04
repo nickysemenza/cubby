@@ -298,10 +298,11 @@ export type HeldFieldsValues<V> = {
   held: readonly string[];
   /** Before an update, take the write gate `settle` raises under: the gate before rows. */
   lock(db: Database | DrizzleTransaction, recordId: string): Promise<void>;
+  /** Pass the complete RETURNING row when it is still current. */
   settle(
     db: Database | DrizzleTransaction,
     actor: ActorContext,
-    recordId: string,
+    row: string | (FieldsRow & { id: string }),
     before?: Readonly<FieldsRow>,
     changes?: FieldsChanges,
   ): Promise<void>;
@@ -330,7 +331,8 @@ export function holdFieldsValues<V extends object>(
         columns,
       });
     },
-    async settle(db, actor, recordId, before, changes) {
+    async settle(db, actor, row, before, changes) {
+      const recordId = typeof row === "string" ? row : row.id;
       const database = db instanceof Database ? db : databaseForTransaction(db);
       if (plan)
         await (
@@ -341,6 +343,7 @@ export function holdFieldsValues<V extends object>(
           columns,
           entity,
           created: mode === "create",
+          after: typeof row === "string" ? undefined : [row],
         });
       await settleFieldEdits(
         database,

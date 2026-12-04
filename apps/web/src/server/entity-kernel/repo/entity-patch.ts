@@ -151,6 +151,7 @@ export async function patchEntityRows<T extends PatchTable>(
       await kernel.emitWrites(databaseForTransaction(tx), {
         table,
         ids: [...written],
+        after: rows,
         columns: Object.keys(values),
         entity: definition.entity,
         // The read-index keys a row leaves come from its values before the

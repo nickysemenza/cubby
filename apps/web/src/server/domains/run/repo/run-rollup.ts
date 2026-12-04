@@ -35,13 +35,18 @@ import {
   settledAiRunPredicate,
 } from "./work-attention";
 const STALL_MS = 15 * 60_000;
-export function runStalledSql(now = new Date()): SQL<boolean> {
+export function runStalledSql(
+  now = new Date(),
+  population = false,
+): SQL<boolean> {
   const id = outer(run.id);
-  return sql<boolean>`(${run.purpose} <> ${runPurpose.enum.agent_work} AND NOT ${parkedMailDiscoveryPredicate({ purpose: outer(run.purpose), status: outer(run.status), failureCode: outer(run.failureCode) })} AND NOT ${runPassWorking(id)} AND (
-    ${runPassStalled(id, now, STALL_MS)} OR EXISTS (
-      SELECT 1 FROM "Ask" a JOIN "AskScope" s ON s."askId" = a.id
-      WHERE s."runId" = ${id} AND s."cancelledAt" IS NULL AND ${askStuckSql(sql`a`)}
-    )))`;
+  const stuck = sql`FROM "Ask" a JOIN "AskScope" s ON s."askId" = a.id
+    WHERE s."runId" IS NOT NULL AND s."cancelledAt" IS NULL AND ${askStuckSql(sql`a`)}`;
+  const hasStuckAsk = population
+    ? sql`${id} IN (SELECT s."runId" ${stuck})`
+    : sql`EXISTS (SELECT 1 ${stuck} AND s."runId" = ${id})`;
+  return sql<boolean>`(${run.purpose} <> ${runPurpose.enum.agent_work} AND NOT ${parkedMailDiscoveryPredicate({ purpose: outer(run.purpose), status: outer(run.status), failureCode: outer(run.failureCode) })} AND NOT ${runPassWorking(id, population)} AND (
+    ${runPassStalled(id, now, STALL_MS, population)} OR ${hasStuckAsk}))`;
 }
 export type RunRollup = {
   runId: string;
