@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import { creditRefusedResponse } from "./gateway-request";
 import {
+  cubbyPiClassifierProviders,
   cubbyPiProviders,
   fundedCubbyPiProviders,
   piTokenUsage,
@@ -760,5 +761,117 @@ it("rejects an incomplete Responses turn before handing tools to the coordinator
     stopReason: "error",
     errorMessage: expect.stringContaining("incomplete"),
     usage: { output: 1 },
+  });
+});
+
+describe("cubbyPiClassifierProviders", () => {
+  it("exposes Workers AI and OpenAI Decisions classifiers and zeroes cost on gateway cache HIT", async () => {
+    const requests: { route: string; url: string; body: unknown }[] = [];
+    const models = createModels();
+    for (const provider of cubbyPiClassifierProviders(
+      (route) => async (input, init) => {
+        requests.push({
+          route,
+          url: String(input),
+          body: JSON.parse(String(init?.body)),
+        });
+        if (route === "openai") {
+          return Response.json(
+            {
+              answers: [
+                {
+                  name: "selection",
+                  type: "choice",
+                  choice: "c0",
+                  confidence: 0.9,
+                  probabilities: [
+                    { value: "c0", probability: 0.9 },
+                    { value: "none", probability: 0.1 },
+                  ],
+                },
+              ],
+              usage: { input_tokens: 1_000, output_tokens: 0 },
+            },
+            { headers: { "cf-aig-cache-status": "HIT" } },
+          );
+        }
+        return Response.json({
+          success: true,
+          result: {
+            state: "Completed",
+            result: {
+              answers: {
+                selection: {
+                  type: "choice",
+                  choice: "c0",
+                  confidence: 0.85,
+                  probabilities: { c0: 0.85, none: 0.15 },
+                },
+              },
+              usage: { input_tokens: 1_000, output_tokens: 0 },
+            },
+          },
+        });
+      },
+    ))
+      models.setProvider(provider);
+
+    const context = {
+      state: { state: "synthetic item" },
+      questions: {
+        selection: {
+          type: "choice" as const,
+          instructions: "Pick one.",
+          criteria: { c0: "red", none: "None" },
+        },
+      },
+    };
+    const jev = models.getModelOfType(
+      "classifier",
+      "workers-ai",
+      "typesafe/jev",
+    );
+    const clef = models.getModelOfType(
+      "classifier",
+      "workers-ai",
+      "@cf/cloudflare/clef",
+    );
+    const luna = models.getModelOfType("classifier", "openai", "gpt-6-luna");
+    expect(jev).toBeDefined();
+    expect(clef).toBeDefined();
+    expect(luna).toBeDefined();
+    if (!jev || !luna) return;
+
+    const jevResult = await models.classify(jev, context, { maxRetries: 0 });
+    expect(jevResult.stopReason).toBe("stop");
+    expect(jevResult.answers.selection).toMatchObject({
+      type: "choice",
+      choice: "c0",
+    });
+    expect(piTokenUsage(jevResult)).toMatchObject({
+      inputTokens: 1_000,
+      outputTokens: 0,
+      costEvidence: { standard: { pricingSource: "pi_sdk" } },
+    });
+    expect(piTokenUsage(jevResult).chargedCost).toBeGreaterThan(0);
+
+    const lunaResult = await models.classify(luna, context, { maxRetries: 0 });
+    expect(lunaResult.stopReason).toBe("stop");
+    expect(lunaResult.answers.selection).toMatchObject({
+      type: "choice",
+      choice: "c0",
+      probabilities: { c0: 0.9, none: 0.1 },
+    });
+    expect(piTokenUsage(lunaResult)).toMatchObject({
+      inputTokens: 1_000,
+      outputTokens: 0,
+      chargedCost: 0,
+    });
+    expect(piTokenUsage(lunaResult).standardCost).toBeGreaterThan(0);
+
+    expect(requests.map(({ route, url }) => [route, url])).toEqual([
+      ["workers-ai", "https://ai-gateway.invalid/workers-ai/run"],
+      ["openai", "https://ai-gateway.invalid/openai/decisions"],
+    ]);
   });
 });
