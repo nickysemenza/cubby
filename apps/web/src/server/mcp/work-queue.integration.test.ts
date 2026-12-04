@@ -571,7 +571,9 @@ describe("machinery.needsYou MCP read", () => {
               workClass: "member_hold" as const,
               holdKind: "identity_ambiguity" as const,
             }
-          : {}),
+          : { workClass: "agent_work" as const, holdKind: null }),
+        cause: "fixture.choice",
+        roster: "stable" as const,
         since: `2026-01-0${index + 1}T00:00:00.000Z`,
         until: null,
         inputHash: null,
@@ -607,9 +609,11 @@ describe("machinery.needsYou MCP read", () => {
         "machinery_read",
         {
           action: "needs_you",
-          pageSize: 1,
-          ...(cursor ? { cursor } : {}),
-          resultDetail: "full",
+          input: {
+            pageSize: 1,
+            ...(cursor ? { cursor } : {}),
+            resultDetail: "full",
+          },
         },
         requireActor(
           createTestRequestContext(ctx.db, {
@@ -654,13 +658,15 @@ describe("machinery.needsYou MCP read", () => {
       "machinery",
       {
         action: "decide",
-        entity: shown.entity,
-        id: shown.shortcode,
-        decisions: [decision],
-        basis: {
-          input: shown.firstGap,
-          since: shown.since,
-          actions: shown.actions,
+        input: {
+          entity: shown.entity,
+          id: shown.shortcode,
+          decisions: [decision],
+          basis: {
+            input: shown.firstGap,
+            since: shown.since,
+            actions: shown.actions,
+          },
         },
       },
       {
@@ -869,6 +875,9 @@ describe("Agent work authority", () => {
               input: "Synthetic Agent work",
               actor: "agent" as const,
               workClass: "agent_work" as const,
+              holdKind: null,
+              cause: "fixture.agent-work",
+              roster: "stable" as const,
               since,
               until: null,
               inputHash: null,
@@ -915,12 +924,14 @@ describe("Agent work authority", () => {
           "machinery_read",
           {
             action: "gaps",
-            entity,
-            order: "oldest",
-            pageSize: 1,
-            cause,
-            cursor,
-            resultDetail: "full",
+            input: {
+              entity,
+              order: "oldest",
+              pageSize: 1,
+              cause,
+              cursor,
+              resultDetail: "full",
+            },
           },
           request,
           {},
@@ -1100,8 +1111,7 @@ describe("machinery.backgroundWork MCP read", () => {
       "machinery_read",
       {
         action: "background_work",
-        pageSize: 1,
-        resultDetail: "full",
+        input: { pageSize: 1, resultDetail: "full" },
       },
       requireActor(
         createTestRequestContext(ctx.db, {
@@ -1192,10 +1202,12 @@ describe("machinery.backgroundWork MCP read", () => {
         "machinery_read",
         {
           action: "background_work",
-          groupKey: exhaustedGroup.id,
-          pageSize: 1,
-          cursor,
-          resultDetail: "full",
+          input: {
+            groupKey: exhaustedGroup.id,
+            pageSize: 1,
+            cursor,
+            resultDetail: "full",
+          },
         },
         requireActor(
           createTestRequestContext(ctx.db, {

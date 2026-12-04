@@ -13,12 +13,11 @@ import {
  */
 import {
   HELD_BASELINE_INPUT,
-  GROUP_ANSWER_FIELD,
   resolveStage,
   nextActor,
   kernelStage,
 } from "@cubby/schemas/kernel/stage";
-import type { KernelGap } from "@cubby/schemas/kernel/stage";
+import type { KernelGap, KernelGapAction } from "@cubby/schemas/kernel/stage";
 import {
   runPurpose,
   runTrigger,
@@ -26,6 +25,7 @@ import {
 } from "@cubby/schemas/run-fields";
 import { getTableColumns, getTableName, sql, type SQL } from "drizzle-orm";
 import { getTableConfig } from "drizzle-orm/pg-core";
+import { z } from "zod";
 
 import type { UnparsedError } from "~/lib/error-utils";
 import type { Database } from "~/server/db/database";
@@ -53,6 +53,7 @@ import { isEntityShortcodeCollision } from "~/server/entity-kernel/repo/entity-i
 import { findPgError } from "~/server/errors/db-errors";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { classifyWorkFailure } from "~/server/kernel/failure";
+import { int8, decodeRows } from "~/server/kernel/sql-scalars";
 import { isoText } from "~/server/kernel/sql-time";
 import { WorkTargetError } from "~/server/kernel/work-errors";
 import { call, leased, runEffect } from "~/server/lib/effect-runtime";
@@ -123,7 +124,7 @@ import {
   HouseholdWriteBusyError,
   type WriteMode,
 } from "./gate";
-import { DRIFT_GAP_INPUTS, isDriftGap } from "./held-gap";
+import { DRIFT_GAP_INPUTS, gapClass, isDriftGap } from "./held-gap";
 import { mergeRecords, removeRecords, reviveRetiredRecords } from "./identity";
 import { identityKeys } from "./identity-keys";
 import {
@@ -216,6 +217,21 @@ const isConflict = (error: UnparsedError) =>
     error instanceof LockedReadChangedError ||
     isEntityShortcodeCollision(error, "Entity") ||
     ["40001", "40P01", "55P03"].includes(findPgError(error)?.code ?? ""));
+
+/**
+ * Why a publication returned `conflict`: a guard's refusal, a retryable
+ * database conflict the caller's serialization recovery must see, the write
+ * gate, or fenced inputs that moved.
+ */
+export function publicationConflict(
+  cause: unknown,
+): "refused" | "retry" | "busy" | "moved" {
+  if (cause instanceof KernelRefusal) return "refused";
+  if (gateBusyAtAdmission(cause)) return "busy";
+  if (["40001", "40P01", "55P03"].includes(findPgError(cause)?.code ?? ""))
+    return "retry";
+  return "moved";
+}
 
 /** Busy-gate errors raised by {@link admitApply}, and no other busy error. */
 const admissionRefusals = new WeakSet<object>();
@@ -841,51 +857,44 @@ function changesOf(diff: Difference): IndexChange[] {
     })),
   ];
 }
-// A charge's duplicate question is derived from its current Purchase roster.
-const isPurchaseDuplicate = (kind: string, gap: Pick<KernelGap, "holdKind">) =>
-  kind === "purchaseEvent" && gap.holdKind === "duplicate";
-
-// A payment charge choice is derived from the current candidate charge set.
-const isPaymentChargeChoice = (
-  kind: string,
-  gap: Pick<KernelGap, "kind" | "actions">,
-) =>
-  kind === "purchaseEvent" &&
-  gap.kind === "decision" &&
-  gap.actions.length > 0 &&
-  gap.actions.every(
-    (action) =>
-      action.channel === "identity" &&
-      action.field?.startsWith("financialTransaction:") === true,
-  );
-
-/** Compare the decision a member can make, including its exact actions. */
-function gapContent(
-  kind: string,
-  { since: _since, askState: _askState, ...gap }: KernelGap,
-) {
-  return canonicalJson(
-    isPurchaseDuplicate(kind, gap) ? { ...gap, input: null } : gap,
-  );
+/**
+ * Compare the decision a member can make, including its exact actions and
+ * cause revision; a cause revision bump restarts the gap. The cause code and
+ * roster name its producer, not the decision. A candidates gap is its roster,
+ * whatever its wording.
+ */
+function gapContent({
+  since: _since,
+  askState: _askState,
+  cause: _cause,
+  roster,
+  ...gap
+}: KernelGap) {
+  return canonicalJson(roster === "candidates" ? { ...gap, input: null } : gap);
 }
+
+/** Scalars decode here; stored gap and basis JSON pass through unwalked. */
+const claimedRow = z.object({
+  kind: z.string(),
+  key: z.string(),
+  seq: int8,
+  live: z.boolean(),
+  attempts: z.number().int(),
+  drifted: z.boolean(),
+  basis: z.custom<typeof scopeState.$inferSelect.reconciliationBasis>(
+    () => true,
+  ),
+  gaps: z.custom<KernelGap[]>(() => true),
+  gapSince: z.string().nullable(),
+  links: z.array(z.string()),
+});
 
 async function claimedRows(
   q: Q,
   claimed: readonly ClaimedScope[],
   lock: boolean,
 ) {
-  const rows = await q.execute<{
-    kind: string;
-    key: string;
-    seq: string | number;
-    live: boolean;
-    attempts: number;
-    drifted: boolean;
-    basis: typeof scopeState.$inferSelect.reconciliationBasis;
-    gaps: KernelGap[];
-    gapSince: string | null;
-    links: string[];
-  }>(sql`
+  const result = await q.execute(sql`
     SELECT d."scopeKind" AS kind, d."scopeKey" AS key, d.seq, d.attempts,
       (d."claimToken" = wanted.token::uuid AND d."claimDeadline" > now()) AS live,
       EXISTS (SELECT 1 FROM "Drift" p WHERE p."scopeKind" = d."scopeKind" AND p."scopeKey" = d."scopeKey") AS drifted,
@@ -901,7 +910,9 @@ async function claimedRows(
     ) AS wanted(kind, key, token) ON d."scopeKind" = wanted.kind AND d."scopeKey" = wanted.key
     LEFT JOIN "ScopeState" s ON s."scopeKind" = d."scopeKind" AND s."scopeKey" = d."scopeKey"
     ORDER BY d."scopeKind", d."scopeKey" ${lock ? sql`FOR UPDATE OF d` : sql``}`);
-  return new Map(rows.rows.map((row) => [scopeId(row), row]));
+  return new Map(
+    decodeRows(result, claimedRow).map((row) => [scopeId(row), row]),
+  );
 }
 
 type PendingPublication = {
@@ -951,10 +962,10 @@ function advanceSiblingFences(
     if (
       previous?.live &&
       next?.live &&
-      Number(previous.seq) === fenceSeq &&
-      Number(next.seq) !== fenceSeq
+      previous.seq === fenceSeq &&
+      next.seq !== fenceSeq
     ) {
-      sibling.fenceSeq = Number(next.seq);
+      sibling.fenceSeq = next.seq;
       // Settle with the load's seq so a scope dirtied by a sibling runs again.
       sibling.claim = { ...sibling.claim, attempts: next.attempts };
     }
@@ -999,7 +1010,7 @@ async function fenceBatch(
       continue;
     }
     if (
-      Number(row.seq) !== (fenceSeq ?? claim.seq) ||
+      row.seq !== (fenceSeq ?? claim.seq) ||
       [...item.keys].some(([key, seen]) => (revisions.get(key) ?? 0) !== seen)
     ) {
       conflicted.push(claim);
@@ -1250,7 +1261,8 @@ async function planScope(
         ...driftGaps(
           proposal.computed,
           proposal.ruling,
-          (await proposalOf(q, proposal)).proposalHash,
+          await proposalOf(q, proposal),
+          options.sweep === true,
         ),
         ...desired.gaps.filter((gap) => !isDriftGap(gap)),
       ]
@@ -1267,11 +1279,10 @@ async function planScope(
       linked ||
       (heldBaseline &&
         !isDriftGap(gap) &&
-        !isPurchaseDuplicate(item.computed.scope.kind, gap) &&
-        !isPaymentChargeChoice(item.computed.scope.kind, gap) &&
-        // On an unbooked scope, the fresh standing choices replace the stored ones.
-        (acceptedOutput ||
-          !gap.actions.some(({ field }) => field === GROUP_ANSWER_FIELD)) &&
+        // Fresh candidates replace the stored roster; on an unbooked scope,
+        // fresh standing choices replace the stored ones.
+        gap.roster !== "candidates" &&
+        (acceptedOutput || gap.roster !== "standing") &&
         !gaps.has(gap.inputHash ?? gap.input))
     )
       gaps.set(gap.inputHash ?? gap.input, gap);
@@ -1804,48 +1815,71 @@ async function applyBatch(
             } else if (options.approval || options.releaseBaseline) {
               // An approval applies the reviewed merge or nothing.
               throw new KernelRefusal(
-                `${plan.computed.scope.kind} ${plan.computed.scope.key}: merge refused (${verdict.reason})`,
+                `${plan.computed.scope.kind} ${plan.computed.scope.key}: merge refused (${verdict.reason === "decided" ? `decided: ${verdict.channels.join(", ")}` : verdict.reason})`,
               );
-            } else if (verdict.reason === "unknown-record") {
-              plan.gaps.push({
-                kind: "evidence",
-                input: "both records to exist before they can merge",
-                actor: "agent",
-                since: null,
-                until: null,
-                inputHash: null,
-                actions: [],
-              });
-            } else {
-              const [first, second] = [
-                recordSubject(recordEntity(merge.target), merge.survivorId),
-                recordSubject(recordEntity(merge.target), merge.absorbedId),
-              ].sort();
-              plan.gaps.push({
-                kind: "decision",
-                input: "whether these two records are the same",
-                actor: "you",
-                since: null,
-                until: null,
-                inputHash: null,
-                actions: [
-                  {
-                    channel: "identity",
-                    kind: "same",
-                    subject: first!,
-                    field: second!,
-                    label: "Same record",
-                  },
-                  {
-                    channel: "identity",
-                    kind: "distinct",
-                    subject: first!,
-                    field: second!,
-                    label: "Different records",
-                  },
-                ],
-              });
-            }
+            } else
+              switch (verdict.reason) {
+                case "unknown-record":
+                  plan.gaps.push({
+                    kind: "evidence",
+                    input: "both records to exist before they can merge",
+                    actor: "agent",
+                    workClass: "evidence_wait",
+                    holdKind: null,
+                    cause: "kernel.merge-refused",
+                    roster: "stable",
+                    since: null,
+                    until: null,
+                    inputHash: null,
+                    actions: [],
+                  });
+                  break;
+                case "not-minted":
+                case "decided": {
+                  const [first, second] = [
+                    recordSubject(recordEntity(merge.target), merge.survivorId),
+                    recordSubject(recordEntity(merge.target), merge.absorbedId),
+                  ].sort();
+                  const actions: KernelGapAction[] = [
+                    {
+                      channel: "identity",
+                      kind: "same",
+                      subject: first!,
+                      field: second!,
+                      label: "Same record",
+                    },
+                    {
+                      channel: "identity",
+                      kind: "distinct",
+                      subject: first!,
+                      field: second!,
+                      label: "Different records",
+                    },
+                  ];
+                  plan.gaps.push({
+                    kind: "decision",
+                    input: "whether these two records are the same",
+                    ...gapClass(plan.computed.scope, {
+                      kind: "decision",
+                      actor: "you",
+                      actions,
+                    }),
+                    cause: "kernel.merge-refused",
+                    roster: "stable",
+                    since: null,
+                    until: null,
+                    inputHash: null,
+                    actions,
+                  });
+                  break;
+                }
+                default: {
+                  const unreachable: never = verdict;
+                  throw new Error(
+                    `Unhandled merge verdict: ${String(unreachable)}`,
+                  );
+                }
+              }
           }
         if (combined.bindingsRemove.length)
           await q.execute(sql`
@@ -1927,6 +1961,10 @@ async function applyBatch(
       plan.gaps.push({
         kind: "decision",
         actor: "agent",
+        workClass: "agent_work",
+        holdKind: null,
+        cause: "bankEvent.notice.payment-conflict",
+        roster: "stable",
         input: conflict,
         cohort: paymentNoticeCohort,
         inputHash: null,
@@ -1958,7 +1996,7 @@ async function applyBatch(
       // the record shows it with its reason, and nothing waits on it.
       const current = fenced.current.get(scopeId(computed.scope));
       const priorGaps = new Map(
-        current?.gaps.map((gap) => [gapContent(computed.scope.kind, gap), gap]),
+        current?.gaps.map((gap) => [gapContent(gap), gap]),
       );
       const gaps = plan.gaps
         .flatMap((gap) => {
@@ -1974,7 +2012,7 @@ async function applyBatch(
         })
         .map((gap) => {
           if (isDriftGap(gap)) return gap;
-          const previous = priorGaps.get(gapContent(computed.scope.kind, gap));
+          const previous = priorGaps.get(gapContent(gap));
           const since =
             previous?.since ??
             gap.since ??
@@ -2169,6 +2207,14 @@ const outcome = (
   status,
   gaps,
   ...(error !== undefined && { error: rawError(error), cause: error }),
+});
+
+/** A conflict keeps its cause for an approval to classify; its diagnostics stay unset. */
+const conflictOutcome = (scope: ScopeRef, cause: unknown): Outcome => ({
+  scope,
+  status: "conflict",
+  gaps: [],
+  cause,
 });
 
 /** A locked fallback uses the same set-based writer with one scope. */
@@ -2609,7 +2655,7 @@ async function applyPage(
         if (!isConflict(error)) throw error;
         after = undefined;
         await releaseClaims(q, claimed, "conflict");
-        return computed.map((item) => outcome(item.scope, "conflict"));
+        return computed.map((item) => conflictOutcome(item.scope, error));
       }
     });
     if (before && after) advanceSiblingFences(siblings, before, after);
@@ -2620,11 +2666,11 @@ async function applyPage(
     if (error instanceof PiCohortEvidenceWait) throw error;
     if (gateBusyAtAdmission(error)) {
       await releaseClaims(repositoryQueries(db), claimed, "busy");
-      return computed.map((item) => outcome(item.scope, "conflict"));
+      return computed.map((item) => conflictOutcome(item.scope, error));
     }
     if (isConflict(error)) {
       await releaseClaims(repositoryQueries(db), claimed, "conflict");
-      return computed.map((item) => outcome(item.scope, "conflict"));
+      return computed.map((item) => conflictOutcome(item.scope, error));
     }
     const failure = classifyWorkFailure(error, { publication: true });
     if (
@@ -2757,15 +2803,18 @@ async function runLocked(
               ].some((key) => !lockedRevisions.has(key))
             )
               throw new LockedReadChangedError();
-            const current = await q.execute<{ seq: string }>(
-              sql`SELECT seq FROM "ScopeDirty" WHERE "scopeKind"=${scope.kind} AND "scopeKey"=${scope.key}`,
+            const [current] = decodeRows(
+              await q.execute(
+                sql`SELECT seq FROM "ScopeDirty" WHERE "scopeKind"=${scope.kind} AND "scopeKey"=${scope.key}`,
+              ),
+              z.object({ seq: int8 }),
             );
             advance("publish");
             const result = await applyOne(
               tx,
               registry,
               computed!,
-              { ...claimed, seq: Number(current.rows[0]?.seq ?? claimed.seq) },
+              { ...claimed, seq: current?.seq ?? claimed.seq },
               options,
               proposals,
             );

@@ -60,7 +60,7 @@ describe("MCP write connection budget", () => {
     const stopped = await callMcpTool(
       createMcpServer(),
       "run",
-      { action: "sweep", families: [{ family: "field" }] },
+      { action: "sweep", input: { families: [{ family: "field" }] } },
       {
         ...request,
         currentParty: () =>
@@ -83,10 +83,7 @@ describe("MCP write connection budget", () => {
     const field = await callMcpTool(
       createMcpServer(),
       "run",
-      {
-        action: "sweep",
-        families: [{ family: "field" }],
-      },
+      { action: "sweep", input: { families: [{ family: "field" }] } },
       request,
     );
     expect(field.isError ? field.content : null).toBeNull();
@@ -102,12 +99,7 @@ describe("MCP write connection budget", () => {
     };
     const args = {
       action: "sweep",
-      families: [
-        {
-          family: "reconciliation",
-          records,
-        },
-      ],
+      input: { families: [{ family: "reconciliation", records }] },
     };
     const locked = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -189,24 +181,26 @@ describe("MCP write connection budget", () => {
     const image = await createImageFixture(ctx.db, "synthetic-retry", {
       status: "UPLOADED",
     });
-    await call("image", { action: "retry", id: image.shortcode });
+    await call("image", { action: "retry", input: { id: image.shortcode } });
     await call("finance", {
       action: "record",
-      import: {
-        source: "monarch",
-        fingerprint: "synthetic-write",
-        label: "Synthetic ledger",
-        rowCountDeclared: 1,
-      },
-      rows: [
-        {
-          accountDescriptor: "Synthetic account",
-          statementDate: "2026-09-01",
-          providerAmount: -12,
-          rawDescription: "SYNTHETIC RECORD",
-          rowPosition: 1,
+      input: {
+        import: {
+          source: "monarch",
+          fingerprint: "synthetic-write",
+          label: "Synthetic ledger",
+          rowCountDeclared: 1,
         },
-      ],
+        rows: [
+          {
+            accountDescriptor: "Synthetic account",
+            statementDate: "2026-09-01",
+            providerAmount: -12,
+            rawDescription: "SYNTHETIC RECORD",
+            rowPosition: 1,
+          },
+        ],
+      },
     });
     const mailboxId = "synthetic-source";
     const mail = await retainedMailFixture(ctx.db, {
@@ -267,16 +261,17 @@ describe("MCP write connection budget", () => {
       ],
     };
 
-    const prepared = z
-      .object({ runId: z.string() })
-      .parse(
-        await call("purchase_import", { action: "prepare", ...prepareInput }),
-      );
+    const prepared = z.object({ runId: z.string() }).parse(
+      await call("purchase_import", {
+        action: "prepare",
+        input: { ...prepareInput },
+      }),
+    );
     const containsPreparation = async () => {
       const snapshot = needsYouPage.parse(
         await call("machinery_read", {
           action: "needs_you",
-          resultDetail: "full",
+          input: { resultDetail: "full" },
         }),
       );
       return snapshot.items.some(
@@ -297,20 +292,22 @@ describe("MCP write connection budget", () => {
     };
     await call("run", {
       action: "commit_prepared",
-      runId: prepared.runId,
-      operationId: "commit:syn-100",
-      ...commit,
+      input: {
+        runId: prepared.runId,
+        operationId: "commit:syn-100",
+        ...commit,
+      },
     });
     await call("purchase_import", {
       action: "commit",
+      input: { ...commit },
       _runExecution: { run: prepared.runId, operationId: "commit:syn-100" },
-      ...commit,
     });
     expect(await containsPreparation()).toBe(false);
     const assignment = z.object({ run: z.string() }).parse(
       await call("run", {
         action: "member_session_start",
-        records: [vendorId],
+        input: { records: [vendorId] },
       }),
     );
     const target = {
@@ -321,15 +318,17 @@ describe("MCP write connection budget", () => {
     const { basis } = await readResearchBasis(ctx.db, target);
     await call("suggestions", {
       action: "research",
-      ...target,
-      run: assignment.run,
-      basis,
-      value: "required",
-      confidence: 0.9,
-      sources: [
-        { url: "https://garden.example.test", note: "Synthetic source" },
-      ],
-      model: "synthetic",
+      input: {
+        ...target,
+        run: assignment.run,
+        basis,
+        value: "required",
+        confidence: 0.9,
+        sources: [
+          { url: "https://garden.example.test", note: "Synthetic source" },
+        ],
+        model: "synthetic",
+      },
     });
   }, 60000);
 });

@@ -150,6 +150,7 @@ export function declareAccountAliasGap(group: AliasGroup, c: Pure) {
   }));
   if (!first) return;
   c.gap.hold(`Which Account should keep this ${group.source} alias?`, {
+    cause: "accountAlias.which-account-should-keep-alias",
     cohort: `${accountAliasCohort}:${group.key}`,
     holdKind: "identity_ambiguity",
     relatedSubjects: group.claimants.map(({ id }) =>

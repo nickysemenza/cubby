@@ -532,55 +532,74 @@ const transferPair = defineReconciler<Input>({
           (row) => row.ledgerTransferId === id && live(row),
         );
       } else {
-        const candidates = transferPairCandidates(
-          input.transactions,
-          anchor,
-        ).filter(
-          (row) =>
-            c.decision(
-              "identity",
-              subject,
-              recordSubject("financialTransaction", row.id),
-            )?.kind !== "distinct",
+        const pairs = c.resolvePairs(
+          subject,
+          transferPairCandidates(input.transactions, anchor),
+          {
+            other: (row) => recordSubject("financialTransaction", row.id),
+            classify: () => ({ state: "open" }),
+            // Each leg's only candidate is the other: the pair proves itself.
+            prove: (open) => {
+              const proven = automaticLegs(input, c, anchor)?.[1];
+              const row = proven && open.find((row) => row.id === proven.id);
+              return row ? { row, proof: "mutual-unique-pair" } : null;
+            },
+          },
         );
-        const accepted = candidates.filter(
-          (row) =>
-            c.decision(
-              "identity",
+        switch (pairs.kind) {
+          case "same":
+            legs = [anchor, pairs.row];
+            break;
+          case "proven":
+            legs = [anchor, pairs.row];
+            automatic = true;
+            break;
+          case "none":
+            c.gap.evidence("the opposite transfer leg", "cubby", {
+              cause: "transferPair.opposite-transfer-leg",
+            });
+            return keep(c);
+          case "open":
+            c.gap.choose("which opposite bank event is the same transfer", {
+              cause: "transferPair.which-opposite-bank-event-same-transfer",
+              holdKind: "identity_ambiguity",
+              actions: pairs.rows.flatMap((row) => [
+                {
+                  channel: "identity" as const,
+                  kind: "same" as const,
+                  subject,
+                  field: recordSubject("financialTransaction", row.id),
+                  label: "Same transfer",
+                },
+                {
+                  channel: "identity" as const,
+                  kind: "distinct" as const,
+                  subject,
+                  field: recordSubject("financialTransaction", row.id),
+                  label: "Different transfer",
+                },
+              ]),
+            });
+            return keep(c);
+          case "conflict": {
+            const [first, ...rest] = pairs.rows.map((row) => ({
+              channel: "identity" as const,
+              kind: "distinct" as const,
               subject,
-              recordSubject("financialTransaction", row.id),
-            )?.kind === "same",
-        );
-        const proven = accepted.length ? null : automaticLegs(input, c, anchor);
-        if (proven) {
-          legs = proven;
-          automatic = true;
-        } else if (accepted.length === 1) {
-          legs = [anchor, accepted[0]!];
-        } else if (!candidates.length) {
-          c.gap.evidence("the opposite transfer leg", "cubby");
-          return keep(c);
-        } else {
-          c.gap.choose("which opposite bank event is the same transfer", {
-            holdKind: "identity_ambiguity",
-            actions: candidates.flatMap((row) => [
-              {
-                channel: "identity" as const,
-                kind: "same" as const,
-                subject,
-                field: recordSubject("financialTransaction", row.id),
-                label: "Same transfer",
-              },
-              {
-                channel: "identity" as const,
-                kind: "distinct" as const,
-                subject,
-                field: recordSubject("financialTransaction", row.id),
-                label: "Different transfer",
-              },
-            ]),
-          });
-          return keep(c);
+              field: recordSubject("financialTransaction", row.id),
+              label: `Different transfer: ${row.shortcode ?? row.id}`,
+            }));
+            c.gap.hold("which opposite bank event is the same transfer", {
+              cause: "transferPair.which-opposite-bank-event-same-transfer",
+              holdKind: "identity_ambiguity",
+              actions: [first!, ...rest],
+            });
+            return keep(c);
+          }
+          default: {
+            const unreachable: never = pairs;
+            return unreachable;
+          }
         }
       }
     }
@@ -641,6 +660,10 @@ const transferPair = defineReconciler<Input>({
     ) {
       c.gap.agent(
         "the transfer date, positive amount and live endpoint parties",
+        {
+          cause:
+            "transferPair.transfer-date-positive-amount-live-endpoint-parties",
+        },
       );
       return keep(c);
     }

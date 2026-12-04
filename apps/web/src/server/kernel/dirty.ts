@@ -15,6 +15,7 @@
  */
 import { FIELDS_SCOPE } from "@cubby/schemas/kernel/capability";
 import { sql } from "drizzle-orm";
+import { z } from "zod";
 
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { kernelApplyScopes } from "~/server/db/kernel-apply-context";
@@ -28,18 +29,21 @@ import { isRoutineScopeWork } from "./context";
 import type { Key, ScopeRef } from "./define";
 import { admitHouseholdGate, holdsHouseholdGate } from "./gate";
 import type { KernelRegistry } from "./registry";
+import { int8, int8Map, decodeRows } from "./sql-scalars";
 
 type Q = Pick<RepositoryQueryClient, "execute">;
+
+const keyRev = z.object({ key: z.string(), rev: int8 });
 
 /** Raise each key's revision, in key order so overlapping sets cannot deadlock. */
 async function raiseKeys(q: Q, keys: readonly Key[], capture: boolean) {
   if (!keys.length) return new Map<Key, number>();
-  const result = await q.execute<{ key: Key; rev: string | number }>(sql`
+  const result = await q.execute(sql`
     INSERT INTO "KeyRev" (key, rev)
     SELECT key, 1 FROM unnest(${textArrayParam(keys)}) AS keys(key) ORDER BY key
     ON CONFLICT (key) DO UPDATE SET rev = "KeyRev".rev + 1
     ${capture ? sql`RETURNING key, rev` : sql``}`);
-  return new Map(result.rows.map(({ key, rev }) => [key, Number(rev)]));
+  return new Map(decodeRows(result, keyRev).map(({ key, rev }) => [key, rev]));
 }
 
 /**
@@ -55,19 +59,18 @@ export async function readGatedKeyRevs(
 ): Promise<Map<Key, number>> {
   const revs = new Map<Key, number>(keys.map((key) => [key, 0]));
   if (!keys.length) return revs;
-  const result = await q.execute<{
-    held: boolean;
-    revs: Record<string, string | number>;
-  }>(sql`
+  const [row] = decodeRows(
+    await q.execute(sql`
     SELECT ${holdsHouseholdGate} AS held, coalesce(
       (SELECT jsonb_object_agg(key, rev) FROM "KeyRev" WHERE key = ANY(${textArrayParam(keys)})),
-      '{}'::jsonb) AS revs`);
-  const row = result.rows[0];
+      '{}'::jsonb) AS revs`),
+    z.object({ held: z.boolean(), revs: int8Map }),
+  );
   if (!row?.held)
     throw new Error(
       "A revision fence reads after the household write gate; admit the gate in an earlier statement of this transaction",
     );
-  for (const [key, rev] of Object.entries(row.revs)) revs.set(key, Number(rev));
+  for (const [key, rev] of Object.entries(row.revs)) revs.set(key, rev);
   return revs;
 }
 
@@ -78,9 +81,9 @@ export async function readKeyRevs(
 ): Promise<Map<Key, number>> {
   const revs = new Map<Key, number>(keys.map((key) => [key, 0]));
   if (!keys.length) return revs;
-  const result = await q.execute<{ key: string; rev: string | number }>(sql`
+  const result = await q.execute(sql`
     SELECT key, rev FROM "KeyRev" WHERE key = ANY(${textArrayParam(keys)})`);
-  for (const row of result.rows) revs.set(row.key, Number(row.rev));
+  for (const row of decodeRows(result, keyRev)) revs.set(row.key, row.rev);
   return revs;
 }
 
@@ -146,10 +149,7 @@ export async function markDirty(
       ? [sql`UNION SELECT ${reconciler.scope}, found.key FROM (${from}) found`]
       : [];
   });
-  const result = await q.execute<{
-    count: string | number;
-    routine: boolean;
-  }>(sql`
+  const result = await q.execute(sql`
     WITH lanes (kind, lane) AS (VALUES ${lanes}),
     targets AS (
       SELECT dep."scopeKind" AS kind, dep."scopeKey" AS key FROM "ScopeDep" dep
@@ -202,9 +202,13 @@ export async function markDirty(
       RETURNING "admittedAt" IS NULL AS routine
     )
     SELECT count(*) AS count, coalesce(bool_and(routine), false) AS routine FROM upserted`);
+  const [upserted] = decodeRows(
+    result,
+    z.object({ count: int8, routine: z.boolean() }),
+  );
   return {
-    count: Number(result.rows[0]?.count ?? 0),
-    routine: result.rows[0]?.routine ?? false,
+    count: upserted?.count ?? 0,
+    routine: upserted?.routine ?? false,
     ...(input.captureRevisions && { revisions }),
   };
 }

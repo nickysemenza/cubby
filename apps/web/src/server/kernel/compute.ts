@@ -5,8 +5,16 @@
  * them for the whole batch in one statement each and runs `reconcile` again,
  * so a batch issues a bounded number of statements however many scopes it has.
  */
-import type { KernelActor, KernelGap } from "@cubby/schemas/kernel/stage";
-import { sourceActor } from "@cubby/schemas/kernel/stage";
+import type {
+  KernelActor,
+  KernelGap,
+  MemberHoldKind,
+} from "@cubby/schemas/kernel/stage";
+import {
+  decisionKind,
+  GROUP_ANSWER_FIELD,
+  sourceActor,
+} from "@cubby/schemas/kernel/stage";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { and, sql } from "drizzle-orm";
 
@@ -35,6 +43,7 @@ import type {
   Desired,
   DesiredRecord,
   FactRef,
+  GapOptions,
   Json,
   Key,
   Pure,
@@ -47,6 +56,7 @@ import {
   inputHashOf,
   type AskEnvelope,
 } from "./envelope";
+import { askGapCause, gapClass } from "./held-gap";
 import { entityShortcodes } from "./identity-keys";
 import {
   answerKey,
@@ -149,6 +159,12 @@ export type Computed = {
   decisions: readonly { subject: string; id: string }[];
   inputsHash: string;
   durationMs: number;
+  /**
+   * An unaccepted binding read returned a baseline row. Only then can a
+   * `hideBaseline` computation differ from this one: every other read is the
+   * same in both modes.
+   */
+  readBaseline: boolean;
 };
 
 export type ComputeMode = ReadMode & {
@@ -292,6 +308,7 @@ async function computeBatchInPhase(
       return known.output;
     });
   };
+  const baselineReaders = new Set<string>();
   const reads = createReads(
     q,
     reconciler,
@@ -299,6 +316,7 @@ async function computeBatchInPhase(
     ledger,
     mode,
     readAnswers,
+    baselineReaders,
   );
   const released = new Set(
     (mode.released ?? []).map(
@@ -354,12 +372,7 @@ async function computeBatchInPhase(
     for (const scope of scopes) {
       const prior = history.get(scope.key);
       const decision = scopeDecisionKey(scope);
-      const observed = new Map(
-        Object.entries(prior?.revisions ?? {}).map(([key, rev]) => [
-          key,
-          Number(rev),
-        ]),
-      );
+      const observed = new Map(Object.entries(prior?.revisions ?? {}));
       ledger.record(scope.key, observed, [decision]);
       if (!prior?.reconciledAt || mode.visit.followups.has(scope.key)) continue;
       const acceptedOutput = hasAcceptedOutput(
@@ -462,8 +475,7 @@ async function computeBatchInPhase(
             ? null
             : (prior.basis.revisions ?? []).some(
                 ([key, rev]) =>
-                  keys.includes(key) &&
-                  Number(prior.revisions[key] ?? 0) !== rev,
+                  keys.includes(key) && (prior.revisions[key] ?? 0) !== rev,
               ),
         storedAnswersOnly:
           mode.visit?.storedAnswersOnly?.has(scope.key) ?? false,
@@ -642,6 +654,7 @@ async function computeBatchInPhase(
           ),
         ),
         durationMs,
+        readBaseline: baselineReaders.has(scope.key),
       };
     }),
   );
@@ -670,6 +683,7 @@ function failed(
     decisions: [],
     inputsHash: "",
     durationMs,
+    readBaseline: false,
   };
 }
 
@@ -830,9 +844,7 @@ async function loadDecisions(
     ORDER BY d.subject, d.channel, d.slot, d.at DESC, d.id DESC`;
   type Row = Omit<DecisionRow, "at"> & { other: string | null; atText: string };
   // Unlocked, one statement reads the revisions and the decisions; see `selectWithRevisions`.
-  const result = await q.execute<
-    Row & { revs?: Record<string, number | string> | null }
-  >(
+  const result = await q.execute<Row & { revs?: unknown }>(
     held
       ? inForce
       : sql`SELECT ${revisionsOnce} AS revs, decided.* FROM ${revisionsSource(keys)} LEFT JOIN LATERAL (${inForce}) decided ON true`,
@@ -1075,32 +1087,44 @@ function createPure(
     kind: KernelGap["kind"],
     input: string,
     actor: KernelActor,
-    options: {
-      since?: Date | null;
+    options: GapOptions & {
       until?: Date | null;
-      actions?: readonly KernelGap["actions"][number][];
       inputHash?: string | null;
-      holdKind?: KernelGap["holdKind"];
-      cohort?: string;
-      relatedSubjects?: readonly string[];
-    } = {},
-  ) =>
+      holdKind?: MemberHoldKind;
+    },
+  ) => {
+    const actions = [...(options.actions ?? [])];
+    const causeRev = reconciler.causes?.[options.cause];
     gaps.push({
       kind,
       input,
-      actor,
+      ...gapClass(state.scope, {
+        kind,
+        actor,
+        actions,
+        ...(options.holdKind && {
+          workClass: "member_hold",
+          holdKind: options.holdKind,
+        }),
+      }),
+      cause: options.cause,
+      ...(causeRev !== undefined && { causeRev }),
+      // A group answer stands for its group; its choices are rebuilt each visit.
+      roster:
+        options.roster ??
+        (actions.some(({ field }) => field === GROUP_ANSWER_FIELD)
+          ? "standing"
+          : "stable"),
       ...(options.cohort && { cohort: options.cohort }),
       ...(options.relatedSubjects && {
         relatedSubjects: [...options.relatedSubjects],
       }),
-      ...(options.holdKind
-        ? { workClass: "member_hold" as const, holdKind: options.holdKind }
-        : {}),
       since: options.since?.toISOString() ?? null,
       until: options.until?.toISOString() ?? null,
-      actions: [...(options.actions ?? [])],
+      actions,
       inputHash: options.inputHash ?? null,
     });
+  };
 
   const inForce = (
     rows: readonly DecisionRow[],
@@ -1132,8 +1156,7 @@ function createPure(
     if (!row || row.kind === "release") return null;
     return {
       id: row.id,
-      // SAFETY: the column's CHECK holds this value to the decision kinds.
-      kind: row.kind as DecisionInForce["kind"],
+      kind: decisionKind.parse(row.kind),
       value: row.value,
       values: [],
       at: new Date(row.at),
@@ -1141,11 +1164,33 @@ function createPure(
     };
   };
 
+  const classifyPairs: Pure["classifyPairs"] = (
+    subject,
+    candidates,
+    classifier,
+  ) => {
+    state.tracked.subjects.add(subject);
+    const decided = state.decisions.get(subject) ?? [];
+    const same: {
+      row: (typeof candidates)[number];
+      decision: DecisionInForce;
+    }[] = [];
+    const open: (typeof candidates)[number][] = [];
+    for (const row of candidates) {
+      const decision = inForce(decided, "identity", classifier.other(row));
+      if (decision?.kind === "same") same.push({ row, decision });
+      else if (decision?.kind === "distinct") continue;
+      else if (classifier.classify(row).state === "open") open.push(row);
+    }
+    return { same, open };
+  };
+
   return {
     identity: identityOf,
     disagree(input, options) {
       disagreements.push(input);
-      if (!options?.asked) gap("decision", input, "agent");
+      if (!options?.asked)
+        gap("decision", input, "agent", { cause: "kernel.disagreement" });
     },
     reference(entity, ref, options) {
       const chain = [ref];
@@ -1222,6 +1267,7 @@ function createPure(
         };
       if (known && request)
         gap("answer", untyped.label, askActor(untyped), {
+          cause: askGapCause(untyped.feature),
           inputHash: known.inputHash,
         });
       if (request) asks.push({ kind: untyped, input });
@@ -1247,6 +1293,17 @@ function createPure(
           decisions.set(row.slot, row.kind);
       }
       return decisions;
+    },
+    classifyPairs,
+    resolvePairs(subject, candidates, classifier) {
+      const { same, open } = classifyPairs(subject, candidates, classifier);
+      if (same.length > 1)
+        return { kind: "conflict", rows: same.map(({ row }) => row) };
+      if (same[0]) return { kind: "same", ...same[0] };
+      const proven = classifier.prove?.(open) ?? null;
+      if (proven) return { kind: "proven", ...proven };
+      if (open.length) return { kind: "open", rows: open };
+      return { kind: "none" };
     },
     existing(target) {
       const declared = requireTarget(target);
@@ -1409,13 +1466,17 @@ function createPure(
       answer: (input, actor, options) => gap("answer", input, actor, options),
       agent: (input, options) => gap("decision", input, "agent", options),
       hold: (input, options) => gap("decision", input, "you", options),
-      choose(input, { holdKind, actions, since }) {
+      choose(input, { holdKind, actions, since, cause, roster }) {
         const [first, ...rest] = actions;
-        if (first) {
-          this.hold(input, { holdKind, actions: [first, ...rest], since });
-        } else {
-          this.agent(input, { since });
-        }
+        if (first)
+          this.hold(input, {
+            holdKind,
+            actions: [first, ...rest],
+            since,
+            cause,
+            roster,
+          });
+        else this.agent(input, { since, cause, roster });
       },
       time: (input, until, options) =>
         gap("time", input, "time", { ...options, until }),

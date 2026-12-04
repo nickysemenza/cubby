@@ -59,7 +59,6 @@ import {
   loadRunController,
   loadRunControlScopeByShortcode,
 } from "~/server/domains/run/repo/control-scope";
-import { dispatchStartedRun } from "~/server/domains/run/repo/coordinator-dispatch";
 import { UNRESOLVED_TARGET_STATES } from "~/server/domains/run/repo/purpose-lifecycle";
 import {
   readRunPurpose,
@@ -298,9 +297,13 @@ export async function resumeAuthorizedRuns(
           lt(runTable.updatedAt, repairCutoff),
         ),
       );
+    const { startRunPass } = await import("~/server/workflows/runs/run-pass");
     for (const item of [...resumed, ...interrupted])
       if (item.eventId)
-        await dispatchStartedRun(tx, { ...item, eventId: item.eventId });
+        await startRunPass(databaseForTransaction(tx), {
+          runId: item.id,
+          coordinator: { eventId: item.eventId, purpose: item.purpose },
+        });
     if (resumed.length)
       await requestHostedTurnRetirement(databaseForTransaction(tx));
     return [...resumed, ...interrupted];
@@ -357,9 +360,13 @@ export async function redispatchFundingPausedImports(
         purpose: runTable.purpose,
         eventId: runTable.dispatchEventId,
       });
+    const { startRunPass } = await import("~/server/workflows/runs/run-pass");
     for (const item of resumed)
       if (item.eventId)
-        await dispatchStartedRun(tx, { ...item, eventId: item.eventId });
+        await startRunPass(databaseForTransaction(tx), {
+          runId: item.id,
+          coordinator: { eventId: item.eventId, purpose: item.purpose },
+        });
     if (resumed.length)
       await requestHostedTurnRetirement(databaseForTransaction(tx));
     return resumed.length;
@@ -644,10 +651,10 @@ export async function controlRun(
         carried: sourceTargets,
         restart: true,
       });
-      await dispatchStartedRun(tx, {
-        id: successorId,
-        eventId: dispatchEventId,
-        purpose: locked.purpose,
+      const { startRunPass } = await import("~/server/workflows/runs/run-pass");
+      await startRunPass(databaseForTransaction(tx), {
+        runId: successorId,
+        coordinator: { eventId: dispatchEventId, purpose: locked.purpose },
       });
       return {
         publicId: input.runPublicId,
@@ -696,10 +703,10 @@ export async function controlRun(
           updatedAt: new Date(),
         })
         .where(eq(runTable.id, scope.runId));
-      await dispatchStartedRun(tx, {
-        id: scope.runId,
-        eventId: dispatchEventId,
-        purpose: locked.purpose,
+      const { startRunPass } = await import("~/server/workflows/runs/run-pass");
+      await startRunPass(databaseForTransaction(tx), {
+        runId: scope.runId,
+        coordinator: { eventId: dispatchEventId, purpose: locked.purpose },
       });
       await requestHostedTurnRetirement(databaseForTransaction(tx), true);
       return {
@@ -786,10 +793,10 @@ export async function controlRun(
         carried: unresolvedTargets,
         restart: false,
       });
-      await dispatchStartedRun(tx, {
-        id: successorId,
-        eventId: dispatchEventId,
-        purpose: locked.purpose,
+      const { startRunPass } = await import("~/server/workflows/runs/run-pass");
+      await startRunPass(databaseForTransaction(tx), {
+        runId: successorId,
+        coordinator: { eventId: dispatchEventId, purpose: locked.purpose },
       });
       return {
         publicId: input.runPublicId,
@@ -888,10 +895,10 @@ export async function controlRun(
         })
         .where(eq(runTable.id, scope.runId));
       await kernel.emitWrites(databaseForTransaction(tx), ended);
-      await dispatchStartedRun(tx, {
-        id: scope.runId,
-        eventId: dispatchEventId,
-        purpose: locked.purpose,
+      const { startRunPass } = await import("~/server/workflows/runs/run-pass");
+      await startRunPass(databaseForTransaction(tx), {
+        runId: scope.runId,
+        coordinator: { eventId: dispatchEventId, purpose: locked.purpose },
       });
       await requestHostedTurnRetirement(databaseForTransaction(tx), true);
       return {

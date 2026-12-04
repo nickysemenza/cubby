@@ -436,7 +436,9 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
           hooks.disagreementWait ? { asked: true } : undefined,
         );
       if (disagreement && hooks.disagreementWait)
-        c.gap.evidence("the line correspondence", "agent");
+        c.gap.evidence("the line correspondence", "agent", {
+          cause: "fixture.line-correspondence",
+        });
       const attached = hooks.attach?.();
       if (attached) {
         // As an order does: re-emit the attachment and keep the owned link.
@@ -532,7 +534,9 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
           for (const key of c.existing(target))
             if (key.startsWith("merged:")) c.retire(target, key, "remove");
       if (!receipt)
-        c.gap.evidence("the order receipt", sourceActor("Synthetic mailbox"));
+        c.gap.evidence("the order receipt", sourceActor("Synthetic mailbox"), {
+          cause: "fixture.order-receipt",
+        });
       if (hooks.askMerchant?.() && merchant) c.answer(categorize, { merchant });
       const desired = c.done();
       return hooks.linked
@@ -584,7 +588,9 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
     },
     reconcile(input, c) {
       if (!input.merchant) {
-        c.gap.evidence("the merchant", sourceActor("Synthetic mailbox"));
+        c.gap.evidence("the merchant", sourceActor("Synthetic mailbox"), {
+          cause: "fixture.merchant",
+        });
         return c.done();
       }
       const subject = recordSubject(PURCHASE_TABLE, input.id);
@@ -601,7 +607,9 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
         if (answer.status === "answered") value = answer.output.category;
       }
       if (value !== null && vetoed.has(value)) {
-        c.gap.agent(`a category other than ${value}`);
+        c.gap.agent(`a category other than ${value}`, {
+          cause: "fixture.category-other-than",
+        });
         value = null;
       }
       c.patch(categoryWrites, input.id, { category: value });

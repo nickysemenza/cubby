@@ -871,7 +871,7 @@ describe("evidence-facts kernel", () => {
         false,
         true,
       ),
-    ).toMatchObject({ kept: 1 });
+    ).toMatchObject({ counts: { kept: 1 } });
     expect(
       await q
         .select()
@@ -1128,7 +1128,7 @@ describe("evidence-facts kernel", () => {
         { kind: PURCHASE_SCOPE, key: "ORD-ATTACH" },
         held!.proposalHash,
       ),
-    ).toBe("applied");
+    ).toMatchObject({ status: "applied" });
     expect(await owners()).toEqual([{ scopeKey: "ORD-ATTACH" }]);
   });
 
@@ -1228,7 +1228,7 @@ describe("evidence-facts kernel", () => {
         { kind: PURCHASE_SCOPE, key: "ORD-BASELINE" },
         unresolved!.proposalHash,
       ),
-    ).toBe("stale");
+    ).toMatchObject({ status: "refused", reason: "disagreement" });
     await kernel.decide(ctx.db, ctx.actor, [
       {
         channel: "assignment",
@@ -1285,7 +1285,7 @@ describe("evidence-facts kernel", () => {
         { kind: PURCHASE_SCOPE, key: "ORD-BASELINE" },
         proposal!.proposalHash,
       ),
-    ).toBe("applied");
+    ).toMatchObject({ status: "applied" });
     expect((await purchases(ctx.db))[0]?.amountMinor).toBe(1400);
     expect(
       await repositoryQueries(ctx.db)
@@ -1523,12 +1523,15 @@ describe("evidence-facts kernel", () => {
       reconcile(key, c) {
         // A timer before the member action: this scope reads Waiting.
         if (key === timerScope.key)
-          c.gap.time("a synthetic timer", new Date("2999-01-01T00:00:00Z"));
+          c.gap.time("a synthetic timer", new Date("2999-01-01T00:00:00Z"), {
+            cause: "fixture.timer",
+          });
         expect(c.reference("vendor", seller.shortcode)).toBe(seller.id);
         expect(c.reference("vendor", seller.id, { format: "shortcode" })).toBe(
           seller.shortcode,
         );
         c.gap.hold("a reviewed identity", {
+          cause: "fixture.reviewed-identity",
           holdKind: "identity_ambiguity",
           actions: [
             {
@@ -5449,7 +5452,7 @@ describe("evidence-facts kernel", () => {
     attach = false;
     await expect(
       second.approveDrift(ctx.db, ctx.actor, scope, proposal!.proposalHash),
-    ).resolves.toBe("stale");
+    ).resolves.toMatchObject({ status: "superseded" });
     expect(await proposals()).toEqual([]);
     expect(await owners()).toEqual([]);
 
@@ -5459,7 +5462,7 @@ describe("evidence-facts kernel", () => {
     const [current] = await proposals();
     await expect(
       third.approveDrift(ctx.db, ctx.actor, scope, current!.proposalHash),
-    ).resolves.toBe("applied");
+    ).resolves.toMatchObject({ status: "applied" });
     expect(await owners()).toMatchObject([
       { entityId: seller.id, minted: false },
     ]);
@@ -5596,7 +5599,8 @@ describe("evidence-facts kernel", () => {
     expect(proposals.map((row) => row.scopeKey)).toEqual([...orders].sort());
     const proposal = proposals[0];
     expect(proposal?.scopeKey).toBe("ORD-F");
-    // A swept proposal waits on the member, as a held apply does.
+    // A swept proposal is held as a held apply is; a change to neither money
+    // nor ownership is the agent's to approve.
     const held = async () =>
       (
         await repositoryQueries(ctx.db).execute<{
@@ -5607,7 +5611,7 @@ describe("evidence-facts kernel", () => {
         )
       ).rows[0];
     expect(await held()).toEqual({
-      stage: "needs_you",
+      stage: "waiting",
       firstGap: "approval of the change to accepted records",
     });
 
@@ -5640,7 +5644,10 @@ describe("evidence-facts kernel", () => {
       );
     try {
       expect(await dirtyForApproval()).toEqual([]);
-      await expect(approveCurrent()).resolves.toBe("stale");
+      await expect(approveCurrent()).resolves.toMatchObject({
+        status: "refused",
+        reason: "lease-lapsed",
+      });
       expect(await dirtyForApproval()).toEqual([]);
 
       await q.execute(sql`
@@ -5648,10 +5655,13 @@ describe("evidence-facts kernel", () => {
         VALUES (${approvalScope.kind}, ${approvalScope.key}, ${next.registry.laneOf(approvalScope.kind)}, 9, 'synthetic independent work', NULL)`);
       const independentlyPending = await dirtyForApproval();
       expect(independentlyPending).toHaveLength(1);
-      await expect(approveCurrent()).resolves.toBe("stale");
+      await expect(approveCurrent()).resolves.toMatchObject({
+        status: "refused",
+        reason: "lease-lapsed",
+      });
       expect(await dirtyForApproval()).toEqual(independentlyPending);
       expect((await purchases(ctx.db))[0]).toEqual(stored);
-      expect(await held()).toMatchObject({ stage: "needs_you" });
+      expect(await held()).toMatchObject({ stage: "waiting" });
     } finally {
       await q.execute(
         sql`DROP TRIGGER synthetic_expire_drift_claim ON "ScopeDirty"`,
@@ -5675,7 +5685,7 @@ describe("evidence-facts kernel", () => {
       await expect(approveCurrent()).rejects.toThrow("Failed query:");
       expect(await dirtyForApproval()).toEqual(beforeFailedReceipt);
       expect((await purchases(ctx.db))[0]).toEqual(stored);
-      expect(await held()).toMatchObject({ stage: "needs_you" });
+      expect(await held()).toMatchObject({ stage: "waiting" });
     } finally {
       await q.execute(
         sql`DROP TRIGGER synthetic_fail_drift_receipt ON "Decision"`,
@@ -5690,7 +5700,7 @@ describe("evidence-facts kernel", () => {
         { kind: PURCHASE_SCOPE, key: "ORD-F" },
         proposal!.proposalHash,
       ),
-    ).resolves.toBe("applied");
+    ).resolves.toMatchObject({ status: "applied" });
     const [approved] = await purchases(ctx.db);
     expect(approved?.merchant).toBe("SYNTHETIC GROCER");
     expect(await held()).toEqual({ stage: "done", firstGap: null });
@@ -5707,7 +5717,7 @@ describe("evidence-facts kernel", () => {
         { kind: PURCHASE_SCOPE, key: older!.scopeKey },
         older!.proposalHash,
       ),
-    ).resolves.toBe("stale");
+    ).resolves.toMatchObject({ status: "superseded" });
     expect(await dirtyCount(ctx.db)).toBe(beforeRefusal);
     expect(wake).not.toHaveBeenCalled();
     wake.mockRestore();
@@ -5730,7 +5740,7 @@ describe("evidence-facts kernel", () => {
         { kind: PURCHASE_SCOPE, key: older!.scopeKey },
         current!.proposalHash,
       ),
-    ).resolves.toBe("applied");
+    ).resolves.toMatchObject({ status: "applied" });
     expect(
       (await purchases(ctx.db)).find((row) => row.orderRef === older!.scopeKey)
         ?.merchant,
@@ -5756,7 +5766,16 @@ describe("evidence-facts kernel", () => {
         [shown!.review],
         true,
       ),
-    ).toEqual({ applied: 0, kept: 0, stale: 1, busy: 0, missing: 0 });
+    ).toMatchObject({
+      counts: {
+        applied: 0,
+        kept: 0,
+        stale: 1,
+        busy: 0,
+        missing: 0,
+        refused: 0,
+      },
+    });
     expect(await dirtyCount(ctx.db)).toBe(beforeClass);
     expect((await purchases(ctx.db))[0]).toEqual(unshown);
   });
@@ -5799,7 +5818,16 @@ describe("evidence-facts kernel", () => {
     await kernel.append(ctx.db, [charge(orders[1]!, 2500)]);
     expect(
       await kernel.approveReviewedDrift(ctx.db, ctx.actor, shown, true),
-    ).toEqual({ applied: 1, kept: 0, stale: 1, busy: 0, missing: 0 });
+    ).toMatchObject({
+      counts: {
+        applied: 1,
+        kept: 0,
+        stale: 1,
+        busy: 0,
+        missing: 0,
+        refused: 0,
+      },
+    });
     expect(
       (await purchases(ctx.db)).map(({ merchant, amountMinor }) => ({
         merchant,
@@ -6085,7 +6113,7 @@ describe("evidence-facts kernel", () => {
         { kind: PURCHASE_SCOPE, key: "ORD-RM" },
         shown!.hash,
       ),
-    ).resolves.toBe("stale");
+    ).resolves.toMatchObject({ status: "superseded" });
     expect(
       (await purchases(ctx.db)).find((row) => row.orderRef === "ORD-RM")
         ?.amountMinor,
@@ -6185,7 +6213,7 @@ describe("evidence-facts kernel", () => {
         { kind: PURCHASE_SCOPE, key: "ORD-MERGE-1" },
         proposal!.hash,
       ),
-    ).resolves.not.toBe("applied");
+    ).resolves.not.toMatchObject({ status: "applied" });
     expect(
       (
         await repositoryQueries(ctx.db).execute<{ found: number }>(
@@ -6277,7 +6305,7 @@ describe("evidence-facts kernel", () => {
         { kind: PURCHASE_SCOPE, key: "ORD-WAIT" },
         swept!.hash,
       ),
-    ).resolves.toBe("stale");
+    ).resolves.toMatchObject({ status: "superseded" });
     const refreshed = await state();
     expect(refreshed?.hash).not.toBe(swept!.hash);
     expect(refreshed?.gaps).toEqual([
@@ -6382,7 +6410,7 @@ describe("evidence-facts kernel", () => {
         { kind: PURCHASE_SCOPE, key: "ORD-DISAGREE" },
         checked!.hash,
       ),
-    ).resolves.not.toBe("applied");
+    ).resolves.not.toMatchObject({ status: "applied" });
     const refreshed = await stored();
     expect(refreshed?.hash).not.toBe(checked!.hash);
     const own = refreshed!.gaps.filter((gap) =>
@@ -6438,7 +6466,7 @@ describe("evidence-facts kernel", () => {
         { kind: PURCHASE_SCOPE, key: "ORD-ITEMIZE" },
         held!.hash,
       ),
-    ).resolves.toBe("stale");
+    ).resolves.toMatchObject({ status: "superseded" });
     const refreshed = await stored();
     expect(refreshed?.hash).not.toBe(held!.hash);
     expect(refreshed?.gaps).toEqual([
@@ -6483,7 +6511,7 @@ describe("evidence-facts kernel", () => {
     const scope = { kind: PURCHASE_SCOPE, key: "ORD-ASK" };
     await expect(
       approveByCubby(ctx.db, kernel.registry, scope, ruled!.hash),
-    ).resolves.not.toBe("applied");
+    ).resolves.not.toMatchObject({ status: "applied" });
     const refreshed = await stored();
     expect(refreshed?.hash).not.toBe(ruled!.hash);
     expect(refreshed?.gaps).toEqual([
@@ -6501,7 +6529,7 @@ describe("evidence-facts kernel", () => {
     ]);
     await expect(
       approveByCubby(ctx.db, kernel.registry, scope, refreshed!.hash),
-    ).resolves.not.toBe("applied");
+    ).resolves.not.toMatchObject({ status: "applied" });
     expect(
       (await purchases(ctx.db)).find((row) => row.orderRef === "ORD-ASK")
         ?.merchant,
@@ -6812,7 +6840,7 @@ describe("evidence-facts kernel", () => {
     askInput = "replacement input with the same ask count";
     await expect(
       third.approveDrift(ctx.db, ctx.actor, scope, before!.proposalHash),
-    ).resolves.toBe("stale");
+    ).resolves.toMatchObject({ status: "superseded" });
     const [after] = await readProposal();
     expect(after?.askCount).toBe(before?.askCount);
     expect(after?.proposalHash).not.toBe(before?.proposalHash);

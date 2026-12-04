@@ -2440,6 +2440,17 @@ published by their declared owners with the corresponding derived inputs.
 Member-session reads use those publications. A missing publication is incomplete
 coverage until its producer runs; an empty published result is a real zero.
 
+A producer classifies each gap when it emits it: `workClass`, `holdKind` and
+the working actor are stored facts, never inferred by readers from gap text,
+field names or scope kind. Each gap also stores a stable `cause` code and its
+`roster` basis: `candidates` gaps are rebuilt from the current candidate set
+each visit, `standing` group-answer choices are rebuilt until the scope has
+accepted output, and `stable` gaps carry over a held baseline. After a producer
+fix, bump the reconciler's `causes[cause]` revision; the daily
+`kernel.recheck-cause` Pass admits only the unqueued scopes still holding that
+cause at an older revision as ordinary visits, so accepted history stands. A
+gap's age restarts only when its decision, actions or cause revision change.
+
 Named read snapshots hold Product, Inventory, Location, Project, Expense, Email and Shipment results.
 Each declaration names its typed value, decision, sort and publication-time columns; there is no
 per-value execution row. SQL null without a publication time is missing; an explicit empty decision

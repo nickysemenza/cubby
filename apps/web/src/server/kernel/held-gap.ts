@@ -1,8 +1,11 @@
 import {
   HELD_BASELINE_INPUT,
+  type GapWorkClass,
   type KernelGap,
+  type MemberHoldKind,
 } from "@cubby/schemas/kernel/stage";
 import { sql, type SQL } from "drizzle-orm";
+import { z } from "zod";
 
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { isoText } from "~/server/kernel/sql-time";
@@ -19,40 +22,208 @@ export const gapSinceSql = (gap: SQL, driftCreatedAt: SQL, fallback: SQL) =>
     CASE WHEN (${gap})->>${"input"} = ANY(${textArrayParam(DRIFT_GAP_INPUTS)})
       THEN ${isoText(driftCreatedAt)} END, ${isoText(fallback)})`;
 
+/** The cause of a gap that waits on an ask's answer. */
+export const askGapCause = (feature: string) => `ask.${feature}`;
+
+type GapDeclaration = Pick<KernelGap, "kind" | "actor" | "actions"> & {
+  holdKind?: MemberHoldKind | null;
+  workClass?: GapWorkClass;
+};
+
+/**
+ * Who works a gap, decided once by its producer. A member action makes a
+ * hold only when it settles identity, ownership or an explicit hold; any
+ * other member-facing gap goes to the agent, or to Cubby for evidence.
+ */
+export function gapClass(
+  scope: ScopeRef,
+  gap: GapDeclaration,
+): Pick<KernelGap, "workClass" | "holdKind" | "actor"> {
+  const holdKind = memberHold(scope, gap);
+  if (holdKind) return { workClass: "member_hold", holdKind, actor: "you" };
+  return {
+    workClass:
+      gap.workClass && gap.workClass !== "member_hold"
+        ? gap.workClass
+        : gap.kind === "evidence" ||
+            gap.kind === "time" ||
+            (gap.kind === "answer" && gap.actor !== "you")
+          ? "evidence_wait"
+          : "agent_work",
+    holdKind: null,
+    actor:
+      gap.actor !== "you"
+        ? gap.actor
+        : gap.kind === "evidence"
+          ? "cubby"
+          : "agent",
+  };
+}
+
+const IDENTITY_FIELDS = new Set([
+  "accountId",
+  "vendorId",
+  "purchaseId",
+  "link",
+]);
+
+function memberHold(
+  scope: ScopeRef,
+  gap: GapDeclaration,
+): MemberHoldKind | null {
+  if (gap.actor !== "you" || !gap.actions.length) return null;
+  if (gap.workClass === "member_hold") return gap.holdKind ?? null;
+  if (gap.workClass || gap.kind !== "decision" || scope.kind === "fields")
+    return null;
+  if (gap.actions.some((action) => action.channel === "identity"))
+    return scope.kind === "transferPair" ||
+      (scope.kind === "purchaseEvent" && scope.key.startsWith("payment:"))
+      ? "identity_ambiguity"
+      : "duplicate";
+  return gap.actions.some(
+    ({ field }) =>
+      field !== null &&
+      (IDENTITY_FIELDS.has(field) || field.startsWith("link:")),
+  )
+    ? "identity_ambiguity"
+    : null;
+}
+
+const storedDifference = z.looseObject({
+  inserts: z
+    .array(
+      z.looseObject({
+        table: z.string(),
+        values: z.record(z.string(), z.unknown()),
+      }),
+    )
+    .default([]),
+  updates: z
+    .array(
+      z.looseObject({
+        table: z.string(),
+        to: z.record(z.string(), z.unknown()),
+      }),
+    )
+    .default([]),
+  removals: z.array(z.looseObject({ table: z.string() })).default([]),
+  rejections: z.array(z.unknown()).default([]),
+  merges: z.array(z.unknown()).default([]),
+  ownership: z
+    .looseObject({
+      add: z.array(z.unknown()).default([]),
+      remove: z.array(z.unknown()).default([]),
+    })
+    .default({ add: [], remove: [] }),
+  bindings: z
+    .looseObject({
+      add: z.array(z.unknown()).default([]),
+      remove: z.array(z.unknown()).default([]),
+    })
+    .default({ add: [], remove: [] }),
+  memberSweep: z.boolean().optional(),
+});
+
+const MONEY_FIELD =
+  /(amount|currency|price|cost|total|tax|discount|shipping|allocation|settlement|refund|payment)/iu;
+const OWNERSHIP_FIELD =
+  /^(account|owner|identity|purchaser|vendor|ledgerParty|binding|orderId|transactionId|purchaseId|productId|brandId|expenseId|sourceId|targetId)/u;
+const MONEY_COLUMNS: Readonly<Record<string, readonly string[]>> = {
+  FinancialTransaction: ["kind", "status", "transactionDate", "postedDate"],
+  Expense: ["economicRole", "lineKind", "lineBasis"],
+};
+const MONEY_TABLES = new Set([
+  "FinancialTransaction",
+  "FinancialTransactionAllocation",
+  "Expense",
+  "Purchase",
+]);
+
+/**
+ * The hold a held baseline is for, from its stored Drift difference: money
+ * changes are a settlement conflict; ownership and structural changes are a
+ * settlement conflict, or identity ambiguity after a member sweep. Anything
+ * else is agent work.
+ */
+function heldBaselineHold(difference: unknown): MemberHoldKind | null {
+  const parsed = storedDifference.safeParse(difference);
+  if (!parsed.success) return null;
+  const change = parsed.data;
+  const fields = [
+    ...change.updates.map(({ table, to }) => ({ table, values: to })),
+    ...change.inserts,
+  ].flatMap(({ table, values }) =>
+    Object.keys(values).map((field) => ({ table, field })),
+  );
+  if (
+    fields.some(
+      ({ table, field }) =>
+        MONEY_FIELD.test(field) || MONEY_COLUMNS[table]?.includes(field),
+    ) ||
+    change.removals.some(({ table }) => MONEY_TABLES.has(table))
+  )
+    return "settlement_conflict";
+  if (
+    fields.some(({ field }) => OWNERSHIP_FIELD.test(field)) ||
+    change.ownership.add.length +
+      change.ownership.remove.length +
+      change.bindings.add.length +
+      change.bindings.remove.length +
+      change.rejections.length +
+      change.merges.length >
+      0
+  )
+    return change.memberSweep ? "identity_ambiguity" : "settlement_conflict";
+  return null;
+}
+
 /**
  * The Member hold of a scope whose accepted baseline holds a proposed change
  * that Cubby's Drift rules leave to a member (ADR 0029 section 11), with the
- * approval it offers alongside the exact Drift proposal.
+ * approval it offers alongside the exact Drift proposal. `difference` is the
+ * stored Drift difference it classifies.
  */
 export const heldBaselineGap = (
   scope: ScopeRef,
   proposalHash: string,
-): KernelGap => ({
-  kind: "decision",
-  input: HELD_BASELINE_INPUT,
-  actor: "you",
-  since: null,
-  until: null,
-  actions: [
-    {
-      channel: "assignment",
-      kind: "set",
-      subject: driftSubject(scope),
-      field: "approval",
-      value: { proposalHash },
-      label: "Approve the change",
-    },
-    {
-      channel: "assignment",
-      kind: "set",
-      subject: driftSubject(scope),
-      field: "approval",
-      value: { proposalHash, keepRecorded: true },
-      label: "Keep as recorded",
-    },
-  ],
-  inputHash: null,
-});
+  difference: unknown,
+): KernelGap => {
+  const holdKind = heldBaselineHold(difference);
+  return {
+    kind: "decision",
+    input: HELD_BASELINE_INPUT,
+    cause: "kernel.held-baseline",
+    roster: "stable",
+    ...(holdKind
+      ? { workClass: "member_hold" as const, holdKind, actor: "you" as const }
+      : {
+          workClass: "agent_work" as const,
+          holdKind: null,
+          actor: "agent" as const,
+        }),
+    since: null,
+    until: null,
+    actions: [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: driftSubject(scope),
+        field: "approval",
+        value: { proposalHash },
+        label: "Approve the change",
+      },
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: driftSubject(scope),
+        field: "approval",
+        value: { proposalHash, keepRecorded: true },
+        label: "Keep as recorded",
+      },
+    ],
+    inputHash: null,
+  };
+};
 
 /** The inputs of the gaps a Drift proposal itself puts on its scope. */
 export const DRIFT_GAP_INPUTS = [
@@ -70,6 +241,9 @@ export const cubbyDriftCheckGap = (): KernelGap => ({
   input: CUBBY_DRIFT_CHECK_INPUT,
   actor: "cubby",
   workClass: "evidence_wait",
+  holdKind: null,
+  cause: "kernel.drift-check",
+  roster: "stable",
   since: null,
   until: null,
   actions: [],
@@ -92,6 +266,9 @@ export const disagreementGaps = (
           input: disagreements[0] ?? HELD_BASELINE_INPUT,
           actor: "agent",
           workClass: "agent_work",
+          holdKind: null,
+          cause: "kernel.disagreement",
+          roster: "stable",
           since: null,
           until: null,
           actions: [],

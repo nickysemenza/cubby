@@ -15,6 +15,10 @@ import {
   ENTITY_NOT_FOUND_REASON,
   parseEntityId,
 } from "@cubby/schemas/identifiers";
+import {
+  decisionChannel,
+  type DecisionChannel,
+} from "@cubby/schemas/kernel/stage";
 import { and, eq, getTableColumns, inArray, isNull, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 
@@ -270,7 +274,9 @@ export type MergeVerdict =
       keys: string[];
       scopes: ScopeRef[];
     }
-  | { merged: false; reason: "decided" | "not-minted" | "unknown-record" };
+  | { merged: false; reason: "not-minted" | "unknown-record" }
+  /** A Decision about the absorbed record, on these channels, blocks a proof merge. */
+  | { merged: false; reason: "decided"; channels: DecisionChannel[] };
 
 /**
  * The default merge for an entity table: the entity's declared merge policy
@@ -395,11 +401,16 @@ export async function mergeRecords(
         and(eq(recordKey.entity, entity), eq(recordKey.entityId, loserId)),
       );
     if (!minted?.minted) return { merged: false, reason: "not-minted" };
-    const decided = await q.execute<{ n: number }>(sql`
-      SELECT count(*)::int AS n FROM "Decision"
-      WHERE subject = ${recordSubject(entity, loserId)} OR other = ${recordSubject(entity, loserId)}`);
-    if ((decided.rows[0]?.n ?? 0) > 0)
-      return { merged: false, reason: "decided" };
+    const decided = await q.execute<{ channel: string }>(sql`
+      SELECT DISTINCT channel FROM "Decision"
+      WHERE subject = ${recordSubject(entity, loserId)} OR other = ${recordSubject(entity, loserId)}
+      ORDER BY channel`);
+    if (decided.rows.length)
+      return {
+        merged: false,
+        reason: "decided",
+        channels: decided.rows.map((row) => decisionChannel.parse(row.channel)),
+      };
   }
   const ownersOf = (id: string) =>
     q

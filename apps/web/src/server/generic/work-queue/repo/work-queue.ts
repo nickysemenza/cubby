@@ -307,14 +307,13 @@ async function queryRecordWork(
   );
   const rows = await getDb(db).execute(
     sql`
-    WITH ${candidates.withCtes} ${membersCte}, work AS NOT MATERIALIZED (${candidates.union}),
-    records AS (${routedWork})
+    WITH ${membersCte}, records AS NOT MATERIALIZED (${workRelation(candidates, { filters: admitted })})
     SELECT source, key, entity, id, name, family, executor, reason, reason_keys AS "reasonKeys",
       shared, amount, date::text, cause, input_incomplete,
       coalesce((SELECT jsonb_agg(jsonb_build_object('id', member.shortcode, 'name', member.name)
         ORDER BY member.name, member.shortcode)
         FROM members member WHERE member.shortcode = ANY(work.owner_codes)), '[]'::jsonb) AS owners
-    FROM records work WHERE ${admitted ?? sql`true`}
+    FROM records work
     ORDER BY executor, name, key`,
     "objects",
   );
@@ -626,17 +625,37 @@ async function prepareCause(
   return candidate ? { source, candidate, withCtes, union } : null;
 }
 
-function causeRelation(prepared: PreparedCause, filters: CauseFilters) {
-  const { withCtes, union } = prepared;
-  return sql`WITH ${withCtes}
-    work AS NOT MATERIALIZED (${union}),
+/**
+ * The one candidate → routed → filtered relation behind the record ledger,
+ * cause summaries and cause pages. Reads `members` from the enclosing query.
+ * Each caller passes its own filters: the ledger's member fence and deferrals
+ * differ from a cause read's owner, family, executor and reason filters.
+ */
+function workRelation(
+  candidates: { withCtes: SQL; union: SQL },
+  where: { source?: string; filters?: SQL; matchingReasons?: SQL },
+) {
+  const admitted =
+    and(
+      where.source === undefined ? undefined : sql`source = ${where.source}`,
+      where.filters,
+    ) ?? sql`true`;
+  return sql`WITH ${candidates.withCtes}
+    work AS NOT MATERIALIZED (${candidates.union}),
     routed AS NOT MATERIALIZED (
       SELECT work.*, ${causeKey} AS cause_key, ${causeWorkClass} AS work_class
       FROM (${routedWork}) work
-      WHERE source = ${prepared.source.id} AND (${filters.filters ?? sql`true`})
+      WHERE ${admitted}
     )
-    SELECT * FROM routed WHERE input_incomplete OR (${filters.matchingReasons ?? sql`true`})`;
+    SELECT * FROM routed WHERE input_incomplete OR (${where.matchingReasons ?? sql`true`})`;
 }
+
+const causeRelation = (prepared: PreparedCause, filters: CauseFilters) =>
+  workRelation(prepared, {
+    source: prepared.source.id,
+    filters: filters.filters,
+    matchingReasons: filters.matchingReasons,
+  });
 
 const causeStats = z.object({
   groups: z.array(

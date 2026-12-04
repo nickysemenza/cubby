@@ -499,18 +499,6 @@ function paymentChoices(
   >();
   return (order: Order, amounts: ReadonlySet<bigint>) => {
     const event = orderEventKey(order);
-    const decisions = c.identityDecisions(event);
-    const selected = new Set(
-      [...amounts].flatMap((amount) => byAmount.get(amount) ?? []),
-    );
-    // An explicit selection at another amount can suppress an automatic match.
-    for (const [subject, choice] of decisions) {
-      const movement = bySubject.get(subject);
-      if (movement && choice === "same") selected.add(movement);
-    }
-    const roster = [...selected].sort((a, b) => a.position - b.position);
-    const eligible: ChargeMatchRead[] = [];
-    const explicit: ChargeMatchRead[] = [];
     let purchaseId: string | null | undefined;
     // Only the purchaser's own card pays; funding by another member is a
     // separate settlement decision. A purchaser other than the source's own
@@ -518,20 +506,10 @@ function paymentChoices(
     // amount and date.
     const purchaser =
       input.purchasers.get(orderEventKey(order)) ?? order.ledgerPartyId;
-    for (const movement of roster) {
-      if (movement.party !== purchaser) continue;
+    // Member allocations and settlements on other Purchases reserve the movement.
+    // The bank scope's own provisional Purchase can still be itemized by its order.
+    const reserved = (movement: (typeof movements)[number]) => {
       const { transaction } = movement;
-      const decision = decisions.get(movement.subject);
-      if (decision === "distinct") continue;
-      if (purchaser !== order.ledgerPartyId && decision !== "same") continue;
-      if (
-        decision !== "same" &&
-        movement.vendors.size &&
-        !movement.vendors.has(order.orderVendorId ?? order.vendorId)
-      )
-        continue;
-      // Member allocations and settlements on other Purchases reserve the movement.
-      // The bank scope's own provisional Purchase can still be itemized by its order.
       let allocation = allocations.get(transaction.id);
       if (!allocation) {
         recordedRows ??= allocationRows(input, c);
@@ -568,14 +546,15 @@ function paymentChoices(
             ? (c.reference("purchase", target.value) ?? null)
             : order.purchaseId;
       }
-      if (
-        allocation.owners.size &&
+      return (
+        allocation.owners.size > 0 &&
         (!purchaseId ||
           !allocation.owners.has(purchaseId) ||
           allocation.invalid)
-      )
-        continue;
-      const occupied = movement.bindings.some(
+      );
+    };
+    const occupied = (movement: (typeof movements)[number]) =>
+      movement.bindings.some(
         (binding) =>
           !paymentsFor(order).some(
             (payment) => payment.id === binding.fact.id,
@@ -588,23 +567,52 @@ function paymentChoices(
                 (payment) => payment.id === binding.fact.id,
               ),
           ),
+      ) &&
+      !input.orders.some(
+        (other) =>
+          other.id !== order.id &&
+          paymentsFor(other).some(
+            (payment) =>
+              bindingFor(input, "retainedPayment", payment.id)?.eventKey ===
+              paymentBankEventKey(movement.transaction.id),
+          ) &&
+          other.extraction.candidate?.payments.length === 1 &&
+          order.extraction.candidate?.payments.length === 1,
       );
-      if (occupied && decision !== "same") {
-        const related = input.orders.some(
-          (other) =>
-            other.id !== order.id &&
-            paymentsFor(other).some(
-              (payment) =>
-                bindingFor(input, "retainedPayment", payment.id)?.eventKey ===
-                paymentBankEventKey(transaction.id),
-            ) &&
-            other.extraction.candidate?.payments.length === 1 &&
-            order.extraction.candidate?.payments.length === 1,
-        );
-        if (!related) continue;
-      }
+    // An order may be paid by several movements, so every same pair stands.
+    // An explicit selection at another amount joins the roster; an
+    // automatic one needs the payment's amount.
+    const pairs = c.classifyPairs(
+      event,
+      [...bySubject.values()]
+        .filter((movement) => movement.party === purchaser)
+        .sort((a, b) => a.position - b.position),
+      {
+        other: (movement) => movement.subject,
+        classify: (movement) =>
+          !amounts.has(movement.transaction.amount)
+            ? { state: "excluded", basis: "other-amount" }
+            : purchaser !== order.ledgerPartyId
+              ? { state: "excluded", basis: "other-member" }
+              : movement.vendors.size &&
+                  !movement.vendors.has(order.orderVendorId ?? order.vendorId)
+                ? { state: "excluded", basis: "other-vendor" }
+                : occupied(movement)
+                  ? { state: "excluded", basis: "occupied" }
+                  : { state: "open" },
+      },
+    );
+    const same = new Set(pairs.same.map(({ row }) => row));
+    const open = new Set(pairs.open);
+    const eligible: ChargeMatchRead[] = [];
+    const explicit: ChargeMatchRead[] = [];
+    for (const movement of [...bySubject.values()].sort(
+      (a, b) => a.position - b.position,
+    )) {
+      if (!same.has(movement) && !open.has(movement)) continue;
+      if (reserved(movement)) continue;
       eligible.push(movement.choice);
-      if (decision === "same") explicit.push(movement.choice);
+      if (same.has(movement)) explicit.push(movement.choice);
     }
     return { eligible, explicit };
   };
@@ -701,13 +709,21 @@ function singleChargeGap(
     c.gap.evidence(
       "Find the other bank charges for the retained order payment set.",
       "agent",
-      options,
+      {
+        cause:
+          "purchaseEvent.payment.find-other-bank-charges-retained-order-pay",
+        ...options,
+      },
     );
   } else if (payment.amountMinor !== charge.amountMinor) {
     c.gap.evidence(
       "Compare the retained payment amount with the bank charge.",
       "agent",
-      options,
+      {
+        cause:
+          "purchaseEvent.payment.compare-retained-payment-amount-bank-charg",
+        ...options,
+      },
     );
   } else if (
     (payment.tender === "stored_value" && !charge.storedValue) ||
@@ -716,7 +732,11 @@ function singleChargeGap(
     c.gap.evidence(
       "Check the retained payment tender against the charge account.",
       "agent",
-      options,
+      {
+        cause:
+          "purchaseEvent.payment.check-retained-payment-tender-against-char",
+        ...options,
+      },
     );
   } else if (
     payment.cardLastFour &&
@@ -725,7 +745,11 @@ function singleChargeGap(
     c.gap.evidence(
       "Find the card digits valid on the charge account on the posting date, or a corrected order payment.",
       "agent",
-      options,
+      {
+        cause:
+          "purchaseEvent.payment.find-card-digits-valid-charge-account-post",
+        ...options,
+      },
     );
   } else if (
     payment.chargedAt &&
@@ -734,13 +758,21 @@ function singleChargeGap(
     c.gap.evidence(
       "Find the bank charge in the retained order payment's posting window.",
       "agent",
-      options,
+      {
+        cause:
+          "purchaseEvent.payment.find-bank-charge-retained-order-payment-s",
+        ...options,
+      },
     );
   } else {
     c.gap.evidence(
       "Find a complete payment identity for the retained order.",
       "agent",
-      options,
+      {
+        cause:
+          "purchaseEvent.payment.find-complete-payment-identity-retained-or",
+        ...options,
+      },
     );
   }
   return true;
@@ -814,7 +846,11 @@ function ambiguousChargeChoices(
     c.gap.evidence(
       "Find the other bank charges for the retained order payment set.",
       "agent",
-      explicitOptions,
+      {
+        cause:
+          "purchaseEvent.payment.find-other-bank-charges-retained-order-pay",
+        ...explicitOptions,
+      },
     );
     return null;
   }
@@ -837,31 +873,51 @@ function ambiguousChargeChoices(
     c.gap.evidence(
       "Compare the retained payment amount with the bank charge.",
       "agent",
-      explicitOptions,
+      {
+        cause:
+          "purchaseEvent.payment.compare-retained-payment-amount-bank-charg",
+        ...explicitOptions,
+      },
     );
   } else if (!matchingTender.length) {
     c.gap.evidence(
       "Check the retained payment tender against the charge account.",
       "agent",
-      explicitOptions,
+      {
+        cause:
+          "purchaseEvent.payment.check-retained-payment-tender-against-char",
+        ...explicitOptions,
+      },
     );
   } else if (payment.cardLastFour && !matchingCard.length) {
     c.gap.evidence(
       "Find the card digits valid on the charge account on the posting date, or a corrected order payment.",
       "agent",
-      explicitOptions,
+      {
+        cause:
+          "purchaseEvent.payment.find-card-digits-valid-charge-account-post",
+        ...explicitOptions,
+      },
     );
   } else if (payment.chargedAt) {
     c.gap.evidence(
       "Find the bank charge in the retained order payment's posting window.",
       "agent",
-      explicitOptions,
+      {
+        cause:
+          "purchaseEvent.payment.find-bank-charge-retained-order-payment-s",
+        ...explicitOptions,
+      },
     );
   } else {
     c.gap.evidence(
       "Find a complete payment identity for the retained order.",
       "agent",
-      explicitOptions,
+      {
+        cause:
+          "purchaseEvent.payment.find-complete-payment-identity-retained-or",
+        ...explicitOptions,
+      },
     );
   }
   return null;
@@ -1743,7 +1799,9 @@ export const paymentMatching: Pick<
       const plan = planFor(order);
       if (plan.kind === "conflicting") {
         publishPaymentReview(() =>
-          c.gap.agent(PAYMENT_REVIEW_QUESTIONS.evidenceConflict),
+          c.gap.agent(PAYMENT_REVIEW_QUESTIONS.evidenceConflict, {
+            cause: "purchaseEvent.payment.evidence-conflict",
+          }),
         );
         continue;
       }
@@ -1754,6 +1812,8 @@ export const paymentMatching: Pick<
           // The unsuffixed legacy question is normalized as identity ambiguity.
           const question = `${PAYMENT_REVIEW_QUESTIONS.chargeChoice}: more than one charge could match the retained payment`;
           c.gap.choose(question, {
+            cause: "purchaseEvent.payment.charge-choice",
+            roster: "candidates",
             holdKind: chargeChoiceHoldKind(plan, choices.compatible, posted),
             actions: [
               ...choices.compatible.flatMap((candidate) => [
@@ -1813,6 +1873,9 @@ export const paymentMatching: Pick<
               ? "the accepted payment and the printed order total disagree"
               : `${PAYMENT_REVIEW_QUESTIONS.ownerChoice}: the charge also matches another order`,
             {
+              cause:
+                "purchaseEvent.payment.owner-choice-charge-also-matches-another-o",
+              roster: "candidates",
               holdKind:
                 competing === "amount"
                   ? "settlement_conflict"

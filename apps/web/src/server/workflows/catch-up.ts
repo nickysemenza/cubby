@@ -24,17 +24,14 @@ export async function recoverMissedWork(db: Database) {
 
 /** Expires stale import Runs and projects terminal Pass outcomes; every Run is kept. */
 export async function maintainRunHistory(db: Database) {
-  const [
-    { expireStaleRuns },
-    { reconcileRunPasses },
-    { activeCoordinatorRuns },
-  ] = await Promise.all([
-    import("~/server/domains/purchase-import/operations/run-review"),
-    import("~/server/workflows/runs/reconcile-pass"),
-    import("~/server/domains/run/repo/coordinator-dispatch"),
-  ]);
+  const [{ expireStaleRuns }, { reconcileRunPasses }, { liveCoordinatorRuns }] =
+    await Promise.all([
+      import("~/server/domains/purchase-import/operations/run-review"),
+      import("~/server/workflows/runs/reconcile-pass"),
+      import("~/server/workflows/runs/run-pass"),
+    ]);
   const stale = await expireStaleRuns(db, new Date(), {
-    exempt: await activeCoordinatorRuns(db),
+    exempt: await liveCoordinatorRuns(db),
   });
   const reconciled = await reconcileRunPasses(db);
   return { ...stale, reconciled };

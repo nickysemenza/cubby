@@ -14,11 +14,7 @@ import {
 } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import {
-  databaseForTransaction,
-  getDb,
-  withTransaction,
-} from "~/server/db/helpers/core";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { email, run as runTable } from "~/server/db/schema";
 /**
  * Coordinator disposal for settled agent Runs. A Mail import transcript holds
@@ -26,7 +22,6 @@ import { email, run as runTable } from "~/server/db/schema";
  * `Run.retiredAt` records that the coordinator can never execute again.
  * Automatic disposal is disabled; docs/jobs.md owns the explicit-retirement policy.
  */
-import { publishPreparedImport } from "~/server/domains/run/repo/prepared-import-work";
 
 const TERMINAL = ["completed", "failed", "needs_review"] as const;
 
@@ -161,10 +156,7 @@ export async function retireSettledCoordinators(
             ),
           )
           .returning({ id: runTable.id });
-        if (!retiredRun) return false;
-        await publishPreparedImport(databaseForTransaction(tx), id, null);
-
-        return true;
+        return Boolean(retiredRun);
       });
       if (stamped) retired += 1;
     } catch (error) {

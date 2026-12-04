@@ -34,7 +34,11 @@ import type {
   PhotoImportFinalizeOutput,
 } from "~/contracts/photo-import.contract";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
-import { getDb, withTransaction } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  getDb,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   image,
@@ -60,7 +64,6 @@ import {
 } from "~/server/domains/photo-import/repo/photo-import-commit";
 import { finalizeImportedImages } from "~/server/domains/photo-import/repo/photo-import-finalize";
 import { photoDescriptionReady } from "~/server/domains/photo-import/repo/run/run-state";
-import { dispatchStartedRun } from "~/server/domains/run/repo/coordinator-dispatch";
 import type {
   RunPurposeLifecycle,
   RunTargetRow,
@@ -307,16 +310,14 @@ async function armPhotoCoordinator(
         ),
       )
       .returning({ id: runTable.id, publicId: runTable.shortcode });
-    if (started)
-      await dispatchStartedRun(
-        tx,
-        {
-          id: started.id,
-          eventId,
-          purpose: "photo_inventory",
-        },
-        true,
-      );
+    if (started) {
+      const { startRunPass } = await import("~/server/workflows/runs/run-pass");
+      await startRunPass(databaseForTransaction(tx), {
+        runId: started.id,
+        coordinator: { eventId, purpose: "photo_inventory" },
+        memberRequested: true,
+      });
+    }
     return started
       ? {
           id: started.id,

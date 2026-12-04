@@ -1,14 +1,12 @@
-import type { CallToolResult } from "@modelcontextprotocol/server";
 import { z } from "zod";
 
 import { safeToJsonSchema } from "~/server/mcp/tools/tool-json-schema";
-import type {
-  CompiledTool,
-  ToolArguments,
-  ToolExtra,
-} from "~/server/mcp/tools/tool-registration";
+import type { CompiledTool } from "~/server/mcp/tools/tool-registration";
 
-const describeInputSchema = z.object({ actions: z.array(z.string()).min(1) });
+/** The `input` of a compact tool's `describe` call. */
+export const describeInputSchema = z.object({
+  actions: z.array(z.string()).min(1),
+});
 
 export const describeToolOutputSchema = z.object({
   actions: z.array(
@@ -52,73 +50,5 @@ export function describeMcpActions(
         outputSchema: safeToJsonSchema(action.output, "output"),
       };
     }),
-  };
-}
-
-/** Adapt compact published calls to the unchanged action callback contract. */
-export function withProgressiveDisclosure(
-  callback: (
-    params: ToolArguments,
-    extra: ToolExtra,
-  ) => Promise<CallToolResult>,
-  tool: CompiledTool,
-  sibling?: Pick<CompiledTool, "name" | "actions">,
-) {
-  return async (
-    params: ToolArguments,
-    extra: ToolExtra,
-  ): Promise<CallToolResult> => {
-    const action = z.object({ action: z.string() }).safeParse(params)
-      .data?.action;
-    if (action === "describe") {
-      try {
-        const input = describeInputSchema.parse(params.input);
-        const output = describeToolOutputSchema.parse(
-          describeMcpActions(tool, input.actions, sibling),
-        );
-        return {
-          content: [{ type: "text", text: JSON.stringify(output) }],
-          structuredContent: output,
-        };
-      } catch (error) {
-        const issues =
-          error instanceof z.ZodError
-            ? error.issues.map(({ path, message }) => ({ path, message }))
-            : undefined;
-        const envelope = {
-          code: "BAD_REQUEST",
-          reason: "INVALID_INPUT",
-          message:
-            issues || !(error instanceof Error)
-              ? "Invalid input at actions; see issues"
-              : error.message,
-          issues,
-          next: "Call describe with input.actions naming one or more available actions.",
-        };
-        return {
-          content: [{ type: "text", text: JSON.stringify(envelope) }],
-          isError: true,
-          _meta: { "cubby/error": envelope },
-        };
-      }
-    }
-
-    const nestedInput = z.looseObject({}).safeParse(params.input);
-    const body = nestedInput.success
-      ? nestedInput.data
-      : (() => {
-          const { action: _action, ...legacy } = params;
-          return legacy;
-        })();
-    const runExecution = params._runExecution;
-    const result = await callback(
-      {
-        ...body,
-        ...(runExecution === undefined ? {} : { _runExecution: runExecution }),
-        action,
-      },
-      extra,
-    );
-    return result;
   };
 }

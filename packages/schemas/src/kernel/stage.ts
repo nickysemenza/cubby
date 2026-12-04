@@ -51,6 +51,7 @@ export const gapWorkClass = z.enum([
   "evidence_wait",
   "agent_work",
 ]);
+export type GapWorkClass = z.infer<typeof gapWorkClass>;
 
 export const decisionChannel = z.enum([
   "assignment",
@@ -111,13 +112,31 @@ export const researchDuplicateMerge = z.object({
   }),
 });
 
+/** A gap's stable machine cause: what the producer is waiting on, never member text. */
+const gapCauseCode = z.string().regex(/^[a-z][\w.-]{2,63}$/u);
+
+/**
+ * How a held baseline carries a gap across a visit:
+ * - `stable`: the stored gap stands while its content is unchanged.
+ * - `candidates`: a candidate roster; the fresh gap replaces the stored one
+ *   and its input is not compared.
+ * - `standing`: replaced on every visit unless an accepted output holds it.
+ */
+const gapRoster = z.enum(["stable", "candidates", "standing"]);
+export type GapRoster = z.infer<typeof gapRoster>;
+
 /** One missing input a reconciler declared, in its order. */
 export const kernelGap = z.object({
   kind: kernelGapKind,
   /** Member-facing name of the missing input, worded by the server. */
   input: z.string(),
-  workClass: gapWorkClass.optional(),
-  holdKind: memberHoldKind.nullish(),
+  /** Who works the gap, classified by its producer. */
+  workClass: gapWorkClass,
+  holdKind: memberHoldKind.nullable(),
+  cause: gapCauseCode,
+  /** The producer's declared revision of `cause` when it emitted the gap. */
+  causeRev: z.number().int().positive().optional(),
+  roster: gapRoster,
   cohort: z.string().optional(),
   /** Related records whose current authority is required to show this gap. */
   relatedSubjects: z.array(z.string()).optional(),
@@ -151,10 +170,7 @@ export function resolveStage(state: {
   if (state.working) return "working";
   const first = state.gaps[0];
   if (!first) return "done";
-  return first.workClass === "member_hold" ||
-    (first.workClass === undefined && first.actor === "you")
-    ? "needs_you"
-    : "waiting";
+  return first.workClass === "member_hold" ? "needs_you" : "waiting";
 }
 
 export const gapCause = z.object({

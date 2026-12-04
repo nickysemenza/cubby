@@ -9,6 +9,7 @@
  * policy and marks its `RecordKey` so its evidence does not recreate it.
  */
 import type { ActorContext } from "@cubby/schemas/context";
+import { type EntityRef, parseEntityRef } from "@cubby/schemas/identifiers";
 import {
   FIELDS_SCOPE,
   QUALITY_SCOPE,
@@ -53,14 +54,35 @@ export type StoredDecision = DecisionInput & {
   other: string | null;
 };
 
+/** A `set`/`none` assignment of one authored field on a shortcode-entity record. */
+type AuthoredFieldDecision = Omit<
+  StoredDecision,
+  "channel" | "kind" | "field"
+> & { channel: "assignment"; kind: "set" | "none"; field: string };
+
+/** A rejection of a shortcode-entity record no reconciler owns. */
+type RecordRejectDecision = Omit<StoredDecision, "channel" | "kind"> & {
+  channel: "rejection";
+  kind: "reject";
+};
+
 /**
  * The entity writers a caller supplies: the authored entity's ordinary writer
  * for a field decision, or its delete policy for a rejection of a record no
- * reconciler owns.
+ * reconciler owns. Both receive the resolved record; ask, drift, bank,
+ * observation and link subjects never reach them.
  */
 export type DecisionWriters = {
-  field?(tx: Database, decision: StoredDecision): Promise<void>;
-  reject?(tx: Database, decision: StoredDecision): Promise<void>;
+  field?(
+    tx: Database,
+    record: EntityRef,
+    decision: AuthoredFieldDecision,
+  ): Promise<void>;
+  reject?(
+    tx: Database,
+    record: EntityRef,
+    decision: RecordRejectDecision,
+  ): Promise<void>;
 };
 
 const actorKind = (actor: ActorContext) =>
@@ -78,6 +100,15 @@ const recordOf = (subject: string, registry: KernelRegistry) => {
       ),
     )
     ? { entity, id: match[2]! }
+    : null;
+};
+
+/** A shortcode-entity record subject, parsed once; reconciler table targets are not authored records. */
+const authoredRecordOf = (subject: string): EntityRef | null => {
+  const match = /^([A-Za-z][\w-]*):([0-9a-f-]{36})$/u.exec(subject);
+  const entity = match?.[1];
+  return match && entity && isShortcodeEntity(entity)
+    ? parseEntityRef(entity, match[2])
     : null;
 };
 
@@ -234,6 +265,7 @@ export async function decide(
     for (const decision of stored) {
       discovered.push(...(decision.scopes ?? []));
       const record = recordOf(decision.subject, registry);
+      const authored = authoredRecordOf(decision.subject);
       if (decision.channel === "rejection" && record) {
         removalKeys.push(ownerKey(record.entity, record.id));
         if (decision.kind === "reject") {
@@ -276,7 +308,12 @@ export async function decide(
                   );
               },
             );
-          } else if (writers.reject) await writers.reject(tx, decision);
+          } else if (writers.reject && authored)
+            await writers.reject(tx, authored, {
+              ...decision,
+              channel: "rejection",
+              kind: "reject",
+            });
           else
             throw new KernelContractError(
               `No reconciler owns ${decision.subject} and no delete policy was supplied`,
@@ -305,13 +342,21 @@ export async function decide(
       }
       // A column a reconciler owns takes its decision through that
       // reconciler; the entity's writer applies only authored columns.
+      // A `release` of an authored field names no writer.
       if (
-        record &&
-        decision.channel === "assignment" &&
+        authored &&
         writers.field &&
-        !(decision.field && ownsField(registry, record.entity, decision.field))
+        decision.channel === "assignment" &&
+        (decision.kind === "set" || decision.kind === "none") &&
+        decision.field &&
+        !ownsField(registry, authored.entity, decision.field)
       )
-        await writers.field(tx, decision);
+        await writers.field(tx, authored, {
+          ...decision,
+          channel: "assignment",
+          kind: decision.kind,
+          field: decision.field,
+        });
     }
     const assignments = await relatedMemberships(
       tx,

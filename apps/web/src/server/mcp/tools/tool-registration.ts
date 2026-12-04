@@ -63,8 +63,9 @@ import {
 } from "./action-schema";
 import { oneOrManyLists, pagedRead } from "./list-page";
 import {
+  describeInputSchema,
+  describeMcpActions,
   describeToolOutputSchema,
-  withProgressiveDisclosure,
 } from "./progressive-disclosure";
 import { declareToolListing, type ToolListing } from "./tool-catalog";
 import {
@@ -94,7 +95,7 @@ const emptyInputSchema = z.object({});
 
 export type ToolArguments = AgentToolArguments;
 export type ToolEntityExtractor = (params: ToolArguments) => string | undefined;
-export type ToolExtra = Parameters<ToolCallback<typeof emptyInputSchema>>[1];
+type ToolExtra = Parameters<ToolCallback<typeof emptyInputSchema>>[1];
 type JsonObject = Extract<JSONType, { [key: string]: JSONType }>;
 
 type McpOperationId = OperationIdOfKind<"query" | "mutation">;
@@ -281,6 +282,8 @@ function deadlineSuffix(write: boolean, elapsedMs: number) {
 
 /** What a refused input's caller does next; a compact tool names `describe`. */
 function inputNext(tool: CompiledTool, operationName: string) {
+  if (tool.compact && operationName === `${tool.name}.describe`)
+    return "Call describe with input.actions naming one or more available actions.";
   const action = tool.actions.get(operationName.split(".")[1] ?? "");
   return tool.compact && action
     ? `Correct the input from issues, or call describe with input.actions ["${shortName(action)}"] for the full contract, then retry.`
@@ -930,6 +933,86 @@ const selfGoverned = (action: CompiledAction) =>
   action.name === "entity.commands" ||
   purchaseAgentSelfGoverned(action.name);
 
+type ToolCall =
+  | { kind: "describe"; actions: () => readonly string[] }
+  | {
+      kind: "action";
+      action: CompiledAction;
+      /** The action's fields plus `_runExecution`; a compact tool's are parsed from `input`. */
+      args: () => ToolArguments;
+    };
+
+const actionName = z.object({ action: z.string() });
+/** A compact call: `action`, its `input` fields and the run envelope, nothing flat. */
+const compactCall = z.strictObject({
+  action: z.string(),
+  input: z
+    .looseObject(
+      {},
+      { error: () => "input must be an object of the action's fields" },
+    )
+    .optional(),
+  _runExecution: z.unknown().optional(),
+});
+
+/** An input refusal at `path`, rendered as `INVALID_INPUT` with the shared envelope. */
+const inputRefusal = (path: string[], message: string): z.ZodError =>
+  // A parse-produced ZodError: a constructed one is not an `Error`, so it
+  // would not be classified as an input refusal.
+  z
+    .unknown()
+    .superRefine((_, ctx) => ctx.addIssue({ code: "custom", path, message }))
+    .safeParse(undefined).error!;
+
+/**
+ * The one reading of a tool call. Compact tools nest the action's fields
+ * under `input` (`describe` included); the `entity` and `entity_read` kernel
+ * tools keep `{action, ...fields}` flat.
+ */
+function toolCall(tool: CompiledTool, params: ToolArguments): ToolCall {
+  const name = actionName.safeParse(params).data?.action;
+  if (tool.compact && name === "describe")
+    return {
+      kind: "describe",
+      actions: () => describeInputSchema.parse(params.input).actions,
+    };
+  const action = name === undefined ? undefined : tool.actions.get(name);
+  if (!action)
+    throw inputRefusal(
+      ["action"],
+      `${tool.name} needs an \`action\`: one of ${tool.actionNames.join(", ")}${tool.compact ? ", describe" : ""}.`,
+    );
+  const { action: _action, ...flat } = params;
+  if (!tool.compact) return { kind: "action", action, args: () => flat };
+  return {
+    kind: "action",
+    action,
+    args: () => {
+      const { input, _runExecution } = compactCall.parse(params);
+      return {
+        ...input,
+        ...(_runExecution === undefined ? {} : { _runExecution }),
+      };
+    },
+  };
+}
+
+/** `describe`'s answer; an unknown action name is an input refusal. */
+function describeCall(
+  tool: CompiledTool,
+  actions: readonly string[],
+  sibling: CompiledTool | undefined,
+) {
+  try {
+    return describeToolOutputSchema.parse(
+      describeMcpActions(tool, actions, sibling),
+    );
+  } catch (error) {
+    if (error instanceof z.ZodError || !(error instanceof Error)) throw error;
+    throw inputRefusal(["input", "actions"], error.message);
+  }
+}
+
 /**
  * The tool arguments an action parses: everything but `action`, and the
  * `_runExecution` envelope only when the action's writer reads it from its
@@ -941,7 +1024,7 @@ function actionArguments(
   params: ToolArguments,
   signedGeneration: string | undefined,
 ): ToolArguments {
-  const { action: _action, _runExecution, ...args } = params;
+  const { _runExecution, ...args } = params;
   if (!action.keepsRunExecution || _runExecution === undefined) return args;
   // Only the run-bound delegation's signature names a coordinator
   // generation; a caller-written value is never trusted.
@@ -997,19 +1080,14 @@ function registerCompiledTool(
   runtime: McpToolRegistrationRuntime,
   sibling?: CompiledTool,
 ): void {
-  const { actionNames } = tool;
-  const actionOf = (params: ToolArguments) => {
-    const name = z.object({ action: z.string() }).safeParse(params)
-      .data?.action;
-    return name === undefined ? undefined : tool.actions.get(name);
-  };
-  remember(toolActionNames, server, tool.name, new Set(actionNames));
+  remember(toolActionNames, server, tool.name, new Set(tool.actionNames));
   remember(toolEntityExtractors, server, tool.name, (params) => {
-    const action = actionOf(params);
-    if (!action) return undefined;
+    const call = toolCall(tool, params);
+    if (call.kind !== "action") return undefined;
+    const { action } = call;
     return action.telemetryEntity(
       action.input.parse(
-        action.prepareInput(actionArguments(action, params, undefined)),
+        action.prepareInput(actionArguments(action, call.args(), undefined)),
       ),
     );
   });
@@ -1044,11 +1122,15 @@ function registerCompiledTool(
         );
       };
       try {
-        const action = actionOf(params);
-        if (!action)
-          throw new Error(
-            `${tool.name} needs an \`action\`: one of ${actionNames.join(", ")}.`,
+        const parsed = toolCall(tool, params);
+        if (parsed.kind === "describe") {
+          operationName = `${tool.name}.describe`;
+          return structuredSuccess(
+            describeCall(tool, parsed.actions(), sibling),
+            undefined,
           );
+        }
+        const { action } = parsed;
         operationName = action.name;
         mutation = action.kind === "mutation";
         const principal = principalFromExtra(extra);
@@ -1057,7 +1139,7 @@ function registerCompiledTool(
           .optional()
           .parse(params._runExecution);
         const raw = action.prepareInput(
-          actionArguments(action, params, delegation?.generation),
+          actionArguments(action, parsed.args(), delegation?.generation),
         );
         const input = action.input.parse(raw);
         action.check?.(input);
@@ -1203,11 +1285,8 @@ function registerCompiledTool(
       }
     });
 
-  const scopedCallback = (params: ToolArguments, extra: ToolExtra) =>
+  const registeredCallback = (params: ToolArguments, extra: ToolExtra) =>
     withDatabaseWriteOutcome(() => callback(params, extra));
-  const registeredCallback = tool.compact
-    ? withProgressiveDisclosure(scopedCallback, tool, sibling)
-    : scopedCallback;
   // The description and schemas `tools/list` publishes come from the
   // declared listing, so registering a tool compiles nothing.
   server.registerTool(

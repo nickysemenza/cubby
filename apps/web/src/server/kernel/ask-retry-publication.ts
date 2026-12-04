@@ -141,7 +141,7 @@ export function publishUnknownAsks(db: Database, filter: SQL) {
       'source:retry quote', 'Retry state is being published',
       jsonb_build_array(jsonb_build_object(
         'kind', ${kernelGapKind.enum.answer}::text, 'input', 'Retry state is being published', 'workClass',${gapWorkClass.enum.evidence_wait}::text,
-        'actor', 'source:retry quote', 'since', to_char(coalesce(a."sentAt", a."createdAt"), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+        'holdKind', NULL, 'cause', ${"ask.retry-publication"}::text, 'roster', ${"stable"}::text, 'actor', 'source:retry quote', 'since', to_char(coalesce(a."sentAt", a."createdAt"), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
         'until', NULL, 'actions', '[]'::jsonb, 'inputHash', a."inputHash", 'askState', ${ASK.unknown}
       )), now()
     FROM "Ask" a WHERE a.state = ${ASK.unknown} AND a."cancelledAt" IS NULL AND ${filter}

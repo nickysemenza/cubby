@@ -19,6 +19,7 @@ import type {
 import type {
   DecisionChannel,
   DecisionKind,
+  GapRoster,
   KernelActor,
   KernelGap,
   KernelGapAction,
@@ -37,6 +38,7 @@ import type { AskRecoveryPolicy } from "~/server/kernel/ask-rejection";
 
 import type { Computed } from "./compute";
 import type { Difference } from "./diff";
+import type { DriftPlan } from "./drift-ruling";
 import type { Reads } from "./reads";
 import type { ColumnValues } from "./row";
 
@@ -479,10 +481,44 @@ export type DecisionInForce = {
 };
 
 export type GapOptions = {
+  /** The gap's stable machine cause (`<scope>.<what>`), never member text. */
+  cause: string;
+  /** How a held baseline carries the gap; `stable` unless it lists candidates. */
+  roster?: GapRoster;
   cohort?: string;
   relatedSubjects?: readonly string[];
   since?: Date | null;
   actions?: readonly KernelGapAction[];
+};
+
+/**
+ * What a subject's candidate pairs resolve to:
+ * - `conflict`: two or more pairs are decided same.
+ * - `same`: exactly one pair is decided same; it outranks every proof.
+ * - `proven`: no pair is decided same and the reconciler proves one open
+ *   pair same; the other open pairs are not asked.
+ * - `open`: undecided pairs to ask same or distinct about, and only those.
+ * - `none`: every pair is distinct or excluded.
+ */
+type PairResolution<T> =
+  | { kind: "conflict"; rows: readonly T[] }
+  | { kind: "same"; row: T; decision: DecisionInForce }
+  | { kind: "proven"; row: T; proof: string }
+  | { kind: "open"; rows: readonly T[] }
+  | { kind: "none" };
+
+type PairClassifier<T, X extends string> = {
+  /** The other subject of the identity pair. */
+  other(row: T): string;
+  /** An undecided pair's standing before any proof. */
+  classify(row: T): { state: "excluded"; basis: X } | { state: "open" };
+  /** A proof among the open pairs, sought only when no pair is decided same. */
+  prove?(open: readonly T[]): { row: T; proof: string } | null;
+};
+
+type PairClasses<T> = {
+  same: readonly { row: T; decision: DecisionInForce }[];
+  open: readonly T[];
 };
 
 type MemberHoldOptions = Omit<GapOptions, "actions"> & {
@@ -532,6 +568,26 @@ export interface Pure {
   ): DecisionInForce | null;
   /** In-force identity decisions keyed by other subject, under the same subject fence as decision(). */
   identityDecisions(subject: string): ReadonlyMap<string, "same" | "distinct">;
+  /**
+   * Classify every candidate pair of `subject`: decided same, open, or (left
+   * out) distinct or excluded. The roster form, for a subject that may be the
+   * same as several candidates; the caller owns cardinality.
+   */
+  classifyPairs<T, X extends string>(
+    subject: string,
+    candidates: readonly T[],
+    classifier: Omit<PairClassifier<T, X>, "prove">,
+  ): PairClasses<T>;
+  /**
+   * Resolve every candidate pair of `subject` once: member identity decisions,
+   * then the reconciler's exclusions and proof. Order-independent; a decided
+   * pair is never open.
+   */
+  resolvePairs<T, X extends string>(
+    subject: string,
+    candidates: readonly T[],
+    classifier: PairClassifier<T, X>,
+  ): PairResolution<T>;
   /** The natural keys this scope owns now, for each declared write table. */
   existing(target: ColumnRef): readonly string[];
   /** The id of a record this scope owns, for decisions about it; null before it exists. */
@@ -603,9 +659,9 @@ export interface Pure {
    */
   disagree(input: string, options?: { asked: true }): void;
   gap: {
-    evidence(input: string, actor: KernelActor, options?: GapOptions): void;
-    answer(input: string, actor: KernelActor, options?: GapOptions): void;
-    agent(input: string, options?: GapOptions): void;
+    evidence(input: string, actor: KernelActor, options: GapOptions): void;
+    answer(input: string, actor: KernelActor, options: GapOptions): void;
+    agent(input: string, options: GapOptions): void;
     hold(input: string, options: MemberHoldOptions): void;
     choose(
       input: string,
@@ -614,8 +670,8 @@ export interface Pure {
         actions: readonly KernelGapAction[];
       },
     ): void;
-    time(input: string, until: Date, options?: GapOptions): void;
-    unsupported(input: string, options?: GapOptions): void;
+    time(input: string, until: Date, options: GapOptions): void;
+    unsupported(input: string, options: GapOptions): void;
   };
   done(): Desired;
 }
@@ -692,6 +748,11 @@ export type Reconciler<In = unknown> = {
   readonly rules: string;
   /** What Cubby may decide about this reconciler's Drift without a member. */
   readonly drift?: DriftPolicy;
+  /**
+   * Revisions of gap causes this reconciler rechecks. Bumping one revisits
+   * only the scopes holding a gap of that cause at an older revision.
+   */
+  readonly causes?: Readonly<Record<string, number>>;
   /** Find new scopes from committed output keys, including when no prior scope read them. */
   discover?(keys: readonly Key[]): SQL | null;
   load(reads: Reads, keys: readonly string[]): Promise<Map<string, In>>;
@@ -720,6 +781,22 @@ export type KeyedMatch = {
 };
 
 export type DriftPolicy = {
+  /**
+   * A member-reviewed proposal that is the scope's first booking. Approval
+   * records the authority Decision (assignment, set, true) before re-deriving,
+   * then publishes only when the re-derived plan, normalized by `replay`,
+   * still hashes to the reviewed proposal.
+   */
+  firstBooking?: {
+    applies(input: {
+      scope: ScopeRef;
+      diff: Difference;
+      storedBindings: Computed["storedBindings"];
+    }): boolean;
+    authority(scope: ScopeRef): { subject: string; field: string };
+    replay?(reviewed: Difference, accepted: DriftPlan): DriftPlan;
+  };
+
   /** Authorize only this exact publication, under the apply gate. Verify it again after writes. */
   keyedMatch?(
     tx: Database,
@@ -761,6 +838,7 @@ export function defineReconciler<In>(spec: {
   identityKinds?: readonly ShortcodeEntity[];
   asks?: readonly AskKind[];
   drift?: DriftPolicy;
+  causes?: Reconciler<In>["causes"];
   discover?: Reconciler<In>["discover"];
   publishGaps?: Reconciler<In>["publishGaps"];
   load(reads: Reads, keys: readonly string[]): Promise<Map<string, In>>;

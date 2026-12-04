@@ -51,12 +51,7 @@ describe("Run lifecycle through MCP", () => {
     return callMcpTool(
       createMcpServer(),
       "run",
-      {
-        action: "lifecycle",
-        runId,
-        controlAction,
-        ...extra,
-      },
+      { action: "lifecycle", input: { runId, controlAction, ...extra } },
       request,
       { entityKernel: entityKernelContextSchema.parse(request) },
     );
@@ -240,8 +235,7 @@ describe("Mail import switch and discovery through MCP", () => {
     });
   const enable = (mailbox = mailboxId) => ({
     action: "set_mail_import",
-    mailboxId: mailbox,
-    enabled: true,
+    input: { mailboxId: mailbox, enabled: true },
   });
 
   it("turns Mail import on and starts discovery for an owned mailbox", async () => {
@@ -285,7 +279,7 @@ describe("Mail import switch and discovery through MCP", () => {
       (
         await call("purchase_import", {
           action: "discover_mail",
-          mailboxId,
+          input: { mailboxId },
         })
       ).isError,
     ).not.toBe(true);
@@ -319,7 +313,7 @@ describe("Mail import switch and discovery through MCP", () => {
 
     const discovered = await call("purchase_import", {
       action: "discover_mail",
-      mailboxId,
+      input: { mailboxId },
     });
     expect(discovered.isError).not.toBe(true);
     expect(discovered.structuredContent).toEqual({ started: 1, running: 0 });
@@ -383,7 +377,7 @@ describe("Mail import switch and discovery through MCP", () => {
     ).not.toHaveProperty("budget");
     const reset = await call("ai_funding", {
       action: "reset_funding_refusal",
-      source: "credit",
+      input: { source: "credit" },
     });
     expect(reset.isError).not.toBe(true);
     expect(reset.structuredContent).toMatchObject({
@@ -398,7 +392,7 @@ describe("Mail import switch and discovery through MCP", () => {
     expect((await call("purchase_import", enable())).isError).not.toBe(true);
     const discovered = await call("purchase_import", {
       action: "discover_mail",
-      mailboxId,
+      input: { mailboxId },
     });
     expect(discovered.isError).not.toBe(true);
     expect(discovered.structuredContent).toEqual({ started: 1, running: 0 });
@@ -408,8 +402,12 @@ describe("Mail import switch and discovery through MCP", () => {
     await connect(mailboxId);
     expect((await call("purchase_import", enable())).isError).toBe(true);
     expect(
-      (await call("purchase_import", { action: "discover_mail", mailboxId }))
-        .isError,
+      (
+        await call("purchase_import", {
+          action: "discover_mail",
+          input: { mailboxId },
+        })
+      ).isError,
     ).toBe(true);
     await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Synthetic MCP approval member",
@@ -424,7 +422,7 @@ describe("Mail import switch and discovery through MCP", () => {
       (
         await call("purchase_import", {
           action: "discover_mail",
-          mailboxId: "synthetic-unowned-mailbox",
+          input: { mailboxId: "synthetic-unowned-mailbox" },
         })
       ).isError,
     ).toBe(true);
@@ -473,8 +471,7 @@ describe("Mail import switch and discovery through MCP", () => {
           "purchase_import",
           {
             action: "controlled_mail_import",
-            mailboxId,
-            vendorId: vendor.shortcode,
+            input: { mailboxId, vendorId: vendor.shortcode },
           },
           run.id,
         )
@@ -484,7 +481,7 @@ describe("Mail import switch and discovery through MCP", () => {
       (
         await call(
           "purchase_import",
-          { action: "resume_controlled_mail_import", mailboxId },
+          { action: "resume_controlled_mail_import", input: { mailboxId } },
           run.id,
         )
       ).isError,

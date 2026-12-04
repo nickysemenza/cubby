@@ -33,6 +33,7 @@ import {
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import { getTableColumns, inArray, sql, type SQL } from "drizzle-orm";
 
+import { visibleFieldGapSql } from "~/server/ai/policy/field-rules";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
@@ -42,7 +43,6 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { isShortcodeEntity } from "~/server/entity-kernel/repo/entity-identity";
 import { inheritedResetPreview } from "~/server/generic/field-explanation/repo/inherited-reset-preview";
-import { classifiedGapSql } from "~/server/kernel/held-gap-classification";
 import { isoText } from "~/server/kernel/sql-time";
 
 import {
@@ -55,7 +55,7 @@ import { MAX_SCOPE_ATTEMPTS } from "./claim";
 import { computeBatch } from "./compute";
 import { evidenceVisibleTo, type Json, type ScopeRef } from "./define";
 import { machineryErrorText as rawText } from "./error-presentation";
-import { gapSinceSql } from "./held-gap";
+import { askGapCause, gapSinceSql } from "./held-gap";
 import { resolveForRead } from "./identity";
 import { recordSubject } from "./keys";
 import { memberActionScopes } from "./projection";
@@ -257,7 +257,7 @@ export async function machinery(
               ${gapSinceSql(sql`detail.gap`, sql`p."createdAt"`, sql`coalesce(s."inputsChangedAt", s."reconciledAt", d0."updatedAt", e."createdAt")`)})
               ORDER BY stored.ordinal), '[]'::jsonb)
               FROM jsonb_array_elements(s.gaps) WITH ORDINALITY stored(gap, ordinal)
-              CROSS JOIN LATERAL (${classifiedGapSql(sql`stored.gap`, sql`s."scopeKind"`, sql`s."scopeKey"`, sql`p.difference`)}) detail
+              CROSS JOIN LATERAL (SELECT stored.gap WHERE ${visibleFieldGapSql(sql`s."scopeKind"`, sql`stored.gap`)}) detail
             ) AS gaps, s.inputs, s.stage,
             s."errorClass", s.error, s."durationMs", ${isoText(sql`s."reconciledAt"`)} AS "reconciledAt",
             ${isoText(sql`s."inputsChangedAt"`)} AS "inputsChangedAt"
@@ -318,7 +318,8 @@ export async function machinery(
             inputsHash: string;
             difference: unknown;
             askCount: number;
-            estimatedCostMicros: string | number | null;
+            // int8 under to_jsonb is a JSON number.
+            estimatedCostMicros: number | null;
           }>(sql`
           SELECT p."scopeKind" AS kind, p."scopeKey" AS key, p."proposalHash", p."inputsHash", p.difference, p."askCount", p."estimatedCostMicros"
           FROM "Drift" p JOIN ${wanted} w ON w.kind = p."scopeKind" AND w.key = p."scopeKey" LIMIT 1`),
@@ -432,7 +433,7 @@ export async function machinery(
                 inputHash: string;
                 model: string | null;
                 tier: string | null;
-                costMicros: string | number | null;
+                costMicros: number | null;
                 createdAt: string;
               }>(sql`
               SELECT "inputHash", model, tier, "costMicros", ${isoText(sql`"createdAt"`)} AS "createdAt"
@@ -509,7 +510,7 @@ export async function machinery(
           answer: {
             model: row?.model ?? null,
             tier: row?.tier ?? null,
-            costMicros: row?.costMicros == null ? null : Number(row.costMicros),
+            costMicros: row?.costMicros ?? null,
             inputHash: input.inputHash,
             rawError: rawText(ask?.lastError),
           },
@@ -566,6 +567,10 @@ export async function machinery(
                 kind: "answer" as const,
                 input: label,
                 actor: "cubby" as const,
+                workClass: "evidence_wait" as const,
+                holdKind: null,
+                cause: askGapCause(row.feature),
+                roster: "stable" as const,
                 since: row.createdAt,
                 until: null,
                 actions: [],
@@ -765,16 +770,12 @@ export async function machinery(
               // SAFETY: the column stores the exact proposed difference.
               difference: proposal.difference as Json,
               askCount: proposal.askCount,
-              estimatedCostMicros:
-                proposal.estimatedCostMicros === null
-                  ? null
-                  : Number(proposal.estimatedCostMicros),
+              estimatedCostMicros: proposal.estimatedCostMicros,
             }
           : null,
         passes,
         totalCostMicros: answers.reduce(
-          (sum, row) =>
-            sum + (row.costMicros == null ? 0 : Number(row.costMicros)),
+          (sum, row) => sum + (row.costMicros ?? 0),
           0,
         ),
         resetPreview: options.field

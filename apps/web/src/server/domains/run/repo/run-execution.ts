@@ -10,8 +10,13 @@ import { TARGETED_MAIL_SEARCH_WAIT_KIND } from "@cubby/schemas/execution";
  * itself is declared in `workflows/runs/run-pass.ts`. Mail discovery still
  * uses the same Pass claim and retains its provider-page checkpoint.
  */
+import { PREPARED_IMPORT_SCOPE } from "@cubby/schemas/kernel/background-work";
 import { askState, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
-import { importOperationStatusOut } from "@cubby/schemas/purchase-import";
+import { resolveStage, type KernelGap } from "@cubby/schemas/kernel/stage";
+import {
+  importOperationStatusOut,
+  purchaseAgentEvent,
+} from "@cubby/schemas/purchase-import";
 import {
   isExecutedRunPurpose,
   runPurpose,
@@ -43,6 +48,7 @@ import {
   passRoutineSql,
   runOwnedPassRoutineSql,
 } from "~/server/kernel/pass-timing";
+import { isoText } from "~/server/kernel/sql-time";
 
 export const PREPARED_IMPORT_WAIT =
   "Prepared, waiting for a member to approve and import";
@@ -65,6 +71,97 @@ export const preparedImportWaitingSql = (owner: {
     AND EXISTS (SELECT 1 FROM "RunOperation" o WHERE o."runId" = ${owner.id}
       AND o.kind = 'prepare_purchase_import' AND o.state = ${importOperationStatusOut.shape.state.enum.completed})
     AND NOT ${preparedImportHasCommitSql(owner.id)})`;
+
+const preparedImportReadyGap = {
+  kind: "evidence",
+  input: PREPARED_IMPORT_WAIT,
+  actor: "source:member approval",
+  workClass: "evidence_wait",
+  holdKind: null,
+  cause: "run.prepared-import-ready",
+  roster: "stable",
+  until: null,
+  inputHash: null,
+  actions: [],
+} satisfies Omit<KernelGap, "since">;
+const preparedImportHeldGap = {
+  kind: "decision",
+  input:
+    "Review Product choices on the prepared import Run, then approve and import",
+  actor: "you",
+  workClass: "member_hold",
+  holdKind: "identity_ambiguity",
+  cause: "run.prepared-import-hold",
+  roster: "stable",
+  until: null,
+  inputHash: null,
+  actions: [],
+} satisfies Omit<KernelGap, "since" | "cohort">;
+
+const preparedImportStage = {
+  ready: resolveStage({
+    ended: false,
+    working: false,
+    stuck: false,
+    gaps: [preparedImportReadyGap],
+  }),
+  held: resolveStage({
+    ended: false,
+    working: false,
+    stuck: false,
+    gaps: [preparedImportHeldGap],
+  }),
+};
+
+/**
+ * A prepare receipt is ready when it lists at least one order and every order
+ * lists its lines, each with `requiresProductResolution` false. Anything
+ * else, including a malformed receipt, holds the Run for the member.
+ */
+const preparationReadySql = (result: SQL) => sql<boolean>`CASE
+  WHEN jsonb_typeof(${result}->'orders') = 'array' AND jsonb_array_length(${result}->'orders') > 0
+  THEN NOT EXISTS (SELECT FROM jsonb_array_elements(${result}->'orders') ord(value)
+    WHERE CASE WHEN jsonb_typeof(ord.value->'lines') = 'array'
+      THEN EXISTS (SELECT FROM jsonb_array_elements(ord.value->'lines') line(value)
+        WHERE jsonb_typeof(line.value->'requiresProductResolution') IS DISTINCT FROM ${"boolean"}
+          OR line.value->'requiresProductResolution' = 'true'::jsonb)
+      ELSE true END)
+  ELSE false END`;
+
+/**
+ * Prepared-import Work, derived from each waiting Run's latest prepare
+ * receipt: ready for the member's approval, or held for Product choices.
+ * A commit operation, retirement or the Run ending removes it in the same read.
+ */
+export const preparedImportWorkSql = () => sql`
+  SELECT r.id AS "runId", r."startedAt", receipt.at, receipt.ready
+  FROM "Run" r
+  CROSS JOIN LATERAL (
+    SELECT o."completedAt" AS at, ${preparationReadySql(sql`o.result`)} AS ready
+    FROM "RunOperation" o
+    WHERE o."runId" = r.id AND o.kind = 'prepare_purchase_import'
+      AND o.state = ${importOperationStatusOut.shape.state.enum.completed} AND o.result IS NOT NULL
+    ORDER BY o."completedAt" DESC, o.id DESC LIMIT 1
+  ) receipt
+  WHERE ${notDeleted("r")} AND r."retiredAt" IS NULL
+    AND ${preparedImportWaitingSql({ id: sql`r.id`, purpose: sql`r.purpose`, status: sql`r.status` })}`;
+
+/**
+ * `ScopeState` for Work readers: stored scopes plus each waiting prepared
+ * import as a derived `preparedImport` scope with one gap since its receipt.
+ */
+export const workScopeStateSql = () => sql`(
+  SELECT "scopeKind", "scopeKey", stage, gaps, "mergedIntoKey", rules, "inputsChangedAt", "reconciledAt"
+  FROM "ScopeState" WHERE "scopeKind" <> ${PREPARED_IMPORT_SCOPE}
+  UNION ALL
+  SELECT ${PREPARED_IMPORT_SCOPE}::text, w."runId"::text,
+    CASE WHEN w.ready THEN ${preparedImportStage.ready} ELSE ${preparedImportStage.held} END,
+    jsonb_build_array(CASE WHEN w.ready THEN ${JSON.stringify(preparedImportReadyGap)}::jsonb
+      ELSE ${JSON.stringify(preparedImportHeldGap)}::jsonb || jsonb_build_object('cohort', w."runId"::text) END
+      || jsonb_build_object('since', ${isoText(sql`w.at`)})),
+    NULL::text, ${"derived"}::text, NULL::timestamp, w.at
+  FROM (${preparedImportWorkSql()}) w
+)`;
 
 export const RUN_EXECUTE_PASS = "run.execute";
 const MAIL_SEARCH_PACE_MINUTES = 60;
@@ -107,6 +204,18 @@ export const runPassCursor = z.object({
   answerWait: z.object({ pending: z.number(), seconds: z.number() }).optional(),
 });
 export type RunPassCursor = z.infer<typeof runPassCursor>;
+
+/** A coordinator Run's Pass cursor: its queued agent events, drained in order. */
+export const coordinatorCursor = z.object({
+  coordinator: z.literal(true),
+  runId: z.uuid(),
+  events: z.array(purchaseAgentEvent).default([]),
+  drainAdmitted: z.literal(true).optional(),
+});
+
+/** Whether the Pass row aliased `pass` carries coordinator work. */
+export const coordinatorPassSql = (pass: SQL) =>
+  sql`coalesce(${pass}.cursor ? ${"coordinator"}, false)`;
 
 /** Where a Run's Pass stands; `null` when the Run has no Pass row. */
 export type RunPassState = {

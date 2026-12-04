@@ -101,7 +101,6 @@ const scopeState = (columns: SQL) => sql`LEFT JOIN LATERAL (
           CASE WHEN first_gap.hidden AND stored.stage IN (${STAGE.needsYou}, ${STAGE.waiting}) THEN
             CASE WHEN visible.gap IS NULL THEN ${STAGE.done}
               WHEN visible.gap->>'workClass' = ${sqlEnumConstant(gapWorkClass, "member_hold")}
-                OR (visible.gap->>'workClass' IS NULL AND visible.gap->>'actor' = 'you')
               THEN ${STAGE.needsYou} ELSE ${STAGE.waiting} END
             ELSE stored.stage END AS stage,
           CASE WHEN first_gap.hidden THEN visible.gap->>'actor' ELSE stored."nextActor" END AS "nextActor",

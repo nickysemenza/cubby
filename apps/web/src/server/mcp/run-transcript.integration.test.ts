@@ -136,12 +136,7 @@ describe("member Run transcript through MCP", () => {
       callMcpTool(
         createMcpServer(),
         "run_read",
-        {
-          action: "transcript",
-          runId,
-          pageSize: 1,
-          cursor,
-        },
+        { action: "transcript", input: { runId, pageSize: 1, cursor } },
         mcpContext,
       );
     const first = await read(owned.shortcode);

@@ -72,7 +72,7 @@ describe("member discovery readiness through MCP", () => {
       const result = await callMcpTool(
         createMcpServer(),
         "run_read",
-        { action: "work_snapshot", runId: discovery.shortcode },
+        { action: "work_snapshot", input: { runId: discovery.shortcode } },
         mcpContext,
       );
       expect(result.isError).not.toBe(true);
@@ -195,7 +195,13 @@ describe("member discovery readiness through MCP", () => {
       action: "work_snapshot" | "transcript",
       runId = discovery.shortcode,
       context = mcpContext,
-    ) => callMcpTool(createMcpServer(), "run_read", { action, runId }, context);
+    ) =>
+      callMcpTool(
+        createMcpServer(),
+        "run_read",
+        { action, input: { runId } },
+        context,
+      );
     const status = await read("work_snapshot");
     expect(status.isError).not.toBe(true);
     expect(status.structuredContent).toMatchObject({

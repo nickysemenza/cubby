@@ -13,7 +13,6 @@ import {
   type BackgroundWork,
 } from "@cubby/schemas/kernel/background-work";
 import { askState, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
-import { gapWorkClass } from "@cubby/schemas/kernel/stage";
 import {
   MAIL_DISCOVERY_ADMISSION_WAIT,
   mailboxDiscoveryProgress,
@@ -31,7 +30,7 @@ import { IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION } from "~/server/domains/ima
 import { loadRunController } from "~/server/domains/run/repo/control-scope";
 import {
   PREPARED_IMPORT_WAIT,
-  preparedImportWaitingSql,
+  preparedImportWorkSql,
 } from "~/server/domains/run/repo/run-execution";
 import {
   HOSTED_TURN_RETIREMENT_PASS,
@@ -287,13 +286,9 @@ export async function readBackgroundWork(
         CASE WHEN pg_input_is_valid(c."scopeKey", ${"uuid"}::text) THEN c."scopeKey"::uuid END
       FROM candidate_scopes c WHERE c."scopeKind"=${"run"}::text
     ), ready_preparations AS MATERIALIZED (
-      SELECT r.id, r."startedAt" FROM "Run" r
-      WHERE ${notDeleted("r")} AND r."retiredAt" IS NULL
-        AND ${workRunVisibleTo(sql`r`, viewer.userId)}
-        AND ${preparedImportWaitingSql({ id: sql`r.id`, purpose: sql`r.purpose`, status: sql`r.status` })}
-        AND EXISTS (SELECT FROM "ScopeState" s WHERE s."scopeKind" = 'preparedImport'
-          AND s."scopeKey" = r.id::text AND s."mergedIntoKey" IS NULL
-          AND s.gaps->0->>'workClass' = ${gapWorkClass.enum.evidence_wait})
+      SELECT w."runId" AS id, w."startedAt" FROM (${preparedImportWorkSql()}) w
+      JOIN "Run" r ON r.id = w."runId"
+      WHERE w.ready AND ${workRunVisibleTo(sql`r`, viewer.userId)}
     ), candidate_runs AS MATERIALIZED (
       SELECT id FROM ready_preparations UNION
       SELECT p."runId" AS id FROM open_passes p WHERE p."runId" IS NOT NULL

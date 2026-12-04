@@ -19,6 +19,7 @@ import { getTableColumns, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 
+import { visibleFieldGapSql } from "~/server/ai/policy/field-rules";
 import type { Database } from "~/server/db/database";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -35,12 +36,12 @@ import {
   livePurchasePaperworkWait,
   pricedOrderLinesWait,
 } from "~/server/domains/financial-transaction/repo/work-facts";
+import { workScopeStateSql } from "~/server/domains/run/repo/run-execution";
 import {
   catalogResearchWaits,
   storedCatalogResearchWait,
 } from "~/server/generic/data-quality/repo/sql";
 import { askRejectedSql } from "~/server/kernel/ask-rejection";
-import { classifiedGapSql } from "~/server/kernel/held-gap-classification";
 import { isoText } from "~/server/kernel/sql-time";
 
 import { askRetryScope, memberAskRetryGaps } from "./ask-retry-publication";
@@ -249,10 +250,10 @@ export function scopeGapRecordsSql(
       SELECT s."scopeKind", s."scopeKey", s.stage, detail.gap,
         ${gapSinceSql(sql`detail.gap`, sql`p."createdAt"`, sql`coalesce(s."inputsChangedAt", s."reconciledAt")`)} AS since,
         ${subjectTokens(sql`detail.gap`)} AS subject_tokens
-      FROM "ScopeState" s
+      FROM ${workScopeStateSql()} s
       LEFT JOIN "Drift" p USING ("scopeKind", "scopeKey")
       CROSS JOIN LATERAL jsonb_array_elements(s.gaps) stored(gap)
-      CROSS JOIN LATERAL (${classifiedGapSql(sql`stored.gap`, sql`s."scopeKind"`, sql`s."scopeKey"`, sql`p.difference`)} OFFSET 0) detail
+      CROSS JOIN LATERAL (SELECT stored.gap WHERE ${visibleFieldGapSql(sql`s."scopeKind"`, sql`stored.gap`)} OFFSET 0) detail
       WHERE s."scopeKind" NOT IN (${askRetryScope}, 'importReview') AND ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
         AND NOT ${storedCatalogResearchWait(sql`s."scopeKind"`, sql`s."scopeKey"`, sql`stored.gap`)}
         AND ${livePublishedPair(sql`s."scopeKind"`, sql`s."scopeKey"`)}
@@ -294,7 +295,8 @@ export function scopeGapRecordsSql(
           ? sql`
         UNION ALL
         SELECT 'quality', "scopeKey", ${STAGE.waiting},
-          jsonb_build_object('kind', ${"evidence"}::text, 'workClass', ${"evidence_wait"}::text, 'input', reason,
+          jsonb_build_object('kind', ${"evidence"}::text, 'workClass', ${"evidence_wait"}::text,
+            'holdKind', NULL, 'cause', ${"quality.catalog-research-wait"}::text, 'roster', ${"stable"}::text, 'input', reason,
             'actor', ${RESEARCH_EVIDENCE_ACTOR}::text, 'actions', '[]'::jsonb),
           ${isoText(sql`live.at`)}, ARRAY[]::text[]
         FROM (${catalogResearchWaits()}) live`
@@ -311,7 +313,7 @@ export function scopeGapRecordsSql(
       UNION ALL
       SELECT d."scopeKind", d."scopeKey", ${STAGE.stuck},
         jsonb_build_object('kind', ${kernelGap.shape.kind.enum.decision}::text, 'workClass', ${gapWorkClass.enum.agent_work}::text,
-          'input', 'Investigate the isolated reconciliation failure', 'actions', '[]'::jsonb),
+          'holdKind', NULL, 'cause', ${"kernel.isolated-failure"}::text, 'roster', ${"stable"}::text, 'input', 'Investigate the isolated reconciliation failure', 'actions', '[]'::jsonb),
         ${isoText(sql`d."updatedAt"`)}, ARRAY[]::text[]
       FROM "ScopeDirty" d JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
       WHERE d.attempts > ${MAX_SCOPE_ATTEMPTS} AND s."errorClass" = 'isolated' AND s."mergedIntoKey" IS NULL

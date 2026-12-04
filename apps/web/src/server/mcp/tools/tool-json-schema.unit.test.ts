@@ -1,7 +1,7 @@
 import { galleryEntities } from "@cubby/schemas/entity-manifest";
 import { testShortcode } from "@cubby/schemas/testing";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/client/validators/ajv";
-import { fromPartial } from "@total-typescript/shoehorn";
+import { McpServer } from "@modelcontextprotocol/server";
 import { describe, expect, it } from "vitest";
 import { type JSONType, z } from "zod";
 
@@ -10,13 +10,14 @@ import {
   MCP_TOOL_BINDINGS,
   MCP_TOOL_DECLARATIONS,
 } from "~/server/mcp/tool-bindings";
-
 import {
-  describeMcpActions,
-  withProgressiveDisclosure,
-} from "./progressive-disclosure";
+  callMcpTool,
+  observedMcpRuntime,
+} from "~/server/testing/mcp-test-utils";
+
+import { describeMcpActions } from "./progressive-disclosure";
 import { advertisedJsonSchema, safeToJsonSchema } from "./tool-json-schema";
-import { compiledMcpTools } from "./tool-registration";
+import { compiledMcpTools, registerMcpTools } from "./tool-registration";
 
 type JsonObject = Extract<JSONType, { [key: string]: JSONType }>;
 
@@ -107,14 +108,17 @@ describe("MCP tool JSON Schema — toWire parity", () => {
       inputSchema: { type: "object", properties: expect.any(Object) },
       outputSchema: { type: "object" },
     });
-    const handler = withProgressiveDisclosure(
-      async () => ({ content: [] }),
-      nutrition,
+    const server = new McpServer({ name: "test", version: "1.0.0" });
+    registerMcpTools(
+      server,
+      MCP_TOOL_BINDINGS,
+      MCP_TOOL_DECLARATIONS,
+      observedMcpRuntime({}),
     );
-    const describedResult = await handler(
-      { action: "describe", input: { actions: ["plan_recipe"] } },
-      fromPartial({}),
-    );
+    const describedResult = await callMcpTool(server, "nutrition", {
+      action: "describe",
+      input: { actions: ["plan_recipe"] },
+    });
     expect(describedResult.isError).not.toBe(true);
     expect(describedResult.structuredContent).toMatchObject({
       actions: [
@@ -125,17 +129,33 @@ describe("MCP tool JSON Schema — toWire parity", () => {
         },
       ],
     });
-    const unknownResult = await handler(
-      { action: "describe", input: { actions: ["missing"] } },
-      fromPartial({}),
-    );
+    const unknownResult = await callMcpTool(server, "nutrition", {
+      action: "describe",
+      input: { actions: ["missing"] },
+    });
     expect(unknownResult.isError).toBe(true);
     expect(unknownResult._meta?.["cubby/error"]).toMatchObject({
       code: "BAD_REQUEST",
-      message: expect.stringMatching(
-        /^Unknown action "missing"\. Available actions: \w+/u,
-      ),
-      next: expect.any(String),
+      reason: "INVALID_INPUT",
+      issues: [
+        {
+          path: ["input", "actions"],
+          message: expect.stringMatching(
+            /^Unknown action "missing"\. Available actions: \w+/u,
+          ),
+        },
+      ],
+      next: expect.stringContaining("describe"),
+    });
+    // A flat `{action, ...fields}` call is refused: compact fields live in `input`.
+    const flat = await callMcpTool(server, "nutrition", {
+      action: "plan_recipe",
+      recipeId: "RCP-SYN1",
+    });
+    expect(flat.isError).toBe(true);
+    expect(flat._meta?.["cubby/error"]).toMatchObject({
+      reason: "INVALID_INPUT",
+      next: expect.stringContaining('input.actions ["plan_recipe"]'),
     });
     const reads = tools.find((tool) => tool.name === "nutrition_read");
     expect(() => describeMcpActions(nutrition, ["tags"], reads)).toThrow(

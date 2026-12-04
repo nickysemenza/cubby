@@ -324,8 +324,16 @@ export function declareBankPaymentNotice(
       cohort: paymentNoticeCohort,
       relatedSubjects: [recordSubject("email", emailFor(key))],
     };
-    if (plan.until) c.gap.time(plan.reason, plan.until, options);
-    else c.gap.agent(plan.reason, options);
+    if (plan.until)
+      c.gap.time(plan.reason, plan.until, {
+        cause: "bankEvent.notice.reason",
+        ...options,
+      });
+    else
+      c.gap.agent(plan.reason, {
+        cause: "bankEvent.notice.reason",
+        ...options,
+      });
   }
   return c.done();
 }

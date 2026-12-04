@@ -21,7 +21,6 @@ export const repositoryOwners = [
   "src/server/kernel/pass-timing.ts",
   "src/server/kernel/quiet-hours.ts",
   "src/server/kernel/sql-time.ts",
-  "src/server/kernel/held-gap-classification.ts",
   "src/server/kernel/failure.ts",
   "src/server/kernel/page-work.ts",
   "src/server/kernel/ask-rejection.ts",

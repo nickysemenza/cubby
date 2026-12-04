@@ -178,6 +178,9 @@ async function publishConversionWork(
                     {
                       kind: "evidence",
                       actor: sourceActor("the Product or its packaging"),
+                      holdKind: null,
+                      cause: `productConversion.${definition.key}`,
+                      roster: "stable" as const,
                       workClass: "evidence_wait",
                       cohort: definition.key,
                       input: PRODUCT_CONVERSION_EVIDENCE_WAIT,

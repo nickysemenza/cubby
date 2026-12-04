@@ -222,6 +222,9 @@ export const historyPasses = [
               ? {
                   kind: "evidence",
                   workClass: "evidence_wait",
+                  holdKind: null,
+                  cause: "statementHistory.failure",
+                  roster: "stable",
                   actor: "source:statement reconciliation",
                   input: failure,
                   since: now.toISOString(),

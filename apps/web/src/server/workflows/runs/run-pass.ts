@@ -10,19 +10,22 @@
  */
 import type { ExecutionWaitReason } from "@cubby/schemas/execution";
 import { runEntityId, type RunId } from "@cubby/schemas/identifiers";
+import { agentImportRunPurpose } from "@cubby/schemas/import-run-agent";
 import {
   MAIL_DISCOVERY_ADMISSION_WAIT,
   mailboxDiscoveryProgress,
 } from "@cubby/schemas/mailbox-research";
+import { purchaseAgentEvent } from "@cubby/schemas/purchase-import";
 import { RUN_ASK_OUTCOME_WAIT, RUN_KINDS } from "@cubby/schemas/run-fields";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import { findErrorCause } from "~/lib/error-diagnostics";
 import { findFundingWait } from "~/server/ai/budget";
 import { GatewayProviderStopError } from "~/server/ai/gateway-egress-client";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, runAfterCommit } from "~/server/db/helpers/core";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { run } from "~/server/db/retained-tables";
 import {
   readRun,
@@ -30,6 +33,7 @@ import {
 } from "~/server/domains/run/repo/ai-work-state";
 import { pendingFundingResumeAt } from "~/server/domains/run/repo/execution-context";
 import {
+  coordinatorPassSql,
   readRunPass,
   RUN_EXECUTE_PASS,
   runPassCursor,
@@ -51,9 +55,14 @@ import {
   type Claim,
   type PassResult,
 } from "~/server/kernel/api";
+import { promotedPassCursorSql } from "~/server/kernel/claim";
 import { kernelSliceExpired } from "~/server/kernel/context";
 import { classifyWorkFailure, type WorkFailure } from "~/server/kernel/failure";
-import { PASS_TRANSIENT_FAILURES_PER_ATTEMPT } from "~/server/kernel/pass-timing";
+import {
+  PASS_TRANSIENT_FAILURES_PER_ATTEMPT,
+  passRoutineSql,
+} from "~/server/kernel/pass-timing";
+import { wakeAfterCommit } from "~/server/kernel/wake";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
 import { call, leased, runEffect } from "~/server/lib/effect-runtime";
 
@@ -547,22 +556,41 @@ export const runExecutePass = definePass({
   },
 });
 
+type StepStart = {
+  runId: RunId;
+  purpose: PassRunPurpose;
+  generation: number;
+  restart: boolean;
+  /** An explicit launch, resume or retry: run now even when the Run is routine. */
+  memberRequested?: boolean;
+};
+
+type CoordinatorStart = {
+  runId: RunId;
+  /** The `start_or_resume` event of the Run's current `dispatchEventId`. */
+  coordinator: { eventId: string; purpose: string };
+  /** The Run inherits a member's request: its Pass runs during quiet hours. */
+  memberRequested?: boolean;
+};
+
+const EVENT_QUEUE = "events";
+
 /**
- * Start or bring forward a Run's Pass. A live Pass keeps its cursor and
- * generation and preserves transient backoff. A finished, cancelled or exhausted
- * Pass restarts at `generation`.
+ * Start or bring forward a Run's Pass. A live step Pass keeps its cursor and
+ * generation and preserves transient backoff; a finished, cancelled or
+ * exhausted one restarts at `generation`.
+ *
+ * A coordinator start appends its event to the Pass's queue (deduplicated),
+ * revives a finished or cancelled Pass with only that event, and resets its
+ * attempts. Kernel `startPass` keeps a live cursor and attempts, so this arm
+ * writes the Pass row itself. The caller writes `dispatchEventId` in the same
+ * transaction, which fences the consumer's admission.
  */
 export async function startRunPass(
   db: Database,
-  input: {
-    runId: RunId;
-    purpose: PassRunPurpose;
-    generation: number;
-    restart: boolean;
-    /** An explicit launch, resume or retry: run now even when the Run is routine. */
-    memberRequested?: boolean;
-  },
+  input: StepStart | CoordinatorStart,
 ) {
+  if ("coordinator" in input) return startCoordinatorPass(db, input);
   const target = passTarget(input.runId);
   const [mailbox] =
     input.purpose === "mail_discovery"
@@ -589,6 +617,47 @@ export async function startRunPass(
     },
     memberRequested: input.memberRequested,
   });
+}
+
+async function startCoordinatorPass(db: Database, input: CoordinatorStart) {
+  const event = purchaseAgentEvent.parse({
+    version: 1,
+    runId: input.runId,
+    purpose: agentImportRunPurpose.parse(input.coordinator.purpose),
+    eventId: input.coordinator.eventId,
+    generation: input.coordinator.eventId,
+    type: "start_or_resume",
+  });
+  const memberRequested = input.memberRequested ?? false;
+  const promote = (cursor: SQL) =>
+    memberRequested ? promotedPassCursorSql(cursor) : cursor;
+  // An automatic start waits for drain admission; a member's runs now.
+  const started = await repositoryQueries(db).execute<{
+    automatic: boolean;
+  }>(sql`INSERT INTO "Pass" (name, key, "runId", "admittedAt", cursor)
+    VALUES (${RUN_EXECUTE_PASS}, ${event.runId}, ${event.runId}::uuid, CASE WHEN ${memberRequested} THEN now() END,
+      ${promote(sql`${JSON.stringify({ coordinator: true, runId: event.runId, events: [event] })}::jsonb`)})
+    ON CONFLICT (name, key) DO UPDATE SET
+      "admittedAt" = coalesce(excluded."admittedAt", CASE WHEN "Pass"."doneAt" IS NULL AND "Pass"."cancelledAt" IS NULL THEN "Pass"."admittedAt" END),
+      cursor = ${promote(sql`coalesce("Pass".cursor, '{}'::jsonb)`)} || jsonb_build_object('runId', excluded.key, ${EVENT_QUEUE}::text,
+        CASE WHEN "Pass"."doneAt" IS NOT NULL OR "Pass"."cancelledAt" IS NOT NULL THEN excluded.cursor->${EVENT_QUEUE}::text
+          WHEN coalesce("Pass".cursor->${EVENT_QUEUE}::text, '[]'::jsonb) @> (excluded.cursor->${EVENT_QUEUE}::text) THEN "Pass".cursor->${EVENT_QUEUE}::text
+          ELSE coalesce("Pass".cursor->${EVENT_QUEUE}::text, '[]'::jsonb) || (excluded.cursor->${EVENT_QUEUE}::text) END),
+      "claimToken" = CASE WHEN "Pass"."cancelledAt" IS NOT NULL THEN NULL ELSE "Pass"."claimToken" END,
+      "claimDeadline" = CASE WHEN "Pass"."cancelledAt" IS NOT NULL THEN NULL ELSE "Pass"."claimDeadline" END,
+      "doneAt" = NULL, "cancelledAt" = NULL, "availableAt" = now(), attempts = 0, "transientFailures" = 0,
+      "waitCause" = NULL, "wakeVersion" = "Pass"."wakeVersion" + 1, "updatedAt" = now() RETURNING ${passRoutineSql(sql`"Pass"`)} AS automatic`);
+  await runAfterCommit(db, (committed) =>
+    wakeAfterCommit(committed, { routine: started.rows[0]!.automatic }),
+  );
+}
+
+/** Runs with owed or claimed coordinator work are alive even before their first progress write. */
+export async function liveCoordinatorRuns(db: Database): Promise<string[]> {
+  const result = await repositoryQueries(db).execute<{ runId: string }>(
+    sql`SELECT "runId" FROM "Pass" p WHERE name = ${RUN_EXECUTE_PASS} AND ${coordinatorPassSql(sql`p`)} AND "doneAt" IS NULL AND "cancelledAt" IS NULL AND attempts < "maxAttempts" AND "runId" IS NOT NULL`,
+  );
+  return result.rows.map((row) => row.runId);
 }
 
 /** Stop a Run's Pass; a live page stops at its next renewal or fence. */

@@ -356,6 +356,7 @@ export function machineryApprovalNote(result: {
   stale: number;
   busy: number;
   missing: number;
+  refused?: number;
 }): string {
   return [
     result.applied
@@ -370,6 +371,9 @@ export function machineryApprovalNote(result: {
       : null,
     result.missing
       ? `${plural(result.missing, "record has", "records have")} no current proposal. Refresh the machinery.`
+      : null,
+    result.refused
+      ? `${plural(result.refused, "change was", "changes were")} not applied and still ${result.refused === 1 ? "needs" : "need"} your review.`
       : null,
   ]
     .filter(Boolean)

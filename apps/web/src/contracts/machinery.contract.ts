@@ -250,9 +250,45 @@ export const machineryContract = defineContract(
       output: z.object({
         applied: z.number().int().nonnegative(),
         kept: z.number().int().nonnegative(),
+        /** Proposals that changed since review; each needs a new preview. */
         stale: z.number().int().nonnegative(),
         busy: z.number().int().nonnegative(),
         missing: z.number().int().nonnegative(),
+        /** Current proposals Cubby could not apply; they wait on the member. */
+        refused: z.number().int().nonnegative(),
+        /** One outcome per reviewed proposal; the counts fold these. */
+        outcomes: z.array(
+          z.object({
+            status: z.enum([
+              "applied",
+              "kept",
+              "busy",
+              "missing",
+              "superseded",
+              "refused",
+            ]),
+            /** The record the preview showed. */
+            record: z.string().nullable(),
+            /** The preview's opaque proposal key. */
+            key: z.string(),
+            reason: z
+              .enum([
+                "retired",
+                "rules-changed",
+                "proposal-changed",
+                "inputs-changed",
+                "now-clean",
+                "no-derivation",
+                "disagreement",
+                "needs-member",
+                "first-booking-underived",
+                "first-booking-changed",
+                "publication",
+                "lease-lapsed",
+              ])
+              .nullable(),
+          }),
+        ),
       }),
       invalidates: DECISION_INVALIDATES,
     }),

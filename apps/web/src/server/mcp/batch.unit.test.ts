@@ -127,12 +127,14 @@ describe("MCP batch actions", () => {
 
     const response = await callMcpTool(server, "attach_files", {
       action: "run",
-      items: [
-        {
-          entityId: "PRD-4K7M",
-          observedAt: "2026-07-20T12:00:00.000Z",
-        },
-      ],
+      input: {
+        items: [
+          {
+            entityId: "PRD-4K7M",
+            observedAt: "2026-07-20T12:00:00.000Z",
+          },
+        ],
+      },
     });
 
     expect(response.isError).not.toBe(true);
@@ -152,10 +154,12 @@ describe("MCP batch actions", () => {
           "process_items",
           {
             action: "run",
-            items: [
-              { id: "first", fail: true },
-              { id: "second", fail: true },
-            ],
+            input: {
+              items: [
+                { id: "first", fail: true },
+                { id: "second", fail: true },
+              ],
+            },
           },
           {},
         ),
@@ -200,7 +204,9 @@ describe("MCP batch actions", () => {
       "process_items",
       {
         action: "run",
-        items: [{ id: "a" }, { id: "blocked", fail: true }, { id: "ccc" }],
+        input: {
+          items: [{ id: "a" }, { id: "blocked", fail: true }, { id: "ccc" }],
+        },
       },
       {},
     );

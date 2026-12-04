@@ -10,13 +10,11 @@ import type { DecisionWriters } from "~/server/kernel/decide";
 
 export const authoredFieldWriter =
   (context: EntityKernelContext): NonNullable<DecisionWriters["field"]> =>
-  async (db, decision) => {
-    const match = /^([A-Za-z][\w-]*):([0-9a-f-]{36})$/u.exec(decision.subject);
-    if (!match || !decision.field) return;
-    const target = fieldReviewPlan(match[1]!, decision.field);
+  async (db, record, decision) => {
+    const target = fieldReviewPlan(record.entity, decision.field);
     if (!target) throw new Error("The field has no authored writer");
     const codes = await lookupShortcodes(db, [
-      parseEntityRef(target.entity.entity, match[2]!),
+      parseEntityRef(target.entity.entity, record.id),
     ]);
     let value = decision.kind === "set" ? decision.value : null;
     if (target.field.reference && typeof value === "string") {
@@ -30,7 +28,7 @@ export const authoredFieldWriter =
       entityCommandSchema.parse({
         action: "update",
         entity: target.entity.entity,
-        id: codes.get(`${target.entity.entity}:${match[2]!}`),
+        id: codes.get(`${target.entity.entity}:${record.id}`),
         data: { [decision.field]: value },
       }),
     );
