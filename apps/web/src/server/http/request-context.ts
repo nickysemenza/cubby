@@ -129,20 +129,25 @@ export type RequestActor = {
 };
 
 /**
- * The Apple install behind `X-Cubby-Device`; null for unknown or absent. A
- * companion's synced Device answers from the doorbell, which forgets it on
- * any Device edit, so a deleted install never resolves from a stale entry.
+ * The Apple install behind `X-Cubby-Device`; null for unknown or absent. Only
+ * endpoints that can short-circuit in the companion doorbell check its device
+ * cache; other requests already query PostgreSQL, and calling a hibernated
+ * Durable Object adds ~2 s of cold-wake latency after brief idle gaps.
  */
 async function resolveRequestDevice(
   database: Database,
   headers: Headers,
+  preferDoorbellDeviceCache = false,
 ): Promise<DeviceId | null> {
   const installationId = headers.get("x-cubby-device")?.trim().toLowerCase();
   if (!installationId) return null;
-  const cached = await callCompanionDoorbell("getCachedDeviceId", (doorbell) =>
-    doorbell.getCachedDeviceId(installationId),
-  );
-  if (cached) return parseEntityId("device", cached);
+  if (preferDoorbellDeviceCache) {
+    const cached = await callCompanionDoorbell(
+      "getCachedDeviceId",
+      (doorbell) => doorbell.getCachedDeviceId(installationId),
+    );
+    if (cached) return parseEntityId("device", cached);
+  }
   const [row] = await getDb(database)
     .select({ id: device.id })
     .from(device)
@@ -184,9 +189,13 @@ export const actorSpanAttributes = (
     "cubby.device.id": actor.deviceId ?? undefined,
   }) satisfies Record<string, SpanAttr>;
 
-export const createRequestContext = async (opts: {
+export const createRequestContext = async ({
+  preferDoorbellDeviceCache,
+  ...opts
+}: {
   headers: Headers;
   actor?: RequestActor;
+  preferDoorbellDeviceCache?: boolean;
 }) => {
   const crudServices = buildCrudServices(db);
   const readConsistency: ReadConsistencyDecision = {
@@ -194,7 +203,11 @@ export const createRequestContext = async (opts: {
     reason: "authoritative-operation",
   };
 
-  const deviceId = await resolveRequestDevice(crudServices.db, opts.headers);
+  const deviceId = await resolveRequestDevice(
+    crudServices.db,
+    opts.headers,
+    preferDoorbellDeviceCache,
+  );
   if (opts.actor) {
     const {
       userId,
