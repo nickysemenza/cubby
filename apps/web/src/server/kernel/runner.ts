@@ -202,14 +202,11 @@ export async function runKernel(
             db,
             registry,
             onPage,
-            roundIndex === 0 && outer && kernelSliceExpired()
-              ? { startAfterSlice: true }
-              : undefined,
+            roundIndex === 0 && outer ? { startAfterSlice: true } : undefined,
           ))
             ? 1
             : 0;
           ran += passes;
-          if (ranDrain && !inExplicitDrain()) break;
           if (roundIndex > 0 && Date.now() >= deadline) break;
           let retries = 0;
           if (
@@ -228,6 +225,7 @@ export async function runKernel(
             exhausted = false;
             break;
           }
+          if (ranDrain && !inExplicitDrain()) break;
           roundIndex++;
         }
         if (outer && admitted !== null && (retryCandidates || pending.owed)) {
