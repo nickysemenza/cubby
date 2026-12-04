@@ -437,7 +437,6 @@ export const manifestWire = {
       sort: "[SavedViewSort]",
       flow: "SavedViewFlow~",
       columnVisibility: "[string:boolean]",
-      problemKey: "string~",
       view: "string~",
       groupBy: "[ListGroupDimension]",
       pin: "SavedViewPin~",

@@ -235,13 +235,6 @@ export const { definition, readSchemas } = defineEntityModel(
             // into ~1000. A cookbook recipe you can't cost is not a gap in your own
             // data.
             filters: [{ id: "dataGaps", value: ["ingredient_product"] }],
-            problem: {
-              key: "ingredientsWithoutProduct",
-              title: "Ingredients with no product",
-              description:
-                "Used by a recipe of your own but linked to no product, so nothing can price or convert them. Cookbook-only ingredients are excluded — costing someone else's book isn't the goal.",
-              emptyMessage: "Every ingredient your recipes use has a product.",
-            },
             layout: {
               columnVisibility: { ownRecipes: true },
             },
@@ -258,13 +251,6 @@ export const { definition, readSchemas } = defineEntityModel(
               { id: "appearsInRecipes", value: "none" },
               { id: "product", value: "has" },
             ],
-            problem: {
-              key: "unusedIngredientsWithProduct",
-              title: "Unused ingredients linked to a product",
-              description:
-                "Ingredients used in no recipe but still linked to a product. Deleting removes the ingredient and its product(s) — skipped if a product still has inventory.",
-              emptyMessage: "No unused product-linked ingredients.",
-            },
           },
           {
             id: "unused-no-product",
@@ -274,13 +260,6 @@ export const { definition, readSchemas } = defineEntityModel(
               { id: "appearsInRecipes", value: "none" },
               { id: "product", value: "none" },
             ],
-            problem: {
-              key: "unusedIngredientsWithoutProduct",
-              title: "Unused ingredients",
-              description:
-                "Ingredients used in no recipe and linked to no product — safe to delete.",
-              emptyMessage: "No unused ingredients.",
-            },
           },
         ],
       },

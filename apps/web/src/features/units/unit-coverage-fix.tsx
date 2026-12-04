@@ -56,16 +56,13 @@ export function UnitCoverageInlineFix({
   item: UnitCoverageItem;
   close: () => void;
 }) {
-  // Ingredient cases (`partial`, `none` + ingredient) are handled by a "Fix in
-  // workbench" link in the section — the workbench is the one editor for
-  // ingredient enrichment — so they never reach here. Only the non-ingredient
-  // inline fixes remain: bridge islands, or set a price on a non-food product.
+  // Ingredient cases (`partial`) are handled by a "Fix in workbench" link in
+  // the section — the workbench is the one editor for ingredient enrichment —
+  // so they never reach here. Only bridge islands and title-derivable sizes
+  // use inline fixes.
   return match(item)
     .with({ kind: "islanded" }, (i) => (
       <DisconnectedFix id={i.id} islands={i.islands} close={close} />
-    ))
-    .with({ kind: "none", isIngredient: false }, (i) => (
-      <PriceFix id={i.id} close={close} />
     ))
     .with({ kind: "titleSize" }, (i) => (
       <TitleSizeFix
@@ -148,45 +145,6 @@ function TitleSizeFix({
         <span className="font-mono">{proposed.unit}</span>
         <Button size="sm" onClick={save} disabled={update.isPending}>
           Save size
-        </Button>
-      </Row>
-    </Stack>
-  );
-}
-
-/** Non-food product: a price is the whole fix. */
-function PriceFix({ id, close }: { id: string; close: () => void }) {
-  const [price, setPrice] = useState("");
-  const update = useActionMutation({
-    mutationFn: updateProduct,
-    success: "Price saved",
-    onSuccess: close,
-  });
-
-  const save = () => {
-    const value = parsePositive(price);
-    if (value == null) {
-      toast.error("Enter a price greater than 0");
-      return;
-    }
-    update.mutate({ id, data: { price: value } });
-  };
-
-  return (
-    <Stack gap="sm">
-      <Description size="xs">Not a food — just needs a price.</Description>
-      <Row align="center" gap="sm" className="text-sm">
-        <span>1 each = $</span>
-        <NumberInput
-          min={0}
-          step={0.01}
-          placeholder="0.00"
-          value={draftNumber(price)}
-          onValueChange={(next) => setPrice(numberDraft(next))}
-          className="w-24"
-        />
-        <Button size="sm" onClick={save} disabled={update.isPending}>
-          Save price
         </Button>
       </Row>
     </Stack>

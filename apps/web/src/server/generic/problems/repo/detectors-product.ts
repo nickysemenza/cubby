@@ -40,7 +40,6 @@ import { householdLocalDate } from "~/lib/household-date";
 import { toolTimelineConflict, UNKNOWN_OWNERSHIP } from "~/lib/tool-timeline";
 import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
 import type { Database } from "~/server/db";
-import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
 import {
   productBrandNameSql,
   productBrandCodeSql,
@@ -54,7 +53,6 @@ import {
   entityLink,
   expense,
   ingredient,
-  location,
   product,
   productUnitMappings,
   project,
@@ -67,10 +65,7 @@ import {
   loadPrimaryGtins,
   productHasAnyGtin,
 } from "~/server/domains/product/repo/gtin";
-import {
-  loadProductOwnershipTimelines,
-  ownershipExitExpensePredicate,
-} from "~/server/domains/product/repo/ownership";
+import { loadProductOwnershipTimelines } from "~/server/domains/product/repo/ownership";
 import { loadProductPricing } from "~/server/domains/product/repo/pricing";
 import { unitMappingSides } from "~/server/domains/product/repo/unit-mappings";
 import { loadProjectDateWindows } from "~/server/domains/project/repo/subtree";
@@ -122,82 +117,6 @@ export const findOrphanedProducts = async (
     ...row,
     id: parseShortcodeFor("product", row.shortcode),
   }));
-};
-
-/**
- * Disposal totals for card rows selected by the canonical Product list.
- * This is hydration only: the caller supplies the exact page shortcodes, so
- * no quantity/inventory eligibility predicate is repeated here.
- */
-export const loadSoldButStockedPresenterTotals = async (
-  db: Database,
-  shortcodes: readonly string[],
-): Promise<
-  Map<
-    string,
-    {
-      soldQuantity: number;
-      proceeds: number;
-      servingLocations: { id: string; name: string }[];
-    }
-  >
-> => {
-  if (shortcodes.length === 0) return new Map();
-  const dbClient = getDb(db);
-  const [rows, servingRows] = await Promise.all([
-    dbClient
-      .select({
-        shortcode: product.shortcode,
-        soldQuantity: sql<number>`sum(coalesce(abs(${expense.productQuantity}), 1))::double precision`,
-        proceeds: sql<number>`(sum(${expense.cost}) / 100.0)::double precision`,
-      })
-      .from(expense)
-      .innerJoin(product, eq(product.id, expense.productId))
-      .where(
-        and(
-          notDeleted(expense),
-          notDeleted(product),
-          inArray(product.shortcode, [...shortcodes]),
-          actualExpense(),
-          ownershipExitExpensePredicate(),
-        ),
-      )
-      .groupBy(product.shortcode),
-    dbClient
-      .select({
-        productShortcode: product.shortcode,
-        id: location.shortcode,
-        name: location.name,
-      })
-      .from(location)
-      .innerJoin(product, eq(product.id, location.productId))
-      .where(
-        and(
-          notDeleted(location),
-          notDeleted(product),
-          inArray(product.shortcode, [...shortcodes]),
-        ),
-      ),
-  ]);
-  const servingByProduct = new Map<string, { id: string; name: string }[]>();
-  for (const row of servingRows) {
-    const locations = servingByProduct.get(row.productShortcode) ?? [];
-    locations.push({
-      id: parseShortcodeFor("location", row.id),
-      name: row.name,
-    });
-    servingByProduct.set(row.productShortcode, locations);
-  }
-  return new Map(
-    rows.map((row) => [
-      row.shortcode,
-      {
-        soldQuantity: Number(row.soldQuantity),
-        proceeds: Number(row.proceeds),
-        servingLocations: servingByProduct.get(row.shortcode) ?? [],
-      },
-    ]),
-  );
 };
 
 export const findToolsUsedOutsideOwnership = async (

@@ -51,15 +51,14 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
   );
   expect(recipe.status(), await recipe.text()).toBe(200);
   const recipeId = createdIdentity.parse(recipe.parsedBody).item.id;
-  const task = await api.create(
-    "task",
-    buildEntity("task", {
-      name: `Synthetic overdue task ${suffix}`,
-      trade: "other",
-      due: { start: "2000-01-01", end: null },
+  const product = await api.create(
+    "product",
+    buildEntity("product", {
+      name: `Synthetic work product ${suffix}`,
+      categoryId: null,
     }),
   );
-  expect(task.status(), await task.text()).toBe(200);
+  expect(product.status(), await product.text()).toBe(200);
   const storedRecipe = async () =>
     (await api.get("recipe", recipeId)).parsedBody;
 
@@ -83,7 +82,7 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
     page.getByRole("button", { name: "Load more causes" }),
   ).toBeVisible();
 
-  await gotoAuthenticatedPage(page, "/work/queue?reason=overdueTasks");
+  await gotoAuthenticatedPage(page, "/work/queue?reason=product_category");
   const summary = page
     .locator('[data-detail-section][id^="work-cause-"]')
     .first();

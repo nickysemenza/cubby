@@ -7,16 +7,6 @@ import {
   problemActionHandler,
   type ProblemActionHandlers,
 } from "~/entity/problems/problem-actions";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "~/ui/primitives/alert-dialog";
 import { Button } from "~/ui/primitives/button";
 
 import type { WorkActionProps, WorkActionTarget } from "./work-action-props";
@@ -46,60 +36,6 @@ const workActionHandler = (
 
 const stop = (event: { stopPropagation: () => void }) =>
   event.stopPropagation();
-
-/** A declared action that runs at once; destructive ones confirm first. */
-export function WorkActionTrigger({
-  action,
-  target,
-  pending,
-  onRun,
-}: WorkActionProps & { pending: boolean; onRun: () => void }) {
-  const [confirming, setConfirming] = useState(false);
-  return (
-    <>
-      <Button
-        type="button"
-        variant="ghost"
-        size="xs"
-        className={action.destructive ? "text-destructive" : undefined}
-        disabled={pending}
-        onClick={(event) => {
-          stop(event);
-          if (action.destructive) setConfirming(true);
-          else onRun();
-        }}
-      >
-        {action.label}
-      </Button>
-      {action.destructive ? (
-        <AlertDialog open={confirming} onOpenChange={setConfirming}>
-          <AlertDialogContent onClick={stop}>
-            <AlertDialogHeader>
-              <AlertDialogTitle>{action.label}</AlertDialogTitle>
-              <AlertDialogDescription>
-                {target.scope === "group"
-                  ? `Applies to all ${target.count} rows in this group. There is no undo.`
-                  : `Applies to ${target.row.name}. There is no undo.`}
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>Cancel</AlertDialogCancel>
-              <AlertDialogAction
-                variant="destructive"
-                onClick={() => {
-                  setConfirming(false);
-                  onRun();
-                }}
-              >
-                {action.label}
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
-      ) : null}
-    </>
-  );
-}
 
 /** A declared guided flow: the button opens the domain's dialog. */
 export function WorkActionDialogTrigger({

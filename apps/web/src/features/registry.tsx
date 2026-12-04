@@ -475,35 +475,11 @@ const duplicateVendorMergeAction = lazy(() =>
     "DuplicateVendorMergeAction",
   ),
 );
-const unusedWithProductDeleteAction = lazy(() =>
-  named(
-    import("~/features/ingredient/unused-ingredient-actions"),
-    "UnusedWithProductDeleteAction",
-  ),
-);
-const unusedWithoutProductDeleteAction = lazy(() =>
-  named(
-    import("~/features/ingredient/unused-ingredient-actions"),
-    "UnusedWithoutProductDeleteAction",
-  ),
-);
 const partialCoverageAction = lazy(() =>
   named(import("~/features/units/coverage-actions"), "PartialCoverageAction"),
 );
 const islandedMappingsAction = lazy(() =>
   named(import("~/features/units/coverage-actions"), "IslandedMappingsAction"),
-);
-const analyzeLocationsAction = lazy(() =>
-  named(
-    import("~/features/location/location-problem-actions"),
-    "AnalyzeLocationsAction",
-  ),
-);
-const startRecountAction = lazy(() =>
-  named(
-    import("~/features/location/location-problem-actions"),
-    "StartRecountAction",
-  ),
 );
 
 const workActions: WorkActionTable = {
@@ -521,20 +497,10 @@ const workActions: WorkActionTable = {
     duplicateProductIdentities: { merge: duplicateProductMergeAction },
     orphanedProducts: { delete: orphanedProductDeleteAction },
     duplicateVendors: { merge: duplicateVendorMergeAction },
-    unusedIngredientsWithProduct: {
-      delete: unusedWithProductDeleteAction,
-      "delete-all": unusedWithProductDeleteAction,
-    },
-    unusedIngredientsWithoutProduct: {
-      delete: unusedWithoutProductDeleteAction,
-      "delete-all": unusedWithoutProductDeleteAction,
-    },
     ingredientsWithPartialCoverage: {
       "repair-coverage": partialCoverageAction,
     },
     productsWithIslandedMappings: { "add-conversion": islandedMappingsAction },
-    locationsWithoutAiDescription: { "analyze-all": analyzeLocationsAction },
-    unknownParkedItems: { "start-recount": startRecountAction },
   },
 };
 

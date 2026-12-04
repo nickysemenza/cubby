@@ -126,8 +126,6 @@ export const recipeFilterFields = {
   // parser would commit to) has NULL here and matches neither bound.
 };
 
-export const recipeFiltersSchema = z.object(recipeFilterFields);
-
 export const recipeIdsInput = z.object({
   ids: z.array(recipeShortcode),
 });

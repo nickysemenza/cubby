@@ -46,60 +46,12 @@ export const problemActionCapabilities = {
       target: "guided-flow",
     }),
   ],
-  unusedIngredientsWithProduct: [
-    action({
-      id: "delete",
-      label: "Delete ingredient and products",
-      scope: "item",
-      target: "item",
-      destructive: true,
-    }),
-    action({
-      id: "delete-all",
-      label: "Delete all",
-      scope: "group",
-      target: "canonical-query",
-      destructive: true,
-    }),
-  ],
-  unusedIngredientsWithoutProduct: [
-    action({
-      id: "delete",
-      label: "Delete",
-      scope: "item",
-      target: "item",
-      destructive: true,
-    }),
-    action({
-      id: "delete-all",
-      label: "Delete all",
-      scope: "group",
-      target: "canonical-query",
-      destructive: true,
-    }),
-  ],
   duplicateVendors: [
     action({
       id: "merge",
       label: "Review Vendors",
       scope: "item",
       target: "item",
-    }),
-  ],
-  unknownParkedItems: [
-    action({
-      id: "start-recount",
-      label: "Start recount",
-      scope: "item",
-      target: "guided-flow",
-    }),
-  ],
-  locationsWithoutAiDescription: [
-    action({
-      id: "analyze-all",
-      label: "Analyze all",
-      scope: "group",
-      target: "global-backfill",
     }),
   ],
 } as const satisfies Partial<Record<ProblemKey, readonly ProblemAction[]>>;

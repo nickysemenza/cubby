@@ -9,7 +9,6 @@ import {
   problemActionId,
   problemActionsFor,
 } from "@cubby/schemas/entity-definitions/problems/problem-actions";
-import type { FilterAssembly } from "@cubby/schemas/entity-definitions/problems/problem-query";
 import { problemQueryDeclarations } from "@cubby/schemas/entity-definitions/problems/problem-registry";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { entitySummary } from "@cubby/schemas/entity-summary";
@@ -22,21 +21,11 @@ import {
   type WorkSourceActionId,
 } from "@cubby/schemas/work-queue";
 import { workQueueGapChecks } from "@cubby/schemas/work-queue-policy";
-import {
-  and,
-  eq,
-  getTableName,
-  isNull,
-  or,
-  sql,
-  type SQL,
-  type AnyColumn,
-} from "drizzle-orm";
-import { alias, PgDialect, type PgTable } from "drizzle-orm/pg-core";
+import { and, eq, getTableName, isNull, or, sql, type SQL } from "drizzle-orm";
+import { alias, type PgTable } from "drizzle-orm/pg-core";
 
 import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
-import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { openScopeWorkWhere } from "~/server/db/kernel-schema";
 import { qualitySnapshot } from "~/server/db/retained-tables";
@@ -45,50 +34,16 @@ import {
   liveQualityGap,
   relatedGapCondition,
 } from "~/server/generic/data-quality/repo/sql";
-import type {
-  ListFilterValues,
-  ListPrepare,
-} from "~/server/generic/list/repo/field-compiler";
-import type { EntityListScaffold } from "~/server/generic/list/repo/list";
 import { compileProblemFilters } from "~/server/generic/problems/repo/problem-filter-semantics";
 
 import {
   admittedReasons,
   selectWorkCandidates,
-  scopeAdmitsReasons,
   type WorkCandidateColumns,
   type WorkCandidates,
   type WorkScope,
   type WorkSource,
 } from "./work-source";
-
-/**
- * Names each distinct SQL expression once. Bind values are part of identity
- * (prepared contexts can differ by Problem); minor-unit money binds as bigint.
- */
-const sqlInterner = (prefix: string) => {
-  const dialect = new PgDialect();
-  const names = new Map<string, string>();
-  const expressions: Record<string, SQL> = {};
-  return {
-    expressions,
-    name: (value: SQL) => {
-      const compiled = dialect.sqlToQuery(value);
-      const identity = JSON.stringify(
-        [compiled.sql, compiled.params],
-        (_key, param: unknown) =>
-          typeof param === "bigint" ? `${param}n` : param,
-      );
-      let name = names.get(identity);
-      if (!name) {
-        name = `${prefix}_${names.size}`;
-        names.set(identity, name);
-        expressions[name] = value;
-      }
-      return name;
-    },
-  };
-};
 
 type GapEntity = (typeof workQueueGapViews)[number]["entity"];
 const gapView = (entity: GapEntity) => {
@@ -391,221 +346,40 @@ export const workProblemActions = (
     id: problemActionId(key, action.id),
   }));
 
-/** Domain readers supply their own query; declaration metadata stays shared. */
-// These are gaps in a particular source, with no proven write for a coordinator.
-const problemEvidenceWaits = new Map<ProblemKey, string>([
-  [
-    "ingredientsWithoutProduct",
-    "Waiting for a confirmed Product link for this Ingredient.",
-  ],
-  [
-    "productsWithoutMappings",
-    "Waiting for a source-backed package conversion.",
-  ],
-  [
-    "productsMissingPrice",
-    "Waiting for a Purchase line with a usable unit price.",
-  ],
-  [
-    "unvaluedBucketProducts",
-    "Waiting for a priced Purchase line for this Product.",
-  ],
-  [
-    "inventoryWithoutPricePath",
-    "Waiting for a priced Purchase line and a conversion to the stocked unit.",
-  ],
-  [
-    "understatedCostMeals",
-    "Waiting for the missing Ingredient price or conversion used by this meal.",
-  ],
-  [
-    "unclassifiedExpenses",
-    "Waiting for a supported spending category from the linked charge or Purchase.",
-  ],
-  [
-    "unlinkedExitExpenses",
-    "Waiting for retained sale or disposal evidence identifying the stock exit.",
-  ],
-]);
-
+/** Domain readers supply their published query; declaration metadata stays shared. */
 export const entityProblemSources = (
   entity: ShortcodeEntity,
-  read: {
-    table: PgTable & { shortcode: AnyColumn };
-    onlyInProblems?: readonly ProblemKey[];
-    ctes?: WorkCandidates["ctes"];
-    columns:
-      | Omit<WorkCandidateColumns, "entity" | "id" | "reason" | "reasonKeys">
-      | ((source: WorkSource) => Omit<WorkCandidateColumns, "entity" | "id">);
-    scaffold: Pick<EntityListScaffold, "context" | "plan" | "hasResultFilters">;
-    parseFilters: (values: ListFilterValues) => object;
-    published?: Partial<
-      Record<
-        ProblemKey,
-        (
-          source: WorkSource,
-          db: Database,
-          scope: WorkScope,
-        ) => ReturnType<WorkSource["candidates"]>
-      >
-    >;
-    prepare?: (
-      db: Database,
-      scope: WorkScope,
-      filters: FilterAssembly,
-    ) => Promise<ReadonlyArray<readonly [ListPrepare<unknown>, unknown]>>;
-  },
-): WorkSource[] => {
-  const definitions = problemQueryDeclarations().flatMap((definition) => {
-    const { source } = definition;
-    return source.kind === "entity" && source.entity === entity
-      ? [{ definition, filters: source.filters }]
-      : [];
-  });
-  // The scope object belongs to one queue request. Share one preparation and
-  // materialized relation across its admitted Problems, never across requests.
-  const prepared = new WeakMap<WorkScope, ReturnType<typeof prepare>>();
-  const baseName = `work_problem_${entity}`;
-  const prepare = async (db: Database, scope: WorkScope) => {
-    const admitted = definitions.flatMap((plan, index) => {
-      const source = sources[index];
-      return source &&
-        !read.published?.[plan.definition.key] &&
-        (scope.admittedSourceIds?.has(source.id) ??
-          scopeAdmitsReasons(scope, source.reasons))
-        ? [{ ...plan, source, index }]
-        : [];
-    });
-    const routes = new Map<string, string>();
-    const columns: Record<string, SQL> = {};
-    const facts = sqlInterner("fact");
-    const factName = `${baseName}_facts`;
-    const project = (value: SQL): SQL =>
-      sql`${sql.identifier(factName)}.${sql.identifier(facts.name(value))}`;
-    for (const { index, filters: problemFilters } of admitted) {
-      const filters = read.parseFilters(
-        compileProblemFilters(entity, problemFilters),
+  published: Partial<
+    Record<
+      ProblemKey,
+      (
+        source: WorkSource,
+        db: Database,
+        scope: WorkScope,
+      ) => ReturnType<WorkSource["candidates"]>
+    >
+  >,
+): WorkSource[] =>
+  problemQueryDeclarations().flatMap((definition) => {
+    const { source: querySource } = definition;
+    if (querySource.kind !== "entity" || querySource.entity !== entity)
+      return [];
+    const readPublished = published[definition.key];
+    if (!readPublished) {
+      throw new Error(
+        `Entity Problem "${definition.key}" has no published work reader`,
       );
-      const seeded = (await read.prepare?.(db, scope, problemFilters)) ?? [];
-      const context = await read.scaffold.context(
-        db,
-        { filters, readIntent: "count" },
-        seeded,
-      );
-      columns[`match_${index}`] =
-        read.scaffold.plan(filters, {
-          context,
-          membership: "certain",
-          project,
-        }).where ?? sql`true`;
-      columns[`missing_${index}`] = read.scaffold.hasResultFilters(filters)
-        ? (read.scaffold.plan(filters, {
-            context,
-            membership: "possible",
-            project,
-          }).where ?? sql`true`)
-        : sql`false`;
     }
-    // Labels and routing are evaluated after the membership predicates.
-    const routed = sqlInterner("route");
-    if (typeof read.columns === "function")
-      for (const { index, source } of admitted) {
-        for (const [key, value] of Object.entries(read.columns(source))) {
-          const expression = Array.isArray(value)
-            ? sql`ARRAY[${sql.join(
-                value.map((item) => sql`${item}`),
-                sql`, `,
-              )}]::text[]`
-            : sql`${value}`;
-          routes.set(`${index}:${key}`, routed.name(expression));
-        }
-      }
-    // Materialize facts before testing membership so PostgreSQL cannot inline
-    // their expressions into both the filter and the projected columns.
-    const factRows = getDb(db)
-      .select({
-        code: sql`${read.table.shortcode}`.as("code"),
-        ...Object.fromEntries(
-          Object.entries(facts.expressions).map(([key, value]) => [
-            key,
-            value.as(key),
-          ]),
-        ),
-      })
-      .from(read.table)
-      .where(
-        and(
-          recordScope(scope, sql`${read.table.shortcode}`),
-          notDeleted(getTableName(read.table)),
-        ),
-      );
-    const root = getDb(db)
-      .select({
-        code: sql`${read.table.shortcode}`.as("code"),
-        ...(typeof read.columns === "function"
-          ? {}
-          : Object.fromEntries(
-              Object.entries(read.columns).map(([key, value]) => [
-                key,
-                sql`${value}`.as(key),
-              ]),
-            )),
-        ...Object.fromEntries(
-          Object.entries(routed.expressions).map(([key, value]) => [
-            key,
-            value.as(key),
-          ]),
-        ),
-        ...Object.fromEntries(
-          Object.entries(columns).map(([key, value]) => [
-            key,
-            sql`(${value}) IS TRUE`.as(key),
-          ]),
-        ),
-      })
-      .from(read.table)
-      .innerJoin(
-        sql`${sql.identifier(factName)}`,
-        sql`${sql.identifier(factName)}.code = ${read.table.shortcode}`,
-      )
-      // Only possible candidates need labels and routing. Keep unresolved
-      // matches so missing publications still contribute coverage warnings.
-      .where(
-        and(
-          recordScope(scope, sql`${read.table.shortcode}`),
-          or(...Object.values(columns)),
-        ),
-      );
-    return {
-      admitted,
-      routes,
-      ctes: [
-        ...(read.ctes ?? []),
-        { name: factName, sql: sql`${factRows}` },
-        { name: baseName, sql: sql`${root}` },
-      ],
-    };
-  };
-  const sources: WorkSource[] = definitions.map(({ definition }, index) => {
-    const evidenceWait = problemEvidenceWaits.get(definition.key);
     const source: WorkSource = {
       id: definition.key,
       family: "problem",
-      ...(read.onlyInProblems?.includes(definition.key)
-        ? { onlyInProblems: true }
-        : {}),
-      executor: evidenceWait
-        ? "external"
-        : decisionExecutor(PROBLEM_DECISION[definition.key]),
-      ...(evidenceWait && { preserveReason: true }),
+      executor: decisionExecutor(PROBLEM_DECISION[definition.key]),
       entity,
       link: { kind: "record" },
       reasons: [{ key: definition.key, label: definition.title }],
       inputLabel: definition.title,
       actions: [
         ...workProblemActions(definition.key),
-        // The reason group continues in the entity list with the Problem's
-        // own filters; the client resolves them from the Problem key.
         ...(definition.continuation.kind === "entity-list"
           ? [
               {
@@ -617,83 +391,7 @@ export const entityProblemSources = (
             ]
           : []),
       ],
-      candidates: async (db, scope) => {
-        const published = read.published?.[definition.key];
-        if (published) return published(source, db, scope);
-        let pending = prepared.get(scope);
-        if (!pending) {
-          pending = prepare(db, scope);
-          prepared.set(scope, pending);
-        }
-        const { admitted, routes, ctes } = await pending;
-        if (typeof read.columns !== "function") {
-          const columns = Object.fromEntries(
-            Object.keys(read.columns).map((key) => [
-              key,
-              sql`base.${sql.identifier(key)}`,
-            ]),
-          );
-          const reasons = admitted.map(
-            ({ definition, source, index }) =>
-              sql`(${source.id}::text, ${problemEvidenceWaits.get(definition.key) ?? definition.title}::text, ${source.executor}::text, base.${sql.identifier(`match_${index}`)}, (base.${sql.identifier(`missing_${index}`)} AND NOT base.${sql.identifier(`match_${index}`)}))`,
-          );
-          const candidates = (missing: boolean) =>
-            selectWorkCandidates(db, source, {
-              entity,
-              id: sql`base.code`,
-              name: sql`base.name`,
-              owners: sql`base.owners`,
-              ...columns,
-              executor: sql`reason.executor`,
-              source: sql`reason.source`,
-              key: sql`reason.source || ':' || base.code`,
-              reason: sql`reason.label`,
-              reasonKeys: sql`ARRAY[reason.source]`,
-            })
-              .from(sql`${sql.identifier(baseName)} base`)
-              .innerJoin(
-                sql`LATERAL (VALUES ${sql.join(reasons, sql`, `)}) reason(source, label, executor, matched, missing)`,
-                sql`true`,
-              )
-              .where(missing ? sql`reason.missing` : sql`reason.matched`);
-          return {
-            query: candidates(false),
-            missingInputs: candidates(true),
-            relationKey: baseName,
-            ctes,
-          };
-        }
-        const sourceKeys = Object.keys(read.columns(source));
-        const routed = (key: string) => {
-          const name = routes.get(`${index}:${key}`);
-          if (!name)
-            throw new Error(`Unrouted ${entity} Problem column ${key}`);
-          return sql`base.${sql.identifier(name)}`;
-        };
-        const candidates = (unresolved: boolean) =>
-          selectWorkCandidates(db, source, {
-            entity,
-            id: sql`base.code`,
-            reason: evidenceWait ?? definition.title,
-            reasonKeys: [definition.key],
-            name: routed("name"),
-            owners: routed("owners"),
-            ...Object.fromEntries(sourceKeys.map((key) => [key, routed(key)])),
-          })
-            .from(sql`${sql.identifier(baseName)} base`)
-            .where(
-              unresolved
-                ? sql`base.${sql.identifier(`missing_${index}`)} AND NOT base.${sql.identifier(`match_${index}`)}`
-                : sql`base.${sql.identifier(`match_${index}`)}`,
-            );
-        return {
-          query: candidates(false),
-          missingInputs: candidates(true),
-          ctes,
-        };
-      },
+      candidates: (db, scope) => readPublished(source, db, scope),
     };
-    return source;
+    return [source];
   });
-  return sources;
-};

@@ -1,11 +1,9 @@
 import { problemQueryDeclarations } from "@cubby/schemas/entity-definitions/problems/problem-registry";
 import {
-  AUTO_FIX_PROBLEM_KEYS,
   problemsCountSchema,
   type ProblemsCount,
 } from "@cubby/schemas/problems";
 import { sql } from "drizzle-orm";
-import { sumBy } from "es-toolkit";
 
 import { unwrapDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { isStatementTimeout } from "~/server/errors/db-errors";
@@ -79,10 +77,8 @@ export async function readProblemCounts({
           : total,
       0,
     );
-  const autoFixTotal = sumBy(AUTO_FIX_PROBLEM_KEYS, (key) => byType[key]);
   return {
-    total: totalFor("defect") - autoFixTotal,
-    autoFixTotal,
+    total: totalFor("defect"),
     coverageTotal: totalFor("coverage"),
     byType,
     ...(incompleteTypes.length > 0 ? { incompleteTypes } : {}),

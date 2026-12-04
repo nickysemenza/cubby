@@ -1,6 +1,5 @@
 import type { ProblemSource } from "@cubby/schemas/entity-definitions/problems/problem-query";
 import { problemQuery } from "@cubby/schemas/entity-definitions/problems/problem-registry";
-import { isProjectAttentionProblemKey } from "@cubby/schemas/problems-raw-read";
 import type { ProblemKey } from "@cubby/schemas/problems-raw-read";
 import type { ProjectAttentionIncompleteIds } from "@cubby/schemas/project";
 
@@ -103,10 +102,7 @@ export const findProblemByType = async (
 }> => {
   const definition = problemQuery(key);
   if (!definition) throw new Error(`No registered Problem declares "${key}"`);
-  if (
-    definition.source.kind === "derived" &&
-    !isProjectAttentionProblemKey(key)
-  ) {
+  if (definition.source.kind === "derived" && key !== "projectsWithDateDrift") {
     const result = await executeProblem(db, key, {
       diagnostic: { upcLookupClient },
       ...(page ? { pageIndex: page.pageIndex, sampleSize: page.pageSize } : {}),

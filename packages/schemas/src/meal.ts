@@ -83,7 +83,7 @@ export const mealFilterFields = {
   to: mealDate.optional().describe("Only meals on or before this day"),
 };
 
-export const mealFiltersSchema = z.object(mealFilterFields);
+const mealFiltersSchema = z.object(mealFilterFields);
 export type MealFilters = z.infer<typeof mealFiltersSchema>;
 
 /** @public Names a generated native model. */

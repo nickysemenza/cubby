@@ -124,7 +124,7 @@ export const projectFilterFields = {
   ...dateRangeFields("date"),
   completionYear: oneOrMany(completionYearValue).optional(),
 };
-export const projectFiltersSchema = z.object(projectFilterFields);
+const projectFiltersSchema = z.object(projectFilterFields);
 /**
  * A project page's embedded scope on its task and expense lists
  * (`presentation.list.scopes`): the project list filters a project page
@@ -1079,7 +1079,7 @@ const projectAttentionTypeValues = [
   // the override is too narrow; a deliberately wider one is intent, not drift.
   "date_window_drift",
 ] as const;
-export const projectAttentionTypeSchema = z.enum(projectAttentionTypeValues);
+const projectAttentionTypeSchema = z.enum(projectAttentionTypeValues);
 export type ProjectAttentionType = z.infer<typeof projectAttentionTypeSchema>;
 
 /**

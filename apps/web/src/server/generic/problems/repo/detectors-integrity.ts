@@ -70,7 +70,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import {
   problemDetectors,
-  type ProblemsFast,
+  type ProblemItem,
 } from "@cubby/schemas/problems-raw-read";
 import { getColumnTable } from "drizzle-orm";
 import { is, type SQL, sql } from "drizzle-orm";
@@ -354,7 +354,7 @@ export const findReferentialLivenessViolations = async (
   });
 };
 
-type DependencyCycle = ProblemsFast["dependencyCycles"][number];
+type DependencyCycle = ProblemItem<"dependencyCycles">;
 
 /**
  * Every link kind declared `acyclic`, ordered by kind. The dependencyCycles

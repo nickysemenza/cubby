@@ -49,7 +49,7 @@ export type BackfillButtonProps<TResult> = {
 };
 
 /** Starts a backfill's stream, then toasts and invalidates when it ends. */
-export function useBackfill<TResult>({
+function useBackfill<TResult>({
   run,
   invalidateTags,
   toastResult,
