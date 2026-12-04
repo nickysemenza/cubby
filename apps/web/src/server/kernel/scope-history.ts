@@ -1,12 +1,14 @@
 import type { ScopeInputRef } from "@cubby/schemas/kernel/machinery";
 import { sql } from "drizzle-orm";
 
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import type { scopeState } from "~/server/db/kernel-schema";
 import type { RepositoryQueryClient } from "~/server/db/repository-access.boundary";
 
 import type { Computed } from "./compute";
 import type { Binding, Key, ScopeRef } from "./define";
 import type { AskEnvelope } from "./envelope";
+import { DRIFT_GAP_INPUTS } from "./held-gap";
 import { canonicalJson, scopeDecisionKey } from "./keys";
 import { acceptedContentKey, type KeyLedger } from "./reads";
 
@@ -21,11 +23,26 @@ type History = {
   basis: Basis | null;
   bindings: Binding[];
   reconciledAt: string | null;
+  hasOpenGap: boolean;
   decisionChanged: boolean;
   requests: RetainedRequest[];
   revisions: Record<Key, number | string>;
   answered: string[];
 };
+
+export function hasAcceptedOutput(
+  owned: Computed["owned"] | undefined,
+  bindings: Computed["storedBindings"],
+): boolean {
+  return (
+    (owned?.some((row) => !row.target.projection) ?? false) ||
+    bindings.some(
+      (binding) =>
+        binding.basis !== "baseline" ||
+        !binding.eventKey.startsWith("baseline:empty:"),
+    )
+  );
+}
 
 /** Only the scope's previous inputs and live Ask links can supply a retained Answer. */
 export async function readScopeHistory(
@@ -42,6 +59,8 @@ export async function readScopeHistory(
         ))
         FROM "EvidenceBinding" b WHERE (b."scopeKind", b."scopeKey") = (wanted.kind, wanted.key)
       ), '[]'::jsonb) AS bindings,
+      EXISTS (SELECT FROM jsonb_array_elements(s.gaps) gap
+        WHERE NOT (gap->>'input' = ANY(${textArrayParam([...DRIFT_GAP_INPUTS])}))) AS "hasOpenGap",
       to_char(s."reconciledAt", 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "reconciledAt",
       s."reconciliationBasis"->'facts' IS NULL AND EXISTS (
         SELECT 1 FROM "ScopeDep" dep JOIN "Decision" d ON d.subject = substr(dep.key, 10)

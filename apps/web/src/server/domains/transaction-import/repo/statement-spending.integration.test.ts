@@ -3963,17 +3963,15 @@ describe("statement spending review and re-import", () => {
           scopeKind: kind,
           scopeKey: key,
         });
+    await updateFinancialAccount(
+      ctx.db,
+      setup.account.output.id,
+      { sourceAliases: [] },
+      ctx.actor,
+    );
     await emptyBaseline("bankEvent", observation!.occurrenceId);
     const bankScope = { kind: "bankEvent", key: observation!.occurrenceId };
     await decide(ctx.db, ctx.actor, [
-      {
-        channel: "assignment",
-        kind: "set",
-        subject: `bank:${bankScope.key}`,
-        field: "accountId",
-        value: setup.account.output.id,
-        scopes: [bankScope],
-      },
       {
         channel: "assignment",
         kind: "set",
@@ -3983,7 +3981,33 @@ describe("statement spending review and re-import", () => {
         scopes: [bankScope],
       },
     ]);
-    await reconcileNow(ctx.db, [bankScope]);
+    const [unresolved] = await reconcileNow(ctx.db, [bankScope]);
+    const { groupAnswer, GROUP_ANSWER_FIELD } =
+      await import("@cubby/schemas/kernel/stage");
+    const offer = unresolved?.gaps
+      .flatMap((gap) => gap.actions)
+      .find((action) => action.field === GROUP_ANSWER_FIELD);
+    expect(offer?.subject).toBe(`bank:${bankScope.key}`);
+    const { writeStandingAnswer } =
+      await import("~/server/domains/work/repo/group-answers");
+    await householdWrite(ctx.db, (tx) =>
+      writeStandingAnswer(
+        tx,
+        ctx.actor,
+        offer!.subject!,
+        groupAnswer.parse(offer!.value),
+      ),
+    );
+    expect(
+      await getDb(ctx.db)
+        .select()
+        .from(scopeDirty)
+        .where(eq(scopeDirty.scopeKey, bankScope.key)),
+    ).toHaveLength(1);
+    const [resolved] = await reconcileNow(ctx.db, [bankScope]);
+    expect(
+      resolved?.gaps.some(({ input }) => input === "the financial account"),
+    ).toBe(false);
     expect(await liveMoney()).toMatchObject({ transactions: 0 });
     const kernel = await productionKernel();
     const [bankProposal] = await getDb(ctx.db)

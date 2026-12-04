@@ -80,6 +80,7 @@ import {
 import {
   changesAcceptedEvidence,
   changesAcceptedInput,
+  hasAcceptedOutput,
   readScopeHistory,
   retainedRequest,
 } from "./scope-history";
@@ -361,13 +362,23 @@ async function computeBatchInPhase(
       );
       ledger.record(scope.key, observed, [decision]);
       if (!prior?.reconciledAt || mode.visit.followups.has(scope.key)) continue;
+      const acceptedOutput = hasAcceptedOutput(
+        owned.get(scope.key),
+        prior.bindings,
+      );
       const accepted =
         prior.basis?.facts !== undefined ||
-        owned.get(scope.key)?.some((row) => !row.target.projection) ||
+        acceptedOutput ||
         prior.bindings.length > 0;
+      const protectSharedLookups = acceptedOutput || !prior.hasOpenGap;
       if (
         accepted &&
-        !changesAcceptedInput(prior, ledger, scope, sharedLookup)
+        !changesAcceptedInput(
+          prior,
+          ledger,
+          scope,
+          (key) => protectSharedLookups && sharedLookup(key),
+        )
       ) {
         skipped.add(scope.key);
         ledger.record(scope.key, observed, [...observed.keys()]);
