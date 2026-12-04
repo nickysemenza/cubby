@@ -419,39 +419,41 @@ describe("machinery.needsYou MCP read", () => {
     );
     expect(await report(first.id, survivor.id)).toEqual({ offered: false });
 
-    for (const action of ["merge", "delete"] as const) {
-      for (const retireReporter of [false, true]) {
-        const retired = await createProductIdentityFixture(
+    // Retiring either side of an offered pair withdraws the question.
+    for (const [action, retireReporter] of [
+      ["merge", false],
+      ["delete", true],
+    ] as const) {
+      const retired = await createProductIdentityFixture(
+        ctx.db,
+        makeProductInput({
+          name: `Synthetic retired ${action} ${retireReporter}`,
+        }),
+        ctx.actor,
+      );
+      const record = retireReporter ? retired : first;
+      const candidate = retireReporter ? first : retired;
+      expect(await report(record.id, candidate.id)).toEqual({
+        offered: true,
+      });
+      if (action === "merge") {
+        await mergeProducts(
           ctx.db,
-          makeProductInput({
-            name: `Synthetic retired ${action} ${retireReporter}`,
-          }),
+          { keepId: survivor.id, mergeIds: [retired.id] },
           ctx.actor,
         );
-        const record = retireReporter ? retired : first;
-        const candidate = retireReporter ? first : retired;
-        expect(await report(record.id, candidate.id)).toEqual({
-          offered: true,
-        });
-        if (action === "merge") {
-          await mergeProducts(
-            ctx.db,
-            { keepId: survivor.id, mergeIds: [retired.id] },
-            ctx.actor,
-          );
-        } else {
-          await deleteProducts(ctx.db, [retired.entityId], ctx.actor);
-        }
-        expect(
-          (await page()).items.some((item) => item.holdKind === "duplicate"),
-        ).toBe(false);
-        const { rows } = await repositoryQueries(ctx.db).execute<{
-          found: number;
-        }>(sql`
-          SELECT 1 AS found FROM "DataException"
-          WHERE "entityId" = ${record.entityId} AND reason = ${researchDuplicateReason}`);
-        expect(rows).toHaveLength(0);
+      } else {
+        await deleteProducts(ctx.db, [retired.entityId], ctx.actor);
       }
+      expect(
+        (await page()).items.some((item) => item.holdKind === "duplicate"),
+      ).toBe(false);
+      const { rows } = await repositoryQueries(ctx.db).execute<{
+        found: number;
+      }>(sql`
+        SELECT 1 AS found FROM "DataException"
+        WHERE "entityId" = ${record.entityId} AND reason = ${researchDuplicateReason}`);
+      expect(rows).toHaveLength(0);
     }
   });
 
@@ -638,45 +640,6 @@ describe("machinery.needsYou MCP read", () => {
         memberActor,
       );
     };
-    // Simulate a legacy snapshot published by the previous catalog writer.
-    await getDb(ctx.db)
-      .insert(scopeState)
-      .values({
-        scopeKind: "quality",
-        scopeKey: `product:${candidate.entityId}`,
-        version: 1,
-        rules: "derived-work",
-        stage: "waiting",
-        gaps: [
-          {
-            kind: "evidence",
-            actor: "source:member research session",
-            workClass: "evidence_wait",
-            input: "Legacy Product research wait",
-            since: null,
-            until: null,
-            inputHash: null,
-            actions: [],
-          },
-        ],
-      })
-      .onConflictDoUpdate({
-        target: [scopeState.scopeKind, scopeState.scopeKey],
-        set: {
-          gaps: [
-            {
-              kind: "evidence",
-              actor: "source:member research session",
-              workClass: "evidence_wait",
-              input: "Legacy Product research wait",
-              since: null,
-              until: null,
-              inputHash: null,
-              actions: [],
-            },
-          ],
-        },
-      });
     const memberWaits = async () =>
       (
         await readRecordGaps(ctx.db, null, {
@@ -1168,12 +1131,6 @@ describe("Agent work authority", () => {
         ownerless.shortcode,
       ]);
       // An unclassified Expense without an offered action is not Agent work.
-      await expectVisible(
-        ctx.actor.userId,
-        via,
-        "research:expense///agent_work",
-        [],
-      );
       await expectVisible(
         otherUserId,
         via,

@@ -10,11 +10,11 @@ import {
 } from "~/server/db/helpers/core";
 import { deleteIngredients } from "~/server/domains/ingredient/repo/deletion";
 import { deleteProducts } from "~/server/domains/product/repo/crud";
+import { findIngredientsWithUnusedAliases } from "~/server/generic/problems/repo/detectors-ingredient";
 import { findLinkedProductIds } from "~/server/generic/problems/repo/detectors-product";
+import { findStaleIngredientParses } from "~/server/generic/problems/repo/reparse";
 import { findAllViewProblemIds } from "~/server/generic/problems/service/problem-views.service";
 import {
-  selectIngredientsWithUnusedAliases,
-  selectStaleIngredientParses,
   pruneUnusedIngredientAliasesBatch,
   reparseStaleIngredientParsesBatch,
 } from "~/server/generic/problems/service/problems.service";
@@ -86,7 +86,7 @@ export function reparseStaleWorkflow(
 ) {
   return streamCoordinator({
     signal,
-    select: () => selectStaleIngredientParses(context.db),
+    select: () => findStaleIngredientParses(context.db),
     total: (selection) => selection.length,
     commit: async (selection) => {
       const updated = await reparseStaleIngredientParsesBatch(
@@ -112,7 +112,7 @@ export function pruneAllUnusedAliasesWorkflow(
 ) {
   return streamCoordinator({
     signal,
-    select: () => selectIngredientsWithUnusedAliases(context.db),
+    select: () => findIngredientsWithUnusedAliases(context.db),
     total: (selection) => selection.length,
     commit: (selection) =>
       pruneUnusedIngredientAliasesBatch(context.db, selection),

@@ -148,12 +148,12 @@ const toSortParams = (
     direction: desc ? "desc" : "asc",
   }));
 
-const entityProblemForKey = (key: ProblemKey): EntityProblemSource => {
+const entityProblemForKey = (key: ProblemKey) => {
   const definition = problemQuery(key);
   if (definition?.source.kind !== "entity") {
     throw new Error(`No entity Problem declares "${key}"`);
   }
-  return definition.source;
+  return { source: definition.source, freshness: definition.freshness };
 };
 
 const statusForFreshness = (freshness: ProblemFreshness): ProblemRunStatus =>
@@ -238,36 +238,87 @@ const ingredientWithoutProductCardSchema = refSchema.extend({
   ownRecipeCount: z.number(),
 });
 
+const unusedIngredient = (withProduct: boolean) =>
+  selectedProblemCard(unusedIngredientCardSchema, (r) =>
+    problemRow(
+      "ingredient",
+      r,
+      // The finding is "no recipe references this", not the ingredient's age.
+      [
+        field("Recipes", "None", "warning"),
+        withProduct ? null : field("Product", "None"),
+      ],
+      r.product.map((p) => recordBadge("product", p)),
+    ),
+  );
+
+const productMissingPrice = (miscBucket: boolean) =>
+  selectedProblemCard(missingPriceCardSchema, (r) => {
+    const quantity = r.inventoryEntry.reduce((n, e) => n + e.amount.value, 0);
+    return problemRow(
+      "product",
+      { id: r.id, name: miscBucket ? getMiscDisplayName(r.name) : r.name },
+      [
+        manufacturerField(r.brandName),
+        field("Unvalued", countLabel(quantity, "unit"), "warning"),
+      ],
+      locationBadges(r.inventoryEntry.map((e) => e.location)),
+    );
+  });
+
 const PROBLEM_ROW_PRESENTERS = {
-  unusedIngredientsWithProduct: selectedProblemCard(
-    unusedIngredientCardSchema,
-    (row) => toUnusedIngredient(row, true),
-  ),
-  unusedIngredientsWithoutProduct: selectedProblemCard(
-    unusedIngredientCardSchema,
-    (row) => toUnusedIngredient(row, false),
-  ),
+  unusedIngredientsWithProduct: unusedIngredient(true),
+  unusedIngredientsWithoutProduct: unusedIngredient(false),
+  // The list's `images` relation is soft-delete guarded and carries no
+  // content-type filter, so a PDF attachment still counts.
   locationsWithoutAiDescription: selectedProblemCard(
     locationDescriptionCardSchema,
-    (row) => toLocationWithoutAiDescription(row),
+    (r) =>
+      problemRow("location", r, [
+        r.type ? field("Type", r.type) : null,
+        field("Photos", countLabel(r.images.length, "photo")),
+      ]),
   ),
   negativeExpectedQuantity: selectedProblemCard(
     negativeQuantityCardSchema,
-    (row) => toNegativeExpectedQuantity(row),
+    (r) => {
+      const ledger = r.quantityLedger;
+      const unknown = ledger.unknownAcquisitionLines + ledger.unknownExitLines;
+      return problemRow("product", r, [
+        manufacturerField(r.brandName),
+        field("Acquired", String(ledger.acquiredUnits)),
+        field("Gone", String(ledger.exitedUnits)),
+        field("Expected", String(ledger.expectedQuantity), "destructive"),
+        unknown > 0
+          ? field("No quantity", countLabel(unknown, "line"), "warning")
+          : null,
+      ]);
+    },
   ),
-  productsMissingPrice: selectedProblemCard(missingPriceCardSchema, (row) =>
-    toProductMissingPrice(row, false),
-  ),
-  unvaluedBucketProducts: selectedProblemCard(missingPriceCardSchema, (row) =>
-    toProductMissingPrice(row, true),
-  ),
+  productsMissingPrice: productMissingPrice(false),
+  unvaluedBucketProducts: productMissingPrice(true),
   productsWithoutMappings: selectedProblemCard(
     withoutMappingsCardSchema,
-    (row) => toProductWithoutMappings(row),
+    (r): ProblemItem<"productsWithoutMappings"> => ({
+      id: r.id,
+      name: r.name,
+      brandName: r.brandName,
+      createdAt: r.createdAt,
+      // The list embed is soft-delete guarded, so a deleted ingredient is no link.
+      isIngredient: r.ingredient != null,
+      ingredientId: r.ingredient?.id ?? null,
+      usdaUnavailable: r.usdaUnavailable ?? false,
+    }),
   ),
+  // `ownRecipeCount`, not `appearsInRecipes.length` — the same non-cookbook
+  // population the filter selected on.
   ingredientsWithoutProduct: selectedProblemCard(
     ingredientWithoutProductCardSchema,
-    (row) => toIngredientWithoutProduct(row),
+    (r) =>
+      problemRow("ingredient", r, [
+        field("Recipes", String(r.ownRecipeCount)),
+        field("Product", "None", "warning"),
+      ]),
   ),
 } satisfies Partial<
   Record<
@@ -306,11 +357,7 @@ export const executeEntityProblem = async (
   key: ProblemKey,
   options: ProblemRunOptions,
 ): Promise<ProblemRunResult> => {
-  const definition = problemQuery(key);
-  if (!definition) throw new Error(`No registered Problem declares "${key}"`);
-  if (definition.source.kind !== "entity")
-    throw new Error(`No entity Problem declares "${key}"`);
-  const source = definition.source;
+  const { source, freshness } = entityProblemForKey(key);
   validateRegistry();
   const pagination = {
     pageIndex: options.pageIndex ?? 0,
@@ -335,93 +382,8 @@ export const executeEntityProblem = async (
     source,
     status: projection
       ? statusForProjection(projection)
-      : statusForFreshness(definition.freshness),
+      : statusForFreshness(freshness),
   };
-};
-
-const toUnusedIngredient = (
-  r: z.output<typeof unusedIngredientCardSchema>,
-  withProduct: boolean,
-) => {
-  return problemRow(
-    "ingredient",
-    r,
-    // The finding is "no recipe references this", not the ingredient's age.
-    [
-      field("Recipes", "None", "warning"),
-      withProduct ? null : field("Product", "None"),
-    ],
-    r.product.map((p) => recordBadge("product", p)),
-  );
-};
-
-const toLocationWithoutAiDescription = (
-  r: z.output<typeof locationDescriptionCardSchema>,
-) => {
-  // The list's `images` relation is soft-delete guarded and carries no
-  // content-type filter, so a PDF attachment still counts.
-  return problemRow("location", r, [
-    r.type ? field("Type", r.type) : null,
-    field("Photos", countLabel(r.images.length, "photo")),
-  ]);
-};
-
-const toNegativeExpectedQuantity = (
-  r: z.output<typeof negativeQuantityCardSchema>,
-) => {
-  const ledger = r.quantityLedger;
-  const unknown = ledger.unknownAcquisitionLines + ledger.unknownExitLines;
-  return problemRow("product", r, [
-    manufacturerField(r.brandName),
-    field("Acquired", String(ledger.acquiredUnits)),
-    field("Gone", String(ledger.exitedUnits)),
-    field("Expected", String(ledger.expectedQuantity), "destructive"),
-    unknown > 0
-      ? field("No quantity", countLabel(unknown, "line"), "warning")
-      : null,
-  ]);
-};
-
-const toProductMissingPrice = (
-  r: z.output<typeof missingPriceCardSchema>,
-  miscBucket: boolean,
-) => {
-  const quantity = r.inventoryEntry.reduce((n, e) => n + e.amount.value, 0);
-  return problemRow(
-    "product",
-    { id: r.id, name: miscBucket ? getMiscDisplayName(r.name) : r.name },
-    [
-      manufacturerField(r.brandName),
-      field("Unvalued", countLabel(quantity, "unit"), "warning"),
-    ],
-    locationBadges(r.inventoryEntry.map((e) => e.location)),
-  );
-};
-
-const toProductWithoutMappings = (
-  r: z.output<typeof withoutMappingsCardSchema>,
-): ProblemItem<"productsWithoutMappings"> => {
-  return {
-    id: r.id,
-    name: r.name,
-    brandName: r.brandName,
-    createdAt: r.createdAt,
-    // The list embed is soft-delete guarded, so a deleted ingredient is no link.
-    isIngredient: r.ingredient != null,
-    ingredientId: r.ingredient?.id ?? null,
-    usdaUnavailable: r.usdaUnavailable ?? false,
-  };
-};
-
-const toIngredientWithoutProduct = (
-  r: z.output<typeof ingredientWithoutProductCardSchema>,
-) => {
-  // `ownRecipeCount`, not `appearsInRecipes.length` — the same non-cookbook
-  // population the filter selected on.
-  return problemRow("ingredient", r, [
-    field("Recipes", String(r.ownRecipeCount)),
-    field("Product", "None", "warning"),
-  ]);
 };
 
 /**
@@ -437,7 +399,7 @@ export const findAllViewProblemIds = async (
   db: Database,
   key: ProblemKey,
 ): Promise<string[]> => {
-  const source = entityProblemForKey(key);
+  const { source } = entityProblemForKey(key);
 
   // Paged rather than one huge fetch: these sections converge to zero, so the
   // loop almost always runs once, and it can't be defeated by a population that
@@ -450,12 +412,10 @@ export const findAllViewProblemIds = async (
       sorts: toSortParams(source.sort),
       pagination: { pageIndex, pageSize: PAGE },
     });
-    const pageIds = page.data.map(
-      (row) => z.object({ id: z.string() }).parse(row).id,
+    ids.push(
+      ...page.data.map((row) => z.object({ id: z.string() }).parse(row).id),
     );
-    const hasMore = page.hasNextPage;
-    ids.push(...pageIds);
-    if (!hasMore) return ids;
+    if (!page.hasNextPage) return ids;
   }
 };
 
@@ -469,7 +429,7 @@ export const countViewProblem = async (
   db: Database,
   key: ProblemKey,
 ): Promise<number> => {
-  const source = entityProblemForKey(key);
+  const { source } = entityProblemForKey(key);
   const { count } = await readEntityProblem(db, source, {
     intent: "count",
     sorts: [],
