@@ -2,11 +2,13 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/shared";
 import { sha256Hex } from "@cubby/shared/sha256";
+import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
+import { withKernelApply } from "~/server/db/kernel-apply-context";
 import { recordKey } from "~/server/db/kernel-schema";
 import {
   expense,
@@ -214,6 +216,61 @@ describe("order source retraction and revision", () => {
     sourceEvent: "cancelled",
   };
 
+  it("keeps both Purchases when the member rejects an order identity match", async () => {
+    const setup = await world(null);
+    await setup.mail("synthetic-distinct-order", confirmation);
+    const q = getDb(ctx.db);
+    const [booked] = await q.select().from(purchase);
+    const [owner] = await q
+      .select()
+      .from(recordKey)
+      .where(eq(recordKey.entityId, booked!.id));
+    const scope = { kind: "purchaseEvent", key: owner!.scopeKey };
+    await withKernelApply(null, async () => {
+      await q
+        .update(purchase)
+        .set({ orderId: null })
+        .where(eq(purchase.id, booked!.id));
+    });
+    const other = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: booked!.vendorId,
+      orderId: confirmation.orderId,
+      date: booked!.date,
+    });
+
+    const [capture] = await q.select().from(sourceOrderObservation);
+    await q
+      .update(sourceOrderObservation)
+      .set({ purchaseId: other.id })
+      .where(eq(sourceOrderObservation.id, capture!.id));
+
+    const question = "whether these order records are the same";
+    const [review] = await reconcileNow(ctx.db, [scope], { followUp: true });
+    const gap = review?.gaps.find((entry) => entry.input === question);
+    const action = gap?.actions?.find((entry) => entry.kind === "distinct");
+    expect(action).toBeDefined();
+    await decide(ctx.db, ctx.actor, [{ ...action!, scopes: [scope] }]);
+    const [answered] = await reconcileNow(ctx.db, [scope]);
+    const [replayed] = await reconcileNow(ctx.db, [scope], { followUp: true });
+    for (const outcome of [answered, replayed]) {
+      expect(outcome?.status).not.toBe("failed");
+      expect(outcome?.gaps).toEqual([]);
+    }
+    expect(
+      await q
+        .select({
+          id: purchase.id,
+          orderId: purchase.orderId,
+          deletedAt: purchase.deletedAt,
+        })
+        .from(purchase),
+    ).toEqual(
+      expect.arrayContaining([
+        { id: booked!.id, orderId: null, deletedAt: null },
+        { id: other.id, orderId: confirmation.orderId, deletedAt: null },
+      ]),
+    );
+  });
   it("retracts an unsettled order in either arrival order and keeps it retracted on replay", async () => {
     const forward = await world(null);
     expect((await forward.mail("confirm", confirmation))?.outcome).toBe(

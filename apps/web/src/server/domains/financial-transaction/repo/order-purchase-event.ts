@@ -1126,6 +1126,8 @@ export function reconcileOrderPurchase(
       recordSubject("purchase", purchaseIdentity.id),
       recordSubject("purchase", otherOrderOwner.id),
     );
+    // The member keeps both records and the current owner of the printed key.
+    if (identity?.kind === "distinct") return keep(c);
     if (identity?.kind !== "same") {
       c.gap.hold("whether these order records are the same", {
         holdKind: "duplicate",
