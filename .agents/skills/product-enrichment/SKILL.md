@@ -82,25 +82,27 @@ null and report the gap. Resolve a proven brand against Vendor names and aliases
 reuse an unambiguous identity or create the missing Vendor, then write its code
 to `brandId`. A related corporate identity or shared website does not prove a match.
 
-Start with the purchased item: recover the original order Email through
+Start with first-party purchase evidence: recover the original order Email via
 [purchase mail](../purchase-import/references/order-mail.md#recover-an-original-for-interactive-research),
-follow its order-line links, then inspect the member's authenticated order
-details/history in your browser. Exhaust those recovery paths before assuming
-only a name is available.
-Keep the member's source/tool restrictions in every worker brief. A logged-out
-public preview does not establish that authenticated evidence is unavailable;
-check the requested signed-in browser live. Missing browser tooling is an
-execution limitation, not evidence for an unavailable exception.
-Do not begin with generic name search when usable purchase sources exist. For groceries and other receipt-titled items, the purchase's own receipt or
-order-page line is identity evidence: retain the Purchase shortcode and the
-verbatim line in notes; a retailer page then adds the image and identifiers. Use
-broader search for unavailable sources or facts those sources cannot establish.
+follow its order-line links, and follow
+[retailer browser evidence](../record-work/references/retailer-browser-evidence.md)
+in the member's Google Chrome through computer use for exact order history,
+order detail, and the retailer's own search and listings. Check signed-in state
+live: verify order history loads when signed in, or ask the member to sign in
+and wait when signed out instead of attempting login, bypassing a CAPTCHA, or
+pivoting to general search. Keep a signed-out retailer and an unavailable
+browser host distinct from an unavailable exception, and preserve source/tool
+rules in worker briefs. For receipt-titled items, retain the Purchase shortcode
+and verbatim line in notes, then add the image and identifiers from the retailer
+page. Use general public search only as fallback after the first-party route is
+checked or the member changes scope.
 
-Prove the exact variant before writing: accepted purchased-item URL, existing external-ID URL, deterministic
-UPC lookup, manufacturer page, then exact retailer page. An Amazon ASIN can use
-`https://www.amazon.com/dp/<ASIN>`; confirm the selected variant. General search
-and aggregators may find a primary page but cannot overwrite a populated fact.
-Never generate an image with AI.
+Prove the exact variant before writing: exact retailer order detail and listing,
+accepted purchased-item or existing external-ID URL, deterministic UPC lookup,
+then manufacturer page. An Amazon ASIN can use `https://www.amazon.com/dp/<ASIN>`;
+confirm the selected variant. General search and aggregators may locate a
+primary page as fallback but cannot overwrite a populated fact. Never generate
+an image with AI.
 
 Record only published evidence: add UPC/EAN/ISBN/GTIN through the typed
 `externalIds` collection, preserving leading zeroes in source evidence. Add
