@@ -350,8 +350,7 @@ and private email attachments; subject cutouts remain on Apple Vision.
 No separate API token or Puppeteer/Playwright bundle is required: `scraper.ts`
 calls the Workers-native Quick Actions binding methods
 `env.BROWSER.quickAction("content", ...)` and
-`env.BROWSER.quickAction("markdown", ...)` (supported on compatibility dates
-`2026-03-24` and later).
+`env.BROWSER.quickAction("markdown", ...)`.
 
 Usage is fallback-only so ordinary fetches stay fast and cheap:
 
