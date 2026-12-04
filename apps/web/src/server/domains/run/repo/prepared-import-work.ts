@@ -13,7 +13,7 @@ import {
 import { PREPARED_IMPORT_WAIT } from "~/server/domains/run/repo/run-execution";
 import { publishWorkGap } from "~/server/kernel/work-publication";
 
-export function preparedImportReady(
+function preparedImportReady(
   preparation: z.output<typeof preparePurchaseImportOut>,
 ) {
   return (

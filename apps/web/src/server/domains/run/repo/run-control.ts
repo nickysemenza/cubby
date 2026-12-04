@@ -17,7 +17,6 @@ import {
   agentProgressEvent,
 } from "@cubby/schemas/purchase-agent-services";
 import {
-  importOperationStatusOut,
   runShortcode,
   runPurpose,
   runScope,
@@ -439,41 +438,21 @@ export async function markRunFailed(
       });
     if (!failed) return failed;
     await requestHostedTurnRetirement(databaseForTransaction(tx));
-    let cohortCompleted = false;
-    if (failed.purpose === "agent_work") {
-      const { closeCohortAssignments } =
-        await import("~/server/domains/run/repo/cohort-terminal");
-      const outcomes = await closeCohortAssignments(tx, runId);
-      cohortCompleted = outcomes?.unverified === 0;
-      if (cohortCompleted && outcomes)
-        await tx
-          .update(runTable)
-          .set({
-            status: "completed",
-            failureCode: null,
-            dispatchError: `${outcomes.settled} settled, ${outcomes.waiting} waiting on evidence, ${outcomes.memberChoices} waiting for a member decision.`,
-          })
-          .where(eq(runTable.id, runId));
-      await failOperationsForRun(tx, runId, input.detail ?? input.failureCode);
-      const { abortCohortAfterCommit } = await import("./coordinator-dispatch");
-      await abortCohortAfterCommit(databaseForTransaction(tx), runId);
-    }
     await kernel.emitWrites(databaseForTransaction(tx), write);
     await recordChange(tx, {
       kind: "source",
       categories: ["run"],
       ringFromBackground: isMemberStartedRun(failed),
     });
-    if (!cohortCompleted)
-      await (
-        await runPurposeLifecycle(failed.purpose)
-      )?.failed?.(tx, {
-        runId,
-        ledgerPartyId: failed.ledgerPartyId,
-        failureCode: input.failureCode,
-        detail: input.detail,
-      });
-    return !cohortCompleted;
+    await (
+      await runPurposeLifecycle(failed.purpose)
+    )?.failed?.(tx, {
+      runId,
+      ledgerPartyId: failed.ledgerPartyId,
+      failureCode: input.failureCode,
+      detail: input.detail,
+    });
+    return true;
   });
   return { failed: Boolean(run), detail: input.detail ?? null };
 }
@@ -554,6 +533,11 @@ export async function controlRun(
   const controller = await loadRunController(db, actor);
   if (!controller)
     throw new Error("Purchase import run is not owned by this member");
+  if (scope.purpose === "agent_work")
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "This Run is retained as history.",
+    );
   const policy = runPurposePolicy(runPurpose.parse(scope.purpose));
   if (
     policy.control === "owner" &&
@@ -841,19 +825,6 @@ export async function controlRun(
           updatedAt: new Date(),
         })
         .where(eq(runTable.id, scope.runId));
-      if (
-        locked.purpose === "agent_work" &&
-        !actor.runId &&
-        !actor.agentId?.startsWith("pi:") &&
-        actor.channel !== "system"
-      ) {
-        await tx.execute(sql`UPDATE "RunOperation" cohort
-          SET result = cohort.result || jsonb_build_object('memberStopped', coalesce((
-            SELECT jsonb_agg(a.result->>'record') FROM "RunOperation" a
-            WHERE a."runId"=cohort."runId" AND a.kind='member_session_assignment' AND a.state=${importOperationStatusOut.shape.state.enum.started}
-          ), '[]'::jsonb))
-          WHERE cohort."runId"=${scope.runId} AND cohort."operationId"='cohort'`);
-      }
       await stopRunExecution(databaseForTransaction(tx), scope.runId, "ended");
       await kernel.emitWrites(databaseForTransaction(tx), ended);
       await failOperationsForRun(

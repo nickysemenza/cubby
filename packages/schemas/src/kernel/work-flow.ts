@@ -20,12 +20,11 @@ export const workFlow = z.object({
   ),
   coverage: z.object({
     needs_you: z.string(),
-    agent_work: z.string(),
     background: z.string(),
   }),
   rows: z.array(
     z.object({
-      population: z.enum(["needs_you", "agent_work", "background"]),
+      population: z.enum(["needs_you", "background"]),
       source: z.enum(["gap", "scope", "pass", "ask"]),
       producer: z.string(),
       cause: z.string(),

@@ -50,8 +50,8 @@ than one cause. Pivot compares Cause × Type. Selecting either opens Records in
 the same scope, ordered Valuable or Oldest. The URL keeps the layout, cause
 and order. Partial coverage names the unavailable inputs and omits totals.
 
-Owner represents current source authority. Web and MCP include shared and
-ownerless Agent work. Private originals, account work and writes follow their
+Owner represents current source authority. Member sessions can work shared
+and ownerless records within that authority. Private originals, account work and writes follow their
 source access. Apply that fence before counts or paging. **Me** includes shared
 work. **No value** selects unresolved owners. Reason uses stable source, gap
 and Problem keys. A record details view scopes the same work read to its record.
@@ -71,31 +71,30 @@ lists. Deletions follow [member-session authority](../adr/0031-member-sessions-a
 
 Use [open work](../jobs.md#open-work) and [session authority](../adr/0031-member-sessions-answer-record-gaps.md#authority).
 Product and Vendor public research waits for Member research sessions.
-Untouched assignments remain eligible. An identical cohort without verified
-outcomes waits one hour. Changed evidence can admit a new attempt.
+Member sessions work the records the member selects.
 
-For Email, Pi can classify an owned retained original as related using
-its checksum and a verbatim confirmation clause. Missing originals wait for
-the mailbox. A Member session can retrieve and classify the original. An executable purchaser or Purchase-link choice follows its
+Missing Email originals wait for the mailbox. A Member session can retrieve
+and classify an accessible original. An executable purchaser or Purchase-link choice follows its
 Email event. The [Email link owner](entity-connections.md#email-and-purchase-links)
 checks the original and current evidence.
 
 A Purchase waiting for posting names the statement and deadline. Once due, the
 agent compares posted transactions, allocations and incurred lines. A source-order
-approval requiring proof goes to Agent work. Missing source or payment authority
-names an Evidence wait. A ready file preparation offers commit in Agent work.
+approval requiring proof stays with its Purchase. Missing source or payment
+authority names an Evidence wait. A ready file preparation shows **Approve
+and import** in **Prepared orders** on its Run.
 A preparation with unresolved Product identities opens one Needs you item.
 Follow its Run link to choose Products and approve the batch. Stocking waits on
 eligible Product lines. Use the
 [order and settlement rules](../import-evidence-convergence.md) before writing.
 
-MCP reads offered answers with `machinery_read.needs_you`, Agent work and waits
-with `machinery_read.gaps`, and full record machinery with `machinery_read.read`.
-Agent work and member research rows in Waiting can start a Member session. See [record work](../../.agents/skills/record-work/SKILL.md)
+MCP reads offered answers with `machinery_read.needs_you`, research gaps and
+waits with `machinery_read.gaps`, and full record machinery with
+`machinery_read.read`. Start a Member session from a scoped selection with
+`run.member_session_start`. See [record work](../../.agents/skills/record-work/SKILL.md)
 for claims, receipts and completion. Member-session heartbeats renew the
 30-minute record assignment. Assignment-bound writes and completion check the
-lease under the household write gate. A Pi assignment is bounded by its cohort's
-lifetime. The assignment's lease boundary also bounds the session's own writes
+lease under the household write gate. The assignment's lease boundary also bounds the session's own writes
 for reopening a research wait. Purchase and expense evidence can reopen it
 regardless of which Run produced that evidence.
 
@@ -123,7 +122,7 @@ the last seven Pacific calendar days. Routine hours filter to the daytime
 admission schedule. The series counts dated gaps still in the current projection,
 dirty scopes still in the queue, and retained Ask and Pass timestamps. Earlier
 episodes can be missing. The read reports coverage per population and per row.
-Needs you and Agent work include dated gaps that are still open, so their
+Needs you includes dated gaps that are still open, so their
 resolution counts are null. Background Work reports null resolutions for dirty
 scopes. A zero on an Ask or Pass row counts zero resolutions in the retained
 timestamps for that bucket.

@@ -1,20 +1,12 @@
 import type { RunId } from "@cubby/schemas/identifiers";
-import {
-  agentImportRunPurpose,
-  importRunAgentIdentity,
-} from "@cubby/schemas/import-run-agent";
+import { agentImportRunPurpose } from "@cubby/schemas/import-run-agent";
 import {
   purchaseAgentEvent,
   type PurchaseAgentEvent,
 } from "@cubby/schemas/purchase-import";
-import { runStatus, runPurpose } from "@cubby/schemas/run-fields";
-import { createLogger } from "@cubby/worker-tracing";
+import { runStatus } from "@cubby/schemas/run-fields";
 import { sql, type SQL } from "drizzle-orm";
 
-import {
-  afterResponse,
-  getPurchaseImportRunAgentNamespace,
-} from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import {
@@ -31,34 +23,7 @@ import { passRoutineSql } from "~/server/kernel/pass-timing";
 import { wakeAfterCommit } from "~/server/kernel/wake";
 import { runPurposeLifecycle } from "~/server/workflows/runs/run-purposes";
 
-import { failOperationsForRun } from "./run-operation";
-
 const EVENT_QUEUE = "events";
-
-const abortLog = createLogger("pi-cohort-abort");
-
-/** Exit a parked request only after its Run outcome has committed. */
-export async function abortCohortAfterCommit(db: Database, runId: RunId) {
-  const namespace = getPurchaseImportRunAgentNamespace();
-  if (!namespace) return;
-  await runAfterCommit(db, async () => {
-    await afterResponse(() =>
-      namespace
-        .getByName(importRunAgentIdentity(runId, "agent_work"))
-        .fetch("https://cubby.internal/abort", {
-          method: "POST",
-          headers: { "x-cubby-cohort-ended": "true" },
-        })
-        .then((response: Response) => {
-          if (!response.ok)
-            abortLog.error("Cohort abort refused", { status: response.status });
-        })
-        .catch((error: unknown) =>
-          abortLog.error("Cohort abort failed", { error }),
-        ),
-    );
-  });
-}
 
 /** Commit handoff intent with admission. Retries retain one operation identity. */
 async function dispatchRunEvent(
@@ -148,16 +113,6 @@ export async function reconcileCoordinatorDispatches(db: Database) {
         ids: rows.map((row) => row.id),
       });
     for (const { id, purpose } of rows) {
-      if (purpose === "agent_work") {
-        await (
-          await import("~/server/domains/run/repo/cohort-terminal")
-        ).closeCohortAssignments(tx, id);
-        await failOperationsForRun(
-          tx,
-          id,
-          "Dispatch stopped before the cohort started",
-        );
-      }
       await (await runPurposeLifecycle(purpose))?.dispatchFailed?.(tx, id);
     }
     return rows.length;
@@ -167,10 +122,7 @@ export async function reconcileCoordinatorDispatches(db: Database) {
 /** Runs with owed or claimed coordinator work are alive even before their first progress write. */
 export async function activeCoordinatorRuns(db: Database): Promise<string[]> {
   const result = await repositoryQueries(db).execute<{ runId: string }>(
-    sql`SELECT "runId" FROM "Pass" WHERE name = ${RUN_EXECUTE_PASS} AND cursor ? ${"coordinator"} AND "doneAt" IS NULL AND "cancelledAt" IS NULL AND attempts < "maxAttempts" AND "runId" IS NOT NULL
-      AND (NOT EXISTS (SELECT 1 FROM "Run" r WHERE r.id="Pass"."runId" AND ${notDeleted("r")} AND r.purpose=${runPurpose.enum.agent_work})
-        OR "claimDeadline" > now() OR "availableAt" > now()
-)`,
+    sql`SELECT "runId" FROM "Pass" WHERE name = ${RUN_EXECUTE_PASS} AND cursor ? ${"coordinator"} AND "doneAt" IS NULL AND "cancelledAt" IS NULL AND attempts < "maxAttempts" AND "runId" IS NOT NULL`,
   );
   return result.rows.map((row) => row.runId);
 }

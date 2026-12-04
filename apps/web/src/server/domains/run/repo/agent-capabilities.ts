@@ -1,21 +1,7 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import { entitySchema } from "@cubby/schemas/entity";
 import type { AgentToolArguments } from "@cubby/schemas/import-run-agent";
-import {
-  decisionChannel,
-  decisionKind,
-  GROUP_ANSWER_FIELD,
-  groupAnswer,
-  kernelGap,
-  type KernelGapAction,
-} from "@cubby/schemas/kernel/stage";
+import { GROUP_ANSWER_FIELD } from "@cubby/schemas/kernel/stage";
 import type { CubbyMcpToolAction } from "@cubby/schemas/mcp-tools";
-import {
-  STATEMENT_SELLER_RESEARCH,
-  statementSellerResearch,
-} from "@cubby/schemas/statement-answers";
-import { sql, type SQL } from "drizzle-orm";
-import { isEqual } from "es-toolkit";
 import { z } from "zod";
 
 import { createAppError } from "~/server/errors/app-error";
@@ -26,6 +12,8 @@ const memberControls = new Set<string>([
   "ai_funding.reset_funding_refusal",
   "run.retry_step",
   "purchase_import.discover_mail",
+  "purchase_import.crawl_mail_history",
+  "run.commit_prepared",
   "purchase_import.promote_mail_discovery",
   "purchase_import.controlled_mail_import",
   "purchase_import.resume_controlled_mail_import",
@@ -76,119 +64,18 @@ function memberControlRequired() {
 
 const disposesOriginal = z.object({ kind: z.literal("unrelated") });
 
-const identityAnswer = z.tuple([
-  z.object({
-    channel: z.literal("identity"),
-    kind: z.enum(["distinct", "same"]),
-    subject: z.string(),
-    field: z.string(),
-  }),
-]);
-
 const fieldAnswers = z
   .array(
     z.object({
       channel: z.literal("assignment"),
       kind: z.literal("set"),
-      field: z.string().min(1),
+      field: z
+        .string()
+        .min(1)
+        .refine((field) => field !== GROUP_ANSWER_FIELD),
     }),
   )
   .min(1);
-
-const memberFields: readonly string[] = [
-  GROUP_ANSWER_FIELD,
-  "approval",
-  "transactionReferenceKeeper",
-];
-const memberMailFields: readonly string[] = ["purchaser", "emailPurchaseLink"];
-const identityOutcomes: readonly string[] = ["same", "distinct"];
-
-/** A delegated decision may only use an action the record owner already offered. */
-export function cohortCanDecide(entity: string, a: KernelGapAction) {
-  if (a.channel === "identity")
-    return (
-      entity === "financialTransaction" && identityOutcomes.includes(a.kind)
-    );
-  if (entity === "financialTransaction" && a.field === GROUP_ANSWER_FIELD) {
-    const answer = groupAnswer.safeParse(a.value);
-    return (
-      a.channel === "assignment" &&
-      a.kind === "set" &&
-      answer.data?.answerTarget === "vendor" &&
-      answer.data.choice === STATEMENT_SELLER_RESEARCH
-    );
-  }
-  return (
-    a.channel === "assignment" &&
-    a.kind === "set" &&
-    !!a.field &&
-    !memberFields.includes(a.field) &&
-    !(entity === "email" && memberMailFields.includes(a.field))
-  );
-}
-
-export const cohortDecisionExists = (entity: SQL, gap: SQL) => sql`EXISTS (
-  SELECT FROM jsonb_array_elements(coalesce((${gap})->'actions', '[]'::jsonb)) offered(action)
-  WHERE (action->>'channel'= ${decisionChannel.enum.identity} AND ${entity} = ${entitySchema.enum.financialTransaction}
-    AND ${JSON.stringify(identityOutcomes)}::jsonb ? (action->>'kind'))
-    OR (action->>'channel'= ${decisionChannel.enum.assignment} AND action->>'kind'= ${decisionKind.enum.set}
-      AND nullif(action->>'field','') IS NOT NULL
-      AND (
-        (NOT (${JSON.stringify(memberFields)}::jsonb ? (action->>'field'))
-          AND NOT (${entity} = ${entitySchema.enum.email} AND ${JSON.stringify(memberMailFields)}::jsonb ? (action->>'field')))
-        OR (${entity} = ${entitySchema.enum.financialTransaction} AND action->>'field' = ${GROUP_ANSWER_FIELD}
-          AND action #>> '{value,answerTarget}' = ${groupAnswer.shape.answerTarget.enum.vendor}
-          AND action #>> '{value,choice}' = ${STATEMENT_SELLER_RESEARCH}
-          AND action #>> '{value,groupKey}' ~ '^[a-f0-9]{64}$'
-          AND action #>> '{value,revision}' ~ '^[a-f0-9]{64}$')
-      ))
-)`;
-
-export function assertCohortDecision(work: unknown, args: AgentToolArguments) {
-  const basis = z.object({
-    input: z.string(),
-    since: z.string(),
-    actions: kernelGap.shape.actions,
-  });
-  const entry = z.object({
-    record: z.string(),
-    entity: z.string(),
-    action: z.literal("machinery.decide"),
-    workClass: z.literal("agent_work"),
-    basis,
-  });
-  const offers = z.array(z.unknown()).parse(work);
-  const saved = offers
-    .map((row) => entry.safeParse(row).data)
-    .find(
-      (row) =>
-        row?.record === args.id &&
-        row?.entity === args.entity &&
-        isEqual(row?.basis, args.basis),
-    );
-  const choices = z
-    .array(kernelGap.shape.actions.element.omit({ label: true }).strict())
-    .min(1)
-    .safeParse(args.decisions);
-  if (
-    !saved ||
-    !choices.success ||
-    !choices.data.every((choice) =>
-      saved.basis.actions.some(
-        ({ label, ...offered }) =>
-          cohortCanDecide(saved.entity, { label, ...offered }) &&
-          (isEqual(offered, choice) ||
-            (choice.field === GROUP_ANSWER_FIELD &&
-              statementSellerResearch.safeParse(choice.value).success &&
-              isEqual(offered, {
-                ...choice,
-                value: groupAnswer.parse(choice.value),
-              }))),
-      ),
-    )
-  )
-    throw memberControlRequired();
-}
 
 export function assertPiControl(action: string, args: AgentToolArguments) {
   if (
@@ -196,12 +83,7 @@ export function assertPiControl(action: string, args: AgentToolArguments) {
     (action === "purchase_import.mail_resolve" &&
       disposesOriginal.safeParse(args.disposition).success) ||
     (action === "machinery.decide" &&
-      !fieldAnswers.safeParse(args.decisions).success &&
-      !(
-        args.entity === "financialTransaction" &&
-        args.basis &&
-        identityAnswer.safeParse(args.decisions).success
-      )) ||
+      !fieldAnswers.safeParse(args.decisions).success) ||
     (action === "entity.merge" && args.entity === "ingredient") ||
     (action === "run.lifecycle" && args.controlAction !== "cancel")
   )

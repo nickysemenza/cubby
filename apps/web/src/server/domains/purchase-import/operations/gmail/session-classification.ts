@@ -1,12 +1,11 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import type { sessionMailClassificationInput } from "@cubby/schemas/mailbox-research";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { createLogger } from "@cubby/worker-tracing";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import type { z } from "zod";
 
 import type { Database } from "~/server/db";
-import { getDb, isTransaction, runAfterCommit } from "~/server/db/helpers/core";
+import { getDb, isTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   checkPiWriteScope,
@@ -209,19 +208,6 @@ export async function classifySessionMail(
     receipt?.state === "completed" &&
     receipt.inputFingerprint === fingerprint
   ) {
-    if (pi)
-      await runAfterCommit(db, async (committed) => {
-        const { settleCohortReceipts } =
-          await import("~/server/domains/purchase-import/operations/agent-work");
-        try {
-          await settleCohortReceipts(committed, runId);
-        } catch (error) {
-          createLogger("agent-work").warn(
-            "Email classification awaits cohort completion",
-            { error, runId },
-          );
-        }
-      });
     return output;
   }
   throw createAppError(

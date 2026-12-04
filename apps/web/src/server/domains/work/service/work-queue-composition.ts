@@ -13,7 +13,6 @@ import { projectWorkSources } from "~/server/domains/project/repo/work-sources";
 import { reportedWorkSources } from "~/server/domains/purchase-import/repo/work-sources";
 import { plannedPurchaseWorkDeferral } from "~/server/domains/purchase/repo/work-deferral";
 import { recipeWorkSources } from "~/server/domains/recipe/repo/work-sources";
-import { cohortWorkWaitDeferral } from "~/server/domains/run/repo/cohort-input";
 import { runWorkSources } from "~/server/domains/run/repo/work-sources";
 import { taskWorkSources } from "~/server/domains/task/repo/work-sources";
 import { transactionImportWorkSources } from "~/server/domains/transaction-import/repo/work-sources";
@@ -61,7 +60,7 @@ export const workQueueComposition = async (): Promise<WorkQueueComposition> => {
       scopeWorkSource,
       ...diagnostics.sources,
     ],
-    deferrals: [plannedPurchaseWorkDeferral(), cohortWorkWaitDeferral()],
+    deferrals: [plannedPurchaseWorkDeferral()],
     incompleteProjectIds: context.incompleteProjectIds,
     incompleteDiagnosticSources: diagnostics.incompleteDiagnosticSources,
   };

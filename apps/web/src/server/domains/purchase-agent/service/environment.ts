@@ -86,7 +86,6 @@ type OperationRef = z.input<typeof purchaseAgentOperationRef>;
 
 /** One Run's services. No method takes a Run: the host bound it. */
 export interface RunServices {
-  latestCohortClaim?: () => Promise<string | null>;
   /** True once the Run's coordinator was destroyed; it never executes again. */
   coordinatorRetired(): Promise<boolean>;
   /**
@@ -102,9 +101,7 @@ export interface RunServices {
   /** Fence one physical paid transmission on the Run's grant, executability and quiet hours. */
   admitPaidInference(): Promise<void>;
   /** The Run's public identity: its purpose and agent instance name. */
-  loadScope(includeCohort?: boolean): Promise<{
-    cohortExpiresAt?: number;
-    cohort?: { run: string; cause: string; work: object[] } | null;
+  loadScope(): Promise<{
     purpose: AgentImportRunPurpose;
     /** The Run's recorded coordinator model, when it is still supported. */
     coordinatorModel?: SupportedChatModel;

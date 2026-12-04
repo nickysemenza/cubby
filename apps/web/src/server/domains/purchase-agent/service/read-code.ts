@@ -19,9 +19,8 @@ import {
 } from "./tool-protocol";
 
 const limits = {
-  mail_import: { calls: 32, writes: 2, targets: 8, wallMs: 20_000 },
-  photo_inventory: { calls: 24, writes: 2, targets: 8, wallMs: 20_000 },
-  agent_work: { calls: 32, writes: 4, targets: 20, wallMs: 30_000 },
+  mail_import: { calls: 32, wallMs: 20_000 },
+  photo_inventory: { calls: 24, wallMs: 20_000 },
 } as const;
 
 const codeInput = z.object({ code: z.string().min(1).max(32_000) });
@@ -40,7 +39,6 @@ const nestedCalls = z.object({
 export function readCodeExtension(
   sandbox: CodemodeSandboxBase,
   purpose: AgentImportRunPurpose,
-  currentClaim: () => Promise<string | null>,
 ) {
   const extension = createCodemodeExtension({
     sandbox,
@@ -52,9 +50,7 @@ export function readCodeExtension(
   return {
     ...extension,
     name: "cubby.read-code",
-    tools: extension.tools?.map((tool) =>
-      boundedReadCodeTool(tool, purpose, currentClaim),
-    ),
+    tools: extension.tools?.map((tool) => boundedReadCodeTool(tool, purpose)),
     wraps: [
       wrapSection("codemode", (section) => ({
         ...section,
@@ -81,12 +77,11 @@ export function readCodeExtension(
 function boundedReadCodeTool(
   tool: ToolRegistration,
   purpose: AgentImportRunPurpose,
-  currentClaim: () => Promise<string | null>,
 ) {
   return {
     ...tool,
     deferred: true,
-    description: `Use top-level await and text(value) to call the Cubby catalog. Inspect inputs with describeTool. The current claim, writer proof and funding apply to each call. Keep only the evidence you need. A failed script retains completed calls. Limits: ${limits[purpose].calls} calls, ${limits[purpose].writes} writes, ${limits[purpose].targets} affected records, ${limits[purpose].wallMs / 1000} seconds, 16 MiB VM memory and 2,000 output tokens.`,
+    description: `Use top-level await and text(value) to call the Cubby catalog. Inspect inputs with describeTool. The current claim, writer proof and funding apply to each call. Keep only the evidence you need. A failed script retains completed calls. Limits: ${limits[purpose].calls} calls, ${limits[purpose].wallMs / 1000} seconds, 16 MiB VM memory and 2,000 output tokens.`,
     execute: async (raw, api, context) => {
       const fail = (code: string) => ({
         taskId: api.taskId,
@@ -110,7 +105,6 @@ function boundedReadCodeTool(
         throw error;
       }
       const budget = limits[purpose];
-      const claim = await currentClaim();
       const options = {
         timeout_ms: Math.min(
           source.options.timeoutMs ?? budget.wallMs,
@@ -128,7 +122,6 @@ function boundedReadCodeTool(
         store.values = {};
         const admission = await tx.doc(ScriptAdmission, api.taskId);
         if (!admission.deadline) {
-          admission.claim = claim ?? "";
           admission.deadline = Date.now() + options.timeout_ms;
         }
       }, context);
@@ -157,11 +150,9 @@ function boundedReadCodeTool(
                 const disposition = scriptActionDisposition(
                   name,
                   typeof args.action === "string" ? args.action : "",
-                  purpose === "agent_work",
                 );
                 if (disposition === "refused")
                   return fail("script_tool_refused");
-                const write = disposition === "write";
                 const fingerprint = await sha256Hex(
                   JSON.stringify([name, args]),
                 );
@@ -176,12 +167,7 @@ function boundedReadCodeTool(
                       : "script_replay_conflict";
                   if (Object.keys(state.calls).length >= budget.calls)
                     return (state.stopped = "script_call_limit");
-                  if (write && !state.claim)
-                    return (state.stopped = "script_claim_required");
-                  if (write && state.writes >= budget.writes)
-                    return (state.stopped = "script_write_limit");
                   state.calls[key] = fingerprint;
-                  if (write) state.writes++;
                   return "";
                 }, ctx);
                 if (refusal) return fail(refusal);

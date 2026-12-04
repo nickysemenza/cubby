@@ -10,10 +10,8 @@ import {
   type WorkQueueView,
   workRecordTypeOptions,
 } from "@cubby/schemas/work-queue";
-import { memberCanWork } from "@cubby/schemas/work-queue-policy";
 import { CURRENT_MEMBER_FILTER } from "@cubby/shared";
 import { TrayIcon } from "@phosphor-icons/react/dist/csr/Tray";
-import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -35,7 +33,6 @@ import {
 } from "~/entity/hooks/use-deferred-reference-filter-options";
 import { useEntityPreview } from "~/entity/hooks/use-entity-preview";
 import { useInfiniteTableList } from "~/entity/hooks/use-infinite-table-list";
-import { MemberSessionAction } from "~/entity/machinery/member-session-action";
 import { Page, usePageWorkbenchTarget } from "~/entity/page/page";
 import {
   createCurrencyColumn,
@@ -56,12 +53,10 @@ import {
 } from "~/entity/table/use-table-state";
 import { WorkActions } from "~/entity/work-queue/work-actions";
 import { OwnerPill } from "~/entity/work-queue/work-queue-display";
-import { MemberSessionPanel } from "~/features/run/member-session-panel";
 import {
   hasIncompleteWorkInputs,
   WorkInputStatus,
 } from "~/features/work-queue/work-input-status";
-import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { copyShortcodes } from "~/lib/clipboard";
 import { formatCount } from "~/lib/number-format";
@@ -144,9 +139,20 @@ const buildQueueFilters = (
   state: TableStateReturn,
   specs: readonly FilterSpecCore[],
 ): QueueFilters => {
-  return workCauseQueueInput.parse(
+  const filters = workCauseQueueInput.parse(
     buildFiltersFromManifest(specs, state.getColumnFilterValues),
   );
+  const excluded = filters.executorExclude;
+  return {
+    ...filters,
+    view: filters.view === "agent" ? undefined : filters.view,
+    executorExclude: [
+      ...new Set([
+        ...(Array.isArray(excluded) ? excluded : excluded ? [excluded] : []),
+        "agent",
+      ]),
+    ],
+  };
 };
 const queueQueryPlan: ListQueryOptionsFn<
   QueueFilters,
@@ -261,12 +267,15 @@ const OWNER_ROSTER: readonly DeferredEntityRoster[] = [
 ];
 const multiselect = { filterType: "multiselect" as const, exclude: true };
 
+const queueViews = workQueueList.views.filter(
+  (tab) => tab.key !== "agent" && tab.key !== "human",
+);
 const FILTER_FIELDS: readonly FilterBarField[] = [
   {
     key: "view",
     label: "View",
     type: "select",
-    options: workQueueList.views.map(({ key, label }) => ({
+    options: queueViews.map(({ key, label }) => ({
       value: key,
       label,
     })),
@@ -410,7 +419,9 @@ function queueColumns(
         filterConfig: {
           placeholder: "Filter executor",
           ...multiselect,
-          options: workExecutorOptions,
+          options: workExecutorOptions.filter(
+            (option) => option.value !== "agent",
+          ),
         },
       }),
     );
@@ -510,25 +521,6 @@ function WorkQueue({
     [records, list.pages],
   );
   const view = buildQueueFilters(tableState, FILTER_SPECS).view;
-  const sessionVisibleRecords = useMemo(
-    () =>
-      [
-        ...new Set(
-          list.data.flatMap((row) =>
-            row.recordId && memberCanWork(row) ? [row.recordId] : [],
-          ),
-        ),
-      ].slice(0, 100),
-    [list.data],
-  );
-  const claims = useQuery({
-    ...run.memberSessionAssignments.queryOptions({
-      records: sessionVisibleRecords,
-    }),
-    enabled:
-      (view === "agent" || view === "external") &&
-      sessionVisibleRecords.length > 0,
-  });
   const reasons = firstPage?.reasons ?? NO_REASONS;
   const ownerRoster = useDeferredEntityRosters(OWNER_ROSTER).owner;
   const columns = useMemo(
@@ -585,17 +577,6 @@ function WorkQueue({
   const { setColumnFilters } = tableState;
   const rows = table.getRowModel().rows;
   const selectedRows = table.getFilteredSelectedRowModel().rows;
-  const session = useMutation(run.memberSessionStart.mutationOptions());
-  const canStartSession =
-    selectedRows.length > 0 &&
-    selectedRows.every((row) => memberCanWork(row.original));
-  const sessionRecords = [
-    ...new Set(
-      selectedRows.flatMap((row) =>
-        row.original.recordId ? [row.original.recordId] : [],
-      ),
-    ),
-  ];
   const [isSelectingAll, setIsSelectingAll] = useState(false);
   const selectAllMatching = useCallback(async () => {
     setIsSelectingAll(true);
@@ -771,55 +752,6 @@ function WorkQueue({
   return (
     <>
       <WorkInputStatus meta={coverage} />
-      {view === "agent" ||
-      (view === "external" &&
-        (sessionVisibleRecords.length > 0 || session.data)) ? (
-        <div className="flex flex-wrap items-center gap-3 px-3.5 pt-2 md:px-4">
-          {session.data ? (
-            <MemberSessionPanel
-              code={session.data.run}
-              onReset={() => session.reset()}
-            />
-          ) : (
-            <>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={
-                  !canStartSession ||
-                  !sessionRecords.length ||
-                  sessionRecords.length > 20 ||
-                  session.isPending
-                }
-                onClick={() => session.mutate({ records: sessionRecords })}
-              >
-                Start Member session
-              </Button>
-              <MemberSessionAction />
-            </>
-          )}
-          {session.error ? (
-            <span role="alert" className="text-xs text-destructive">
-              {session.error.message}
-            </span>
-          ) : null}
-          <p className="text-xs text-muted-foreground">
-            Select up to 20 eligible records to start. Claims expire without a
-            heartbeat.
-          </p>
-          {claims.data ? (
-            <p className="text-xs text-muted-foreground">
-              {formatCount(claims.data.claimed.length)} claimed by your sessions
-              among the first {formatCount(sessionVisibleRecords.length)} loaded
-              records. Other members' claims are not shown.
-            </p>
-          ) : claims.isError ? (
-            <p className="text-xs text-destructive">
-              Couldn't read session claims.
-            </p>
-          ) : null}
-        </div>
-      ) : null}
       {tabsTarget &&
         createPortal(
           <ViewTabs
@@ -833,15 +765,13 @@ function WorkQueue({
                 onSelect: () => setView(undefined),
               },
               // The member's review rows are Today's Needs you.
-              ...workQueueList.views
-                .filter((tab) => tab.key !== "human")
-                .map((tab) => ({
-                  key: tab.key,
-                  label: tab.label,
-                  count: undefined,
-                  active: view === tab.key,
-                  onSelect: () => setView(tab.key),
-                })),
+              ...queueViews.map((tab) => ({
+                key: tab.key,
+                label: tab.label,
+                count: undefined,
+                active: view === tab.key,
+                onSelect: () => setView(tab.key),
+              })),
             ]}
           />,
           tabsTarget,

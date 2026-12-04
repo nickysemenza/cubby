@@ -51,10 +51,7 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { withKernelApply } from "~/server/db/kernel-apply-context";
-import {
-  checkPiWriteScope,
-  inDelegatedPreparedImport,
-} from "~/server/db/pi-write-context";
+import { checkPiWriteScope } from "~/server/db/pi-write-context";
 import {
   expense,
   importPreparedLine,
@@ -722,16 +719,6 @@ async function fenceOwnMailSources(
   });
 }
 
-function importWrite<T>(
-  db: Database,
-  work: (tx: Database) => Promise<T>,
-): Promise<T> {
-  const delegated = inDelegatedPreparedImport();
-  return householdWrite(db, work, {
-    mode: delegated ? "queued" : undefined,
-  });
-}
-
 async function inferLineRoles(
   db: Database,
   parsed: z.output<typeof preparePurchaseImportInput>,
@@ -814,7 +801,7 @@ export async function preparePurchaseImport(
     },
     decisionPort,
   );
-  return importWrite(db, async (transactionDb) => {
+  return householdWrite(db, async (transactionDb) => {
     const runId = await ensureRun(transactionDb, actor, {
       purpose: "file_import",
       trigger: "manual",
@@ -913,7 +900,7 @@ async function prepareInRun(
       const roles =
         inferred ??
         (await inferLineRoles(db, input, { runId: scope.runId }, decisionPort));
-      return importWrite(db, async (transactionDb) => {
+      return householdWrite(db, async (transactionDb) => {
         const database = getDb(transactionDb);
         // Lock the Run before the operation: cancellation uses the same order.
         await database
@@ -1451,9 +1438,8 @@ export async function commitPurchaseImport(
       kind: "commit_purchase_import",
       payload: operationArgs(input),
       subject: "Commit",
-      recordFailure: inDelegatedPreparedImport()
-        ? undefined
-        : scope.purpose === "file_import"
+      recordFailure:
+        scope.purpose === "file_import"
           ? (tx) => publishPreparedImport(tx, scope.runId, null)
           : true,
     },
@@ -1512,7 +1498,7 @@ export async function commitPurchaseImport(
             mailboxIds: [...purchaserMailboxes],
           })
         : null;
-      return importWrite(db, async (database) => {
+      return householdWrite(db, async (database) => {
         // Cancellation locks the Run before the operation row too.
         await getDb(database)
           .select({ id: runTable.id })
@@ -1531,7 +1517,7 @@ export async function commitPurchaseImport(
           };
         await checkPiWriteScope(database);
         await assertLiveImportScope(database, actor, scope);
-        if (scope.purpose === "file_import" && !inDelegatedPreparedImport()) {
+        if (scope.purpose === "file_import") {
           const [priorCommit] = await getDb(database)
             .select({ id: runTable.id })
             .from(runTable)

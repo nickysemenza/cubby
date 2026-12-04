@@ -91,10 +91,10 @@ export function historicalRoutineRunPredicate(input: {
   endedAt: SQL;
   failureCode: SQL;
 }): SQL<boolean> {
-  if (!historicalRoutineStepPurposes.length) return sql<boolean>`false`;
   // CASE keeps obligation probes off unrelated Run kinds on every Work poll.
   // Keep the Ask probe correlated so these few Runs use their indexed roster.
-  return sql<boolean>`CASE WHEN ${input.purpose} = ANY(${textArrayParam(historicalRoutineStepPurposes)})
+  return sql<boolean>`CASE WHEN ${input.purpose} = ${runPurpose.enum.agent_work} THEN true
+    WHEN ${input.purpose} = ANY(${textArrayParam(historicalRoutineStepPurposes)})
     AND ${input.trigger} = ${runTrigger.enum.scheduled} AND ${input.endedAt} IS NOT NULL
     AND ${input.status} IN (${RUN.failed}, ${RUN.dispatch_failed}, ${RUN.needs_review})
     AND ${input.failureCode} IS DISTINCT FROM 'execution_limit'

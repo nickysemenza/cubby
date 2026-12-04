@@ -1,4 +1,3 @@
-import { COHORT_LIFETIME_MS } from "@cubby/schemas/import-run-agent";
 import { runPurpose } from "@cubby/schemas/run-fields";
 import { sql, type SQLWrapper } from "drizzle-orm";
 
@@ -8,8 +7,7 @@ export const MEMBER_ASSIGNMENT_LEASE_MS = 30 * 60_000;
 const leaseInterval = (milliseconds: number) =>
   sql`make_interval(secs => ${milliseconds / 1_000})`;
 const cohortLeaseEnd = (startedAt: SQLWrapper) =>
-  sql`${startedAt} + ${leaseInterval(COHORT_LIFETIME_MS)}`;
-export const cohortLeaseEndsAt = cohortLeaseEnd(run.startedAt);
+  sql`${startedAt} + ${leaseInterval(60 * 60_000)}`;
 
 /** Keep the effective lease boundary on the assignment, including after closure. */
 export function assignmentEndsAt(

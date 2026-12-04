@@ -2,7 +2,6 @@
  * Run settlement and stop-for-review.
  */
 import { runEntityId, type RunId } from "@cubby/schemas/identifiers";
-import { COHORT_LIFETIME_MS } from "@cubby/schemas/import-run-agent";
 import type { AgentFailureCode } from "@cubby/schemas/purchase-agent-services";
 import {
   importOperationStatusOut,
@@ -46,8 +45,6 @@ import {
 } from "~/server/db/schema";
 import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/mail-run-kernel";
 import { releaseUnsettledMailRunSources } from "~/server/domains/purchase-import/repo/mail-run-membership";
-import { closeCohortAssignments } from "~/server/domains/run/repo/cohort-terminal";
-import { abortCohortAfterCommit } from "~/server/domains/run/repo/coordinator-dispatch";
 import { liveRecordAssignment } from "~/server/domains/run/repo/member-session-lease";
 import {
   loadRunScope,
@@ -163,15 +160,6 @@ async function reconcileSettledRunOnce(
     return { reconciled: false as const, status: scope.public.status };
   if (input.receivedEventIds && unreceivedWake(scope, input.receivedEventIds))
     return { reconciled: false as const, status: "running" as const };
-  if (scope.public.purpose === "agent_work" && !input.staleBefore) {
-    const { settleCohortReceipts } =
-      await import("~/server/domains/purchase-import/operations/agent-work");
-    await settleCohortReceipts(db, input.runId, true);
-    if ((await loadRunScope(db, input.runId)).public.status === "completed") {
-      await abortCohortAfterCommit(db, input.runId);
-      return { reconciled: true as const, status: "completed" as const };
-    }
-  }
   if (input.failure) {
     // ADR 0027: with no funding the Run waits for the next window and keeps its
     // Emails. Failing would release them to a discovery pass that fails the same way.
@@ -326,14 +314,9 @@ async function reconcileSettledRunOnce(
   await stopRunForReview(db, {
     runId: input.runId,
     operationId: input.operationId,
-    kind:
-      scope.public.purpose === "agent_work" ? "unresolved_targets" : "other",
+    kind: "other",
     dispatchEventId: input.generation,
-    summary:
-      input.detail ??
-      (scope.public.purpose === "agent_work"
-        ? "Waiting for a verified outcome for the assigned gap"
-        : "Coordinator ended without finishing the run"),
+    summary: input.detail ?? "Coordinator ended without finishing the run",
     staleBefore: input.staleBefore,
   });
   const settledStatus = (await loadRunScope(db, input.runId)).public.status;
@@ -386,31 +369,6 @@ async function staleRunStillEligible(
   return Boolean(current);
 }
 
-export async function expireCohort(
-  db: Database,
-  runId: RunId,
-  generation: string | null,
-  now = new Date(),
-) {
-  const { settleCohortReceipts } =
-    await import("~/server/domains/purchase-import/operations/agent-work");
-  await settleCohortReceipts(db, runId, false, { at: now, generation });
-  const scope = await loadRunScope(db, runId);
-  if (scope.public.status === "completed") {
-    await abortCohortAfterCommit(db, runId);
-    return { stopped: true };
-  }
-  return stopRunForReview(db, {
-    runId,
-    dispatchEventId: generation,
-    expiredCohortAt: now,
-    operationId: "cohort-time-limit",
-    kind: "unresolved_targets",
-    summary:
-      "The cohort reached its one-hour lifetime before these assignments settled",
-  });
-}
-
 /**
  * Activity is the newest of the Run row, its operations and progress reports.
  * Agent settlement retains its Mail/photo review behavior; other abandoned
@@ -427,43 +385,29 @@ export async function expireStaleRuns(
   } = {},
 ) {
   const cutoff = new Date(now.getTime() - STALE_RUN_MS);
-  const lifetime = and(
-    eq(runTable.purpose, "agent_work"),
-    inArray(runTable.status, [...ACTIVE_RUN_STATUSES]),
-    lt(runTable.startedAt, new Date(now.getTime() - COHORT_LIFETIME_MS)),
-  );
   const stale = await getDb(db)
     .select({
       id: runTable.id,
       purpose: runTable.purpose,
       generation: runTable.dispatchEventId,
       agentSessionId: runTable.agentSessionId,
-      pastLifetime: sql<boolean>`${lifetime}`,
     })
     .from(runTable)
     .where(
-      or(
-        lifetime,
-        and(
-          staleRunWhere(cutoff),
-          exempt.length
-            ? notInArray(
-                runTable.id,
-                exempt.map((id) => runEntityId.parse(id)),
-              )
-            : undefined,
-        ),
+      and(
+        staleRunWhere(cutoff),
+        exempt.length
+          ? notInArray(
+              runTable.id,
+              exempt.map((id) => runEntityId.parse(id)),
+            )
+          : undefined,
       ),
     );
   let expired = 0;
   const failures: Array<{ runId: RunId; error: string }> = [];
   for (const run of stale) {
     try {
-      if (run.pastLifetime) {
-        if ((await expireCohort(db, run.id, run.generation, now)).stopped)
-          expired++;
-        continue;
-      }
       const reconciled = run.agentSessionId
         ? (
             await reconcileSettledRun(db, {
@@ -525,7 +469,6 @@ async function stopRunForReviewOnce(
     summary: string;
     dispatchEventId?: string | null;
     staleBefore?: Date;
-    expiredCohortAt?: Date;
   },
 ) {
   const scope = await loadRunScope(db, input.runId);
@@ -544,10 +487,8 @@ async function stopRunForReviewOnce(
     scope.public.status !== "needs_review" &&
     !ACTIVE_RUN_STATUSES.some((status) => status === scope.public.status)
   ) {
-    if (input.expiredCohortAt) return { stopped: false };
     throw new Error(`Import run is fenced in status ${scope.public.status}`);
   }
-  const cohort = scope.public.purpose === "agent_work";
   const auditedAt = new Date();
   return withTransaction(db, async (tx) => {
     // The gate before the Run row lock; releasing its Emails dirties them.
@@ -558,7 +499,6 @@ async function stopRunForReviewOnce(
     const [current] = await tx
       .select({
         generation: runTable.dispatchEventId,
-        startedAt: runTable.startedAt,
         status: runTable.status,
         failureCode: runTable.failureCode,
         purpose: runTable.purpose,
@@ -569,15 +509,9 @@ async function stopRunForReviewOnce(
       .for("no key update");
     if (
       !current ||
-      (input.expiredCohortAt &&
-        (!cohort ||
-          current.startedAt.getTime() + COHORT_LIFETIME_MS >
-            input.expiredCohortAt.getTime() ||
-          !ACTIVE_RUN_STATUSES.some((status) => status === current.status))) ||
       // A funding pause waits for the next AI window, whose resume continues
       // its pending targets; stopping it for review fenced it from both.
-      (!input.expiredCohortAt &&
-        current.status === "paused_auth" &&
+      (current.status === "paused_auth" &&
         current.failureCode === "execution_limit") ||
       (current.status !== "needs_review" &&
         !ACTIVE_RUN_STATUSES.some((status) => status === current.status)) ||
@@ -586,17 +520,6 @@ async function stopRunForReviewOnce(
       !(await staleRunStillEligible(tx, runId, input.staleBefore))
     )
       return { stopped: false };
-    if (cohort && current.status === "needs_review") return { stopped: false };
-    let cohortSummary: string | undefined;
-    let cohortFinished = false;
-    if (cohort) {
-      const result = await closeCohortAssignments(tx, runId, summary);
-      if (result) {
-        cohortFinished = result.unverified === 0;
-        const outcomes = `${result.settled} settled, ${result.waiting} waiting on evidence, ${result.memberChoices} waiting for a member decision.`;
-        cohortSummary = cohortFinished ? outcomes : `${outcomes} ${summary}`;
-      }
-    }
     await tx
       .update(photoRunImage)
       .set({ state: "unresolved", outcome: null, updatedAt: new Date() })
@@ -613,8 +536,8 @@ async function stopRunForReviewOnce(
     const [stopped] = await tx
       .update(runTable)
       .set({
-        status: cohortFinished ? "completed" : "needs_review",
-        dispatchError: cohortSummary ?? summary,
+        status: "needs_review",
+        dispatchError: summary,
         auditedAt,
         endedAt: new Date(),
         updatedAt: new Date(),
@@ -630,8 +553,6 @@ async function stopRunForReviewOnce(
       const { requestHostedTurnRetirement } =
         await import("~/server/domains/run/repo/run-work-retirement");
       await requestHostedTurnRetirement(databaseForTransaction(tx));
-      if (cohort)
-        await abortCohortAfterCommit(databaseForTransaction(tx), runId);
       await recordChange(tx, { kind: "source", categories: ["run"] });
       // An Email kept on the stopped Run reads its outcome from the Run's status.
       await (

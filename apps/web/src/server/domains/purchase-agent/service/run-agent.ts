@@ -13,7 +13,6 @@ import {
 } from "@cubby/schemas/extracted-order";
 import {
   agentImportRunPurpose,
-  COHORT_LIFETIME_MS,
   ESCALATE_TOOL,
   EXTRACT_ORDER_TOOL,
   importRunAgentIdentity,
@@ -385,12 +384,6 @@ export class PurchaseImportRunAgent
           signal,
         );
       },
-      // The SDK times the hosted wait as well as the fetch. The Run lifetime
-      // bounds the wait, and the egress port independently bounds a live send.
-      hostedTimeoutMs: () =>
-        this.identity()?.purpose === "agent_work"
-          ? COHORT_LIFETIME_MS + 15 * 60_000
-          : undefined,
       fundingFallback: true,
       fixedModel: this.agentEnv.fixedModel,
       // A harness override measures its named models, never tier substitutes.
@@ -657,7 +650,7 @@ export class PurchaseImportRunAgent
             (tool.name !== ESCALATE_TOOL || escalation.active),
         ),
         hooks: [
-          ...(purpose === "agent_work" || attempts || escalation.active
+          ...(attempts || escalation.active
             ? [
                 hook(ToolTask, {
                   beforeTool: (call, api, context) => {
@@ -674,24 +667,6 @@ export class PurchaseImportRunAgent
                           )
                           .join("\n") || "tool error";
                       this.recordFailure(`${call.name}: ${detail}`);
-                      if (purpose === "agent_work") {
-                        try {
-                          const generation = await this.toolGeneration(
-                            api,
-                            context,
-                          );
-                          if (generation)
-                            await this.services().updateAgentProgress({
-                              ...this.allocateProgressStamp(generation),
-                              eventId: `tool-error:${call.id}`,
-                              phase: "tool_error",
-                              currentItem: call.name,
-                              detail: detail.slice(0, 2000),
-                            });
-                        } catch (error) {
-                          this.report(error);
-                        }
-                      }
                     }
                     if (
                       attempts &&
@@ -958,8 +933,7 @@ export class PurchaseImportRunAgent
     );
     const mcpTools = await this.agentEnv.mcpTools();
     const readCode =
-      (purpose === "mail_import" || purpose === "agent_work") &&
-      this.agentEnv.readCodeSandbox !== undefined;
+      purpose === "mail_import" && this.agentEnv.readCodeSandbox !== undefined;
     this.registry.install(
       cubbyMcpExtension(
         mcpTools,
@@ -967,30 +941,13 @@ export class PurchaseImportRunAgent
         (api, context) => this.toolGeneration(api, context),
         runId,
         readCode,
-        purpose === "agent_work"
-          ? [
-              "run",
-              "machinery",
-              "entity_read",
-              "purchase_import",
-              "purchase_import_read",
-              "finance_read",
-              "suggestions",
-              "suggestions_read",
-              "playbook",
-            ]
-          : undefined,
       ),
     );
     this.registry.install(createToolSearchExtension());
     if (readCode && this.agentEnv.readCodeSandbox) {
       const { readCodeExtension } = await import("./read-code");
       this.registry.install(
-        readCodeExtension(
-          await this.agentEnv.readCodeSandbox(),
-          purpose,
-          () => this.services().latestCohortClaim?.() ?? Promise.resolve(null),
-        ),
+        readCodeExtension(await this.agentEnv.readCodeSandbox(), purpose),
       );
     }
     this.installed = runId;
