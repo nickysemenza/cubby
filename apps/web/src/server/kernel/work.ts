@@ -1,7 +1,11 @@
 import { entitySchema } from "@cubby/schemas/entity";
 /** Batched reads for Needs you and the work carrying a Run. */
 import { PREPARED_IMPORT_SCOPE } from "@cubby/schemas/kernel/background-work";
-import { passWork, type PassWork } from "@cubby/schemas/kernel/machinery";
+import {
+  bindingBasis,
+  passWork,
+  type PassWork,
+} from "@cubby/schemas/kernel/machinery";
 import {
   GROUP_ANSWER_FIELD,
   gapWorkClass,
@@ -326,7 +330,20 @@ export function scopeGapRecordsSql(
       }
     ), actionable AS MATERIALIZED (
       SELECT m.*, coalesce(m."scopeKind" = 'purchaseEvent' AND (
-        (starts_with(m."scopeKey", 'order:') AND m.gap->>'workClass' = ${gapWorkClass.enum.agent_work})
+        (m.gap->>'workClass' = ${gapWorkClass.enum.agent_work} AND (
+          starts_with(m."scopeKey", 'order:')
+          OR (m.gap->>'kind' = ${kernelGap.shape.kind.enum.decision}
+            AND jsonb_array_length(coalesce(m.gap->'actions', '[]'::jsonb)) = 0
+            AND EXISTS (
+              -- Accepted orders can settle on the bank transaction scope.
+              SELECT 1 FROM "EvidenceBinding" binding
+              WHERE binding."scopeKind" = 'purchaseEvent'
+                AND binding."factKind" = 'orderObservation'
+                AND ((binding.basis = ${bindingBasis.enum.baseline} AND binding."scopeKey" = m."scopeKey")
+                  OR (binding.basis <> ${bindingBasis.enum.baseline} AND binding."eventKey" = m."scopeKey"))
+            )
+          )
+        ))
         OR (m.gap->>'kind' = ${kernelGap.shape.kind.enum.evidence} AND m.gap->>'input' = ${pricedOrderLinesWait})
       ), false) AS "preferPurchase"
       FROM member_scopes m WHERE NOT EXISTS (
@@ -350,7 +367,7 @@ export function scopeGapRecordsSql(
             options.executableAgentOnly
               ? sql`AND (
             m.gap->>'workClass' <> ${gapWorkClass.enum.agent_work}
-            OR (m."scopeKind" = 'purchaseEvent' AND starts_with(m."scopeKey", 'order:'))
+            OR (m."preferPurchase" AND (subject.entity = ${entitySchema.enum.purchase} OR starts_with(m."scopeKey", 'order:')))
             OR jsonb_array_length(coalesce(m.gap->'actions', '[]'::jsonb)) > 0
           )`
               : sql``
