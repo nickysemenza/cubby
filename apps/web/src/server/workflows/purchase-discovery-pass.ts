@@ -42,6 +42,9 @@ export const purchaseDiscoveryPass = definePass({
   restartFloorMs: PURCHASE_CENSUS_RESTART_FLOOR_MS,
   async run(db, raw, claim) {
     await recoverMissedWork(db);
+    const { admitRetainedMailClassification } =
+      await import("~/server/domains/purchase-import/service/gmail/retained-classification-admission");
+    await admitRetainedMailClassification(db, claim.fenced);
     return discoverPurchases(db, raw, claim);
   },
 });

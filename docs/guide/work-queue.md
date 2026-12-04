@@ -73,8 +73,9 @@ Use [open work](../jobs.md#open-work) and [session authority](../adr/0031-member
 Product and Vendor public research waits for Member research sessions.
 Member sessions work the records the member selects.
 
-Missing Email originals wait for the mailbox. A Member session can retrieve
-and classify an accessible original. An executable purchaser or Purchase-link choice follows its
+Email relevance is classified by Mail import. Retained originals awaiting a
+classifier answer appear in Waiting. A Member session can retrieve and
+classify a retained original. Missing originals wait for the mailbox. An executable purchaser or Purchase-link choice follows its
 Email event. The [Email link owner](entity-connections.md#email-and-purchase-links)
 checks the original and current evidence.
 

@@ -29,6 +29,8 @@ import { controlledMailDateRange } from "./mail-coverage-control";
 
 export const MAILBOX_RESEARCH_VERSION = "2026-10-11.1";
 export const RETAINED_MAIL_CLASSIFICATION_FEATURE = "uncertain-mail";
+export const MAIL_CLASSIFIER_UNAVAILABLE_REASON =
+  "Isolated classification exception: The model call could not complete.";
 /** One Reclassify request records at most this many Emails in its Run. */
 export const EMAIL_RECLASSIFY_LIMIT = 200;
 export const MAIL_HISTORY_FALLBACK_LIMIT = 10_000;

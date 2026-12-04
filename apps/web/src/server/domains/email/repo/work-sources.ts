@@ -5,7 +5,6 @@ import { householdDaySql } from "~/server/db/helpers/query";
 import { email } from "~/server/db/schema";
 import { emailScaffold } from "~/server/domains/email/repo/email";
 import { historyHeldEmailSql } from "~/server/domains/email/repo/email-sql";
-import { memberMailClassificationAvailable } from "~/server/domains/purchase-import/repo/gmail/session-classification-read";
 import {
   gapDeclaration,
   gapPublicationRead,
@@ -16,17 +15,13 @@ import {
 import type { WorkSource } from "~/server/generic/work-queue/repo/work-source";
 
 const declaration = gapDeclaration("email", "dynamic");
-const relevance = "email_relevance_undecided";
-const route = (relevance: ReturnType<typeof sql>) =>
-  sql`CASE WHEN ${relevance} AND ${memberMailClassificationAvailable()}
-    THEN ${"agent"} ELSE ${"external"} END`;
 
 /** Mail import owns Email quality and reads the retained source under mailbox authority. */
 export const emailWorkSources: WorkSource[] = [
   {
     ...declaration,
     preserveReason: true,
-    executors: ["agent", "external"],
+    executors: ["external"],
     candidates: async (db, scope) => {
       if (!scope.record)
         return selectPublishedQualityWork(
@@ -36,9 +31,7 @@ export const emailWorkSources: WorkSource[] = [
           email,
           {
             entity: "email",
-            executor: route(
-              sql`${relevance} = ANY(published.keys) AND NOT (${"email_original_missing"} = ANY(published.keys))`,
-            ),
+            executor: sql`${"external"}`,
             id: sql`${email.shortcode}`,
             name: sql`coalesce("Email".subject, 'Email')`,
             owners: sql`ARRAY["Email"."ledgerPartyId"]`,
@@ -66,9 +59,7 @@ export const emailWorkSources: WorkSource[] = [
         ),
         columns: {
           entity: "email",
-          executor: route(
-            sql`${readGap.failed(relevance)} AND NOT ${readGap.failed("email_original_missing")}`,
-          ),
+          executor: sql`${"external"}`,
           id: sql`${email.shortcode}`,
           name: sql`coalesce("Email".subject, 'Email')`,
           owners: sql`ARRAY["Email"."ledgerPartyId"]`,

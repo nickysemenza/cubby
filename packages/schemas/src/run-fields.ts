@@ -413,6 +413,7 @@ export const mailReclassifyRunInput = z
   .strictObject({
     kind: z.literal("mail_reclassify"),
     fallback: z.literal(true).optional(),
+    retained: z.literal(true).optional(),
     mode: z.enum(["relevance", "preview", "triage_preview"]),
     mailboxId: z.string().min(1),
     emails: z
@@ -421,13 +422,17 @@ export const mailReclassifyRunInput = z
           emailId: entityIdSchema("email"),
           checksum: z.string(),
           messageId: z.string().min(1).optional(),
+          answerOnly: z.literal(true).optional(),
         }),
       )
       .min(1)
       .max(MAIL_HISTORY_FALLBACK_LIMIT),
   })
   .refine(
-    (input) => input.fallback || input.emails.length <= EMAIL_RECLASSIFY_LIMIT,
+    (input) =>
+      input.fallback ||
+      input.retained ||
+      input.emails.length <= EMAIL_RECLASSIFY_LIMIT,
   );
 export type MailReclassifyRunInput = z.infer<typeof mailReclassifyRunInput>;
 /** A member's Reclassify Run: classification-tier work that never admits import. */

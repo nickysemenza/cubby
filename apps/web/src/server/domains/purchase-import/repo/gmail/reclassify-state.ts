@@ -107,9 +107,13 @@ export async function startReclassifyRun(
   db: Database,
   actor: ActorContext,
   mode: MailReclassifyRunInput["mode"],
-  emails: readonly OwnedEmail[],
+  emails: readonly (Pick<
+    OwnedEmail,
+    "id" | "ledgerPartyId" | "mailboxId" | "checksum" | "messageId"
+  > & { answerOnly?: true })[],
   clientKey?: string,
   fallback?: true,
+  retained?: true,
 ) {
   const [first] = emails;
   if (!first) throw new Error("Reclassify needs at least one Email.");
@@ -119,7 +123,7 @@ export async function startReclassifyRun(
     {
       clientKey,
       purpose: mode === "relevance" ? "mail_reclassify" : "background",
-      trigger: "manual",
+      trigger: retained ? "scheduled" : "manual",
       status: "running",
       progress:
         mode === "relevance"
@@ -135,11 +139,13 @@ export async function startReclassifyRun(
         kind: "mail_reclassify",
         mode,
         fallback,
+        retained,
         mailboxId: first.mailboxId,
         emails: emails.map((email) => ({
           emailId: email.id,
           checksum: email.checksum,
-          ...(fallback && { messageId: email.messageId }),
+          ...((fallback || retained) && { messageId: email.messageId }),
+          ...(email.answerOnly && { answerOnly: true }),
         })),
       }),
     },

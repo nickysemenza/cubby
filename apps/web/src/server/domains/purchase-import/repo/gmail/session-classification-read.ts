@@ -4,6 +4,7 @@ import type {
   mailClassificationQueueInput,
   mailClassificationQueueOut,
 } from "@cubby/schemas/mailbox-research";
+import { MAIL_CLASSIFIER_UNAVAILABLE_REASON } from "@cubby/schemas/mailbox-research";
 import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
 import { and, eq, gt, sql, type SQL } from "drizzle-orm";
 import type { z } from "zod";
@@ -18,6 +19,7 @@ import {
   emailPendingRelevanceSql,
   historyHeldEmailSql,
 } from "~/server/domains/email/repo/email-sql";
+import { emailHasProtectingIntentSql } from "~/server/domains/purchase-import/repo/email-review-intent";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
 
 const pendingClassificationCandidate = () => sql`
@@ -59,6 +61,28 @@ export const memberMailClassificationAvailable = () => sql`
     WHERE owner.id=${email.ledgerPartyId} AND owner.kind=${"member"} AND ${notDeleted("owner")}
   )
 `;
+
+/** An abstention with an Answer is not a failed classification. */
+export const retainedMailClassificationPending = () => sql`
+  ${memberMailClassificationAvailable()}
+  AND (${email.classification} IS NULL OR ${email.classificationReason} = ${MAIL_CLASSIFIER_UNAVAILABLE_REASON})
+  AND NOT ${emailHasProtectingIntentSql(sql`${email.id}`, sql`${email.orderMailId}`)}
+  AND EXISTS (SELECT FROM "OrderMail" original
+    WHERE original.id = ${email.orderMailId} AND original."rawChecksum" = ${email.checksum}
+      AND original."ledgerPartyId" = ${email.ledgerPartyId} AND original."hasRetainedText")
+`;
+
+export async function canClassifyRetainedMail(
+  db: Database,
+  id: typeof email.$inferSelect.id,
+) {
+  const [row] = await getDb(db)
+    .select({ id: email.id })
+    .from(email)
+    .where(and(eq(email.id, id), retainedMailClassificationPending()))
+    .limit(1);
+  return Boolean(row);
+}
 
 function ownsMailbox(actor: ActorContext) {
   return sql`

@@ -55,6 +55,14 @@ originals. Broad-acquired undecided Email appears as **History saved for scoped
 import** while off. A scoped import or matching new-mail thread can reopen it
 without a standing assignment or a change to existing verdicts.
 
+Daytime purchase discovery admits retained Emails whose relevance classifier
+still owes a verdict. The Reclassify Run uses the current checksum and reads
+stored Answers before requesting a model call. It admits up to 32 new or
+previously unsent classifier requests per household day through the funding
+ladder. Answers and the original remain available for review. An unknown sent
+outcome, unavailable evidence or a classifier abstention waits for new
+evidence or a member decision.
+
 See [crawl scheduling](../jobs.md#wakes-and-progress). A Member session lists the
 work with `purchase_import_read.mail_classification_queue`, claims Email codes
 with `run.member_session_start`, reads the original with

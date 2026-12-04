@@ -1,4 +1,7 @@
-import { RETAINED_MAIL_CLASSIFICATION_FEATURE } from "@cubby/schemas/mailbox-research";
+import {
+  MAIL_CLASSIFIER_UNAVAILABLE_REASON,
+  RETAINED_MAIL_CLASSIFICATION_FEATURE,
+} from "@cubby/schemas/mailbox-research";
 import { z } from "zod";
 
 import {
@@ -77,9 +80,8 @@ const exceptionPrefix = "Isolated classification exception: ";
 export const isolatedClassificationException = (reason: string) =>
   exceptionPrefix + reason;
 
-export const unavailableMailClassifierReason = isolatedClassificationException(
-  "The model call could not complete.",
-);
+export const unavailableMailClassifierReason =
+  MAIL_CLASSIFIER_UNAVAILABLE_REASON;
 
 export const isIsolatedClassificationException = (reason: string | null) =>
   reason?.startsWith(exceptionPrefix) ?? false;
