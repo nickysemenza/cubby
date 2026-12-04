@@ -86,7 +86,7 @@ function BookingPreviewDetails({
           <EntityRefLink
             entity="vendor"
             id={review.vendorId}
-            name={vendorName ?? review.vendorId}
+            name={vendorName}
           />
           {review.confirmsMerchant === false ? (
             <span className="ml-1 text-xs text-muted-foreground">

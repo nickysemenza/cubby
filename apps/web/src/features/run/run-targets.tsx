@@ -70,7 +70,7 @@ function TargetLink({ target }: { target: RunTarget }) {
       <EntityRefLink
         entity={target.targetType}
         id={target.targetShortcode}
-        name={targetName(target)}
+        name={target.targetName}
       />
     </RecordPillHost>
   ) : (

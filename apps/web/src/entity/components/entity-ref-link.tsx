@@ -1,4 +1,5 @@
 import type { Entity } from "@cubby/schemas/entity";
+import { entityRoster } from "@cubby/schemas/entity-roster";
 import type { ImageUrlSummary } from "@cubby/schemas/image-summary";
 import type { ReactNode } from "react";
 
@@ -43,6 +44,26 @@ type RecordLinkProps = {
   className?: string;
 };
 
+/**
+ * Blank text, the record's own code, and a synthesized "<Type> <code>" label
+ * are placeholders, not display names: resolve the record's real title instead.
+ */
+function isPlaceholderRecordName(
+  entity: Entity,
+  id: string,
+  name: string,
+): boolean {
+  const trimmed = name.trim();
+  if (!trimmed) return true;
+  const lowerId = id.trim().toLowerCase();
+  if (!lowerId) return false;
+  const lower = trimmed.toLowerCase();
+  return (
+    lower === lowerId ||
+    lower === `${entityRoster[entity].singular.toLowerCase()} ${lowerId}`
+  );
+}
+
 /** Image-or-mark pill by default. `bare` keeps only the linked name. */
 export function EntityRefLink(props: InlineRefLinkProps): React.ReactElement;
 export function EntityRefLink(props: RecordLinkProps): React.ReactElement;
@@ -52,28 +73,28 @@ export function EntityRefLink(props: InlineRefLinkProps | RecordLinkProps) {
   const qualifier =
     props.qualifier ?? (record ? recordQualifier(props.entity, record) : null);
   const fact = record ? recordFact(props.entity, record) : null;
-  if (
-    isBrowserRoutedEntity(props.entity) &&
-    props.name &&
-    props.name !== props.id
-  )
+  const resolvedName =
+    props.name && !isPlaceholderRecordName(props.entity, props.id, props.name)
+      ? props.name
+      : null;
+  if (isBrowserRoutedEntity(props.entity) && resolvedName)
     return (
       <ChipRefLink
         {...link}
         entity={props.entity}
-        name={props.name}
+        name={resolvedName}
         qualifier={qualifier}
         fact={fact}
       />
     );
-  if (props.name && props.name !== props.id)
+  if (resolvedName)
     return props.bare ? (
-      <span>{props.name}</span>
+      <span>{resolvedName}</span>
     ) : (
       <EntityPill
         entity={props.entity}
         id={props.id}
-        name={props.name}
+        name={resolvedName}
         parent={props.parent}
         qualifier={qualifier}
         fact={fact}
@@ -87,6 +108,7 @@ export function EntityRefLink(props: InlineRefLinkProps | RecordLinkProps) {
       entityKind={props.entity}
       entityId={props.id}
       bare={props.bare}
+      className={props.className}
     />
   );
 }

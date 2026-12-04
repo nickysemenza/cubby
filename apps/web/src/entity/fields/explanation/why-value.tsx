@@ -292,7 +292,7 @@ export function ExplanationEntityLink({
       ) : auditable.success ? (
         <EntityRefLink entity={auditable.data} id={id} name={name} />
       ) : isBrowserRoutedEntity(entity) ? (
-        <EntityRefLink entity={entity} id={id} name={name ?? id} />
+        <EntityRefLink entity={entity} id={id} />
       ) : (
         <span className="font-mono text-xs">{id}</span>
       )}

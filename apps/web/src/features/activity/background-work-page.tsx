@@ -1,4 +1,3 @@
-import { entityRoster } from "@cubby/schemas/entity-roster";
 import type { BackgroundWork } from "@cubby/schemas/kernel/background-work";
 import { countLabel } from "@cubby/shared/pluralize";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -66,13 +65,7 @@ function Target({
   record: WorkRecord;
   className?: string;
 }) {
-  return (
-    <EntityRefLink
-      {...record}
-      className={className}
-      name={`${entityRoster[record.entity].singular} ${record.id}`}
-    />
-  );
+  return <EntityRefLink {...record} className={className} />;
 }
 
 function GroupItems({

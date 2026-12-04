@@ -580,3 +580,125 @@ export const noHandParsedCreateInputRule = defineRule({
     };
   },
 });
+
+function unwrapExpression(node: ESTree.Node): ESTree.Node {
+  switch (node.type) {
+    case "TSAsExpression":
+    case "TSSatisfiesExpression":
+    case "TSNonNullExpression":
+    case "TSTypeAssertion":
+    case "ParenthesizedExpression":
+      return unwrapExpression(node.expression);
+    default:
+      return node;
+  }
+}
+
+function isEntityLabelExpression(node: ESTree.Node): boolean {
+  const expr = unwrapExpression(node);
+  if (
+    expr.type === "CallExpression" &&
+    expr.callee.type === "Identifier" &&
+    expr.callee.name === "entityLabel"
+  )
+    return true;
+  if (expr.type === "MemberExpression") {
+    if (
+      !expr.computed &&
+      expr.property.type === "Identifier" &&
+      expr.property.name === "singular" &&
+      expr.object.type === "MemberExpression" &&
+      expr.object.object.type === "Identifier" &&
+      expr.object.object.name === "entityRoster"
+    )
+      return true;
+    if (
+      expr.computed &&
+      expr.object.type === "Identifier" &&
+      expr.object.name === "ENTITY_LABEL"
+    )
+      return true;
+  }
+  return false;
+}
+
+/**
+ * `<EntityRefLink name={id} />`, `<EntityRefLink name={title ?? id} />`, or
+ * `<EntityRefLink name={`${entityRoster[e].singular} ${id}`} />`.
+ */
+export const noPlaceholderEntityRefNameRule = defineRule({
+  meta: {
+    type: "problem",
+    docs: {
+      description:
+        "Omit EntityRefLink name instead of passing an id fallback or synthesized type-and-code placeholder.",
+    },
+    messages: {
+      sameAsId:
+        "Omit `name` on EntityRefLink when you only have an id so the pill resolves the record's real title.",
+      fallbackToId:
+        "Do not fall back to the record id in EntityRefLink's `name`; pass the optional title and let EntityRefLink resolve absent names.",
+      syntheticLabel:
+        "Do not synthesize a type-and-code label for EntityRefLink's `name`; omit `name` so the pill resolves the record's real title.",
+    },
+  },
+  createOnce(context) {
+    return {
+      JSXOpeningElement(node) {
+        if (
+          node.name.type !== "JSXIdentifier" ||
+          node.name.name !== "EntityRefLink"
+        )
+          return;
+        let nameAttr: ESTree.JSXAttribute | undefined;
+        let idAttr: ESTree.JSXAttribute | undefined;
+        for (const attr of node.attributes) {
+          if (
+            attr.type !== "JSXAttribute" ||
+            attr.name.type !== "JSXIdentifier"
+          )
+            continue;
+          if (attr.name.name === "name") nameAttr = attr;
+          else if (attr.name.name === "id") idAttr = attr;
+        }
+        if (
+          !nameAttr?.value ||
+          nameAttr.value.type !== "JSXExpressionContainer" ||
+          nameAttr.value.expression.type === "JSXEmptyExpression"
+        )
+          return;
+        const nameExpr = unwrapExpression(nameAttr.value.expression);
+        const idText =
+          idAttr?.value?.type === "JSXExpressionContainer" &&
+          idAttr.value.expression.type !== "JSXEmptyExpression"
+            ? context.sourceCode.getText(
+                unwrapExpression(idAttr.value.expression),
+              )
+            : undefined;
+        if (
+          idText !== undefined &&
+          context.sourceCode.getText(nameExpr) === idText
+        ) {
+          context.report({ node: nameAttr, messageId: "sameAsId" });
+          return;
+        }
+        if (
+          idText !== undefined &&
+          nameExpr.type === "LogicalExpression" &&
+          (nameExpr.operator === "??" || nameExpr.operator === "||") &&
+          context.sourceCode.getText(unwrapExpression(nameExpr.right)) ===
+            idText
+        ) {
+          context.report({ node: nameAttr, messageId: "fallbackToId" });
+          return;
+        }
+        if (
+          nameExpr.type === "TemplateLiteral" &&
+          nameExpr.expressions.some(isEntityLabelExpression)
+        ) {
+          context.report({ node: nameAttr, messageId: "syntheticLabel" });
+        }
+      },
+    };
+  },
+});
