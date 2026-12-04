@@ -805,10 +805,18 @@ describe("Mail import source admission", () => {
     expect(committed.items[0]?.outcome).toBe("created");
     expect(
       await getDb(ctx.db)
-        .select()
+        .select({ purchaser: vendorAccount.ledgerPartyId })
         .from(purchase)
+        .innerJoin(
+          vendorAccount,
+          eq(vendorAccount.id, purchase.vendorAccountId),
+        )
         .where(and(eq(purchase.orderId, "SYN-5"), notDeleted(purchase))),
-    ).toHaveLength(1);
+    ).toEqual([{ purchaser: party.id }]);
+    expect(await emailRow(original)).toEqual({
+      runId: id,
+      status: "completed",
+    });
   });
 
   it.each([
