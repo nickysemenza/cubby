@@ -660,11 +660,12 @@ function planOrder(
 
 function chargeChoiceHoldKind(
   plan: Extract<ReturnType<typeof planOrder>, { kind: "planned" }>,
+  choices: readonly ChargeMatchRead[],
   posted: ReadonlySet<string>,
 ) {
   if (
     plan.payments.length === 1 &&
-    plan.candidates.filter(
+    choices.filter(
       (candidate) =>
         posted.has(candidate.id) &&
         completePaymentMatches(plan.payments, [candidate]),
@@ -751,25 +752,48 @@ function ambiguousChargeChoices(
   c: Pure,
 ): readonly ChargeMatchRead[] | null {
   if (singleChargeGap(plan, event, c)) return null;
-  const pool = plan.explicit.length ? plan.explicit : plan.candidates;
   const matchedPerPayment = plan.payments.map((payment) =>
-    pool.filter((candidate) => matchesPaymentCharge(payment, candidate)),
+    plan.candidates.filter((candidate) =>
+      matchesPaymentCharge(payment, candidate),
+    ),
   );
   if (matchedPerPayment.every((matches) => matches.length > 0)) {
-    const unique = new Map<string, ChargeMatchRead>();
+    const matched = new Map<string, ChargeMatchRead>();
     for (const matches of matchedPerPayment)
-      for (const candidate of matches) unique.set(candidate.id, candidate);
-    if (unique.size >= plan.payments.length && unique.size > 1)
-      return [...unique.values()];
+      for (const candidate of matches) matched.set(candidate.id, candidate);
+    if (matched.size >= plan.payments.length) {
+      // Keep explicit member selections visible alongside compatible choices so
+      // a stale explicit pick can still be rejected in review.
+      const choices = new Map(matched);
+      for (const candidate of plan.explicit)
+        choices.set(candidate.id, candidate);
+      if (choices.size > 1) return [...choices.values()];
+    }
   }
+  const explicitOptions = plan.explicit.length
+    ? {
+        relatedSubjects: plan.explicit.map((charge) =>
+          recordSubject("financialTransaction", charge.id),
+        ),
+        actions: plan.explicit.map((charge) => ({
+          channel: "identity" as const,
+          kind: "distinct" as const,
+          subject: event,
+          field: recordSubject("financialTransaction", charge.id),
+          label: "Different payment",
+        })),
+      }
+    : undefined;
   const [payment] = plan.payments;
   if (!payment || plan.payments.length !== 1) {
-    c.gap.agent(
+    c.gap.evidence(
       "Find the other bank charges for the retained order payment set.",
+      "agent",
+      explicitOptions,
     );
     return null;
   }
-  const sameAmount = pool.filter(
+  const sameAmount = plan.candidates.filter(
     (candidate) => candidate.amountMinor === payment.amountMinor,
   );
   const matchingTender = sameAmount.filter((candidate) =>
@@ -785,21 +809,35 @@ function ambiguousChargeChoices(
       candidate.cardLastFours.includes(payment.cardLastFour),
   );
   if (!sameAmount.length) {
-    c.gap.agent("Compare the retained payment amount with the bank charge.");
+    c.gap.evidence(
+      "Compare the retained payment amount with the bank charge.",
+      "agent",
+      explicitOptions,
+    );
   } else if (!matchingTender.length) {
-    c.gap.agent(
+    c.gap.evidence(
       "Check the retained payment tender against the charge account.",
+      "agent",
+      explicitOptions,
     );
   } else if (payment.cardLastFour && !matchingCard.length) {
-    c.gap.agent(
+    c.gap.evidence(
       "Find the card digits valid on the charge account on the posting date, or a corrected order payment.",
+      "agent",
+      explicitOptions,
     );
   } else if (payment.chargedAt) {
-    c.gap.agent(
+    c.gap.evidence(
       "Find the bank charge in the retained order payment's posting window.",
+      "agent",
+      explicitOptions,
     );
   } else {
-    c.gap.agent("Find a complete payment identity for the retained order.");
+    c.gap.evidence(
+      "Find a complete payment identity for the retained order.",
+      "agent",
+      explicitOptions,
+    );
   }
   return null;
 }
@@ -1699,7 +1737,7 @@ export const paymentMatching: Pick<
           // The unsuffixed legacy question is normalized as identity ambiguity.
           const question = `${PAYMENT_REVIEW_QUESTIONS.chargeChoice}: more than one charge could match the retained payment`;
           c.gap.choose(question, {
-            holdKind: chargeChoiceHoldKind(plan, posted),
+            holdKind: chargeChoiceHoldKind(plan, choices, posted),
             actions: choices.flatMap((candidate) => [
               {
                 channel: "identity" as const,

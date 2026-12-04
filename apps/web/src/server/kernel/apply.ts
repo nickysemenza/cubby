@@ -845,6 +845,20 @@ function changesOf(diff: Difference): IndexChange[] {
 const isPurchaseDuplicate = (kind: string, gap: Pick<KernelGap, "holdKind">) =>
   kind === "purchaseEvent" && gap.holdKind === "duplicate";
 
+// A payment charge choice is derived from the current candidate charge set.
+const isPaymentChargeChoice = (
+  kind: string,
+  gap: Pick<KernelGap, "kind" | "actions">,
+) =>
+  kind === "purchaseEvent" &&
+  gap.kind === "decision" &&
+  gap.actions.length > 0 &&
+  gap.actions.every(
+    (action) =>
+      action.channel === "identity" &&
+      action.field?.startsWith("financialTransaction:") === true,
+  );
+
 /** Compare the decision a member can make, including its exact actions. */
 function gapContent(
   kind: string,
@@ -1254,6 +1268,7 @@ async function planScope(
       (heldBaseline &&
         !isDriftGap(gap) &&
         !isPurchaseDuplicate(item.computed.scope.kind, gap) &&
+        !isPaymentChargeChoice(item.computed.scope.kind, gap) &&
         // On an unbooked scope, the fresh standing choices replace the stored ones.
         (acceptedOutput ||
           !gap.actions.some(({ field }) => field === GROUP_ANSWER_FIELD)) &&
