@@ -404,7 +404,12 @@ export async function prepareMemberImport(
         const resolution =
           order.resolutions?.[index] ??
           (line.lineKind === "principal"
-            ? { kind: "expense_only" as const }
+            ? line.costType === "services"
+              ? { kind: "expense_only" as const }
+              : {
+                  kind: "unresolved" as const,
+                  reason: "Synthetic item has no confirmed Product.",
+                }
             : undefined);
         return resolution
           ? [

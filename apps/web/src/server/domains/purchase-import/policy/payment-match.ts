@@ -40,26 +40,67 @@ export function completePaymentMatches(
   payments: readonly PaymentMatchRead[],
   candidates: readonly ChargeMatchRead[],
 ) {
-  const unused = new Map(candidates.map((row) => [row.id, row]));
-  const allocations: {
-    transactionId: string;
-    paymentIndex: number;
-    amountMinor: bigint;
-  }[] = [];
-  for (const [paymentIndex, payment] of payments.entries()) {
-    const matches = [...unused.values()].filter((charge) =>
-      matchesPaymentCharge(payment, charge),
-    );
-    const [match] = matches;
-    if (matches.length !== 1 || !match) return null;
-    unused.delete(match.id);
-    allocations.push({
-      transactionId: match.id,
-      paymentIndex,
-      amountMinor: payment.amountMinor,
-    });
+  const chargesByAmount = new Map<bigint, ChargeMatchRead[]>();
+  for (const charge of new Map(
+    candidates.map((row) => [row.id, row]),
+  ).values()) {
+    const group = chargesByAmount.get(charge.amountMinor);
+    if (group) group.push(charge);
+    else chargesByAmount.set(charge.amountMinor, [charge]);
   }
-  return allocations;
+  const eligible = payments.map((payment) =>
+    (chargesByAmount.get(payment.amountMinor) ?? [])
+      .filter((charge) => matchesPaymentCharge(payment, charge))
+      .map((charge) => charge.id),
+  );
+  const owners = new Map<string, number>();
+  const assigned = new Map<number, string>();
+
+  // Find an augmenting path. A charge already used by another payment can be
+  // taken if that payment can move along the path to a free charge.
+  const augment = (root: number, excluded?: string) => {
+    const queue = [root];
+    const visited = new Set(queue);
+    const previous = new Map<string, number>();
+    for (const payment of queue) {
+      for (const charge of eligible[payment]!) {
+        if (previous.has(charge) || (payment === root && charge === excluded))
+          continue;
+        previous.set(charge, payment);
+        const owner = owners.get(charge);
+        if (owner === undefined || owner === root) {
+          // With the root's edge excluded, only test for an alternative.
+          if (excluded !== undefined) return true;
+          let next: string | undefined = charge;
+          while (next !== undefined) {
+            const index = previous.get(next)!;
+            const displaced = assigned.get(index);
+            assigned.set(index, next);
+            owners.set(next, index);
+            next = displaced;
+          }
+          return true;
+        }
+        if (!visited.has(owner)) {
+          visited.add(owner);
+          queue.push(owner);
+        }
+      }
+    }
+    return false;
+  };
+
+  for (const index of eligible.keys()) if (!augment(index)) return null;
+  // Every different complete assignment omits some matched edge. Removing
+  // that edge frees its charge and leaves only its payment to augment.
+  for (const [index, charge] of assigned)
+    if (augment(index, charge)) return null;
+
+  return payments.map((payment, paymentIndex) => ({
+    transactionId: assigned.get(paymentIndex)!,
+    paymentIndex,
+    amountMinor: payment.amountMinor,
+  }));
 }
 
 /** What a corrected Order proof still needs from current evidence. */

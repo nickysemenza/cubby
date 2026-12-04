@@ -121,6 +121,17 @@ type IdentityGuardFacts = {
 };
 type PendingOwner = { request: ExternalIdPair; shortcode: string };
 
+function identityConflict(
+  line: ExtractedPurchaseLine,
+  request: ExternalIdPair,
+  owner: string,
+) {
+  return createAppError(
+    "CONSTRAINT_VIOLATION",
+    `Line "${line.title}" carries ${request.kind} ${request.externalId}, which ${owner} already owns. Review the Product identity before importing.`,
+  );
+}
+
 /** Guard reads for several created lines: one statement per read kind. */
 async function loadIdentityGuardFacts(
   tx: DrizzleTransaction,
@@ -280,10 +291,9 @@ async function readLearnedIdentifiers(
  * Resolves each line's Product in line order, as a per-line resolve would,
  * from reads batched across the lines in `requests`. A line whose SKU an
  * earlier line resolved reuses that Product; a second `new` line with the same
- * title reuses the Product this commit just created. An identifier another
- * Product already owns is never reassigned and never aborts the order: the
- * line keeps its Product and the identifier stays with its owner. Learned identifiers are written by `flush`, which the caller
- * runs after its last `resolve`.
+ * title reuses the Product this commit just created. Prepared existing
+ * choices check live identity evidence and refuse conflicting owners.
+ * Learned identifiers are written by `flush` after the last `resolve`.
  *
  * Lock order matches a per-line resolve: the issuer registers at the first
  * line that needs it, and a reviewed Product is locked at its first line that
@@ -324,6 +334,7 @@ export function lineProductResolver(
     line: ExtractedPurchaseLine;
     isPrimary: boolean;
     automatic: boolean;
+    reviewedExisting: boolean;
   })[] = [];
 
   const learnedIdentifiers = (line: ExtractedPurchaseLine, source: string) => {
@@ -425,6 +436,7 @@ export function lineProductResolver(
     source: string,
     reviewed: boolean,
     automatic: boolean,
+    reviewedExisting?: LineIdentityDecision["reviewedExisting"],
   ) => {
     const identifiers = learnedIdentifiers(line, source);
     if (!identifiers.length) return;
@@ -443,11 +455,45 @@ export function lineProductResolver(
         productId,
       ));
     } else await readStoredOwners(identifiers);
+    if (reviewedExisting) {
+      const requests = lineIdentifierRequests(source, line);
+      const hits = await findProductsByExternalIds(tx, requests);
+      let identitySupported = reviewedExisting.retainedMatch;
+      for (const request of requests) {
+        for (const hit of hits.get(externalIdKey(request)) ?? []) {
+          if (hit.id !== productId)
+            throw identityConflict(line, request, hit.shortcode);
+          identitySupported = true;
+        }
+        if (request.kind) {
+          const pendingOwner = pendingOwners.get(
+            learnedKey({ ...request, kind: request.kind }),
+          );
+          if (pendingOwner && pendingOwner !== productId)
+            throw identityConflict(
+              line,
+              request,
+              shortcodes.get(pendingOwner)!,
+            );
+        }
+      }
+      if (
+        !identitySupported &&
+        identifiers.some((identifier) => !owners.has(learnedKey(identifier))) &&
+        !(await findExactProductNameMatchesByName(tx, [line.title]))
+          .get(line.title)
+          ?.some((match) => match.id === productId)
+      )
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          `Line "${line.title}" needs matching Product identity evidence before learning identifiers on ${shortcodes.get(productId)}.`,
+        );
+    }
     for (const identifier of identifiers) {
       const key = learnedKey(identifier);
       const owner = pendingOwners.get(key) ?? owners.get(key);
       if (owner) {
-        if (owner !== productId && automatic)
+        if (owner !== productId && (automatic || reviewedExisting))
           throw new PurchaseProductExternalIdCollisionError({
             ...identifier,
             ownerProductId: parseEntityId("product", owner),
@@ -458,7 +504,14 @@ export function lineProductResolver(
       const isPrimary = !primaries.has(slot) && !pendingPrimaries.has(slot);
       pendingOwners.set(key, productId);
       if (isPrimary) pendingPrimaries.add(slot);
-      pending.push({ ...identifier, productId, line, isPrimary, automatic });
+      pending.push({
+        ...identifier,
+        productId,
+        line,
+        isPrimary,
+        automatic,
+        reviewedExisting: Boolean(reviewedExisting),
+      });
     }
   };
 
@@ -488,7 +541,8 @@ export function lineProductResolver(
       const resolvedEarlier = externalIdentity
         ? byIdentity.get(externalIdentity)
         : null;
-      if (resolvedEarlier) return parseEntityId("product", resolvedEarlier);
+      if (resolvedEarlier && !decision.reviewedExisting)
+        return parseEntityId("product", resolvedEarlier);
       if (decision.productId) {
         const reviewedId = parseEntityId("product", decision.productId);
         const shortcode =
@@ -502,12 +556,18 @@ export function lineProductResolver(
         if (!shortcode)
           throw new Error("The reviewed Product no longer exists.");
         shortcodes.set(reviewedId, shortcode);
+        if (resolvedEarlier && resolvedEarlier !== reviewedId)
+          throw createAppError(
+            "CONSTRAINT_VIOLATION",
+            `Line "${line.title}" shares an identifier with an earlier line resolved to ${shortcodes.get(resolvedEarlier)}.`,
+          );
         await learn(
           reviewedId,
           line,
           source,
           true,
           decision.automatic ?? false,
+          decision.reviewedExisting,
         );
         if (externalIdentity) byIdentity.set(externalIdentity, reviewedId);
         return reviewedId;
@@ -586,34 +646,46 @@ export function lineProductResolver(
       for (const row of rows) {
         if (written.has(learnedKey(row))) continue;
         try {
-          await learnPurchaseProductExternalId(tx, {
+          const result = await learnPurchaseProductExternalId(tx, {
             productId: row.productId,
             source: row.source,
             kind: row.kind,
             externalId: row.externalId,
             url: row.line.productUrl,
           });
+          if (result === "learned") written.add(learnedKey(row));
         } catch (error) {
-          if (
-            row.automatic ||
-            !(error instanceof PurchaseProductExternalIdCollisionError)
-          )
+          if (!(error instanceof PurchaseProductExternalIdCollisionError))
             throw error;
+          if (row.reviewedExisting) {
+            const [owner] = await tx
+              .select({ shortcode: product.shortcode })
+              .from(product)
+              .where(
+                and(eq(product.id, error.ownerProductId), notDeleted(product)),
+              );
+            throw identityConflict(
+              row.line,
+              row,
+              owner?.shortcode ?? "another Product",
+            );
+          }
+          if (row.automatic) throw error;
         }
       }
-      const productIds = rows
+      const skus = rows
         .filter(
           (row) => row.kind === "retailer_sku" && written.has(learnedKey(row)),
         )
-        .map((row) => row.productId);
-      if (productIds.length)
+        .map(({ productId, source, externalId }) => ({
+          productId,
+          source,
+          externalId,
+        }));
+      if (skus.length)
         await (
           await import("~/server/domains/purchase-import/repo/retained-product-reconsideration")
-        ).reconsiderRetainedImportProductsAfterCommit(
-          tx,
-          options.actor,
-          productIds,
-        );
+        ).reconsiderRetainedImportProductsAfterCommit(tx, options.actor, skus);
     },
   };
 }
@@ -716,6 +788,15 @@ export async function resolvePreparedImportProducts(
     }[] = [];
     for (const choice of choices) {
       const resolution = choice.resolution;
+      if (
+        resolution.kind === "expense_only" &&
+        choice.line.lineKind === "principal" &&
+        choice.line.costType !== "services"
+      )
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          `Goods line "${choice.line.title}" requires a Product resolution.`,
+        );
       if (resolution.kind !== "existing" && resolution.kind !== "new") continue;
       const distinctFrom: ExplicitDistinctFrom[] = [];
       if (resolution.kind === "new")
@@ -744,16 +825,31 @@ export async function resolvePreparedImportProducts(
           choice.lineIndex,
           parseEntityId("product", originalId),
         );
+      const selected =
+        resolution.kind === "existing"
+          ? await resolveOrThrow(db, "product", resolution.productId)
+          : reused;
       requests.push({
         lineIndex: choice.lineIndex,
         line: choice.line,
         decision: {
-          productId:
-            resolution.kind === "existing"
-              ? await resolveOrThrow(db, "product", resolution.productId)
-              : reused,
+          productId: selected,
           promote: resolution.kind === "new" && !reused,
           automatic: choice.automatic,
+          ...(resolution.kind === "existing" && !choice.automatic
+            ? {
+                reviewedExisting: {
+                  retainedMatch:
+                    matchedExpenses.get(choice.lineIndex)?.productId ===
+                      selected ||
+                    original?.productBindings.some(
+                      (binding) =>
+                        binding.lineIndex === choice.lineIndex &&
+                        binding.productId === selected,
+                    ) === true,
+                },
+              }
+            : {}),
           distinctFrom,
           probability: 1,
           variantDoubt: false,

@@ -255,7 +255,7 @@ const emailFinancialAssociationProjection = (
   emailId?: SQL,
   target?: { field: "transactionId" | "accountId"; id: SQL },
 ) => sql`(
- SELECT d.id, substring(d.subject from 7)::uuid AS "emailId", r.*, coalesce(r."reviewedAccountId",r."matchedAccountId") AS "accountId", d."actorId" AS "decidedByUserId", d.at AS "createdAt"
+ SELECT d.id, substring(d.subject from 7)::uuid AS "emailId", r.*, coalesce(r."reviewedAccountId",r."matchedAccountId") AS "accountId", d."actorId" AS "decidedByUserId", d."actorKind", d.at AS "createdAt"
  FROM "Decision" d CROSS JOIN LATERAL jsonb_to_record(
    CASE WHEN jsonb_typeof(d.value)='object' THEN d.value ELSE '{}'::jsonb END
  ) AS r("evidenceChecksum" text,"transactionId" uuid,"reviewedAccountId" uuid,"sourceAccountLabel" text,"reviewReason" text,"matchedAccountId" uuid,"fundingTransactionId" uuid,match jsonb)
@@ -274,6 +274,7 @@ const emailFinancialAssociationProjection = (
    AND (r.match IS NULL OR NOT EXISTS (
      SELECT 1 FROM "Decision" reviewed WHERE reviewed.subject=d.subject
        AND reviewed.channel=d.channel AND reviewed.kind=d.kind AND reviewed.field LIKE 'financial:%'
+       AND reviewed."actorKind"=${sqlEnumConstant(decisionActorKind, decisionActorKind.enum.member)}
        AND reviewed.value->>'evidenceChecksum'=r."evidenceChecksum" AND reviewed.value->>'reviewedAccountId' IS NOT NULL
    ))
 )`;
@@ -288,6 +289,9 @@ const emailFinancialAssociationsFrom = sql`${emailFinancialAssociationProjection
 export const emailFinancialAssociationsRead = new QueryBuilder()
   .select({
     ...decisionProjectionColumns(emailFinancialAssociation),
+    actorKind: sql<string>`"EmailFinancialAssociation"."actorKind"`.as(
+      "actorKind",
+    ),
     accountId: sql<string>`"EmailFinancialAssociation"."accountId"`.as(
       "accountId",
     ),

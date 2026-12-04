@@ -440,6 +440,12 @@ against `distinctFromPurchases`. A targeted order replays identical lines,
 routes different lines to reconciliation, and routes an equal-total lump to
 the reviewed aggregate replacement.
 
+An Evidence wait naming a Vendor and order ID can reopen on the live,
+owner-eligible Purchase that already holds that order. An extraction without an
+order ID must target that Purchase or link to it. Discovery admits at most five
+of these preexisting-order waits per household routine window. Each Run consumes
+its slot when its admission commits.
+
 Explicit Purchase merges and Vendor folds consolidate booked Expenses only
 when both Purchases have the same normalized order id at the same Vendor
 after the merge. In a direct merge, Purchases without an order id retain
@@ -879,7 +885,9 @@ A member-reviewed refund reference from an Email is an
 `EmailFinancialAssociation`. It keeps the exact Email checksum, the original
 account label, the reviewed account and decision provenance; it survives
 deletion as history, exposes later account drift, and never writes financial
-allocations. `purchase_import.mail_resolve` can link a lifecycle Email to
+allocations. Only a direct member action can record a reviewed refund mapping.
+Automated imports use member-authored Decisions as mapping precedent and retain
+agent-authored Decisions as history. `purchase_import.mail_resolve` can link a lifecycle Email to
 several existing Purchases through `purchaseIds`. Use the `shipment`
 disposition when a complete carrier-only original already supplies the current
 tracking observation on one unlinked Shipment. The Email completes with

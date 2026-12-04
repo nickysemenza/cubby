@@ -59,7 +59,7 @@ describe("purchase import identifier collisions", () => {
     return row.shortcode;
   }
 
-  it("keeps the reviewed Product and leaves the identifier with its owner", async () => {
+  it("surfaces the foreign identifier owner and leaves the booking and catalog unwritten", async () => {
     const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor, {
       vendor: {
         name: "Collision import Amazon fixture",
@@ -165,24 +165,19 @@ describe("purchase import identifier collisions", () => {
         },
       ],
     });
-    const first = await commitPurchaseImport(ctx.db, commitInput, ctx.actor);
-    expect(await commitPurchaseImport(ctx.db, commitInput, ctx.actor)).toEqual(
-      first,
-    );
-
-    const [written] = await getDb(ctx.db)
-      .select({ id: purchase.id })
-      .from(purchase)
-      .where(eq(purchase.orderId, "111-0000000-4444444"));
-    expect(written).toBeDefined();
+    const ownerCode = await shortcodeOf(owner.entityId);
+    await expect(
+      commitPurchaseImport(ctx.db, commitInput, ctx.actor),
+    ).rejects.toMatchObject({
+      reason: "CONSTRAINT_VIOLATION",
+      message: expect.stringContaining(ownerCode),
+    });
     expect(
       await getDb(ctx.db)
-        .select({ productId: expense.productId })
-        .from(expense)
-        .where(eq(expense.purchaseId, written!.id)),
-    ).toEqual([{ productId: reviewed.entityId }]);
-
-    // The colliding ASIN is never reassigned; the line's own SKU is learned.
+        .select({ id: purchase.id })
+        .from(purchase)
+        .where(eq(purchase.orderId, "111-0000000-4444444")),
+    ).toEqual([]);
     const identifiers = await getDb(ctx.db)
       .select({
         entityId: entityExternalId.entityId,
@@ -190,19 +185,9 @@ describe("purchase import identifier collisions", () => {
         externalId: entityExternalId.externalId,
       })
       .from(entityExternalId);
-    expect(identifiers).toEqual(
-      expect.arrayContaining([
-        { entityId: owner.entityId, kind: "asin", externalId: "B0COLLIDE1" },
-        {
-          entityId: reviewed.entityId,
-          kind: "retailer_sku",
-          externalId: "FW-TRAIL-BLU-L",
-        },
-      ]),
-    );
-    expect(
-      identifiers.filter((row) => row.externalId === "B0COLLIDE1"),
-    ).toHaveLength(1);
+    expect(identifiers).toEqual([
+      { entityId: owner.entityId, kind: "asin", externalId: "B0COLLIDE1" },
+    ]);
   });
 
   // Concurrent imports must neither duplicate spend nor deadlock: a canonical

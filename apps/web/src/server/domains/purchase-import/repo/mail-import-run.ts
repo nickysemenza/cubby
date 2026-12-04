@@ -35,7 +35,8 @@ import {
 } from "@cubby/schemas/run-fields";
 import { ENDED_RUN_STATUSES } from "@cubby/schemas/run-work-progress";
 import { feedbackAuthority } from "@cubby/schemas/suggestion";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { QUIET_HOURS_END } from "@cubby/shared/client-constants";
+import { sha256Hex, sha256Uuid } from "@cubby/shared/sha256";
 import {
   and,
   asc,
@@ -55,6 +56,12 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 
+import {
+  admissionClockOffset,
+  householdDateTime,
+  householdDaysAgo,
+  householdLocalDate,
+} from "~/lib/household-date";
 import { senderAddress } from "~/lib/vendor/domains";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
@@ -112,7 +119,10 @@ import {
   assertMailSourceIdentityReady,
   HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION,
 } from "~/server/domains/purchase-import/repo/mail-source-identity";
-import { matchingOrderIdSql } from "~/server/domains/purchase-import/repo/order-identity-sql";
+import {
+  matchingOrderIdSql,
+  normalizedOrderIdSql,
+} from "~/server/domains/purchase-import/repo/order-identity-sql";
 import { learnAcceptedSenders } from "~/server/domains/purchase-import/repo/sender-attribution";
 import { readSenderAttributions } from "~/server/domains/purchase-import/repo/sender-attribution-read";
 import { dispatchStartedRun } from "~/server/domains/run/repo/coordinator-dispatch";
@@ -275,8 +285,13 @@ type MailImportAdmission = {
   };
   /** A retained original changed after an automatic unresolved outcome. */
   sourceRecheck?: true;
-  /** The source an unresolved outcome waits on settled after that outcome. */
-  waitRecheck?: { outcomeId: string; settledAt: Date; evidence: string };
+  /** The evidence that can settle an unresolved outcome's wait. */
+  waitRecheck?: {
+    outcomeId: string;
+    settledAt: Date;
+    evidence: string;
+    preexistingOrder?: true;
+  };
   /** An agent-routed gap was recorded under an older importer revision. */
   capabilityRecheck?: true;
 };
@@ -860,6 +875,32 @@ async function partitionOwnership(
 // transaction timeout. A single slow statement can spend three seconds.
 const RETAINED_STATEMENT_MS = 3_000;
 const RETAINED_PAGE_TRANSACTION_MS = 8_000;
+const PREEXISTING_ORDER_WAIT_LIMIT = 5;
+
+/** Each slot is the immutable primary key of the Run it admits. The gate
+ * serializes slot selection and Run creation, including after a Pass restart. */
+async function freeOrderWaitRunIds(
+  tx: Pick<DrizzleTransaction, "select">,
+  startedAt: Date,
+) {
+  const local = new Date(startedAt.getTime() + admissionClockOffset());
+  const day = householdLocalDate(local);
+  const window =
+    local < householdDateTime(day, QUIET_HOURS_END * 60)
+      ? householdDaysAgo(1, local)
+      : day;
+  const slots = await Promise.all(
+    Array.from({ length: PREEXISTING_ORDER_WAIT_LIMIT }, async (_, index) =>
+      runEntityId.parse(await sha256Uuid(`mail-order-wait:${window}:${index}`)),
+    ),
+  );
+  // includes-deleted: every acknowledged admission consumes its slot for the window.
+  const occupied = await tx
+    .select({ id: run.id })
+    .from(run)
+    .where(inArray(run.id, slots));
+  return slots.filter((id) => !occupied.some((row) => row.id === id));
+}
 
 async function limitRetainedAdmission(
   tx: Database,
@@ -902,11 +943,15 @@ async function admissionRevision(
     );
   if (input.waitRecheck)
     return sha256Hex(
-      JSON.stringify([
-        "waiting-on",
-        input.waitRecheck.outcomeId,
-        input.waitRecheck.evidence,
-      ]),
+      JSON.stringify(
+        input.waitRecheck.preexistingOrder
+          ? ["order-wait", input.waitRecheck.evidence]
+          : [
+              "waiting-on",
+              input.waitRecheck.outcomeId,
+              input.waitRecheck.evidence,
+            ],
+      ),
     );
   if (input.capabilityRecheck)
     return sha256Hex(JSON.stringify(["importer", MAIL_IMPORT_SKILL_REVISION]));
@@ -1052,7 +1097,19 @@ export async function admitMailImport(
       )
         return [];
       const senderRevision = await admissionRevision(input, sources);
-      let newEvidenceAt: Date | undefined = input.waitRecheck?.settledAt;
+      const oldOrder = input.waitRecheck?.preexistingOrder === true;
+      if (
+        !(await currentPreexistingOrderWait(
+          tx,
+          sources,
+          input.waitRecheck,
+          senderRevision,
+        ))
+      )
+        return [];
+      let newEvidenceAt: Date | undefined = oldOrder
+        ? undefined
+        : input.waitRecheck?.settledAt;
       // After the member lock, so an exclusion that committed while this
       // attempt waited is the proof this attempt uses.
       const senderIdentity = await senderIdentityFor(tx);
@@ -1148,9 +1205,13 @@ export async function admitMailImport(
           .from(run)
           .where(eq(run.clientKey, clientKey))
           .limit(1);
-        if (replayed) return { created: false, row: replayed };
+        if (replayed) return [{ created: false, row: replayed }];
+        const startedAt = new Date();
+        const id = oldOrder
+          ? (await freeOrderWaitRunIds(tx, startedAt))[0]
+          : runEntityId.parse(crypto.randomUUID());
+        if (!id) return [];
         const snapshot = await actorSnapshot(tx, actorId);
-        const id = runEntityId.parse(crypto.randomUUID());
         const row = await insertWithShortcode(tx, "run", {
           id,
           ledgerPartyId: party.id,
@@ -1176,7 +1237,7 @@ export async function admitMailImport(
             ? { ...sourceSet, evidenceRevision: senderRevision }
             : sourceSet,
           clientKey,
-          startedAt: new Date(),
+          startedAt,
           dispatchEventId: crypto.randomUUID(),
           agentSessionId: importRunAgentIdentity(id, "mail_import"),
         });
@@ -1270,12 +1331,12 @@ export async function admitMailImport(
           },
           input.memberRequested,
         );
-        return { created: true, row };
+        return [{ created: true, row }];
       };
       const admitted = [...existing];
-      if (fresh.length) admitted.push(await start(fresh));
+      if (fresh.length) admitted.push(...(await start(fresh)));
       for (const [fromRunId, transferred] of transfers)
-        admitted.push(await start(transferred, fromRunId));
+        admitted.push(...(await start(transferred, fromRunId)));
       return admitted;
     });
   return input.senderRecheck ||
@@ -1459,6 +1520,11 @@ const waitRecheckRevisionSql = sql`encode(sha256(convert_to('["waiting-on",' || 
 const waitingOn = (field: string) =>
   sql.raw(`newest.result #>> '{mailOutcome,judgment,waitingOn,${field}}'`);
 
+const preexistingOrderWait = sql<boolean>`(${waitingOn("kind")} = ${"order"}
+  AND ${waitingOn("vendorId")} IS NOT NULL AND settled.at <= newest."completedAt")`;
+const preexistingOrderKey = sql`${waitingOn("vendorId")} || ':' || ${normalizedOrderIdSql(waitingOn("orderId"))}`;
+const preexistingOrderRevision = sql`encode(sha256(convert_to('["order-wait",' || to_json(${preexistingOrderKey})::text || ']', 'UTF8')), 'hex')`;
+
 /**
  * The newest evidence that settles what an unresolved outcome waits on, with
  * when it settled and its identity at that revision: a live, owner-eligible
@@ -1481,7 +1547,8 @@ const waitedSourceSettledSql = sql`SELECT at, evidence FROM (
     AND ${notDeleted("p")}
     AND ${matchingOrderIdSql(sql`p."orderId"`, waitingOn("orderId"))}
     AND (${waitingOn("vendorId")} IS NULL OR p."vendorId"::text = ${waitingOn("vendorId")})
-    AND (account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = ${emailTable.ledgerPartyId})
+    AND (coalesce(p."purchaserOverrideId", account."ledgerPartyId") IS NULL
+      OR coalesce(p."purchaserOverrideId", account."ledgerPartyId") = ${emailTable.ledgerPartyId})
   UNION ALL
   SELECT awaited."completedAt", 'email-outcome:' || awaited.id::text FROM "RunOperation" awaited
   WHERE ${waitingOn("kind")} = ${"email"}
@@ -1523,6 +1590,38 @@ const waitedSourceSettledSql = sql`SELECT at, evidence FROM (
     AND coalesce(p."statedTotalMinor", (SELECT sum(line."costMinor") FROM "Expense" line
       WHERE line."purchaseId" = p.id AND ${notDeleted("line")})) = (${waitingOn("totalMinor")})::bigint
 ) source WHERE at IS NOT NULL ORDER BY at DESC, evidence LIMIT 1`;
+
+/** Admission rechecks this original's current wait after taking the write gate. */
+async function currentPreexistingOrderWait(
+  tx: DrizzleTransaction,
+  sources: readonly RetainedMail[],
+  wait: MailImportAdmission["waitRecheck"],
+  revision: string | undefined,
+) {
+  if (!wait?.preexistingOrder) return true;
+  const [source, other] = sources;
+  if (!source || other || !revision) return false;
+  const [current] = await tx
+    .select({ id: emailTable.id })
+    .from(emailTable)
+    .innerJoin(sql`LATERAL (${newestWaitOutcome}) newest`, sql`true`)
+    .innerJoin(run, sql`${run.id} = newest."runId"`)
+    .innerJoin(sql`LATERAL (${waitedSourceSettledSql}) settled`, sql`true`)
+    .where(
+      and(
+        eq(emailTable.id, source.emailId),
+        eq(emailTable.checksum, source.rawChecksum),
+        heldUnsettledSql(),
+        noLiveMailImportHolder,
+        notDeleted(emailTable),
+        sql`newest.result #>> '{mailOutcome,id}' = ${wait.outcomeId}`,
+        preexistingOrderWait,
+        sql`${preexistingOrderKey} = ${wait.evidence}`,
+        unattemptedSenderMapping(sql`${revision}`),
+      ),
+    );
+  return Boolean(current);
+}
 
 export const retainedAdmissionCursor = z.object({
   through: z.uuid(),
@@ -1820,7 +1919,11 @@ export async function importPendingEmails(
                 "outcomeId",
               ),
               settledAt: sql<string>`settled.at::text`.as("settledAt"),
-              evidence: sql<string>`settled.evidence`.as("evidence"),
+              evidence: sql<string>`CASE WHEN ${preexistingOrderWait}
+                THEN ${preexistingOrderKey} ELSE settled.evidence END`.as(
+                "evidence",
+              ),
+              preexistingOrder: preexistingOrderWait.as("preexistingOrder"),
             })
             .from(emailTable)
             .innerJoin(
@@ -1854,16 +1957,30 @@ export async function importPendingEmails(
                 noLiveMailImportHolder,
                 notDeleted(emailTable),
                 retainedEmailImportContentCondition(),
-                sql`settled.at > newest."completedAt"`,
+                sql`settled.at > newest."completedAt" OR ${preexistingOrderWait}`,
                 // Admission's own eligibility: without it, a row admission refuses
                 // is re-admitted on every discovery pass.
-                untouchedAutomaticUnresolved(false, sql`settled.at`),
-                unattemptedSenderMapping(waitRecheckRevisionSql),
+                sql`CASE WHEN ${preexistingOrderWait}
+                  THEN ${untouchedAutomaticUnresolved()} AND ${unattemptedSenderMapping(preexistingOrderRevision)}
+                  ELSE ${untouchedAutomaticUnresolved(false, sql`settled.at`)} AND ${unattemptedSenderMapping(waitRecheckRevisionSql)}
+                  END`,
               ),
             )
             .orderBy(asc(emailTable.createdAt), asc(emailTable.id)),
         );
-        for (const row of waiting)
+        // Fresh evidence has priority. Probe the old-wait slots only when this
+        // bounded Email page contains a candidate. Admission checks again.
+        const oldWaiting = waiting.filter((row) => row.preexistingOrder);
+        const oldCapacity = oldWaiting.length
+          ? await transaction(
+              async (tx) =>
+                (await freeOrderWaitRunIds(getDb(tx), new Date())).length,
+            )
+          : 0;
+        for (const row of [
+          ...waiting.filter((row) => !row.preexistingOrder),
+          ...oldWaiting.slice(0, oldCapacity),
+        ])
           await admitBatch([row], () =>
             admit({
               ledgerPartyId: target.ledgerPartyId,
@@ -1878,6 +1995,7 @@ export async function importPendingEmails(
                 outcomeId: row.outcomeId,
                 settledAt: new Date(row.settledAt.replace(" ", "T") + "Z"),
                 evidence: row.evidence,
+                ...(row.preexistingOrder ? { preexistingOrder: true } : {}),
               },
             }),
           );

@@ -147,6 +147,42 @@ describe("purchase import writer policy", () => {
     expect(
       matchCompletePaymentSet(payments, transactions.slice(0, 1)),
     ).toBeNull();
+
+    const datedPayment = (day: number) => ({
+      amount: 10,
+      chargedAt: `2026-01-0${day}T12:00:00Z`,
+    });
+    const datedCharge = (day: number) => ({
+      id: `charge-${day}`,
+      amount: 10,
+      occurredAt: new Date(datedPayment(day).chargedAt),
+      cardLastFours: [],
+      storedValue: false,
+    });
+    const overlapping = [datedCharge(1), datedCharge(5)];
+    for (const days of [
+      [1, 3],
+      [3, 1],
+    ]) {
+      expect(
+        matchCompletePaymentSet(days.map(datedPayment), overlapping),
+      ).toEqual(
+        days.map((day, paymentIndex) => ({
+          transactionId: day === 1 ? "charge-1" : "charge-5",
+          paymentIndex,
+          amount: 10,
+        })),
+      );
+    }
+    expect(
+      matchCompletePaymentSet([datedPayment(3), datedPayment(4)], overlapping),
+    ).toBeNull();
+    expect(
+      matchCompletePaymentSet(
+        [datedPayment(3), datedPayment(1)],
+        [datedCharge(5), datedCharge(9)],
+      ),
+    ).toBeNull();
   });
 
   it("matches receipt digits against any card the account carried, and stays out on a tie", () => {

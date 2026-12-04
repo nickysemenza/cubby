@@ -1016,6 +1016,7 @@ describe("caller-driven purchase import", () => {
                   {
                     title: "Synthetic service",
                     amount: 10,
+                    costType: "services" as const,
                     lineKind: "principal",
                   },
                 ],
@@ -1122,7 +1123,7 @@ describe("caller-driven purchase import", () => {
     const mail = await retainedMail(
       party.id,
       "verified-receipt",
-      "Order SYN-VERIFY-1: Synthetic trowel $12.00",
+      "Order SYN-VERIFY-1: Synthetic workshop $12.00",
       "7",
     );
     const order = {
@@ -1139,8 +1140,9 @@ describe("caller-driven purchase import", () => {
           printedGrandTotal: 12,
           lines: [
             {
-              title: "Synthetic trowel",
+              title: "Synthetic workshop",
               amount: 12,
+              costType: "services" as const,
               lineKind: "principal" as const,
             },
           ],
@@ -1214,11 +1216,13 @@ describe("caller-driven purchase import", () => {
             {
               title: "Synthetic loaf",
               amount: 9,
+              costType: "services" as const,
               lineKind: "principal" as const,
             },
             {
               title: "Synthetic roll",
               amount: 5.25,
+              costType: "services" as const,
               lineKind: "principal" as const,
             },
           ],
@@ -1318,6 +1322,7 @@ describe("caller-driven purchase import", () => {
               {
                 title: "Synthetic cake",
                 amount: 35,
+                costType: "services" as const,
                 lineKind: "principal" as const,
               },
             ],
@@ -1391,6 +1396,7 @@ describe("caller-driven purchase import writes", () => {
     amount,
     quantity: 1,
     lineKind: "principal" as const,
+    costType: "services" as const,
   });
   const source = (key: string, digit: string) => ({
     kind: "receipt_photo" as const,
@@ -2899,6 +2905,138 @@ describe("shared purchase-import prepare and commit", () => {
     expect(items).toEqual([
       { productId: products[0]?.id },
       { productId: products[0]?.id },
+    ]);
+  });
+
+  it("learns a reviewed SKU from supported evidence and revisits only its eligible retained lines", async () => {
+    const { vendor } = await memberImportWorld(ctx.db, ctx.actor);
+    const title = "Synthetic size 12 bronze valve";
+    const sku = "VALVE-BRONZE-12";
+    const line = {
+      title,
+      sku,
+      amount: 10,
+      lineKind: "principal" as const,
+      costType: "materials" as const,
+    };
+    const order = (key: string, lines: ExtractedOrderCandidate["lines"]) => ({
+      stableOrderId: key,
+      vendorId: vendor.shortcode,
+      source: {
+        kind: "vendor_export" as const,
+        externalKey: `synthetic:${key}`,
+        checksum: checksum("a"),
+      },
+      extraction: {
+        status: "ready" as const,
+        candidate: {
+          orderId: key,
+          orderedAt: "2026-09-20",
+          merchant: vendor.name,
+          currency: "USD",
+          printedGrandTotal: lines.reduce(
+            (sum, row) => sum + (row.amount ?? 0),
+            0,
+          ),
+          lines,
+          payments: [],
+        },
+      },
+    });
+    const older = order("VALVE-OLDER", [
+      line,
+      { ...line, title: "Synthetic steel valve", amount: 11 },
+      { ...line, sku: "VALVE-KNOWN", amount: 12 },
+    ]);
+    await memberImport(
+      ctx.db,
+      { ...ctx.actor, channel: "system" },
+      {
+        key: "valve-older",
+        orders: [older],
+      },
+    );
+    const protectedOrder = order("VALVE-MEMBER-ABSTAINED", [
+      { ...line, amount: 13 },
+    ]);
+    await memberImport(ctx.db, ctx.actor, {
+      key: "valve-protected",
+      orders: [protectedOrder],
+    });
+
+    const selected = await insertWithShortcode(ctx.db, "product", {
+      name: title,
+    });
+    const foreign = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic size 16 valve",
+    });
+    const [issuer] = await getDb(ctx.db)
+      .select({ slug: externalSource.slug })
+      .from(externalSource)
+      .where(
+        and(
+          eq(externalSource.vendorId, vendor.id),
+          eq(externalSource.issuer, true),
+        ),
+      );
+    if (!issuer) throw new Error("Synthetic Vendor issuer missing");
+    const source = issuer.slug;
+    await getDb(ctx.db).insert(entityExternalId).values({
+      entityId: selected.id,
+      entityKind: "product",
+      source,
+      kind: "retailer_sku",
+      externalId: "VALVE-KNOWN",
+      isPrimary: true,
+    });
+
+    const current = order("VALVE-CURRENT", [line]);
+    const { commitInput } = await prepareMemberImport(ctx.db, ctx.actor, {
+      key: "valve-current",
+      orders: [current],
+    });
+    const choose = (
+      operationId: string,
+      resolution: (typeof commitInput.resolutions)[number]["resolution"],
+    ) =>
+      commitPurchaseImport(
+        ctx.db,
+        {
+          ...commitInput,
+          _runExecution: { ...commitInput._runExecution, operationId },
+          resolutions: [{ ...commitInput.resolutions[0]!, resolution }],
+        },
+        ctx.actor,
+      );
+    const useSelected = {
+      kind: "existing" as const,
+      productId: parseShortcodeFor("product", selected.shortcode),
+    };
+    await expect(
+      choose("valve-expense-only", { kind: "expense_only" }),
+    ).rejects.toThrow("requires a Product resolution");
+    await expect(
+      choose("valve-unproven", {
+        kind: "existing",
+        productId: parseShortcodeFor("product", foreign.shortcode),
+      }),
+    ).rejects.toThrow("matching Product identity evidence");
+    await expect(choose("valve-reviewed", useSelected)).resolves.toMatchObject({
+      items: [{ outcome: "created" }],
+    });
+    expect(
+      await getDb(ctx.db)
+        .select({ orderId: purchase.orderId, productId: expense.productId })
+        .from(expense)
+        .innerJoin(purchase, eq(purchase.id, expense.purchaseId))
+        .where(and(eq(purchase.vendorId, vendor.id), isNull(expense.deletedAt)))
+        .orderBy(purchase.orderId, expense.cost),
+    ).toEqual([
+      { orderId: "VALVE-CURRENT", productId: selected.id },
+      { orderId: "VALVE-MEMBER-ABSTAINED", productId: null },
+      { orderId: "VALVE-OLDER", productId: selected.id },
+      { orderId: "VALVE-OLDER", productId: null },
+      { orderId: "VALVE-OLDER", productId: null },
     ]);
   });
 

@@ -6,6 +6,7 @@ import type {
   financialTransactionShortcode,
   PurchaseId,
 } from "@cubby/schemas/identifiers";
+import { decisionActorKind } from "@cubby/schemas/kernel/stage";
 import type { MailSettlementReview } from "@cubby/schemas/mailbox-research";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import type { z } from "zod";
@@ -49,6 +50,19 @@ function sameReviewSet(
   );
 }
 
+function requireMemberFinancialReview(actor: ActorContext) {
+  if (
+    (actor.channel !== "web" && actor.channel !== "api") ||
+    actor.agentId ||
+    actor.oauthClientId ||
+    actor.runId
+  )
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "A refund account mapping requires a member's review.",
+    );
+}
+
 const reviewedRefundAssociations = (
   db: Database,
   input: { emailId: EmailId; checksum: string },
@@ -59,6 +73,10 @@ const reviewedRefundAssociations = (
     .where(
       and(
         isNull(emailFinancialAssociationsRead.match),
+        eq(
+          emailFinancialAssociationsRead.actorKind,
+          decisionActorKind.enum.member,
+        ),
         eq(emailFinancialAssociationsRead.emailId, input.emailId),
         eq(emailFinancialAssociationsRead.evidenceChecksum, input.checksum),
       ),
@@ -165,11 +183,7 @@ async function recordMailFinancialReview(
   },
   actor: ActorContext,
 ) {
-  if (actor.runId)
-    throw createAppError(
-      "MAIL_REQUEST_REFUSED",
-      "A refund account mapping requires a member's review.",
-    );
+  requireMemberFinancialReview(actor);
   const tx = getDb(db);
   const selected = await Promise.all(
     input.review.associations.map(async (row) => ({
@@ -395,7 +409,13 @@ export async function recordMailFinancialEvidence(
         eq(emailFinancialAssociationsRead.evidenceChecksum, input.checksum),
       ),
     );
-  const reviews = associations.filter((row) => !row.match);
+  const refund =
+    transaction.kind === "refund" || input.event?.kind === "refund";
+  const reviews = associations.filter(
+    (row) =>
+      !row.match &&
+      (!refund || row.actorKind === decisionActorKind.enum.member),
+  );
   if (actor.runId) {
     const event = input.event;
     if (
@@ -435,6 +455,7 @@ export async function recordMailFinancialEvidence(
     sourceAccountLabel = accepted.sourceAccountLabel;
     reviewReason = accepted.reviewReason;
   } else {
+    if (refund) requireMemberFinancialReview(actor);
     if (!input.review)
       throw createAppError(
         "MAIL_REQUEST_REFUSED",
