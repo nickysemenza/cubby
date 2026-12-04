@@ -9,7 +9,11 @@ import { backgroundResultAlertEntities } from "@cubby/schemas/entity-roster";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { mergeDatabaseChanges, type DatabaseChanges } from "~/lib/doorbell";
+import {
+  mergeDatabaseChanges,
+  scopedChangeIds,
+  type DatabaseChanges,
+} from "~/lib/doorbell";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { inHttpRequest } from "~/server/db/freshness/member-marker";
@@ -287,7 +291,9 @@ export async function logAuditEntry(
       kind: "source",
       categories: [entry.entityKind, "auditLog"],
       changes: {
-        [entry.entityKind]: inserted.shortcode ? [inserted.shortcode] : null,
+        [entry.entityKind]: inserted.shortcode
+          ? scopedChangeIds(entry.entityKind, [inserted.shortcode])
+          : null,
       },
     });
   }
@@ -376,7 +382,9 @@ export async function logAuditEntries(
     const changes: DatabaseChanges = { auditLog: null };
     for (const row of inserted)
       mergeDatabaseChanges(changes, {
-        [row.entityKind]: row.shortcode ? [row.shortcode] : null,
+        [row.entityKind]: row.shortcode
+          ? scopedChangeIds(row.entityKind, [row.shortcode])
+          : null,
       });
     await recordChange(db, {
       kind: "source",

@@ -225,7 +225,7 @@ describe("complete list composition", () => {
       context,
       {
         ...uncounted,
-        filters: views[0]?.filters ?? {},
+        filters: views[0]?.filters,
         resultMembership: "unresolved",
       },
       ["id", "name"],
@@ -233,56 +233,6 @@ describe("complete list composition", () => {
     expect(unresolved.items).toHaveLength(1);
     expect(unresolved.meta.hasNextPage).toBe(true);
     expect(unresolved.meta.sums).toEqual({});
-    const rowsInput = {
-      ...uncounted,
-      filters: views[0]?.filters ?? {},
-      resultMembership: "unresolved" as const,
-      includeTotals: false,
-    };
-    const rows = await operation.listFields(context, rowsInput, ["id", "name"]);
-    const fullRows = await executeEntity(context, {
-      action: "list",
-      entity: "product",
-      ...rowsInput,
-    });
-    if (fullRows.action !== "list") throw new Error("Wrong list action");
-    expect(rows.items).toHaveLength(1);
-    expect(fullRows.items.map(({ id }) => id)).toEqual(
-      rows.items.map(({ id }) => id),
-    );
-    expect(rows.meta.hasNextPage).toBe(true);
-    expect(fullRows.meta).toEqual(rows.meta);
-    for (const key of [
-      "totalCount",
-      "unresolvedCount",
-      "sums",
-      "totalLabels",
-      "metrics",
-    ])
-      expect(rows.meta).not.toHaveProperty(key);
-    const summaryInput = {
-      ...rowsInput,
-      includeTotals: true,
-      readIntent: "count" as const,
-      pagination: { pageIndex: 0, pageSize: 0 },
-    };
-    const summary = await operation.listFields(context, summaryInput, ["id"]);
-    expect(summary.items).toEqual([]);
-    expect(summary.meta).toMatchObject({
-      hasNextPage: false,
-      totalCount: 6,
-      unresolvedCount: 6,
-      sums: unresolved.meta.sums,
-      totalLabels: unresolved.meta.totalLabels,
-    });
-    const fullSummary = await executeEntity(context, {
-      action: "list",
-      entity: "product",
-      ...summaryInput,
-    });
-    if (fullSummary.action !== "list") throw new Error("Wrong list action");
-    expect(fullSummary.items).toEqual([]);
-    expect(fullSummary.meta).toEqual(summary.meta);
     const pending = await operation.viewCounts(context, { views });
     expect(pending.total).toBe(6);
     expect(pending.views.find((view) => view.id === "first")).toMatchObject({

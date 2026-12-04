@@ -8,6 +8,7 @@ import { listGroupingFor, PIVOT_VIEW_ID } from "./entity-list/list-grouping";
 import { listNested, listRootsScope } from "./entity-list/list-nesting";
 import {
   declaredListReadProjection,
+  listReadNeedsCount,
   listReadVisibility,
   type ListReadProjection,
 } from "./entity-list/list-read-demand";
@@ -93,11 +94,14 @@ export async function ensureEntityListSsr<E extends ListEntity>(options: {
     options.entity,
     listReadVisibility({}),
   );
-  const filtered =
+  const includeCount = listReadNeedsCount(
+    entityMetadata(options.queryClient, options.entity).summary.primarySearch
+      ?.key,
     decodeFilters(
       getEntityFilters(options.queryClient, options.entity),
       openingSearch,
-    ).length > 0;
+    ).map(({ id }) => id),
+  );
   // Timeline owns its arrangement; retained URL dimensions must not
   // preload a grouped query the mounted renderer never consumes.
   const groupBy =
@@ -114,8 +118,7 @@ export async function ensureEntityListSsr<E extends ListEntity>(options: {
     compileEntityListInput(options.queryClient, options.entity, openingSearch, {
       defaultSort,
       fields,
-      includeCount: false,
-      includeTotals: filtered ? false : undefined,
+      includeCount,
       nesting:
         options.nested && projection.nesting !== "flat"
           ? listRootsScope(options.queryClient, options.entity, groupBy)

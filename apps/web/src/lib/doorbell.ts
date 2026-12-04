@@ -25,6 +25,22 @@ const databaseChanges = z.record(
 );
 export type DatabaseChanges = z.infer<typeof databaseChanges>;
 
+/** Entities whose detail reads display ancestor/parent fields from another record of the same type. */
+const HIERARCHICAL_CHANGE_ENTITIES = new Set<string>([
+  "location",
+  "productCategory",
+  "project",
+  "product",
+]);
+
+/** Keep category-wide hints for hierarchical entities so open child details refresh on parent edits. */
+export function scopedChangeIds(
+  entity: string,
+  ids: readonly string[],
+): string[] | null {
+  return HIERARCHICAL_CHANGE_ENTITIES.has(entity) ? null : [...ids];
+}
+
 /** Savepoint and notification batches use the same bounded, null-absorbing union. */
 export function mergeDatabaseChanges(
   target: DatabaseChanges,

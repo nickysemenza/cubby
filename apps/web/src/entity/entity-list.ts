@@ -39,7 +39,6 @@ export type EntityListParams<E extends ListEntity> =
   EntityListParamsByEntity[E];
 interface CompileEntityListOptions {
   includeCount?: boolean;
-  includeTotals?: boolean;
   pageSize?: number;
   defaultSort?: { orderBy: string; direction: "asc" | "desc" };
   groupBy?: ListGroupBy[];
@@ -77,7 +76,6 @@ export function compileEntityListInput<E extends ListEntity>(
       pageSize: options.pageSize ?? defaultPagination.pageSize,
     },
     includeCount: options.includeCount ?? false,
-    includeTotals: options.includeTotals,
     fields: options.fields,
   };
   // Omitted rather than an empty array: server list search recognizes the

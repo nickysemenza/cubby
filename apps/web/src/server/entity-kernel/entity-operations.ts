@@ -25,6 +25,7 @@ import { getErrorMessage } from "@cubby/shared";
 import { z } from "zod";
 
 import type { TimelineEntity } from "~/entity/generated/entity-timelines.gen";
+import { scopedChangeIds } from "~/lib/doorbell";
 import { deleteStoredObjects } from "~/server/clients/s3";
 import { runAfterCommit } from "~/server/db/helpers/core";
 import {
@@ -90,8 +91,6 @@ type EntityListInput<TFilters = unknown> = {
   nesting?: unknown;
   resultMembership?: ListResultMembership;
   includeCount?: boolean;
-  includeTotals?: boolean;
-  readIntent?: "page" | "count";
 };
 
 const DEFAULT_PAGINATION: PaginationParams = {
@@ -157,7 +156,9 @@ const writeWithChange = async <
     await recordChange(transactionDb, {
       kind: "source",
       categories: [binding.entity],
-      changes: { [binding.entity]: [result.output.id] },
+      changes: {
+        [binding.entity]: scopedChangeIds(binding.entity, [result.output.id]),
+      },
     });
     return result;
   });
@@ -359,7 +360,6 @@ const buildEntityOperations = <
       const sorts = parseSorts(binding, input.sort, Boolean(searchQuery));
       const groupBy = parseGroupBy(binding, input.groupBy);
       const nesting = parseNesting(binding, input.nesting);
-      const readIntent = input.readIntent ?? "page";
       const rawPage = await binding.repository.listRead(
         context,
         withListGroupBy(
@@ -371,11 +371,10 @@ const buildEntityOperations = <
         ),
         sorts,
         pagination,
-        readIntent === "count" ? [] : undefined,
-        readIntent,
+        undefined,
+        "page",
         undefined,
         input.includeCount,
-        input.includeTotals ?? true,
       );
       const page = {
         ...rawPage,

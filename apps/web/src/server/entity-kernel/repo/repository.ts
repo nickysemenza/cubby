@@ -836,7 +836,6 @@ export function defineRepository<
     readIntent = "page",
     preparation,
     includeCount = true,
-    includeTotals = readIntent === "page",
   ) => {
     const [page, summary] = await Promise.all([
       scaffold.read(ctx.db, {
@@ -847,10 +846,9 @@ export function defineRepository<
         readIntent,
         preparation,
         includeCount,
-        includeTotals,
         reader: readerOf(ctx),
       }),
-      includeTotals && projection !== undefined
+      readIntent === "page" && projection !== undefined
         ? scaffold.totalSummary(ctx.db, filters)
         : undefined,
     ]);

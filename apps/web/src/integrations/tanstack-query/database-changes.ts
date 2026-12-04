@@ -7,8 +7,12 @@ import {
   type DatabaseChanges,
 } from "~/lib/doorbell";
 import {
+  badgeFreshReadAfter,
+  badgeMayBeStale,
+  isShellBadgeKey,
   noteBadgeWrite,
   observeBadgeWriteCookie,
+  subscribeBadgeFreshness,
 } from "~/lib/read-consistency";
 import { reconnectDelay } from "~/lib/reconnect-backoff";
 import { showErrorToast } from "~/ui/feedback/error-details";
@@ -35,8 +39,27 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
   let pending: DatabaseChanges = {};
   let ownRings = new Set<Query>();
   let scheduled: ReturnType<typeof setTimeout> | undefined;
+  let badgeTimer: ReturnType<typeof setTimeout> | undefined;
   let lastRingRefresh: number | undefined;
   let lastRecovery = Date.now();
+
+  function scheduleBadgeRefresh() {
+    if (badgeTimer !== undefined) clearTimeout(badgeTimer);
+    badgeTimer = undefined;
+    if (stopped) return;
+    const target = badgeFreshReadAfter();
+    if (target <= 0) return;
+    const delay = Math.max(0, target - Date.now()) + 50;
+    badgeTimer = setTimeout(() => {
+      badgeTimer = undefined;
+      if (stopped || document.visibilityState !== "visible") return;
+      void client.refetchQueries({
+        type: "active",
+        predicate: (query) =>
+          isShellBadgeKey(query.queryKey) && badgeMayBeStale(query),
+      });
+    }, delay);
+  }
 
   async function refresh() {
     if (refreshing || stopped) return;
@@ -174,6 +197,8 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
     resync = true;
     requestRefresh();
   }
+  const unsubscribeBadge = subscribeBadgeFreshness(scheduleBadgeRefresh);
+  scheduleBadgeRefresh();
   connect();
   window.addEventListener("online", resume);
   window.addEventListener("pointerdown", catchUp, { passive: true });
@@ -182,8 +207,10 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
   document.addEventListener("visibilitychange", resume);
   return () => {
     stopped = true;
+    unsubscribeBadge();
     if (retry !== undefined) clearTimeout(retry);
     if (scheduled !== undefined) clearTimeout(scheduled);
+    if (badgeTimer !== undefined) clearTimeout(badgeTimer);
     socket?.close();
     window.removeEventListener("online", resume);
     window.removeEventListener("pointerdown", catchUp);

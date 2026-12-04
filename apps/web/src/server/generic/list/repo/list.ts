@@ -228,7 +228,6 @@ interface ListRequest<Filters extends object> {
   pagination: PaginationParams;
   /** Existing callers retain exact counts; browser rosters may select one extra row. */
   includeCount?: boolean;
-  includeTotals?: boolean;
   /** Internal narrow readers can omit list-level contributor summaries. */
   includeMetrics?: boolean;
   readIntent?: ListReadIntent;
@@ -241,7 +240,6 @@ interface ListRequest<Filters extends object> {
 
 /** What a list request reads, so `scaffold.context` prepares only that. */
 export interface ListContextRequest<Filters extends object> {
-  includeTotals?: boolean;
   includeMetrics?: boolean;
   preparation?: ListPreparationScope;
   filters: Filters;
@@ -892,20 +890,6 @@ export function listScaffold<
           .offset(page.offset)) as Row[],
     };
   };
-  // Flat evidence metrics need the full population. A rows-first read moves
-  // them to its exact summary. Grouped pages already compute them per section.
-  const readsEvidence = <Filters extends object>(
-    request: ListContextRequest<Filters>,
-  ) => {
-    if (!generatedEntityListFields[entity].evidenceMetrics.length) return false;
-    const grouped = listGroupByFromFilters(request.filters).length > 0;
-    return request.readIntent === "count"
-      ? request.includeTotals === true &&
-          request.includeMetrics !== false &&
-          !grouped
-      : grouped ||
-          (request.includeMetrics !== false && request.includeTotals !== false);
-  };
   const searchable = isSearchableEntity(entity);
   // A scored entity's `dataStatus`/`dataGap` filters and `dataQualityScore`
   // sort are declared by the manifest block, so they bind here for every
@@ -1211,14 +1195,9 @@ export function listScaffold<
         ),
       );
       const counting = request.readIntent === "count";
-      const evidence = readsEvidence(request);
       const requested = Object.keys(derivedFields).filter(
         (key) =>
           filtered.has(key) ||
-          (evidence &&
-            generatedEntityListFields[entity].metrics.some(
-              (metric) => metric.key === key,
-            )) ||
           (!counting &&
             (request.sorts?.some((sort) => sort.orderBy === key) === true ||
               listGroupByFromFilters(request.filters).some(
@@ -1242,7 +1221,9 @@ export function listScaffold<
           ...(!counting && listGroupByFromFilters(request.filters).length
             ? [groupTitlesPrepare]
             : []),
-          ...(evidence
+          ...(!counting &&
+          (request.includeMetrics !== false ||
+            listGroupByFromFilters(request.filters).length > 0)
             ? generatedEntityListFields[entity].evidenceMetrics.map((metric) =>
                 rowsPrepare(rowsSql, metric.rows),
               )
@@ -1813,8 +1794,7 @@ export function listScaffold<
         override.context ?? (await scaffold.context(db, scoped))
       ).withReader(request.reader);
       const totals =
-        (request.includeTotals ?? request.readIntent !== "count") &&
-        request.projection === undefined
+        request.readIntent !== "count" && request.projection === undefined
           ? scaffold.totalSummary(db, request.filters, context)
           : undefined;
       const [page, summary] = await Promise.all([
@@ -2331,9 +2311,10 @@ export function listScaffold<
       const [pageResult, unresolvedCount] = await Promise.all([
         withListReadTracing({ entity, fields: projection.length }, async () => {
           const groupedPage =
-            (readIntent === "page" && group.length > 0) ||
-            ((readIntent === "page" || readIntent === "count") &&
-              readsEvidence(request))
+            readIntent === "page" &&
+            (group.length > 0 ||
+              (request.includeMetrics !== false &&
+                generatedEntityListFields[entity].evidenceMetrics.length > 0))
               ? await readGroupedQuery({
                   db,
                   source,
@@ -2367,8 +2348,8 @@ export function listScaffold<
                         context,
                       ),
                     })),
-                  order: readIntent === "count" ? [sql`NULL`] : recordOrder,
-                  limit: readIntent === "count" ? 0 : take,
+                  order: recordOrder,
+                  limit: take,
                   offset: skip,
                 })
               : null;
@@ -2381,9 +2362,7 @@ export function listScaffold<
                     : undefined,
                 // A zero page size reads only the summaries; it has no next page.
                 hasNextPage:
-                  readIntent !== "count" &&
-                  take > 0 &&
-                  skip + take < groupedPage.membershipCount,
+                  take > 0 && skip + take < groupedPage.membershipCount,
                 data:
                   groupedPage.ids.length === 0
                     ? []

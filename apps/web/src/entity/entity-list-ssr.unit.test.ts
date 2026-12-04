@@ -108,8 +108,7 @@ describe("ensureEntityListSsr", () => {
             createdAt: false,
             updatedAt: false,
           }),
-          includeCount: false,
-          includeTotals: false,
+          includeCount: true,
           // A list that declares `presentation.state` opens grouped by phase.
           groupBy: [{ key: "phase" }],
         },

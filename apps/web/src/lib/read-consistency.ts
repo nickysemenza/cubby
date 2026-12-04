@@ -60,6 +60,8 @@ export const subscribeBadgeFreshness = (listener: () => void) => {
   };
 };
 
+export const badgeFreshReadAfter = () => freshReadAfter;
+
 export const badgeMayBeStale = (query: object | undefined) =>
   freshReadAfter > (query ? (badgeReads.get(query) ?? 0) : 0);
 

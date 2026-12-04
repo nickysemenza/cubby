@@ -55,8 +55,6 @@ export const listReadPlan = {
   groupBy: listGroupByDimensionsSchema.optional(),
   resultMembership: listResultMembership.optional(),
   includeCount: z.boolean().optional(),
-  includeTotals: z.boolean().optional(),
-  readIntent: z.enum(["page", "count"]).optional(),
 };
 const entityListPlan = z.object({
   filters: z.record(z.string(), filterValue),
@@ -91,20 +89,6 @@ export type EntityListParseInput = Omit<Plan, "entity" | "filters"> & {
   entity: ListEntity;
   filters: z.input<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
 };
-/** Exact summaries share an identity across row projections, sorts and offsets. */
-export function listSummaryInput<TFilters>(
-  filters: TFilters,
-  scope: Pick<Plan, "groupBy" | "nesting" | "resultMembership">,
-) {
-  return {
-    filters,
-    ...scope,
-    readIntent: "count" as const,
-    includeCount: true,
-    includeTotals: true,
-    pagination: { pageIndex: 0, pageSize: 0 },
-  };
-}
 export function entityListInputFor<E extends ListEntity>(
   entity: E,
   input: EntityListParamsByEntity[E],

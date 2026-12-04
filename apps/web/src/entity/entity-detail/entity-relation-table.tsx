@@ -37,7 +37,6 @@ import { buildFiltersFromManifest } from "~/entity/filters";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import {
   listEntities,
-  listSummaryInput,
   entityListParamsFromParsed,
   parseEntityListInput,
   type ListEntity,
@@ -478,42 +477,31 @@ function StreamedEntityRelationTable(props: EntityRelationTableProps) {
   const projection = useMemo(() => relationReadProjection(plan), [plan]);
   // The first page uses exactly the embedded table's opening filters and key.
   // Its ordinary observer then owns edits, grouping and retained refresh state.
-  const list = entityListFor(plan.target, operations.list);
-  const input = entityListParamsFromParsed(
-    plan.target,
-    parseEntityListInput(plan.target, {
-      entity: plan.target,
-      includeCount: false,
-      includeTotals: false,
-      fields: projection(queryClient, plan.target, listReadVisibility({})),
-      filters: {
-        ...buildFiltersFromManifest(
-          getEntityFilters(queryClient, plan.target),
-          () => undefined,
-        ),
-        [plan.filterKey]: recordId,
-        ...(plan.subtree === null ? {} : { [plan.subtree]: false }),
-      },
-      pagination: { pageIndex: 0, pageSize: plan.pageSize },
-      sort: [{ orderBy: plan.sort.field, direction: plan.sort.direction }],
-      ...(plan.groupBy ? { groupBy: [{ key: plan.groupBy }] } : {}),
-    }),
-  );
-  const rows = useSuspenseInfiniteQuery(
-    list.browserInfiniteQueryOptions(input),
-  );
-  // Keep the relation's opening count subscribed while header filters narrow the table.
-  // The live table shares this exact summary until its membership changes.
-  const summary = useQuery(
-    list.queryOptions(
-      listSummaryInput(input.filters, {
-        groupBy: input.groupBy,
-      }),
+  useSuspenseInfiniteQuery(
+    entityListFor(plan.target, operations.list).browserInfiniteQueryOptions(
+      entityListParamsFromParsed(
+        plan.target,
+        parseEntityListInput(plan.target, {
+          entity: plan.target,
+          includeCount: true,
+          fields: projection(queryClient, plan.target, listReadVisibility({})),
+          filters: {
+            ...buildFiltersFromManifest(
+              getEntityFilters(queryClient, plan.target),
+              () => undefined,
+            ),
+            [plan.filterKey]: recordId,
+            ...(plan.subtree === null ? {} : { [plan.subtree]: false }),
+          },
+          pagination: {
+            pageIndex: 0,
+            pageSize: plan.pageSize,
+          },
+          sort: [{ orderBy: plan.sort.field, direction: plan.sort.direction }],
+          ...(plan.groupBy ? { groupBy: [{ key: plan.groupBy }] } : {}),
+        }),
+      ),
     ),
-  );
-  useSectionCount(
-    rows.data.pages[0]?.meta.totalCount ??
-      (summary.isSuccess ? summary.data.meta.totalCount : undefined),
   );
   return <LiveEntityRelationTable {...props} />;
 }
@@ -687,7 +675,14 @@ function LiveEntityRelationTable({
   // Header filters narrow this table for the visit; the section stays the
   // record's relation, so its count, emptiness and table do not follow them.
   const filtered = list.workbench.table.state.columnFilters.length > 0;
-  // Only a successful exact count can collapse an empty section.
+  const [unfilteredCount, setUnfilteredCount] = useState(list.totalCount);
+  if (!filtered && unfilteredCount !== list.totalCount)
+    setUnfilteredCount(list.totalCount);
+  useSectionCount(unfilteredCount);
+  // `list.totalCount` stays `undefined` until the first response lands (see
+  // `useEntityList`), so this only fires once the read genuinely resolves
+  // empty — never mid-fetch, and never on an error (which leaves it
+  // `undefined` too since the query never completes with data).
   const resolvedEmpty =
     !list.workbench.error && !filtered && list.totalCount === 0;
   useSectionEmpty(resolvedEmpty);

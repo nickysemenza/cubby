@@ -527,14 +527,12 @@ server-enforced and disclosed. Verify server operation and SQL counts as well as
 HTTP request counts when changing list loading; more concurrency is not a
 substitute for shared work.
 
-### Row pages and exact summaries
+### One list read
 
-Filtered rosters and embedded relation tables request complete projected rows and canonical
-`fields` envelopes with `includeCount: false` and `includeTotals: false`. The mounted list starts
-a separate `entity.list` count read after the row page arrives. That read returns the exact count,
-unresolved membership and full-filter totals. Pending and failed summaries leave counts and totals
-absent while rows, actions and continuation stay available. Explicit grouping keeps the section
-summaries and membership order with the rows. Pivot reads its group summaries directly.
+Every entity page reads complete rows, counts with membership completeness,
+full-filter totals and canonical `fields` envelopes in one `entity.list`
+request. Loading and errors apply to the whole page; there is no client
+field-readiness tracking, enrichment patching or separate summary request.
 
 - **Demand.** Generic rosters request declared demand: visible columns, row
   consumers, row-action read fields and named renderers' `display.readFields`,
@@ -571,11 +569,12 @@ summaries and membership order with the rows. Pivot reads its group summaries di
 - **Identity.** Product pages carry storage IDs through USDA and pricing
   enrichment. Multi-record identity resolution uses `resolveLiveShortcodes` /
   `resolveAllOrThrow` once per entity and bounded page.
-- **Detail relations.** A relation gutter takes the exact count and money total from its scoped
-  summary. Its default columns come from `listHidden`
-  ([detail sections](../../../docs/entities.md#one-declaration-several-consumers)).
-  Embedded relation tables use the same projection compiler. Inspector and relation headings
-  request graph branch counts with a zero item budget.
+- **Detail relations.** A relation section's count is its own list read's
+  `meta.totalCount` and its default columns come from `listHidden`
+  ([detail sections](../../../docs/entities.md#one-declaration-several-consumers));
+  add no count or column-roster read. Embedded relation tables use the same
+  projection compiler. Inspector and relation headings request graph branch
+  counts with a zero item budget.
 
 ### Machinery summaries
 
