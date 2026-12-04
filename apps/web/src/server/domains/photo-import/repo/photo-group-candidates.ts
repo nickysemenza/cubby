@@ -8,6 +8,7 @@ import { getErrorMessage } from "@cubby/shared";
 import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 
+import { mapConcurrently } from "~/lib/concurrency-limiter";
 import type { Database } from "~/server/db";
 import { expenseCostDollarsSql } from "~/server/db/computed/expense-aggregate-sql";
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -150,66 +151,62 @@ export async function photoRunCandidates(
       })),
     };
   }
-  const groups = await Promise.all(
-    proposals.map(async (proposal) => {
-      let rejectedCandidates: Awaited<
-        ReturnType<typeof loadRejectedPhotoProductCandidates>
-      > = [];
-      try {
-        rejectedCandidates = await loadRejectedPhotoProductCandidates(
-          db,
-          review.runId,
-          proposal,
-          rejections,
-        );
-        const candidates = await photoProductCandidates(
-          db,
-          proposal,
-          images,
-          actor,
-          compareVariants,
-          rejectedCandidates.map((item) => item.id),
-        );
-        const selectedId =
-          proposal.product.kind === "existing"
-            ? proposal.product.existing?.id
-            : null;
-        const rankedSelected = candidates.find(
-          (item) => item.id === selectedId,
-        );
-        const selectedComparison = rankedSelected
-          ? {
-              id: rankedSelected.id,
-              variant: rankedSelected.match.variant,
-              crossCheck: rankedSelected.crossCheck ?? [],
-            }
-          : await selectedPhotoProductComparison(
-              db,
-              proposal,
-              images ?? [],
-              actor,
-              compareVariants,
-            );
-        return {
-          groupKey: proposal.groupKey,
-          status: "ready" as const,
-          error: null,
-          candidates,
-          rejectedCandidates,
-          selectedComparison,
-        };
-      } catch (error) {
-        return {
-          groupKey: proposal.groupKey,
-          status: "failed" as const,
-          error: scrubErrorMessage(getErrorMessage(error)),
-          candidates: [],
-          rejectedCandidates,
-          selectedComparison: null,
-        };
-      }
-    }),
-  );
+  const groups = await mapConcurrently(proposals, 2, async (proposal) => {
+    let rejectedCandidates: Awaited<
+      ReturnType<typeof loadRejectedPhotoProductCandidates>
+    > = [];
+    try {
+      rejectedCandidates = await loadRejectedPhotoProductCandidates(
+        db,
+        review.runId,
+        proposal,
+        rejections,
+      );
+      const candidates = await photoProductCandidates(
+        db,
+        proposal,
+        images,
+        actor,
+        compareVariants,
+        rejectedCandidates.map((item) => item.id),
+      );
+      const selectedId =
+        proposal.product.kind === "existing"
+          ? proposal.product.existing?.id
+          : null;
+      const rankedSelected = candidates.find((item) => item.id === selectedId);
+      const selectedComparison = rankedSelected
+        ? {
+            id: rankedSelected.id,
+            variant: rankedSelected.match.variant,
+            crossCheck: rankedSelected.crossCheck ?? [],
+          }
+        : await selectedPhotoProductComparison(
+            db,
+            proposal,
+            images ?? [],
+            actor,
+            compareVariants,
+          );
+      return {
+        groupKey: proposal.groupKey,
+        status: "ready" as const,
+        error: null,
+        candidates,
+        rejectedCandidates,
+        selectedComparison,
+      };
+    } catch (error) {
+      return {
+        groupKey: proposal.groupKey,
+        status: "failed" as const,
+        error: scrubErrorMessage(getErrorMessage(error)),
+        candidates: [],
+        rejectedCandidates,
+        selectedComparison: null,
+      };
+    }
+  });
   return { groups };
 }
 

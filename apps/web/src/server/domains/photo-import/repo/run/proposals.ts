@@ -81,7 +81,10 @@ import { imageExecutionReceipts } from "~/server/domains/image-processing/repo/e
 import { imageJobDisplayStateSql } from "~/server/domains/image-processing/repo/image-job-state";
 import { loadImageRepresentations } from "~/server/domains/image-processing/repo/image-processing";
 import { IMAGE_DESCRIPTION_PROCESSOR_REVISION } from "~/server/domains/image-processing/repo/processor-policy";
-import { loadImageAnalysisEvidence } from "~/server/domains/image/repo/image-analysis-summary";
+import {
+  loadImageAnalysisEvidence,
+  loadImageTextEvidence,
+} from "~/server/domains/image/repo/image-analysis-summary";
 import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
 import { loadLocationAncestors } from "~/server/domains/location/repo/tree";
 import {
@@ -367,7 +370,10 @@ async function toViews(
   rows: ProposalRow[],
   imagesById: Map<ImageId, RunImage>,
   runStatus: string,
-  processing: readonly PhotoRunImage[],
+  processing: readonly Pick<
+    PhotoRunImage,
+    "id" | "recognizedText" | "descriptionEvidence"
+  >[],
 ): Promise<PhotoGroupProposal[]> {
   const productIds = [
     ...new Set(rows.flatMap((row) => (row.productId ? [row.productId] : []))),
@@ -382,44 +388,47 @@ async function toViews(
       ),
     ),
   ];
-  const [chosen, conflicts, locations, linked, identifiers] = await Promise.all(
-    [
-      productSummaries(db, { ids: productIds }),
-      productSummaries(db, { shortcodes: conflictCodes }),
-      locationIds.length
-        ? getDb(db)
-            .select({
-              id: location.id,
-              shortcode: location.shortcode,
-              name: location.name,
-            })
-            .from(location)
-            .where(and(inArray(location.id, locationIds), notDeleted(location)))
-        : Promise.resolve([]),
-      linkedCodes(db, rows),
-      productIds.length
-        ? getDb(db)
-            .select({
-              id: entityExternalId.entityId,
-              value: entityExternalId.externalId,
-            })
-            .from(entityExternalId)
-            .where(
-              and(
-                eq(entityExternalId.entityKind, "product"),
-                inArray(entityExternalId.entityId, productIds),
-                notDeleted(entityExternalId),
-              ),
-            )
-        : Promise.resolve([]),
-    ],
-  );
+  // Pair queries two at a time to match the two-socket Worker request DB pool.
+  const [chosen, conflicts] = await Promise.all([
+    productSummaries(db, { ids: productIds }),
+    productSummaries(db, { shortcodes: conflictCodes }),
+  ]);
+  const [locations, linked] = await Promise.all([
+    locationIds.length
+      ? getDb(db)
+          .select({
+            id: location.id,
+            shortcode: location.shortcode,
+            name: location.name,
+          })
+          .from(location)
+          .where(and(inArray(location.id, locationIds), notDeleted(location)))
+      : Promise.resolve([]),
+    linkedCodes(db, rows),
+  ]);
   const summaryById = new Map(chosen.map((entry) => [entry.uuid, entry]));
   const summaryByCode = new Map(conflicts.map((entry) => [entry.id, entry]));
-  const ancestorsById = await loadLocationAncestors(
-    db,
-    locations.map((entry) => entry.id),
-  );
+  const [identifiers, ancestorsById] = await Promise.all([
+    productIds.length
+      ? getDb(db)
+          .select({
+            id: entityExternalId.entityId,
+            value: entityExternalId.externalId,
+          })
+          .from(entityExternalId)
+          .where(
+            and(
+              eq(entityExternalId.entityKind, "product"),
+              inArray(entityExternalId.entityId, productIds),
+              notDeleted(entityExternalId),
+            ),
+          )
+      : Promise.resolve([]),
+    loadLocationAncestors(
+      db,
+      locations.map((entry) => entry.id),
+    ),
+  ]);
   // A leaf name alone ("Closet") is ambiguous between rooms; the reviewer
   // sees the same breadcrumb the Location picker lists.
   const locationById = new Map(
@@ -583,12 +592,11 @@ async function toViews(
 }
 
 async function loadPhotoRunReview(db: Database, run: LoadedRun) {
-  const rosterRead = loadRunImages(db, run.id);
-  const [roster, proposals, images] = await Promise.all([
-    rosterRead,
+  const [roster, proposals] = await Promise.all([
+    loadRunImages(db, run.id),
     loadProposalRows(db, run.id),
-    rosterRead.then(({ ordered }) => loadPhotoRunImages(db, ordered)),
   ]);
+  const images = await loadPhotoRunImages(db, roster.ordered);
   const assigned = new Set(
     proposals
       .filter((row) => row.state === "proposed")
@@ -626,6 +634,234 @@ export async function listPhotoGroupProposals(
   runShortcode: string,
 ): Promise<PhotoGroupProposalList> {
   return buildList(db, await loadRun(db, runShortcode));
+}
+
+export type PhotoRunContextImageRow = Pick<
+  PhotoRunImage,
+  | "id"
+  | "position"
+  | "capturedAt"
+  | "capturedAtOffsetMinutes"
+  | "targetState"
+  | "describe"
+  | "description"
+  | "descriptionEvidence"
+  | "recognizedText"
+> & {
+  originalUrl: string | null;
+  cutoutUrl: string | null;
+};
+
+/**
+ * Bounded context-page hydration: loads only OCR + cloud descriptions (and
+ * representations only when `withImageUrls` is requested) for the sliced rows,
+ * skipping identification lookups, job timing receipts, and unpaged images.
+ */
+async function loadPhotoRunContextImages(
+  db: Database,
+  rows: readonly RunImage[],
+  { withImageUrls }: { withImageUrls: boolean },
+): Promise<PhotoRunContextImageRow[]> {
+  const liveRows = rows.filter((row) => row.imageDeletedAt === null);
+  if (!liveRows.length) return [];
+  const shortcodes = liveRows.map((row) => row.shortcode);
+  const { recognizedTextByImage, descriptionEvidence } =
+    await loadImageTextEvidence(db, shortcodes);
+  const representations = withImageUrls
+    ? await loadImageRepresentations(db, shortcodes)
+    : null;
+  return liveRows.flatMap((row) => {
+    const rendition = representations?.get(row.shortcode);
+    if (withImageUrls && !rendition) return [];
+    const selectedDescription =
+      descriptionEvidence.get(row.shortcode) ??
+      selectImageDescriptionEvidence([], null, null);
+    return [
+      {
+        id: parseShortcodeFor("image", row.shortcode),
+        position: row.position,
+        capturedAt: row.capturedAt?.toISOString() ?? null,
+        capturedAtOffsetMinutes: row.capturedAtOffsetMinutes,
+        targetState: photoRunImageState.parse(row.state),
+        describe: row.cloudDescribe,
+        description: selectedDescription.description,
+        descriptionEvidence: selectedDescription,
+        recognizedText: recognizedTextByImage.get(row.shortcode) ?? null,
+        originalUrl: rendition?.original ?? null,
+        cutoutUrl: rendition?.transparent ?? null,
+      },
+    ];
+  });
+}
+
+function assertPhotoContextRun(run: LoadedRun) {
+  if (
+    run.deletedAt !== null ||
+    run.purpose !== "photo_inventory" ||
+    !run.ledgerPartyId
+  )
+    throw new Error("Photo-inventory run and owner were not found");
+  return { ledgerPartyId: run.ledgerPartyId, notes: run.notes };
+}
+
+/** One bounded page of a photo-inventory run's photos, hydrated after slicing. */
+export async function listPhotoRunContextPage(
+  db: Database,
+  publicId: string,
+  options: { cursor: number; limit: number; withImageUrls: boolean },
+) {
+  const run = await loadRun(db, publicId).catch((error) => {
+    if (error instanceof PhotoRunNotFoundError)
+      throw new Error("Photo-inventory run and owner were not found");
+    throw error;
+  });
+  const owner = assertPhotoContextRun(run);
+  const roster = await loadRunImages(db, run.id);
+  const live = roster.ordered.filter((row) => row.imageDeletedAt === null);
+  let scan = options.cursor;
+  let dropped = 0;
+  const images: PhotoRunContextImageRow[] = [];
+  while (images.length < options.limit && scan < live.length) {
+    const batch = live.slice(scan, scan + (options.limit - images.length));
+    scan += batch.length;
+    const hydrated = await loadPhotoRunContextImages(db, batch, {
+      withImageUrls: options.withImageUrls,
+    });
+    dropped += batch.length - hydrated.length;
+    images.push(...hydrated);
+  }
+  return {
+    ...owner,
+    defaults: run.input?.defaults ?? null,
+    totalImages: Math.max(0, live.length - dropped),
+    totalAvailable: Math.max(0, live.length - dropped),
+    images,
+  };
+}
+
+/** One bounded page of uncovered photos plus the mutable boundary, hydrated after slicing. */
+export async function readRemainingPhotoRunContextPage(
+  db: Database,
+  publicId: string,
+  options: { cursor: number; limit: number; withImageUrls: boolean },
+): Promise<{
+  ledgerPartyId: NonNullable<LoadedRun["ledgerPartyId"]>;
+  notes: string | null;
+  images: PhotoRunContextImageRow[];
+  totalImages: number;
+  totalAvailable: number;
+  defaults: PhotoRunDefaults | null;
+  boundaryGroup: PhotoGroupProposal | null;
+}> {
+  return withTransactionDatabase(db, async (txDb) => {
+    const run = await loadRun(txDb, publicId).catch((error) => {
+      if (error instanceof PhotoRunNotFoundError)
+        throw new Error("Photo-inventory run and owner were not found");
+      throw error;
+    });
+    const owner = assertPhotoContextRun(run);
+    const [locked] = await getDb(txDb)
+      .select({ input: runTable.input })
+      .from(runTable)
+      .where(eq(runTable.id, run.id))
+      .for("update");
+    run.input = storedPhotoRunInput.parse(locked?.input ?? null);
+    const [roster, rows] = await Promise.all([
+      loadRunImages(txDb, run.id),
+      loadProposalRows(txDb, run.id),
+    ]);
+    const assigned = new Set(
+      rows.flatMap((row) =>
+        [...row.images, ...row.skip].map((entry) => entry.imageId),
+      ),
+    );
+    const pendingRows = roster.ordered.filter(
+      (entry) =>
+        entry.imageDeletedAt === null &&
+        (entry.state === "pending" ||
+          (run.status === "needs_review" && entry.state === "unresolved")) &&
+        !assigned.has(entry.imageId),
+    );
+    const pageRows = pendingRows.slice(
+      options.cursor,
+      options.cursor + options.limit,
+    );
+    const boundary = rows.find(
+      (row) =>
+        row.groupKey === run.input?.groupingBoundaryGroupKey &&
+        row.state === "proposed" &&
+        (row.origin === "coordinator" || row.origin === "external_agent"),
+    );
+    const boundaryRowIds = boundary
+      ? new Set(
+          [...boundary.images, ...boundary.skip].map((entry) => entry.imageId),
+        )
+      : null;
+    const boundaryRows = boundaryRowIds
+      ? [...boundaryRowIds].flatMap((id) => {
+          const entry = roster.byId.get(id);
+          return entry ? [entry] : [];
+        })
+      : [];
+    const seen = new Set<string>();
+    const hydrateRows = [...pageRows, ...boundaryRows].filter((entry) => {
+      if (seen.has(entry.imageId)) return false;
+      seen.add(entry.imageId);
+      return true;
+    });
+    const hydrated = await loadPhotoRunContextImages(txDb, hydrateRows, {
+      withImageUrls: options.withImageUrls,
+    });
+    const hydratedByCode = new Map(hydrated.map((entry) => [entry.id, entry]));
+    const pageImages = pageRows.flatMap((row) => {
+      const entry = hydratedByCode.get(
+        parseShortcodeFor("image", row.shortcode),
+      );
+      return entry ? [entry] : [];
+    });
+    const boundaryImages = boundaryRows.flatMap((row) => {
+      const entry = hydratedByCode.get(
+        parseShortcodeFor("image", row.shortcode),
+      );
+      return entry ? [entry] : [];
+    });
+    let scan = options.cursor + pageRows.length;
+    let dropped = pageRows.length - pageImages.length;
+    while (
+      options.withImageUrls &&
+      pageImages.length < options.limit &&
+      scan < pendingRows.length
+    ) {
+      const batch = pendingRows.slice(
+        scan,
+        scan + (options.limit - pageImages.length),
+      );
+      scan += batch.length;
+      const extra = await loadPhotoRunContextImages(txDb, batch, {
+        withImageUrls: true,
+      });
+      dropped += batch.length - extra.length;
+      pageImages.push(...extra);
+    }
+    return {
+      ...owner,
+      images: pageImages,
+      totalImages: roster.ordered.length,
+      totalAvailable: Math.max(0, pendingRows.length - dropped),
+      defaults: run.input?.defaults ?? null,
+      boundaryGroup: boundary
+        ? ((
+            await toViews(
+              txDb,
+              [boundary],
+              roster.byId,
+              run.status,
+              boundaryImages,
+            )
+          )[0] ?? null)
+        : null,
+    };
+  });
 }
 
 /** A page and its mutable boundary share the proposal writer's Run lock. */
@@ -686,10 +922,6 @@ export async function readRemainingPhotoRunContext(
         : null,
     };
   });
-}
-
-export async function readPhotoRunDefaults(db: Database, publicId: string) {
-  return (await loadRun(db, publicId)).input?.defaults ?? null;
 }
 
 /** A batch destination fills missing receive decisions; member exceptions stay intact. */
@@ -2142,14 +2374,15 @@ async function loadPhotoRunImages(
 ): Promise<PhotoRunImage[]> {
   if (!rows.length) return [];
   const shortcodes = rows.map((row) => row.shortcode);
-  const [
-    representations,
-    { summaries, descriptionEvidence },
-    jobs,
-    localAnalyses,
-  ] = await Promise.all([
-    loadImageRepresentations(db, shortcodes),
-    loadImageAnalysisEvidence(db, shortcodes),
+  const imageIds = rows.map((row) => row.imageId);
+  // Keep DB fan-out within the two-socket Worker pool (`loadImageAnalysisEvidence`
+  // already issues paired queries internally).
+  const representations = await loadImageRepresentations(db, shortcodes);
+  const { summaries, descriptionEvidence } = await loadImageAnalysisEvidence(
+    db,
+    shortcodes,
+  );
+  const [jobs, localAnalyses] = await Promise.all([
     getDb(db)
       .select({
         id: imageProcessingJob.id,
@@ -2165,10 +2398,7 @@ async function loadPhotoRunImages(
       .from(imageProcessingJob)
       .where(
         and(
-          inArray(
-            imageProcessingJob.imageId,
-            rows.map((row) => row.imageId),
-          ),
+          inArray(imageProcessingJob.imageId, imageIds),
           isNull(imageProcessingJob.supersededAt),
         ),
       )
@@ -2180,10 +2410,7 @@ async function loadPhotoRunImages(
         and(
           eq(aiAnalysis.entityKind, "image"),
           eq(aiAnalysis.feature, "photo-local-analysis"),
-          inArray(
-            aiAnalysis.entityId,
-            rows.map((row) => row.imageId),
-          ),
+          inArray(aiAnalysis.entityId, imageIds),
           notDeleted(aiAnalysis),
         ),
       ),

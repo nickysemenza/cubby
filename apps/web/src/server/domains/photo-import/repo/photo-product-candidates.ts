@@ -2,9 +2,11 @@ import type { ActorContext } from "@cubby/schemas/context";
 import {
   parseEntityId,
   parseShortcodeFor,
+  type ImageShortcode,
   type ProductId,
   type VendorShortcode,
 } from "@cubby/schemas/identifiers";
+import { imageSourceEvidence } from "@cubby/schemas/image-capture-fields";
 import {
   rawOwnPhotoProductEvidence as photoProductEvidence,
   type RawOwnPhotoProductCandidate as PhotoProductCandidate,
@@ -17,33 +19,42 @@ import type {
 } from "@cubby/schemas/photo-import-run";
 import { productListInventoryEntryOut } from "@cubby/schemas/product";
 import type { ProductVariantComparison } from "@cubby/schemas/product-variant-comparison";
-import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
-import { and, count, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
+import { extractedPurchaseLine } from "@cubby/schemas/purchase-import";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  ilike,
+  inArray,
+  lte,
+  or,
+  sql,
+  type SQLWrapper,
+} from "drizzle-orm";
+import { z } from "zod";
 
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import type { AiRunContext } from "~/server/ai/usage";
+import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import type { Database } from "~/server/db";
 import { expenseCostDollarsSql } from "~/server/db/computed/expense-aggregate-sql";
-import {
-  productBrandCodeSql,
-  productBrandNameSql,
-} from "~/server/db/computed/product-brand-sql";
 import { getDb } from "~/server/db/helpers/core";
 import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
 import {
+  entityAttachment,
   entityExternalId,
   expense,
+  image,
   product,
   purchase,
   ledgerParty,
   vendor,
 } from "~/server/db/schema";
+import { loadImageRepresentations } from "~/server/domains/image-processing/repo/image-processing";
 import { photoFieldCrossCheck } from "~/server/domains/photo-import/repo/photo-correctness";
 import { loadCategorySummaries } from "~/server/domains/product-category/repo/product-category";
-import {
-  getProductCoverImageUrlsByProductIds,
-  getProductImagesByProductIds,
-} from "~/server/domains/product/repo/crud";
+import { getProductCoverImageUrlsByProductIds } from "~/server/domains/product/repo/crud";
 import { loadProductInventoryEntries } from "~/server/domains/product/repo/lookup";
 import { mapProductExternalIds } from "~/server/domains/product/repo/mappers";
 import {
@@ -60,6 +71,19 @@ import { textArraySomeSql } from "~/server/lib/name-alias-match";
 
 const CANDIDATE_POOL_LIMIT = 240;
 const SUGGESTION_LIMIT = 20;
+const OWN_PHOTO_LIMIT = 4;
+const PURCHASE_LINE_LIMIT = 3;
+const READY_EXTRACTION_STATUS = "ready";
+const OWN_IMAGE_SOURCE = imageSourceEvidence.shape.value.enum.own;
+
+const sourceOrderLinesSchema = z
+  .array(
+    extractedPurchaseLine.pick({ title: true, amount: true, lineKind: true }),
+  )
+  .max(500)
+  // Preserve importExtractionOutcome's `ready` refinement: ready extractions
+  // reject any unpriced (null-amount) line.
+  .refine((lines) => lines.every((line) => line.amount !== null));
 
 type AssociationExpense = Pick<
   typeof expense.$inferSelect,
@@ -73,18 +97,21 @@ export async function loadPhotoAcceptedSourceLines(
   actor: Pick<ActorContext, "userId">,
 ): Promise<Map<AssociationExpense["id"], PhotoAcceptedSourceLine[]>> {
   const result = new Map<AssociationExpense["id"], PhotoAcceptedSourceLine[]>();
-  const purchaseIds = [
-    ...new Set(
-      lines.flatMap((line) => (line.purchaseId ? [line.purchaseId] : [])),
-    ),
-  ];
+  const linesByPurchaseId = new Map<string, AssociationExpense[]>();
+  for (const line of lines) {
+    if (!line.purchaseId) continue;
+    const bucket = linesByPurchaseId.get(line.purchaseId);
+    if (bucket) bucket.push(line);
+    else linesByPurchaseId.set(line.purchaseId, [line]);
+  }
+  const purchaseIds = [...linesByPurchaseId.keys()];
   if (!purchaseIds.length) return result;
   const boundOrders = acceptedOrdersBoundTo((id) => inArray(id, purchaseIds));
   const orders = await getDb(db)
     .select({
       id: boundOrders.id,
       purchaseId: boundOrders.purchaseId,
-      extraction: boundOrders.extraction,
+      lines: sql<unknown>`${boundOrders.extraction}->'candidate'->'lines'`,
     })
     .from(boundOrders)
     .innerJoin(
@@ -99,18 +126,20 @@ export async function loadPhotoAcceptedSourceLines(
       purchase,
       and(eq(purchase.id, boundOrders.purchaseId), notDeleted(purchase)),
     )
+    .where(
+      sql`${boundOrders.extraction}->>'status' = ${READY_EXTRACTION_STATUS}`,
+    )
     .orderBy(boundOrders.id)
     .limit(1000);
   for (const order of orders) {
-    const parsed = importExtractionOutcome.safeParse(order.extraction);
-    if (!parsed.success || parsed.data.status !== "ready") continue;
-    for (const [
-      lineIndex,
-      sourceLine,
-    ] of parsed.data.candidate.lines.entries()) {
-      for (const line of lines) {
+    if (!order.purchaseId) continue;
+    const purchaseLines = linesByPurchaseId.get(order.purchaseId);
+    if (!purchaseLines?.length) continue;
+    const parsed = sourceOrderLinesSchema.safeParse(order.lines);
+    if (!parsed.success) continue;
+    for (const [lineIndex, sourceLine] of parsed.data.entries()) {
+      for (const line of purchaseLines) {
         if (
-          line.purchaseId !== order.purchaseId ||
           line.name !== sourceLine.title ||
           line.cost !== sourceLine.amount ||
           line.lineKind !== sourceLine.lineKind
@@ -125,36 +154,34 @@ export async function loadPhotoAcceptedSourceLines(
   return result;
 }
 
-// Product is the only table in the outer query. Qualify the correlation by
-// hand so an inner table cannot accidentally shadow its id.
-const HAS_OWN_PHOTO = sql.raw(`EXISTS (
+const hasOwnPhotoSql = (productIdRef: SQLWrapper) => sql<boolean>`EXISTS (
   SELECT 1 FROM "EntityAttachment" pc_ea
-  JOIN "Image" pc_i ON pc_i."id" = pc_ea."imageId" AND ${liveAliasSqlText("pc_i")}
-  WHERE pc_ea."entityId" = "Product"."id"
-    AND ${liveAliasSqlText("pc_ea")} AND pc_i."source" = 'own'
-)`);
-const HAS_PHOTO_IMPORT = sql.raw(`EXISTS (
+  JOIN "Image" pc_i ON pc_i."id" = pc_ea."imageId" AND ${sql.raw(liveAliasSqlText("pc_i"))}
+  WHERE pc_ea."entityId" = ${productIdRef}
+    AND ${sql.raw(liveAliasSqlText("pc_ea"))} AND pc_i."source" = ${OWN_IMAGE_SOURCE}
+)`;
+const hasPhotoImportSql = (productIdRef: SQLWrapper) => sql<boolean>`EXISTS (
   SELECT 1 FROM "EntityAttachment" pc_ea
-  JOIN "Image" pc_i ON pc_i."id" = pc_ea."imageId" AND ${liveAliasSqlText("pc_i")}
+  JOIN "Image" pc_i ON pc_i."id" = pc_ea."imageId" AND ${sql.raw(liveAliasSqlText("pc_i"))}
   JOIN "PhotoRunImage" pc_t ON pc_t."imageId" = pc_i."id"
   JOIN "Run" pc_r ON pc_r."id" = pc_t."runId"
-  WHERE pc_ea."entityId" = "Product"."id"
-    AND ${liveAliasSqlText("pc_ea")} AND ${liveAliasSqlText("pc_r")}
+  WHERE pc_ea."entityId" = ${productIdRef}
+    AND ${sql.raw(liveAliasSqlText("pc_ea"))} AND ${sql.raw(liveAliasSqlText("pc_r"))}
     AND pc_r."purpose" = 'photo_inventory'
-)`);
-const HAS_PURCHASE = sql.raw(`EXISTS (
+)`;
+const hasPurchaseSql = (productIdRef: SQLWrapper) => sql<boolean>`(EXISTS (
   SELECT 1 FROM "EntityLink" pc_pp
-  JOIN "Purchase" pc_p ON pc_p."id" = pc_pp."fromEntityId" AND ${liveAliasSqlText("pc_p")}
-  WHERE pc_pp."toEntityId" = "Product"."id" AND ${liveAliasSqlText("pc_pp")} AND pc_pp."kind" = 'purchaseProduct'
+  JOIN "Purchase" pc_p ON pc_p."id" = pc_pp."fromEntityId" AND ${sql.raw(liveAliasSqlText("pc_p"))}
+  WHERE pc_pp."toEntityId" = ${productIdRef} AND ${sql.raw(liveAliasSqlText("pc_pp"))} AND pc_pp."kind" = 'purchaseProduct'
 ) OR EXISTS (
   SELECT 1 FROM "Expense" pc_e
-  JOIN "Purchase" pc_p ON pc_p."id" = pc_e."purchaseId" AND ${liveAliasSqlText("pc_p")}
-  WHERE pc_e."productId" = "Product"."id" AND ${liveAliasSqlText("pc_e")}
-)`);
-const HAS_INVENTORY = sql.raw(`EXISTS (
+  JOIN "Purchase" pc_p ON pc_p."id" = pc_e."purchaseId" AND ${sql.raw(liveAliasSqlText("pc_p"))}
+  WHERE pc_e."productId" = ${productIdRef} AND ${sql.raw(liveAliasSqlText("pc_e"))}
+))`;
+const hasInventorySql = (productIdRef: SQLWrapper) => sql<boolean>`EXISTS (
   SELECT 1 FROM "InventoryEntry" pc_inv
-  WHERE pc_inv."productId" = "Product"."id" AND ${liveAliasSqlText("pc_inv")}
-)`);
+  WHERE pc_inv."productId" = ${productIdRef} AND ${sql.raw(liveAliasSqlText("pc_inv"))}
+)`;
 
 type CandidateFact = {
   id: ProductId;
@@ -284,8 +311,12 @@ export async function photoProductCandidates(
       : null;
   const [existingBrand] = existingCode
     ? await getDb(db)
-        .select({ code: productBrandCodeSql(product.brandId) })
+        .select({ code: vendor.shortcode })
         .from(product)
+        .leftJoin(
+          vendor,
+          and(eq(vendor.id, product.brandId), notDeleted(vendor)),
+        )
         .where(and(eq(product.shortcode, existingCode), notDeleted(product)))
     : [];
   const brandId =
@@ -456,28 +487,28 @@ export async function findPhotoProductCandidates(
     const pattern = ilikeContains(term);
     return or(
       ilike(product.name, pattern),
-      ilike(productBrandNameSql(product.brandId), pattern),
+      ilike(vendor.name, pattern),
       ilike(product.model, pattern),
       textArraySomeSql(product.aliases, (value) => ilike(value, pattern)),
     );
   };
   const lexical = or(...terms.map(textMatch));
   const descriptorMatch = or(...descriptors.map(textMatch));
-  const rows = await getDb(db)
+  const similarityDesc = desc(
+    sql<number>`similarity(${product.name}, ${name})`,
+  );
+  const matched = getDb(db)
     .select({
       id: product.id,
       shortcode: product.shortcode,
       name: product.name,
       brandId: product.brandId,
-      brandName: productBrandNameSql(product.brandId),
+      brandName: sql<string | null>`${vendor.name}`.as("brand_name"),
       model: product.model,
       aliases: product.aliases,
-      hasOwnPhoto: sql<boolean>`${HAS_OWN_PHOTO}`,
-      hasPhotoImport: sql<boolean>`${HAS_PHOTO_IMPORT}`,
-      hasPurchase: sql<boolean>`(${HAS_PURCHASE})`,
-      hasInventory: sql<boolean>`${HAS_INVENTORY}`,
     })
     .from(product)
+    .leftJoin(vendor, and(eq(vendor.id, product.brandId), notDeleted(vendor)))
     .where(
       and(
         notDeleted(product),
@@ -491,14 +522,33 @@ export async function findPhotoProductCandidates(
       ),
     )
     .orderBy(
-      exactIds.length
-        ? desc(
-            sql<number>`CASE WHEN ${inArray(product.id, exactIds)} THEN 1 ELSE 0 END`,
-          )
-        : desc(sql<number>`similarity(${product.name}, ${name})`),
-      desc(sql<number>`similarity(${product.name}, ${name})`),
+      ...(exactIds.length
+        ? [
+            desc(
+              sql<number>`CASE WHEN ${inArray(product.id, exactIds)} THEN 1 ELSE 0 END`,
+            ),
+            similarityDesc,
+            asc(product.id),
+          ]
+        : [similarityDesc, asc(product.id)]),
     )
-    .limit(CANDIDATE_POOL_LIMIT);
+    .limit(CANDIDATE_POOL_LIMIT)
+    .as("matched_candidates");
+  const rows = await getDb(db)
+    .select({
+      id: matched.id,
+      shortcode: matched.shortcode,
+      name: matched.name,
+      brandId: matched.brandId,
+      brandName: matched.brandName,
+      model: matched.model,
+      aliases: matched.aliases,
+      hasOwnPhoto: hasOwnPhotoSql(matched.id),
+      hasPhotoImport: hasPhotoImportSql(matched.id),
+      hasPurchase: hasPurchaseSql(matched.id),
+      hasInventory: hasInventorySql(matched.id),
+    })
+    .from(matched);
   const candidateFacts = rows
     .filter(
       (row) =>
@@ -601,59 +651,214 @@ export async function findPhotoProductCandidates(
   }));
 }
 
+/** Bounded top-N own item photos per Product with representations hydrated only for kept rows. */
+async function loadTopProductOwnPhotos(
+  db: Database,
+  ids: ProductId[],
+  limitPerProduct: number,
+) {
+  const byProduct = new Map<
+    ProductId,
+    Array<{
+      id: ImageShortcode;
+      url: string;
+      representations: Awaited<
+        ReturnType<typeof loadImageRepresentations>
+      > extends Map<string, infer R>
+        ? R | undefined
+        : never;
+      capturedAt: string | null;
+    }>
+  >();
+  if (!ids.length) return byProduct;
+  const ranked = getDb(db)
+    .select({
+      productId: entityAttachment.entityId,
+      shortcode: image.shortcode,
+      key: image.key,
+      capturedAt: image.capturedAt,
+      rn: sql<number>`row_number() OVER (PARTITION BY ${entityAttachment.entityId} ORDER BY ${entityAttachment.sortOrder} ASC, ${entityAttachment.createdAt} ASC, ${entityAttachment.id} ASC)`.as(
+        "rn",
+      ),
+    })
+    .from(entityAttachment)
+    .innerJoin(image, eq(entityAttachment.imageId, image.id))
+    .where(
+      and(
+        inArray(entityAttachment.entityId, ids),
+        notDeleted(entityAttachment),
+        sql`${entityAttachment.purpose} IS DISTINCT FROM ${"label"}`,
+        notDeleted(image),
+        eq(image.source, "own"),
+      ),
+    )
+    .as("ranked_own_photos");
+  const rows = await getDb(db)
+    .select({
+      productId: ranked.productId,
+      shortcode: ranked.shortcode,
+      key: ranked.key,
+      capturedAt: ranked.capturedAt,
+    })
+    .from(ranked)
+    .where(lte(ranked.rn, limitPerProduct))
+    .orderBy(asc(ranked.productId), asc(ranked.rn));
+  if (!rows.length) return byProduct;
+  const representations = await loadImageRepresentations(
+    db,
+    rows.map((row) => row.shortcode),
+  );
+  for (const row of rows) {
+    const productId = parseEntityId("product", row.productId);
+    const list = byProduct.get(productId) ?? [];
+    list.push({
+      id: parseShortcodeFor("image", row.shortcode),
+      url: getR2PublicUrl(row.key),
+      representations: representations.get(row.shortcode),
+      capturedAt: row.capturedAt?.toISOString() ?? null,
+    });
+    byProduct.set(productId, list);
+  }
+  return byProduct;
+}
+
+/** Bounded top-N recent purchase lines per Product plus total line count in one SQL query. */
+async function loadTopProductPurchaseLines(
+  db: Database,
+  ids: ProductId[],
+  limitPerProduct: number,
+) {
+  if (!ids.length) return [];
+  const ranked = getDb(db)
+    .select({
+      id: expense.id,
+      productId: expense.productId,
+      expenseId: sql<string>`${expense.shortcode}`.as("expense_code"),
+      purchaseId: expense.purchaseId,
+      purchaseCode: sql<string | null>`${purchase.shortcode}`.as(
+        "purchase_code",
+      ),
+      purchaseLabel: purchase.displayLabel,
+      name: sql<string>`${expense.name}`.as("expense_name"),
+      date: sql<string | null>`${expense.date}`.as("expense_date"),
+      orderedDate: sql<string | null>`${purchase.date}`.as("ordered_date"),
+      vendor: sql<string | null>`${vendor.name}`.as("vendor_name"),
+      vendorCode: sql<string | null>`${vendor.shortcode}`.as("vendor_code"),
+      cost: expenseCostDollarsSql().as("cost"),
+      productQuantity: expense.productQuantity,
+      lineKind: expense.lineKind,
+      rn: sql<number>`row_number() OVER (PARTITION BY ${expense.productId} ORDER BY coalesce(${purchase.date}, ${expense.date}) DESC NULLS LAST, ${expense.createdAt} DESC, ${expense.id} DESC)`.as(
+        "rn",
+      ),
+      totalCount:
+        sql<number>`count(*) OVER (PARTITION BY ${expense.productId})::int`.as(
+          "total_count",
+        ),
+    })
+    .from(expense)
+    .leftJoin(
+      purchase,
+      and(eq(expense.purchaseId, purchase.id), notDeleted(purchase)),
+    )
+    .leftJoin(vendor, and(eq(purchase.vendorId, vendor.id), notDeleted(vendor)))
+    .where(and(notDeleted(expense), inArray(expense.productId, ids)))
+    .as("ranked_expenses");
+  return getDb(db)
+    .select({
+      id: ranked.id,
+      productId: ranked.productId,
+      expenseId: ranked.expenseId,
+      purchaseId: ranked.purchaseId,
+      purchaseCode: ranked.purchaseCode,
+      purchaseLabel: ranked.purchaseLabel,
+      name: ranked.name,
+      date: ranked.date,
+      orderedDate: ranked.orderedDate,
+      vendor: ranked.vendor,
+      vendorCode: ranked.vendorCode,
+      cost: ranked.cost,
+      productQuantity: ranked.productQuantity,
+      lineKind: ranked.lineKind,
+      totalCount: ranked.totalCount,
+    })
+    .from(ranked)
+    .where(lte(ranked.rn, limitPerProduct))
+    .orderBy(asc(ranked.productId), asc(ranked.rn));
+}
+
 export async function loadPhotoProductEvidence(
   db: Database,
   ids: ProductId[],
   actor: Pick<ActorContext, "userId">,
 ): Promise<Map<ProductId, PhotoProductEvidence>> {
-  const products = ids.length
-    ? await getDb(db)
-        .select({
-          id: product.id,
-          shortcode: product.shortcode,
-          name: product.name,
-          brandId: productBrandCodeSql(product.brandId),
-          brandName: productBrandNameSql(product.brandId),
-          model: product.model,
-          expectedQuantity: product.expectedQuantity,
-          notes: product.notes,
-          tags: product.tags,
-          categoryId: product.categoryId,
-        })
-        .from(product)
-        .where(and(inArray(product.id, ids), notDeleted(product)))
-    : [];
-  const externalIds = ids.length
-    ? await getDb(db)
-        .select()
-        .from(entityExternalId)
-        .where(
-          and(
-            inArray(entityExternalId.entityId, ids),
-            notDeleted(entityExternalId),
-          ),
-        )
-    : [];
-  const [covers, quantities, inventoryEntries, galleries, categories] =
-    await Promise.all([
-      getProductCoverImageUrlsByProductIds(db, ids),
-      loadProductQuantitySummaries(db, ids),
-      loadProductInventoryEntries(db, ids),
-      getProductImagesByProductIds(db, ids),
-      loadCategorySummaries(
-        db,
-        products.flatMap((item) => (item.categoryId ? [item.categoryId] : [])),
+  if (!ids.length) return new Map();
+  // Pair queries two at a time to match the two-socket Worker request DB pool.
+  const [products, externalIds] = await Promise.all([
+    getDb(db)
+      .select({
+        id: product.id,
+        shortcode: product.shortcode,
+        name: product.name,
+        brandId: vendor.shortcode,
+        brandName: vendor.name,
+        model: product.model,
+        expectedQuantity: product.expectedQuantity,
+        notes: product.notes,
+        tags: product.tags,
+        categoryId: product.categoryId,
+      })
+      .from(product)
+      .leftJoin(vendor, and(eq(vendor.id, product.brandId), notDeleted(vendor)))
+      .where(and(inArray(product.id, ids), notDeleted(product))),
+    getDb(db)
+      .select({
+        id: entityExternalId.id,
+        entityId: entityExternalId.entityId,
+        entityKind: entityExternalId.entityKind,
+        source: entityExternalId.source,
+        kind: entityExternalId.kind,
+        externalId: entityExternalId.externalId,
+        url: entityExternalId.url,
+        isPrimary: entityExternalId.isPrimary,
+        deletedAt: entityExternalId.deletedAt,
+        createdAt: entityExternalId.createdAt,
+        updatedAt: entityExternalId.updatedAt,
+      })
+      .from(entityExternalId)
+      .where(
+        and(
+          inArray(entityExternalId.entityId, ids),
+          notDeleted(entityExternalId),
+        ),
       ),
-    ]);
+  ]);
+  const [covers, quantities] = await Promise.all([
+    getProductCoverImageUrlsByProductIds(db, ids),
+    loadProductQuantitySummaries(db, ids),
+  ]);
+  const [inventoryEntries, ownPhotosByProduct] = await Promise.all([
+    loadProductInventoryEntries(db, ids),
+    loadTopProductOwnPhotos(db, ids, OWN_PHOTO_LIMIT),
+  ]);
+  const [categories, expenseRows] = await Promise.all([
+    loadCategorySummaries(
+      db,
+      products.flatMap((item) => (item.categoryId ? [item.categoryId] : [])),
+    ),
+    loadTopProductPurchaseLines(db, ids, PURCHASE_LINE_LIMIT),
+  ]);
   const inventoryGroups = products.map(
     (item) => inventoryEntries.get(item.id) ?? [],
   );
-  const publicInventory = await publicFieldEnvelopeRows({
-    db,
-    entity: "inventory",
-    schema: productListInventoryEntryOut,
-    rows: inventoryGroups.flat(),
-  });
+  const [publicInventory, acceptedSourceLines] = await Promise.all([
+    publicFieldEnvelopeRows({
+      db,
+      entity: "inventory",
+      schema: productListInventoryEntryOut,
+      rows: inventoryGroups.flat(),
+    }),
+    loadPhotoAcceptedSourceLines(db, expenseRows, actor),
+  ]);
   let inventoryOffset = 0;
   const publicInventoryByProduct = new Map(
     products.map((item, index) => {
@@ -666,97 +871,48 @@ export async function loadPhotoProductEvidence(
       return [item.id, entries];
     }),
   );
-  const expenseRows = ids.length
-    ? await getDb(db)
-        .select({
-          id: expense.id,
-          productId: expense.productId,
-          expenseId: expense.shortcode,
-          purchaseId: expense.purchaseId,
-          purchaseCode: purchase.shortcode,
-          purchaseLabel: purchase.displayLabel,
-          name: expense.name,
-          date: expense.date,
-          orderedDate: purchase.date,
-          vendor: sql<
-            string | null
-          >`(SELECT v.name FROM "Vendor" v WHERE v.id = ${purchase.vendorId} AND ${notDeleted("v")})`,
-          vendorCode: sql<
-            string | null
-          >`(SELECT v.shortcode FROM "Vendor" v WHERE v.id = ${purchase.vendorId} AND ${notDeleted("v")})`,
-          cost: expenseCostDollarsSql(),
-          productQuantity: expense.productQuantity,
-          lineKind: expense.lineKind,
-        })
-        .from(expense)
-        .leftJoin(
-          purchase,
-          and(eq(expense.purchaseId, purchase.id), notDeleted(purchase)),
-        )
-        .where(and(notDeleted(expense), inArray(expense.productId, ids)))
-        .orderBy(
-          sql`coalesce(${purchase.date}, ${expense.date}) DESC NULLS LAST`,
-          desc(expense.createdAt),
-        )
-        .limit(500)
-    : [];
-  const acceptedSourceLines = await loadPhotoAcceptedSourceLines(
-    db,
-    expenseRows,
-    actor,
-  );
-  const expenseCounts = ids.length
-    ? await getDb(db)
-        .select({
-          productId: expense.productId,
-          count: count(),
-        })
-        .from(expense)
-        .where(and(notDeleted(expense), inArray(expense.productId, ids)))
-        .groupBy(expense.productId)
-    : [];
-  const expenseCountByProduct = new Map(
-    expenseCounts.map((row) => [row.productId, row.count]),
-  );
-  const rows = products.map((item) => ({
-    id: parseShortcodeFor("product", item.shortcode),
-    name: item.name,
-    coverUrl: covers.get(item.id) ?? null,
-    brandId: item.brandId,
-    brandName: item.brandName,
-    model: item.model,
-    notes: item.notes,
-    tags: item.tags,
-    category: item.categoryId
-      ? (categories.get(item.categoryId) ?? null)
-      : null,
-    externalIds: mapProductExternalIds(
-      externalIds.filter((entry) => entry.entityId === item.id),
-    ),
-    identifiers: externalIds
-      .filter((entry) => entry.entityId === item.id)
-      .map((entry) => entry.externalId),
-    purchaseLineCount: expenseCountByProduct.get(item.id) ?? 0,
-    stockReceiptAllowed:
-      item.expectedQuantity !== 1 ||
-      !publicInventoryByProduct
-        .get(item.id)
-        ?.some((entry) => entry.placement === "stock"),
-    quantity: quantities.get(item.id),
-    inventoryEntries: publicInventoryByProduct.get(item.id) ?? [],
-    ownPhotos: (galleries[item.id] ?? [])
-      .filter((image) => image.source === "own")
-      .slice(0, 4)
-      .map((image) => ({
-        id: image.id,
-        url: image.url,
-        representations: image.representations,
-        capturedAt: image.capturedAt?.toISOString() ?? null,
-      })),
-    purchaseLines: expenseRows
-      .filter((row) => row.productId === item.id)
-      .slice(0, 3)
-      .map((row) => ({
+  const expenseCountByProduct = new Map<string, number>();
+  const expensesByProduct = new Map<string, typeof expenseRows>();
+  for (const row of expenseRows) {
+    if (!row.productId) continue;
+    if (!expenseCountByProduct.has(row.productId))
+      expenseCountByProduct.set(row.productId, row.totalCount);
+    const list = expensesByProduct.get(row.productId);
+    if (list) list.push(row);
+    else expensesByProduct.set(row.productId, [row]);
+  }
+  const externalIdsByProduct = new Map<string, typeof externalIds>();
+  for (const entry of externalIds) {
+    const list = externalIdsByProduct.get(entry.entityId);
+    if (list) list.push(entry);
+    else externalIdsByProduct.set(entry.entityId, [entry]);
+  }
+  const rows = products.map((item) => {
+    const itemExternalIds = externalIdsByProduct.get(item.id) ?? [];
+    return {
+      id: parseShortcodeFor("product", item.shortcode),
+      name: item.name,
+      coverUrl: covers.get(item.id) ?? null,
+      brandId: item.brandId,
+      brandName: item.brandName,
+      model: item.model,
+      notes: item.notes,
+      tags: item.tags,
+      category: item.categoryId
+        ? (categories.get(item.categoryId) ?? null)
+        : null,
+      externalIds: mapProductExternalIds(itemExternalIds),
+      identifiers: itemExternalIds.map((entry) => entry.externalId),
+      purchaseLineCount: expenseCountByProduct.get(item.id) ?? 0,
+      stockReceiptAllowed:
+        item.expectedQuantity !== 1 ||
+        !publicInventoryByProduct
+          .get(item.id)
+          ?.some((entry) => entry.placement === "stock"),
+      quantity: quantities.get(item.id),
+      inventoryEntries: publicInventoryByProduct.get(item.id) ?? [],
+      ownPhotos: ownPhotosByProduct.get(item.id) ?? [],
+      purchaseLines: (expensesByProduct.get(item.id) ?? []).map((row) => ({
         expenseId: parseShortcodeFor("expense", row.expenseId),
         purchaseId: row.purchaseCode
           ? parseShortcodeFor("purchase", row.purchaseCode)
@@ -783,7 +939,8 @@ export async function loadPhotoProductEvidence(
                 ? ("exited" as const)
                 : ("acquired" as const),
       })),
-  }));
+    };
+  });
   const publicRows = await publicFieldEnvelopeRows({
     db,
     entity: "product",

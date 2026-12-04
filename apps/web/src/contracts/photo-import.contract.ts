@@ -601,6 +601,7 @@ export const photoImportContract = defineContract(
     productCandidates: query({
       description:
         "Existing Products for a photo group, before proposing a new one: name/variant candidates and whether each has a purchase, own photo, earlier photo import, or inventory. Compare exact size and color yourself; the rank is not proof and human approval is required to attach photos.",
+      modelBacked: true,
       input: photoProductCandidateSearchInput,
       output: photoProductCandidatesResponse,
     }),

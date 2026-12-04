@@ -843,25 +843,31 @@ export async function settleDecisionChoices<T>(
   const batch = new DecisionRequestBatch(args.length);
   const cache = new AiResponseCacheBatch(args.length);
   const usages = new Map<AiRunContext, number>();
-  const settle = () =>
-    Promise.allSettled(
-      args.map((item, index) => {
-        if (!usages.has(item.usage)) usages.set(item.usage, usages.size);
-        const execute = () =>
-          runDecisionChoiceInternal(item, {
-            batch,
-            cache,
-            index,
-            usageGroup: usages.get(item.usage)!,
-          }).finally(() => {
-            cache.ready(index);
-            batch.ready(index);
-          });
-        return options.runInContext
-          ? options.runInContext(items[index]!, execute)
-          : execute();
-      }),
-    );
+  const settle = async () => {
+    const run = () =>
+      Promise.allSettled(
+        args.map((item, index) => {
+          if (!usages.has(item.usage)) usages.set(item.usage, usages.size);
+          const execute = () =>
+            runDecisionChoiceInternal(item, {
+              batch,
+              cache,
+              index,
+              usageGroup: usages.get(item.usage)!,
+            }).finally(() => {
+              cache.ready(index);
+              batch.ready(index);
+            });
+          return options.runInContext
+            ? options.runInContext(items[index]!, execute)
+            : execute();
+        }),
+      );
+    if (args.length <= 2 || !args.some((item) => item.usage.db && !item.port))
+      return run();
+    const { withAskDbLimiter } = await import("~/server/kernel/api");
+    return withAskDbLimiter(run);
+  };
   const settled = await (options.cooperative
     ? withCooperativeAiWork(settle)
     : settle());

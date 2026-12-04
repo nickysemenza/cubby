@@ -24,7 +24,7 @@ import { livePurchasePaperworkWait } from "~/server/domains/financial-transactio
 import { storedCatalogResearchWait } from "~/server/generic/data-quality/repo/sql";
 
 import type { AskWaiters } from "./ask";
-export { retireObsoleteAsks } from "./ask";
+export { retireObsoleteAsks, withAskDbLimiter } from "./ask";
 import {
   askRetryScope,
   memberAskRetryGaps,

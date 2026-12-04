@@ -42,7 +42,7 @@ export function toolCallResultTraceAttributes(result: CallToolResult) {
   let serializedBytes: number | undefined;
   try {
     const serialized = JSON.stringify(result);
-    serializedBytes = new TextEncoder().encode(serialized).byteLength;
+    serializedBytes = Buffer.byteLength(serialized, "utf8");
   } catch {
     // SILENT: a circular/unserializable result must not turn a valid tool
     // response into a transport failure; `serializedBytes` just stays
