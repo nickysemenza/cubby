@@ -698,46 +698,67 @@ function singleChargeGap(
   };
   const [payment] = plan.payments;
   if (!payment || plan.payments.length !== 1) {
-    c.gap.agent(
+    c.gap.evidence(
       "Find the other bank charges for the retained order payment set.",
+      "agent",
       options,
     );
   } else if (payment.amountMinor !== charge.amountMinor) {
-    c.gap.agent(
+    c.gap.evidence(
       "Compare the retained payment amount with the bank charge.",
+      "agent",
       options,
     );
   } else if (
     (payment.tender === "stored_value" && !charge.storedValue) ||
     (payment.tender === "card" && charge.storedValue)
   ) {
-    c.gap.agent(
+    c.gap.evidence(
       "Check the retained payment tender against the charge account.",
+      "agent",
       options,
     );
   } else if (
     payment.cardLastFour &&
     !charge.cardLastFours.includes(payment.cardLastFour)
   ) {
-    c.gap.agent(
+    c.gap.evidence(
       "Find the card digits valid on the charge account on the posting date, or a corrected order payment.",
+      "agent",
       options,
     );
   } else if (
     payment.chargedAt &&
     !withinPostingInstantWindow(charge.occurredAt, payment.chargedAt)
   ) {
-    c.gap.agent(
+    c.gap.evidence(
       "Find the bank charge in the retained order payment's posting window.",
+      "agent",
       options,
     );
   } else {
-    c.gap.agent(
+    c.gap.evidence(
       "Find a complete payment identity for the retained order.",
+      "agent",
       options,
     );
   }
   return true;
+}
+
+function needsChargeReview(
+  plan: Extract<ReturnType<typeof planOrder>, { kind: "planned" }>,
+) {
+  return (
+    plan.payments.length > 0 &&
+    !plan.matches &&
+    (plan.explicit.length > 0 ||
+      plan.candidates.some((candidate) =>
+        plan.payments.some(
+          (payment) => payment.amountMinor === candidate.amountMinor,
+        ),
+      ))
+  );
 }
 
 /**
@@ -750,7 +771,10 @@ function ambiguousChargeChoices(
   plan: Extract<ReturnType<typeof planOrder>, { kind: "planned" }>,
   event: string,
   c: Pure,
-): readonly ChargeMatchRead[] | null {
+): {
+  compatible: readonly ChargeMatchRead[];
+  staleExplicit: readonly ChargeMatchRead[];
+} | null {
   if (singleChargeGap(plan, event, c)) return null;
   const matchedPerPayment = plan.payments.map((payment) =>
     plan.candidates.filter((candidate) =>
@@ -762,12 +786,13 @@ function ambiguousChargeChoices(
     for (const matches of matchedPerPayment)
       for (const candidate of matches) matched.set(candidate.id, candidate);
     if (matched.size >= plan.payments.length) {
-      // Keep explicit member selections visible alongside compatible choices so
-      // a stale explicit pick can still be rejected in review.
-      const choices = new Map(matched);
-      for (const candidate of plan.explicit)
-        choices.set(candidate.id, candidate);
-      if (choices.size > 1) return [...choices.values()];
+      // Incompatible explicit selections stay rejectable ("Different payment")
+      // without receiving a "Same payment" action.
+      const staleExplicit = plan.explicit.filter(
+        (candidate) => !matched.has(candidate.id),
+      );
+      if (matched.size + staleExplicit.length > 1)
+        return { compatible: [...matched.values()], staleExplicit };
     }
   }
   const explicitOptions = plan.explicit.length
@@ -1722,38 +1747,39 @@ export const paymentMatching: Pick<
         );
         continue;
       }
-      const ambiguous =
-        plan.payments.length &&
-        !plan.matches &&
-        plan.candidates.some((candidate) =>
-          plan.payments.some(
-            (payment) => payment.amountMinor === candidate.amountMinor,
-          ),
-        );
-      if (ambiguous) {
+      if (needsChargeReview(plan)) {
         publishPaymentReview(() => {
           const choices = ambiguousChargeChoices(plan, event, c);
           if (!choices) return;
           // The unsuffixed legacy question is normalized as identity ambiguity.
           const question = `${PAYMENT_REVIEW_QUESTIONS.chargeChoice}: more than one charge could match the retained payment`;
           c.gap.choose(question, {
-            holdKind: chargeChoiceHoldKind(plan, choices, posted),
-            actions: choices.flatMap((candidate) => [
-              {
-                channel: "identity" as const,
-                kind: "same" as const,
-                subject: event,
-                field: recordSubject("financialTransaction", candidate.id),
-                label: "Same payment",
-              },
-              {
+            holdKind: chargeChoiceHoldKind(plan, choices.compatible, posted),
+            actions: [
+              ...choices.compatible.flatMap((candidate) => [
+                {
+                  channel: "identity" as const,
+                  kind: "same" as const,
+                  subject: event,
+                  field: recordSubject("financialTransaction", candidate.id),
+                  label: "Same payment",
+                },
+                {
+                  channel: "identity" as const,
+                  kind: "distinct" as const,
+                  subject: event,
+                  field: recordSubject("financialTransaction", candidate.id),
+                  label: "Different payment",
+                },
+              ]),
+              ...choices.staleExplicit.map((candidate) => ({
                 channel: "identity" as const,
                 kind: "distinct" as const,
                 subject: event,
                 field: recordSubject("financialTransaction", candidate.id),
                 label: "Different payment",
-              },
-            ]),
+              })),
+            ],
           });
         });
         continue;
