@@ -615,15 +615,24 @@ async function approveOne(
         );
         return "stale";
       }
-      const deferred = pair.visible.storedBindings.some(
-        (binding) =>
-          binding.basis === "baseline" &&
-          binding.eventKey.startsWith("baseline:empty:"),
-      );
-      const deferredDecision =
-        deferred &&
-        options.reviewed &&
-        (scope.kind === "bankEvent" || scope.kind === "purchaseEvent");
+      // A charge's reviewed first booking can come from an empty baseline or a Sweep.
+      const inserts = plan.diff.inserts;
+      const booksCharge =
+        scope.kind === "purchaseEvent" &&
+        inserts.some(({ target }) => target.entity === "purchase") &&
+        inserts.some(
+          ({ target, values }) =>
+            target.name === "FinancialTransactionAllocation" &&
+            values.transactionId === scope.key,
+        );
+      const acceptsBank =
+        scope.kind === "bankEvent" &&
+        pair.visible.storedBindings.some(
+          (binding) =>
+            binding.basis === "baseline" &&
+            binding.eventKey.startsWith("baseline:empty:"),
+        );
+      const deferredDecision = options.reviewed && (acceptsBank || booksCharge);
       if (deferredDecision) {
         await decide(tx, registry, actor, [
           {
