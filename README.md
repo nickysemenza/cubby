@@ -272,27 +272,34 @@ kernel:
 flowchart LR
   Agents(["Claude / Codex<br/>sessions"]) --> MCP["/api/mcp"]
   Web(["Web app"]) --> SSR["Pages +<br/>server functions"]
-  Apple(["iOS / macOS app,<br/>cubby CLI"]) --> HTTP["/api/operations/{operationId}<br/>POST + JSON"]
+  Apple(["iOS / macOS app,<br/>cubby CLI"]) --> HTTP["/api/operations/{operationId}<br/>+ /api/uploads"]
   Cal(["Calendar apps"]) --> Feeds["webcal feeds"]
-  Gmail(["Gmail"]) -- "discovery" --> BG["Cron and<br/>queues"]
+  Gmail(["Gmail + forwarded mail<br/>inbox@cubby.nickysemenza.com"]) -- "discovery /<br/>Email Routing" --> BG["Cron, queues +<br/>Email Worker"]
 
   MCP & SSR & HTTP & Feeds & BG --> Ops["Contracts +<br/>operations"]
   BG -- "Mail import Runs" --> Pi["Pi: Mail import +<br/>photo Runs"]
+  Pi --> Loader["Dynamic Workers<br/>env.LOADER"]
   Pi -. "same public MCP tools" .-> MCP
 
   Ops --> Kernel["Entity kernel"] --> Repo["Repositories"] --> PG[("PostgreSQL<br/>Neon / Hyperdrive")]
-  Ops --> DOs["Durable Objects: images, USDA,<br/>AI funding and cache, feeds"] --> R2[("R2 + Vectorize")]
+  Ops --> DOs["Durable Objects: images, USDA,<br/>AI funding and cache, feeds"] --> R2[("R2 MEDIA_BUCKET<br/>+ Vectorize")]
+  R2 -. "Event Notifications" .-> BG
+  Ops --> CF["Cloudflare bindings:<br/>env.IMAGES, env.BROWSER,<br/>env.TELEMETRY"]
   Pi & Ops --> Models(["Models: Claude and OpenAI credit,<br/>ChatGPT plan, AI Gateway, Workers AI"])
 
   classDef client fill:#eef6ff,stroke:#5b8def
   classDef entry fill:#f4f0ff,stroke:#8a6bd9
   classDef store fill:#f2fbf2,stroke:#4a9a4a
+  classDef platform fill:#fff7ed,stroke:#c2410c
   class Agents,Web,Apple,Cal,Gmail,Models client
   class MCP,SSR,HTTP,Feeds,BG entry
   class PG,R2 store
+  class Loader,CF platform
 ```
 
-The behavioral diagrams cover [evidence intake](docs/guide/import-journey.md#evidence-intake),
+The architecture and behavioral diagrams cover
+[Cloudflare platform architecture](docs/guide/cloudflare-platform.md),
+[evidence intake](docs/guide/import-journey.md#evidence-intake),
 [reconciler publication](docs/guide/work-queue.md#reconciler-publication),
 [executor authority](docs/guide/work-queue.md#scopes-asks-and-passes) and
 [Work queue routing](docs/guide/work-queue.md#choose-the-executor).
