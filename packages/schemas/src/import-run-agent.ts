@@ -9,12 +9,8 @@ import { z } from "zod";
 import { runEntityId } from "./identifier-fields";
 import { runPurpose } from "./run-fields";
 
-/** Maximum elapsed time from a routine cohort’s admission, including renewals. */
-export const COHORT_LIFETIME_MS = 60 * 60_000;
-
 /** Purposes coordinated by the durable import-run agent. */
 export const agentImportRunPurpose = runPurpose.extract([
-  "agent_work",
   "mail_import",
   "photo_inventory",
 ]);
@@ -23,7 +19,6 @@ export type AgentImportRunPurpose = z.infer<typeof agentImportRunPurpose>;
 // These prefixes are persisted in Run.agentSessionId and the agent's Durable
 // Object storage. Existing conversations must retain their original identity.
 const instancePrefix = {
-  agent_work: "agent-work",
   mail_import: "import-run",
   photo_inventory: "photo-inventory",
 } satisfies Record<AgentImportRunPurpose, string>;
@@ -61,7 +56,6 @@ const RESEARCH_WEB_TOOL = "research_web";
 export type ImportRunAgentToolName =
   | (typeof RUN_AGENT_TOOLS)[number]
   | typeof ESCALATE_TOOL
-  | "record_wait"
   | typeof EXTRACT_ORDER_TOOL
   | typeof RESEARCH_WEB_TOOL;
 
@@ -92,13 +86,6 @@ export type ImportRunAgentConfig = {
 
 /** Coordinator model and host workflow for each agent Run. */
 export const importRunAgentManifest = {
-  agent_work: {
-    model: FAST_MODEL,
-    effort: "low",
-    readCode: true,
-    agentTools: ["record_wait"],
-    workItemContext: "current",
-  },
   photo_inventory: {
     model: QUALITY_MODEL,
     effort: "medium",
@@ -131,17 +118,6 @@ export function coordinatorModelFor(
 /** Raw MCP arguments are decoded against the selected action contract. */
 const agentToolArguments = z.looseObject({});
 export type AgentToolArguments = z.output<typeof agentToolArguments>;
-
-/** A nested call's operation id binds its persisted invocation, claim and deadline.
- * It can only narrow a delegated write; ordinary member calls need no script identity. */
-export function scriptOperationId(
-  invocation: string,
-  claim: string,
-  deadline: number,
-  child: string,
-) {
-  return `script:${invocation}:${claim}:${deadline}:${child}`;
-}
 
 export function scriptOperationScope(operationId: string) {
   if (!operationId.startsWith("script:")) return undefined;

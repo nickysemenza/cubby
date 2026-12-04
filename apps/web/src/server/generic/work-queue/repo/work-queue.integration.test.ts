@@ -903,14 +903,14 @@ describe("composed Work queue engine", () => {
         islandCount: 1,
       },
     ]);
-    const conversion = (view: WorkQueueInput["view"]) =>
+    const conversion = (filters: Pick<WorkQueueInput, "view" | "executor">) =>
       readComposedQueue(ctx.db, {
-        input: { view, reason: "ingredientsWithPartialCoverage" },
+        input: { ...filters, reason: "ingredientsWithPartialCoverage" },
         memberPartyId: null,
         memberOnly: false,
       });
-    expect((await conversion("agent")).items).toEqual([]);
-    expect((await conversion("problems")).items).toMatchObject([
+    expect((await conversion({ executor: "agent" })).items).toEqual([]);
+    expect((await conversion({ view: "problems" })).items).toMatchObject([
       {
         id: conversionProduct.shortcode,
         executor: "external",
@@ -949,7 +949,6 @@ describe("composed Work queue engine", () => {
     const general = await ingredientQueue({});
     expect(general.items).toEqual([]);
     expect(general.causes).toEqual([]);
-    expect((await ingredientQueue({ view: "agent" })).items).toEqual([]);
     const pendingProject = await createRepoEntity(ctx, "project", {
       name: "Synthetic source pending project",
       kind: "household",

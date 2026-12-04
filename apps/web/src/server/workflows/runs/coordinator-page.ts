@@ -4,7 +4,6 @@ import { purchaseAgentEvent } from "@cubby/schemas/purchase-import";
 import { runStatusEnded } from "@cubby/schemas/run-work-progress";
 import { z } from "zod";
 
-import { quietHoursEnd } from "~/lib/household-date";
 import { fundingResumeAt } from "~/server/ai/budget-window";
 import { resumeFundingPausedRuns } from "~/server/ai/funding-wait";
 import { getCoordinatorHostEnv } from "~/server/cf-env";
@@ -55,29 +54,12 @@ export async function runCoordinatorPage(
   );
   const runId = runEntityId.parse(cursor.runId);
   const scope = await host.run(cursor.runId).loadScope();
-  if (scope.purpose === "agent_work" && !drainAdmitted && quietHoursEnd())
-    return { cursor, done: false, waitForDaylight: true };
   const next = {
     ...cursor,
     events: [],
     ...(drainAdmitted && { drainAdmitted }),
   };
-  const nextAt = (at: number) =>
-    new Date(Math.min(at, scope.cohortExpiresAt ?? Infinity));
-  const expireIfDue = async () => {
-    if (
-      scope.cohortExpiresAt === undefined ||
-      Date.now() < scope.cohortExpiresAt
-    )
-      return false;
-    const { expireCohort } =
-      await import("~/server/domains/purchase-import/operations/run-review");
-    await expireCohort(db, runId, scope.generation);
-    return true;
-  };
   const stopOrPark = async (): Promise<PassResult | undefined> => {
-    if (await expireIfDue())
-      return { cursor: { ...cursor, events: [] }, done: true };
     const current = await readRun(db, runId);
     if (current && runStatusEnded(current.status))
       return { cursor: { ...cursor, events: [] }, done: true };
@@ -91,13 +73,11 @@ export async function runCoordinatorPage(
     return {
       cursor: { ...cursor, events: [] },
       done: false,
-      availableAt: nextAt((at ?? fundingResumeAt()).getTime()),
+      availableAt: at ?? fundingResumeAt(),
       waitCause: "funding",
     };
   };
   if (!(await claim.renew())) throw new ClaimLapsedError();
-  if (await expireIfDue())
-    return { cursor: { ...cursor, events: [] }, done: true };
   return runEffect(
     leased(
       30_000,
@@ -132,7 +112,7 @@ export async function runCoordinatorPage(
             outcome.state === "waiting" ? { ...cursor, events: [] } : next,
           done: false,
           ...(outcome.state === "waiting" && {
-            availableAt: nextAt(outcome.at),
+            availableAt: new Date(outcome.at),
             waitCause: "in_flight",
           }),
         };

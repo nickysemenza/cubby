@@ -1010,7 +1010,7 @@ function registerCompiledTool(
               .select({ purpose: runTable.purpose })
               .from(runTable)
               .where(eq(runTable.id, runEntityId.parse(delegation.runId)));
-            if (!owner || owner.purpose === "agent_work")
+            if (!owner)
               throw new Error(
                 "This model-backed read requires a member session.",
               );
@@ -1063,9 +1063,7 @@ function registerCompiledTool(
         };
         // A delegated write the writer does not govern runs in one
         // transaction with its approval and replay record.
-        const splitImport = action.name === "run.commit_prepared";
-        const delegatedReceipt =
-          delegation && mutation && (!governed || splitImport);
+        const delegatedReceipt = delegation && mutation && !governed;
         const invoke = (unit: ActionCall) => {
           if (!delegatedReceipt) {
             const run = () =>
@@ -1087,11 +1085,8 @@ function registerCompiledTool(
             toolName: action.name,
             args: input,
             execution,
-            checkImportScope: splitImport ? checkScope : undefined,
             run: async (inTransaction) => {
-              const publication = splitImport
-                ? undefined
-                : await checkScope(inTransaction.context.db);
+              const publication = await checkScope(inTransaction.context.db);
               return withPiPublicationCheck(publication, () =>
                 action.invoke(
                   input,

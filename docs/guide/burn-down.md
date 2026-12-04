@@ -1,9 +1,9 @@
 # Work a selection with a Member session
 
-Open Agent work in the [Work queue](work-queue.md). Choose the cause and
-records you want to work. Start a Member session for the selection and open
-its Run in the member's signed-in client. The assignment protects those
-records while the session works and identifies which outcomes belong to it.
+Open a record or discover a cause through `machinery_read.gaps`. Select the
+records and start a Member session with `run.member_session_start`. Open its
+Run in the signed-in client. The assignment protects those records and links
+verified outcomes to the session.
 
 A Member session can use the member's browser when the missing evidence is
 on a private order page. Confirm the seller, order, purchaser and exact

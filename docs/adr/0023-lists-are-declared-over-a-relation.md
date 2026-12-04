@@ -40,7 +40,7 @@ the generic engine into every domain.
   action fails to compile. The `/problems` page, lanes and coverage
   meters are deleted; maintenance tools move to Settings → Maintenance.
 - Saved views are `{key, label, filters}` over declared filters (ADR 0022);
-  the Executor views (Automatic, Agent, Review, Waiting) and Problems are
+  the Executor views (Automatic, Review, Waiting) and Problems are
   such views.
 
 ## Consequences

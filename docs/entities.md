@@ -2416,7 +2416,7 @@ question. See [reconciler ownership](adr/0029-evidence-facts-and-reconcilers.md#
 Email import questions are stored gaps published by `emailState`. Email and
 Product quality checks, conversion Problems and Expense research gaps are
 published by their declared owners with the corresponding derived inputs.
-Agent work reads those publications. A missing publication is incomplete
+Member-session reads use those publications. A missing publication is incomplete
 coverage until its producer runs; an empty published result is a real zero.
 
 Named read snapshots hold Product, Inventory, Location, Project, Expense, Email and Shipment results.

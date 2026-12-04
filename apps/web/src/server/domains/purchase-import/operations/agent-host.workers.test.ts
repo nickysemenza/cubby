@@ -43,9 +43,8 @@ describe("purchase agent host observation", () => {
   it.each([1, 2])(
     "reads schema %s transcripts without resuming retained tasks",
     async (version) => {
-      const stub = env.PURCHASE_IMPORT_RUN.getByName(
-        importRunAgentIdentity(crypto.randomUUID(), "photo_inventory"),
-      );
+      const runId = crypto.randomUUID();
+      const stub = env.PURCHASE_IMPORT_RUN.getByName(`agent-work:${runId}`);
       const usage = (input: number) => ({
         input,
         output: 7,
@@ -93,6 +92,12 @@ describe("purchase agent host observation", () => {
         }, context);
         await pi.close(context);
         const sql = state.storage.sql;
+        sql.exec("CREATE TABLE cubby_state (key TEXT PRIMARY KEY, value TEXT)");
+        sql.exec(
+          "INSERT INTO cubby_state VALUES ('identity', ?)",
+          JSON.stringify({ runId, purpose: "agent_work" }),
+        );
+
         // pi-durable ≥1.4 opens SQLite at schema 2. Keep a schema-1 fixture by
         // rebuilding the task table without `sleeping` so cold reads still cover
         // retained pre-migration stores without resuming tasks.
@@ -188,9 +193,11 @@ describe("purchase agent host observation", () => {
         ]);
         expect(
           sql
-            .exec("SELECT name FROM sqlite_master WHERE name = 'cubby_state'")
+            .exec("SELECT value FROM cubby_state WHERE key = 'identity'")
             .toArray(),
-        ).toEqual([]);
+        ).toEqual([
+          { value: JSON.stringify({ runId, purpose: "agent_work" }) },
+        ]);
         expect(
           sql.exec("SELECT version FROM pi_durable_schema").toArray(),
         ).toEqual([{ version }]);
@@ -215,13 +222,10 @@ describe("purchase agent host alarm", () => {
   // 02:00 Pacific.
   const betweenWindows = new Date("2030-01-16T10:00:00.000Z");
   const nextWindow = Date.parse("2030-01-16T15:00:00.000Z");
-  const alarmAfter = async (
-    entries: Record<string, string | boolean>,
-    purpose: "agent_work" | "photo_inventory" = "photo_inventory",
-  ) => {
+  const alarmAfter = async (entries: Record<string, string | boolean>) => {
     vi.useFakeTimers({ toFake: ["Date"], now: betweenWindows });
     const stub = env.PURCHASE_IMPORT_RUN.getByName(
-      importRunAgentIdentity(crypto.randomUUID(), purpose),
+      importRunAgentIdentity(crypto.randomUUID(), "photo_inventory"),
     );
     return runInDurableObject(stub, async (instance, state) => {
       await state.storage.put(entries);
@@ -241,18 +245,6 @@ describe("purchase agent host alarm", () => {
       settled: "resolved",
       alarm: nextWindow,
     });
-  });
-
-  it("keeps an admitted Pi cohort asleep until 07:00 even with a durable prompt", async () => {
-    expect(
-      await alarmAfter(
-        {
-          cubby_admitted: "prior-slot",
-          "cubby_pending_prompt:synthetic": "Synthetic prompt",
-        },
-        "agent_work",
-      ),
-    ).toEqual({ settled: "resolved", alarm: nextWindow });
   });
 
   it.each([

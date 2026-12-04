@@ -2,10 +2,8 @@ import { copyTextWithToast } from "~/lib/clipboard";
 import { Button } from "~/ui/primitives/button";
 
 /** A Member session starts in the member's agent, outside Cubby. */
-export function MemberSessionAction({ record }: { record?: string }) {
-  const prompt = record
-    ? `Use the record-work skill to investigate ${record} in Cubby. Read its current evidence and work, preserve member decisions, and use the owning operations.`
-    : "Use the record-work skill to work Cubby's Agent queue. Read current work and evidence, preserve member decisions, and use the owning operations.";
+export function MemberSessionAction({ record }: { record: string }) {
+  const prompt = `Use the record-work skill to investigate ${record} in Cubby. Read its current evidence and work, preserve member decisions, and use the owning operations.`;
   return (
     <Button
       variant="outline"

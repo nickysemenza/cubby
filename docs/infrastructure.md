@@ -134,7 +134,7 @@ conversations must be preserved across that change.
 
 Pi model calls and durable phases use `@cubby/worker-tracing/pi` under the
 Workers invocation that starts them. Spans are complete only when their work
-finishes inside that invocation. Agent work continuing after a submit or wake
+finishes inside that invocation. Coordinator work continuing after a submit or wake
 returns is force-closed with `span_not_ended` and may lack custom metadata;
 this warning does not establish a provider failure or canceled work. Keeping a
 Durable Object alive does not keep its originating invocation trace open.

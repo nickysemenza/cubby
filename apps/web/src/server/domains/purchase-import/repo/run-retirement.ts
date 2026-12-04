@@ -1,7 +1,17 @@
 import { runEntityId } from "@cubby/schemas/identifiers";
 import { agentImportRunPurpose } from "@cubby/schemas/import-run-agent";
 import { emailStatus } from "@cubby/schemas/mailbox-research";
-import { and, asc, eq, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  ne,
+  sql,
+} from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import {
@@ -110,6 +120,7 @@ export async function retireSettledCoordinators(
     .where(
       and(
         isNotNull(runTable.agentSessionId),
+        ne(runTable.purpose, "agent_work"),
         inArray(runTable.status, [...TERMINAL]),
         isNull(runTable.retiredAt),
         lt(runTable.updatedAt, before),

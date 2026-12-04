@@ -328,7 +328,7 @@ export const selectPublishedQualityWork = (
   source: Pick<WorkSource, "id" | "family" | "executor">,
   table: PgTable,
   columns: Omit<WorkCandidateColumns, "reason" | "reasonKeys">,
-  options: { reason?: string; eligible?: SQL; agentCheck?: DataCheck } = {},
+  options: { reason?: string; eligible?: SQL } = {},
 ): WorkCandidates => {
   const name = sql.identifier(getTableName(table));
   const checks = workQueueGapChecks(gapView(entity));
@@ -357,11 +357,6 @@ export const selectPublishedQualityWork = (
     ) published`)
     .where(sql`state."scopeKind" = 'quality' AND state.rules = 'derived-work'
       AND starts_with(state."scopeKey", ${entity + ":"})
-      ${
-        options.agentCheck
-          ? sql`AND state.gaps @> ${JSON.stringify([{ cohort: options.agentCheck }])}::jsonb`
-          : sql``
-      }
       AND (${options.eligible ?? sql`true`})
       AND published.keys IS NOT NULL
       AND ${openScopeWorkWhere(sql`state.gaps`, sql`state."mergedIntoKey"`)}`);

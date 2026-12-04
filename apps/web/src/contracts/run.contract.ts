@@ -290,17 +290,6 @@ export const runContract = defineContract(
       }),
       cache: { tags: [["run"], ["workQueue"]], profile: "live-status" },
     }),
-    memberSessionAssignments: query({
-      description:
-        "Read active Member-session claims for a bounded set of Agent records.",
-      input: z.strictObject({ records: z.array(z.string().min(1)).max(100) }),
-      output: z.object({
-        claimed: z.array(
-          z.object({ record: z.string(), expiresAt: z.iso.datetime() }),
-        ),
-      }),
-      cache: { tags: [["run"], ["workQueue"]], profile: "live-status" },
-    }),
     sweep: mutation({
       description:
         "Start a Sweep for fields, selected records, or both. Field targets default to all declared decision fields. Reconciliation requires a list of record shortcodes and previews material changes for approval. Follow the Run with run_read.work_snapshot.",

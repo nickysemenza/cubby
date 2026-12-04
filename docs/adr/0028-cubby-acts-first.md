@@ -78,7 +78,7 @@ asked where they do not apply (a grocery asked which plant it grows).
    only answerable Member holds. A member chooses between likely duplicates,
    settles a money conflict or resolves an identity ambiguity. A missing fact
    names its Evidence wait.
-   Agent work appears in the Agent view. Changes by Cubby lists what Cubby did. Tuning is an agent procedure (`decision-grading`), not a screen.
+   Research gaps appear on their records. Changes by Cubby lists applied Suggestions and receipts. Use `decision-grading` to tune producers.
 
 ## Consequences
 

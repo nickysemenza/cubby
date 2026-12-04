@@ -5,7 +5,7 @@ import type {
   mailClassificationQueueOut,
 } from "@cubby/schemas/mailbox-research";
 import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
-import { and, eq, gt, inArray, sql, type SQL } from "drizzle-orm";
+import { and, eq, gt, sql, type SQL } from "drizzle-orm";
 import type { z } from "zod";
 
 import type { Database } from "~/server/db";
@@ -49,7 +49,7 @@ const classificationAssignable = () =>
     sql`NOT ${emailAcceptedAssociationSql()}`,
   );
 
-export const cohortMailClassificationAvailable = () => sql`
+export const memberMailClassificationAvailable = () => sql`
   ${classificationAssignable()}
   AND ${email.orderMailId} IS NOT NULL AND ${email.contentClearedAt} IS NULL
   AND EXISTS (
@@ -59,29 +59,6 @@ export const cohortMailClassificationAvailable = () => sql`
     WHERE owner.id=${email.ledgerPartyId} AND owner.kind=${"member"} AND ${notDeleted("owner")}
   )
 `;
-
-export async function readCohortClassifiableMail(
-  db: Database,
-  partyId: string,
-  codes: string[],
-) {
-  if (!codes.length) return [];
-  return getDb(db)
-    .select({
-      record: email.shortcode,
-      mailboxId: email.mailboxId,
-      messageId: email.messageId,
-      checksum: email.checksum,
-    })
-    .from(email)
-    .where(
-      and(
-        inArray(email.shortcode, codes),
-        eq(email.ledgerPartyId, ledgerPartyId.parse(partyId)),
-        cohortMailClassificationAvailable(),
-      ),
-    );
-}
 
 function ownsMailbox(actor: ActorContext) {
   return sql`

@@ -1,4 +1,3 @@
-import { gapWorkClass, kernelGapKind } from "@cubby/schemas/kernel/stage";
 import { photoGroupProposalState } from "@cubby/schemas/photo-import-run";
 import {
   runPurpose,
@@ -14,10 +13,6 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, householdDaySql } from "~/server/db/helpers/query";
 import { related, outer } from "~/server/db/helpers/related";
 import { run, run as runTable } from "~/server/db/schema";
-import {
-  cohortHasMemberChoice,
-  currentCohortWaits,
-} from "~/server/domains/run/repo/cohort-input";
 import { openRunImportReviews } from "~/server/domains/run/repo/import-review-read";
 import {
   attentionStatePredicate,
@@ -63,7 +58,7 @@ const execution: WorkSource = {
       .from(workRunReviewRead().table)
       .where(
         and(
-          sql`${notDeleted(alias(run, "Run"))} AND NOT ${retiredRunPredicate(sql`"Run"."retiredAt"`)} AND (("Run".status = ${runStatus.enum.running} AND ("Run".purpose = ANY(${textArrayParam(EXECUTED_RUN_PURPOSES.filter((purpose) => !isStepRunPurpose(purpose)))} ) OR "Run"."dispatchEventId" IS NOT NULL)) OR ${queuedMailDiscoveryPredicate({ id: outer(run.id), purpose: outer(run.purpose), status: outer(run.status), failureCode: outer(run.failureCode), progress: outer(run.progress), includeParked: false })} OR ("Run".status = ${runStatus.enum.needs_review} AND "Run"."failureCode" IN ('execution_limit') AND NOT ${related(
+          sql`${notDeleted(alias(run, "Run"))} AND "Run".purpose <> ${runPurpose.enum.agent_work} AND NOT ${retiredRunPredicate(sql`"Run"."retiredAt"`)} AND (("Run".status = ${runStatus.enum.running} AND ("Run".purpose = ANY(${textArrayParam(EXECUTED_RUN_PURPOSES.filter((purpose) => !isStepRunPurpose(purpose)))} ) OR "Run"."dispatchEventId" IS NOT NULL)) OR ${queuedMailDiscoveryPredicate({ id: outer(run.id), purpose: outer(run.purpose), status: outer(run.status), failureCode: outer(run.failureCode), progress: outer(run.progress), includeParked: false })} OR ("Run".status = ${runStatus.enum.needs_review} AND "Run"."failureCode" IN ('execution_limit') AND NOT ${related(
             runTable,
             (successor) =>
               sql`${successor.predecessorRunId} = ${outer(runTable.id)} AND ${successor.predecessorRunId} IS NOT NULL`,
@@ -117,46 +112,4 @@ const account: WorkSource = {
       ),
   }),
 };
-const sourceId = "cohort:evidence-wait";
-
-const cohortWorkWaitSource: WorkSource = {
-  id: sourceId,
-  entity: null,
-  family: "reconciliation",
-  executor: "external",
-  preserveReason: true,
-  causeIdentity: { reconciler: "cohort", gapKind: kernelGapKind.enum.evidence },
-  link: { kind: "record" },
-  reasons: [{ key: sourceId, label: "Evidence for a record worked by Cubby" }],
-  candidates: async (db, scope) => ({
-    query: selectWorkCandidates(db, cohortWorkWaitSource, {
-      entity: sql`waiting.kind`,
-      id: sql`waiting.shortcode`,
-      name: sql`waiting.shortcode`,
-      key: sql`concat(${sourceId}::text, ':', waiting.shortcode, ':', waiting.cause)`,
-      owners: sql`ARRAY[waiting.owner]`,
-      shared: sql`coalesce(waiting.shared, false)`,
-      exclusiveOwner: sql`waiting.owner`,
-      reason: sql`waiting.reason`,
-      reasonKeys: [sourceId],
-      cause: sql`jsonb_build_object(
-        'reconciler', 'cohort', 'gapKind', ${kernelGapKind.enum.evidence}::text,
-        'workClass', ${gapWorkClass.enum.evidence_wait}::text, 'holdKind', null,
-        'since', to_char(waiting.ended, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
-      )`,
-    })
-      .from(sql`(
-      SELECT DISTINCT ON (shortcode, cause) *
-      FROM (${currentCohortWaits(scope.record ? sql`${scope.record.id}` : undefined, { evidenceOnly: true })}) candidates
-      ORDER BY shortcode, cause, ended DESC
-    ) waiting`)
-      .where(
-        sql`CASE WHEN NOT waiting.attempted AND NOT waiting.unreported
-          AND (waiting.shared OR waiting.owner = ${scope.memberPartyId ?? null}::uuid)
-          THEN NOT ${cohortHasMemberChoice(sql`waiting.id`, sql`waiting.kind || ':' || waiting.id`)}
-          ELSE false END`,
-      ),
-  }),
-};
-
-export const runWorkSources = [cohortWorkWaitSource, execution, account];
+export const runWorkSources = [execution, account];

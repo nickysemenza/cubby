@@ -16,10 +16,7 @@ import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { machineryHandlers } from "~/server/domains/work/operations/machinery.server";
 import { workQueueHandlers } from "~/server/domains/work/operations/work-queue.server";
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
-import {
-  readKernelDiagnostics,
-  readKernelHealth,
-} from "~/server/domains/work/repo/kernel-diagnostics";
+import { readKernelHealth } from "~/server/domains/work/repo/kernel-diagnostics";
 import { requestDerivedRebuild } from "~/server/generic/derived/repo/rebuild";
 import { systemPrincipal } from "~/server/http/authenticate";
 import {
@@ -87,28 +84,13 @@ it("recovers an import without a Pass and files one set of daytime mail work for
   ]);
   expect(await startMailCheck(ctx.db, check)).toMatchObject({ started: false });
   expect(await readPasses(ctx.db, { runId })).toHaveLength(1);
-  // Gap admission can claim its own Pass while the census still owes its first page.
-  for (const name of [
-    "purchase.discovery",
-    "agent-work.admission",
-    "purchase.recorded-order-history",
-  ])
+  for (const name of ["purchase.discovery", "purchase.recorded-order-history"])
     expect(await readPasses(ctx.db, { name })).toMatchObject([
       { doneAt: null },
     ]);
   expect(
     await readPasses(ctx.db, { name: "purchase.mailbox-discovery" }),
   ).toHaveLength(1);
-  await getDb(ctx.db).execute(
-    sql`UPDATE "Pass" SET "doneAt"=now(),cursor='{"waitingFor":"No eligible member"}' WHERE name='agent-work.admission'`,
-  );
-  await startMailCheck(ctx.db, {
-    day: "2026-01-15",
-    scheduledKey: "2026-01-15/19",
-  });
-  expect(
-    (await readKernelDiagnostics(ctx.db, ctx.actor)).agentAdmissionReason,
-  ).toBe("No eligible member");
 });
 
 it("joins one explicit overnight drain, then leaves new routine work for daylight", async () => {
@@ -178,9 +160,10 @@ it("joins one explicit overnight drain, then leaves new routine work for dayligh
 
     const shortRetry = new Date(Date.now() + 40_000);
     await seedPass(ctx.db, {
-      name: "agent-work.admission",
+      name: "purchase.mailbox-discovery",
       key: "default",
       availableAt: shortRetry,
+      admittedAt: new Date(),
       cursor: { waitingFor: "Synthetic short wait" },
       transientFailures: 1,
     });
@@ -225,11 +208,11 @@ it("joins one explicit overnight drain, then leaves new routine work for dayligh
       )[0]?.availableAt.getTime(),
     ).toBeLessThan(shortRetry.getTime());
     expect(
-      (await readPasses(ctx.db, { name: "agent-work.admission" }))[0]
+      (await readPasses(ctx.db, { name: "purchase.mailbox-discovery" }))[0]
         ?.availableAt,
     ).toEqual(shortRetry);
     await getDb(ctx.db).execute(
-      sql`UPDATE "Pass" SET "availableAt"=now() WHERE name='agent-work.admission'`,
+      sql`UPDATE "Pass" SET "availableAt"=now() WHERE name='purchase.mailbox-discovery'`,
     );
     sendBatch.mockClear();
     await deliver(shortRetry.toISOString());

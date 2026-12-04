@@ -46,7 +46,7 @@ export async function readRecordGaps(
 > {
   const queue = await readWorkCauses(db, {
     input: {
-      view: input.workClass === "evidence_wait" ? "external" : "agent",
+      executor: input.workClass === "evidence_wait" ? "external" : "agent",
       order: input.order,
       cause: input.cause,
       cursor: input.cursor,

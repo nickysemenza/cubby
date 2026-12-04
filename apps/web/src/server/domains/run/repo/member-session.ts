@@ -1,21 +1,18 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { runShortcode, type RunId } from "@cubby/schemas/identifiers";
-import { COHORT_LIFETIME_MS } from "@cubby/schemas/import-run-agent";
-import { importOperationStatusOut } from "@cubby/schemas/purchase-import";
 import { runStatus } from "@cubby/schemas/run-fields";
 import { workQueueGapViews } from "@cubby/schemas/work-queue";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { and, eq, gt, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { entityIdentity, run, runOperation, runStep } from "~/server/db/schema";
+import { entityIdentity, run, runOperation } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import {
   assignmentEndsAt,
-  cohortLeaseEndsAt,
   liveRecordAssignment,
   MEMBER_ASSIGNMENT_LEASE_MS,
 } from "~/server/domains/run/repo/member-session-lease";
@@ -29,7 +26,6 @@ import { householdWrite, resolveForRead } from "~/server/kernel/api";
 
 const KIND = "member_session_assignment";
 const operationId = (id: string) => `member-session:${id}`;
-const withinCohortLifetime = sql`${cohortLeaseEndsAt} > clock_timestamp()`;
 
 const completedReceipt = (condition = sql`true`) =>
   sql<boolean>`EXISTS (SELECT 1 FROM "RunOperation" receipt WHERE receipt."runId" = "RunOperation"."runId" AND receipt.kind IN ('target_outcome', 'member_session_evidence') AND receipt.state = ${runStatus.enum.completed} AND receipt."completedAt" >= "RunOperation"."startedAt" AND receipt."completedAt" <= ${assignmentEndsAt()} AND receipt.result #>> '{target,state}' = ${runStatus.enum.completed} AND receipt.result #>> '{target,entityId}' = "RunOperation".result->>'entityId' AND receipt.result #>> '{target,entityKind}' = "RunOperation".result->>'entityKind' AND ${condition})`;
@@ -78,7 +74,7 @@ export async function assertMemberSessionAssignment(
       and(
         eq(run.id, runId),
         actor.runId ? eq(run.id, actor.runId) : undefined,
-        eq(run.purpose, actor.runId ? "agent_work" : "member_session"),
+        eq(run.purpose, "member_session"),
         eq(run.status, "running"),
         eq(run.actorUserId, actor.userId),
         isNull(run.retiredAt),
@@ -99,26 +95,16 @@ export async function assertMemberSessionAssignment(
   return row.startedAt;
 }
 
-/** Claims only Member-session coordination, never the Worker's provider Asks. */
-export const PI_COHORT_RECORD_LIMIT = 20;
-
 export async function startMemberSession(
   db: Database,
   actor: ActorContext,
   records: string[],
   eligible: (source: Database, id: string) => Promise<boolean>,
   now = Date.now(),
-  routine?: {
-    cause: string;
-    basis: string;
-    workCause?: string;
-    work?: z.JSONType[];
-  },
 ) {
   if (
     actor.runId ||
     !records.length ||
-    (routine && records.length > PI_COHORT_RECORD_LIMIT) ||
     new Set(records).size !== records.length
   )
     throw createAppError(
@@ -158,7 +144,7 @@ export async function startMemberSession(
       .innerJoin(run, eq(run.id, runOperation.runId))
       .where(
         and(
-          inArray(run.purpose, ["agent_work", "member_session"]),
+          eq(run.purpose, "member_session"),
           eq(run.status, "running"),
           isNull(run.retiredAt),
           eq(runOperation.kind, KIND),
@@ -194,21 +180,10 @@ export async function startMemberSession(
       })),
       checkedAt,
     );
-    if (
-      !routine &&
-      actor.channel !== "system" &&
-      !actor.agentId?.startsWith("pi:")
-    ) {
-      await q.execute(sql`UPDATE "RunOperation" c SET result=c.result - 'memberStopped'
-        FROM "Run" r WHERE r.id=c."runId" AND r."actorUserId"=${actor.userId}
-        AND c.kind='agent_work_cohort' AND c.result ? 'memberStopped'
-        AND c.result->'memberStopped' <@ ${JSON.stringify(records)}::jsonb`);
-    }
     const runId = await ensureRun(tx, actor, {
-      purpose: routine ? "agent_work" : "member_session",
-      trigger: routine ? "scheduled" : "manual",
+      purpose: "member_session",
+      trigger: "manual",
       execution: false,
-      notes: routine?.cause,
     });
     const [created] = await q
       .select({ shortcode: run.shortcode })
@@ -225,92 +200,12 @@ export async function startMemberSession(
         result,
       })),
     );
-    if (routine) {
-      const { dispatchStartedRun } = await import("./coordinator-dispatch");
-      const { coordinatorModelFor, importRunAgentIdentity } =
-        await import("@cubby/schemas/import-run-agent");
-      const eventId = crypto.randomUUID();
-      await q
-        .update(run)
-        .set({
-          dispatchEventId: eventId,
-          coordinatorModel: coordinatorModelFor("agent_work"),
-          agentSessionId: importRunAgentIdentity(runId, "agent_work"),
-        })
-        .where(eq(run.id, runId));
-      await insertOperation(q, {
-        runId,
-        operationId: "cohort",
-        kind: "agent_work_cohort",
-        inputFingerprint: routine.basis,
-        state: "completed",
-        result: {
-          kind: "agent_work",
-          cause: routine.cause,
-          workCause: routine.workCause ?? routine.cause,
-          records,
-          work: routine.work ?? [],
-        },
-      });
-      await dispatchStartedRun(tx, {
-        id: runId,
-        eventId,
-        purpose: "agent_work",
-      });
-    }
     return {
       run: runShortcode.parse(created.shortcode),
       records,
-      expiresAt: new Date(
-        now + (routine ? COHORT_LIFETIME_MS : MEMBER_ASSIGNMENT_LEASE_MS),
-      ).toISOString(),
+      expiresAt: new Date(now + MEMBER_ASSIGNMENT_LEASE_MS).toISOString(),
     };
   });
-}
-
-/** One read for the startup signal. Only the still-leased part of the saved offer is visible. */
-export async function readCohortBrief(db: Database, runId: RunId) {
-  const [row] = await getDb(db)
-    .select({
-      run: run.shortcode,
-      metadata: runOperation.result,
-      leased: sql<
-        string[]
-      >`ARRAY(SELECT a.result->>'record' FROM "RunOperation" a WHERE a."runId"=${run.id}
-      AND a.kind='member_session_assignment' AND a.state=${importOperationStatusOut.shape.state.enum.started})`,
-    })
-    .from(run)
-    .innerJoin(
-      runOperation,
-      and(
-        eq(runOperation.runId, run.id),
-        eq(runOperation.operationId, "cohort"),
-      ),
-    )
-    .where(
-      and(
-        eq(run.id, runId),
-        withinCohortLifetime,
-        eq(run.purpose, "agent_work"),
-        eq(run.status, "running"),
-        isNull(run.retiredAt),
-        isNull(run.deletedAt),
-      ),
-    );
-  if (!row) return null;
-  const metadata = z
-    .object({
-      cause: z.string(),
-      work: z
-        .array(z.object({ record: z.string() }).catchall(z.json()))
-        .default([]),
-    })
-    .parse(row.metadata);
-  return {
-    run: row.run,
-    cause: metadata.cause,
-    work: metadata.work.filter((item) => row.leased.includes(item.record)),
-  };
 }
 
 /** A lost session cannot renew after its lease: another session may own it. */
@@ -323,7 +218,7 @@ export async function heartbeatMemberSession(
   if (actor.runId)
     throw createAppError(
       "MACHINERY_DECISION_NOT_OFFERED",
-      "Cohort leases cannot be renewed.",
+      "Renew an assignment from its Member session.",
     );
   return householdWrite(db, async (tx) => {
     const q = getDb(tx);
@@ -388,21 +283,18 @@ export async function completeMemberSessionAssignment(
   actor: ActorContext,
   code: string,
   record: string,
-  work:
-    | ((
-        source: Database,
-        id: string,
-        researchReceipt: boolean,
-      ) => Promise<boolean>)
-    | { generation: string | null; expiredAt?: Date; checkedAt: Date },
+  work: (
+    source: Database,
+    id: string,
+    researchReceipt: boolean,
+  ) => Promise<boolean>,
 ) {
   const incomplete = () =>
     createAppError(
       "MACHINERY_DECISION_NOT_OFFERED",
       "A matching session receipt and no remaining Agent work are required.",
     );
-  const cohort = typeof work === "function" ? undefined : work;
-  const checkedAt = cohort?.checkedAt ?? new Date();
+  const checkedAt = new Date();
   const requireAssignment = async (source: Database) => {
     const [assignment] = await getDb(source)
       .select({
@@ -416,20 +308,14 @@ export async function completeMemberSessionAssignment(
       .where(
         and(
           eq(run.shortcode, code),
-          actor.runId ? eq(run.id, actor.runId) : undefined,
-          !cohort
-            ? undefined
-            : sql`${run.dispatchEventId} IS NOT DISTINCT FROM ${cohort.generation}::text`,
-          eq(run.purpose, actor.runId ? "agent_work" : "member_session"),
+          eq(run.purpose, "member_session"),
           eq(run.status, "running"),
           eq(run.actorUserId, actor.userId),
           isNull(run.retiredAt),
           eq(runOperation.kind, KIND),
           eq(runOperation.operationId, operationId(record)),
           eq(runOperation.state, "started"),
-          actor.runId && cohort?.expiredAt
-            ? sql`${cohortLeaseEndsAt} <= ${cohort.expiredAt.toISOString()}::timestamp`
-            : liveRecordAssignment(),
+          liveRecordAssignment(),
         ),
       )
       .limit(1);
@@ -440,64 +326,13 @@ export async function completeMemberSessionAssignment(
       );
     return assignment;
   };
-  if (typeof work === "function") {
-    const assignment = await requireAssignment(db);
-    const remaining = await work(db, record, assignment.researchOutcome);
-    if ((!actor.runId && !assignment.hasReceipt) || remaining)
-      throw incomplete();
-  }
+  const current = await requireAssignment(db);
+  const remaining = await work(db, record, current.researchOutcome);
+  if (!current.hasReceipt || remaining) throw incomplete();
   return householdWrite(db, async (tx) => {
     const q = getDb(tx);
     const assignment = await requireAssignment(tx);
-    let receipt = assignment.hasReceipt;
-    if (!receipt && actor.runId) {
-      // Reconciliation executes in its own child Run. Only a finished successful selection
-      // can supply the parent's per-record outcome, inside the original live lease.
-      const [finished] = await q
-        .select({ id: run.id })
-        .from(run)
-        .innerJoin(runStep, eq(runStep.runId, run.id))
-        .where(
-          and(
-            eq(runStep.key, "reconcile_records"),
-            eq(runStep.state, "done"),
-            eq(runStep.failed, 0),
-            gt(runStep.done, 0),
-            cohort?.expiredAt
-              ? sql`${run.endedAt} <= ${cohort.expiredAt.toISOString()}::timestamp`
-              : undefined,
-            eq(run.parentRunId, actor.runId),
-            eq(run.purpose, "sweep"),
-            eq(run.status, "completed"),
-            isNull(run.deletedAt),
-            isNull(run.retiredAt),
-            sql`${run.input}->'families' @> ${JSON.stringify([{ family: "reconciliation", scope: { records: [{ id: record }] } }])}::jsonb`,
-          ),
-        )
-        .limit(1);
-      if (finished) {
-        const target = z
-          .object({ entityKind: z.string(), entityId: z.string() })
-          .parse(assignment.result);
-        await insertOperation(
-          q,
-          {
-            runId: actor.runId,
-            operationId: `sweep:${finished.id}:${record}`,
-            kind: "member_session_evidence",
-            state: "completed",
-            inputFingerprint: finished.id,
-            result: {
-              sweepRunId: finished.id,
-              target: { ...target, state: "completed" },
-            },
-          },
-          { ifAbsent: true },
-        );
-        receipt = true;
-      }
-    }
-    if (!receipt) throw incomplete();
+    if (!assignment.hasReceipt) throw incomplete();
     const target = z
       .object({ entityId: z.uuid(), entityKind: z.string() })
       .parse(assignment.result);
@@ -553,52 +388,8 @@ export async function completeMemberSessionAssignment(
         columns: ["status", "endedAt"],
       });
     }
-    if (!remaining && actor.runId) {
-      const { requestHostedTurnRetirement } =
-        await import("~/server/domains/run/repo/run-work-retirement");
-      await requestHostedTurnRetirement(tx);
-      const { agentAdmissionPass } =
-        await import("~/server/workflows/purchase-discovery-pass");
-      await (
-        await import("~/server/kernel/api")
-      ).startPass(tx, agentAdmissionPass);
-    }
     return { completed: true, runCompleted: !remaining };
   });
-}
-
-/** Consume committed outcomes outside the writer. The lease, receipt and concurrent
- * record writes are fenced again in the short completion transaction. */
-export async function cohortOutcomeAssignments(
-  db: Database,
-  runId: RunId,
-  includeChildSweep = false,
-  expiry?: { at: Date; generation: string | null },
-) {
-  const q = getDb(db);
-  return q
-    .select({
-      userId: run.actorUserId,
-      party: run.ledgerPartyId,
-      code: run.shortcode,
-      generation: run.dispatchEventId,
-      target: runOperation.result,
-    })
-    .from(runOperation)
-    .innerJoin(run, eq(run.id, runOperation.runId))
-    .where(
-      and(
-        eq(run.id, runId),
-        expiry
-          ? sql`${cohortLeaseEndsAt} <= ${expiry.at.toISOString()}::timestamp AND ${run.dispatchEventId} IS NOT DISTINCT FROM ${expiry.generation}::text`
-          : liveRecordAssignment(),
-        eq(run.purpose, "agent_work"),
-        eq(run.status, "running"),
-        eq(runOperation.kind, KIND),
-        eq(runOperation.state, "started"),
-        includeChildSweep ? undefined : completed,
-      ),
-    );
 }
 
 export async function readMemberSession(
@@ -614,7 +405,7 @@ export async function readMemberSession(
       and(
         eq(run.shortcode, code),
         actor.runId ? eq(run.id, actor.runId) : undefined,
-        inArray(run.purpose, ["agent_work", "member_session"]),
+        eq(run.purpose, "member_session"),
         eq(run.actorUserId, actor.userId),
         isNull(run.retiredAt),
       ),
@@ -651,82 +442,4 @@ export async function readMemberSession(
       expiresAt: row.expiresAt.toISOString(),
     })),
   };
-}
-
-/** Active claims owned by this member; another member's Run stays private. */
-export async function readMemberSessionAssignments(
-  db: Database,
-  actor: ActorContext,
-  records: string[],
-) {
-  if (!records.length) return { claimed: [] };
-  const rows = await getDb(db)
-    .select({ result: runOperation.result, expiresAt: assignmentEndsAt() })
-    .from(runOperation)
-    .innerJoin(run, eq(run.id, runOperation.runId))
-    .where(
-      and(
-        inArray(run.purpose, ["agent_work", "member_session"]),
-        eq(run.status, "running"),
-        eq(run.actorUserId, actor.userId),
-        isNull(run.retiredAt),
-        eq(runOperation.kind, KIND),
-        eq(runOperation.state, "started"),
-        liveRecordAssignment(),
-        inArray(runOperation.operationId, records.map(operationId)),
-      ),
-    );
-  return {
-    claimed: rows.map((row) => ({
-      record: z.object({ record: z.string() }).parse(row.result).record,
-      expiresAt: row.expiresAt.toISOString(),
-    })),
-  };
-}
-
-/** Check the retained record identities in one query before admitting or applying a Pi Sweep. */
-export async function assertPiRecordLeases(
-  db: Database,
-  runId: RunId,
-  userId: ActorContext["userId"] | null,
-  records: readonly { entity: string; id: string }[],
-) {
-  const refused = () =>
-    createAppError(
-      "RUN_CONTROL_REFUSED",
-      "The Pi needs a current lease on every selected record.",
-    );
-  if (!userId || !records.length || records.length > 20) throw refused();
-  const rows = await getDb(db)
-    .select({ result: runOperation.result })
-    .from(runOperation)
-    .innerJoin(run, eq(run.id, runOperation.runId))
-    .where(
-      and(
-        eq(run.id, runId),
-        liveRecordAssignment(),
-        eq(run.purpose, "agent_work"),
-        eq(run.actorUserId, userId),
-        eq(run.status, "running"),
-        isNull(run.retiredAt),
-        isNull(run.deletedAt),
-        eq(runOperation.kind, KIND),
-        eq(runOperation.state, "started"),
-        inArray(
-          runOperation.operationId,
-          records.map((item) => operationId(item.id)),
-        ),
-      ),
-    );
-  const assigned = rows.map((row) =>
-    z.object({ record: z.string(), entityKind: z.string() }).parse(row.result),
-  );
-  if (
-    !records.every((item) =>
-      assigned.some(
-        (a) => a.record === item.id && a.entityKind === item.entity,
-      ),
-    )
-  )
-    throw refused();
 }

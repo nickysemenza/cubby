@@ -35,7 +35,6 @@ import {
   livePurchasePaperworkWait,
   pricedOrderLinesWait,
 } from "~/server/domains/financial-transaction/repo/work-facts";
-import { cohortDecisionExists } from "~/server/domains/run/repo/agent-capabilities";
 import {
   catalogResearchWaits,
   storedCatalogResearchWait,
@@ -87,8 +86,6 @@ type NeedsYouSupplement = { cohort?: string } & Pick<
   );
 
 export type NeedsYouOptions = {
-  /** Admission needs each selected record’s own offered actions. */
-  cohortOffers?: true;
   selected?: readonly { entity: string; shortcode: string }[];
   limit?: number;
   offset?: number;
@@ -348,8 +345,7 @@ export function scopeGapRecordsSql(
             options.executableAgentOnly
               ? sql`AND (
             m.gap->>'workClass' <> ${gapWorkClass.enum.agent_work}
-            OR m."scopeKind" = ${PREPARED_IMPORT_SCOPE}
-            OR ${cohortDecisionExists(sql`subject.entity`, sql`m.gap`)}
+            OR jsonb_array_length(coalesce(m.gap->'actions', '[]'::jsonb)) > 0
           )`
               : sql``
           }
@@ -481,7 +477,7 @@ export async function readNeedsYou(
       SELECT cluster, jsonb_agg(shortcode ORDER BY cluster_rank) AS sample
       FROM clustered WHERE cluster_rank <= 5 GROUP BY cluster
     ), page AS MATERIALIZED (
-      SELECT * FROM clustered WHERE ${options.cluster || (options.cohortOffers && actor === "agent" && options.selected) ? sql`true` : sql`cluster_rank = 1`}
+      SELECT * FROM clustered WHERE ${options.cluster ? sql`true` : sql`cluster_rank = 1`}
         AND ${
           options.selected
             ? sql`(entity, shortcode) IN (

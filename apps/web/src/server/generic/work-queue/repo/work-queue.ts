@@ -484,6 +484,7 @@ export async function readRecordWorkQueueWith(
 type CauseRead = WorkQueueRead & {
   input: WorkCauseQueueInput;
   recordsOnly?: boolean;
+  excludeUnlinkedAgentWork?: boolean;
 };
 type CauseInput = z.output<typeof workCauseQueueInput>;
 
@@ -565,6 +566,9 @@ function causeFilters(
   const filters = and(
     ...composition.deferrals.map((deferral) => sql`NOT (${deferral})`),
     read.recordsOnly ? sql`entity IS NOT NULL AND id IS NOT NULL` : undefined,
+    read.excludeUnlinkedAgentWork
+      ? sql`(executor <> ${"agent"} OR (entity IS NOT NULL AND id IS NOT NULL))`
+      : undefined,
     read.memberOnly ? memberWorkFence(read.memberPartyId) : undefined,
     !read.memberOnly
       ? sql`(source <> ${"kernel-gap"} OR shared OR NOT (${resolvedOwners})
@@ -861,7 +865,14 @@ const summarySliceFull = (attempted: number, exclusive: boolean) =>
 const readFingerprint = (input: CauseInput, read: CauseRead) => {
   const { cursor: _cursor, limit: _limit, ...filter } = input;
   return createHash("sha256")
-    .update(JSON.stringify([filter, read.memberOnly, read.memberPartyId]))
+    .update(
+      JSON.stringify([
+        filter,
+        read.memberOnly,
+        read.memberPartyId,
+        read.excludeUnlinkedAgentWork ?? false,
+      ]),
+    )
     .digest("base64url");
 };
 

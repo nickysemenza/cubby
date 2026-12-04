@@ -35,10 +35,10 @@ and whether that writer can run unattended. Repair that transition once and
 verify it on synthetic inputs. Read existing rows through the normal recovery
 path. Keep investigation separate from permission to change production.
 
-## Work a cohort
+## Work a Member session
 
 For an assigned Run follow the [record work playbook](../../.agents/skills/record-work/SKILL.md).
-Select one cause and keep the assignments disjoint. Use the offered writer
+Select one cause for the Member session. Use the offered writer
 when the current evidence proves the result. Otherwise research the missing
 fact, starting with retained evidence and the domain playbook. If a source has
 yet to arrive, record the missing fact and the event that will reopen the

@@ -25,8 +25,6 @@ import {
   currentRunExecution,
 } from "~/server/workflows/runs/execution";
 
-import { insertOperation } from "./run-operation";
-
 /** The execution behind a Run's detail: its Pass, or the mail discovery Job. */
 async function readRunWorkflow(
   db: Database,
@@ -143,42 +141,11 @@ export async function recordRunProgress(
       .for("no key update");
     await assertWorkflowEffect(database);
     if (!current) throw new Error("Progress Run does not exist");
-    if (input.phase === "record_wait") {
-      const { parseShortcode } = await import("@cubby/shared");
-      const code = input.currentItem ?? "";
-      const entity = parseShortcode(code)?.type;
-      if (
-        !entity ||
-        current.purpose !== "agent_work" ||
-        input.eventId !== `wait:${code}`
-      )
-        throw new Error("A record wait requires a current cohort assignment");
-      await (
-        await import("./member-session")
-      ).assertPiRecordLeases(database, id, current.user, [
-        { entity, id: code },
-      ]);
-    }
     if (current.duplicate) return { recorded: false };
     const generation =
       current.dispatchEventId ??
       (owner?.runId === id ? `job:${owner.generation}` : null);
     if (generation !== input.generation) return { recorded: false };
-    if (current.purpose === "agent_work" && input.phase === "tool_error") {
-      const inserted = await insertOperation(
-        tx,
-        {
-          runId: id,
-          operationId: input.eventId,
-          kind: `refusal:${input.currentItem ?? "tool"}`,
-          state: "failed",
-          inputFingerprint: input.eventId,
-          error: input.detail ?? "Tool call failed",
-        },
-        { ifAbsent: true },
-      );
-      return { recorded: inserted > 0 };
-    }
     if (current.stale) return { recorded: false };
     const event: RunProgressEvent = runProgressEvent.parse({
       ...input,

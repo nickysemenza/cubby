@@ -43,7 +43,8 @@ import {
   runOwnedPassRoutineSql,
 } from "~/server/kernel/pass-timing";
 
-export const PREPARED_IMPORT_WAIT = "Prepared, waiting to commit";
+export const PREPARED_IMPORT_WAIT =
+  "Prepared, waiting for a member to approve and import";
 
 export const preparedImportHasCommitSql = (
   runId: SQL,

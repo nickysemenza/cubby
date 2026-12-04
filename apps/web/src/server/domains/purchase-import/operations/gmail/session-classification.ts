@@ -1,24 +1,18 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import type { sessionMailClassificationInput } from "@cubby/schemas/mailbox-research";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { createLogger } from "@cubby/worker-tracing";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import type { z } from "zod";
 
 import type { Database } from "~/server/db";
-import { getDb, isTransaction, runAfterCommit } from "~/server/db/helpers/core";
+import { getDb, isTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import {
-  checkPiWriteScope,
-  hasPiWriteScope,
-} from "~/server/db/pi-write-context";
 import { email, run } from "~/server/db/schema";
 import { writeEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
 import { gmailProviderForUser } from "~/server/domains/purchase-import/repo/gmail/provider";
 import { exactMemberEmail } from "~/server/domains/purchase-import/repo/gmail/real-time";
 import {
   classificationPending,
-  cohortMailClassificationAvailable,
   hasMailClassificationWork,
   heldByActiveImport,
   ownedPendingMail,
@@ -46,15 +40,6 @@ export async function classifySessionMail(
     throw new Error(
       "Classification preparation requires a root database outside the application transaction.",
     );
-  const pi = actor.agentId?.startsWith("pi:") === true;
-  if (
-    pi &&
-    (!actor.runId || !hasPiWriteScope() || input.classification !== "related")
-  )
-    throw createAppError(
-      "MAIL_REQUEST_REFUSED",
-      "Pi may classify a leased Email as related using verified original evidence.",
-    );
   const q = getDb(db);
   const runId = await resolveOrThrow(db, "run", input.run);
   const [session] = await q
@@ -64,12 +49,12 @@ export async function classifySessionMail(
       and(
         eq(run.id, runId),
         eq(run.actorUserId, actor.userId),
-        eq(run.purpose, pi ? "agent_work" : "member_session"),
+        eq(run.purpose, "member_session"),
         isNull(run.retiredAt),
         notDeleted(run),
       ),
     );
-  if (!session || (pi ? actor.runId !== runId : !!actor.runId))
+  if (!session || actor.runId)
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
       "Classification requires your own Member session.",
@@ -89,15 +74,10 @@ export async function classifySessionMail(
       "This session already classified the original differently.",
     );
   }
-  if (pi) await checkPiWriteScope(db);
   const [candidate] = await ownedPendingMail(
     db,
     actor,
-    and(
-      classificationPending(),
-      eq(email.shortcode, input.id),
-      pi ? cohortMailClassificationAvailable() : undefined,
-    ),
+    and(classificationPending(), eq(email.shortcode, input.id)),
   ).limit(1);
   if (!candidate)
     throw createAppError(
@@ -109,9 +89,7 @@ export async function classifySessionMail(
       "MAIL_SOURCE_HELD_BY_RUN",
       "An active import holds this Email. Retry when that import finishes.",
     );
-  const source = pi
-    ? { ...candidate, id: candidate.emailId }
-    : (await exactMemberEmail(db, candidate, actor)).email;
+  const { email: source } = await exactMemberEmail(db, candidate, actor);
   await assertMemberSessionAssignment(db, actor, runId, "email", source.id);
   const provider = await gmailProviderForUser(
     db,
@@ -125,14 +103,12 @@ export async function classifySessionMail(
     sessionClassification: {
       runId,
       checksum: input.checksum,
-      ...(pi && { confirmation: input.reason, writeMode: "queued" as const }),
       decision: {
         classification: input.classification,
         stage: "model",
         reason: input.reason,
       },
       publish: async (tx, current) => {
-        if (pi) await checkPiWriteScope(tx);
         const [holder] = await getDb(tx)
           .select({ held: sql<boolean>`${heldByActiveImport()}` })
           .from(email)
@@ -209,19 +185,6 @@ export async function classifySessionMail(
     receipt?.state === "completed" &&
     receipt.inputFingerprint === fingerprint
   ) {
-    if (pi)
-      await runAfterCommit(db, async (committed) => {
-        const { settleCohortReceipts } =
-          await import("~/server/domains/purchase-import/operations/agent-work");
-        try {
-          await settleCohortReceipts(committed, runId);
-        } catch (error) {
-          createLogger("agent-work").warn(
-            "Email classification awaits cohort completion",
-            { error, runId },
-          );
-        }
-      });
     return output;
   }
   throw createAppError(

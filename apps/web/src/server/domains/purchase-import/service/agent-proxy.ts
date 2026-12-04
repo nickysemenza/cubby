@@ -34,9 +34,16 @@ async function loadMemberAgentRunScope(input: {
   publicId: string;
   context: AuthenticatedRequestContext;
   party: CurrentParty;
+  readOnly?: boolean;
 }) {
   const scope = await loadRunScopeByShortcode(input.context.db, input.publicId);
-  return delegatedRunHolds(scope, input.context.auth.userId, input.party)
+  const ownsHistory =
+    input.readOnly &&
+    scope.public.purpose === "agent_work" &&
+    scope.actorUserId === input.context.auth.userId &&
+    scope.ledgerPartyId === input.party.id;
+  return ownsHistory ||
+    delegatedRunHolds(scope, input.context.auth.userId, input.party)
     ? scope
     : null;
 }
@@ -47,7 +54,7 @@ export async function readPurchaseAgentConversation(input: {
   context: AuthenticatedRequestContext;
   party: CurrentParty;
 }) {
-  const scope = await loadMemberAgentRunScope(input);
+  const scope = await loadMemberAgentRunScope({ ...input, readOnly: true });
   if (!scope) throw new Error(FOREIGN_RUN);
   const agents = getPurchaseImportRunAgentNamespace();
   if (!agents)
@@ -84,7 +91,11 @@ export async function proxyPurchaseAgentRequest(input: {
   party: CurrentParty;
 }) {
   const publicId = runShortcode.parse(input.publicId);
-  const scope = await loadMemberAgentRunScope({ ...input, publicId });
+  const scope = await loadMemberAgentRunScope({
+    ...input,
+    publicId,
+    readOnly: input.request.method === "GET" || input.request.method === "HEAD",
+  });
   if (!scope) return Response.json({ error: FOREIGN_RUN }, { status: 403 });
   const suffix = input.suffix?.replace(/^\/+|\/+$/gu, "") ?? "";
   if (!allowedSuffix.test(suffix)) {
@@ -163,7 +174,6 @@ export function createPurchaseAgentRequest(
   headers.delete("authorization");
   headers.delete("cookie");
   headers.delete("host");
-  headers.delete("x-cubby-cohort-ended");
   return new Request(internal, {
     method: read ? "GET" : request.method,
     headers,

@@ -21,7 +21,7 @@ export function dispatchInputForEvent(
     generation: event.generation,
     operationId: purchaseAgentEventKeys(event).operation,
     signal: {
-      type: `${purpose === "agent_work" ? "agent-work" : "purchase-import"}.${event.type}`,
+      type: `purchase-import.${event.type}`,
       attributes: { eventId: event.eventId },
       body: JSON.stringify(observableEvent),
     },

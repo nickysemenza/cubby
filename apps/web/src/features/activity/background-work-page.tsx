@@ -328,7 +328,6 @@ function GroupTargets({
 
 const FLOW_POPULATION_LABEL = {
   needs_you: "Needs you",
-  agent_work: "Agent work",
   background: "Background Work",
 } as const;
 
@@ -571,17 +570,6 @@ export function BackgroundWorkPage() {
                   Work health
                 </Link>
                 .
-              </p>
-              <p className="text-muted-foreground">
-                Member-session research is listed in{" "}
-                <Link
-                  to="/work/queue"
-                  search={{ view: "agent" }}
-                  className="underline"
-                >
-                  Agent work
-                </Link>
-                , separate from this background snapshot.
               </p>
             </Section>
             <Disclosure

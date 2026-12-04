@@ -356,13 +356,9 @@ export async function publishBackgroundTasks(
     for (const task of parsed) {
       if (task.kind === "entity-embedding.refresh") continue;
       if (task.kind === "maintenance.purchase-discovery") {
-        const {
-          agentAdmissionPass,
-          mailboxDiscoveryPass,
-          purchaseDiscoveryPass,
-        } = await import("../purchase-discovery-pass");
+        const { mailboxDiscoveryPass, purchaseDiscoveryPass } =
+          await import("../purchase-discovery-pass");
         const { startPass } = await import("~/server/kernel/api");
-        await startPass(tx, agentAdmissionPass);
         if (await startPass(tx, purchaseDiscoveryPass))
           await startPass(tx, mailboxDiscoveryPass);
         continue;

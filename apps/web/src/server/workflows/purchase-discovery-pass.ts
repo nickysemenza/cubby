@@ -16,27 +16,6 @@ import { reconcileRunPasses } from "./runs/reconcile-pass";
 const log = createLogger("catch-up");
 const PURCHASE_CENSUS_RESTART_FLOOR_MS = 15 * 60_000;
 
-export const agentAdmissionPass = definePass({
-  name: "agent-work.admission",
-  resultCursorField: "waitingFor",
-  activeStart: "restart",
-  restartFloorMs: PURCHASE_CENSUS_RESTART_FLOOR_MS,
-  async run(db) {
-    const { admitAgentWork } =
-      await import("~/server/domains/purchase-import/operations/agent-work");
-    const { reason, at } = await admitAgentWork(db);
-    log.info("Agent work admission", {
-      reason,
-      nextEligibleAt: at?.toISOString(),
-    });
-    return {
-      cursor: { waitingFor: reason },
-      done: !at,
-      ...(at && { availableAt: at }),
-    };
-  },
-});
-
 /** Review retained findings in bounded pages on routine wakes. */
 export const recordedOrderHistoryPass = definePass({
   name: "purchase.recorded-order-history",

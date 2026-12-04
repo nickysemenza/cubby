@@ -75,7 +75,7 @@ in review.
 A live provider occurrence with unknown status can be refreshed by the account
 holder's laptop session. A pending provider posting waits for its posted
 revision. Both routes keep the charge's Same and Distinct actions available.
-A charge-versus-Purchase question reaches a member when at least two nearby Purchases have exact remaining capacity and any printed order also has matching purchaser and account proof. A single unproved candidate or a possible split payment goes to Agent work with the offered Same and Distinct actions. When the missing fact is a pending statement or a payment date, the Evidence wait names it.
+A charge-versus-Purchase question reaches a member when at least two nearby Purchases have exact remaining capacity and any printed order also has matching purchaser and account proof. A single unproved candidate or a possible split payment offers Same and Distinct on the affected record. When the missing fact is a pending statement or a payment date, the Evidence wait names it.
 
 All money continues to be `SUM(Expense.costMinor)`. Interest earned is recorded as
 `interest` with an inflow; interest linked to a Purchase remains an outflow.
@@ -256,11 +256,11 @@ payments within three days, exact undated payments on Purchases with open or
 unknown capacity, and older partly paid Purchases whose priced remainder fits.
 A Member hold requires at least two exact remaining balances and relevant
 statement evidence, or conflicting authored matches. It preserves its age when the offered choices are unchanged.
-A single exact match without settlement proof goes to Agent work naming the
-missing proof. An otherwise proven exact match can wait for a pending statement to post or
+A single exact match without settlement proof names the missing proof on
+the affected record. An otherwise proven exact match can wait for a pending statement to post or
 for the order's payment date when retained evidence shows the Vendor supplies
-dated payments. Possible split matches go to Agent work with the
-Purchases ordered by date distance for research. Research ordering has no
+dated payments. Possible split matches show
+the Purchases ordered by date distance for research. Research ordering has no
 effect on the settlement proof. A possible copy of a nearby settled charge
 offers an exact Distinct Purchase decision.
 Waiting for order details remains a gap with a member booking action.
@@ -635,7 +635,7 @@ identifiers. Twelve numeric digits therefore match both; unsupported format
 means outside the small catalog, not invalid. There is no exhaustive catalog,
 checksum rule set, regex database or live carrier lookup.
 
-Carrier and identity ambiguity leaves Agent work on the source packet's scope.
+An unresolved carrier or identity stays on the source packet's scope.
 It opens the affected Shipment, owned Email or the Run that captured the packet.
 Member-owned sources without a record can be reviewed from the member's Work.
 A verified assignment settles the packet's work. The original capture and the

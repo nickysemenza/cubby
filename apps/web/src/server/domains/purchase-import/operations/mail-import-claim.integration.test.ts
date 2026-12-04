@@ -1017,7 +1017,7 @@ describe("Mail import claim", () => {
     });
     const agentWork = () =>
       readWorkQueue(ctx.db, {
-        input: { view: "agent", entity: ["email"] },
+        input: { executor: "agent", entity: ["email"] },
         memberPartyId: party.id,
         memberOnly: true,
       });
