@@ -54,7 +54,11 @@ import type { MachineryListRow } from "./projection";
 import type { OwnedReferenceRepoint } from "./repoint";
 import type { KernelRun } from "./runner";
 import { wakeAfterCommit } from "./wake";
-import type { NeedsYouOptions } from "./work";
+import {
+  readRunAskSummary,
+  type NeedsYouOptions,
+  type RunAskSummary,
+} from "./work";
 
 export {
   defineAsk,
@@ -533,6 +537,14 @@ export async function needsYou(
 /** The scopes, asks and Pass instances carrying a Run, from one snapshot. */
 export async function runWork(db: Database, runId: string): Promise<RunWork> {
   return (await productionKernel()).runWork(db, runId);
+}
+
+/** One-statement ask counts for a Run, matching `runWork`'s ask classifications. */
+export function runAskSummary(
+  db: Database,
+  runId: string,
+): Promise<RunAskSummary> {
+  return readRunAskSummary(db, runId);
 }
 
 export {

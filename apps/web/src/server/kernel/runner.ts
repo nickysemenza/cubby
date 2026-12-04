@@ -36,6 +36,7 @@ import {
   inExplicitDrain,
   kernelSliceDeadline,
   kernelSliceExpired,
+  withKernelRoundActivity,
   withWorkContext,
 } from "./context";
 import { decide } from "./decide";
@@ -67,7 +68,12 @@ const nextKind = new WeakMap<KernelRegistry, number>();
 async function runScopeBatch(
   db: Database,
   registry: KernelRegistry,
-): Promise<{ ran: number; charged: boolean }> {
+): Promise<{
+  ran: number;
+  charged: boolean;
+  enqueuedAsks: boolean;
+  startedPass: boolean;
+}> {
   const order = scopeClaimOrder(registry);
   const start =
     nextKind.get(registry) ?? Math.floor(Math.random() * order.length);
@@ -84,15 +90,25 @@ async function runScopeBatch(
     },
   );
   const kind = claimed[0]?.kind ?? chargedKind;
-  if (!kind) return { ran: 0, charged: false };
+  if (!kind)
+    return { ran: 0, charged: false, enqueuedAsks: false, startedPass: false };
   const served = order.findIndex((reconciler) => reconciler.scope === kind);
   nextKind.set(registry, (served + 1) % order.length);
-  if (!claimed.length) return { ran: 0, charged: true };
-  await runClaimedScopes(db, registry, order[served]!, claimed, {
-    releaseBaseline: false,
-    mode: "background",
-  });
-  return { ran: claimed.length, charged: chargedKind !== undefined };
+  if (!claimed.length)
+    return { ran: 0, charged: true, enqueuedAsks: false, startedPass: false };
+  const activity = { asks: false, passes: false };
+  await withKernelRoundActivity(activity, () =>
+    runClaimedScopes(db, registry, order[served]!, claimed, {
+      releaseBaseline: false,
+      mode: "background",
+    }),
+  );
+  return {
+    ran: claimed.length,
+    charged: chargedKind !== undefined,
+    enqueuedAsks: activity.asks,
+    startedPass: activity.passes,
+  };
 }
 
 /**
@@ -189,24 +205,58 @@ export async function runKernel(
           if (await runOnePass(db, registry, onPage, { startAfterSlice: true }))
             ran++;
         }
+        let scopesEmpty = false;
+        let asksEmpty = false;
+        let passesEmpty = false;
         let roundIndex = 0;
         while (Date.now() < deadline) {
-          const scopes = await runScopeBatch(db, registry);
+          const scopes = scopesEmpty
+            ? {
+                ran: 0,
+                charged: false,
+                enqueuedAsks: false,
+                startedPass: false,
+              }
+            : await runScopeBatch(db, registry);
           ran += scopes.ran;
+          if (scopes.ran === 0 && !scopes.charged) {
+            scopesEmpty = true;
+          } else if (scopes.ran > 0) {
+            if (scopes.enqueuedAsks) asksEmpty = false;
+            if (scopes.startedPass) passesEmpty = false;
+          }
           if (roundIndex > 0 && Date.now() >= deadline) break;
-          const asks = await runQueuedAsks(db, registry, ASK_BATCH);
+          const asks = asksEmpty
+            ? 0
+            : await runQueuedAsks(db, registry, ASK_BATCH);
           ran += asks;
+          if (asks === 0) {
+            asksEmpty = true;
+          } else {
+            scopesEmpty = false;
+            passesEmpty = false;
+          }
           if (roundIndex > 0 && Date.now() >= deadline) break;
           ranDrain = false;
-          const passes = (await runOnePass(
-            db,
-            registry,
-            onPage,
-            roundIndex === 0 && outer ? { startAfterSlice: true } : undefined,
-          ))
-            ? 1
-            : 0;
+          const passes = passesEmpty
+            ? 0
+            : (await runOnePass(
+                  db,
+                  registry,
+                  onPage,
+                  roundIndex === 0 && outer
+                    ? { startAfterSlice: true }
+                    : undefined,
+                ))
+              ? 1
+              : 0;
           ran += passes;
+          if (passes === 0) {
+            passesEmpty = true;
+          } else {
+            scopesEmpty = false;
+            asksEmpty = false;
+          }
           if (roundIndex > 0 && Date.now() >= deadline) break;
           let retries = 0;
           if (
@@ -219,6 +269,10 @@ export async function runKernel(
             );
             retries = admitted ?? 0;
             ran += retries;
+            if (retries > 0) {
+              scopesEmpty = false;
+              asksEmpty = false;
+            }
           }
           const round = scopes.ran + asks + passes + retries;
           if (!round && !scopes.charged) {

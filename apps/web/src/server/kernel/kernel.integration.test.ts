@@ -7148,4 +7148,89 @@ describe("evidence-facts kernel", () => {
     const [stored] = await purchases(ctx.db);
     expect(stored?.category).toBeNull();
   });
+
+  it("skips empty Ask and Pass claim scans across multi-batch scope drains and resets when a scope enqueues an Ask", async () => {
+    const ask = defineAsk({
+      feature: "fixture.empty-class-ask",
+      producer: "model",
+      promptVersion: "1",
+      input: z.object({ key: z.string() }),
+      output: z.object({ ok: z.boolean() }),
+      produce: async () => ({ output: { ok: true } }),
+    });
+    const pass = definePass({
+      name: "fixture.empty-class-pass",
+      run: async (_db, cursor) => ({ cursor, done: true }),
+    });
+    let enqueueAskOnKey: string | null = null;
+    const reconciler = defineReconciler<string>({
+      scope: "fixture.empty-class-scope",
+      lane: "money",
+      version: 1,
+      reads: [],
+      writes: [],
+      asks: [ask],
+      async load(_reads, keys) {
+        return new Map(keys.map((key) => [key, key]));
+      },
+      reconcile(key, c) {
+        if (enqueueAskOnKey === key) c.answer(ask, { key });
+        return c.done();
+      },
+    });
+    const kernel = createKernel([
+      defineModule({
+        name: "emptyClassSkip",
+        reconcilers: [reconciler],
+        asks: [ask],
+        passes: [pass],
+      }),
+    ]);
+
+    // Dirty 40 scopes (> SCOPE_BATCH = 32 -> 2 scope batches, 0 asks, 0 passes).
+    await markDirty(repositoryQueries(ctx.db), kernel.registry, {
+      keys: [],
+      discovers: Array.from({ length: 40 }, (_, i) => ({
+        kind: reconciler.scope,
+        key: `syn-batch-${String(i).padStart(2, "0")}`,
+      })),
+      reason: "synthetic-batch",
+    });
+
+    const askModule = await import("./ask");
+    const passModule = await import("./pass");
+    const askSpy = vi.spyOn(askModule, "runQueuedAsks");
+    const passSpy = vi.spyOn(passModule, "runOnePass");
+    try {
+      const drained = await kernel.run(ctx.db, { budgetMs: 10_000 });
+      expect(drained).toEqual({ ran: 40, exhausted: false });
+      // Round 0 discovers asksEmpty and passesEmpty; round 1 (second scope batch)
+      // and round 2 (final empty scope batch) skip both Ask and Pass claim scans.
+      expect(askSpy).toHaveBeenCalledTimes(1);
+      expect(passSpy).toHaveBeenCalledTimes(1);
+
+      askSpy.mockClear();
+      passSpy.mockClear();
+
+      // Now dirty 40 scopes where the final batch enqueues an Ask: asksEmpty must reset.
+      enqueueAskOnKey = "syn-ask-39";
+      await markDirty(repositoryQueries(ctx.db), kernel.registry, {
+        keys: [],
+        discovers: Array.from({ length: 40 }, (_, i) => ({
+          kind: reconciler.scope,
+          key: `syn-ask-${String(i).padStart(2, "0")}`,
+        })),
+        reason: "synthetic-batch-with-ask",
+        routine: false,
+      });
+      const withAsk = await kernel.run(ctx.db, { budgetMs: 10_000 });
+      expect(withAsk.exhausted).toBe(false);
+      // The enqueued Ask ran in the same delivery and re-reconciled its scope.
+      expect(withAsk.ran).toBe(42);
+      expect(askSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+    } finally {
+      askSpy.mockRestore();
+      passSpy.mockRestore();
+    }
+  });
 });

@@ -1,5 +1,5 @@
 import { emailReclassifyResult } from "@cubby/schemas/email-actions";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { type Database } from "~/server/db/database";
@@ -62,6 +62,21 @@ export async function reclassificationReceipt(
   };
 }
 
+export const reclassificationReceiptKey = (
+  runId: string,
+  emailId: string,
+  checksum: string,
+) => `${runId}:reclassification:${emailId}:${checksum}`;
+
+const parsedReceiptRow = (row: typeof mailHandlingReceipt.$inferSelect) => {
+  const parsed = z
+    .object({ result: emailReclassifyResult })
+    .safeParse(row.receipt);
+  return parsed.success
+    ? { emailId: row.emailId, key: row.key, result: parsed.data.result }
+    : null;
+};
+
 /** The publication receipt commits with the source write, ahead of the Run checkpoint. */
 export async function saveReclassificationReceipt(
   db: Database,
@@ -74,7 +89,7 @@ export async function saveReclassificationReceipt(
     .values({
       runId,
       emailId: before.id,
-      key: `${runId}:reclassification:${before.id}:${before.checksum}`,
+      key: reclassificationReceiptKey(runId, before.id, before.checksum),
       receipt: z.json().parse(receipt),
     })
     .onConflictDoNothing();
@@ -82,6 +97,55 @@ export async function saveReclassificationReceipt(
     .execute(sql`UPDATE "AskScope" s SET receipt=${JSON.stringify(receipt)}::jsonb
     WHERE s."runId"=${runId}::uuid AND EXISTS (SELECT 1 FROM "AskScope" record
       WHERE record."askId"=s."askId" AND record."scopeKind"=${"record"} AND record."scopeKey"=${`email:${before.id}`})`);
+}
+
+/** Point lookup for one Email's durable receipt via the unique `key` index. */
+export async function readReclassificationReceiptByKey(
+  db: Database,
+  runId: string,
+  emailId: string,
+  checksum: string,
+) {
+  const key = reclassificationReceiptKey(runId, emailId, checksum);
+  const [row] = await getDb(db)
+    .select()
+    .from(mailHandlingReceipt)
+    .where(
+      and(
+        eq(mailHandlingReceipt.key, key),
+        eq(mailHandlingReceipt.runId, runId),
+        eq(mailHandlingReceipt.emailId, emailId),
+      ),
+    )
+    .limit(1);
+  return row ? parsedReceiptRow(row) : null;
+}
+
+/** Targeted batch lookup for specific receipt keys via the unique `key` index. */
+export async function readReclassificationReceiptsByKeys(
+  db: Database,
+  runId: string,
+  keys: readonly string[],
+) {
+  const byKey = new Map<
+    string,
+    NonNullable<ReturnType<typeof parsedReceiptRow>>
+  >();
+  if (!keys.length) return byKey;
+  const rows = await getDb(db)
+    .select()
+    .from(mailHandlingReceipt)
+    .where(
+      and(
+        eq(mailHandlingReceipt.runId, runId),
+        inArray(mailHandlingReceipt.key, [...keys]),
+      ),
+    );
+  for (const row of rows) {
+    const parsed = parsedReceiptRow(row);
+    if (parsed) byKey.set(parsed.key, parsed);
+  }
+  return byKey;
 }
 
 /** Durable per-source publication receipts, independent of a Run checkpoint. */
@@ -95,11 +159,7 @@ export async function readReclassificationReceipts(
     .where(eq(mailHandlingReceipt.runId, runId));
   return rows.flatMap((row) => {
     if (!row.key.startsWith(`${runId}:reclassification:`)) return [];
-    const parsed = z
-      .object({ result: emailReclassifyResult })
-      .safeParse(row.receipt);
-    return parsed.success
-      ? [{ emailId: row.emailId, key: row.key, result: parsed.data.result }]
-      : [];
+    const parsed = parsedReceiptRow(row);
+    return parsed ? [parsed] : [];
   });
 }

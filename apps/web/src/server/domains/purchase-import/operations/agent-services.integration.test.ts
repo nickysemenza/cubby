@@ -1,7 +1,7 @@
 import { cubbyPiProviders, piTokenUsage } from "@cubby/shared/ai/pi-providers";
 import { createModels } from "@earendil-works/pi-ai";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import {
   afterAll,
@@ -15,11 +15,14 @@ import {
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
+import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb } from "~/server/db/helpers/core";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { run, aiUsage } from "~/server/db/schema";
 
+import { authorizePurchaseAgent } from "../repo/purchase-agent-workerd.fixtures";
 import { startAgentRunFixture } from "../service/import-run.fixtures";
-import { runServicesFor } from "./agent-services";
+import { fenceDispatchOnDb, runServicesFor } from "./agent-services";
 
 // Integration files share a worker's module graph, and the pricing client
 // caches its first catalog (or a failed fetch, as null) per instance. Load a
@@ -188,5 +191,206 @@ describe("non-agent host service authority", () => {
         detail: "Coordinator started Mail import.",
       },
     ]);
+  }, 60_000);
+
+  it("routes coordinator RPCs through HYPERDRIVE_BACKGROUND with minimal queries and preserved fences", async () => {
+    const { party } = await services();
+    const owned = await startAgentRunFixture(ctx.db, {
+      ledgerPartyId: party.id,
+    });
+    const { syntheticRetainedMail } =
+      await import("../service/gmail/retained-mail.fixtures");
+    const mailboxId = crypto.randomUUID();
+    const messageId = "synthetic-msg-1";
+    const retained = await syntheticRetainedMail(ctx.db, {
+      ledgerPartyId: party.id,
+      mailboxId,
+      messageId,
+      threadId: "synthetic-thread-1",
+      sender: "sender@example.test",
+      subject: "Synthetic order",
+      receivedAt: new Date(),
+      rawChecksum: "0".repeat(64),
+    });
+    await getDb(ctx.db)
+      .update(run)
+      .set({
+        input: {
+          kind: "mail_research",
+          sources: [{ orderMailId: retained.id, checksum: "0".repeat(64) }],
+        },
+      })
+      .where(eq(run.id, owned.id));
+    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+    const passToken = crypto.randomUUID();
+    await repositoryQueries(ctx.db).execute(sql`
+      INSERT INTO "Pass" (name, key, cursor, "runId", "claimToken", "claimDeadline")
+      VALUES ('run.execute', ${owned.id}, '{}'::jsonb, ${owned.id}::uuid, ${passToken}::uuid, now() + interval '5 minutes')
+      ON CONFLICT (name, key) DO UPDATE
+        SET "claimToken" = excluded."claimToken",
+            "claimDeadline" = excluded."claimDeadline",
+            "doneAt" = NULL,
+            "cancelledAt" = NULL`);
+    // Route explicitly through HYPERDRIVE_BACKGROUND; HYPERDRIVE points nowhere.
+    const telemetryEvents: unknown[] = [];
+    const pendingBackground: Promise<unknown>[] = [];
+    const bgEnv = fromPartial<Env>({
+      HYPERDRIVE: fromPartial({
+        connectionString: "postgres://synthetic:synthetic@127.0.0.1:1/unused",
+      }),
+      HYPERDRIVE_BACKGROUND: fromPartial({
+        connectionString: ctx.databaseUrl,
+      }),
+      TELEMETRY_QUEUE: fromPartial({
+        send: async (event: unknown) => {
+          telemetryEvents.push(event);
+        },
+      }),
+    });
+    let activeToken: string | undefined = passToken;
+    const host = runServicesFor(
+      bgEnv,
+      {
+        waitUntil: (promise) => {
+          pendingBackground.push(promise);
+        },
+      },
+      owned.id,
+      {
+        fence: (db) => {
+          if (!activeToken) throw new Error("Coordinator has no Pass claim");
+          return fenceDispatchOnDb(db, owned.id, activeToken);
+        },
+        claimToken: () => activeToken,
+      },
+    );
+
+    // 1. In-process mcpFetch verifies Run + grant + party + Pass in 2 SQL queries (down from 8 + 2 pools).
+    const { runMcpClient } =
+      await import("~/server/domains/purchase-agent/service/cubby-mcp");
+    const callMcp = runMcpClient(
+      () => host,
+      () => "synthetic-model",
+    );
+    // Warm up the MCP client connection; measure one steady-state tools/call round-trip.
+    const firstCall = await callMcp("entity_read", {
+      action: "resolve",
+      entity: "product",
+      names: ["Synthetic nonexistent material"],
+      _runExecution: {
+        runId: owned.id,
+        operationId: "synthetic-mcp-warmup",
+        generation: owned.dispatchEventId!,
+      },
+    });
+    expect(firstCall.isError ?? false).toBe(false);
+    const mcpResult = await withDatabaseOperationMetrics(async (metrics) => {
+      const result = await callMcp("purchase_import", {
+        action: "describe",
+        input: { actions: ["review_import_evidence"] },
+      });
+      return {
+        isError: result.isError ?? false,
+        queries: metrics.queryCount,
+      };
+    });
+    expect(mcpResult).toEqual({ isError: false, queries: 2 });
+
+    // 2. claimNextWork runs loadRunScope once (not twice) alongside the folded fence.
+    const runControl = await import("~/server/domains/run/repo/run-control");
+    const loadScopeSpy = vi.spyOn(runControl, "loadRunScope");
+    try {
+      await host.claimNextWork({ operationId: "synthetic-claim-1" });
+      expect(loadScopeSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      loadScopeSpy.mockRestore();
+    }
+
+    // 3. recordAgentUsage skips Pass fence DB queries and caches (mailboxId, messageId) -> emailId.
+    const usageInput = (eventId: string) => ({
+      eventId,
+      provider: "openai" as const,
+      model: "gpt-6.1-sol",
+      feature: "purchase_import_agent" as const,
+      operation: "agent.generation",
+      attempt: 1,
+      durationMs: 1,
+      status: "succeeded" as const,
+      transport: "chatgpt" as const,
+      inputTokens: 10,
+      outputTokens: 5,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      standardCost: 0,
+      chargedCost: 0,
+      source: { mailboxId, messageId },
+    });
+    const firstUsageQueries = await withDatabaseOperationMetrics(
+      async (metrics) => {
+        await host.recordAgentUsage(usageInput("synthetic-usage-1"));
+        return metrics.queryCount;
+      },
+    );
+    const secondUsageQueries = await withDatabaseOperationMetrics(
+      async (metrics) => {
+        await host.recordAgentUsage(usageInput("synthetic-usage-2"));
+        return metrics.queryCount;
+      },
+    );
+    await Promise.all(pendingBackground);
+    // 1st call: readRunEmailId only (no Pass fence); 2nd call: cached emailId (0 SQL queries).
+    expect(firstUsageQueries).toBe(1);
+    expect(secondUsageQueries).toBe(0);
+    expect(telemetryEvents).toHaveLength(2);
+    expect(telemetryEvents).toMatchObject([
+      { entityKind: "email", entityId: retained.emailId },
+      { entityKind: "email", entityId: retained.emailId },
+    ]);
+
+    // 4. updateAgentProgress folds fence into recordRunProgress's single transaction.
+    const progressRes = await withDatabaseOperationMetrics(async (metrics) => {
+      const result = await host.updateAgentProgress({
+        eventId: crypto.randomUUID(),
+        generation: owned.dispatchEventId!,
+        sequence: 1,
+        phase: "preparing",
+        detail: "Synthetic progress.",
+      });
+      return { result, queries: metrics.queryCount };
+    });
+    expect(progressRes.result).toEqual({ recorded: true });
+    // Single transaction (BEGIN, Run FOR NO KEY UPDATE, folded Pass fence, work progress, UPDATE, ChangeLog, COMMIT).
+    expect(progressRes.queries).toBeLessThanOrEqual(10);
+
+    // 5. Lapsed Pass claim still blocks updateAgentProgress and mcpFetch, and missing claimToken blocks usage.
+    const { ClaimLapsedError } = await import("~/server/kernel/claim");
+    const supersededToken = crypto.randomUUID();
+    activeToken = supersededToken;
+    await expect(
+      host.updateAgentProgress({
+        eventId: crypto.randomUUID(),
+        generation: owned.dispatchEventId!,
+        sequence: 2,
+        phase: "working",
+        detail: "Superseded progress must not commit.",
+      }),
+    ).rejects.toThrow(ClaimLapsedError);
+    await expect(
+      host.mcpFetch(
+        new Request("https://cubby.internal/api/mcp", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+        }),
+        "synthetic-model",
+      ),
+    ).rejects.toThrow(ClaimLapsedError);
+    activeToken = undefined;
+    await expect(
+      host.recordAgentUsage(usageInput("synthetic-usage-3")),
+    ).rejects.toThrow(/no Pass claim/i);
   }, 60_000);
 });

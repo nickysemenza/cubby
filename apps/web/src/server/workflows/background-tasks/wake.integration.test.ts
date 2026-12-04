@@ -24,10 +24,11 @@ describe("single pending future wake", () => {
   const ctx = withTestDb();
   afterEach(() => setCfEnv(undefined));
 
-  it("retains an urgent deadline before enqueue and acknowledges its exact token after consumption", async () => {
-    const sent: BackgroundTaskMessage[] = [];
+  it("skips per-delivery wake recovery RPCs on normal offers while still acknowledging recovery batches", async () => {
+    const sent: { body: BackgroundTaskMessage; delaySeconds?: number }[] = [];
     const freshness = new DatabaseFreshnessFake();
     const offer = vi.spyOn(freshness, "offerKernelWake");
+    const arm = vi.spyOn(freshness, "armWakeRecovery");
     const acknowledge = freshness.ackWakeRecovery.bind(freshness);
     const ack = vi
       .spyOn(freshness, "ackWakeRecovery")
@@ -40,15 +41,12 @@ describe("single pending future wake", () => {
       fromPartial<Env>({
         BACKGROUND_QUEUE: {
           sendBatch: async (
-            messages: Iterable<{ body: BackgroundTaskMessage }>,
+            messages: Iterable<{
+              body: BackgroundTaskMessage;
+              delaySeconds?: number;
+            }>,
           ) => {
-            for (const { body } of messages) {
-              const armed =
-                body.recovery === undefined ||
-                freshness.recoveries.has(body.recovery);
-              expect(armed).toBe(true);
-              sent.push(body);
-            }
+            for (const entry of messages) sent.push(entry);
           },
         },
         DB_FRESHNESS: freshness.namespace,
@@ -57,24 +55,23 @@ describe("single pending future wake", () => {
     const at = new Date(Date.now() + 5 * 60_000);
     await offerWake(at, "synthetic.routine", { routine: true });
     expect(offer).not.toHaveBeenCalled();
-    expect(sent[0]?.recovery).toBeUndefined();
+    expect(sent[0]?.body.recovery).toBeUndefined();
     await offerWake(at, "synthetic.member-deadline");
-    const permit = sent.at(-1);
-    if (!permit?.recovery)
-      throw new Error("Urgent permit lost its recovery token");
+    const permit = sent.at(-1)?.body;
     expect(permit).toMatchObject({
       at: at.toISOString(),
+      admitted: true,
     });
-    expect(freshness.recoveries.get(permit.recovery)?.at).toBe(
-      at.toISOString(),
-    );
+    expect(permit?.recovery).toBeUndefined();
+    expect(arm).not.toHaveBeenCalled();
+    expect(freshness.recoveries.size).toBe(0);
     const acknowledged = vi.fn();
     const retry = vi.fn();
     await handleBackgroundQueueBatch(
       ctx.db,
       {
         queue: "cubby-background",
-        messages: [{ body: permit, ack: acknowledged, retry }],
+        messages: [{ body: permit!, ack: acknowledged, retry }],
       },
       {
         captureException: (error) => {
@@ -82,10 +79,20 @@ describe("single pending future wake", () => {
         },
       },
     );
-    expect(ack).toHaveBeenCalledExactlyOnceWith([permit.recovery]);
-    expect(freshness.recoveries.has(permit.recovery)).toBe(false);
+    expect(ack).not.toHaveBeenCalled();
+    expect(freshness.kernelWake).toBeUndefined();
     expect(acknowledged).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
+
+    // Deadlines beyond CF Queues' 12 h cap send a capped 12 h re-check without arming a DO alarm.
+    const farFuture = new Date(Date.now() + 20 * 3_600_000);
+    await offerWake(farFuture, "synthetic.far-deadline");
+    expect(sent.at(-1)).toMatchObject({
+      delaySeconds: 12 * 3_600,
+      body: { at: farFuture.toISOString(), admitted: true },
+    });
+    expect(freshness.recoveries.size).toBe(0);
+    await clearDeliveredWakes([farFuture.toISOString()]);
 
     const staleAt = new Date(at.getTime() - 1_000).toISOString();
     const replayId = crypto.randomUUID();
@@ -129,9 +136,9 @@ describe("single pending future wake", () => {
     expect(retry).not.toHaveBeenCalled();
   });
 
-  it("runs a Pass from the backstop after its primary deadline delivery is lost", async () => {
+  it("arms the recovery backstop when enqueue exhausts retries and runs the Pass on replay", async () => {
     const freshness = new DatabaseFreshnessFake();
-    const sent = vi.fn(async () => {});
+    const sent = vi.fn().mockRejectedValue(new Error("Synthetic queue outage"));
     setCfEnv(
       fromPartial<Env>({
         BACKGROUND_QUEUE: { sendBatch: sent },
@@ -145,13 +152,13 @@ describe("single pending future wake", () => {
       availableAt: at,
       memberRequested: true,
     });
-    expect(sent).toHaveBeenCalled();
+    expect(sent).toHaveBeenCalledTimes(4);
     const wake = [...freshness.recoveries.values()].find(
       (entry) => entry.at === at.toISOString(),
     );
     expect(wake).toBeDefined();
     const q = repositoryQueries(ctx.db);
-    // The primary permit is lost. Move the work to the deadline and deliver only the retained alarm.
+    // Move the work to the deadline and deliver only the retained recovery alarm.
     await q.execute(
       sql`UPDATE "Pass" SET "availableAt"=now() - interval '1 second' WHERE name='retention' AND key=${key}`,
     );
@@ -192,6 +199,69 @@ describe("single pending future wake", () => {
     expect(ack).toHaveBeenCalledOnce();
     expect(retry).not.toHaveBeenCalled();
     expect(freshness.recoveries.has(wake!.token)).toBe(false);
+  });
+
+  it("skips dispatchBackgroundAlerts on idle immediate deliveries and runs it on scheduled alert wakes", async () => {
+    const pushDelivery = await import("~/server/generic/push/repo/delivery");
+    const dispatchSpy = vi
+      .spyOn(pushDelivery, "dispatchBackgroundAlerts")
+      .mockResolvedValue(null);
+    try {
+      const ack = vi.fn();
+      const retry = vi.fn();
+      await handleBackgroundQueueBatch(
+        ctx.db,
+        {
+          queue: "cubby-background",
+          messages: [
+            {
+              body: {
+                version: BACKGROUND_TASK_MESSAGE_VERSION,
+                queueType: "background",
+                admitted: true,
+              },
+              ack,
+              retry,
+            },
+          ],
+        },
+        {
+          captureException: (error) => {
+            throw error;
+          },
+        },
+      );
+      expect(dispatchSpy).not.toHaveBeenCalled();
+      expect(ack).toHaveBeenCalledTimes(1);
+
+      await handleBackgroundQueueBatch(
+        ctx.db,
+        {
+          queue: "cubby-background",
+          messages: [
+            {
+              body: {
+                version: BACKGROUND_TASK_MESSAGE_VERSION,
+                queueType: "background",
+                at: new Date().toISOString(),
+                admitted: true,
+              },
+              ack,
+              retry,
+            },
+          ],
+        },
+        {
+          captureException: (error) => {
+            throw error;
+          },
+        },
+      );
+      expect(dispatchSpy).toHaveBeenCalledTimes(1);
+      expect(ack).toHaveBeenCalledTimes(2);
+    } finally {
+      dispatchSpy.mockRestore();
+    }
   });
 
   it("sends one permit per pending deadline, re-arms on its own delivery and ignores a past one", async () => {

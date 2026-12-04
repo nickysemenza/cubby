@@ -2,7 +2,11 @@ import { mailReclassificationCheckpoint } from "@cubby/schemas/email-actions";
 import { mailReclassifyRunInput } from "@cubby/schemas/run-fields";
 
 import type { Database } from "~/server/db";
-import { readReclassificationReceipts } from "~/server/domains/purchase-import/repo/gmail/reclassification-receipt";
+import {
+  readReclassificationReceiptByKey,
+  readReclassificationReceiptsByKeys,
+  reclassificationReceiptKey,
+} from "~/server/domains/purchase-import/repo/gmail/reclassification-receipt";
 import { writeRunningAttemptProgress } from "~/server/domains/run/repo/ai-work-state";
 import type { WorkflowRunParams } from "~/server/workflows/runs/contract";
 import { claimWorkflowRun } from "~/server/workflows/runs/lifecycle";
@@ -28,16 +32,34 @@ export async function advanceReclassificationRun(
   const input = mailReclassifyRunInput.parse(owner.input);
   const saved = mailReclassificationCheckpoint.safeParse(owner.progress);
   const results = saved.success ? [...saved.data.results] : [];
-  const durable = await readReclassificationReceipts(db, owner.id);
-  for (const target of input.emails.slice(results.length)) {
-    const receipt = durable.find(
-      (row) =>
-        row.emailId === target.emailId &&
-        row.key ===
-          `${owner.id}:reclassification:${target.emailId}:${target.checksum}`,
+  const next = input.emails[results.length];
+  if (next) {
+    const first = await readReclassificationReceiptByKey(
+      db,
+      owner.id,
+      next.emailId,
+      next.checksum,
     );
-    if (!receipt) break;
-    results.push(receipt.result);
+    if (first) {
+      results.push(first.result);
+      const rest = input.emails.slice(results.length);
+      if (rest.length) {
+        const byKey = await readReclassificationReceiptsByKeys(
+          db,
+          owner.id,
+          rest.map((item) =>
+            reclassificationReceiptKey(owner.id, item.emailId, item.checksum),
+          ),
+        );
+        for (const item of rest) {
+          const receipt = byKey.get(
+            reclassificationReceiptKey(owner.id, item.emailId, item.checksum),
+          );
+          if (!receipt || receipt.emailId !== item.emailId) break;
+          results.push(receipt.result);
+        }
+      }
+    }
   }
   const target = input.emails[results.length];
   if (target)

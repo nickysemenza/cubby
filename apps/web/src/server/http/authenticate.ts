@@ -15,6 +15,7 @@ import {
 import {
   type AuthenticatedRequestContext,
   createRequestContext,
+  type CurrentParty,
   type RequestActor,
   requireActor,
 } from "~/server/http/request-context";
@@ -185,6 +186,7 @@ export interface AuthPorts {
   delegationHolds(
     context: AuthenticatedRequestContext,
     delegation: RunDelegation,
+    party?: CurrentParty | null,
   ): Promise<boolean>;
 }
 
@@ -426,11 +428,13 @@ export function createAuthenticator(ports: AuthPorts) {
     );
     // A household party authorizes agent credentials. A verified interactive
     // login identifies the member even before they have a ledger-party record.
-    if (verified.actor.agentId && !(await context.currentParty()))
-      return unauthorized(policy);
+    const party = verified.actor.agentId
+      ? await context.currentParty()
+      : undefined;
+    if (verified.actor.agentId && !party) return unauthorized(policy);
     if (
       verified.delegation &&
-      !(await ports.delegationHolds(context, verified.delegation))
+      !(await ports.delegationHolds(context, verified.delegation, party))
     )
       return unauthorized(policy);
     const client = clientBuild(request.headers);
@@ -475,6 +479,24 @@ export function systemPrincipal(
   };
 }
 
+/** Principal for an in-process coordinator MCP request whose Run, grant, party and Pass claim were already verified. */
+export function delegatedMcpPrincipal(
+  context: AuthenticatedRequestContext,
+  headers: Headers,
+  delegation: RunDelegation,
+): Principal {
+  return {
+    channel: "mcp",
+    credential: "mcp-token",
+    context,
+    client: clientBuild(headers),
+    delegation,
+    budget: { ms: MCP_TOOL_DEADLINE_MS },
+    session: null,
+    responseHeaders: new Headers(),
+  };
+}
+
 /** The same principal acting through another request context, e.g. a transaction. */
 export const principalWithContext = (
   principal: Principal,
@@ -511,7 +533,7 @@ export const authenticate = createAuthenticator({
   verifyMcpToken: async (request) =>
     (await import("~/server/mcp/auth")).verifyMcpToken(request),
   context: async (options) => requireActor(await createRequestContext(options)),
-  delegationHolds: async (context, delegation) => {
+  delegationHolds: async (context, delegation, resolvedParty) => {
     const [{ findActivePurchaseAgentGrant }, { loadRunScope }] =
       await Promise.all([
         import("~/server/domains/run/repo/agent-auth"),
@@ -526,7 +548,7 @@ export const authenticate = createAuthenticator({
     if (!grant) return false;
     const [scope, party] = await Promise.all([
       loadRunScope(context.db, runEntityId.parse(delegation.runId)),
-      context.currentParty(),
+      resolvedParty !== undefined ? resolvedParty : context.currentParty(),
     ]);
     if (
       !delegation.passToken ||

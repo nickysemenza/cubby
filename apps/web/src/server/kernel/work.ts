@@ -554,6 +554,54 @@ export async function readNeedsYou(
   return needsYouPage.parse(result.rows[0]);
 }
 
+export type RunAskSummary = {
+  total: number;
+  completed: number;
+  failed: number;
+  skipped: number;
+  pending: number;
+};
+
+/**
+ * One-statement ask counts for a Run, matching `readRunWork`'s exact state and
+ * stage predicates without loading scopes, passes, or individual Ask rows.
+ */
+export async function readRunAskSummary(
+  db: Database,
+  runId: string,
+): Promise<RunAskSummary> {
+  const { rows } = await repositoryQueries(db).execute<{
+    total: number;
+    completed: number;
+    failed: number;
+    skipped: number;
+  }>(sql`
+    WITH wanted AS (
+      SELECT "askId" AS id FROM "AskScope" WHERE "runId" = ${runId}::uuid
+      UNION SELECT "askId" FROM "Answer" WHERE "runId" = ${runId}::uuid AND "askId" IS NOT NULL
+    )
+    SELECT
+      count(*)::int AS total,
+      count(*) FILTER (
+        WHERE a."cancelledAt" IS NULL AND a.state = ${ASK.answered}
+      )::int AS completed,
+      count(*) FILTER (
+        WHERE a."cancelledAt" IS NULL
+          AND a.state <> ${ASK.answered}
+          AND (${askRejectedSql(sql`a`)} OR a.state = ${ASK.unknown} OR a.attempts >= a."maxAttempts")
+      )::int AS failed,
+      count(*) FILTER (
+        WHERE a."cancelledAt" IS NOT NULL
+      )::int AS skipped
+    FROM wanted w
+    JOIN "Ask" a ON a.id = w.id`);
+  const row = rows[0] ?? { total: 0, completed: 0, failed: 0, skipped: 0 };
+  return {
+    ...row,
+    pending: row.total - row.completed - row.failed - row.skipped,
+  };
+}
+
 /** Scopes tied through evidence or Ask waiters, asks, and Pass instances carrying one Run. */
 export async function readRunWork(
   db: Database,

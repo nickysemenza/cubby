@@ -65,6 +65,7 @@ import {
   runServicesFor,
   wakeWaitingDispatch,
   fenceDispatch,
+  fenceDispatchOnDb,
   agentModelTurn,
 } from "./agent-services";
 import {
@@ -83,7 +84,7 @@ function purchaseAgentEnvironment(
   env: Env,
   ctx: HostContext,
   runId: string,
-  fence: () => Promise<void>,
+  fence: (db: import("~/server/db").Database) => Promise<void>,
   claimToken: () => string | undefined,
   beforeTurn: (signal: AbortSignal, until?: Date) => Promise<void>,
   shouldYield: () => boolean,
@@ -250,6 +251,13 @@ class PurchaseImportRunAgentHost
     await fenceDispatch(this.env, this.ctx, this.runId(), this.claimToken);
   }
 
+  private async executionFenceOnDb(
+    db: import("~/server/db").Database,
+  ): Promise<void> {
+    if (!this.claimToken) throw new Error("Coordinator has no Pass claim");
+    await fenceDispatchOnDb(db, this.runId(), this.claimToken);
+  }
+
   private retirementStarted(): boolean {
     this.retiring ||=
       this.ctx.storage.sql
@@ -319,7 +327,7 @@ class PurchaseImportRunAgentHost
             this.env,
             this.ctx,
             this.runId(),
-            () => this.executionFence(),
+            (db) => this.executionFenceOnDb(db),
             () => this.claimToken,
             (signal, until) => this.turns.beforeTurn(signal, false, until),
             () => this.turns.checkpointRequested,

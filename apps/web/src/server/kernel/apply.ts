@@ -84,7 +84,7 @@ import {
   usedInputs,
   type Computed,
 } from "./compute";
-import { withScopeWorkClass } from "./context";
+import { noteKernelRoundActivity, withScopeWorkClass } from "./context";
 import type {
   ColumnRef,
   ColumnValues,
@@ -1087,7 +1087,7 @@ async function fileBatchAsks(q: Q, plans: readonly Plan[]) {
       optional: missing.optional,
     })),
   );
-  if (wanted.length)
+  if (wanted.length) {
     await q.execute(sql`
     WITH wanted AS (
       SELECT * FROM jsonb_to_recordset(${JSON.stringify(wanted)}::jsonb) AS w(
@@ -1101,6 +1101,8 @@ async function fileBatchAsks(q: Q, plans: readonly Plan[]) {
     SELECT coalesce(inserted.id, existing.id), wanted."scopeKind", wanted."scopeKey" FROM wanted
     LEFT JOIN inserted USING ("inputHash") LEFT JOIN "Ask" existing USING ("inputHash")
     ON CONFLICT DO NOTHING`);
+    noteKernelRoundActivity("asks");
+  }
   // An Ask given up before anything was sent (a refusal before sending spends
   // no attempt) charged nothing and decided nothing; a scope that still needs
   // it re-queues it for its next eligible window rather than leaving it given up.
@@ -1557,8 +1559,10 @@ async function applyBatch(
   await withDatabaseOperationPhase("apply", () =>
     recordDrifts(q, drifts, { memberSweep: options.sweep === true }),
   );
-  if (drifts.some((entry) => entry.ruling === "rewrite"))
+  if (drifts.some((entry) => entry.ruling === "rewrite")) {
     await startCubbyDriftDecisions(tx, registry);
+    noteKernelRoundActivity("passes");
+  }
   const checks = options.guard
     ? await Promise.all(
         plans.map((plan) => options.guard!(tx, plan.computed, plan.diff)),
