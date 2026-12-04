@@ -26,7 +26,7 @@ WITH live_aliases AS MATERIALIZED (
     AND EXISTS (SELECT FROM live_aliases a WHERE a.key = d.key)
 )
 INSERT INTO "ScopeDirty" ("scopeKind", "scopeKey", lane, reason)
-SELECT DISTINCT "scopeKind", "scopeKey", 'money', 'recheck-answered-account-alias'
+SELECT DISTINCT "scopeKind", "scopeKey", 'money', 'self-follow-up'
 FROM candidates
 ORDER BY "scopeKind", "scopeKey"
 ON CONFLICT ("scopeKind", "scopeKey") DO NOTHING;
