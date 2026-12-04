@@ -178,7 +178,8 @@ import { provenOrderSettlement } from "./proven-order-settlement";
 import { purchaseMoneyFacts } from "./purchase-money-facts";
 import {
   duplicateSpendCohort,
-  paperworkCohort,
+  missingPurchasePaperwork,
+  purchaseHasOrderOwner,
   settlementCohort,
 } from "./work-facts";
 
@@ -1147,7 +1148,7 @@ function discoverPurchaseProblems(keys: readonly string[]) {
           SELECT 1 FROM (${vendorExpenseAggregate(sql`p.id`)}) vendor_lines
           WHERE vendor_lines."expenseCount" > 0
             AND abs(floor(vendor_lines.total * 100 + 0.5) - p."statedTotalMinor") > ${cents(RECONCILIATION_TOLERANCE)}
-        ))
+        ) AND NOT ${purchaseHasOrderOwner(sql`p.id`)})
       ))
     UNION
     SELECT ${expensePrefix} || e.id::text FROM "Expense" e
@@ -1173,7 +1174,7 @@ function discoverPurchaseProblems(keys: readonly string[]) {
 
 type PurchaseProblem = {
   moneyProblem: true;
-  paperwork?: boolean;
+  missingPaperworkFor?: string;
   settlement?: boolean;
   postingUntil?: string | null;
   duplicate?: DuplicateSpendRow;
@@ -1192,6 +1193,7 @@ async function loadPurchaseProblemScopes(
       ? reads.prepareEach<{
           key: string;
           postingUntil: string | null;
+          orderOwned: boolean;
         }>(
           new Map(
             purchaseKeys.map((key, i) => [
@@ -1200,6 +1202,7 @@ async function loadPurchaseProblemScopes(
             ]),
           ),
           sql`SELECT ${purchasePrefix} || p.id::text AS key,
+        ${purchaseHasOrderOwner(sql`p.id`)} AS "orderOwned",
         CASE WHEN deadline.until::timestamptz > statement_timestamp() THEN deadline.until END AS "postingUntil"
       FROM "Purchase" p
       CROSS JOIN LATERAL (SELECT ${postingGraceEndSql(purchasePostingStartSql("p"))} AS until OFFSET 0) deadline
@@ -1228,16 +1231,17 @@ async function loadPurchaseProblemScopes(
   const problems = new Map<string, PurchaseProblem>(
     keys.map((key) => [key, { moneyProblem: true }]),
   );
-  const awaiting = new Map(
-    grace.map(({ key, postingUntil }) => [key, postingUntil]),
-  );
+  const awaiting = new Map(grace.map(({ key, ...row }) => [key, row]));
   for (const { id, checks } of quality) {
     const key = `${purchasePrefix}${id}`;
     problems.set(key, {
       moneyProblem: true,
-      paperwork: checks.paperwork_mismatch === "gap",
+      ...(checks.paperwork_mismatch === "gap" &&
+        awaiting.get(key)?.orderOwned === false && {
+          missingPaperworkFor: recordSubject("purchase", id),
+        }),
       settlement: checks.settlement_mismatch === "gap",
-      postingUntil: awaiting.get(key) ?? null,
+      postingUntil: awaiting.get(key)?.postingUntil ?? null,
     });
   }
   for (const duplicate of duplicates)
@@ -1249,11 +1253,10 @@ async function loadPurchaseProblemScopes(
 }
 
 function declarePurchaseProblem(problem: PurchaseProblem, c: Pure) {
-  if (problem.paperwork)
-    c.gap.agent(
-      "Review the difference between stated order total and Expense lines.",
-      { cohort: paperworkCohort },
-    );
+  if (problem.missingPaperworkFor)
+    c.gap.evidence(missingPurchasePaperwork, sourceActor("order paperwork"), {
+      relatedSubjects: [problem.missingPaperworkFor],
+    });
   if (problem.settlement) {
     const options = { cohort: settlementCohort };
     if (problem.postingUntil)
