@@ -18,7 +18,7 @@ type Pause = Exclude<CoordinatorPage, { state: "idle" }>;
  * models checkpoint cleanly, resetting the per-RPC CPU budget and letting V8
  * collect heap between pages.
  */
-export const MAX_TURNS_PER_PAGE = 6;
+const MAX_TURNS_PER_PAGE = 6;
 
 export class CoordinatorTurnBoundary {
   private page?: AbortController;
