@@ -517,11 +517,14 @@ async function computeBatchInPhase(
         continue;
       }
       const prior = history.get(scope.key);
-      const shortcodeCountBefore = shortcodeOwners.size;
+      let usedSharedIdentity = false;
       const pure = createPure(registry, reconciler, {
         scope,
         shortcodeOwners,
         entityReferences: new Map(entityReferences),
+        onSharedIdentityRead: () => {
+          usedSharedIdentity = true;
+        },
         owned: owned.get(scope.key) ?? [],
         bindings: prior?.bindings ?? [],
         evidenceChanged: prior?.reconciledAt
@@ -569,7 +572,7 @@ async function computeBatchInPhase(
         !hasCoalesceCreation &&
         !failedReconcile &&
         !scopeNeedsLoad &&
-        shortcodeOwners.size === shortcodeCountBefore
+        !usedSharedIdentity
       ) {
         settledScopes.add(scope.key);
       }
@@ -1021,6 +1024,7 @@ function createPure(
     >;
     shortcodeOwners: Map<string, string>;
     entityReferences: Map<string, EntityReference>;
+    onSharedIdentityRead: () => void;
     owned: readonly OwnedRecord[];
     bindings: readonly Binding[];
     evidenceChanged: boolean | null;
@@ -1109,6 +1113,10 @@ function createPure(
       owned?.entityId ??
       shared?.id ??
       recordIdentity(state.scope, declared.name, naturalKey);
+    // Unowned identity probes read batch-level entityReferences for tombstones,
+    // and newly minted shortcodes read/write shortcodeOwners; peers can populate
+    // both in later demand rounds, so the scope must stay eligible to recompute.
+    if (!owned && !shared) state.onSharedIdentityRead();
     // A derivation retirement leaves this scope's own identity a tombstone
     // with no RecordKey; declaring it again revives it. A member's rejection
     // keeps its RecordKey, so it never reaches here.
@@ -1130,6 +1138,8 @@ function createPure(
       typeof owned?.stored?.shortcode === "string"
         ? owned.stored.shortcode
         : (shared?.shortcode ?? (revived ? tombstone.shortcode : null));
+    if (!existingCode && declared.entity && isShortcodeEntity(declared.entity))
+      state.onSharedIdentityRead();
     const code =
       existingCode ??
       (declared.entity && isShortcodeEntity(declared.entity)

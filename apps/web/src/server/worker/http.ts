@@ -286,18 +286,18 @@ async function finishResponse(
   });
 }
 
-async function runPlacedEvent(request: Request, env: Env, ctx: HttpContext) {
+async function runPlacedEvent(request: Request, env: Env) {
   const event = placedEventSchema.parse(await request.json());
   const forwardId = request.headers.get(FORWARD_ID_HEADER) ?? undefined;
   const startedAt = performance.now();
   try {
-    return await runWithExecutionCtx(ctx, async () =>
-      withPlacement(
-        request,
-        event.event === "queue"
-          ? await runPlacedQueue(event.queue, event.bodies, env, forwardId)
-          : await runPlacedScheduled(event, env, forwardId),
-      ),
+    // Keep getExecutionCtx() undefined (matching direct queue/cron invocations)
+    // so afterResponse() awaits successor wakes before recovery tokens ack.
+    return withPlacement(
+      request,
+      event.event === "queue"
+        ? await runPlacedQueue(event.queue, event.bodies, env, forwardId)
+        : await runPlacedScheduled(event, env, forwardId),
     );
   } catch (error) {
     // Preserve the callee's original stack before the caller sees only a
@@ -327,7 +327,7 @@ export async function handleHttpRequest(
 ): Promise<Response> {
   if (new URL(request.url).pathname === PLACED_PATH)
     return isPlacedRequest(request, env)
-      ? runPlacedEvent(request, env, ctx)
+      ? runPlacedEvent(request, env)
       : new Response("Not found", { status: 404 });
   const startedAt = performance.now();
   const invocationOrdinal = ++fetchInvocationOrdinal;

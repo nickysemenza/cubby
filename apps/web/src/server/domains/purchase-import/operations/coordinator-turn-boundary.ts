@@ -48,9 +48,12 @@ export class CoordinatorTurnBoundary {
   }
 
   async beforeTurn(signal: AbortSignal, daylight: boolean, until?: Date) {
-    if (until && until.getTime() > Date.now()) {
-      await this.park({ state: "waiting", at: until.getTime() }, signal);
-    } else if (daylight) {
+    if (until !== undefined) {
+      if (until.getTime() > Date.now())
+        await this.park({ state: "waiting", at: until.getTime() }, signal);
+      return;
+    }
+    if (daylight) {
       await this.park({ state: "daylight" }, signal);
     } else if (
       this.checkpointRequested ||

@@ -189,18 +189,28 @@ export async function runKernel(
           if (await runOnePass(db, registry, onPage, { startAfterSlice: true }))
             ran++;
         }
+        let roundIndex = 0;
         while (Date.now() < deadline) {
           const scopes = await runScopeBatch(db, registry);
           ran += scopes.ran;
-          if (Date.now() >= deadline) break;
+          if (roundIndex > 0 && Date.now() >= deadline) break;
           const asks = await runQueuedAsks(db, registry, ASK_BATCH);
           ran += asks;
-          if (Date.now() >= deadline) break;
+          if (roundIndex > 0 && Date.now() >= deadline) break;
           ranDrain = false;
-          const passes = (await runOnePass(db, registry, onPage)) ? 1 : 0;
+          const passes = (await runOnePass(
+            db,
+            registry,
+            onPage,
+            roundIndex === 0 && outer && kernelSliceExpired()
+              ? { startAfterSlice: true }
+              : undefined,
+          ))
+            ? 1
+            : 0;
           ran += passes;
           if (ranDrain && !inExplicitDrain()) break;
-          if (Date.now() >= deadline) break;
+          if (roundIndex > 0 && Date.now() >= deadline) break;
           let retries = 0;
           if (
             outer &&
@@ -218,6 +228,7 @@ export async function runKernel(
             exhausted = false;
             break;
           }
+          roundIndex++;
         }
         if (outer && admitted !== null && (retryCandidates || pending.owed)) {
           await attemptAskRetries(db, () =>

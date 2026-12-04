@@ -61,6 +61,7 @@ export async function forwardToPlaced(env: Env, event: PlacedEvent) {
   if (!env.BACKGROUND_WORKER) return null;
   const startedAt = performance.now();
   const forwardId = crypto.randomUUID();
+  annotateActiveSpan({ "cubby.forward.id": forwardId });
   let response: Response | undefined;
   try {
     const forwarded: Response = await env.BACKGROUND_WORKER.fetch(
