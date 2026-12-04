@@ -613,7 +613,12 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "identifier",
         nullable: true,
         reference: { entity: "ledgerParty" },
-        display: { list: false },
+        display: {
+          columnGroup: "Order",
+          columnLabel: "Purchaser",
+          listOrder: 3,
+          mobile: { slot: "meta", priority: 25 },
+        },
         validation: readOnly(ledgerPartyShortcode.nullable()),
       },
       {
@@ -2329,10 +2334,10 @@ export const { definition, readSchemas } = defineEntityModel({
       preserveGalleryProjection: true,
       displaySources: [
         {
-          relationPath: ["products"],
+          relationPath: ["vendor"],
         },
         {
-          relationPath: ["vendor"],
+          relationPath: ["products"],
         },
       ],
       ingress: [

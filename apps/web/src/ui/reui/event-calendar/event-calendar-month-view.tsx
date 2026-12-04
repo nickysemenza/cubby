@@ -503,6 +503,8 @@ function EventCalendarMonthCell({
       className={cn(
         "group/ec-cell relative flex min-h-0 min-w-0 flex-col pb-1",
         !isLast && "border-e",
+        isOutside &&
+          "bg-muted/20 [&_[data-slot=event-calendar-event]]:opacity-55",
       )}
       onClick={(e) => {
         if (wasRecentDrag() || wasRecentChipPress()) return;

@@ -28,6 +28,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 
+import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import { useEntityCommands } from "~/entity/editing/use-entity-commands";
 import {
   EntityDisplayImagesProvider,
@@ -982,14 +983,14 @@ function DaySpend({ summary }: { summary?: CalendarDaySummary }) {
   );
 }
 
+const WEEK_RAIL_PEOPLE = 3;
 const WEEK_RAIL_CATEGORIES = 3;
 const WEEK_RAIL_PROJECTS = 2;
 
 /**
- * Week total from the server's day summaries, then the week's largest
- * spending categories and the Projects its spending names. Category amounts
- * are effective allocations; Projects carry no amount because an event's lines
- * can split across them.
+ * Week total from the server's day summaries, then the week's spend by person
+ * (purchaser on purchases, sole beneficiary on standalone expenses), largest
+ * spending categories, and the Projects its spending names.
  */
 function WeekSpendRail({
   days,
@@ -1001,8 +1002,12 @@ function WeekSpendRail({
   summaries: Record<string, CalendarDaySummary>;
 }) {
   const total = sumSpend(days, summaries);
-  const { categories, projects } = useMemo(() => {
+  const { people, categories, projects } = useMemo(() => {
     const inWeek = new Set(days);
+    const byPerson = new Map<
+      string,
+      { id: string; name: string; amount: number }
+    >();
     const byCategory = new Map<
       string,
       { name: string; emoji: string | null; amount: number }
@@ -1014,6 +1019,28 @@ function WeekSpendRail({
         !inWeek.has(item.startDate)
       )
         continue;
+      const recordedAmount =
+        item.kind === "purchase"
+          ? item.ledgerAmount
+          : item.future
+            ? 0
+            : (item.cost ?? 0);
+      if (recordedAmount !== 0) {
+        const owner =
+          item.kind === "purchase"
+            ? item.purchaser
+            : item.spendingContext?.parties.length === 1
+              ? item.spendingContext.parties[0]
+              : null;
+        if (owner) {
+          const current = byPerson.get(owner.id);
+          byPerson.set(owner.id, {
+            id: owner.id,
+            name: owner.name,
+            amount: (current?.amount ?? 0) + recordedAmount,
+          });
+        }
+      }
       for (const share of item.spendingContext?.spendingCategories ?? []) {
         const current = byCategory.get(share.id);
         byCategory.set(share.id, {
@@ -1026,6 +1053,10 @@ function WeekSpendRail({
         byProject.set(name, (byProject.get(name) ?? 0) + 1);
     }
     return {
+      people: [...byPerson.values()]
+        .filter((person) => person.amount > 0)
+        .sort((a, b) => b.amount - a.amount || a.name.localeCompare(b.name))
+        .slice(0, WEEK_RAIL_PEOPLE),
       categories: [...byCategory.values()]
         .filter((category) => category.amount > 0)
         .sort((a, b) => b.amount - a.amount)
@@ -1048,6 +1079,30 @@ function WeekSpendRail({
         <span className="font-mono text-warning-ink tabular-nums">
           {formatCurrency(total.planned)} planned
         </span>
+      )}
+      {people.length > 0 && (
+        <ul
+          className="flex min-w-0 flex-col gap-0.5"
+          aria-label="Spend by person"
+        >
+          {people.map((person) => (
+            <li key={person.id} className="flex min-w-0 items-center gap-1">
+              <EntityIdentityMark
+                entity="ledgerParty"
+                id={person.id}
+                name={person.name}
+                displayImage={null}
+                size="compact"
+              />
+              <span className="min-w-0 flex-1 truncate" title={person.name}>
+                {person.name}
+              </span>
+              <span className="shrink-0 font-mono tabular-nums">
+                {formatCompactCurrency(person.amount)}
+              </span>
+            </li>
+          ))}
+        </ul>
       )}
       {(categories.length > 0 || projects.length > 0) && (
         <ul className="flex min-w-0 flex-col gap-0.5" aria-label="Top spending">

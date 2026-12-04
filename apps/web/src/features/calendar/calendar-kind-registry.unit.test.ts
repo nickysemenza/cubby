@@ -1,4 +1,8 @@
-import { calendarMealItem, calendarMealSource } from "@cubby/schemas/calendar";
+import {
+  calendarMealItem,
+  calendarMealSource,
+  calendarPurchaseItem,
+} from "@cubby/schemas/calendar";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vitest";
 
@@ -9,8 +13,14 @@ import {
 } from "~/entity/editing/kernel";
 import { mock } from "~/lib/test/mock-schema";
 
-import { calendarItemEditDescriptor } from "./calendar-kind-registry";
-import { mealCalendarSourceFixture } from "./calendar-source.fixtures";
+import {
+  calendarItemEditDescriptor,
+  calendarItemPresentation,
+} from "./calendar-kind-registry";
+import {
+  mealCalendarSourceFixture,
+  purchaseCalendarSourceFixture,
+} from "./calendar-source.fixtures";
 
 const queryClient = createEditorTestQueryClient();
 
@@ -91,5 +101,102 @@ describe("Calendar Meal editor source intent", () => {
       mode: "read-only",
       entity: "meal",
     });
+  });
+});
+
+describe("Calendar Purchase card presentation", () => {
+  const purchaseBase = () => {
+    const id = testShortcode("purchase", "PUR-7A1B");
+    return mock(calendarPurchaseItem, {
+      overrides: {
+        id,
+        source: purchaseCalendarSourceFixture(id),
+        title: "Acme Cloud",
+        vendor: "Acme Cloud",
+        basis: "stated_total",
+        occurrence: "original",
+        cost: 59.99,
+        ledgerAmount: 59.99,
+        purchaser: null,
+      },
+    });
+  };
+
+  it("drops redundant single-line details that match the vendor title", () => {
+    const item = {
+      ...purchaseBase(),
+      lines: [
+        {
+          id: testShortcode("expense", "EXP-7A11"),
+          name: "Acme Cloud",
+          cost: 59.99,
+          lineKind: "principal" as const,
+          productId: null,
+          productName: null,
+          productQuantity: 1,
+          productImage: null,
+        },
+      ],
+    };
+    expect(calendarItemPresentation(item).card.detail).toBeNull();
+  });
+
+  it("tags card-only settlement purchases and counts principal items excluding tax", () => {
+    const settlement = {
+      ...purchaseBase(),
+      basis: "settlement" as const,
+      lines: [
+        {
+          id: testShortcode("expense", "EXP-7A12"),
+          name: "Acme Cloud",
+          cost: 59.99,
+          lineKind: "unclassified" as const,
+          productId: null,
+          productName: null,
+          productQuantity: null,
+          productImage: null,
+        },
+      ],
+    };
+    expect(calendarItemPresentation(settlement).card.detail).toBe("Card only");
+
+    const multi = {
+      ...purchaseBase(),
+      lines: [
+        {
+          id: testShortcode("expense", "EXP-7A13"),
+          name: "Storage tote",
+          cost: 14.88,
+          lineKind: "principal" as const,
+          productId: null,
+          productName: null,
+          productQuantity: 1,
+          productImage: null,
+        },
+        {
+          id: testShortcode("expense", "EXP-7A14"),
+          name: "Moving box",
+          cost: 5.96,
+          lineKind: "principal" as const,
+          productId: null,
+          productName: null,
+          productQuantity: 1,
+          productImage: null,
+        },
+        {
+          id: testShortcode("expense", "EXP-7A15"),
+          name: "Taxes",
+          cost: 2.24,
+          lineKind: "tax" as const,
+          productId: null,
+          productName: null,
+          productQuantity: null,
+          productImage: null,
+        },
+      ],
+    };
+    expect(calendarItemPresentation(multi).card.detail).toBe(
+      "2 items · Storage tote, Moving box",
+    );
   });
 });

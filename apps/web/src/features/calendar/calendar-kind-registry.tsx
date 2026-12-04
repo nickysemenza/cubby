@@ -42,6 +42,10 @@ import { formatEstimate } from "~/lib/nutrition-format";
 import { parsePlainDate } from "~/lib/plain-date";
 
 import { mealTypeIcon } from "../meal/meal-options";
+import {
+  matchesPurchaseTitle,
+  partitionReceiptLines,
+} from "../purchase/purchase-receipt-lines";
 import { KIND_ICONS } from "./calendar-icons";
 import { itemSpanLabel } from "./calendar-span";
 
@@ -344,7 +348,35 @@ const calendarKindRegistry = {
   },
   purchase: {
     card: (item) => {
-      const [first, second, ...rest] = item.lines;
+      const { principal, adjustments } = partitionReceiptLines(item.lines);
+      const [first, second, ...rest] = principal;
+      let detail: string | null;
+      if (principal.length === 0) {
+        if (item.basis === "settlement") {
+          detail = "Card only";
+        } else if (adjustments.length > 0) {
+          detail = join([
+            `${adjustments.length} ${adjustments.length === 1 ? "line" : "lines"}`,
+            adjustments[0]?.name,
+          ]);
+        } else {
+          detail = vendorContext(item, item.vendor);
+        }
+      } else if (principal.length === 1 && first) {
+        const label = first.productName ?? first.name;
+        if (matchesPurchaseTitle(item.title, label)) {
+          detail = item.basis === "settlement" ? "Card only" : null;
+        } else {
+          detail = label;
+        }
+      } else {
+        detail = join([
+          `${principal.length} items`,
+          [first, second]
+            .flatMap((line) => (line ? [line.productName ?? line.name] : []))
+            .join(", ") + (rest.length ? ` +${rest.length}` : ""),
+        ]);
+      }
       return {
         mark: KIND_ICONS.purchase,
         image: true,
@@ -353,16 +385,7 @@ const calendarKindRegistry = {
           item.occurrence === "refund" && "Refund",
           spendingContextText(item),
         ]),
-        detail: first
-          ? join([
-              `${item.lines.length} ${item.lines.length === 1 ? "line" : "lines"}`,
-              [first, second]
-                .flatMap((line) =>
-                  line ? [line.productName ?? line.name] : [],
-                )
-                .join(", ") + (rest.length ? ` +${rest.length}` : ""),
-            ])
-          : vendorContext(item, item.vendor),
+        detail,
         gap: null,
       };
     },

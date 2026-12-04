@@ -2,6 +2,8 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type {
   ExpenseId,
   ExpenseShortcode,
+  LedgerPartyShortcode,
+  ProductShortcode,
   PurchaseId,
   PurchaseShortcode,
   VendorShortcode,
@@ -19,7 +21,10 @@ import {
 import { groupBy } from "es-toolkit";
 
 import { minorToDollarsSql } from "~/server/db/computed/money";
-import { vendor } from "~/server/db/generated/identity-storage-tables.gen";
+import {
+  product,
+  vendor,
+} from "~/server/db/generated/identity-storage-tables.gen";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   repositoryQueries as unwrapDb,
@@ -29,9 +34,11 @@ import {
   expense,
   financialTransaction,
   financialTransactionAllocation,
+  ledgerParty,
+  ledgerSourceClaim,
   purchase,
 } from "~/server/db/retained-tables";
-import { ledgerSourceClaim } from "~/server/db/retained-tables";
+import { purchasePurchaserSql } from "~/server/domains/purchase/repo/purchase-purchaser";
 import {
   buildPurchaseSpendingEvents,
   type PurchaseSpendingEvent,
@@ -48,12 +55,19 @@ type PurchaseSpendingPurchase = {
   orderId: string | null;
   vendorId: VendorShortcode;
   vendorName: string | null;
+  purchaser: {
+    id: LedgerPartyShortcode;
+    name: string;
+    inherited: boolean;
+  } | null;
 };
 
 /** `id` is the Expense shortcode. */
 type PurchaseSpendingLine = PurchaseSpendingLineInput & {
   id: ExpenseShortcode;
   name: string;
+  productId: ProductShortcode | null;
+  productName: string | null;
   productQuantity: number | null;
 };
 
@@ -163,6 +177,8 @@ const candidatePurchases = (
       vendorName: sql<
         string | null
       >`CASE WHEN ${vendor.deletedAt} IS NULL THEN ${vendor.name} END`,
+      purchaserId: purchasePurchaserSql,
+      purchaserInherited: sql<boolean>`${purchase.purchaserOverrideId} IS NULL`,
     })
     .from(purchase)
     .innerJoin(vendor, eq(vendor.id, purchase.vendorId))
@@ -185,10 +201,16 @@ const loadLines = async (
       cost: sql<number | null>`${minorToDollarsSql(expense.cost, "float8")}`,
       date: expense.date,
       lineKind: expense.lineKind,
+      productShortcode: product.shortcode,
+      productName: product.name,
       productQuantity: expense.productQuantity,
       future: expense.future,
     })
     .from(expense)
+    .leftJoin(
+      product,
+      and(eq(product.id, expense.productId), notDeleted(product)),
+    )
     .where(
       and(inArray(expense.purchaseId, [...purchaseIds]), notDeleted(expense)),
     );
@@ -228,6 +250,10 @@ const loadLines = async (
       cost: row.cost,
       date: row.date,
       lineKind: row.lineKind,
+      productId: row.productShortcode
+        ? parseShortcodeFor("product", row.productShortcode)
+        : null,
+      productName: row.productName,
       productQuantity: row.productQuantity,
       future: row.future,
       claimDates: claimDates.get(row.uuid) ?? [],
@@ -263,6 +289,23 @@ const loadAllocations = (
       ),
     );
 
+const loadPurchaserNames = async (
+  db: RepositoryQueryInput,
+  shortcodes: readonly LedgerPartyShortcode[],
+) => {
+  if (shortcodes.length === 0) return new Map<string, string>();
+  const rows = await unwrapDb(db)
+    .select({ shortcode: ledgerParty.shortcode, name: ledgerParty.name })
+    .from(ledgerParty)
+    .where(
+      and(
+        inArray(ledgerParty.shortcode, [...shortcodes]),
+        notDeleted(ledgerParty),
+      ),
+    );
+  return new Map(rows.map((row) => [row.shortcode, row.name]));
+};
+
 /**
  * Purchase spending events dated inside `[startDate, endDateExclusive)`:
  * one original event per Purchase and one refund event per refund date. Read
@@ -275,9 +318,15 @@ export async function loadPurchaseSpending(
   const purchases = await candidatePurchases(db, input);
   if (purchases.length === 0) return [];
   const ids = purchases.map((row) => row.uuid);
-  const [lines, allocations] = await Promise.all([
+  const purchaserIds = [
+    ...new Set(
+      purchases.flatMap((row) => (row.purchaserId ? [row.purchaserId] : [])),
+    ),
+  ];
+  const [lines, allocations, purchaserNames] = await Promise.all([
     loadLines(db, ids),
     loadAllocations(db, ids),
+    loadPurchaserNames(db, purchaserIds),
   ]);
   const linesByPurchase = groupBy(lines, (row) => row.purchaseId ?? "");
   const allocationsByPurchase = groupBy(
@@ -288,6 +337,9 @@ export async function loadPurchaseSpending(
   return purchases
     .flatMap((row) => {
       const vendorName = row.vendorName;
+      const purchaserName = row.purchaserId
+        ? purchaserNames.get(row.purchaserId)
+        : undefined;
       const identity: PurchaseSpendingPurchase = {
         id: parseShortcodeFor("purchase", row.shortcode),
         title: vendorName ?? "Purchase",
@@ -297,6 +349,14 @@ export async function loadPurchaseSpending(
         orderId: row.orderId,
         vendorId: parseShortcodeFor("vendor", row.vendorShortcode),
         vendorName,
+        purchaser:
+          row.purchaserId && purchaserName
+            ? {
+                id: row.purchaserId,
+                name: purchaserName,
+                inherited: row.purchaserInherited,
+              }
+            : null,
       };
       return buildPurchaseSpendingEvents(
         identity,

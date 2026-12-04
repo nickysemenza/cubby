@@ -20,7 +20,8 @@ import {
   projectFieldEnvelopeFields,
   projectPublicReadFields,
 } from "./generated/entity-field-envelope-fields.project.gen";
-import { displayImagesField } from "./display-images";
+import { displayImageSummary, displayImagesField } from "./display-images";
+import { expenseLineKindSchema } from "./expense-line-kind";
 import { storedDateRangeSchema } from "./date-range";
 import { z } from "zod";
 import { dataQuality } from "./data-quality";
@@ -33,6 +34,7 @@ import {
   purchaseShortcode,
   taskShortcode,
   ledgerPartyShortcode,
+  productShortcode,
   productCategoryShortcode,
   spendingCategoryShortcode,
 } from "./identifiers";
@@ -227,6 +229,12 @@ const calendarCategoryShare = z.object({
   amount: z.number().nullable(),
 });
 
+const calendarParty = z.object({
+  id: ledgerPartyShortcode,
+  name: z.string(),
+  inherited: z.boolean(),
+});
+
 const calendarSpendingContext = z.object({
   beneficiarySources: z.array(calendarBeneficiarySource),
   projectNames: z.array(z.string()),
@@ -241,13 +249,7 @@ const calendarSpendingContext = z.object({
       lineCount: z.number().int().positive(),
     }),
   ),
-  parties: z.array(
-    z.object({
-      id: ledgerPartyShortcode,
-      name: z.string(),
-      inherited: z.boolean(),
-    }),
-  ),
+  parties: z.array(calendarParty),
 });
 
 export const calendarExpenseItem = z.object({
@@ -278,13 +280,18 @@ export const calendarPurchaseItem = z.object({
   basis: z.enum(["stated_total", "expense_lines", "settlement", "unknown"]),
   dateBasis: z.string(),
   evidenceNote: z.string().optional(),
+  purchaser: calendarParty.nullable(),
   spendingContext: calendarSpendingContext.optional(),
   lines: z.array(
     z.object({
       id: expenseShortcode,
       name: z.string(),
       cost: moneyNullable,
+      lineKind: expenseLineKindSchema,
+      productId: productShortcode.nullable(),
       productName: z.string().nullable(),
+      productQuantity: z.number().nullable(),
+      productImage: displayImageSummary.nullable(),
     }),
   ),
 });
