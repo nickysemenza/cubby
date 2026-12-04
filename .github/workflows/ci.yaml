@@ -420,9 +420,9 @@ jobs:
   # report. Outside `CI passed`, so merging never delays or fails the gate.
   report:
     name: Test report
-    needs: [validation, lanes]
+    needs: lanes
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-slim
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
