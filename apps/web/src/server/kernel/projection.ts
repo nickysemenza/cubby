@@ -12,10 +12,12 @@ import {
   type MachineryCapability,
 } from "@cubby/schemas/kernel/capability";
 import { machineryListFields } from "@cubby/schemas/kernel/machinery";
+import { gapWorkClass } from "@cubby/schemas/kernel/stage";
 export { machineryListFields } from "@cubby/schemas/kernel/machinery";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
+import { visibleFieldGapSql } from "~/server/ai/policy/field-rules";
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { financialClaimGroupVisible } from "~/server/domains/financial-transaction/repo/work-facts";
@@ -51,6 +53,7 @@ export function memberActionScopes(
     WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(s.gaps) gap
       CROSS JOIN LATERAL jsonb_array_elements(coalesce(gap->'actions','[]'::jsonb)) action
       WHERE gap->>'actor'='you' AND (action->>'subject'=member_ref.value OR action->>member_ref.field=member_ref.value)
+      AND ${visibleFieldGapSql(sql`s."scopeKind"`, sql`gap`)}
       ${entity === "financialTransaction" || entity === "financialAccount" ? sql`AND ${financialClaimGroupVisible(sql`gap`, memberParty ?? sql`NULL::uuid`)}` : sql``})
     AND ${livePublishedPair(sql`s."scopeKind"`, sql`s."scopeKey"`)}`;
 }
@@ -86,8 +89,24 @@ function recordScopes(capability: MachineryCapability, id: SQL): SQL {
  * known, and an unfenced join lets a correlated read hash all of ScopeState.
  */
 const scopeState = (columns: SQL) => sql`LEFT JOIN LATERAL (
-        SELECT ${columns} FROM "ScopeState" state
-        WHERE state."scopeKind" = scopes.kind AND state."scopeKey" = scopes.key
+        SELECT ${columns} FROM "ScopeState" stored
+        CROSS JOIN LATERAL (SELECT NOT ${visibleFieldGapSql(sql`stored."scopeKind"`, sql`(stored.gaps->0)`)} AS hidden) first_gap
+        LEFT JOIN LATERAL (
+          SELECT gap FROM jsonb_array_elements(stored.gaps) WITH ORDINALITY candidate(gap, ordinal)
+          WHERE first_gap.hidden AND ${visibleFieldGapSql(sql`stored."scopeKind"`, sql`gap`)}
+          ORDER BY ordinal LIMIT 1
+        ) visible ON true
+        CROSS JOIN LATERAL (SELECT
+          CASE WHEN first_gap.hidden AND stored.stage IN (${STAGE.needsYou}, ${STAGE.waiting}) THEN
+            CASE WHEN visible.gap IS NULL THEN ${STAGE.done}
+              WHEN visible.gap->>'workClass' = ${gapWorkClass.enum.member_hold}
+                OR (visible.gap->>'workClass' IS NULL AND visible.gap->>'actor' = 'you')
+              THEN ${STAGE.needsYou} ELSE ${STAGE.waiting} END
+            ELSE stored.stage END AS stage,
+          CASE WHEN first_gap.hidden THEN visible.gap->>'actor' ELSE stored."nextActor" END AS "nextActor",
+          CASE WHEN first_gap.hidden THEN visible.gap->>'input' ELSE stored."firstGap" END AS "firstGap",
+          stored.inputs) state
+        WHERE stored."scopeKind" = scopes.kind AND stored."scopeKey" = scopes.key
         OFFSET 0
       ) s ON true`;
 

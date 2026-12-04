@@ -18,6 +18,7 @@ import {
   fieldAnswer,
 } from "~/server/ai/fields/repo/field-answer";
 import { fieldReviewPlan } from "~/server/ai/fields/repo/plan";
+import { emptyFieldProposalSql } from "~/server/ai/policy/field-rules";
 import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -151,6 +152,7 @@ function pendingFieldCandidates(scope: FieldScope, withCurrent: boolean) {
     ${askJoin}
     WHERE a.feature = ANY(${textArrayParam(FIELD_ANSWER_FEATURES)})
       AND jsonb_typeof(${proposal})='object'
+      AND NOT ${emptyFieldProposalSql(sql`${proposal}->'value'`)}
       AND action.value->>${"field"}=${field}
       AND action.value->'value'=${proposal}->'value'
       AND ${fieldMembership(entity, field)}
