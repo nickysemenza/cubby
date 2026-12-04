@@ -37,6 +37,7 @@ import {
   type TableState,
   tableFeatures,
 } from "@tanstack/react-table";
+import { useMemo } from "react";
 
 import type { CubbyColumnMeta, CubbyTableMeta } from "./table-meta";
 
@@ -131,18 +132,42 @@ export function isUnpaged(pageSize: number): boolean {
   return pageSize === UNPAGED.pageSize;
 }
 
-/** App-bound constructor: callers supply domain data/state, never feature plumbing. */
-export const useCubbyTable: typeof cubbyTableHook.useAppTable = (
-  options,
-  selector,
-) => cubbyTableHook.useAppTable(withUnpagedDefault(options), selector);
+type StructuralTableState = ReturnType<
+  typeof cubbyStructuralTableStateSelector
+>;
+
+type AppTableOptions<TData extends RowData> = Parameters<
+  typeof cubbyTableHook.useAppTable<TData>
+>[0];
+type AppTable<TData extends RowData, TSelected> = ReturnType<
+  typeof cubbyTableHook.useAppTable<TData, TSelected>
+>;
+
+/** Selection and live resize deltas have their own subscriptions in the grid. */
+export function useCubbyTable<TData extends RowData>(
+  options: AppTableOptions<TData>,
+  selector?: undefined,
+): AppTable<TData, StructuralTableState>;
+export function useCubbyTable<TData extends RowData, TSelected>(
+  options: AppTableOptions<TData>,
+  selector: (state: TableState<CubbyTableFeatures>) => TSelected,
+): AppTable<TData, TSelected>;
+export function useCubbyTable<TData extends RowData, TSelected>(
+  options: AppTableOptions<TData>,
+  selector?: (state: TableState<CubbyTableFeatures>) => TSelected,
+) {
+  const tableOptions = useMemo(() => withUnpagedDefault(options), [options]);
+  return cubbyTableHook.useAppTable<TData, TSelected | StructuralTableState>(
+    tableOptions,
+    selector ?? cubbyStructuralTableStateSelector,
+  );
+}
 
 /**
- * State the server-driven table owner actually renders from. Selection has
- * dedicated subscriptions below the virtualized body, so leaving row/cell
- * selection out prevents a drag from re-rendering every visible row.
+ * The table owner renders row and column layout. Selection controls and resize
+ * handles subscribe to their own atoms so they can update independently.
  */
-export function cubbyStructuralTableStateSelector(
+function cubbyStructuralTableStateSelector(
   state: TableState<CubbyTableFeatures>,
 ) {
   return {
@@ -161,7 +186,7 @@ type CubbyTableFeatures = typeof cubbyTableFeatures;
 export type CubbyTable<TData extends RowData> = ReactTable<
   CubbyTableFeatures,
   TData,
-  ReturnType<typeof cubbyStructuralTableStateSelector>
+  StructuralTableState
 >;
 export type CubbyRow<TData extends RowData> = Row<CubbyTableFeatures, TData>;
 export type CubbyColumn<

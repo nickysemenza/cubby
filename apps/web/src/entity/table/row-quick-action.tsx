@@ -7,13 +7,15 @@ import { verbDef } from "~/entity/actions/action-verbs";
 import { useEntityRowQuickAction } from "~/entity/actions/entity-actions";
 import { readRecordState } from "~/entity/display/list-renderers/generic-state";
 import { SectionIndexRegistryContext } from "~/ui/data-table/detail-section-state";
+import { useRowActive } from "~/ui/data-table/row-activity";
 import { showErrorToast } from "~/ui/feedback/error-details";
 import { Button } from "~/ui/primitives/button";
 
 /**
  * The row's quick command beside its menu: the first declared
  * `list.quickActions` verb the row offers. A row that needs the member shows
- * it always; other rows show it on hover or focus. A table inside a record's
+ * it always; other rows mount it only while the row is active (hovered,
+ * focused, inspected, or on a touch screen). A table inside a record's
  * section draws none: the record's own sections and header carry its
  * commands, and the verb stays in the row menu.
  */
@@ -27,10 +29,13 @@ export function RowQuickAction<TRow extends { id: string | number }>({
   const queryClient = useQueryClient();
   const quick = useEntityRowQuickAction(entity, row);
   const inRecord = useContext(SectionIndexRegistryContext) !== null;
+  const rowActive = useRowActive();
   const [pending, setPending] = useState(false);
   if (!quick || inRecord) return null;
   const state = readRecordState(queryClient, entity, row);
   const needs = state?.phase === "needs" || state?.stalled === true;
+  // A running command keeps its button while the pointer moves away.
+  if (!needs && !rowActive && !pending) return null;
   const { label, icon: Icon } = verbDef(quick.verb);
   return (
     <Button

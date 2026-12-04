@@ -1,8 +1,84 @@
 import { cn } from "cn";
-import { createContext, type ReactNode, useContext, useState } from "react";
+import {
+  createContext,
+  type ContextType,
+  type ReactNode,
+  useContext,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 
+import { DenseCellContext } from "~/ui/values/stacked-value";
+
 import { useCellActive, useCoarsePointer, useRowActive } from "./row-activity";
+
+const FRAME_CLASS = "relative flex w-full min-w-0 items-center gap-0.5";
+const RAIL_CLASS = "flex shrink-0 items-center";
+const FLOATING_RAIL_CLASS = `${RAIL_CLASS} absolute inset-y-0 end-0 my-auto h-fit rounded-sm bg-(--table-row-surface) [td.text-right_&]:start-0 [td.text-right_&]:end-auto`;
+
+type FrameProps = {
+  children: ReactNode;
+  trailing: ReactNode;
+  overlay?: boolean;
+  className?: string;
+};
+
+type DenseCell = NonNullable<ContextType<typeof DenseCellContext>>;
+
+/** Nested controls share their desktop cell's rail without wrapping its value. */
+export type DesktopFrameCell = DenseCell & {
+  floatingRail: HTMLElement | null | "in-flow";
+};
+
+function isDesktopCell(cell: DenseCell | null): cell is DesktopFrameCell {
+  return cell !== null && "floatingRail" in cell;
+}
+
+function frame(props: FrameProps, value: ReactNode, rail: ReactNode) {
+  return (
+    <span
+      data-cell-frame=""
+      className={
+        props.className ? cn(FRAME_CLASS, props.className) : FRAME_CLASS
+      }
+    >
+      {value}
+      {rail}
+    </span>
+  );
+}
+
+function valueSlot(children: ReactNode) {
+  return (
+    <span data-cell-value="" className="min-w-0 flex-1 truncate">
+      {children}
+    </span>
+  );
+}
+
+function inlineRail(trailing: ReactNode) {
+  return (
+    <span data-cell-rail="" className={RAIL_CLASS}>
+      {trailing}
+    </span>
+  );
+}
+
+/** Only the active row mounts these cell subscriptions and only its active cell owns a slot. */
+export function DesktopCellRail({
+  slotRef,
+  children,
+}: {
+  slotRef: (slot: HTMLSpanElement | null) => void;
+  children: ReactNode;
+}) {
+  return useCellActive() ? (
+    <span data-cell-rail="" className={FLOATING_RAIL_CLASS}>
+      <span ref={slotRef} className="contents" />
+      {children}
+    </span>
+  ) : null;
+}
 
 /**
  * One anatomy for every decorated table cell: a value slot that truncates
@@ -25,59 +101,47 @@ import { useCellActive, useCoarsePointer, useRowActive } from "./row-activity";
  * explanation) portals its controls into the outer rail. Regression: both
  * rails floated on the same spot and the ⓘ covered the workbench button.
  */
-export function CellFrame({
-  children,
-  trailing,
-  overlay = false,
-  className,
-}: {
-  children: ReactNode;
-  trailing: ReactNode;
-  overlay?: boolean;
-  className?: string;
-}) {
+export function CellFrame(props: FrameProps) {
+  const cell = useContext(DenseCellContext);
+  if (props.overlay && isDesktopCell(cell)) {
+    const host = cell.floatingRail;
+    return frame(
+      props,
+      valueSlot(props.children),
+      host === "in-flow"
+        ? inlineRail(props.trailing)
+        : host && createPortal(props.trailing, host),
+    );
+  }
+  return <StandaloneFrame {...props} />;
+}
+
+function StandaloneFrame(props: FrameProps) {
   const active = useRowActive();
-  const cellActive = useCellActive();
   const coarse = useCoarsePointer();
+  if (!props.overlay || coarse)
+    return frame(props, valueSlot(props.children), inlineRail(props.trailing));
+  if (!active) return frame(props, valueSlot(props.children), null);
+  return <FloatingFrame {...props} />;
+}
+
+function FloatingFrame(props: FrameProps) {
+  const active = useCellActive();
   const host = useContext(FloatingRail);
   const [slot, setSlot] = useState<HTMLElement | null>(null);
-  const floating = overlay && !coarse;
-  const nested = floating && host !== undefined;
-  const floatingRailShown = floating && !nested && active && cellActive;
-  const value = (
-    <span data-cell-value="" className="min-w-0 flex-1 truncate">
-      {children}
-    </span>
-  );
-  return (
-    <span
-      data-cell-frame=""
-      className={cn(
-        "relative flex w-full min-w-0 items-center gap-0.5",
-        className,
-      )}
-    >
-      {floating ? (
-        <FloatingRail.Provider value={slot}>{value}</FloatingRail.Provider>
-      ) : (
-        value
-      )}
-      {nested
-        ? host && createPortal(trailing, host)
-        : (!floating || floatingRailShown) && (
-            <span
-              data-cell-rail=""
-              className={cn(
-                "flex shrink-0 items-center",
-                floating &&
-                  "absolute inset-y-0 end-0 my-auto h-fit rounded-sm bg-(--table-row-surface) [td.text-right_&]:start-0 [td.text-right_&]:end-auto",
-              )}
-            >
-              {floating && <span ref={setSlot} className="contents" />}
-              {trailing}
-            </span>
-          )}
-    </span>
+  return frame(
+    props,
+    <FloatingRail.Provider value={slot}>
+      {valueSlot(props.children)}
+    </FloatingRail.Provider>,
+    host !== undefined
+      ? host && createPortal(props.trailing, host)
+      : active && (
+          <span data-cell-rail="" className={FLOATING_RAIL_CLASS}>
+            <span ref={setSlot} className="contents" />
+            {props.trailing}
+          </span>
+        ),
   );
 }
 

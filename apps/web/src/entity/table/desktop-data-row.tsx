@@ -1,4 +1,5 @@
-import { parseShortcode } from "@cubby/shared";
+import type { EntityFieldProvenance } from "@cubby/schemas/entity-fields";
+import type { ParsedShortcode } from "@cubby/shared";
 import { BugIcon } from "@phosphor-icons/react/dist/csr/Bug";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { RowData } from "@tanstack/react-table";
@@ -9,10 +10,9 @@ import {
   type MouseEvent,
   memo,
   type PointerEvent,
-  type ReactNode,
   useContext,
+  useState,
 } from "react";
-import { z } from "zod";
 
 import { WhyValue } from "~/entity/fields/explanation/why-value";
 import { isInspectableFieldProvenance } from "~/entity/fields/field-provenance";
@@ -20,11 +20,18 @@ import { fieldResolutionFor } from "~/entity/fields/field-resolution";
 import { ProposalCount } from "~/entity/suggestions/proposal-counts";
 import { FieldRecordValue } from "~/ui/derived/record-value";
 import { Button } from "~/ui/primitives/button";
-import { TableCell, TableRow } from "~/ui/primitives/table";
+import { TableCell, TableRow, tableCellClassName } from "~/ui/primitives/table";
 import { DenseCellContext } from "~/ui/values/stacked-value";
 
-import { CellFrame } from "../../ui/data-table/cell-frame";
-import { pinnedColumnPosition } from "../../ui/data-table/column-layout";
+import {
+  DesktopCellRail,
+  type DesktopFrameCell,
+} from "../../ui/data-table/cell-frame";
+import {
+  type CachedColumnRenderMeta,
+  type ColumnRenderCache,
+  columnRenderMeta,
+} from "../../ui/data-table/column-render-cache";
 import { DebugDialog } from "../../ui/data-table/debug-dialog";
 import { rowLineClasses, RowLinesContext } from "../../ui/data-table/density";
 import {
@@ -32,133 +39,146 @@ import {
   railPopupOpen,
   RowActiveProvider,
   RowActivityStoreContext,
+  rowIdentity,
+  type RowActivityStore,
+  type RowIdentity,
   tableCellKey,
   useCoarsePointer,
   useRowActivity,
 } from "../../ui/data-table/row-activity";
 import type { CubbyRow as Row } from "../../ui/data-table/table-features";
-import { type CubbyColumnMeta } from "../../ui/data-table/table-meta";
-import { resolveColumnExplanation } from "./column-explanation";
+import type { ColumnExplanation } from "../../ui/data-table/table-meta";
+import { columnExplanationResolver } from "./column-explanation";
 import { RelationFieldWorkbench } from "./relation-field-workbench";
 
-// Counts, quantities and money read in mono at the one figure size, so
-// columns align by digit; dates keep the sans with tabular figures.
-const NUMERIC_CELL = "text-right font-mono text-xs tabular-nums";
-const MONO_CELL = "font-mono text-xs";
-const dataRowIdentitySchema = z.object({ id: z.string() });
+type DataCell<TItem extends RowData> = ReturnType<
+  Row<TItem>["getVisibleCells"]
+>[number];
 
-function relationWorkbenchContent(
-  row: RowData,
-  rendered: ReactNode,
-  meta: CubbyColumnMeta | undefined,
-): ReactNode {
-  const provenance = meta?.provenance;
-  if (
-    meta?.entityColumnRole === "image" ||
-    meta?.provenanceWorkbenchHandled ||
-    !isInspectableFieldProvenance(provenance)
-  ) {
-    return rendered;
+/**
+ * Rows sliding under a resting pointer during a fling must not move hover
+ * or activity: each change re-rendered rows mid-scroll.
+ */
+const insideScrollingTable = (element: Element) =>
+  element.closest("[data-table-scrolling]") !== null;
+
+type EntityColumn = {
+  tdClassName: string;
+  restingCell: DesktopFrameCell;
+  touchCell: DesktopFrameCell;
+  inspectableProvenance: EntityFieldProvenance | null;
+  explain: (
+    row: unknown,
+    parsed: ParsedShortcode | null,
+  ) => ColumnExplanation | undefined;
+};
+
+/** Entity lookups per cached column; a shared layout cache resolves once. */
+const entityColumns = new WeakMap<CachedColumnRenderMeta, EntityColumn>();
+
+function entityColumn(column: CachedColumnRenderMeta): EntityColumn {
+  let resolved = entityColumns.get(column);
+  if (!resolved) {
+    resolved = {
+      tdClassName: tableCellClassName(column.tdClassName),
+      restingCell: { ...column.denseCell, floatingRail: null },
+      touchCell: { ...column.denseCell, floatingRail: "in-flow" },
+      inspectableProvenance: isInspectableFieldProvenance(column.provenance)
+        ? column.provenance
+        : null,
+      explain: columnExplanationResolver(
+        column.queryClient,
+        column.explanation,
+        column.columnId,
+      ),
+    };
+    entityColumns.set(column, resolved);
   }
-  const rowIdentity = dataRowIdentitySchema.safeParse(row);
-  if (!rowIdentity.success) return rendered;
-  const parsed = parseShortcode(rowIdentity.data.id);
-  if (!parsed) return rendered;
-  return (
-    <RelationFieldWorkbench
-      sourceEntity={parsed.type}
-      sourceId={parsed.shortcode}
-      provenance={provenance}
-      summary={rendered}
-    />
-  );
+  return resolved;
 }
 
-function explainedCellContent<TItem extends RowData>(
-  queryClient: QueryClient,
-  cell: ReturnType<Row<TItem>["getVisibleCells"]>[number],
-  content: ReactNode,
-) {
-  const explanation = resolveColumnExplanation(
-    queryClient,
-    cell.column.columnDef.meta?.explanation,
-    cell.row.original,
-    cell.column.id,
-  );
-  const resolution = fieldResolutionFor(
-    cell.row.original,
-    explanation?.field ?? cell.column.id,
-    explanation?.path,
-  );
-  const rowIdentity = dataRowIdentitySchema.safeParse(cell.row.original);
+function DesktopDataCell<TItem extends RowData>({
+  cell,
+  column,
+  identity,
+  cellContentClass,
+  rowActive,
+  coarsePointer,
+  activity,
+}: {
+  cell: DataCell<TItem>;
+  column: CachedColumnRenderMeta;
+  identity: RowIdentity | null;
+  cellContentClass: string;
+  rowActive: boolean;
+  coarsePointer: boolean;
+  activity: RowActivityStore;
+}) {
+  const record = cell.row.original;
+  const parsed = identity?.parsed ?? null;
+  const {
+    tdClassName,
+    restingCell,
+    touchCell,
+    inspectableProvenance,
+    explain,
+  } = entityColumn(column);
+  const [railHost, setRailHost] = useState<HTMLSpanElement | null>(null);
+  const denseCell = coarsePointer
+    ? touchCell
+    : rowActive && railHost
+      ? { ...restingCell, floatingRail: railHost }
+      : restingCell;
+  const rendered = flexRender(cell.column.columnDef.cell, cell.getContext());
+  const content =
+    inspectableProvenance && parsed ? (
+      <RelationFieldWorkbench
+        sourceEntity={parsed.type}
+        sourceId={parsed.shortcode}
+        provenance={inspectableProvenance}
+        summary={rendered}
+      />
+    ) : (
+      rendered
+    );
+  const explanation = explain(record, parsed);
+  const field = explanation?.field ?? cell.column.id;
+  const resolution = fieldResolutionFor(record, field, explanation?.path);
   // Every rail overlays the active row; a derived value reads muted, and an
   // inherited one keeps its marker visible without hovering.
   const value = (
-    <FieldRecordValue
-      record={cell.row.original}
-      field={explanation?.field ?? cell.column.id}
-      resolution={resolution}
-    >
+    <FieldRecordValue record={record} field={field} resolution={resolution}>
       {content}
     </FieldRecordValue>
   );
   // The image column's cover already opens the display-image chain; a second
   // ⓘ rail over a row-height thumbnail covered it and the hover preview.
-  const imageCell = cell.column.columnDef.meta?.entityColumnRole === "image";
-  return explanation && rowIdentity.success && !imageCell ? (
-    <CellFrame
-      overlay
-      trailing={
-        <WhyValue
-          entity={explanation.entity}
-          id={rowIdentity.data.id}
-          field={explanation.field}
-          label={explanation.label}
-          surface="list"
-          resolution={resolution}
-        />
-      }
-    >
-      {value}
-    </CellFrame>
-  ) : (
-    value
-  );
-}
-
-function DesktopDataCell<TItem extends RowData>({
-  cell,
-  cellClassName,
-}: {
-  cell: ReturnType<Row<TItem>["getVisibleCells"]>[number];
-  cellClassName: string;
-}) {
-  const { pinned, boundary, inset } = pinnedColumnPosition(
-    cell.getContext().table,
-    cell.column,
-  );
-  const queryClient = useQueryClient();
-  const rendered = flexRender(cell.column.columnDef.cell, cell.getContext());
-  const content = relationWorkbenchContent(
-    cell.row.original,
-    rendered,
-    cell.column.columnDef.meta,
-  );
-  const explained = explainedCellContent(queryClient, cell, content);
-  const activity = useContext(RowActivityStoreContext);
-  const lines = useContext(RowLinesContext);
+  const hasExplanation = explanation && identity && !column.isImageCell;
+  const why =
+    rowActive && hasExplanation ? (
+      <WhyValue
+        entity={explanation.entity}
+        id={identity.id}
+        field={explanation.field}
+        label={explanation.label}
+        surface="list"
+        resolution={resolution}
+      />
+    ) : null;
   const cellKey = tableCellKey(cell.row.id, cell.column.id);
   const activateCellFromPointer = (
     event: PointerEvent<HTMLTableCellElement>,
   ) => {
     if (event.pointerType === "touch" || activity.isCellActive(cellKey)) return;
+    if (insideScrollingTable(event.currentTarget)) return;
     if (!railPopupOpen(event.currentTarget)) activity.activateCell(cellKey);
   };
   return (
-    <TableCell
-      key={cell.id}
+    // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- The cell renderer supplies its content and its column header names the field.
+    <td
+      data-slot="table-cell"
       data-column-id={cell.column.id}
-      data-entity-column-role={cell.column.columnDef.meta?.entityColumnRole}
+      data-entity-column-role={column.entityColumnRole}
       // The explanation rail belongs to the cell being worked in, not the
       // whole row: 20 ⓘ marks across a hovered row read as noise. Moves
       // count too: a cell entered while a rail popup held activity takes it
@@ -166,36 +186,65 @@ function DesktopDataCell<TItem extends RowData>({
       onPointerEnter={activateCellFromPointer}
       onPointerMove={activateCellFromPointer}
       onFocus={() => activity.activateCell(cellKey)}
-      className={cn(
-        cellClassName,
-        cell.column.columnDef.meta?.numeric && NUMERIC_CELL,
-        cell.column.columnDef.meta?.mono && MONO_CELL,
-        cell.column.columnDef.meta?.className,
-        // Pinned cells need an opaque surface to cover scrolled content, and
-        // must still take the row's hover wash like their neighbours.
-        pinned && "table-pinned-cell sticky z-10",
-        boundary,
-      )}
-      style={inset}
+      className={tdClassName}
+      style={column.inset}
     >
-      <div className={rowLineClasses(lines).cellContentClass}>
-        <div className="min-w-0">
-          <CellKeyProvider value={cellKey}>
-            <DenseCellContext
-              value={{
-                linksTo: cell.column.columnDef.meta?.linksTo ?? null,
-                identity:
-                  cell.column.columnDef.meta?.entityColumnRole === "identity",
-              }}
+      <div className={cellContentClass}>
+        <DenseCellContext value={denseCell}>
+          <ProposalCount record={record} field={cell.column.id}>
+            <span
+              className={
+                coarsePointer && why
+                  ? "relative flex min-w-0 items-center gap-0.5"
+                  : "relative block min-w-0 truncate"
+              }
             >
-              <ProposalCount record={cell.row.original} field={cell.column.id}>
-                {explained}
-              </ProposalCount>
-            </DenseCellContext>
-          </CellKeyProvider>
-        </div>
+              {coarsePointer && why ? (
+                <span data-cell-value="" className="min-w-0 flex-1 truncate">
+                  {value}
+                </span>
+              ) : (
+                value
+              )}
+              {coarsePointer
+                ? why && (
+                    <span
+                      data-cell-rail=""
+                      className="flex shrink-0 items-center"
+                    >
+                      {why}
+                    </span>
+                  )
+                : rowActive && (
+                    <CellKeyProvider value={cellKey}>
+                      <DesktopCellRail slotRef={setRailHost}>
+                        {why}
+                      </DesktopCellRail>
+                    </CellKeyProvider>
+                  )}
+            </span>
+          </ProposalCount>
+        </DenseCellContext>
       </div>
-    </TableCell>
+    </td>
+  );
+}
+
+/** A caller without a layout cache derives each cell's column on render. */
+function cellColumn<TItem extends RowData>(
+  cell: DataCell<TItem>,
+  columnCache: ColumnRenderCache | undefined,
+  queryClient: QueryClient,
+  cellClassName: string,
+): CachedColumnRenderMeta {
+  return (
+    columnCache?.get(cell.column.id) ??
+    columnRenderMeta(
+      cell.getContext().table,
+      queryClient,
+      cellClassName,
+      cell.column,
+    )
   );
 }
 
@@ -220,8 +269,13 @@ interface DesktopDataRowProps<TItem extends RowData> {
   rowClassName: string;
   cellClassName: string;
   columnsKey: string;
-  /** Visible columns the grid leaves out; `columnsKey` covers them for memo. */
+  /** Visible columns the grid leaves out. */
   unpaintedColumns?: ReadonlySet<string>;
+  /**
+   * Column-static cell rendering for the current layout, from
+   * `buildColumnRenderCache`; without it each cell derives its column.
+   */
+  columnCache?: ColumnRenderCache;
   /** External cell-render state snapshot; see useTableConfig. */
   rowContentVersion?: unknown;
   height?: string;
@@ -259,10 +313,27 @@ function DesktopDataRowInner<TItem extends RowData>({
   cellClassName,
   height,
   unpaintedColumns,
+  columnCache,
 }: DesktopDataRowProps<TItem>) {
   const activity = useRowActivity(row.id);
+  const store = useContext(RowActivityStoreContext);
+  const queryClient = useQueryClient();
+  const { cellContentClass } = rowLineClasses(useContext(RowLinesContext));
+  const identity = rowIdentity(row.original);
   const coarsePointer = useCoarsePointer();
   const active = activity.active || isCurrent || coarsePointer;
+  const renderCell = (cell: DataCell<TItem>) => (
+    <DesktopDataCell
+      key={cell.id}
+      cell={cell}
+      column={cellColumn(cell, columnCache, queryClient, cellClassName)}
+      identity={identity}
+      cellContentClass={cellContentClass}
+      activity={store}
+      rowActive={active}
+      coarsePointer={coarsePointer}
+    />
+  );
   const handleRowClick = onRowClick
     ? (e: MouseEvent<HTMLTableRowElement>) => {
         if (isInteractiveEventTarget(e.target)) return;
@@ -321,12 +392,14 @@ function DesktopDataRowInner<TItem extends RowData>({
       }}
       onPointerEnter={(event: PointerEvent<HTMLTableRowElement>) => {
         if (event.pointerType === "touch") return;
+        if (insideScrollingTable(event.currentTarget)) return;
         if (!railPopupOpen(event.currentTarget)) activity.activate();
         if (onRowHover && !isInteractiveEventTarget(event.target))
           onRowHover(row);
       }}
       onPointerMove={(event: PointerEvent<HTMLTableRowElement>) => {
         if (event.pointerType === "touch" || activity.active) return;
+        if (insideScrollingTable(event.currentTarget)) return;
         if (!railPopupOpen(event.currentTarget)) activity.activate();
       }}
       onPointerLeave={(event: PointerEvent<HTMLTableRowElement>) => {
@@ -356,21 +429,9 @@ function DesktopDataRowInner<TItem extends RowData>({
       <RowActiveProvider value={active}>
         {[...row.getStartVisibleCells(), ...row.getCenterVisibleCells()]
           .filter((cell) => !unpaintedColumns?.has(cell.column.id))
-          .map((cell) => (
-            <DesktopDataCell
-              key={cell.id}
-              cell={cell}
-              cellClassName={cellClassName}
-            />
-          ))}
+          .map(renderCell)}
         <TableCell data-spacer aria-hidden className={cellClassName} />
-        {row.getEndVisibleCells().map((cell) => (
-          <DesktopDataCell
-            key={cell.id}
-            cell={cell}
-            cellClassName={cellClassName}
-          />
-        ))}
+        {row.getEndVisibleCells().map(renderCell)}
         {isDebugEnabled && (
           <TableCell className={cellClassName}>
             <DebugDialog
@@ -410,6 +471,8 @@ function rowPropsAreEqual<TItem extends RowData>(
     previous.rowClassName === next.rowClassName &&
     previous.cellClassName === next.cellClassName &&
     previous.columnsKey === next.columnsKey &&
+    previous.columnCache === next.columnCache &&
+    previous.unpaintedColumns === next.unpaintedColumns &&
     Object.is(previous.rowContentVersion, next.rowContentVersion) &&
     previous.height === next.height &&
     previous.rowIndex === next.rowIndex

@@ -357,17 +357,54 @@ export function fieldValueOf(envelope: ReadableResult) {
   return decision?.outcome.kind === "value" ? decision.outcome.value : null;
 }
 
-const recordFields = z.object({ fields: z.record(z.string(), z.unknown()) });
+const isObject = (value: unknown): value is object =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Zod's record guard: plain objects, including cross-realm and null-prototype ones. */
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isObject(value)) return false;
+  const constructor: unknown =
+    "constructor" in value ? value.constructor : undefined;
+  if (typeof constructor !== "function") return true;
+  const prototype: unknown = constructor.prototype;
+  return isObject(prototype) && Object.hasOwn(prototype, "isPrototypeOf");
+}
+
+/** The record's own `fields` map, without copying it through a schema. */
+function recordFieldsOf(record: unknown): Record<string, unknown> | undefined {
+  if (!isObject(record) || !("fields" in record)) return undefined;
+  const fields: unknown = record.fields;
+  return isPlainRecord(fields) ? fields : undefined;
+}
+
+type CachedEnvelope = {
+  raw: unknown;
+  envelope: ReadableFieldEnvelope | undefined;
+};
+
+/**
+ * Parsed envelopes per `fields` map and key. Table cells read the same field
+ * several times per mount; a raw member replaced in place misses the cache.
+ */
+const envelopeCache = new WeakMap<object, Map<string, CachedEnvelope>>();
 
 /** Unknown records enter generic field renderers at this narrow parse boundary. */
 export function fieldEnvelopeFor(
   record: unknown,
   field: string,
 ): ReadableFieldEnvelope | undefined {
-  const container = recordFields.safeParse(record);
-  if (!container.success) return undefined;
-  const envelope = readableFieldEnvelope.safeParse(
-    container.data.fields[field],
-  );
-  return envelope.success ? envelope.data : undefined;
+  const fields = recordFieldsOf(record);
+  if (!fields) return undefined;
+  const raw = Object.hasOwn(fields, field) ? fields[field] : undefined;
+  let byField = envelopeCache.get(fields);
+  const cached = byField?.get(field);
+  if (cached && cached.raw === raw) return cached.envelope;
+  const parsed = readableFieldEnvelope.safeParse(raw);
+  const envelope = parsed.success ? parsed.data : undefined;
+  if (!byField) {
+    byField = new Map();
+    envelopeCache.set(fields, byField);
+  }
+  byField.set(field, { raw, envelope });
+  return envelope;
 }

@@ -7,6 +7,8 @@ import type { CubbyTable } from "./table-features";
 // Roughly a screen of 24px rows: a value below a shorter sample clipped on sight.
 const SAMPLE_ROWS = 36;
 const HEADER_CAP = 160;
+const EDITOR = "input,textarea,[contenteditable=true]";
+const SCROLLING = "data-table-scrolling";
 const INHERITED_TYPOGRAPHY = [
   "font-family",
   "font-size",
@@ -68,14 +70,19 @@ function naturalCell(cell: HTMLElement) {
 }
 
 type FitSample = {
-  id: string;
   header: boolean;
   clone: HTMLElement;
 };
 
-/** The offscreen clones that measure one cell, or none for unfit content. */
-function fitSample(id: string, cell: HTMLElement): FitSample | null {
-  if (cell.querySelector("input,textarea,[contenteditable=true]")) return null;
+type PendingCell = {
+  id: string;
+  cell: HTMLElement;
+  key: string;
+  signature: string | undefined;
+};
+
+/** The offscreen clone that measures one cell. */
+function fitSample(cell: HTMLElement): FitSample | null {
   const clone = naturalCell(cell);
   if (!clone) return null;
   // Wrapping chip clusters fill whatever width the column has; on one line
@@ -87,7 +94,7 @@ function fitSample(id: string, cell: HTMLElement): FitSample | null {
     for (const more of wrap.querySelectorAll("[data-chip-overflow]"))
       more.remove();
   }
-  return { id, header: cell.tagName === "TH", clone };
+  return { header: cell.tagName === "TH", clone };
 }
 
 function sampleWidth(sample: FitSample) {
@@ -95,6 +102,11 @@ function sampleWidth(sample: FitSample) {
   // Headers are one line; a label past the cap truncates with its title.
   if (painted === 0 || !sample.header) return painted;
   return Math.min(painted, HEADER_CAP);
+}
+
+function dataRowIndex(row: HTMLElement | null) {
+  const index = row?.dataset.cellRow?.trim();
+  return index && Number.isFinite(Number(index)) ? index : undefined;
 }
 
 export function renderedColumnFitScope<TData extends RowData>(
@@ -135,46 +147,63 @@ export function useRenderedColumnWidths<TData extends RowData>(
     if (!enabled || !pane) return;
     let frame = 0;
     let stopped = false;
+    let dirty = false;
     // Fits only grow within this scope. Unchanged cells have already
-    // contributed their width; streamed enrichment invalidates only its cell.
+    // contributed their width, including virtual rows that have unmounted.
     let measured = new WeakMap<HTMLElement, string>();
+    const measuredRows = new Map<string, string>();
     const measure = () => {
-      frame = 0;
       const sourceTable = pane.querySelector("table");
       if (!sourceTable) return;
-      const headers = [
-        ...sourceTable.querySelectorAll<HTMLElement>(
-          "thead th[data-column-id]",
-        ),
-      ];
-      const rows = [
-        // Expanded children truncate instead of refitting: their wider
-        // content dropped a column the moment a parent opened.
-        ...sourceTable.querySelectorAll<HTMLElement>(
-          "tbody tr[data-cell-row]:not([data-row-nested])",
-        ),
-      ].slice(0, SAMPLE_ROWS);
-      const cells = [
-        ...headers,
-        ...sourceTable.querySelectorAll<HTMLElement>(
-          "tfoot td[data-column-id]",
-        ),
-        ...rows.flatMap((row) => [
-          ...row.querySelectorAll<HTMLElement>("td[data-column-id]"),
-        ]),
-      ];
+      // Expanded children truncate instead of refitting: their wider
+      // content dropped a column the moment a parent opened.
+      const bodyRows = sourceTable.querySelectorAll<HTMLElement>(
+        ":scope > tbody > tr[data-cell-row]:not([data-row-nested])",
+      );
       // A skeleton has only headers: fitting to them collapsed the identity to
       // its label until the rows arrived, and the columns jumped on load.
-      if (rows.length === 0) return;
-      const pending: Array<{ id: string; cell: HTMLElement }> = [];
+      if (bodyRows.length === 0) return;
+      const rows: HTMLElement[] = [];
+      const unindexedRows: HTMLElement[] = [];
+      for (const row of bodyRows) {
+        const index = dataRowIndex(row);
+        if (index === undefined) {
+          if (unindexedRows.length < SAMPLE_ROWS) unindexedRows.push(row);
+        } else if (Number(index) < SAMPLE_ROWS) {
+          rows.push(row);
+          if (rows.length === SAMPLE_ROWS) break;
+        }
+      }
+      const cells = [
+        ...sourceTable.querySelectorAll<HTMLElement>(
+          ":scope > thead > tr > th[data-column-id], :scope > tfoot > tr > td[data-column-id]",
+        ),
+        ...rows
+          .concat(unindexedRows)
+          .slice(0, SAMPLE_ROWS)
+          .flatMap((row) => [
+            ...row.querySelectorAll<HTMLElement>(":scope > td[data-column-id]"),
+          ]),
+      ];
+      const pending: PendingCell[] = [];
       for (const cell of cells) {
         const id = cell.dataset.columnId;
-        const column = id ? currentColumn(id) : undefined;
-        if (!id || !column || isLockedColumn(column)) continue;
-        if (measured.get(cell) === id) continue;
-        if (cell.querySelector("input,textarea,[contenteditable=true]"))
+        if (!id) continue;
+        const index = dataRowIndex(cell.parentElement);
+        const key = `${index ?? ""}:${id}`;
+        if (measured.get(cell) === key) continue;
+        const column = currentColumn(id);
+        if (!column || isLockedColumn(column) || cell.querySelector(EDITOR))
           continue;
-        pending.push({ id, cell });
+        const signature =
+          index === undefined
+            ? undefined
+            : `${cell.querySelectorAll("img,svg,[data-chip],[aria-busy='true']").length}:${cell.textContent ?? ""}`;
+        if (signature !== undefined && measuredRows.get(key) === signature) {
+          measured.set(cell, key);
+          continue;
+        }
+        pending.push({ id, cell, key, signature });
       }
       // Unrelated mutations (including rows outside the sample) must not
       // force layout just to discover that every contribution is cached.
@@ -191,12 +220,12 @@ export function useRenderedColumnWidths<TData extends RowData>(
       host.inert = true;
       host.style.cssText =
         "position:fixed;left:-100000px;top:0;width:max-content;visibility:hidden;pointer-events:none;";
-      const samples: Array<FitSample & { cell: HTMLElement }> = [];
+      const samples: Array<FitSample & PendingCell> = [];
       // Normalization includes resolved typography. Identical renderings in
       // this batch share geometry; font and content changes start a new batch.
       const clones = new Map<string, HTMLElement>();
-      for (const { id, cell } of pending) {
-        const sample = fitSample(id, cell);
+      for (const entry of pending) {
+        const sample = fitSample(entry.cell);
         if (!sample) continue;
         const key = sample.clone.outerHTML;
         let clone = clones.get(key);
@@ -205,7 +234,7 @@ export function useRenderedColumnWidths<TData extends RowData>(
           clones.set(key, clone);
           host.append(clone);
         }
-        samples.push({ ...sample, clone, cell });
+        samples.push({ ...entry, ...sample, clone });
       }
       if (samples.length === 0) return;
       // All writes precede all layout reads; remove the inert batch only after
@@ -215,7 +244,10 @@ export function useRenderedColumnWidths<TData extends RowData>(
       for (const sample of samples) {
         const natural = sampleWidth(sample);
         if (natural === 0) continue;
-        measured.set(sample.cell, sample.id);
+        measured.set(sample.cell, sample.key);
+        if (sample.signature !== undefined) {
+          measuredRows.set(sample.key, sample.signature);
+        }
         widths[sample.id] = Math.max(widths[sample.id] ?? 0, natural);
       }
       host.remove();
@@ -241,7 +273,15 @@ export function useRenderedColumnWidths<TData extends RowData>(
       });
     };
     const schedule = () => {
-      if (!frame) frame = requestAnimationFrame(measure);
+      dirty = true;
+      if (!frame && !pane.hasAttribute(SCROLLING)) {
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          if (pane.hasAttribute(SCROLLING)) return;
+          dirty = false;
+          measure();
+        });
+      }
     };
     const observer = new MutationObserver((mutations) => {
       for (const mutation of mutations) {
@@ -250,27 +290,43 @@ export function useRenderedColumnWidths<TData extends RowData>(
             ? mutation.target
             : mutation.target.parentElement;
         const cell = element?.closest("th[data-column-id],td[data-column-id]");
-        if (cell instanceof HTMLElement) measured.delete(cell);
+        if (!(cell instanceof HTMLElement) || !pane.contains(cell)) continue;
+        // A new mount can finish rendering before its first fit. Let its final
+        // signature decide whether the previous DOM node's fit still applies.
+        const key = measured.get(cell);
+        if (key === undefined) continue;
+        measured.delete(cell);
+        measuredRows.delete(key);
       }
       schedule();
     });
-    // Attribute changes include hover, focus, fitted CSS variables and live
-    // editing state. Only changed content needs a fresh natural-width read.
+    // Hover, focus and fitted CSS variables do not change natural width.
     observer.observe(pane, {
       subtree: true,
       childList: true,
       characterData: true,
+      attributes: true,
+      attributeFilter: ["contenteditable"],
+    });
+    const scrollObserver = new MutationObserver(() => {
+      if (dirty && !pane.hasAttribute(SCROLLING)) schedule();
+    });
+    scrollObserver.observe(pane, {
+      attributes: true,
+      attributeFilter: [SCROLLING],
     });
     schedule();
     void document.fonts?.ready.then(() => {
       if (!stopped) {
         measured = new WeakMap();
+        measuredRows.clear();
         schedule();
       }
     });
     return () => {
       stopped = true;
       observer.disconnect();
+      scrollObserver.disconnect();
       cancelAnimationFrame(frame);
     };
   }, [container, scope, enabled, columnsKey]);

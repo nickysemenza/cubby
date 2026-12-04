@@ -7,7 +7,7 @@ import * as React from "react";
 
 import { useHydrationGate } from "~/ui/hooks/use-hydrated";
 
-import { useCellSurface } from "./cell-surface";
+import { type CellSurface, useCellSurface } from "./cell-surface";
 import { useRowActive } from "./row-activity";
 
 interface CellEditTriggerProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
@@ -78,6 +78,23 @@ const pencilVariants = cva(
   },
 );
 
+function surfaceClasses(surface: CellSurface) {
+  const focus =
+    "focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none";
+  return {
+    value: cn(triggerVariants({ surface, content: "value" }), focus),
+    icon: cn(triggerVariants({ surface, content: "icon" }), focus),
+    label: valueVariants({ surface }),
+    pencil: pencilVariants({ surface }),
+  };
+}
+
+const triggerClasses = {
+  table: surfaceClasses("table"),
+  inline: surfaceClasses("inline"),
+  ledger: surfaceClasses("ledger"),
+};
+
 /**
  * The shared display-mode trigger for editable cells: click or Enter/Space to
  * edit, hover-revealed pencil, and a focus ring.
@@ -96,20 +113,14 @@ export function CellEditTrigger({
   const gate = useHydrationGate(rest.disabled);
   // Idle table rows skip the hover pencil entirely; see row-activity.
   const rowActive = useRowActive();
-  const surface = useCellSurface();
+  const classes = triggerClasses[useCellSurface()];
+  const buttonClass = hidePencilIcon ? classes.icon : classes.value;
   return (
     <button
       type="button"
       ref={ref}
       data-cell-edit-trigger=""
-      className={cn(
-        triggerVariants({
-          surface,
-          content: hidePencilIcon ? "icon" : "value",
-        }),
-        "focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
-        className,
-      )}
+      className={className ? cn(buttonClass, className) : buttonClass}
       onClick={(e) => {
         // stopPropagation kept so a trigger click never bubbles to the row's
         // onClick (navigate/open).
@@ -126,16 +137,12 @@ export function CellEditTrigger({
       {...gate}
     >
       {hidePencilIcon ? (
-        children
+        rowActive && children
       ) : (
         <>
-          <span className={valueVariants({ surface })}>{children}</span>
+          <span className={classes.label}>{children}</span>
           {rowActive && (
-            <span
-              data-cell-edit-pencil
-              aria-hidden
-              className={pencilVariants({ surface })}
-            >
+            <span data-cell-edit-pencil aria-hidden className={classes.pencil}>
               <PencilIcon className="size-3 text-muted-foreground" />
             </span>
           )}

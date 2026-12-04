@@ -11,6 +11,7 @@ import { fieldEnvelope, fieldValueOf } from "@cubby/schemas/field-envelope";
 import { isDisplayableImageFile } from "@cubby/schemas/image";
 import { locationType } from "@cubby/schemas/location";
 import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
+import { DotsThreeIcon } from "@phosphor-icons/react/dist/csr/DotsThree";
 import { EyeIcon } from "@phosphor-icons/react/dist/csr/Eye";
 import { ImageIcon } from "@phosphor-icons/react/dist/csr/Image";
 import type { QueryClient } from "@tanstack/react-query";
@@ -18,7 +19,15 @@ import { Link } from "@tanstack/react-router";
 import type { RowData } from "@tanstack/react-table";
 import { cn } from "cn";
 import { uniqBy } from "es-toolkit";
-import { Fragment, type ReactNode, useContext } from "react";
+import {
+  Fragment,
+  type ReactNode,
+  type SyntheticEvent,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { z } from "zod";
 
 import {
@@ -790,6 +799,63 @@ export function createActionsColumn<T extends { id: string | number }>(
   );
 }
 
+/**
+ * The row's "…" menu. Every mounted row draws one, so at rest it is a plain
+ * button: the Base UI menu, its portal and the row's items mount on the first
+ * press and stay mounted for later ones.
+ */
+function RowActionsMenu({ items }: { items: () => ReactNode }) {
+  const [activated, setActivated] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  // The plain button unmounts as the menu's trigger replaces it; keyboard
+  // focus moves with it so the closing menu returns focus to the row.
+  const refocus = useRef(false);
+  useLayoutEffect(() => {
+    if (!activated || !refocus.current) return;
+    refocus.current = false;
+    triggerRef.current?.focus({ preventScroll: true });
+  }, [activated]);
+  if (!activated) {
+    const activate = (event: SyntheticEvent<HTMLButtonElement>) => {
+      event.stopPropagation();
+      refocus.current = event.currentTarget === document.activeElement;
+      setActivated(true);
+    };
+    return (
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        aria-label="Row actions"
+        aria-haspopup="menu"
+        aria-expanded={false}
+        onClick={activate}
+        onKeyDown={(event) => {
+          if (event.key !== "ArrowDown") return;
+          event.preventDefault();
+          activate(event);
+        }}
+      >
+        <DotsThreeIcon aria-hidden />
+      </Button>
+    );
+  }
+  return (
+    <DropdownMenu defaultOpen>
+      <MoreMenuTrigger
+        ref={triggerRef}
+        aria-label="Row actions"
+        size="icon-sm"
+        onClick={(e) => e.stopPropagation()}
+      />
+      {/* Portal clicks bubble through the React tree to the row. */}
+      <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
+        {items()}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 export function createActionsColumnBase<T extends RowData>(
   columnHelper: ColumnHelper<T>,
   getLinkProps: RowLinkResolver<T>,
@@ -831,19 +897,7 @@ export function createActionsColumnBase<T extends RowData>(
     }),
     cell: (info) => {
       const row = info.row.original;
-      const menu = (
-        <DropdownMenu>
-          <MoreMenuTrigger
-            aria-label="Row actions"
-            size="icon-sm"
-            onClick={(e) => e.stopPropagation()}
-          />
-          {/* Portal clicks bubble through the React tree to the row. */}
-          <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
-            {rowMenu(row)}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      );
+      const menu = <RowActionsMenu items={() => rowMenu(row)} />;
       return leading ? (
         <span className="flex items-center justify-end gap-1">
           {leading(row)}

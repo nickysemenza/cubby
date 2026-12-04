@@ -42,24 +42,28 @@ function TableHeader({ className, ...props }: React.ComponentProps<"thead">) {
 
 function TableBody({ className, ...props }: React.ComponentProps<"tbody">) {
   return (
-    <tbody
-      data-slot="table-body"
-      className={cn("[&_tr:last-child]:border-0", className)}
-      {...props}
-    />
+    <CellSurfaceProvider value="table">
+      <tbody
+        data-slot="table-body"
+        className={cn("[&_tr:last-child]:border-0", className)}
+        {...props}
+      />
+    </CellSurfaceProvider>
   );
 }
 
 function TableFooter({ className, ...props }: React.ComponentProps<"tfoot">) {
   return (
-    <tfoot
-      data-slot="table-footer"
-      className={cn(
-        "border-t border-hairline-strong font-medium [&>tr]:last:border-b-0",
-        className,
-      )}
-      {...props}
-    />
+    <CellSurfaceProvider value="table">
+      <tfoot
+        data-slot="table-footer"
+        className={cn(
+          "border-t border-hairline-strong font-medium [&>tr]:last:border-b-0",
+          className,
+        )}
+        {...props}
+      />
+    </CellSurfaceProvider>
   );
 }
 
@@ -98,22 +102,20 @@ function TableHead({ className, ...props }: React.ComponentProps<"th">) {
   );
 }
 
-function TableCell({
-  className,
-  children,
-  ...props
-}: React.ComponentProps<"td">) {
+export function tableCellClassName(className?: string) {
+  return cn(
+    "h-(--table-row-height) min-w-0 px-2 py-0.5 align-middle whitespace-nowrap tabular-nums [&:has([role=checkbox])]:pr-0",
+    className,
+  );
+}
+
+function TableCell({ className, ...props }: React.ComponentProps<"td">) {
   return (
     <td
       data-slot="table-cell"
-      className={cn(
-        "h-(--table-row-height) min-w-0 px-2 py-0.5 align-middle whitespace-nowrap tabular-nums [&:has([role=checkbox])]:pr-0",
-        className,
-      )}
+      className={tableCellClassName(className)}
       {...props}
-    >
-      <CellSurfaceProvider value="table">{children}</CellSurfaceProvider>
-    </td>
+    />
   );
 }
 

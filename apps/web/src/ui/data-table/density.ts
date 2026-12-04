@@ -17,13 +17,26 @@ export type RowLines = "single" | "double";
 const DESKTOP_QUERY =
   "(min-width: 48rem) and (hover: hover) and (pointer: fine)";
 
-function desktopDensity() {
-  // The server renders the desktop scale.
-  if (typeof window === "undefined") return true;
-  return (
-    (window.matchMedia?.(DESKTOP_QUERY).matches ?? true) &&
-    !document.documentElement.hasAttribute("data-hosted-workspace")
-  );
+const NARROW_QUERY = "(width < 48rem)";
+type DensityProfile = "desktop" | "regular" | "phone";
+
+// A list mounts many image cells that read the same density. Every reader
+// shares these live queries across row mounts and viewport changes.
+let queries: { desktop?: MediaQueryList; narrow?: MediaQueryList } | undefined;
+function mediaQueries() {
+  return (queries ??= {
+    desktop: window.matchMedia?.(DESKTOP_QUERY),
+    narrow: window.matchMedia?.(NARROW_QUERY),
+  });
+}
+
+function densityProfile(): DensityProfile {
+  if (typeof window === "undefined") return "desktop";
+  if (document.documentElement.hasAttribute("data-hosted-workspace"))
+    return "regular";
+  const media = mediaQueries();
+  if (media.narrow?.matches) return "phone";
+  return (media.desktop?.matches ?? true) ? "desktop" : "regular";
 }
 
 const SINGLE = {
@@ -55,13 +68,16 @@ export function rowDensity(
     lines = "single",
     embedded = false,
   }: { lines?: RowLines; embedded?: boolean } = {},
-  desktop = desktopDensity(),
+  profile = densityProfile(),
 ) {
+  const desktop = profile === "desktop";
+  const header = desktop ? 22 : 32;
   const double = lines === "double" && !embedded;
   return {
     lines: double ? ("double" as const) : ("single" as const),
     row: double ? 54 : desktop ? 22 : 32,
-    header: desktop ? 22 : 32,
+    header,
+    sectionHeader: profile === "phone" ? 44 : header,
     ...(double ? DOUBLE : SINGLE),
   };
 }
@@ -69,9 +85,13 @@ export function rowDensity(
 export type RowDensity = ReturnType<typeof rowDensity>;
 
 function subscribe(onChange: () => void) {
-  const query = window.matchMedia?.(DESKTOP_QUERY);
-  query?.addEventListener("change", onChange);
-  return () => query?.removeEventListener("change", onChange);
+  const { desktop, narrow } = mediaQueries();
+  desktop?.addEventListener("change", onChange);
+  narrow?.addEventListener("change", onChange);
+  return () => {
+    desktop?.removeEventListener("change", onChange);
+    narrow?.removeEventListener("change", onChange);
+  };
 }
 
 /**
@@ -83,8 +103,12 @@ export function useRowDensity(options: {
   lines?: RowLines;
   embedded?: boolean;
 }): RowDensity {
-  const desktop = useSyncExternalStore(subscribe, desktopDensity, () => true);
-  return rowDensity(options, desktop);
+  const profile = useSyncExternalStore(
+    subscribe,
+    densityProfile,
+    (): DensityProfile => "desktop",
+  );
+  return rowDensity(options, profile);
 }
 
 /**

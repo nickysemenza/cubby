@@ -628,7 +628,7 @@ feedback during debounce and display matches for the current term and kind.
   sections get none, and so do entities without a dialog create. The row opens
   the existing capture editor seeded from the server's group path
   (`groupCaptureRequest`); it adds no read and writes nothing itself.
-- Desktop virtualization keeps four extra items beyond each edge. An open inline
+- Desktop virtualization keeps twelve extra items beyond each edge. An open inline
   editor keeps its row mounted by stable occurrence key through save, cancel and
   focus restoration, and draft and focus survive scrolling away, without
   mounting intervening rows or creating paging demand. Changing row-action
