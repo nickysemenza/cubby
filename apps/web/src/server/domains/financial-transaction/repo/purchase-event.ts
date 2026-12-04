@@ -3646,6 +3646,51 @@ export function createPurchaseEvent({
     version: 25,
     discover: discoverPurchaseProblems,
     drift: {
+      // A charge's reviewed first booking, from an empty baseline or a Sweep.
+      firstBooking: {
+        applies: ({ scope, diff }) =>
+          diff.inserts.some(({ target }) => target.entity === "purchase") &&
+          diff.inserts.some(
+            ({ target, values }) =>
+              target.name === "FinancialTransactionAllocation" &&
+              values.transactionId === scope.key,
+          ),
+        authority: ({ key }) => ({
+          subject: `purchaseEvent:${key}`,
+          field: "book",
+        }),
+        // Book supplies decision authority to the exact statement bindings
+        // shown in the preview, which it reviewed as proven.
+        replay: (reviewed, accepted) => {
+          const bindingKey = ({
+            fact,
+            eventKey,
+          }: (typeof reviewed.bindingsAdd)[number]) =>
+            JSON.stringify([fact.kind, fact.id, eventKey]);
+          const reviewedProof = new Set(
+            reviewed.bindingsAdd
+              .filter(
+                ({ fact, basis }) =>
+                  basis === "proven" &&
+                  (fact.kind === "sourceOccurrence" ||
+                    fact.kind === "statementObservation"),
+              )
+              .map(bindingKey),
+          );
+          return {
+            ...accepted,
+            diff: {
+              ...accepted.diff,
+              bindingsAdd: accepted.diff.bindingsAdd.map((binding) =>
+                binding.basis === "decision" &&
+                reviewedProof.has(bindingKey(binding))
+                  ? { ...binding, basis: "proven" as const }
+                  : binding,
+              ),
+            },
+          };
+        },
+      },
       keyedMatch: keyedChargeSettlement,
       provesInsert: provenOrderSettlement,
       async provesCorrections(tx, corrections) {

@@ -50,6 +50,7 @@ import {
   type ReviewedDrift,
   needsYouDecidePass,
   type ApprovalOutcome,
+  type ReviewedApproval,
 } from "./drift";
 import { enterHouseholdGate, householdWrite } from "./gate";
 import { mergeRecords, type MergeVerdict } from "./identity";
@@ -179,7 +180,7 @@ export type Kernel = {
     reviewed: readonly ReviewedDrift[],
     group: boolean,
     keepRecorded?: boolean,
-  ): Promise<Record<ApprovalOutcome, number>>;
+  ): Promise<ReviewedApproval>;
   previewDrift: (
     ...args: [Database, ScopeRef, string, string | null, boolean]
   ) => ReturnType<typeof previewDrift>;

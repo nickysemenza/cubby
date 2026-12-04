@@ -889,6 +889,19 @@ export function createBankEvent({
     lane: "money",
     version: 11,
     discover: discoverBankProblems,
+    drift: {
+      // A reviewed acceptance over an empty baseline records the member's
+      // acceptance of the bank event before it re-derives.
+      firstBooking: {
+        applies: ({ storedBindings }) =>
+          storedBindings.some(
+            (binding) =>
+              binding.basis === "baseline" &&
+              binding.eventKey.startsWith("baseline:empty:"),
+          ),
+        authority: ({ key }) => ({ subject: `bank:${key}`, field: "accept" }),
+      },
+    },
     reads: [
       source.evidence(occurrenceEvidence),
       source.evidence(statementEvidence),

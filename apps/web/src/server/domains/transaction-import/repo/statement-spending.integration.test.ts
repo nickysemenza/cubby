@@ -4037,7 +4037,7 @@ describe("statement spending review and re-import", () => {
         [bankPreview!.review],
         false,
       ),
-    ).toMatchObject({ applied: 1 });
+    ).toMatchObject({ counts: { applied: 1 } });
     expect(await liveMoney()).toEqual({
       transactions: 1,
       purchases: 0,
@@ -4151,7 +4151,7 @@ describe("statement spending review and re-import", () => {
           [preview!.review],
           false,
         ),
-      ).toMatchObject({ applied: 1 });
+      ).toMatchObject({ counts: { applied: 1 } });
       expect(
         await getDb(ctx.db)
           .select()

@@ -501,7 +501,11 @@ async function previewForRecord(
     JSON.stringify({
       group,
       memberPartyId,
-      reviewed: rows.map(({ review }) => review),
+      // Each proposal stays identifiable by its record after it is retired.
+      reviewed: rows.map(({ review, record }) => ({
+        ...review,
+        record: record ?? input.id,
+      })),
     }),
   ).toString("base64url");
   return {
@@ -551,13 +555,25 @@ async function approvePreview(
     })
     .parse(JSON.parse(Buffer.from(payload, "base64url").toString("utf8")));
   if (preview.memberPartyId !== memberPartyId) throw invalid();
-  return approveReviewedDrift(
+  const { counts, outcomes } = await approveReviewedDrift(
     db,
     viewer,
     preview.reviewed,
     preview.group,
     keepRecorded,
   );
+  return {
+    ...counts,
+    outcomes: outcomes.map((outcome) => ({
+      status: outcome.status,
+      record: outcome.record,
+      key: signDriftPreview(viewer, JSON.stringify(outcome.scope)),
+      reason:
+        outcome.status === "superseded" || outcome.status === "refused"
+          ? outcome.reason
+          : null,
+    })),
+  };
 }
 
 /** At most this many records take a cluster answer per call. */

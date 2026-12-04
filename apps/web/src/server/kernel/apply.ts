@@ -219,6 +219,21 @@ const isConflict = (error: UnparsedError) =>
     isEntityShortcodeCollision(error, "Entity") ||
     ["40001", "40P01", "55P03"].includes(findPgError(error)?.code ?? ""));
 
+/**
+ * Why a publication returned `conflict`: a guard's refusal, a retryable
+ * database conflict the caller's serialization recovery must see, the write
+ * gate, or fenced inputs that moved.
+ */
+export function publicationConflict(
+  cause: unknown,
+): "refused" | "retry" | "busy" | "moved" {
+  if (cause instanceof KernelRefusal) return "refused";
+  if (gateBusyAtAdmission(cause)) return "busy";
+  if (["40001", "40P01", "55P03"].includes(findPgError(cause)?.code ?? ""))
+    return "retry";
+  return "moved";
+}
+
 /** Busy-gate errors raised by {@link admitApply}, and no other busy error. */
 const admissionRefusals = new WeakSet<object>();
 const gateBusyAtAdmission = (error: unknown) =>
@@ -2180,6 +2195,14 @@ const outcome = (
   ...(error !== undefined && { error: rawError(error), cause: error }),
 });
 
+/** A conflict keeps its cause for an approval to classify; its diagnostics stay unset. */
+const conflictOutcome = (scope: ScopeRef, cause: unknown): Outcome => ({
+  scope,
+  status: "conflict",
+  gaps: [],
+  cause,
+});
+
 /** A locked fallback uses the same set-based writer with one scope. */
 async function applyOne(
   tx: Database,
@@ -2618,7 +2641,7 @@ async function applyPage(
         if (!isConflict(error)) throw error;
         after = undefined;
         await releaseClaims(q, claimed, "conflict");
-        return computed.map((item) => outcome(item.scope, "conflict"));
+        return computed.map((item) => conflictOutcome(item.scope, error));
       }
     });
     if (before && after) advanceSiblingFences(siblings, before, after);
@@ -2629,11 +2652,11 @@ async function applyPage(
     if (error instanceof PiCohortEvidenceWait) throw error;
     if (gateBusyAtAdmission(error)) {
       await releaseClaims(repositoryQueries(db), claimed, "busy");
-      return computed.map((item) => outcome(item.scope, "conflict"));
+      return computed.map((item) => conflictOutcome(item.scope, error));
     }
     if (isConflict(error)) {
       await releaseClaims(repositoryQueries(db), claimed, "conflict");
-      return computed.map((item) => outcome(item.scope, "conflict"));
+      return computed.map((item) => conflictOutcome(item.scope, error));
     }
     const failure = classifyWorkFailure(error, { publication: true });
     if (

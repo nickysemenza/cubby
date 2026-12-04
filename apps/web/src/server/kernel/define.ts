@@ -37,6 +37,7 @@ import type { AskRecoveryPolicy } from "~/server/kernel/ask-rejection";
 
 import type { Computed } from "./compute";
 import type { Difference } from "./diff";
+import type { DriftPlan } from "./drift-ruling";
 import type { Reads } from "./reads";
 import type { ColumnValues } from "./row";
 
@@ -720,6 +721,22 @@ export type KeyedMatch = {
 };
 
 export type DriftPolicy = {
+  /**
+   * A member-reviewed proposal that is the scope's first booking. Approval
+   * records the authority Decision (assignment, set, true) before re-deriving,
+   * then publishes only when the re-derived plan, normalized by `replay`,
+   * still hashes to the reviewed proposal.
+   */
+  firstBooking?: {
+    applies(input: {
+      scope: ScopeRef;
+      diff: Difference;
+      storedBindings: Computed["storedBindings"];
+    }): boolean;
+    authority(scope: ScopeRef): { subject: string; field: string };
+    replay?(reviewed: Difference, accepted: DriftPlan): DriftPlan;
+  };
+
   /** Authorize only this exact publication, under the apply gate. Verify it again after writes. */
   keyedMatch?(
     tx: Database,

@@ -320,6 +320,11 @@ extension FieldEnvelopePresentation {
                 "\(result.missing) \(result.missing == 1 ? "record has" : "records have") no current proposal. Refresh the machinery."
             )
         }
+        if result.refused > 0 {
+            parts.append(
+                "\(result.refused) \(result.refused == 1 ? "change was not applied and still needs" : "changes were not applied and still need") your review."
+            )
+        }
         return parts.joined(separator: " ")
     }
 

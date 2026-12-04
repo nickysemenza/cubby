@@ -351,6 +351,8 @@ export function createReads(
   ledger: KeyLedger,
   mode: ReadMode,
   loadAnswers?: AnswerLoader,
+  /** Scope keys whose unaccepted binding read returned a baseline row, in either mode. */
+  baselineReaders?: Set<string>,
 ): Reads {
   const declaredTables = new Set<string>();
   const declaredEvidence = new Set<string>();
@@ -896,6 +898,14 @@ export function createReads(
       ];
       if (single) ledger.recordLocal(scopes, keys);
       const bindings = await bindingReader(scopes, keys);
+      if (
+        baselineReaders &&
+        !by.accepted &&
+        bindings.some(
+          (binding) => binding.basis === ("baseline" satisfies BindingBasis),
+        )
+      )
+        for (const scope of scopes) baselineReaders.add(scope);
       return mode.hideBaseline && !by.accepted
         ? bindings.filter(
             (binding) => binding.basis !== ("baseline" satisfies BindingBasis),

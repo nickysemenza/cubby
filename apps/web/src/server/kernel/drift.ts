@@ -20,8 +20,18 @@ import {
 import { isoInstant, int8, decodeRows } from "~/server/kernel/sql-scalars";
 import { isoText } from "~/server/kernel/sql-time";
 
-import { applyComputed, KernelRefusal, type ApplyGuard } from "./apply";
-import { CLAIM_LEASE_MS, type ClaimedScope } from "./claim";
+import {
+  applyComputed,
+  KernelRefusal,
+  publicationConflict,
+  type ApplyGuard,
+} from "./apply";
+import {
+  CLAIM_LEASE_MS,
+  ClaimLapsedError,
+  type ClaimedScope,
+  rawError,
+} from "./claim";
 import { computeBatch, recordEntity, type Computed } from "./compute";
 import { decide } from "./decide";
 import {
@@ -35,9 +45,9 @@ import {
 import { addedOwnership, describeDifference, type Difference } from "./diff";
 import {
   driftPlan,
-  isolatedInsert,
-  proofCorrections,
+  driftProof,
   type DriftPlan,
+  type DriftProof,
   type DriftRuling,
   type ProofCorrection,
 } from "./drift-ruling";
@@ -154,25 +164,48 @@ async function corroboratedProofs(
   );
 }
 
+/**
+ * Whether current evidence holds a proof, read in the caller's transaction.
+ * Never reuse a result across transactions: an approval re-reads its proof
+ * evidence under its own write gate. An insert proof also returns the facts
+ * its read-back must preserve.
+ */
+async function proofHolds(
+  tx: Database,
+  computed: Computed,
+  proof: DriftProof,
+): Promise<{ holds: boolean; readBack?: Json }> {
+  switch (proof.kind) {
+    case "conserved":
+      return { holds: true };
+    case "insert": {
+      const readBack = await computed.reconciler.drift?.provesInsert?.(
+        tx,
+        computed.scope,
+        proof.insert,
+        false,
+      );
+      return readBack == null ? { holds: false } : { holds: true, readBack };
+    }
+    case "corrections":
+      return {
+        holds: await corroboratedProofs(tx, computed, proof.corrections),
+      };
+    default: {
+      const unreachable: never = proof;
+      return unreachable;
+    }
+  }
+}
+
 /** Publish an automatic proof check only when its current evidence supports it. */
 export async function currentDriftPlan(
   tx: Database,
   plan: DriftPlan,
 ): Promise<DriftPlan> {
-  if (plan.ruling !== "rewrite" || plan.computed.reconciler.drift?.conserved)
-    return plan;
-  const insert = isolatedInsert(plan.computed, plan.diff);
-  if (insert && plan.computed.reconciler.drift?.provesInsert)
-    return (await plan.computed.reconciler.drift.provesInsert(
-      tx,
-      plan.computed.scope,
-      insert,
-      false,
-    )) !== null
-      ? plan
-      : { ...plan, ruling: "hold" };
-  const proofs = proofCorrections(plan.computed, plan.diff);
-  return proofs && (await corroboratedProofs(tx, plan.computed, proofs))
+  if (plan.ruling !== "rewrite") return plan;
+  const proof = driftProof(plan.computed, plan.diff);
+  return proof && (await proofHolds(tx, plan.computed, proof)).holds
     ? plan
     : { ...plan, ruling: "hold" };
 }
@@ -184,21 +217,29 @@ async function computeDriftPairs(
   scopes: readonly ScopeRef[],
 ): Promise<DriftPair[]> {
   const q = repositoryQueries(db);
-  const [visible, hidden] = await Promise.all([
-    computeBatch(q, registry, reconciler, scopes, {
-      db,
-      locked: false,
-      hideBaseline: false,
-    }),
-    computeBatch(q, registry, reconciler, scopes, {
-      db,
-      locked: false,
-      hideBaseline: true,
-    }),
-  ]);
-  return visible.map((item, index) => ({
+  const visible = await computeBatch(q, registry, reconciler, scopes, {
+    db,
+    locked: false,
+    hideBaseline: false,
+  });
+  // Hiding baseline bindings changes only the binding reads that returned
+  // one; every other scope's released derivation is its visible one.
+  const baselined = visible.filter((item) => item.readBaseline);
+  const hidden = new Map(
+    (baselined.length
+      ? await computeBatch(
+          q,
+          registry,
+          reconciler,
+          baselined.map((item) => item.scope),
+          { db, locked: false, hideBaseline: true },
+        )
+      : []
+    ).map((item) => [item.scope.key, item]),
+  );
+  return visible.map((item) => ({
     visible: item,
-    hidden: hidden[index]!,
+    hidden: hidden.get(item.scope.key) ?? item,
   }));
 }
 
@@ -345,8 +386,8 @@ export async function recordDrifts(
     hold?: boolean;
     memberSweep?: boolean;
   } = {},
-): Promise<void> {
-  if (!proposals.length) return;
+): Promise<string[]> {
+  if (!proposals.length) return [];
   const rows = await Promise.all(
     proposals.map(async (plan) => {
       const { computed, ruling } = plan;
@@ -431,23 +472,28 @@ export async function recordDrifts(
         ELSE excluded.difference - 'memberSweep' END,
       "askCount" = excluded."askCount", "estimatedCostMicros" = excluded."estimatedCostMicros",
       "updatedAt" = now()`);
+  return rows.map((row) => row.proposalHash);
 }
 
-/** A changed preview requires fresh consent. Retiring it leaves independent gaps in place. */
+/**
+ * A changed preview requires fresh consent. Retiring it leaves independent
+ * gaps in place. Returns the stored proposal's new hash, or null when retired.
+ */
 async function refreshProposal(
   tx: Database,
   registry: KernelRegistry,
   scope: ScopeRef,
   preview: DriftPlan,
-) {
+): Promise<string | null> {
   const q = repositoryQueries(tx);
   const plan = await currentDriftPlan(tx, preview);
   if (plan.ruling !== "clean" && plan.ruling !== "fill") {
-    await recordDrifts(q, [plan], { hold: true });
+    const [current] = await recordDrifts(q, [plan], { hold: true });
     if (plan.ruling === "rewrite") await startCubbyDriftDecisions(tx, registry);
-    return;
+    return current ?? null;
   }
   await retireProposal(q, scope);
+  return null;
 }
 
 async function retireProposal(
@@ -512,9 +558,71 @@ async function claimForApproval(
     : null;
 }
 
-class RefusedApproval extends Error {}
+/** Why a proposal was replaced instead of applied; it must be reviewed again. */
+export type SupersededReason =
+  | "retired"
+  | "rules-changed"
+  | "proposal-changed"
+  | "inputs-changed"
+  | "now-clean";
 
-export type ApprovalOutcome = "applied" | "kept" | "stale" | "busy" | "missing";
+/** Why a current proposal was not applied. */
+export type RefusalReason =
+  | "no-derivation"
+  | "disagreement"
+  | "needs-member"
+  | "first-booking-underived"
+  | "first-booking-changed"
+  | "publication"
+  | "lease-lapsed";
+
+/** Exactly one typed outcome per reviewed proposal. */
+export type ApprovalOutcome =
+  | {
+      status: "applied";
+      scope: ScopeRef;
+      proposalHash: string;
+      rule: string | null;
+    }
+  | {
+      status: "kept" | "busy" | "missing";
+      scope: ScopeRef;
+      proposalHash: string;
+    }
+  | {
+      status: "superseded";
+      scope: ScopeRef;
+      proposalHash: string;
+      reason: SupersededReason;
+      /** The replacement proposal's hash, or null when the proposal was retired. */
+      current: string | null;
+    }
+  | {
+      status: "refused";
+      scope: ScopeRef;
+      proposalHash: string;
+      reason: RefusalReason;
+      detail: string | null;
+    };
+
+export type ApprovalStatus = ApprovalOutcome["status"];
+
+/**
+ * Rolls the approval back, including a deferred authority Decision, and
+ * reports `outcome` for the proposal.
+ */
+class RefusedApproval extends Error {
+  constructor(
+    readonly outcome:
+      | { status: "refused"; reason: RefusalReason; detail: string | null }
+      | { status: "busy" },
+  ) {
+    super(outcome.status === "busy" ? "busy" : outcome.reason);
+  }
+}
+
+const refused = (reason: RefusalReason, detail: string | null = null) =>
+  new RefusedApproval({ status: "refused", reason, detail });
 
 const disagreementsOf = (difference: unknown): unknown[] =>
   z
@@ -543,7 +651,7 @@ export async function approveDrift(
     approvalScope: "item",
     mode: "member",
   });
-  if (result === "applied") await wakeAfterCommit(db);
+  if (result.status === "applied") await wakeAfterCommit(db);
   return result;
 }
 
@@ -564,8 +672,9 @@ async function approveOne(
     rule?: (plan: DriftPlan) => string;
   },
 ): Promise<ApprovalOutcome> {
+  const of = { scope, proposalHash };
   try {
-    return await householdWrite(db, async (tx) => {
+    return await householdWrite(db, async (tx): Promise<ApprovalOutcome> => {
       const writes = repositoryQueries(tx);
       const [current] = await writes
         .select()
@@ -573,33 +682,50 @@ async function approveOne(
         .where(
           sql`${drift.scopeKind} = ${scope.kind} AND ${drift.scopeKey} = ${scope.key}`,
         );
-      if (!current) return options.reviewed ? "stale" : "missing";
+      if (!current)
+        return options.reviewed
+          ? { ...of, status: "superseded", reason: "retired", current: null }
+          : { ...of, status: "missing" };
       const reconciler = registry.reconcilers.get(scope.kind)!;
       // Ownership and liveness are implicit inputs to publication. Load them
       // under the same gate as the write, including rows the reconciler never reads.
       const [pair] = await computeDriftPairs(tx, registry, reconciler, [scope]);
-      if (!pair?.visible.desired || !pair.hidden.desired) return "stale";
+      if (!pair?.visible.desired || !pair.hidden.desired)
+        return {
+          ...of,
+          status: "refused",
+          reason: "no-derivation",
+          detail: null,
+        };
       let plan = driftPlan(pair.visible, pair.hidden);
       const candidate = await proposalOf(writes, plan);
-      if (
+      const superseded: SupersededReason | null =
         current.rules !== reconciler.rules ||
-        current.proposalHash !== proposalHash ||
-        candidate.proposalHash !== proposalHash ||
-        (options.reviewed &&
-          (current.inputsHash !== options.reviewed.inputsHash ||
-            plan.computed.inputsHash !== options.reviewed.inputsHash ||
-            current.rules !== options.reviewed.rules)) ||
-        (options.guard && plan.ruling === "clean")
-      ) {
-        await refreshProposal(tx, registry, scope, plan);
-        return "stale";
-      }
+        (options.reviewed && current.rules !== options.reviewed.rules)
+          ? "rules-changed"
+          : current.proposalHash !== proposalHash ||
+              candidate.proposalHash !== proposalHash
+            ? "proposal-changed"
+            : options.reviewed &&
+                (current.inputsHash !== options.reviewed.inputsHash ||
+                  plan.computed.inputsHash !== options.reviewed.inputsHash)
+              ? "inputs-changed"
+              : options.guard && plan.ruling === "clean"
+                ? "now-clean"
+                : null;
+      if (superseded)
+        return {
+          ...of,
+          status: "superseded",
+          reason: superseded,
+          current: await refreshProposal(tx, registry, scope, plan),
+        };
       if (options.keepRecorded) {
         const queued = await writes.execute<{ active: boolean }>(sql`
           SELECT coalesce("claimDeadline" > clock_timestamp(), false) AND "claimToken" IS NOT NULL AS active
           FROM "ScopeDirty" WHERE ("scopeKind", "scopeKey") = (${scope.kind}, ${scope.key})
           FOR UPDATE`);
-        if (queued.rows[0]?.active) return "busy";
+        if (queued.rows[0]?.active) return { ...of, status: "busy" };
         await decide(tx, registry, actor, [
           {
             channel: "assignment",
@@ -615,13 +741,18 @@ async function approveOne(
           },
         ]);
         await retireProposal(writes, scope, acceptanceBasis(pair.visible));
-        return "kept";
+        return { ...of, status: "kept" };
       }
       if (
         disagreementsOf(current.difference).length ||
         plan.ruling === "disagreement"
       )
-        return "stale";
+        return {
+          ...of,
+          status: "refused",
+          reason: "disagreement",
+          detail: null,
+        };
       if (options.guard && plan.ruling !== "rewrite") {
         await recordDrifts(
           writes,
@@ -633,36 +764,31 @@ async function approveOne(
           ],
           { hold: true },
         );
-        return "stale";
+        return {
+          ...of,
+          status: "refused",
+          reason: "needs-member",
+          detail: null,
+        };
       }
-      // A charge's reviewed first booking can come from an empty baseline or a Sweep.
-      const inserts = plan.diff.inserts;
-      const booksCharge =
-        scope.kind === "purchaseEvent" &&
-        inserts.some(({ target }) => target.entity === "purchase") &&
-        inserts.some(
-          ({ target, values }) =>
-            target.name === "FinancialTransactionAllocation" &&
-            values.transactionId === scope.key,
-        );
-      const acceptsBank =
-        scope.kind === "bankEvent" &&
-        pair.visible.storedBindings.some(
-          (binding) =>
-            binding.basis === "baseline" &&
-            binding.eventKey.startsWith("baseline:empty:"),
-        );
-      const deferredDecision = options.reviewed && (acceptsBank || booksCharge);
+      // A reviewed first booking (from an empty baseline or a Sweep) carries
+      // the reconciler's own authority Decision, recorded before re-deriving.
+      const firstBooking = reconciler.drift?.firstBooking;
+      const deferredDecision =
+        options.reviewed &&
+        firstBooking?.applies({
+          scope,
+          diff: plan.diff,
+          storedBindings: pair.visible.storedBindings,
+        })
+          ? firstBooking
+          : null;
       if (deferredDecision) {
         await decide(tx, registry, actor, [
           {
             channel: "assignment",
             kind: "set",
-            subject:
-              scope.kind === "bankEvent"
-                ? `bank:${scope.key}`
-                : `purchaseEvent:${scope.key}`,
-            field: scope.kind === "bankEvent" ? "accept" : "book",
+            ...deferredDecision.authority(scope),
             value: true,
             proposalHash,
             scopes: [scope],
@@ -672,47 +798,19 @@ async function approveOne(
           scope,
         ]);
         if (!authorized?.visible.desired || !authorized.hidden.desired)
-          throw new RefusedApproval();
+          throw refused("first-booking-underived");
         const accepted = driftPlan(authorized.visible, authorized.hidden);
-        // Book supplies decision authority to the exact statement bindings shown in the preview.
-        const bindingKey = ({
-          fact,
-          eventKey,
-        }: Difference["bindingsAdd"][number]) =>
-          canonicalJson([fact.kind, fact.id, eventKey]);
-        const reviewedProof = new Set(
-          plan.diff.bindingsAdd
-            .filter(
-              ({ fact, basis }) =>
-                basis === "proven" &&
-                (fact.kind === "sourceOccurrence" ||
-                  fact.kind === "statementObservation"),
-            )
-            .map(bindingKey),
-        );
         const replay =
-          scope.kind === "purchaseEvent"
-            ? {
-                ...accepted,
-                diff: {
-                  ...accepted.diff,
-                  bindingsAdd: accepted.diff.bindingsAdd.map((binding) =>
-                    binding.basis === "decision" &&
-                    reviewedProof.has(bindingKey(binding))
-                      ? { ...binding, basis: "proven" as const }
-                      : binding,
-                  ),
-                },
-              }
-            : accepted;
+          deferredDecision.replay?.(plan.diff, accepted) ?? accepted;
         if ((await proposalOf(writes, replay)).proposalHash !== proposalHash)
-          throw new RefusedApproval();
+          throw refused("first-booking-changed");
         plan = accepted;
       }
       const claimed = await claimForApproval(writes, registry, scope);
       if (!claimed) {
-        if (deferredDecision) throw new RefusedApproval();
-        return "busy";
+        // The claim is unavailable; the deferred Decision rolls back with it.
+        if (deferredDecision) throw new RefusedApproval({ status: "busy" });
+        return { ...of, status: "busy" };
       }
       const [outcome] = await applyComputed(
         tx,
@@ -737,12 +835,23 @@ async function approveOne(
           },
         },
       );
+      if (outcome?.status === "conflict") {
+        const conflict = publicationConflict(outcome.cause);
+        // A retryable database conflict propagates so the caller's
+        // serialization recovery retries the whole approval.
+        if (conflict === "retry") throw outcome.cause;
+        if (conflict === "busy") throw new RefusedApproval({ status: "busy" });
+        throw refused("publication", rawError(outcome.cause));
+      }
+      if (outcome?.cause instanceof ClaimLapsedError)
+        throw refused("lease-lapsed");
       if (outcome?.status !== "applied" && outcome?.status !== "waiting")
-        throw new RefusedApproval();
+        throw refused("publication", outcome?.error ?? null);
       const lease = await writes.execute<{ live: boolean }>(
         sql`SELECT clock_timestamp() < ${claimed.deadline.toISOString()}::timestamptz AS live`,
       );
-      if (!lease.rows[0]?.live) throw new RefusedApproval();
+      if (!lease.rows[0]?.live) throw refused("lease-lapsed");
+      const rule = options.rule?.(plan) ?? null;
       await decide(tx, registry, actor, [
         {
           channel: "assignment",
@@ -752,23 +861,25 @@ async function approveOne(
           value: {
             proposalHash,
             scope: options.approvalScope,
-            ...(options.rule ? { rule: options.rule(plan) } : {}),
+            ...(rule ? { rule } : {}),
           },
           proposalHash,
         },
       ]);
-      return "applied";
+      return { ...of, status: "applied", rule };
     });
   } catch (error) {
-    if (error instanceof RefusedApproval) return "stale";
+    if (error instanceof RefusedApproval) return { ...of, ...error.outcome };
     throw error;
   }
 }
 
-/** The rules a Cubby approval cites on its Decision. */
-const MONEY_CONSERVING_RULE = "money-conserving rewrite";
-const CORROBORATED_PROOF_RULE = "corroborated proof correction";
-const PROVEN_INSERT_RULE = "independently proven insert";
+/** The rule a Cubby approval cites on its Decision, by the proof it rests on. */
+const PROOF_RULE = {
+  conserved: "money-conserving rewrite",
+  insert: "independently proven insert",
+  corrections: "corroborated proof correction",
+} as const satisfies Record<DriftProof["kind"], string>;
 
 /**
  * Cubby approves a rewrite itself (ADR 0029 section 11) through the same
@@ -785,21 +896,34 @@ export async function approveByCubby(
   proposalHash: string,
 ): Promise<ApprovalOutcome | "held"> {
   const guard: ApplyGuard = async (tx, computed, diff) => {
-    if (computed.reconciler.drift?.conserved)
+    const proof = driftProof(computed, diff);
+    if (proof?.kind === "conserved")
       return conservationGuard(tx, computed, diff);
-    const insert = isolatedInsert(computed, diff);
-    const prove = computed.reconciler.drift?.provesInsert;
-    if (insert && prove) {
-      const before = await prove(tx, computed.scope, insert, false);
-      if (before === null)
+    const check = proof
+      ? await proofHolds(tx, computed, proof)
+      : { holds: false };
+    if (proof?.kind === "insert") {
+      if (!check.holds)
         throw new KernelRefusal("Current evidence does not prove the insert");
+      const before = check.readBack;
       return async () => {
-        const after = await prove(tx, computed.scope, insert, true);
-        if (after === null || canonicalJson(after) !== canonicalJson(before))
+        const after = await computed.reconciler.drift?.provesInsert?.(
+          tx,
+          computed.scope,
+          proof.insert,
+          true,
+        );
+        if (after == null || canonicalJson(after) !== canonicalJson(before))
           throw new KernelRefusal("The insert did not preserve its read-back");
       };
     }
-    return proofCorrectionGuard(tx, computed, diff);
+    // The owner rule without a money read-back: the change only replaces the
+    // scope's own proofs, each corroborated inside this write transaction.
+    if (!check.holds)
+      throw new KernelRefusal(
+        `${computed.scope.kind} ${computed.scope.key}: no current decision binding corroborates the corrected proof`,
+      );
+    return async () => {};
   };
   const outcome = await approveOne(
     db,
@@ -811,18 +935,12 @@ export async function approveByCubby(
       approvalScope: "item",
       mode: "background",
       guard,
-      rule: ({ computed, diff }) => {
-        if (computed.reconciler.drift?.conserved) return MONEY_CONSERVING_RULE;
-        if (
-          computed.reconciler.drift?.provesInsert &&
-          isolatedInsert(computed, diff)
-        )
-          return PROVEN_INSERT_RULE;
-        return CORROBORATED_PROOF_RULE;
-      },
+      rule: ({ computed, diff }) =>
+        PROOF_RULE[driftProof(computed, diff)?.kind ?? "corrections"],
     },
   );
-  if (outcome !== "stale") return outcome;
+  if (outcome.status !== "superseded" && outcome.status !== "refused")
+    return outcome;
   const gaps = [heldBaselineGap(scope, proposalHash)];
   // Only a proposal still waiting on Cubby's check becomes a Member hold;
   // the scope's other gaps stay. The write gate orders it with any refresh,
@@ -906,21 +1024,6 @@ const conservationGuard: ApplyGuard = async (tx, computed, diff) => {
   };
 };
 
-/**
- * The owner rule of a Cubby approval without a money read-back. The change
- * may only replace the scope's own proofs, and each fact's accepted binding
- * must already name the event its proof moves to, read inside the approval's
- * write transaction. Anything else rolls back and waits on a member.
- */
-const proofCorrectionGuard: ApplyGuard = async (tx, computed, diff) => {
-  const proofs = proofCorrections(computed, diff);
-  if (!proofs || !(await corroboratedProofs(tx, computed, proofs)))
-    throw new KernelRefusal(
-      `${computed.scope.kind} ${computed.scope.key}: no current decision binding corroborates the corrected proof`,
-    );
-  return async () => {};
-};
-
 /** Read the material values through the same database transaction for either approver. */
 async function verifyPublishedValues(tx: Database, diff: Difference) {
   const q = repositoryQueries(tx);
@@ -958,6 +1061,8 @@ export const reviewedDrift = z.strictObject({
   proposalHash: z.string(),
   inputsHash: z.string(),
   rules: z.string(),
+  /** The public record the preview showed, so a retired proposal stays identifiable. */
+  record: z.string().nullable(),
 });
 export type ReviewedDrift = z.infer<typeof reviewedDrift>;
 
@@ -1083,11 +1188,22 @@ export async function previewDrift(
         proposalHash,
         inputsHash,
         rules,
+        record: row.record,
       },
     }));
 }
 
 /** Apply the exact previewed set; never expand membership during approval. */
+export type ReviewedApprovalCount =
+  | Exclude<ApprovalStatus, "superseded">
+  | "stale";
+
+/** Each reviewed proposal's outcome, bound to the record its preview showed. */
+export type ReviewedApproval = {
+  counts: Record<ReviewedApprovalCount, number>;
+  outcomes: (ApprovalOutcome & { record: string | null })[];
+};
+
 export async function approveReviewedDrift(
   db: Database,
   registry: KernelRegistry,
@@ -1095,8 +1211,8 @@ export async function approveReviewedDrift(
   reviewed: readonly ReviewedDrift[],
   group: boolean,
   keepRecorded = false,
-): Promise<Record<ApprovalOutcome, number>> {
-  const counts = { applied: 0, kept: 0, stale: 0, busy: 0, missing: 0 };
+): Promise<ReviewedApproval> {
+  const outcomes: ReviewedApproval["outcomes"] = [];
   for (const entry of reviewed) {
     const result = await approveOne(
       db,
@@ -1111,8 +1227,19 @@ export async function approveReviewedDrift(
         keepRecorded,
       },
     );
-    counts[result]++;
+    outcomes.push({ ...result, record: entry.record });
   }
+  const counts: ReviewedApproval["counts"] = {
+    applied: 0,
+    kept: 0,
+    stale: 0,
+    busy: 0,
+    missing: 0,
+    refused: 0,
+  };
+  // `stale` counts superseded proposals: each must be reviewed again.
+  for (const { status } of outcomes)
+    counts[status === "superseded" ? "stale" : status]++;
   if (counts.applied) await wakeAfterCommit(db);
-  return counts;
+  return { counts, outcomes };
 }

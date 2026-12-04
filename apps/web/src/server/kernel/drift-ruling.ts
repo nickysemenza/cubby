@@ -300,10 +300,28 @@ export function driftRuling(computed: Computed, diff: Difference): DriftRuling {
   // A Cubby approval never re-asks accepted history (ADR 0028 item 6).
   if (ownership || diff.merges.length || !fillAsks) return "hold";
   // Without a money read-back Cubby corrects only its own proofs.
-  return computed.reconciler.drift?.conserved ||
-    (computed.reconciler.drift?.provesInsert &&
-      isolatedInsert(computed, diff)) ||
-    proofCorrections(computed, diff)
-    ? "rewrite"
-    : "hold";
+  return driftProof(computed, diff) ? "rewrite" : "hold";
+}
+
+/** The one proof a Cubby rewrite rests on, in precedence order. */
+export type DriftProof =
+  | { kind: "conserved" }
+  | { kind: "insert"; insert: NonNullable<ReturnType<typeof isolatedInsert>> }
+  | { kind: "corrections"; corrections: ProofCorrection[] };
+
+/**
+ * A money read-back the reconciler declares, else an isolated insert it can
+ * prove, else corrections of the scope's own proofs. Whether current evidence
+ * holds the proof is read separately inside each transaction that relies on it.
+ */
+export function driftProof(
+  computed: Computed,
+  diff: Difference,
+): DriftProof | null {
+  const policy = computed.reconciler.drift;
+  if (policy?.conserved) return { kind: "conserved" };
+  const insert = policy?.provesInsert ? isolatedInsert(computed, diff) : null;
+  if (insert) return { kind: "insert", insert };
+  const corrections = proofCorrections(computed, diff);
+  return corrections ? { kind: "corrections", corrections } : null;
 }

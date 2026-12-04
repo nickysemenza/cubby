@@ -149,6 +149,12 @@ export type Computed = {
   decisions: readonly { subject: string; id: string }[];
   inputsHash: string;
   durationMs: number;
+  /**
+   * An unaccepted binding read returned a baseline row. Only then can a
+   * `hideBaseline` computation differ from this one: every other read is the
+   * same in both modes.
+   */
+  readBaseline: boolean;
 };
 
 export type ComputeMode = ReadMode & {
@@ -292,6 +298,7 @@ async function computeBatchInPhase(
       return known.output;
     });
   };
+  const baselineReaders = new Set<string>();
   const reads = createReads(
     q,
     reconciler,
@@ -299,6 +306,7 @@ async function computeBatchInPhase(
     ledger,
     mode,
     readAnswers,
+    baselineReaders,
   );
   const released = new Set(
     (mode.released ?? []).map(
@@ -636,6 +644,7 @@ async function computeBatchInPhase(
           ),
         ),
         durationMs,
+        readBaseline: baselineReaders.has(scope.key),
       };
     }),
   );
@@ -664,6 +673,7 @@ function failed(
     decisions: [],
     inputsHash: "",
     durationMs,
+    readBaseline: false,
   };
 }
 
