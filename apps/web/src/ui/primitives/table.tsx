@@ -102,6 +102,14 @@ function TableHead({ className, ...props }: React.ComponentProps<"th">) {
   );
 }
 
+/** Virtualized desktop data cells set selection padding explicitly, avoiding per-cell `:has()` checks. */
+export function tableDataCellClassName(className?: string) {
+  return cn(
+    "h-(--table-row-height) min-w-0 px-2 py-0.5 align-middle whitespace-nowrap tabular-nums",
+    className,
+  );
+}
+
 export function tableCellClassName(className?: string) {
   return cn(
     "h-(--table-row-height) min-w-0 px-2 py-0.5 align-middle whitespace-nowrap tabular-nums [&:has([role=checkbox])]:pr-0",

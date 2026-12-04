@@ -9,16 +9,19 @@ import {
 import { cn } from "cn";
 import type { ReactNode } from "react";
 
+/** Static missing-value element shared across resting table cells. */
+export const WAITING_VALUE_NODE = (
+  <span
+    title={FIELD_WAITING_LABEL}
+    className="min-w-0 truncate font-sans text-muted-foreground"
+  >
+    {FIELD_WAITING_LABEL}
+  </span>
+);
+
 /** A computed value Cubby has not published: the one missing-value phrase. */
 export function WaitingValue() {
-  return (
-    <span
-      title={FIELD_WAITING_LABEL}
-      className="min-w-0 truncate font-sans text-muted-foreground"
-    >
-      {FIELD_WAITING_LABEL}
-    </span>
-  );
+  return WAITING_VALUE_NODE;
 }
 
 /** Marks stay in the value flow, independent of hover-only cell controls. */

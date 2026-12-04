@@ -57,6 +57,7 @@ function naturalCell(cell: HTMLElement) {
   for (const element of clone.querySelectorAll<HTMLElement>("*")) {
     element.removeAttribute("id");
     element.style.maxWidth = "none";
+    element.style.contain = "none";
     if (
       element.matches(
         "[data-cell-frame], [data-cell-value], .truncate, .w-full",
@@ -285,6 +286,11 @@ export function useRenderedColumnWidths<TData extends RowData>(
     };
     const observer = new MutationObserver((mutations) => {
       for (const mutation of mutations) {
+        if (
+          mutation.target instanceof HTMLElement &&
+          mutation.target.tagName === "TBODY"
+        )
+          continue;
         const element =
           mutation.target instanceof Element
             ? mutation.target

@@ -9,7 +9,8 @@ import type { InfiniteScrollControls } from "../../entity/hooks/use-infinite-tab
  * at each page boundary) and only on intersection *changes*, so a
  * state flip while the sentinel was already in view never fetched.
  *
- * Runway is two panes of rows, with a 30-row floor.
+ * Runway is three panes of rows, with a 60-row floor so fast desktop flicks
+ * prefetch well ahead of the bottom edge.
  */
 function shouldPrefetchNextPage({
   lastVisibleIndex,
@@ -20,6 +21,7 @@ function shouldPrefetchNextPage({
   scrollOffset,
   hasNextPage,
   isFetchingNextPage,
+  isFetchNextPageError,
   isTransitioning,
 }: {
   lastVisibleIndex: number;
@@ -30,15 +32,21 @@ function shouldPrefetchNextPage({
   scrollOffset: number;
   hasNextPage: boolean;
   isFetchingNextPage: boolean;
+  isFetchNextPageError: boolean;
   isTransitioning: boolean;
 }): boolean {
-  if (!hasNextPage || isFetchingNextPage || isTransitioning || rowCount === 0)
+  if (
+    !hasNextPage ||
+    isFetchingNextPage ||
+    isFetchNextPageError ||
+    isTransitioning ||
+    rowCount === 0
+  )
     return false;
-  // Fill an undersized pane, but leave a full opening viewport quiet. Starting
-  // the runway on mount competes with primary paint and can drain several pages
-  // before a person scrolls; a restored offset still counts as scroll demand.
-  if (scrollOffset <= 0) return paneHeight > 0 && totalSize <= paneHeight;
-  const runway = Math.max(30, visibleRows * 2);
+  // Fill an undersized pane or a thin below-the-fold buffer (< 1.5 screens),
+  // while leaving a full multi-screen opening viewport quiet until scrolled.
+  if (scrollOffset <= 0) return paneHeight > 0 && totalSize <= paneHeight * 1.5;
+  const runway = Math.max(60, visibleRows * 3);
   return lastVisibleIndex >= rowCount - runway;
 }
 
@@ -72,6 +80,7 @@ export function useInfinitePrefetch({
       scrollOffset,
       hasNextPage: infiniteScroll.hasNextPage,
       isFetchingNextPage: infiniteScroll.isFetchingNextPage,
+      isFetchNextPageError: infiniteScroll.isFetchNextPageError ?? false,
       isTransitioning: infiniteScroll.isTransitioning,
     });
   const fetchNextPage = infiniteScroll?.fetchNextPage;

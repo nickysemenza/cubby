@@ -597,9 +597,12 @@ export function createImageColumn<T extends object>(
         />
       );
       const imageEntity = ref?.entityKind ?? rowEntity(info.row.original);
+      const rawId =
+        typeof info.row.original === "object" && info.row.original !== null
+          ? Reflect.get(info.row.original, "id")
+          : undefined;
       const imageId =
-        ref?.entityId ??
-        z.object({ id: z.string() }).safeParse(info.row.original).data?.id;
+        ref?.entityId ?? (typeof rawId === "string" ? rawId : undefined);
       return imageEntity && imageId ? (
         <ImageChainPopover entity={imageEntity} id={imageId}>
           {thumbnail}
