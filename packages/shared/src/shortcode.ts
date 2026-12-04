@@ -110,21 +110,20 @@ export { SHORTCODE_TYPES, type ShortcodeFor } from "./shortcode-schema";
 export type AnyShortcode = z.infer<(typeof SHORTCODE_SCHEMA)[ShortcodeType]>;
 
 type ShortcodeFromPrefix<S extends string> = S extends unknown
-  ?
-      | {
-          [
-            T in ShortcodeType
-          ]: Uppercase<S> extends `${(typeof SHORTCODE_PREFIX)[T]}${string}`
-            ? ShortcodeFor<T>
-            : never;
-        }[ShortcodeType]
-      | {
-          [
-            P in keyof typeof LEGACY_SHORTCODE_PREFIX
-          ]: Uppercase<S> extends `${P}${string}`
-            ? ShortcodeFor<(typeof LEGACY_SHORTCODE_PREFIX)[P]>
-            : never;
-        }[keyof typeof LEGACY_SHORTCODE_PREFIX]
+  ? | {
+        [
+          T in ShortcodeType
+        ]: Uppercase<S> extends `${(typeof SHORTCODE_PREFIX)[T]}${string}`
+          ? ShortcodeFor<T>
+          : never;
+      }[ShortcodeType]
+    | {
+        [
+          P in keyof typeof LEGACY_SHORTCODE_PREFIX
+        ]: Uppercase<S> extends `${P}${string}`
+          ? ShortcodeFor<(typeof LEGACY_SHORTCODE_PREFIX)[P]>
+          : never;
+      }[keyof typeof LEGACY_SHORTCODE_PREFIX]
   : never;
 
 // Fall back per input member so a normalized member cannot disappear from a

@@ -32,6 +32,8 @@
  *     ≥11.10 wires TanStack Start's default server entry through this. On CF,
  *     identity is correct: `withSentry` already wraps the worker fetch and the
  *     Node tunnel route does not apply.
+ *   - `setTunnelRoute` — the build plugin invokes this even without a tunnel;
+ *     Cubby does not configure one for its Cloudflare Worker.
  *
  * Adding a new `Sentry.*` call to isomorphic or server code means adding it
  * here too. vite.config.ts fails the SSR build on IMPORT_IS_UNDEFINED so a
@@ -57,4 +59,11 @@ export function wrapFetchWithSentry<T>(handler: T): T {
 /** Identity: CF already wraps fetch; the Sentry tunnel route is Node SSR wiring. */
 export function _INTERNAL_wrapServerEntryWithSentryTunnel<T>(entry: T): T {
   return entry;
+}
+
+/** The Worker does not support the Sentry managed tunnel. */
+export function setTunnelRoute(tunnel?: unknown): void {
+  if (tunnel !== undefined) {
+    throw new Error("Sentry managed tunnels are not supported on the Worker");
+  }
 }

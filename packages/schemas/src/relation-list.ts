@@ -310,12 +310,11 @@ type FilterUrlKeys<F extends RelationFilter> = F extends unknown
     ? `${F["columnId"]}From` | `${F["columnId"]}To`
     : F["kind"] extends "text" | "boolean"
       ? F["columnId"]
-      :
-          | F["columnId"]
-          | `${F["columnId"]}Exclude`
-          | (F extends { readonly nullable: object }
-              ? `${F["columnId"]}Presence`
-              : never)
+      : | F["columnId"]
+        | `${F["columnId"]}Exclude`
+        | (F extends { readonly nullable: object }
+            ? `${F["columnId"]}Presence`
+            : never)
   : never;
 /** Every URL key a declared list's filters write. */
 export type RelationListUrlKey<
