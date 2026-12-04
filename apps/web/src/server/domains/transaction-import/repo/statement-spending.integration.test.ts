@@ -4243,6 +4243,48 @@ describe("statement spending review and re-import", () => {
     });
     await expectFixedPoint();
   });
+  it("asks about an observed same-source overlap and books independent posted charges", async () => {
+    const setup = await fixture("synthetic-posted-one");
+    const [first] = await getDb(ctx.db).select().from(sourceTransactionRecord);
+    expect(
+      (await decideObservation(setup, first!.shortcode, "book")).status,
+    ).toBe("applied");
+
+    const observed = setup.input.rows[0]!;
+    await recordSourceTransactionRecords(
+      ctx.db,
+      {
+        ...setup.input,
+        import: { ...setup.input.import, fingerprint: "synthetic-observed" },
+        rows: [
+          {
+            ...observed,
+            rawDescription: "Synthetic Orchard export charge",
+            providerTransactionId: null,
+            providerAccountId: null,
+            providerData: undefined,
+            providerStatus: null,
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    const [overlap] = await getDb(ctx.db)
+      .select()
+      .from(sourceTransactionRecord)
+      .where(sql`${sourceTransactionRecord.providerTransactionId} is null`);
+    const result = await decideObservation(setup, overlap!.shortcode, "book");
+    expect(result.gaps).toContainEqual(
+      expect.stringContaining("same or distinct"),
+    );
+    await expectDuplicateHold(overlap!.occurrenceId);
+
+    const second = await recordRow("synthetic-posted-two", "2026-05-04", 42.5);
+    expect(
+      (await decideObservation(setup, second.shortcode, "book")).status,
+    ).toBe("applied");
+    expect((await ledgerRows()).transactions).toHaveLength(2);
+  });
   it("books a weekly same-vendor charge past last week's provably settled Purchase", async () => {
     const setup = await fixture("weekly-one");
     const [first] = await getDb(ctx.db).select().from(sourceTransactionRecord);
