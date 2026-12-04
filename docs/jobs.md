@@ -268,10 +268,11 @@ work.
 
 ## Wakes and progress
 
-The daytime 07:00 and 19:00 Pacific checks admit due mail and recover missed
-starts. The morning check admits upkeep. With nothing runnable, crons start
-no work. [Quiet hours](adr/0030-bounded-windows-for-routine-background-work.md)
-govern routine admission.
+The daytime 07:00 and 19:00 Pacific checks admit due mail, recover missed
+starts, and release funding waits when a source is usable. The morning check
+admits upkeep. With nothing runnable, crons start no work.
+[Quiet hours](adr/0030-bounded-windows-for-routine-background-work.md) govern
+routine admission.
 
 `machinery.drain_now` (CLI `cubby call machinery.drainNow`) starts or joins the
 one household drain at any hour. It admits due work in a short surge across

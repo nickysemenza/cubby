@@ -1,5 +1,6 @@
 import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { BACKGROUND_TASK_MESSAGE_VERSION } from "@cubby/schemas/queue-messages";
+import { runStatus } from "@cubby/schemas/run-fields";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { sql } from "drizzle-orm";
 import { buildKernelContext } from "tooling/scenarios/context";
@@ -7,9 +8,11 @@ import { withTestDb } from "tooling/test-setup";
 import { expect, it, vi } from "vitest";
 
 import { quietHoursEnd } from "~/lib/household-date";
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { machineryHandlers } from "~/server/domains/work/operations/machinery.server";
 import { workQueueHandlers } from "~/server/domains/work/operations/work-queue.server";
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
@@ -61,10 +64,29 @@ it("keeps idle nights database-free and reaches local 07:00 across both DST chan
   }
 });
 
-it("files one set of daytime mail work for a duplicate check", async () => {
+it("recovers an import without a Pass and files one set of daytime mail work for a duplicate check", async () => {
+  await insertFieldsFixture(ctx.db, "ledgerParty", {
+    name: "Synthetic funding member",
+    kind: "member",
+    userId: ctx.actor.userId,
+  });
+  const runId = await ensureRun(ctx.db, ctx.actor, {
+    purpose: "mail_import",
+    trigger: "scheduled",
+    execution: false,
+  });
+  await repositoryQueries(ctx.db).execute(sql`
+    UPDATE "Run" SET status=${runStatus.enum.paused_auth}, "failureCode"='execution_limit',
+      "updatedAt"=now()-interval '1 minute' WHERE id=${runId}::uuid`);
+  expect(await readPasses(ctx.db, { runId })).toHaveLength(0);
+
   const check = { day: "2026-01-15", scheduledKey: "2026-01-15/07" };
   expect(await startMailCheck(ctx.db, check)).toMatchObject({ started: true });
+  expect(await readPasses(ctx.db, { runId })).toMatchObject([
+    { name: "run.execute", doneAt: null, cursor: { coordinator: true } },
+  ]);
   expect(await startMailCheck(ctx.db, check)).toMatchObject({ started: false });
+  expect(await readPasses(ctx.db, { runId })).toHaveLength(1);
   // Gap admission can claim its own Pass while the census still owes its first page.
   for (const name of [
     "purchase.discovery",
