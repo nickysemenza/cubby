@@ -34,6 +34,7 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   financialClaimGroupVisible,
   livePurchasePaperworkWait,
+  pricedOrderLinesWait,
 } from "~/server/domains/financial-transaction/repo/work-facts";
 import { workScopeStateSql } from "~/server/domains/run/repo/run-execution";
 import {
@@ -324,7 +325,10 @@ export function scopeGapRecordsSql(
           : sql``
       }
     ), actionable AS MATERIALIZED (
-      SELECT m.*, (m."scopeKind" = 'purchaseEvent' AND m.gap->>'workClass' <> ${gapWorkClass.enum.member_hold}) AS "preferPurchase"
+      SELECT m.*, coalesce(m."scopeKind" = 'purchaseEvent' AND (
+        (starts_with(m."scopeKey", 'order:') AND m.gap->>'workClass' = ${gapWorkClass.enum.agent_work})
+        OR (m.gap->>'kind' = ${kernelGap.shape.kind.enum.evidence} AND m.gap->>'input' = ${pricedOrderLinesWait})
+      ), false) AS "preferPurchase"
       FROM member_scopes m WHERE NOT EXISTS (
         SELECT 1 FROM "ScopeDirty" d
         WHERE d."scopeKind" = m."scopeKind" AND d."scopeKey" = m."scopeKey"
@@ -346,7 +350,7 @@ export function scopeGapRecordsSql(
             options.executableAgentOnly
               ? sql`AND (
             m.gap->>'workClass' <> ${gapWorkClass.enum.agent_work}
-            OR m."scopeKind" = 'purchaseEvent'
+            OR (m."scopeKind" = 'purchaseEvent' AND starts_with(m."scopeKey", 'order:'))
             OR jsonb_array_length(coalesce(m.gap->'actions', '[]'::jsonb)) > 0
           )`
               : sql``
