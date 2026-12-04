@@ -2,18 +2,20 @@ import { vendorOut } from "@cubby/schemas/entities/vendor";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { type LedgerPartyShortcode } from "@cubby/schemas/identifiers";
+import { expectStatementBudget } from "tooling/statement-budget";
 import { TEST_ACTOR, withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
-import { kernelPass } from "~/server/db/kernel-schema";
+import { ask, askScope, kernelPass } from "~/server/db/kernel-schema";
 import { createInventoryEntry } from "~/server/domains/inventory/repo/crud";
 import { setInventoryOwnership } from "~/server/domains/inventory/repo/ownership-mutations";
 import { createLedgerParty } from "~/server/domains/ledger-party/repo/ledger-party";
 import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { listOperations } from "~/server/entity-kernel/list-operations";
+import { refreshSearchDocument } from "~/server/generic/search/repo/search-document";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { drainStoredDerived } from "~/server/testing/background-queue";
 import {
@@ -109,20 +111,50 @@ describe("complete list composition", () => {
         status,
         endedAt,
       });
-    const [older, recent, failed, active, stalled] = await Promise.all([
-      seed("completed", old),
-      seed("completed", new Date()),
-      seed("failed", old),
-      seed("running", null),
-      seed("completed", old),
-    ]);
+    const [older, recent, failed, active, stalled, waitingOnAsk] =
+      await Promise.all([
+        seed("completed", old),
+        seed("completed", new Date()),
+        seed("failed", old),
+        seed("running", null),
+        seed("completed", old),
+        seed("completed", old),
+      ]);
     await getDb(ctx.db).insert(kernelPass).values({
       name: RUN_EXECUTE_PASS,
       key: stalled.id,
       availableAt: old,
       admittedAt: old,
     });
-    const all = [older, recent, failed, active, stalled];
+    const [stuck] = await getDb(ctx.db)
+      .insert(ask)
+      .values({
+        inputHash: "synthetic-stuck-run-ask",
+        feature: "synthetic.run",
+        producer: "model",
+        promptVersion: "synthetic",
+        input: {},
+        state: "unknown",
+      })
+      .returning({ id: ask.id });
+    await getDb(ctx.db)
+      .insert(askScope)
+      .values([
+        {
+          askId: stuck!.id,
+          runId: waitingOnAsk.id,
+          scopeKind: "run",
+          scopeKey: waitingOnAsk.id,
+        },
+        {
+          askId: stuck!.id,
+          runId: older.id,
+          scopeKind: "run",
+          scopeKey: older.id,
+          cancelledAt: old,
+        },
+      ]);
+    const all = [older, recent, failed, active, stalled, waitingOnAsk];
     const page = await (
       await listOperations("run")
     ).listFields(
@@ -137,9 +169,11 @@ describe("complete list composition", () => {
       ["id"],
     );
     expect(page.items.map((row) => row.id).sort()).toEqual(
-      [recent, failed, active, stalled].map((row) => row.shortcode).sort(),
+      [recent, failed, active, stalled, waitingOnAsk]
+        .map((row) => row.shortcode)
+        .sort(),
     );
-    expect(page.meta.totalCount).toBe(4);
+    expect(page.meta.totalCount).toBe(5);
   });
   it("returns a canonical keeper after a Vendor merge", async () => {
     const keeper = await insertWithShortcode(ctx.db, "vendor", {
@@ -200,6 +234,7 @@ describe("complete list composition", () => {
         makeProductInput({ name, price }),
         TEST_ACTOR,
       );
+      await refreshSearchDocument(ctx.db, "product", product.entityId);
       const entry = await createInventoryEntry(
         ctx.db,
         {
@@ -220,7 +255,7 @@ describe("complete list composition", () => {
         );
       return id;
     };
-    await stocked("Synthetic first priced", first.output.id, 10);
+    await stocked("Synthetic calibratedvoltmeter", first.output.id, 10);
     await stocked("Synthetic first ordinary", first.output.id);
     await stocked("Synthetic second ordinary", second.output.id);
     const household = await stocked("Synthetic household ordinary", null);
@@ -283,7 +318,23 @@ describe("complete list composition", () => {
     expect(unresolved.items).toHaveLength(1);
     expect(unresolved.meta.hasNextPage).toBe(true);
     expect(unresolved.meta.sums).toEqual({});
-    const pending = await operation.viewCounts(context, { views });
+    const search = {
+      pagination: uncounted.pagination,
+      filters: { ...views[0]?.filters, searchQuery: "calibratedvoltmeter" },
+    };
+    const pendingSearch = await operation.listFields(context, search, [
+      "id",
+      "name",
+    ]);
+    expect(pendingSearch.meta).toMatchObject({
+      totalCount: 0,
+      unresolvedCount: 1,
+      incompleteSums: ["price", "expenseTotal"],
+    });
+    const pending = await expectStatementBudget(
+      () => operation.viewCounts(context, { views }),
+      { statements: 1, parameters: 250 },
+    );
     expect(pending.total).toBe(6);
     expect(pending.views.find((view) => view.id === "first")).toMatchObject({
       count: 0,
@@ -299,6 +350,15 @@ describe("complete list composition", () => {
     expect(complete.meta.incompleteSums).toBeUndefined();
     expect(complete.meta.sums?.price).toBe(10);
     expect(complete.meta.totalLabels?.price).toBe("$10.00");
+    const completeSearch = await operation.listFields(context, search, [
+      "id",
+      "name",
+    ]);
+    expect(completeSearch.meta).toMatchObject({
+      totalCount: 1,
+      unresolvedCount: 0,
+      sums: { price: 10 },
+    });
     expect(counts.total).toBe(6);
     expect(
       counts.views.every((view) => (view.unresolvedCount ?? 0) === 0),

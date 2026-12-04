@@ -127,21 +127,31 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
   const expectedCellCount = Number(
     (await cell.innerText()).replaceAll(",", ""),
   );
-  const pivotDrilled = page.waitForResponse((response) =>
+  const pivotDrilled = page.waitForRequest((request) =>
     dispatchesOperation(
-      response.request(),
+      request,
+      "workQueue.queue",
+      ({ input }) => causePage.safeParse(input).success,
+    ),
+  );
+  await cell.click();
+  const drillRequest = await pivotDrilled;
+  expect(
+    dispatchesOperation(
+      drillRequest,
       "workQueue.queue",
       ({ input }) =>
         causePage
           .extend({ entity: z.array(z.string()).nonempty() })
           .safeParse(input).success,
     ),
-  );
-  await cell.click();
+  ).toBe(true);
+  const drillResponse = await drillRequest.response();
+  if (!drillResponse) throw new Error("Records request produced no response");
   expect(
     (
       await operationResult(
-        await pivotDrilled,
+        drillResponse,
         "workQueue.queue",
         workCauseQueueOutput,
       )

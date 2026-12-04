@@ -374,8 +374,6 @@ const buildEntityOperations = <
         sorts,
         pagination,
         undefined,
-        "page",
-        undefined,
         input.includeCount,
       );
       const page = {

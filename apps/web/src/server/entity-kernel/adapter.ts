@@ -7,7 +7,6 @@ import { type output as ZodOutput, type ZodSchema, z } from "zod";
 import type { ListReadRow } from "~/entity/model/list-read-fields";
 import type { USDAClient } from "~/server/clients/usda";
 import type { Database } from "~/server/db";
-import type { ListReadIntent } from "~/server/db/helpers/query";
 import type { ExpenseLineRoleClassifier } from "~/server/domains/expense/repo/line-role-classifier";
 import type { MealMutationHooks } from "~/server/domains/meal/repo/crud";
 import type { UpcLookupService } from "~/server/domains/product/service/upc-lookup";
@@ -19,7 +18,6 @@ import type {
   EntitySchemaBindingMap,
 } from "~/server/generated/entity-bindings.gen";
 import type { PageFieldReadContexts } from "~/server/generic/derived/repo/read-context";
-import type { ListPreparationScope } from "~/server/generic/list/repo/field-compiler";
 import type { EntityListScaffold } from "~/server/generic/list/repo/list";
 import type {
   ListProjection,
@@ -189,8 +187,6 @@ export type EntityRepository<
     sorts: SortParams[],
     pagination: PaginationParams,
     projection?: ListProjection,
-    readIntent?: Extract<ListReadIntent, "page" | "count">,
-    preparation?: ListPreparationScope,
     includeCount?: boolean,
     includeSummaries?: boolean,
   ): Promise<ListReadPage<ListReadRow>>;

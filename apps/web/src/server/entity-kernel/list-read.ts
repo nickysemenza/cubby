@@ -16,7 +16,6 @@ import {
   publicFieldEnvelopeRows,
   selectedFieldEnvelopeSchema,
 } from "~/server/generic/derived/repo/public-read";
-import { ListPreparationScope } from "~/server/generic/list/repo/field-compiler";
 import { withListGroupBy } from "~/server/generic/list/repo/list";
 import { listTotalLabels } from "~/server/generic/list/repo/list-display-labels";
 import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
@@ -138,8 +137,6 @@ export function defineListOperations<
             parseSorts(binding, input.sort, Boolean(input.filters.searchQuery)),
             pagination,
             projection,
-            "page",
-            undefined,
             input.includeCount,
             input.includeSummaries,
           ),
@@ -227,34 +224,19 @@ export function defineListOperations<
     },
     /**
      * Each saved view's row count, plus the unfiltered total, through the
-     * same list read (and count) a page uses. The browser compiles the
+     * same filter plan a page uses. The browser compiles the
      * filters: Problem semantics alone cover only Problem-backed views.
      */
     async viewCounts(context: EntityKernelContext, value: unknown) {
       const { views } = viewCountsInputSchema.parse(value);
-      const preparation = new ListPreparationScope(context.db);
-      const countOf = async (raw: z.output<typeof inputSchema>["filters"]) => {
-        const result = await reader(
-          context,
-          await filtersFor(context, raw),
-          [],
-          { pageIndex: 0, pageSize: 1 },
-          [],
-          "count",
-          preparation,
-        );
-        return {
-          count: z.number().int().nonnegative().parse(result.count),
-          unresolvedCount: result.unresolvedCount,
-        };
-      };
       const [total, ...counts] = await withTrace(
         "entity.list.viewCounts",
-        () =>
-          Promise.all([
-            countOf({}),
-            ...views.map((view) => countOf(view.filters)),
-          ]),
+        async () => {
+          const filters = [await filtersFor(context, {})];
+          for (const view of views)
+            filters.push(await filtersFor(context, view.filters));
+          return binding.repository.scaffold.countViews(context.db, filters);
+        },
         { "entity.kind": binding.entity },
       );
       return {
@@ -263,7 +245,7 @@ export function defineListOperations<
         views: views.map((view, index) => ({
           id: view.id,
           count: counts[index]?.count ?? 0,
-          ...(counts[index]?.unresolvedCount === undefined
+          ...(counts[index]?.unresolvedCount == null
             ? {}
             : { unresolvedCount: counts[index]?.unresolvedCount }),
         })),

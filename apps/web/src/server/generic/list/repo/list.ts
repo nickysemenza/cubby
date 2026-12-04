@@ -84,6 +84,7 @@ import {
   buildOrderBy,
   buildSearchConditions,
   countWhere,
+  countWhereQuery,
   executeListQueryWithCount,
   householdDaySql,
   type ListReadIntent,
@@ -158,7 +159,7 @@ import {
   listFilterValues,
   type ListFilterValues,
   ListContext,
-  type ListPreparationScope,
+  ListPreparationScope,
   type ListPrepare,
   listPrepare,
   type ListReader,
@@ -232,8 +233,6 @@ interface ListRequest<Filters extends object> {
   includeMetrics?: boolean;
   readIntent?: ListReadIntent;
   projection?: ListProjection;
-  /** Shares prepared derived data across the reads of one request. */
-  preparation?: ListPreparationScope;
   /** Who reads and the clients loaders may call (`context.reader`). */
   reader?: ListReader;
 }
@@ -927,6 +926,10 @@ export function listScaffold<
     };
   };
   const searchable = isSearchableEntity(entity);
+  const searchCondition = (filters: object) =>
+    searchable
+      ? lexicalEligibility(entity, table.id, searchQueryFromFilters(filters))
+      : undefined;
   // A scored entity's `dataStatus`/`dataGap` filters and `dataQualityScore`
   // sort are declared by the manifest block, so they bind here for every
   // list at once rather than beside each repo's own conditions.
@@ -1340,11 +1343,13 @@ export function listScaffold<
         readContext,
         membership,
         project,
+        includeSearch = true,
       }: {
         context?: ListContext;
         readContext?: QualityReadContext;
         membership?: "certain" | "possible";
         project?: (value: SQL) => SQL;
+        includeSearch?: boolean;
       } = {},
     ): ListFilterPlan {
       if (
@@ -1417,15 +1422,7 @@ export function listScaffold<
               return set.matches(sql`${set.column(via)} IN ${ids}`);
             },
           ),
-          ...(searchable
-            ? [
-                lexicalEligibility(
-                  entity,
-                  table.id,
-                  searchQueryFromFilters(filters),
-                ),
-              ]
-            : []),
+          includeSearch ? searchCondition(filters) : undefined,
         ],
       );
       return {
@@ -1484,15 +1481,19 @@ export function listScaffold<
       context: ListContext = ListContext.empty,
     ): SQL {
       if (!scaffold.hasResultFilters(filters)) return sql`false`;
-      const certain = scaffold.where(filters, {
+      const certain = scaffold.plan(filters, {
         context,
         membership: "certain",
-      });
-      const possible = scaffold.where(filters, {
+        includeSearch: false,
+      }).where;
+      const possible = scaffold.plan(filters, {
         context,
         membership: "possible",
-      });
-      return sql`(${possible ?? sql`true`}) IS TRUE AND (${certain ?? sql`true`}) IS NOT TRUE`;
+        includeSearch: false,
+      }).where;
+      const unresolved = sql`(${possible ?? sql`true`}) IS TRUE AND (${certain ?? sql`true`}) IS NOT TRUE`;
+      const search = searchCondition(filters);
+      return search ? sql`${search} AND (${unresolved})` : unresolved;
     },
 
     /** Includes nested scope dependencies rather than only this entity's explicit roots. */
@@ -1525,6 +1526,39 @@ export function listScaffold<
         scaffold.unresolvedWhere(filters, context),
         listTable,
       );
+    },
+
+    /** Saved views share one statement while retaining each filter's indexable WHERE. */
+    async countViews<Filters extends object>(
+      db: Database,
+      views: readonly Filters[],
+    ): Promise<Array<{ count: number; unresolvedCount: number | null }>> {
+      const preparation = new ListPreparationScope(db);
+      const queries: SQL[] = [];
+      for (const [index, filters] of views.entries()) {
+        const context = await scaffold.context(db, {
+          filters,
+          readIntent: "count",
+          preparation,
+        });
+        const count = countWhereQuery(
+          db,
+          listTable,
+          scaffold.where(filters, { context }),
+        );
+        const unresolved = scaffold.hasResultFilters(filters)
+          ? sql`(${countWhereQuery(db, listTable, scaffold.unresolvedWhere(filters, context))})`
+          : sql`NULL::int`;
+        queries.push(
+          sql`SELECT ${index}::int AS position, (${count}) AS count, ${unresolved} AS "unresolvedCount"`,
+        );
+      }
+      if (!queries.length) return [];
+      const { rows } = await repositoryQueries(db).execute<{
+        count: number;
+        unresolvedCount: number | null;
+      }>(sql`${sql.join(queries, sql` UNION ALL `)} ORDER BY position`);
+      return rows;
     },
 
     /** One snapshot per page; refuse any population change during cursor traversal. */
@@ -2020,17 +2054,25 @@ export function listScaffold<
           readIntent: "count",
           projection: keys,
         }));
-      const where = scaffold.where(filters, { context: prepared });
-      const unresolved = scaffold.hasResultFilters(filters)
-        ? scaffold.unresolvedWhere(filters, prepared)
-        : undefined;
+      const hasUnresolved = scaffold.hasResultFilters(filters);
+      const unresolvedOnly =
+        listResultMembershipCarrier.parse(filters).resultMembership ===
+        "unresolved";
+      const certain = scaffold.plan(filters, {
+        context: prepared,
+        ...(hasUnresolved ? { membership: "certain" } : {}),
+        includeSearch: !hasUnresolved,
+      }).where;
+      const matched = sql`total_membership.certain`;
+      const unresolved = sql`${matched} IS NOT TRUE`;
+      const contributes = unresolvedOnly ? unresolved : matched;
       const resultKeys = new Set<string>(
         totals.flatMap((total) =>
           "requiresResults" in total ? (total.requiresResults ?? []) : [],
         ),
       );
-      const matchingOnly = unresolved
-        ? sql` FILTER (WHERE ${sql.identifier("total_membership")}.matched)`
+      const matchingOnly = hasUnresolved
+        ? sql` FILTER (WHERE ${contributes})`
         : sql``;
       const currentValues = new Map<string, SQL>();
       const sharedValues: SQL[] = [];
@@ -2045,7 +2087,7 @@ export function listScaffold<
         const name = sql.identifier(`v${sharedValues.length}`);
         const value = derivedValueSql(entity, derivedSql, key, prepared);
         sharedValues.push(
-          sql`${unresolved ? sql`CASE WHEN total_membership.matched THEN ${value} END` : value} AS ${name}`,
+          sql`${hasUnresolved ? sql`CASE WHEN ${contributes} THEN ${value} END` : value} AS ${name}`,
         );
         currentValues.set(key, sql`${sql.identifier("total_values")}.${name}`);
       }
@@ -2059,7 +2101,7 @@ export function listScaffold<
               )
             : sql<number>`COALESCE(sum((${currentValues.get(key) ?? listMetricSql(entity, key, derivedSql, table, prepared)})::numeric)${matchingOnly}, 0)::double precision`;
       }
-      if (unresolved)
+      if (hasUnresolved)
         selections.unresolved = sql<boolean>`COALESCE(bool_or(${unresolved}), false)`;
       for (const [index, total] of totals.entries()) {
         if (!("requiresResults" in total)) continue;
@@ -2099,12 +2141,21 @@ export function listScaffold<
           sql<boolean>`COALESCE(bool_or((${ready}) IS NOT TRUE)${matchingOnly}, false)`;
       }
       const rootQuery = unwrapDb(db).select(selections).from(listTable);
-      // Unknown candidates establish completeness but never enter known totals.
-      // Evaluate expensive membership once when both populations are needed.
-      const query = unresolved
+      // Apply lexical admission once before the known and possible membership
+      // checks. Admitted rows outside certain membership establish completeness.
+      const possible = hasUnresolved
+        ? scaffold.plan(filters, {
+            context: prepared,
+            membership: "possible",
+            includeSearch: false,
+          }).where
+        : undefined;
+      const query = hasUnresolved
         ? rootQuery.innerJoinLateral(
-            sql`(SELECT ${where ?? sql`true`} AS matched OFFSET 0) total_membership`,
-            sql`total_membership.matched OR (${unresolved})`,
+            sql`(SELECT ${certain ?? sql`true`} AS certain OFFSET 0) total_membership`,
+            unresolvedOnly
+              ? sql`${unresolved} AND (${possible ?? sql`true`})`
+              : sql`${matched} OR (${possible ?? sql`true`})`,
           )
         : rootQuery;
       // OFFSET 0 keeps sums and completeness from rerunning the same row scalar.
@@ -2114,7 +2165,9 @@ export function listScaffold<
             sql`true`,
           )
         : query;
-      const [row] = await summary.where(unresolved ? undefined : where);
+      const [row] = await summary.where(
+        hasUnresolved ? searchCondition(filters) : certain,
+      );
       const flags = totalFlagsSchema.parse(row);
       return {
         sums: Object.fromEntries(

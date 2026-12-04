@@ -648,10 +648,11 @@ when their editor opens or a selected value needs its label.
 
 Saved-view counts load on interaction with the view tabs or filter editor and
 share one cached operation. Pending or failed counts stay absent; never
-substitute loaded-row length or zero. Counts go through the canonical repository
-reader with the list's filters and membership facts but skip rows, bindings,
-ordering and group summaries; sibling views may share explicitly
-filter-independent preparation within one operation scope.
+substitute loaded-row length or zero. One SQL statement counts all views using
+the canonical list filters and membership facts. Each count keeps its own
+indexable filter and skips rows, bindings, ordering and group summaries.
+Sibling views may share explicitly filter-independent preparation within the
+operation scope.
 
 When `meta.unresolvedCount` is positive the displayed count covers known matches
 and the footer offers the unresolved records under the same filters; changing
