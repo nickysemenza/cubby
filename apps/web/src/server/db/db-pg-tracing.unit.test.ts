@@ -262,6 +262,7 @@ describe("node-postgres tracing adapters", () => {
         query: executed,
         connect: vi.fn(async () => client),
       }),
+      "strong",
     );
 
     // Default production path: no owned-write guard installed.

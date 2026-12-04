@@ -131,6 +131,9 @@ async function writeEmailState(
             evidenceRow(emailPredictionEvidence, {
               ...input,
               application: "applied",
+              createdAt: new Date(
+                Math.max(Date.now(), (previous?.createdAt.getTime() ?? 0) + 1),
+              ),
             }),
           ]);
         }

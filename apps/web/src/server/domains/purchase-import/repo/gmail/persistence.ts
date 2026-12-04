@@ -1244,7 +1244,12 @@ export const persistGmailEvents = async (
     // New events raise kernel keys: the gate is this transaction's first lock.
     await (
       await import("~/server/kernel/api")
-    ).enterHouseholdGate(databaseForTransaction(tx));
+    ).enterHouseholdGate(
+      databaseForTransaction(tx),
+      "member",
+      undefined,
+      "mail",
+    );
     const known = new Map(
       (
         await tx
