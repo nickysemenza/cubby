@@ -4273,11 +4273,45 @@ describe("statement spending review and re-import", () => {
       .select()
       .from(sourceTransactionRecord)
       .where(sql`${sourceTransactionRecord.providerTransactionId} is null`);
+    const scope = { kind: "bankEvent", key: overlap!.occurrenceId };
+    await getDb(ctx.db)
+      .insert(evidenceBinding)
+      .values({
+        factKind: "manualEntry",
+        factId: crypto.randomUUID(),
+        basis: "baseline",
+        scopeKind: scope.kind,
+        scopeKey: scope.key,
+        eventKey: `baseline:empty:bankEvent:${scope.key}`,
+      });
     const result = await decideObservation(setup, overlap!.shortcode, "book");
     expect(result.gaps).toContainEqual(
       expect.stringContaining("same or distinct"),
     );
-    await expectDuplicateHold(overlap!.occurrenceId);
+    await expectDuplicateHold(scope.key);
+
+    const [booked] = (await ledgerRows()).transactions;
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "identity",
+        kind: "same",
+        subject: `bank:${scope.key}`,
+        field: `financialTransaction:${booked!.id}`,
+        scopes: [scope],
+      },
+    ]);
+    const [attached] = await reconcileNow(ctx.db, [scope]);
+    expect(attached?.gaps).toEqual([]);
+    expect(await getDb(ctx.db).select().from(drift)).toEqual([]);
+    expect(
+      await getDb(ctx.db)
+        .select()
+        .from(recordKey)
+        .where(eq(recordKey.scopeKey, scope.key)),
+    ).toContainEqual(
+      expect.objectContaining({ entityId: booked!.id, minted: false }),
+    );
+    expect((await ledgerRows()).transactions).toEqual([booked]);
 
     const second = await recordRow("synthetic-posted-two", "2026-05-04", 42.5);
     expect(

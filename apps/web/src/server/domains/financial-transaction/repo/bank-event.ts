@@ -1831,14 +1831,14 @@ export function createBankEvent({
             return match.kind !== "matched" || match.account.id === resolved.id;
           },
         );
-        const same = candidates.filter(
-          (row) =>
-            c.decision(
-              "identity",
-              subject,
-              recordSubject("financialTransaction", row.id),
-            )?.kind === "same",
-        );
+        const same = candidates.flatMap((row) => {
+          const decision = c.decision(
+            "identity",
+            subject,
+            recordSubject("financialTransaction", row.id),
+          );
+          return decision?.kind === "same" ? [{ row, decision }] : [];
+        });
         const unresolved = candidates.filter(
           (row) =>
             !input.independentSourceTargets.has(row.id) &&
@@ -1896,14 +1896,12 @@ export function createBankEvent({
           new Set(peers.map((p) => p.owner.source)).size === peers.length
             ? unresolved[0]
             : undefined;
-        const target = same.length === 1 ? same[0] : copy;
+        const reviewedTarget = same.length === 1 ? same[0] : undefined;
+        const target = reviewedTarget?.row ?? copy;
         if (target) {
-          c.attach(
-            bankTransactionWrites,
-            `accepted:${target.id}`,
-            target.id,
-            bulk ? { decision: acceptance!.id } : undefined,
-          );
+          c.attach(bankTransactionWrites, `accepted:${target.id}`, target.id, {
+            decision: reviewedTarget?.decision.id ?? acceptance!.id,
+          });
           c.emit({ kind: "purchaseEvent", key: target.id });
           return c.done();
         }
