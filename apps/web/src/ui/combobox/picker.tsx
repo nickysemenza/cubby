@@ -12,7 +12,6 @@ import { useDebouncedValue } from "@tanstack/react-pacer";
 import { cn } from "cn";
 import * as React from "react";
 
-import { useHydrationGate } from "~/ui/hooks/use-hydrated";
 import { popoverElevationClassName } from "~/ui/overlays/popover-elevation";
 import { Kbd } from "~/ui/primitives/kbd";
 import { Spinner } from "~/ui/primitives/spinner";
@@ -285,7 +284,6 @@ function SuggestPicker({
   required,
   ...inputProps
 }: SuggestPickerProps) {
-  const gate = useHydrationGate(disabled);
   const ownInputRef = React.useRef<HTMLInputElement | null>(null);
   const exposeDialog = useEnclosingDialogExposure(ownInputRef);
   const setInputRef = React.useCallback(
@@ -305,7 +303,7 @@ function SuggestPicker({
     >
       <AutocompletePrimitive.Input
         {...inputProps}
-        {...gate}
+        disabled={disabled}
         id={inputId}
         ref={setInputRef}
         aria-label={label}
@@ -508,7 +506,7 @@ const fieldFrameClass = (compact: boolean | undefined) =>
   cn(
     "flex w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-sm border border-border bg-card pl-2 transition-colors",
     "focus-within:border-ring focus-within:ring-[2px] focus-within:ring-ring/30",
-    "has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50 data-[hydrating]:has-[:disabled]:opacity-100",
+    "has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50",
     compact
       ? "min-h-(--input-height) text-md max-sm:min-h-11 max-sm:text-base"
       : "min-h-(--input-height) text-sm max-sm:min-h-11 max-sm:text-base",
@@ -1186,7 +1184,6 @@ function SearchPicker<TId extends string>({
   const [debouncedQuery] = useDebouncedValue(query, { wait: 150 });
   const anchorRef = React.useRef<HTMLDivElement>(null);
   const inputRef = React.useRef<HTMLInputElement>(null);
-  const gate = useHydrationGate(disabled);
   const setInputRef = React.useCallback(
     (input: HTMLInputElement | null) => {
       inputRef.current = input;
@@ -1332,7 +1329,6 @@ function SearchPicker<TId extends string>({
   const field = (
     <ComboboxPrimitive.InputGroup
       ref={anchorRef}
-      data-hydrating={gate["data-hydrating"]}
       className={cn(fieldFrameClass(compact), multiple && "flex-wrap py-0.5")}
     >
       {multiple ? (
@@ -1435,7 +1431,7 @@ function SearchPicker<TId extends string>({
     autoHighlight: query.trim() !== "",
     onItemHighlighted: (item: ComboboxItem<TId> | undefined) =>
       setHighlighted(item?.id),
-    disabled: gate.disabled,
+    disabled,
   } as const;
 
   return (
@@ -1510,7 +1506,6 @@ function InlinePicker<TId extends string>({
 }: ResolvedPickerProps<TId>) {
   const [query, setQuery] = React.useState("");
   const [debouncedQuery] = useDebouncedValue(query, { wait: 150 });
-  const gate = useHydrationGate(disabled);
   const { ariaLabel, noun } = pickerNaming(records, label);
   const searchable =
     onSearchChange != null ||
@@ -1563,7 +1558,7 @@ function InlinePicker<TId extends string>({
     itemToStringValue: pickerItemValue,
     isItemEqualToValue: pickerItemsEqual,
     autoHighlight: query.trim() !== "",
-    disabled: gate.disabled,
+    disabled,
   } as const;
   const body = (
     <>
@@ -1734,7 +1729,6 @@ function ChoosePicker<TId extends string>({
 }: ResolvedPickerProps<TId>) {
   const [open, setOpen] = React.useState(openOnMount ?? false);
   const anchorRef = React.useRef<HTMLDivElement>(null);
-  const gate = useHydrationGate(disabled);
   const value = values[0];
   const { ariaLabel, clearLabel, placeholderDefault } = pickerNaming(
     records,
@@ -1762,13 +1756,9 @@ function ChoosePicker<TId extends string>({
           onOpenChange?.(nextOpen);
         }}
         modal={false}
-        disabled={gate.disabled}
+        disabled={disabled}
       >
-        <div
-          ref={anchorRef}
-          data-hydrating={gate["data-hydrating"]}
-          className={fieldFrameClass(compact)}
-        >
+        <div ref={anchorRef} className={fieldFrameClass(compact)}>
           <SelectPrimitive.Trigger
             id={inputId}
             ref={inputRef}
@@ -1798,7 +1788,7 @@ function ChoosePicker<TId extends string>({
             <button
               type="button"
               aria-label={clearLabel}
-              disabled={gate.disabled}
+              disabled={disabled}
               className="flex h-full shrink-0 items-center justify-center px-1.5 text-muted-foreground transition-colors hover:text-foreground max-sm:min-h-11 max-sm:min-w-11"
               onClick={() => setValues([])}
             >
@@ -1896,7 +1886,6 @@ function SegmentedPicker<TId extends string>({
   disabled,
   className,
 }: ResolvedPickerProps<TId>) {
-  const gate = useHydrationGate(disabled);
   const { ariaLabel } = pickerNaming(records, label);
   const value = values[0];
   return (
@@ -1906,8 +1895,7 @@ function SegmentedPicker<TId extends string>({
       variant="outline"
       size="sm"
       value={value ? [value.id] : []}
-      disabled={gate.disabled}
-      data-hydrating={gate["data-hydrating"]}
+      disabled={disabled}
       onValueChange={(ids: string[]) => {
         const next = items.find((item) => item.id === ids[0]);
         if (next) setValues([next]);

@@ -165,6 +165,15 @@ export function getContext(
   return { queryClient };
 }
 
+const EMPTY_REFS = [] as const;
+const SKULLET_THEME = {
+  animation: "none",
+  light: {
+    base: "var(--brand-paper-alt)",
+    highlight: "var(--brand-paper-alt)",
+  },
+} as const;
+
 export function Provider({
   children,
   queryClient,
@@ -174,17 +183,8 @@ export function Provider({
 }) {
   return (
     <QueryClientProvider client={queryClient}>
-      <SkulletProvider
-        mode="light"
-        theme={{
-          animation: "none",
-          light: {
-            base: "var(--brand-paper-alt)",
-            highlight: "var(--brand-paper-alt)",
-          },
-        }}
-      >
-        <EntityDisplayImagesProvider refs={[]} collectMountedRefs>
+      <SkulletProvider mode="light" theme={SKULLET_THEME}>
+        <EntityDisplayImagesProvider refs={EMPTY_REFS} collectMountedRefs>
           {children}
         </EntityDisplayImagesProvider>
       </SkulletProvider>

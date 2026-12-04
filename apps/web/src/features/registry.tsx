@@ -6,7 +6,7 @@ import {
   type RunPurpose,
 } from "@cubby/schemas/run-fields";
 import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
-import { type FunctionComponent, lazy } from "react";
+import { type FunctionComponent, lazy, Suspense } from "react";
 
 import type {
   CollectionActionProps,
@@ -38,37 +38,14 @@ import {
   type PresentationCoverage,
 } from "~/entity/presentation-coverage";
 import type { WorkActionTable } from "~/entity/work-queue/work-actions";
-import { expenseDetailFields } from "~/features/expense/detail-field-renderers";
-import { receiveExpenseActionDefinition } from "~/features/expense/receive-expense-action";
 import { financialTransactionDetailFields } from "~/features/finance/detail-field-renderers";
-import {
-  SourceAliasesField,
-  SourceRefsField,
-} from "~/features/finance/financial-form-fields";
-import { FinancialTransactionFormFields } from "~/features/finance/financial-transaction-form";
 import { financialTransactionListRenderers } from "~/features/finance/list-renderers";
-import { EntityPhotosSection } from "~/features/image/entity-photos-section";
-import { discardInventoryActionDefinition } from "~/features/inventory/discard-inventory-action";
-import { inventoryLocationEntityActionDefinitions } from "~/features/inventory/inventory-location-entity-actions";
 import { locationListRenderers } from "~/features/location/list-renderers";
-import { addToInventoryActionDefinition } from "~/features/product/add-to-inventory-action";
-import {
-  ProductExternalIdsField,
-  ProductLabelNutritionField,
-  productMedia,
-  ProductTagsField,
-  ProductUnitMappingsField,
-  ProductBarcodeField,
-  ProductUsdaFoodField,
-} from "~/features/product/product-editor-fields";
-import { useUpcAwareCreate } from "~/features/product/use-upc-aware-create";
 import { purchaseListRenderers } from "~/features/purchase/list-renderers";
-import { recipeEntityActionDefinitions } from "~/features/recipe/recipe-entity-actions";
-import {
-  createProjectFromTasksActionDefinition,
-  markExpensePurchasedActionDefinition,
-} from "~/features/task/tracker-entity-actions";
 import { createUnitMappingsColumn } from "~/features/units/unit-mappings-column";
+
+import { productMedia } from "./product/product-editor-media";
+import { featureEntityActions } from "./registry-entity-actions";
 
 /*
  * The one composition point between `entity/`'s extension points and the
@@ -84,6 +61,73 @@ const named = <M, K extends keyof M>(
   module: Promise<M>,
   name: K,
 ): Promise<{ default: M[K] }> => module.then((m) => ({ default: m[name] }));
+
+const ExpenseProjectField = lazy(() =>
+  named(
+    import("~/features/expense/detail-field-renderers"),
+    "ExpenseProjectField",
+  ),
+);
+const ExpenseCategoryField = lazy(() =>
+  named(
+    import("~/features/expense/detail-field-renderers"),
+    "ExpenseCategoryField",
+  ),
+);
+const SourceAliasesField = lazy(() =>
+  named(
+    import("~/features/finance/financial-form-fields"),
+    "SourceAliasesField",
+  ),
+);
+const SourceRefsField = lazy(() =>
+  named(import("~/features/finance/financial-form-fields"), "SourceRefsField"),
+);
+const FinancialTransactionFormFields = lazy(() =>
+  named(
+    import("~/features/finance/financial-transaction-form"),
+    "FinancialTransactionFormFields",
+  ),
+);
+const EntityPhotosSection = lazy(() =>
+  named(
+    import("~/features/image/entity-photos-section"),
+    "EntityPhotosSection",
+  ),
+);
+const ProductExternalIdsField = lazy(() =>
+  named(
+    import("~/features/product/product-editor-fields"),
+    "ProductExternalIdsField",
+  ),
+);
+const ProductLabelNutritionField = lazy(() =>
+  named(
+    import("~/features/product/product-editor-fields"),
+    "ProductLabelNutritionField",
+  ),
+);
+const ProductTagsField = lazy(() =>
+  named(import("~/features/product/product-editor-fields"), "ProductTagsField"),
+);
+const ProductUnitMappingsField = lazy(() =>
+  named(
+    import("~/features/product/product-editor-fields"),
+    "ProductUnitMappingsField",
+  ),
+);
+const ProductBarcodeField = lazy(() =>
+  named(
+    import("~/features/product/product-editor-fields"),
+    "ProductBarcodeField",
+  ),
+);
+const ProductUsdaFoodField = lazy(() =>
+  named(
+    import("~/features/product/product-editor-fields"),
+    "ProductUsdaFoodField",
+  ),
+);
 
 const ProductDiscardDialog = lazy(() =>
   named(
@@ -655,7 +699,14 @@ export function installFeatures(): void {
     detailEditOverrides,
     workActions,
     detailFieldRenderers: {
-      expense: expenseDetailFields,
+      expense: {
+        "expense-spending-category": (expense) => ({
+          value: <ExpenseCategoryField expense={expense} />,
+        }),
+        "expense-project": (expense) => ({
+          value: <ExpenseProjectField expense={expense} />,
+        }),
+      },
       financialTransaction: financialTransactionDetailFields,
     },
     listRenderers: {
@@ -673,19 +724,19 @@ export function installFeatures(): void {
       // `SourceAliasesField`/`SourceRefsField` already hardcode their own
       // `name` (`sourceAliases`/`sourceRefs`), the only field key either
       // renderer is ever declared against — no need to thread `field.key`.
-      "source-aliases": ({ form }) => <SourceAliasesField form={form} />,
-      "source-refs": ({ form }) => <SourceRefsField form={form} />,
+      "source-aliases": ({ form }) => (
+        <Suspense fallback={null}>
+          <SourceAliasesField form={form} />
+        </Suspense>
+      ),
+      "source-refs": ({ form }) => (
+        <Suspense fallback={null}>
+          <SourceRefsField form={form} />
+        </Suspense>
+      ),
     },
     productMedia,
-    entityActions: {
-      addToInventory: addToInventoryActionDefinition,
-      discardInventory: discardInventoryActionDefinition,
-      recipe: recipeEntityActionDefinitions,
-      inventoryLocation: inventoryLocationEntityActionDefinitions,
-      markExpensePurchased: markExpensePurchasedActionDefinition,
-      receiveExpense: receiveExpenseActionDefinition,
-      createProjectFromTasks: createProjectFromTasksActionDefinition,
-    },
+    entityActions: featureEntityActions,
     components: {
       ProductDiscardDialog,
       SpendingCategoryMergeReview,
@@ -693,7 +744,10 @@ export function installFeatures(): void {
       FinancialTransactionFormFields,
       EntityPhotosSection,
       createUnitMappingsColumn,
-      useUpcAwareCreate,
+      createFromProductTerm: async (...args) =>
+        (
+          await import("~/features/product/create-from-product-term")
+        ).createFromProductTerm(...args),
     },
   });
 }

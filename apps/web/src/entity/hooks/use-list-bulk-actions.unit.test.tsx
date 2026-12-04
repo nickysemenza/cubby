@@ -9,9 +9,18 @@ import {
 } from "@testing-library/react";
 import { fromPartial } from "@total-typescript/shoehorn";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
+import { preloadEntityActions } from "~/entity/actions/entity-actions";
 import { installFeatures } from "~/features/registry";
 import type { BulkAction } from "~/ui/data-table/bulk-actions.types";
 import type { CubbyRow as Row } from "~/ui/data-table/table-features";
@@ -23,6 +32,13 @@ import {
 import { ListBulkActionBar, useListBulkActions } from "./use-list-bulk-actions";
 
 installFeatures();
+beforeAll(async () => {
+  await Promise.all([
+    preloadEntityActions("product"),
+    preloadEntityActions("inventory"),
+    preloadEntityActions("location"),
+  ]);
+});
 
 interface TestRow {
   id: string;

@@ -5,8 +5,6 @@ import { cva } from "class-variance-authority";
 import { cn } from "cn";
 import * as React from "react";
 
-import { useHydrationGate } from "~/ui/hooks/use-hydrated";
-
 import {
   cellEditGroup,
   cellEditPencil,
@@ -107,9 +105,8 @@ const coarsePencilIcon = (
   <PencilIcon className="size-3 text-muted-foreground pointer-coarse:text-hairline" />
 );
 
-export function useCellEditTriggerPresentation(disabled?: boolean) {
+export function useCellEditTriggerPresentation() {
   return {
-    gate: useHydrationGate(disabled),
     rowActive: useRowActive(),
     surface: useCellSurface(),
   };
@@ -125,7 +122,7 @@ type TriggerPresentation = ReturnType<typeof useCellEditTriggerPresentation>;
  * content beside a pencil-only trigger instead of nesting controls.
  */
 export function CellEditTrigger(props: CellEditTriggerProps) {
-  const presentation = useCellEditTriggerPresentation(props.disabled);
+  const presentation = useCellEditTriggerPresentation();
   return renderCellEditTrigger(props, presentation);
 }
 
@@ -139,7 +136,7 @@ export function renderCellEditTrigger(
     children,
     ...rest
   }: CellEditTriggerProps,
-  { gate, rowActive, surface }: TriggerPresentation,
+  { rowActive, surface }: TriggerPresentation,
 ) {
   // Idle table rows skip the hover pencil entirely; see row-activity.
   const classes = triggerClasses[surface];
@@ -163,7 +160,6 @@ export function renderCellEditTrigger(
         onStartEdit();
       }}
       {...rest}
-      {...gate}
     >
       {hidePencilIcon ? (
         rowActive && children

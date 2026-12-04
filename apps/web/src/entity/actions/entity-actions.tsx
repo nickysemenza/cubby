@@ -390,7 +390,7 @@ const entityActions = () => (registeredActions ??= buildEntityActions());
 
 export interface EntityActionCatalogDescriptor extends Omit<
   EntityActionDefinition,
-  "use" | "surfaces"
+  "use" | "preload" | "surfaces"
 > {
   surfaces: readonly EntityActionSurface[];
 }
@@ -398,10 +398,12 @@ export interface EntityActionCatalogDescriptor extends Omit<
 /** Read-only production roster for audits and contract tests; hooks stay private. */
 export const entityActionCatalogDescriptors =
   (): readonly EntityActionCatalogDescriptor[] =>
-    entityActions().map(({ use: _use, surfaces, ...definition }) => ({
-      ...definition,
-      surfaces: surfaces ?? DEFAULT_SURFACES,
-    }));
+    entityActions().map(
+      ({ use: _use, preload: _preload, surfaces, ...definition }) => ({
+        ...definition,
+        surfaces: surfaces ?? DEFAULT_SURFACES,
+      }),
+    );
 
 const appliesTo = (
   definition: EntityActionDefinition,
@@ -410,6 +412,18 @@ const appliesTo = (
 ) =>
   definition.entities.includes(entity) &&
   (definition.surfaces ?? DEFAULT_SURFACES).includes(surface);
+
+/** Prime matching hook modules together when an entity surface is known. */
+export function preloadEntityActions(
+  entity: Entity,
+  definitions = entityActions(),
+) {
+  return Promise.all(
+    definitions
+      .filter((action) => action.entities.includes(entity))
+      .map((action) => action.preload?.()),
+  );
+}
 
 /** Fields required by row verbs even when their columns are hidden. */
 export const entityRowActionReadFields = (
@@ -534,18 +548,22 @@ export function useEntityActions<TRow extends EntityActionRow>(
     );
   }
 
-  const matching = useMemo(
-    () =>
-      [...registry, ...additionalDefinitions].filter(
-        (definition) =>
-          appliesTo(definition, entity, "row") ||
-          appliesTo(definition, entity, "selection") ||
-          appliesTo(definition, entity, "inspector") ||
-          appliesTo(definition, entity, "detail") ||
-          appliesTo(definition, entity, "palette-quick"),
-      ),
-    [additionalDefinitions, entity, registry],
-  );
+  const matching = useMemo(() => {
+    const definitions = [...registry, ...additionalDefinitions].filter(
+      (definition) =>
+        appliesTo(definition, entity, "row") ||
+        appliesTo(definition, entity, "selection") ||
+        appliesTo(definition, entity, "inspector") ||
+        appliesTo(definition, entity, "detail") ||
+        appliesTo(definition, entity, "palette-quick"),
+    );
+    // Each hook reports a failed import at its own render boundary. Start
+    // the imports together so one suspended hook cannot delay its siblings.
+    void preloadEntityActions(entity, definitions).catch(() => {
+      // SILENT: React.use rethrows the same cached rejection at the mounted action.
+    });
+    return definitions;
+  }, [additionalDefinitions, entity, registry]);
 
   // Stable across renders because `matching` is derived from a constant
   // `entity` over a module-level registry — see the invariant above.

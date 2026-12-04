@@ -1,8 +1,7 @@
 import { Button as ButtonPrimitive } from "@base-ui/react/button";
+import { cn } from "cn";
 import { cva, type VariantProps } from "class-variance-authority";
 
-import { useHydrationGate } from "~/ui/hooks/use-hydrated";
-import { cn } from "cn";
 
 // Field Guide controls use modest radii, compact desktop heights, and a
 // crisp ink focus ring. Phone targets retain the 44px interaction floor.
@@ -71,16 +70,11 @@ function Button({
   mobileSize = "touch",
   ...props
 }: ButtonPrimitive.Props & VariantProps<typeof buttonVariants>) {
-  const gate = useHydrationGate(props.disabled);
   return (
     <ButtonPrimitive
       data-slot="button"
-      className={cn(
-        buttonVariants({ variant, size, mobileSize, className }),
-        gate["data-hydrating"] !== undefined && "disabled:opacity-100",
-      )}
+      className={cn(buttonVariants({ variant, size, mobileSize }), className)}
       {...props}
-      {...gate}
     />
   );
 }

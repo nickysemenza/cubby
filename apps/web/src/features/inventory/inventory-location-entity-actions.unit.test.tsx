@@ -11,9 +11,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
+import { featureEntityActions } from "~/features/registry-entity-actions";
 
-import { discardInventoryActionDefinition } from "./discard-inventory-action";
-import { inventoryLocationEntityActionDefinitions } from "./inventory-location-entity-actions";
+import { useDiscardInventoryAction } from "./discard-inventory-action";
+import { useMoveInventoryEntityAction } from "./inventory-location-entity-actions";
 
 const inventoryRow = {
   id: testShortcode("inventory", "INV-4K7M"),
@@ -51,7 +52,7 @@ function MoveInventoryActionHarness({
   onResolved: (success: boolean) => void;
   row?: typeof inventoryRow;
 }) {
-  const action = inventoryLocationEntityActionDefinitions[0].use();
+  const action = useMoveInventoryEntityAction();
   const availability = action.availability?.({
     entity: "inventory",
     surface: "selection",
@@ -79,21 +80,19 @@ function MoveInventoryActionHarness({
 
 describe("inventory and location action catalog", () => {
   it("keeps declared action order and surfaces stable", () => {
-    expect(
-      inventoryLocationEntityActionDefinitions.map(({ id }) => id),
-    ).toEqual([
+    expect(featureEntityActions.inventoryLocation.map(({ id }) => id)).toEqual([
       "move-inventory",
       "print-location-labels",
       "move-location-under",
     ]);
-    expect(inventoryLocationEntityActionDefinitions[0]).toMatchObject({
+    expect(featureEntityActions.inventoryLocation[0]).toMatchObject({
       entities: ["inventory"],
       surfaces: ["row", "selection", "inspector", "detail"],
     });
   });
 
   it("parses a selected inventory row before opening the real move dialog", async () => {
-    const discard = renderHook(() => discardInventoryActionDefinition.use(), {
+    const discard = renderHook(() => useDiscardInventoryAction(), {
       wrapper: harness.wrapper,
     });
     const discardRow = {
@@ -135,7 +134,7 @@ describe("inventory and location action catalog", () => {
       inventoryListItemOut.shape.fields.shape.amount,
       undefined,
     );
-    const discard = renderHook(() => discardInventoryActionDefinition.use(), {
+    const discard = renderHook(() => useDiscardInventoryAction(), {
       wrapper: harness.wrapper,
     });
     const discardRow = {

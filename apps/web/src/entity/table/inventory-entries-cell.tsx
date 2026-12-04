@@ -2,7 +2,7 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { type LocationShortcode } from "@cubby/schemas/identifiers";
 import { PencilIcon } from "@phosphor-icons/react/dist/csr/Pencil";
 import { useQueryClient } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { ListRefLink } from "~/entity/components/ref-link/list";
@@ -85,7 +85,15 @@ function InventoryEntriesCellBody<
 }: InventoryEntriesCellProps<T, TEntry, TEntity>) {
   const queryClient = useQueryClient();
   // Product and Location pages admit the Location slice before rendering cells.
-  const displayImages = useEntityDisplayImageMap();
+  const refs = useMemo(
+    () =>
+      entries.flatMap((entry) => {
+        const related = getRelatedEntity(entry);
+        return related ? [{ entityKind: entity, entityId: related.id }] : [];
+      }),
+    [entries, entity, getRelatedEntity],
+  );
+  const displayImages = useEntityDisplayImageMap(refs);
   // A dense cell stacks the amount under the name instead of "1 each @".
   const dense = useDenseCell();
   const surface = useCellSurface();

@@ -1,9 +1,16 @@
+import { lazy } from "react";
+
 import { type BaseKind, gradedKinds } from "~/lib/conversion-coverage";
 import type { CubbyColumnHelper as ColumnHelper } from "~/ui/data-table/table-features";
+const UnitMappingDisplay = lazy(() =>
+  import("./unit-mapping-display").then((m) => ({
+    default: m.UnitMappingDisplay,
+  })),
+);
 
-import { UnitMappingDisplay } from "./unit-mapping-display";
-
-type UnitMapping = Parameters<typeof UnitMappingDisplay>[0]["mappings"][number];
+type UnitMapping = Parameters<
+  typeof import("./unit-mapping-display").UnitMappingDisplay
+>[0]["mappings"][number];
 
 export function createUnitMappingsColumn<
   // `ingredient.naKinds` is the coverage opt-out; optional so the ingredient

@@ -8,10 +8,7 @@ import {
 import { useCallback, useState } from "react";
 import { z } from "zod";
 
-import { INVENTORY_DIALOG_READ_FIELDS } from "~/entity/actions/action-read-fields";
-
 import { VerbMenuItem } from "../../entity/actions/action-verb-ui";
-import { defineEntityAction } from "../../entity/actions/entity-action-definition";
 import type {
   EntityActionHandles,
   EntityActionRow,
@@ -63,7 +60,7 @@ const asDiscardItem = (row: EntityActionRow): InventoryDialogItem | null => {
   return parsed.success ? parsed.data : null;
 };
 
-function useDiscardInventoryAction(): EntityActionHandles {
+export function useDiscardInventoryAction(): EntityActionHandles {
   const [staged, setStaged] = useState<InventoryDialogItem[]>([]);
 
   const run = useCallback(async (rows: readonly EntityActionRow[]) => {
@@ -112,19 +109,3 @@ function useDiscardInventoryAction(): EntityActionHandles {
     ),
   };
 }
-
-export const discardInventoryActionDefinition = defineEntityAction({
-  readFields: INVENTORY_DIALOG_READ_FIELDS,
-  verb: "discard",
-  // `inventory`, not `product`: an entry names its amount and its shelf, so a
-  // selection of entries is already a complete instruction. A product row is
-  // not — a product on two shelves still owes a per-row choice — which is why
-  // `productlist` keeps its own single-row discard and this never reaches it.
-  entities: ["inventory"],
-  arity: "both",
-  group: "lifecycle",
-  priority: 100,
-  // Cancelling staged discard details leaves selection intact.
-  preserveSelection: true,
-  use: useDiscardInventoryAction,
-});

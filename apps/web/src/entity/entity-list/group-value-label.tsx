@@ -7,8 +7,7 @@ import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import {
   EntityDisplayImagesProvider,
-  entityDisplayImageKey,
-  useEntityDisplayImageMap,
+  useEntityDisplayImage,
 } from "~/entity/entity-media/entity-display-images";
 
 const GroupChoicesContext = createContext<
@@ -80,23 +79,35 @@ export function GroupValueLabel({
   label: string;
 }) {
   const choices = useContext(GroupChoicesContext);
-  const images = useEntityDisplayImageMap();
   const ref = groupRecordRef(choices[depth], value);
   return (
     <span className="inline-flex max-w-full min-w-0 items-center gap-1 align-middle">
       {ref && (
         <span aria-hidden className="inline-flex shrink-0">
-          <EntityIdentityMark
-            entity={ref.entityKind}
-            id={ref.entityId}
-            name={label}
-            displayImage={images[entityDisplayImageKey(ref)] ?? null}
-            size="compact"
-            preview={false}
-          />
+          <GroupIdentity record={ref} label={label} />
         </span>
       )}
       <span className="truncate">{label}</span>
     </span>
+  );
+}
+
+function GroupIdentity({
+  record,
+  label,
+}: {
+  record: EntityRef;
+  label: string;
+}) {
+  const image = useEntityDisplayImage(record);
+  return (
+    <EntityIdentityMark
+      entity={record.entityKind}
+      id={record.entityId}
+      name={label}
+      displayImage={image}
+      size="compact"
+      preview={false}
+    />
   );
 }

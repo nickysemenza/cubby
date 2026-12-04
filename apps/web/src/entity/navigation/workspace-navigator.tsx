@@ -18,7 +18,11 @@ import {
   navIconClass,
   navActiveClass,
 } from "./nav-items";
-import { NavigationBadgeLink } from "./navigation-count-badge";
+import {
+  NavigationBadgeLink,
+  useNavigationCounts,
+  type NavigationCount,
+} from "./navigation-count-badge";
 
 type SearchItem = { item: NavItem; section: string; keywords: string[] };
 const searchableItems: SearchItem[] = sidebarSections.flatMap((section) =>
@@ -50,11 +54,13 @@ function filterWorkspaceDestinations(query: string): SearchItem[] {
     : [];
 }
 function NavigatorLink({
+  count,
+  stale,
   item,
   activeTo,
   section,
   onNavigate,
-}: {
+}: NavigationCount & {
   item: NavItem;
   activeTo: string | undefined;
   section?: string;
@@ -64,6 +70,8 @@ function NavigatorLink({
   const Icon = item.icon;
   return (
     <NavigationBadgeLink
+      count={count}
+      stale={stale}
       item={item}
       render={(badge) => (
         <Link
@@ -104,6 +112,7 @@ export function WorkspaceNavigator({
   onOpenChange: (open: boolean) => void;
   activeTo: string | undefined;
 }) {
+  const countFor = useNavigationCounts();
   const [query, setQuery] = useState("");
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
@@ -150,6 +159,7 @@ export function WorkspaceNavigator({
             {results.length ? (
               results.map(({ item, section }) => (
                 <NavigatorLink
+                  {...countFor(item)}
                   key={item.to}
                   item={item}
                   section={section}
@@ -186,6 +196,7 @@ export function WorkspaceNavigator({
               )}
               {section.children.map((item) => (
                 <NavigatorLink
+                  {...countFor(item)}
                   key={item.to}
                   item={item}
                   activeTo={activeTo}

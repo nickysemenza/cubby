@@ -7,12 +7,10 @@ import {
 import { useState } from "react";
 import { z } from "zod";
 
-import { EXPENSE_MARK_PURCHASED_READ_FIELDS } from "~/entity/actions/action-read-fields";
 import { EntityEditDialog } from "~/entity/editing/entity-edit-dialog";
 import { CreateProjectFromTasksDialog } from "~/features/task/create-project-from-tasks-dialog";
 
 import { VerbMenuItem } from "../../entity/actions/action-verb-ui";
-import { defineEntityAction } from "../../entity/actions/entity-action-definition";
 import type {
   EntityActionHandles,
   EntityActionResolutionContext,
@@ -36,7 +34,7 @@ const asExpense = (row: EntityActionRow): ExpenseActionRow | null => {
   return parsed.success ? parsed.data : null;
 };
 
-function useMarkExpensePurchasedAction(): EntityActionHandles {
+export function useMarkExpensePurchasedAction(): EntityActionHandles {
   const [target, setTarget] = useState<ExpenseActionRow | null>(null);
   const disabledReason = (expense: ExpenseActionRow) => {
     const effectiveExpenseLineKind = fieldValueOf(expense.fields.lineKind);
@@ -93,7 +91,7 @@ function useMarkExpensePurchasedAction(): EntityActionHandles {
   };
 }
 
-function useCreateProjectFromTasksAction(): EntityActionHandles {
+export function useCreateProjectFromTasksAction(): EntityActionHandles {
   const [taskIds, setTaskIds] = useState<TaskShortcode[]>([]);
   return {
     run: async (rows) => {
@@ -112,26 +110,3 @@ function useCreateProjectFromTasksAction(): EntityActionHandles {
     ),
   };
 }
-
-export const markExpensePurchasedActionDefinition = defineEntityAction({
-  readFields: EXPENSE_MARK_PURCHASED_READ_FIELDS,
-  verb: "markPurchased",
-  entities: ["expense"],
-  arity: "single",
-  surfaces: ["row", "inspector", "detail"],
-  group: "primary",
-  priority: 50,
-  use: useMarkExpensePurchasedAction,
-});
-
-export const createProjectFromTasksActionDefinition = defineEntityAction({
-  id: "create-project",
-  verb: "createProjectFrom",
-  entities: ["task"],
-  arity: "both",
-  surfaces: ["selection"],
-  group: "organize",
-  priority: 500,
-  preserveSelection: true,
-  use: useCreateProjectFromTasksAction,
-});
