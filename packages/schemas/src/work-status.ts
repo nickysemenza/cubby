@@ -43,7 +43,6 @@ export const workDiagnostics = z.object({
       }),
     )
     .default([]),
-  agentAdmissionReason: z.string().nullable(),
   lastFinishedAt: z.iso.datetime().nullable(),
   groups: z.array(stuckGroup),
   writeGate: z.object({

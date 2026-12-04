@@ -1,6 +1,7 @@
 import { PREPARED_IMPORT_SCOPE } from "@cubby/schemas/kernel/background-work";
 import {
   gapWorkClass,
+  HELD_BASELINE_INPUT,
   kernelGapKind,
   memberHoldKind,
 } from "@cubby/schemas/kernel/stage";
@@ -8,8 +9,6 @@ import { sql, type SQL } from "drizzle-orm";
 
 import { visibleFieldGapSql } from "~/server/ai/policy/field-rules";
 import { textArrayParam } from "~/server/db/helpers/array-param";
-/** The member-facing input of a held change; Needs you clusters on it. */
-export const HELD_BASELINE_INPUT = "approval of the change to accepted records";
 
 const hold = memberHoldKind.enum;
 const kind = kernelGapKind.enum;
@@ -48,7 +47,8 @@ export function classifiedGapSql(
        + coalesce(jsonb_array_length(${difference} #> '{bindings,remove}'), 0)
        + coalesce(jsonb_array_length(${difference}->'rejections'), 0)
        + coalesce(jsonb_array_length(${difference}->'merges'), 0) > 0
-      THEN ${hold.identity_ambiguity}
+      THEN CASE WHEN NOT coalesce(${difference} @> '{"memberSweep":true}'::jsonb, false)
+        THEN ${hold.settlement_conflict} ELSE ${hold.identity_ambiguity} END
     END`;
   const holdKind = sql`CASE
     WHEN ${content("actor")} <> 'you' THEN NULL

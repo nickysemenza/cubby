@@ -17,7 +17,7 @@ export async function deliverPurchaseDispatch(
   ) {
     return "fenced";
   }
-  const scope = await services.loadScope(event.type === "start_or_resume");
+  const scope = await services.loadScope();
   if (scope.generation !== event.generation) return "fenced";
   if (scope.agentId !== importRunAgentIdentity(event.runId, scope.purpose)) {
     throw new Error("Import run agent identity does not match its purpose");
@@ -27,20 +27,6 @@ export async function deliverPurchaseDispatch(
     scope.purpose,
     scope.coordinatorModel,
   );
-  if (scope.purpose === "agent_work" && event.type === "start_or_resume") {
-    if (!scope.cohort?.work.length) {
-      await services.reconcileSettledRun({
-        generation: event.generation,
-        sequence: 0,
-        operationId: `empty-cohort:${event.generation}`,
-        receivedEventIds: [event.eventId],
-        detail:
-          "The assignment expired or has no supported action. A new live selection can reopen it.",
-      });
-      return "fenced";
-    }
-    input.signal.body = JSON.stringify(scope.cohort);
-  }
   const { accepted } = await env
     .coordinator(scope.agentId)
     .dispatch(input, env.claim);

@@ -170,12 +170,9 @@ export async function readKernelDiagnostics(
         WHERE work.type=${"scope"} AND s."scopeKind"=work.kind AND s."scopeKey"=work.key)) AS "failureClass",
       coalesce("lastError", CASE WHEN unknown THEN 'Execution outcome is unknown' ELSE 'Attempt limit reached' END) AS error, ${isoText(sql`"updatedAt"`)} AS at
       FROM work WHERE ${stuck} ORDER BY "updatedAt" LIMIT 100`),
-    q.execute<{
-      at: string | null;
-      agentAdmissionReason: string | null;
-    }>(sql`SELECT ${isoText(sql`(${lastFinished})`)} AS at,
-      (SELECT cursor->>'waitingFor' FROM "Pass"
-       WHERE name='agent-work.admission' AND key=${"default"}) AS "agentAdmissionReason"`),
+    q.execute<{ at: string | null }>(
+      sql`SELECT ${isoText(sql`(${lastFinished})`)} AS at`,
+    ),
     q.execute<
       z.infer<typeof workDiagnostics>["retainedWriteFailures"][number]
     >(sql`WITH failures AS (
@@ -271,7 +268,6 @@ export async function readKernelDiagnostics(
   return workDiagnostics.parse({
     groups: groups.rows,
     writeGate: { ...gate.rows[0], retainedRefusalCount },
-    agentAdmissionReason: finished.rows[0]?.agentAdmissionReason ?? null,
     lastFinishedAt: finished.rows[0]?.at ?? null,
     failures: safeFailures,
     retainedWriteFailures: writeFailures.rows,

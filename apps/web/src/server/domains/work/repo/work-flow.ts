@@ -79,8 +79,7 @@ export async function readWorkFlow(
     ), features AS (
       SELECT jsonb_array_elements_text(${JSON.stringify(askFeatures)}::jsonb) AS feature
     ), events AS (
-      SELECT CASE WHEN g.gap->>'workClass' = ${work.member_hold} THEN ${"needs_you"}::text
-        ELSE ${"agent_work"}::text END AS population,
+      SELECT ${"needs_you"}::text AS population,
         ${"gap"}::text AS source, s."scopeKind" AS producer,
         coalesce(g.gap->>'holdKind', g.gap->>'kind') AS cause,
         (stored.gap->>'since')::timestamptz AT TIME ZONE 'UTC' AS at, false AS resolved
@@ -90,8 +89,7 @@ export async function readWorkFlow(
       CROSS JOIN LATERAL (${gap}) g
       WHERE ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
         AND stored.gap->>'since' IS NOT NULL
-        AND (g.gap->>'workClass' = ${work.agent_work}
-          OR (g.gap->>'workClass' = ${work.member_hold} AND g.gap->>'holdKind' IS NOT NULL))
+        AND g.gap->>'workClass' = ${work.member_hold} AND g.gap->>'holdKind' IS NOT NULL
       UNION ALL
       SELECT ${"background"}, ${"scope"}, "scopeKind", ${"reconciliation"}, "createdAt", false
       FROM "ScopeDirty" WHERE "createdAt" >= ${start}::timestamp
@@ -127,8 +125,6 @@ export async function readWorkFlow(
     buckets,
     coverage: {
       needs_you:
-        "Arrivals cover dated open gaps. Resolutions are not retained for gaps.",
-      agent_work:
         "Arrivals cover dated open gaps. Resolutions are not retained for gaps.",
       background:
         "Counts cover retained Ask, Pass and dirty scope timestamps. Dirty scope resolutions are not retained.",

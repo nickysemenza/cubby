@@ -11,7 +11,7 @@ Read back stored results and provenance.
 ## Worklist and read shape
 
 For a resumed backlog or delegated sweep, load
-[resumption and worker handoffs](../../../docs/agents/operations.md#work-a-cohort) before assigning work
+[resumption and worker handoffs](../../../docs/agents/operations.md#work-a-member-session) before assigning work
 or mutating queue members.
 
 For member-input triage, `machinery_read.needs_you` pages the kernel's record

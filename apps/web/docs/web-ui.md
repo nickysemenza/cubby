@@ -607,8 +607,8 @@ destinations.
 
 - Every hub page has its own path under the hub's prefix (`/work/queue`,
   `/garden/plantings`, `/finance/cash-flow`), so a tab is a URL with its own
-  search state, history entry and deep link. A filtered view of a hub page is
-  that page's saved view (`/work/queue?view=agent`), not a hub tab of its own.
+  search state, history entry and deep link. Member-session gaps are available
+  on affected records and through the MCP gap read.
 - The shell renders `HubRow` above the route outlet only when the pathname is
   exactly a tab, so it stays mounted across tab switches; record and create
   pages under a hub show their own header, and a record whose list is a later

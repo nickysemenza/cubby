@@ -21,7 +21,7 @@ export const vendorPair = (left: string, right: string): [string, string] =>
     ? [`vendor:${left}`, `vendor:${right}`]
     : [`vendor:${right}`, `vendor:${left}`];
 
-export async function readVendorPairDecisions(db: RepositoryQueryInput) {
+async function readVendorPairDecisions(db: RepositoryQueryInput) {
   const rows = await repositoryQueries(db)
     .selectDistinctOn([decision.subject, decision.slot], {
       subject: decision.subject,

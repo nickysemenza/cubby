@@ -7,7 +7,6 @@ import { taxonomyShortcode } from "../product-category-fixtures";
 import { createEntity } from "../factories/create";
 import { buildKernelContext, buildScenarioDatabase } from "./context";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { startPhotoInventoryRun } from "~/server/domains/photo-import/repo/run/photo-run";
 import { attachPurchaseProducts } from "~/server/domains/purchase/repo/purchase-products";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { SIM_PRODUCT_NAME } from "./simulator-product-fixture";
@@ -24,18 +23,6 @@ export async function seedSimulatorPhotoActor(pool: Pool, userId: string) {
     kind: "member",
     userId: testUserId(userId),
   });
-}
-
-/** A synthetic run for native navigation and review presentation checks. */
-export async function seedSimulatorLayoutRun(
-  pool: Pool,
-  userId: string,
-): Promise<string> {
-  await seedSimulatorPhotoActor(pool, userId);
-  const run = await startPhotoInventoryRun(buildScenarioDatabase(pool), {
-    actorUserId: testUserId(userId),
-  });
-  return run.publicId;
 }
 
 /** One named product makes the native read/write contract unambiguous. */
@@ -60,16 +47,6 @@ export async function seedSimulatorScenario(
   });
   await drainDerivedRefreshFrontier(db);
   return product.id;
-}
-
-/** A category exercises the opt-in shared emoji editor without altering product identity. */
-export async function seedSimulatorEmojiCategory(pool: Pool, userId: string) {
-  const db = buildScenarioDatabase(pool);
-  const context = buildKernelContext(db, testUserId(userId));
-  const category = await createEntity(context, "productCategory", {
-    name: "Synthetic Emoji Category",
-  });
-  return category.id;
 }
 
 /** Mixed evidence exercises both inverse relation presentations without client classification. */

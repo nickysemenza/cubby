@@ -5,10 +5,7 @@ import { runEntityId } from "@cubby/schemas/identifiers";
  * delegated Cubby MCP actions; these services own lifecycle, progress and
  * accounting. Flow: `server/domains/purchase-import/service/README.md`.
  */
-import {
-  COHORT_LIFETIME_MS,
-  agentImportRunPurpose,
-} from "@cubby/schemas/import-run-agent";
+import { agentImportRunPurpose } from "@cubby/schemas/import-run-agent";
 import {
   AdmissionDatabaseFault,
   mailAttemptInput,
@@ -178,15 +175,7 @@ export function agentModelTurn(
     if (scope.public.dispatchEventId !== input.generation)
       throw new WorkSupersededError();
     const { runAgentTurn } = await import("./agent-turn-ask");
-    return runAgentTurn(db, { runId: rawRunId, ...input }, send, async () => {
-      await fence();
-      if (
-        scope.public.purpose === "agent_work" &&
-        (scope.public.status !== "running" ||
-          Date.now() >= scope.startedAt.getTime() + COHORT_LIFETIME_MS)
-      )
-        throw new WorkSupersededError();
-    });
+    return runAgentTurn(db, { runId: rawRunId, ...input }, send, fence);
   });
 }
 
@@ -259,22 +248,6 @@ export function runServicesFor(
       return fn(db, service, operation);
     });
   return {
-    latestCohortClaim: () =>
-      withDatabase(async (db) => {
-        const { getDb } = await import("~/server/db/helpers/core");
-        const { runOperation } = await import("~/server/db/schema");
-        const { and, eq } = await import("drizzle-orm");
-        const [claim] = await getDb(db)
-          .select({ id: runOperation.id })
-          .from(runOperation)
-          .where(
-            and(
-              eq(runOperation.runId, runId),
-              eq(runOperation.operationId, "cohort"),
-            ),
-          );
-        return claim?.id ?? null;
-      }),
     admitPaidInference: () =>
       admissionRead(() =>
         withDatabase(async (db) => {
@@ -293,19 +266,10 @@ export function runServicesFor(
         const { assertRetirableRun } = await import("../repo/run-retirement");
         return assertRetirableRun(db, runId);
       }),
-    loadScope: (includeCohort) =>
+    loadScope: () =>
       withDatabase(async (db, service) => {
         const scope = await service.loadRunScope(db, runId);
         return {
-          ...(scope.public.purpose === "agent_work" && {
-            cohortExpiresAt: scope.startedAt.getTime() + COHORT_LIFETIME_MS,
-          }),
-          ...(includeCohort &&
-            scope.public.purpose === "agent_work" && {
-              cohort: await (
-                await import("~/server/domains/run/repo/member-session")
-              ).readCohortBrief(db, runId),
-            }),
           purpose: agentImportRunPurpose.parse(scope.public.purpose),
           // A retired historical model name keeps the purpose's manifest model.
           coordinatorModel: supportedChatModelSchema.safeParse(
@@ -422,10 +386,6 @@ export function runServicesFor(
                 return (
                   await import("~/server/domains/photo-import/repo/run/photo-run")
                 ).claimPhotoInventoryWork(db, runId);
-              case "agent_work":
-                throw new Error(
-                  "The dispatch already supplied this Run's leased records.",
-                );
             }
           },
         );
@@ -464,7 +424,7 @@ export function runServicesFor(
 
     stopForReview: (input) => {
       const payload = { runId, ...stopForReviewInput.parse(input) };
-      return withAgentDatabase((db, service, operation) =>
+      return withAgentDatabase((db, _service, operation) =>
         operation.executeLeasedOperation(
           db,
           { ...payload, kind: "stop_for_review", payload },
@@ -474,14 +434,9 @@ export function runServicesFor(
                 runId,
                 operationId: payload.operationId,
                 kind:
-                  payload.reason === "unreadable_evidence" &&
-                  payload.detail &&
-                  (await service.loadRunScope(db, runId)).public.purpose ===
-                    "agent_work"
-                    ? "unresolved_targets"
-                    : payload.reason === "navigation_ambiguity"
-                      ? "expected_order_not_found"
-                      : "other",
+                  payload.reason === "navigation_ambiguity"
+                    ? "expected_order_not_found"
+                    : "other",
                 summary: payload.detail ?? payload.reason.replaceAll("_", " "),
               }),
             ),

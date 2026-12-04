@@ -28,7 +28,7 @@ import {
   MAILBOX_TRIAGE_FEATURE,
 } from "~/server/ai/policy/features";
 import { account } from "~/server/db/auth.schema";
-import { getDb, isTransaction } from "~/server/db/helpers/core";
+import { getDb } from "~/server/db/helpers/core";
 import { ask as askTable, kernelPass } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
@@ -2376,118 +2376,6 @@ describe("scheduled Gmail discovery", () => {
       (await mailClassificationQueue(ctx.db, ctx.actor, { pageSize: 10 }))
         .items,
     ).toEqual([]);
-
-    const { ingestGmailMessages } = await import("../../service/gmail/ingest");
-    const piMessage = "synthetic-pi-classification";
-    await ingestGmailMessages(ctx.db, gmail(), {
-      ledgerPartyId: state.party.id,
-      mailboxId: source.mailboxId,
-      messageIds: [piMessage],
-      triage: async () => "uncertain",
-      relevance: async () => ({ classification: "uncertain" }),
-    });
-    const [piSource] = await getDb(ctx.db)
-      .select()
-      .from(emailTable)
-      .where(eq(emailTable.messageId, piMessage));
-    if (!piSource?.checksum) throw new Error("Synthetic Pi original missing");
-    const { authorizePurchaseAgent } =
-      await import("~/server/domains/purchase-import/repo/purchase-agent-workerd.fixtures");
-    const { findActivePurchaseAgentGrant } =
-      await import("~/server/domains/run/repo/agent-auth");
-    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
-    const grant = await findActivePurchaseAgentGrant(ctx.db, ctx.actor.userId);
-    const { emailShortcode } = await import("@cubby/schemas/identifiers");
-    const id = emailShortcode.parse(piSource.shortcode);
-    const opened = await startMemberSession(
-      ctx.db,
-      ctx.actor,
-      [id],
-      eligible,
-      Date.now(),
-      {
-        cause: "Email relevance",
-        workCause: "email:email///agent_work",
-        basis: "synthetic-email-original",
-        work: [{ record: id, action: "purchase_import.classify_mail" }],
-      },
-    );
-    const [cohort] = await getDb(ctx.db)
-      .select()
-      .from(run)
-      .where(eq(run.shortcode, opened.run));
-    if (!grant || !cohort?.dispatchEventId)
-      throw new Error("Synthetic Pi claim missing");
-    const token = crypto.randomUUID();
-    await getDb(ctx.db)
-      .update(kernelPass)
-      .set({
-        claimToken: token,
-        claimDeadline: new Date(Date.now() + 60_000),
-      })
-      .where(eq(kernelPass.key, cohort.id));
-    const actor = { ...ctx.actor, runId: cohort.id, agentId: "pi:synthetic" };
-    const { withPiWriteScope } = await import("~/server/db/pi-write-context");
-    const { assertPiWriteScope } = await import("~/server/mcp/pi-write-scope");
-    const publicationModes: Array<string | undefined> = [];
-    const classify = (
-      reason: string,
-      classification: "related" | "unrelated" = "related",
-    ) => {
-      const input = {
-        id,
-        run: opened.run,
-        checksum: piSource.checksum!,
-        classification,
-        reason,
-      };
-      return withPiWriteScope(
-        async (db) => {
-          if (isTransaction(getDb(db))) {
-            const { rows } = await getDb(db).execute<{ mode: string }>(
-              sql`SELECT current_setting('cubby.write_limits') AS mode`,
-            );
-            publicationModes.push(rows[0]?.mode);
-          }
-          return assertPiWriteScope(
-            db,
-            {
-              runId: cohort.id,
-              grantId: grant.id,
-              generation: cohort.dispatchEventId!,
-              passToken: token,
-            },
-            "purchase_import.classify_mail",
-            input,
-          );
-        },
-        () => classifySessionMail(ctx.db, actor, input),
-      );
-    };
-    const sourceProvider = vi
-      .spyOn(provider, "gmailProviderForUser")
-      .mockResolvedValue(gmail());
-    try {
-      await expect(
-        classify("Synthetic unrelated claim", "unrelated"),
-      ).rejects.toThrow("as related");
-      await expect(classify("Synthetic absent quote")).rejects.toThrow(
-        "exact confirmation",
-      );
-      await expect(classify("Y")).rejects.toThrow("exact confirmation");
-      await expect(
-        classify("Your service subscription renewed"),
-      ).resolves.toEqual({ id, classification: "related" });
-      expect(publicationModes).toEqual(["queued"]);
-      expect(
-        await getDb(ctx.db)
-          .select({ classification: emailTable.classification })
-          .from(emailTable)
-          .where(eq(emailTable.id, piSource.id)),
-      ).toEqual([{ classification: "related" }]);
-    } finally {
-      sourceProvider.mockRestore();
-    }
   });
   it("commits mixed-sender admission before checkpointing a cancellable continuation", async () => {
     const state = await seed({ targeted: false });

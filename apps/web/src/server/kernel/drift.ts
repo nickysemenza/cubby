@@ -57,6 +57,7 @@ import {
 import { checkPassPageTime, startPass } from "./pass";
 import { idColumn } from "./reads";
 import type { KernelRegistry } from "./registry";
+import { acceptanceBasis } from "./scope-history";
 import { wakeAfterCommit } from "./wake";
 import { scopeGapRecordsSql } from "./work";
 
@@ -341,6 +342,7 @@ export async function recordDrifts(
   proposals: readonly DriftPlan[],
   options: {
     hold?: boolean;
+    memberSweep?: boolean;
   } = {},
 ): Promise<void> {
   if (!proposals.length) return;
@@ -410,13 +412,22 @@ export async function recordDrifts(
     INSERT INTO "Drift" ("scopeKind", "scopeKey", version, rules, "proposalHash", "inputsHash",
       difference, "askCount", "estimatedCostMicros")
     SELECT incoming."scopeKind", incoming."scopeKey", incoming.version, incoming.rules,
-      incoming."proposalHash", incoming."inputsHash", incoming.difference, incoming."askCount",
+      incoming."proposalHash", incoming."inputsHash",
+      incoming.difference || jsonb_build_object('memberSweep', ${options.memberSweep === true}::boolean),
+      incoming."askCount",
       CASE WHEN incoming."askCount" = 0 THEN 0 ELSE cost.micros::bigint END
     FROM incoming LEFT JOIN cost USING ("scopeKind", "scopeKey")
     ORDER BY incoming."scopeKind", incoming."scopeKey"
     ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET
       version = excluded.version, rules = excluded.rules, "proposalHash" = excluded."proposalHash",
-      "inputsHash" = excluded."inputsHash", difference = excluded.difference,
+      "inputsHash" = excluded."inputsHash", difference = CASE
+        WHEN ${options.memberSweep !== undefined}
+          OR ("Drift"."proposalHash", "Drift"."inputsHash", "Drift".rules)
+            IS DISTINCT FROM (excluded."proposalHash", excluded."inputsHash", excluded.rules)
+          THEN excluded.difference
+        WHEN "Drift".difference ? 'memberSweep' THEN
+          excluded.difference || jsonb_build_object('memberSweep', "Drift".difference->'memberSweep')
+        ELSE excluded.difference - 'memberSweep' END,
       "askCount" = excluded."askCount", "estimatedCostMicros" = excluded."estimatedCostMicros",
       "updatedAt" = now()`);
 }
@@ -435,6 +446,14 @@ async function refreshProposal(
     if (plan.ruling === "rewrite") await startCubbyDriftDecisions(tx, registry);
     return;
   }
+  await retireProposal(q, scope);
+}
+
+async function retireProposal(
+  q: Q,
+  scope: ScopeRef,
+  basis?: ReturnType<typeof acceptanceBasis>,
+) {
   await q.execute(sql`
     WITH retired AS (
       DELETE FROM "Drift" WHERE "scopeKind" = ${scope.kind} AND "scopeKey" = ${scope.key}
@@ -444,6 +463,8 @@ async function refreshProposal(
       FROM "ScopeState" s JOIN retired r USING ("scopeKind", "scopeKey")
     )
     UPDATE "ScopeState" s SET gaps = kept.gaps,
+      "reconciliationBasis" = coalesce(${basis ? JSON.stringify(basis) : null}::jsonb, s."reconciliationBasis"),
+      "reconciledAt" = CASE WHEN ${basis !== undefined} THEN now() ELSE s."reconciledAt" END,
       stage = CASE WHEN s.stage IN (${kernelStage.enum.stuck}, ${kernelStage.enum.ended}) THEN s.stage
         WHEN EXISTS (SELECT 1 FROM "ScopeDirty" d WHERE (d."scopeKind", d."scopeKey") = (kept."scopeKind", kept."scopeKey")) THEN ${kernelStage.enum.working}
         WHEN kept.gaps->0->>'actor' = 'you' OR kept.gaps->0->>'kind' = ${"decision" satisfies KernelGap["kind"]} THEN ${kernelStage.enum.needs_you}
@@ -489,7 +510,7 @@ async function claimForApproval(
 
 class RefusedApproval extends Error {}
 
-export type ApprovalOutcome = "applied" | "stale" | "busy" | "missing";
+export type ApprovalOutcome = "applied" | "kept" | "stale" | "busy" | "missing";
 
 const disagreementsOf = (difference: unknown): unknown[] =>
   z
@@ -534,6 +555,7 @@ async function approveOne(
     /** Cubby's rewrite approval: the money read-back that must hold. */
     guard?: ApplyGuard;
     reviewed?: Pick<ReviewedDrift, "inputsHash" | "rules">;
+    keepRecorded?: boolean;
     /** The rule a Cubby approval cites on its Decision. */
     rule?: (plan: DriftPlan) => string;
   },
@@ -547,13 +569,13 @@ async function approveOne(
         .where(
           sql`${drift.scopeKind} = ${scope.kind} AND ${drift.scopeKey} = ${scope.key}`,
         );
-      if (!current) return "missing";
+      if (!current) return options.reviewed ? "stale" : "missing";
       const reconciler = registry.reconcilers.get(scope.kind)!;
       // Ownership and liveness are implicit inputs to publication. Load them
       // under the same gate as the write, including rows the reconciler never reads.
       const [pair] = await computeDriftPairs(tx, registry, reconciler, [scope]);
       if (!pair?.visible.desired || !pair.hidden.desired) return "stale";
-      const plan = driftPlan(pair.visible, pair.hidden);
+      let plan = driftPlan(pair.visible, pair.hidden);
       const candidate = await proposalOf(writes, plan);
       if (
         current.rules !== reconciler.rules ||
@@ -567,6 +589,29 @@ async function approveOne(
       ) {
         await refreshProposal(tx, registry, scope, plan);
         return "stale";
+      }
+      if (options.keepRecorded) {
+        const queued = await writes.execute<{ active: boolean }>(sql`
+          SELECT coalesce("claimDeadline" > clock_timestamp(), false) AND "claimToken" IS NOT NULL AS active
+          FROM "ScopeDirty" WHERE ("scopeKind", "scopeKey") = (${scope.kind}, ${scope.key})
+          FOR UPDATE`);
+        if (queued.rows[0]?.active) return "busy";
+        await decide(tx, registry, actor, [
+          {
+            channel: "assignment",
+            kind: "set",
+            subject: driftSubject(scope),
+            field: "approval",
+            value: {
+              proposalHash,
+              scope: options.approvalScope,
+              keepRecorded: true,
+            },
+            proposalHash,
+          },
+        ]);
+        await retireProposal(writes, scope, acceptanceBasis(pair.visible));
+        return "kept";
       }
       if (
         disagreementsOf(current.difference).length ||
@@ -586,8 +631,85 @@ async function approveOne(
         );
         return "stale";
       }
+      // A charge's reviewed first booking can come from an empty baseline or a Sweep.
+      const inserts = plan.diff.inserts;
+      const booksCharge =
+        scope.kind === "purchaseEvent" &&
+        inserts.some(({ target }) => target.entity === "purchase") &&
+        inserts.some(
+          ({ target, values }) =>
+            target.name === "FinancialTransactionAllocation" &&
+            values.transactionId === scope.key,
+        );
+      const acceptsBank =
+        scope.kind === "bankEvent" &&
+        pair.visible.storedBindings.some(
+          (binding) =>
+            binding.basis === "baseline" &&
+            binding.eventKey.startsWith("baseline:empty:"),
+        );
+      const deferredDecision = options.reviewed && (acceptsBank || booksCharge);
+      if (deferredDecision) {
+        await decide(tx, registry, actor, [
+          {
+            channel: "assignment",
+            kind: "set",
+            subject:
+              scope.kind === "bankEvent"
+                ? `bank:${scope.key}`
+                : `purchaseEvent:${scope.key}`,
+            field: scope.kind === "bankEvent" ? "accept" : "book",
+            value: true,
+            proposalHash,
+            scopes: [scope],
+          },
+        ]);
+        const [authorized] = await computeDriftPairs(tx, registry, reconciler, [
+          scope,
+        ]);
+        if (!authorized?.visible.desired || !authorized.hidden.desired)
+          throw new RefusedApproval();
+        const accepted = driftPlan(authorized.visible, authorized.hidden);
+        // Book supplies decision authority to the exact statement bindings shown in the preview.
+        const bindingKey = ({
+          fact,
+          eventKey,
+        }: Difference["bindingsAdd"][number]) =>
+          canonicalJson([fact.kind, fact.id, eventKey]);
+        const reviewedProof = new Set(
+          plan.diff.bindingsAdd
+            .filter(
+              ({ fact, basis }) =>
+                basis === "proven" &&
+                (fact.kind === "sourceOccurrence" ||
+                  fact.kind === "statementObservation"),
+            )
+            .map(bindingKey),
+        );
+        const replay =
+          scope.kind === "purchaseEvent"
+            ? {
+                ...accepted,
+                diff: {
+                  ...accepted.diff,
+                  bindingsAdd: accepted.diff.bindingsAdd.map((binding) =>
+                    binding.basis === "decision" &&
+                    reviewedProof.has(bindingKey(binding))
+                      ? { ...binding, basis: "proven" as const }
+                      : binding,
+                  ),
+                },
+              }
+            : accepted;
+        if ((await proposalOf(writes, replay)).proposalHash !== proposalHash)
+          throw new RefusedApproval();
+        plan = accepted;
+      }
       const claimed = await claimForApproval(writes, registry, scope);
-      if (!claimed) return "busy";
+      if (!claimed) {
+        if (deferredDecision) throw new RefusedApproval();
+        return "busy";
+      }
       const [outcome] = await applyComputed(
         tx,
         registry,
@@ -964,8 +1086,9 @@ export async function approveReviewedDrift(
   actor: ActorContext,
   reviewed: readonly ReviewedDrift[],
   group: boolean,
+  keepRecorded = false,
 ): Promise<Record<ApprovalOutcome, number>> {
-  const counts = { applied: 0, stale: 0, busy: 0, missing: 0 };
+  const counts = { applied: 0, kept: 0, stale: 0, busy: 0, missing: 0 };
   for (const entry of reviewed) {
     const result = await approveOne(
       db,
@@ -977,6 +1100,7 @@ export async function approveReviewedDrift(
         approvalScope: group ? "class" : "item",
         mode: "member",
         reviewed: entry,
+        keepRecorded,
       },
     );
     counts[result]++;

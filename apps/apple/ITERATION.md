@@ -91,7 +91,7 @@ The existing disposable database, auth, build-provenance, and artifact bundle
 paths apply. This lane launches the simulator app; run it after other native
 UI automation has released the host.
 
-`pnpm --dir apps/web exec tsx tooling/mac-import-e2e.ts --product-clarity`
+`pnpm --dir apps/web exec tsx tooling/mac-import-e2e.ts`
 checks the same synthetic valuation and financial relation evidence in the
 actual sandboxed Mac fixture app, then switches to Table with multiple rows,
 asserts ascending and descending Name order, scrolls through reused cells,

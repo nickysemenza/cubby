@@ -12,13 +12,11 @@ export type PiWriteScope = (
 const scope = new AsyncLocalStorage<{
   check: PiWriteScope;
   publication?: PublicationCheck | void;
-  preparedImport?: true;
 }>();
 export const withPiWriteScope = <T>(
   check: PiWriteScope,
   work: () => Promise<T>,
-  options?: { preparedImport: true },
-) => scope.run({ check, ...options }, work);
+) => scope.run({ check }, work);
 export const checkPiWriteScope = async (
   db: Database,
   item?: { action: string; args: AgentToolArguments },
@@ -28,9 +26,6 @@ export const checkPiWriteScope = async (
 };
 
 export const hasPiWriteScope = () => scope.getStore() !== undefined;
-
-export const inDelegatedPreparedImport = () =>
-  scope.getStore()?.preparedImport === true;
 
 /** A transactional writer supplies the actual dependency and child record IDs
  * it is about to publish. Only the dispatcher installs lease and script checks. */

@@ -17,7 +17,6 @@ import { isUnknownBrandName } from "~/lib/brand-name-utils";
 import type { Database } from "~/server/db";
 import type { UpcLookupService } from "~/server/domains/product/service/upc-lookup";
 import { projectAttention } from "~/server/domains/project/repo/lookup";
-import type { loadProjectDateWindows } from "~/server/domains/project/repo/subtree";
 
 // Selecting a diagnostic must not initialize every other detector or provider.
 const loadUpcCache = () =>
@@ -43,17 +42,10 @@ type DiagnosticStatus =
   | { state: "stale"; message: string }
   | { state: "unavailable"; message: string };
 
-type DiagnosticMetadata = {
-  status: DiagnosticStatus;
-};
-
-export type DiagnosticSampleResult = DiagnosticMetadata & {
+type DiagnosticCountResult = { status: DiagnosticStatus; count: number };
+type DiagnosticSampleResult = DiagnosticCountResult & {
   items: readonly unknown[];
-  count: number;
 };
-
-export type DiagnosticCountResult = DiagnosticMetadata & { count: number };
-export type DiagnosticResult = DiagnosticSampleResult | DiagnosticCountResult;
 
 export type UpcLookupBatchPort = Pick<UpcLookupService, "lookupBatch">;
 
@@ -61,10 +53,6 @@ export type DiagnosticRunOptions = {
   upcLookupClient?: UpcLookupBatchPort;
   /** Reuse the tracker lane's complete attention relation; never a page. */
   attentionItems?: ProjectAttentionReport;
-  /** Complete request-local tree dates shared with Project attention. */
-  projectDateWindows?:
-    | Awaited<ReturnType<typeof loadProjectDateWindows>>
-    | ReturnType<typeof loadProjectDateWindows>;
 };
 
 /** Reuse a prepared diagnostic relation wherever the list declares the same context. */
@@ -87,26 +75,34 @@ type DiagnosticAdapter = {
   ) => Promise<DiagnosticCountResult>;
 };
 
-const healthySample = async (
-  rows: Promise<readonly unknown[]> | readonly unknown[],
-  limit: number,
-): Promise<DiagnosticSampleResult> => {
-  const items = await rows;
-  return {
-    items: items.slice(0, limit),
-    count: items.length,
-    status: { state: "healthy" },
-  };
-};
+const healthy = { state: "healthy" } as const;
+
+/** A detector that returns its whole population: sample slices, count measures. */
+const listed = (
+  load: (
+    db: Database,
+    options: DiagnosticRunOptions,
+  ) => Promise<readonly unknown[]>,
+): DiagnosticAdapter => ({
+  sample: async (db, options, limit) => {
+    const items = await load(db, options);
+    return {
+      items: items.slice(0, limit),
+      count: items.length,
+      status: healthy,
+    };
+  },
+  count: async (db, options) => ({
+    count: (await load(db, options)).length,
+    status: healthy,
+  }),
+});
 
 /**
  * Products whose own title states a pack size they have no conversion for.
- *
- * The repo hands back a DB-narrowed shortlist and this applies the real test —
- * same split as the UPC adapter below, where the repo finds gappy products and
- * the service builds the proposal. `proposeSizeFromTitle` refuses anything
- * carrying a pack count, because those read 6-12x too small and always in the
- * cheaper-looking direction.
+ * The repo hands back a DB-narrowed shortlist and this applies the real test.
+ * `proposeSizeFromTitle` refuses anything carrying a pack count, because those
+ * read 6-12x too small and always in the cheaper-looking direction.
  */
 const runTitleSizeProposals = async (
   db: Database,
@@ -115,45 +111,29 @@ const runTitleSizeProposals = async (
   const candidates = await (
     await loadProductDetectors()
   ).findProductsWithoutUnitMappings(db);
-  const proposals: ProblemItem<"productsWithTitleDerivableSize">[] = [];
-  for (const row of candidates) {
+  return candidates.flatMap((row) => {
     const proposal = proposeSizeFromTitle(row.name);
-    if (!proposal) continue;
-    proposals.push({
-      id: row.shortcode,
-      name: row.name,
-      brandName: row.brandName,
-      category: row.category?.path.map((node) => node.name).join(" > ") ?? null,
-      proposed: proposal.amount,
-      token: proposal.token,
-    });
-  }
-  return proposals;
+    return proposal
+      ? [
+          {
+            id: row.shortcode,
+            name: row.name,
+            brandName: row.brandName,
+            category:
+              row.category?.path.map((node) => node.name).join(" > ") ?? null,
+            proposed: proposal.amount,
+            token: proposal.token,
+          },
+        ]
+      : [];
+  });
 };
 
-const healthyCount = (count: number): DiagnosticCountResult => ({
-  count,
-  status: { state: "healthy" },
-});
-
-function runUpcProposals(
+/** Products whose stored UPC-sourced gaps a cached or fresh lookup could fill. */
+const runUpcProposals = async (
   db: Database,
   options: DiagnosticRunOptions,
-  mode: "sample",
-  limit?: number,
-): Promise<DiagnosticSampleResult>;
-function runUpcProposals(
-  db: Database,
-  options: DiagnosticRunOptions,
-  mode: "count",
-  limit?: number,
-): Promise<DiagnosticCountResult>;
-async function runUpcProposals(
-  db: Database,
-  options: DiagnosticRunOptions,
-  mode: "sample" | "count",
-  limit = Number.POSITIVE_INFINITY,
-): Promise<DiagnosticSampleResult | DiagnosticCountResult> {
+): Promise<unknown[]> => {
   const candidates = await (
     await loadProductDetectors()
   ).findProductsWithUpcGaps(db);
@@ -167,11 +147,9 @@ async function runUpcProposals(
         ? options.upcLookupClient.lookupBatch(upcs)
         : Promise.reject(new Error("UPC enrichment client is unavailable.")),
   );
-  const items: unknown[] = [];
-  let count = 0;
-  for (const candidate of candidates) {
+  return candidates.flatMap((candidate) => {
     const lookup = lookups.get(candidate.upc);
-    if (!lookup) continue;
+    if (!lookup) return [];
     const proposed = {
       brandName:
         isUnknownBrandName(candidate.brandName) &&
@@ -184,222 +162,130 @@ async function runUpcProposals(
           : null,
       imageUrl: !candidate.hasImage && lookup.imageUrl ? lookup.imageUrl : null,
     };
-    if (
-      proposed.brandName == null &&
+    return proposed.brandName == null &&
       proposed.price == null &&
       proposed.imageUrl == null
-    ) {
-      continue;
-    }
-    count += 1;
-    if (mode === "sample" && items.length < limit) {
-      items.push({
-        id: candidate.shortcode,
-        name: candidate.name,
-        brandName: candidate.brandName,
-        upc: candidate.upc,
-        proposed,
-      });
-    }
-  }
-  return mode === "sample"
-    ? { items, count, status: { state: "healthy" } }
-    : healthyCount(count);
-}
+      ? []
+      : [
+          {
+            id: candidate.shortcode,
+            name: candidate.name,
+            brandName: candidate.brandName,
+            upc: candidate.upc,
+            proposed,
+          },
+        ];
+  });
+};
+
+/** Date-window drift reads the tracker's attention relation; unknown inputs make it stale. */
+const dateWindowDrift = async (db: Database, options: DiagnosticRunOptions) => {
+  const report =
+    options.attentionItems ??
+    (await (await loadAttention()).computeAttentionItems(db));
+  const missing = report.incompleteProjectIds.length;
+  return {
+    items: report.items.filter((item) => item.type === "date_window_drift"),
+    status:
+      missing > 0
+        ? {
+            state: "stale" as const,
+            message: `Attention inputs are unavailable for ${missing} projects; this count includes known findings only.`,
+          }
+        : healthy,
+  };
+};
 
 /** Exhaustive adapter registry: a new DiagnosticKey cannot be silently raw. */
 export const diagnosticAdapters = {
-  "product-identifiers-outside-issuer": {
-    sample: async (db, _options, limit) => {
-      const { findProductIdentifiersOutsideIssuer } =
-        await loadProductDetectors();
-      return healthySample(findProductIdentifiersOutsideIssuer(db), limit);
-    },
-    count: async (db) => {
-      const { findProductIdentifiersOutsideIssuer } =
-        await loadProductDetectors();
-      return healthyCount(
-        (await findProductIdentifiersOutsideIssuer(db)).length,
-      );
-    },
-  },
-  "duplicate-product-identities": {
-    sample: async (db, _options, limit) => {
-      const { findDuplicateProductIdentities } = await loadProductDetectors();
-      return healthySample(findDuplicateProductIdentities(db), limit);
-    },
-    count: async (db) => {
-      const { findDuplicateProductIdentities } = await loadProductDetectors();
-      return healthyCount((await findDuplicateProductIdentities(db)).length);
-    },
-  },
-  "orphaned-products": {
-    sample: async (db, _options, limit) => {
-      const { findOrphanedProducts } = await loadProductDetectors();
-      return healthySample(findOrphanedProducts(db), limit);
-    },
-    count: async (db) => {
-      const { findOrphanedProducts } = await loadProductDetectors();
-      return healthyCount((await findOrphanedProducts(db)).length);
-    },
-  },
+  "product-identifiers-outside-issuer": listed(async (db) =>
+    (await loadProductDetectors()).findProductIdentifiersOutsideIssuer(db),
+  ),
+  "duplicate-product-identities": listed(async (db) =>
+    (await loadProductDetectors()).findDuplicateProductIdentities(db),
+  ),
+  "orphaned-products": listed(async (db) =>
+    (await loadProductDetectors()).findOrphanedProducts(db),
+  ),
   "unconnected-entities": {
     sample: async (db, _options, limit) => {
       const { items, count } = await (
         await loadEntityEdges()
       ).findOrphanEntities(db, { limit });
-      return { items, count, status: { state: "healthy" } };
+      return { items, count, status: healthy };
     },
     // `findOrphanEntities` reports the true total via a window function
     // computed before its LIMIT is applied, so one row is enough to read it —
     // LIMIT 0 would return no rows at all, and with them the total.
-    count: async (db) => {
-      const { findOrphanEntities } = await loadEntityEdges();
-      return healthyCount((await findOrphanEntities(db, { limit: 1 })).count);
-    },
+    count: async (db) => ({
+      count: (
+        await (await loadEntityEdges()).findOrphanEntities(db, { limit: 1 })
+      ).count,
+      status: healthy,
+    }),
   },
-  "partially-imported-cookbooks": {
-    sample: async (db, _options, limit) => {
-      const { findPartiallyImportedCookbooks } = await loadCookbookDetectors();
-      return healthySample(findPartiallyImportedCookbooks(db), limit);
-    },
-    count: async (db) => {
-      const { findPartiallyImportedCookbooks } = await loadCookbookDetectors();
-      return healthyCount((await findPartiallyImportedCookbooks(db)).length);
-    },
-  },
-  "tools-used-outside-ownership": {
-    sample: async (db, options, limit) => {
-      const { findToolsUsedOutsideOwnership } = await loadProductDetectors();
-      return healthySample(findToolsUsedOutsideOwnership(db, options), limit);
-    },
-    count: async (db, options) => {
-      const { findToolsUsedOutsideOwnership } = await loadProductDetectors();
-      return healthyCount(
-        (await findToolsUsedOutsideOwnership(db, options)).length,
-      );
-    },
-  },
+  "partially-imported-cookbooks": listed(async (db) =>
+    (await loadCookbookDetectors()).findPartiallyImportedCookbooks(db),
+  ),
+  "tools-used-outside-ownership": listed(async (db) =>
+    (await loadProductDetectors()).findToolsUsedOutsideOwnership(db),
+  ),
   "image-metadata-outcomes": {
-    sample: async (db, _options, limit) => {
-      const { listImageMetadataOutcomes } = await loadImageRepo();
-      return healthySample(listImageMetadataOutcomes(db), limit);
-    },
+    sample: listed(async (db) =>
+      (await loadImageRepo()).listImageMetadataOutcomes(db),
+    ).sample,
     count: async (db) => {
-      const { countImageMetadataOutcomes } = await loadImageRepo();
-      const counts = await countImageMetadataOutcomes(db);
-      return healthyCount(counts.original_missing + counts.extraction_failed);
+      const counts = await (
+        await loadImageRepo()
+      ).countImageMetadataOutcomes(db);
+      return {
+        count: counts.original_missing + counts.extraction_failed,
+        status: healthy,
+      };
     },
   },
-  "weight-sold-products": {
-    sample: async (db, _options, limit) => {
-      const { findWeightSoldProducts } = await loadProductDetectors();
-      return healthySample(findWeightSoldProducts(db), limit);
-    },
-    count: async (db) => {
-      const { findWeightSoldProducts } = await loadProductDetectors();
-      return healthyCount((await findWeightSoldProducts(db)).length);
-    },
-  },
-  "duplicate-vendors": {
-    sample: async (db, _options, limit) => {
-      const { findDuplicateVendors } = await loadLabelDetectors();
-      return healthySample(findDuplicateVendors(db), limit);
-    },
-    count: async (db) => {
-      const { findDuplicateVendors } = await loadLabelDetectors();
-      return healthyCount((await findDuplicateVendors(db)).length);
-    },
-  },
+  "weight-sold-products": listed(async (db) =>
+    (await loadProductDetectors()).findWeightSoldProducts(db),
+  ),
+  "duplicate-vendors": listed(async (db) =>
+    (await loadLabelDetectors()).findDuplicateVendors(db),
+  ),
   "referential-liveness-violations": {
-    sample: async (db, _options, limit) => {
-      const { findReferentialLivenessViolations } =
-        await loadIntegrityDetectors();
-      return healthySample(findReferentialLivenessViolations(db), limit);
-    },
-    count: async (db) => {
-      const { countReferentialLivenessViolations } =
-        await loadIntegrityDetectors();
-      return healthyCount(await countReferentialLivenessViolations(db));
-    },
+    sample: listed(async (db) =>
+      (await loadIntegrityDetectors()).findReferentialLivenessViolations(db),
+    ).sample,
+    count: async (db) => ({
+      count: await (
+        await loadIntegrityDetectors()
+      ).countReferentialLivenessViolations(db),
+      status: healthy,
+    }),
   },
   "dependency-cycles": {
-    sample: async (db, _options, limit) => {
-      const { findDependencyCycles } = await loadIntegrityDetectors();
-      return healthySample(findDependencyCycles(db), limit);
-    },
-    count: async (db) => {
-      const { countDependencyCycles } = await loadIntegrityDetectors();
-      return healthyCount(await countDependencyCycles(db));
-    },
+    sample: listed(async (db) =>
+      (await loadIntegrityDetectors()).findDependencyCycles(db),
+    ).sample,
+    count: async (db) => ({
+      count: await (await loadIntegrityDetectors()).countDependencyCycles(db),
+      status: healthy,
+    }),
   },
-  "products-with-better-upc-data": {
-    sample: async (db, options, limit) =>
-      runUpcProposals(db, options, "sample", limit),
-    count: async (db, options) => runUpcProposals(db, options, "count"),
-  },
-  "title-derivable-unit-size": {
-    sample: async (db, _options, limit) =>
-      healthySample(runTitleSizeProposals(db), limit),
-    count: async (db) => healthyCount((await runTitleSizeProposals(db)).length),
-  },
-  "invalid-financial-json": {
-    sample: async (db, _options, limit) => {
-      const { findInvalidFinancialJson } = await loadFinancialDetectors();
-      return healthySample(findInvalidFinancialJson(db), limit);
-    },
-    count: async (db) => {
-      const { findInvalidFinancialJson } = await loadFinancialDetectors();
-      return healthyCount((await findInvalidFinancialJson(db)).length);
-    },
-  },
-  "incomplete-transaction-imports": {
-    sample: async (db, _options, limit) => {
-      const { findIncompleteTransactionImports } =
-        await loadFinancialDetectors();
-      return healthySample(findIncompleteTransactionImports(db), limit);
-    },
-    count: async (db) => {
-      const { findIncompleteTransactionImports } =
-        await loadFinancialDetectors();
-      return healthyCount((await findIncompleteTransactionImports(db)).length);
-    },
-  },
+  "products-with-better-upc-data": listed(runUpcProposals),
+  "title-derivable-unit-size": listed(runTitleSizeProposals),
+  "invalid-financial-json": listed(async (db) =>
+    (await loadFinancialDetectors()).findInvalidFinancialJson(db),
+  ),
+  "incomplete-transaction-imports": listed(async (db) =>
+    (await loadFinancialDetectors()).findIncompleteTransactionImports(db),
+  ),
   "project-date-window-drift": {
     sample: async (db, options, limit) => {
-      const report =
-        options.attentionItems ??
-        (await (await loadAttention()).computeAttentionItems(db));
-      const items = report.items.filter(
-        (item) => item.type === "date_window_drift",
-      );
-      return {
-        items: items.slice(0, limit),
-        count: items.length,
-        status:
-          report.incompleteProjectIds.length > 0
-            ? {
-                state: "stale" as const,
-                message: `Attention inputs are unavailable for ${report.incompleteProjectIds.length} projects; this count includes known findings only.`,
-              }
-            : { state: "healthy" as const },
-      };
+      const { items, status } = await dateWindowDrift(db, options);
+      return { items: items.slice(0, limit), count: items.length, status };
     },
     count: async (db, options) => {
-      const report =
-        options.attentionItems ??
-        (await (await loadAttention()).computeAttentionItems(db));
-      return {
-        count: report.items.filter((item) => item.type === "date_window_drift")
-          .length,
-        status:
-          report.incompleteProjectIds.length > 0
-            ? {
-                state: "stale" as const,
-                message: `Attention inputs are unavailable for ${report.incompleteProjectIds.length} projects; this count includes known findings only.`,
-              }
-            : { state: "healthy" as const },
-      };
+      const { items, status } = await dateWindowDrift(db, options);
+      return { count: items.length, status };
     },
   },
 } as const satisfies Record<DiagnosticKey, DiagnosticAdapter>;
@@ -421,27 +307,26 @@ export const diagnosticModules = new Map(
   ),
 );
 
+type DiagnosticIntent = { kind: "sample"; limit: number } | { kind: "count" };
+
 export function runDiagnostic(
   db: Database,
   key: DiagnosticKey,
-  options?: DiagnosticRunOptions,
-  intent?: { kind: "sample"; limit: number },
+  options: DiagnosticRunOptions,
+  intent: { kind: "sample"; limit: number },
 ): Promise<DiagnosticSampleResult>;
 export function runDiagnostic(
   db: Database,
   key: DiagnosticKey,
   options: DiagnosticRunOptions,
-  intent: { kind: "count" },
+  intent: DiagnosticIntent,
 ): Promise<DiagnosticCountResult>;
 export async function runDiagnostic(
   db: Database,
   key: DiagnosticKey,
-  options: DiagnosticRunOptions = {},
-  intent: { kind: "sample"; limit: number } | { kind: "count" } = {
-    kind: "sample",
-    limit: 12,
-  },
-): Promise<DiagnosticResult> {
+  options: DiagnosticRunOptions,
+  intent: DiagnosticIntent,
+): Promise<DiagnosticCountResult> {
   const module = diagnosticModules.get(key);
   if (!module)
     throw new Error(`Diagnostic ${key} has no registered module check.`);

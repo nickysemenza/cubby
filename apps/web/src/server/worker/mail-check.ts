@@ -13,7 +13,6 @@ import { releaseParkedProbes } from "~/server/kernel/claim";
 import type { Claim } from "~/server/kernel/define";
 import { wakeAfterCommit } from "~/server/kernel/wake";
 import {
-  agentAdmissionPass,
   mailboxDiscoveryPass,
   purchaseDiscoveryPass,
   recordedOrderHistoryPass,
@@ -65,7 +64,6 @@ export async function startMailCheck(db: Database, check: MailCheck) {
             "rendition",
             "sweep_turn",
           ]);
-        await startPass(tx, agentAdmissionPass, { revive: scheduled });
         await startPass(tx, mailboxDiscoveryPass);
         if (scheduled)
           await startPass(tx, recordedOrderHistoryPass, { revive: true });

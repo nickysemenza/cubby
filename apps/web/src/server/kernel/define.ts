@@ -277,6 +277,8 @@ export type ReadIndex = {
    */
   project?(row: ColumnValues, value: string): string | null;
   readonly standing?: true;
+  /** Shared lookup changes do not reopen an accepted record. */
+  readonly sharedLookup?: true;
   /** Compare accepted memberships and their declared projection by content. */
   readonly acceptedProjection?: number;
   where(values: readonly string[]): SQL;
@@ -297,6 +299,7 @@ export function defineReadIndex<T extends KeyedTable>(
     values(row: InferSelectModel<T>): string[];
     project?(row: InferSelectModel<T>, value: string): string | null;
     standing?: true;
+    sharedLookup?: true;
     acceptedProjection?: number;
     where(values: readonly string[]): SQL;
     related?: ReadIndex["related"];

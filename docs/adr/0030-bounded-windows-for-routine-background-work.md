@@ -5,7 +5,7 @@ Status: Accepted. [Kernel work](../jobs.md#wakes-and-progress) owns drain and cr
 ## Decision
 
 Cubby defers new automatic work between 23:00 and 07:00 in America/Los_Angeles.
-The Worker and Apple background task check the household wall clock before connecting. Routine work alone must not wake the database overnight. A Pi cohort finishes its active provider turn and parks before the next send.
+The Worker and Apple background task check the household wall clock before connecting. Routine work alone must not wake the database overnight.
 
 Member requests run at any hour. The first claim records admission. Its pages, retries,
 directly dirtied scopes and required Asks can finish overnight. A member import keeps

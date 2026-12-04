@@ -178,15 +178,10 @@ async function checkPrompt(errors: string[]) {
   try {
     const { workflowForRun } = await import(workflowUrl.href);
     const budgets = {
-      agent_work: 3000,
       mail_import: 61_000,
       photo_inventory: 3_600,
     } as const;
-    for (const purpose of [
-      "agent_work",
-      "mail_import",
-      "photo_inventory",
-    ] as const) {
+    for (const purpose of ["mail_import", "photo_inventory"] as const) {
       const budget = budgets[purpose];
 
       const prompt: string = workflowForRun(purpose, "RUN-XXXXXXXX", {

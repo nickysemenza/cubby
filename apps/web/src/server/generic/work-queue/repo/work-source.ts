@@ -236,20 +236,6 @@ export const emptyWorkCandidates = (db: Database) =>
     .from(sql`(SELECT 1) none`)
     .where(sql`false`);
 
-/** Whether a scope's reason filters leave any of a source's reasons. */
-export const scopeAdmitsReasons = (
-  scope: WorkScope,
-  reasons: readonly WorkReason[],
-): boolean => {
-  const exclude = new Set(scope.reasonExclude ?? []);
-  const include = scope.reasons ? new Set(scope.reasons) : undefined;
-  return reasons.some(
-    (reason) =>
-      !exclude.has(reason.key) &&
-      (include === undefined || include.has(reason.key)),
-  );
-};
-
 /** The reasons of a source a scope still admits. */
 export const admittedReasons = (
   scope: WorkScope,
@@ -260,3 +246,9 @@ export const admittedReasons = (
       !(scope.reasonExclude ?? []).includes(reason.key) &&
       (scope.reasons === undefined || scope.reasons.includes(reason.key)),
   );
+
+/** Whether a scope's reason filters leave any of a source's reasons. */
+export const scopeAdmitsReasons = (
+  scope: WorkScope,
+  reasons: readonly WorkReason[],
+): boolean => admittedReasons(scope, reasons).length > 0;

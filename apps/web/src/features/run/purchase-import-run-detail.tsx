@@ -102,6 +102,7 @@ interface RunAction {
  * for a run the agent never picked up, and the terminal retries.
  */
 function runActions(run: RunDetail): RunAction[] {
+  if (run.purpose === "agent_work") return [];
   const actions: RunAction[] = [];
   if (ACTIVE_STATUSES.has(run.status))
     actions.push({ action: "cancel", label: "Stop run", variant: "outline" });

@@ -86,7 +86,7 @@ export const currentQualityException = () => {
     WHERE ${notDeleted("assignment_run")} AND park."entityId" = ${entityId} AND park."createdAt" = ${updatedAt}
       AND park."runId" = ${writer} AND park.changes ? 'dataExceptions'
       AND ${at} <= least(
-        ${assignmentEndsAt(sql`assignment_run.purpose`, sql`assignment_run."startedAt"`, sql`assignment."updatedAt"`)},
+        ${assignmentEndsAt(sql`assignment."updatedAt"`)},
         assignment."completedAt", assignment_run."endedAt"))`;
   const recordEvidence = (
     row: string,

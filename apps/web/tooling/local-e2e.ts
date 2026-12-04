@@ -18,7 +18,6 @@ const simulatorLanes = [
   { name: "headless:wardrobe", args: ["--headless", "--photo", "--purchase"] },
   { name: "sim", args: ["--video"] },
   { name: "sim:extended", args: ["--extended-journey", "--video"] },
-  { name: "sim:layout", args: ["--layout", "--video"] },
   { name: "sim:input", args: ["--input-journey"] },
 ];
 const lanes = [

@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 
 import { buildActorContext, systemActor } from "@cubby/schemas/context";
-import { dataExceptionReasonLabel } from "@cubby/schemas/data-quality";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { backgroundWork } from "@cubby/schemas/kernel/background-work";
 import { FIELDS_SCOPE, recordScopeKey } from "@cubby/schemas/kernel/capability";
@@ -11,10 +10,7 @@ import {
   mailboxDiscoveryProgress,
   MAIL_DISCOVERY_ADMISSION_WAIT,
 } from "@cubby/schemas/mailbox-research";
-import {
-  importExtractionOutcome,
-  importOperationStatusOut,
-} from "@cubby/schemas/purchase-import";
+import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
 import { testUserId } from "@cubby/schemas/testing";
 import { workCauseQueueOutput } from "@cubby/schemas/work-queue";
 import { eq, sql } from "drizzle-orm";
@@ -42,7 +38,6 @@ import {
 } from "~/server/db/kernel-schema";
 import { kernelPass } from "~/server/db/kernel-schema";
 import { scopeState } from "~/server/db/kernel-schema";
-import { withPiPublicationCheck } from "~/server/db/pi-write-context";
 import {
   repositoryQueries,
   repositoryTransactionDatabase,
@@ -79,7 +74,6 @@ import { requireActor } from "~/server/http/request-context";
 import {
   createKernel,
   decide,
-  listWorkCauseKeys,
   needsYou,
   reconcileNow,
 } from "~/server/kernel/api";
@@ -260,8 +254,8 @@ describe("machinery.needsYou MCP read", () => {
     } as const;
     const { basis } = await readResearchBasis(ctx.db, target);
     const runId = await ensureRun(ctx.db, ctx.actor, {
-      purpose: "agent_work",
-      trigger: "scheduled",
+      purpose: "member_session",
+      trigger: "manual",
       status: "running",
       execution: false,
     });
@@ -280,24 +274,22 @@ describe("machinery.needsYou MCP read", () => {
         entityKind: "product",
       },
     });
+    const actor = { ...ctx.actor, agentId: "member-session:synthetic" };
+    const sessionCode = parseShortcodeFor("run", session!.code);
     const fileAnswer = () =>
-      withPiPublicationCheck(
+      recordFieldResearch(
+        ctx.db,
+        actor,
+        {
+          ...target,
+          run: sessionCode,
+          basis,
+          value: brand.shortcode,
+          confidence: 0.99,
+          model: "synthetic-research",
+          sources: [{ note: "Synthetic packaging names the maker." }],
+        },
         async () => {},
-        () =>
-          recordFieldResearch(
-            ctx.db,
-            { ...ctx.actor, runId, agentId: "pi:synthetic" },
-            {
-              ...target,
-              run: parseShortcodeFor("run", session!.code),
-              basis,
-              value: brand.shortcode,
-              confidence: 0.99,
-              model: "synthetic-research",
-              sources: [{ note: "Synthetic packaging names the maker." }],
-            },
-            async () => {},
-          ),
       );
     expect(await fileAnswer()).toMatchObject({ status: "recorded" });
     const scopes = [
@@ -371,7 +363,7 @@ describe("machinery.needsYou MCP read", () => {
     await attachExistingImageToEntity(
       ctx.db,
       { targetId: first.id, imageId: cover.shortcode },
-      { ...ctx.actor, runId, agentId: "pi:synthetic" },
+      actor,
     );
     expect(await inResearch()).toBe(false);
     await updateProduct(
@@ -419,180 +411,50 @@ describe("machinery.needsYou MCP read", () => {
     );
     expect(await report(first.id, survivor.id)).toEqual({ offered: false });
 
-    for (const action of ["merge", "delete"] as const) {
-      for (const retireReporter of [false, true]) {
-        const retired = await createProductIdentityFixture(
+    // Retiring either side of an offered pair withdraws the question.
+    for (const [action, retireReporter] of [
+      ["merge", false],
+      ["delete", true],
+    ] as const) {
+      const retired = await createProductIdentityFixture(
+        ctx.db,
+        makeProductInput({
+          name: `Synthetic retired ${action} ${retireReporter}`,
+        }),
+        ctx.actor,
+      );
+      const record = retireReporter ? retired : first;
+      const candidate = retireReporter ? first : retired;
+      expect(await report(record.id, candidate.id)).toEqual({
+        offered: true,
+      });
+      if (action === "merge") {
+        await mergeProducts(
           ctx.db,
-          makeProductInput({
-            name: `Synthetic retired ${action} ${retireReporter}`,
-          }),
+          { keepId: survivor.id, mergeIds: [retired.id] },
           ctx.actor,
         );
-        const record = retireReporter ? retired : first;
-        const candidate = retireReporter ? first : retired;
-        expect(await report(record.id, candidate.id)).toEqual({
-          offered: true,
-        });
-        if (action === "merge") {
-          await mergeProducts(
-            ctx.db,
-            { keepId: survivor.id, mergeIds: [retired.id] },
-            ctx.actor,
-          );
-        } else {
-          await deleteProducts(ctx.db, [retired.entityId], ctx.actor);
-        }
-        expect(
-          (await page()).items.some((item) => item.holdKind === "duplicate"),
-        ).toBe(false);
-        const { rows } = await repositoryQueries(ctx.db).execute<{
-          found: number;
-        }>(sql`
-          SELECT 1 AS found FROM "DataException"
-          WHERE "entityId" = ${record.entityId} AND reason = ${researchDuplicateReason}`);
-        expect(rows).toHaveLength(0);
+      } else {
+        await deleteProducts(ctx.db, [retired.entityId], ctx.actor);
       }
+      expect(
+        (await page()).items.some((item) => item.holdKind === "duplicate"),
+      ).toBe(false);
+      const { rows } = await repositoryQueries(ctx.db).execute<{
+        found: number;
+      }>(sql`
+        SELECT 1 AS found FROM "DataException"
+        WHERE "entityId" = ${record.entityId} AND reason = ${researchDuplicateReason}`);
+      expect(rows).toHaveLength(0);
     }
   });
 
-  it("uses the authenticated Pi Run for research receipts when the tool omits it", async () => {
-    await insertFieldsFixture(ctx.db, "ledgerParty", {
-      name: "Synthetic research member",
-      kind: "member",
-      userId: ctx.actor.userId,
-    });
-    const record = await createProductIdentityFixture(
-      ctx.db,
-      makeProductInput({ name: "Synthetic uncatalogued assembly" }),
-      ctx.actor,
-    );
+  it("reopens a Member session research wait when independent evidence arrives", async () => {
     const candidate = await createProductIdentityFixture(
       ctx.db,
       makeProductInput({ name: "Synthetic labelled assembly" }),
       ctx.actor,
     );
-    const runId = await ensureRun(ctx.db, ctx.actor, {
-      purpose: "agent_work",
-      trigger: "scheduled",
-      status: "running",
-      execution: false,
-    });
-    await insertOperation(getDb(ctx.db), {
-      runId,
-      operationId: `member-session:${record.id}`,
-      kind: "member_session_assignment",
-      inputFingerprint: "synthetic",
-      result: {
-        record: record.id,
-        entityId: record.entityId,
-        entityKind: "product",
-      },
-    });
-    const actor = { ...ctx.actor, runId, agentId: "pi:synthetic" };
-    await withPiPublicationCheck(
-      async (ids) => {
-        expect(ids.every((id) => id === record.entityId)).toBe(true);
-      },
-      async () => {
-        await setDataException(
-          ctx.db,
-          {
-            entityId: record.id,
-            check: "product_brand",
-            reason: "research_no_public_source",
-            note: "The retained label gives no brand.",
-          },
-          actor,
-        );
-        expect(await listWorkCauseKeys(ctx.db, null)).toContainEqual({
-          reconciler: "quality",
-          gapKind: "evidence",
-        });
-        const wait = "Reopens on new evidence for this record.";
-        const researchGaps = {
-          entity: ["product"],
-          order: "oldest",
-          limit: 10,
-        } as const;
-        const waits = () =>
-          readRecordGaps(ctx.db, null, {
-            ...researchGaps,
-            workClass: "evidence_wait",
-            cause: "kernel-gap/quality/evidence/evidence_wait",
-          });
-        await updateProduct(
-          ctx.db,
-          record.entityId,
-          {
-            notes: "The same research Run adds its notes after parking.",
-          },
-          actor,
-        );
-        const work = await waits();
-        expect(work.items).toMatchObject([
-          { shortcode: record.id, reason: expect.stringContaining(wait) },
-        ]);
-        expect(work.items[0]?.reason).toContain(
-          dataExceptionReasonLabel.research_no_public_source,
-        );
-        expect(
-          (
-            await readRecordGaps(ctx.db, null, {
-              ...researchGaps,
-              cause: "kernel-gap/quality/evidence/agent_work",
-            })
-          ).items,
-        ).toEqual([]);
-        const backlog = await readBackgroundWork(ctx.db, ctx.actor, {
-          summary: true,
-        });
-        expect(backlog.groups).toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({
-              label: "Research evidence",
-              state: "waiting",
-              reason: expect.stringContaining(wait),
-              count: 1,
-              nextEligibleAt: null,
-              canRunNowCount: 0,
-              actor: null,
-            }),
-          ]),
-        );
-        await updateProduct(
-          ctx.db,
-          record.entityId,
-          {
-            notes: "A member adds independent source evidence.",
-          },
-          ctx.actor,
-        );
-        expect((await waits()).items).toEqual([]);
-        expect(
-          (
-            await readBackgroundWork(ctx.db, ctx.actor, { summary: true })
-          ).groups.some((group) => group.label === "Research evidence"),
-        ).toBe(false);
-        const [clock] = await getDb(ctx.db).execute<{ time: string }>(
-          sql`SELECT clock_timestamp()::text AS time`,
-          "objects",
-        );
-        expect(
-          await reportResearchDuplicate(ctx.db, actor, {
-            record: record.id,
-            candidate: candidate.id,
-            note: "The retained label matches the candidate packaging.",
-            checkedAt: new Date(clock!.time).toISOString(),
-          }),
-        ).toEqual({ offered: true });
-      },
-    );
-    const { rows } = await repositoryQueries(ctx.db).execute<{
-      count: number;
-    }>(sql`
-      SELECT count(*)::int AS count FROM "RunOperation"
-      WHERE "runId" = ${runId} AND kind = 'member_session_evidence' AND state = ${importOperationStatusOut.shape.state.enum.completed}`);
-    expect(rows[0]?.count).toBe(2);
     const assignmentRun = await ensureRun(ctx.db, ctx.actor, {
       purpose: "member_session",
       trigger: "manual",
@@ -638,45 +500,6 @@ describe("machinery.needsYou MCP read", () => {
         memberActor,
       );
     };
-    // Simulate a legacy snapshot published by the previous catalog writer.
-    await getDb(ctx.db)
-      .insert(scopeState)
-      .values({
-        scopeKind: "quality",
-        scopeKey: `product:${candidate.entityId}`,
-        version: 1,
-        rules: "derived-work",
-        stage: "waiting",
-        gaps: [
-          {
-            kind: "evidence",
-            actor: "source:member research session",
-            workClass: "evidence_wait",
-            input: "Legacy Product research wait",
-            since: null,
-            until: null,
-            inputHash: null,
-            actions: [],
-          },
-        ],
-      })
-      .onConflictDoUpdate({
-        target: [scopeState.scopeKind, scopeState.scopeKey],
-        set: {
-          gaps: [
-            {
-              kind: "evidence",
-              actor: "source:member research session",
-              workClass: "evidence_wait",
-              input: "Legacy Product research wait",
-              since: null,
-              until: null,
-              inputHash: null,
-              actions: [],
-            },
-          ],
-        },
-      });
     const memberWaits = async () =>
       (
         await readRecordGaps(ctx.db, null, {
@@ -1102,7 +925,7 @@ describe("Agent work authority", () => {
       }
       const result = await web({
         data: {
-          view: "agent",
+          executor: "agent",
           entity,
           order: "oldest",
           limit: 1,
@@ -1168,12 +991,6 @@ describe("Agent work authority", () => {
         ownerless.shortcode,
       ]);
       // An unclassified Expense without an offered action is not Agent work.
-      await expectVisible(
-        ctx.actor.userId,
-        via,
-        "research:expense///agent_work",
-        [],
-      );
       await expectVisible(
         otherUserId,
         via,

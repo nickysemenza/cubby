@@ -247,6 +247,34 @@ it("archives superseded proposals and keeps independent gaps and dirty work", as
     ).toEqual([
       { gaps: [{ ...independent, actions: [kept] }], stage: "working" },
     ]);
+
+    await migrateDatabase(db, {
+      through: "20261203233130_seed_recorded_order_history_pass",
+    });
+    await client.query(
+      `INSERT INTO "ScopeState" ("scopeKind","scopeKey",version,rules,stage,gaps)
+        SELECT 'purchaseEvent', key, 1, 'synthetic-rules', 'needs_you',
+          CASE WHEN key = 'unrelated' THEN '[]'::jsonb ELSE $1::jsonb END
+        FROM unnest(ARRAY['routine','sweep','empty','unrelated']) key`,
+      [JSON.stringify([approval])],
+    );
+    await client.query(`INSERT INTO "Drift"
+      ("scopeKind","scopeKey",version,rules,"proposalHash","inputsHash",difference,"askCount")
+      SELECT 'purchaseEvent', key, 1, 'synthetic-rules', 'synthetic-hash', 'synthetic-input',
+        CASE WHEN key = 'sweep' THEN '{"memberSweep":true}'::jsonb ELSE '{}'::jsonb END, 0
+      FROM unnest(ARRAY['routine','sweep','empty','unrelated']) key`);
+    await client.query(`INSERT INTO "EvidenceBinding"
+      ("factKind","factId",basis,"eventKey","scopeKind","scopeKey")
+      VALUES ('manualEntry',gen_random_uuid(),'baseline','baseline:empty:purchaseEvent:empty','purchaseEvent','empty')`);
+    await migrateDatabase(db, {
+      through: "20261204004327_requeue-routine-drift",
+    });
+    expect(
+      (
+        await client.query(`SELECT "scopeKey", lane, "admittedAt" FROM "ScopeDirty"
+      WHERE reason = 'recheck-routine-drift'`)
+      ).rows,
+    ).toEqual([{ scopeKey: "routine", lane: "money", admittedAt: null }]);
   });
 });
 
@@ -653,12 +681,12 @@ describe("evidence-facts kernel", () => {
     ).toHaveLength(1);
   });
 
-  it("keeps accepted projected content through a changed follow-up and offers an explicit Sweep", async () => {
+  it("keeps accepted money through shared lookup edits and retains member Sweep reviews", async () => {
     const seller = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic original",
     });
     const scope = {
-      kind: "fixture.acceptedProjection",
+      kind: PURCHASE_SCOPE,
       key: "synthetic-record",
     };
     const q = repositoryQueries(ctx.db);
@@ -743,6 +771,10 @@ describe("evidence-facts kernel", () => {
     });
     await settle(kernel);
     expect(reconcile).not.toHaveBeenCalled();
+    await q
+      .update(vendor)
+      .set({ name: "Synthetic renamed" })
+      .where(eq(vendor.id, seller.id));
     await markDirty(q, kernel.registry, {
       keys: [`index:vendor.identityRow:${seller.id}`],
       reason: "write:Vendor",
@@ -764,6 +796,20 @@ describe("evidence-facts kernel", () => {
     expect(reconcile).toHaveBeenCalled();
     expect(await q.select().from(drift)).toHaveLength(1);
     const [preview] = await q.select().from(drift);
+    expect(preview?.difference).toMatchObject({ memberSweep: true });
+    reconcile.mockClear();
+    await kernel.reconcileNow(ctx.db, [scope]);
+    expect(reconcile).not.toHaveBeenCalled();
+    expect(await q.select().from(drift)).toHaveLength(1);
+
+    // A predecessor routine publication has no member Sweep marker.
+    await q.update(drift).set({ difference: sql`difference - 'memberSweep'` });
+    await kernel.reconcileNow(ctx.db, [scope]);
+    expect(reconcile).not.toHaveBeenCalled();
+    expect(await q.select().from(drift)).toEqual([]);
+    expect((await purchases(ctx.db))[0]?.amountMinor).toBe(100);
+
+    await kernel.reconcileNow(ctx.db, [scope], { sweep: true });
     reconcile.mockClear();
     nextAmount = 300;
     await q.update(fixtureReceipt).set({ amountMinor: 300 });
@@ -775,6 +821,7 @@ describe("evidence-facts kernel", () => {
     expect(reconcile).toHaveBeenCalled();
     const [changed] = await q.select().from(drift);
     expect(changed?.proposalHash).not.toBe(preview?.proposalHash);
+    expect(changed?.difference).toMatchObject({ memberSweep: false });
     reconcile.mockClear();
     const [aliased] = await q
       .update(vendor)
@@ -790,7 +837,76 @@ describe("evidence-facts kernel", () => {
     });
     await settle(kernel);
     expect(reconcile).toHaveBeenCalled();
+    const [current] = await q.select().from(drift);
+    const [review] = await kernel.previewDrift(
+      ctx.db,
+      scope,
+      current!.proposalHash,
+      null,
+      false,
+    );
+    await markDirty(q, kernel.registry, {
+      keys: [],
+      discovers: [scope],
+      reason: "follow-up",
+    });
+    const [queued] = await q
+      .select()
+      .from(scopeDirty)
+      .where(eq(scopeDirty.scopeKey, scope.key));
+    await q
+      .update(scopeState)
+      .set({ version: 0, rules: "synthetic-old-stamp" })
+      .where(
+        and(
+          eq(scopeState.scopeKind, scope.kind),
+          eq(scopeState.scopeKey, scope.key),
+        ),
+      );
+    expect(
+      await kernel.approveReviewedDrift(
+        ctx.db,
+        ctx.actor,
+        [review!.review],
+        false,
+        true,
+      ),
+    ).toMatchObject({ kept: 1 });
+    expect(
+      await q
+        .select()
+        .from(scopeDirty)
+        .where(eq(scopeDirty.scopeKey, scope.key)),
+    ).toEqual([queued]);
+    expect(
+      await q
+        .select()
+        .from(decision)
+        .where(eq(decision.proposalHash, current!.proposalHash)),
+    ).toContainEqual(
+      expect.objectContaining({
+        field: "approval",
+        value: expect.objectContaining({ keepRecorded: true }),
+      }),
+    );
+    expect(await q.select().from(drift)).toEqual([]);
+    reconcile.mockClear();
+    await kernel.reconcileNow(ctx.db, [scope]);
+    expect(reconcile).not.toHaveBeenCalled();
+    expect(await q.select().from(drift)).toEqual([]);
     expect((await purchases(ctx.db))[0]?.amountMinor).toBe(100);
+    expect(
+      await q
+        .select()
+        .from(scopeState)
+        .where(eq(scopeState.scopeKey, scope.key)),
+    ).toContainEqual(
+      expect.objectContaining({
+        version: current!.version,
+        rules: current!.rules,
+        gaps: [],
+      }),
+    );
   });
 
   it.each([false, true])(
@@ -5663,7 +5779,7 @@ describe("evidence-facts kernel", () => {
         [shown!.review],
         true,
       ),
-    ).toEqual({ applied: 0, stale: 1, busy: 0, missing: 0 });
+    ).toEqual({ applied: 0, kept: 0, stale: 1, busy: 0, missing: 0 });
     expect(await dirtyCount(ctx.db)).toBe(beforeClass);
     expect((await purchases(ctx.db))[0]).toEqual(unshown);
   });
@@ -5706,7 +5822,7 @@ describe("evidence-facts kernel", () => {
     await kernel.append(ctx.db, [charge(orders[1]!, 2500)]);
     expect(
       await kernel.approveReviewedDrift(ctx.db, ctx.actor, shown, true),
-    ).toEqual({ applied: 1, stale: 1, busy: 0, missing: 0 });
+    ).toEqual({ applied: 1, kept: 0, stale: 1, busy: 0, missing: 0 });
     expect(
       (await purchases(ctx.db)).map(({ merchant, amountMinor }) => ({
         merchant,
@@ -5771,6 +5887,7 @@ describe("evidence-facts kernel", () => {
         label: "Approve the change",
         field: "approval",
       }),
+      expect.objectContaining({ label: "Keep as recorded" }),
     ]);
     expect(await dirtyCount(ctx.db)).toBe(0);
   });
@@ -5898,7 +6015,11 @@ describe("evidence-facts kernel", () => {
     const held = await state();
     expect(held?.firstGap).toBe("approval of the change to accepted records");
     expect(held?.gaps[0]?.actions).toEqual([
-      expect.objectContaining({ field: "approval" }),
+      expect.objectContaining({
+        field: "approval",
+        label: "Approve the change",
+      }),
+      expect.objectContaining({ field: "approval", label: "Keep as recorded" }),
     ]);
 
     // The accepted binding now names the proof's exact destination.
@@ -6189,6 +6310,9 @@ describe("evidence-facts kernel", () => {
           expect.objectContaining({
             value: { proposalHash: refreshed!.hash },
           }),
+          expect.objectContaining({
+            value: { proposalHash: refreshed!.hash, keepRecorded: true },
+          }),
         ],
       }),
       expect.objectContaining({ input: "the order receipt" }),
@@ -6392,6 +6516,9 @@ describe("evidence-facts kernel", () => {
           expect.objectContaining({
             value: { proposalHash: refreshed!.hash },
           }),
+          expect.objectContaining({
+            value: { proposalHash: refreshed!.hash, keepRecorded: true },
+          }),
         ],
       }),
     ]);
@@ -6452,7 +6579,11 @@ describe("evidence-facts kernel", () => {
       (item) => item.firstGap === "approval of the change to accepted records",
     );
     expect(held?.actions).toEqual([
-      expect.objectContaining({ field: "approval" }),
+      expect.objectContaining({
+        field: "approval",
+        label: "Approve the change",
+      }),
+      expect.objectContaining({ field: "approval", label: "Keep as recorded" }),
     ]);
     const q = repositoryQueries(ctx.db);
     const selectedScope = and(

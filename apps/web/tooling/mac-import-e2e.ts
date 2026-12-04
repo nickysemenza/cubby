@@ -1,443 +1,66 @@
-import { createPostgresPool } from "./postgres-pool";
-import { execFileSync, spawn } from "node:child_process";
-import { withKitPackageResolution } from "../../apple/tooling/apple-package-resolution.ts";
-import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { pollUntil } from "@cubby/shared/retry";
-import { runOrThrow } from "cubby/tooling/run";
-import { request } from "@playwright/test";
 import { z } from "zod";
 import { APPLE_APP_IDENTITIES } from "@cubby/shared/apple-app-identity";
+import { withKitPackageResolution } from "../../apple/tooling/apple-package-resolution.ts";
+import { scrubErrorMessage } from "../src/lib/error-diagnostics";
+import { localTestEnvironment } from "./e2e-process-env";
+import { writeE2ERunBundle } from "./e2e-run-bundle";
 import {
   acquireMacFixtureLease,
   assertMacFixturesIdle,
-  macFixtureBundleID,
+  macFixtureBundleID as bundleID,
   macFixturePaths,
   macFixtureSigningIdentity,
-  nativeBundleFingerprint,
   prepareMacFixtureApp,
 } from "./mac-fixture-identity";
-import { seedBaseWorld } from "./factories/base-world";
-import { drizzle } from "drizzle-orm/node-postgres";
-
-import { scrubErrorMessage } from "../src/lib/error-diagnostics";
-import { writeE2ERunBundle } from "./e2e-run-bundle";
 import { MacImportDriver } from "./mac-import-driver";
 import {
   stopOwnedMacProcess,
   waitForOwnedMacProcess,
-  type MacProcessExpectation,
-  type OwnedMacProcess,
 } from "./mac-owned-process";
-import { openWorkerdRuntime, type WorkerdRuntime } from "./workerd-runtime";
-import { leaseNamedDatabase } from "./test-database-lease";
-import { buildWebWorker } from "./build-cf";
-import { localTestEnvironment } from "./e2e-process-env.ts";
-import { nativeSourceFingerprint } from "./native-source-fingerprint.ts";
+import { createNativeE2ERun, repoRoot } from "./native-e2e-runtime";
+import { nativeSourceFingerprint } from "./native-source-fingerprint";
+import { createPostgresPool } from "./postgres-pool";
+import type { WorkerdRuntime } from "./workerd-runtime";
 
-const webRoot = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "..",
-);
-const repoRoot = path.resolve(webRoot, "../..");
-const flags = process.argv.slice(2).filter((arg) => arg !== "--");
+const command = [
+  "pnpm",
+  "--dir",
+  "apps/web",
+  "exec",
+  "tsx",
+  "tooling/mac-import-e2e.ts",
+];
 if (
-  (flags.length > 0 &&
-    !(flags.length === 1 && flags[0] === "--product-clarity")) ||
+  process.argv.slice(2).some((arg) => arg !== "--") ||
   process.platform !== "darwin"
 )
-  throw new Error(
-    "Usage on macOS: pnpm --dir apps/web exec tsx tooling/mac-import-e2e.ts [--product-clarity]",
-  );
-const scenarioTitle =
-  "Actual sandboxed macOS Product explanations, financial relations and native table";
-const fixtureVersion = 2;
-const nonce = randomBytes(8).toString("hex");
-const databaseName = `cubby_sim_${nonce}`;
-const adminURL = "postgresql://postgres:password@localhost:55432/postgres";
-const databaseURL = adminURL.replace(/\/postgres$/u, `/${databaseName}`);
-const artifacts = path.join(repoRoot, "artifacts/mac-import-e2e", databaseName);
-mkdirSync(artifacts, { recursive: true });
-// Stable fixture identity is distinct from the installed app; DEBUG launch configuration resets run state.
-const bundleID = macFixtureBundleID;
-const fixturePaths = macFixturePaths();
+  throw new Error(`Usage on macOS: ${command.join(" ")}`);
+
+const lane = "mac-import-e2e";
+const { artifacts, databaseURL, nonce, run, signal, startRuntime } =
+  createNativeE2ERun(lane, "native-import");
+const { root: fixtureRoot, app: appPath } = macFixturePaths();
 const derivedData = path.join(
   repoRoot,
   "apps/apple/DerivedData/mac-import-e2e",
 );
-let appPath = path.join(derivedData, "Build/Products/Debug/Cubby.app");
-const driver = new MacImportDriver(repoRoot, artifacts, `cubby-mac-${nonce}`);
+const driver = new MacImportDriver(repoRoot, artifacts, appPath, signal);
 const started = performance.now();
-let phase = "setup";
-let binaryFingerprint: string | null = null;
-let cacheBinaryFingerprint: string | null = null;
-let sourceFingerprint: string | undefined;
-let signingTeam: string | undefined;
-let failure: Error | undefined;
-const cleanupFailures: Array<{ stage: string; message: string }> = [];
-let interrupted = false;
-const milestones = {
-  built: false,
-  signed: false,
-  launched: false,
-  fixtureUIObserved: false,
-  valuationExplanationObserved: false,
-  productPurchaseEvidenceObserved: false,
-  purchaseProductEvidenceObserved: false,
-  entityTableObserved: false,
-};
-let verifiedLaunchedPID: number | undefined;
-let nativeProcessExpectation: MacProcessExpectation | undefined;
-let ownedNativeProcess: OwnedMacProcess | undefined;
-let ownedProcessCleanupFailed = false;
-let activeChild: ReturnType<typeof spawn> | undefined;
-for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  process.on(signal, () => {
-    // A second signal abandons cleanup, so a hung cleanup can still be broken.
-    if (interrupted) process.exit(signal === "SIGINT" ? 130 : 143);
-    interrupted = true;
-    failure = new Error(`Mac import E2E interrupted by ${signal}`);
-    activeChild?.kill("SIGTERM");
-    driver.interrupt();
-  });
-}
-
-async function holdFailedFixture(): Promise<void> {
-  if (
-    !milestones.launched ||
-    verifiedLaunchedPID === undefined ||
-    interrupted ||
-    process.env.CUBBY_E2E_DIAGNOSTIC_HOLD !== "1"
-  )
-    return;
-  const release = path.join(artifacts, "diagnostic-release");
-  const state = path.join(artifacts, "diagnostic-state.json");
-  writeFileSync(
-    state,
-    JSON.stringify(
-      {
-        bundleID,
-        appPath,
-        ownedPID: verifiedLaunchedPID,
-        session: driver.session,
-        ownedFixture: true,
-        timeoutSeconds: 180,
-      },
-      null,
-      2,
-    ) + "\n",
-  );
-  driver.evidence.push(state);
-  saveArtifact();
-  console.log(
-    `[mac-import-e2e] Failed fixture held for at most 180 seconds: ${state}; create ${release} to clean up early`,
-  );
-  await pollUntil(
-    () => (interrupted || existsSync(release) ? true : undefined),
-    { label: "diagnostic release", timeoutMs: 180_000, intervalMs: 1000 },
-  ).catch(() => undefined);
-}
-
-async function run(
-  program: string,
-  args: string[],
-  environment = process.env,
-): Promise<void> {
-  console.log(`[mac-import-e2e] ${program} ${args.join(" ")}`);
-  await runOrThrow(program, args, {
-    cwd: repoRoot,
-    stdio: "inherit",
-    env: environment,
-    describe: (status) => `${program} exited ${status}`,
-    onSpawn: (child) => {
-      activeChild = child;
-    },
-    onClose: () => {
-      activeChild = undefined;
-    },
-  });
-}
-
-function installScenarioEnvironment(storageURL: string): () => void {
-  const previous = new Map<string, string | undefined>();
-  for (const [key, value] of Object.entries(
-    localTestEnvironment({
-      NODE_ENV: "test",
-      R2_ENDPOINT: storageURL,
-      R2_PUBLIC_URL: storageURL,
-      R2_KEY_PREFIX: "e2e",
-      AI_GATEWAY_API_KEY: "",
-    }),
-  )) {
-    previous.set(key, process.env[key]);
-    process.env[key] = value;
-  }
-  return () => {
-    for (const [key, value] of previous) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  };
-}
-
 const fixtureSourceFingerprint = () =>
   nativeSourceFingerprint({
     includeApp: true,
     seed: "fixture-build:ENABLE_DEBUG_DYLIB=NO",
   });
+let phase = "fixture-identity-preflight";
 
-async function reuseNativeBuild(reuseManifest: string): Promise<void> {
-  const previous = z
-    .object({
-      source: z.object({ commit: z.string() }),
-      build: z.object({
-        fingerprint: z.string(),
-        matchesSource: z.literal(true),
-        details: z.object({
-          sourceFingerprintVersion: z.literal(2),
-          sourceFingerprint: z.string(),
-          binaryFingerprintFormat: z.literal("app-bundle-v1"),
-          cacheBinaryFingerprint: z.string(),
-        }),
-      }),
-    })
-    .parse(JSON.parse(readFileSync(reuseManifest, "utf8")));
-  const fingerprint = nativeBundleFingerprint(appPath);
-  if (
-    previous.build.details.sourceFingerprint !== sourceFingerprint ||
-    previous.build.details.cacheBinaryFingerprint !== fingerprint
-  )
-    throw new Error(
-      "Cached native app differs from the verified manifest or current native source",
-    );
-  const evidence = path.join(artifacts, "native-build-reuse.json");
-  writeFileSync(
-    evidence,
-    JSON.stringify(
-      {
-        sourceCommit: previous.source.commit,
-        sourceFingerprint,
-        fingerprint,
-      },
-      null,
-      2,
-    ) + "\n",
-  );
-  driver.evidence.push(evidence);
-}
-
-function saveArtifact(): void {
-  const actions = path.join(artifacts, "actions.jsonl");
-  const results = path.join(artifacts, "run-results.json");
-  writeFileSync(
-    results,
-    JSON.stringify(
-      {
-        status: failure ? "failed" : "passed",
-        phase,
-        durationMs: Math.round(performance.now() - started),
-        milestones,
-        failure: failure ? scrubErrorMessage(failure.message) : null,
-        cleanupFailures,
-      },
-      null,
-      2,
-    ) + "\n",
-  );
-  const runnerLog = path.join(
-    artifacts,
-    "agent-device-state",
-    "sessions",
-    driver.session,
-    "runner.log",
-  );
-  const manifest = writeE2ERunBundle({
-    repoRoot,
-    outputDir: artifacts,
-    kind: "native",
-    status: failure ? "failed" : "passed",
-    phase,
-    command: [
-      "pnpm",
-      "--dir",
-      "apps/web",
-      "exec",
-      "tsx",
-      "tooling/mac-import-e2e.ts",
-    ],
-    scenario: scenarioTitle,
-    fixture: "synthetic-product-evidence",
-    fixtureVersion,
-    cases: [
-      {
-        name: "Mac valuation explanation, financial relations and sorted native table",
-        status: [
-          milestones.valuationExplanationObserved,
-          milestones.productPurchaseEvidenceObserved,
-          milestones.purchaseProductEvidenceObserved,
-          milestones.entityTableObserved,
-        ].every(Boolean)
-          ? "passed"
-          : milestones.fixtureUIObserved
-            ? "failed"
-            : "not-run",
-        durationMs: Math.round(performance.now() - started),
-      },
-    ],
-    evidence: [
-      results,
-      ...driver.evidence,
-      ...(existsSync(actions) ? [actions] : []),
-      ...(existsSync(runnerLog) ? [runnerLog] : []),
-    ],
-    runtime: {
-      nativeHelperSHA256: driver.helperFingerprint(),
-      uiBackend: "agent-device-native-macos",
-      agentDevice: execFileSync("pnpm", ["exec", "agent-device", "--version"], {
-        cwd: repoRoot,
-        encoding: "utf8",
-      }).trim(),
-      xcode: execFileSync("xcodebuild", ["-version"], { encoding: "utf8" })
-        .trim()
-        .replaceAll("\n", "; "),
-    },
-    build: {
-      fingerprint: binaryFingerprint,
-      // The Worker is Nx-built from the recorded checkout.
-      matchesSource: Boolean(
-        binaryFingerprint && sourceFingerprint === fixtureSourceFingerprint(),
-      ),
-      details: {
-        app: "Cubby.app",
-        bundleID,
-        sandboxed: true,
-        signingTeam: signingTeam ?? "unselected",
-        certificateKind: "Developer ID Application",
-        debugDylib: false,
-        sourceFingerprint: sourceFingerprint ?? "unbuilt",
-        sourceFingerprintVersion: 2,
-        binaryFingerprintFormat: "app-bundle-v1",
-        cacheBinaryFingerprint: cacheBinaryFingerprint ?? "unbuilt",
-      },
-    },
-  });
-  console.log(`[mac-import-e2e] Artifact: ${manifest}`);
-}
-
-async function cleanupNativeProcess(): Promise<void> {
-  if (!nativeProcessExpectation) return;
-  const evidence = path.join(artifacts, "native-process-cleanup.json");
-  let result;
-  let cleanupError: string | null = null;
-  try {
-    result = await stopOwnedMacProcess(
-      nativeProcessExpectation,
-      ownedNativeProcess,
-    );
-  } catch (error) {
-    ownedProcessCleanupFailed = true;
-    cleanupError = retainCleanupFailure(error, "native process cleanup");
-  }
-  writeFileSync(
-    evidence,
-    JSON.stringify(
-      {
-        verifiedPID: verifiedLaunchedPID ?? null,
-        exited: !ownedProcessCleanupFailed,
-        result: result ?? null,
-        error: cleanupError,
-      },
-      null,
-      2,
-    ) + "\n",
-  );
-  driver.evidence.push(evidence);
-}
-async function finishFixtureLease(
-  lease: ReturnType<typeof acquireMacFixtureLease> | undefined,
-  cleanupSucceeded: boolean,
-): Promise<void> {
-  if (!lease) return;
-  try {
-    if (!cleanupSucceeded || ownedProcessCleanupFailed)
-      throw new Error(
-        "Mac fixture cleanup failed; host lease retained for diagnosis",
-      );
-    await pollUntil(
-      () => {
-        try {
-          assertMacFixturesIdle();
-          return true;
-        } catch (error) {
-          // Verified app exit can precede its fixture child processes exiting.
-          if (
-            error instanceof Error &&
-            error.message.startsWith(
-              "Stable Mac fixture app is already running.",
-            )
-          )
-            return undefined;
-          throw error;
-        }
-      },
-      {
-        label: "Mac fixture processes exited",
-        timeoutMs: 10000,
-        intervalMs: 100,
-      },
-    );
-    lease.release();
-  } catch (error) {
-    const cleanupError = retainCleanupFailure(error, "fixture lease cleanup");
-    const evidence = path.join(artifacts, "fixture-lease-retained.json");
-    writeFileSync(
-      evidence,
-      JSON.stringify(
-        {
-          retained: true,
-          cleanupSucceeded,
-          ownedProcessCleanupFailed,
-          error: cleanupError,
-        },
-        null,
-        2,
-      ) + "\n",
-    );
-    driver.evidence.push(evidence);
-  }
-}
-
-async function cleanupResources(input: {
-  opened: boolean;
-  runtime: WorkerdRuntime | undefined;
-  restoreEnvironment: () => void;
-}): Promise<void> {
-  const { opened, runtime, restoreEnvironment } = input;
-  if (opened)
-    await driver.close().catch((error) => {
-      retainCleanupFailure(error, "native adapter cleanup");
-    });
-  await cleanupNativeProcess();
-  await runtime?.close().catch((error) => {
-    retainCleanupFailure(error, "Worker runtime cleanup");
-  });
-  restoreEnvironment();
-}
-
-function retainCleanupFailure(
-  error: unknown,
-  stage = "fixture resource cleanup",
-): string {
-  const parsed = z.instanceof(Error).safeParse(error);
-  const diagnostic = parsed.success
-    ? parsed.data
-    : new Error("Non-Error Mac fixture cleanup failure");
-  const message = scrubErrorMessage(diagnostic.message);
-  cleanupFailures.push({ stage, message });
-  failure ??= diagnostic;
-  return message;
+function evidence(name: string, value: unknown): void {
+  const file = path.join(artifacts, `${name}.json`);
+  writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
+  driver.evidence.push(file);
 }
 
 async function runNativeScenario(productFixture: {
@@ -446,13 +69,13 @@ async function runNativeScenario(productFixture: {
 }): Promise<void> {
   phase = "product-clarity-presentation";
   const { productId, purchaseId } = productFixture;
-  await driver.openEntity(productId, appPath);
+  driver.openEntity(productId);
   await driver.wait("id=detail.product.edit");
   await driver.scrollTo(
     `id=field.explanation.product.${productId}.price label="About Valuation price"`,
     "detail.product",
   );
-  await driver.click(
+  driver.click(
     `id=field.explanation.product.${productId}.price label="About Valuation price"`,
     "detail.product",
   );
@@ -469,15 +92,14 @@ async function runNativeScenario(productFixture: {
     'id=field.explanation.fallback-value text="$25.00"',
     "field.explanation.popover",
   );
-  milestones.valuationExplanationObserved = true;
-  await driver.screenshot("valuation-explanation");
+  driver.screenshot("valuation-explanation");
   await driver.scrollTo(
     "id=field.explanation.close",
     "field.explanation.popover",
     "up",
   );
-  await driver.click("id=field.explanation.close", "field.explanation.popover");
-  await driver.waitAbsent("id=field.explanation.popover");
+  driver.click("id=field.explanation.close", "field.explanation.popover");
+  await driver.wait("id=field.explanation.popover", false);
   async function relationEvidence(target: "product" | "purchase", id: string) {
     for (const suffix of [
       "movement.acquired",
@@ -492,27 +114,22 @@ async function runNativeScenario(productFixture: {
     }
   }
   await relationEvidence("purchase", purchaseId);
-  milestones.productPurchaseEvidenceObserved = true;
-  await driver.screenshot("product-purchase-evidence");
-  await driver.click(
-    `id=relation.row.purchase.${purchaseId}`,
-    "detail.product",
-  );
+  driver.screenshot("product-purchase-evidence");
+  driver.click(`id=relation.row.purchase.${purchaseId}`, "detail.product");
   await driver.wait("id=detail.purchase.edit");
   await relationEvidence("product", productId);
-  milestones.purchaseProductEvidenceObserved = true;
-  await driver.screenshot("purchase-product-evidence");
+  driver.screenshot("purchase-product-evidence");
   phase = "entity-table-presentation";
-  await driver.openEntity(productId, appPath);
+  driver.openEntity(productId);
   await driver.wait("id=detail.product.edit");
-  await driver.click("role=popupbutton id=browse.product.view.list");
-  await driver.click("id=browse.product.view.table");
+  driver.click("role=popupbutton id=browse.product.view.list");
+  driver.click("id=browse.product.view.table");
   await driver.wait("role=outline");
-  await driver.click("label=Name");
+  driver.click("label=Name");
   async function waitForFirstTableProduct(expected: string) {
     await pollUntil(
       async () => {
-        const snapshot = await driver.snapshot();
+        const snapshot = driver.snapshot();
         const first = snapshot.match(
           /\[statictext\] "(Synthetic table product \d+)"/,
         );
@@ -522,7 +139,7 @@ async function runNativeScenario(productFixture: {
     );
   }
   await waitForFirstTableProduct("Synthetic table product 00");
-  await driver.click("label=Name");
+  driver.click("label=Name");
   await waitForFirstTableProduct("Synthetic table product 15");
   await driver.scrollTo(
     'label="Synthetic table product 01"',
@@ -532,349 +149,330 @@ async function runNativeScenario(productFixture: {
     .string()
     .min(1)
     .parse(
-      (await driver.snapshot()).match(
-        /\[statictext\] "Synthetic table product 05" id=browse\.product\.table\.row\.(\S+)/,
-      )?.[1],
+      driver
+        .snapshot()
+        .match(
+          /\[statictext\] "Synthetic table product 05" id=browse\.product\.table\.row\.(\S+)/,
+        )?.[1],
     );
-  await driver.click(
+  driver.click(
     `id=field.explanation.product.${reusedRowId}.dataQuality label="Quality: About Quality"`,
   );
   await driver.wait("id=field.explanation.popover");
   await driver.wait('contains="Score calculation"');
-  await driver.screenshot("table-explanation");
-  await driver.click("id=field.explanation.close", "field.explanation.popover");
-  await driver.waitAbsent("id=field.explanation.popover");
+  driver.screenshot("table-explanation");
+  driver.click("id=field.explanation.close", "field.explanation.popover");
+  await driver.wait("id=field.explanation.popover", false);
   const manufacturerCount = (snapshot: string) =>
     [...snapshot.matchAll(/\[statictext\] "Synthetic Works"/g)].length;
-  const hiddenManufacturerCount = manufacturerCount(await driver.snapshot());
-  await driver.click('label="Show or hide table columns"');
-  await driver.click("id=browse.product.column.brandName");
+  const hiddenManufacturerCount = manufacturerCount(driver.snapshot());
+  driver.click('label="Show or hide table columns"');
+  driver.click("id=browse.product.column.brandName");
   await driver.wait("role=button label=Manufacturer");
   await pollUntil(
     async () =>
-      manufacturerCount(await driver.snapshot()) > hiddenManufacturerCount
+      manufacturerCount(driver.snapshot()) > hiddenManufacturerCount
         ? true
         : undefined,
     { label: "native table brandName values rendered", timeoutMs: 30000 },
   );
-  await driver.screenshot("entity-table");
-  await driver.click('label="Show or hide table columns"');
-  await driver.click("id=browse.product.column.brandName");
-  await driver.waitAbsent("role=button label=Manufacturer");
+  driver.screenshot("entity-table");
+  driver.click('label="Show or hide table columns"');
+  driver.click("id=browse.product.column.brandName");
+  await driver.wait("role=button label=Manufacturer", false);
   await pollUntil(
     async () =>
-      manufacturerCount(await driver.snapshot()) === hiddenManufacturerCount
+      manufacturerCount(driver.snapshot()) === hiddenManufacturerCount
         ? true
         : undefined,
     { label: "native table brandName values hidden", timeoutMs: 30000 },
   );
   for (const field of ["dataQuality", "acquisitionOrigin"]) {
-    await driver.click('label="Show or hide table columns"');
-    await driver.click(`id=browse.product.column.${field}`);
+    driver.click('label="Show or hide table columns"');
+    driver.click(`id=browse.product.column.${field}`);
   }
-  await driver.click(
-    `id=browse.product.table.reference.${reusedRowId}.categoryId`,
-  );
+  driver.click(`id=browse.product.table.reference.${reusedRowId}.categoryId`);
   await driver.wait("id=detail.productCategory.edit");
-  await driver.click("role=popupbutton id=browse.product.view.table");
-  await driver.click("id=browse.product.view.list");
+  driver.click("role=popupbutton id=browse.product.view.table");
+  driver.click("id=browse.product.view.list");
   await driver.wait("role=popupbutton id=browse.product.view.list");
-  milestones.entityTableObserved = true;
+}
+
+async function seedScenario(userId: string) {
+  const {
+    seedSimulatorPhotoActor,
+    seedSimulatorProductClarity,
+    seedSimulatorScenario,
+  } = await import("./scenarios/simulator");
+  const pool = createPostgresPool({ connectionString: databaseURL });
+  try {
+    await seedSimulatorPhotoActor(pool, userId);
+    const productFixture = await seedSimulatorProductClarity(pool, userId);
+    for (let index = 0; index < 16; index++) {
+      await seedSimulatorScenario(
+        pool,
+        userId,
+        `Synthetic table product ${String(index).padStart(2, "0")}`,
+        40,
+      );
+    }
+    return productFixture;
+  } finally {
+    await pool.end();
+  }
 }
 
 async function main(): Promise<void> {
-  const bootstrapEnvironment = { ...process.env };
-  process.env.DATABASE_URL = databaseURL;
-  process.env.BETTER_AUTH_SECRET = "cubby-sim-local-secret";
-  let opened = false;
-  let fixtureUIReady = false;
-  let fixtureUserId = "";
-  let productFixture: { productId: string; purchaseId: string } | undefined;
-  let restoreEnvironment = () => {};
-  let runtime: WorkerdRuntime | undefined;
   let fixtureLease: ReturnType<typeof acquireMacFixtureLease> | undefined;
-  try {
-    phase = "fixture-identity-preflight";
-    fixtureLease = acquireMacFixtureLease(fixturePaths.root, nonce);
-    assertMacFixturesIdle();
-    const signingIdentity = macFixtureSigningIdentity();
-    signingTeam = signingIdentity.team;
-    const identityEvidence = path.join(
-      artifacts,
-      "fixture-identity-preflight.json",
-    );
-    writeFileSync(
-      identityEvidence,
-      JSON.stringify(
-        {
-          bundleID,
-          certificateKind: "Developer ID Application",
-          signingTeam,
-          serializedHostLease: true,
-          runningFixturesAbsent: true,
-        },
-        null,
-        2,
-      ) + "\n",
-    );
-    driver.evidence.push(identityEvidence);
-    phase = "web-build";
-    await buildWebWorker();
-    phase = "database";
-    if (process.env.CUBBY_SIM_DB_EXTERNAL !== "1") {
-      await run(
-        "node",
-        ["apps/web/tooling/dev-services/dev-db.ts", "up"],
-        bootstrapEnvironment,
-      );
-    }
-    ({ runtime } = await openWorkerdRuntime(
-      {
-        profile: "native-import",
-        database: {
-          lease: async () => {
-            const { lease } = await leaseNamedDatabase(
-              {
-                adminUrl: adminURL,
-                name: databaseName,
-                retention: "drop",
-                onCreated: () => {
-                  const watchdog = spawn(
-                    process.execPath,
-                    [
-                      path.join(webRoot, "tooling/e2e-db-watchdog.mjs"),
-                      adminURL,
-                      databaseName,
-                      String(process.pid),
-                      path.join(artifacts, "watchdog.log"),
-                    ],
-                    { cwd: webRoot, detached: true, stdio: "ignore" },
-                  );
-                  if (!watchdog.pid)
-                    throw new Error(
-                      "Could not start disposable database watchdog",
-                    );
-                  watchdog.unref();
-                },
-              },
-              async ({ databaseUrl }) => {
-                const pool = createPostgresPool({
-                  connectionString: databaseUrl,
-                });
-                try {
-                  await seedBaseWorld(
-                    drizzle({ client: pool, paramsInErrors: true }),
-                  );
-                } finally {
-                  await pool.end();
-                }
-              },
-            );
-            phase = "worker-startup";
-            return lease;
-          },
-        },
-        objectStorage: {},
-      },
-      async () => undefined,
-    ));
-    const storageUrl = runtime.objectStorageUrl;
-    if (!storageUrl)
-      throw new Error("Native runtime is missing object storage");
-    restoreEnvironment = installScenarioEnvironment(storageUrl);
-    const url = new URL(runtime.origin);
-    const context = await request.newContext({
-      baseURL: url.origin,
-      extraHTTPHeaders: { Origin: url.origin },
-    });
+  let runtime: WorkerdRuntime | undefined;
+  let expectedProcess: Parameters<typeof waitForOwnedMacProcess>[0] | undefined;
+  let ownedProcess:
+    | Awaited<ReturnType<typeof waitForOwnedMacProcess>>
+    | undefined;
+  let fixtureUIReady = false;
+  let failure: unknown;
+  let scenarioPassed = false;
+  let sourceFingerprint: string | undefined;
+  let appBuild: ReturnType<typeof prepareMacFixtureApp> | undefined;
+  const runtimeVersions: Record<string, string> = {
+    uiBackend: "agent-device-native-macos",
+  };
+  const cleanupFailures: Array<{ stage: string; message: string }> = [];
+  async function cleanup(stage: string, release: () => void | Promise<void>) {
     try {
-      const response = await context.post("/api/auth/sign-up/email", {
-        data: {
-          email: "sim@cubby.localhost",
-          password: "cubby-sim-local-only",
-          name: "Synthetic Mac Member",
-        },
+      await release();
+      return true;
+    } catch (error) {
+      cleanupFailures.push({
+        stage,
+        message: scrubErrorMessage(String(error)),
       });
-      if (!response.ok())
-        throw new Error(
-          `Synthetic signup failed: ${response.status()} ${await response.text()}`,
-        );
-      fixtureUserId = z
-        .object({ user: z.object({ id: z.string().min(1) }) })
-        .parse(await response.json()).user.id;
-    } finally {
-      await context.dispose();
+      failure ??= error;
+      return false;
     }
-    {
-      const {
-        seedSimulatorPhotoActor,
-        seedSimulatorProductClarity,
-        seedSimulatorScenario,
-      } = await import("./scenarios/simulator");
-      const pool = createPostgresPool({ connectionString: databaseURL });
-      try {
-        await seedSimulatorPhotoActor(pool, fixtureUserId);
-        productFixture = await seedSimulatorProductClarity(pool, fixtureUserId);
-        for (let index = 0; index < 16; index++) {
-          await seedSimulatorScenario(
-            pool,
-            fixtureUserId,
-            `Synthetic table product ${String(index).padStart(2, "0")}`,
-            40,
-          );
+  }
+
+  try {
+    fixtureLease = acquireMacFixtureLease(fixtureRoot, nonce);
+    assertMacFixturesIdle();
+    const identity = macFixtureSigningIdentity();
+
+    const opened = await startRuntime({
+      memberName: "Synthetic Mac Member",
+      phase: (next) => {
+        phase = next;
+      },
+      seedDatabase: async (databaseUrl) => {
+        const { seedBaseWorld } = await import("./factories/base-world");
+        const { drizzle } = await import("drizzle-orm/node-postgres");
+        const pool = createPostgresPool({ connectionString: databaseUrl });
+        try {
+          await seedBaseWorld(drizzle({ client: pool, paramsInErrors: true }));
+        } finally {
+          await pool.end();
         }
-      } finally {
-        await pool.end();
-      }
-    }
-    phase = "native-build";
-    sourceFingerprint = fixtureSourceFingerprint();
-    const reuseManifest = process.env.CUBBY_E2E_REUSE_NATIVE_MANIFEST;
-    if (reuseManifest) {
-      await reuseNativeBuild(reuseManifest);
-    } else {
-      await run("pnpm", ["apple", "gen"]);
-      sourceFingerprint = fixtureSourceFingerprint();
-      await withKitPackageResolution(repoRoot, async () => {
-        await run("xcodebuild", [
-          "-project",
-          "apps/apple/Cubby.xcodeproj",
-          "-scheme",
-          "Cubby-macOS",
-          "-configuration",
-          "Debug",
-          "-destination",
-          "platform=macOS",
-          "-derivedDataPath",
-          derivedData,
-          "-skipPackagePluginValidation",
-          "COMPILER_INDEX_STORE_ENABLE=NO",
-          "CODE_SIGNING_ALLOWED=NO",
-          "ENABLE_DEBUG_DYLIB=NO",
-          // The isolated fixture keeps production's product and callback contract.
-          `CUBBY_APP_PRODUCT_NAME=${APPLE_APP_IDENTITIES.production.productName}`,
-          `CUBBY_CALLBACK_SCHEME=${APPLE_APP_IDENTITIES.production.callbackScheme}`,
-          `PRODUCT_BUNDLE_IDENTIFIER=${bundleID}`,
-          "build",
-        ]);
-      });
-    }
-    milestones.built = true;
-    const entitlements = path.join(artifacts, "Cubby-e2e.entitlements");
-    const fixtureEntitlements = readFileSync(
-      path.join(repoRoot, "apps/apple/App/macOS/Cubby.entitlements"),
-      "utf8",
+      },
+    });
+    runtime = opened.runtime;
+    const { url, userId, objectStorageUrl } = opened.prepared;
+    Object.assign(
+      process.env,
+      localTestEnvironment({
+        NODE_ENV: "test",
+        R2_ENDPOINT: objectStorageUrl,
+        R2_PUBLIC_URL: objectStorageUrl,
+        R2_KEY_PREFIX: "e2e",
+        AI_GATEWAY_API_KEY: "",
+      }),
     );
+    phase = "scenario-seed";
+    const productFixture = await seedScenario(userId);
+
+    phase = "native-build";
+    await run("pnpm", ["apple", "gen"]);
+    sourceFingerprint = fixtureSourceFingerprint();
+    runtimeVersions.xcode = execFileSync("xcodebuild", ["-version"], {
+      encoding: "utf8",
+    })
+      .trim()
+      .replaceAll("\n", "; ");
+    await withKitPackageResolution(repoRoot, () =>
+      run("xcodebuild", [
+        "-project",
+        "apps/apple/Cubby.xcodeproj",
+        "-scheme",
+        "Cubby-macOS",
+        "-configuration",
+        "Debug",
+        "-destination",
+        "platform=macOS",
+        "-derivedDataPath",
+        derivedData,
+        "-skipPackagePluginValidation",
+        "COMPILER_INDEX_STORE_ENABLE=NO",
+        "CODE_SIGNING_ALLOWED=NO",
+        "ENABLE_DEBUG_DYLIB=NO",
+        `CUBBY_APP_PRODUCT_NAME=${APPLE_APP_IDENTITIES.production.productName}`,
+        `CUBBY_CALLBACK_SCHEME=${APPLE_APP_IDENTITIES.production.callbackScheme}`,
+        `PRODUCT_BUNDLE_IDENTIFIER=${bundleID}`,
+        "build",
+      ]),
+    );
+    phase = "native-signature";
+    const entitlements = path.join(artifacts, "Cubby-e2e.entitlements");
     writeFileSync(
       entitlements,
-      fixtureEntitlements.replace(
+      readFileSync(
+        path.join(repoRoot, "apps/apple/App/macOS/Cubby.entitlements"),
+        "utf8",
+      ).replace(
         /\s*<key>com\.apple\.developer\.associated-domains<\/key>\s*<array>[\s\S]*?<\/array>/u,
         "",
       ),
     );
-    cacheBinaryFingerprint = nativeBundleFingerprint(appPath);
-    const prepared = prepareMacFixtureApp({
-      source: appPath,
-      target: fixturePaths.app,
+    appBuild = prepareMacFixtureApp({
+      source: path.join(derivedData, "Build/Products/Debug/Cubby.app"),
+      target: appPath,
       bundleID,
-      identity: signingIdentity,
+      identity,
       entitlements,
     });
-    appPath = fixturePaths.app;
-    const signatureEvidence = path.join(artifacts, "native-signature.json");
-    writeFileSync(signatureEvidence, JSON.stringify(prepared, null, 2) + "\n");
-    driver.evidence.push(signatureEvidence);
-    milestones.signed = true;
-    binaryFingerprint = prepared.signedFingerprint;
+    evidence("native-signature", appBuild);
+
     phase = "native-backend-preparation";
-    await driver.prepareBackend();
+    runtimeVersions.nativeHelperSHA256 = await driver.prepareBackend(identity);
+    runtimeVersions.agentDevice = execFileSync(
+      "pnpm",
+      ["exec", "agent-device", "--version"],
+      { cwd: repoRoot, encoding: "utf8" },
+    ).trim();
+
     phase = "native-launch";
     await run(
       "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister",
       ["-f", appPath],
     );
-    nativeProcessExpectation = {
+    expectedProcess = {
       executable: path.join(appPath, "Contents/MacOS/Cubby"),
       arguments: ["--cubby-e2e-server", url.origin],
     };
-    opened = true;
-    await run("open", [
-      "-n",
-      appPath,
-      "--args",
-      ...nativeProcessExpectation.arguments,
-    ]);
-    ownedNativeProcess = await waitForOwnedMacProcess(nativeProcessExpectation);
-    const beforePID = ownedNativeProcess.pid;
-    verifiedLaunchedPID = beforePID;
-    milestones.launched = true;
-    const beforeEvidence = path.join(
-      artifacts,
-      "app-launch-before-adapter.json",
-    );
-    writeFileSync(
-      beforeEvidence,
-      JSON.stringify(
-        {
-          bundleID,
-          fixtureServer: true,
-          ownedPID: beforePID,
-          launchArgumentsVerified: true,
-        },
-        null,
-        2,
-      ) + "\n",
-    );
-    driver.evidence.push(beforeEvidence);
-    await driver.open(bundleID, beforePID);
-    const afterPID = (await waitForOwnedMacProcess(nativeProcessExpectation))
-      .pid;
-    if (afterPID !== beforePID)
+    await run("open", ["-n", appPath, "--args", ...expectedProcess.arguments]);
+    ownedProcess = await waitForOwnedMacProcess(expectedProcess);
+    driver.open(ownedProcess.pid);
+    const after = await waitForOwnedMacProcess(expectedProcess);
+    if (
+      after.pid !== ownedProcess.pid ||
+      after.command !== ownedProcess.command
+    )
       throw new Error("Native UI adapter changed the verified fixture process");
-    milestones.launched = true;
-    const launchEvidence = path.join(artifacts, "app-launch.json");
-    writeFileSync(
-      launchEvidence,
-      JSON.stringify(
-        {
-          bundleID,
-          executable: "Cubby.app/Contents/MacOS/Cubby",
-          fixtureServer: true,
-          running: true,
-          beforeAdapterPID: beforePID,
-          afterAdapterPID: afterPID,
-          launchArgumentsPreserved: true,
-        },
-        null,
-        2,
-      ) + "\n",
-    );
-    driver.evidence.push(launchEvidence);
+    evidence("app-launch", {
+      bundleID,
+      ownedPID: after.pid,
+      launchArgumentsPreserved: true,
+    });
     await driver.wait("id=sidebar.destinations");
     fixtureUIReady = true;
-    milestones.fixtureUIObserved = true;
-    if (!productFixture) throw new Error("Synthetic Product fixture missing");
     await runNativeScenario(productFixture);
+    scenarioPassed = true;
+    signal.throwIfAborted();
+    phase = "completed";
   } catch (error) {
-    failure = error instanceof Error ? error : new Error(String(error));
-    if (fixtureUIReady) await driver.screenshot("failure").catch(() => {});
-    await holdFailedFixture();
+    failure = error;
+    if (fixtureUIReady && !signal.aborted)
+      await cleanup("failure screenshot", () => driver.screenshot("failure"));
   } finally {
-    let cleanupSucceeded = false;
-    try {
-      await cleanupResources({
-        opened,
-        runtime,
-        restoreEnvironment,
-      });
-      cleanupSucceeded = true;
-    } catch (error) {
-      retainCleanupFailure(error);
-    } finally {
-      await finishFixtureLease(fixtureLease, cleanupSucceeded);
-    }
-    saveArtifact();
+    const processStopped = await cleanup("native process cleanup", async () => {
+      if (expectedProcess)
+        evidence(
+          "native-process-cleanup",
+          await stopOwnedMacProcess(expectedProcess, ownedProcess),
+        );
+    });
+    await cleanup("Worker runtime cleanup", () => runtime?.close());
+    await cleanup("fixture lease cleanup", async () => {
+      if (!fixtureLease) return;
+      if (!processStopped)
+        throw new Error(
+          "Mac fixture cleanup failed; host lease retained for diagnosis",
+        );
+      await pollUntil(
+        () => {
+          try {
+            assertMacFixturesIdle();
+            return true;
+          } catch (error) {
+            // The fixture's child processes can outlive the verified app PID.
+            if (
+              error instanceof Error &&
+              error.message.startsWith(
+                "Stable Mac fixture app is already running.",
+              )
+            )
+              return undefined;
+            throw error;
+          }
+        },
+        {
+          label: "Mac fixture processes exited",
+          timeoutMs: 10_000,
+          intervalMs: 100,
+        },
+      );
+      fixtureLease.release();
+    });
   }
-  if (failure) throw failure;
+
+  if (signal.aborted) failure ??= signal.reason;
+  const status = failure === undefined ? "passed" : "failed";
+  const durationMs = Math.round(performance.now() - started);
+  evidence("run-results", {
+    status,
+    phase,
+    durationMs,
+    failure: failure === undefined ? null : scrubErrorMessage(String(failure)),
+    cleanupFailures,
+  });
+  const manifest = writeE2ERunBundle({
+    repoRoot,
+    outputDir: artifacts,
+    kind: "native",
+    status,
+    phase,
+    command,
+    profile: "native-import",
+    scenario:
+      "Sandboxed macOS Product explanations, financial relations and native table",
+    fixture: "synthetic-product-evidence",
+    fixtureVersion: 2,
+    cases: [
+      {
+        name: "Mac valuation explanation, financial relations and sorted native table",
+        status: scenarioPassed
+          ? "passed"
+          : fixtureUIReady
+            ? "failed"
+            : "not-run",
+        durationMs,
+      },
+    ],
+    evidence: [path.join(artifacts, "actions.jsonl"), ...driver.evidence],
+    runtime: runtimeVersions,
+    build: {
+      fingerprint: appBuild?.signedFingerprint ?? null,
+      matchesSource: Boolean(
+        appBuild && sourceFingerprint === fixtureSourceFingerprint(),
+      ),
+      details: {
+        app: "Cubby.app",
+        bundleID,
+        sandboxed: true,
+        debugDylib: false,
+        sourceFingerprint: sourceFingerprint ?? "unbuilt",
+      },
+    },
+  });
+  console.log(`[${lane}] E2E artifact: ${manifest}`);
+  if (failure !== undefined) throw failure;
 }
+
 await main();

@@ -525,6 +525,7 @@ async function approvePreview(
   viewer: ActorContext,
   token: string,
   memberPartyId: LedgerPartyId | null,
+  keepRecorded?: boolean,
 ) {
   requireMemberControl(viewer);
   const invalid = () =>
@@ -550,7 +551,13 @@ async function approvePreview(
     })
     .parse(JSON.parse(Buffer.from(payload, "base64url").toString("utf8")));
   if (preview.memberPartyId !== memberPartyId) throw invalid();
-  return approveReviewedDrift(db, viewer, preview.reviewed, preview.group);
+  return approveReviewedDrift(
+    db,
+    viewer,
+    preview.reviewed,
+    preview.group,
+    keepRecorded,
+  );
 }
 
 /** At most this many records take a cluster answer per call. */
@@ -1007,6 +1014,7 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
       context.actorContext,
       input.token,
       (await context.currentParty())?.id ?? null,
+      input.keepRecorded,
     ),
   decideCluster: async (context, input) => {
     const party = context.actorContext.runId

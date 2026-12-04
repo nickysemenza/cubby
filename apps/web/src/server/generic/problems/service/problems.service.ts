@@ -26,12 +26,10 @@ import {
   TRACKER_PROBLEM_KEY_BY_TYPE,
   projectAttentionProblemKeys,
   isProjectAttentionProblemKey,
-  type ProblemItem,
 } from "@cubby/schemas/problems-raw-read";
 import type {
   ProjectAttentionItem,
   ProjectAttentionIncompleteIds,
-  ProjectAttentionType,
 } from "@cubby/schemas/project";
 import { projectAttentionTypeSchema } from "@cubby/schemas/project";
 import { rawPurchaseOut } from "@cubby/schemas/purchase-raw-read";
@@ -41,20 +39,14 @@ import { sum, uniq, uniqBy } from "es-toolkit";
 import { z } from "zod";
 
 import { listEntities } from "~/entity/model/list-contracts";
-import {
-  BASE_KINDS,
-  conversionCoverage,
-  gradedKinds,
-} from "~/lib/conversion-coverage";
+import { conversionCoverage, gradedKinds } from "~/lib/conversion-coverage";
 import { formatCurrency } from "~/lib/number-format";
-import { isMoneyUnit } from "~/lib/price-mapping-utils";
 import { wasm } from "~/lib/wasm";
 import type { Database } from "~/server/db";
 import { countCullablePendingImages } from "~/server/domains/image/repo/image";
 import { findOrCreateIngredient } from "~/server/domains/ingredient/repo/crud";
 import { countProductsWithNoImagesWithGtin } from "~/server/domains/product/repo/analytics";
 import {
-  selectProductCoverageIdsPage,
   loadProductConversionCoverageProjection,
   type ProductConversionCoverageProjection,
   writeProductConversionCoverageProjection,
@@ -96,47 +88,32 @@ import { countViewProblem } from "~/server/generic/problems/service/problem-view
 import { resolveLiveShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { traceAll } from "~/server/observability/tracing";
 
-// Detect both coverage problems in one pass: ingredient products that are
-// *under-covered* and products whose mappings *island*. Both detectors fetch
-// products with their stored mappings, enrich them with USDA food, and
-// synthesize effective edges — so they share one product scan, one USDA
-// enrichment (the overlap deduped by the client memo), and one synthesis per
-// product instead of doing all of it twice. This is the perf win behind the
-// always-on navbar badge: the scan POSTs to the USDA worker once, not twice.
-//
-//   - partial coverage: an ingredient product with *some* coverage (so
-//     the product/unmapped view skips it) whose effective conversion graph
-//     (stored conversions + price edge + USDA edges) still can't reach all four
-//     base kinds. Money in a unit mapping counts like a scalar price.
-//   - islanded mappings: a product whose *effective* mappings still split into
-//     2+ components. A product islanded on its stored mappings alone but bridged
-//     into one component by USDA portion/serving edges is fully convertible, so
-//     it isn't flagged — mirroring the "a USDA link counts as coverage" rule in
-//     the `product/unmapped` view.
-const findProductCoverageProblems = async (
+/**
+ * Conversion coverage for products, in one scan: one USDA enrichment and one
+ * effective-mapping synthesis per product feed both the partial-coverage tier
+ * and the island count. Non-food and misc products keep the empty projection,
+ * matching the `product/unmapped` view.
+ *
+ *   - partial coverage: an ingredient product with *some* signal whose
+ *     effective graph (stored conversions + price edge + USDA edges) is graded
+ *     against the ingredient's applicable kinds. Money in a unit mapping counts
+ *     like a scalar price.
+ *   - islands: stored mappings already split into 2+ components. Derived edges
+ *     can only merge components, so a product connected on its stored mappings
+ *     is never islanded; one bridged by USDA edges reports a single island.
+ */
+const computeProductConversionCoverage = async (
   db: Database,
   usdaClient: UsdaFoodBatchPort,
-  productIds?: readonly ProductId[],
-): Promise<{
-  ingredientsWithPartialCoverage: ProblemItem<"ingredientsWithPartialCoverage">[];
-  productsWithIslandedMappings: ProblemItem<"productsWithIslandedMappings">[];
-  projection: ProductConversionCoverageProjection[];
-}> => {
+  productIds: readonly ProductId[],
+): Promise<ProductConversionCoverageProjection[]> => {
   const products = await loadProductsForCoverage(db, productIds);
-
-  // Candidate sets are pure DB/WASM (no network). Partial coverage wants
-  // ingredient products with *some* signal — truly-empty ones belong to
-  // the `product/unmapped` view. Islanded wants products whose STORED mappings
-  // already split into 2+ components: adding the derived edges can only merge
-  // components, never split them, so a product connected on its stored mappings
-  // can never be islanded. detect_unit_mapping_islands is infallible (never throws).
-  // Non-food (household/garage) products have no food-coverage meaning — exempt
-  // them from both coverage detectors, matching the `product/unmapped` view.
+  const isFood = (p: (typeof products)[number]) =>
+    !isMiscProduct(p.name) && !isNonFoodCategory(p.category);
   const partialCandidates = products.filter(
     (p) =>
       p.ingredientId != null &&
-      !isMiscProduct(p.name) &&
-      !isNonFoodCategory(p.category) &&
+      isFood(p) &&
       (p.price != null ||
         p.fdc_id != null ||
         p.primaryGtin != null ||
@@ -145,37 +122,27 @@ const findProductCoverageProblems = async (
   const islandedCandidates = products.filter(
     (p) =>
       p.unitMappings.length >= 2 &&
-      !isMiscProduct(p.name) &&
-      !isNonFoodCategory(p.category) &&
+      isFood(p) &&
       wasm.detect_unit_mapping_islands(p.unitMappings).length >= 2,
   );
-
-  const toEnrich = uniqBy(
-    [...partialCandidates, ...islandedCandidates],
-    (p) => p.id,
-  );
   const enriched = await batchEnrichWithFood(
-    toEnrich,
+    uniqBy([...partialCandidates, ...islandedCandidates], (p) => p.id),
     foodLookupParamFromProduct,
     usdaClient,
   );
-  const enrichedById = new Map(enriched.map((p) => [p.id, p]));
   const effectiveById = new Map(
     enriched.map((p) => [
       p.id,
-      synthesizeEffectiveMappings({
-        ...p,
-        id: parseShortcodeFor("product", p.shortcode),
-      }),
+      {
+        product: p,
+        effective: synthesizeEffectiveMappings({
+          ...p,
+          id: parseShortcodeFor("product", p.shortcode),
+        }),
+      },
     ]),
   );
-
-  const ingredientsWithPartialCoverage: ProblemItem<"ingredientsWithPartialCoverage">[] =
-    [];
-  const projectionById = new Map<
-    ProductId,
-    ProductConversionCoverageProjection
-  >(
+  const projection = new Map<ProductId, ProductConversionCoverageProjection>(
     products.map((p) => [
       p.id,
       {
@@ -188,113 +155,56 @@ const findProductCoverageProblems = async (
       },
     ]),
   );
-  for (const cand of partialCandidates) {
-    const p = enrichedById.get(cand.id);
-    const effective = p ? effectiveById.get(p.id) : null;
-    if (!p || !effective) {
-      projectionById.set(cand.id, {
-        ...projectionById.get(cand.id)!,
-        status: "unavailable",
-      });
+  const update = (
+    id: ProductId,
+    values: Partial<ProductConversionCoverageProjection>,
+  ) => projection.set(id, { ...projection.get(id)!, ...values });
+
+  for (const candidate of partialCandidates) {
+    const entry = effectiveById.get(candidate.id);
+    if (!entry?.effective) {
+      update(candidate.id, { status: "unavailable" });
       continue;
     }
-
-    // partialCandidates guarantees ingredientId != null; narrow for the
-    // non-nullable schema fields (the joined ingredient carries the shortcode
-    // these rows link by).
-    if (p.ingredientId == null || p.ingredient == null) continue;
-
-    const applicable = gradedKinds(p.ingredient?.naKinds);
-    const cov = conversionCoverage(effective, applicable);
-    projectionById.set(p.id, {
-      ...projectionById.get(p.id)!,
-      coverageTier: cov.tier,
-      coveredKinds: [...cov.covered],
+    if (entry.product.ingredient == null) continue;
+    const applicable = gradedKinds(entry.product.ingredient.naKinds);
+    const coverage = conversionCoverage(entry.effective, applicable);
+    update(candidate.id, {
+      coverageTier: coverage.tier,
+      coveredKinds: [...coverage.covered],
       applicableKinds: [...applicable],
     });
-    if (cov.tier === "complete") continue;
-
-    // Flag any food whose effective graph can't reach all four base kinds. This
-    // includes the subtle case where a scalar/each price exists but isn't
-    // reachable from a measure (e.g. russet potato: `1 each = $1` islanded from
-    // the gram graph because no portion maps `each`→g) — money stays uncovered.
-    // `hasPrice` no longer exempts: a price you can't convert from a measure is
-    // still a gap.
-    const hasPrice =
-      p.price != null ||
-      effective.some((m) => isMoneyUnit(m.a.unit) || isMoneyUnit(m.b.unit));
-
-    ingredientsWithPartialCoverage.push({
-      id: parseShortcodeFor("product", p.shortcode),
-      name: p.name,
-      brandName: p.brandName,
-      coverage: { covered: [...cov.covered], applicable: [...applicable] },
-      hasPrice,
-      hasUsdaLink: p.food != null || p.labelNutrition != null,
-      usdaUnavailable: p.usdaUnavailable ?? false,
-      ingredientId: parseShortcodeFor("ingredient", p.ingredient.shortcode),
-    });
   }
-
-  const productsWithIslandedMappings: ProblemItem<"productsWithIslandedMappings">[] =
-    [];
-  for (const cand of islandedCandidates) {
-    const p = enrichedById.get(cand.id);
-    const effective = p ? effectiveById.get(p.id) : null;
-    if (!p || !effective) {
-      projectionById.set(cand.id, {
-        ...projectionById.get(cand.id)!,
-        status: "unavailable",
-      });
-      continue;
-    }
-
-    const islands = wasm.detect_unit_mapping_islands(effective);
-    projectionById.set(p.id, {
-      ...projectionById.get(p.id)!,
-      islandCount: islands.length,
-    });
-    if (islands.length >= 2) {
-      productsWithIslandedMappings.push({
-        id: parseShortcodeFor("product", p.shortcode),
-        name: p.name,
-        brandName: p.brandName,
-        islandCount: islands.length,
-        islands: islands.map((units) => ({
-          units: units.slice(0, 3), // Limit to first 3 units for display
-          exampleUnit: units[0] ?? "unknown",
-        })),
-        coverage: {
-          covered: [...conversionCoverage(effective, BASE_KINDS).covered],
-          // Islanding is about a disconnected money/measure component, not N/A
-          // dimensions — grade against all four base kinds.
-          applicable: [...BASE_KINDS],
-        },
-      });
-    }
+  for (const candidate of islandedCandidates) {
+    const entry = effectiveById.get(candidate.id);
+    update(
+      candidate.id,
+      entry?.effective
+        ? {
+            islandCount: wasm.detect_unit_mapping_islands(entry.effective)
+              .length,
+          }
+        : { status: "unavailable" },
+    );
   }
-
-  return {
-    ingredientsWithPartialCoverage,
-    productsWithIslandedMappings,
-    projection: [...projectionById.values()],
-  };
+  return [...projection.values()];
 };
 
-/** Provider work runs before the Job publication transaction. */
 /**
  * Conversion coverage for the named Products, as the derived drain's sink
- * prepares it (ADR 0021): compute outside the transaction, write the
- * projection in the drain's publication.
+ * prepares it (ADR 0021): provider work runs outside the transaction, and the
+ * projection is written in the drain's publication.
  */
 export async function prepareProductConversionCoverage(
   db: Database,
   productIds: readonly ProductId[],
   usdaClient: UsdaFoodBatchPort,
 ) {
-  const { projection } = await findProductCoverageProblems(db, usdaClient, [
-    ...productIds,
-  ]);
+  const projection = await computeProductConversionCoverage(
+    db,
+    usdaClient,
+    productIds,
+  );
   return {
     projection,
     async publish(tx: Database, ids: readonly string[]) {
@@ -306,46 +216,10 @@ export async function prepareProductConversionCoverage(
   };
 }
 
-export async function prepareProductConversionCoveragePage(
-  db: Database,
-  options: { after?: string; limit: number; createdBefore?: string },
-  usdaClient: UsdaFoodBatchPort,
-) {
-  const ids = await selectProductCoverageIdsPage(db, options);
-  const productIds = ids.map((row) => row.id);
-  const source = JSON.stringify(await loadProductsForCoverage(db, productIds));
-  const { projection } = await findProductCoverageProblems(
-    db,
-    usdaClient,
-    productIds,
-  );
-  const stored = await loadProductConversionCoverageProjection(db, productIds);
-  return {
-    nextCursor:
-      ids.length === Math.min(options.limit, 25) ? ids.at(-1)!.id : null,
-    scanned: ids.length,
-    /** Products whose stored coverage differs from this recomputation. */
-    changed: projection.filter(
-      (row) =>
-        JSON.stringify(stored.get(row.productId)) !== JSON.stringify(row),
-    ).length,
-    async publish(tx: Database) {
-      if (
-        JSON.stringify(await loadProductsForCoverage(tx, productIds)) !== source
-      )
-        throw new Error("Conversion inputs changed during preparation");
-      await writeProductConversionCoverageProjection(tx, projection);
-    },
-  };
-}
-
-// Apply the current parser's result to every stale ingredient line, persisting the
-// fresh parse on all three axes (name, amounts, modifier). Reuses the exact scan the
-// UI shows, so it fixes precisely the listed rows. Name drift re-points the ingredient
-// FK via find-or-create; amounts/modifier are column writes. Idempotent — a second run
-// finds nothing stale. Returns the affected recipe ids so the caller recomputes them.
-export const selectStaleIngredientParses = findStaleIngredientParses;
-
+// Apply the current parser's result to every stale ingredient line on all
+// three axes (name, amounts, modifier). Name drift re-points the ingredient FK
+// via find-or-create; amounts/modifier are column writes. Idempotent; returns
+// the affected recipe ids so the caller recomputes them.
 /** Apply the selected stale-parse set in one transaction. */
 export const reparseStaleIngredientParsesBatch = async (
   db: Database,
@@ -380,10 +254,10 @@ export const reparseStaleIngredientParsesBatch = async (
   };
 };
 
-export const findMaintenanceCounts = async (
+export const findMaintenanceCounts = (
   db: Database,
-): Promise<MaintenanceCounts> => {
-  const r = await traceAll({
+): Promise<MaintenanceCounts> =>
+  traceAll({
     productsWithNoImages: () => countProductsWithNoImagesWithGtin(db),
     locationsWithoutAiDescription: () =>
       countViewProblem(db, "locationsWithoutAiDescription"),
@@ -391,14 +265,6 @@ export const findMaintenanceCounts = async (
     cullablePendingImages: () =>
       countCullablePendingImages(db, CULL_PENDING_IMAGES_DEFAULT_HOURS),
   });
-
-  return {
-    productsWithNoImages: r.productsWithNoImages,
-    locationsWithoutAiDescription: r.locationsWithoutAiDescription,
-    staleRecipeTotals: r.staleRecipeTotals,
-    cullablePendingImages: r.cullablePendingImages,
-  };
-};
 
 // Parse sweeps are maintenance-only; never add them to the Problems hot path.
 export const dryRunReparse = async (
@@ -430,12 +296,6 @@ export const dryRunPruneAliases = async (
   };
 };
 
-// Fix-all for unused aliases: detect every ingredient's unused aliases and strip
-// them in one pass. The WASM sweep is the slow part; the prune itself is a
-// single transaction.
-export const selectIngredientsWithUnusedAliases =
-  findIngredientsWithUnusedAliases;
-
 /** Prune the selected alias set in one transaction. */
 export const pruneUnusedIngredientAliasesBatch = async (
   db: Database,
@@ -464,31 +324,26 @@ export const pruneUnusedIngredientAliasesBatch = async (
 
 type ExactProblemPage = Awaited<ReturnType<typeof executeProblem>>;
 
-/**
- * Lane orchestration never chooses a detector directly for derived Problems.
- * The typed diagnostic adapter is the sole dispatch point; this cast only
- * restores the existing card-presenter row type after that boundary.
- */
+type CoverageProblemKey =
+  | "ingredientsWithPartialCoverage"
+  | "productsWithIslandedMappings";
 
 /**
- * Presentation only for the two conversion cards. Membership/count/order came
- * from `runExactProblemPages` first; this bounded hydration may enrich at most
- * two card pages and must never remove or reorder a selected row.
+ * Presentation only for the two conversion cards. Membership, count and order
+ * come from the exact page; this bounded hydration must never remove or
+ * reorder a selected row.
  */
 const presentCoverageExactRows = async (
   db: Database,
   usdaClient: UsdaFoodBatchPort,
-  partialPage: ExactProblemPage,
-  islandPage: ExactProblemPage,
-): Promise<{
-  ingredientsWithPartialCoverage: ProblemItem<"ingredientsWithPartialCoverage">[];
-  productsWithIslandedMappings: ProblemItem<"productsWithIslandedMappings">[];
-}> => {
-  const selectedCodes = uniq([
-    ...partialPage.data.map((row) => row.id),
-    ...islandPage.data.map((row) => row.id),
-  ]);
-  const idsByCode = await resolveLiveShortcodes(db, selectedCodes, "product");
+  key: CoverageProblemKey,
+  page: ExactProblemPage,
+): Promise<unknown[]> => {
+  const idsByCode = await resolveLiveShortcodes(
+    db,
+    uniq(page.data.map((row) => row.id)),
+    "product",
+  );
   const ids = [...idsByCode.values()];
   const [products, projection] = await Promise.all([
     loadProductsForCoverage(db, ids),
@@ -503,16 +358,21 @@ const presentCoverageExactRows = async (
   ).catch(() => products.map((product) => ({ ...product, food: null })));
   const byCode = new Map(enriched.map((row) => [row.shortcode, row]));
 
-  const partial = partialPage.data.map((row) => {
+  return page.data.map((row) => {
     const product = byCode.get(row.id);
     const productId = idsByCode.get(row.id);
     const coverage = productId ? projection.get(productId) : undefined;
-    if (!product || !coverage || product.ingredient?.shortcode == null) {
+    const ingredient = product?.ingredient?.shortcode;
+    if (
+      !product ||
+      !coverage ||
+      (key === "ingredientsWithPartialCoverage" && ingredient == null)
+    ) {
       throw new Error(
-        `Canonical conversion coverage Problem selected ${row.id}, but bounded presentation hydration was incomplete`,
+        `Canonical ${key} Problem selected ${row.id}, but bounded presentation hydration was incomplete`,
       );
     }
-    return ingredientWithPartialCoverageSchema.parse({
+    const card = {
       id: parseShortcodeFor("product", product.shortcode),
       name: product.name,
       brandName: product.brandName,
@@ -520,53 +380,32 @@ const presentCoverageExactRows = async (
         covered: coverage.coveredKinds,
         applicable: coverage.applicableKinds,
       },
-      hasPrice: product.price != null,
-      hasUsdaLink: product.food != null || product.labelNutrition != null,
-      usdaUnavailable: product.usdaUnavailable ?? false,
-      ingredientId: parseShortcodeFor(
-        "ingredient",
-        product.ingredient.shortcode,
-      ),
-    });
-  });
-  const islands = islandPage.data.map((row) => {
-    const product = byCode.get(row.id);
-    const productId = idsByCode.get(row.id);
-    const coverage = productId ? projection.get(productId) : undefined;
-    if (!product || !coverage) {
-      throw new Error(
-        `Canonical mapping-island Problem selected ${row.id}, but bounded presentation hydration was incomplete`,
-      );
-    }
+    };
+    if (key === "ingredientsWithPartialCoverage")
+      return ingredientWithPartialCoverageSchema.parse({
+        ...card,
+        hasPrice: product.price != null,
+        hasUsdaLink: product.food != null || product.labelNutrition != null,
+        usdaUnavailable: product.usdaUnavailable ?? false,
+        ingredientId: parseShortcodeFor("ingredient", ingredient!),
+      });
+    // A presentation-time USDA miss falls back to stored maps for the card's
+    // examples; the persisted island count remains authoritative.
     const effective = synthesizeEffectiveMappings({
       ...product,
       id: parseShortcodeFor("product", product.shortcode),
     });
-    // A transient presentation-time USDA miss must not change the already
-    // selected projection membership. Fall back to stored maps for the card's
-    // examples; the persisted island count remains authoritative.
-    const islandUnits = wasm.detect_unit_mapping_islands(
-      effective ?? product.unitMappings,
-    );
     return productWithIslandedMappingsSchema.parse({
-      id: parseShortcodeFor("product", product.shortcode),
-      name: product.name,
-      brandName: product.brandName,
+      ...card,
       islandCount: coverage.islandCount,
-      islands: islandUnits.map((units) => ({
-        units: units.slice(0, 3),
-        exampleUnit: units[0] ?? "unknown",
-      })),
-      coverage: {
-        covered: coverage.coveredKinds,
-        applicable: coverage.applicableKinds,
-      },
+      islands: wasm
+        .detect_unit_mapping_islands(effective ?? product.unitMappings)
+        .map((units) => ({
+          units: units.slice(0, 3),
+          exampleUnit: units[0] ?? "unknown",
+        })),
     });
   });
-  return {
-    ingredientsWithPartialCoverage: partial,
-    productsWithIslandedMappings: islands,
-  };
 };
 
 const exactProblemPresentationRowSchema = z.object({
@@ -914,45 +753,27 @@ const fastExactPresenters = {
 } satisfies Record<FastEntityProblemKey, FastExactPresenter>;
 
 /**
- * Card-only projections for exact fast Problems.
- *
- * The entity list has already chosen these rows.  This function is deliberately
- * just a field projection: no predicate, grouping, or ordering may enter here.
- * Keeping it next to the lane makes that boundary reviewable and prevents a
- * rich card from accidentally becoming a second detector.
+ * Card-only projections for exact fast Problems: the entity list already chose
+ * these rows, so no predicate, grouping or ordering may enter here. The
+ * projection is validated against the declared wire schema.
  */
-const presentFastExactRows = (
-  key: FastEntityProblemKey,
-  page: ExactProblemPage,
-  hydration?: FastProblemHydration,
-): FastProblemCard[] => {
-  const presenter = fastExactPresenters[key];
-  return page.data.map((row) => presenter.present(row, hydration));
-};
-
-/**
- * Exact Problem pages are generic list rows, so their card projections cross a
- * raw-data seam. Validate the projection against the declared wire schema
- * before returning it; callers never reconstruct branded card types with a
- * structural assertion.
- */
-
 const presentSingleFastProblem = async (
   db: Database,
-  key: (typeof FAST_ENTITY_PROBLEM_KEYS)[number],
+  key: FastEntityProblemKey,
   page: ExactProblemPage,
 ): Promise<unknown[]> => {
-  if (key === "soldButStillStocked") {
-    return allProblemsSchema.shape.soldButStillStocked.parse(
-      presentFastExactRows(key, page, {
-        soldTotals: await loadSoldButStockedPresenterTotals(
-          db,
-          page.data.map((row) => row.id),
-        ),
-      }),
-    );
-  }
-  return allProblemsSchema.shape[key].parse(presentFastExactRows(key, page));
+  const hydration =
+    key === "soldButStillStocked"
+      ? {
+          soldTotals: await loadSoldButStockedPresenterTotals(
+            db,
+            page.data.map((row) => row.id),
+          ),
+        }
+      : undefined;
+  return allProblemsSchema.shape[key].parse(
+    page.data.map((row) => fastExactPresenters[key].present(row, hydration)),
+  );
 };
 
 const FAST_ENTITY_PROBLEM_KEYS = [
@@ -969,9 +790,7 @@ const FAST_ENTITY_PROBLEM_KEYS = [
 
 type FastEntityProblemKey = (typeof FAST_ENTITY_PROBLEM_KEYS)[number];
 
-const isFastEntityProblemKey = (
-  key: ProblemKey,
-): key is (typeof FAST_ENTITY_PROBLEM_KEYS)[number] =>
+const isFastEntityProblemKey = (key: ProblemKey): key is FastEntityProblemKey =>
   FAST_ENTITY_PROBLEM_KEYS.some((candidate) => candidate === key);
 
 for (const key of FAST_ENTITY_PROBLEM_KEYS) {
@@ -987,73 +806,45 @@ for (const key of FAST_ENTITY_PROBLEM_KEYS) {
   selectedListProjection(ENTITY_REPOSITORY_READ_SCHEMAS[entity], fields);
 }
 
-/** Fast Problems stays DB-only: no WASM or provider calls. */
-
-/** Coverage reads serve the persisted projection; broad Jobs own convergence. */
-
-// Household-tracker group — the attention rules the /projects overview
-// already computes (overdue tasks, stalled projects, missing budgets, spend
-// below estimate, past-due planned expenses, unclassified expenses, blocked
-// work, date-window drift), promoted to first-class Problems so the navbar badge / homepage
-// banner / MCP see them.
-// The detection itself stays in the repo (computeAttentionItems); this only
-// splits the flat item list into the per-rule slices.
-const TRACKER_PROBLEM_KEYS = projectAttentionProblemKeys;
-
+/**
+ * Household-tracker Problems are the attention rules the /projects overview
+ * computes (computeAttentionItems), one Problem per rule.
+ */
 type TrackerEntityProblemKey = Exclude<
-  (typeof TRACKER_PROBLEM_KEYS)[number],
+  (typeof projectAttentionProblemKeys)[number],
   "projectsWithDateDrift"
 >;
-
-const trackerTypeFor = (key: TrackerEntityProblemKey): ProjectAttentionType => {
-  const entry = Object.entries(TRACKER_PROBLEM_KEY_BY_TYPE).find(
-    ([, problemKey]) => problemKey === key,
-  );
-  if (!entry) throw new Error(`No attention type declared for "${key}"`);
-  return projectAttentionTypeSchema.parse(entry[0]);
-};
 
 const isTrackerEntityProblemKey = (
   key: ProblemKey,
 ): key is TrackerEntityProblemKey =>
   key !== "projectsWithDateDrift" && isProjectAttentionProblemKey(key);
 
-const indexAttentionItems = (
-  items: readonly ProjectAttentionItem[],
-): Map<string, ProjectAttentionItem> =>
-  new Map(
-    items
-      .filter((item) => item.type !== "date_window_drift")
-      .map((item) => [`${item.type}:${item.entityId}`, item]),
-  );
-
 /**
- * Presentation only. Membership, order and count come from the canonical exact
- * page; this looks each selected row up in the rule engine's own output so the
- * Problems page shows the SAME measurements and wording as the projects
- * dashboard and the MCP tools.
- *
- * It used to rebuild the row from the generic list columns instead, which is how
- * the two drifted: every measurement was dropped, `blocked_work` came out `info`
- * rather than `warning`, and `stalled_project` reported `project.updatedAt` — a
- * value `attention.ts` documents at length as meaningless — as a UTC day.
+ * Presentation only. Membership, order and count come from the exact page;
+ * each selected row is looked up in the rule engine's own output so the card
+ * shows the same measurements and wording as the projects dashboard and MCP.
  */
 const presentTrackerProblem = (
   key: TrackerEntityProblemKey,
   page: ExactProblemPage,
-  index: Map<string, ProjectAttentionItem>,
+  items: readonly ProjectAttentionItem[],
 ): ProjectAttentionItem[] => {
-  const type = trackerTypeFor(key);
+  const entry = Object.entries(TRACKER_PROBLEM_KEY_BY_TYPE).find(
+    ([, problemKey]) => problemKey === key,
+  );
+  if (!entry) throw new Error(`No attention type declared for "${key}"`);
+  const type = projectAttentionTypeSchema.parse(entry[0]);
+  const byId = new Map(
+    items
+      .filter((item) => item.type === type)
+      .map((item) => [item.entityId, item]),
+  );
   return page.data.flatMap((row) => {
-    const id = z.object({ id: z.string() }).parse(row).id;
-    const item = index.get(`${type}:${id}`);
-    // A miss is a benign race, not an invariant break: membership and the rule
-    // engine each evaluate `householdLocalDate()` independently, so a request
-    // straddling local midnight can legitimately disagree about "overdue".
-    // Dropping the row is right — the rule engine is the authority on what the
-    // row would say, and inventing a half-measured card is what the old
-    // presenter did. The count still comes from the page, so a dropped row is
-    // visible as a count/rows mismatch rather than silently wrong prose.
+    const item = byId.get(z.object({ id: z.string() }).parse(row).id);
+    // A miss is a benign race: membership and the rule engine each evaluate
+    // `householdLocalDate()`, so a request straddling local midnight can
+    // disagree about "overdue". The count still comes from the page.
     return item ? [item] : [];
   });
 };
@@ -1090,27 +881,16 @@ export const findEntityProblemByType = async (
     key === "ingredientsWithPartialCoverage" ||
     key === "productsWithIslandedMappings"
   ) {
-    const empty = { ...result, data: [], items: [] };
-    const presented = await presentCoverageExactRows(
-      db,
-      usdaClient,
-      key === "ingredientsWithPartialCoverage" ? result : empty,
-      key === "productsWithIslandedMappings" ? result : empty,
-    );
     return {
       type: key,
-      items:
-        key === "ingredientsWithPartialCoverage"
-          ? presented.ingredientsWithPartialCoverage
-          : presented.productsWithIslandedMappings,
+      items: await presentCoverageExactRows(db, usdaClient, key, result),
       total: result.count,
     };
   }
   if (attentionItems !== undefined && isTrackerEntityProblemKey(key)) {
-    const index = indexAttentionItems(attentionItems.items);
     return {
       type: key,
-      items: presentTrackerProblem(key, result, index),
+      items: presentTrackerProblem(key, result, attentionItems.items),
       total: result.count,
       incompleteProjectIds: attentionItems.incompleteProjectIds,
     };

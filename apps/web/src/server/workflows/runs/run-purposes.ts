@@ -27,19 +27,14 @@ const lifecycles = {
   photo_inventory: async () =>
     (await import("~/server/domains/photo-import/repo/run/photo-run"))
       .photoRunLifecycle,
-} satisfies Record<
-  Exclude<AgentImportRunPurpose, "agent_work">,
-  () => Promise<RunPurposeLifecycle>
->;
+} satisfies Record<AgentImportRunPurpose, () => Promise<RunPurposeLifecycle>>;
 
 /** The owning domain's lifecycle, or null for a purpose without a coordinator. */
 export async function runPurposeLifecycle(
   purpose: RunPurpose | string,
 ): Promise<RunPurposeLifecycle | null> {
   const agent = agentImportRunPurpose.safeParse(purpose);
-  return agent.success && agent.data !== "agent_work"
-    ? lifecycles[agent.data]()
-    : null;
+  return agent.success ? lifecycles[agent.data]() : null;
 }
 
 /**

@@ -1480,7 +1480,7 @@ describe("public mail tool", () => {
         (
           await readWorkQueue(ctx.db, {
             input: {
-              view: "agent",
+              executor: "agent",
               entity: ["email"],
               reason: ["kernel:agent-work"],
             },
@@ -1653,7 +1653,7 @@ describe("public mail tool", () => {
         (
           await readWorkQueue(ctx.db, {
             input: {
-              view: "agent",
+              executor: "agent",
               entity: ["email"],
               reason: ["kernel:agent-work"],
             },

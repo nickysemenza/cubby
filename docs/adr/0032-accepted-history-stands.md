@@ -4,9 +4,12 @@ Status: Accepted.
 
 Only a record's own new evidence re-derives its accepted history. A rule or
 prompt change applies to new evidence. A visit with unchanged inputs updates
-the policy stamp and preserves the outcome.
+the policy stamp and preserves the outcome. Shared Vendor, statement account
+and standing purchaser lookups can wake work and supply field authority. Their
+changes do not reopen accepted evidence. Explicit linked-event decisions
+remain evidence for the records they cover.
 
 An explicit, member-initiated scoped Sweep offers [exact proposed changes](0029-evidence-facts-and-reconcilers.md#changes-that-would-rewrite-history)
-for review. A delegated Sweep and a changed follow-up to another scope use the ordinary
+for review. A changed follow-up to another scope uses the ordinary
 accepted-input guard. A deliberate member decision stays with its record. Rebuildable
 projections follow their existing evidence and decision inputs.

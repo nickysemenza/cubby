@@ -83,13 +83,6 @@ function WorkStatus() {
           ? `${countLabel(runs, "Run", { formatted: true })} running · ${health}`
           : `Work is ${health}`}
       </Link>
-      <Link
-        to="/work/queue"
-        search={{ view: "agent" }}
-        className="rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        Agent work
-      </Link>
     </span>
   );
 }

@@ -16,9 +16,6 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 
 import type { DrizzleClient, DrizzleTransaction } from "~/server/db";
-import type { Database } from "~/server/db/database";
-import { getDb } from "~/server/db/helpers/core";
-import { PiCohortEvidenceWait } from "~/server/db/pi-write-context";
 import { run, runOperation } from "~/server/db/schema";
 
 type Client = DrizzleClient | DrizzleTransaction;
@@ -269,37 +266,4 @@ export async function failOperationsForRun(
     .where(
       and(eq(runOperation.runId, runId), eq(runOperation.state, "started")),
     );
-}
-
-export async function reserveCohortWriteTargets(
-  db: Database,
-  runId: RunId,
-  claim: string,
-  targets: readonly string[],
-  maximum: number,
-) {
-  const q = getDb(db);
-  const key = { runId, operationId: "cohort-write-targets" };
-  const prior = await readOperation(q, key, { forUpdate: true });
-  if (
-    prior &&
-    (prior.inputFingerprint !== claim || prior.kind !== "cohort_write_targets")
-  )
-    throw new Error("Cohort write claim changed.");
-  const previous = prior ? z.array(z.string()).parse(prior.result) : [];
-  const result = [...new Set([...previous, ...targets])];
-  if (result.length > maximum)
-    throw new PiCohortEvidenceWait(
-      "Waiting for a verified write affecting at most 20 records in one cohort.",
-    );
-  if (prior && result.length === previous.length) return;
-  if (prior) await setOperationResult(q, key, result);
-  else
-    await insertOperation(q, {
-      ...key,
-      kind: "cohort_write_targets",
-      state: "completed",
-      inputFingerprint: claim,
-      result,
-    });
 }

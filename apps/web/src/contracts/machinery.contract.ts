@@ -135,7 +135,7 @@ export const machineryContract = defineContract(
     gaps: query({
       exposure: "capability",
       description:
-        "Agent work and Evidence waits by cause. Omit cause for counts by source or reconciler, gap kind and work class. Follow nextCursor for more causes. A cause can return a null count and its own partialReason. totalCount, when present, sums overlapping cause counts. Pass a returned cause key to page that cause, in valuable or oldest order, using nextCursor. Research rows name failed checks and outstanding field Asks. Partial reads omit totals. Use needs_you for Member holds.",
+        "Member-session work and Evidence waits by cause. Omit cause for counts by source or reconciler, gap kind and work class. Follow nextCursor for more causes. A cause can return a null count and its own partialReason. totalCount, when present, sums overlapping cause counts. Pass a returned cause key to page that cause, in valuable or oldest order, using nextCursor. Research rows name failed checks and outstanding field Asks. Partial reads omit totals. Use needs_you for Member holds.",
       input: z.strictObject({
         entity: z.array(shortcodeEntity).min(1).optional(),
         workClass: z
@@ -242,10 +242,14 @@ export const machineryContract = defineContract(
     }),
     approveDrift: mutation({
       description:
-        "Apply only the exact writes in a member-approved previewDrift token. Changed inputs or effects skip that record. Newly matching records require a new preview.",
-      input: z.strictObject({ token: z.string().min(1) }),
+        "Accept or keep recorded values for the exact records in a member-reviewed previewDrift token. Changed inputs or effects skip that record. Newly matching records require a new preview.",
+      input: z.strictObject({
+        token: z.string().min(1),
+        keepRecorded: z.boolean().optional(),
+      }),
       output: z.object({
         applied: z.number().int().nonnegative(),
+        kept: z.number().int().nonnegative(),
         stale: z.number().int().nonnegative(),
         busy: z.number().int().nonnegative(),
         missing: z.number().int().nonnegative(),

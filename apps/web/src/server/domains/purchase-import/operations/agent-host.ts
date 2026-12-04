@@ -4,7 +4,6 @@ import {
 } from "@cubby/schemas/agent-conversation";
 import { coordinatorModelsSchema } from "@cubby/schemas/coordinator-models";
 import {
-  importRunAgentIdentity,
   importRunAgentManifest,
   importRunIdFromAgentIdentity,
 } from "@cubby/schemas/import-run-agent";
@@ -241,16 +240,7 @@ class PurchaseImportRunAgentHost
   private liveUntil = 0;
   private readonly admitted = new Set<Promise<unknown>>();
   private claimToken: string | undefined;
-  private drainAdmitted: true | undefined;
   private readonly turns = new CoordinatorTurnBoundary();
-  private isCohort() {
-    return (
-      this.ctx.id.name === importRunAgentIdentity(this.runId(), "agent_work")
-    );
-  }
-  private quietTurn() {
-    return !this.drainAdmitted && this.isCohort() && !!quietHoursEnd();
-  }
   private async executionFence(): Promise<void> {
     if (!this.claimToken) throw new Error("Coordinator has no Pass claim");
     await fenceDispatch(this.env, this.ctx, this.runId(), this.claimToken);
@@ -327,9 +317,8 @@ class PurchaseImportRunAgentHost
             this.runId(),
             () => this.executionFence(),
             () => this.claimToken,
-            (signal, until) =>
-              this.turns.beforeTurn(signal, this.quietTurn(), until),
-            () => this.quietTurn() || this.turns.checkpointRequested,
+            (signal, until) => this.turns.beforeTurn(signal, false, until),
+            () => this.turns.checkpointRequested,
           ),
         );
       })
@@ -348,7 +337,14 @@ class PurchaseImportRunAgentHost
     // Only an agent this isolate already constructed for Run work streams
     // live; opening a cold harness resumes its pending tasks, so every other
     // observation stays a snapshot of retained storage.
-    if (request.method === "GET" && pathname === "/stream" && this.agent) {
+    const historical = this.ctx.id.name?.startsWith("agent-work:");
+    if (historical && request.method !== "GET") return retired();
+    if (
+      !historical &&
+      request.method === "GET" &&
+      pathname === "/stream" &&
+      this.agent
+    ) {
       const agent = this.agent;
       return this.admit(async () => {
         if (await this.fenced()) return retired();
@@ -380,8 +376,6 @@ class PurchaseImportRunAgentHost
       if (await this.fenced()) return retired();
       if (request.method === "POST" && pathname === "/abort") {
         if (this.agent) return (await this.agent).fetch(request);
-        if (request.headers.get("x-cubby-cohort-ended") === "true")
-          return Response.json({ aborted: true });
         await this.ctx.storage.put(ABORT_PENDING, true);
         await wakeWaitingDispatch(this.env, this.ctx, this.runId(), {
           memberRequested: true,
@@ -499,6 +493,7 @@ class PurchaseImportRunAgentHost
   }
 
   async alarm(): Promise<void> {
+    if (this.ctx.id.name?.startsWith("agent-work:")) return;
     if (isMaintenanceMode(this.env)) {
       await this.ctx.storage.setAlarm(Date.now() + 300_000);
       return;
@@ -506,11 +501,9 @@ class PurchaseImportRunAgentHost
     const deferred = quietHoursEnd();
     if (
       deferred &&
-      (this.isCohort() ||
-        (!(await this.ctx.storage.get("cubby_admitted")) &&
-          !(await this.ctx.storage.get(ABORT_PENDING)) &&
-          !(await this.ctx.storage.list({ prefix: PROMPT_PREFIX, limit: 1 }))
-            .size))
+      !(await this.ctx.storage.get("cubby_admitted")) &&
+      !(await this.ctx.storage.get(ABORT_PENDING)) &&
+      !(await this.ctx.storage.list({ prefix: PROMPT_PREFIX, limit: 1 })).size
     ) {
       await this.ctx.storage.setAlarm(deferred);
       return;
@@ -534,7 +527,6 @@ class PurchaseImportRunAgentHost
             await fenceDispatch(this.env, this.ctx, this.runId(), claim.token);
             await this.ctx.storage.put("cubby_admitted", claim.token);
             this.claimToken = claim.token;
-            this.drainAdmitted = claim.drainAdmitted;
             this.turns.stopSendingAt(claim.sendBefore);
             return work();
           },
@@ -544,6 +536,7 @@ class PurchaseImportRunAgentHost
   }
 
   async work(claim: PurchaseCoordinatorClaim): Promise<CoordinatorPage> {
+    if (this.ctx.id.name?.startsWith("agent-work:")) return { state: "idle" };
     assertNotInMaintenance(this.env);
     return this.runUnderClaim<CoordinatorPage>(
       claim,
@@ -552,10 +545,6 @@ class PurchaseImportRunAgentHost
         if (parked?.state === "waiting" && parked.at > Date.now()) {
           await this.clearAdmission(claim.token, parked.at);
           return parked;
-        }
-        if (parked && this.quietTurn()) {
-          await this.clearAdmission(claim.token);
-          return { state: "daylight" };
         }
         const page = this.turns.startPage();
         try {
@@ -628,7 +617,6 @@ class PurchaseImportRunAgentHost
     });
     if (this.claimToken === token) {
       this.claimToken = undefined;
-      this.drainAdmitted = undefined;
     }
   }
 
@@ -636,6 +624,7 @@ class PurchaseImportRunAgentHost
     input: DispatchInput,
     claim: PurchaseCoordinatorClaim,
   ): ReturnType<PurchaseImportRunAgentRpc["dispatch"]> {
+    if (this.ctx.id.name?.startsWith("agent-work:")) return { accepted: false };
     assertNotInMaintenance(this.env);
     return withInvocationTrace(
       "purchase-agent.dispatch",

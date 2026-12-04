@@ -59,6 +59,7 @@ import {
   VETO_SEPARATOR,
 } from "./keys";
 import {
+  acceptedContentKey,
   createReads,
   idColumn,
   rowIdentity,
@@ -335,6 +336,18 @@ async function computeBatchInPhase(
     );
   }
 
+  const sharedPrefixes = reconciler.reads.flatMap((source) =>
+    source.type === "table"
+      ? (source.indexes ?? []).flatMap((index) =>
+          index.sharedLookup ? [`index:${index.name}:`] : [],
+        )
+      : [],
+  );
+  const sharedLookup = (key: string) =>
+    sharedPrefixes.some(
+      (prefix) =>
+        key.startsWith(prefix) || key.startsWith(acceptedContentKey(prefix)),
+    );
   const skipped = new Set<string>();
   if (mode.visit) {
     for (const scope of scopes) {
@@ -352,7 +365,10 @@ async function computeBatchInPhase(
         prior.basis?.facts !== undefined ||
         owned.get(scope.key)?.some((row) => !row.target.projection) ||
         prior.bindings.length > 0;
-      if (accepted && !changesAcceptedInput(prior, ledger, scope)) {
+      if (
+        accepted &&
+        !changesAcceptedInput(prior, ledger, scope, sharedLookup)
+      ) {
         skipped.add(scope.key);
         ledger.record(scope.key, observed, [...observed.keys()]);
       }
@@ -426,7 +442,7 @@ async function computeBatchInPhase(
         owned: owned.get(scope.key) ?? [],
         bindings: prior?.bindings ?? [],
         evidenceChanged: prior?.reconciledAt
-          ? changesAcceptedEvidence(prior, ledger, scope)
+          ? changesAcceptedEvidence(prior, ledger, scope, sharedLookup)
           : null,
         answers,
         changedSinceAcceptance: (keys) =>

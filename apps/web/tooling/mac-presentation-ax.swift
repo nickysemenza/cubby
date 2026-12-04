@@ -53,8 +53,8 @@ if arguments[1] == "snapshot" {
             guard nodes.count < 512 else { fatalError("Owned popover snapshot limit exceeded") }
             var node: [String: Any] = ["index": nodes.count, "bundleId": arguments[6]]
             for (name, key) in [
-                ("role", kAXRoleAttribute), ("subrole", kAXSubroleAttribute),
-                ("identifier", kAXIdentifierAttribute), ("value", kAXValueAttribute),
+                ("role", kAXRoleAttribute), ("identifier", kAXIdentifierAttribute),
+                ("value", kAXValueAttribute),
             ] {
                 if let value = attribute(element, key) as? String { node[name] = value }
             }
@@ -111,12 +111,6 @@ case "press":
     let actions = actionNames as? [String] ?? []
     let action = actions.contains(kAXPressAction) ? kAXPressAction : kAXShowMenuAction
     status = AXUIElementPerformAction(buttons[0], action as CFString)
-case "fill":
-    guard attribute(containers[0], kAXRoleAttribute) as? String == kAXTextFieldRole,
-        attribute(containers[0], kAXEnabledAttribute) as? Bool != false
-    else { fatalError("Expected one enabled owned AX text field") }
-    status = AXUIElementSetAttributeValue(
-        containers[0], kAXValueAttribute as CFString, arguments[5] as CFString)
 case "scroll":
     let bars = descendants(containers[0]) {
         attribute($0, kAXRoleAttribute) as? String == kAXScrollBarRole

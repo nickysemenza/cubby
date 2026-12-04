@@ -29,7 +29,6 @@ export const repositoryOwners = [
   "src/server/domains/work/repo/work-flow.ts",
   "src/server/domains/run/repo/work-attention.ts",
   "src/server/domains/run/repo/import-review-read.ts",
-  "src/server/domains/run/repo/cohort-input.ts",
   "src/server/domains/image-processing/repo/execution-receipts.ts",
   "src/server/domains/image-processing/repo/waiting-classifier.ts",
   "src/server/generic/embedding/repo/vectorize-sync.ts",

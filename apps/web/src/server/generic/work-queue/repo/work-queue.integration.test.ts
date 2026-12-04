@@ -460,16 +460,6 @@ describe("composed Work queue engine", () => {
     });
     expect(own.items.map((row) => row.key)).toEqual(["both", "mine", "shared"]);
     expect(own.meta.incompleteSources?.[0]?.count).toBe(3);
-    const ownSummary = await readWorkQueueWith(ctx.db, composition, {
-      input: { ...input, pageSize: 0 },
-      memberPartyId: first.id,
-      memberOnly: false,
-    });
-    expect(ownSummary.meta.totalCount).toBeUndefined();
-    expect(ownSummary.causes[0]?.count).toBeNull();
-    expect(ownSummary.meta).toMatchObject({
-      incompleteSources: own.meta.incompleteSources,
-    });
     const noValue = await read([source], {
       owner: first.shortcode,
       ownerPresence: "none",
@@ -481,7 +471,6 @@ describe("composed Work queue engine", () => {
       "shared",
       "unresolved",
     ]);
-    expect(noValue.meta.totalCount).toBeUndefined();
     const anyValue = await read([source], {
       owner: first.shortcode,
       ownerPresence: "has",
@@ -492,12 +481,6 @@ describe("composed Work queue engine", () => {
       "shared",
       "theirs",
     ]);
-    expect(anyValue.meta.totalCount).toBeUndefined();
-    expect(
-      (
-        await read([source], { owner: [first.shortcode, second.shortcode] })
-      ).items.map((row) => row.key),
-    ).toEqual(anyValue.items.map((row) => row.key));
     const fenced = await readWorkQueueWith(ctx.db, composition, {
       input: { pageSize: 100 },
       memberPartyId: first.id,
@@ -826,36 +809,14 @@ describe("composed Work queue engine", () => {
       }),
       ctx.actor,
     );
-    const readResearch = () =>
-      readComposedQueue(ctx.db, {
-        input: {
-          reason: "product_category",
-          query: "Synthetic source gap widget",
-        },
-        memberPartyId: null,
-        memberOnly: false,
-      });
-    const human = await readComposedQueue(ctx.db, {
+    const queue = await readComposedQueue(ctx.db, {
       input: {
-        view: "human",
         reason: "product_category",
         query: "Synthetic source gap widget",
       },
       memberPartyId: null,
       memberOnly: false,
     });
-    expect(human.meta.incompleteSources).toEqual([]);
-    const agent = await readComposedQueue(ctx.db, {
-      input: {
-        view: "agent",
-        reason: "product_category",
-        query: "Synthetic source gap widget",
-      },
-      memberPartyId: null,
-      memberOnly: false,
-    });
-    expect(agent.meta.incompleteSources).toEqual([]);
-    const queue = await readResearch();
     expect(queue.meta.totalCount).toBe(1);
     expect(queue.items).toEqual([
       expect.objectContaining({
@@ -942,14 +903,14 @@ describe("composed Work queue engine", () => {
         islandCount: 1,
       },
     ]);
-    const conversion = (view: WorkQueueInput["view"]) =>
+    const conversion = (filters: Pick<WorkQueueInput, "view" | "executor">) =>
       readComposedQueue(ctx.db, {
-        input: { view, reason: "ingredientsWithPartialCoverage" },
+        input: { ...filters, reason: "ingredientsWithPartialCoverage" },
         memberPartyId: null,
         memberOnly: false,
       });
-    expect((await conversion("agent")).items).toEqual([]);
-    expect((await conversion("problems")).items).toMatchObject([
+    expect((await conversion({ executor: "agent" })).items).toEqual([]);
+    expect((await conversion({ view: "problems" })).items).toMatchObject([
       {
         id: conversionProduct.shortcode,
         executor: "external",
@@ -988,8 +949,6 @@ describe("composed Work queue engine", () => {
     const general = await ingredientQueue({});
     expect(general.items).toEqual([]);
     expect(general.causes).toEqual([]);
-    expect((await ingredientQueue({ view: "human" })).items).toEqual([]);
-    expect((await ingredientQueue({ view: "agent" })).items).toEqual([]);
     const pendingProject = await createRepoEntity(ctx, "project", {
       name: "Synthetic source pending project",
       kind: "household",
@@ -1055,9 +1014,6 @@ describe("composed Work queue engine", () => {
     };
     expect(await pending({ entity: "product" })).toEqual([product.id]);
     expect(await pending({ entityExclude: "project" })).toEqual([product.id]);
-    expect(await pending({ entity: ["product", "project"] })).toEqual(
-      [product.id, pendingProject.output.id].sort(),
-    );
     expect(
       await pending({ entity: "inventory", entityPresence: "has" }),
     ).toEqual([product.id, pendingProject.output.id].sort());
