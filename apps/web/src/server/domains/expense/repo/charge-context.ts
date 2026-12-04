@@ -10,7 +10,7 @@ import type { z } from "zod";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { ledgerParty } from "~/server/db/schema";
+import { ledgerParty } from "~/server/db/retained-tables";
 import { readExpenseById } from "~/server/domains/expense/repo/crud";
 import {
   getPurchaseExpenses,

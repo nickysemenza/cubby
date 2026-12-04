@@ -21,21 +21,23 @@ import {
 import { groupBy } from "es-toolkit";
 
 import { minorToDollarsSql } from "~/server/db/computed/money";
-import { vendor } from "~/server/db/generated/identity-storage-tables.gen";
+import {
+  product,
+  vendor,
+} from "~/server/db/generated/identity-storage-tables.gen";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   repositoryQueries as unwrapDb,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
-import { ledgerSourceClaim } from "~/server/db/retained-tables";
 import {
   expense,
   financialTransaction,
   financialTransactionAllocation,
   ledgerParty,
-  product,
+  ledgerSourceClaim,
   purchase,
-} from "~/server/db/schema";
+} from "~/server/db/retained-tables";
 import { purchasePurchaserSql } from "~/server/domains/purchase/repo/purchase-purchaser";
 import {
   buildPurchaseSpendingEvents,
