@@ -27,6 +27,15 @@ const productionTelemetryQueuePorts: TelemetryQueuePorts = {
 const RUN_WAIT_DELIVERIES = 2;
 const RUN_WAIT_SECONDS = 600;
 
+function isRetiredMcpToolCallMessage(body: unknown): boolean {
+  return (
+    typeof body === "object" &&
+    body !== null &&
+    "type" in body &&
+    body.type === "mcp_tool_call"
+  );
+}
+
 export async function processTelemetryQueueBatch(
   db: Database,
   batch: TelemetryQueueBatch,
@@ -38,6 +47,13 @@ export async function processTelemetryQueueBatch(
   }> = [];
 
   for (const message of batch.messages) {
+    // Ack and drop any legacy `mcp_tool_call` messages left in flight across
+    // the Analytics Engine cutover so they never dead-letter or stall `ai_usage`.
+    if (isRetiredMcpToolCallMessage(message.body)) {
+      log.info("acked retired mcp_tool_call queue message");
+      message.ack();
+      continue;
+    }
     const parsed = telemetryMessageV1Schema.safeParse(message.body);
     if (!parsed.success) {
       log.warn("dropped invalid queue message", {

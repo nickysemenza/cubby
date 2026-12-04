@@ -1,0 +1,111 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "315b22f1-a75a-4361-8199-4b4acf4bd6d9",
+  "prevIds": [
+    "233968e0-5a5f-4b21-82ad-20d86e978f6a"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "McpToolCall"
+      ],
+      "writes": [
+        "s|tbl|public.McpToolCall",
+        "n|tbl|public.McpToolCall",
+        "e|tbl|public.McpToolCall",
+        "n|rel|public.McpToolCall",
+        "n|type|public.McpToolCall"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"McpToolCall\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"McpToolCall\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"McpToolCall\",\"toolName\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"McpToolCall\",\"outcome\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"McpToolCall\",\"registeredAtCall\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"McpToolCall\",\"surface\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"McpToolCall\",\"entityKind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"McpToolCall\",\"release\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"McpToolCall\",\"occurredAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"McpToolCall\",\"ingestedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"McpToolCall\",\"userId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"McpToolCall\",\"clientId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"McpToolCall\",\"runId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"McpToolCall\",\"action\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"McpToolCall\",\"errorKind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"McpToolCall_occurredAt_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"McpToolCall_runId_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"McpToolCall\",\"McpToolCall_userId_user_id_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"McpToolCall\",\"McpToolCall_runId_Run_id_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"McpToolCall\",\"McpToolCall_pkey\"]"
+    }
+  ]
+}

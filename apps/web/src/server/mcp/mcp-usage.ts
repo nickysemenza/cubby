@@ -1,183 +1,501 @@
-import type { Entity } from "@cubby/schemas/entity-core";
+import { entitySchema, type Entity } from "@cubby/schemas/entity-core";
 import { userId } from "@cubby/schemas/identifiers";
 import {
   mcpToolCallOutcomeSchema,
+  mcpToolCallSurfaceSchema,
   mcpToolErrorKind,
   type McpToolCallOutcome,
   type McpToolCallSurface,
   type McpUsageActivityOut,
   type McpUsageWindow,
-  mcpToolCallSurfaceSchema,
 } from "@cubby/schemas/telemetry";
-import {
-  and,
-  asc,
-  desc,
-  eq,
-  gte,
-  isNull,
-  lt,
-  or,
-  type SQL,
-  sql,
-} from "drizzle-orm";
 import { z } from "zod";
 
+import { householdLocalDate } from "~/lib/household-date";
+import { getCloudflareApiToken } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
-import { householdDaySql } from "~/server/db/helpers/query";
-import { mcpToolCall, oauthClient, user } from "~/server/db/schema";
-import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { oauthClient, user } from "~/server/db/schema";
 import { jsonCursor } from "~/server/lib/json-cursor";
+import {
+  analyticsCountSchema,
+  type AnalyticsEngineSqlOptions,
+  parseAnalyticsTimestamp,
+  queryAnalyticsEngineSql,
+  sqlDateTimeLiteral,
+  sqlStringLiteral,
+  TELEMETRY_DATASET,
+  TELEMETRY_EVENT_INDEX,
+} from "~/server/observability/analytics-engine";
 
-const externalSurface = sqlEnumConstant(
-  mcpToolCallSurfaceSchema,
-  mcpToolCallSurfaceSchema.enum.external_mcp,
-);
 const unknownEntityKind = "unknown";
+const DATASET_IDENTIFIER = /^[a-zA-Z0-9_]+$/u;
+
+const datasetName = (options?: AnalyticsEngineSqlOptions): string => {
+  const name = options?.dataset ?? TELEMETRY_DATASET;
+  if (!DATASET_IDENTIFIER.test(name)) {
+    throw new Error(`Invalid Analytics Engine dataset name: ${name}`);
+  }
+  return name;
+};
 
 export function mcpUsageSince(window: McpUsageWindow): Date | null {
   if (window === "lifetime") return null;
   return new Date(Date.now() - window * 24 * 60 * 60 * 1000);
 }
 
-const countInt = (expression: SQL = sql`*`) =>
-  sql<number>`count(${expression})::int`;
+const surfaceLabels: Record<McpToolCallSurface, string> = {
+  external_mcp: "External MCP",
+  member_api: "Member API",
+  in_app_agent: "In-app agent",
+};
+
+const surfaceLabel = (surface: string): string => {
+  const parsed = mcpToolCallSurfaceSchema.safeParse(surface);
+  return parsed.success ? surfaceLabels[parsed.data] : surface;
+};
+
+const clientLabel = (
+  clientId: string | null,
+  clientNamesById: ReadonlyMap<string, string | null>,
+): string => {
+  if (clientId === "cubby-agent") return "Cubby in-app agent";
+  if (!clientId) return "Unknown client";
+  return clientNamesById.get(clientId) ?? clientId;
+};
+
+const timestampSchema = z.string().transform(parseAnalyticsTimestamp);
+
+const lifetimeToolRowSchema = z.object({
+  toolName: z.string(),
+  release: z.string(),
+  calls: analyticsCountSchema,
+  firstUsedAt: timestampSchema,
+  lastUsedAt: timestampSchema,
+});
+
+const periodToolRowSchema = z.object({
+  toolName: z.string(),
+  calls: analyticsCountSchema,
+  successes: analyticsCountSchema,
+  errors: analyticsCountSchema,
+  input: analyticsCountSchema,
+  refusal: analyticsCountSchema,
+  failure: analyticsCountSchema,
+});
+
+const hourlyRowSchema = z.object({
+  toolName: z.string(),
+  hourBucket: timestampSchema,
+  success: analyticsCountSchema,
+  error: analyticsCountSchema,
+  total: analyticsCountSchema,
+});
+
+const toolUserRowSchema = z.object({
+  toolName: z.string(),
+  userId: z.string(),
+  calls: analyticsCountSchema,
+});
+
+const toolClientRowSchema = z.object({
+  toolName: z.string(),
+  clientId: z.string(),
+  calls: analyticsCountSchema,
+});
+
+const surfaceEntityRowSchema = z.object({
+  surface: z.string(),
+  entity: z.string(),
+  calls: analyticsCountSchema,
+});
+
+const activityRowSchema = z.object({
+  timestamp: timestampSchema,
+  id: z.string(),
+  toolName: z.string(),
+  outcome: z.string(),
+  surface: z.string(),
+  userId: z.string(),
+  clientId: z.string(),
+  entity: z.string(),
+  release: z.string(),
+  registeredAtCall: z.union([z.number(), z.string()]).transform(Number),
+});
+
+interface DirectoryMaps {
+  usersById: Map<string, { id: string; name: string | null; email: string }>;
+  clientNamesById: Map<string, string | null>;
+}
+
+export interface McpUsageReadOptions extends AnalyticsEngineSqlOptions {
+  loadDirectory?: () => Promise<{
+    users: readonly { id: string; name: string | null; email: string }[];
+    clients: readonly { clientId: string; name: string | null }[];
+  }>;
+}
+
+async function loadDirectoryMaps(
+  db: Database,
+  options?: McpUsageReadOptions,
+): Promise<DirectoryMaps> {
+  if (options?.loadDirectory) {
+    const { users, clients } = await options.loadDirectory();
+    return {
+      usersById: new Map(users.map((row) => [row.id, row])),
+      clientNamesById: new Map(clients.map((row) => [row.clientId, row.name])),
+    };
+  }
+  const drizzle = getDb(db);
+  const [users, clients] = await Promise.all([
+    drizzle
+      .select({ id: user.id, name: user.name, email: user.email })
+      .from(user),
+    drizzle
+      .select({ clientId: oauthClient.clientId, name: oauthClient.name })
+      .from(oauthClient),
+  ]);
+  return {
+    usersById: new Map(users.map((row) => [row.id, row])),
+    clientNamesById: new Map(clients.map((row) => [row.clientId, row.name])),
+  };
+}
+
+interface McpUsageAggregateData {
+  observationStartedAt: Date | null;
+  lifetimeTools: Array<{
+    toolName: string;
+    calls: number;
+    firstUsedAt: Date;
+    lastUsedAt: Date;
+    lastRelease: string;
+  }>;
+  periodTools: Array<{
+    toolName: string;
+    calls: number;
+    successes: number;
+    errors: number;
+    input: number;
+    refusal: number;
+    failure: number;
+  }>;
+  daily: Array<{
+    toolName: string;
+    day: string;
+    success: number;
+    error: number;
+    total: number;
+  }>;
+  toolUsers: Array<{
+    toolName: string;
+    id: string;
+    name: string | null;
+    email: string;
+  }>;
+  toolClients: Array<{
+    toolName: string;
+    id: string | null;
+    name: string | null;
+  }>;
+  userBreakdown: Array<{ key: string; label: string; count: number }>;
+  clientBreakdown: Array<{ key: string; label: string; count: number }>;
+  surfaceBreakdown: Array<{ key: string; label: string; count: number }>;
+  entityBreakdown: Array<{ key: string; label: string; count: number }>;
+}
+
+const emptyAggregateData = (): McpUsageAggregateData => ({
+  observationStartedAt: null,
+  lifetimeTools: [],
+  periodTools: [],
+  daily: [],
+  toolUsers: [],
+  toolClients: [],
+  userBreakdown: [],
+  clientBreakdown: [],
+  surfaceBreakdown: [],
+  entityBreakdown: [],
+});
+
+const hasAnalyticsToken = (options?: AnalyticsEngineSqlOptions): boolean => {
+  const token =
+    options?.token === undefined ? getCloudflareApiToken() : options.token;
+  return Boolean(token);
+};
 
 export async function getMcpUsageAggregateData(
   db: Database,
   window: McpUsageWindow,
+  options?: McpUsageReadOptions,
 ) {
-  const drizzle = getDb(db);
+  if (!hasAnalyticsToken(options)) {
+    return emptyAggregateData();
+  }
+
+  const dataset = datasetName(options);
+  const indexFilter = `index1 = ${sqlStringLiteral(TELEMETRY_EVENT_INDEX.mcpToolCall)}`;
   const since = mcpUsageSince(window);
-  const periodWhere = since ? gte(mcpToolCall.occurredAt, since) : undefined;
+  const periodWhere = since
+    ? `${indexFilter} AND timestamp >= ${sqlDateTimeLiteral(since)}`
+    : indexFilter;
+
+  const successLiteral = sqlStringLiteral(
+    mcpToolCallOutcomeSchema.enum.success,
+  );
+  const errorLiteral = sqlStringLiteral(mcpToolCallOutcomeSchema.enum.error);
+  const inputLiteral = sqlStringLiteral(mcpToolErrorKind.enum.input);
+  const refusalLiteral = sqlStringLiteral(mcpToolErrorKind.enum.refusal);
+  const failureLiteral = sqlStringLiteral(mcpToolErrorKind.enum.failure);
 
   const [
-    observationRows,
-    lifetimeTools,
-    periodTools,
-    daily,
-    toolUsers,
-    toolClients,
-    userBreakdown,
-    clientBreakdown,
-    surfaceBreakdown,
-    entityBreakdown,
+    lifetimeRows,
+    periodToolRows,
+    hourlyRows,
+    toolUserRows,
+    toolClientRows,
+    surfaceEntityRows,
+    directory,
   ] = await Promise.all([
-    drizzle
-      .select({ startedAt: sql<Date | null>`min(${mcpToolCall.occurredAt})` })
-      .from(mcpToolCall),
-    drizzle
-      .select({
-        toolName: mcpToolCall.toolName,
-        calls: countInt(),
-        firstUsedAt: sql<Date>`min(${mcpToolCall.occurredAt})`,
-        lastUsedAt: sql<Date>`max(${mcpToolCall.occurredAt})`,
-        lastRelease: sql<string>`(array_agg(${mcpToolCall.release} order by ${mcpToolCall.occurredAt} desc))[1]`,
-      })
-      .from(mcpToolCall)
-      .groupBy(mcpToolCall.toolName),
-    drizzle
-      .select({
-        toolName: mcpToolCall.toolName,
-        calls: countInt(),
-        successes: sql<number>`count(*) filter (where ${mcpToolCall.outcome} = ${mcpToolCallOutcomeSchema.enum.success})::int`,
-        errors: sql<number>`count(*) filter (where ${mcpToolCall.outcome} = ${mcpToolCallOutcomeSchema.enum.error})::int`,
-        input: sql<number>`count(*) filter (where ${mcpToolCall.errorKind} = ${mcpToolErrorKind.enum.input})::int`,
-        refusal: sql<number>`count(*) filter (where ${mcpToolCall.errorKind} = ${mcpToolErrorKind.enum.refusal})::int`,
-        failure: sql<number>`count(*) filter (where ${mcpToolCall.errorKind} = ${mcpToolErrorKind.enum.failure})::int`,
-      })
-      .from(mcpToolCall)
-      .where(periodWhere)
-      .groupBy(mcpToolCall.toolName),
-    drizzle
-      .select({
-        toolName: mcpToolCall.toolName,
-        day: sql<string>`to_char(${householdDaySql(mcpToolCall.occurredAt)}, 'YYYY-MM-DD')`,
-        success: sql<number>`count(*) filter (where ${mcpToolCall.outcome} = ${mcpToolCallOutcomeSchema.enum.success})::int`,
-        error: sql<number>`count(*) filter (where ${mcpToolCall.outcome} = ${mcpToolCallOutcomeSchema.enum.error})::int`,
-        total: countInt(),
-      })
-      .from(mcpToolCall)
-      .where(periodWhere)
-      .groupBy(mcpToolCall.toolName, householdDaySql(mcpToolCall.occurredAt))
-      .orderBy(asc(householdDaySql(mcpToolCall.occurredAt))),
-    drizzle
-      .select({
-        toolName: mcpToolCall.toolName,
-        id: user.id,
-        name: user.name,
-        email: user.email,
-      })
-      .from(mcpToolCall)
-      .innerJoin(user, eq(mcpToolCall.userId, user.id))
-      .where(periodWhere)
-      .groupBy(mcpToolCall.toolName, user.id, user.name, user.email),
-    drizzle
-      .select({
-        toolName: mcpToolCall.toolName,
-        id: mcpToolCall.clientId,
-        name: oauthClient.name,
-      })
-      .from(mcpToolCall)
-      .leftJoin(oauthClient, eq(mcpToolCall.clientId, oauthClient.clientId))
-      .where(periodWhere)
-      .groupBy(mcpToolCall.toolName, mcpToolCall.clientId, oauthClient.name),
-    drizzle
-      .select({
-        key: user.id,
-        label: sql<string>`coalesce(${user.name}, ${user.email})`,
-        count: countInt(),
-      })
-      .from(mcpToolCall)
-      .innerJoin(user, eq(mcpToolCall.userId, user.id))
-      .where(periodWhere)
-      .groupBy(user.id, user.name, user.email)
-      .orderBy(desc(countInt())),
-    drizzle
-      .select({
-        key: sql<string>`coalesce(${mcpToolCall.clientId}, ${"unknown"})`,
-        label: sql<string>`case when ${mcpToolCall.clientId} = 'cubby-agent' then 'Cubby in-app agent' else coalesce(${oauthClient.name}, ${mcpToolCall.clientId}, 'Unknown client') end`,
-        count: countInt(),
-      })
-      .from(mcpToolCall)
-      .leftJoin(oauthClient, eq(mcpToolCall.clientId, oauthClient.clientId))
-      .where(periodWhere)
-      .groupBy(mcpToolCall.clientId, oauthClient.name)
-      .orderBy(desc(countInt())),
-    drizzle
-      .select({
-        key: mcpToolCall.surface,
-        label: sql<string>`case when ${mcpToolCall.surface} = ${externalSurface} then 'External MCP' else 'In-app agent' end`,
-        count: countInt(),
-      })
-      .from(mcpToolCall)
-      .where(periodWhere)
-      .groupBy(mcpToolCall.surface)
-      .orderBy(desc(countInt())),
-    // Which entity each call targeted, where derivable. `entity` is only
-    // populated for CRUD-shaped tools plus merge/attach/detach — everything
-    // else (find_*, patch_*, verify_*, statement/usda/problems workflows)
-    // stays null, so this is a coarser lens than the per-tool breakdown
-    // above, not a replacement for it: it is what lets a `delete_entity` /
-    // `merge_entity` / `attach_entity` / `detach_entity` row (collapsed
-    // under one toolName) say WHAT it acted on.
-    drizzle
-      .select({
-        key: sql<string>`coalesce(${mcpToolCall.entityKind}, ${unknownEntityKind})`,
-        label: sql<string>`coalesce(${mcpToolCall.entityKind}, 'Unattributed')`,
-        count: countInt(),
-      })
-      .from(mcpToolCall)
-      .where(periodWhere)
-      .groupBy(mcpToolCall.entityKind)
-      .orderBy(desc(countInt())),
+    queryAnalyticsEngineSql(
+      `SELECT
+        blob2 AS toolName,
+        blob10 AS release,
+        SUM(_sample_interval) AS calls,
+        MIN(timestamp) AS firstUsedAt,
+        MAX(timestamp) AS lastUsedAt
+      FROM ${dataset}
+      WHERE ${indexFilter}
+      GROUP BY toolName, release`,
+      lifetimeToolRowSchema,
+      options,
+    ),
+    queryAnalyticsEngineSql(
+      `SELECT
+        blob2 AS toolName,
+        SUM(_sample_interval) AS calls,
+        SUM(IF(blob3 = ${successLiteral}, _sample_interval, 0)) AS successes,
+        SUM(IF(blob3 = ${errorLiteral}, _sample_interval, 0)) AS errors,
+        SUM(IF(blob4 = ${inputLiteral}, _sample_interval, 0)) AS input,
+        SUM(IF(blob4 = ${refusalLiteral}, _sample_interval, 0)) AS refusal,
+        SUM(IF(blob4 = ${failureLiteral}, _sample_interval, 0)) AS failure
+      FROM ${dataset}
+      WHERE ${periodWhere}
+      GROUP BY toolName`,
+      periodToolRowSchema,
+      options,
+    ),
+    queryAnalyticsEngineSql(
+      `SELECT
+        blob2 AS toolName,
+        toStartOfInterval(timestamp, INTERVAL '1' HOUR) AS hourBucket,
+        SUM(IF(blob3 = ${successLiteral}, _sample_interval, 0)) AS success,
+        SUM(IF(blob3 = ${errorLiteral}, _sample_interval, 0)) AS error,
+        SUM(_sample_interval) AS total
+      FROM ${dataset}
+      WHERE ${periodWhere}
+      GROUP BY toolName, hourBucket
+      ORDER BY hourBucket ASC`,
+      hourlyRowSchema,
+      options,
+    ),
+    queryAnalyticsEngineSql(
+      `SELECT
+        blob2 AS toolName,
+        blob6 AS userId,
+        SUM(_sample_interval) AS calls
+      FROM ${dataset}
+      WHERE ${periodWhere}
+      GROUP BY toolName, userId`,
+      toolUserRowSchema,
+      options,
+    ),
+    queryAnalyticsEngineSql(
+      `SELECT
+        blob2 AS toolName,
+        blob7 AS clientId,
+        SUM(_sample_interval) AS calls
+      FROM ${dataset}
+      WHERE ${periodWhere}
+      GROUP BY toolName, clientId`,
+      toolClientRowSchema,
+      options,
+    ),
+    queryAnalyticsEngineSql(
+      `SELECT
+        blob5 AS surface,
+        blob8 AS entity,
+        SUM(_sample_interval) AS calls
+      FROM ${dataset}
+      WHERE ${periodWhere}
+      GROUP BY surface, entity`,
+      surfaceEntityRowSchema,
+      options,
+    ),
+    loadDirectoryMaps(db, options),
   ]);
 
+  if (
+    !lifetimeRows ||
+    !periodToolRows ||
+    !hourlyRows ||
+    !toolUserRows ||
+    !toolClientRows ||
+    !surfaceEntityRows
+  ) {
+    return emptyAggregateData();
+  }
+
+  let observationStartedAt: Date | null = null;
+  const lifetimeByTool = new Map<
+    string,
+    {
+      toolName: string;
+      calls: number;
+      firstUsedAt: Date;
+      lastUsedAt: Date;
+      lastRelease: string;
+    }
+  >();
+  for (const row of lifetimeRows) {
+    if (!observationStartedAt || row.firstUsedAt < observationStartedAt) {
+      observationStartedAt = row.firstUsedAt;
+    }
+    const existing = lifetimeByTool.get(row.toolName);
+    if (!existing) {
+      lifetimeByTool.set(row.toolName, {
+        toolName: row.toolName,
+        calls: row.calls,
+        firstUsedAt: row.firstUsedAt,
+        lastUsedAt: row.lastUsedAt,
+        lastRelease: row.release,
+      });
+      continue;
+    }
+    existing.calls += row.calls;
+    if (row.firstUsedAt < existing.firstUsedAt) {
+      existing.firstUsedAt = row.firstUsedAt;
+    }
+    if (row.lastUsedAt >= existing.lastUsedAt) {
+      existing.lastUsedAt = row.lastUsedAt;
+      existing.lastRelease = row.release;
+    }
+  }
+
+  // Bucket UTC hours into America/Los_Angeles calendar days in TS so DST
+  // boundaries match the rest of Cubby's household-day reporting.
+  const dailyMap = new Map<
+    string,
+    {
+      toolName: string;
+      day: string;
+      success: number;
+      error: number;
+      total: number;
+    }
+  >();
+  for (const row of hourlyRows) {
+    const day = householdLocalDate(row.hourBucket);
+    const key = `${row.toolName}\0${day}`;
+    const existing = dailyMap.get(key);
+    if (!existing) {
+      dailyMap.set(key, {
+        toolName: row.toolName,
+        day,
+        success: row.success,
+        error: row.error,
+        total: row.total,
+      });
+      continue;
+    }
+    existing.success += row.success;
+    existing.error += row.error;
+    existing.total += row.total;
+  }
+  const daily = [...dailyMap.values()].sort(
+    (a, b) =>
+      a.day.localeCompare(b.day) || a.toolName.localeCompare(b.toolName),
+  );
+
+  const userCounts = new Map<string, number>();
+  const toolUsers: Array<{
+    toolName: string;
+    id: string;
+    name: string | null;
+    email: string;
+  }> = [];
+  for (const row of toolUserRows) {
+    const member = directory.usersById.get(row.userId);
+    toolUsers.push({
+      toolName: row.toolName,
+      id: row.userId,
+      name: member?.name ?? null,
+      email: member?.email ?? row.userId,
+    });
+    userCounts.set(row.userId, (userCounts.get(row.userId) ?? 0) + row.calls);
+  }
+  const userBreakdown = [...userCounts.entries()]
+    .map(([id, count]) => {
+      const member = directory.usersById.get(id);
+      return {
+        key: id,
+        label: member?.name ?? member?.email ?? id,
+        count,
+      };
+    })
+    .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
+
+  const clientCounts = new Map<string | null, number>();
+  const toolClients: Array<{
+    toolName: string;
+    id: string | null;
+    name: string | null;
+  }> = [];
+  for (const row of toolClientRows) {
+    const clientId = row.clientId.length > 0 ? row.clientId : null;
+    toolClients.push({
+      toolName: row.toolName,
+      id: clientId,
+      name: clientId ? (directory.clientNamesById.get(clientId) ?? null) : null,
+    });
+    clientCounts.set(clientId, (clientCounts.get(clientId) ?? 0) + row.calls);
+  }
+  const clientBreakdown = [...clientCounts.entries()]
+    .map(([clientId, count]) => ({
+      key: clientId ?? "unknown",
+      label: clientLabel(clientId, directory.clientNamesById),
+      count,
+    }))
+    .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
+
+  const surfaceCounts = new Map<string, number>();
+  const entityCounts = new Map<string, number>();
+  for (const row of surfaceEntityRows) {
+    surfaceCounts.set(
+      row.surface,
+      (surfaceCounts.get(row.surface) ?? 0) + row.calls,
+    );
+    const entityKey = row.entity.length > 0 ? row.entity : unknownEntityKind;
+    entityCounts.set(entityKey, (entityCounts.get(entityKey) ?? 0) + row.calls);
+  }
+  const surfaceBreakdown = [...surfaceCounts.entries()]
+    .map(([key, count]) => ({
+      key,
+      label: surfaceLabel(key),
+      count,
+    }))
+    .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
+
+  const entityBreakdown = [...entityCounts.entries()]
+    .map(([key, count]) => ({
+      key,
+      label: key === unknownEntityKind ? "Unattributed" : key,
+      count,
+    }))
+    .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
+
   return {
-    observationStartedAt: observationRows[0]?.startedAt ?? null,
-    lifetimeTools,
-    periodTools,
+    observationStartedAt,
+    lifetimeTools: [...lifetimeByTool.values()],
+    periodTools: periodToolRows,
     daily,
     toolUsers,
     toolClients,
@@ -224,78 +542,114 @@ export async function listMcpUsageActivity(
     cursor?: string;
     limit: number;
   },
+  options?: McpUsageReadOptions,
 ): Promise<McpUsageActivityOut> {
-  const conditions: SQL[] = [];
+  if (!hasAnalyticsToken(options)) {
+    return { entries: [], nextCursor: null };
+  }
+
+  const dataset = datasetName(options);
+  const conditions: string[] = [
+    `index1 = ${sqlStringLiteral(TELEMETRY_EVENT_INDEX.mcpToolCall)}`,
+  ];
   const since = mcpUsageSince(input.window);
-  if (since) conditions.push(gte(mcpToolCall.occurredAt, since));
-  if (input.toolName) conditions.push(eq(mcpToolCall.toolName, input.toolName));
-  if (input.entity) conditions.push(eq(mcpToolCall.entityKind, input.entity));
+  if (since) conditions.push(`timestamp >= ${sqlDateTimeLiteral(since)}`);
+  if (input.toolName) {
+    conditions.push(`blob2 = ${sqlStringLiteral(input.toolName)}`);
+  }
+  if (input.entity) {
+    conditions.push(`blob8 = ${sqlStringLiteral(input.entity)}`);
+  }
   if (input.userId) {
-    conditions.push(eq(mcpToolCall.userId, userId.parse(input.userId)));
+    conditions.push(`blob6 = ${sqlStringLiteral(userId.parse(input.userId))}`);
   }
   if (input.clientId !== undefined) {
-    conditions.push(
-      input.clientId === null
-        ? isNull(mcpToolCall.clientId)
-        : eq(mcpToolCall.clientId, input.clientId),
-    );
+    conditions.push(`blob7 = ${sqlStringLiteral(input.clientId ?? "")}`);
   }
-  if (input.surface) conditions.push(eq(mcpToolCall.surface, input.surface));
-  if (input.outcome) conditions.push(eq(mcpToolCall.outcome, input.outcome));
+  if (input.surface) {
+    conditions.push(`blob5 = ${sqlStringLiteral(input.surface)}`);
+  }
+  if (input.outcome) {
+    conditions.push(`blob3 = ${sqlStringLiteral(input.outcome)}`);
+  }
   if (input.cursor) {
     const cursor = decodeCursor(input.cursor);
+    const cursorTime = sqlDateTimeLiteral(cursor.occurredAt);
+    const cursorId = sqlStringLiteral(cursor.id);
     conditions.push(
-      or(
-        lt(mcpToolCall.occurredAt, cursor.occurredAt),
-        and(
-          eq(mcpToolCall.occurredAt, cursor.occurredAt),
-          lt(mcpToolCall.id, cursor.id),
-        ),
-      )!,
+      `(timestamp < ${cursorTime} OR (timestamp = ${cursorTime} AND blob1 < ${cursorId}))`,
     );
   }
 
-  const rows = await getDb(db)
-    .select({
-      id: mcpToolCall.id,
-      toolName: mcpToolCall.toolName,
-      outcome: mcpToolCall.outcome,
-      registeredAtCall: mcpToolCall.registeredAtCall,
-      surface: mcpToolCall.surface,
-      entity: mcpToolCall.entityKind,
-      release: mcpToolCall.release,
-      occurredAt: mcpToolCall.occurredAt,
-      ingestedAt: mcpToolCall.ingestedAt,
-      userId: user.id,
-      userName: user.name,
-      userEmail: user.email,
-      clientId: mcpToolCall.clientId,
-      clientName: oauthClient.name,
-    })
-    .from(mcpToolCall)
-    .innerJoin(user, eq(mcpToolCall.userId, user.id))
-    .leftJoin(oauthClient, eq(mcpToolCall.clientId, oauthClient.clientId))
-    .where(conditions.length > 0 ? and(...conditions) : undefined)
-    .orderBy(desc(mcpToolCall.occurredAt), desc(mcpToolCall.id))
-    .limit(input.limit + 1);
+  const limit = Math.max(1, Math.min(100, Math.floor(input.limit)));
+  const [rows, directory] = await Promise.all([
+    queryAnalyticsEngineSql(
+      `SELECT
+        timestamp,
+        blob1 AS id,
+        blob2 AS toolName,
+        blob3 AS outcome,
+        blob5 AS surface,
+        blob6 AS userId,
+        blob7 AS clientId,
+        blob8 AS entity,
+        blob10 AS release,
+        double1 AS registeredAtCall
+      FROM ${dataset}
+      WHERE ${conditions.join(" AND ")}
+      ORDER BY timestamp DESC, blob1 DESC
+      LIMIT ${limit + 1}`,
+      activityRowSchema,
+      options,
+    ),
+    loadDirectoryMaps(db, options),
+  ]);
 
-  const hasMore = rows.length > input.limit;
-  const page = rows.slice(0, input.limit);
+  if (!rows) {
+    return { entries: [], nextCursor: null };
+  }
+
+  const parsedEntries: McpUsageActivityOut["entries"] = [];
+  for (const row of rows) {
+    const parsedId = z.uuid().safeParse(row.id);
+    const parsedOutcome = mcpToolCallOutcomeSchema.safeParse(row.outcome);
+    const parsedSurface = mcpToolCallSurfaceSchema.safeParse(row.surface);
+    if (!parsedId.success || !parsedOutcome.success || !parsedSurface.success) {
+      continue;
+    }
+    const parsedEntity =
+      row.entity.length > 0 ? entitySchema.safeParse(row.entity) : null;
+    const member = directory.usersById.get(row.userId);
+    const clientId = row.clientId.length > 0 ? row.clientId : null;
+    parsedEntries.push({
+      id: parsedId.data,
+      toolName: row.toolName,
+      outcome: parsedOutcome.data,
+      registeredAtCall: row.registeredAtCall >= 0.5,
+      surface: parsedSurface.data,
+      entity: parsedEntity?.success ? parsedEntity.data : null,
+      release: row.release || "unknown",
+      occurredAt: row.timestamp,
+      ingestedAt: row.timestamp,
+      user: {
+        id: row.userId,
+        name: member?.name ?? null,
+        email: member?.email ?? row.userId,
+      },
+      client: {
+        id: clientId,
+        name: clientId
+          ? (directory.clientNamesById.get(clientId) ?? null)
+          : null,
+      },
+    });
+  }
+
+  const hasMore = parsedEntries.length > limit;
+  const page = parsedEntries.slice(0, limit);
   const last = page.at(-1);
   return {
-    entries: page.map((row) => ({
-      id: row.id,
-      toolName: row.toolName,
-      outcome: row.outcome,
-      registeredAtCall: row.registeredAtCall,
-      surface: row.surface,
-      entity: row.entity,
-      release: row.release,
-      occurredAt: row.occurredAt,
-      ingestedAt: row.ingestedAt,
-      user: { id: row.userId, name: row.userName, email: row.userEmail },
-      client: { id: row.clientId, name: row.clientName },
-    })),
+    entries: page,
     nextCursor: hasMore && last ? encodeCursor(last) : null,
   };
 }

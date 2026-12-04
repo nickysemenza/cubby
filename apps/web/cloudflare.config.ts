@@ -117,7 +117,7 @@ export const productionWorker = defineWorker({
     BETTER_AUTH_SECRET: bindings.secret(),
     R2_ACCESS_KEY_ID: bindings.secret(),
     R2_SECRET_ACCESS_KEY: bindings.secret(),
-    // Also queries Workers Observability for the Run page's inline Job logs.
+    // Also queries Workers Observability and the Analytics Engine SQL API.
     AI_GATEWAY_API_KEY: bindings.secret(),
     // Release identity: deploy uploads these with each Worker version
     // (`cf deploy --secrets-file`), so the build output stays commit-free.
@@ -163,6 +163,9 @@ export const productionWorker = defineWorker({
     BACKGROUND_WORKER: bindings.worker({ worker: "cubby" }),
     TELEMETRY_QUEUE: bindings.queue({
       name: workerQueueNames.telemetry,
+    }),
+    TELEMETRY: bindings.analyticsEngineDataset({
+      name: "cubby_telemetry",
     }),
     AI_GATEWAY_EGRESS: bindings.durableObject({
       worker: "cubby",

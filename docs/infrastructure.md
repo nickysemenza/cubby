@@ -13,22 +13,23 @@ dependency.
 
 ## Production topology
 
-| Concern                       | Provider                           | Production resource                                                                      |
-| ----------------------------- | ---------------------------------- | ---------------------------------------------------------------------------------------- |
-| Web application and APIs      | Cloudflare Workers                 | Worker `cubby`, custom domain `cubby.nickysemenza.com`                                   |
-| Purchase-import orchestration | Agents SDK + pi-durable            | Worker `cubby`: `run.execute` Pass, Durable Object `PurchaseImportRunAgent`              |
-| PostgreSQL                    | Neon through Cloudflare Hyperdrive | One Neon origin, three Hyperdrive configurations                                         |
-| Images and documents          | Cloudflare R2                      | Bucket `foo`, public origin `https://media.nickysemenza.com`                             |
-| Product lookup                | Main Worker + PostgreSQL           | `UpcLookupCache` table, upcitemdb fallback (no key)                                      |
-| USDA food data                | Cloudflare Workers + R2            | Worker `cubby`: Durable Object `UsdaReleaseDurableObject`, R2 `cubby-usda-releases`      |
-| AI routing                    | Cloudflare AI Gateway              | Gateway `cubby`, Workers AI binding `AI`                                                 |
-| ChatGPT plan usage            | OpenAI OAuth + Responses API       | Worker `cubby`, SQLite Durable Object `ChatGptPlanDurableObject`, binding `CHATGPT_PLAN` |
-| Semantic vectors              | Cloudflare Vectorize               | `cubby-openai-text-embedding-3-small-1536`                                               |
-| Gmail discovery               | Google Cloud                       | Project `cubby-481519`, Gmail API, OAuth web client                                      |
-| Errors                        | Sentry                             | Web/Workers project represented by the checked-in DSN; separate `cubby-apple` project    |
-| Worker logs and traces        | Cloudflare Workers Observability   | Native traces; logs also exported through `grafana-logs`                                 |
-| Deployment                    | GitHub Actions                     | `.github/workflows/deploy.yaml` on `main`                                                |
-| Native clients                | Apple Developer/Xcode              | Associated domain `cubby.nickysemenza.com`; locally installed iOS/macOS apps             |
+| Concern                       | Provider                            | Production resource                                                                      |
+| ----------------------------- | ----------------------------------- | ---------------------------------------------------------------------------------------- |
+| Web application and APIs      | Cloudflare Workers                  | Worker `cubby`, custom domain `cubby.nickysemenza.com`                                   |
+| Purchase-import orchestration | Agents SDK + pi-durable             | Worker `cubby`: `run.execute` Pass, Durable Object `PurchaseImportRunAgent`              |
+| PostgreSQL                    | Neon through Cloudflare Hyperdrive  | One Neon origin, three Hyperdrive configurations                                         |
+| Images and documents          | Cloudflare R2                       | Bucket `foo`, public origin `https://media.nickysemenza.com`                             |
+| Product lookup                | Main Worker + PostgreSQL            | `UpcLookupCache` table, upcitemdb fallback (no key)                                      |
+| USDA food data                | Cloudflare Workers + R2             | Worker `cubby`: Durable Object `UsdaReleaseDurableObject`, R2 `cubby-usda-releases`      |
+| AI routing                    | Cloudflare AI Gateway               | Gateway `cubby`, Workers AI binding `AI`                                                 |
+| ChatGPT plan usage            | OpenAI OAuth + Responses API        | Worker `cubby`, SQLite Durable Object `ChatGptPlanDurableObject`, binding `CHATGPT_PLAN` |
+| Semantic vectors              | Cloudflare Vectorize                | `cubby-openai-text-embedding-3-small-1536`                                               |
+| Gmail discovery               | Google Cloud                        | Project `cubby-481519`, Gmail API, OAuth web client                                      |
+| Errors                        | Sentry                              | Web/Workers project represented by the checked-in DSN; separate `cubby-apple` project    |
+| Worker logs and traces        | Cloudflare Workers Observability    | Native traces; logs also exported through `grafana-logs`                                 |
+| Operational and MCP telemetry | Cloudflare Workers Analytics Engine | Dataset `cubby_telemetry` (`TELEMETRY` binding); queried via Analytics Engine SQL API    |
+| Deployment                    | GitHub Actions                      | `.github/workflows/deploy.yaml` on `main`                                                |
+| Native clients                | Apple Developer/Xcode               | Associated domain `cubby.nickysemenza.com`; locally installed iOS/macOS apps             |
 
 The checked-in provider configurations are:
 
@@ -73,7 +74,7 @@ Postgres kernel claims own background execution;
 
 - `cubby-background` carries wake permits. Up to eight queued permits share a delivery with zero collection delay. Each admitted batch invokes the kernel runner within a bounded time budget, then schedules the next durable deadline. A database or transport failure retries the delivery.
 - The household `DB_FRESHNESS` Durable Object holds the single pending future kernel wake. Before sending an immediate kernel or device-ring permit, or with a winning admitted deadline offer, the producer arms an alarm in it. The consumer acknowledges that permit’s token after processing the batch and offering successor deadlines. The alarm retries an outstanding permit four times with backoff, then retains it for a daytime check.
-- Telemetry has its separate `cubby-telemetry` queue.
+- AI usage telemetry (`ai_usage` rows in Postgres `AiUsage`) has its separate `cubby-telemetry` queue. High-volume MCP tool-call telemetry (`mcp_tool_call`) and per-invocation Hyperdrive/database metrics (`db_op`) write synchronously to the `cubby_telemetry` Workers Analytics Engine dataset (`TELEMETRY` binding) without waking Postgres.
 - At 07:00 and 19:00 Pacific Cubby checks for mail and recovers pending work. New automatic work waits from 23:00 to 07:00 Pacific. Member requests, admitted work and time-sensitive deliveries can wake the kernel overnight.
 
 ### Worker startup
@@ -979,11 +980,15 @@ client maps but skips the network upload. `SENTRY_IGNORED_ERRORS`
 error quota.
 
 The production Cloudflare configuration owns Workers Observability trace
-persistence and samples 1% of Worker traces. Cloudflare is the only trace
-destination. Sentry continues to capture errors on web, Apple and auxiliary
-Workers. The web build excludes Sentry tracing and SDK debug statements through
-the upstream bundler options. Error capture, raw application diagnostics and
-source maps remain enabled.
+persistence (1% sampling), Workers Issues, and the `cubby_telemetry` Analytics
+Engine dataset (`TELEMETRY` binding). `mcp_tool_call` events and per-invocation
+`db_op` Hyperdrive/SQL summaries write synchronously to `cubby_telemetry`; the
+MCP usage operations query it through Cloudflare's Analytics Engine SQL API
+using `AI_GATEWAY_API_KEY` and resolve user/OAuth-client labels from Postgres.
+Cloudflare is the only trace destination. Sentry continues to capture errors on
+web, Apple and auxiliary Workers. The web build excludes Sentry tracing and SDK
+debug statements through the upstream bundler options. Error capture, raw
+application diagnostics and source maps remain enabled.
 
 Worker logs also reference the account-level `grafana-logs` destination for
 Grafana Cloud Loki. `observability.redactQueryString` removes query strings

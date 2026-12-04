@@ -136,6 +136,16 @@ export const getTelemetryQueue = (): TelemetryQueueProducer | undefined => {
   return currentEnv()?.TELEMETRY_QUEUE as TelemetryQueueProducer | undefined;
 };
 
+/** Workers Analytics Engine dataset (`env.TELEMETRY`), absent outside Workers. */
+export const getTelemetryDataset = (): Env["TELEMETRY"] | undefined =>
+  currentEnv()?.TELEMETRY;
+
+/** Cloudflare API token (`AI_GATEWAY_API_KEY`) used for Analytics Engine SQL reads. */
+export const getCloudflareApiToken = (): string | undefined =>
+  currentEnv()?.AI_GATEWAY_API_KEY ||
+  process.env.AI_GATEWAY_API_KEY ||
+  undefined;
+
 /** Worker secrets are not part of the generated Wrangler Env type. */
 export const getGmailOAuthCredentials = () => {
   const cfEnv = currentEnv();

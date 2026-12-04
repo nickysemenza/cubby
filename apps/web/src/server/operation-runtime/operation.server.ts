@@ -872,6 +872,7 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
     };
 
     return await withErrorReporting(async () => {
+      const operationStartedAt = performance.now();
       const observed = await withinBudget(
         principal,
         deadlineClassOf(options.type, options.request.modelBacked),
@@ -921,16 +922,14 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
       );
       const actor = principal.context.actorContext;
       if (principal.channel === "cli" && actor.agentId) {
-        const [{ emitTelemetry }, { getSourceRelease }] = await Promise.all([
-          import("~/server/observability/telemetry"),
-          import("~/server/cf-env"),
-        ]);
-        await emitTelemetry(principal.context.db, {
-          version: 1,
-          queueType: "telemetry",
-          type: "mcp_tool_call",
+        const [{ recordMcpToolCall }, { getSourceRelease }] = await Promise.all(
+          [
+            import("~/server/observability/analytics-engine"),
+            import("~/server/cf-env"),
+          ],
+        );
+        recordMcpToolCall({
           eventId: crypto.randomUUID(),
-          occurredAt: new Date().toISOString(),
           release: getSourceRelease().commit,
           toolName: definition.id,
           outcome: observed.result.ok ? "success" : "error",
@@ -938,6 +937,10 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
           surface: "member_api",
           userId: actor.userId,
           clientId: actor.agentId,
+          durationMs: Math.max(
+            0,
+            Math.round(performance.now() - operationStartedAt),
+          ),
           ...(actor.runId && { runId: actor.runId }),
         });
       }

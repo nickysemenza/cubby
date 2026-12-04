@@ -347,23 +347,6 @@ export const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
-      column: "McpToolCall.runId",
-      from: "row:McpToolCall",
-      to: "run",
-      ownership: { kind: "excluded", reason: "Telemetry attribution." },
-      toEnd: {
-        role: "history",
-        label: "agent MCP calls",
-        description:
-          "One Cubby MCP tool call the in-app agent made for this run.",
-        liveness: {
-          kind: "allow-target-deleted",
-          reason:
-            "Append-only telemetry: a call keeps naming its run until a hard delete nulls it.",
-        },
-      },
-    }),
-    fkEdge({
       column: "RunPushRegistration.runId",
       from: "row:RunPushRegistration",
       to: "run",
@@ -1599,7 +1582,7 @@ export const { definition, readSchemas } = defineEntityModel({
         type: { module: "@cubby/schemas/context", export: "AuditChannel" },
         defaultValue: "web",
       },
-      // Deliberately not FKs, like `McpToolCall.clientId`: a run keeps naming
+      // Deliberately not FKs: a run keeps naming
       // the client and install that started it after either is removed.
       { key: "oauthClientId", kind: "text" },
       {

@@ -51,9 +51,6 @@ import type { SearchableEntity } from "@cubby/schemas/search";
 import {
   aiUsageTransportValues,
   type AiUsageTransport,
-  type McpToolCallOutcome,
-  type McpToolCallSurface,
-  type McpToolErrorKind,
 } from "@cubby/schemas/telemetry";
 import type { AiCostEvidence } from "@cubby/shared/ai/pricing";
 import { sql } from "drizzle-orm";
@@ -722,52 +719,6 @@ export const aiUsage = pgTable(
     // Both columns are nullable (a call may have no subject entity); MATCH
     // SIMPLE skips the FK check whenever either is null (ADR 0006).
     entityRefFk("AiUsage_entity_fk", table),
-  ],
-);
-
-// Durable, payload-free MCP usage events. The producer supplies the UUID so
-// Cloudflare Queue retries are idempotent via ON CONFLICT DO NOTHING.
-export const mcpToolCall = pgTable(
-  "McpToolCall",
-  {
-    id: pkUuid(),
-    toolName: text("toolName").notNull(),
-    outcome: text("outcome").notNull().$type<McpToolCallOutcome>(),
-    registeredAtCall: boolean("registeredAtCall").notNull(),
-    surface: text("surface").notNull().$type<McpToolCallSurface>(),
-    // Nullable: some tools span entities or have no entity at all, and old
-    // payload-free events remain unattributable when the tool name alone is
-    // ambiguous. Preserve null rather than guessing historical ownership.
-    entityKind: text("entityKind").$type<Entity>(),
-    release: text("release").notNull(),
-    occurredAt: timestamp("occurredAt", { mode: "date" }).notNull(),
-    ingestedAt: timestamp("ingestedAt", { mode: "date" })
-      .notNull()
-      .defaultNow(),
-    userId: text("userId")
-      .notNull()
-      .$type<UserId>()
-      .references(() => user.id, { name: "McpToolCall_userId_user_id_fk" }),
-    // Deliberately not an FK: revoking a dynamically registered OAuth client
-    // deletes it, while historical usage must retain the caller identity.
-    clientId: text("clientId"),
-    // The in-app agent's Run; null for external clients.
-    runId: uuid("runId")
-      .$type<RunId>()
-      .references(() => run.id, {
-        name: "McpToolCall_runId_Run_id_fk",
-        onDelete: "set null",
-      }),
-    // Null on rows from before these were recorded: that history cannot be split.
-    action: text("action"),
-    errorKind: text("errorKind").$type<McpToolErrorKind>(),
-  },
-  (table) => [
-    // Usage reads aggregate the whole table or one `occurredAt` window.
-    index("McpToolCall_occurredAt_idx").on(table.occurredAt),
-    index("McpToolCall_runId_idx")
-      .on(table.runId)
-      .where(sql`${table.runId} IS NOT NULL`),
   ],
 );
 

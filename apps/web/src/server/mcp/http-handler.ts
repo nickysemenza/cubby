@@ -196,7 +196,8 @@ async function serveAuthenticatedMcp(
   const { unauthorizedResponse } = await import("~/server/mcp/auth");
   const { authenticate, isChallenge, MCP_AUTH } =
     await import("~/server/http/authenticate");
-  const { emitTelemetry } = await import("~/server/observability/telemetry");
+  const { recordMcpToolCall } =
+    await import("~/server/observability/analytics-engine");
 
   const principal = await authenticate(request, MCP_AUTH, {
     onVerified: progress.authenticated,
@@ -221,8 +222,7 @@ async function serveAuthenticatedMcp(
             ? { surface: "in_app_agent", runId }
             : { surface: "external_mcp" }),
         },
-        emit: (event: Parameters<typeof emitTelemetry>[1]) =>
-          emitTelemetry(principal.context.db, event),
+        emit: recordMcpToolCall,
       },
     },
   });

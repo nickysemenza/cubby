@@ -4,9 +4,11 @@ import { z } from "zod";
 
 import { quietHoursEnd } from "~/lib/household-date";
 import { TELEMETRY_SCHEMA_VERSION } from "~/lib/http-cache";
-import { withCfEnv } from "~/server/cf-env";
+import { getSourceRelease, withCfEnv } from "~/server/cf-env";
 import { db, withInvocationDb } from "~/server/db";
+import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { recordDatabaseWrite } from "~/server/db/freshness/client";
+import { recordDbOperationMetric } from "~/server/observability/analytics-engine";
 import { withInvocationTrace } from "~/server/observability/tracing";
 import { QUEUE_NAMES } from "~/server/worker-identity";
 import type { BackgroundQueueBatch } from "~/server/workflows/background-queue-types";
@@ -154,36 +156,66 @@ async function runQueueInvocation(
 
         // One shared two-socket pool per invocation, closed when it finishes
         // (docs/infrastructure.md#background-connection-budget).
-        await withInvocationDb(
-          env.HYPERDRIVE_BACKGROUND.connectionString,
-          async () => {
-            if (batch.queue === QUEUE_NAMES.telemetry) {
-              const { processTelemetryQueueBatch } =
-                await import("~/server/observability/telemetry-queue");
-              await processTelemetryQueueBatch(db, {
-                ...batch,
-                queue: QUEUE_NAMES.telemetry,
-              });
-              return;
-            }
+        const queueStartedAt = performance.now();
+        let queueStatus: "ok" | "error" = "ok";
+        await withDatabaseOperationMetrics(async (dbMetrics) => {
+          try {
+            await withInvocationDb(
+              env.HYPERDRIVE_BACKGROUND.connectionString,
+              async () => {
+                if (batch.queue === QUEUE_NAMES.telemetry) {
+                  const { processTelemetryQueueBatch } =
+                    await import("~/server/observability/telemetry-queue");
+                  await processTelemetryQueueBatch(db, {
+                    ...batch,
+                    queue: QUEUE_NAMES.telemetry,
+                  });
+                  return;
+                }
 
-            // Defer domain consumer evaluation until this transport is selected.
-            const { handleBackgroundQueueBatch } =
-              await import("~/server/workflows/background-tasks/consume");
-            await handleBackgroundQueueBatch(
-              db,
-              { ...batch, queue: QUEUE_NAMES.background, messages },
-              {
-                captureException: (error) => {
-                  Sentry.captureException(error);
-                },
-                afterSuccess: async () => {
-                  await recordDatabaseWrite("kernel");
-                },
+                // Defer domain consumer evaluation until this transport is selected.
+                const { handleBackgroundQueueBatch } =
+                  await import("~/server/workflows/background-tasks/consume");
+                await handleBackgroundQueueBatch(
+                  db,
+                  { ...batch, queue: QUEUE_NAMES.background, messages },
+                  {
+                    captureException: (error) => {
+                      Sentry.captureException(error);
+                    },
+                    afterSuccess: async () => {
+                      await recordDatabaseWrite("kernel");
+                    },
+                  },
+                );
               },
             );
-          },
-        );
+          } catch (error) {
+            queueStatus = "error";
+            throw error;
+          } finally {
+            if (
+              dbMetrics.queryCount > 0 ||
+              dbMetrics.acquireCount > 0 ||
+              queueStatus === "error"
+            ) {
+              recordDbOperationMetric(
+                {
+                  route: `queue:${batch.queue}`,
+                  workload: placed ? "queue.placed" : "queue",
+                  status: queueStatus,
+                  release: getSourceRelease(env).commit,
+                  durationMs: Math.max(
+                    0,
+                    Math.round(performance.now() - queueStartedAt),
+                  ),
+                  metrics: dbMetrics,
+                },
+                env.TELEMETRY,
+              );
+            }
+          }
+        });
       },
       {
         "cubby.workload": placed ? "queue.placed" : "queue",
