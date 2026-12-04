@@ -1844,40 +1844,15 @@ export function createBankEvent({
             return match.kind !== "matched" || match.account.id === resolved.id;
           },
         );
-        const same = candidates.flatMap((row) => {
-          const decision = c.decision(
-            "identity",
-            subject,
-            recordSubject("financialTransaction", row.id),
-          );
-          return decision?.kind === "same" ? [{ row, decision }] : [];
-        });
-        const unresolved = candidates.filter(
-          (row) =>
-            !input.independentSourceTargets.has(row.id) &&
-            c.decision(
-              "identity",
-              subject,
-              recordSubject("financialTransaction", row.id),
-            )?.kind !== "distinct" &&
-            (bulk ||
-              input.sameSourceTargets.has(row.id) ||
-              !input.acceptedCandidates.has(row.id) ||
-              peers.some(
-                (p) =>
-                  p.transactionId === row.id && p.owner.source !== owner.source,
-              )),
-        );
         // A unique occurrence per source on this account and one accepted
         // transaction prove the documented one-to-one copy. Equal money alone does not.
-        const copy =
+        const isCopy = (row: (typeof candidates)[number]) =>
           bulk &&
-          unresolved.length === 1 &&
-          !input.sameSourceTargets.has(unresolved[0]!.id) &&
+          !input.sameSourceTargets.has(row.id) &&
           !!observation &&
-          (observation.statementDate === unresolved[0]!.postedDate ||
-            observation.statementDate === unresolved[0]!.transactionDate ||
-            ([unresolved[0]!.postedDate, unresolved[0]!.transactionDate].some(
+          (observation.statementDate === row.postedDate ||
+            observation.statementDate === row.transactionDate ||
+            ([row.postedDate, row.transactionDate].some(
               (date) =>
                 date &&
                 withinPostingDateWindow(observation.statementDate, date, 1),
@@ -1887,35 +1862,53 @@ export function createBankEvent({
                   const normalized = canonicalDescriptor(label ?? "");
                   return (
                     normalized.length > 0 &&
-                    [
-                      unresolved[0]!.rawDescription,
-                      unresolved[0]!.merchant,
-                    ].some(
+                    [row.rawDescription, row.merchant].some(
                       (other) =>
                         canonicalDescriptor(other ?? "") === normalized,
                     )
                   );
                 },
               ))) &&
-          peers.some((p) => p.transactionId === unresolved[0]!.id) &&
+          peers.some((p) => p.transactionId === row.id) &&
           peers.every(
             (p) =>
               p.owner.reviewState === "ready" &&
               p.observation.providerAmount === observation?.providerAmount &&
-              (p.transactionId === null ||
-                p.transactionId === unresolved[0]!.id) &&
+              (p.transactionId === null || p.transactionId === row.id) &&
               p.owner.source !== owner.source,
           ) &&
-          new Set(peers.map((p) => p.owner.source)).size === peers.length
-            ? unresolved[0]
-            : undefined;
-        const reviewedTarget = same.length === 1 ? same[0] : undefined;
-        const target = reviewedTarget?.row ?? copy;
-        if (target) {
-          c.attach(bankTransactionWrites, `accepted:${target.id}`, target.id, {
-            decision: reviewedTarget?.decision.id ?? acceptance!.id,
-          });
-          c.emit({ kind: "purchaseEvent", key: target.id });
+          new Set(peers.map((p) => p.owner.source)).size === peers.length;
+        const pairs = c.resolvePairs(subject, candidates, {
+          other: (row) => recordSubject("financialTransaction", row.id),
+          classify: (row) =>
+            input.independentSourceTargets.has(row.id)
+              ? { state: "excluded", basis: "independent-source" }
+              : bulk ||
+                  input.sameSourceTargets.has(row.id) ||
+                  !input.acceptedCandidates.has(row.id) ||
+                  peers.some(
+                    (p) =>
+                      p.transactionId === row.id &&
+                      p.owner.source !== owner.source,
+                  )
+                ? { state: "open" }
+                : { state: "excluded", basis: "accepted-elsewhere" },
+          prove: (open) =>
+            open.length === 1 && isCopy(open[0]!)
+              ? { row: open[0]!, proof: "one-to-one-copy" }
+              : null,
+        });
+        if (pairs.kind === "same" || pairs.kind === "proven") {
+          c.attach(
+            bankTransactionWrites,
+            `accepted:${pairs.row.id}`,
+            pairs.row.id,
+            {
+              decision:
+                pairs.kind === "same" ? pairs.decision.id : acceptance!.id,
+            },
+          );
+          c.emit({ kind: "purchaseEvent", key: pairs.row.id });
           return c.done();
         }
         if (
@@ -1941,30 +1934,51 @@ export function createBankEvent({
           for (const p of participating)
             c.emit({ kind: "bankEvent", key: p.owner.id }, { when: "changed" });
         }
-        if (unresolved.length) {
-          c.gap.choose(
-            "whether this statement charge and the existing transaction are the same or distinct",
-            {
-              holdKind: "duplicate",
-              actions: unresolved.flatMap((row) => [
-                {
-                  channel: "identity",
-                  kind: "same",
-                  subject,
-                  field: recordSubject("financialTransaction", row.id),
-                  label: `Same transaction: ${row.shortcode}`,
-                },
-                {
-                  channel: "identity",
-                  kind: "distinct",
-                  subject,
-                  field: recordSubject("financialTransaction", row.id),
-                  label: `Distinct transaction: ${row.shortcode}`,
-                },
-              ]),
-            },
-          );
-          return retained(c);
+        switch (pairs.kind) {
+          case "open":
+            c.gap.choose(
+              "whether this statement charge and the existing transaction are the same or distinct",
+              {
+                holdKind: "duplicate",
+                actions: pairs.rows.flatMap((row) => [
+                  {
+                    channel: "identity",
+                    kind: "same",
+                    subject,
+                    field: recordSubject("financialTransaction", row.id),
+                    label: `Same transaction: ${row.shortcode}`,
+                  },
+                  {
+                    channel: "identity",
+                    kind: "distinct",
+                    subject,
+                    field: recordSubject("financialTransaction", row.id),
+                    label: `Distinct transaction: ${row.shortcode}`,
+                  },
+                ]),
+              },
+            );
+            return retained(c);
+          case "conflict": {
+            const [first, ...rest] = pairs.rows.map((row) => ({
+              channel: "identity" as const,
+              kind: "distinct" as const,
+              subject,
+              field: recordSubject("financialTransaction", row.id),
+              label: `Distinct transaction: ${row.shortcode}`,
+            }));
+            c.gap.hold(
+              "which existing transaction this statement charge is the same as",
+              { holdKind: "identity_ambiguity", actions: [first!, ...rest] },
+            );
+            return retained(c);
+          }
+          case "none":
+            break;
+          default: {
+            const unreachable: never = pairs;
+            return unreachable;
+          }
         }
       }
       c.record(bankTransactionWrites, naturalKey, values, { provenance });

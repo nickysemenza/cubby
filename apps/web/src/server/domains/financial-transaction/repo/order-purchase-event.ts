@@ -1,5 +1,5 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { sourceActor } from "@cubby/schemas/kernel/stage";
+import { sourceActor, type KernelGapAction } from "@cubby/schemas/kernel/stage";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import { minorToMoney } from "@cubby/shared";
 
@@ -769,38 +769,68 @@ export function reconcileOrderPurchase(
         return id ? [{ key, id }] : [];
       })
       .sort((a, b) => a.key.localeCompare(b.key));
-    const [other] = booked;
-    if (ownId && other && ownId !== other.id) {
-      const ownPurchase = input.purchases.find(
-        (row) => row.id === ownId && !row.deletedAt,
+    const ownPurchase = input.purchases.find(
+      (row) => row.id === ownId && !row.deletedAt,
+    );
+    const others = ownPurchase
+      ? booked.flatMap(({ id }) => {
+          const other = input.purchases.find(
+            (row) =>
+              row.id === id && row.id !== ownPurchase.id && !row.deletedAt,
+          );
+          return other ? [other] : [];
+        })
+      : [];
+    const mergeViolations = others
+      .map((other) =>
+        checkPurchaseMergeSet([ownPurchase!, other], ownPurchase!),
+      )
+      .find((violations) => violations.length > 0);
+    if (mergeViolations)
+      c.gap.agent(
+        mergeViolations.some((v) => v.kind === "cross-vendor")
+          ? "the order and bank purchase belong to different vendors"
+          : "the order and bank purchase carry different order identifiers",
       );
-      const otherPurchase = input.purchases.find(
-        (row) => row.id === other.id && !row.deletedAt,
-      );
-      const mergeViolations =
-        ownPurchase && otherPurchase
-          ? checkPurchaseMergeSet([ownPurchase, otherPurchase], ownPurchase)
-          : [];
-      const decision = c.decision(
-        "identity",
-        recordSubject("purchase", ownId),
-        recordSubject("purchase", other.id),
-      );
-      if (mergeViolations.length > 0)
-        c.gap.agent(
-          mergeViolations.some((v) => v.kind === "cross-vendor")
-            ? "the order and bank purchase belong to different vendors"
-            : "the order and bank purchase carry different order identifiers",
-        );
-      else if (decision?.kind === "distinct")
-        c.gap.agent("the order and bank purchase remain distinct");
-      else if (ownPurchase && otherPurchase)
-        c.merge(
-          purchaseRecords,
-          ownId,
-          other.id,
-          decision?.kind === "same" ? "decision" : "proof",
-        );
+    else if (ownPurchase && others.length) {
+      // A linked order proves the bank purchase is its booking; a member's
+      // distinct keeps both records.
+      const subject = recordSubject("purchase", ownPurchase.id);
+      const pairs = c.resolvePairs(subject, others, {
+        other: (row) => recordSubject("purchase", row.id),
+        classify: () => ({ state: "open" }),
+        prove: (open) =>
+          open.length === 1 ? { row: open[0]!, proof: "linked-booking" } : null,
+      });
+      switch (pairs.kind) {
+        case "same":
+        case "proven":
+          c.merge(
+            purchaseRecords,
+            ownPurchase.id,
+            pairs.row.id,
+            pairs.kind === "same" ? "decision" : "proof",
+          );
+          break;
+        case "open":
+          c.gap.hold("whether these order records are the same", {
+            holdKind: "duplicate",
+            actions: purchasePairActions(subject, pairs.rows),
+          });
+          break;
+        case "conflict":
+          c.gap.hold("which order record this purchase is the same as", {
+            holdKind: "identity_ambiguity",
+            actions: purchasePairActions(subject, pairs.rows, "distinct"),
+          });
+          break;
+        case "none":
+          break;
+        default: {
+          const unreachable: never = pairs;
+          return unreachable;
+        }
+      }
     }
     // A booked order already tracks its payments and bank row. Rediscovery
     // is needed to start a booking or follow a change this scope publishes.
@@ -1134,22 +1164,25 @@ export function reconcileOrderPurchase(
     },
     { purchases: input.purchases },
   );
-  const otherOrderOwner =
+  const orderOwners =
     orderId !== null
-      ? input.purchases.find(
-          (row) =>
-            row.id !== purchaseIdentity.id &&
-            (owner.kind === "existing"
-              ? row.id === owner.purchase.id
-              : owner.kind === "review" &&
-                owner.candidates.includes(row.shortcode)) &&
-            row.vendorId === orderVendor &&
-            row.orderId !== null &&
-            normalizeOrderKey(row.orderId) === normalizeOrderKey(orderId),
-        )
-      : undefined;
+      ? input.purchases
+          .filter(
+            (row) =>
+              row.id !== purchaseIdentity.id &&
+              (owner.kind === "existing"
+                ? row.id === owner.purchase.id
+                : owner.kind === "review" &&
+                  owner.candidates.includes(row.shortcode)) &&
+              row.vendorId === orderVendor &&
+              row.orderId !== null &&
+              normalizeOrderKey(row.orderId) === normalizeOrderKey(orderId),
+          )
+          .sort((a, b) => a.id.localeCompare(b.id))
+      : [];
+  // A member who routed the capture away from every Purchase chose none.
   if (
-    otherOrderOwner &&
+    orderOwners.length &&
     c.decision("assignment", captureSubject(accepted), "purchaseId")?.kind !==
       "none"
   ) {
@@ -1158,7 +1191,7 @@ export function reconcileOrderPurchase(
       return keep(c);
     }
     const mergeViolations = checkPurchaseMergeSet(
-      [existingPurchase, otherOrderOwner],
+      [existingPurchase, ...orderOwners],
       existingPurchase,
     );
     if (mergeViolations.length > 0) {
@@ -1169,42 +1202,36 @@ export function reconcileOrderPurchase(
       );
       return keep(c);
     }
-    const identity = c.decision(
-      "identity",
-      recordSubject("purchase", purchaseIdentity.id),
-      recordSubject("purchase", otherOrderOwner.id),
-    );
-    // The member keeps both records and the current owner of the printed key.
-    if (identity?.kind === "distinct") return keep(c);
-    if (identity?.kind !== "same") {
-      c.gap.hold("whether these order records are the same", {
-        holdKind: "duplicate",
-        actions: [
-          {
-            channel: "identity",
-            kind: "same",
-            subject: recordSubject("purchase", purchaseIdentity.id),
-            field: recordSubject("purchase", otherOrderOwner.id),
-            label: "Same purchase",
-          },
-          {
-            channel: "identity",
-            kind: "distinct",
-            subject: recordSubject("purchase", purchaseIdentity.id),
-            field: recordSubject("purchase", otherOrderOwner.id),
-            label: "Different purchases",
-          },
-        ],
-      });
-      return keep(c);
+    const subject = recordSubject("purchase", purchaseIdentity.id);
+    const pairs = c.resolvePairs(subject, orderOwners, {
+      other: (row) => recordSubject("purchase", row.id),
+      classify: () => ({ state: "open" }),
+    });
+    switch (pairs.kind) {
+      case "same":
+      case "proven":
+        c.merge(purchaseRecords, purchaseIdentity.id, pairs.row.id, "decision");
+        return keep(c);
+      case "open":
+        c.gap.hold("whether these order records are the same", {
+          holdKind: "duplicate",
+          actions: purchasePairActions(subject, pairs.rows),
+        });
+        return keep(c);
+      case "conflict":
+        c.gap.hold("which order record this order is the same as", {
+          holdKind: "identity_ambiguity",
+          actions: purchasePairActions(subject, pairs.rows, "distinct"),
+        });
+        return keep(c);
+      // The member keeps both records and the current owner of the printed key.
+      case "none":
+        return keep(c);
+      default: {
+        const unreachable: never = pairs;
+        return unreachable;
+      }
     }
-    c.merge(
-      purchaseRecords,
-      purchaseIdentity.id,
-      otherOrderOwner.id,
-      "decision",
-    );
-    return keep(c);
   }
   const recordedLump = input.expenses.find(
     (row) =>
@@ -2168,4 +2195,40 @@ export function reconcileOrderPurchase(
     keepUnchangedManualOrderBindings(input, c, manualSeeds);
   if (retained.length) keepAcceptedManualBindings(input, c, retained);
   return c.done();
+}
+
+/**
+ * Same-or-distinct actions for Purchase pairs; one pair keeps the short
+ * labels, several name each Purchase.
+ */
+function purchasePairActions(
+  subject: string,
+  rows: readonly { id: string; shortcode: string | null }[],
+  only?: "distinct",
+): [KernelGapAction, ...KernelGapAction[]] {
+  const named = rows.length > 1;
+  const [first, ...rest] = rows.flatMap((row) => {
+    const field = recordSubject("purchase", row.id);
+    const suffix = named ? `: ${row.shortcode ?? row.id}` : "";
+    const distinct: KernelGapAction = {
+      channel: "identity",
+      kind: "distinct",
+      subject,
+      field,
+      label: `Different purchases${suffix}`,
+    };
+    return only
+      ? [distinct]
+      : [
+          {
+            channel: "identity",
+            kind: "same",
+            subject,
+            field,
+            label: `Same purchase${suffix}`,
+          } satisfies KernelGapAction,
+          distinct,
+        ];
+  });
+  return [first!, ...rest];
 }

@@ -1828,48 +1828,60 @@ async function applyBatch(
             } else if (options.approval || options.releaseBaseline) {
               // An approval applies the reviewed merge or nothing.
               throw new KernelRefusal(
-                `${plan.computed.scope.kind} ${plan.computed.scope.key}: merge refused (${verdict.reason})`,
+                `${plan.computed.scope.kind} ${plan.computed.scope.key}: merge refused (${verdict.reason === "decided" ? `decided: ${verdict.channels.join(", ")}` : verdict.reason})`,
               );
-            } else if (verdict.reason === "unknown-record") {
-              plan.gaps.push({
-                kind: "evidence",
-                input: "both records to exist before they can merge",
-                actor: "agent",
-                since: null,
-                until: null,
-                inputHash: null,
-                actions: [],
-              });
-            } else {
-              const [first, second] = [
-                recordSubject(recordEntity(merge.target), merge.survivorId),
-                recordSubject(recordEntity(merge.target), merge.absorbedId),
-              ].sort();
-              plan.gaps.push({
-                kind: "decision",
-                input: "whether these two records are the same",
-                actor: "you",
-                since: null,
-                until: null,
-                inputHash: null,
-                actions: [
-                  {
-                    channel: "identity",
-                    kind: "same",
-                    subject: first!,
-                    field: second!,
-                    label: "Same record",
-                  },
-                  {
-                    channel: "identity",
-                    kind: "distinct",
-                    subject: first!,
-                    field: second!,
-                    label: "Different records",
-                  },
-                ],
-              });
-            }
+            } else
+              switch (verdict.reason) {
+                case "unknown-record":
+                  plan.gaps.push({
+                    kind: "evidence",
+                    input: "both records to exist before they can merge",
+                    actor: "agent",
+                    since: null,
+                    until: null,
+                    inputHash: null,
+                    actions: [],
+                  });
+                  break;
+                case "not-minted":
+                case "decided": {
+                  const [first, second] = [
+                    recordSubject(recordEntity(merge.target), merge.survivorId),
+                    recordSubject(recordEntity(merge.target), merge.absorbedId),
+                  ].sort();
+                  plan.gaps.push({
+                    kind: "decision",
+                    input: "whether these two records are the same",
+                    actor: "you",
+                    since: null,
+                    until: null,
+                    inputHash: null,
+                    actions: [
+                      {
+                        channel: "identity",
+                        kind: "same",
+                        subject: first!,
+                        field: second!,
+                        label: "Same record",
+                      },
+                      {
+                        channel: "identity",
+                        kind: "distinct",
+                        subject: first!,
+                        field: second!,
+                        label: "Different records",
+                      },
+                    ],
+                  });
+                  break;
+                }
+                default: {
+                  const unreachable: never = verdict;
+                  throw new Error(
+                    `Unhandled merge verdict: ${String(unreachable)}`,
+                  );
+                }
+              }
           }
         if (combined.bindingsRemove.length)
           await q.execute(sql`

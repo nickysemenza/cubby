@@ -1142,6 +1142,27 @@ function createPure(
     };
   };
 
+  const classifyPairs: Pure["classifyPairs"] = (
+    subject,
+    candidates,
+    classifier,
+  ) => {
+    state.tracked.subjects.add(subject);
+    const decided = state.decisions.get(subject) ?? [];
+    const same: {
+      row: (typeof candidates)[number];
+      decision: DecisionInForce;
+    }[] = [];
+    const open: (typeof candidates)[number][] = [];
+    for (const row of candidates) {
+      const decision = inForce(decided, "identity", classifier.other(row));
+      if (decision?.kind === "same") same.push({ row, decision });
+      else if (decision?.kind === "distinct") continue;
+      else if (classifier.classify(row).state === "open") open.push(row);
+    }
+    return { same, open };
+  };
+
   return {
     identity: identityOf,
     disagree(input, options) {
@@ -1248,6 +1269,17 @@ function createPure(
           decisions.set(row.slot, row.kind);
       }
       return decisions;
+    },
+    classifyPairs,
+    resolvePairs(subject, candidates, classifier) {
+      const { same, open } = classifyPairs(subject, candidates, classifier);
+      if (same.length > 1)
+        return { kind: "conflict", rows: same.map(({ row }) => row) };
+      if (same[0]) return { kind: "same", ...same[0] };
+      const proven = classifier.prove?.(open) ?? null;
+      if (proven) return { kind: "proven", ...proven };
+      if (open.length) return { kind: "open", rows: open };
+      return { kind: "none" };
     },
     existing(target) {
       const declared = requireTarget(target);

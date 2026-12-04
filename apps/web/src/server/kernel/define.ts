@@ -486,6 +486,46 @@ export type GapOptions = {
   actions?: readonly KernelGapAction[];
 };
 
+/** One candidate pair's standing, first match wins. */
+export type PairBasis<X extends string> =
+  | { state: "same"; decision: DecisionInForce }
+  | { state: "distinct"; decision: DecisionInForce }
+  /** The reconciler's declared proof that the pair is distinct. */
+  | { state: "excluded"; basis: X }
+  /** The reconciler's declared proof rule that the pair is the same. */
+  | { state: "proven"; proof: string }
+  | { state: "open" };
+
+/**
+ * What a subject's candidate pairs resolve to:
+ * - `conflict`: two or more pairs are decided same.
+ * - `same`: exactly one pair is decided same; it outranks every proof.
+ * - `proven`: no pair is decided same and the reconciler proves one open
+ *   pair same; the other open pairs are not asked.
+ * - `open`: undecided pairs to ask same or distinct about, and only those.
+ * - `none`: every pair is distinct or excluded.
+ */
+export type PairResolution<T> =
+  | { kind: "conflict"; rows: readonly T[] }
+  | { kind: "same"; row: T; decision: DecisionInForce }
+  | { kind: "proven"; row: T; proof: string }
+  | { kind: "open"; rows: readonly T[] }
+  | { kind: "none" };
+
+export type PairClassifier<T, X extends string> = {
+  /** The other subject of the identity pair. */
+  other(row: T): string;
+  /** An undecided pair's standing before any proof. */
+  classify(row: T): { state: "excluded"; basis: X } | { state: "open" };
+  /** A proof among the open pairs, sought only when no pair is decided same. */
+  prove?(open: readonly T[]): { row: T; proof: string } | null;
+};
+
+export type PairClasses<T> = {
+  same: readonly { row: T; decision: DecisionInForce }[];
+  open: readonly T[];
+};
+
 type MemberHoldOptions = Omit<GapOptions, "actions"> & {
   holdKind: MemberHoldKind;
   actions: readonly [KernelGapAction, ...KernelGapAction[]];
@@ -533,6 +573,26 @@ export interface Pure {
   ): DecisionInForce | null;
   /** In-force identity decisions keyed by other subject, under the same subject fence as decision(). */
   identityDecisions(subject: string): ReadonlyMap<string, "same" | "distinct">;
+  /**
+   * Classify every candidate pair of `subject`: decided same, open, or (left
+   * out) distinct or excluded. The roster form, for a subject that may be the
+   * same as several candidates; the caller owns cardinality.
+   */
+  classifyPairs<T, X extends string>(
+    subject: string,
+    candidates: readonly T[],
+    classifier: Omit<PairClassifier<T, X>, "prove">,
+  ): PairClasses<T>;
+  /**
+   * Resolve every candidate pair of `subject` once: member identity decisions,
+   * then the reconciler's exclusions and proof. Order-independent; a decided
+   * pair is never open.
+   */
+  resolvePairs<T, X extends string>(
+    subject: string,
+    candidates: readonly T[],
+    classifier: PairClassifier<T, X>,
+  ): PairResolution<T>;
   /** The natural keys this scope owns now, for each declared write table. */
   existing(target: ColumnRef): readonly string[];
   /** The id of a record this scope owns, for decisions about it; null before it exists. */
