@@ -371,6 +371,8 @@ export const expenseChargeContextPurchaseOut = withFieldEnvelopes(
     date: plainDate.nullable(),
     vendorId: vendorShortcode,
     vendorName: z.string().nullable(),
+    purchaserId: ledgerPartyShortcode.nullable(),
+    purchaserName: z.string().nullable(),
   }),
   { vendorId: purchaseFieldEnvelopeFields.vendorId },
   purchasePublicReadFields,

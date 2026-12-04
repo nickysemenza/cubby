@@ -352,11 +352,16 @@ const loadCalendarPurchaseItems = async (
         event.ambiguities.length > 0
           ? "Some refund evidence could not be matched uniquely. Review the full purchase."
           : undefined,
+      purchaser: event.purchase.purchaser,
       lines: event.lines.map(({ line }) => ({
         id: line.id,
         name: line.name,
         cost: line.cost,
-        productName: null,
+        lineKind: line.lineKind,
+        productId: line.productId,
+        productName: line.productName,
+        productQuantity: line.productQuantity,
+        productImage: null,
       })),
       displayImages: [],
     }));
@@ -729,16 +734,27 @@ async function getCalendarItems(
       ] as const
     ).flatMap(([kind, reads]) => (reads ? [[kind, reads] as const] : [])),
   );
+  const productCoverRefs = [
+    ...new Set(
+      items.flatMap((item) =>
+        item.kind === "purchase"
+          ? item.lines.flatMap((line) =>
+              line.productId ? [line.productId] : [],
+            )
+          : [],
+      ),
+    ),
+  ].map((entityId) => ({ entityKind: "product" as const, entityId }));
   // The cover query is the range's slowest statement; spending reads run beside it.
   const [
     { spendingByLine, allocations, spendingCategoryEmoji, beneficiarySources },
     covers,
   ] = await Promise.all([
     loadSpendingContext(db, spendingLineCodes, contexts),
-    resolvePublicEntityDisplayCovers(
-      db,
-      items.map((item) => ({ entityKind: item.kind, entityId: item.id })),
-    ),
+    resolvePublicEntityDisplayCovers(db, [
+      ...items.map((item) => ({ entityKind: item.kind, entityId: item.id })),
+      ...productCoverRefs,
+    ]),
   ]);
   type SpendingParty = NonNullable<
     Extract<CalendarItem, { kind: "expense" }>["spendingContext"]
@@ -811,6 +827,9 @@ async function getCalendarItems(
             line.productName ??
             spendingByLine.get(line.id)?.[0]?.productName ??
             null,
+          productImage: line.productId
+            ? (covers.get(entityRefKey("product", line.productId)) ?? null)
+            : null,
         })),
       }),
       source: sources[index],

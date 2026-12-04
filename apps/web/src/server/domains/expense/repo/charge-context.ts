@@ -1,11 +1,16 @@
 import {
   type expenseShortcode,
+  ledgerPartyShortcode,
   parseEntityId,
 } from "@cubby/schemas/identifiers";
 import { expenseChargeContextPurchaseOut } from "@cubby/schemas/project";
+import { and, eq } from "drizzle-orm";
 import type { z } from "zod";
 
 import type { Database } from "~/server/db";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { ledgerParty } from "~/server/db/schema";
 import { readExpenseById } from "~/server/domains/expense/repo/crud";
 import {
   getPurchaseExpenses,
@@ -38,15 +43,39 @@ export async function expenseChargeContextWorkflow(
       const read = await purchaseScaffold.getByIds(
         db,
         [purchaseId],
-        ["orderId", "displayLabel", "date", "vendorId", "vendorName"],
+        [
+          "orderId",
+          "displayLabel",
+          "date",
+          "vendorId",
+          "vendorName",
+          "purchaserId",
+        ],
       );
       const row = read.data[0];
       if (!row) return null;
+      const purchaserId = ledgerPartyShortcode
+        .nullable()
+        .parse(row.purchaserId ?? null);
+      const purchaserName = purchaserId
+        ? ((
+            await getDb(db)
+              .select({ name: ledgerParty.name })
+              .from(ledgerParty)
+              .where(
+                and(
+                  eq(ledgerParty.shortcode, purchaserId),
+                  notDeleted(ledgerParty),
+                ),
+              )
+              .limit(1)
+          )[0]?.name ?? null)
+        : null;
       const [result] = await publicFieldEnvelopeRows({
         db,
         entity: "purchase",
         schema: expenseChargeContextPurchaseOut,
-        rows: [row],
+        rows: [{ ...row, purchaserId, purchaserName }],
         contexts: read.fieldReads,
       });
       if (!result)
