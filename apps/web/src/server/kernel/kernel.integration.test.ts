@@ -809,6 +809,7 @@ describe("evidence-facts kernel", () => {
     expect(await q.select().from(drift)).toEqual([]);
     expect((await purchases(ctx.db))[0]?.amountMinor).toBe(100);
 
+    await kernel.reconcileNow(ctx.db, [scope], { sweep: true });
     reconcile.mockClear();
     nextAmount = 300;
     await q.update(fixtureReceipt).set({ amountMinor: 300 });
@@ -820,6 +821,7 @@ describe("evidence-facts kernel", () => {
     expect(reconcile).toHaveBeenCalled();
     const [changed] = await q.select().from(drift);
     expect(changed?.proposalHash).not.toBe(preview?.proposalHash);
+    expect(changed?.difference).toMatchObject({ memberSweep: false });
     reconcile.mockClear();
     const [aliased] = await q
       .update(vendor)
@@ -852,6 +854,15 @@ describe("evidence-facts kernel", () => {
       .select()
       .from(scopeDirty)
       .where(eq(scopeDirty.scopeKey, scope.key));
+    await q
+      .update(scopeState)
+      .set({ version: 0, rules: "synthetic-old-stamp" })
+      .where(
+        and(
+          eq(scopeState.scopeKind, scope.kind),
+          eq(scopeState.scopeKey, scope.key),
+        ),
+      );
     expect(
       await kernel.approveReviewedDrift(
         ctx.db,
@@ -884,6 +895,18 @@ describe("evidence-facts kernel", () => {
     expect(reconcile).not.toHaveBeenCalled();
     expect(await q.select().from(drift)).toEqual([]);
     expect((await purchases(ctx.db))[0]?.amountMinor).toBe(100);
+    expect(
+      await q
+        .select()
+        .from(scopeState)
+        .where(eq(scopeState.scopeKey, scope.key)),
+    ).toContainEqual(
+      expect.objectContaining({
+        version: current!.version,
+        rules: current!.rules,
+        gaps: [],
+      }),
+    );
   });
 
   it.each([false, true])(

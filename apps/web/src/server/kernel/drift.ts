@@ -421,7 +421,10 @@ export async function recordDrifts(
     ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET
       version = excluded.version, rules = excluded.rules, "proposalHash" = excluded."proposalHash",
       "inputsHash" = excluded."inputsHash", difference = CASE
-        WHEN excluded.difference @> '{"memberSweep":true}'::jsonb THEN excluded.difference
+        WHEN ${options.memberSweep !== undefined}
+          OR ("Drift"."proposalHash", "Drift"."inputsHash", "Drift".rules)
+            IS DISTINCT FROM (excluded."proposalHash", excluded."inputsHash", excluded.rules)
+          THEN excluded.difference
         WHEN "Drift".difference ? 'memberSweep' THEN
           excluded.difference || jsonb_build_object('memberSweep', "Drift".difference->'memberSweep')
         ELSE excluded.difference - 'memberSweep' END,
