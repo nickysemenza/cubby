@@ -173,7 +173,6 @@ export async function scopeGapRecords(
   const { registry } = await productionKernel();
   return scopeGapRecordsSql(registry, {
     excludePublishedQuality: true,
-    executableAgentOnly: true,
     selectedCause,
     retryMemberPartyId: memberPartyId,
     ...(options?.workClass ? { workClass: options.workClass } : {}),

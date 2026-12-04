@@ -19,6 +19,7 @@ import {
   attachProductComponents,
   detachProductComponents,
 } from "~/server/domains/product/repo/product-components";
+import { fetchProductPageMarkdownForProduct } from "~/server/domains/product/repo/public-urls";
 import { readRecordWorkQueue } from "~/server/domains/work/service/work-queue-read";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { compileProblemFilters } from "~/server/generic/problems/repo/problem-filter-semantics";
@@ -334,5 +335,240 @@ describe("stored Product quality", () => {
     expect((await missingPriceList()).data.map((row) => row.id)).toContain(
       item.id,
     );
+  });
+
+  it("narrows Product research queue to active, stocked, recurring, or durable goods and treats missing images as optional polish", async () => {
+    const view = entitySummary.product.list.savedViews.find(
+      (entry) => entry.id === "research-queue",
+    )!;
+    expect(view.filters).toEqual([
+      {
+        id: "dataGaps",
+        value: ["product_brand", "product_external_id", "product_category"],
+      },
+    ]);
+    const filters = productFiltersSchema.parse(
+      compileProblemFilters("product", view.filters),
+    );
+    const queuedIds = async () =>
+      (
+        await listProductsFixture(ctx.db, filters, [], {
+          pageIndex: 0,
+          pageSize: 100,
+        })
+      ).data.map((row) => row.id);
+
+    const recentDate = new Date().toISOString().slice(0, 10);
+    const oldDate = "2023-01-15";
+
+    // 1. One-off consumable (unstocked, bought once recently): skipped.
+    const oneOffConsumable = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Synthetic one-off consumable",
+        kind: "consumable",
+      }),
+      ctx.actor,
+    );
+    await createExpense(
+      ctx.db,
+      makeExpenseInput({
+        name: "Synthetic one-off snack",
+        productId: oneOffConsumable.id,
+        cost: 5,
+        date: recentDate,
+      }),
+      ctx.actor,
+    );
+
+    // 2. Recurring consumable (unstocked, bought twice): flagged.
+    const recurringConsumable = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Synthetic recurring consumable",
+        kind: "consumable",
+      }),
+      ctx.actor,
+    );
+    await createExpense(
+      ctx.db,
+      makeExpenseInput({
+        name: "Synthetic repeat buy 1",
+        productId: recurringConsumable.id,
+        cost: 8,
+        date: oldDate,
+      }),
+      ctx.actor,
+    );
+    await createExpense(
+      ctx.db,
+      makeExpenseInput({
+        name: "Synthetic repeat buy 2",
+        productId: recurringConsumable.id,
+        cost: 8,
+        date: recentDate,
+      }),
+      ctx.actor,
+    );
+
+    // 3. Historical non-stocked non-durable (>1 year old): skipped.
+    const historicalItem = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic historical unstocked item" }),
+      ctx.actor,
+    );
+    await createExpense(
+      ctx.db,
+      makeExpenseInput({
+        name: "Synthetic old one-time buy",
+        productId: historicalItem.id,
+        cost: 12,
+        date: oldDate,
+      }),
+      ctx.actor,
+    );
+
+    // 4. Durable unstocked item (>1 year old): flagged.
+    const durableOld = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Synthetic historical durable tool",
+        kind: "durable",
+      }),
+      ctx.actor,
+    );
+    await createExpense(
+      ctx.db,
+      makeExpenseInput({
+        name: "Synthetic old durable buy",
+        productId: durableOld.id,
+        cost: 90,
+        date: oldDate,
+      }),
+      ctx.actor,
+    );
+
+    // 5. Stocked product with brand/model/category complete and only missing images: NOT queued.
+    const shelf = await createLocationFixture(
+      ctx.db,
+      makeLocationInput({ name: "Synthetic image-optional shelf" }),
+      ctx.actor,
+    );
+    const stockedOnlyImageMissing = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Synthetic image-optional stocked item",
+        model: "SYN-IMG-OPT",
+        commodity: true,
+      }),
+      ctx.actor,
+    );
+    await createInventoryFixture(
+      ctx.db,
+      {
+        productId: stockedOnlyImageMissing.id,
+        locationId: shelf.id,
+        amount: { value: 1, unit: "each" },
+        placement: "stock",
+      },
+      ctx.actor,
+    );
+
+    // 6. Stocked consumable: flagged because it is stocked.
+    const stockedConsumable = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Synthetic stocked consumable",
+        kind: "consumable",
+      }),
+      ctx.actor,
+    );
+    await createInventoryFixture(
+      ctx.db,
+      {
+        productId: stockedConsumable.id,
+        locationId: shelf.id,
+        amount: { value: 2, unit: "each" },
+        placement: "stock",
+      },
+      ctx.actor,
+    );
+
+    await refresh();
+    const ids = await queuedIds();
+    expect(ids).not.toContain(oneOffConsumable.id);
+    expect(ids).not.toContain(historicalItem.id);
+    expect(ids).toContain(recurringConsumable.id);
+    expect(ids).toContain(durableOld.id);
+    expect(ids).toContain(stockedConsumable.id);
+
+    const qualities = await loadDataQualities(
+      ctx.db,
+      "product",
+      [oneOffConsumable.entityId, historicalItem.entityId],
+      "live",
+    );
+    for (const entityId of [
+      oneOffConsumable.entityId,
+      historicalItem.entityId,
+    ]) {
+      const checks = qualities.get(entityId)!.gaps.map((g) => g.check);
+      expect(checks).not.toContain("product_brand");
+      expect(checks).not.toContain("product_external_id");
+      expect(checks).not.toContain("product_category");
+    }
+  });
+
+  it("resolves recorded public product URLs through fetchPageMarkdown before signed-in Chrome work", async () => {
+    const withAsin = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Synthetic public-URL product",
+        externalIds: [
+          {
+            source: "amazon",
+            kind: "asin",
+            externalId: "B0SYNTH123",
+            isPrimary: true,
+          },
+        ],
+      }),
+      ctx.actor,
+    );
+    const seen: string[] = [];
+    const result = await fetchProductPageMarkdownForProduct(
+      ctx.db,
+      withAsin.entityId,
+      async (url) => {
+        seen.push(url);
+        return {
+          url,
+          finalUrl: url,
+          title: "Synthetic listing",
+          markdown: "# Synthetic listing",
+          truncated: false,
+          source: "fetch",
+          status: 200,
+          browserMsUsed: null,
+        };
+      },
+    );
+    expect(seen).toEqual(["https://www.amazon.com/dp/B0SYNTH123"]);
+    expect(result.markdown).toBe("# Synthetic listing");
+
+    const withoutUrl = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic no-URL product" }),
+      ctx.actor,
+    );
+    await expect(
+      fetchProductPageMarkdownForProduct(
+        ctx.db,
+        withoutUrl.entityId,
+        async () => {
+          throw new Error("should not be called");
+        },
+      ),
+    ).rejects.toThrow(/No public product URL.*signed-in Chrome/);
   });
 });

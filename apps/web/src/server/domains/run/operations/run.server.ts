@@ -130,28 +130,11 @@ async function controlRunOperation(
 
 export const runHandlers = implementOperationDomain(runContract, {
   memberSessionStart: async (context, input) => {
-    const party = await memberParty(context);
-    const { memberRecordHasWork } =
-      await import("~/server/domains/work/service/member-record-work");
+    await memberParty(context);
     return (
       await import("~/server/domains/run/repo/member-session")
-    ).startMemberSession(
-      context.db,
-      context.actorContext,
-      input.records,
-      (db, id) =>
-        memberRecordHasWork(db, {
-          actor: context.actorContext,
-          id,
-          memberPartyId: party.id,
-        }),
-    );
+    ).startMemberSession(context.db, context.actorContext, input.records);
   },
-  memberSessionHeartbeat: (context, input) =>
-    import("~/server/domains/run/repo/member-session").then(
-      ({ heartbeatMemberSession }) =>
-        heartbeatMemberSession(context.db, context.actorContext, input.run),
-    ),
   memberSessionComplete: async (context, input) => {
     const party = await memberParty(context);
     const { memberRecordStillOwed } =
@@ -163,12 +146,12 @@ export const runHandlers = implementOperationDomain(runContract, {
       context.actorContext,
       input.run,
       input.record,
-      (db, id, researchReceipt) =>
-        memberRecordStillOwed(
-          db,
-          { actor: context.actorContext, id, memberPartyId: party.id },
-          researchReceipt,
-        ),
+      (db, id) =>
+        memberRecordStillOwed(db, {
+          actor: context.actorContext,
+          id,
+          memberPartyId: party.id,
+        }),
     );
   },
   memberSessionRead: (context, input) =>

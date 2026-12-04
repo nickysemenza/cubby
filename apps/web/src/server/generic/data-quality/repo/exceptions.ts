@@ -13,6 +13,7 @@ import { isAuditableEntity } from "@cubby/schemas/entity-manifest";
 import {
   ENTITY_NOT_FOUND_REASON,
   parseEntityId,
+  type RunId,
 } from "@cubby/schemas/identifiers";
 import { researchChecks } from "@cubby/schemas/work-queue-policy";
 import { parseShortcode } from "@cubby/shared";
@@ -32,7 +33,7 @@ import { piPublicationCheck } from "~/server/db/pi-write-context";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { dataExceptionRecord, email, entityIdentity } from "~/server/db/schema";
 import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
-import { assertMemberSessionAssignment } from "~/server/domains/run/repo/member-session";
+import { verifyMemberSessionRun } from "~/server/domains/run/repo/member-session";
 import {
   insertOperation,
   readOperation,
@@ -110,6 +111,16 @@ async function verifyResearchBasis(
   await assertRecordWorkUnchanged(db, records, checkedAt);
 }
 
+async function verifyOptionalResearchRun(
+  source: Database,
+  actor: ActorContext,
+  runId: RunId | null,
+): Promise<Date | null> {
+  if (!runId || (actor.agentId?.startsWith("pi:") && actor.runId === runId))
+    return null;
+  return verifyMemberSessionRun(source, actor, runId);
+}
+
 const mutateException = async (
   db: Database,
   input: SetDataExceptionInput | ClearDataExceptionInput,
@@ -152,11 +163,12 @@ const mutateException = async (
       : null;
   if (
     researchWait &&
-    ((actor.agentId && !runId) || (!runId && !input.checkedAt))
+    ((actor.agentId?.startsWith("pi:") && !runId) ||
+      (!runId && !input.checkedAt))
   )
     throw createAppError(
       "RECORD_WORK_STALE",
-      "Research outcomes require the evidence read time or an active assignment. A member agent must include its assignment Run.",
+      "Research outcomes require the evidence read time (checkedAt) or a Run.",
     );
   const researchAssignment = researchWait ? runId : null;
   const moneyCheck =
@@ -168,15 +180,7 @@ const mutateException = async (
     if (moneyCheck || researchWait || researchCheck || runId)
       await enterHouseholdGate(tx);
     const source = databaseForTransaction(tx);
-    const assignedAt = runId
-      ? await assertMemberSessionAssignment(
-          source,
-          actor,
-          runId,
-          entityKind,
-          id,
-        )
-      : null;
+    const assignedAt = await verifyOptionalResearchRun(source, actor, runId);
     // Lock the record so concurrent waiver edits serialize on it.
     const locked = await tx.execute(
       sql`SELECT 1 FROM ${table} WHERE ${table.id} = ${id} AND ${liveQualityRow(table)} FOR UPDATE`,
@@ -440,19 +444,20 @@ export async function reportResearchDuplicate(
   )
     throw refuse();
   const runId = await researchRunId(db, actor, input.run);
-  if ((actor.agentId && !runId) || (!runId && !input.checkedAt))
+  if (
+    (actor.agentId?.startsWith("pi:") && !runId) ||
+    (!runId && !input.checkedAt)
+  )
     throw createAppError(
       "RECORD_WORK_STALE",
-      "A duplicate report needs the evidence read time or a live assignment. A member agent must include its assignment Run.",
+      "A duplicate report needs the evidence read time (checkedAt) or a Run.",
     );
   return householdWrite(db, async (tx) => {
     const id = await resolveLiveShortcode(tx, input.record, kind);
     const candidate = await resolveLiveShortcode(tx, input.candidate, kind);
     if (!id || !candidate || id === candidate) throw refuse();
     const operationId = `research-duplicate:${id}`;
-    const assignedAt = runId
-      ? await assertMemberSessionAssignment(tx, actor, runId, kind, id)
-      : null;
+    const assignedAt = await verifyOptionalResearchRun(tx, actor, runId);
     const delegated = piPublicationCheck();
     if (actor.agentId?.startsWith("pi:") && !delegated) throw refuse();
     await delegated?.([id]);

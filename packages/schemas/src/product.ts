@@ -672,10 +672,15 @@ export const productExternalIdCollisionInput = z.object({
     .max(100),
 });
 
-export const productFetchPageMarkdownInput = z.object({
-  url: z.url(),
-  useBrowserFallback: z.boolean().optional(),
-});
+export const productFetchPageMarkdownInput = z
+  .object({
+    url: z.url().optional(),
+    productId: productShortcode.optional(),
+    useBrowserFallback: z.boolean().optional(),
+  })
+  .refine((value) => Boolean(value.url || value.productId), {
+    message: "Provide url or productId.",
+  });
 
 export const productFetchPageMarkdownOut = z.object({
   url: z.string(),

@@ -46,7 +46,6 @@ import {
 import { readMailImportSettings } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { readEmailMailKeys } from "~/server/domains/purchase-import/repo/mail-rule-evidence";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
-import { hasLiveMemberSessionAssignment } from "~/server/domains/run/repo/member-session";
 import { createAppError } from "~/server/errors/app-error";
 import {
   AskAbandonedError,
@@ -316,8 +315,7 @@ export async function isHistoryClassificationAvailable(
     current.classificationVersion !== HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION &&
     (!current.classification || current.classification === "uncertain") &&
     !(await readMemberClassification(db, current.id)) &&
-    !(await hasAcceptedEmailAssociation(db, current)) &&
-    !(await hasLiveMemberSessionAssignment(db, current.shortcode))
+    !(await hasAcceptedEmailAssociation(db, current))
   );
 }
 /** Accepted Purchases outrank the member's review; both are protected evidence. */

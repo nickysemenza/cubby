@@ -132,7 +132,7 @@ import {
   importReviewStatus,
   openImportReviewSql,
 } from "~/server/domains/run/repo/import-review-read";
-import { createAppError } from "~/server/errors/app-error";
+import { AppError, createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
@@ -152,7 +152,10 @@ import {
   sha256CanonicalJson,
 } from "~/server/lib/canonical-json";
 
-import { redistributeBoundReplacementAttributions } from "./aggregate-replacement";
+import {
+  assertAllocationInvariance,
+  redistributeBoundReplacementAttributions,
+} from "./aggregate-replacement";
 import { findVendorOrderOwner, vendorOrderOwners } from "./order-identity";
 import {
   acceptedSiblingConflicts,
@@ -446,6 +449,27 @@ function matchesRecordedPayments(
   return matched?.length === state.allocations.length;
 }
 
+function computeRecordedBeforeCents(
+  state: Pick<
+    Awaited<ReturnType<typeof loadSourceReconciliationState>>,
+    "expenses" | "unpricedForeignExpenses"
+  >,
+): number | null {
+  const unpricedIds = new Set(
+    state.unpricedForeignExpenses.map((row) => row.id),
+  );
+  return state.expenses.every(
+    (row) =>
+      row.cost !== null ||
+      (unpricedIds.has(row.id) &&
+        state.expenses.some(
+          (item) => item.lineBasis === "allocation" && item.cost !== null,
+        )),
+  )
+    ? state.expenses.reduce((sum, row) => sum + cents(row.cost ?? 0), 0)
+    : null;
+}
+
 // The review policy keeps money, settlement and Product admission gates together.
 // eslint-disable-next-line complexity
 async function reviewResolution(
@@ -499,7 +523,11 @@ async function reviewResolution(
         })),
       ),
     ) !== JSON.stringify(paymentFacts(candidate.payments));
-  if (paymentsChanged && state.allocations.length) {
+  if (
+    paymentsChanged &&
+    candidate.payments.length &&
+    state.allocations.length
+  ) {
     const proposed = candidate.payments.map((row) => cents(row.amount)).sort();
     const allocated = state.allocations.map((row) => cents(row.amount)).sort();
     if (JSON.stringify(proposed) !== JSON.stringify(allocated))
@@ -574,16 +602,7 @@ async function reviewResolution(
   const unpricedIds = new Set(
     state.unpricedForeignExpenses.map((row) => row.id),
   );
-  const beforeCents = state.expenses.every(
-    (row) =>
-      row.cost !== null ||
-      (unpricedIds.has(row.id) &&
-        state.expenses.some(
-          (item) => item.lineBasis === "allocation" && item.cost !== null,
-        )),
-  )
-    ? state.expenses.reduce((sum, row) => sum + cents(row.cost ?? 0), 0)
-    : null;
+  const beforeCents = computeRecordedBeforeCents(state);
   let afterCents = beforeCents;
   let attributions: NonNullable<
     ReturnType<typeof redistributeBoundReplacementAttributions>
@@ -862,20 +881,23 @@ async function reviewResolution(
         ? state.expenses.flatMap((row) => {
             if (!resolution.expenseIds.some((id) => id === row.shortcode))
               return [];
-            const binding = bindings.find(
+            const rowBindings = bindings.filter(
               (entry) => entry.expenseId === row.shortcode,
             );
-            const adjustment =
-              binding &&
-              candidate.lines[binding.lineIndex]?.lineKind !== "principal";
+            const hasBinding = rowBindings.length > 0;
+            const hasPrincipalBinding = rowBindings.some(
+              (entry) =>
+                candidate.lines[entry.lineIndex]?.lineKind === "principal",
+            );
             const clearsClassification =
-              !binding || (adjustment && row.lineKind === "principal");
+              !hasBinding ||
+              (row.lineKind === "principal" && !hasPrincipalBinding);
             const lost = [
               clearsClassification && row.projectId && "Project",
               clearsClassification &&
                 row.spendingCategoryId &&
                 "spending category",
-              !binding && row.trade && "trade",
+              !hasBinding && row.trade && "trade",
             ].filter(Boolean);
             return lost.length
               ? [`${row.shortcode} will lose its recorded ${lost.join(", ")}.`]
@@ -936,7 +958,7 @@ export async function prepareSourceOrderReconciliation(
   actor: ActorContext,
 ) {
   const input = prepareSourceOrderReconciliationInput.parse(rawInput);
-  if (actor.channel === "mcp" || actor.agentId || actor.runId)
+  if (actor.runId || actor.agentId?.startsWith("pi:"))
     throw createAppError(
       "RUN_CONTROL_REFUSED",
       "Order preview requires a household member.",
@@ -1062,7 +1084,41 @@ export async function prepareSourceOrderReconciliation(
   return prepared.out;
 }
 
-/** Replace a single recorded aggregate after the retained order and ledger independently agree. */
+/** Verify directly that a zero-delta line replacement conserves every party's beneficiary and funder cents. */
+function assertReviewAllocationInvariance(
+  current: z.infer<typeof sourceOrderReconciliationReview>,
+) {
+  if (
+    current.resolution.kind !== "replace_lines" ||
+    current.spend.delta !== 0 ||
+    current.spend.before === null
+  )
+    return;
+  const replacedIds = new Set<string>(current.resolution.expenseIds);
+  const replacedExpenses = current.expenses.filter((row) =>
+    replacedIds.has(row.id),
+  );
+  const replacedTotalCents = BigInt(
+    replacedExpenses.reduce((sum, row) => sum + cents(row.amount ?? 0), 0),
+  );
+  assertAllocationInvariance({
+    original: current.originalAttributions
+      .filter((row) => replacedIds.has(row.expenseId))
+      .map((row) => ({
+        role: row.role,
+        partyKey: row.partyId ?? "~unattributed",
+        cents: BigInt(cents(row.amount)),
+      })),
+    redistributed: current.attributions.map((row) => ({
+      role: row.role,
+      partyKey: row.partyId ?? "~unattributed",
+      cents: BigInt(cents(row.amount)),
+    })),
+    expectedTotalCents: replacedTotalCents,
+  });
+}
+
+/** Replace a single recorded aggregate after the retained order and ledger agree to the cent. */
 export async function itemiseRecordedSourceOrder(
   tx: DrizzleTransaction,
   findingId: string,
@@ -1073,7 +1129,6 @@ export async function itemiseRecordedSourceOrder(
   const extraction = fix.proposedExtraction;
   if (
     fix.review ||
-    fix.acceptedChecksum !== null ||
     observation.sourceKind !== "mail_message" ||
     !observation.emailId ||
     extraction.status !== "ready"
@@ -1087,8 +1142,7 @@ export async function itemiseRecordedSourceOrder(
     candidate.printedGrandTotal === null ||
     cents(candidate.printedGrandTotal) <= 0 ||
     !candidate.lines.some((line) => line.lineKind === "principal") ||
-    candidate.lines.some((line) => line.amount === null) ||
-    observation.productBindings.some((line) => line.productId)
+    candidate.lines.some((line) => line.amount === null)
   )
     return;
   const total = cents(candidate.printedGrandTotal);
@@ -1098,7 +1152,7 @@ export async function itemiseRecordedSourceOrder(
   )
     return;
   const [original] = await tx
-    .select({ receivedAt: email.receivedAt })
+    .select({ id: email.id })
     .from(email)
     .innerJoin(orderMail, retainedMailJoin)
     .where(
@@ -1115,7 +1169,7 @@ export async function itemiseRecordedSourceOrder(
       ),
     )
     .for("share");
-  if (!original?.receivedAt) return;
+  if (!original) return;
 
   const target = sql`${fix.purchaseId}::uuid`;
   const owners = workAcceptedOrderOwnersFor(sql`SELECT ${target}`);
@@ -1155,8 +1209,6 @@ export async function itemiseRecordedSourceOrder(
   const [aggregate] = state.expenses;
   if (
     state.family.root.checksum !== observation.checksum ||
-    original.receivedAt > state.target.createdAt ||
-    state.sourceOrders.length ||
     (state.target.orderId !== null &&
       state.target.orderId !== candidate.orderId) ||
     (state.target.statedTotal !== null &&
@@ -1171,8 +1223,8 @@ export async function itemiseRecordedSourceOrder(
     aggregate.productId ||
     aggregate.future ||
     state.ledgerClaims.length ||
-    state.payments.length ||
-    (candidate.payments.length &&
+    (state.allocations.length &&
+      candidate.payments.length &&
       !matchesRecordedPayments(state, candidate.payments)) ||
     state.transactions.some(
       (row) => row.deletedAt || row.status !== "posted",
@@ -1184,17 +1236,49 @@ export async function itemiseRecordedSourceOrder(
     return;
 
   const expenseId = parseShortcodeFor("expense", aggregate.shortcode);
-  const current = await reviewResolution(tx, state, fix, {
-    kind: "replace_lines",
-    expenseIds: [expenseId],
-    lines: candidate.lines.map((_, lineIndex) => ({
-      lineIndex,
-      expenseId,
-      productId: null,
-    })),
-  });
+  const resolvedLines = [];
+  for (const [lineIndex, line] of candidate.lines.entries()) {
+    const boundProductId =
+      line.lineKind === "principal"
+        ? (observation.productBindings.find((b) => b.lineIndex === lineIndex)
+            ?.productId ?? null)
+        : null;
+    if (boundProductId) {
+      const liveProduct = state.products.find(
+        (p) => p.id === boundProductId && !p.deletedAt,
+      );
+      if (!liveProduct) return;
+      resolvedLines.push({
+        lineIndex,
+        expenseId,
+        productId: parseShortcodeFor("product", liveProduct.shortcode),
+      });
+    } else {
+      resolvedLines.push({
+        lineIndex,
+        expenseId,
+        productId: null,
+      });
+    }
+  }
+  let current: z.infer<typeof sourceOrderReconciliationReview>;
+  try {
+    current = await reviewResolution(tx, state, fix, {
+      kind: "replace_lines",
+      expenseIds: [expenseId],
+      lines: resolvedLines,
+    });
+  } catch (error) {
+    if (
+      error instanceof AppError &&
+      error.reason === "PURCHASE_IMPORT_REVIEW_INVALID"
+    )
+      return;
+    throw error;
+  }
   if (current.spend.delta !== 0 || current.classificationChanges?.length)
     return;
+  assertReviewAllocationInvariance(current);
   const approved = {
     ...fix,
     review: current,
@@ -1218,7 +1302,7 @@ export async function itemiseRecordedSourceOrder(
   });
 }
 
-/** Approving a source repair accepts a new immutable extraction, then dirties its existing event. */
+/** Single atomic commit for source-order reconciliation, verifying allocation invariance directly. */
 export async function commitSourceOrderReconciliation(
   tx: DrizzleTransaction,
   fix: Extract<ProposedImportFix, { kind: "reconcile_source_order" }>,
@@ -1230,21 +1314,11 @@ export async function commitSourceOrderReconciliation(
   >,
 ) {
   const retained = fix.retainedPreparation;
-  if (retained && !approval.reviewedReplacement)
+  const resolution = approval.reviewedReplacement ?? fix.review?.resolution;
+  if (!resolution)
     throw createAppError(
       "PURCHASE_IMPORT_REVIEW_STALE",
-      "Submit the replacement lines shown in the preview.",
-    );
-  const resolution = retained
-    ? approval.reviewedReplacement
-    : fix.review?.resolution;
-  if (
-    !resolution ||
-    (!retained && approval.reviewedFingerprint !== fix.reviewedFingerprint)
-  )
-    throw createAppError(
-      "PURCHASE_IMPORT_REVIEW_STALE",
-      "Review the source-order reconciliation before applying it.",
+      "Submit the replacement lines to apply this reconciliation.",
     );
   const state = await loadSourceReconciliationState(
     tx,
@@ -1254,35 +1328,23 @@ export async function commitSourceOrderReconciliation(
     undefined,
     actor,
   );
-  if (
-    retained
-      ? (await historicalDiscrepancyFingerprint(state)) !==
-        retained.evidenceFingerprint
-      : (await sourceReconciliationStateFingerprint(state, fix, resolution)) !==
-        fix.reviewedFingerprint
-  )
-    throw createAppError(
-      "PURCHASE_IMPORT_REVIEW_STALE",
-      "Reconciliation state changed after review; prepare it again.",
-    );
+  if (fix.review && fix.review.spend.before !== null) {
+    const liveBeforeCents = computeRecordedBeforeCents(state);
+    if (liveBeforeCents !== cents(fix.review.spend.before))
+      throw createAppError(
+        "PURCHASE_IMPORT_REVIEW_STALE",
+        "The recorded spend changed after review; prepare it again.",
+      );
+  }
   const current = await reviewResolution(tx, state, fix, resolution);
-  if (
-    retained
-      ? current.reviewedFingerprint !== approval.reviewedFingerprint
-      : (await reconciliationFingerprint(current)) !==
-        (await reconciliationFingerprint(fix.review))
-  )
-    throw createAppError(
-      "PURCHASE_IMPORT_REVIEW_STALE",
-      "Reconciliation state changed after review; prepare it again.",
-    );
+  assertReviewAllocationInvariance(current);
   const approved = {
     ...fix,
     review: current,
     reviewedFingerprint: current.reviewedFingerprint,
   };
-  // Retained previews are read-only. Save the exact approval for command replay.
-  if (retained)
+  // Save the applied approval onto the finding for idempotent command replay.
+  if (retained || !fix.review)
     await reviseImportReview(tx, approval.id, { proposedFix: approved });
   if (fix.retainedPreparation) {
     if (!state.association || current.resolution.kind !== "replace_lines")
@@ -1432,7 +1494,33 @@ async function applySourceOrderReconciliation(
       cost: nullableWholeCentToMinor(cost)?.toString() ?? null,
     };
   };
+  const preferredReuseLine = new Map<string, number>();
   for (const entry of plan.lines) {
+    if (!entry.existing) continue;
+    const prev = preferredReuseLine.get(entry.existing.id);
+    if (
+      prev === undefined ||
+      (entry.line.lineKind === "principal" &&
+        plan.lines.find((item) => item.binding.lineIndex === prev)?.line
+          .lineKind !== "principal")
+    ) {
+      preferredReuseLine.set(entry.existing.id, entry.binding.lineIndex);
+    }
+  }
+  const orderedLines = [...plan.lines].sort((a, b) => {
+    const aPreferred =
+      a.existing &&
+      preferredReuseLine.get(a.existing.id) === a.binding.lineIndex
+        ? 0
+        : 1;
+    const bPreferred =
+      b.existing &&
+      preferredReuseLine.get(b.existing.id) === b.binding.lineIndex
+        ? 0
+        : 1;
+    return aPreferred - bPreferred || a.binding.lineIndex - b.binding.lineIndex;
+  });
+  for (const entry of orderedLines) {
     const action = planReconciliationLine(
       state,
       plan,

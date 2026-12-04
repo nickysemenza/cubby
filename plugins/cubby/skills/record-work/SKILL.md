@@ -1,6 +1,6 @@
 ---
 name: record-work
-description: Resolve assigned Cubby record gaps or start a Member session for a selected cause.
+description: Resolve Cubby record gaps over MCP or optionally group a batch under a Member session Run.
 ---
 
 <!-- Generated from .agents/skills/record-work/SKILL.md by apps/web/generator/claude-plugin.ts — do not edit. -->

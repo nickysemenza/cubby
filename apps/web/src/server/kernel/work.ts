@@ -175,7 +175,6 @@ export function scopeGapRecordsSql(
     workClass?: z.output<typeof gapWorkClass>;
     excludeDirty?: boolean;
     excludePublishedQuality?: boolean;
-    executableAgentOnly?: boolean;
     selectedCause?: {
       reconciler?: string;
       gapKind?: string;
@@ -308,7 +307,6 @@ export function scopeGapRecordsSql(
           : sql``
       }
       ${
-        !options.executableAgentOnly &&
         (!options.workClass || options.workClass === "agent_work") &&
         (!options.selectedCause?.workClass ||
           options.selectedCause.workClass === "agent_work") &&
@@ -363,15 +361,6 @@ export function scopeGapRecordsSql(
         FROM (${canonicalSubjects(sql`actionable`)}) subject
         JOIN actionable m USING ("scopeKind", "scopeKey", "preferPurchase")
         WHERE subject.shortcode IS NOT NULL
-          ${
-            options.executableAgentOnly
-              ? sql`AND (
-            m.gap->>'workClass' <> ${gapWorkClass.enum.agent_work}
-            OR (m."preferPurchase" AND (subject.entity = ${entitySchema.enum.purchase} OR starts_with(m."scopeKey", 'order:')))
-            OR jsonb_array_length(coalesce(m.gap->'actions', '[]'::jsonb)) > 0
-          )`
-              : sql``
-          }
           AND (
             subject.entity <> ${entitySchema.enum.email}
             OR EXISTS (
@@ -410,7 +399,6 @@ export function scopeGapRecordsSql(
       candidate.gap->>'input', candidate.gap
     FROM (${memberAskRetryGaps(options.retryMemberPartyId)}) candidate
     WHERE ${options.workClass ? sql`candidate.gap->>'workClass' = ${options.workClass}` : sql`candidate.gap->>'workClass' <> ${gapWorkClass.enum.member_hold}`}
-      ${options.executableAgentOnly ? sql`AND candidate.gap->>'workClass' <> ${gapWorkClass.enum.agent_work}` : sql``}
       ${options.selectedCause?.reconciler ? sql`AND candidate.gap->>'feature' = ${options.selectedCause.reconciler}` : sql``}
       ${options.selectedCause?.gapKind ? sql`AND candidate.gap->>'kind' = ${options.selectedCause.gapKind}` : sql``}
       ${options.selectedCause?.workClass ? sql`AND candidate.gap->>'workClass' = ${options.selectedCause.workClass}` : sql``}

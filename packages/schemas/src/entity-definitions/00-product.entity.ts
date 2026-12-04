@@ -787,7 +787,7 @@ export const { definition, readSchemas } = defineEntityModel(
             id: "research-queue",
             label: "Research queue",
             description:
-              "Products whose identity, image or category research could improve, most missing first",
+              "Active, stocked, recurring or durable products whose brand, identifier or category research could improve, most missing first",
             filters: [
               {
                 id: "dataGaps",
@@ -795,7 +795,6 @@ export const { definition, readSchemas } = defineEntityModel(
                   "product_brand",
                   "product_external_id",
                   "product_category",
-                  "product_image",
                 ],
               },
             ],

@@ -1,7 +1,7 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import type { sessionMailClassificationInput } from "@cubby/schemas/mailbox-research";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { z } from "zod";
 
 import type { Database } from "~/server/db";
@@ -20,11 +20,12 @@ import {
 import { newestUnresolvedOutcome } from "~/server/domains/purchase-import/repo/mail-import-run";
 import { ingestGmailMessages } from "~/server/domains/purchase-import/service/gmail/ingest";
 import { uncertainMailAsk } from "~/server/domains/purchase-import/service/gmail/uncertain-mail";
-import { assertMemberSessionAssignment } from "~/server/domains/run/repo/member-session";
+import { verifyMemberSessionRun } from "~/server/domains/run/repo/member-session";
 import {
   insertOperation,
   readOperation,
 } from "~/server/domains/run/repo/run-operation";
+import { sessionReceiptRun } from "~/server/domains/run/repo/session-operation";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { retireObsoleteAsks } from "~/server/kernel/api";
@@ -40,25 +41,19 @@ export async function classifySessionMail(
     throw new Error(
       "Classification preparation requires a root database outside the application transaction.",
     );
-  const q = getDb(db);
-  const runId = await resolveOrThrow(db, "run", input.run);
-  const [session] = await q
-    .select({ id: run.id })
-    .from(run)
-    .where(
-      and(
-        eq(run.id, runId),
-        eq(run.actorUserId, actor.userId),
-        eq(run.purpose, "member_session"),
-        isNull(run.retiredAt),
-        notDeleted(run),
-      ),
-    );
-  if (!session || actor.runId)
+  if (actor.runId)
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
       "Classification requires your own Member session.",
     );
+  const q = getDb(db);
+  const runId = input.run
+    ? await (async () => {
+        const id = await resolveOrThrow(db, "run", input.run!);
+        await verifyMemberSessionRun(db, actor, id);
+        return id;
+      })()
+    : await sessionReceiptRun(db, actor);
   const key = {
     runId,
     operationId: `mail-classification:${input.id}:${input.checksum}`,
@@ -90,7 +85,6 @@ export async function classifySessionMail(
       "An active import holds this Email. Retry when that import finishes.",
     );
   const { email: source } = await exactMemberEmail(db, candidate, actor);
-  await assertMemberSessionAssignment(db, actor, runId, "email", source.id);
   const provider = await gmailProviderForUser(
     db,
     actor.userId,
@@ -131,13 +125,6 @@ export async function classifySessionMail(
             "MAIL_EVIDENCE_STALE",
             "The Email's routing or accepted evidence changed.",
           );
-        await assertMemberSessionAssignment(
-          tx,
-          actor,
-          runId,
-          "email",
-          current.id,
-        );
         if (current.checksum === null)
           await writeEmailStateWhere(
             tx,

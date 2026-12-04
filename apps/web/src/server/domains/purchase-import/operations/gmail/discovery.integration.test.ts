@@ -2544,12 +2544,7 @@ describe("scheduled Gmail discovery", () => {
     if (!candidate) throw new Error("Synthetic crawl Email was not claimable");
     const eligible = (db: typeof ctx.db, id: string) =>
       hasMailClassificationWork(db, ctx.actor, id, state.party.id);
-    const session = await startMemberSession(
-      ctx.db,
-      ctx.actor,
-      [candidate.id],
-      eligible,
-    );
+    const session = await startMemberSession(ctx.db, ctx.actor, [candidate.id]);
     const [source] = await getDb(ctx.db).select().from(emailTable);
     if (!source?.checksum)
       throw new Error("Synthetic original checksum missing");

@@ -204,13 +204,13 @@ export const purchaseImportContract = defineContract(
     }),
     mailClassificationQueue: query({
       description:
-        "List owned Gmail Emails awaiting classification. Claim their Email codes through run.member_session_start, then read the Gmail original with mail_read.",
+        "List owned Gmail Emails awaiting classification. Read the Gmail original with mail_read, then submit classify_mail at that original's checksum.",
       input: mailClassificationQueueInput,
       output: mailClassificationQueueOut,
     }),
     classifyMail: mutation({
       description:
-        "Classify an assigned Gmail Email at the checksum from mail_read. A Member session can submit related or unrelated with a short evidence reason. Pi can submit related only and must use one exact confirmation clause from the original body as the reason. The command preserves member decisions, accepted sources and retained originals.",
+        "Classify an owned Gmail Email at the checksum from mail_read. A member or authenticated member MCP session can submit related or unrelated directly with a short evidence reason (passing run is optional for batch provenance). Pi can submit related only and must use one exact confirmation clause from the original body as the reason. The command preserves member decisions, accepted sources and retained originals.",
       input: sessionMailClassificationInput,
       output: sessionMailClassificationInput.pick({
         id: true,

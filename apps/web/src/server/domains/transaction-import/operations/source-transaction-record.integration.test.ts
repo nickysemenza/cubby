@@ -95,12 +95,9 @@ describe("finance.record evidence admission", () => {
       sql`UPDATE "SourceOccurrence" SET "acceptedTransactionId"=${chargeId}::uuid,"accountId"=${accountId}::uuid WHERE "providerIdentity"='synthetic-transaction'`,
       "objects",
     );
-    const session = await startMemberSession(
-      ctx.db,
-      ctx.actor,
-      [charge.output.id],
-      async () => true,
-    );
+    const session = await startMemberSession(ctx.db, ctx.actor, [
+      charge.output.id,
+    ]);
     const input = recordSourceTransactionRecordsInput.parse({
       ...raw,
       import: { ...raw.import, fingerprint: "synthetic-posted" },
@@ -197,21 +194,9 @@ describe("finance.record evidence admission", () => {
         async () => false,
       ),
     ).resolves.toEqual({ completed: true, runCompleted: true });
-    const reopened = await startMemberSession(
-      ctx.db,
-      ctx.actor,
-      [charge.output.id],
-      async () => true,
-    );
-    await expect(
-      completeMemberSessionAssignment(
-        ctx.db,
-        ctx.actor,
-        reopened.run,
-        charge.output.id,
-        async () => false,
-      ),
-    ).rejects.toThrow("matching session receipt");
+    const reopened = await startMemberSession(ctx.db, ctx.actor, [
+      charge.output.id,
+    ]);
     expect(
       await recordSourceTransactionRecords(
         ctx.db,

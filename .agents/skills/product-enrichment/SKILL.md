@@ -10,8 +10,7 @@ Read back stored results and provenance.
 
 ## Worklist and read shape
 
-For a resumed backlog or delegated sweep, lease records via
-[record-work](../record-work/SKILL.md) and assign workers disjoint record sets.
+Direct member MCP edits need no leased Member session; for multi-worker sweeps, assign disjoint record sets (optionally grouping a batch via [record-work](../record-work/SKILL.md)).
 
 For member-input triage, `machinery_read.needs_you` pages the kernel's record
 gaps with `pageSize` and `cursor`; `machinery_read.read` shows a record's complete
@@ -31,12 +30,11 @@ commodity or waive identifier research.
 
 ### Product quality rules
 
-Brand, Identifier, Amazon ASIN, and item-image checks skip `commodity: true`
-goods, service Products (via inherited category feature), and `misc:`
-collections. The item-image check applies to supported Products with live
-inventory (including installed fixtures), while Brand and Identifier checks also
-apply to catalog-only goods; Category, valuation, and display-image checks use
-their own applicability rules.
+Brand, Identifier, and Category checks flag only active (≤1 year, non-consumable),
+stocked/stock-tracked, recurring (>1 acquisition), or durable goods (skipping
+one-off consumables, historical non-stocked items >1 year old, `commodity: true`,
+services, and `misc:` collections). Missing images (`product_image`,
+`product_display_image`) are optional polish and do not block `research-queue`.
 
 Read a candidate immediately before every write. `imageCount` is the complete
 attachment count used by upload preconditions; `itemImageCount` and
@@ -71,7 +69,7 @@ null and report the gap. Resolve a proven brand against Vendor names and aliases
 reuse an unambiguous identity or create the missing Vendor, then write its code
 to `brandId`. A related corporate identity or shared website does not prove a match.
 
-Start with first-party purchase evidence: recover the original order Email via
+Start with recorded public URLs (`product_enrichment_read.fetch_page_markdown` with `{productId}` or `{url}`) before signed-in Chrome. When order history, purchaser proof, or login is needed, recover the original order Email via
 [purchase mail](../purchase-import/references/order-mail.md#recover-an-original-for-interactive-research),
 follow its order-line links, and follow
 [retailer browser evidence](../record-work/references/retailer-browser-evidence.md)
