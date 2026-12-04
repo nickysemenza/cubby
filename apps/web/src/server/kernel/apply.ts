@@ -13,6 +13,7 @@ import {
  */
 import {
   HELD_BASELINE_INPUT,
+  GROUP_ANSWER_FIELD,
   resolveStage,
   nextActor,
   kernelStage,
@@ -159,7 +160,7 @@ import {
   scopeDependencyChanges,
   scopeDependencyPages,
 } from "./scope-dependencies";
-import { acceptanceBasis } from "./scope-history";
+import { acceptanceBasis, hasAcceptedOutput } from "./scope-history";
 import { ASK } from "./vocab";
 import { wakeAfterCommit, wakeAtDeadline } from "./wake";
 
@@ -1241,6 +1242,10 @@ async function planScope(
       ]
     : desired.gaps;
   const gaps = new Map(fresh.map((gap) => [gap.inputHash ?? gap.input, gap]));
+  const acceptedOutput = hasAcceptedOutput(
+    item.computed.owned,
+    item.computed.storedBindings,
+  );
   for (const gap of state?.gaps ?? []) {
     const linked =
       gap.inputHash !== null && state?.links.includes(gap.inputHash);
@@ -1249,6 +1254,9 @@ async function planScope(
       (heldBaseline &&
         !isDriftGap(gap) &&
         !isPurchaseDuplicate(item.computed.scope.kind, gap) &&
+        // On an unbooked scope, the fresh standing choices replace the stored ones.
+        (acceptedOutput ||
+          !gap.actions.some(({ field }) => field === GROUP_ANSWER_FIELD)) &&
         !gaps.has(gap.inputHash ?? gap.input))
     )
       gaps.set(gap.inputHash ?? gap.input, gap);
