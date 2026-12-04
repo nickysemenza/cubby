@@ -1,5 +1,8 @@
 import { FIELDS_SCOPE } from "@cubby/schemas/kernel/capability";
-import type { KernelAuditProvenance } from "@cubby/schemas/kernel/machinery";
+import {
+  bindingBasis,
+  type KernelAuditProvenance,
+} from "@cubby/schemas/kernel/machinery";
 /**
  * Apply (ADR 0029 section 6). Loading and computing happen before the
  * transaction opens; the apply transaction takes the household write gate in
@@ -9,11 +12,17 @@ import type { KernelAuditProvenance } from "@cubby/schemas/kernel/machinery";
  * the scope runs locked: load, compute and apply in one bounded transaction.
  */
 import {
+  HELD_BASELINE_INPUT,
   resolveStage,
   nextActor,
   kernelStage,
 } from "@cubby/schemas/kernel/stage";
 import type { KernelGap } from "@cubby/schemas/kernel/stage";
+import {
+  runPurpose,
+  runTrigger,
+  type SweepFamily,
+} from "@cubby/schemas/run-fields";
 import { getTableColumns, getTableName, sql, type SQL } from "drizzle-orm";
 import { getTableConfig } from "drizzle-orm/pg-core";
 
@@ -25,6 +34,7 @@ import {
   orderedTextArrayParam,
   textArrayParam,
 } from "~/server/db/helpers/array-param";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { withKernelApply } from "~/server/db/kernel-apply-context";
 import {
   evidenceBinding,
@@ -112,7 +122,7 @@ import {
   HouseholdWriteBusyError,
   type WriteMode,
 } from "./gate";
-import { isDriftGap } from "./held-gap";
+import { DRIFT_GAP_INPUTS, isDriftGap } from "./held-gap";
 import { mergeRecords, removeRecords, reviveRetiredRecords } from "./identity";
 import { identityKeys } from "./identity-keys";
 import {
@@ -1312,16 +1322,63 @@ async function stampScopes(q: Q, visits: readonly PendingPublication[]) {
         })),
       )}::jsonb)
         AS w(kind text, key text, seq bigint, token uuid, version int, rules text, basis jsonb, keys jsonb)
+    ), retired AS (
+      DELETE FROM "Drift" d USING wanted w, "ScopeState" s, "ScopeDirty" claim
+      WHERE w.kind IN ('purchaseEvent', 'bankEvent')
+        AND (d."scopeKind", d."scopeKey") = (w.kind, w.key)
+        AND (s."scopeKind", s."scopeKey") = (w.kind, w.key)
+        AND (claim."scopeKind", claim."scopeKey", claim.seq, claim."claimToken") =
+          (w.kind, w.key, w.seq, w.token)
+        AND s.gaps @> jsonb_build_array(jsonb_build_object('input', ${HELD_BASELINE_INPUT}::text))
+        AND NOT d.difference @> '{"memberSweep":true}'::jsonb
+        AND NOT EXISTS (
+          SELECT FROM "EvidenceBinding" b
+          WHERE (b."scopeKind", b."scopeKey") = (w.kind, w.key)
+            AND b.basis = ${bindingBasis.enum.baseline} AND starts_with(b."eventKey", 'baseline:empty:')
+        )
+        AND (d.difference ? 'memberSweep' OR NOT EXISTS (
+          SELECT FROM "RunStep" step JOIN "Run" r ON r.id = step."runId"
+          WHERE ${notDeleted("r")}
+            AND r.purpose = ${runPurpose.enum.sweep} AND r.trigger = ${runTrigger.enum.manual}
+            AND step.key = 'reconcile_records'
+            AND (
+              EXISTS (
+                SELECT FROM jsonb_array_elements_text(coalesce(step.cursor->'seen', '[]')) seen
+                WHERE CASE WHEN pg_input_is_valid(seen, 'jsonb') THEN seen::jsonb END =
+                  jsonb_build_array(w.kind, w.key)
+              )
+              OR EXISTS (
+                SELECT FROM jsonb_array_elements(r.input->'families') family
+                CROSS JOIN LATERAL jsonb_array_elements(family#>'{scope,scopes}')
+                  WITH ORDINALITY AS items(item, position)
+                WHERE items.position <= CASE WHEN pg_input_is_valid(step.cursor::text, ${"integer"}) THEN step.cursor::text::int END
+                  AND family->>'family' = ${"reconciliation" satisfies SweepFamily}
+                  AND item->>'kind' = w.kind AND item->>'key' = w.key
+              )
+            )
+        ))
+      RETURNING d."scopeKind" kind, d."scopeKey" key
     ), field_stamps AS (
       SELECT kind, key, keys FROM wanted WHERE keys IS NOT NULL
-    ), ${scopeDependencyChanges("field_stamps")}, stamped AS (
+    ), ${scopeDependencyChanges("field_stamps")}, stamp_inputs AS (
+      SELECT w.*, r.kind IS NOT NULL AS retired,
+        CASE WHEN r.kind IS NULL THEN s.gaps ELSE coalesce((
+          SELECT jsonb_agg(gap ORDER BY position)
+          FROM jsonb_array_elements(s.gaps) WITH ORDINALITY AS held(gap, position)
+          WHERE gap->>'input' <> ALL(${textArrayParam([...DRIFT_GAP_INPUTS])})
+        ), '[]'::jsonb) END AS gaps
+      FROM wanted w JOIN "ScopeState" s ON (s."scopeKind", s."scopeKey") = (w.kind, w.key)
+      LEFT JOIN retired r USING (kind, key)
+    ), stamped AS (
       UPDATE "ScopeState" s SET version = w.version, rules = w.rules,
-        "errorClass" = NULL, error = NULL,
-        stage = CASE WHEN s.stage NOT IN (${kernelStage.enum.working}, ${kernelStage.enum.stuck}) THEN s.stage
-          WHEN s.gaps->0->>'actor' = 'you' OR s.gaps->0->>'kind' = ${"decision" satisfies KernelGap["kind"]} THEN ${kernelStage.enum.needs_you}
-          WHEN s.gaps = '[]'::jsonb THEN ${kernelStage.enum.done} ELSE ${kernelStage.enum.waiting} END,
+        "errorClass" = NULL, error = NULL, gaps = w.gaps,
+        "nextActor" = CASE WHEN w.retired THEN w.gaps->0->>'actor' ELSE s."nextActor" END,
+        "firstGap" = CASE WHEN w.retired THEN w.gaps->0->>'input' ELSE s."firstGap" END,
+        stage = CASE WHEN NOT w.retired AND s.stage NOT IN (${kernelStage.enum.working}, ${kernelStage.enum.stuck}) THEN s.stage
+          WHEN w.gaps->0->>'actor' = 'you' OR w.gaps->0->>'kind' = ${"decision" satisfies KernelGap["kind"]} THEN ${kernelStage.enum.needs_you}
+          WHEN w.gaps = '[]'::jsonb THEN ${kernelStage.enum.done} ELSE ${kernelStage.enum.waiting} END,
         "reconciliationBasis" = coalesce(w.basis, s."reconciliationBasis")
-      FROM wanted w WHERE (s."scopeKind", s."scopeKey") = (w.kind, w.key)
+      FROM stamp_inputs w WHERE (s."scopeKind", s."scopeKey") = (w.kind, w.key)
       RETURNING w.kind, w.key, s.gaps
     ), done AS (
       DELETE FROM "ScopeDirty" d USING wanted w
@@ -1451,7 +1508,9 @@ async function applyBatch(
     if (planned.proposal) drifts.push(planned.proposal);
   }
   if (!plans.length) return outcomes;
-  await withDatabaseOperationPhase("apply", () => recordDrifts(q, drifts));
+  await withDatabaseOperationPhase("apply", () =>
+    recordDrifts(q, drifts, { memberSweep: options.sweep === true }),
+  );
   if (drifts.some((entry) => entry.ruling === "rewrite"))
     await startCubbyDriftDecisions(tx, registry);
   const checks = options.guard

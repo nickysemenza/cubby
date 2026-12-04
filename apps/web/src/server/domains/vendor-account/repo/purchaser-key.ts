@@ -10,6 +10,7 @@ export const purchaserKey = (partyId: string, vendorId: string) =>
 
 export const standingPurchasers = defineReadIndex(vendorAccount, {
   name: "vendorAccount.standingPurchaser",
+  sharedLookup: true,
   standing: true,
   values: (row) =>
     !row.deletedAt && row.standingMailPurchaser

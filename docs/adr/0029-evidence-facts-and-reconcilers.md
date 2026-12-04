@@ -103,7 +103,11 @@ and the owning proof. Preview includes expected Ask cost. Approval recomputes
 under the gate. A changed effect refreshes or retires the proposal. A matching
 effect and its receipt commit together after the shared publication read-back.
 A group preview selects by change shape and commits only its listed proposals.
-Each proposal keeps its own exact input and effect checks.
+Each proposal keeps its own exact input and effect checks. A fenced visit
+that stamps unchanged financial evidence also retires its routine proposal.
+Member Sweep proposals and deferred statement-history choices survive that
+cleanup. Keep as recorded accepts the reviewed evidence basis and retires the
+proposal while preserving ledger values.
 
 ## Rationale
 

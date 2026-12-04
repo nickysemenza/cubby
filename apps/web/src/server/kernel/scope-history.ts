@@ -126,6 +126,7 @@ export function changesAcceptedInput(
   history: History,
   ledger: KeyLedger,
   scope: ScopeRef,
+  sharedLookup: (key: Key) => boolean,
 ) {
   if (history.answered.length || history.decisionChanged) return true;
   const prior =
@@ -139,10 +140,12 @@ export function changesAcceptedInput(
   if (
     prior.some(
       ([key, rev]) =>
+        !sharedLookup(key) &&
         !(
           facts.has(acceptedContentKey(key)) &&
           recorded.has(acceptedContentKey(key))
-        ) && Number(history.revisions[key] ?? 0) !== Number(rev),
+        ) &&
+        Number(history.revisions[key] ?? 0) !== Number(rev),
     )
   )
     return true;
@@ -163,19 +166,21 @@ export function changesAcceptedInput(
       )
   )
     return true;
-  return changesAcceptedEvidence(history, ledger, scope);
+  return changesAcceptedEvidence(history, ledger, scope, sharedLookup);
 }
 
 export function changesAcceptedEvidence(
   history: History,
   ledger: KeyLedger,
   scope: ScopeRef,
+  sharedLookup: (key: Key) => boolean,
 ) {
   const facts = ledger.observationsOf(scope.key);
   const previous = new Map(history.basis?.facts);
   const knownContent = new Set([...previous.values()].flat());
   const cutoff = Date.parse(history.reconciledAt ?? "");
   for (const [key, observed] of facts) {
+    if (sharedLookup(key)) continue;
     const recorded = previous.get(key);
     if (key.startsWith(acceptedContentKey(""))) {
       if (

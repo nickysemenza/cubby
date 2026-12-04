@@ -242,8 +242,11 @@ export const machineryContract = defineContract(
     }),
     approveDrift: mutation({
       description:
-        "Apply only the exact writes in a member-approved previewDrift token. Changed inputs or effects skip that record. Newly matching records require a new preview.",
-      input: z.strictObject({ token: z.string().min(1) }),
+        "Accept or keep recorded values for the exact records in a member-reviewed previewDrift token. Changed inputs or effects skip that record. Newly matching records require a new preview.",
+      input: z.strictObject({
+        token: z.string().min(1),
+        keepRecorded: z.boolean().optional(),
+      }),
       output: z.object({
         applied: z.number().int().nonnegative(),
         stale: z.number().int().nonnegative(),
