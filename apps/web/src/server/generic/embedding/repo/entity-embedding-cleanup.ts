@@ -86,6 +86,13 @@ async function retireSearchArtifactsTx(
       categories: ["search", "relatedData", "problems"],
     });
   }
+  if (entityKind === "image") {
+    const { productionEmbeddingRefreshPort, schedulePhotoEmbeddingSync } =
+      await import("~/server/workflows/background-tasks/embedding");
+    if (productionEmbeddingRefreshPort.configured()) {
+      await schedulePhotoEmbeddingSync(databaseForTransaction(tx));
+    }
+  }
 }
 
 export async function getSearchDocumentDeletedAtForRef(

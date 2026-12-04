@@ -341,7 +341,8 @@ export async function publishBackgroundTasks(
       ).values(),
     ];
     if (embeddingTasks.length) {
-      const { scheduleEmbeddingSync } = await import("./embedding");
+      const { scheduleEmbeddingSync, schedulePhotoEmbeddingSync } =
+        await import("./embedding");
       const { prepareSearchDocuments, publishPreparedSearchDocuments } =
         await import("~/server/generic/search/repo/search-document");
       for (let offset = 0; offset < embeddingTasks.length; offset += 200) {
@@ -352,6 +353,9 @@ export async function publishBackgroundTasks(
         await publishPreparedSearchDocuments(tx, prepared);
       }
       await scheduleEmbeddingSync(tx, { memberRequested: true });
+      if (embeddingTasks.some((task) => task.entityKind === "image")) {
+        await schedulePhotoEmbeddingSync(tx, { memberRequested: true });
+      }
     }
     for (const task of parsed) {
       if (task.kind === "entity-embedding.refresh") continue;

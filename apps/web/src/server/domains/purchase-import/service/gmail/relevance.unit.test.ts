@@ -452,4 +452,61 @@ describe("transient original attachment relevance", () => {
     ).rejects.toMatchObject({ status: 500 });
     expect(interpret).not.toHaveBeenCalled();
   });
+  it("converts PDF attachments to Markdown text when Workers AI toMarkdown succeeds and falls back to inline PDF when unavailable", async () => {
+    const pdfBytes = Buffer.from("%PDF-1.4 synthetic invoice");
+    const pdfNormalized = {
+      ...original,
+      attachments: [
+        {
+          ...original.attachments[0]!,
+          size: pdfBytes.byteLength,
+          dataBase64Url: pdfBytes.toString("base64url"),
+        },
+      ],
+    };
+    const interpretConverted = vi.fn<MailRelevance>(async () => ({
+      classification: "related",
+    }));
+    await interpretMailRelevance(
+      gmail(500),
+      pdfNormalized,
+      interpretConverted,
+      true,
+      undefined,
+      {
+        convertPdf: async () => ({
+          markdown: "| Item | Amount |\n| --- | --- |\n| Widget | $19.99 |",
+          tokens: 18,
+        }),
+      },
+    );
+    const convertedParts =
+      interpretConverted.mock.calls[0]?.[0]?.messages[0]?.content ?? [];
+    expect(convertedParts).toContainEqual(
+      expect.objectContaining({
+        type: "text",
+        content: expect.stringContaining("| Widget | $19.99 |"),
+      }),
+    );
+    expect(convertedParts).not.toContainEqual(
+      expect.objectContaining({ type: "document" }),
+    );
+
+    const interpretFallback = vi.fn<MailRelevance>(async () => ({
+      classification: "related",
+    }));
+    await interpretMailRelevance(
+      gmail(500),
+      pdfNormalized,
+      interpretFallback,
+      true,
+      undefined,
+      { convertPdf: async () => null },
+    );
+    const fallbackParts =
+      interpretFallback.mock.calls[0]?.[0]?.messages[0]?.content ?? [];
+    expect(fallbackParts).toContainEqual(
+      expect.objectContaining({ type: "document" }),
+    );
+  });
 });

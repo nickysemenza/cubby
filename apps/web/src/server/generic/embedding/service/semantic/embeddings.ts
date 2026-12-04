@@ -1,6 +1,10 @@
 import type { OptionalAiUnavailable } from "@cubby/schemas/ai";
 import type { RunId } from "@cubby/schemas/identifiers";
-import { gatewayBaseURL } from "@cubby/shared/ai/gateway-request";
+import type { AiUsageTransport } from "@cubby/schemas/telemetry";
+import {
+  gatewayBaseURL,
+  type GatewayResponseInfo,
+} from "@cubby/shared/ai/gateway-request";
 import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
 import { LRUCache } from "lru-cache";
 import { z } from "zod";
@@ -16,11 +20,15 @@ import {
   gatewayFetch,
   type GatewayMetadata,
 } from "~/server/ai/gateway";
-import { SEMANTIC_QUERY_FEATURE } from "~/server/ai/policy/features";
+import {
+  PHOTO_EMBEDDING_FEATURE,
+  SEMANTIC_QUERY_FEATURE,
+} from "~/server/ai/policy/features";
 import {
   type EmbeddingObservers,
   runEmbeddingFeature,
 } from "~/server/ai/run-feature";
+import { recordFeatureUsage } from "~/server/ai/usage";
 import type { Database } from "~/server/db";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
@@ -259,4 +267,128 @@ export async function embedQuery(
     .finally(() => pendingQueryEmbeddings.delete(normalized));
   pendingQueryEmbeddings.set(normalized, request);
   return request;
+}
+
+export interface MultimodalImageInput {
+  base64: string;
+  mimeType: string;
+}
+
+/**
+ * Embed one or more JPEG/PNG images into the shared 512d `@cf/google/embeddinggemma-2`
+ * multimodal vector space via Workers AI + AI Gateway.
+ */
+export async function embedImages(
+  images: readonly MultimodalImageInput[],
+  opts?: {
+    db?: Database;
+    runId?: RunId;
+    operation?: string;
+    interactive?: boolean;
+    config?: ReturnType<typeof getSemanticEmbeddingConfig>;
+    entity?: { entityKind: "image"; entityId: string };
+  },
+  ports: EmbeddingPorts = productionEmbeddingPorts,
+): Promise<number[][]> {
+  if (images.length === 0) return [];
+  if (!ports.configured()) {
+    throw new Error("Workers AI gateway is not configured");
+  }
+  const config = opts?.config ?? ports.config();
+  const operation = opts?.operation ?? "embedImages";
+  const feature = PHOTO_EMBEDDING_FEATURE.feature;
+  const vectorSchema = z.array(z.number().finite()).length(config.dimensions);
+
+  return withTrace(TraceNames.api("embeddings", operation), async (span) => {
+    span.setAttributes({
+      "ai.provider": config.provider,
+      "ai.model": config.model,
+      "ai.dimensions": config.dimensions,
+      "ai.input_count": images.length,
+    });
+    const startedAt = performance.now();
+    let transport: AiUsageTransport = "unknown";
+    let gateway: GatewayResponseInfo | undefined;
+    const metadata: GatewayMetadata = { feature, operation };
+
+    try {
+      const response = await ports.fetchFor(metadata, {
+        onTransport: (selected) => {
+          transport = selected;
+        },
+        onResponse: (info) => {
+          gateway = info;
+        },
+      })(`${gatewayBaseURL("workers-ai")}/run/${config.model}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          input: images.map((item) => ({
+            image: `data:${item.mimeType};base64,${item.base64}`,
+          })),
+          dimensions: config.dimensions,
+        }),
+      });
+      if (!response.ok) {
+        const body = await response.text();
+        throw new AiUpstreamError(response.status, body);
+      }
+      const json: unknown = await response.json();
+      const parsed = parseEmbeddingsResponse(json);
+      if (parsed.embeddings.length !== images.length) {
+        throw new Error(
+          `Expected ${images.length} photo embeddings, received ${parsed.embeddings.length}`,
+        );
+      }
+      const ordered = [...parsed.embeddings]
+        .sort((left, right) => left.index - right.index)
+        .map((entry) => vectorSchema.parse(entry.vector));
+      if (opts?.db) {
+        await recordFeatureUsage(
+          PHOTO_EMBEDDING_FEATURE,
+          {
+            db: opts.db,
+            runId: opts.runId,
+            operation,
+            entity: opts.entity,
+          },
+          {
+            transport,
+            inputTokens:
+              parsed.usage.promptTokens ?? parsed.usage.totalTokens ?? null,
+            durationMs: Math.round(performance.now() - startedAt),
+            cacheStatus: "none",
+            gatewayLogId: gateway?.gatewayLogId,
+            gatewayCacheStatus: gateway?.gatewayCacheStatus,
+            applicationCacheStatus: "none",
+          },
+        );
+      }
+      return ordered;
+    } catch (error) {
+      if (opts?.db) {
+        await recordFeatureUsage(
+          PHOTO_EMBEDDING_FEATURE,
+          {
+            db: opts.db,
+            runId: opts.runId,
+            operation,
+            entity: opts.entity,
+          },
+          {
+            transport,
+            durationMs: Math.round(performance.now() - startedAt),
+            status: "failed",
+            cacheStatus: "none",
+            gatewayLogId: gateway?.gatewayLogId,
+            gatewayCacheStatus: gateway?.gatewayCacheStatus,
+            applicationCacheStatus: "none",
+          },
+        ).catch(() => {
+          // SILENT: failed-usage telemetry must not mask the embedding error.
+        });
+      }
+      throw error;
+    }
+  });
 }

@@ -51,6 +51,7 @@ import {
   reserveImageAnalysisInput,
   retainImageAnalysisInput,
 } from "~/server/generic/activity/repo/activity-input";
+import { findVisualProductMatches } from "~/server/generic/embedding/service/photo-embedding-sync";
 import { findLexicalSearchCandidates } from "~/server/generic/search/service/search.service";
 
 import { evaluateVisualProductCandidates } from "./image-identification-ranking";
@@ -197,6 +198,51 @@ export async function identifyOriginalImage(
       fingerprint,
       cached: false,
     };
+
+  // Multimodal visual retrieval first: finds nearest catalog Products across
+  // all categories and collapses the category-choice + text-shortlist stages
+  // straight into visual side-by-side verification.
+  const visualMatches = await findVisualProductMatches(db, {
+    imageId: input.imageId,
+    excludeSourceHashes: [source.sha256],
+    media: {
+      base64: original.media.base64,
+      mimeType: original.media.content_type,
+    },
+    topK: 20,
+  });
+  if (visualMatches.length > 0) {
+    const visualRoster = await imageIdentificationCandidates(db, {
+      imageId: input.imageId,
+      sourceHash: source.sha256,
+      categoryId: null,
+      preferredIds: visualMatches.map((match) => match.productId),
+    });
+    const visualWithImages = visualRoster.candidates.filter(
+      (candidate) => candidate.imageUrl !== null,
+    );
+    if (visualWithImages.length > 0) {
+      const match = await evaluateVisualProductCandidates({
+        source: original.media,
+        candidates: visualWithImages,
+        decide,
+        loadImage: async (url) =>
+          (await readImageIdentificationRendition(url)).media,
+        preRankedByVision: true,
+      });
+      return {
+        result: imageIdentificationResult.parse({
+          ...base,
+          ...match,
+          category: null,
+          considered: visualWithImages.length,
+          truncated: visualRoster.truncated,
+        }),
+        fingerprint,
+        cached: false,
+      };
+    }
+  }
 
   const categories = await imageIdentificationCategories(db);
   const categoryRoster = categories.slice(0, 200);

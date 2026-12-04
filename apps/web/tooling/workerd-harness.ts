@@ -187,6 +187,7 @@ async function compiledWebWorkerConfig(
   });
   const {
     ai: _ai,
+    ai_search: _aiSearch,
     images: _images,
     browser: _browser,
     vectorize: _vectorize,

@@ -155,6 +155,9 @@ export const productionWorker = defineWorker({
     VECTORIZE: bindings.vectorize({
       name: "cubby-embeddinggemma-2-512",
     }),
+    DOCS_SEARCH: bindings.aiSearch({
+      name: "cubby-documents",
+    }),
     BACKGROUND_QUEUE: bindings.queue({
       name: workerQueueNames.background,
     }),

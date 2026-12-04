@@ -26,7 +26,8 @@ flowchart LR
   subgraph Data["Data and storage bindings"]
     HD[("Hyperdrive x3<br/>HYPERDRIVE / CACHED / BACKGROUND")] --> PG[("Neon PostgreSQL")]
     R2[("R2 MEDIA_BUCKET<br/>+ USDA_RELEASES")]
-    Vec[("Vectorize<br/>1536-dim embeddings")]
+    Vec[("Vectorize<br/>512-dim EmbeddingGemma 2<br/>text + photo vectors")]
+    DocsSearch[("env.DOCS_SEARCH<br/>AI Search cubby-documents")]
     DOs["SQLite Durable Objects<br/>Images, USDA, AI Gateway Egress,<br/>AI Cache, ChatGPT Plan, Freshness, Feeds"]
   end
 
@@ -35,18 +36,19 @@ flowchart LR
     Browser["env.BROWSER<br/>Browser Run Quick Actions"]
     Loader["env.LOADER<br/>Dynamic Workers sandbox"]
     AE[("env.TELEMETRY<br/>Analytics Engine cubby_telemetry")]
-    AI["env.AI + AI Gateway<br/>+ external model providers"]
+    AI["env.AI + AI Gateway<br/>embeddings, rerank, toMarkdown"]
   end
 
   Web & Apple & Agents & Cal --> HTTP --> Ops
   Mail --> EmailH --> Ops
   Cron --> QueueH --> Ops
-  Ops --> HD & R2 & Vec & DOs
+  Ops --> HD & R2 & Vec & DocsSearch & DOs
   Ops --> Images & Browser & AE & AI
   QueueH --> Pi
   Pi --> Loader
   Pi -. "public operations" .-> Ops
   R2 -- "R2 Event Notifications" --> QueueH
+  R2 -- "cubby/documents/**" --> DocsSearch
 
   classDef client fill:#eef6ff,stroke:#5b8def
   classDef entry fill:#f4f0ff,stroke:#8a6bd9
@@ -54,7 +56,7 @@ flowchart LR
   classDef platform fill:#fff7ed,stroke:#c2410c
   class Web,Apple,Agents,Cal,Mail,Cron client
   class HTTP,EmailH,QueueH,Ops,Pi entry
-  class HD,PG,R2,Vec,DOs store
+  class HD,PG,R2,Vec,DocsSearch,DOs store
   class Images,Browser,Loader,AE,AI platform
 ```
 
@@ -185,4 +187,63 @@ flowchart LR
   class MCP,Ops,Usage entry
   class AE platform
   class O11y store
+```
+
+## Search, embeddings, and document indexing (`VECTORIZE`, `DOCS_SEARCH`, `env.AI`)
+
+Neon PostgreSQL remains the source of truth for every record, attachment, and ownership edge. Vectorize (`cubby-embeddinggemma-2-512`) and AI Search (`cubby-documents`) act as rebuildable retrieval indexes: every candidate they return is verified against live PostgreSQL rows before it is rendered or ranked.
+
+- **Text & semantic search (`embedding.sync`):** Singleton Pass (`key: default`, batch 64, quiet-hours aware) embeds `SearchDocument` rows via `@cf/google/embeddinggemma-2` (512d) into deterministic `<entityKind>:<entityId>` vectors with compare-and-set on `(title, semanticText)` and tombstone cleanup. Interactive search, combobox fallback, and relatedness rails (`search.similar`) rerank candidates with `@cf/baai/bge-reranker-base` (falling back to cosine order when unavailable).
+- **Multimodal photo vectors (`photo-embedding.sync`):** Singleton Pass (`key: default`, batch 16, quiet-hours aware) embeds uploaded non-PDF/non-AVIF `Image` renditions into distinct `photo:<imageId>` vectors (`{ entityType: "photo" }`) with compare-and-set on `(id, sha256)` and tombstone cleanup. Image identification queries `photo:<imageId>` first to jump directly to side-by-side verification, and `photo_inventory` adds a bounded visual similarity signal that cannot override exact external identifiers or explicit variant conflicts.
+- **PDF document search (`DOCS_SEARCH`) & `env.AI.toMarkdown()`:** `search.documents` queries Cloudflare AI Search (`cubby-documents`, hybrid retrieval + reranking + OCR over `cubby/documents/**`), enforces the `{R2_KEY_PREFIX}/documents/` prefix, and resolves live `Image` and owning entity shortcodes from PostgreSQL. Purchase-import Gmail relevance and `mail.read` convert PDF attachments to Markdown with `env.AI.toMarkdown()`, falling back to inline PDFs when Workers AI is unavailable.
+
+```mermaid
+flowchart TB
+  subgraph Storage["Source of truth (Neon PostgreSQL & R2)"]
+    SD[("SearchDocument<br/>title, semanticText, tsvector,<br/>embeddingTextHash, embeddedAt")]
+    IMG[("Image + EntityAttachment<br/>sha256, photoVectorHash,<br/>photoEmbeddedAt")]
+    R2[("R2 MEDIA_BUCKET<br/>cubby/documents/** PDFs")]
+  end
+
+  subgraph Sync["Background sync & extraction (quiet-hours aware)"]
+    ES["embedding.sync Pass (key: default)<br/>batch 64 · CAS (title, semanticText)<br/>+ tombstone delete"]
+    PS["photo-embedding.sync Pass (key: default)<br/>batch 16 · 512px JPEG · CAS (id, sha256)<br/>+ tombstone delete"]
+    MD["env.AI.toMarkdown()<br/>purchase-import relevance & mail.read<br/>(inline PDF fallback)"]
+  end
+
+  subgraph CF["Cloudflare AI & Search indexes"]
+    EG["Workers AI via AI Gateway<br/>@cf/google/embeddinggemma-2 (512d)"]
+    VZ[("Vectorize v2<br/>cubby-embeddinggemma-2-512<br/>text: &lt;entityKind&gt;:&lt;entityId&gt;<br/>photo: photo:&lt;imageId&gt;")]
+    RR["Workers AI<br/>@cf/baai/bge-reranker-base<br/>(cosine fallback)"]
+    AIS[("Cloudflare AI Search<br/>cubby-documents (DOCS_SEARCH)<br/>hybrid + rerank + OCR")]
+  end
+
+  subgraph Surfaces["Read surfaces (verified against live PostgreSQL)"]
+    LEX(["Search / Cmd+K / Combobox<br/>Lexical FTS + trigram + Vectorize ANN"])
+    REL(["Relatedness rails (search.similar)<br/>Vectorize queryById"])
+    DOC(["PDF Search (search.documents)<br/>prefix guard + live Image & owner"])
+    VIS(["Image ID & photo_inventory<br/>photo:&lt;id&gt; ANN → live Product<br/>→ Clef compare / bounded score"])
+  end
+
+  SD --> ES --> EG --> VZ
+  IMG --> PS --> EG
+  R2 --> AIS
+  R2 -.-> MD
+
+  SD --> LEX
+  VZ -->|"&lt;kind&gt;:&lt;id&gt;"| LEX --> RR
+  VZ -->|"&lt;kind&gt;:&lt;id&gt;"| REL --> RR
+  AIS --> DOC
+  IMG --> DOC
+  VZ -->|"photo:&lt;id&gt; (entityType=photo)"| VIS
+  IMG --> VIS
+
+  classDef client fill:#eef6ff,stroke:#5b8def
+  classDef entry fill:#f4f0ff,stroke:#8a6bd9
+  classDef store fill:#f2fbf2,stroke:#4a9a4a
+  classDef platform fill:#fff7ed,stroke:#c2410c
+  class LEX,REL,DOC,VIS client
+  class ES,PS entry
+  class SD,IMG,R2,VZ,AIS store
+  class EG,RR,MD platform
 ```

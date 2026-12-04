@@ -206,7 +206,14 @@ export async function imageIdentificationCandidates(
       asc(product.id),
     )
     .limit(41);
-  const selected = products.slice(0, 40);
+  const preferredRank = new Map(
+    input.preferredIds.map((id, index) => [id, index]),
+  );
+  const selected = products.slice(0, 40).sort((left, right) => {
+    const leftRank = preferredRank.get(left.id) ?? Number.MAX_SAFE_INTEGER;
+    const rightRank = preferredRank.get(right.id) ?? Number.MAX_SAFE_INTEGER;
+    return leftRank - rightRank || left.name.localeCompare(right.name);
+  });
   const references = selected.length
     ? await getDb(db)
         .select({

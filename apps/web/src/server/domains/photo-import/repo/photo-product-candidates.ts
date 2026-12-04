@@ -193,11 +193,14 @@ type CandidateFact = {
   aliases?: string[];
   exactIdentifier?: boolean;
   matchedIdentifiers?: string[];
+  visualSimilarity?: number;
   hasOwnPhoto: boolean;
   hasPhotoImport: boolean;
   hasPurchase: boolean;
   hasInventory: boolean;
 };
+
+const VISUAL_CANDIDATE_MIN_SIMILARITY = 0.72;
 
 type RankedCandidate = CandidateFact & {
   sharedNameTerms: string[];
@@ -219,7 +222,10 @@ export function rankPhotoProductCandidates(
   const scored = candidates.flatMap((candidate) => {
     const { shared, sharedIdentity, brandMatch, relevant } =
       productIdentityOverlap(wantedIdentity, candidate);
-    if (!relevant) return [];
+    const strongVisual =
+      candidate.visualSimilarity !== undefined &&
+      candidate.visualSimilarity >= VISUAL_CANDIDATE_MIN_SIMILARITY;
+    if (!relevant && !strongVisual) return [];
     const firstTitle = [name, ...evidenceTexts].join("\n");
     const secondTitle = [
       candidate.name,
@@ -238,6 +244,10 @@ export function rankPhotoProductCandidates(
       shared.length * 30 +
       (shared.length / Math.max(1, wanted.size)) * 35 +
       (brandMatch ? 50 : 0);
+    const visualScore =
+      candidate.visualSimilarity !== undefined && candidate.visualSimilarity > 0
+        ? Math.round(candidate.visualSimilarity * 45)
+        : 0;
     const provenanceScore =
       (!candidate.hasOwnPhoto ? 10 : 0) +
       (!candidate.hasPhotoImport ? 8 : 0) +
@@ -248,13 +258,18 @@ export function rankPhotoProductCandidates(
       (variant.size.relation === "different" ? 80 : 0);
     const identifierScore = candidate.exactIdentifier ? 200 : 0;
     const score =
-      identityScore + provenanceScore + identifierScore - variantPenalty;
+      identityScore +
+      visualScore +
+      provenanceScore +
+      identifierScore -
+      variantPenalty;
     const factors = [
       {
         label: "Shared identity words",
         points: identityScore - (brandMatch ? 50 : 0),
       },
       { label: "Brand match", points: brandMatch ? 50 : 0 },
+      { label: "Visual photo similarity", points: visualScore },
       { label: "Exact external identifier", points: identifierScore },
       { label: "Purchase and photo history", points: provenanceScore },
       { label: "Explicit variant conflict", points: -variantPenalty },
@@ -290,6 +305,11 @@ export type ProductVariantComparator = (args: {
   usage: AiRunContext;
 }) => Promise<ProductVariantComparison[]>;
 
+/** Optional multimodal visual lookup supplied by the caller so this repo never calls Vectorize directly. */
+export type VisualProductMatchLookup = (
+  imageShortcodes: readonly ImageShortcode[],
+) => Promise<ReadonlyMap<ProductId, number>>;
+
 /** Bounded, read-only suggestions for one review group; every choice stays human-approved. */
 export async function photoProductCandidates(
   db: Database,
@@ -298,6 +318,7 @@ export async function photoProductCandidates(
   actor: ActorContext,
   compareVariants: ProductVariantComparator,
   excludedProductIds: readonly string[] = [],
+  findVisualMatches?: VisualProductMatchLookup,
 ): Promise<PhotoProductCandidate[]> {
   const name =
     proposal.review?.observedName ??
@@ -339,6 +360,9 @@ export async function photoProductCandidates(
         ? [{ source: "label_ocr" as const, text: image.recognizedText }]
         : []),
     ]);
+  const visualMatches = findVisualMatches
+    ? await findVisualMatches(proposal.images.map((entry) => entry.id))
+    : undefined;
   return findPhotoProductCandidates(
     db,
     {
@@ -351,6 +375,7 @@ export async function photoProductCandidates(
       excludeId: proposal.committedProduct?.id,
       excludedProductIds,
       evidenceTexts,
+      visualMatches,
     },
     actor,
     compareVariants,
@@ -439,6 +464,7 @@ export async function findPhotoProductCandidates(
       source: "photo_description" | "label_ocr";
       text: string;
     }[];
+    visualMatches?: ReadonlyMap<ProductId, number>;
   },
   actor: ActorContext,
   compareVariants: ProductVariantComparator,
@@ -482,7 +508,8 @@ export async function findPhotoProductCandidates(
   const exactIds = [
     ...new Set(exactRows.map((row) => parseEntityId("product", row.productId))),
   ];
-  if (!terms.length && !exactIds.length) return [];
+  const visualIds = input.visualMatches ? [...input.visualMatches.keys()] : [];
+  if (!terms.length && !exactIds.length && !visualIds.length) return [];
   const textMatch = (term: string) => {
     const pattern = ilikeContains(term);
     return or(
@@ -492,8 +519,10 @@ export async function findPhotoProductCandidates(
       textArraySomeSql(product.aliases, (value) => ilike(value, pattern)),
     );
   };
-  const lexical = or(...terms.map(textMatch));
-  const descriptorMatch = or(...descriptors.map(textMatch));
+  const lexical = terms.length ? or(...terms.map(textMatch)) : undefined;
+  const descriptorMatch = descriptors.length
+    ? or(...descriptors.map(textMatch))
+    : undefined;
   const similarityDesc = desc(
     sql<number>`similarity(${product.name}, ${name})`,
   );
@@ -514,10 +543,13 @@ export async function findPhotoProductCandidates(
         notDeleted(product),
         or(
           exactIds.length ? inArray(product.id, exactIds) : undefined,
-          and(
-            lexical,
-            brand && descriptors.length ? descriptorMatch : undefined,
-          ),
+          visualIds.length ? inArray(product.id, visualIds) : undefined,
+          lexical
+            ? and(
+                lexical,
+                brand && descriptorMatch ? descriptorMatch : undefined,
+              )
+            : undefined,
         ),
       ),
     )
@@ -527,10 +559,17 @@ export async function findPhotoProductCandidates(
             desc(
               sql<number>`CASE WHEN ${inArray(product.id, exactIds)} THEN 1 ELSE 0 END`,
             ),
-            similarityDesc,
-            asc(product.id),
           ]
-        : [similarityDesc, asc(product.id)]),
+        : []),
+      ...(visualIds.length
+        ? [
+            desc(
+              sql<number>`CASE WHEN ${inArray(product.id, visualIds)} THEN 1 ELSE 0 END`,
+            ),
+          ]
+        : []),
+      similarityDesc,
+      asc(product.id),
     )
     .limit(CANDIDATE_POOL_LIMIT)
     .as("matched_candidates");
@@ -561,6 +600,7 @@ export async function findPhotoProductCandidates(
       matchedIdentifiers: exactRows
         .filter((entry) => entry.productId === row.id)
         .map((entry) => entry.externalId),
+      visualSimilarity: input.visualMatches?.get(row.id),
     }));
   const sourceTitle = [name, ...identifiers.sort()].join("\n");
   const preliminary = rankPhotoProductCandidates(

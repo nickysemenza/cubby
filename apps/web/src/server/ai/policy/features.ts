@@ -223,7 +223,7 @@ export const MERCHANT_IDENTITY_SUPPORT_FEATURE = defineFeature({
 export const MAILBOX_RELEVANCE_FEATURE = defineFeature({
   request: mailRelevanceRequest,
   feature: "mailbox-relevance",
-  promptVersion: "2026-11-09.1",
+  promptVersion: "2026-12-04.1",
   cache: true,
   collectPayload: false,
   tier: "fast",
@@ -539,7 +539,7 @@ const PURCHASE_IMPORT_RECEIPT_FEATURE = defineFeature({
   maxTokens: 4_000,
   effort: "low",
   cache: true,
-  promptVersion: "2026-10-22.1",
+  promptVersion: "2026-12-04.1",
   schema: importExtractionModelOutput,
 }) satisfies AiStructuredFeature<ImportExtractionModelOutput>;
 
@@ -678,6 +678,13 @@ export const ENTITY_EMBEDDING_FEATURE = defineFeature({
   promptVersion: "2",
 }) satisfies AiEmbeddingFeature;
 
+export const PHOTO_EMBEDDING_FEATURE = defineFeature({
+  feature: "photo-embedding",
+  tier: "embedding",
+  cache: true,
+  promptVersion: "1",
+}) satisfies AiEmbeddingFeature;
+
 export const SEARCH_RERANK_FEATURE = defineFeature({
   feature: "search-rerank",
   tier: "reranker",
@@ -726,6 +733,7 @@ export const AI_FEATURES = [
   PURCHASE_IMPORT_REPAIR_FEATURE,
   SEMANTIC_QUERY_FEATURE,
   ENTITY_EMBEDDING_FEATURE,
+  PHOTO_EMBEDDING_FEATURE,
   SEARCH_RERANK_FEATURE,
 ] as const satisfies readonly AiFeature[];
 

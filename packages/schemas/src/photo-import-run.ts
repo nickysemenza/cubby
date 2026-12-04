@@ -778,6 +778,7 @@ export const photoProductCandidateSearchInput = z.object({
   brandId: vendorShortcode.nullable().optional(),
   name: z.string().trim().min(3).max(500),
   brandName: z.string().trim().max(300).optional(),
+  imageIds: z.array(imageShortcode).max(5).optional(),
 });
 
 export {

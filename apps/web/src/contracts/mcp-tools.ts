@@ -241,6 +241,9 @@ export const MCP_ACTION_OVERRIDES = {
   "search.similar": mcpActionOverride(searchContract.ops.similar, {
     page: { items: "results" },
   }),
+  "search.documents": mcpActionOverride(searchContract.ops.documents, {
+    page: { items: "results" },
+  }),
   "sourceTransactionRecord.drift": mcpActionOverride(
     sourceTransactionRecordContract.ops.drift,
     { page: { items: "candidates" } },

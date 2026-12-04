@@ -37,6 +37,7 @@ import {
 } from "~/server/generic/search/repo/search-document";
 import {
   scheduleEmbeddingSync,
+  schedulePhotoEmbeddingSync,
   productionEmbeddingRefreshPort,
 } from "~/server/workflows/background-tasks/embedding";
 
@@ -62,11 +63,15 @@ const searchSink = (entity: SearchableEntity) =>
       };
       await publishPreparedSearchDocuments(tx, current);
       if (
-        isEmbeddableEntity(entity) &&
         productionEmbeddingRefreshPort.configured() &&
         (current.entries.length > 0 || current.missing.length > 0)
       ) {
-        await scheduleEmbeddingSync(tx);
+        if (isEmbeddableEntity(entity)) {
+          await scheduleEmbeddingSync(tx);
+        }
+        if (entity === "image") {
+          await schedulePhotoEmbeddingSync(tx);
+        }
       }
     },
   });

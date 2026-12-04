@@ -36,3 +36,17 @@ export async function scheduleEmbeddingSync(
     memberRequested: options?.memberRequested,
   });
 }
+
+/** Schedule the singleton `photo-embedding.sync` pass to drain pending photo vectors and tombstones. */
+export async function schedulePhotoEmbeddingSync(
+  db: Database,
+  options?: { memberRequested?: boolean },
+): Promise<void> {
+  const { startPass } = await import("~/server/kernel/api");
+  const { EMBEDDING_SYNC_KEY, photoEmbeddingSyncPass } =
+    await import("~/server/generic/embedding/module");
+  await startPass(db, photoEmbeddingSyncPass, {
+    key: EMBEDDING_SYNC_KEY,
+    memberRequested: options?.memberRequested,
+  });
+}

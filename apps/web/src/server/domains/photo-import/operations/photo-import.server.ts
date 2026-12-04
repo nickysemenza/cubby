@@ -61,6 +61,7 @@ import { reconcilePhotoImport } from "~/server/domains/photo-import/service/phot
 import { manifestPhotoImportRouteAdapter } from "~/server/domains/photo-import/service/photo-import-route.adapter";
 import { stagePhotoImport } from "~/server/domains/photo-import/service/photo-import-stage.service";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
+import { findVisualProductMatchesForShortcodes } from "~/server/generic/embedding/service/photo-embedding-sync";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { buildCrudServices } from "~/server/http/request-context";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
@@ -132,6 +133,9 @@ export const photoImportHandlers = implementOperationDomain(
           runId: await resolveOrThrow(context.db, "run", input.runId),
         },
         decideProductVariantComparisons,
+        undefined,
+        (imageShortcodes) =>
+          findVisualProductMatchesForShortcodes(context.db, imageShortcodes),
       );
       const group = result.groups[0];
       if (!group) throw new Error("Photo candidate group was not found");
@@ -160,6 +164,8 @@ export const photoImportHandlers = implementOperationDomain(
         },
         decideProductVariantComparisons,
         input.groupKeys,
+        (imageShortcodes) =>
+          findVisualProductMatchesForShortcodes(context.db, imageShortcodes),
       );
       const candidates = await publicOwnPhotos(
         context.db,
@@ -489,19 +495,27 @@ export const photoImportHandlers = implementOperationDomain(
       }
       return page;
     },
-    productCandidates: async (context, input) => ({
-      candidates: (
-        await publicOwnPhotos(
-          context.db,
-          await findPhotoProductCandidates(
+    productCandidates: async (context, input) => {
+      const visualMatches = input.imageIds?.length
+        ? await findVisualProductMatchesForShortcodes(
             context.db,
-            input,
-            context.actorContext,
-            decideProductVariantComparisons,
-          ),
-        )
-      ).map((row) => photoProductCandidate.parse(row)),
-    }),
+            input.imageIds,
+          )
+        : undefined;
+      return {
+        candidates: (
+          await publicOwnPhotos(
+            context.db,
+            await findPhotoProductCandidates(
+              context.db,
+              { ...input, visualMatches },
+              context.actorContext,
+              decideProductVariantComparisons,
+            ),
+          )
+        ).map((row) => photoProductCandidate.parse(row)),
+      };
+    },
     proposals: (context, input) =>
       listPhotoGroupProposals(context.db, input.runId),
     // A run-bound coordinator's envelope carries its signed dispatch

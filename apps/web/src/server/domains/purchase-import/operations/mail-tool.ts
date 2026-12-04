@@ -43,6 +43,7 @@ import { z } from "zod";
 
 import { householdLocalDate } from "~/lib/household-date";
 import type { DecisionPort } from "~/server/ai/decision-model";
+import { convertPdfToMarkdown } from "~/server/ai/markdown-conversion";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { account } from "~/server/db/auth.schema";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
@@ -769,11 +770,24 @@ export async function readMail(
       "MAIL_REQUEST_REFUSED",
       "That attachment does not belong to this Email.",
     );
-  const original = requested
+  const loadedOriginal = requested
     ? await loadMailAttachmentOriginal(db, {
         orderMailId: mail.id,
         attachmentRef: requested.id,
       })
+    : undefined;
+  const pdfMarkdown =
+    loadedOriginal?.mimeType === "application/pdf"
+      ? await convertPdfToMarkdown(
+          Buffer.from(loadedOriginal.dataBase64, "base64"),
+          loadedOriginal.filename,
+        )
+      : null;
+  const original = loadedOriginal
+    ? {
+        ...loadedOriginal,
+        ...(pdfMarkdown ? { markdownText: pdfMarkdown.markdown } : {}),
+      }
     : undefined;
   const read = mailReadOut.parse({
     mailboxId: mail.mailboxId,

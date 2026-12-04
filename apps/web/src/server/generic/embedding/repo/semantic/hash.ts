@@ -29,6 +29,34 @@ export function parseEntityVectorId(id: string): SearchableEntityRef | null {
   return { entityKind: kind.data, entityId: entityId.data };
 }
 
+/** Deterministic Vectorize ID for an Image's multimodal visual embedding (distinct from `image:<id>` text vectors). */
+export function photoVectorId(imageId: string): string {
+  return `photo:${imageId}`;
+}
+
+/** Parse a `photo:<uuid>` Vectorize ID, returning the Image UUID or null. */
+export function parsePhotoVectorId(id: string): string | null {
+  if (!id.startsWith("photo:")) return null;
+  const parsed = uuidSchema.safeParse(id.slice("photo:".length));
+  return parsed.success ? parsed.data : null;
+}
+
+/** Content hash for a multimodal photo vector keyed on image sha256 + model + dimensions. */
+export function photoEmbeddingHash(opts: {
+  sha256: string;
+  model: SupportedEmbeddingModel;
+  dimensions: number;
+}): Promise<string> {
+  return sha256Hex(
+    JSON.stringify({
+      kind: "photo",
+      sha256: opts.sha256,
+      model: opts.model,
+      dimensions: opts.dimensions,
+    }),
+  );
+}
+
 /** EmbeddingGemma 2 asymmetric prompt for search queries. */
 export function formatQueryEmbeddingText(query: string): string {
   return `task: search result | query: ${query.trim()}`;
