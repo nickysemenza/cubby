@@ -2,6 +2,7 @@ import {
   calendarMealSource,
   calendarTaskSource,
   calendarExpenseSource,
+  calendarPurchaseSource,
   calendarPlantingSource,
 } from "@cubby/schemas/calendar";
 import type { DisplayImageSummary } from "@cubby/schemas/display-images";
@@ -93,6 +94,20 @@ export const plantingCalendarSourceFixture = (
       displayImages: fieldValueFixture(
         calendarPlantingSource.shape.fields.shape.displayImages,
         [],
+      ),
+    },
+  });
+
+export const purchaseCalendarSourceFixture = (
+  id: z.input<typeof calendarPurchaseSource>["id"],
+  displayImages: DisplayImageSummary[] = [],
+) =>
+  entityReadFixture(calendarPurchaseSource, {
+    id,
+    fields: {
+      displayImages: fieldValueFixture(
+        calendarPurchaseSource.shape.fields.shape.displayImages,
+        displayImages,
       ),
     },
   });

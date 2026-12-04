@@ -1,4 +1,7 @@
-import type { CalendarItem } from "@cubby/schemas/calendar";
+import {
+  calendarBeneficiarySource,
+  type CalendarItem,
+} from "@cubby/schemas/calendar";
 import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
 import { testCompleteDataQuality, testShortcode } from "@cubby/schemas/testing";
 import { rawExpenseOut } from "@cubby/schemas/work-raw-read";
@@ -9,6 +12,10 @@ import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web
 import { createEntityMutationPort } from "~/entity/editing/use-entity-commands";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import type { EntityMutationTransport } from "~/entity/entity-mutation-command";
+import {
+  entityReadFixture,
+  fieldValueFixture,
+} from "~/entity/fields/field-envelope.fixtures";
 import { entityMutation } from "~/integrations/tanstack-query/generated/domains/entityMutation.gen";
 import {
   entityBrowserMutationCommandSchema,
@@ -24,6 +31,7 @@ import {
 import { calendarItemEditDescriptor } from "./calendar-kind-registry";
 import {
   plantingCalendarSourceFixture,
+  purchaseCalendarSourceFixture,
   expenseCalendarSourceFixture,
 } from "./calendar-source.fixtures";
 
@@ -260,6 +268,123 @@ describe("EditableCalendarItem", () => {
       screen.getByRole("button", { name: "Open full record" }),
     ).toHaveAttribute("href", `/finance/expenses/${expense.id}`);
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  });
+
+  it("renders purchase items and adjustments cleanly without repeating lines", () => {
+    const purchaseId = testShortcode("purchase", "PUR-2222");
+    const binLineId = testShortcode("expense", "EXP-2201");
+    const boxLineId = testShortcode("expense", "EXP-2202");
+    const taxLineId = testShortcode("expense", "EXP-2203");
+    const discountLineId = testShortcode("expense", "EXP-2204");
+    const boxProductId = testShortcode("product", "PRD-2202");
+    const alexId = testShortcode("ledgerParty", "PTY-2201");
+    const samId = testShortcode("ledgerParty", "PTY-2202");
+    const purchaseItem: Extract<CalendarItem, { kind: "purchase" }> = {
+      kind: "purchase",
+      id: purchaseId,
+      source: purchaseCalendarSourceFixture(purchaseId),
+      title: "Acme Hardware",
+      startDate: "2026-08-18",
+      endDateExclusive: "2026-08-19",
+      interaction: "read-only",
+      occurrence: "original",
+      cost: 28.16,
+      ledgerAmount: 28.16,
+      vendor: "Acme Hardware",
+      basis: "stated_total",
+      dateBasis: "purchase",
+      purchaser: { id: alexId, name: "Alex", inherited: true },
+      spendingContext: {
+        beneficiarySources: [
+          entityReadFixture(calendarBeneficiarySource, {
+            id: binLineId,
+            name: "Storage tote",
+            fields: {
+              effectiveBeneficiaries: fieldValueFixture(
+                calendarBeneficiarySource.shape.fields.shape
+                  .effectiveBeneficiaries,
+                null,
+              ),
+            },
+          }),
+        ],
+        projectNames: [],
+        spendingCategories: [],
+        productCategories: [
+          {
+            id: testShortcode("productCategory", "CAT-2201"),
+            name: "Storage",
+            emoji: null,
+            amount: 5.96,
+            lineCount: 1,
+          },
+        ],
+        parties: [{ id: samId, name: "Sam", inherited: false }],
+      },
+      lines: [
+        {
+          id: binLineId,
+          name: "Storage tote",
+          cost: 24.88,
+          lineKind: "principal",
+          productId: null,
+          productName: null,
+          productQuantity: 2,
+          productImage: null,
+        },
+        {
+          id: boxLineId,
+          name: "Moving box",
+          cost: 5.96,
+          lineKind: "principal",
+          productId: boxProductId,
+          productName: "Moving box",
+          productQuantity: 1,
+          productImage: null,
+        },
+        {
+          id: discountLineId,
+          name: "Discounts",
+          cost: -4.92,
+          lineKind: "discount",
+          productId: null,
+          productName: null,
+          productQuantity: null,
+          productImage: null,
+        },
+        {
+          id: taxLineId,
+          name: "Taxes",
+          cost: 2.24,
+          lineKind: "tax",
+          productId: null,
+          productName: null,
+          productQuantity: null,
+          productImage: null,
+        },
+      ],
+    };
+
+    render(
+      <CalendarInspectorBody item={purchaseItem} onCancel={() => undefined} />,
+      { wrapper: harness.wrapper },
+    );
+
+    expect(screen.getByText("Bought by")).toBeInTheDocument();
+    expect(screen.getByText("Alex")).toBeInTheDocument();
+    expect(screen.getByText("For")).toBeInTheDocument();
+    expect(screen.getByText("Sam")).toBeInTheDocument();
+    expect(screen.queryByText("Amount basis")).toBeNull();
+    expect(screen.queryByText("By item category")).toBeNull();
+    expect(screen.getAllByText("Storage tote")).toHaveLength(1);
+    expect(screen.getAllByText("Moving box")).toHaveLength(1);
+    expect(screen.getByText("×2")).toBeInTheDocument();
+    expect(screen.getByLabelText("Purchase adjustments")).toHaveTextContent(
+      "Discounts",
+    );
+    expect(screen.getByLabelText("Purchase adjustments")).toHaveTextContent(
+      "Taxes",
+    );
   });
 });
 

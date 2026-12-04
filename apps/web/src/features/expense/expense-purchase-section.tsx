@@ -1,3 +1,4 @@
+import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { FunnelIcon } from "@phosphor-icons/react/dist/csr/Funnel";
 import { useQuery } from "@tanstack/react-query";
@@ -5,14 +6,17 @@ import { Link } from "@tanstack/react-router";
 import { useMemo, type FC } from "react";
 import { z } from "zod";
 
+import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { recordTypeCode } from "~/entity/components/record-pill-identity";
+import { entityDetailLink } from "~/entity/entities";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import {
   entityDisplayImageKey,
   useEntityDisplayImages,
 } from "~/entity/entity-media/entity-display-images";
 import { readRecordField } from "~/entity/entity-references";
+import { partitionReceiptLines } from "~/features/purchase/purchase-receipt-lines";
 import { expense as expenseOperations } from "~/integrations/tanstack-query/generated/domains/expense.gen";
 import { formatCurrency } from "~/lib/number-format";
 import { FieldRecordValue } from "~/ui/derived/record-value";
@@ -137,10 +141,11 @@ export const ExpensePurchaseSection: FC<ExpensePurchaseSectionProps> = ({
   // payload was fetched. Do not render a stale purchase link in that window.
   if (!data) return null;
   const vendorId = fieldValueOf(data.purchase.fields.vendorId);
+  const purchaserId = data.purchase.purchaserId;
 
   return (
     <Stack gap="sm">
-      <Row align="center" gap="sm" className="min-w-0">
+      <Row align="center" wrap gap="sm" className="min-w-0">
         {/* The purchase's own page is the primary hop — it owns the invoice,
             stated total, and every Expense at once. Its canonical identity comes
             from Purchase, including the purchase date (not this Expense's ledger
@@ -157,6 +162,24 @@ export const ExpensePurchaseSection: FC<ExpensePurchaseSectionProps> = ({
           entity="purchase"
           data={data.purchase}
         />
+        {purchaserId ? (
+          <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+            <span>Bought by</span>
+            <Link
+              {...entityDetailLink("ledgerParty", purchaserId)}
+              className="inline-flex items-center gap-1 font-medium text-foreground hover:underline"
+            >
+              <EntityIdentityMark
+                entity="ledgerParty"
+                id={purchaserId}
+                name={data.purchase.purchaserName ?? purchaserId}
+                displayImage={null}
+                size="compact"
+              />
+              <span>{data.purchase.purchaserName ?? purchaserId}</span>
+            </Link>
+          </span>
+        ) : null}
         {/* Secondary: the rest of this vendor's spend in the ledger. `vendor`
             is the URL key and carries the vendor shortcode (same shape as
             `?project=`), which is what the id-based filter matches on. */}
@@ -198,17 +221,28 @@ export const ExpensePurchaseSection: FC<ExpensePurchaseSectionProps> = ({
 };
 
 const beneficiaryPortions = z
-  .array(z.looseObject({ partyName: z.string().nullable() }))
+  .array(
+    z.looseObject({
+      partyId: z.string().nullable().optional(),
+      partyName: z.string().nullable(),
+    }),
+  )
   .nullish()
   .catch(null);
 
-/** Who the line is for, as the server resolved it; blank when nobody is named. */
-const beneficiaryNames = (line: ExpenseOut) =>
-  (readRecordField(line, "effectiveBeneficiaries", beneficiaryPortions) ?? [])
-    .flatMap((portion) => (portion.partyName ? [portion.partyName] : []))
-    .join(", ");
+const lineKindFallback = expenseLineKindSchema.nullish().catch(null);
 
-/** The purchase's other lines as a column ledger. */
+/** Who the line is for, as the server resolved it; empty when nobody is named. */
+const beneficiaryParties = (line: ExpenseOut) =>
+  (
+    readRecordField(line, "effectiveBeneficiaries", beneficiaryPortions) ?? []
+  ).flatMap((portion) =>
+    portion.partyName
+      ? [{ id: portion.partyId ?? portion.partyName, name: portion.partyName }]
+      : [],
+  );
+
+/** The purchase's other lines as a column ledger, separating taxes and discounts into a footer. */
 function SiblingExpenses({
   lines,
   displayImages,
@@ -218,69 +252,123 @@ function SiblingExpenses({
   displayImages: ReturnType<typeof useEntityDisplayImages>;
   summaryLine: string | null;
 }) {
-  return (
-    // The header names the vendor and the columns hold the facts, so each
-    // row's pill is only the part of its title that differs.
-    <RecordPillHost host="columns">
-      <RecordList
-        aria-label="Other expenses in this purchase"
-        columns={SIBLING_COLUMNS}
-      >
-        {lines.map((line) => (
-          <RecordRow
-            key={line.id}
-            // The person leads: sibling lines of one booking differ by who
-            // they are for long before their titles do.
-            leading={
-              <span className="flex items-center gap-2 text-xs">
-                <span className="font-mono text-muted-foreground">
-                  {EXPENSE_TYPE}
-                </span>
-                <span className="font-medium text-foreground">
-                  {beneficiaryNames(line)}
-                </span>
+  const { principal, adjustments } = partitionReceiptLines(
+    lines.map((line) => ({
+      line,
+      lineKind:
+        readRecordField(line, "lineKind", lineKindFallback) ?? "unclassified",
+    })),
+  );
+  const renderRow = (line: ExpenseOut, muted = false) => {
+    const parties = beneficiaryParties(line);
+    return (
+      <RecordRow
+        key={line.id}
+        className={muted ? "text-muted-foreground" : undefined}
+        // The person leads: sibling lines of one booking differ by who
+        // they are for long before their titles do.
+        leading={
+          <span className="flex items-center gap-1.5 text-xs">
+            <span className="font-mono text-muted-foreground">
+              {EXPENSE_TYPE}
+            </span>
+            {parties.length > 0 && (
+              <span className="inline-flex items-center gap-1 font-medium text-foreground">
+                {parties.map((party) => (
+                  <span
+                    key={party.id}
+                    className="inline-flex items-center gap-1"
+                  >
+                    <EntityIdentityMark
+                      entity="ledgerParty"
+                      id={party.id}
+                      name={party.name}
+                      displayImage={null}
+                      size="compact"
+                    />
+                    <span>{party.name}</span>
+                  </span>
+                ))}
               </span>
-            }
-            primary={
-              <EntityRefLink
-                displayImage={
-                  displayImages[
+            )}
+          </span>
+        }
+        primary={
+          <EntityRefLink
+            displayImage={
+              muted
+                ? null
+                : (displayImages[
                     entityDisplayImageKey({
                       entityKind: "expense",
                       entityId: line.id,
                     })
-                  ] ?? null
-                }
-                entity="expense"
-                data={line}
-              />
+                  ] ?? null)
             }
-            facts={[
-              ...(line.date
-                ? [
-                    {
-                      id: "date",
-                      label: "Date",
-                      value: <DateDisplay start={line.date} />,
-                    },
-                  ]
-                : []),
-              {
-                id: "amount",
-                label: "Amount",
-                className: "text-right font-mono tabular-nums",
-                tone:
-                  line.cost != null && line.cost < 0
-                    ? ("destructive" as const)
-                    : undefined,
-                value:
-                  line.cost != null ? formatCurrency(line.cost) : <NoneValue />,
-              },
-            ]}
+            entity="expense"
+            data={line}
           />
-        ))}
-        {summaryLine ? <RecordTotal>{summaryLine}</RecordTotal> : null}
-      </RecordList>
+        }
+        facts={[
+          ...(line.date
+            ? [
+                {
+                  id: "date",
+                  label: "Date",
+                  value: <DateDisplay start={line.date} />,
+                },
+              ]
+            : []),
+          {
+            id: "amount",
+            label: "Amount",
+            className: "text-right font-mono tabular-nums",
+            tone:
+              line.cost != null && line.cost < 0
+                ? ("positive" as const)
+                : undefined,
+            value:
+              line.cost != null ? (
+                line.cost < 0 ? (
+                  `−${formatCurrency(Math.abs(line.cost))}`
+                ) : (
+                  formatCurrency(line.cost)
+                )
+              ) : (
+                <NoneValue />
+              ),
+          },
+        ]}
+      />
+    );
+  };
+
+  return (
+    // The header names the vendor and the columns hold the facts, so each
+    // row's pill is only the part of its title that differs.
+    <RecordPillHost host="columns">
+      <Stack gap="xs">
+        {principal.length > 0 && (
+          <RecordList
+            aria-label="Other expenses in this purchase"
+            columns={SIBLING_COLUMNS}
+          >
+            {principal.map(({ line }) => renderRow(line))}
+            {adjustments.length === 0 && summaryLine ? (
+              <RecordTotal>{summaryLine}</RecordTotal>
+            ) : null}
+          </RecordList>
+        )}
+        {adjustments.length > 0 && (
+          <RecordList
+            aria-label="Purchase adjustments"
+            columns={SIBLING_COLUMNS}
+          >
+            {adjustments.map(({ line }) => renderRow(line, true))}
+            {summaryLine ? <RecordTotal>{summaryLine}</RecordTotal> : null}
+          </RecordList>
+        )}
+      </Stack>
     </RecordPillHost>
   );
 }

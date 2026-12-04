@@ -1,10 +1,12 @@
 import { calendarItemKey, type CalendarItem } from "@cubby/schemas/calendar";
 import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/csr/ArrowSquareOut";
+import { PackageIcon } from "@phosphor-icons/react/dist/csr/Package";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { addDays } from "date-fns";
 import { useId, useMemo, useState } from "react";
 
+import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import { EntityQualityFact } from "~/entity/display/data-quality-value";
 import { fieldEnumOptions } from "~/entity/display/enum-field-display";
 import { fieldClearing } from "~/entity/editing/field-clearing";
@@ -45,6 +47,11 @@ import { Facts, FactsDensityProvider } from "~/ui/records/facts";
 import { RecordList, RecordRow } from "~/ui/records/record-list";
 
 import { DuplicateMealButton } from "../meal/copy-meals";
+import {
+  dedupedProductLabel,
+  formatLineQuantity,
+  partitionReceiptLines,
+} from "../purchase/purchase-receipt-lines";
 import {
   CalendarItemAmount,
   CalendarItemPresentation,
@@ -113,10 +120,10 @@ function CalendarInspectorOverlay({
     <PopoverContent
       align="start"
       sideOffset={6}
-      className="max-h-[80dvh] w-80 gap-2 overflow-y-auto p-4"
+      className="flex max-h-[80dvh] w-96 flex-col gap-0 overflow-hidden p-0"
       aria-label={`${item.interaction === "read-only" ? "View" : "Edit"} ${item.title}`}
     >
-      <PopoverHeader className="border-b pb-2">
+      <PopoverHeader className="shrink-0 border-b px-4 pt-3 pb-2.5">
         <div className="flex min-w-0 items-baseline gap-2">
           <PopoverTitle className="min-w-0 flex-1">{item.title}</PopoverTitle>
           <CalendarItemAmount item={item} className="text-base font-semibold" />
@@ -128,11 +135,33 @@ function CalendarInspectorOverlay({
             envelope={item.source.fields.dataQuality}
           />
         ) : null}
-        <div className="text-muted-foreground">{itemMetadata(item)}</div>
+        <div className="text-xs text-muted-foreground">
+          {inspectorSubtitle(item)}
+        </div>
       </PopoverHeader>
-      {content}
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">{content}</div>
     </PopoverContent>
   );
+}
+
+function inspectorSubtitle(item: CalendarItem): string {
+  if (item.kind !== "purchase") return itemMetadata(item);
+  const { principal } = partitionReceiptLines(item.lines);
+  const countLabel =
+    principal.length > 0
+      ? `${principal.length} ${principal.length === 1 ? "item" : "items"}`
+      : item.basis === "settlement"
+        ? "Card only"
+        : item.lines.length > 0
+          ? `${item.lines.length} ${item.lines.length === 1 ? "line" : "lines"}`
+          : null;
+  return [
+    formatDateSpan(item.startDate, null),
+    item.occurrence === "refund" ? "Refund" : null,
+    countLabel,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 function CalendarInspectorBody({
@@ -152,7 +181,11 @@ function CalendarInspectorBody({
   if (edit.mode === "read-only") {
     const content = <ReadOnlyCalendarItem item={item} reason={edit.reason} />;
     return overlay ? (
-      <Overlay {...overlay} title={item.title} description={itemMetadata(item)}>
+      <Overlay
+        {...overlay}
+        title={item.title}
+        description={inspectorSubtitle(item)}
+      >
         {content}
       </Overlay>
     ) : (
@@ -318,7 +351,6 @@ function EditableCalendarItem({
       {item.kind === "meal" && (
         <DuplicateMealButton mealId={item.id} onDuplicated={onSaved} />
       )}
-      <CalendarBeneficiaryExplanations item={item} />
       <OpenFullRecord item={item} />
     </FormWrapper>
   );
@@ -339,25 +371,25 @@ function EditableCalendarItem({
   );
 }
 
-function CalendarBeneficiaryExplanations({ item }: { item: CalendarItem }) {
-  if (item.kind !== "expense" && item.kind !== "purchase") return null;
-  const sources = item.spendingContext?.beneficiarySources ?? [];
-  if (sources.length === 0) return null;
+function PersonChip({
+  party,
+  inherited,
+}: {
+  party: { id: string; name: string; inherited: boolean };
+  inherited?: boolean;
+}) {
   return (
-    <Facts
-      layout="list"
-      facts={sources.map((source) => ({
-        label: source.name,
-        value: (
-          <WhyValue
-            entity="expense"
-            id={source.id}
-            field="effectiveBeneficiaries"
-            label={`${source.name} beneficiaries`}
-          />
-        ),
-      }))}
-    />
+    <span className="inline-flex items-center gap-1">
+      <EntityIdentityMark
+        entity="ledgerParty"
+        id={party.id}
+        name={party.name}
+        displayImage={null}
+        size="compact"
+      />
+      <span>{party.name}</span>
+      {(inherited ?? party.inherited) && <InheritedMarker />}
+    </span>
   );
 }
 
@@ -368,6 +400,30 @@ function ReadOnlyCalendarItem({
   item: CalendarItem;
   reason: string;
 }) {
+  const isPurchase = item.kind === "purchase";
+  const facts = [
+    ...(!isPurchase
+      ? [
+          {
+            label: spansOneDay(item) ? "Date" : "Dates",
+            value: formatDateSpan(
+              item.startDate,
+              spansOneDay(item) ? null : lastDay(item),
+            ),
+          },
+          {
+            label: "Amount",
+            value:
+              item.kind === "expense" && item.cost != null
+                ? formatCurrency(item.cost)
+                : undefined,
+            className: "font-mono tabular-nums",
+          },
+        ]
+      : []),
+    ...spendingFacts(item),
+  ].filter((fact) => fact.value !== undefined);
+
   return (
     <Stack gap="sm">
       {/* Spending facts below restate the card, so only other sources show it. */}
@@ -376,40 +432,22 @@ function ReadOnlyCalendarItem({
           <CalendarItemPresentation item={item} variant="card" />
         </div>
       )}
-      <FactsDensityProvider density="compact">
-        <Facts
-          layout="list"
-          facts={[
-            {
-              label: spansOneDay(item) ? "Date" : "Dates",
-              value: formatDateSpan(
-                item.startDate,
-                spansOneDay(item) ? null : lastDay(item),
-              ),
-            },
-            {
-              label: "Amount",
-              value:
-                (item.kind === "expense" || item.kind === "purchase") &&
-                item.cost != null
-                  ? formatCurrency(item.cost)
-                  : undefined,
-              className: "font-mono tabular-nums",
-            },
-            ...spendingFacts(item),
-          ]}
-        />
-      </FactsDensityProvider>
+      {facts.length > 0 && (
+        <FactsDensityProvider density="compact">
+          <Facts layout="list" facts={facts} />
+        </FactsDensityProvider>
+      )}
       {(item.kind === "expense" || item.kind === "purchase") && (
         <ProductCategoryBreakdown item={item} />
       )}
       {item.kind === "purchase" && <PurchaseBreakdown item={item} />}
       {item.kind === "purchase" && item.evidenceNote && (
-        <p>{item.evidenceNote}</p>
+        <p className="text-xs text-warning-ink">{item.evidenceNote}</p>
       )}
-      <p className="text-muted-foreground">{reason}</p>
-      <CalendarBeneficiaryExplanations item={item} />
-      <OpenFullRecord item={item} />
+      <p className="text-xs text-muted-foreground">{reason}</p>
+      <div className="sticky -bottom-3 -mx-4 -mb-3 border-t bg-popover/95 px-4 py-2.5 backdrop-blur-xs">
+        <OpenFullRecord item={item} />
+      </div>
     </Stack>
   );
 }
@@ -430,13 +468,35 @@ const PURCHASE_BASIS_LABELS = {
   string
 >;
 
-/** Category, Project and beneficiary facts; inherited beneficiaries keep their marker here. */
+/** Category, Project, purchaser and beneficiary facts; inherited attribution keeps its marker here. */
 function spendingFacts(item: CalendarItem) {
   if (item.kind !== "expense" && item.kind !== "purchase") return [];
   const context = item.spendingContext;
   const categories = context?.spendingCategories ?? [];
+  const parties = context?.parties ?? [];
+  const beneficiarySource = context?.beneficiarySources[0];
+  const purchaser = item.kind === "purchase" ? item.purchaser : null;
+  const sameSinglePerson =
+    purchaser !== null &&
+    parties.length === 1 &&
+    parties[0]?.id === purchaser.id;
+  const showBasis =
+    item.kind === "purchase" &&
+    (item.basis === "settlement" ||
+      item.basis === "unknown" ||
+      item.cost !== item.ledgerAmount ||
+      Boolean(item.evidenceNote));
+  const whyBeneficiary = beneficiarySource ? (
+    <WhyValue
+      entity="expense"
+      id={beneficiarySource.id}
+      field="effectiveBeneficiaries"
+      label={`${item.title} beneficiaries`}
+    />
+  ) : null;
+
   return [
-    ...(item.kind === "purchase"
+    ...(showBasis
       ? [
           {
             label: "Amount basis",
@@ -475,26 +535,51 @@ function spendingFacts(item: CalendarItem) {
         ? context.projectNames.join(", ")
         : undefined,
     },
-    {
-      label: "For",
-      value: context?.parties.length ? (
-        <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          {context.parties.map((party) => (
-            <span key={party.id} className="inline-flex items-center gap-1">
-              {party.name}
-              {party.inherited && <InheritedMarker />}
-            </span>
-          ))}
-        </span>
-      ) : undefined,
-    },
+    ...(sameSinglePerson && purchaser
+      ? [
+          {
+            label: "Bought by & for",
+            value: (
+              <span className="inline-flex min-w-0 flex-wrap items-center gap-1.5">
+                <PersonChip
+                  party={purchaser}
+                  inherited={
+                    purchaser.inherited || Boolean(parties[0]?.inherited)
+                  }
+                />
+                {whyBeneficiary}
+              </span>
+            ),
+          },
+        ]
+      : [
+          ...(purchaser
+            ? [
+                {
+                  label: "Bought by",
+                  value: <PersonChip party={purchaser} />,
+                },
+              ]
+            : []),
+          {
+            label: "For",
+            value: parties.length ? (
+              <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                {parties.map((party) => (
+                  <PersonChip key={party.id} party={party} />
+                ))}
+                {whyBeneficiary}
+              </span>
+            ) : undefined,
+          },
+        ]),
   ];
 }
 
-/** Lines grouped by their Product's category, largest share first. */
+/** Lines grouped by their Product's category when a purchase spans multiple categories. */
 function ProductCategoryBreakdown({ item }: { item: SpendingItem }) {
   const categories = item.spendingContext?.productCategories ?? [];
-  if (categories.length === 0) return null;
+  if (categories.length < 2) return null;
   return (
     <Stack gap="xs">
       <span className="text-xs font-medium text-muted-foreground">
@@ -530,8 +615,9 @@ function PurchaseBreakdown({
 }: {
   item: Extract<CalendarItem, { kind: "purchase" }>;
 }) {
+  const { principal, adjustments } = partitionReceiptLines(item.lines);
   return (
-    <Stack gap="sm">
+    <Stack gap="xs">
       {item.cost !== item.ledgerAmount && (
         <FactsDensityProvider density="compact">
           <Facts
@@ -546,30 +632,123 @@ function PurchaseBreakdown({
           />
         </FactsDensityProvider>
       )}
-      <RecordList
-        aria-label="Purchase spending lines"
-        empty="No spending lines recorded."
-      >
-        {item.lines.map((line) => (
-          <RecordRow
-            key={line.id}
-            clip={false}
-            primary={
-              <Link {...entityDetailLink("expense", line.id)}>{line.name}</Link>
-            }
-            secondary={line.productName}
-            trailing={
-              line.cost === null ? (
-                "Unknown amount"
-              ) : (
-                <span className="font-mono tabular-nums">
-                  {formatCurrency(line.cost)}
-                </span>
-              )
-            }
-          />
-        ))}
-      </RecordList>
+      {principal.length > 0 ? (
+        <RecordList aria-label="Purchase items">
+          {principal.map((line) => {
+            const qty = formatLineQuantity(line.productQuantity);
+            const productSubtitle = dedupedProductLabel(
+              line.name,
+              line.productName,
+            );
+            return (
+              <RecordRow
+                key={line.id}
+                clip={false}
+                leading={
+                  line.productId ? (
+                    <Link
+                      {...entityDetailLink("product", line.productId)}
+                      className="shrink-0 rounded focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none"
+                      title={line.productName ?? line.name}
+                    >
+                      <EntityIdentityMark
+                        entity="product"
+                        id={line.productId}
+                        name={line.productName ?? line.name}
+                        displayImage={line.productImage}
+                        size="row"
+                      />
+                    </Link>
+                  ) : (
+                    <span
+                      className="flex size-6 shrink-0 items-center justify-center rounded border border-dashed border-border/70 text-muted-foreground/60"
+                      title="No linked product"
+                      aria-hidden
+                    >
+                      <PackageIcon className="size-3.5" />
+                    </span>
+                  )
+                }
+                primary={
+                  <span className="inline-flex min-w-0 flex-wrap items-baseline gap-1.5">
+                    <Link
+                      {...entityDetailLink("expense", line.id)}
+                      className="hover:underline"
+                    >
+                      {line.name}
+                    </Link>
+                    {qty && (
+                      <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                        {qty}
+                      </span>
+                    )}
+                  </span>
+                }
+                secondary={
+                  productSubtitle ? (
+                    line.productId ? (
+                      <Link
+                        {...entityDetailLink("product", line.productId)}
+                        className="hover:underline"
+                      >
+                        {productSubtitle}
+                      </Link>
+                    ) : (
+                      productSubtitle
+                    )
+                  ) : undefined
+                }
+                trailing={
+                  line.cost === null ? (
+                    "Unknown amount"
+                  ) : (
+                    <span className="font-mono tabular-nums">
+                      {formatCurrency(line.cost)}
+                    </span>
+                  )
+                }
+              />
+            );
+          })}
+        </RecordList>
+      ) : adjustments.length === 0 ? (
+        <p className="text-xs text-muted-foreground">
+          No spending lines recorded.
+        </p>
+      ) : null}
+      {adjustments.length > 0 && (
+        <div
+          aria-label="Purchase adjustments"
+          className="flex flex-col gap-1 border-t border-border/70 pt-1.5 text-xs text-muted-foreground"
+        >
+          {adjustments.map((line) => (
+            <div
+              key={line.id}
+              className="flex min-w-0 items-baseline justify-between gap-2"
+            >
+              <Link
+                {...entityDetailLink("expense", line.id)}
+                className="min-w-0 truncate hover:text-foreground hover:underline"
+              >
+                {line.name}
+              </Link>
+              <span
+                className={
+                  line.cost != null && line.cost < 0
+                    ? "shrink-0 font-mono text-positive tabular-nums"
+                    : "shrink-0 font-mono tabular-nums"
+                }
+              >
+                {line.cost === null
+                  ? "Unknown"
+                  : line.cost < 0
+                    ? `−${formatCurrency(Math.abs(line.cost))}`
+                    : formatCurrency(line.cost)}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
     </Stack>
   );
 }
