@@ -1,6 +1,14 @@
+import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
 import type { RowData, RowSelectionState } from "@tanstack/react-table";
+import { cn } from "cn";
 
-import { Checkbox } from "~/ui/primitives/checkbox";
+import { useHydrationGate } from "~/ui/hooks/use-hydrated";
+import {
+  Checkbox,
+  checkboxClassName,
+  checkboxHydratingClassName,
+  checkboxIndicatorClassName,
+} from "~/ui/primitives/checkbox";
 
 import type { CubbyCellContext, CubbyColumnDef } from "./table-features";
 
@@ -49,38 +57,63 @@ function SelectColumnHeader<T extends RowData>({
   );
 }
 
+/**
+ * Every mounted row draws one, so it is a plain checkbox-role button with the
+ * primitive's look: one element and no glyph while unchecked, where the Base
+ * UI checkbox mounts a root, a hidden input and its own state machinery.
+ */
 function SelectColumnCell<T extends RowData>({
   row,
 }: Pick<CubbyCellContext<T>, "row">) {
+  const gate = useHydrationGate(false);
+  // A row the table won't select gets no checkbox at all, rather than one
+  // that silently ignores the click. `enableRowSelection` can be a
+  // predicate (a tree whose children belong to a different entity than the
+  // bulk actions target — see `EntityListTreeConfig.rowIsEntity`).
+  if (!row.getCanSelect()) return null;
+  const selected = row.getIsSelected();
   return (
-    // A row the table won't select gets no checkbox at all, rather than one
-    // that silently ignores the click. `enableRowSelection` can be a
-    // predicate (a tree whose children belong to a different entity than the
-    // bulk actions target — see `EntityListTreeConfig.rowIsEntity`).
-    !row.getCanSelect() ? null : (
-      <div role="presentation" onClick={(e) => e.stopPropagation()}>
-        <Checkbox
-          checked={row.getIsSelected()}
-          onCheckedChange={(checked, details) =>
-            row.getToggleSelectedHandler({ selectChildren: false })({
-              target: { checked },
-              nativeEvent: details.event,
-            })
-          }
-          aria-label="Select row"
-          className={TABLE_CHECKBOX_CLASS}
-        />
-      </div>
-    )
+    <button
+      type="button"
+      // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- A native checkbox input cannot hold the check glyph; Base UI's checkbox is the same role on a non-input element.
+      role="checkbox"
+      aria-checked={selected}
+      aria-label="Select row"
+      data-slot="checkbox"
+      data-checked={selected ? "" : undefined}
+      data-unchecked={selected ? undefined : ""}
+      className={cn(
+        checkboxClassName,
+        gate["data-hydrating"] !== undefined && checkboxHydratingClassName,
+        TABLE_CHECKBOX_CLASS,
+      )}
+      {...gate}
+      onClick={(e) => {
+        e.stopPropagation();
+        row.getToggleSelectedHandler({ selectChildren: false })({
+          target: { checked: !selected },
+          nativeEvent: e.nativeEvent,
+        });
+      }}
+    >
+      {selected && (
+        <span
+          data-slot="checkbox-indicator"
+          className={checkboxIndicatorClassName}
+        >
+          <CheckIcon />
+        </span>
+      )}
+    </button>
   );
 }
 
 /**
  * Builds the leading row-selection checkbox column shared by every entity list.
  *
- * Range behavior comes from TanStack v9. Base UI exposes the native initiating
- * event separately from its boolean value, so the adapter below restores the
- * checkbox-shaped event the table handler expects.
+ * Range behavior comes from TanStack v9: both the header's Base UI checkbox and
+ * the row's button hand the table handler a checkbox-shaped event carrying the
+ * native initiating event, whose modifier keys mark a range.
  */
 export function buildSelectColumn<T extends RowData>(): CubbyColumnDef<T> {
   return {

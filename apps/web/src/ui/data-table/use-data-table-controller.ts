@@ -1,16 +1,15 @@
-import { useElementScrollRestoration } from "@tanstack/react-router";
+import { useQueryClient } from "@tanstack/react-query";
 import type { RowData } from "@tanstack/react-table";
 import { cn } from "cn";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useDebug } from "~/ui/hooks/use-debug";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
 
 import type { InfiniteScrollControls } from "../../entity/hooks/use-infinite-table-list";
 import { columnWidthVariables } from "./column-layout";
+import { buildColumnRenderCache } from "./column-render-cache";
 import { rowDensity, type RowLines, useRowDensity } from "./density";
-import { useTableVirtualizer } from "./hooks/use-table-virtualizer";
-import { useInfinitePrefetch } from "./infinite-prefetch";
 import type { CubbyTable as ITable } from "./table-features";
 import { useDesktopGroupedRows } from "./use-desktop-grouped-rows";
 import type { GroupConfig } from "./use-grouped-list";
@@ -31,30 +30,55 @@ function useScrollEdges(
   useEffect(() => {
     const element = pane.current;
     if (!enabled || !element) return;
+    const wrapper = element.parentElement;
+    let maxScrollLeft = 0;
+    let top: boolean | undefined;
+    let start: boolean | undefined;
+    let end: boolean | undefined;
+    let frame = 0;
     const update = () => {
-      element.parentElement?.style.setProperty(
+      frame = 0;
+      const scrollLeft = element.scrollLeft;
+      const nextTop = element.scrollTop > 0;
+      const nextStart = scrollLeft > 0;
+      const nextEnd = scrollLeft < maxScrollLeft - 1;
+      if (top !== nextTop) {
+        top = nextTop;
+        element.toggleAttribute("data-scroll-top", top);
+      }
+      if (start !== nextStart) {
+        start = nextStart;
+        element.toggleAttribute("data-scroll-edge-start", start);
+        wrapper?.toggleAttribute("data-scroll-edge-start", start);
+      }
+      if (end !== nextEnd) {
+        end = nextEnd;
+        element.toggleAttribute("data-scroll-edge-end", end);
+        wrapper?.toggleAttribute("data-scroll-edge-end", end);
+      }
+    };
+    const measure = () => {
+      maxScrollLeft = element.scrollWidth - element.clientWidth;
+      wrapper?.style.setProperty(
         "--table-fade-top",
         `${element.offsetTop + rowDensity().row}px`,
       );
-      const start = element.scrollLeft > 0;
-      const end =
-        element.scrollLeft + element.clientWidth < element.scrollWidth - 1;
-      element.toggleAttribute("data-scroll-top", element.scrollTop > 0);
-      element.parentElement?.toggleAttribute("data-scroll-edge-start", start);
-      element.parentElement?.toggleAttribute("data-scroll-edge-end", end);
-      element.toggleAttribute("data-scroll-edge-start", start);
-      element.toggleAttribute("data-scroll-edge-end", end);
+      schedule();
     };
-    update();
-    element.addEventListener("scroll", update, { passive: true });
+    function schedule() {
+      if (!frame) frame = requestAnimationFrame(update);
+    }
+    measure();
+    element.addEventListener("scroll", schedule, { passive: true });
     const observer = globalThis.ResizeObserver
-      ? new ResizeObserver(update)
+      ? new ResizeObserver(measure)
       : null;
     observer?.observe(element);
     const content = element.querySelector("table");
     if (content) observer?.observe(content);
     return () => {
-      element.removeEventListener("scroll", update);
+      element.removeEventListener("scroll", schedule);
+      cancelAnimationFrame(frame);
       observer?.disconnect();
     };
   }, [pane, enabled]);
@@ -66,7 +90,6 @@ export function useDataTableController<TItem extends RowData>({
   infiniteScroll,
   groupConfig,
   detailRowIds,
-  retainedItemKey,
   verticalAlign,
   rowLines = "single",
 }: {
@@ -77,13 +100,13 @@ export function useDataTableController<TItem extends RowData>({
   groupConfig?: GroupConfig;
   /** Rows whose full-width detail is open beneath them. */
   detailRowIds?: ReadonlySet<string>;
-  retainedItemKey?: string | null;
   verticalAlign: "top" | "middle";
   /** Two-line rows hide the columns their second line draws (`secondLine`). */
   rowLines?: RowLines;
 }) {
   const { isDebugEnabled } = useDebug();
   const hydrated = useHydrated();
+  const queryClient = useQueryClient();
   const dConfig = useRowDensity({ lines: rowLines, embedded });
 
   const hasNextPage = infiniteScroll?.hasNextPage ?? false;
@@ -140,54 +163,34 @@ export function useDataTableController<TItem extends RowData>({
         ),
     );
 
-  // Pane scroll restoration. The pane carries `data-scroll-restoration-id`
-  // (see Table.tsx) so the router snapshots its offset against a stable
-  // selector rather than a positional nth-child path that shifts as the chrome
-  // above it renders. Read here rather than inside useTableVirtualizer so that
-  // hook stays router-free and unit-testable.
-  const scrollRestorationId = table.options.meta?.scrollRestorationId;
-  const restorationEntry = useElementScrollRestoration({
-    // An unkeyed (in-memory) table has no stable id; "" makes the lookup miss
-    // and fall through to a 0 offset rather than restoring the wrong pane.
-    id: scrollRestorationId ?? "",
-  });
+  const tableContainerRef = useRef<HTMLDivElement>(null);
+  // The pane is bounded to whatever is left of the viewport beneath it, so the
+  // rows scroll inside the table instead of the page. Measured from the
+  // wrapper's own top rather than a hardcoded chrome height, because the page
+  // header above it differs per route. No scroll listener is needed: once the
+  // pane fits the viewport the page itself stops scrolling, so this offset only
+  // moves on resize.
+  const paneWrapperRef = useRef<HTMLDivElement>(null);
+  const [paneMaxHeight, setPaneMaxHeight] = useState<number | null>(null);
 
-  // Pane virtualization: pane/toolbar refs + measurement, the virtualizer
-  // instance, and the grouped-vs-flat index math.
-  const {
-    tableContainerRef,
-    paneWrapperRef,
-    paneMaxHeight,
-    paneRows,
-    virtualRowCount,
-    scrollOffset,
-    pagingOffset,
-    virtualRows,
-    lastRangeIndex,
-    totalSize,
-    resolveIndex,
-    flatRowToVirtualIndex,
-    stickyIndex,
-    scrollToIndex,
-    measureElement,
-  } = useTableVirtualizer({
-    rowCount: rows.length,
-    rowKeys,
-    groupedItems,
-    rowHeight: dConfig.row,
-    headerHeight: dConfig.header,
-    trailingSentinel: hasDesktopInfiniteSentinel,
-    initialOffset: restorationEntry?.scrollY,
-    retainedItemKey,
-  });
-
-  useInfinitePrefetch({
-    infiniteScroll: hasOpenContent ? infiniteScroll : undefined,
-    lastRenderedIndex: lastRangeIndex,
-    rowCount: virtualRowCount,
-    visibleRows: paneRows,
-    scrollOffset: pagingOffset,
-  });
+  useEffect(() => {
+    const el = paneWrapperRef.current;
+    if (!el) return;
+    const measure = () => {
+      const top = el.getBoundingClientRect().top + window.scrollY;
+      // A floor keeps the table usable on a short viewport (or a tall page
+      // header) instead of collapsing to a couple of rows.
+      setPaneMaxHeight(Math.max(320, Math.round(window.innerHeight - top - 8)));
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => {
+      window.removeEventListener("resize", measure);
+      ro.disconnect();
+    };
+  }, []);
 
   // The table owns its horizontal scroll pane, so it is the only honest
   // source for surplus space. Keep the measurement transient: resizing a
@@ -216,38 +219,55 @@ export function useDataTableController<TItem extends RowData>({
     .map((column) => `${column.id}:${column.getSize()}`)
     .join(",");
 
-  const scrollToFlatRow = useCallback(
-    (rowIndex: number) => {
-      const virtualIndex = flatRowToVirtualIndex(rowIndex);
-      if (virtualIndex >= 0) scrollToIndex(virtualIndex, { align: "auto" });
-    },
-    [flatRowToVirtualIndex, scrollToIndex],
+  const styles = useMemo(
+    () => ({
+      table:
+        "border-separate border-spacing-0 text-sm leading-(--table-cell-leading) tabular-nums",
+      header:
+        "h-(--table-header-height) border-hairline-strong border-b bg-card px-2 py-0 font-medium text-xs text-muted-foreground",
+
+      cell: cn(
+        dConfig.cellClass,
+        // text-ellipsis gives every plain-text cell a real "…" instead of a
+        // hard clip; decorated cells truncate inside CellFrame's value slot.
+        "overflow-hidden text-ellipsis",
+        verticalAlign === "top" ? "align-top" : "align-middle",
+      ),
+      row: cn(
+        dConfig.rowClass,
+        "table-row-hover border-b border-hairline-soft",
+      ),
+      sortIcon: "h-3 w-3",
+    }),
+    [dConfig.cellClass, dConfig.rowClass, verticalAlign],
   );
-
-  const styles = {
-    table:
-      "border-separate border-spacing-0 text-sm leading-(--table-cell-leading) tabular-nums",
-    header:
-      "h-(--table-header-height) border-hairline-strong border-b bg-card px-2 py-0 font-medium text-xs text-muted-foreground",
-
-    cell: cn(
-      dConfig.cellClass,
-      // text-ellipsis gives every plain-text cell a real "…" instead of a
-      // hard clip; decorated cells truncate inside CellFrame's value slot.
-      "overflow-hidden text-ellipsis",
-      verticalAlign === "top" ? "align-top" : "align-middle",
-    ),
-    row: cn(dConfig.rowClass, "table-row-hover border-b border-hairline-soft"),
-    sortIcon: "h-3 w-3",
-  };
 
   // Signature of currently-visible columns so memoized rows re-render when the
   // user toggles or reorders columns (row.original alone wouldn't change).
-  const columnsKey = table
+  const paintedColumns = table
     .getVisibleLeafColumns()
-    .filter((c) => !unpaintedColumns.has(c.id))
-    .map((c) => c.id)
-    .join(",");
+    .filter((column) => !unpaintedColumns.has(column.id));
+  const columnsKey = paintedColumns.map((column) => column.id).join(",");
+  const columnPinningKey = [
+    ...(table.state.columnPinning?.start ?? []),
+    "|",
+    ...(table.state.columnPinning?.end ?? []),
+  ].join(",");
+  const columnCache = useMemo(
+    () =>
+      buildColumnRenderCache(table, queryClient, styles.cell, unpaintedColumns),
+    // oxlint-disable-next-line react/exhaustive-deps -- layout keys track column visibility, pinning, sizing and options on the table
+    [
+      table,
+      table.options.columns,
+      queryClient,
+      styles.cell,
+      unpaintedColumns,
+      columnsKey,
+      columnPinningKey,
+      columnSizesKey,
+    ],
+  );
   useScrollEdges(tableContainerRef, hydrated);
   const columnSizeVars = useMemo(
     () =>
@@ -275,39 +295,33 @@ export function useDataTableController<TItem extends RowData>({
   // column count and the browser invents a phantom trailing column that steals
   // table width — the "empty right half" bug under table-fixed. Shared by the
   // status rows and the virtualizer spacer rows below. +1 for the spacer.
-  const colSpan =
-    table
-      .getVisibleLeafColumns()
-      .filter((column) => !unpaintedColumns.has(column.id)).length +
-    1 +
-    (isDebugEnabled ? 1 : 0);
+  const colSpan = paintedColumns.length + 1 + (isDebugEnabled ? 1 : 0);
   // Cell renderers may intentionally read ref-backed async state outside the
   // row object. Keep that dependency explicit for memoized render surfaces.
   const rowContentVersion = table.options.meta?.rowContentVersion;
 
   return {
-    scrollToFlatRow,
+    rowKeys,
+    groupedItems,
+    hasDesktopInfiniteSentinel,
+    hasOpenContent,
     unpaintedColumns,
     colSpan,
+    paintedColumns,
     columnsKey,
+    columnCache,
     columnSizeVars,
     dConfig,
     isDebugEnabled,
     isFetchingNextPage,
     isTransitioning,
-    measureElement,
-    resolveIndex,
     rows,
     rowContentVersion,
-    scrollRestorationId,
-    scrollOffset,
-    stickyIndex,
+    scrollRestorationId: table.options.meta?.scrollRestorationId,
     styles,
     tableContainerRef,
     tableContainerWidth,
     paneWrapperRef,
     paneMaxHeight,
-    totalSize,
-    virtualRows,
   };
 }

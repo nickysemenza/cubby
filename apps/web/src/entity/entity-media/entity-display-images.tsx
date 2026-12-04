@@ -4,8 +4,12 @@ import {
   type EntityDisplayImagesOutput,
 } from "@cubby/schemas/entity-media";
 import type { ImageUrlSummary } from "@cubby/schemas/image-summary";
-import { hashKey, useQueries } from "@tanstack/react-query";
-import { chunk } from "es-toolkit";
+import {
+  type UseQueryResult,
+  useQueries,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { chunk, uniqBy } from "es-toolkit";
 import {
   createContext,
   type ReactNode,
@@ -13,6 +17,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 
@@ -78,7 +83,10 @@ const coalescedDisplayImagesQueryOptions: EntityDisplayImagesQueryOptions = (
   return {
     ...base,
     queryFn: async ({ client, queryKey }) => {
-      const strong = client.getQueryState(queryKey)?.isInvalidated === true;
+      const currentQuery = client
+        .getQueryCache()
+        .get(client.defaultQueryOptions({ queryKey }).queryHash);
+      const strong = currentQuery?.state.isInvalidated === true;
       // References another provider already resolved, and that are still
       // fresh, are not read again.
       const known: EntityDisplayImageMap = {};
@@ -86,7 +94,7 @@ const coalescedDisplayImagesQueryOptions: EntityDisplayImagesQueryOptions = (
         for (const query of client.getQueryCache().findAll({
           predicate: (candidate) =>
             candidate.meta?.operation === base.meta?.operation &&
-            candidate.queryHash !== hashKey(queryKey) &&
+            candidate !== currentQuery &&
             candidate.state.data !== undefined &&
             !candidate.state.isInvalidated &&
             !candidate.isStaleByTime(
@@ -124,12 +132,34 @@ const EntityDisplayImagesContext =
 export const entityDisplayImageKey = (ref: EntityRef): string =>
   entityRefKey(ref.entityKind, ref.entityId);
 
-const stableRefs = (refs: readonly EntityRef[]) =>
-  [
-    ...new Map(refs.map((ref) => [entityDisplayImageKey(ref), ref])).values(),
-  ].sort((left, right) =>
-    entityDisplayImageKey(left).localeCompare(entityDisplayImageKey(right)),
-  );
+// Keep even the last partial batch on append: changing its key would discard
+// its displayed thumbnails while the larger batch loads.
+function imageRefChunks(
+  previous: EntityRef[][],
+  refs: readonly EntityRef[],
+  seeded: EntityDisplayImageMap,
+) {
+  const remaining = new Map<string, EntityRef>();
+  for (const ref of refs) {
+    const key = entityDisplayImageKey(ref);
+    if (!Object.hasOwn(seeded, key)) remaining.set(key, ref);
+  }
+  const retained: EntityRef[][] = [];
+  for (const batch of previous) {
+    const wanted = batch.filter((ref) =>
+      remaining.delete(entityDisplayImageKey(ref)),
+    );
+    if (wanted.length)
+      retained.push(wanted.length === batch.length ? batch : wanted);
+  }
+  if (
+    !remaining.size &&
+    retained.length === previous.length &&
+    retained.every((batch, i) => batch === previous[i])
+  )
+    return previous;
+  return retained.concat(chunk([...remaining.values()], ID_CHUNK_SIZE));
+}
 
 /**
  * Resolve only absent entries. A seeded `null` is authoritative: callers that
@@ -140,40 +170,45 @@ export function useEntityDisplayImages(
   seeded: EntityDisplayImageMap = EMPTY_IMAGES,
   queryOptions: EntityDisplayImagesQueryOptions = coalescedDisplayImagesQueryOptions,
 ): EntityDisplayImageMap {
-  // Do not make a caller's freshly mapped ref array a hook dependency. The
-  // canonical key is stable for the same logical collection.
-  const refsKey = stableRefs(refs).map(entityDisplayImageKey).join(",");
-  const normalizedRefs = useMemo(
-    () => (refsKey ? stableRefs(refs) : []),
-    // `refsKey` changes whenever a resolved ref changes; see above.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [refsKey],
-  );
-  const unresolvedRefs = useMemo(
-    () =>
-      normalizedRefs.filter(
-        (ref) => !Object.hasOwn(seeded, entityDisplayImageKey(ref)),
-      ),
-    [normalizedRefs, seeded],
-  );
+  const lastChunks = useRef<EntityRef[][]>([]);
   const chunks = useMemo(
-    () => chunk(unresolvedRefs, ID_CHUNK_SIZE),
-    [unresolvedRefs],
+    () => imageRefChunks(lastChunks.current, refs, seeded),
+    [refs, seeded],
   );
-
-  return useQueries({
-    queries: chunks.map((refsChunk) => ({
-      ...queryOptions({ refs: refsChunk }),
-      enabled: refsChunk.length > 0,
-    })),
-    combine: (results) => {
+  useEffect(() => {
+    lastChunks.current = chunks;
+  }, [chunks]);
+  const client = useQueryClient();
+  const queryForChunk = useMemo(() => {
+    const cache = new WeakMap<
+      EntityRef[],
+      ReturnType<typeof queryOptions> & { queryHash: string }
+    >();
+    return (refs: EntityRef[]) => {
+      const cached = cache.get(refs);
+      if (cached) return cached;
+      const options = queryOptions({ refs });
+      const query = {
+        ...options,
+        queryHash: client.defaultQueryOptions(options).queryHash,
+      };
+      cache.set(refs, query);
+      return query;
+    };
+  }, [client, queryOptions]);
+  const queries = useMemo(
+    () => uniqBy(chunks.map(queryForChunk), (query) => query.queryHash),
+    [chunks, queryForChunk],
+  );
+  const combine = useCallback(
+    (results: UseQueryResult<EntityDisplayImageMap>[]) => {
       const images: EntityDisplayImageMap = { ...seeded };
-      for (const result of results) {
-        if (result.data) Object.assign(images, result.data);
-      }
+      for (const result of results) Object.assign(images, result.data);
       return images;
     },
-  });
+    [seeded],
+  );
+  return useQueries({ queries, combine });
 }
 
 export function EntityDisplayImagesProvider({
@@ -213,25 +248,25 @@ export function EntityDisplayImagesProvider({
         return next;
       });
   }, []);
-  const coveredKey = [
-    ...refs.map(entityDisplayImageKey),
-    ...Object.keys(seeded ?? EMPTY_IMAGES),
-  ]
-    .sort()
-    .join(",");
-  const covered = useMemo(
-    () =>
-      new Set([...inheritedCovered, ...coveredKey.split(",").filter(Boolean)]),
-    [inheritedCovered, coveredKey],
-  );
+  const covered = useMemo(() => {
+    const keys = new Set(inheritedCovered);
+    for (const ref of refs) keys.add(entityDisplayImageKey(ref));
+    for (const key of Object.keys(seeded ?? EMPTY_IMAGES)) keys.add(key);
+    return keys;
+  }, [inheritedCovered, refs, seeded]);
   const combinedSeeded = useMemo(
     () => ({ ...inherited, ...(seeded ?? EMPTY_IMAGES) }),
     [inherited, seeded],
   );
+  const requestedRefs = useMemo(
+    () =>
+      collectMountedRefs && mounted.size
+        ? [...refs, ...Array.from(mounted.values(), (entry) => entry.ref)]
+        : refs,
+    [collectMountedRefs, refs, mounted],
+  );
   const images = useEntityDisplayImages(
-    collectMountedRefs
-      ? [...refs, ...Array.from(mounted.values(), (entry) => entry.ref)]
-      : refs,
+    requestedRefs,
     combinedSeeded,
     queryOptions,
   );

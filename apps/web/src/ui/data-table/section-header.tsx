@@ -46,6 +46,8 @@ export interface SectionColumnTotal {
 }
 
 interface SectionHeaderProps {
+  /** Fixed virtual table band, including its divider. Shelves can wrap. */
+  bandHeight?: number;
   title: string;
   /** Noninteractive identity presentation; title remains the accessible name. */
   labelContent?: ReactNode;
@@ -82,6 +84,7 @@ const ACTION_CLASS =
  * "Exclude matching records" reveal on hover and stay reachable by keyboard.
  */
 export function SectionHeader({
+  bandHeight,
   title,
   labelContent,
   count,
@@ -97,11 +100,16 @@ export function SectionHeader({
   labelledTotals,
   className,
 }: SectionHeaderProps) {
+  const fixed = bandHeight !== undefined;
+  const actionClass = fixed ? cn(ACTION_CLASS, "h-full min-h-0") : ACTION_CLASS;
   return (
     <div
       data-slot="list-section-header"
+      style={fixed ? { height: bandHeight } : undefined}
       className={cn(
         "group/section relative flex min-h-11 items-center gap-2 border-b border-hairline-soft bg-card px-2 md:h-(--table-row-height) md:min-h-(--table-row-height) md:bg-(--table-section-surface)",
+        fixed &&
+          "min-h-0 border-b-0 shadow-[inset_0_-1px_var(--hairline-soft)] md:min-h-0",
         className,
       )}
     >
@@ -122,12 +130,18 @@ export function SectionHeader({
       <div
         // The label stays readable on a horizontally scrolled table: the band
         // spans every column, and the sticky run parks at the pane's edge.
-        className="sticky left-2 z-10 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 bg-card py-1 md:flex-nowrap md:bg-(--table-section-surface) md:py-0"
+        className={cn(
+          "sticky left-2 z-10 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 bg-card py-1 md:flex-nowrap md:bg-(--table-section-surface) md:py-0",
+          fixed && "h-full flex-nowrap py-0",
+        )}
         style={{ paddingInlineStart: `${depth * 12}px` }}
       >
         <h3
           aria-label={title}
-          className="min-w-0 truncate text-sm font-semibold"
+          className={cn(
+            "min-w-0 truncate text-sm font-semibold",
+            fixed && onToggle && "h-full",
+          )}
         >
           {onToggle ? (
             <button
@@ -135,7 +149,10 @@ export function SectionHeader({
               onClick={onToggle}
               aria-expanded={!collapsed}
               aria-label={`${collapsed ? "Expand" : "Collapse"} ${title}`}
-              className="inline-flex min-h-11 max-w-full items-center gap-1 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-(--table-row-height)"
+              className={cn(
+                "inline-flex min-h-11 max-w-full items-center gap-1 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-(--table-row-height)",
+                fixed && "h-full min-h-0 md:min-h-0",
+              )}
             >
               <CaretRightIcon
                 aria-hidden
@@ -167,9 +184,14 @@ export function SectionHeader({
         ))}
       </div>
       {onFilter || onExclude || excludeReason || actions ? (
-        <div className="sticky right-2 z-10 ml-auto flex items-center gap-0.5 bg-card md:bg-(--table-section-surface)">
+        <div
+          className={cn(
+            "sticky right-2 z-10 ml-auto flex items-center gap-0.5 bg-card md:bg-(--table-section-surface)",
+            fixed && "h-full",
+          )}
+        >
           {onFilter ? (
-            <button type="button" onClick={onFilter} className={ACTION_CLASS}>
+            <button type="button" onClick={onFilter} className={actionClass}>
               <FunnelIcon aria-hidden className="size-3.5" />
               Filter to this
               <span className="sr-only">: {title}</span>
@@ -179,7 +201,7 @@ export function SectionHeader({
             <button
               type="button"
               onClick={onExclude}
-              className={ACTION_CLASS}
+              className={actionClass}
               title="Removes matching records from every group. Collapse this section to keep the records and totals unchanged."
             >
               <EyeSlashIcon aria-hidden className="size-3.5" />
@@ -193,7 +215,7 @@ export function SectionHeader({
                 render={
                   <button
                     type="button"
-                    className={ACTION_CLASS}
+                    className={actionClass}
                     aria-label={`Why exclusion is unavailable: ${title}`}
                     title="Why exclusion is unavailable"
                   />

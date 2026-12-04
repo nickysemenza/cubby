@@ -1,5 +1,5 @@
 import { cn } from "cn";
-import { useContext, useId, useState } from "react";
+import { type ReactNode, useContext, useId, useRef, useState } from "react";
 
 import {
   formatCompactRelative,
@@ -10,11 +10,7 @@ import {
 import { dateSpanParts, stackedDateSpan, yearMark } from "~/lib/date-span";
 import { householdLocalDate } from "~/lib/household-date";
 import { useDisplayNow } from "~/ui/hooks/use-display-now";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "~/ui/primitives/tooltip";
+import { Tooltip, TooltipContent } from "~/ui/primitives/tooltip";
 import { useCompactFacts } from "~/ui/records/facts";
 import {
   DenseCellContext,
@@ -84,6 +80,90 @@ function DateContents({
   );
 }
 
+/** The tooltip's text, formatted only once it mounts. */
+function ExactInstant({
+  date,
+  relativeTo,
+}: {
+  date: Date;
+  relativeTo: number | null;
+}) {
+  return (
+    <>
+      <p>{formatInstant(date, "timestampExact")}</p>
+      {relativeTo !== null && (
+        <p className="opacity-70" suppressHydrationWarning>
+          {formatRelative(date, relativeTo)}
+        </p>
+      )}
+    </>
+  );
+}
+
+/**
+ * An instant's button whose exact time shows in a tooltip. Every timestamp
+ * cell of a table draws one, so at rest it is the button alone: the tooltip
+ * mounts beside it on the first hover or keyboard focus, never while the
+ * table scrolls, and the button itself never remounts, so focus stays put.
+ */
+function InstantButton({
+  label,
+  className,
+  children,
+  tip,
+}: {
+  label: string;
+  className: string;
+  children: ReactNode;
+  tip: ReactNode;
+}) {
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const tooltipId = useId();
+  const [mounted, setMounted] = useState(false);
+  const [open, setOpen] = useState(false);
+  const show = () => {
+    setMounted(true);
+    setOpen(true);
+  };
+  return (
+    <>
+      <button
+        ref={buttonRef}
+        type="button"
+        aria-label={label}
+        aria-describedby={open ? tooltipId : undefined}
+        suppressHydrationWarning
+        className={className}
+        onPointerEnter={(event) => {
+          if (event.pointerType === "touch") return;
+          if (event.currentTarget.closest("[data-table-scrolling]")) return;
+          show();
+        }}
+        onPointerLeave={() => setOpen(false)}
+        onFocus={(event) => {
+          if (event.currentTarget.matches(":focus-visible")) show();
+        }}
+        onBlur={() => setOpen(false)}
+      >
+        {children}
+      </button>
+      {mounted && (
+        <Tooltip
+          lazy={false}
+          open={open}
+          onOpenChange={(next) => {
+            if (!next) setOpen(false);
+          }}
+        >
+          <TooltipContent anchor={buttonRef} id={tooltipId} role="tooltip">
+            {tip}
+          </TooltipContent>
+        </Tooltip>
+      )}
+    </>
+  );
+}
+
 /** Record dates and instants share one full/compact presentation on every surface. */
 export function DateDisplay(props: DateDisplayProps) {
   const now = useDisplayNow() ?? Date.now();
@@ -93,8 +173,6 @@ export function DateDisplay(props: DateDisplayProps) {
   // A compact fact list is narrow: an instant reads "Nov 11, 4:25 PM" on one
   // line, its distance in the tooltip.
   const compactFact = useCompactFacts();
-  const tooltipId = useId();
-  const [open, setOpen] = useState(false);
 
   if (props.timestamp === undefined) {
     const full = dateSpanParts(props.start, props.end ?? null, today);
@@ -136,29 +214,18 @@ export function DateDisplay(props: DateDisplayProps) {
   // time stay in the tooltip and accessible name.
   if (stacked && inCell && !props.clock)
     return (
-      <Tooltip open={open} onOpenChange={setOpen}>
-        <TooltipTrigger
-          render={
-            <button
-              type="button"
-              aria-label={formatTimestamp(date, now)}
-              suppressHydrationWarning
-            />
-          }
-          aria-describedby={open ? tooltipId : undefined}
-          className={cn(
-            "block max-w-full min-w-0 cursor-default truncate text-left tabular-nums",
-            props.className,
-          )}
-        >
-          <time dateTime={date.toISOString()} suppressHydrationWarning>
-            {relative.replace(/ ago$/, "")}
-          </time>
-        </TooltipTrigger>
-        <TooltipContent id={tooltipId} role="tooltip">
-          <p>{formatInstant(date, "timestampExact")}</p>
-        </TooltipContent>
-      </Tooltip>
+      <InstantButton
+        label={formatTimestamp(date, now)}
+        className={cn(
+          "block max-w-full min-w-0 cursor-default truncate text-left tabular-nums",
+          props.className,
+        )}
+        tip={<ExactInstant date={date} relativeTo={null} />}
+      >
+        <time dateTime={date.toISOString()} suppressHydrationWarning>
+          {relative.replace(/ ago$/, "")}
+        </time>
+      </InstantButton>
     );
   const year = formatInstant(date, "monthYear").slice(-4);
   const clock =
@@ -186,41 +253,25 @@ export function DateDisplay(props: DateDisplayProps) {
   );
 
   return (
-    <Tooltip open={open} onOpenChange={setOpen}>
-      <TooltipTrigger
-        render={
-          <button
-            type="button"
-            aria-label={formatTimestamp(date, now)}
-            suppressHydrationWarning
-          />
-        }
-        aria-describedby={open ? tooltipId : undefined}
-        className={cn(
-          "cursor-default text-left",
-          clock && "tabular-nums",
-          stacked
-            ? "block max-w-full min-w-0"
-            : "inline-block max-w-full min-w-0 align-baseline whitespace-normal",
-          props.className,
-        )}
-      >
-        <time dateTime={date.toISOString()}>
-          <DateContents
-            primary={primary}
-            secondary={secondary}
-            stacked={stacked}
-          />
-        </time>
-      </TooltipTrigger>
-      <TooltipContent id={tooltipId} role="tooltip">
-        <p>{formatInstant(date, "timestampExact")}</p>
-        {clock ? (
-          <p className="opacity-70" suppressHydrationWarning>
-            {formatRelative(date, now)}
-          </p>
-        ) : null}
-      </TooltipContent>
-    </Tooltip>
+    <InstantButton
+      label={formatTimestamp(date, now)}
+      className={cn(
+        "cursor-default text-left",
+        clock && "tabular-nums",
+        stacked
+          ? "block max-w-full min-w-0"
+          : "inline-block max-w-full min-w-0 align-baseline whitespace-normal",
+        props.className,
+      )}
+      tip={<ExactInstant date={date} relativeTo={clock ? now : null} />}
+    >
+      <time dateTime={date.toISOString()}>
+        <DateContents
+          primary={primary}
+          secondary={secondary}
+          stacked={stacked}
+        />
+      </time>
+    </InstantButton>
   );
 }

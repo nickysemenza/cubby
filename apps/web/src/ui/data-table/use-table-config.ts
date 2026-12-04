@@ -14,7 +14,6 @@ import {
   type CubbyColumnCollection,
   type CubbyRow,
   type CubbyTable,
-  cubbyStructuralTableStateSelector,
   useCubbyTable,
 } from "./table-features";
 import type { CubbyTableMeta, ServerTotals } from "./table-meta";
@@ -59,7 +58,7 @@ interface UseTableConfigOptions<TData extends RowData> {
   filterFields?: readonly FilterBarField[];
   /**
    * Changes when cells read render-time state that does not live on
-   * `row.original` (for example asynchronously fetched relation previews).
+   * `row.original` and has no per-cell subscription.
    * RTable forwards it to its memoized desktop and mobile row renderers.
    */
   rowContentVersion?: unknown;
@@ -290,8 +289,5 @@ export function useTableConfig<TData extends RowData>({
     onExpandedChange,
   ]);
 
-  return useCubbyTable<
-    TData,
-    ReturnType<typeof cubbyStructuralTableStateSelector>
-  >(tableOptions, cubbyStructuralTableStateSelector);
+  return useCubbyTable<TData>(tableOptions);
 }

@@ -4,15 +4,23 @@ import type {
   RelatedViewDefinition,
   RelatedViewKey,
 } from "@cubby/schemas/related-view";
-import { useQueryClient } from "@tanstack/react-query";
-import { type UseQueryResult, useQueries } from "@tanstack/react-query";
-import { type RefObject, useMemo, useRef } from "react";
+import {
+  type UseQueryResult,
+  useQueries,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useLayoutEffect, useMemo, useState } from "react";
 
 import { getSortableFields, isBrowserRoutedEntity } from "~/entity/entities";
 import { entityListHref } from "~/entity/entity-list-href";
 import { manifestFilterConfig } from "~/entity/filter-manifest";
 import { entityMetadata, listFieldPresentation } from "~/entity/metadata";
-import { RelatedPreviewCell } from "~/entity/table/related-preview-cell";
+import {
+  createRelatedPreviewStore,
+  RelatedPreviewCell,
+  type RelatedPreviewSnapshot,
+  type RelatedPreviewStore,
+} from "~/entity/table/related-preview-cell";
 import { relatedData } from "~/integrations/tanstack-query/generated/domains/relatedData.gen";
 import type { RuntimeFilterOptions } from "~/ui/combobox/filter-option-types";
 import type {
@@ -20,13 +28,6 @@ import type {
   CubbyColumnHelper as ColumnHelper,
 } from "~/ui/data-table/table-features";
 import type { FilterConfig, CubbyColumnMeta } from "~/ui/data-table/table-meta";
-
-export interface RelatedPreviewState {
-  byCell: Map<string, RelatedPreviewGroup>;
-  loading: boolean;
-  loadingSourceIds: Set<string>;
-  errorsBySourceId: Map<string, Error>;
-}
 
 interface RelatedPreviewColumnMeta {
   headerEntity: NonNullable<CubbyColumnMeta["headerEntity"]>;
@@ -46,29 +47,20 @@ const productionRelatedPreviewOperations: RelatedPreviewOperations = {
   previews: relatedData.previews,
 };
 
-export function useRelatedPreviewStateRef() {
-  return useRef<RelatedPreviewState>({
-    byCell: new Map(),
-    loading: false,
-    loadingSourceIds: new Set(),
-    errorsBySourceId: new Map(),
-  });
-}
-
 export function useRelatedPreviewColumnDefs<TData extends { id: string }>({
   entity,
   relatedViews,
   columnHelper,
   filterOptions,
   supportsServerSorting,
-  relatedStateRef,
+  previewStore,
 }: {
   entity: BrowserRoutedEntity;
   relatedViews: readonly RelatedViewDefinition[];
   columnHelper: ColumnHelper<TData>;
   filterOptions?: RuntimeFilterOptions;
   supportsServerSorting: boolean;
-  relatedStateRef: RefObject<RelatedPreviewState>;
+  previewStore: RelatedPreviewStore;
 }): ColumnDef<TData>[] {
   const queryClient = useQueryClient();
   return useMemo(
@@ -93,7 +85,6 @@ export function useRelatedPreviewColumnDefs<TData extends { id: string }>({
             getSortableFields(queryClient, entity).includes(columnId),
           meta,
           cell: (info) => {
-            const state = relatedStateRef.current;
             const sourceId = info.row.original.id;
             return (
               <RelatedPreviewCell
@@ -116,9 +107,8 @@ export function useRelatedPreviewColumnDefs<TData extends { id: string }>({
                     ? view.relationship
                     : undefined
                 }
-                group={state?.byCell.get(`${sourceId}:${view.key}`)}
-                loading={state?.loadingSourceIds.has(sourceId) ?? false}
-                error={state?.errorsBySourceId.get(sourceId)}
+                store={previewStore}
+                previewKey={`${sourceId}:${view.key}`}
               />
             );
           },
@@ -128,7 +118,7 @@ export function useRelatedPreviewColumnDefs<TData extends { id: string }>({
       columnHelper,
       entity,
       filterOptions,
-      relatedStateRef,
+      previewStore,
       relatedViews,
       supportsServerSorting,
       queryClient,
@@ -136,81 +126,76 @@ export function useRelatedPreviewColumnDefs<TData extends { id: string }>({
   );
 }
 
-export function useRelatedPreviewData({
+export function useRelatedPreviewStore({
   entity,
-  sourceIds,
+  sourceIdPages,
   visibleRelationKeys,
-  relatedStateRef,
   operations = productionRelatedPreviewOperations,
 }: {
   entity: BrowserRoutedEntity;
-  sourceIds: string[];
+  sourceIdPages: readonly string[][];
   visibleRelationKeys: RelatedViewKey[];
-  relatedStateRef: RefObject<RelatedPreviewState>;
   operations?: RelatedPreviewOperations;
-}): RelatedPreviewState {
+}): RelatedPreviewStore {
   const relatedQueryInputs = useMemo(() => {
-    if (sourceIds.length === 0 || visibleRelationKeys.length === 0) {
+    if (visibleRelationKeys.length === 0) {
       return { queries: [], sourceIdChunks: [] };
     }
 
     const queries: ReturnType<typeof operations.previews.queryOptions>[] = [];
     const sourceIdChunks: string[][] = [];
-    for (
-      let start = 0;
-      start < sourceIds.length;
-      start += RELATED_PREVIEW_SOURCE_ID_LIMIT
-    ) {
-      const chunkIds = sourceIds.slice(
-        start,
-        start + RELATED_PREVIEW_SOURCE_ID_LIMIT,
-      );
-      sourceIdChunks.push(chunkIds);
-      queries.push(
-        operations.previews.queryOptions({
-          source: entity,
-          sourceIds: chunkIds,
-          relationKeys: visibleRelationKeys,
-        }),
-      );
+    // Appending a roster page keeps earlier preview query keys intact.
+    for (const sourceIds of sourceIdPages) {
+      for (
+        let start = 0;
+        start < sourceIds.length;
+        start += RELATED_PREVIEW_SOURCE_ID_LIMIT
+      ) {
+        const chunkIds = sourceIds.slice(
+          start,
+          start + RELATED_PREVIEW_SOURCE_ID_LIMIT,
+        );
+        sourceIdChunks.push(chunkIds);
+        queries.push(
+          operations.previews.queryOptions({
+            source: entity,
+            sourceIds: chunkIds,
+            relationKeys: visibleRelationKeys,
+          }),
+        );
+      }
     }
     return { queries, sourceIdChunks };
-  }, [entity, operations, sourceIds, visibleRelationKeys]);
+  }, [entity, operations, sourceIdPages, visibleRelationKeys]);
   const combineRelatedQueries = useMemo(
     () =>
-      (
-        results: readonly UseQueryResult<RelatedPreviewGroup[], Error>[],
-      ): RelatedPreviewState => {
-        const byCell = new Map<string, RelatedPreviewGroup>();
-        const loadingSourceIds = new Set<string>();
-        const errorsBySourceId = new Map<string, Error>();
+      (results: readonly UseQueryResult<RelatedPreviewGroup[], Error>[]) => {
+        const byCell = new Map<string, RelatedPreviewSnapshot>();
         results.forEach((result, index) => {
-          const chunkIds = relatedQueryInputs.sourceIdChunks[index] ?? [];
-          if (result.isLoading) {
-            for (const sourceId of chunkIds) loadingSourceIds.add(sourceId);
-          }
-          if (result.error) {
-            for (const sourceId of chunkIds)
-              errorsBySourceId.set(sourceId, result.error);
-          }
-          for (const group of result.data ?? []) {
-            byCell.set(`${group.sourceId}:${group.relationKey}`, group);
+          const status = result.isLoading ? "loading" : result.error;
+          if (status) {
+            const chunkIds = relatedQueryInputs.sourceIdChunks[index] ?? [];
+            for (const sourceId of chunkIds) {
+              for (const key of visibleRelationKeys)
+                byCell.set(`${sourceId}:${key}`, status);
+            }
+          } else {
+            for (const group of result.data ?? []) {
+              byCell.set(`${group.sourceId}:${group.relationKey}`, group);
+            }
           }
         });
-        return {
-          byCell,
-          loading: loadingSourceIds.size > 0,
-          loadingSourceIds,
-          errorsBySourceId,
-        };
+        return byCell;
       },
-    [relatedQueryInputs.sourceIdChunks],
+    [relatedQueryInputs.sourceIdChunks, visibleRelationKeys],
   );
-  const relatedState = useQueries({
+  const snapshots = useQueries({
     queries: relatedQueryInputs.queries,
     combine: combineRelatedQueries,
   });
-  relatedStateRef.current = relatedState;
-
-  return useMemo(() => relatedState, [relatedState]);
+  const [store] = useState(() => createRelatedPreviewStore(snapshots));
+  useLayoutEffect(() => {
+    store.publish(snapshots);
+  }, [store, snapshots]);
+  return store;
 }

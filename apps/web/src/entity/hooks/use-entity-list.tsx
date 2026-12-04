@@ -87,7 +87,10 @@ import {
 } from "~/ui/data-table/bulk-actions.types";
 import { reconcileRowSelection } from "~/ui/data-table/row-selection";
 import { SectionPhaseMark } from "~/ui/data-table/section-header";
-import type { CubbyColumnCollection } from "~/ui/data-table/table-features";
+import type {
+  CubbyColumnCollection,
+  CubbyRow,
+} from "~/ui/data-table/table-features";
 import type { GroupConfig } from "~/ui/data-table/use-grouped-list";
 import { useTableConfig } from "~/ui/data-table/use-table-config";
 import { showErrorToast } from "~/ui/feedback/error-details";
@@ -960,7 +963,7 @@ export function useEntityList<
     tree?.rowIsEntity ?? (serverTree ? isServerTreeRecord : undefined);
   const presentation = useEntityListPresentation<TData>({
     entity,
-    data,
+    pages: infiniteResult.pages,
     columns: customColumns,
     filters,
     filterOptions: resolvedFilterOptions,
@@ -979,7 +982,7 @@ export function useEntityList<
     subject: subject ? stableSubject : undefined,
     rowActionGuard: rowActionsGuard,
   });
-  const { allColumns, setColumnVisibility, rowContentVersion } = presentation;
+  const { allColumns, setColumnVisibility } = presentation;
 
   // A declared filter no column hosts (a relation scope such as expenses'
   // `productId`) still gets a Filters-menu field. A scope the caller fixes
@@ -1033,10 +1036,8 @@ export function useEntityList<
     scope: infiniteResult.scope,
     planFor: infiniteResult.scopedPlan,
   });
-  // A module tree maps the accumulated rows;
-  // every other consumer above — the related-preview `sourceIds`,
-  // `mappingsMap`, the select-all-matching count — keeps reading the root
-  // `data`. Only `nest` may return a different row shape, and it is typed to.
+  // Previews, mappings and matching counts read the root rows. A module
+  // tree's `nest` may return a different row shape.
   const attachChildren = treeChildren.attach;
   const batchCommands = useBatchCommands<TRow>(
     presentationState.listBulkActions.selectionCommands,
@@ -1062,12 +1063,6 @@ export function useEntityList<
   ]);
   const liveSelectionScope = useRef(selectionScope);
   liveSelectionScope.current = selectionScope;
-  const liveSelectedIds = useRef("");
-  liveSelectedIds.current = JSON.stringify(
-    Object.keys(presentationState.listBulkActions.state.rowSelection)
-      .filter((id) => presentationState.listBulkActions.state.rowSelection[id])
-      .sort(),
-  );
   const selectionController = useRef<AbortController | null>(null);
   const [matchingSelection, setMatchingSelection] = useState<{
     scope: string;
@@ -1133,6 +1128,11 @@ export function useEntityList<
       }),
     [metadata.sort, queryClient, entity],
   );
+  const guardedSelection = useCallback(
+    (row: CubbyRow<TData>) => rowActionsGuard?.(row.original) ?? true,
+    [rowActionsGuard],
+  );
+  const enableSelection = presentationState.listBulkActions.enableRowSelection;
   const table = useTableConfig({
     valueChangeScope: selectionScope,
     data: tableData,
@@ -1142,11 +1142,8 @@ export function useEntityList<
     manualPagination: true,
     ...treeTableOptions,
     getRowId,
-    enableRowSelection: rowActionsGuard
-      ? (row) =>
-          presentationState.listBulkActions.enableRowSelection &&
-          rowActionsGuard(row.original)
-      : presentationState.listBulkActions.enableRowSelection,
+    enableRowSelection:
+      enableSelection && rowActionsGuard ? guardedSelection : enableSelection,
     rowSelection: presentationState.listBulkActions.rowSelection,
     onRowSelectionChange:
       presentationState.listBulkActions.onRowSelectionChange,
@@ -1158,7 +1155,6 @@ export function useEntityList<
     scrollRestorationId: entity,
     serverTotals,
     filterFields,
-    rowContentVersion,
     grouping: tableGrouping || undefined,
     sortFields,
   });
@@ -1170,7 +1166,15 @@ export function useEntityList<
   const handleSelectAllMatching = useCallback(async () => {
     if (!selectionEntity) return;
     const scope = selectionScope;
-    const selectedAtStart = liveSelectedIds.current;
+    const readSelectionKey = () => {
+      const selection = table.atoms.rowSelection?.get() ?? {};
+      return JSON.stringify(
+        Object.keys(selection)
+          .filter((id) => selection[id])
+          .sort(),
+      );
+    };
+    const selectedAtStart = readSelectionKey();
     selectionController.current?.abort();
     const controller = new AbortController();
     selectionController.current = controller;
@@ -1216,7 +1220,7 @@ export function useEntityList<
       } while (cursor);
       if (liveSelectionScope.current !== scope || controller.signal.aborted)
         return;
-      if (liveSelectedIds.current !== selectedAtStart)
+      if (readSelectionKey() !== selectedAtStart)
         throw new Error(
           "Selection changed while matching records were loading. Select all matching again to apply it.",
         );

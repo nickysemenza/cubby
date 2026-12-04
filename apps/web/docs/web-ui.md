@@ -445,10 +445,11 @@ on hover).
   Explanation buttons keep 44px targets on phones and coarse pointers, and status
   text uses the body font even in numeric columns.
 - Shared values and editors read their host from `CellSurface`
-  (`ui/data-table/cell-surface.ts`): `TableCell` provides `table`, a facts
-  ledger row `ledger`, everything else is `inline`. They choose a `cva` variant
-  from it and never from an ancestor `data-slot` selector. An edit pencil sits
-  right after its value; only a table cell overlays it on the value.
+  (`ui/data-table/cell-surface.ts`): `TableBody` and `TableFooter` provide
+  `table`, a facts ledger row `ledger`, everything else is `inline`. They
+  choose a `cva` variant from it and never from an ancestor `data-slot`
+  selector. An edit pencil sits right after its value; only a table cell
+  overlays it on the value.
 - A missing derived value uses `MissingFieldValue` with a focusable explanation.
   An inherited value keeps `InheritedMarker` visible. Cells carry no suggestion
   or automatic-value mark: a value looks the same whoever set it.

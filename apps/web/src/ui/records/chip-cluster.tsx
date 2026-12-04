@@ -27,6 +27,8 @@ const labelsOf = (items: readonly ChipClusterItem[]) =>
 const MAX_LINES = 2;
 /** The cluster's line gap (`gap-y-0.5`). */
 const LINE_GAP_PX = 2;
+/** The cluster's column gap (`gap-x-1`). */
+const CHIP_GAP_PX = 4;
 
 /**
  * Lines that fit the row for chips this tall. Regression: 20px pills wrapped
@@ -84,54 +86,107 @@ export function ChipCluster({
 }) {
   const ref = useRef<HTMLSpanElement>(null);
   const [width, setWidth] = useState(0);
+  const all = Math.min(items.length, limit ?? items.length);
+  const needsFit = all > 1;
   // Anything that changes a chip's or the "+N" badge's width starts over from
   // every chip: a renamed label under the same key, or a new `more` count.
-  const layoutKey = [
-    width,
-    more,
-    ...items.flatMap((item) => [item.key, item.label ?? ""]),
-  ].join("\u0000");
-  const all = Math.min(items.length, limit ?? items.length);
+  const layoutKey = needsFit
+    ? [
+        width,
+        lines,
+        all,
+        more,
+        ...items.flatMap((item) => [item.key, item.label ?? ""]),
+      ].join("\u0000")
+    : "";
   const [fit, setFit] = useState({ key: layoutKey, shown: all });
-  const shown = Math.min(fit.key === layoutKey ? fit.shown : all, all);
+  const shown =
+    needsFit && fit.key === layoutKey ? Math.min(fit.shown, all) : all;
 
   useLayoutEffect(() => {
     const element = ref.current;
-    if (!element) return;
+    if (!needsFit || !element) return;
     const observer = new ResizeObserver(([entry]) => {
       if (entry) setWidth(Math.round(entry.contentRect.width));
     });
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [needsFit]);
 
   useLayoutEffect(() => {
     const element = ref.current;
-    if (!element) return;
+    if (shown <= 1 || !element) return;
     const parts = [...element.children].filter(
       (child): child is HTMLElement => child instanceof HTMLElement,
     );
-    // Mixed text and chip heights centre a few pixels apart on one line.
-    const tops = parts.map((part) => part.offsetTop).sort((a, b) => a - b);
-    const used = tops.filter(
-      (top, index) => index === 0 || top - (tops[index - 1] ?? top) > 4,
-    ).length;
-    const chipHeight = Math.max(
-      0,
-      ...parts
-        .filter((part) => part.hasAttribute("data-chip"))
-        .map((part) => part.offsetHeight),
-    );
+    // Flex items on the same line share a center even at different heights.
+    const chips: Array<{ element: HTMLElement; height: number }> = [];
+    let chipHeight = 0;
+    let used = 0;
+    let lineCenter = Number.NEGATIVE_INFINITY;
+    for (const part of parts) {
+      const height = part.offsetHeight;
+      const center = part.offsetTop + height / 2;
+      if (center > lineCenter + 1) {
+        lineCenter = center;
+        used++;
+      }
+      if (part.hasAttribute("data-chip")) {
+        chips.push({ element: part, height });
+        chipHeight = Math.max(chipHeight, height);
+      }
+    }
     // The painted budget (`CLUSTER_MAX_HEIGHT`): one line at 24px rows, two at 32px.
-    const allowed = chipLinesThatFit(chipHeight, lines, element.clientHeight);
-    const overflows =
-      element.scrollHeight > element.clientHeight + 1 ||
-      (allowed === 1 && element.scrollWidth > element.clientWidth + 1);
-    if ((used <= allowed && !overflows) || shown <= 1) return;
-    // Something sits on a third line, or two tall lines overflow the row:
-    // drop one chip and measure again. Keep the last named value; its
-    // bounded wrapper truncates instead of replacing the value with "+1".
-    setFit({ key: layoutKey, shown: shown - 1 });
+    const height = element.clientHeight;
+    const allowed = chipLinesThatFit(chipHeight, lines, height);
+    const available = element.clientWidth;
+    const horizontalOverflow =
+      allowed === 1 && element.scrollWidth > available + 1;
+    const verticalOverflow = element.scrollHeight > height + 1;
+    if (used <= allowed && !verticalOverflow && !horizontalOverflow) return;
+
+    // Pack the prefix once, reserving room for the badge and trailing control.
+    // If the badge is new, the next pass can reserve its actual painted width.
+    const hasLeading = parts[0]?.hasAttribute("data-chip") === false;
+    const suffix = parts
+      .slice(chips.length + Number(hasLeading))
+      .map((part) => part.offsetWidth);
+    let room = hasLeading
+      ? available - (parts[0]?.offsetWidth ?? 0) - CHIP_GAP_PX
+      : available;
+    // Leading or trailing content can make two otherwise short lines too tall.
+    let remainingLines = verticalOverflow && used <= allowed ? 1 : allowed;
+    const fitsSuffix = (space: number, linesLeft: number) => {
+      for (const width of suffix) {
+        if (width > space) {
+          if (linesLeft <= 1 || width > available) return false;
+          linesLeft--;
+          space = available;
+        }
+        space -= width + CHIP_GAP_PX;
+      }
+      return true;
+    };
+    let fitting = 0;
+    for (const { element: chip, height: chipSize } of chips) {
+      if (chipSize > height + 1) break;
+      const width = horizontalOverflow
+        ? Math.max(chip.offsetWidth, chip.scrollWidth)
+        : chip.offsetWidth;
+      if (width > room) {
+        if (remainingLines <= 1 || width > available) break;
+        remainingLines--;
+        room = available;
+      }
+      room -= width + CHIP_GAP_PX;
+      if (!fitsSuffix(room, remainingLines)) break;
+      fitting++;
+    }
+    // Keep the first named chip visible even when it needs to truncate.
+    setFit({
+      key: layoutKey,
+      shown: Math.max(1, Math.min(fitting, shown - 1)),
+    });
   }, [shown, layoutKey, lines]);
 
   const hidden = items.slice(shown);

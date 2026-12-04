@@ -5,8 +5,12 @@ import {
 } from "@cubby/schemas/filter-options";
 import { relatedViewKeySchema } from "@cubby/schemas/related-view";
 import { useDebouncedValue } from "@tanstack/react-pacer";
-import { useQueryClient } from "@tanstack/react-query";
-import { useQueries, type UseQueryResult } from "@tanstack/react-query";
+import {
+  hashKey,
+  useQueries,
+  useQueryClient,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 import { useCallback, useMemo, useRef, useState } from "react";
 
 import {
@@ -132,8 +136,8 @@ export function useDeferredEntityRosters(
       }),
     [references, debouncedSearch, selected, pages],
   );
-  const queries = useQueries({
-    queries: requests.map(
+  const { uniqueQueries, requestToUnique } = useMemo(() => {
+    const raw = requests.map(
       ({ key, target, tags, optionsKind, relationKey, cursor, selection }) => ({
         ...entityFilterOptions.filterOptions.queryOptions({
           ...(tags
@@ -157,9 +161,35 @@ export function useDeferredEntityRosters(
         }),
         enabled: active[key] === true,
       }),
-    ),
+    );
+    const byHash = new Map<string, number>();
+    const unique: typeof raw = [];
+    const mapping: number[] = [];
+    for (const entry of raw) {
+      const hash = hashKey(entry.queryKey);
+      const existingIndex = byHash.get(hash);
+      if (existingIndex === undefined) {
+        const index = unique.length;
+        byHash.set(hash, index);
+        unique.push(entry);
+        mapping.push(index);
+      } else {
+        if (entry.enabled) {
+          unique[existingIndex] = { ...unique[existingIndex]!, enabled: true };
+        }
+        mapping.push(existingIndex);
+      }
+    }
+    return { uniqueQueries: unique, requestToUnique: mapping };
+  }, [requests, debouncedSearch, selected, active]);
+  const uniqueResults = useQueries({
+    queries: uniqueQueries,
     combine: rosterResults,
   });
+  const queries = useMemo(
+    () => requestToUnique.map((index) => uniqueResults[index]!),
+    [requestToUnique, uniqueResults],
+  );
   const rosters = useMemo(
     () =>
       references.map(({ key }) => {

@@ -1,5 +1,5 @@
 import type { RowData } from "@tanstack/react-table";
-import { type ReactNode, useRef } from "react";
+import { memo, type ReactNode, useMemo, useRef } from "react";
 
 import { formatCount } from "~/lib/number-format";
 import { CurrencyValue } from "~/ui/values/currency-value";
@@ -28,7 +28,7 @@ function recordCount({
  * and outside the scroll pane so it never scrolls away. Money columns the page
  * does not already total sum their loaded rows and say so.
  */
-export function TableFooterBar<TItem extends RowData>({
+function TableFooterBarImpl<TItem extends RowData>({
   table,
   loadedRows,
   hasMore,
@@ -57,16 +57,22 @@ export function TableFooterBar<TItem extends RowData>({
   pagination?: ReactNode;
 }) {
   const totals = table.options.meta?.serverTotals;
-  const money = tableMoneyTotals(
-    table.getVisibleLeafColumns(),
-    table.getFilteredRowModel().rows,
-  ).flatMap((total) => {
-    if (declaresTotals) return [];
-    const server = totals?.sums?.[total.columnId];
-    return server !== undefined
-      ? [{ ...total, value: server, partial: false }]
-      : [{ ...total, partial: hasMore }];
-  });
+  const sums = totals?.sums;
+  const visibleColumns = declaresTotals
+    ? undefined
+    : table.getVisibleLeafColumns();
+  const filteredRows = declaresTotals
+    ? undefined
+    : table.getFilteredRowModel().rows;
+  const money = useMemo(() => {
+    if (!visibleColumns || !filteredRows) return [];
+    return tableMoneyTotals(visibleColumns, filteredRows).map((total) => {
+      const server = sums?.[total.columnId];
+      return server !== undefined
+        ? { ...total, value: server, partial: false }
+        : { ...total, partial: hasMore };
+    });
+  }, [visibleColumns, filteredRows, sums, hasMore]);
   const count = recordCount({
     known: totals?.totalCount,
     loaded: loadedRows,
@@ -106,3 +112,8 @@ export function TableFooterBar<TItem extends RowData>({
     </div>
   );
 }
+
+// SAFETY: memo forwards these props unchanged, including their row type.
+export const TableFooterBar = memo(
+  TableFooterBarImpl,
+) as typeof TableFooterBarImpl;

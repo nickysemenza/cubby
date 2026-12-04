@@ -50,7 +50,6 @@ import {
   cellEditPencil,
   useCellSurface,
 } from "../../ui/data-table/cell-surface";
-import { useRowActive } from "../../ui/data-table/row-activity";
 import { DatePickerInput } from "../../ui/dates/date-picker-input";
 import {
   showAmountAndPrice,
@@ -286,7 +285,6 @@ function EditableDisplay({
   onStartEdit: () => void;
   children: React.ReactNode;
 }) {
-  const rowActive = useRowActive();
   const surface = useCellSurface();
   if (mode !== "wrap") {
     return (
@@ -308,9 +306,7 @@ function EditableDisplay({
           className={cellEditPencil({ surface })}
         >
           {/* Idle rows keep the trigger (editor anchor) but not its glyph. */}
-          {rowActive && (
-            <PencilIcon className="size-3 text-muted-foreground pointer-coarse:text-hairline" />
-          )}
+          <PencilIcon className="size-3 text-muted-foreground pointer-coarse:text-hairline" />
         </CellEditTrigger>
       </span>
     );
@@ -387,6 +383,12 @@ export function useEditorCommit<T>(args: {
   return { isPending, commit, clearFailure: () => reportFailure(null) };
 }
 
+// Open after the trigger ref is attached so the overlay has a positioning anchor.
+function AutoOpenEditor({ open }: { open: () => void }) {
+  useEffect(open, [open]);
+  return null;
+}
+
 function EditableInputCellInternal<T>({
   value,
   onSave,
@@ -407,11 +409,6 @@ function EditableInputCellInternal<T>({
   const displayValue = value;
   const edit = useCellEditState();
 
-  useEffect(() => {
-    if (autoOpen) edit.open();
-    // oxlint-disable-next-line react/exhaustive-deps -- The fresh wrapper is intentionally excluded; stable semantic members and scalar keys govern this hook.
-  }, [autoOpen, edit.open]);
-
   // Money and numbers are measurements, same as dates: mono + tabular, which is
   // what `meta.numeric` already gives the equivalent table COLUMN. Free text
   // keeps the prose face.
@@ -430,6 +427,7 @@ function EditableInputCellInternal<T>({
           renderValue(displayValue)
         )}
       </EditableDisplay>
+      {autoOpen && <AutoOpenEditor open={edit.open} />}
       {edit.isEditing && (
         <CellEditorOverlay
           anchorEl={edit.triggerRef.current}
@@ -615,11 +613,6 @@ function EditableSelectCellInternal({
   const displayValue = value;
   const edit = useCellEditState();
 
-  useEffect(() => {
-    if (autoOpen) edit.open();
-    // oxlint-disable-next-line react/exhaustive-deps -- The fresh wrapper is intentionally excluded; stable semantic members and scalar keys govern this hook.
-  }, [autoOpen, edit.open]);
-
   return (
     <>
       <EditableDisplay
@@ -629,6 +622,7 @@ function EditableSelectCellInternal({
       >
         {renderValue(displayValue)}
       </EditableDisplay>
+      {autoOpen && <AutoOpenEditor open={edit.open} />}
       {edit.isEditing && (
         <CellEditorOverlay
           anchorEl={edit.triggerRef.current}
@@ -744,11 +738,6 @@ function EditableDateCellInternal({
   const displayValue = value;
   const edit = useCellEditState();
 
-  useEffect(() => {
-    if (autoOpen) edit.open();
-    // oxlint-disable-next-line react/exhaustive-deps -- The fresh wrapper is intentionally excluded; stable semantic members and scalar keys govern this hook.
-  }, [autoOpen, edit.open]);
-
   return (
     <>
       <EditableDisplay
@@ -761,6 +750,7 @@ function EditableDateCellInternal({
             Mono is reserved for codes and identifiers. */}
         <span className="tabular-nums">{renderValue(displayValue)}</span>
       </EditableDisplay>
+      {autoOpen && <AutoOpenEditor open={edit.open} />}
       {edit.isEditing && (
         <CellEditorOverlay
           anchorEl={edit.triggerRef.current}
