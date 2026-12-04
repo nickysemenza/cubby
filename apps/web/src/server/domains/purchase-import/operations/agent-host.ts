@@ -170,12 +170,16 @@ function purchaseAgentEnvironment(
       ? readCode === "1"
       : importRunAgentManifest.mail_import.readCode) && {
       readCodeSandbox: async () => {
-        const { createInlineCodemodeSandbox } =
-          await import("@earendil-works/pi-codemode/cloudflare");
-        return createInlineCodemodeSandbox({
-          memoryLimitBytes: 16 * 1024 * 1024,
-          interruptBudget: 10_000,
+        const { createDynamicWorkerCodemodeSandbox } =
+          await import("./dynamic-worker-sandbox");
+        return createDynamicWorkerCodemodeSandbox({
+          loader: env.LOADER,
           timeoutMs: 30_000,
+          cpuMs: 2_000,
+          subRequests: 128,
+          fence: () => {
+            if (!claimToken()) throw new Error("Coordinator has no Pass claim");
+          },
         });
       },
     }),

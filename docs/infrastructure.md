@@ -13,24 +13,24 @@ dependency.
 
 ## Production topology
 
-| Concern                       | Provider                            | Production resource                                                                      |
-| ----------------------------- | ----------------------------------- | ---------------------------------------------------------------------------------------- |
-| Web application and APIs      | Cloudflare Workers                  | Worker `cubby`, custom domain `cubby.nickysemenza.com`                                   |
-| Purchase-import orchestration | Agents SDK + pi-durable             | Worker `cubby`: `run.execute` Pass, Durable Object `PurchaseImportRunAgent`              |
-| PostgreSQL                    | Neon through Cloudflare Hyperdrive  | One Neon origin, three Hyperdrive configurations                                         |
-| Images and documents          | Cloudflare R2                       | Bucket `foo`, public origin `https://media.nickysemenza.com`                             |
-| Product lookup                | Main Worker + PostgreSQL            | `UpcLookupCache` table, upcitemdb fallback (no key)                                      |
-| USDA food data                | Cloudflare Workers + R2             | Worker `cubby`: Durable Object `UsdaReleaseDurableObject`, R2 `cubby-usda-releases`      |
-| AI routing                    | Cloudflare AI Gateway               | Gateway `cubby`, Workers AI binding `AI`                                                 |
-| Browser rendering             | Cloudflare Browser Run              | Worker `cubby`, binding `BROWSER` (Quick Actions fallback)                               |
-| ChatGPT plan usage            | OpenAI OAuth + Responses API        | Worker `cubby`, SQLite Durable Object `ChatGptPlanDurableObject`, binding `CHATGPT_PLAN` |
-| Semantic vectors              | Cloudflare Vectorize                | `cubby-openai-text-embedding-3-small-1536`                                               |
-| Gmail discovery               | Google Cloud                        | Project `cubby-481519`, Gmail API, OAuth web client                                      |
-| Errors                        | Sentry                              | Web/Workers project represented by the checked-in DSN; separate `cubby-apple` project    |
-| Worker logs and traces        | Cloudflare Workers Observability    | Native traces; logs also exported through `grafana-logs`                                 |
-| Operational and MCP telemetry | Cloudflare Workers Analytics Engine | Dataset `cubby_telemetry` (`TELEMETRY` binding); queried via Analytics Engine SQL API    |
-| Deployment                    | GitHub Actions                      | `.github/workflows/deploy.yaml` on `main`                                                |
-| Native clients                | Apple Developer/Xcode               | Associated domain `cubby.nickysemenza.com`; locally installed iOS/macOS apps             |
+| Concern                       | Provider                            | Production resource                                                                                 |
+| ----------------------------- | ----------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Web application and APIs      | Cloudflare Workers                  | Worker `cubby`, custom domain `cubby.nickysemenza.com`                                              |
+| Purchase-import orchestration | Agents SDK + pi-durable             | Worker `cubby`: `run.execute` Pass, Durable Object `PurchaseImportRunAgent`, Worker Loader `LOADER` |
+| PostgreSQL                    | Neon through Cloudflare Hyperdrive  | One Neon origin, three Hyperdrive configurations                                                    |
+| Images and documents          | Cloudflare R2                       | Bucket `foo`, public origin `https://media.nickysemenza.com`                                        |
+| Product lookup                | Main Worker + PostgreSQL            | `UpcLookupCache` table, upcitemdb fallback (no key)                                                 |
+| USDA food data                | Cloudflare Workers + R2             | Worker `cubby`: Durable Object `UsdaReleaseDurableObject`, R2 `cubby-usda-releases`                 |
+| AI routing                    | Cloudflare AI Gateway               | Gateway `cubby`, Workers AI binding `AI`                                                            |
+| Browser rendering             | Cloudflare Browser Run              | Worker `cubby`, binding `BROWSER` (Quick Actions fallback)                                          |
+| ChatGPT plan usage            | OpenAI OAuth + Responses API        | Worker `cubby`, SQLite Durable Object `ChatGptPlanDurableObject`, binding `CHATGPT_PLAN`            |
+| Semantic vectors              | Cloudflare Vectorize                | `cubby-openai-text-embedding-3-small-1536`                                                          |
+| Gmail discovery               | Google Cloud                        | Project `cubby-481519`, Gmail API, OAuth web client                                                 |
+| Errors                        | Sentry                              | Web/Workers project represented by the checked-in DSN; separate `cubby-apple` project               |
+| Worker logs and traces        | Cloudflare Workers Observability    | Native traces; logs also exported through `grafana-logs`                                            |
+| Operational and MCP telemetry | Cloudflare Workers Analytics Engine | Dataset `cubby_telemetry` (`TELEMETRY` binding); queried via Analytics Engine SQL API               |
+| Deployment                    | GitHub Actions                      | `.github/workflows/deploy.yaml` on `main`                                                           |
+| Native clients                | Apple Developer/Xcode               | Associated domain `cubby.nickysemenza.com`; locally installed iOS/macOS apps                        |
 
 The checked-in provider configurations are:
 
@@ -114,10 +114,11 @@ latency is mostly outside this profile: production traces carry
 The purchase agent coordinates import Runs inside Worker `cubby`. Its
 checked-in configuration in `apps/web/cloudflare.config.ts` is the SQLite
 Durable Object class `PurchaseImportRunAgent` (binding `PURCHASE_IMPORT_RUN`,
-one instance per Run) and the `run.execute` kernel Pass. Runtime
-behavior, model context, observation and the agent's **trust boundary** (no
-`env`, Run-bound services, delegated MCP, the `cubby/purchase-agent-boundary`
-lint rule) are in the
+one instance per Run), the Dynamic Workers loader binding `LOADER` (used to run
+read-only Code Mode scripts in fresh `globalOutbound: null` isolates), and the
+`run.execute` kernel Pass. Runtime behavior, model context, observation and the
+agent's **trust boundary** (no `env`, Run-bound services, delegated MCP, the
+`cubby/purchase-agent-boundary` lint rule) are in the
 [purchase-import module guide](../apps/web/src/server/domains/purchase-import/service/README.md#purchase-agent).
 
 The fixed public OAuth client id is `cubby-purchase-agent`. It uses
