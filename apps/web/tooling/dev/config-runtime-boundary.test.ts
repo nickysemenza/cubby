@@ -75,6 +75,7 @@ test("Cloudflare config keeps the runtime Job limits and identity loadable", asy
     },
     "serve",
   );
+  const environmentConfig = { ...config, ...config.environments.ssr };
   for (const denied of config.server.fs.deny) {
     for (const runtimeRoot of [
       path.join(root, "src"),
@@ -93,7 +94,7 @@ test("Cloudflare config keeps the runtime Job limits and identity loadable", asy
   ]) {
     assert.equal(
       isFileLoadingAllowed(
-        config,
+        environmentConfig,
         path.resolve(root, "../../packages/shared/src", file),
       ),
       true,
@@ -105,13 +106,16 @@ test("Cloudflare config keeps the runtime Job limits and identity loadable", asy
     "src/server/worker-identity.ts",
   ]) {
     assert.equal(
-      isFileLoadingAllowed(config, path.join(root, file)),
+      isFileLoadingAllowed(environmentConfig, path.join(root, file)),
       true,
       `${file} must remain loadable by the Worker runtime`,
     );
   }
   assert.equal(
-    isFileLoadingAllowed(config, path.join(root, "cloudflare.config.ts")),
+    isFileLoadingAllowed(
+      environmentConfig,
+      path.join(root, "cloudflare.config.ts"),
+    ),
     false,
     "deployment configuration must remain denied",
   );

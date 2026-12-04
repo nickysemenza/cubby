@@ -3298,13 +3298,12 @@ type OwnCheckId<D> = D extends {
     dataQuality: { checks: readonly { id: infer Id extends string }[] };
   };
 }
-  ?
-      | Id
-      | (D extends { capabilities: { dataQuality: { displayImage: false } } }
-          ? never
-          : D extends { key: infer K extends string }
-            ? `${Lowercase<K>}_display_image`
-            : never)
+  ? | Id
+    | (D extends { capabilities: { dataQuality: { displayImage: false } } }
+        ? never
+        : D extends { key: infer K extends string }
+          ? `${Lowercase<K>}_display_image`
+          : never)
   : never;
 export type ReadSchemaFacts<D> = Readonly<{
   ownDataCheck: z.ZodEnum<{ [Id in OwnCheckId<D>]: Id }>;

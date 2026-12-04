@@ -86,7 +86,7 @@ const titleValue = z.string().nullish();
 const recordId = z.string();
 const displayImageUrls = z.array(z.looseObject({ url: z.string() })).nullish();
 
-export function manifestPreviewCard<E extends ManifestPreviewEntity>(
+function manifestPreviewCard<E extends ManifestPreviewEntity>(
   queryClient: QueryClient,
   entity: E,
   data: EntityDetailByEntity[E],
@@ -144,7 +144,7 @@ export function manifestPreviewCard<E extends ManifestPreviewEntity>(
 
 // ── USDA food ───────────────────────────────────────────────────────────────
 
-export function toUsdaCard(
+function toUsdaCard(
   fdcId: number,
   data: FoodSummaryWithLinkedProducts,
 ): ManifestCardProps {
@@ -192,7 +192,7 @@ export function toUsdaCard(
   };
 }
 
-export function UsdaFoodPreviewContent({
+function UsdaFoodPreviewContent({
   fdcId,
   showOpenAction = true,
   showIdentityHeader = true,

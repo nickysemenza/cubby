@@ -53,7 +53,7 @@ const isDisplayUnit = (unit: string): boolean => !NUTRIENT_UNIT_RE.test(unit);
  * they connect an islanded unit into the rest of the graph. Shared by the
  * graph and the workbench's "Current conversions" table so they never disagree.
  */
-export const isDisplayMapping = (m: UnitMapping): boolean =>
+const isDisplayMapping = (m: UnitMapping): boolean =>
   isDisplayUnit(m.a.unit) && isDisplayUnit(m.b.unit);
 
 const amountKind = (unit: string): string => unitKindOrNull(unit) ?? "other";

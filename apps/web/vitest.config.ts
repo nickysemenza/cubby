@@ -124,14 +124,10 @@ function workersTestPluginOptions(): Parameters<typeof cloudflareTest>[0] {
         });
       },
     },
-    experimental: {
-      newConfig: {
-        configPath: join(
-          import.meta.dirname,
-          "tooling/workers-test.cloudflare.config.ts",
-        ),
-      },
-    },
+    config: join(
+      import.meta.dirname,
+      "tooling/workers-test.cloudflare.config.ts",
+    ),
   };
 }
 
