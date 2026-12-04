@@ -453,8 +453,9 @@ For finite simulator smoke, QA or input journeys in the shared T3 Device panel, 
 The harness keeps the returned launcher, host configuration and session on
 every driver command, and leaves the shared session and daemon running.
 Single-file `.ad` journeys use `replay` in that session; `test` would fork an
-attempt session and conflict with an already-open panel. Replay diagnostics and
-root scenario results remain in the sanitized harness bundle.
+attempt session and conflict with an already-open panel. The run bundle retains
+scenario results and failure evidence, and the runner captures command output
+in `runner.log`.
 Watch mode keeps its owned driver lifecycle and rejects this override.
 
 ## Fixture previews and warm HMR validation

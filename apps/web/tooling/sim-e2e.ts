@@ -2,16 +2,13 @@ import { parseEntityId } from "@cubby/schemas/identifiers";
 import { createPostgresPool } from "./postgres-pool";
 import { execFileSync, spawn } from "node:child_process";
 import { pollUntil, retryWithBackoff } from "@cubby/shared/retry";
-import { localTestEnvironment } from "./e2e-process-env.ts";
 import { nativeSourceFingerprint } from "./native-source-fingerprint.ts";
-import { spawnToExit } from "cubby/tooling/run";
 import { holdLock, NATIVE_DEVICE_LOCK } from "./dev-services/harness-lock.ts";
 import { sharedDeviceCommand } from "../../apple/tooling/lib/shared-device-command.ts";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import {
   appendFileSync,
   existsSync,
-  mkdirSync,
   readFileSync,
   readdirSync,
   statSync,
@@ -19,16 +16,10 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { homedir } from "node:os";
-import { fileURLToPath } from "node:url";
 import { request } from "@playwright/test";
-import { type Pool } from "pg";
 import { z } from "zod";
 
 import { writeE2ERunBundle } from "./e2e-run-bundle";
-import {
-  collectNativeDriverDiagnostics,
-  projectNativeNavigationSnapshot,
-} from "./native-driver-diagnostics";
 import { simulatorInventorySchema } from "./simulator-inventory-schema";
 import {
   iosSimulatorDeviceType,
@@ -36,21 +27,17 @@ import {
 } from "../../apple/tooling/apple-simulator-selection.ts";
 import { scrubErrorMessage } from "../src/lib/error-diagnostics";
 import { operationCall } from "../tests/e2e/support/operation";
-import { openWorkerdRuntime, type WorkerdRuntime } from "./workerd-runtime";
-import { leaseNamedDatabase } from "./test-database-lease";
-import { buildWebWorker } from "./build-cf";
+import type { WorkerdRuntime } from "./workerd-runtime";
+import { createNativeE2ERun, repoRoot, webRoot } from "./native-e2e-runtime";
+import {
+  SIM_PRODUCT_NAME,
+  SIM_PRODUCT_UPDATED_NAME,
+} from "./scenarios/simulator-product-fixture";
 
-const webRoot = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "..",
-);
-const repoRoot = path.resolve(webRoot, "../..");
 const kitRoot = path.join(repoRoot, "apps/apple/CubbyKit");
 const appleRoot = path.join(repoRoot, "apps/apple");
 // `pnpm test:e2e:sim -- <flags>` may forward the separator itself.
 const rawFlags = process.argv.slice(2).filter((argument) => argument !== "--");
-// Agents read this 2k-line file in slices to learn its modes; keep this the
-// one place that answers "which flag, which env, where are the artifacts".
 if (rawFlags.includes("--help") || rawFlags.includes("-h")) {
   console.log(`pnpm test:e2e:sim -- [mode] [modifiers]
 
@@ -63,11 +50,9 @@ Modes (one per run; no mode = search/detail smoke in the iOS simulator):
     --photo [--purchase]     synthetic photo-inventory (+ wardrobe purchase) run
   --extended-journey         full native edit, view-switch and filter journey
   --video                    selected journey plus MP4 and contact sheet
-  --layout [--video]         layout probe screens
   --product-clarity [--video]  focused synthetic Product journey (Maestro)
   --input-journey [--video]
                              PhotosPicker input acceptance
-  --emoji-review [--video]   category emoji review replay
   --qa [--hold] [--video] [--journey qa-a,qa-b]
                              seeded synthetic household QA pass; --hold keeps it
                              up; --journey replays only the named scripts
@@ -83,26 +68,38 @@ Workflow guide: apps/apple/ITERATION.md; acceptance map: docs/agents/validation-
   process.exit(0);
 }
 const journeyFlag = rawFlags.indexOf("--journey");
-/** `--journey a,b`: `--qa` script names without extension. */
-const selectedJourneys: readonly string[] = (() => {
-  if (journeyFlag < 0) return [];
-  const value = rawFlags[journeyFlag + 1];
-  if (!value) throw new Error("--journey needs a comma-separated id list");
-  return value.split(",");
-})();
-const flags = rawFlags.filter(
-  (argument, index) =>
-    argument !== "--journey" && rawFlags[index - 1] !== "--journey",
+const journeyList = journeyFlag < 0 ? undefined : rawFlags[journeyFlag + 1];
+if (journeyFlag >= 0 && (!journeyList || journeyList.startsWith("-")))
+  throw new Error("--journey needs a comma-separated id list");
+const selectedJourneys = journeyList?.split(",") ?? [];
+const flags = new Set(
+  rawFlags.filter(
+    (_, index) =>
+      journeyFlag < 0 || (index !== journeyFlag && index !== journeyFlag + 1),
+  ),
 );
-const headless = flags.includes("--headless");
-const photo = flags.includes("--photo");
-const purchase = flags.includes("--purchase");
-const inputJourney = flags.includes("--input-journey");
-const video = flags.includes("--video");
-const layout = flags.includes("--layout");
-const extendedJourney = flags.includes("--extended-journey");
-const productClarity = flags.includes("--product-clarity");
-const emojiReview = flags.includes("--emoji-review");
+const headless = flags.delete("--headless");
+const photo = flags.delete("--photo");
+const purchase = flags.delete("--purchase");
+const inputJourney = flags.delete("--input-journey");
+const video = flags.delete("--video");
+const extendedJourney = flags.delete("--extended-journey");
+const productClarity = flags.delete("--product-clarity");
+const qa = flags.delete("--qa");
+const qaHold = flags.delete("--hold");
+if (
+  flags.size ||
+  [headless, inputJourney, extendedJourney, productClarity, qa].filter(Boolean)
+    .length > 1 ||
+  ((qaHold || selectedJourneys.length > 0) && !qa) ||
+  (headless && video) ||
+  (photo && !headless) ||
+  (purchase && !photo)
+)
+  throw new Error(
+    "Invalid simulator arguments. See pnpm test:e2e:sim -- --help.",
+  );
+
 if (process.env.CUBBY_E2E_AGENT_DEVICE) {
   const driver = sharedDeviceCommand("pnpm", [
     "exec",
@@ -115,150 +112,51 @@ if (process.env.CUBBY_E2E_AGENT_DEVICE) {
     throw new Error("Shared driver targets a different device");
   process.env.CUBBY_SIM_DEVICE = udid;
 }
-const qa = flags.includes("--qa");
-const qaHold = flags.includes("--hold");
-if (
-  extendedJourney &&
-  (headless || layout || productClarity || emojiReview || inputJourney || qa)
-)
-  throw new Error(
-    "--extended-journey is a standalone simulator mode; it may add --video",
-  );
-if (
-  (qa &&
-    flags.some(
-      (flag) => flag !== "--qa" && flag !== "--hold" && flag !== "--video",
-    )) ||
-  (qaHold && !qa) ||
-  (emojiReview &&
-    flags.some((flag) => flag !== "--emoji-review" && flag !== "--video")) ||
-  (inputJourney &&
-    (headless || photo || purchase || layout || productClarity)) ||
-  (video && headless) ||
-  (layout && (headless || photo || purchase || productClarity)) ||
-  (productClarity && (headless || photo || purchase)) ||
-  (photo && !headless) ||
-  (purchase && !photo) ||
-  flags.some(
-    (argument) =>
-      ![
-        "--extended-journey",
-        "--emoji-review",
-        "--input-journey",
-        "--headless",
-        "--video",
-        "--photo",
-        "--purchase",
-        "--layout",
-        "--product-clarity",
-        "--qa",
-        "--hold",
-      ].includes(argument),
-  )
-)
-  throw new Error(
-    "Usage (see --help): sim-e2e.ts [--emoji-review [--video] | --input-journey [--video] | --extended-journey [--video] | --video | --layout [--video] | --product-clarity [--video] | --qa [--hold] [--video] [--journey qa-a,qa-b] | --headless [--photo [--purchase]]]",
-  );
 const lane = qa
   ? "sim-qa-e2e"
-  : emojiReview
-    ? "sim-emoji-review-e2e"
-    : inputJourney
-      ? "sim-input-journey-e2e"
-      : productClarity
-        ? "sim-product-clarity-e2e"
-        : layout
-          ? "sim-layout-e2e"
-          : purchase
-            ? "headless-wardrobe-e2e"
-            : photo
-              ? "headless-photo-e2e"
-              : headless
-                ? "headless-e2e"
-                : "sim-e2e";
-// Database bootstrap validates the caller's environment before simulation-only overrides.
-const bootstrapEnvironment = { ...process.env };
-for (const [key, value] of Object.entries(
-  localTestEnvironment({
-    R2_ENDPOINT: "http://127.0.0.1:9",
-    R2_PUBLIC_URL: "http://127.0.0.1:9",
-    BETTER_AUTH_SECRET: "cubby-sim-local-secret",
-  }),
-))
-  process.env[key] ??= value;
-
-const adminURL = "postgresql://postgres:password@localhost:55432/postgres";
-const simName = `cubby_sim_${randomBytes(8).toString("hex")}`;
-const databaseURL = adminURL.replace(/\/postgres$/u, `/${simName}`);
-process.env.DATABASE_URL = databaseURL;
-const artifacts = path.join(repoRoot, "artifacts", lane, simName);
-mkdirSync(artifacts, { recursive: true });
+  : inputJourney
+    ? "sim-input-journey-e2e"
+    : productClarity
+      ? "sim-product-clarity-e2e"
+      : purchase
+        ? "headless-wardrobe-e2e"
+        : photo
+          ? "headless-photo-e2e"
+          : headless
+            ? "headless-e2e"
+            : "sim-e2e";
+const {
+  databaseName: simName,
+  databaseURL,
+  artifacts,
+  run,
+  signal,
+  startRuntime,
+} = createNativeE2ERun(lane, "offline");
 const runStartedAt = performance.now();
 const phases: Array<{ name: string; durationMs: number }> = [];
 let phase = "setup";
 let nativeBuildBinary: string | undefined;
 let nativeBuildSourceVersion: string | undefined;
-/** Whether the run installed a certified bundle instead of compiling one. */
-let currentNativeSourceVersion: (() => string) | undefined;
-let nativeBuildReady = false;
 const scenarioEvidence: string[] = [];
 let xcodebuildVersion: string | undefined;
 let simulatorName: string | undefined;
 let simulatorRuntime: string | undefined;
-let interrupted: NodeJS.Signals | undefined;
-let activeChild: ReturnType<typeof spawn> | undefined;
-for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  process.on(signal, () => {
-    // A second signal abandons cleanup, so a hung cleanup can still be broken.
-    if (interrupted) process.exit(signal === "SIGINT" ? 130 : 143);
-    interrupted = signal;
-    activeChild?.kill("SIGTERM");
-  });
-}
-
-async function assertNativeEdit(
-  productId: string,
-  expectedName?: string,
-  expectedEmoji?: string | null,
-): Promise<void> {
-  const checkPool = createPostgresPool({ connectionString: databaseURL });
+async function assertNativeEdit(productId: string): Promise<void> {
+  const pool = createPostgresPool({ connectionString: databaseURL });
   try {
-    const { SIM_PRODUCT_UPDATED_NAME } =
-      await import("./scenarios/simulator-product-fixture");
-    const targetName =
-      expectedName ??
-      (emojiReview
-        ? "Synthetic Emoji Category Updated"
-        : SIM_PRODUCT_UPDATED_NAME);
-    const readName = async () => {
-      const result = await checkPool.query<{
-        name: string;
-        emoji: string | null;
-      }>(
-        emojiReview
-          ? 'SELECT name, emoji FROM "ProductCategory" WHERE shortcode = $1'
-          : 'SELECT name, NULL::text AS emoji FROM "Product" WHERE shortcode = $1',
-        [productId],
-      );
-      const row = result.rows[0];
-      return expectedEmoji === undefined || row?.emoji === expectedEmoji
-        ? row?.name
-        : undefined;
-    };
-    try {
-      await pollUntil(
-        async () => ((await readName()) === targetName ? true : undefined),
-        { label: `native edit of ${productId}`, timeoutMs: 15_000 },
-      );
-    } catch (error) {
-      throw new Error(
-        `Native edit did not reach ${simName}: ${(await readName()) ?? "missing"}`,
-        { cause: error },
-      );
-    }
-    console.log(`[${lane}] Native edit verified in ${simName}`);
+    await pollUntil(
+      async () => {
+        const { rows } = await pool.query<{ name: string }>(
+          'SELECT name FROM "Product" WHERE shortcode = $1',
+          [productId],
+        );
+        return rows[0]?.name === SIM_PRODUCT_UPDATED_NAME ? true : undefined;
+      },
+      { label: `native edit of ${productId}`, timeoutMs: 15_000 },
+    );
   } finally {
-    await checkPool.end();
+    await pool.end();
   }
 }
 
@@ -458,76 +356,17 @@ async function exercisePhotoProcessingJobs(imageIDs: string[]): Promise<void> {
   }
 }
 
-async function run(
-  command: string,
-  args: string[],
-  cwd = repoRoot,
-  stdoutFile?: string,
-  allowInterrupted = false,
-  environment: NodeJS.ProcessEnv = process.env,
-  stderrFile?: string,
-): Promise<void> {
-  if (interrupted && !allowInterrupted)
-    throw new Error(`${lane} interrupted by ${interrupted}`);
-  const routed = sharedDeviceCommand(command, args, environment);
-  if (!routed) return;
-  command = routed.command;
-  args = routed.args;
-  appendFileSync(
-    path.join(artifacts, "commands.log"),
-    `${command} ${args.join(" ")}\n`,
-  );
-  const log = path.join(artifacts, "runner.log");
-  const status = await spawnToExit(command, args, {
-    cwd,
-    env: environment,
-    stdio: ["ignore", "pipe", "pipe"],
-    onSpawn: (child) => {
-      activeChild = child;
-      for (const stream of [child.stdout, child.stderr]) {
-        stream?.on("data", (chunk: Buffer) => {
-          appendFileSync(log, chunk);
-          if (stdoutFile && stream === child.stdout)
-            appendFileSync(stdoutFile, chunk);
-          if (stderrFile && stream === child.stderr)
-            appendFileSync(stderrFile, chunk);
-          if (!stdoutFile || stream === child.stderr)
-            (stream === child.stdout ? process.stdout : process.stderr).write(
-              chunk,
-            );
-        });
-      }
-    },
-    onClose: () => {
-      activeChild = undefined;
-    },
-  });
-  if (status !== 0 || (interrupted && !allowInterrupted))
-    throw new Error(
-      `${command} exited ${status}${interrupted ? ` after ${interrupted}` : ""}`,
-    );
-}
-
 async function simulator(): Promise<
   NonNullable<ReturnType<typeof selectIOSSimulator>>
 > {
-  const raw = await new Promise<string>((resolve, reject) => {
-    const child = spawn("xcrun", [
-      "simctl",
-      "list",
-      "devices",
-      "available",
-      "-j",
-    ]);
-    let output = "";
-    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-      output += chunk;
-    });
-    child.once("close", (code) =>
-      code === 0 ? resolve(output) : reject(new Error("simctl list failed")),
-    );
-    child.once("error", reject);
-  });
+  const raw = execFileSync(
+    "xcrun",
+    ["simctl", "list", "devices", "available", "-j"],
+    {
+      encoding: "utf8",
+      timeout: 30_000,
+    },
+  );
   const parsed = simulatorInventorySchema.parse(JSON.parse(raw));
   const preferred = process.env.CUBBY_SIM_DEVICE;
   const selected = selectIOSSimulator(parsed, preferred, {
@@ -625,40 +464,16 @@ async function recordSimulatorVideo(
   };
 }
 
-function startDatabaseWatchdog(): void {
-  const watchdog = spawn(
-    process.execPath,
-    [
-      path.join(webRoot, "tooling/e2e-db-watchdog.mjs"),
-      adminURL,
-      simName,
-      String(process.pid),
-      path.join(artifacts, "watchdog.log"),
-    ],
-    { cwd: webRoot, detached: true, stdio: "ignore" },
-  );
-  if (!watchdog.pid) throw new Error("Could not start E2E DB watchdog");
-  watchdog.unref();
-}
-
 async function runHeadlessPhotoScenario(
   url: URL,
   objectStorageUrl: string,
-  userId: string,
 ): Promise<void> {
   const scenarioStarted = performance.now();
-  const pool = createPostgresPool({ connectionString: databaseURL });
-  try {
-    const { seedSimulatorPhotoActor } = await import("./scenarios/simulator");
-    await seedSimulatorPhotoActor(pool, userId);
-  } finally {
-    await pool.end();
-  }
   const imagePaths = ["shirt", "label", "boots"].map((label) =>
     path.join(webRoot, "tests/e2e/fixtures", `synthetic-wardrobe-${label}.png`),
   );
   const nativeOutput = path.join(artifacts, "native-photo-output.txt");
-  const sourceFingerprint = nativeSourceFingerprint({ includeApp: false });
+  nativeBuildSourceVersion = nativeSourceFingerprint({ includeApp: false });
   await run(
     "pnpm",
     [
@@ -669,14 +484,9 @@ async function runHeadlessPhotoScenario(
       url.origin,
       ...imagePaths,
     ],
-    repoRoot,
-    nativeOutput,
+    { stdoutFile: nativeOutput },
   );
   nativeBuildBinary = path.join(kitRoot, ".build/debug/cubby");
-  nativeBuildSourceVersion = sourceFingerprint;
-  currentNativeSourceVersion = () =>
-    nativeSourceFingerprint({ includeApp: false });
-  nativeBuildReady = true;
   const match = readFileSync(nativeOutput, "utf8").match(
     /Headless native photo import verified: (RUN-[A-Z0-9]+)/u,
   );
@@ -808,8 +618,6 @@ async function runHeadlessProductScenario(
   url: URL,
   productId: string,
 ): Promise<void> {
-  const { SIM_PRODUCT_NAME, SIM_PRODUCT_UPDATED_NAME } =
-    await import("./scenarios/simulator-product-fixture");
   const started = performance.now();
   const args = [
     "headless-product-edit",
@@ -825,10 +633,7 @@ async function runHeadlessProductScenario(
   nativeBuildSourceVersion = nativeSourceFingerprint({ includeApp: false });
   await run("pnpm", ["apple", "cli", ...args]);
   nativeBuildBinary = path.join(kitRoot, ".build/debug/cubby");
-  currentNativeSourceVersion = () =>
-    nativeSourceFingerprint({ includeApp: false });
-  nativeBuildReady = true;
-  await assertNativeEdit(productId, SIM_PRODUCT_UPDATED_NAME);
+  await assertNativeEdit(productId);
   console.log(
     `[${lane}] Native scenario ${(performance.now() - started).toFixed(0)}ms`,
   );
@@ -836,7 +641,7 @@ async function runHeadlessProductScenario(
 
 function nativeBuildMetadata() {
   const fingerprint =
-    nativeBuildReady && nativeBuildBinary && existsSync(nativeBuildBinary)
+    nativeBuildBinary && existsSync(nativeBuildBinary)
       ? createHash("sha256")
           .update(readFileSync(nativeBuildBinary))
           .digest("hex")
@@ -844,7 +649,8 @@ function nativeBuildMetadata() {
   const nativeFresh =
     fingerprint !== null &&
     nativeBuildSourceVersion !== undefined &&
-    currentNativeSourceVersion?.() === nativeBuildSourceVersion;
+    nativeSourceFingerprint({ includeApp: !headless }) ===
+      nativeBuildSourceVersion;
   const runtime = {
     mode: headless ? "headless-cli" : "ios-simulator",
     ...(xcodebuildVersion && { xcodebuildVersion }),
@@ -899,15 +705,8 @@ function retainRunDiagnostics(failure: Error | undefined): string[] {
       evidenceFiles.push(diagnostic);
     }
   }
-  const sourceStatus = path.join(artifacts, "source-status.txt");
-  writeFileSync(
-    sourceStatus,
-    execFileSync("git", ["status", "--porcelain"], { cwd: repoRoot }),
-  );
-  evidenceFiles.push(sourceStatus);
   for (const name of [
     "failure.txt",
-    "failure.png",
     "failure-ui-tree.ndjson",
     "diagnostic-error.txt",
     "fixture-app-settings.json",
@@ -917,17 +716,21 @@ function retainRunDiagnostics(failure: Error | undefined): string[] {
   ]) {
     const evidence = path.join(artifacts, name);
     if (!existsSync(evidence)) continue;
-    if (name !== "failure.png")
-      writeFileSync(
-        evidence,
-        readFileSync(evidence, "utf8")
-          .split("\n")
-          .map(scrubErrorMessage)
-          .join("\n"),
-      );
+    writeFileSync(
+      evidence,
+      readFileSync(evidence, "utf8")
+        .split("\n")
+        .map(scrubErrorMessage)
+        .join("\n"),
+    );
     evidenceFiles.push(evidence);
   }
-  return evidenceFiles;
+  return [
+    ...evidenceFiles,
+    ...["failure.png", "junit.xml", "contact-sheet.png"]
+      .map((name) => path.join(artifacts, name))
+      .filter((file) => existsSync(file)),
+  ];
 }
 
 function finishE2ERun(failure: Error | undefined): Error | undefined {
@@ -953,11 +756,9 @@ function finishE2ERun(failure: Error | undefined): Error | undefined {
       scenario: lane,
       fixture: productClarity
         ? "synthetic-product-evidence"
-        : layout
-          ? "synthetic-layout"
-          : photo
-            ? "synthetic-wardrobe"
-            : "synthetic-product",
+        : photo
+          ? "synthetic-wardrobe"
+          : "synthetic-product",
       fixtureVersion: 1,
       phase,
       phases,
@@ -967,7 +768,7 @@ function finishE2ERun(failure: Error | undefined): Error | undefined {
     console.log(`[${lane}] E2E artifact: ${manifest}`);
     if (failure)
       console.log(
-        `[${lane}] Replay: pnpm test:e2e:sim -- ${flags.join(" ")}\n[${lane}] Evidence: ${manifest}`,
+        `[${lane}] Replay: pnpm test:e2e:sim -- ${rawFlags.join(" ")}\n[${lane}] Evidence: ${manifest}`,
       );
     return failure;
   } catch (artifactError) {
@@ -986,7 +787,6 @@ async function seedNativeScenario(
   objectStorageUrl: string,
 ): Promise<{
   productId: string;
-  layoutRunID?: string;
   purchaseId?: string;
 }> {
   const seedPool = createPostgresPool({ connectionString: databaseURL });
@@ -994,8 +794,6 @@ async function seedNativeScenario(
     const {
       seedSimulatorPhotoActor,
       seedSimulatorScenario,
-      seedSimulatorEmojiCategory,
-      seedSimulatorLayoutRun,
       seedSimulatorProductClarity,
     } = await import("./scenarios/simulator");
     await seedSimulatorPhotoActor(seedPool, userId);
@@ -1013,16 +811,11 @@ async function seedNativeScenario(
     }
     if (productClarity)
       return await seedSimulatorProductClarity(seedPool, userId);
-    if (emojiReview)
-      return { productId: await seedSimulatorEmojiCategory(seedPool, userId) };
     return {
       productId:
         photo || inputJourney
           ? ""
           : await seedSimulatorScenario(seedPool, userId),
-      layoutRunID: layout
-        ? await seedSimulatorLayoutRun(seedPool, userId)
-        : undefined,
     };
   } finally {
     await seedPool.end();
@@ -1126,7 +919,7 @@ async function runQaJourneys(
     console.log(
       `[${lane}] HOLD ${databaseURL} ids=${path.join(artifacts, "qa-ids.json")}; touch ${stop} to finish`,
     );
-    const stopped = () => existsSync(stop) || interrupted !== undefined;
+    const stopped = () => existsSync(stop) || signal.aborted;
     while (!stopped())
       await new Promise((resolve) => setTimeout(resolve, 2000));
     return;
@@ -1152,30 +945,26 @@ async function runQaJourneys(
     attempt: number,
     variables: Record<string, string>,
   ) =>
-    run(
-      "pnpm",
-      [
-        "exec",
-        "agent-device",
-        "test",
-        `apps/apple/e2e/${journey}`,
-        ...common,
-        "--retries",
-        "0",
-        "--artifacts-dir",
-        artifacts,
-        "--reporter",
-        "default",
-        "--reporter",
-        // Per attempt, so a retried pass keeps the failed attempt's report beside it.
-        `junit:${path.join(artifacts, `junit-${journey}-attempt-${attempt}.xml`)}`,
-        ...Object.entries(variables).flatMap(([key, value]) => [
-          "-e",
-          `${key}=${value}`,
-        ]),
-      ],
-      repoRoot,
-    );
+    run("pnpm", [
+      "exec",
+      "agent-device",
+      "test",
+      `apps/apple/e2e/${journey}`,
+      ...common,
+      "--retries",
+      "0",
+      "--artifacts-dir",
+      artifacts,
+      "--reporter",
+      "default",
+      "--reporter",
+      // Per attempt, so a retried pass keeps the failed attempt's report beside it.
+      `junit:${path.join(artifacts, `junit-${journey}-attempt-${attempt}.xml`)}`,
+      ...Object.entries(variables).flatMap(([key, value]) => [
+        "-e",
+        `${key}=${value}`,
+      ]),
+    ]);
   // A scroll can land short while a detail page is still laying out; a journey only
   // writes after its last scroll, so one retry from a relaunched app is a clean replay.
   const withRetry = <T>(name: string, play: (attempt: number) => Promise<T>) =>
@@ -1188,7 +977,7 @@ async function runQaJourneys(
         delayFor: (outcome, index) => {
           if (outcome.ok) return null;
           flaky.push(name);
-          if (index >= 1 || interrupted) return null;
+          if (index >= 1 || signal.aborted) return null;
           console.log(
             `[${lane}] ${name} attempt ${index + 1} failed; retrying`,
           );
@@ -1243,7 +1032,6 @@ async function runNativeJourney(
   deviceID: string,
   common: string[],
   productId: string,
-  layoutRunID?: string,
   purchaseId?: string,
 ): Promise<void> {
   // CLI replay owns a separate daemon. Release the prepare daemon so it
@@ -1254,63 +1042,35 @@ async function runNativeJourney(
     ? await recordSimulatorVideo(deviceID)
     : undefined;
   try {
-    await run(
-      "pnpm",
-      [
-        "exec",
-        "agent-device",
-        "test",
-        emojiReview
-          ? "apps/apple/e2e/emoji-review.ad"
-          : productClarity
-            ? "apps/apple/e2e/product-clarity.yaml"
-            : layout
-              ? "apps/apple/e2e/native-layout.ad"
-              : extendedJourney
-                ? "apps/apple/e2e/product-edit.ad"
-                : "apps/apple/e2e/product-browse.ad",
-        ...common,
-        ...(productClarity ? ["--maestro"] : []),
-        "--artifacts-dir",
-        artifacts,
-        "--reporter",
-        "default",
-        "--reporter",
-        path.join(webRoot, "tooling/native-replay-progress-reporter.ts"),
-        "--reporter",
-        `junit:${path.join(artifacts, "junit.xml")}`,
-        "-e",
-        `PRODUCT_ID=${productId}`,
-        ...(layoutRunID ? ["-e", `RUN_ID=${layoutRunID}`] : []),
-        ...(purchaseId ? ["-e", `PURCHASE_ID=${purchaseId}`] : []),
-      ],
-      repoRoot,
-      undefined,
-      false,
-      {
-        ...process.env,
-        ...(process.env.GITHUB_ACTIONS === "true" && {
-          CUBBY_NATIVE_DIAGNOSTICS_DIR: artifacts,
-        }),
-      },
-    );
+    await run("pnpm", [
+      "exec",
+      "agent-device",
+      "test",
+      productClarity
+        ? "apps/apple/e2e/product-clarity.yaml"
+        : extendedJourney
+          ? "apps/apple/e2e/product-edit.ad"
+          : "apps/apple/e2e/product-browse.ad",
+      ...common,
+      ...(productClarity ? ["--maestro"] : []),
+      "--artifacts-dir",
+      artifacts,
+      "--reporter",
+      "default",
+      "--reporter",
+      `junit:${path.join(artifacts, "junit.xml")}`,
+      "-e",
+      `PRODUCT_ID=${productId}`,
+      ...(purchaseId ? ["-e", `PURCHASE_ID=${purchaseId}`] : []),
+    ]);
   } finally {
     await stopRecording?.();
   }
-  if (!layout && !productClarity && (extendedJourney || emojiReview))
-    await assertNativeEdit(productId, undefined, null);
+  if (extendedJourney) await assertNativeEdit(productId);
 }
 
 async function main(): Promise<void> {
   let runtime: WorkerdRuntime | undefined;
-  let suggestionPeer:
-    | Awaited<
-        ReturnType<
-          (typeof import("./native-emoji-review-peer"))["createNativeEmojiReviewPeer"]
-        >
-      >
-    | undefined;
-  let productId = "";
   let releaseDevice: (() => Promise<void>) | undefined;
   let disposableSimulatorID: string | undefined;
   let inputDriverSessionArgs: string[] | undefined;
@@ -1322,9 +1082,7 @@ async function main(): Promise<void> {
       await run(
         "pnpm",
         ["exec", "agent-device", "close", ...inputDriverSessionArgs, "--json"],
-        repoRoot,
-        report,
-        true,
+        { stdoutFile: report, allowInterrupted: true },
       );
       return [];
     } catch (error) {
@@ -1348,31 +1106,18 @@ async function main(): Promise<void> {
   const cleanup = async (): Promise<Error[]> => {
     const errors = await closeInputDriver();
     try {
-      await suggestionPeer?.close();
-    } catch (error) {
-      errors.push(error instanceof Error ? error : new Error(String(error)));
-    }
-    try {
       await runtime?.close();
     } catch (error) {
       errors.push(error instanceof Error ? error : new Error(String(error)));
     }
     if (disposableSimulatorID) {
-      await run(
-        "xcrun",
-        ["simctl", "shutdown", disposableSimulatorID],
-        repoRoot,
-        undefined,
-        true,
-      ).catch(() => {});
+      await run("xcrun", ["simctl", "shutdown", disposableSimulatorID], {
+        allowInterrupted: true,
+      }).catch(() => {});
       try {
-        await run(
-          "xcrun",
-          ["simctl", "delete", disposableSimulatorID],
-          repoRoot,
-          undefined,
-          true,
-        );
+        await run("xcrun", ["simctl", "delete", disposableSimulatorID], {
+          allowInterrupted: true,
+        });
       } catch (error) {
         errors.push(error instanceof Error ? error : new Error(String(error)));
       }
@@ -1380,104 +1125,38 @@ async function main(): Promise<void> {
     return errors;
   };
   try {
-    phase = "web-build";
-    const buildStarted = performance.now();
-    await buildWebWorker();
-    phases.push({
-      name: "web-build",
-      durationMs: Math.round(performance.now() - buildStarted),
-    });
-    phase = "database";
-    const databaseStarted = performance.now();
-    let workerStarted = databaseStarted;
-    if (process.env.CUBBY_SIM_DB_EXTERNAL !== "1")
-      await run(
-        "node",
-        ["apps/web/tooling/dev-services/dev-db.ts", "up"],
-        repoRoot,
-        undefined,
-        false,
-        bootstrapEnvironment,
-      );
-    ({ runtime } = await openWorkerdRuntime(
-      {
-        profile: "offline",
-        database: {
-          lease: async () => {
-            const { lease } = await leaseNamedDatabase(
-              {
-                adminUrl: adminURL,
-                name: simName,
-                retention: "drop",
-                onCreated: () => {
-                  console.log(`[${lane}] Disposable database ${simName}`);
-                  startDatabaseWatchdog();
-                },
-              },
-              async () => undefined,
-            );
-            phases.push({
-              name: "database",
-              durationMs: Math.round(performance.now() - databaseStarted),
-            });
-            phase = "worker-startup";
-            workerStarted = performance.now();
-            return lease;
-          },
-        },
-        objectStorage: {},
+    let phaseStarted = performance.now();
+    const opened = await startRuntime({
+      memberName: "Simulator Test User",
+      phase: (next) => {
+        if (phase !== "setup")
+          phases.push({
+            name: phase,
+            durationMs: Math.round(performance.now() - phaseStarted),
+          });
+        phase = next;
+        phaseStarted = performance.now();
       },
-      async () => undefined,
-    ));
-    const url = new URL(runtime.origin);
-    const objectStorageUrl = runtime.objectStorageUrl;
-    if (!objectStorageUrl)
-      throw new Error("Native runtime is missing object storage");
-    const context = await request.newContext({
-      baseURL: url.origin,
-      extraHTTPHeaders: { Origin: url.origin },
     });
-    let userId: string;
-    try {
-      const response = await context.post("/api/auth/sign-up/email", {
-        data: {
-          email: "sim@cubby.localhost",
-          password: "cubby-sim-local-only",
-          name: "Simulator Test User",
-        },
-      });
-      if (!response.ok())
-        throw new Error(
-          `Simulator signup failed: ${response.status()} ${await response.text()}`,
-        );
-      userId = z
-        .object({ user: z.object({ id: z.string().min(1) }) })
-        .parse(await response.json()).user.id;
-    } finally {
-      await context.dispose();
-    }
-    const seeded = await seedNativeScenario(userId, objectStorageUrl);
-    productId = seeded.productId;
-    if (emojiReview) {
-      const { createNativeEmojiReviewPeer } =
-        await import("./native-emoji-review-peer");
-      suggestionPeer = await createNativeEmojiReviewPeer(url, productId);
-    }
-    const nativeOrigin = suggestionPeer?.url.origin ?? url.origin;
-    const layoutRunID = seeded.layoutRunID;
+    runtime = opened.runtime;
+    const { url, objectStorageUrl, userId } = opened.prepared;
+    const { productId, purchaseId } = await seedNativeScenario(
+      userId,
+      objectStorageUrl,
+    );
     console.log(
       `[${lane}] Workerd at ${url.origin}${productId ? `; seeded product ${productId}` : ""}`,
     );
 
-    phase = "native-scenario";
     phases.push({
       name: "worker-startup",
-      durationMs: Math.round(performance.now() - workerStarted),
+      durationMs: Math.round(performance.now() - phaseStarted),
     });
+    phase = "native-scenario";
     const scenarioStarted = performance.now();
     if (headless) {
       if (photo) {
-        await runHeadlessPhotoScenario(url, objectStorageUrl, userId);
+        await runHeadlessPhotoScenario(url, objectStorageUrl);
         if (purchase) {
           const { runWardrobeConvergenceScenario } =
             await import("./scenarios/wardrobe-convergence");
@@ -1510,8 +1189,7 @@ async function main(): Promise<void> {
             device.deviceTypeIdentifier,
             device.runtime,
           ],
-          repoRoot,
-          creation,
+          { stdoutFile: creation },
         );
         disposableSimulatorID = z
           .uuid()
@@ -1550,7 +1228,6 @@ async function main(): Promise<void> {
             sharedInputDriver.args.indexOf("--session") + 1
           ]!
         : `cubby-sim-${simName}`;
-      let simulatorReady = false;
       let driverPrepared = false;
       const install = async () => {
         const buildStarted = performance.now();
@@ -1558,28 +1235,22 @@ async function main(): Promise<void> {
         nativeBuildSourceVersion = nativeSourceFingerprint({
           includeApp: true,
         });
-        currentNativeSourceVersion = () =>
-          nativeSourceFingerprint({ includeApp: true });
         // The cached Nx target restores the app when its inputs are unchanged.
         await run("pnpm", ["exec", "nx", "run", "apple:simulator-build"]);
         nativeBuildBinary = path.join(appPath, "Cubby");
-        nativeBuildReady = true;
         phases.push({
           name: "native-build",
           durationMs: Math.round(performance.now() - buildStarted),
         });
         // Simulator startup competes with Swift compilation on hosted runners.
-        if (!simulatorReady) {
-          const bootStarted = performance.now();
-          if (device.state !== "Booted")
-            await run("xcrun", ["simctl", "boot", device.udid]);
-          await run("xcrun", ["simctl", "bootstatus", device.udid, "-b"]);
-          simulatorReady = true;
-          phases.push({
-            name: "simulator-boot",
-            durationMs: Math.round(performance.now() - bootStarted),
-          });
-        }
+        const bootStarted = performance.now();
+        if (device.state !== "Booted")
+          await run("xcrun", ["simctl", "boot", device.udid]);
+        await run("xcrun", ["simctl", "bootstatus", device.udid, "-b"]);
+        phases.push({
+          name: "simulator-boot",
+          durationMs: Math.round(performance.now() - bootStarted),
+        });
         const installStarted = performance.now();
         const plist = path.join(appPath, "Info.plist");
         const originalPlist = inputJourney ? readFileSync(plist) : undefined;
@@ -1629,7 +1300,7 @@ async function main(): Promise<void> {
             device.udid,
             "com.nickysemenza.cubby",
             "--cubby-e2e-server",
-            nativeOrigin,
+            url.origin,
           ]);
         } finally {
           phases.push({
@@ -1669,21 +1340,13 @@ async function main(): Promise<void> {
           });
         }
         driverPrepared = true;
-        let journey:
-          | Awaited<
-              ReturnType<
-                (typeof import("./scenarios/simulator-input-journey"))["createSimulatorInputJourney"]
-              >
-            >
-          | undefined;
-        let journeyPool: Pool | undefined;
         if (inputJourney) {
-          journeyPool = createPostgresPool({ connectionString: databaseURL });
-          const { createSimulatorInputJourney } =
-            await import("./scenarios/simulator-input-journey");
+          const pool = createPostgresPool({ connectionString: databaseURL });
           try {
-            journey = await createSimulatorInputJourney({
-              pool: journeyPool,
+            const { createSimulatorInputJourney } =
+              await import("./scenarios/simulator-input-journey");
+            const journey = await createSimulatorInputJourney({
+              pool,
               userId,
               repoRoot,
               artifacts,
@@ -1692,35 +1355,20 @@ async function main(): Promise<void> {
               common: inputDriverSessionArgs ?? common,
               agentDeviceCommand: sharedInputDriver?.command,
               run: (command, args, stdoutFile) =>
-                run(command, args, repoRoot, stdoutFile),
+                run(command, args, { stdoutFile }),
             });
             await journey.installInputs();
-            scenarioEvidence.push(
-              ...journey.inputs,
-              path.join(artifacts, "fixture-app-settings.json"),
-            );
-          } catch (error) {
-            await journeyPool.end();
-            throw error;
-          }
-        }
-        await launch();
-        if (journey && journeyPool) {
-          try {
+            scenarioEvidence.push(...journey.inputs);
+            await launch();
             scenarioEvidence.push(await journey.execute());
           } finally {
-            await journeyPool.end();
+            await pool.end();
           }
-        } else if (qa) {
-          await runQaJourneys(common, launch);
         } else {
-          await runNativeJourney(
-            device.udid,
-            common,
-            productId,
-            layoutRunID,
-            seeded.purchaseId,
-          );
+          await launch();
+          if (qa) await runQaJourneys(common, launch);
+          else
+            await runNativeJourney(device.udid, common, productId, purchaseId);
         }
       } catch (error) {
         await run("xcrun", [
@@ -1756,8 +1404,7 @@ async function main(): Promise<void> {
               "--json",
               ...diagnosticArgs,
             ],
-            repoRoot,
-            path.join(artifacts, "failure-ui-tree.ndjson"),
+            { stdoutFile: path.join(artifacts, "failure-ui-tree.ndjson") },
           );
         } catch (diagnosticError) {
           appendFileSync(
@@ -1765,12 +1412,11 @@ async function main(): Promise<void> {
             String(diagnosticError),
           );
         } finally {
-          await run("pnpm", [
-            "exec",
-            "agent-device",
-            "close",
-            ...diagnosticArgs,
-          ]).catch(console.error);
+          await run(
+            "pnpm",
+            ["exec", "agent-device", "close", ...diagnosticArgs],
+            { allowInterrupted: true },
+          ).catch(console.error);
         }
         throw error;
       }
@@ -1779,6 +1425,7 @@ async function main(): Promise<void> {
       name: "native-scenario",
       durationMs: Math.round(performance.now() - scenarioStarted),
     });
+    signal.throwIfAborted();
     phase = "completed";
   } catch (error) {
     failure = error instanceof Error ? error : new Error(String(error));
@@ -1786,7 +1433,11 @@ async function main(): Promise<void> {
     console.error(`[${lane}] Failure artifacts: ${artifacts}`);
   } finally {
     const cleanupErrors = await cleanup();
-    await releaseDevice?.();
+    await releaseDevice?.().catch((error: unknown) => {
+      cleanupErrors.push(
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    });
     if (cleanupErrors.length > 0) {
       phase = "cleanup";
       failure = new AggregateError(
@@ -1795,48 +1446,7 @@ async function main(): Promise<void> {
       );
     }
   }
-  if (process.env.GITHUB_ACTIONS === "true") {
-    try {
-      const diagnostics = await collectNativeDriverDiagnostics(
-        path.join(homedir(), ".agent-device"),
-        new Date(performance.timeOrigin + runStartedAt).toISOString(),
-      );
-      let navigation:
-        | ReturnType<typeof projectNativeNavigationSnapshot>
-        | undefined;
-      const snapshot = path.join(artifacts, "failure-ui-tree.ndjson");
-      if (existsSync(snapshot)) {
-        try {
-          navigation = projectNativeNavigationSnapshot(
-            statSync(snapshot).size <= 2_000_000
-              ? JSON.parse(readFileSync(snapshot, "utf8"))
-              : undefined,
-          );
-        } catch {
-          navigation = projectNativeNavigationSnapshot(undefined);
-        }
-      }
-      const output = path.join(artifacts, "native-driver-diagnostics.json");
-      writeFileSync(
-        output,
-        `${JSON.stringify({ ...diagnostics, ...(navigation && { navigation }) }, null, 2)}\n`,
-      );
-      scenarioEvidence.push(output);
-    } catch {
-      console.warn(`[${lane}] Native driver diagnostics unavailable`);
-    }
-    const textDiagnostics = path.join(
-      artifacts,
-      "native-text-entry-diagnostics.json",
-    );
-    if (existsSync(textDiagnostics)) scenarioEvidence.push(textDiagnostics);
-    const replayDiagnostics = path.join(
-      artifacts,
-      "native-replay-driver-diagnostics.json",
-    );
-    if (existsSync(replayDiagnostics)) scenarioEvidence.push(replayDiagnostics);
-  }
-  failure = finishE2ERun(failure);
+  failure = finishE2ERun(failure ?? signal.reason);
   if (failure !== undefined) throw failure;
 }
 
