@@ -1,13 +1,10 @@
-import {
-  defaultRangeExtractor,
-  useVirtualizer,
-  type Range,
-} from "@tanstack/react-virtual";
+import { useVirtualizer, type Range } from "@tanstack/react-virtual";
 import {
   useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -50,7 +47,14 @@ type GroupedItem =
 
 /** First estimate for a row detail; the rendered element is then measured. */
 const ROW_DETAIL_ESTIMATE = 160;
-const TABLE_OVERSCAN = 12;
+/** Idle overscan per side so the first frame of a flick in either direction has buffer. */
+const IDLE_RUNWAY_PX = 352;
+/** Forward overscan while scrolling so fast trackpad momentum stays inside mounted rows. */
+const FORWARD_RUNWAY_PX = 528;
+/** Trailing buffer behind the scroll direction; keeps total mounted rows constant on reversal. */
+const TRAILING_RUNWAY_PX = 176;
+/** Height of the bottom infinite-scroll status row plus four skeleton rows. */
+export const INFINITE_SENTINEL_ROWS = 5;
 
 /**
  * The viewport height the server lays the first rows out for. Neither the
@@ -292,21 +296,64 @@ export function useTableVirtualizer({
     }
     return -1;
   }, [baseCount, getItemKey, retainedItemKey]);
+  const lastRangeStartRef = useRef<number | null>(null);
+  const scrollDirectionRef = useRef<"forward" | "backward" | null>(null);
+  const idleOverscan = Math.max(
+    8,
+    Math.min(16, Math.ceil(IDLE_RUNWAY_PX / Math.max(1, rowHeight))),
+  );
+  const forwardOverscan = Math.max(
+    12,
+    Math.min(24, Math.ceil(FORWARD_RUNWAY_PX / Math.max(1, rowHeight))),
+  );
+  const trailingOverscan = Math.max(
+    4,
+    Math.min(8, Math.ceil(TRAILING_RUNWAY_PX / Math.max(1, rowHeight))),
+  );
   const rangeExtractor = useCallback(
     (range: Range) => {
+      const previousStart = lastRangeStartRef.current;
+      if (previousStart !== null && range.startIndex !== previousStart) {
+        scrollDirectionRef.current =
+          range.startIndex > previousStart ? "forward" : "backward";
+      }
+      lastRangeStartRef.current = range.startIndex;
+      const direction = scrollDirectionRef.current;
+      const before =
+        direction === "forward"
+          ? trailingOverscan
+          : direction === "backward"
+            ? forwardOverscan
+            : idleOverscan;
+      const after =
+        direction === "forward"
+          ? forwardOverscan
+          : direction === "backward"
+            ? trailingOverscan
+            : idleOverscan;
+      const start = Math.max(range.startIndex - before, 0);
+      const end = Math.min(range.endIndex + after, range.count - 1);
+      const indexes: number[] = [];
+      for (let index = start; index <= end; index++) indexes.push(index);
       const sticky = stickyHeaderIndex(headerIndexes, range.startIndex);
-      const indexes = defaultRangeExtractor(range);
       if (sticky !== null && !indexes.includes(sticky)) indexes.push(sticky);
       // Drafts live in the row component, including its portaled editor.
       if (retainedIndex >= 0 && !indexes.includes(retainedIndex))
         indexes.push(retainedIndex);
       return indexes.sort((a, b) => a - b);
     },
-    [headerIndexes, retainedIndex],
+    [
+      forwardOverscan,
+      headerIndexes,
+      idleOverscan,
+      retainedIndex,
+      trailingOverscan,
+    ],
   );
   const rowVirtualizer = useVirtualizer<HTMLDivElement, Element>({
     useFlushSync: true,
     onChange: ({ scrollElement, isScrolling }) => {
+      if (!isScrolling) scrollDirectionRef.current = null;
       if (scrollElement?.hasAttribute("data-table-scrolling") !== isScrolling)
         scrollElement?.toggleAttribute("data-table-scrolling", isScrolling);
     },
@@ -322,15 +369,14 @@ export function useTableVirtualizer({
     getItemKey,
     estimateSize: (index) => {
       if (trailingSentinel && index === baseCount) {
-        return rowHeight;
+        return rowHeight * INFINITE_SENTINEL_ROWS;
       }
       const kind = groupedItems?.[index]?.kind;
       if (kind === "header") return headerHeight;
       if (kind === "detail") return ROW_DETAIL_ESTIMATE;
       return rowHeight;
     },
-    // Keep a bounded runway without mounting a pane-sized buffer of cells.
-    overscan: TABLE_OVERSCAN,
+    overscan: idleOverscan,
     rangeExtractor,
   });
 

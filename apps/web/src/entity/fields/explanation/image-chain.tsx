@@ -110,7 +110,27 @@ export function ImageChainPopover({
   id: string;
   children: ReactNode;
 }) {
+  const [mounted, setMounted] = useState(false);
   const [open, setOpen] = useState(false);
+  // Mount the Base UI Popover only once clicked so resting table rows keep a
+  // single plain button with zero popover fibers or subscriptions.
+  if (!mounted) {
+    return (
+      <button
+        type="button"
+        className="inline-flex h-auto cursor-pointer items-center justify-center rounded-sm p-0"
+        aria-label="Why this image"
+        aria-haspopup="dialog"
+        onClick={(event) => {
+          event.stopPropagation();
+          setMounted(true);
+          setOpen(true);
+        }}
+      >
+        {children}
+      </button>
+    );
+  }
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger

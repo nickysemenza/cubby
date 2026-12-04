@@ -3,20 +3,27 @@ import type { RowData, RowSelectionState } from "@tanstack/react-table";
 import type { VirtualItem } from "@tanstack/react-virtual";
 import { cn } from "cn";
 import {
+  Fragment,
   type ReactNode,
   type Ref,
   useCallback,
+  useEffect,
   useImperativeHandle,
+  useMemo,
   useState,
 } from "react";
 
 import type { RTableProps } from "~/entity/table/table";
+import { Spinner } from "~/ui/primitives/spinner";
 import { TableBody, TableCell, TableRow } from "~/ui/primitives/table";
 
 import { CellEditorRetentionContext } from "./cell-editor-retention";
 import { columnOffsetValue, columnWidthValue } from "./column-layout";
 import { RowLinesContext } from "./density";
-import { useTableVirtualizer } from "./hooks/use-table-virtualizer";
+import {
+  INFINITE_SENTINEL_ROWS,
+  useTableVirtualizer,
+} from "./hooks/use-table-virtualizer";
 import { useInfinitePrefetch } from "./infinite-prefetch";
 import {
   createRowActivityStore,
@@ -39,6 +46,14 @@ function ghostRowsStyle(rowHeight: number): React.CSSProperties {
   };
 }
 
+/** Inclusive painted center-column indices rendered for each desktop row. */
+export type CenterColumnWindow = {
+  readonly start: number;
+  readonly end: number;
+};
+
+const HORIZONTAL_OVERSCAN_PX = 280;
+
 export interface VirtualRecordRow<TItem extends RowData> {
   row: Row<TItem>;
   rowIndex: number;
@@ -46,6 +61,7 @@ export interface VirtualRecordRow<TItem extends RowData> {
   virtualKey: string;
   height: string;
   isSelected: boolean;
+  centerColumnWindow: CenterColumnWindow | null;
 }
 
 export interface VirtualTableBodyHandle {
@@ -82,10 +98,113 @@ export function VirtualTableBody<TItem extends RowData>({
     colSpan,
     columnSizeVars,
     isFetchingNextPage,
+    isFetchNextPageError,
     isTransitioning,
     tableContainerWidth,
     paintedColumns,
+    unpaintedColumns,
+    columnsKey,
   } = controller;
+  const centerLayout = useMemo(() => {
+    const painted = (column: { id: string }) =>
+      !unpaintedColumns.has(column.id);
+    const widthOf = (column: { id: string; getSize: () => number }) => {
+      const parsed = Number.parseFloat(
+        columnWidthValue(column.id, columnSizeVars),
+      );
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : column.getSize();
+    };
+    const startWidth = table
+      .getStartVisibleLeafColumns()
+      .filter(painted)
+      .reduce((sum, column) => sum + widthOf(column), 0);
+    const endWidth = table
+      .getEndVisibleLeafColumns()
+      .filter(painted)
+      .reduce((sum, column) => sum + widthOf(column), 0);
+    const centerColumns = table.getCenterVisibleLeafColumns().filter(painted);
+    const spans: Array<{ left: number; right: number }> = [];
+    let x = startWidth;
+    for (const column of centerColumns) {
+      const width = widthOf(column);
+      spans.push({ left: x, right: x + width });
+      x += width;
+    }
+    return { startWidth, endWidth, totalWidth: x + endWidth, spans };
+    // oxlint-disable-next-line react/exhaustive-deps -- `columnsKey` and `columnSizeVars` capture visibility, order, pinning and fitted widths.
+  }, [columnsKey, columnSizeVars, table, unpaintedColumns]);
+  const [centerColumnWindow, setCenterColumnWindow] =
+    useState<CenterColumnWindow | null>(null);
+  useEffect(() => {
+    const pane = tableContainerRef.current;
+    const { spans, startWidth, endWidth, totalWidth } = centerLayout;
+    if (!pane || tableContainerWidth <= 0 || spans.length <= 2) {
+      setCenterColumnWindow(null);
+      return;
+    }
+    if (totalWidth <= tableContainerWidth + HORIZONTAL_OVERSCAN_PX) {
+      setCenterColumnWindow(null);
+      return;
+    }
+    const compute = (scrollLeft: number): CenterColumnWindow | null => {
+      const viewLeft = scrollLeft + startWidth - HORIZONTAL_OVERSCAN_PX;
+      const viewRight =
+        scrollLeft + tableContainerWidth - endWidth + HORIZONTAL_OVERSCAN_PX;
+      let start = spans.length;
+      let end = -1;
+      for (let i = 0; i < spans.length; i++) {
+        const span = spans[i]!;
+        if (span.right >= viewLeft && span.left <= viewRight) {
+          if (i < start) start = i;
+          end = i;
+        }
+      }
+      if (start > end) return { start: 0, end: 0 };
+      if (start === 0 && end === spans.length - 1) return null;
+      return { start, end };
+    };
+    let lastScrollLeft = pane.scrollLeft;
+    const apply = () => {
+      const next = compute(pane.scrollLeft);
+      setCenterColumnWindow((current) => {
+        if (current === null && next === null) return current;
+        if (
+          current !== null &&
+          next !== null &&
+          current.start === next.start &&
+          current.end === next.end
+        )
+          return current;
+        return next;
+      });
+    };
+    // Defer initial culling by two frames so `useRenderedColumnWidths` gets
+    // one full-column sample pass on mount before offscreen center cells collapse.
+    let frame1 = 0;
+    let frame2 = 0;
+    let scrollFrame = 0;
+    frame1 = requestAnimationFrame(() => {
+      frame2 = requestAnimationFrame(apply);
+    });
+    // Defer `scrollLeft` reads to rAF: reading layout geometry synchronously in
+    // a scroll listener after `useVirtualizer`'s `flushSync` forces a full table reflow.
+    const onScroll = () => {
+      if (scrollFrame) return;
+      scrollFrame = requestAnimationFrame(() => {
+        scrollFrame = 0;
+        if (pane.scrollLeft === lastScrollLeft) return;
+        lastScrollLeft = pane.scrollLeft;
+        apply();
+      });
+    };
+    pane.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      cancelAnimationFrame(frame1);
+      cancelAnimationFrame(frame2);
+      cancelAnimationFrame(scrollFrame);
+      pane.removeEventListener("scroll", onScroll);
+    };
+  }, [centerLayout, tableContainerRef, tableContainerWidth]);
   const [retainedRow, setRetainedRow] = useState<{ key: string } | null>(null);
   const retainVirtualRow = useCallback((key: string) => {
     const owner = { key };
@@ -162,54 +281,85 @@ export function VirtualTableBody<TItem extends RowData>({
   // One active row per table; see row-activity.
   const [rowActivity] = useState(createRowActivityStore);
   const renderTableBody = (rowSelection: RowSelectionState | undefined) => {
+    const renderSkeletonRows = (prefix: string, count: number) =>
+      Array.from({ length: count }, (_, index) => (
+        <TableRow
+          key={`${prefix}-${index}`}
+          aria-hidden
+          className="h-(--table-row-height) hover:bg-transparent"
+        >
+          {paintedColumns.map((column) => (
+            <TableCell
+              key={column.id}
+              className="h-(--table-row-height) border-b border-hairline-soft px-1 py-0"
+            >
+              <div
+                className={
+                  ["identity", "image", "selection"].includes(
+                    column.columnDef.meta?.entityColumnRole ?? "",
+                  )
+                    ? "size-3.5 rounded-xs bg-muted"
+                    : "h-2 w-2/3 rounded-xs bg-muted"
+                }
+              />
+            </TableCell>
+          ))}
+          <TableCell data-spacer />
+        </TableRow>
+      ));
+
     // Keep loaded rows usable after a failed refresh; status lives below the table.
     if (isLoading && rows.length === 0)
-      return (
-        <>
-          {Array.from({ length: 10 }, (_, index) => (
-            <TableRow
-              key={`skeleton-${index}`}
-              aria-hidden
-              className="h-(--table-row-height) hover:bg-transparent"
-            >
-              {paintedColumns.map((column) => (
-                <TableCell
-                  key={column.id}
-                  className="h-(--table-row-height) border-b border-hairline-soft px-1 py-0"
-                >
-                  <div
-                    className={
-                      ["identity", "image", "selection"].includes(
-                        column.columnDef.meta?.entityColumnRole ?? "",
-                      )
-                        ? "size-3.5 rounded-xs bg-muted"
-                        : "h-2 w-2/3 rounded-xs bg-muted"
-                    }
-                  />
-                </TableCell>
-              ))}
-              <TableCell data-spacer />
-            </TableRow>
-          ))}
-        </>
-      );
+      return <>{renderSkeletonRows("skeleton", 10)}</>;
 
     const renderVirtualRow = (virtualRow: VirtualItem) => {
       const item = resolveIndex(virtualRow.index);
       if (item.kind === "sentinel") {
-        return (
+        const statusRow = (
           <TableRow
             key="infinite-sentinel"
             className="border-b border-hairline-soft bg-card hover:bg-card"
-            style={{ height: `${virtualRow.size}px` }}
+            style={{ height: `${dConfig.row}px` }}
           >
-            <TableCell
-              colSpan={colSpan}
-              className="text-center text-xs text-muted-foreground"
-            >
-              {isFetchingNextPage ? "Loading more…" : null}
+            <TableCell colSpan={colSpan} className="p-0">
+              <div
+                className="sticky left-0 flex h-full items-center justify-center gap-1.5 text-xs text-muted-foreground"
+                style={
+                  tableContainerWidth
+                    ? { width: `${tableContainerWidth}px` }
+                    : undefined
+                }
+              >
+                {isFetchNextPageError ? (
+                  <>
+                    <span>Could not load more rows</span>
+                    <button
+                      type="button"
+                      className="cursor-pointer font-medium text-link underline-offset-2 hover:underline"
+                      onClick={() => infiniteScroll?.retryNextPage?.()}
+                    >
+                      Retry
+                    </button>
+                  </>
+                ) : isFetchingNextPage || infiniteScroll?.hasNextPage ? (
+                  <>
+                    <Spinner size="sm" />
+                    <span>Loading more…</span>
+                  </>
+                ) : null}
+              </div>
             </TableCell>
           </TableRow>
+        );
+        if (isFetchNextPageError) return statusRow;
+        return (
+          <Fragment key="infinite-sentinel-group">
+            {statusRow}
+            {renderSkeletonRows(
+              "infinite-skeleton",
+              INFINITE_SENTINEL_ROWS - 1,
+            )}
+          </Fragment>
         );
       }
       if (item.kind === "header") {
@@ -287,6 +437,7 @@ export function VirtualTableBody<TItem extends RowData>({
         virtualKey: String(virtualRow.key),
         height: `${virtualRow.size}px`,
         isSelected: rowSelection?.[row.id] === true,
+        centerColumnWindow,
       });
     };
 

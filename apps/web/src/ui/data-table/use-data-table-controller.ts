@@ -111,12 +111,13 @@ export function useDataTableController<TItem extends RowData>({
 
   const hasNextPage = infiniteScroll?.hasNextPage ?? false;
   const isFetchingNextPage = infiniteScroll?.isFetchingNextPage ?? false;
+  const isFetchNextPageError = infiniteScroll?.isFetchNextPageError ?? false;
   const isTransitioning = infiniteScroll?.isTransitioning ?? false;
   const hasInfiniteScroll = infiniteScroll != null;
   const hasDesktopInfiniteSentinel =
     hasInfiniteScroll &&
     !isTransitioning &&
-    (hasNextPage || isFetchingNextPage);
+    (hasNextPage || isFetchingNextPage || isFetchNextPageError);
 
   const { rows } = table.getRowModel();
   const rowKeys = useMemo(() => rows.map((row) => row.id), [rows]);
@@ -314,6 +315,7 @@ export function useDataTableController<TItem extends RowData>({
     dConfig,
     isDebugEnabled,
     isFetchingNextPage,
+    isFetchNextPageError,
     isTransitioning,
     rows,
     rowContentVersion,

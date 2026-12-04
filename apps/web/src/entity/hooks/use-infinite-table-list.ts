@@ -53,6 +53,9 @@ export interface InfiniteScrollControls<
   fetchNextPage: () => void;
   hasNextPage: boolean;
   isFetchingNextPage: boolean;
+  /** True when the last next-page fetch failed; retry recovers without resetting loaded rows. */
+  isFetchNextPageError?: boolean;
+  retryNextPage?: () => void;
   /** The row model is not ready for scope-bound actions. */
   isTransitioning: boolean;
   /**
@@ -268,6 +271,7 @@ export function useInfiniteTableList<
     fetchNextPage,
     hasNextPage,
     isFetchingNextPage,
+    isFetchNextPageError,
     isRefetching,
     refetch,
   } = useInfiniteQuery({
@@ -325,7 +329,10 @@ export function useInfiniteTableList<
     );
   }, [infiniteData]);
   type FetchResult = Awaited<ReturnType<typeof fetchNextPage>>;
-  const nextPageInFlightRef = useRef<Promise<FetchResult> | null>(null);
+  const nextPageInFlightRef = useRef<{
+    request: Promise<FetchResult>;
+    startedFetching: boolean;
+  } | null>(null);
   const queryScope = scope;
   const activeQueryScopeRef = useRef(queryScope);
   if (activeQueryScopeRef.current !== queryScope) {
@@ -343,32 +350,54 @@ export function useInfiniteTableList<
     pages: infiniteData?.pages,
   };
 
-  // IntersectionObserver can deliver more than once before React publishes
-  // isFetchingNextPage. Serialize at the callback boundary as well as asking
-  // TanStack Query not to cancel/restart an in-flight next-page request.
-  const requestNextPage = useCallback((): Promise<FetchResult | null> => {
-    const current = queryClient.getQueryState(infiniteQueryKey);
-    if (
-      (current?.fetchStatus === "fetching" && !nextPageInFlightRef.current) ||
-      current?.status === "error" ||
-      latestStateRef.current.pagingBlocked ||
-      !latestStateRef.current.hasNextPage
-    ) {
-      return Promise.resolve(null);
-    }
-    if (nextPageInFlightRef.current) return nextPageInFlightRef.current;
-
-    const request = fetchNextPage({ cancelRefetch: false }).finally(() => {
-      if (nextPageInFlightRef.current === request) {
+  // Serialize next-page requests at the callback boundary so duplicate
+  // triggers in the same turn coalesce into one fetch, while still allowing
+  // immediate chained prefetches once TanStack Query settles `fetchStatus`
+  // back to "idle" before a chained `.finally()` microtask flushes.
+  const requestNextPage = useCallback(
+    (allowErrorRetry = false): Promise<FetchResult | null> => {
+      const current = queryClient.getQueryState(infiniteQueryKey);
+      if (
+        nextPageInFlightRef.current?.startedFetching &&
+        current?.fetchStatus !== "fetching"
+      ) {
         nextPageInFlightRef.current = null;
       }
-    });
-    nextPageInFlightRef.current = request;
-    return request;
-  }, [fetchNextPage, infiniteQueryKey, queryClient]);
+      if (
+        (current?.fetchStatus === "fetching" && !nextPageInFlightRef.current) ||
+        (!allowErrorRetry &&
+          (current?.status === "error" ||
+            latestStateRef.current.pagingBlocked)) ||
+        (allowErrorRetry && isRefetching) ||
+        !latestStateRef.current.hasNextPage
+      ) {
+        return Promise.resolve(null);
+      }
+      if (nextPageInFlightRef.current)
+        return nextPageInFlightRef.current.request;
+
+      const request = fetchNextPage({ cancelRefetch: false }).finally(() => {
+        if (nextPageInFlightRef.current?.request === request) {
+          nextPageInFlightRef.current = null;
+        }
+      });
+      nextPageInFlightRef.current = {
+        request,
+        startedFetching:
+          queryClient.getQueryState(infiniteQueryKey)?.fetchStatus ===
+          "fetching",
+      };
+      return request;
+    },
+    [fetchNextPage, infiniteQueryKey, isRefetching, queryClient],
+  );
 
   const guardedFetchNextPage = useCallback(() => {
-    void requestNextPage();
+    void requestNextPage(false);
+  }, [requestNextPage]);
+
+  const retryNextPage = useCallback(() => {
+    void requestNextPage(true);
   }, [requestNextPage]);
 
   // Pull every remaining page into memory (bounded), awaiting each fetch's
@@ -406,6 +435,8 @@ export function useInfiniteTableList<
       // Reconcile retained pages before requesting offsets from their metadata.
       hasNextPage: !isRefetching && !error && (hasNextPage ?? false),
       isFetchingNextPage,
+      isFetchNextPageError,
+      retryNextPage,
       // A same-key refresh retains the current row model; only a missing
       // first page pauses its scope-bound actions.
       isTransitioning: isLoading,
@@ -415,6 +446,8 @@ export function useInfiniteTableList<
       guardedFetchNextPage,
       hasNextPage,
       isFetchingNextPage,
+      isFetchNextPageError,
+      retryNextPage,
       isLoading,
       isRefetching,
       error,

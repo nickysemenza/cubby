@@ -758,7 +758,14 @@ export default function RTable<TItem extends RowData>(
 }
 
 function renderEntityTableRow<TItem extends RowData>(
-  { row, rowIndex, virtualKey, height, isSelected }: VirtualRecordRow<TItem>,
+  {
+    row,
+    rowIndex,
+    virtualKey,
+    height,
+    isSelected,
+    centerColumnWindow,
+  }: VirtualRecordRow<TItem>,
   {
     entity,
     batchCommands,
@@ -829,6 +836,7 @@ function renderEntityTableRow<TItem extends RowData>(
       columnsKey={columnsKey}
       columnCache={columnCache}
       rowContentVersion={rowContentVersion}
+      centerColumnWindow={centerColumnWindow}
     />
   );
 }

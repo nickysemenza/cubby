@@ -44,7 +44,7 @@ const SINGLE = {
   cellClass:
     "h-(--table-row-height) px-2 py-0 text-sm leading-(--table-cell-leading)",
   cellContentClass:
-    "flex h-(--table-row-height) flex-col justify-center overflow-hidden",
+    "flex h-(--table-row-height) flex-col justify-center overflow-hidden [contain:strict]",
 } as const;
 
 const DOUBLE = {
@@ -52,7 +52,7 @@ const DOUBLE = {
   cellClass:
     "h-(--table-row-height-two-line) px-2 py-0 text-sm leading-(--table-cell-leading)",
   cellContentClass:
-    "flex h-(--table-row-height-two-line) flex-col justify-center overflow-hidden",
+    "flex h-(--table-row-height-two-line) flex-col justify-center overflow-hidden [contain:strict]",
 } as const;
 
 /** The row and cell classes for one row-lines mode; reads no media. */

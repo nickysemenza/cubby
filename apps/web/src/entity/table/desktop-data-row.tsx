@@ -34,9 +34,13 @@ import {
   semanticChangeValue,
   ValueChangeScope,
 } from "~/ui/derived/value-change";
-import { WaitingValue } from "~/ui/derived/value-mark";
+import { WAITING_VALUE_NODE } from "~/ui/derived/value-mark";
 import { Button } from "~/ui/primitives/button";
-import { TableCell, TableRow, tableCellClassName } from "~/ui/primitives/table";
+import {
+  TableCell,
+  TableRow,
+  tableDataCellClassName,
+} from "~/ui/primitives/table";
 import {
   DEFAULT_DENSE_CELL,
   DenseCellContext,
@@ -67,6 +71,7 @@ import {
 } from "../../ui/data-table/row-activity";
 import type { CubbyRow as Row } from "../../ui/data-table/table-features";
 import type { ColumnExplanation } from "../../ui/data-table/table-meta";
+import type { CenterColumnWindow } from "../../ui/data-table/virtual-body";
 import { columnExplanationResolver } from "./column-explanation";
 import { RelationFieldWorkbench } from "./relation-field-workbench";
 
@@ -107,7 +112,7 @@ function entityColumn(column: CachedColumnRenderMeta): EntityColumn {
   let resolved = entityColumns.get(column);
   if (!resolved) {
     resolved = {
-      tdClassName: tableCellClassName(column.tdClassName),
+      tdClassName: tableDataCellClassName(column.tdClassName),
       restingCell: { ...column.denseCell, floatingRail: null },
       touchCell: { ...column.denseCell, floatingRail: "in-flow" },
       inspectableProvenance: isInspectableFieldProvenance(column.provenance)
@@ -159,7 +164,7 @@ function markedValue(
         </>
       ) : null}
       <span className="min-w-0 truncate">
-        {missing ? <WaitingValue /> : children}
+        {missing ? WAITING_VALUE_NODE : children}
       </span>
       {!missing && stale ? (
         <span className="shrink-0 font-sans text-xs text-muted-foreground">
@@ -501,6 +506,8 @@ interface DesktopDataRowProps<TItem extends RowData> {
   /** External cell-render state snapshot; see useTableConfig. */
   rowContentVersion?: unknown;
   height?: string;
+  /** Inclusive painted center-column indices to mount; null mounts all center cells. */
+  centerColumnWindow?: CenterColumnWindow | null;
 }
 
 /** Keyboard focus is `:focus-visible`; a pointer click on a control is not. */
@@ -537,6 +544,7 @@ function DesktopDataRowInner<TItem extends RowData>({
   height,
   unpaintedColumns,
   columnCache,
+  centerColumnWindow,
 }: DesktopDataRowProps<TItem>) {
   const activity = useRowActivity(row.id);
   const store = useContext(RowActivityStoreContext);
@@ -579,11 +587,27 @@ function DesktopDataRowInner<TItem extends RowData>({
       cellColumn(cell, columnCache, queryClient, cellClassName),
       cellState,
     );
-  const leadingCells = [
-    ...row.getStartVisibleCells(),
-    ...row.getCenterVisibleCells(),
-  ].filter((cell) => !unpaintedColumns?.has(cell.column.id));
+  const painted = (cell: DataCell<TItem>) =>
+    !unpaintedColumns?.has(cell.column.id);
+  const startCells = row.getStartVisibleCells().filter(painted);
+  const allCenterCells = row.getCenterVisibleCells().filter(painted);
+  const centerStart = centerColumnWindow
+    ? Math.max(0, Math.min(centerColumnWindow.start, allCenterCells.length))
+    : 0;
+  const centerEnd = centerColumnWindow
+    ? Math.max(
+        centerStart - 1,
+        Math.min(centerColumnWindow.end, allCenterCells.length - 1),
+      )
+    : allCenterCells.length - 1;
+  const hiddenCenterBefore = centerStart;
+  const visibleCenterCells =
+    hiddenCenterBefore === 0 && centerEnd === allCenterCells.length - 1
+      ? allCenterCells
+      : allCenterCells.slice(centerStart, centerEnd + 1);
+  const hiddenCenterAfter = Math.max(0, allCenterCells.length - 1 - centerEnd);
   const endCells = row.getEndVisibleCells();
+  const leadingCells = [...startCells, ...visibleCenterCells];
 
   // Change feedback: mounting records a baseline and nothing else; a later
   // version of the same record in the same scope flashes its changed cells.
@@ -718,7 +742,22 @@ function DesktopDataRowInner<TItem extends RowData>({
     >
       <RowActiveProvider value={active}>
         <DenseCellContext value={rowDenseCell}>
-          {leadingCells.map(renderCell)}
+          {startCells.map(renderCell)}
+          {hiddenCenterBefore > 0 && (
+            <td
+              colSpan={hiddenCenterBefore}
+              aria-hidden="true"
+              className="p-0"
+            />
+          )}
+          {visibleCenterCells.map(renderCell)}
+          {hiddenCenterAfter > 0 && (
+            <td
+              colSpan={hiddenCenterAfter}
+              aria-hidden="true"
+              className="p-0"
+            />
+          )}
           <TableCell data-spacer aria-hidden className={cellClassName} />
           {endCells.map(renderCell)}
         </DenseCellContext>
@@ -766,7 +805,9 @@ function rowPropsAreEqual<TItem extends RowData>(
     previous.unpaintedColumns === next.unpaintedColumns &&
     Object.is(previous.rowContentVersion, next.rowContentVersion) &&
     previous.height === next.height &&
-    previous.rowIndex === next.rowIndex
+    previous.rowIndex === next.rowIndex &&
+    previous.centerColumnWindow?.start === next.centerColumnWindow?.start &&
+    previous.centerColumnWindow?.end === next.centerColumnWindow?.end
   );
 }
 
