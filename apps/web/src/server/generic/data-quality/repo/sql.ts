@@ -54,6 +54,12 @@ import {
  */
 const group = (inner: SQL): SQL => sql`(${inner})`;
 
+const changedAuditFields = (fields: SQL) => sql`EXISTS (
+  SELECT FROM jsonb_each(change.changes) AS field(key, value)
+  WHERE field.key IN (SELECT unnest(${fields}))
+    AND field.value->'from' IS DISTINCT FROM field.value->'to'
+)`;
+
 export const checksOf = (entity: ScoredEntity): readonly DataCheck[] =>
   dataChecksByEntity[entity].options;
 
@@ -108,7 +114,7 @@ export const currentQualityException = () => {
           AND (newer.at, newer.id) > (answer.at, answer.id))
         AND NOT EXISTS (SELECT FROM "AuditLog" change
           WHERE change."entityId" IN (${entityId}, peer.id) AND change."createdAt" > ${updatedAt}
-            AND change.changes ?| ${textArrayParam(["name", "brandId", "model", "externalIds"])})
+            AND ${changedAuditFields(textArrayParam(["name", "brandId", "model", "externalIds"]))})
     ) WHEN ${dataExceptionRecord.reason} = ${researchDuplicateReason}
         THEN EXISTS (SELECT FROM "ScopeState" held
           WHERE held."scopeKind" = ${RESEARCH_DUPLICATE_SCOPE} AND held."mergedIntoKey" IS NULL
@@ -125,8 +131,7 @@ export const currentQualityException = () => {
               AND change."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
               AND change.provenance IS NULL
               AND NOT ${ownWrite(sql`change."createdAt"`, sql`change."runId"`)}
-              AND (change.changes ?| ${textArrayParam(["name", "description", "notes", "aliases"])}
-                OR change.changes ?| CASE ${dataExceptionRecord.check}
+              AND (${changedAuditFields(sql`${textArrayParam(["name", "description", "notes", "aliases"])} || CASE ${dataExceptionRecord.check}
                   WHEN ${"product_brand"} THEN ${textArrayParam(["brandId", "model", "externalIds"])}
                   WHEN ${"product_external_id"} THEN ${textArrayParam(["brandId", "model", "externalIds"])}
                   WHEN ${"product_category"} THEN ${textArrayParam(["categoryId", "model", "externalIds"])}
@@ -134,7 +139,7 @@ export const currentQualityException = () => {
                   WHEN ${"vendor_website"} THEN ${textArrayParam(["website"])}
                   WHEN ${"vendor_logo"} THEN ${textArrayParam(["website", "logoImageId"])}
                   ELSE ${textArrayParam(["model", "brandId", "vendorId", "orderId", "website", "externalIds"])}
-                END))
+                END`)}))
           OR EXISTS (SELECT FROM "EntityAttachment" evidence
             WHERE evidence."entityId" = ${outer(dataExceptionRecord.entityId)}
               AND evidence."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
