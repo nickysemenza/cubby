@@ -1,4 +1,4 @@
-import type { McpToolCallTelemetry } from "@cubby/schemas/telemetry";
+import type { McpToolCallEvent } from "@cubby/schemas/telemetry";
 import { McpServer } from "@modelcontextprotocol/server";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -64,7 +64,7 @@ function createBatchServer(): McpServer {
 
 describe("MCP batch actions", () => {
   it("emits command entity attribution for an ordinary write", async () => {
-    const emit = vi.fn(async (_event: McpToolCallTelemetry) => undefined);
+    const emit = vi.fn((_event: McpToolCallEvent) => undefined);
     // Attribution precedes context resolution; no database is supplied, so
     // this checks the production telemetry boundary without executing a write.
     await callMcpTool(

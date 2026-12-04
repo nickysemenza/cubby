@@ -1,0 +1,492 @@
+import type { BrowserRunCommonOptions } from "@cloudflare/workers-types";
+import type { WScrapedRecipe } from "@cubby/recipebridge/worker";
+import {
+  ExternalFetchError,
+  type ExternalFetchOptions,
+} from "@cubby/shared/external-fetch";
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  type BrowserRunBinding,
+  fetchPageMarkdownWithBrowserFallback,
+  scrapeToImportRecipe,
+} from "./scraper";
+
+const SYNTHETIC_RECIPE_HTML = `<!doctype html>
+<html>
+  <head>
+    <title>Synthetic Pan Bread</title>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "Recipe",
+        "name": "Synthetic Pan Bread",
+        "recipeYield": "4 servings",
+        "recipeIngredient": ["2 cups flour", "1 cup water"],
+        "recipeInstructions": [
+          { "@type": "HowToStep", "text": "Mix flour and water." },
+          { "@type": "HowToStep", "text": "Bake until golden." }
+        ]
+      }
+    </script>
+  </head>
+  <body><h1>Synthetic Pan Bread</h1></body>
+</html>`;
+
+const htmlResponse = (body: string, status = 200) =>
+  new Response(body, {
+    status,
+    headers: { "content-type": "text/html; charset=utf-8" },
+  });
+
+const browserJsonResponse = (
+  payload: unknown,
+  options?: { status?: number; browserMsUsed?: number },
+) =>
+  new Response(JSON.stringify(payload), {
+    status: options?.status ?? 200,
+    headers: {
+      "content-type": "application/json",
+      ...(options?.browserMsUsed !== undefined
+        ? { "X-Browser-Ms-Used": String(options.browserMsUsed) }
+        : {}),
+    },
+  });
+
+const createBrowserMock = (
+  impl: (
+    action: string,
+    options: BrowserRunCommonOptions,
+  ) => Promise<Response> | Response,
+) => {
+  const quickAction = vi.fn(async (action: string, options: unknown) =>
+    impl(action, options as BrowserRunCommonOptions),
+  );
+  // SAFETY: test double implements the single `quickAction` method used by `BrowserRunBinding`.
+  return {
+    binding: { quickAction } as unknown as BrowserRunBinding,
+    quickAction,
+  };
+};
+
+describe("scrapeToImportRecipe", () => {
+  it("uses fast direct fetch without calling Browser Run when JSON-LD is present", async () => {
+    const fetchResponse = vi.fn(async () =>
+      htmlResponse(SYNTHETIC_RECIPE_HTML),
+    );
+    const browser = createBrowserMock(() =>
+      browserJsonResponse({ success: true, result: "" }),
+    );
+
+    const recipe = await scrapeToImportRecipe(
+      "https://recipes.example.test/pan-bread",
+      { fetchResponse, browser: browser.binding },
+    );
+
+    expect(recipe.meta.title).toBe("Synthetic Pan Bread");
+    expect(recipe.sections[0]?.ingredients).toEqual([
+      "2 cups flour",
+      "1 cup water",
+    ]);
+    expect(fetchResponse).toHaveBeenCalledTimes(1);
+    expect(browser.quickAction).not.toHaveBeenCalled();
+  });
+
+  it.each([403, 429])(
+    "falls back to Browser Run /content when direct fetch returns HTTP %i",
+    async (status) => {
+      const fetchResponse = vi.fn(async () => htmlResponse("Blocked", status));
+      const browser = createBrowserMock(() =>
+        browserJsonResponse(
+          {
+            success: true,
+            result: SYNTHETIC_RECIPE_HTML,
+            meta: {
+              status: 200,
+              title: "Synthetic Pan Bread",
+              finalUrl: "https://recipes.example.test/pan-bread",
+            },
+          },
+          { browserMsUsed: 1420 },
+        ),
+      );
+
+      const recipe = await scrapeToImportRecipe(
+        "https://recipes.example.test/pan-bread",
+        { fetchResponse, browser: browser.binding },
+      );
+
+      expect(recipe.meta.title).toBe("Synthetic Pan Bread");
+      expect(browser.quickAction).toHaveBeenCalledTimes(1);
+      expect(browser.quickAction).toHaveBeenCalledWith(
+        "content",
+        expect.objectContaining({
+          url: "https://recipes.example.test/pan-bread",
+          gotoOptions: expect.objectContaining({ waitUntil: "networkidle2" }),
+          rejectResourceTypes: ["image", "media", "font", "stylesheet"],
+        }),
+      );
+    },
+  );
+
+  it("falls back to Browser Run when direct fetch returns HTML without recipe JSON-LD", async () => {
+    const fetchResponse = vi.fn(async () =>
+      htmlResponse("<html><body><div id='app'>Loading...</div></body></html>"),
+    );
+    const browser = createBrowserMock(() =>
+      browserJsonResponse({
+        success: true,
+        result: SYNTHETIC_RECIPE_HTML,
+        meta: {
+          status: 200,
+          title: "Synthetic Pan Bread",
+          finalUrl: "https://recipes.example.test/pan-bread",
+        },
+      }),
+    );
+
+    const recipe = await scrapeToImportRecipe(
+      "https://recipes.example.test/pan-bread",
+      { fetchResponse, browser: browser.binding },
+    );
+
+    expect(recipe.meta.title).toBe("Synthetic Pan Bread");
+    expect(browser.quickAction).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to Browser Run when parsed direct HTML has no usable ingredients or instructions", async () => {
+    const emptyScraped: WScrapedRecipe = {
+      name: "Shell",
+      url: "https://recipes.example.test/pan-bread",
+      sections: [
+        { name: "", ingredients: [], parsed_ingredients: [], instructions: [] },
+      ],
+      equipment: [],
+    };
+    const usableScraped: WScrapedRecipe = {
+      name: "Rendered Bread",
+      url: "https://recipes.example.test/pan-bread",
+      sections: [
+        {
+          name: "",
+          ingredients: ["1 cup flour"],
+          parsed_ingredients: [],
+          instructions: ["Bake it."],
+        },
+      ],
+      equipment: [],
+    };
+    const parseRecipe = vi
+      .fn()
+      .mockReturnValueOnce(emptyScraped)
+      .mockReturnValueOnce(usableScraped);
+    const fetchResponse = vi.fn(async () =>
+      htmlResponse("<html><body>Shell</body></html>"),
+    );
+    const browser = createBrowserMock(() =>
+      browserJsonResponse({
+        success: true,
+        result: "<html><body>Rendered</body></html>",
+        meta: { status: 200, title: "Rendered Bread" },
+      }),
+    );
+
+    const recipe = await scrapeToImportRecipe(
+      "https://recipes.example.test/pan-bread",
+      { fetchResponse, browser: browser.binding, parseRecipe },
+    );
+
+    expect(recipe.meta.title).toBe("Rendered Bread");
+    expect(browser.quickAction).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not invoke Browser Run on non-bot-block HTTP errors like 404", async () => {
+    const fetchResponse = vi.fn(async () => htmlResponse("Not Found", 404));
+    const browser = createBrowserMock(() =>
+      browserJsonResponse({ success: true, result: SYNTHETIC_RECIPE_HTML }),
+    );
+
+    await expect(
+      scrapeToImportRecipe("https://recipes.example.test/missing", {
+        fetchResponse,
+        browser: browser.binding,
+      }),
+    ).rejects.toThrow("Recipe source returned 404");
+
+    expect(browser.quickAction).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "http://127.0.0.1/recipe",
+    "http://localhost:8787/recipe",
+    "http://169.254.169.254/latest/meta-data/",
+    "http://10.0.0.1/internal",
+    "http://[::1]/recipe",
+    "file:///etc/passwd",
+    "https://user:pass@recipes.example.test/recipe",
+  ])("rejects SSRF URL %s before calling fetch or Browser Run", async (url) => {
+    const fetchResponse = vi.fn(async () =>
+      htmlResponse(SYNTHETIC_RECIPE_HTML),
+    );
+    const browser = createBrowserMock(() =>
+      browserJsonResponse({ success: true, result: SYNTHETIC_RECIPE_HTML }),
+    );
+
+    await expect(
+      scrapeToImportRecipe(url, { fetchResponse, browser: browser.binding }),
+    ).rejects.toMatchObject({
+      name: ExternalFetchError.name,
+      code: "blocked-url",
+    });
+
+    expect(fetchResponse).not.toHaveBeenCalled();
+    expect(browser.quickAction).not.toHaveBeenCalled();
+  });
+
+  it("rejects Browser Run results whose meta.finalUrl redirected to a private host", async () => {
+    const fetchResponse = vi.fn(async () => htmlResponse("Blocked", 403));
+    const browser = createBrowserMock(() =>
+      browserJsonResponse({
+        success: true,
+        result: SYNTHETIC_RECIPE_HTML,
+        meta: {
+          status: 200,
+          title: "Internal",
+          finalUrl: "http://127.0.0.1/internal-recipe",
+        },
+      }),
+    );
+
+    await expect(
+      scrapeToImportRecipe("https://recipes.example.test/redirect", {
+        fetchResponse,
+        browser: browser.binding,
+      }),
+    ).rejects.toMatchObject({
+      name: ExternalFetchError.name,
+      code: "blocked-url",
+    });
+  });
+
+  it("surfaces both direct and Browser Run diagnostics and manual HTML paste guidance when both fail", async () => {
+    const fetchResponse = vi.fn(async () => htmlResponse("Blocked", 403));
+    const browser = createBrowserMock(() =>
+      browserJsonResponse(
+        {
+          success: true,
+          result: "<html><body>Access Denied</body></html>",
+          meta: { status: 403, title: "Access Denied" },
+        },
+        { status: 200 },
+      ),
+    );
+
+    await expect(
+      scrapeToImportRecipe(
+        "https://recipes.example.test/blocked?token=secret",
+        {
+          fetchResponse,
+          browser: browser.binding,
+        },
+      ),
+    ).rejects.toThrow(
+      /direct fetch failed \(HTTP 403\); Browser Run fallback failed \(rendered page returned HTTP 403\)\. Paste the page HTML manually\./u,
+    );
+  });
+
+  it("enforces a bounded timeout on Browser Run fallback", async () => {
+    const fetchResponse = vi.fn(async () => htmlResponse("Blocked", 403));
+    const browser = createBrowserMock(
+      () =>
+        new Promise<Response>(() => {
+          // Intentionally never settles to verify timeout enforcement.
+        }),
+    );
+
+    await expect(
+      scrapeToImportRecipe("https://recipes.example.test/slow", {
+        fetchResponse,
+        browser: browser.binding,
+        browserTimeoutMs: 25,
+      }),
+    ).rejects.toThrow(/Browser Run content timed out after 25ms/u);
+  });
+});
+
+describe("fetchPageMarkdownWithBrowserFallback", () => {
+  it("converts direct HTML to Markdown without calling Browser Run when readable content is present", async () => {
+    const productHtml = `<!doctype html>
+      <html>
+        <head><title>Synthetic Brass Funnel &amp; Strainer</title></head>
+        <body>
+          <script>window.__DATA__ = {};</script>
+          <main>
+            <h1>Synthetic Brass Funnel</h1>
+            <p>Heavy-duty kitchen funnel with removable stainless mesh strainer for pantry refills and oil decanting.</p>
+            <ul>
+              <li>SKU: SYN-FUNNEL-42</li>
+              <li>Capacity: 250 ml</li>
+              <li>Material: Brushed 304 stainless steel and brass collar</li>
+            </ul>
+            <a href="https://shop.example.test/specs/funnel">Full specifications</a>
+          </main>
+        </body>
+      </html>`;
+    const fetchResponse = vi.fn(
+      async (_url: string | URL, init?: ExternalFetchOptions) => {
+        init?.onRedirect?.(new URL("https://shop.example.test/p/funnel"));
+        return htmlResponse(productHtml);
+      },
+    );
+    const browser = createBrowserMock(() =>
+      browserJsonResponse({ success: true, result: "# Browser" }),
+    );
+
+    const result = await fetchPageMarkdownWithBrowserFallback(
+      "https://shop.example.test/funnel",
+      { fetchResponse, browser: browser.binding },
+    );
+
+    expect(result).toMatchObject({
+      url: "https://shop.example.test/funnel",
+      finalUrl: "https://shop.example.test/p/funnel",
+      title: "Synthetic Brass Funnel & Strainer",
+      source: "fetch",
+      status: 200,
+      truncated: false,
+      browserMsUsed: null,
+    });
+    expect(result.markdown).toContain("# Synthetic Brass Funnel");
+    expect(result.markdown).toContain("- SKU: SYN-FUNNEL-42");
+    expect(result.markdown).toContain(
+      "[Full specifications](https://shop.example.test/specs/funnel)",
+    );
+    expect(browser.quickAction).not.toHaveBeenCalled();
+  });
+
+  it("returns direct text/markdown responses without invoking Browser Run", async () => {
+    const fetchResponse = vi.fn(
+      async () =>
+        new Response("# Synthetic Product\n\nModel: SYN-100", {
+          status: 200,
+          headers: { "content-type": "text/markdown; charset=utf-8" },
+        }),
+    );
+    const browser = createBrowserMock(() =>
+      browserJsonResponse({ success: true, result: "# Browser" }),
+    );
+
+    const result = await fetchPageMarkdownWithBrowserFallback(
+      "https://shop.example.test/p/syn-100",
+      { fetchResponse, browser: browser.binding },
+    );
+
+    expect(result.source).toBe("fetch");
+    expect(result.markdown).toBe("# Synthetic Product\n\nModel: SYN-100");
+    expect(browser.quickAction).not.toHaveBeenCalled();
+  });
+
+  it("falls back to Browser Run /markdown when direct fetch is blocked (403) or returns a JS-only shell", async () => {
+    const fetchResponse = vi
+      .fn()
+      .mockResolvedValueOnce(htmlResponse("Forbidden", 403))
+      .mockResolvedValueOnce(
+        htmlResponse(
+          "<html><head><title>Just a moment...</title></head><body><script src='/app.js'></script><p>Please enable JavaScript to view this page.</p></body></html>",
+        ),
+      );
+    const browser = createBrowserMock(() =>
+      browserJsonResponse(
+        {
+          success: true,
+          result: "# Synthetic Mixer\n\nModel: MIX-900",
+          meta: {
+            status: 200,
+            title: "Synthetic Mixer",
+            finalUrl: "https://shop.example.test/p/mix-900",
+          },
+        },
+        { browserMsUsed: 980 },
+      ),
+    );
+
+    const blockedResult = await fetchPageMarkdownWithBrowserFallback(
+      "https://shop.example.test/mix-900",
+      { fetchResponse, browser: browser.binding },
+    );
+    const shellResult = await fetchPageMarkdownWithBrowserFallback(
+      "https://shop.example.test/mix-900",
+      { fetchResponse, browser: browser.binding },
+    );
+
+    expect(blockedResult).toEqual({
+      url: "https://shop.example.test/mix-900",
+      finalUrl: "https://shop.example.test/p/mix-900",
+      title: "Synthetic Mixer",
+      markdown: "# Synthetic Mixer\n\nModel: MIX-900",
+      truncated: false,
+      source: "browser_run",
+      status: 200,
+      browserMsUsed: 980,
+    });
+    expect(shellResult.source).toBe("browser_run");
+    expect(browser.quickAction).toHaveBeenCalledTimes(2);
+    expect(browser.quickAction).toHaveBeenCalledWith(
+      "markdown",
+      expect.objectContaining({
+        url: "https://shop.example.test/mix-900",
+      }),
+    );
+  });
+
+  it("respects useBrowserFallback: false and reports both failures when Browser Run fails", async () => {
+    const fetchResponse = vi.fn(async () => htmlResponse("Too Many", 429));
+    const browser = createBrowserMock(() =>
+      browserJsonResponse(
+        {
+          success: false,
+          errors: [{ message: "Navigation timeout", code: 2001 }],
+        },
+        { status: 422 },
+      ),
+    );
+
+    await expect(
+      fetchPageMarkdownWithBrowserFallback("https://shop.example.test/item", {
+        fetchResponse,
+        browser: browser.binding,
+        useBrowserFallback: false,
+      }),
+    ).rejects.toThrow(/Browser Run fallback is disabled/u);
+    expect(browser.quickAction).not.toHaveBeenCalled();
+
+    await expect(
+      fetchPageMarkdownWithBrowserFallback("https://shop.example.test/item", {
+        fetchResponse,
+        browser: browser.binding,
+      }),
+    ).rejects.toThrow(
+      /direct fetch failed \(HTTP 429\); Browser Run fallback failed \(Browser Run markdown failed \(Navigation timeout\)\)/u,
+    );
+  });
+
+  it("rejects SSRF URLs before calling fetch or Browser Run", async () => {
+    const fetchResponse = vi.fn(async () => htmlResponse("ok"));
+    const browser = createBrowserMock(() =>
+      browserJsonResponse({ success: true, result: "# ok" }),
+    );
+
+    await expect(
+      fetchPageMarkdownWithBrowserFallback("http://192.168.1.10/admin", {
+        fetchResponse,
+        browser: browser.binding,
+      }),
+    ).rejects.toMatchObject({
+      name: ExternalFetchError.name,
+      code: "blocked-url",
+    });
+
+    expect(fetchResponse).not.toHaveBeenCalled();
+    expect(browser.quickAction).not.toHaveBeenCalled();
+  });
+});

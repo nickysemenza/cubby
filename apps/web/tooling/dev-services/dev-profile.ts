@@ -50,12 +50,7 @@ function assertOrigins(
   inherited: Partial<NodeJS.ProcessEnv>,
   origin: string,
 ): void {
-  for (const key of [
-    "R2_ENDPOINT",
-    "R2_PUBLIC_URL",
-    "APP_ORIGIN",
-    "BETTER_AUTH_URL",
-  ]) {
+  for (const key of ["R2_PUBLIC_URL", "APP_ORIGIN", "BETTER_AUTH_URL"]) {
     const value = inherited[key];
     if (value && new URL(value).origin !== origin)
       throw new Error(
@@ -137,9 +132,6 @@ function localVars({
     INSECURE_AUTH_COOKIES: "true",
     E2E_AUTH_TEST_MODE: "false",
     DATABASE_URL: databaseUrl,
-    R2_ACCESS_KEY_ID: "cubby-local",
-    R2_SECRET_ACCESS_KEY: "cubby-local",
-    R2_ENDPOINT: `${origin}/__local-storage/s3`,
     R2_BUCKET_NAME: "cubby-local",
     R2_PUBLIC_URL: origin,
     R2_KEY_PREFIX: "cubby-local",

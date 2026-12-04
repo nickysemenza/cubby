@@ -11,6 +11,10 @@ import {
   orderMailAttachment,
 } from "~/server/db/retained-tables";
 
+/** Mail providers that store retained originals in OrderMail/OrderMailAttachment. */
+export const RETAINED_MAIL_PROVIDERS = ["gmail", "inbound"] as const;
+export type RetainedMailProvider = (typeof RETAINED_MAIL_PROVIDERS)[number];
+
 /** The original owns content; Email alone owns provider identity and headers. */
 export const retainedMailProjection = {
   id: orderMail.id,
@@ -21,6 +25,7 @@ export const retainedMailProjection = {
   content: orderMail.content,
   createdAt: orderMail.createdAt,
   updatedAt: orderMail.updatedAt,
+  provider: emailTable.provider,
   mailboxId: emailTable.mailboxId,
   messageId: emailTable.messageId,
   threadId: emailTable.threadId,
@@ -38,6 +43,7 @@ export const retainedMailJoin = and(
 
 type RetainedMailFilter = {
   ledgerPartyIds: readonly LedgerPartyId[];
+  provider?: RetainedMailProvider;
   mailboxId?: string;
   messageId?: string;
   orderMailIds?: readonly string[];
@@ -47,6 +53,7 @@ const retainedMailIdentityProjection = {
   id: retainedMailProjection.id,
   emailId: retainedMailProjection.emailId,
   ledgerPartyId: retainedMailProjection.ledgerPartyId,
+  provider: retainedMailProjection.provider,
   mailboxId: retainedMailProjection.mailboxId,
   messageId: retainedMailProjection.messageId,
   rawChecksum: retainedMailProjection.rawChecksum,
@@ -55,7 +62,9 @@ const retainedMailIdentityProjection = {
 const retainedMailCondition = (input: RetainedMailFilter) =>
   and(
     inArray(emailTable.ledgerPartyId, [...input.ledgerPartyIds]),
-    eq(emailTable.provider, "gmail"),
+    input.provider === undefined
+      ? inArray(emailTable.provider, [...RETAINED_MAIL_PROVIDERS])
+      : eq(emailTable.provider, input.provider),
     notDeleted(emailTable),
     input.mailboxId === undefined
       ? undefined

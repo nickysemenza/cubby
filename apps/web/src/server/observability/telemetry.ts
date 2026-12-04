@@ -39,10 +39,9 @@ export async function emitTelemetry(
     return;
   }
 
-  // Telemetry must not sit between a tool call and its result. Every MCP
-  // tool call and every AI call emits one, so an awaited send serializes a
-  // queue round trip into each of them — five tool calls in an agent turn paid
-  // five. waitUntil keeps the send alive past the response instead.
+  // Telemetry must not sit between an AI call and its result. Every AI call
+  // emits one `ai_usage` message, so an awaited send serializes a queue round
+  // trip into each of them. waitUntil keeps the send alive past the response.
   const delivered = queue.send(event).catch((error: UnparsedError) => {
     log.error("failed to enqueue event", {
       type: event.type,

@@ -279,7 +279,6 @@ async function main(): Promise<void> {
       process.env,
       localTestEnvironment({
         NODE_ENV: "test",
-        R2_ENDPOINT: objectStorageUrl,
         R2_PUBLIC_URL: objectStorageUrl,
         R2_KEY_PREFIX: "e2e",
         AI_GATEWAY_API_KEY: "",

@@ -33,7 +33,6 @@ export function createNativeE2ERun(
   if (simulator) {
     for (const [key, value] of Object.entries(
       localTestEnvironment({
-        R2_ENDPOINT: "http://127.0.0.1:9",
         R2_PUBLIC_URL: "http://127.0.0.1:9",
         BETTER_AUTH_SECRET: "cubby-sim-local-secret",
       }),

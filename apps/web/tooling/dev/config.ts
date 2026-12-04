@@ -30,6 +30,8 @@ export function localWorker(production: WorkerConfig, profile: DevProfile) {
   const env = { ...production.env };
   for (const key of [
     "AI",
+    "IMAGES",
+    "BROWSER",
     "VECTORIZE",
     "HYPERDRIVE",
     "HYPERDRIVE_CACHED",
@@ -87,13 +89,17 @@ export function localWorker(production: WorkerConfig, profile: DevProfile) {
         id: "00000000000000000000000000000000",
         dev: { connectionString: profile.databaseUrl },
       }),
-      LOCAL_DEV_STORAGE: bindings.r2({ name: `${name}-storage` }),
+      MEDIA_BUCKET: bindings.r2({ name: `${name}-storage` }),
       USDA_RELEASES: bindings.r2({ name: `${name}-usda-releases` }),
       BACKGROUND_QUEUE: bindings.queue({ name: queues.background }),
       TELEMETRY_QUEUE: bindings.queue({ name: queues.telemetry }),
+      TELEMETRY: bindings.analyticsEngineDataset({
+        name: `cubby_telemetry_dev_${profile.id}`,
+      }),
 
       ...(profile.integration && {
         AI: bindings.ai({ dev: { remote: true } }),
+        BROWSER: bindings.browser({ dev: { remote: true } }),
         VECTORIZE: bindings.vectorize({
           name: profile.integration.vectorizeIndex,
           dev: { remote: true },

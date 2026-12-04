@@ -1,8 +1,11 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 
 import { type RepositoryQueryTransaction as DrizzleTransaction } from "~/server/db/repository-access.boundary";
 import { email as emailTable } from "~/server/db/retained-tables";
-import type { RetainedMail } from "~/server/domains/mail/repo/retained-mail";
+import {
+  RETAINED_MAIL_PROVIDERS,
+  type RetainedMail,
+} from "~/server/domains/mail/repo/retained-mail";
 
 export const HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION =
   "legacy-source-identity-unresolved/v1";
@@ -20,7 +23,7 @@ export async function mailSourceIdentityBlocked(
     .where(
       and(
         eq(emailTable.ledgerPartyId, source.ledgerPartyId),
-        eq(emailTable.provider, "gmail"),
+        inArray(emailTable.provider, [...RETAINED_MAIL_PROVIDERS]),
         eq(emailTable.mailboxId, source.mailboxId),
         eq(emailTable.messageId, source.messageId),
         eq(emailTable.orderMailId, source.id),

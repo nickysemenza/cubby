@@ -49,19 +49,13 @@ public enum PresignedUpload {
         }
     }
 
-    /// True when an AWS/R2 SigV4 presigned URL's `X-Amz-Date` + `X-Amz-Expires` window has elapsed.
+    /// True when a signed Worker upload grant's `exp` unix-epoch timestamp has elapsed.
     public static func isExpired(_ url: URL, now: Date = .now) -> Bool {
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-        guard let dateText = query.first(where: { $0.name == "X-Amz-Date" })?.value,
-            let secondsText = query.first(where: { $0.name == "X-Amz-Expires" })?.value,
-            let seconds = TimeInterval(secondsText), seconds >= 0
+        guard let expText = query.first(where: { $0.name == "exp" })?.value,
+            let exp = TimeInterval(expText), exp > 0
         else { return false }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
-        guard let signedAt = formatter.date(from: dateText) else { return false }
-        return signedAt.addingTimeInterval(seconds) <= now
+        return Date(timeIntervalSince1970: exp) <= now
     }
 
     public static func put(

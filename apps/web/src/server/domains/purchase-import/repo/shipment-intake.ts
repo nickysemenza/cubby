@@ -74,7 +74,7 @@ export async function recordImportedShipmentEvidence(
       and(
         eq(email.orderMailId, original.id),
         eq(email.ledgerPartyId, original.ledgerPartyId),
-        eq(email.provider, "gmail"),
+        eq(email.provider, original.provider),
         eq(email.mailboxId, original.mailboxId),
         eq(email.messageId, original.messageId),
         notDeleted(email),

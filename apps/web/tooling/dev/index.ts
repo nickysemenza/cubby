@@ -285,12 +285,7 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
     PORT: String(port),
     CUBBY_DEV_INSPECTOR_PORT: String(inspectorPort),
   };
-  for (const key of [
-    "APP_ORIGIN",
-    "BETTER_AUTH_URL",
-    "R2_ENDPOINT",
-    "R2_PUBLIC_URL",
-  ])
+  for (const key of ["APP_ORIGIN", "BETTER_AUTH_URL", "R2_PUBLIC_URL"])
     Reflect.deleteProperty(selectedEnvironment, key);
   profile = resolveDevProfile(root, selectedEnvironment);
   mkdirSync(profile.stateDir, { recursive: true });
@@ -624,7 +619,6 @@ async function main(): Promise<void> {
         ...profile.vars,
         APP_ORIGIN: session.origin,
         BETTER_AUTH_URL: session.origin,
-        R2_ENDPOINT: `${session.origin}/__local-storage/s3`,
         R2_PUBLIC_URL: session.origin,
       },
     });

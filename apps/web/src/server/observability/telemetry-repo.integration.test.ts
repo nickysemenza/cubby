@@ -1,64 +1,70 @@
-import type { McpToolCallTelemetry } from "@cubby/schemas/telemetry";
+import type { AiUsageTelemetry } from "@cubby/schemas/telemetry";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { getDb } from "~/server/db/helpers/core";
-import { mcpToolCall } from "~/server/db/schema";
+import { aiUsage } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 
 import { persistTelemetryMessages } from "./telemetry-repo";
 
-describe("McpToolCall run attribution", () => {
+describe("AiUsage run attribution", () => {
   const ctx = withTestDb();
 
-  const call = (runId?: string): McpToolCallTelemetry => ({
+  const usage = (runId?: string): AiUsageTelemetry => ({
     version: 1,
     queueType: "telemetry",
     eventId: crypto.randomUUID(),
     occurredAt: new Date().toISOString(),
     release: "synthetic-release",
-    type: "mcp_tool_call",
-    toolName: "entity_read",
-    outcome: "success",
-    registeredAtCall: true,
-    surface: runId ? "in_app_agent" : "external_mcp",
-    userId: ctx.actor.userId,
-    clientId: null,
+    type: "ai_usage",
+    feature: "suggest",
+    provider: "openai",
+    model: "gpt-5-mini",
+    operation: "suggestCategory",
+    inputTokens: 120,
+    outputTokens: 30,
+    durationMs: 200,
+    cacheStatus: "none",
+    transport: "gateway",
+    entityKind: null,
+    entityId: null,
+    standardCost: 0.001,
+    chargedCost: 0.001,
+    costEvidence: null,
     ...(runId ? { runId } : {}),
   });
 
-  it("files agent calls under their Run, holds an unseen Run for redelivery and drops a Run deleted before ingest", async () => {
+  it("files AI usage under its Run, holds an unseen Run for redelivery and drops a Run deleted before ingest", async () => {
     const runId = await ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
-    const agent = call(runId);
-    const vanished = call(crypto.randomUUID());
-    const external = call();
-    const pending = call(crypto.randomUUID());
+    const linked = usage(runId);
+    const vanished = usage(crypto.randomUUID());
+    const unattributed = usage();
+    const pending = usage(crypto.randomUUID());
 
     // A consumer holding an unseen Run's event skips it for redelivery.
     await persistTelemetryMessages(
       ctx.db,
-      [agent, vanished, external, pending],
+      [linked, vanished, unattributed, pending],
       (event) => event.eventId === pending.eventId,
     );
 
     const rows = await getDb(ctx.db)
       .select({
-        id: mcpToolCall.id,
-        runId: mcpToolCall.runId,
-        surface: mcpToolCall.surface,
+        id: aiUsage.id,
+        runId: aiUsage.runId,
       })
-      .from(mcpToolCall);
+      .from(aiUsage);
     const byId = new Map(rows.map((row) => [row.id, row]));
-    expect(byId.get(agent.eventId)).toEqual({
-      id: agent.eventId,
+    expect(byId.get(linked.eventId)).toEqual({
+      id: linked.eventId,
       runId,
-      surface: "in_app_agent",
     });
     expect(byId.get(vanished.eventId)?.runId).toBeNull();
     expect(byId.has(pending.eventId)).toBe(false);
-    expect(byId.get(external.eventId)).toMatchObject({
+    expect(byId.get(unattributed.eventId)).toEqual({
+      id: unattributed.eventId,
       runId: null,
-      surface: "external_mcp",
     });
   });
 });

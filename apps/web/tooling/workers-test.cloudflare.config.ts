@@ -38,6 +38,7 @@ export const testWorker = defineWorker({
       exportName: "UsdaReleaseDurableObject",
     }),
     USDA_RELEASES: bindings.r2({ name: "cubby-usda-releases-test" }),
+    MEDIA_BUCKET: bindings.r2({ name: "cubby-media-test" }),
     // The agent host's import graph reaches the app's process-env schema,
     // whose R2 and auth secrets this hermetic worker never uses.
     SKIP_ENV_VALIDATION: bindings.text("1"),
@@ -45,6 +46,7 @@ export const testWorker = defineWorker({
       worker: "cubby-calendar-test",
       exportName: "PurchaseImportRunAgent",
     }),
+    LOADER: bindings.workerLoader(),
   },
   exports: {
     ImageProcessingDurableObject: { type: "durable-object", storage: "sqlite" },

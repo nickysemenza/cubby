@@ -13,22 +13,25 @@ dependency.
 
 ## Production topology
 
-| Concern                       | Provider                           | Production resource                                                                      |
-| ----------------------------- | ---------------------------------- | ---------------------------------------------------------------------------------------- |
-| Web application and APIs      | Cloudflare Workers                 | Worker `cubby`, custom domain `cubby.nickysemenza.com`                                   |
-| Purchase-import orchestration | Agents SDK + pi-durable            | Worker `cubby`: `run.execute` Pass, Durable Object `PurchaseImportRunAgent`              |
-| PostgreSQL                    | Neon through Cloudflare Hyperdrive | One Neon origin, three Hyperdrive configurations                                         |
-| Images and documents          | Cloudflare R2                      | Bucket `foo`, public origin `https://media.nickysemenza.com`                             |
-| Product lookup                | Main Worker + PostgreSQL           | `UpcLookupCache` table, upcitemdb fallback (no key)                                      |
-| USDA food data                | Cloudflare Workers + R2            | Worker `cubby`: Durable Object `UsdaReleaseDurableObject`, R2 `cubby-usda-releases`      |
-| AI routing                    | Cloudflare AI Gateway              | Gateway `cubby`, Workers AI binding `AI`                                                 |
-| ChatGPT plan usage            | OpenAI OAuth + Responses API       | Worker `cubby`, SQLite Durable Object `ChatGptPlanDurableObject`, binding `CHATGPT_PLAN` |
-| Semantic vectors              | Cloudflare Vectorize               | `cubby-openai-text-embedding-3-small-1536`                                               |
-| Gmail discovery               | Google Cloud                       | Project `cubby-481519`, Gmail API, OAuth web client                                      |
-| Errors                        | Sentry                             | Web/Workers project represented by the checked-in DSN; separate `cubby-apple` project    |
-| Worker logs and traces        | Cloudflare Workers Observability   | Native traces; logs also exported through `grafana-logs`                                 |
-| Deployment                    | GitHub Actions                     | `.github/workflows/deploy.yaml` on `main`                                                |
-| Native clients                | Apple Developer/Xcode              | Associated domain `cubby.nickysemenza.com`; locally installed iOS/macOS apps             |
+| Concern                       | Provider                            | Production resource                                                                                 |
+| ----------------------------- | ----------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Web application and APIs      | Cloudflare Workers                  | Worker `cubby`, custom domain `cubby.nickysemenza.com`                                              |
+| Purchase-import orchestration | Agents SDK + pi-durable             | Worker `cubby`: `run.execute` Pass, Durable Object `PurchaseImportRunAgent`, Worker Loader `LOADER` |
+| PostgreSQL                    | Neon through Cloudflare Hyperdrive  | One Neon origin, three Hyperdrive configurations                                                    |
+| Images and documents          | Cloudflare R2                       | Bucket `foo`, public origin `https://media.nickysemenza.com`                                        |
+| Product lookup                | Main Worker + PostgreSQL            | `UpcLookupCache` table, upcitemdb fallback (no key)                                                 |
+| USDA food data                | Cloudflare Workers + R2             | Worker `cubby`: Durable Object `UsdaReleaseDurableObject`, R2 `cubby-usda-releases`                 |
+| AI routing                    | Cloudflare AI Gateway               | Gateway `cubby`, Workers AI binding `AI`                                                            |
+| Browser rendering             | Cloudflare Browser Run              | Worker `cubby`, binding `BROWSER` (Quick Actions fallback)                                          |
+| ChatGPT plan usage            | OpenAI OAuth + Responses API        | Worker `cubby`, SQLite Durable Object `ChatGptPlanDurableObject`, binding `CHATGPT_PLAN`            |
+| Semantic vectors              | Cloudflare Vectorize                | `cubby-openai-text-embedding-3-small-1536`                                                          |
+| Gmail discovery               | Google Cloud                        | Project `cubby-481519`, Gmail API, OAuth web client                                                 |
+| Inbound email                 | Cloudflare Email Routing            | Subdomain `cubby.nickysemenza.com`, `inbox@cubby.nickysemenza.com` → Worker `cubby`                 |
+| Errors                        | Sentry                              | Web/Workers project represented by the checked-in DSN; separate `cubby-apple` project               |
+| Worker logs and traces        | Cloudflare Workers Observability    | Native traces; logs also exported through `grafana-logs`                                            |
+| Operational and MCP telemetry | Cloudflare Workers Analytics Engine | Dataset `cubby_telemetry` (`TELEMETRY` binding); queried via Analytics Engine SQL API               |
+| Deployment                    | GitHub Actions                      | `.github/workflows/deploy.yaml` on `main`                                                           |
+| Native clients                | Apple Developer/Xcode               | Associated domain `cubby.nickysemenza.com`; locally installed iOS/macOS apps                        |
 
 The checked-in provider configurations are:
 
@@ -73,7 +76,7 @@ Postgres kernel claims own background execution;
 
 - `cubby-background` carries wake permits. Up to eight queued permits share a delivery with zero collection delay. Each admitted batch invokes the kernel runner within a bounded time budget, then schedules the next durable deadline. A database or transport failure retries the delivery.
 - The household `DB_FRESHNESS` Durable Object holds the single pending future kernel wake. Before sending an immediate kernel or device-ring permit, or with a winning admitted deadline offer, the producer arms an alarm in it. The consumer acknowledges that permit’s token after processing the batch and offering successor deadlines. The alarm retries an outstanding permit four times with backoff, then retains it for a daytime check.
-- Telemetry has its separate `cubby-telemetry` queue.
+- AI usage telemetry (`ai_usage` rows in Postgres `AiUsage`) has its separate `cubby-telemetry` queue. High-volume MCP tool-call telemetry (`mcp_tool_call`) and per-invocation Hyperdrive/database metrics (`db_op`) write synchronously to the `cubby_telemetry` Workers Analytics Engine dataset (`TELEMETRY` binding) without waking Postgres.
 - At 07:00 and 19:00 Pacific Cubby checks for mail and recovers pending work. New automatic work waits from 23:00 to 07:00 Pacific. Member requests, admitted work and time-sensitive deliveries can wake the kernel overnight.
 
 ### Worker startup
@@ -112,10 +115,11 @@ latency is mostly outside this profile: production traces carry
 The purchase agent coordinates import Runs inside Worker `cubby`. Its
 checked-in configuration in `apps/web/cloudflare.config.ts` is the SQLite
 Durable Object class `PurchaseImportRunAgent` (binding `PURCHASE_IMPORT_RUN`,
-one instance per Run) and the `run.execute` kernel Pass. Runtime
-behavior, model context, observation and the agent's **trust boundary** (no
-`env`, Run-bound services, delegated MCP, the `cubby/purchase-agent-boundary`
-lint rule) are in the
+one instance per Run), the Dynamic Workers loader binding `LOADER` (used to run
+read-only Code Mode scripts in fresh `globalOutbound: null` isolates), and the
+`run.execute` kernel Pass. Runtime behavior, model context, observation and the
+agent's **trust boundary** (no `env`, Run-bound services, delegated MCP, the
+`cubby/purchase-agent-boundary` lint rule) are in the
 [purchase-import module guide](../apps/web/src/server/domains/purchase-import/service/README.md#purchase-agent).
 
 The fixed public OAuth client id is `cubby-purchase-agent`. It uses
@@ -315,10 +319,15 @@ database URLs from Hyperdrive and does not need a `DATABASE_URL` secret.
 
 ### R2 and media domain
 
-The main app uses the S3-compatible R2 endpoint for account
-`9f10f078d35d86c78dedece2300a6b88`, bucket `foo`, key prefix `cubby`, and
-public origin `https://media.nickysemenza.com`. The R2 access-key pair is scoped
-for that bucket and stored only as Worker secrets.
+The main app accesses bucket `foo` through the native R2 binding `MEDIA_BUCKET`
+with key prefix `cubby` and public origin `https://media.nickysemenza.com`.
+Client uploads and companion downloads use short-lived HMAC-SHA256 signed Worker
+capability URLs (`/api/uploads?token=...&exp=...` and
+`/api/media-grants?token=...&exp=...`, signed with `BETTER_AUTH_SECRET`), which
+stream directly into `MEDIA_BUCKET` without waking Postgres or carrying S3
+credentials. R2 `object-create` Event Notifications on prefixes `cubby/images/`
+and `cubby/documents/` deliver to `cubby-background` to verify unverified
+uploaded rows and schedule EXIF metadata extraction idempotently.
 
 USDA releases live in a second bucket, `cubby-usda-releases`, read through the
 main Worker's native R2 binding `USDA_RELEASES`. Each release is a `YYYY-MM/`
@@ -327,8 +336,105 @@ Object copies the active one into its own SQLite storage. Publishing a release
 is in [development](development.md).
 
 Cloudflare DNS and the R2 custom-domain configuration must route
-`media.nickysemenza.com` to the main bucket. Image delivery depends on
-Cloudflare Image Resizing at that origin.
+`media.nickysemenza.com` to the main bucket. Client image display still uses
+Cloudflare Image Resizing (`/cdn-cgi/image`) at that origin. Server-side vision
+analysis renditions stream originals up to 20 MB straight from `MEDIA_BUCKET`
+into the `IMAGES` binding (`env.IMAGES`) for bounded JPEG output (staying within
+Images Free's 5,000 unique transforms/month), falling back to the edge HTTP
+path for >20 MB originals and to Rust/WASM (`recipebridge`) for damaged PNGs
+and private email attachments; subject cutouts remain on Apple Vision.
+
+### Browser Run
+
+[`apps/web/cloudflare.config.ts`](../apps/web/cloudflare.config.ts) declares the
+`BROWSER` binding (`bindings.browser({})`), exposed to Worker code as
+`env.BROWSER` (`BrowserRun` via `getBrowser()` in `apps/web/src/server/cf-env.ts`).
+No separate API token or Puppeteer/Playwright bundle is required: `scraper.ts`
+calls the Workers-native Quick Actions binding methods
+`env.BROWSER.quickAction("content", ...)` and
+`env.BROWSER.quickAction("markdown", ...)`.
+
+Usage is fallback-only so ordinary fetches stay fast and cheap:
+
+- Recipe scraping (`scrapeToImportRecipe`) runs a plain HTTP fetch first and
+  falls back to `quickAction("content", ...)` only when the origin returns a
+  bot-block status (`403`, `406`, `429`, `503`) or HTML without usable recipe
+  content. Manual HTML paste (`recipe.parseHtml`) remains the escape hatch when
+  a site blocks automated browsers as well.
+- Product enrichment exposes an opt-in page-Markdown fetch
+  (`product_enrichment_read.fetch_page_markdown` ->
+  `fetchPageMarkdownWithBrowserFallback`) that converts direct HTTP HTML to
+  Markdown first and falls back to `quickAction("markdown", ...)` on bot-block
+  statuses or JavaScript-only/challenge shells.
+- Every URL (and any `meta.finalUrl` redirect target returned by Browser Run)
+  passes `@cubby/shared/external-fetch` `validateExternalHttpUrl` before being
+  fetched or accepted, blocking loopback, private/link-local IPs, credentials,
+  and non-HTTP(S) schemes.
+- Local development (`apps/web/tooling/dev/config.ts`) and `workerd-harness`
+  omit `BROWSER` by default; integration-enabled dev profiles bind it with
+  `dev: { remote: true }`.
+- Billing: Workers Paid includes **10 free browser hours/month** across Browser
+  Run, then `$0.09` per additional browser hour. Quick Actions are billed on
+  browser hours only (no concurrent-browser charge), block images, media, fonts,
+  and stylesheets to minimize browser time, and report per-request time via the
+  `X-Browser-Ms-Used` response header.
+
+### Inbound email routing
+
+Household members can forward messages directly to a single inbox on the
+`cubby.nickysemenza.com` subdomain (`inbox@cubby.nickysemenza.com`, with
+optional `+tag` subaddressing such as `inbox+purchase@cubby.nickysemenza.com`,
+`inbox+recipe@cubby.nickysemenza.com`, or `inbox+manual@cubby.nickysemenza.com`)
+alongside scheduled Gmail discovery.
+
+One-time Cloudflare setup (scoped strictly to the `cubby.nickysemenza.com`
+subdomain so apex `nickysemenza.com` MX records stay untouched):
+
+1. In the Cloudflare dashboard for the `nickysemenza.com` zone, go to
+   **Email → Email Routing → Settings → Subdomains** and enable Email Routing on
+   `cubby.nickysemenza.com`. Cloudflare adds the required subdomain MX and SPF
+   TXT DNS records for `cubby.nickysemenza.com`.
+2. Under **Email → Email Routing → Routing rules** for `cubby.nickysemenza.com`:
+   - Route `inbox@cubby.nickysemenza.com` (and enable subdomain subaddressing or
+     use the subdomain catch-all rule) with action **Send to a Worker** → `cubby`.
+   - The Worker itself enforces the exact recipient allowlist (`INBOUND_EMAIL_ADDRESS`
+     and valid `+tag` subaddresses) and rejects every other local part with SMTP
+     `setReject(...)` before touching Postgres.
+3. Configure the authorized forwarding senders secret on Worker `cubby`:
+
+```bash
+cf workers secrets update INBOUND_EMAIL_ALLOWED_SENDERS --worker cubby
+```
+
+`INBOUND_EMAIL_ALLOWED_SENDERS` accepts a comma-separated list of authorized
+member forwarding addresses (synthetic example: `alice@example.com,bob@example.com`).
+If a member forwards from an address different from their Cubby sign-in email,
+map it explicitly with `sender=member` (synthetic example:
+`alice-personal@example.net=alice@example.com,bob@example.com`).
+
+Verification and runtime invariants:
+
+- Before opening Postgres or waking Neon through `HYPERDRIVE_BACKGROUND`,
+  `handleEmailInvocation` (`apps/web/src/server/worker/email.ts`) checks
+  `message.to` against `INBOUND_EMAIL_ADDRESS`, matches `message.from` and
+  `Return-Path` against `INBOUND_EMAIL_ALLOWED_SENDERS`, verifies the topmost
+  `Authentication-Results` header has `spf=pass` and an aligned `dkim=pass` with
+  no `dmarc=fail`, and enforces the 10 MiB raw message cap. Unconfigured,
+  unauthorized, forged, or oversized messages are rejected at SMTP time with zero
+  database access.
+- Accepted messages are parsed with `postal-mime` (10 attachment max, 3 MiB per
+  attachment, 8 MiB total attachment cap), deduplicated by deterministic
+  `Message-ID` hash, stored as `Email` (`provider = "inbound"`) + `OrderMail` +
+  R2-backed `OrderMailAttachment` rows owned by the matching household member
+  `LedgerParty`, and preserve any `+tag` in `OrderMail.content.headers["x-cubby-inbound-tag"]`.
+  Purchase-tagged forwards (`+purchase`, `+order`, `+receipt`) are admitted
+  directly into the existing Mail import pipeline; untagged forwards enter
+  retained mail classification.
+
+```bash
+dig +short MX cubby.nickysemenza.com
+dig +short TXT cubby.nickysemenza.com
+```
 
 ### Secrets and plaintext variables
 
@@ -340,17 +446,17 @@ cf workers secrets update NAME --worker cubby
 cf workers secrets list --worker cubby
 ```
 
-| Name                   | Storage                        | Purpose                                                                                                                                           |
-| ---------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `BETTER_AUTH_SECRET`   | `cubby` Worker secret          | Better Auth signing/encryption                                                                                                                    |
-| `R2_ACCESS_KEY_ID`     | `cubby` Worker secret          | Main R2 S3 credential                                                                                                                             |
-| `R2_SECRET_ACCESS_KEY` | `cubby` Worker secret          | Main R2 S3 credential                                                                                                                             |
-| `GOOGLE_CLIENT_SECRET` | `cubby` Worker secret          | Google OAuth confidential credential                                                                                                              |
-| `GOOGLE_CLIENT_ID`     | Checked-in Worker `vars` value | Public Google OAuth client identifier                                                                                                             |
-| `APNS_KEY_ID`          | `cubby` Worker secret          | APNs token-auth key id (Live Activities, import alerts and background result alerts)                                                              |
-| `APNS_TEAM_ID`         | `cubby` Worker secret          | Apple Developer team id that owns the APNs key                                                                                                    |
-| `APNS_PRIVATE_KEY`     | `cubby` Worker secret          | APNs `.p8` PKCS8 PEM; absent = pushes recorded unsent                                                                                             |
-| `AI_GATEWAY_API_KEY`   | Worker/local secret            | Cloudflare API token: authenticated REST inference, including named subscriber BYOK and paid third-party passthrough; Workers Observability reads |
+| Name                            | Storage                        | Purpose                                                                                                                                           |
+| ------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `BETTER_AUTH_SECRET`            | `cubby` Worker secret          | Better Auth signing/encryption and HMAC signing for `/api/uploads` & `/api/media-grants`                                                          |
+| `GOOGLE_CLIENT_SECRET`          | `cubby` Worker secret          | Google OAuth confidential credential                                                                                                              |
+| `GOOGLE_CLIENT_ID`              | Checked-in Worker `vars` value | Public Google OAuth client identifier                                                                                                             |
+| `APNS_KEY_ID`                   | `cubby` Worker secret          | APNs token-auth key id (Live Activities, import alerts and background result alerts)                                                              |
+| `APNS_TEAM_ID`                  | `cubby` Worker secret          | Apple Developer team id that owns the APNs key                                                                                                    |
+| `APNS_PRIVATE_KEY`              | `cubby` Worker secret          | APNs `.p8` PKCS8 PEM; absent = pushes recorded unsent                                                                                             |
+| `AI_GATEWAY_API_KEY`            | Worker/local secret            | Cloudflare API token: authenticated REST inference, including named subscriber BYOK and paid third-party passthrough; Workers Observability reads |
+| `INBOUND_EMAIL_ADDRESS`         | Checked-in Worker `vars` value | Canonical household inbound inbox address (`inbox@cubby.nickysemenza.com`)                                                                        |
+| `INBOUND_EMAIL_ALLOWED_SENDERS` | `cubby` Worker secret          | Comma-separated authorized household forwarding sender addresses (with optional `sender=member` mapping) checked before waking Neon               |
 
 OAuth client IDs, Cloudflare account IDs, resource IDs, public origins, and
 Sentry DSNs are identifiers, not credentials. They may be committed. OAuth
@@ -979,11 +1085,15 @@ client maps but skips the network upload. `SENTRY_IGNORED_ERRORS`
 error quota.
 
 The production Cloudflare configuration owns Workers Observability trace
-persistence and samples 1% of Worker traces. Cloudflare is the only trace
-destination. Sentry continues to capture errors on web, Apple and auxiliary
-Workers. The web build excludes Sentry tracing and SDK debug statements through
-the upstream bundler options. Error capture, raw application diagnostics and
-source maps remain enabled.
+persistence (1% sampling), Workers Issues, and the `cubby_telemetry` Analytics
+Engine dataset (`TELEMETRY` binding). `mcp_tool_call` events and per-invocation
+`db_op` Hyperdrive/SQL summaries write synchronously to `cubby_telemetry`; the
+MCP usage operations query it through Cloudflare's Analytics Engine SQL API
+using `AI_GATEWAY_API_KEY` and resolve user/OAuth-client labels from Postgres.
+Cloudflare is the only trace destination. Sentry continues to capture errors on
+web, Apple and auxiliary Workers. The web build excludes Sentry tracing and SDK
+debug statements through the upstream bundler options. Error capture, raw
+application diagnostics and source maps remain enabled.
 
 Worker logs also reference the account-level `grafana-logs` destination for
 Grafana Cloud Loki. `observability.redactQueryString` removes query strings

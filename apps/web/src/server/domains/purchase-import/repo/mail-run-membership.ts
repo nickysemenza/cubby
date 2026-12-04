@@ -324,7 +324,12 @@ export async function admitSupportingMailSource(
   runId: RunId,
   mail: Pick<
     RetainedMail,
-    "id" | "ledgerPartyId" | "mailboxId" | "messageId" | "rawChecksum"
+    | "id"
+    | "ledgerPartyId"
+    | "provider"
+    | "mailboxId"
+    | "messageId"
+    | "rawChecksum"
   >,
 ) {
   const tx = repositoryQueries(db);
@@ -361,7 +366,7 @@ export async function admitSupportingMailSource(
     .where(
       and(
         eq(emailTable.ledgerPartyId, mail.ledgerPartyId),
-        eq(emailTable.provider, "gmail"),
+        eq(emailTable.provider, mail.provider),
         eq(emailTable.mailboxId, mail.mailboxId),
         eq(emailTable.messageId, mail.messageId),
         eq(emailTable.orderMailId, mail.id),

@@ -15,9 +15,11 @@ import { fundingResumeAt } from "~/server/ai/budget-window";
 import { readAiFundingStatus } from "~/server/ai/funding";
 import { aiGatewayRateLimitDelayMs } from "~/server/ai/gateway-error";
 import { IMAGE_DESCRIPTION_FEATURE } from "~/server/ai/policy/features";
+import { getImages } from "~/server/cf-env";
 import {
   generatePresignedDownloadUrl,
   generatePresignedUploadUrl,
+  PRESIGNED_URL_DEFAULT_EXPIRY_SECONDS,
 } from "~/server/clients/s3";
 import type { Database } from "~/server/db";
 import {
@@ -149,7 +151,11 @@ export async function dispatchImageProcessingWakeup(
         claimed.originalContentType === "image/avif"
           ? await getVerifiedImageRendition(db, claimed.imageId)
           : null;
-      if (claimed.originalContentType === "image/avif" && !rendition)
+      if (
+        claimed.originalContentType === "image/avif" &&
+        !rendition &&
+        !getImages()
+      )
         throw new UnsupportedImageError(
           "format_unsupported: AVIF has no verified JPEG rendition",
         );
@@ -288,8 +294,18 @@ export async function prepareCompanionImageCommand(
 ) {
   if (claimed.kind === "identify_image")
     throw new Error("Image identification is server-only");
+  // Bound companion grants by the attempt lease (never exceeding default cap).
+  const leaseSecondsRemaining = Math.max(
+    1,
+    Math.ceil((claimed.leaseExpiresAt.getTime() - Date.now()) / 1000),
+  );
+  const expiresIn = Math.min(
+    PRESIGNED_URL_DEFAULT_EXPIRY_SECONDS,
+    leaseSecondsRemaining,
+  );
   const sourceUrl = await generatePresignedDownloadUrl({
     key: claimed.originalKey,
+    expiresIn,
   });
   const command = {
     jobId: claimed.id,
@@ -314,6 +330,7 @@ export async function prepareCompanionImageCommand(
   const uploadUrl = await generatePresignedUploadUrl({
     key: claimed.derivativeKey,
     contentType: "image/png",
+    expiresIn,
   });
   return imageProcessingCommand.parse({
     ...command,

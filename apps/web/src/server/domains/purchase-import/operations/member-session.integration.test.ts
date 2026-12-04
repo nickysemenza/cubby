@@ -1,3 +1,6 @@
+import { buildActorContext, systemActor } from "@cubby/schemas/context";
+import { entitySchema } from "@cubby/schemas/entity";
+import { userId } from "@cubby/schemas/identifiers";
 import { eq, sql } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test-setup";
@@ -5,9 +8,14 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { readResearchBasis } from "~/server/ai/fields/research-record";
+import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import { run } from "~/server/db/schema";
+import { createExpense } from "~/server/domains/expense/repo/crud";
+import { attachExistingImageToEntity } from "~/server/domains/image/repo/image";
+import { updateProduct } from "~/server/domains/product/repo/crud";
 import { expireStaleRuns } from "~/server/domains/purchase-import/operations/run-review";
+import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import {
   completeMemberSessionAssignment,
   heartbeatMemberSession,
@@ -15,13 +23,28 @@ import {
   startMemberSession,
 } from "~/server/domains/run/repo/member-session";
 import { insertOperation } from "~/server/domains/run/repo/run-operation";
+import {
+  memberRecordHasWork,
+  memberRecordStillOwed,
+} from "~/server/domains/work/service/member-record-work";
+import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
+import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import { householdWrite, resolveForRead } from "~/server/kernel/api";
 import { createMcpServer } from "~/server/mcp/server";
 import { createOperationDispatch } from "~/server/operation-runtime/operation-dispatch.server";
 import { callMcpTool, listMcpTools } from "~/server/testing/mcp-test-utils";
+import {
+  createImageFixture,
+  createInventoryFixture,
+  createLocationFixture,
+  createProductIdentityFixture,
+  makeExpenseInput,
+  makeLocationInput,
+  makeProductInput,
+} from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 describe("Member session assignments", () => {
@@ -273,4 +296,283 @@ describe("Member session assignments", () => {
       ).toEqual({ completed: true, runCompleted: true });
     },
   );
+
+  it("completes settled Products without conversion snapshots, accepts ordinary updates, and still rejects remaining work or non-member writes", async () => {
+    const member = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic session member",
+      userId: ctx.actor.userId,
+    });
+    const otherUserId = userId.parse(crypto.randomUUID());
+    await getDb(ctx.db)
+      .insert(user)
+      .values({
+        id: otherUserId,
+        name: "Synthetic other member",
+        email: `other-${otherUserId}@example.test`,
+        emailVerified: true,
+      });
+    const otherActor = buildActorContext(otherUserId, "web");
+    const brand = await createRepoIdentity(ctx, "vendor", {
+      name: "Synthetic verified brand",
+    });
+    const category = await createRepoIdentity(ctx, "productCategory", {
+      name: "Synthetic verified category",
+    });
+    const shelf = await createLocationFixture(
+      ctx.db,
+      makeLocationInput({ name: "Synthetic session shelf" }),
+      ctx.actor,
+    );
+    const product = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic unrefreshed product" }),
+      ctx.actor,
+    );
+    await createInventoryFixture(
+      ctx.db,
+      {
+        productId: product.id,
+        locationId: shelf.id,
+        amount: { value: 1, unit: "each" },
+        placement: "stock",
+      },
+      ctx.actor,
+    );
+    const cover = await createImageFixture(ctx.db, "synthetic-verified-cover");
+    const stillOwed = (
+      db: typeof ctx.db,
+      id: string,
+      researchReceipt: boolean,
+    ) =>
+      memberRecordStillOwed(
+        db,
+        { actor: ctx.actor, id, memberPartyId: member.id },
+        researchReceipt,
+      );
+    const session = await startMemberSession(
+      ctx.db,
+      ctx.actor,
+      [product.id],
+      (db, id) =>
+        memberRecordHasWork(db, {
+          actor: ctx.actor,
+          id,
+          memberPartyId: member.id,
+        }),
+    );
+
+    // Non-member, system, and unchanged audit entries cannot satisfy the session receipt.
+    await logAuditEntry(ctx.db, ctx.actor, {
+      entityKind: "product",
+      entityId: product.entityId,
+      action: "update",
+      changes: { model: { from: null, to: null } },
+    });
+    await logAuditEntry(ctx.db, systemActor(), {
+      entityKind: "product",
+      entityId: product.entityId,
+      action: "update",
+      changes: { notes: { from: null, to: "System touch" } },
+    });
+    await logAuditEntry(ctx.db, otherActor, {
+      entityKind: "product",
+      entityId: product.entityId,
+      action: "update",
+      changes: { notes: { from: null, to: "Other member touch" } },
+    });
+    await expect(
+      completeMemberSessionAssignment(
+        ctx.db,
+        ctx.actor,
+        session.run,
+        product.id,
+        async () => false,
+      ),
+    ).rejects.toThrow(/matching session receipt/);
+
+    // Verify image, brand, and identifier while leaving product_category open:
+    // real remaining Agent work still refuses completion.
+    await updateProduct(
+      ctx.db,
+      product.entityId,
+      { brandId: brand.output.id, model: "SYN-4200" },
+      ctx.actor,
+    );
+    await attachExistingImageToEntity(
+      ctx.db,
+      { targetId: product.id, imageId: cover.shortcode },
+      ctx.actor,
+    );
+    await expect(
+      completeMemberSessionAssignment(
+        ctx.db,
+        ctx.actor,
+        session.run,
+        product.id,
+        stillOwed,
+      ),
+    ).rejects.toThrow(/no remaining Agent work/);
+
+    // Settling the last research check via ordinary product update completes
+    // even when QualitySnapshot and ProductConversionCoverage are absent.
+    await updateProduct(
+      ctx.db,
+      product.entityId,
+      { categoryId: category.entityId },
+      ctx.actor,
+    );
+    expect(
+      await completeMemberSessionAssignment(
+        ctx.db,
+        ctx.actor,
+        session.run,
+        product.id,
+        stillOwed,
+      ),
+    ).toEqual({ completed: true, runCompleted: true });
+    const [publishedSnapshot] = await getDb(ctx.db).execute<{ id: string }>(
+      sql`SELECT "entityId"::text AS id FROM "QualitySnapshot"
+        WHERE "entityId" = ${product.entityId} AND kind = ${entitySchema.enum.product}`,
+      "objects",
+    );
+    expect(publishedSnapshot?.id).toBe(product.entityId);
+
+    // A reopened session cannot reuse the prior session's committed update.
+    const reopened = await startMemberSession(
+      ctx.db,
+      ctx.actor,
+      [product.id],
+      async () => true,
+    );
+    await expect(
+      completeMemberSessionAssignment(
+        ctx.db,
+        ctx.actor,
+        reopened.run,
+        product.id,
+        async () => false,
+      ),
+    ).rejects.toThrow(/matching session receipt/);
+  });
+
+  it("recognizes committed Purchase itemization and Purchase-linked Expense writes during the active lease", async () => {
+    const vendor = await createRepoIdentity(ctx, "vendor", {
+      name: "Synthetic itemization vendor",
+    });
+    const order = await createRepoIdentity(ctx, "purchase", {
+      vendorId: vendor.output.id,
+      date: "2026-04-10",
+    });
+    const session = await startMemberSession(
+      ctx.db,
+      ctx.actor,
+      [order.output.id],
+      async () => true,
+    );
+    const importRun = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "file_import",
+      trigger: "manual",
+      execution: false,
+    });
+    await insertOperation(getDb(ctx.db), {
+      runId: importRun,
+      operationId: "commit-conflict",
+      kind: "commit_purchase_import",
+      inputFingerprint: "synthetic-conflict",
+      state: "completed",
+      result: {
+        items: [{ purchaseId: order.output.id, outcome: "conflict" }],
+      },
+    });
+    await expect(
+      completeMemberSessionAssignment(
+        ctx.db,
+        ctx.actor,
+        session.run,
+        order.output.id,
+        async () => false,
+      ),
+    ).rejects.toThrow(/matching session receipt/);
+
+    await insertOperation(getDb(ctx.db), {
+      runId: importRun,
+      operationId: "commit-updated",
+      kind: "commit_purchase_import",
+      inputFingerprint: "synthetic-updated",
+      state: "completed",
+      result: {
+        items: [{ purchaseId: order.output.id, outcome: "updated" }],
+      },
+    });
+    await expect(
+      completeMemberSessionAssignment(
+        ctx.db,
+        ctx.actor,
+        session.run,
+        order.output.id,
+        async () => {
+          await createExpense(
+            ctx.db,
+            makeExpenseInput({
+              name: "Synthetic concurrent line",
+              purchaseId: order.output.id,
+              cost: 3,
+            }),
+            ctx.actor,
+          );
+          // Model a transaction that chose its timestamp before preflight but
+          // became visible only after the work read.
+          await getDb(ctx.db).execute(sql`
+            UPDATE "Purchase" SET "updatedAt" = '2000-01-01'::timestamp
+            WHERE shortcode = ${order.output.id}
+          `);
+          return false;
+        },
+      ),
+    ).rejects.toThrow(/record changed during the work check/i);
+    expect(
+      await completeMemberSessionAssignment(
+        ctx.db,
+        ctx.actor,
+        session.run,
+        order.output.id,
+        async () => false,
+      ),
+    ).toEqual({ completed: true, runCompleted: true });
+
+    const secondSession = await startMemberSession(
+      ctx.db,
+      ctx.actor,
+      [order.output.id],
+      async () => true,
+    );
+    await expect(
+      completeMemberSessionAssignment(
+        ctx.db,
+        ctx.actor,
+        secondSession.run,
+        order.output.id,
+        async () => false,
+      ),
+    ).rejects.toThrow(/matching session receipt/);
+    await createExpense(
+      ctx.db,
+      makeExpenseInput({
+        name: "Synthetic itemized line",
+        purchaseId: order.output.id,
+        cost: 12.5,
+      }),
+      ctx.actor,
+    );
+    expect(
+      await completeMemberSessionAssignment(
+        ctx.db,
+        ctx.actor,
+        secondSession.run,
+        order.output.id,
+        async () => false,
+      ),
+    ).toEqual({ completed: true, runCompleted: true });
+  });
 });

@@ -147,7 +147,7 @@ const mutateException = async (
     researchChecks.has(input.check) &&
     (entityKind === "product" || entityKind === "vendor");
   const runId =
-    "reason" in input && (researchWait || researchCheck)
+    "reason" in input && (input.run || researchWait || researchCheck)
       ? await researchRunId(db, actor, input.run)
       : null;
   if (
@@ -165,7 +165,7 @@ const mutateException = async (
       input.check === "settlement_mismatch");
 
   await withTransaction(db, async (tx) => {
-    if (moneyCheck || researchWait || researchCheck)
+    if (moneyCheck || researchWait || researchCheck || runId)
       await enterHouseholdGate(tx);
     const source = databaseForTransaction(tx);
     const assignedAt = runId

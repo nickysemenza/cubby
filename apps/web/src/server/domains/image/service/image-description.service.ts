@@ -20,8 +20,14 @@ import { TIER1_NUTRIENTS } from "@cubby/usda";
 import { transformedImageUrl } from "~/lib/image-url";
 import { IMAGE_DESCRIPTION_FEATURE } from "~/server/ai/policy/features";
 import { runStructuredFeature } from "~/server/ai/run-feature";
+import { getImages } from "~/server/cf-env";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
-import { getS3Object, imageAnalysisKey, uploadToS3 } from "~/server/clients/s3";
+import {
+  getMediaObject,
+  getS3Object,
+  imageAnalysisKey,
+  uploadToS3,
+} from "~/server/clients/s3";
 import type { Database } from "~/server/db";
 import {
   findCachedImageDescriptionAnalysis,
@@ -58,26 +64,122 @@ function imageAnalysisRenditionUrl(originalUrl: string): string {
 
 const RENDITION_ERROR_BODY_CHARS = 500;
 
+/** Cloudflare Images binding input ceiling (20 MB), below Cubby's 50 MiB upload cap. */
+export const MAX_IMAGES_BINDING_INPUT_BYTES = 20 * 1024 * 1024;
+const ANALYSIS_JPEG_QUALITY = 85;
+
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
+function imagesErrorSummary(error: unknown): string {
+  const code =
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    typeof error.code === "number"
+      ? `code ${error.code}: `
+      : "";
+  const message =
+    error instanceof Error ? error.message : String(error ?? "unknown error");
+  return `${code}${message.slice(0, RENDITION_ERROR_BODY_CHARS)}`;
+}
+
+async function normalizePngFallbackFromStorage(input: {
+  sourceKey: string;
+  maxEdge: number;
+  maxBytes: number;
+  readObject: typeof getS3Object;
+  cause: Error;
+}): Promise<Uint8Array> {
+  const original = await input.readObject(input.sourceKey);
+  if (!original.ok) throw input.cause;
+  const bytes = await readResponseWithLimit(
+    original,
+    MAX_ANALYSIS_FALLBACK_SOURCE_BYTES,
+  );
+  if (!PNG_SIGNATURE.every((value, index) => bytes[index] === value)) {
+    throw input.cause;
+  }
+  try {
+    return prepareAnalysisPng(bytes, input.maxEdge, input.maxBytes);
+  } catch (error) {
+    throw new Error(
+      `${input.cause.message}; in-process PNG normalization failed`,
+      { cause: error },
+    );
+  }
+}
+
 /**
- * Fetch the edge rendition, refusing a non-2xx response. Without the check an
- * error page is read as image bytes and the job fails later with an unrelated
- * "must be JPEG" message that hides the real status.
+ * Produce a bounded, orientation-normalized JPEG rendition for cloud vision
+ * analysis.
  *
- * The edge answers 422 when it cannot decode the source. Its PNG decoder
- * rejects files our decoder accepts (a damaged ancillary chunk around intact
- * pixels), so a refused PNG is normalized in-process to the same bounds rather
- * than retried against the same deterministic refusal.
+ * When `env.IMAGES` is bound and `sourceKey` is within the 20 MB binding input
+ * limit, streams directly from `MEDIA_BUCKET` into `env.IMAGES.input(...)` —
+ * avoiding an outbound `/cdn-cgi/image` self-fetch. Falls back to the HTTP
+ * rendition path when the binding is absent (offline dev/tests) or when an
+ * original exceeds 20 MB, and keeps in-process Rust/WASM PNG normalization for
+ * damaged PNGs that Cloudflare Images refuses.
  */
 export async function fetchAnalysisRendition(input: {
   sourceUrl: string;
   renditionUrl: string;
+  sourceKey?: string;
   maxEdge: number;
   maxBytes: number;
   fetcher?: typeof fetch;
+  images?: Env["IMAGES"];
+  readMediaObject?: typeof getMediaObject;
+  readStoredObject?: typeof getS3Object;
 }): Promise<Uint8Array> {
   const { fetcher, maxBytes } = input;
+  const images = input.images ?? (fetcher ? undefined : getImages());
+  if (images && input.sourceKey) {
+    const readMedia = input.readMediaObject ?? getMediaObject;
+    const readStored = input.readStoredObject ?? getS3Object;
+    const object = await readMedia(input.sourceKey);
+    if (!object) {
+      throw new Error(`Analysis source object not found: ${input.sourceKey}`);
+    }
+    if (object.size <= MAX_IMAGES_BINDING_INPUT_BYTES) {
+      try {
+        const transformed = await images
+          .input(object.body)
+          .transform({
+            width: input.maxEdge,
+            height: input.maxEdge,
+            fit: "scale-down",
+          })
+          .output({
+            format: "image/jpeg",
+            quality: ANALYSIS_JPEG_QUALITY,
+          });
+        // SAFETY: workerd ImagesTransformationResult.response() returns a standard Response.
+        const response = transformed.response() as unknown as Response;
+        if (!response.ok) {
+          throw new Error(
+            `Cloudflare Images binding returned HTTP ${response.status}`,
+          );
+        }
+        return await readResponseWithLimit(response, maxBytes);
+      } catch (error) {
+        const failure = new Error(
+          `Analysis rendition via IMAGES binding failed (${imagesErrorSummary(error)})`,
+          { cause: error },
+        );
+        return await normalizePngFallbackFromStorage({
+          sourceKey: input.sourceKey,
+          maxEdge: input.maxEdge,
+          maxBytes,
+          readObject: readStored,
+          cause: failure,
+        });
+      }
+    }
+    // Original exceeds the 20 MB IMAGES binding limit; cancel the R2 stream and
+    // fall through to the edge HTTP transform path.
+    await object.body.cancel().catch(() => undefined);
+  }
+
   const response = await fetchExternalResponse(input.renditionUrl, {
     fetcher,
   });
@@ -164,6 +266,7 @@ export async function describeOriginalImage(
     : await fetchAnalysisRendition({
         sourceUrl,
         renditionUrl: analysisUrl,
+        sourceKey: source.key,
         maxEdge: DESCRIPTION_RENDITION_EDGE,
         maxBytes: MAX_DESCRIPTION_RENDITION_BYTES,
       });

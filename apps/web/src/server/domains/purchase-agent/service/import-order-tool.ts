@@ -180,6 +180,7 @@ export function importExtractedOrderTool(
       );
       const stableOrderId = `mail:${identity}`;
       const lineIds = candidate.lines.map((_, index) => `line-${index + 1}`);
+      const mailProvider = claimed.provider ?? "gmail";
       const preparation = preparePurchaseImportInput.parse({
         _runExecution: { runId, operationId: `extract:${identity}:prepare` },
         orders: [
@@ -192,7 +193,7 @@ export function importExtractedOrderTool(
             itemOperationId: `extract:${identity}:item`,
             source: {
               kind: "mail_message",
-              externalKey: `gmail:${args.mail.mailboxId}:${args.mail.messageId}`,
+              externalKey: `${mailProvider}:${args.mail.mailboxId}:${args.mail.messageId}`,
               checksum: args.mail.checksum,
             },
             evidenceChecksum: args.mail.checksum,

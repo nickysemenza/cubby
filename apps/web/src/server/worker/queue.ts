@@ -1,12 +1,18 @@
-import { backgroundTaskMessageSchema } from "@cubby/schemas/queue-messages";
+import {
+  backgroundTaskMessageSchema,
+  r2EventNotificationSchema,
+  type R2EventNotification,
+} from "@cubby/schemas/queue-messages";
 import * as Sentry from "@sentry/cloudflare";
 import { z } from "zod";
 
 import { quietHoursEnd } from "~/lib/household-date";
 import { TELEMETRY_SCHEMA_VERSION } from "~/lib/http-cache";
-import { withCfEnv } from "~/server/cf-env";
+import { getSourceRelease, withCfEnv } from "~/server/cf-env";
 import { db, withInvocationDb } from "~/server/db";
+import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { recordDatabaseWrite } from "~/server/db/freshness/client";
+import { recordDbOperationMetric } from "~/server/observability/analytics-engine";
 import { withInvocationTrace } from "~/server/observability/tracing";
 import { QUEUE_NAMES } from "~/server/worker-identity";
 import type { BackgroundQueueBatch } from "~/server/workflows/background-queue-types";
@@ -78,27 +84,59 @@ export async function runPlacedQueue(
   );
 }
 
+/** Partition R2 Event Notifications from background kernel permits. */
+function partitionBackgroundMessages(
+  messages: BackgroundQueueBatch["messages"],
+): {
+  r2Events: Array<{
+    event: R2EventNotification;
+    message: BackgroundQueueBatch["messages"][number];
+  }>;
+  permits: BackgroundQueueBatch["messages"];
+} {
+  const r2Events: Array<{
+    event: R2EventNotification;
+    message: BackgroundQueueBatch["messages"][number];
+  }> = [];
+  const permits: BackgroundQueueBatch["messages"][number][] = [];
+  for (const message of messages) {
+    const r2 = r2EventNotificationSchema.safeParse(message.body);
+    if (r2.success) {
+      r2Events.push({ event: r2.data, message });
+    } else {
+      permits.push(message);
+    }
+  }
+  return { r2Events, permits };
+}
+
 /** A late automatic permit can be acknowledged before opening Postgres. */
+function isStaleRoutinePermits(
+  messages: BackgroundQueueBatch["messages"],
+): boolean {
+  if (!messages.length || !quietHoursEnd()) return false;
+  return messages.every((message) => {
+    const body = backgroundTaskMessageSchema.safeParse(message.body).data;
+    return (
+      !body ||
+      body.routine === true ||
+      !(
+        body.admitted ||
+        body.ring ||
+        body.emptyTurns ||
+        body.recovery ||
+        body.recoveryBatch
+      )
+    );
+  });
+}
+
 async function staleRoutineBatch(batch: QueueDelivery): Promise<boolean> {
   if (batch.queue !== QUEUE_NAMES.background || !batch.messages.length)
     return false;
-  return (
-    !!quietHoursEnd() &&
-    batch.messages.every((message) => {
-      const body = backgroundTaskMessageSchema.safeParse(message.body).data;
-      return (
-        !body ||
-        body.routine === true ||
-        !(
-          body.admitted ||
-          body.ring ||
-          body.emptyTurns ||
-          body.recovery ||
-          body.recoveryBatch
-        )
-      );
-    })
-  );
+  const { r2Events, permits } = partitionBackgroundMessages(batch.messages);
+  if (r2Events.length > 0) return false;
+  return isStaleRoutinePermits(permits);
 }
 
 // A background batch wakes the bounded kernel runner; the kernel rows own
@@ -137,53 +175,112 @@ async function runQueueInvocation(
         )
           return;
 
-        const messages =
+        const partitioned =
           batch.queue === QUEUE_NAMES.background
+            ? partitionBackgroundMessages(batch.messages)
+            : { r2Events: [], permits: batch.messages };
+        const admittedPermits =
+          batch.queue === QUEUE_NAMES.background &&
+          partitioned.permits.length > 0
             ? await (
                 await import("~/server/workflows/background-tasks/wake-recovery")
-              ).admitRecoveryMessages(batch.messages)
-            : batch.messages;
-        if (!messages.length) return;
-        if (
-          messages.length !== batch.messages.length &&
-          (await staleRoutineBatch({ ...batch, messages }))
-        ) {
-          for (const message of messages) message.ack();
-          return;
-        }
+              ).admitRecoveryMessages(partitioned.permits)
+            : partitioned.permits;
+        const activePermits: BackgroundQueueBatch["messages"] =
+          batch.queue === QUEUE_NAMES.background &&
+          isStaleRoutinePermits(admittedPermits)
+            ? (() => {
+                for (const message of admittedPermits) message.ack();
+                return [];
+              })()
+            : admittedPermits;
+        if (!partitioned.r2Events.length && !activePermits.length) return;
 
         // One shared two-socket pool per invocation, closed when it finishes
         // (docs/infrastructure.md#background-connection-budget).
-        await withInvocationDb(
-          env.HYPERDRIVE_BACKGROUND.connectionString,
-          async () => {
-            if (batch.queue === QUEUE_NAMES.telemetry) {
-              const { processTelemetryQueueBatch } =
-                await import("~/server/observability/telemetry-queue");
-              await processTelemetryQueueBatch(db, {
-                ...batch,
-                queue: QUEUE_NAMES.telemetry,
-              });
-              return;
-            }
+        const queueStartedAt = performance.now();
+        let queueStatus: "ok" | "error" = "ok";
+        await withDatabaseOperationMetrics(async (dbMetrics) => {
+          try {
+            await withInvocationDb(
+              env.HYPERDRIVE_BACKGROUND.connectionString,
+              async () => {
+                if (batch.queue === QUEUE_NAMES.telemetry) {
+                  const { processTelemetryQueueBatch } =
+                    await import("~/server/observability/telemetry-queue");
+                  await processTelemetryQueueBatch(db, {
+                    ...batch,
+                    queue: QUEUE_NAMES.telemetry,
+                  });
+                  return;
+                }
 
-            // Defer domain consumer evaluation until this transport is selected.
-            const { handleBackgroundQueueBatch } =
-              await import("~/server/workflows/background-tasks/consume");
-            await handleBackgroundQueueBatch(
-              db,
-              { ...batch, queue: QUEUE_NAMES.background, messages },
-              {
-                captureException: (error) => {
-                  Sentry.captureException(error);
-                },
-                afterSuccess: async () => {
-                  await recordDatabaseWrite("kernel");
-                },
+                if (partitioned.r2Events.length > 0) {
+                  const { handleR2EventNotifications } =
+                    await import("~/server/domains/image/service/r2-event-handler");
+                  const wrote = await handleR2EventNotifications(
+                    db,
+                    partitioned.r2Events,
+                    {
+                      bucketName: env.R2_BUCKET_NAME,
+                      keyPrefix: env.R2_KEY_PREFIX,
+                      captureException: (error) => {
+                        Sentry.captureException(error);
+                      },
+                    },
+                  );
+                  if (wrote) await recordDatabaseWrite("kernel");
+                }
+
+                if (activePermits.length === 0) return;
+
+                // Defer domain consumer evaluation until this transport is selected.
+                const { handleBackgroundQueueBatch } =
+                  await import("~/server/workflows/background-tasks/consume");
+                await handleBackgroundQueueBatch(
+                  db,
+                  {
+                    ...batch,
+                    queue: QUEUE_NAMES.background,
+                    messages: activePermits,
+                  },
+                  {
+                    captureException: (error) => {
+                      Sentry.captureException(error);
+                    },
+                    afterSuccess: async () => {
+                      await recordDatabaseWrite("kernel");
+                    },
+                  },
+                );
               },
             );
-          },
-        );
+          } catch (error) {
+            queueStatus = "error";
+            throw error;
+          } finally {
+            if (
+              dbMetrics.queryCount > 0 ||
+              dbMetrics.acquireCount > 0 ||
+              queueStatus === "error"
+            ) {
+              recordDbOperationMetric(
+                {
+                  route: `queue:${batch.queue}`,
+                  workload: placed ? "queue.placed" : "queue",
+                  status: queueStatus,
+                  release: getSourceRelease(env).commit,
+                  durationMs: Math.max(
+                    0,
+                    Math.round(performance.now() - queueStartedAt),
+                  ),
+                  metrics: dbMetrics,
+                },
+                env.TELEMETRY,
+              );
+            }
+          }
+        });
       },
       {
         "cubby.workload": placed ? "queue.placed" : "queue",

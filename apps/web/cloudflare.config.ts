@@ -115,10 +115,10 @@ export const productionWorker = defineWorker({
   ],
   env: {
     BETTER_AUTH_SECRET: bindings.secret(),
-    R2_ACCESS_KEY_ID: bindings.secret(),
-    R2_SECRET_ACCESS_KEY: bindings.secret(),
-    // Also queries Workers Observability for the Run page's inline Job logs.
+    // Also queries Workers Observability and the Analytics Engine SQL API.
     AI_GATEWAY_API_KEY: bindings.secret(),
+    // Comma-separated authorized household forwarding senders (optional sender=member mapping).
+    INBOUND_EMAIL_ALLOWED_SENDERS: bindings.secret(),
     // Release identity: deploy uploads these with each Worker version
     // (`cf deploy --secrets-file`), so the build output stays commit-free.
     CUBBY_SOURCE_COMMIT: bindings.secret(),
@@ -129,12 +129,13 @@ export const productionWorker = defineWorker({
     ALLOW_SIGNUP: bindings.text("false"),
     E2E_AUTH_TEST_MODE: bindings.text("false"),
     APP_ORIGIN: bindings.text("https://cubby.nickysemenza.com"),
-    R2_ENDPOINT: bindings.text(
-      "https://9f10f078d35d86c78dedece2300a6b88.r2.cloudflarestorage.com",
-    ),
+    INBOUND_EMAIL_ADDRESS: bindings.text("inbox@cubby.nickysemenza.com"),
     R2_BUCKET_NAME: bindings.text("foo"),
     R2_PUBLIC_URL: bindings.text("https://media.nickysemenza.com"),
     R2_KEY_PREFIX: bindings.text("cubby"),
+    MEDIA_BUCKET: bindings.r2({
+      name: "foo",
+    }),
     GOOGLE_CLIENT_ID: bindings.text(
       "183601884678-9rddrge4anct24rnbvqb5jm5q9fb8oqg.apps.googleusercontent.com",
     ),
@@ -163,6 +164,9 @@ export const productionWorker = defineWorker({
     BACKGROUND_WORKER: bindings.worker({ worker: "cubby" }),
     TELEMETRY_QUEUE: bindings.queue({
       name: workerQueueNames.telemetry,
+    }),
+    TELEMETRY: bindings.analyticsEngineDataset({
+      name: "cubby_telemetry",
     }),
     AI_GATEWAY_EGRESS: bindings.durableObject({
       worker: "cubby",
@@ -198,6 +202,9 @@ export const productionWorker = defineWorker({
     }),
 
     AI: bindings.ai({}),
+    IMAGES: bindings.images({}),
+    BROWSER: bindings.browser({}),
+    LOADER: bindings.workerLoader(),
     CF_VERSION_METADATA: bindings.versionMetadata(),
   },
   exports: {

@@ -2,7 +2,7 @@ import { buildActorContext } from "@cubby/schemas/context";
 import { userId } from "@cubby/schemas/identifiers";
 import type {
   McpTelemetryIdentity,
-  McpToolCallTelemetry,
+  McpToolCallEvent,
 } from "@cubby/schemas/telemetry";
 import { Client } from "@modelcontextprotocol/client";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/client/validators/ajv";
@@ -224,7 +224,7 @@ interface ToolCallExtra {
   budget?: DeadlineBudget | null;
   telemetry?: {
     identity: McpTelemetryIdentity;
-    emit: (event: McpToolCallTelemetry) => Promise<void>;
+    emit: (event: McpToolCallEvent) => void;
   };
 }
 

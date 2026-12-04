@@ -89,7 +89,7 @@ function boundedReadCodeTool(
   return {
     ...tool,
     deferred: true,
-    description: `Use top-level await and text(value) to call the Cubby catalog. Inspect inputs with describeTool. The current claim, writer proof and funding apply to each call. Keep only the evidence you need. A failed script retains completed calls. Limits: ${limits[purpose].calls} calls, ${limits[purpose].wallMs / 1000} seconds, 16 MiB VM memory and 2,000 output tokens.`,
+    description: `Use top-level await and text(value) to call the Cubby catalog. Inspect inputs with describeTool. The current claim, writer proof and funding apply to each call. Keep only the evidence you need. A failed script retains completed calls. Limits: ${limits[purpose].calls} calls, ${limits[purpose].wallMs / 1000} seconds and 2,000 output tokens.`,
     execute: async (raw, api, context) => {
       const failTool = (code: string): ToolExecutionResult => ({
         isError: true,

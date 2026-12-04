@@ -90,7 +90,17 @@ interface WorkQueueRead {
   readonly memberPartyId: LedgerPartyId | null;
   /** Agents see shared work and work routed only to their member. */
   readonly memberOnly: boolean;
+  /** Restrict record checks to sources that can produce member-workable items. */
+  readonly memberWorkOnly?: boolean;
 }
+
+/** Sources whose rows can satisfy `memberCanWork`. */
+const sourceCanProduceMemberWork = (source: WorkSource) =>
+  source.executor === "agent" ||
+  (source.executor === "dynamic" &&
+    (!source.executors || source.executors.includes("agent"))) ||
+  (source.family === "research" &&
+    (source.entity === "product" || source.entity === "vendor"));
 
 type RecordRead = {
   entity: ShortcodeEntity;
@@ -291,11 +301,14 @@ async function queryRecordWork(
   db: Database,
   composition: WorkQueueComposition,
   record: RecordRead,
-  read: Pick<WorkQueueRead, "memberPartyId" | "memberOnly">,
+  read: Pick<WorkQueueRead, "memberPartyId" | "memberOnly" | "memberWorkOnly">,
 ): Promise<WorkQueueOut> {
   const scope: WorkScope = { record, memberPartyId: read.memberPartyId };
   const sources = composition.sources.filter(
-    (source) => !source.onlyInProblems && admits(source, {}, scope),
+    (source) =>
+      !source.onlyInProblems &&
+      (!read.memberWorkOnly || sourceCanProduceMemberWork(source)) &&
+      admits(source, {}, scope),
   );
   const candidates = await candidateUnion(db, sources, scope, true);
   const memberFence = read.memberOnly
@@ -360,6 +373,12 @@ async function queryRecordWork(
   for (const row of rows) {
     if (!row.input_incomplete) continue;
     const source = z.string().parse(row.source);
+    if (
+      read.memberWorkOnly &&
+      row.executor !== workExecutor.enum.agent &&
+      byId.get(source)?.family !== "research"
+    )
+      continue;
     const keys = missing.get(source) ?? new Set<string>();
     keys.add(z.string().parse(row.key));
     missing.set(source, keys);
@@ -470,7 +489,12 @@ async function attachDisplayImages(db: Database, items: WorkQueueRow[]) {
 export async function readRecordWorkQueueWith(
   db: Database,
   composition: WorkQueueComposition,
-  read: Pick<WorkQueueRead, "memberPartyId" | "memberOnly"> & { id: string },
+  read: Pick<
+    WorkQueueRead,
+    "memberPartyId" | "memberOnly" | "memberWorkOnly"
+  > & {
+    id: string;
+  },
 ) {
   const parsed = parseShortcode(read.id);
   if (!parsed)

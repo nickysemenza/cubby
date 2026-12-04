@@ -273,6 +273,62 @@ describe("Worker event composition", () => {
     expect(retry).toHaveBeenCalledTimes(1);
   });
 
+  it("forwards mixed R2 Event Notification and routine permit batches during quiet hours instead of dropping them", async () => {
+    // 08:00 UTC is midnight Pacific (quiet hours).
+    vi.useFakeTimers({
+      toFake: ["Date"],
+      now: new Date("2026-01-01T08:00:00Z"),
+    });
+    const r2Ack = vi.fn();
+    const r2Retry = vi.fn();
+    const permitAck = vi.fn();
+    const permitRetry = vi.fn();
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json([{ action: "ack" }, { action: "ack" }]),
+      );
+    const env = fromPartial<Env>({
+      CF_VERSION_METADATA: version,
+      BETTER_AUTH_SECRET: "synthetic-secret",
+      BACKGROUND_WORKER: { fetch },
+    });
+    await handleQueueInvocation(
+      {
+        queue: "cubby-background",
+        messages: [
+          {
+            body: {
+              account: "synthetic-account",
+              action: "PutObject",
+              bucket: "foo",
+              object: { key: "cubby/images/sample.jpg", size: 128 },
+              eventTime: "2026-01-01T08:00:00Z",
+            },
+            ack: r2Ack,
+            retry: r2Retry,
+          },
+          {
+            body: {
+              version: BACKGROUND_TASK_MESSAGE_VERSION,
+              queueType: "background",
+              routine: true,
+            },
+            ack: permitAck,
+            retry: permitRetry,
+          },
+        ],
+      },
+      env,
+      context,
+    );
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(r2Ack).toHaveBeenCalledTimes(1);
+    expect(permitAck).toHaveBeenCalledTimes(1);
+    expect(r2Retry).not.toHaveBeenCalled();
+    expect(permitRetry).not.toHaveBeenCalled();
+  });
+
   it("rejects unexpected schedules before resolving a database", async () => {
     await expect(
       handleScheduledInvocation(

@@ -1,3 +1,4 @@
+import type { R2Bucket, R2ObjectBody } from "@cloudflare/workers-types";
 import { ALLOWED_IMAGE_TYPES } from "@cubby/schemas/image";
 import {
   assertResponseContentType,
@@ -8,83 +9,87 @@ import {
   sanitizeExternalUrl,
 } from "@cubby/shared/external-fetch";
 import { createLogger } from "@cubby/worker-tracing";
-import { AwsClient } from "aws4fetch";
 
 import { env } from "~/env";
+import { getMediaBucket } from "~/server/cf-env";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import { AppError, createAppError } from "~/server/errors/app-error";
+import {
+  cacheControlForObjectKey,
+  signR2DownloadGrant,
+  signR2UploadGrant,
+} from "~/server/http/r2-grants";
 
 const log = createLogger("fetchAndStoreImage");
 
-// SigV4 fetch signer for Cloudflare R2 (S3 API). aws4fetch is Workers-native and
-// runs identically in Node (vite dev) and Workers — no dev/prod split. R2 requires
-// region "auto" + service "s3" set explicitly (CF's docs rely on host autodetection,
-// but explicit avoids signature/region mismatches).
-const r2 = new AwsClient({
-  accessKeyId: env.R2_ACCESS_KEY_ID,
-  secretAccessKey: env.R2_SECRET_ACCESS_KEY,
-  service: "s3",
-  region: "auto",
-});
+function requireMediaBucket(): R2Bucket {
+  const bucket = getMediaBucket();
+  if (!bucket) {
+    throw new Error(
+      "MEDIA_BUCKET binding is unavailable in the current runtime",
+    );
+  }
+  return bucket;
+}
 
-// S3-API object URL (for signing/PUT/DELETE), distinct from the public delivery
-// URL produced by getR2PublicUrl.
-const objectUrl = (key: string) =>
-  `${env.R2_ENDPOINT}/${env.R2_BUCKET_NAME}/${key}`;
+function objectHeaders(object: {
+  httpMetadata?: R2ObjectBody["httpMetadata"];
+  httpEtag?: string;
+  size: number;
+  range?: { offset?: number; length?: number };
+}): Headers {
+  const headers = new Headers();
+  if (object.httpMetadata?.contentType) {
+    headers.set("content-type", object.httpMetadata.contentType);
+  }
+  if (object.httpMetadata?.cacheControl) {
+    headers.set("cache-control", object.httpMetadata.cacheControl);
+  }
+  if (object.httpEtag) {
+    headers.set("etag", object.httpEtag);
+  }
+  const length = object.range?.length ?? object.size;
+  headers.set("content-length", String(length));
+  if (object.range && object.size > 0 && length > 0) {
+    const start = object.range.offset ?? 0;
+    const end = Math.min(start + length - 1, object.size - 1);
+    headers.set("content-range", `bytes ${start}-${end}/${object.size}`);
+  }
+  return headers;
+}
 
 interface PresignedUrlParams {
   key: string;
   contentType: string;
   expiresIn?: number; // in seconds
+  maxBytes?: number;
 }
 
 /** Companion input/output grants use this bounded lifetime. */
 export const PRESIGNED_URL_DEFAULT_EXPIRY_SECONDS = 300;
 
 /**
- * Generate a presigned URL for uploading a file to S3.
- *
- * Content-Type is a signed header. The browser must echo the validated type from
- * the initiation request, so the public bucket cannot be used to host arbitrary
- * active content under a misleading extension.
+ * Mint an HMAC-signed Worker URL (`PUT /api/uploads?token=...`) that streams
+ * directly into `env.MEDIA_BUCKET` while enforcing the validated Content-Type,
+ * size limit, and expiry without exposing S3 credentials.
  */
 export const generatePresignedUploadUrl = async ({
   key,
   contentType,
   expiresIn = PRESIGNED_URL_DEFAULT_EXPIRY_SECONDS,
-}: PresignedUrlParams): Promise<string> => {
-  const u = new URL(objectUrl(key));
-  u.searchParams.set("X-Amz-Expires", String(expiresIn));
-  const signed = await r2.sign(
-    new Request(u, {
-      method: "PUT",
-      headers: { "content-type": contentType },
-    }),
-    {
-      // aws4fetch deliberately excludes Content-Type from its default signed
-      // header set. R2 must bind the validated MIME type into this presign, so
-      // force all supplied headers into X-Amz-SignedHeaders.
-      aws: { signQuery: true, allHeaders: true },
-    },
-  );
-  return signed.url;
-};
+  maxBytes,
+}: PresignedUrlParams): Promise<string> =>
+  signR2UploadGrant({ key, contentType, expiresIn, maxBytes });
 
 /**
- * Authorize one companion attempt to read an original without widening bucket
- * visibility. Image-processing commands carry this URL, never original bytes.
+ * Authorize one companion attempt to read an original through a short-lived
+ * HMAC-signed Worker URL (`GET /api/media-grants?token=...`).
  */
 export const generatePresignedDownloadUrl = async ({
   key,
   expiresIn = PRESIGNED_URL_DEFAULT_EXPIRY_SECONDS,
-}: Pick<PresignedUrlParams, "key" | "expiresIn">): Promise<string> => {
-  const u = new URL(objectUrl(key));
-  u.searchParams.set("X-Amz-Expires", String(expiresIn));
-  const signed = await r2.sign(new Request(u, { method: "GET" }), {
-    aws: { signQuery: true },
-  });
-  return signed.url;
-};
+}: Pick<PresignedUrlParams, "key" | "expiresIn">): Promise<string> =>
+  signR2DownloadGrant({ key, expiresIn });
 
 /**
  * Map common content types to file extensions
@@ -162,15 +167,11 @@ export const generateDocumentKey = (
 };
 
 /**
- * Delete an object from S3/R2 storage
+ * Delete an object from R2 storage via the native `MEDIA_BUCKET` binding.
  * @param key The key of the object to delete
  */
 export const deleteS3Object = async (key: string): Promise<void> => {
-  const res = await r2.fetch(objectUrl(key), { method: "DELETE" });
-  // R2 returns 204 on delete; treat a missing object (404) as success too.
-  if (!res.ok && res.status !== 404) {
-    throw new Error(`Failed to delete ${key}: ${res.status} ${res.statusText}`);
-  }
+  await requireMediaBucket().delete(key);
 };
 
 const storageLog = createLogger("image-storage");
@@ -197,53 +198,79 @@ export const deleteStoredObjects = async (
   }
 };
 
-/** Read an R2 object through the signed S3 endpoint. Deliberately used only by
- * explicit verification workflows; normal entity reads must not fetch storage. */
-export const getS3Object = async (key: string): Promise<Response> =>
-  await r2.fetch(objectUrl(key));
+/** Read a raw R2 object body from `env.MEDIA_BUCKET` (for streaming `env.IMAGES`). */
+export const getMediaObject = async (
+  key: string,
+): Promise<R2ObjectBody | null> => requireMediaBucket().get(key);
+
+/** Read an R2 object through the native `MEDIA_BUCKET` binding. Deliberately used
+ * only by explicit verification/import workflows; normal entity reads must not fetch storage. */
+export const getS3Object = async (key: string): Promise<Response> => {
+  const object = await requireMediaBucket().get(key);
+  if (!object) return new Response(null, { status: 404 });
+  // SAFETY: workerd R2ObjectBody.body is a standard runtime ReadableStream accepted by Response.
+  return new Response(object.body as unknown as ReadableStream<Uint8Array>, {
+    status: 200,
+    headers: objectHeaders({
+      httpMetadata: object.httpMetadata,
+      httpEtag: object.httpEtag,
+      size: object.size,
+    }),
+  });
+};
 
 /**
- * Read only the leading `maxBytes` of an R2 object via a signed Range GET.
+ * Read only the leading `maxBytes` of an R2 object via a native Range read.
  * Used by metadata extraction, which only ever needs a container's header —
  * never a full-object fetch for something that may be many megabytes of
- * pixel data. R2 honours `Range` on GET and returns 206 with a `Content-
- * Range` header; a range past EOF (a file smaller than `maxBytes`) still
- * returns the whole object with 200, which callers treat the same as 206.
+ * pixel data.
  */
 export const getS3ObjectRange = async (
   key: string,
   maxBytes: number,
-): Promise<Response> =>
-  await r2.fetch(objectUrl(key), {
-    headers: { range: `bytes=0-${maxBytes - 1}` },
+): Promise<Response> => {
+  const object = await requireMediaBucket().get(key, {
+    range: { offset: 0, length: maxBytes },
   });
+  if (!object) return new Response(null, { status: 404 });
+  const isPartial = object.size > maxBytes;
+  // SAFETY: workerd R2ObjectBody.body is a standard runtime ReadableStream accepted by Response.
+  return new Response(object.body as unknown as ReadableStream<Uint8Array>, {
+    status: isPartial ? 206 : 200,
+    headers: objectHeaders({
+      httpMetadata: object.httpMetadata,
+      httpEtag: object.httpEtag,
+      size: object.size,
+      range: isPartial
+        ? { offset: 0, length: Math.min(maxBytes, object.size) }
+        : undefined,
+    }),
+  });
+};
 
 /**
- * Upload a file directly to S3/R2 storage (server-side upload)
- * Use this for importing images from external URLs where presigned URLs aren't needed.
+ * Upload a file directly to R2 storage via the native `MEDIA_BUCKET` binding.
+ * Use this for importing images from external URLs where client grants aren't needed.
  */
 export const uploadToS3 = async (params: {
   key: string;
-  body: Buffer;
+  body: Buffer | Uint8Array;
   contentType: string;
 }): Promise<void> => {
-  // Server-side PUT signs the request itself, so Content-Type AND Cache-Control
-  // are applied to the stored object (unlike the presigned-upload path).
-  const res = await r2.fetch(objectUrl(params.key), {
-    method: "PUT",
-    // Buffer is typed Buffer<ArrayBufferLike> which isn't a valid BodyInit
-    // (the backing may be SharedArrayBuffer); a plain Uint8Array view fixes it.
-    body: new Uint8Array(params.body),
-    headers: {
-      "content-type": params.contentType,
-      "cache-control": "public, max-age=31536000, immutable",
+  const bytes =
+    params.body instanceof Uint8Array
+      ? new Uint8Array(
+          params.body.buffer,
+          params.body.byteOffset,
+          params.body.byteLength,
+        )
+      : new Uint8Array(params.body);
+  await requireMediaBucket().put(params.key, bytes, {
+    httpMetadata: {
+      contentType: params.contentType,
+      cacheControl: cacheControlForObjectKey(params.key, env.R2_KEY_PREFIX),
     },
   });
-  if (!res.ok) {
-    throw new Error(
-      `Failed to upload ${params.key}: ${res.status} ${res.statusText}`,
-    );
-  }
 };
 
 interface FetchAndStoreResult {

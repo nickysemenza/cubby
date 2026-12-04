@@ -136,6 +136,16 @@ export const getTelemetryQueue = (): TelemetryQueueProducer | undefined => {
   return currentEnv()?.TELEMETRY_QUEUE as TelemetryQueueProducer | undefined;
 };
 
+/** Workers Analytics Engine dataset (`env.TELEMETRY`), absent outside Workers. */
+export const getTelemetryDataset = (): Env["TELEMETRY"] | undefined =>
+  currentEnv()?.TELEMETRY;
+
+/** Cloudflare API token (`AI_GATEWAY_API_KEY`) used for Analytics Engine SQL reads. */
+export const getCloudflareApiToken = (): string | undefined =>
+  currentEnv()?.AI_GATEWAY_API_KEY ||
+  process.env.AI_GATEWAY_API_KEY ||
+  undefined;
+
 /** Worker secrets are not part of the generated Wrangler Env type. */
 export const getGmailOAuthCredentials = () => {
   const cfEnv = currentEnv();
@@ -196,6 +206,13 @@ export const getImageProcessingNamespace = () => currentEnv()?.IMAGE_PROCESSING;
  */
 export const getAi = () => currentEnv()?.AI;
 
+/**
+ * The optional Cloudflare Browser Run binding (`env.BROWSER`) from the Worker
+ * environment, used as a JS-rendering fallback when direct fetches are blocked
+ * or return incomplete HTML.
+ */
+export const getBrowser = () => currentEnv()?.BROWSER;
+
 /** The binding's Universal endpoint for Cubby's gateway (`env.AI.gateway("cubby")`). */
 export const getAiGateway = (gatewayId: string = CUBBY_AI_GATEWAY_ID) =>
   currentEnv()?.AI?.gateway(gatewayId);
@@ -240,6 +257,17 @@ export const getAiGatewayEgress = (gatewayId: string) =>
   currentEnv()?.AI_GATEWAY_EGRESS?.getByName(gatewayId);
 
 export const getAppOrigin = () => currentEnv()?.APP_ORIGIN;
+
+/** Native R2 bucket binding for user media and documents (`env.MEDIA_BUCKET`). */
+export const getMediaBucket = (): Env["MEDIA_BUCKET"] | undefined =>
+  currentEnv()?.MEDIA_BUCKET;
+
+/** Cloudflare Images transformation binding (`env.IMAGES`), absent in offline dev/tests. */
+export const getImages = (): Env["IMAGES"] | undefined => currentEnv()?.IMAGES;
+
+/** Worker signing secret for stateless HMAC capabilities (R2 upload/download grants). */
+export const getSigningSecret = (): string | undefined =>
+  currentEnv()?.BETTER_AUTH_SECRET;
 
 type SourceReleaseEnv = Partial<
   Pick<Env, "CUBBY_SOURCE_COMMIT" | "CUBBY_SOURCE_BRANCH" | "CUBBY_SOURCE_DATE">
