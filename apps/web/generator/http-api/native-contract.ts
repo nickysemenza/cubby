@@ -10,6 +10,7 @@ import {
 
 export interface NativeOperation {
   id: string;
+  kind: "query" | "mutation";
   input: "none" | "null" | "body";
   body?: string;
   output: string;
@@ -219,7 +220,13 @@ export function collectNativeContract(
           cause: error,
         });
       }
-      operations.push({ id, input, ...(body ? { body } : {}), output });
+      operations.push({
+        id,
+        kind: definition.kind,
+        input,
+        ...(body ? { body } : {}),
+        output,
+      });
     }
   }
   operations.sort((left, right) => left.id.localeCompare(right.id));

@@ -752,10 +752,17 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
         state.mutationStarted = options.type === "mutation" && !mailPreview;
         const run = (selected: typeof context) =>
           options.run(selected, input, signal);
+        // Only an authenticated non-delegated write that supplies an
+        // Idempotency-Key gets a replay receipt; unkeyed writes have nothing
+        // to replay against, and delegated runs own their own ledger.
+        const supplied =
+          context.headers.get("idempotency-key") ??
+          options.request.headers.get("idempotency-key");
         const isSessionWrite =
           state.mutationStarted &&
+          supplied !== null &&
           !context.actorContext.receiptRunId &&
-          context.actorContext.agentId?.startsWith("member-session:");
+          !principal.delegation;
         const outputSchema = isOutputSchemaResolver(options.outputSchema)
           ? options.outputSchema(input)
           : options.outputSchema;
@@ -763,12 +770,12 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
           ? await (async () => {
               const { recordSessionOperation } =
                 await import("~/server/domains/run/repo/session-operation");
-              const supplied =
-                context.headers.get("idempotency-key") ??
-                options.request.headers.get("idempotency-key");
-              const operationId = supplied
-                ? z.string().trim().min(1).max(200).parse(supplied)
-                : crypto.randomUUID();
+              const operationId = z
+                .string()
+                .trim()
+                .min(1)
+                .max(200)
+                .parse(supplied);
               principal.responseHeaders.set("cubby-operation-id", operationId);
               return recordSessionOperation(
                 context.db,

@@ -19,8 +19,22 @@ public actor CubbyDebugClient {
     public func call(
         operationID: String,
         input: Data? = nil,
-        nullInput: Bool = false
+        nullInput: Bool = false,
+        idempotencyKey: String? = nil
     ) async throws -> Data {
-        try await transport.send(operationID: operationID, body: input, nullInput: nullInput)
+        try await transport.send(
+            operationID: operationID, body: input, nullInput: nullInput, idempotencyKey: idempotencyKey)
+    }
+
+    /// Sends up to `maxBatchSize` queries in one request; outcomes follow `items` order.
+    public func callBatch(_ items: [OperationBatchItem]) async throws -> [OperationBatchOutcome] {
+        try await transport.sendBatch(items)
+    }
+
+    public static let maxBatchSize = NativeHTTPTransport.maxBatchSize
+
+    /// Whether `key` is a safe `Idempotency-Key` header value.
+    public static func isValidIdempotencyKey(_ key: String) -> Bool {
+        (try? NativeHTTPTransport.validatedIdempotencyKey(key)) != nil
     }
 }

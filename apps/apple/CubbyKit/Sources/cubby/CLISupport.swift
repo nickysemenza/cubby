@@ -34,7 +34,8 @@ enum CLI {
         return CLIContext(
             baseURL: baseURL, host: host, credentials: credentials,
             identity: identity,
-            client: CubbyClient(baseURL: baseURL, credentials: credentials, identity: identity), json: true)
+            client: CubbyClient(baseURL: baseURL, credentials: credentials, identity: identity), json: true,
+            compact: false)
     }
 
     /// Runs `body`, translating `CubbyAPIError` into detailed response diagnostics on stderr
@@ -67,8 +68,14 @@ enum CLI {
     }
 
     static func prettyJSON(_ value: JSONValue) throws -> String {
+        try formatJSON(value, compact: false)
+    }
+
+    static func formatJSON(_ value: JSONValue, compact: Bool) throws -> String {
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        encoder.outputFormatting =
+            compact
+            ? [.sortedKeys, .withoutEscapingSlashes] : [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         return String(decoding: try encoder.encode(value), as: UTF8.self)
     }
 

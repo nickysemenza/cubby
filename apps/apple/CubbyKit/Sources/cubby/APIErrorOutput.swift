@@ -90,7 +90,7 @@ extension CLI {
         return value
     }
 
-    private static func scrubDiagnosticText(_ text: String) -> String {
+    static func scrubDiagnosticText(_ text: String) -> String {
         // Decode complete and embedded JSON strings before matching credentials, including
         // escaped property names and strings containing another JSON-encoded diagnostic.
         if let parsed = try? JSONSerialization.jsonObject(with: Data(text.utf8)),

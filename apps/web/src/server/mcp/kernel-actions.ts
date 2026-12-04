@@ -95,24 +95,54 @@ import {
  * command's own `action` literal (`link` → `attach`), so a kernel command is
  * exactly the object an agent sends.
  */
-export interface KernelMcpAction {
+interface KernelMcpVerb {
   /** The kernel command `action` the input schema expects, when it has one. */
   readonly verb?: string;
   readonly input: z.ZodType;
   readonly output: z.ZodType;
-  /**
-   * `input` is what `input` above parsed; the result is parsed by `output`.
-   * `principal.context` is the runner-selected context the verb reads and
-   * writes through. `name` is the `${tool}.${action}` the call arrived as,
-   * for batch reports.
-   */
-  run(
-    input: z.output<z.ZodType>,
-    principal: Principal,
-    name: string,
-    execution: BatchExecution,
-  ): Promise<z.output<z.ZodType>>;
 }
+
+/**
+ * Runs one unit of a composite verb as its own runner operation: `operation`
+ * names it, `input` is that operation's input, and `run` gets the principal
+ * bound to the runner-selected context.
+ */
+export type KernelUnitRunner = (
+  operation: string,
+  input: z.output<z.ZodType>,
+  principal: Principal,
+  run: (principal: Principal) => Promise<z.output<z.ZodType>>,
+) => Promise<z.output<z.ZodType>>;
+
+export type KernelMcpAction =
+  | (KernelMcpVerb & {
+      readonly composite?: false;
+      /**
+       * `input` is what `input` above parsed; the result is parsed by `output`.
+       * `principal.context` is the runner-selected context the verb reads and
+       * writes through. `name` is the `${tool}.${action}` the call arrived as.
+       */
+      run(
+        input: z.output<z.ZodType>,
+        principal: Principal,
+        name: string,
+        execution: BatchExecution,
+      ): Promise<z.output<z.ZodType>>;
+    })
+  | (KernelMcpVerb & {
+      /**
+       * The verb is a batch: no runner operation wraps it, and each item runs
+       * through `runUnit` with its own budget-free transaction and receipt.
+       */
+      readonly composite: true;
+      run(
+        input: z.output<z.ZodType>,
+        principal: Principal,
+        name: string,
+        execution: BatchExecution,
+        runUnit: KernelUnitRunner,
+      ): Promise<z.output<z.ZodType>>;
+    });
 
 type BatchExecution = Parameters<typeof runMcpBatch>[1]["execution"];
 
@@ -265,6 +295,7 @@ const batchCommandReference = z
   .passthrough();
 const commandsBatch = (
   execute: McpEntityExecutor,
+  runUnit: KernelUnitRunner,
 ): BatchSpec<typeof batchCommandItemInput, typeof batchCommandItemOutput> => ({
   key: "commands",
   itemInput: batchCommandItemInput,
@@ -275,7 +306,12 @@ const commandsBatch = (
   reference: (item: z.output<typeof batchCommandItemOutput>) => item.item.id,
   mutation: true,
   telemetryEntity: (items: Array<{ entity: string }>) => items[0]?.entity,
-  run: async (item, principal) => execute(principal.context, item),
+  // Each command runs as the single-command mutation it names.
+  operation: (item) => `entity.${item.action}`,
+  run: (item, principal) =>
+    runUnit(`entity.${item.action}`, item, principal, (unit) =>
+      execute(unit.context, item),
+    ),
 });
 
 const previewBatch: BatchSpec<
@@ -438,9 +474,10 @@ export const createKernelMcpActions = (
       entityRelationMutationResultSchema,
     ),
     commands: {
+      composite: true,
       input: commandsInput,
       output: batchOutputSchema(batchCommandItemOutput),
-      run: (raw, principal, name, execution) => {
+      run: (raw, principal, name, execution, runUnit) => {
         const input = z
           .object({
             commands: z.array(batchCommandItemInput),
@@ -448,7 +485,7 @@ export const createKernelMcpActions = (
           })
           .parse(raw);
         return runMcpBatch(
-          { ...commandsBatch(execute), name },
+          { ...commandsBatch(execute, runUnit), name },
           {
             items: input.commands,
             resultDetail: input.resultDetail,

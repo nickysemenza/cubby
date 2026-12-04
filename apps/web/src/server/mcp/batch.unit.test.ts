@@ -228,4 +228,45 @@ describe("MCP batch actions", () => {
       ],
     });
   });
+
+  it("runs read items two at a time and keeps request order", async () => {
+    let active = 0;
+    let peak = 0;
+    const server = new McpServer({ name: "batch-read", version: "1.0.0" });
+    registerTestTool(server, {
+      name: "read_items",
+      kind: "query",
+      input: itemInputSchema,
+      output: itemOutputSchema,
+      spec: { batch: { reference: (item) => itemOutputSchema.parse(item).id } },
+      run: async (_context, item) => {
+        peak = Math.max(peak, ++active);
+        // A later item finishes first, so positional order is not finish order.
+        await new Promise((resolve) =>
+          setTimeout(resolve, 10 / item.id.length),
+        );
+        active--;
+        return { id: item.id, value: item.id.length };
+      },
+    });
+
+    const response = await callMcpTool(
+      server,
+      "read_items",
+      {
+        action: "run",
+        input: { items: [{ id: "a" }, { id: "bb" }, { id: "ccc" }] },
+      },
+      {},
+    );
+
+    expect(peak).toBe(2);
+    expect(batchResultSchema.parse(response.structuredContent).results).toEqual(
+      [
+        { index: 0, status: "succeeded", reference: "a" },
+        { index: 1, status: "succeeded", reference: "bb" },
+        { index: 2, status: "succeeded", reference: "ccc" },
+      ],
+    );
+  });
 });

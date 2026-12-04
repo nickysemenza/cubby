@@ -1,3 +1,4 @@
+import { buildActorContext } from "@cubby/schemas/context";
 import {
   productOut as productTopLevelOut,
   productDetailOut as productWithFoodOut,
@@ -9,6 +10,7 @@ import {
   type NutritionTotals,
   withMacros,
 } from "@cubby/schemas/nutrition";
+import { testUserId } from "@cubby/schemas/testing";
 import { foodSummary } from "@cubby/usda";
 import {
   Client,
@@ -628,8 +630,47 @@ describe("MCP protocol smoke", () => {
         { index: 2, status: "succeeded", reference: created.id },
       ],
     });
-    expect(recordDatabaseWrite).toHaveBeenCalledOnce();
-    expect(recordDatabaseWrite).toHaveBeenCalledWith("entity.commands");
+    // Each command is its own single-command mutation, not one batch write.
+    expect(recordDatabaseWrite.mock.calls).toEqual([
+      ["entity.create"],
+      ["entity.create"],
+      ["entity.create"],
+    ]);
+  });
+
+  it("runs each keyed member-session command as its own receipted operation", async () => {
+    const observed = observedMcpRuntime({});
+    const calls: Array<readonly [unknown, string | null]> = [];
+    const executeOperation: typeof observed.executeOperation = (options) => {
+      calls.push([
+        options.operation,
+        options.request.principal.context.headers.get("idempotency-key"),
+      ]);
+      return observed.executeOperation!(options);
+    };
+    await callMcpTool(
+      kernelServer(vi.fn<ExecuteEntity>(), { ...observed, executeOperation }),
+      "entity",
+      {
+        action: "commands",
+        commands: [
+          { action: "create", entity: "product", data: { name: "first" } },
+          { action: "update", entity: "product", id: "PRD-4K7M", data: {} },
+        ],
+      },
+      {
+        headers: new Headers({ "idempotency-key": "synthetic-key" }),
+        actorContext: buildActorContext(testUserId("session-user"), "mcp", {
+          agentId: "member-session:synthetic",
+        }),
+      },
+      nullKernel,
+    );
+
+    expect(calls).toEqual([
+      [{ id: "entity.create", kind: "mutation" }, "synthetic-key/0"],
+      [{ id: "entity.update", kind: "mutation" }, "synthetic-key/1"],
+    ]);
   });
   it("projects summary references and full receipts without an expanded output read", async () => {
     const full = mock(productTopLevelOut, { overrides: { externalIds: [] } });

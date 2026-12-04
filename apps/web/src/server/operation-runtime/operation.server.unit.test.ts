@@ -170,6 +170,60 @@ describe("executeOperation", () => {
     expect(recordDatabaseWrite).toHaveBeenCalledOnce();
   });
 
+  it("records a member session receipt only for a keyed write", async () => {
+    const session = () =>
+      browserPrincipal({
+        context: {
+          ...context,
+          actorContext: {
+            ...context.actorContext,
+            agentId: "member-session:synthetic",
+          },
+        },
+      });
+    const write = (principal: Principal, headers = new Headers()) =>
+      executeOperation({
+        operation: "entity.mutate",
+        type: "mutation",
+        input: {},
+        inputSchema: z.object({}),
+        outputSchema: z.object({ ok: z.boolean() }),
+        request: { principal, headers, signal: new AbortController().signal },
+        run: async () => ({ ok: true }),
+      });
+
+    const unkeyed = session();
+    await expect(write(unkeyed)).resolves.toEqual({
+      ok: true,
+      data: { ok: true },
+    });
+    expect(unkeyed.responseHeaders.has("cubby-operation-id")).toBe(false);
+
+    // The receipt ledger is this write's only database access, for both agent
+    // and interactive bearer sessions when an explicit key is supplied.
+    const keyed = session();
+    await expect(
+      write(keyed, new Headers({ "idempotency-key": "synthetic-key" })),
+    ).resolves.toMatchObject({ ok: false });
+    expect(keyed.responseHeaders.get("cubby-operation-id")).toBe(
+      "synthetic-key",
+    );
+
+    const bearerKeyed = browserPrincipal({
+      channel: "cli",
+      credential: "bearer",
+    });
+    await expect(
+      write(
+        bearerKeyed,
+        new Headers({ "idempotency-key": "synthetic-bearer" }),
+      ),
+    ).resolves.toMatchObject({ ok: false });
+    expect(bearerKeyed.responseHeaders.get("cubby-operation-id")).toBe(
+      "synthetic-bearer",
+    );
+  });
+
   it("keeps a default query strong when request context carries the fresh marker decision", async () => {
     const run = vi.fn(async () => ({ ok: true }));
 

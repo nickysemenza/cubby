@@ -85,6 +85,127 @@ struct NativeHTTPTransportTests {
             operationID: "search.find", body: body)
     }
 
+    @Test func batchSendsOneRequestAndOrdersSettledResultsByIndex() async throws {
+        let (credentials, _) = try provider(with: .bearer("synthetic-token"))
+        NativeTransportStub.handler.withLock {
+            $0 = { request in
+                #expect(
+                    request.url?.path
+                        == "/api/operations/batch~entity.list,entity.detail,entity.list,entity.detail,entity.list"
+                )
+                #expect(request.value(forHTTPHeaderField: "Accept") == "application/x-ndjson")
+                #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic-token")
+                let body = try #require(
+                    JSONSerialization.jsonObject(with: try StubNetworking.requestBody(request))
+                        as? [String: Any])
+                let batch = try #require(body["batch"] as? [[String: Any]])
+                #expect(
+                    batch.map { $0["operation"] as? String } == [
+                        "entity.list", "entity.detail", "entity.list", "entity.detail", "entity.list",
+                    ])
+                #expect((batch[0]["input"] as? [String: Any])?["entity"] as? String == "product")
+                #expect(batch[1]["input"] is NSNull)
+                #expect(batch[2]["input"] == nil)
+                // Settle order, not request order; index 4 never settles.
+                let lines = [
+                    #"{"i":2,"r":{"ok":true,"value":{"ok":false,"error":{"code":"NOT_FOUND","message":"Missing","reason":"GONE"}}}}"#,
+                    #"{"i":0,"r":{"ok":true,"value":{"ok":true,"data":{"items":[]}}}}"#,
+                    #"{"i":3,"r":{"ok":false,"message":"entity.detail is not a query"}}"#,
+                    #"{"i":1,"r":{"ok":true,"value":{"ok":true,"data":null}}}"#,
+                ]
+                return (200, Data((lines.joined(separator: "\n") + "\n").utf8), [:])
+            }
+        }
+        let outcomes = try await transport(credentials).sendBatch([
+            OperationBatchItem(operationID: "entity.list", input: Data(#"{"entity":"product"}"#.utf8)),
+            OperationBatchItem(operationID: "entity.detail", nullInput: true),
+            OperationBatchItem(operationID: "entity.list"),
+            OperationBatchItem(operationID: "entity.detail"),
+            OperationBatchItem(operationID: "entity.list"),
+        ])
+        guard outcomes.count == 5,
+            case .success(let list) = outcomes[0], case .success(let null) = outcomes[1],
+            case .failure(let refused) = outcomes[2], case .failure(let rejected) = outcomes[3],
+            case .failure(let missing) = outcomes[4]
+        else {
+            Issue.record("Unexpected outcomes: \(outcomes)")
+            return
+        }
+        #expect(try JSONSerialization.jsonObject(with: list) as? [String: [Int]] == ["items": []])
+        #expect(null == Data("null".utf8))
+        #expect(refused.status == 404)
+        #expect(refused.operationID == "entity.list")
+        #expect(refused.detail?.code == "NOT_FOUND")
+        #expect(refused.reason == "GONE")
+        #expect(rejected.status == 500)
+        #expect(rejected.detail?.message == "entity.detail is not a query")
+        #expect(missing.detail?.code == "INVALID_TRANSPORT_RESPONSE")
+    }
+
+    @Test func batchRefusesMutationsAndIdempotencyKeyReachesSingleCalls() async throws {
+        let (credentials, _) = try provider(with: nil)
+        NativeTransportStub.handler.withLock {
+            $0 = { request in
+                #expect(request.url?.path == "/api/operations/entity.mutate")
+                #expect(request.value(forHTTPHeaderField: "Idempotency-Key") == "synthetic-key-1")
+                return (200, Self.success(), [:])
+            }
+        }
+        let client = transport(credentials)
+        await #expect(throws: NativeRequestError.self) {
+            _ = try await client.sendBatch([OperationBatchItem(operationID: "entity.mutate")])
+        }
+        #expect(
+            try await client.send(operationID: "entity.mutate", idempotencyKey: "synthetic-key-1")
+                == Data("null".utf8))
+        await #expect(throws: NativeRequestError.self) {
+            _ = try await client.send(operationID: "entity.mutate", idempotencyKey: "bad\nkey")
+        }
+        await #expect(throws: NativeRequestError.self) {
+            _ = try await client.send(operationID: "entity.mutate", idempotencyKey: "   ")
+        }
+        await #expect(throws: NativeRequestError.self) {
+            _ = try await client.send(
+                operationID: "entity.mutate", idempotencyKey: String(repeating: "a", count: 201))
+        }
+    }
+
+    @Test func malformedBatchLineDoesNotLeakOrDisplaceSiblingResponses() async throws {
+        let (credentials, _) = try provider(with: nil)
+        let ndjson = """
+            {"i":true,"r":{"ok":true,"value":{"ok":true,"data":{"spoofed":1}}}}
+            {"i":1,"r":{"ok":1,"value":{"ok":true,"data":{"spoofed":2}}}}
+            {"i":0,"r":{"ok":true,"value":{"ok":true,"data":{"note":"synthetic-sibling-secret"}}}}
+            {"i":1,"r":{"ok":true,"value":{"ok":true,"data":{"real":true}}}}
+            not valid json
+            """
+        NativeTransportStub.handler.withLock {
+            $0 = { _ in (200, Data(ndjson.utf8), ["Content-Type": "application/x-ndjson"]) }
+        }
+        let outcomes = try await transport(credentials).sendBatch([
+            OperationBatchItem(operationID: "entity.list"),
+            OperationBatchItem(operationID: "search.find"),
+            OperationBatchItem(operationID: "entity.detail"),
+        ])
+        #expect(outcomes.count == 3)
+        if case .success(let data) = outcomes[0] {
+            #expect(String(decoding: data, as: UTF8.self).contains("synthetic-sibling-secret"))
+        } else {
+            Issue.record("Expected valid index 0 outcome to survive")
+        }
+        if case .success(let data) = outcomes[1] {
+            #expect(String(decoding: data, as: UTF8.self).contains(#""real":true"#))
+        } else {
+            Issue.record("Expected valid index 1 outcome not to be displaced by coerced lines")
+        }
+        if case .failure(let error) = outcomes[2] {
+            #expect(error.detail?.code == "INVALID_TRANSPORT_RESPONSE")
+            #expect(!(error.detail?.message.contains("synthetic-sibling-secret") ?? false))
+        } else {
+            Issue.record("Expected unresolved batch item failure")
+        }
+    }
+
     @Test func headersApplyEvenWhenResponseBodyFails() async throws {
         for status in [200, 401, 426] {
             let (credentials, _) = try provider(with: .bearer("before"))
