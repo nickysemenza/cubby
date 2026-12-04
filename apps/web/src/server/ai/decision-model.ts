@@ -236,8 +236,93 @@ function normalizeWorkersAiResponseBody(rawBody: string): string {
   return JSON.stringify({ result: decoded });
 }
 
+function isNonNegativeInt(value: unknown): boolean {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+/**
+ * Unwrap raw Workers AI / OpenAI Decisions payload and reject extra answer keys
+ * or non-integer token counts before pi-ai drops unknown keys or accepts
+ * fractional numbers into integer telemetry columns.
+ */
+function validateRawDecisionPayload(
+  route: "workers-ai" | "openai",
+  rawBody: string | undefined,
+  questionKeys: readonly string[],
+  bodySuffix: string,
+): void {
+  if (!rawBody) return;
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(rawBody);
+  } catch {
+    throw new Error(
+      `Decision model returned an invalid choice response. Unexpected question set or answer.${bodySuffix}`,
+    );
+  }
+  const invalid = () =>
+    new Error(
+      `Decision model returned an invalid choice response. Unexpected question set or answer.${bodySuffix}`,
+    );
+  if (!isRecord(decoded)) throw invalid();
+  let payload: Record<string, unknown> = decoded;
+  if (route === "workers-ai") {
+    if ("result" in payload && isRecord(payload.result)) {
+      payload = payload.result;
+    }
+    if (
+      payload.state === "Completed" &&
+      "result" in payload &&
+      isRecord(payload.result)
+    ) {
+      payload = payload.result;
+    }
+    const rawAnswers = payload.answers;
+    if (!isRecord(rawAnswers)) throw invalid();
+    const rawKeys = Object.keys(rawAnswers);
+    if (
+      rawKeys.length !== questionKeys.length ||
+      questionKeys.some((key) => !Object.hasOwn(rawAnswers, key))
+    ) {
+      throw invalid();
+    }
+  } else {
+    const rawAnswers = payload.answers;
+    if (!Array.isArray(rawAnswers)) throw invalid();
+    const names = new Set<string>();
+    for (const entry of rawAnswers) {
+      if (!isRecord(entry) || typeof entry.name !== "string") throw invalid();
+      names.add(entry.name);
+    }
+    if (
+      rawAnswers.length !== questionKeys.length ||
+      names.size !== questionKeys.length ||
+      questionKeys.some((key) => !names.has(key))
+    ) {
+      throw invalid();
+    }
+  }
+  const rawUsage = payload.usage;
+  if (rawUsage !== undefined) {
+    if (!isRecord(rawUsage)) throw invalid();
+    if (
+      rawUsage.input_tokens !== undefined &&
+      !isNonNegativeInt(rawUsage.input_tokens)
+    ) {
+      throw invalid();
+    }
+    if (
+      rawUsage.output_tokens !== undefined &&
+      !isNonNegativeInt(rawUsage.output_tokens)
+    ) {
+      throw invalid();
+    }
+  }
+}
+
 /** Validate pi-ai's parsed classifier answers against Cubby's choice bounds. */
 function readClassifierResult(
+  route: "workers-ai" | "openai",
   result: ClassifierResult,
   questionKeys: readonly string[],
   rawBody: string | undefined,
@@ -249,6 +334,7 @@ function readClassifierResult(
       `Decision model returned an invalid choice response. Unexpected question set or answer. ${detail}${bodySuffix}`,
     );
   }
+  validateRawDecisionPayload(route, rawBody, questionKeys, bodySuffix);
   const answers: DecisionQuestionsResponse["answers"] = {};
   for (const key of questionKeys) {
     const answer = result.answers[key];
@@ -331,9 +417,12 @@ async function sendDecisionRequest(
   // The last attempt's response; a throttled retry replaces the earlier one.
   let gateway: GatewayResponseInfo | undefined;
   const routedFetch = gatewayFetch(config.gatewayProvider, {
-    // OpenAI Decisions accepts API keys only, never ChatGPT plan tokens.
+    // OpenAI Decisions accepts API keys only (never ChatGPT plan tokens) and is
+    // not a Cloudflare Unified Billing `/ai/v1` endpoint. Cubby leaves the
+    // default OpenAI BYOK key unset for Unified Billing and stores the household
+    // OpenAI API key under the named `subscriber-credit` alias (`openai_credit`).
     ...(config.gatewayProvider === "openai"
-      ? { funding: "paid" as const }
+      ? { funding: "openai_credit" as const }
       : {}),
     beforePaidRequest: ctx.beforePaidRequest,
     collectPayload: feature.collectPayload,
@@ -364,9 +453,7 @@ async function sendDecisionRequest(
   const models = createModels();
   for (const provider of cubbyPiClassifierProviders((route) => {
     return async (input, init) => {
-      attemptState.failedFetch = undefined;
-      attemptState.httpFailure = undefined;
-      attemptState.lastResponseBody = undefined;
+      resetAttemptState();
       let targetInput: RequestInfo | URL = input;
       let targetInit: RequestInit | undefined = init;
       if (route === "workers-ai") {
@@ -430,13 +517,35 @@ async function sendDecisionRequest(
   const recordUsage = (parsed?: DecisionQuestionsResponse, waited = false) =>
     call(async () => {
       if (!waited || gateway) {
-        const usage = lastResult ? piTokenUsage(lastResult) : undefined;
-        await recordFeatureUsage(feature, ctx, {
+        // Keep Workers AI (Jev/Clef) on Cubby's live pricing snapshot path;
+        // only OpenAI Decisions uses pi-ai's SDK catalog rates.
+        const piUsage =
+          config.gatewayProvider === "openai" && parsed && lastResult
+            ? piTokenUsage(lastResult)
+            : undefined;
+        const usage = piUsage
+          ? {
+              ...piUsage,
+              ...(piUsage.costEvidence
+                ? {
+                    costEvidence: {
+                      ...piUsage.costEvidence,
+                      billingReason: "subscriber_credit" as const,
+                    },
+                  }
+                : {}),
+            }
+          : {
+              inputTokens: parsed?.usage?.input_tokens ?? null,
+              outputTokens: parsed?.usage?.output_tokens ?? null,
+            };
+        const usageCtx =
+          config.gatewayProvider === "openai"
+            ? { ...ctx, funding: "openai_credit" as const }
+            : ctx;
+        await recordFeatureUsage(feature, usageCtx, {
           transport,
-          ...(usage ?? {
-            inputTokens: parsed?.usage?.input_tokens ?? null,
-            outputTokens: parsed?.usage?.output_tokens ?? null,
-          }),
+          ...usage,
           durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
           applicationCacheStatus,
           attempt,
@@ -481,6 +590,7 @@ async function sendDecisionRequest(
         }
         return yield* call(() =>
           readClassifierResult(
+            config.gatewayProvider,
             result,
             questionKeys,
             attemptState.lastResponseBody,

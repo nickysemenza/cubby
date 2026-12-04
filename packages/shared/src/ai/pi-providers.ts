@@ -101,6 +101,63 @@ function costRatesFor(cost: Model<Api>["cost"], prompt: number) {
   );
 }
 
+const ZERO_COST = {
+  input: 0,
+  output: 0,
+  cacheRead: 0,
+  cacheWrite: 0,
+  total: 0,
+};
+
+/** Wrap a gateway fetch so cache HIT responses zero billed cost while keeping tokens as evidence. */
+function observeUnbilledFetch(
+  fetchForCall: (onUnbilledResponse: () => void) => typeof fetch,
+) {
+  let unbilled = false;
+  const markUnbilled = () => {
+    unbilled = true;
+  };
+  const fetchFn = fetchForCall(markUnbilled);
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const response = await fetchFn(input, init);
+    if (gatewayResponseInfo(response).gatewayCacheStatus === "hit")
+      markUnbilled();
+    return response;
+  };
+  return { fetch, isUnbilled: () => unbilled };
+}
+
+function recordUsageEvidence(
+  target: object,
+  model: { provider: string; id: string; cost: Model<Api>["cost"] },
+  usage: AssistantMessage["usage"],
+  capturedAt: string,
+  { unbilled, tier = 1 }: { unbilled: boolean; tier?: number },
+) {
+  const prompt = usage.input + usage.cacheRead + usage.cacheWrite;
+  const rates = costRatesFor(model.cost, prompt);
+  comparisonEvidence.set(target, {
+    source: "estimate",
+    pricingSource: "pi_sdk",
+    pricingSnapshot: {
+      provider: model.provider,
+      model: model.id,
+      capturedAt,
+      rates: {
+        input: rates.input * tier,
+        output: rates.output * tier,
+        cache_read: rates.cacheRead * tier,
+        cache_write: rates.cacheWrite * tier,
+      },
+    },
+  });
+  if (unbilled) {
+    if (usage.cost.total !== 0 || !comparisonCosts.has(target))
+      comparisonCosts.set(target, usage.cost.total);
+    usage.cost = { ...ZERO_COST };
+  }
+}
+
 function throughFetch(
   streams: ProviderStreams,
   fetchForCall: (onUnbilledResponse: () => void) => typeof fetch,
@@ -110,19 +167,8 @@ function throughFetch(
     model: Model<Api>,
   ) => {
     const capturedAt = new Date().toISOString();
-    let unbilled = false;
-    const markUnbilled = () => {
-      unbilled = true;
-    };
-    const fetchFn = fetchForCall(markUnbilled);
-    // A gateway cache HIT replays a stored answer the gateway does not bill;
-    // its tokens stay as evidence and its transport stays `gateway`.
-    const source = start(async (input, init) => {
-      const response = await fetchFn(input, init);
-      if (gatewayResponseInfo(response).gatewayCacheStatus === "hit")
-        markUnbilled();
-      return response;
-    });
+    const { fetch, isUnbilled } = observeUnbilledFetch(fetchForCall);
+    const source = start(fetch);
     const output = createAssistantMessageEventStream();
     const normalize = (message: AssistantMessage) => {
       // Agent turns cannot execute partial tool calls. Rust extraction bypasses
@@ -149,33 +195,10 @@ function throughFetch(
         Math.abs(message.usage.cost.total - full * FLEX_RATE_MULTIPLIER) <=
           full * 1e-6;
       if (flex) flexMessages.add(message);
-      const tier = flex ? FLEX_RATE_MULTIPLIER : 1;
-      comparisonEvidence.set(message, {
-        source: "estimate",
-        pricingSource: "pi_sdk",
-        pricingSnapshot: {
-          provider: model.provider,
-          model: model.id,
-          capturedAt,
-          rates: {
-            input: rates.input * tier,
-            output: rates.output * tier,
-            cache_read: rates.cacheRead * tier,
-            cache_write: rates.cacheWrite * tier,
-          },
-        },
+      recordUsageEvidence(message, model, message.usage, capturedAt, {
+        unbilled: isUnbilled(),
+        tier: flex ? FLEX_RATE_MULTIPLIER : 1,
       });
-      if (unbilled) {
-        if (message.usage.cost.total !== 0 || !comparisonCosts.has(message))
-          comparisonCosts.set(message, message.usage.cost.total);
-        message.usage.cost = {
-          input: 0,
-          output: 0,
-          cacheRead: 0,
-          cacheWrite: 0,
-          total: 0,
-        };
-      }
     };
     // pi-ai's event stream resolves generation failures as terminal error
     // events; its iterator and result promise do not reject.
@@ -328,52 +351,15 @@ function throughClassifierFetch(
   return {
     classify: async (model, context, options) => {
       const capturedAt = new Date().toISOString();
-      let unbilled = false;
-      const markUnbilled = () => {
-        unbilled = true;
-      };
-      const fetchFn = fetchForCall(markUnbilled);
-      // A gateway cache HIT replays a stored answer the gateway does not bill;
-      // its tokens stay as evidence and its transport stays `gateway`.
+      const { fetch, isUnbilled } = observeUnbilledFetch(fetchForCall);
       const result = await classifier.classify(model, context, {
         ...options,
-        fetch: async (input, init) => {
-          const response = await fetchFn(input, init);
-          if (gatewayResponseInfo(response).gatewayCacheStatus === "hit")
-            markUnbilled();
-          return response;
-        },
+        fetch,
       });
       if (result.usage) {
-        const prompt =
-          result.usage.input + result.usage.cacheRead + result.usage.cacheWrite;
-        const rates = costRatesFor(model.cost, prompt);
-        comparisonEvidence.set(result, {
-          source: "estimate",
-          pricingSource: "pi_sdk",
-          pricingSnapshot: {
-            provider: model.provider,
-            model: model.id,
-            capturedAt,
-            rates: {
-              input: rates.input,
-              output: rates.output,
-              cache_read: rates.cacheRead,
-              cache_write: rates.cacheWrite,
-            },
-          },
+        recordUsageEvidence(result, model, result.usage, capturedAt, {
+          unbilled: isUnbilled(),
         });
-        if (unbilled) {
-          if (result.usage.cost.total !== 0 || !comparisonCosts.has(result))
-            comparisonCosts.set(result, result.usage.cost.total);
-          result.usage.cost = {
-            input: 0,
-            output: 0,
-            cacheRead: 0,
-            cacheWrite: 0,
-            total: 0,
-          };
-        }
       }
       return result;
     },
