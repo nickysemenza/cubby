@@ -1,7 +1,6 @@
 import { entitySchema } from "@cubby/schemas/entity";
 /** Batched reads for Needs you and the work carrying a Run. */
 import { PREPARED_IMPORT_SCOPE } from "@cubby/schemas/kernel/background-work";
-import { FIELDS_SCOPE } from "@cubby/schemas/kernel/capability";
 import { passWork, type PassWork } from "@cubby/schemas/kernel/machinery";
 import {
   GROUP_ANSWER_FIELD,
@@ -347,7 +346,7 @@ export function scopeGapRecordsSql(
             options.executableAgentOnly
               ? sql`AND (
             m.gap->>'workClass' <> ${gapWorkClass.enum.agent_work}
-            OR m."scopeKind" <> ${FIELDS_SCOPE}
+            OR m."scopeKind" = 'purchaseEvent'
             OR jsonb_array_length(coalesce(m.gap->'actions', '[]'::jsonb)) > 0
           )`
               : sql``

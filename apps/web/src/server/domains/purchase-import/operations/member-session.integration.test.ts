@@ -679,7 +679,12 @@ describe("Member session assignments", () => {
         contentFingerprint: "synthetic-fingerprint-claim-1001",
         extraction,
         productBindings: [
-          { lineIndex: 0, stableLineId: "line-0", createProduct: true },
+          {
+            lineIndex: 0,
+            productId: null,
+            stableLineId: "line-0",
+            createProduct: true,
+          },
         ],
       })
       .returning({ id: sourceOrderObservation.id });
