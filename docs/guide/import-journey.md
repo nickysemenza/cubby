@@ -174,9 +174,12 @@ returns the accepted Purchase. Work checks the current record to see what
 remains. An arrival report waits for missing product lines or remaining stock
 receipts. Work and Run attention use the same current receiving check. Stock
 added outside receiving clears the wait while that stock is present. A
-recorded receiving resolution closes the report. An order review waits for the
-retained source and current source and payment ownership before offering an
-action.
+recorded receiving resolution closes the report. Cubby can itemise a recorded
+Purchase from its first retained order Email when the lines, identity and
+payment evidence agree and the recorded spending and settlement stay exact.
+Findings that still need evidence remain on the Purchase for a Member session
+or member review. An order review requires the retained source and current
+source and payment ownership before offering a financial action.
 
 Arrival, itemization and settlement do not receive or remove inventory.
 Source coverage, financial correctness and physical ownership are separate
