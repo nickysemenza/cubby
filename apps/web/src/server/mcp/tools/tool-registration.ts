@@ -947,7 +947,10 @@ const actionName = z.object({ action: z.string() });
 const compactCall = z.strictObject({
   action: z.string(),
   input: z
-    .looseObject({}, { error: () => "input must be an object of the action's fields" })
+    .looseObject(
+      {},
+      { error: () => "input must be an object of the action's fields" },
+    )
     .optional(),
   _runExecution: z.unknown().optional(),
 });

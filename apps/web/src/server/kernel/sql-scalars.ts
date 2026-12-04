@@ -17,7 +17,9 @@ export const int8 = z
 export const int8Map = z.record(z.string(), int8);
 
 /** `isoText` output → an instant. */
-export const isoInstant = z.iso.datetime().transform((value) => new Date(value));
+export const isoInstant = z.iso
+  .datetime()
+  .transform((value) => new Date(value));
 
 type RawResult = { rows: readonly unknown[] };
 

@@ -265,7 +265,10 @@ function declareBankProblem(problem: BankProblem, c: Pure) {
     );
   if (problem.accountAlias) declareAccountAliasGap(problem.accountAlias, c);
   if (problem.allocationDefect)
-    c.gap.agent(problem.allocationDefect, { cohort: allocationCohort });
+    c.gap.agent(problem.allocationDefect, {
+      cause: "bankEvent.allocation-defect",
+      cohort: allocationCohort,
+    });
   if (problem.ref) {
     const { claims, source, value } = problem.ref;
     const [first, ...rest] = claims.map<KernelGapAction>(
@@ -287,6 +290,7 @@ function declareBankProblem(problem: BankProblem, c: Pure) {
       c.gap.hold(
         `Which of ${claims.length} transactions should keep this ${source} reference?`,
         {
+          cause: "bankEvent.which-transactions-should-keep-reference",
           cohort: `${refCohort}:${JSON.stringify([source, value])}`,
           relatedSubjects: claims.map(({ id }) =>
             recordSubject("financialTransaction", id),
@@ -623,8 +627,14 @@ export function createBankEvent({
         })
       : null;
     if (movement?.reviewReason) {
-      if (bulk) c.gap.evidence(movement.reviewReason, "agent");
-      else c.gap.agent(movement.reviewReason);
+      if (bulk)
+        c.gap.evidence(movement.reviewReason, "agent", {
+          cause: "bankEvent.review-reason",
+        });
+      else
+        c.gap.agent(movement.reviewReason, {
+          cause: "bankEvent.review-reason",
+        });
       return null;
     }
     const amount =
@@ -654,6 +664,10 @@ export function createBankEvent({
       c.gap.evidence(
         "Whether the revised statement day is a transaction or posting date",
         "agent",
+        {
+          cause:
+            "bankEvent.whether-revised-statement-day-transaction-posting-date",
+        },
       );
     const transactionDate =
       dateKind === "posted" || untypedWithRecordedDate
@@ -777,6 +791,9 @@ export function createBankEvent({
         c.gap.evidence(
           "Statement evidence supporting the kind and counterparty",
           "agent",
+          {
+            cause: "bankEvent.statement-evidence-supporting-kind-counterparty",
+          },
         );
         return null;
       }
@@ -872,10 +889,18 @@ export function createBankEvent({
           c.gap.evidence(
             "Statement evidence supporting the classification votes",
             "agent",
+            {
+              cause:
+                "bankEvent.statement-evidence-supporting-classification-votes",
+            },
           );
         else
           c.gap.agent(
             `the statement transaction kind (${kind}); the votes and counterparty require review`,
+            {
+              cause:
+                "bankEvent.statement-transaction-kind-votes-counterparty-require",
+            },
           );
         return null;
       }
@@ -1530,6 +1555,10 @@ export function createBankEvent({
         if (existing && !input.shared)
           c.gap.unsupported(
             "accepted transaction evidence is withdrawn or out of scope",
+            {
+              cause:
+                "bankEvent.accepted-transaction-evidence-withdrawn-out-scope",
+            },
           );
         return retained(c);
       }
@@ -1544,12 +1573,15 @@ export function createBankEvent({
         if (existing) c.disagree("The accepted statement observation changed.");
         else
           c.gap.evidence(STALE_STATEMENT_OBSERVATION, "cubby", {
+            cause: "bankEvent.s-t-l-e-s-t-t-e-m-e-n-t-o-b-s-e-r-v-t-i-o-n",
             cohort: STALE_STATEMENT_ACCEPTANCE,
           });
         return retained(c);
       }
       if (owner && owner.reviewState !== "ready") {
-        c.gap.agent("the source occurrence identity and current observation");
+        c.gap.agent("the source occurrence identity and current observation", {
+          cause: "bankEvent.source-occurrence-identity-current-observation",
+        });
         return retained(c);
       }
       const assigned = (field: string) => {
@@ -1576,6 +1608,10 @@ export function createBankEvent({
         if (!accepted) {
           c.gap.agent(
             "the accepted transaction identity cannot be resolved; retain the stored acceptance",
+            {
+              cause:
+                "bankEvent.accepted-transaction-identity-cannot-resolved-retain-s",
+            },
           );
           return retained(c);
         }
@@ -1627,7 +1663,9 @@ export function createBankEvent({
           : null;
       const accountDecision = assigned("accountId");
       if (accountDecision?.kind === "none") {
-        c.gap.evidence("a matching financial account", "cubby");
+        c.gap.evidence("a matching financial account", "cubby", {
+          cause: "bankEvent.matching-financial-account",
+        });
         return retained(c);
       }
       const decidedAccount =
@@ -1635,7 +1673,9 @@ export function createBankEvent({
           ? c.reference("financialAccount", accountDecision.value)
           : null;
       if (accountDecision?.kind === "set" && !decidedAccount) {
-        c.gap.evidence("a live financial account for the assignment", "cubby");
+        c.gap.evidence("a live financial account for the assignment", "cubby", {
+          cause: "bankEvent.live-financial-account-assignment",
+        });
         return retained(c);
       }
       const accepted = existing === input.accepted?.id ? input.accepted : null;
@@ -1675,7 +1715,9 @@ export function createBankEvent({
         ) ??
         (match?.kind === "matched" ? match.account : undefined);
       if (!existing && bulk && input.pendingAcceptances.has(acceptance!.id)) {
-        c.gap.evidence("Routine admission for accepted bank history", "cubby");
+        c.gap.evidence("Routine admission for accepted bank history", "cubby", {
+          cause: "bankEvent.routine-admission-accepted-bank-history",
+        });
         return retained(c);
       }
       const stored = c.stored(bankTransactionWrites, naturalKey);
@@ -1707,6 +1749,7 @@ export function createBankEvent({
           ),
         ];
         c.gap.choose(inputName, {
+          cause: "bankEvent.input-name",
           holdKind: "identity_ambiguity",
           actions: choices.flatMap((account) => {
             const exact = {
@@ -1746,6 +1789,7 @@ export function createBankEvent({
           );
         else
           c.gap.evidence(STALE_STATEMENT_ACCOUNT, "cubby", {
+            cause: "bankEvent.s-t-l-e-s-t-t-e-m-e-n-t-c-c-o-u-n-t",
             cohort: STALE_STATEMENT_ACCEPTANCE,
           });
         return retained(c);
@@ -1928,6 +1972,10 @@ export function createBankEvent({
             c.gap.evidence(
               "The other accepted source occurrence's first booking",
               "cubby",
+              {
+                cause:
+                  "bankEvent.other-accepted-source-occurrence-s-first-booking",
+              },
             );
             return retained(c);
           }
@@ -1939,6 +1987,8 @@ export function createBankEvent({
             c.gap.choose(
               "whether this statement charge and the existing transaction are the same or distinct",
               {
+                cause:
+                  "bankEvent.whether-statement-charge-existing-transaction-same-dis",
                 holdKind: "duplicate",
                 actions: pairs.rows.flatMap((row) => [
                   {
@@ -1969,7 +2019,12 @@ export function createBankEvent({
             }));
             c.gap.hold(
               "which existing transaction this statement charge is the same as",
-              { holdKind: "identity_ambiguity", actions: [first!, ...rest] },
+              {
+                cause:
+                  "bankEvent.which-existing-transaction-statement-charge-same-as",
+                holdKind: "identity_ambiguity",
+                actions: [first!, ...rest],
+              },
             );
             return retained(c);
           }

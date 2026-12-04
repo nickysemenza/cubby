@@ -19,6 +19,7 @@ import type {
 import type {
   DecisionChannel,
   DecisionKind,
+  GapRoster,
   KernelActor,
   KernelGap,
   KernelGapAction,
@@ -480,6 +481,10 @@ export type DecisionInForce = {
 };
 
 export type GapOptions = {
+  /** The gap's stable machine cause (`<scope>.<what>`), never member text. */
+  cause: string;
+  /** How a held baseline carries the gap; `stable` unless it lists candidates. */
+  roster?: GapRoster;
   cohort?: string;
   relatedSubjects?: readonly string[];
   since?: Date | null;
@@ -664,9 +669,9 @@ export interface Pure {
    */
   disagree(input: string, options?: { asked: true }): void;
   gap: {
-    evidence(input: string, actor: KernelActor, options?: GapOptions): void;
-    answer(input: string, actor: KernelActor, options?: GapOptions): void;
-    agent(input: string, options?: GapOptions): void;
+    evidence(input: string, actor: KernelActor, options: GapOptions): void;
+    answer(input: string, actor: KernelActor, options: GapOptions): void;
+    agent(input: string, options: GapOptions): void;
     hold(input: string, options: MemberHoldOptions): void;
     choose(
       input: string,
@@ -675,8 +680,8 @@ export interface Pure {
         actions: readonly KernelGapAction[];
       },
     ): void;
-    time(input: string, until: Date, options?: GapOptions): void;
-    unsupported(input: string, options?: GapOptions): void;
+    time(input: string, until: Date, options: GapOptions): void;
+    unsupported(input: string, options: GapOptions): void;
   };
   done(): Desired;
 }
@@ -753,6 +758,11 @@ export type Reconciler<In = unknown> = {
   readonly rules: string;
   /** What Cubby may decide about this reconciler's Drift without a member. */
   readonly drift?: DriftPolicy;
+  /**
+   * Revisions of gap causes this reconciler rechecks. Bumping one revisits
+   * only the scopes holding a gap of that cause at an older revision.
+   */
+  readonly causes?: Readonly<Record<string, number>>;
   /** Find new scopes from committed output keys, including when no prior scope read them. */
   discover?(keys: readonly Key[]): SQL | null;
   load(reads: Reads, keys: readonly string[]): Promise<Map<string, In>>;
@@ -838,6 +848,7 @@ export function defineReconciler<In>(spec: {
   identityKinds?: readonly ShortcodeEntity[];
   asks?: readonly AskKind[];
   drift?: DriftPolicy;
+  causes?: Reconciler<In>["causes"];
   discover?: Reconciler<In>["discover"];
   publishGaps?: Reconciler<In>["publishGaps"];
   load(reads: Reads, keys: readonly string[]): Promise<Map<string, In>>;

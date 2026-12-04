@@ -467,7 +467,7 @@ function publishImportGap(
     c.gap.evidence(
       waitingEvidence(outcome.waitingOn),
       sourceActor("the Email"),
-      { since },
+      { cause: "emailState.waiting-evidence", since },
     );
     return;
   }
@@ -480,41 +480,47 @@ function publishImportGap(
       c.gap.evidence(
         `Mail import Run ${owner.shortcode} to end`,
         sourceActor("the Email"),
-        { since },
+        { cause: "emailState.mail-import-run-end", since },
       );
     } else if (outcome.waitingOn && outcome.category !== "transient_failure") {
       c.gap.evidence(
         waitingEvidence(outcome.waitingOn),
         sourceActor("the Email"),
-        { since },
+        { cause: "emailState.waiting-evidence", since },
       );
     } else if (outcome.category === "transient_failure") {
       const eligibleAt = owner?.endedAt ?? since;
       c.gap.evidence(
         `the next mail admission retry, eligible since ${eligibleAt.toISOString()}`,
         sourceActor("the Email"),
-        { since },
+        { cause: "emailState.next-mail-admission-retry-eligible-since", since },
       );
     } else if (outcome.category === "source_held") {
       c.gap.evidence(
         "the next admission of this Email after its import Run ends",
         sourceActor("the Email"),
-        { since },
+        {
+          cause: "emailState.next-admission-email-after-import-run-ends",
+          since,
+        },
       );
     }
     return;
   }
   if (outcome.outcome === "failed") {
-    c.gap.agent(
-      "Recover the mail import that ended without an Email outcome",
-      options,
-    );
+    c.gap.agent("Recover the mail import that ended without an Email outcome", {
+      cause: "emailState.recover-mail-import-ended-without-email-outcome",
+      ...options,
+    });
   } else if (
     (outcome.outcome === "needs_research" ||
       outcome.outcome === "needs_member") &&
     !input.importQuestion
   ) {
-    c.gap.agent("Unresolved mail import", options);
+    c.gap.agent("Unresolved mail import", {
+      cause: "emailState.unresolved-mail-import",
+      ...options,
+    });
   } else if (
     outcome.outcome === "not_imported" &&
     classification === "related"
@@ -528,10 +534,13 @@ function publishImportGap(
       c.gap.evidence(
         "the next import admission for this retained Email",
         sourceActor("the Email"),
-        { since },
+        { cause: "emailState.next-import-admission-retained-email", since },
       );
     } else {
-      c.gap.agent("Find the import evidence for this related Email", options);
+      c.gap.agent("Find the import evidence for this related Email", {
+        cause: "emailState.find-import-evidence-related-email",
+        ...options,
+      });
     }
   } else if (
     classification === "uncertain" &&
@@ -539,7 +548,10 @@ function publishImportGap(
     !input.importQuestion &&
     outcome.outcome === "not_imported"
   ) {
-    c.gap.evidence("whether this Email is relevant", "agent", { since });
+    c.gap.evidence("whether this Email is relevant", "agent", {
+      cause: "emailState.whether-email-relevant",
+      since,
+    });
   }
 }
 
@@ -557,7 +569,11 @@ function publishImportQuestion(
     const since = input.snapshot?.relationshipFactsComputedAt ?? row.createdAt;
     if (question.reason === EMAIL_IMPORT_RESEARCH) {
       if (!outcome.waitingOn || outcome.category === "transient_failure")
-        c.gap.agent(question.reason, { since, cohort: "email:import-gap" });
+        c.gap.agent(question.reason, {
+          cause: "emailState.import-research",
+          since,
+          cohort: "email:import-gap",
+        });
     } else if (
       question.reason.startsWith(PURCHASER_QUESTION_REASON) &&
       !outcome.buyerResearchComplete &&
@@ -565,6 +581,7 @@ function publishImportQuestion(
       !question.actions.some(({ field }) => field === GROUP_ANSWER_FIELD)
     ) {
       c.gap.agent(question.reason, {
+        cause: "emailState.purchaser-research",
         since,
         cohort: "email:import-gap",
         actions: question.actions,
@@ -573,6 +590,7 @@ function publishImportQuestion(
       const [first, ...rest] = question.actions;
       if (first)
         c.gap.hold(question.reason, {
+          cause: "emailState.import-question",
           holdKind: "identity_ambiguity",
           since,
           actions: [first, ...rest],
@@ -583,7 +601,11 @@ function publishImportQuestion(
             ? "a retained order or matching Purchase that identifies this Email’s Purchase"
             : "retained order evidence identifying the member who bought this order",
           sourceActor("the Email"),
-          { since },
+          {
+            cause:
+              "emailState.reason-p-u-r-c-h-s-e-l-i-n-k-q-u-e-s-t-i-o-n-r-e-s-o",
+            since,
+          },
         );
     }
   }
@@ -813,6 +835,7 @@ function publishOrderLinks(
     const [first, ...rest] = actions;
     if (first) {
       c.gap.hold(PURCHASE_LINK_QUESTION_REASON, {
+        cause: "emailState.purchase-link-question",
         holdKind: "identity_ambiguity",
         since: row.createdAt,
         actions: [first, ...rest],
@@ -1596,7 +1619,11 @@ export const emailState = defineReconciler<Input>({
     )
       c.gap.agent(
         "Investigate an unrelated classification on an Email with accepted Purchase evidence",
-        { since: reported.createdAt },
+        {
+          cause:
+            "emailState.investigate-unrelated-classification-email-accepted-p",
+          since: reported.createdAt,
+        },
       );
     publishImportGap(
       input,

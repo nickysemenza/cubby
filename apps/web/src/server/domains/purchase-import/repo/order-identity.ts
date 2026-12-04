@@ -283,6 +283,7 @@ export function resolveOrderOccurrence(
     if (current) continue;
     visited = true;
     c.gap.choose("which occurrence the printed order number identifies", {
+      cause: "orderIdentity.which-occurrence-printed-order-number-identifies",
       holdKind: "duplicate",
       actions: [
         ...[...targets.keys()].map((id) => ({

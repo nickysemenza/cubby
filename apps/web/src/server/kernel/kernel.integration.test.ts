@@ -1523,12 +1523,15 @@ describe("evidence-facts kernel", () => {
       reconcile(key, c) {
         // A timer before the member action: this scope reads Waiting.
         if (key === timerScope.key)
-          c.gap.time("a synthetic timer", new Date("2999-01-01T00:00:00Z"));
+          c.gap.time("a synthetic timer", new Date("2999-01-01T00:00:00Z"), {
+            cause: "fixture.timer",
+          });
         expect(c.reference("vendor", seller.shortcode)).toBe(seller.id);
         expect(c.reference("vendor", seller.id, { format: "shortcode" })).toBe(
           seller.shortcode,
         );
         c.gap.hold("a reviewed identity", {
+          cause: "fixture.reviewed-identity",
           holdKind: "identity_ambiguity",
           actions: [
             {
@@ -5596,7 +5599,8 @@ describe("evidence-facts kernel", () => {
     expect(proposals.map((row) => row.scopeKey)).toEqual([...orders].sort());
     const proposal = proposals[0];
     expect(proposal?.scopeKey).toBe("ORD-F");
-    // A swept proposal waits on the member, as a held apply does.
+    // A swept proposal is held as a held apply is; a change to neither money
+    // nor ownership is the agent's to approve.
     const held = async () =>
       (
         await repositoryQueries(ctx.db).execute<{
@@ -5607,7 +5611,7 @@ describe("evidence-facts kernel", () => {
         )
       ).rows[0];
     expect(await held()).toEqual({
-      stage: "needs_you",
+      stage: "waiting",
       firstGap: "approval of the change to accepted records",
     });
 
@@ -5657,7 +5661,7 @@ describe("evidence-facts kernel", () => {
       });
       expect(await dirtyForApproval()).toEqual(independentlyPending);
       expect((await purchases(ctx.db))[0]).toEqual(stored);
-      expect(await held()).toMatchObject({ stage: "needs_you" });
+      expect(await held()).toMatchObject({ stage: "waiting" });
     } finally {
       await q.execute(
         sql`DROP TRIGGER synthetic_expire_drift_claim ON "ScopeDirty"`,
@@ -5681,7 +5685,7 @@ describe("evidence-facts kernel", () => {
       await expect(approveCurrent()).rejects.toThrow("Failed query:");
       expect(await dirtyForApproval()).toEqual(beforeFailedReceipt);
       expect((await purchases(ctx.db))[0]).toEqual(stored);
-      expect(await held()).toMatchObject({ stage: "needs_you" });
+      expect(await held()).toMatchObject({ stage: "waiting" });
     } finally {
       await q.execute(
         sql`DROP TRIGGER synthetic_fail_drift_receipt ON "Decision"`,

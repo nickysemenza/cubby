@@ -13,6 +13,7 @@ import {
   HOUSEHOLD_TIMEZONE,
   shiftPlainDate,
 } from "~/lib/household-date";
+import { visibleFieldGapSql } from "~/server/ai/policy/field-rules";
 import type { Database } from "~/server/db/database";
 import {
   openAskWorkWhere,
@@ -20,7 +21,6 @@ import {
 } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { workScopeStateSql } from "~/server/domains/run/repo/run-execution";
-import { classifiedGapSql } from "~/server/kernel/held-gap-classification";
 
 type WorkFlow = z.infer<typeof workFlow>;
 
@@ -46,12 +46,6 @@ export async function readWorkFlow(
     };
   });
   const start = buckets[0]?.start ?? observedAt;
-  const gap = classifiedGapSql(
-    sql`stored.gap`,
-    sql`s."scopeKind"`,
-    sql`s."scopeKey"`,
-    sql`d.difference`,
-  );
   const work = gapWorkClass.enum;
   const askRows = sql`
     SELECT a.feature, a."createdAt", NULL::timestamp AS "answeredAt"
@@ -82,15 +76,14 @@ export async function readWorkFlow(
     ), events AS (
       SELECT ${"needs_you"}::text AS population,
         ${"gap"}::text AS source, s."scopeKind" AS producer,
-        coalesce(g.gap->>'holdKind', g.gap->>'kind') AS cause,
+        coalesce(stored.gap->>'holdKind', stored.gap->>'kind') AS cause,
         (stored.gap->>'since')::timestamptz AT TIME ZONE 'UTC' AS at, false AS resolved
       FROM ${workScopeStateSql()} s
-      LEFT JOIN "Drift" d USING ("scopeKind", "scopeKey")
       CROSS JOIN LATERAL jsonb_array_elements(s.gaps) stored(gap)
-      CROSS JOIN LATERAL (${gap}) g
       WHERE ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
         AND stored.gap->>'since' IS NOT NULL
-        AND g.gap->>'workClass' = ${work.member_hold} AND g.gap->>'holdKind' IS NOT NULL
+        AND ${visibleFieldGapSql(sql`s."scopeKind"`, sql`stored.gap`)}
+        AND stored.gap->>'workClass' = ${work.member_hold} AND stored.gap->>'holdKind' IS NOT NULL
       UNION ALL
       SELECT ${"background"}, ${"scope"}, "scopeKind", ${"reconciliation"}, "createdAt", false
       FROM "ScopeDirty" WHERE "createdAt" >= ${start}::timestamp

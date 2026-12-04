@@ -1393,6 +1393,12 @@ describe("accepted source financial reconciliation", () => {
       const clean = total === 40;
       if (clean) {
         // A fresh visit must also clear a proposal left by the older reconciler.
+        const difference = {
+          memberSweep: false,
+          inserts: [
+            { table: "ExpenseAttribution", naturalKey: "line:1:beneficiary" },
+          ],
+        };
         await database.insert(drift).values({
           scopeKind: scope.kind,
           scopeKey: scope.key,
@@ -1400,14 +1406,9 @@ describe("accepted source financial reconciliation", () => {
           rules: "synthetic",
           proposalHash: "synthetic",
           inputsHash: "synthetic",
-          difference: {
-            memberSweep: false,
-            inserts: [
-              { table: "ExpenseAttribution", naturalKey: "line:1:beneficiary" },
-            ],
-          },
+          difference,
         });
-        const gap = heldBaselineGap(scope, "synthetic");
+        const gap = heldBaselineGap(scope, "synthetic", difference);
         await database
           .update(scopeState)
           .set({

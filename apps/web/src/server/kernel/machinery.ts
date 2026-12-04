@@ -33,6 +33,7 @@ import {
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import { getTableColumns, inArray, sql, type SQL } from "drizzle-orm";
 
+import { visibleFieldGapSql } from "~/server/ai/policy/field-rules";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
@@ -42,7 +43,6 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { isShortcodeEntity } from "~/server/entity-kernel/repo/entity-identity";
 import { inheritedResetPreview } from "~/server/generic/field-explanation/repo/inherited-reset-preview";
-import { classifiedGapSql } from "~/server/kernel/held-gap-classification";
 import { isoText } from "~/server/kernel/sql-time";
 
 import {
@@ -55,7 +55,7 @@ import { MAX_SCOPE_ATTEMPTS } from "./claim";
 import { computeBatch } from "./compute";
 import { evidenceVisibleTo, type Json, type ScopeRef } from "./define";
 import { machineryErrorText as rawText } from "./error-presentation";
-import { gapSinceSql } from "./held-gap";
+import { askGapCause, gapSinceSql } from "./held-gap";
 import { resolveForRead } from "./identity";
 import { recordSubject } from "./keys";
 import { memberActionScopes } from "./projection";
@@ -257,7 +257,7 @@ export async function machinery(
               ${gapSinceSql(sql`detail.gap`, sql`p."createdAt"`, sql`coalesce(s."inputsChangedAt", s."reconciledAt", d0."updatedAt", e."createdAt")`)})
               ORDER BY stored.ordinal), '[]'::jsonb)
               FROM jsonb_array_elements(s.gaps) WITH ORDINALITY stored(gap, ordinal)
-              CROSS JOIN LATERAL (${classifiedGapSql(sql`stored.gap`, sql`s."scopeKind"`, sql`s."scopeKey"`, sql`p.difference`)}) detail
+              CROSS JOIN LATERAL (SELECT stored.gap WHERE ${visibleFieldGapSql(sql`s."scopeKind"`, sql`stored.gap`)}) detail
             ) AS gaps, s.inputs, s.stage,
             s."errorClass", s.error, s."durationMs", ${isoText(sql`s."reconciledAt"`)} AS "reconciledAt",
             ${isoText(sql`s."inputsChangedAt"`)} AS "inputsChangedAt"
@@ -567,6 +567,10 @@ export async function machinery(
                 kind: "answer" as const,
                 input: label,
                 actor: "cubby" as const,
+                workClass: "evidence_wait" as const,
+                holdKind: null,
+                cause: askGapCause(row.feature),
+                roster: "stable" as const,
                 since: row.createdAt,
                 until: null,
                 actions: [],

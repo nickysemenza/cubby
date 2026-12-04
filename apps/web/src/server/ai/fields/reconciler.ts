@@ -1185,6 +1185,7 @@ export function fieldsReconciler(
           const collision = fieldIdentityConflict(input, field, verdict.value);
           if (collision) {
             c.gap.agent("Proposed brand matches another Product.", {
+              cause: "fields.proposed-brand-matches-another-product",
               cohort: "brand_collision",
               relatedSubjects: [recordSubject("product", collision.id)],
             });
@@ -1210,6 +1211,7 @@ export function fieldsReconciler(
           c.gap.agent(
             `Review ${entityFieldModels[plan.entity].fields.find((candidate) => candidate.key === field.key)?.label ?? "this value"}`,
             {
+              cause: "fields.review",
               actions: [
                 {
                   channel: "assignment",

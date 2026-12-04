@@ -14,10 +14,7 @@ import {
 } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import {
-  getDb,
-  withTransaction,
-} from "~/server/db/helpers/core";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { email, run as runTable } from "~/server/db/schema";
 /**
  * Coordinator disposal for settled agent Runs. A Mail import transcript holds

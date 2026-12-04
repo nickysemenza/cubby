@@ -597,6 +597,8 @@ async function publishResearchPair(
     actor: "you",
     workClass: "member_hold",
     holdKind: "duplicate",
+    cause: "researchDuplicate.review",
+    roster: "stable",
     ...(brandOnly && { cohort: "brand_collision" }),
     input: `Review a possible duplicate. ${note}`,
     since: null,

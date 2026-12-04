@@ -1272,6 +1272,7 @@ async function loadPurchaseProblemScopes(
 function declarePurchaseProblem(problem: PurchaseProblem, c: Pure) {
   if (problem.missingPaperworkFor)
     c.gap.evidence(missingPurchasePaperwork, sourceActor("order paperwork"), {
+      cause: "purchaseEvent.missing-purchase-paperwork",
       relatedSubjects: [problem.missingPaperworkFor],
     });
   if (problem.settlement) {
@@ -1280,12 +1281,20 @@ function declarePurchaseProblem(problem: PurchaseProblem, c: Pure) {
       c.gap.time(
         `the posted statement confirming the Purchase settlement amounts by ${householdLocalDate(new Date(problem.postingUntil))}`,
         new Date(problem.postingUntil),
-        options,
+        {
+          cause:
+            "purchaseEvent.posted-statement-confirming-purchase-settlement-am",
+          ...options,
+        },
       );
     else
       c.gap.agent(
         "Compare the incurred Expense lines with the posted transactions and their allocations to find the settlement difference.",
-        options,
+        {
+          cause:
+            "purchaseEvent.compare-incurred-expense-lines-posted-transactions",
+          ...options,
+        },
       );
   }
   if (problem.duplicate) {
@@ -1293,6 +1302,7 @@ function declarePurchaseProblem(problem: PurchaseProblem, c: Pure) {
     c.gap.agent(
       `Possible duplicate expense and Purchase ${match.purchaseId}, ${match.dayDelta} days apart.`,
       {
+        cause: "purchaseEvent.possible-duplicate-expense-purchase-days-apart",
         cohort: duplicateSpendCohort,
         relatedSubjects: [recordSubject("purchase", match.purchaseEntityId)],
       },
@@ -2428,6 +2438,10 @@ export function createPurchaseEvent({
         if (decidedBooking(c, subject)) {
           c.gap.unsupported(
             "the charge no longer supports this spending, and the booking carries member decisions",
+            {
+              cause:
+                "purchaseEvent.charge-no-longer-supports-spending-booking-carries",
+            },
           );
           retained(c);
           return c.done();
@@ -2489,7 +2503,8 @@ export function createPurchaseEvent({
         recorded.length &&
         !recorded.every((row) => ownAllocations.has(row.id))
       ) {
-        if (prior?.kind === "review") c.gap.agent(prior.reason);
+        if (prior?.kind === "review")
+          c.gap.agent(prior.reason, { cause: "purchaseEvent.prior-booking" });
         retained(c);
         return c.done();
       }
@@ -2497,7 +2512,9 @@ export function createPurchaseEvent({
         (row) => row.id === transaction.accountId && !row.deletedAt,
       );
       if (!account) {
-        c.gap.evidence("a live financial account", "cubby");
+        c.gap.evidence("a live financial account", "cubby", {
+          cause: "purchaseEvent.live-financial-account",
+        });
         retained(c);
         return c.done();
       }
@@ -2618,7 +2635,11 @@ export function createPurchaseEvent({
         value("advice") === undefined &&
         c.existingBindings().some((binding) => binding.basis === "baseline")
       ) {
-        c.gap.evidence("a supported Vendor for the retained merchant", "agent");
+        c.gap.evidence(
+          "a supported Vendor for the retained merchant",
+          "agent",
+          { cause: "purchaseEvent.supported-vendor-retained-merchant" },
+        );
         retained(c);
         return c.done();
       }
@@ -2669,7 +2690,9 @@ export function createPurchaseEvent({
           (answer) => answer?.status === "missing",
         )
       ) {
-        c.gap.evidence(FUNDED_STATEMENT_SPENDING, "cubby");
+        c.gap.evidence(FUNDED_STATEMENT_SPENDING, "cubby", {
+          cause: "purchaseEvent.funded-statement-spending",
+        });
         retained(c);
         return c.done();
       }
@@ -2759,6 +2782,8 @@ export function createPurchaseEvent({
       if (blocker?.purchaserRequired) {
         const standingCash = householdCash && unaccepted;
         c.gap.choose(blocker.reason, {
+          cause: "purchaseEvent.purchaser",
+          ...(standingCash && { roster: "standing" as const }),
           holdKind: "identity_ambiguity",
           actions: input.parties
             .filter(
@@ -2839,9 +2864,15 @@ export function createPurchaseEvent({
             c.gap.evidence(
               "a retained receipt or a supported Vendor alias for this statement seller",
               sourceActor("the bank"),
+              {
+                cause:
+                  "purchaseEvent.retained-receipt-supported-vendor-alias-statement",
+              },
             );
           } else {
             c.gap.choose("Which Vendor does this statement seller identify?", {
+              cause:
+                "purchaseEvent.which-vendor-does-statement-seller-identify",
               holdKind: "identity_ambiguity",
               actions: [
                 ...candidates.map((row) =>
@@ -2858,6 +2889,8 @@ export function createPurchaseEvent({
           c.gap.agent(
             "Research the statement seller and submit the supported Vendor shortcodes as candidates on this answer.",
             {
+              cause:
+                "purchaseEvent.research-statement-seller-submit-supported-vendor",
               actions: [
                 sellerAction(
                   STATEMENT_SELLER_RESEARCH,
@@ -2872,9 +2905,14 @@ export function createPurchaseEvent({
       }
       if (blocker) {
         if (blocker.actor === "agent") {
-          c.gap.agent(blocker.reason);
+          c.gap.agent(blocker.reason, {
+            cause: "purchaseEvent.vendor-research",
+          });
         } else {
           c.gap.choose(blocker.reason, {
+            cause: "purchaseEvent.vendor",
+            roster:
+              sellerKey && !seller.candidates.length ? "standing" : "stable",
             holdKind: "identity_ambiguity",
             actions: input.vendors
               .filter((row) => !row.deletedAt)
@@ -2914,7 +2952,7 @@ export function createPurchaseEvent({
       ];
       const creations = bookingVendorCreations(bookings, [checked]);
       if (creations.kind !== "ready") {
-        c.gap.agent(creations.reason);
+        c.gap.agent(creations.reason, { cause: "purchaseEvent.creations" });
         retained(c);
         return c.done();
       }
@@ -2935,7 +2973,7 @@ export function createPurchaseEvent({
         new Map([[0, { row: minted, candidates: [] }]]),
       );
       if (selection.kind !== "ready") {
-        c.gap.agent(selection.reason);
+        c.gap.agent(selection.reason, { cause: "purchaseEvent.selection" });
         retained(c);
         return c.done();
       }
@@ -3029,6 +3067,8 @@ export function createPurchaseEvent({
         c.gap.hold(
           "the Purchase chosen for this charge was removed; choose another Purchase or book it on its own",
           {
+            cause:
+              "purchaseEvent.purchase-chosen-charge-was-removed-choose-another",
             holdKind: "identity_ambiguity",
             actions: [
               {
@@ -3092,6 +3132,9 @@ export function createPurchaseEvent({
         c.gap.choose(
           `whether this charge matches one of ${automatic.orders.length} candidate Purchases`,
           {
+            cause:
+              "purchaseEvent.whether-charge-matches-one-candidate-purchases",
+            roster: "candidates",
             holdKind: "duplicate",
             actions: [
               ...candidates
@@ -3212,6 +3255,8 @@ export function createPurchaseEvent({
               ? "which Purchase to keep after conflicting charge matches"
               : `whether this charge matches one of ${plausible.length} candidate Purchases`,
             {
+              cause: "purchaseEvent.charge-candidate-purchases",
+              roster: "candidates",
               holdKind: "duplicate",
               actions: choices.flatMap((candidate) =>
                 identityActions(
@@ -3230,11 +3275,13 @@ export function createPurchaseEvent({
           c.gap.evidence(
             `the bank posting for the charge that may match ${purchaseLabel}`,
             sourceActor("the bank"),
+            { cause: "purchaseEvent.bank-posting-charge-may-match" },
           );
         } else if (hardBlock || !fitting.length) {
           c.gap.agent(
             `whether this charge duplicates spending on ${purchaseLabel}`,
             {
+              cause: "purchaseEvent.whether-charge-duplicates-spending",
               actions: identityActions(
                 evidence,
                 evidence.fits ? ["same", "distinct"] : ["distinct"],
@@ -3254,7 +3301,9 @@ export function createPurchaseEvent({
                 )
               : null;
           if (wait) {
-            c.gap.evidence(`${wait.input} for ${purchaseLabel}`, wait.actor);
+            c.gap.evidence(`${wait.input} for ${purchaseLabel}`, wait.actor, {
+              cause: "purchaseEvent.candidate-purchase-evidence",
+            });
           } else {
             const { ranked, roster } = rankedPurchaseResearch(fitting, date);
             const question =
@@ -3264,6 +3313,7 @@ export function createPurchaseEvent({
                   ? `whether this charge is a split payment toward one of ${ranked.length} Purchases with room`
                   : "whether this charge matches a candidate Purchase";
             c.gap.agent(`${question}. ${roster}`, {
+              cause: "purchaseEvent.charge-candidate-review",
               actions: ranked.flatMap((candidate) =>
                 identityActions(candidate, ["same", "distinct"]),
               ),
@@ -3286,6 +3336,7 @@ export function createPurchaseEvent({
         resolved?.itemizationExpectation;
       if (!existingTarget && waiting === "required" && value("book") !== true) {
         c.gap.evidence("order details", sourceActor("the merchant"), {
+          cause: "purchaseEvent.order-details",
           actions: [
             {
               channel: "assignment",
@@ -3315,7 +3366,9 @@ export function createPurchaseEvent({
           })
         : undefined;
       if (categoryChosen && !category) {
-        c.gap.evidence("a live spending category", "cubby");
+        c.gap.evidence("a live spending category", "cubby", {
+          cause: "purchaseEvent.live-spending-category",
+        });
         retained(c);
         return c.done();
       }
@@ -3344,6 +3397,10 @@ export function createPurchaseEvent({
       if (available === null) {
         c.gap.agent(
           "the chosen Purchase has an unpriced or unclassified line or an uncertain payment, so its remaining capacity for this charge is unknown",
+          {
+            cause:
+              "purchaseEvent.chosen-purchase-has-unpriced-unclassified-line-unc",
+          },
         );
         retained(c);
         return c.done();
@@ -3374,7 +3431,7 @@ export function createPurchaseEvent({
           .reduce((sum, entry) => sum + entry.amountMinor, 0n),
       });
       if (capacity.kind === "refused") {
-        c.gap.agent(capacity.reason);
+        c.gap.agent(capacity.reason, { cause: "purchaseEvent.capacity" });
         retained(c);
         return c.done();
       }
@@ -3387,6 +3444,10 @@ export function createPurchaseEvent({
       ) {
         c.gap.agent(
           "the Purchase this charge booked holds other spending; reconcile it before moving the charge",
+          {
+            cause:
+              "purchaseEvent.purchase-charge-booked-holds-other-spending-reconc",
+          },
         );
         retained(c);
         return c.done();
@@ -3442,7 +3503,7 @@ export function createPurchaseEvent({
         next: [{ purchaseId, amountMinor: rows.allocation.amountMinor }],
       });
       if (violation) {
-        c.gap.agent(violation);
+        c.gap.agent(violation, { cause: "purchaseEvent.allocation-violation" });
         retained(c);
         return c.done();
       }

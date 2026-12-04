@@ -555,10 +555,13 @@ const transferPair = defineReconciler<Input>({
             automatic = true;
             break;
           case "none":
-            c.gap.evidence("the opposite transfer leg", "cubby");
+            c.gap.evidence("the opposite transfer leg", "cubby", {
+              cause: "transferPair.opposite-transfer-leg",
+            });
             return keep(c);
           case "open":
             c.gap.choose("which opposite bank event is the same transfer", {
+              cause: "transferPair.which-opposite-bank-event-same-transfer",
               holdKind: "identity_ambiguity",
               actions: pairs.rows.flatMap((row) => [
                 {
@@ -587,6 +590,7 @@ const transferPair = defineReconciler<Input>({
               label: `Different transfer: ${row.shortcode ?? row.id}`,
             }));
             c.gap.hold("which opposite bank event is the same transfer", {
+              cause: "transferPair.which-opposite-bank-event-same-transfer",
               holdKind: "identity_ambiguity",
               actions: [first!, ...rest],
             });
@@ -656,6 +660,10 @@ const transferPair = defineReconciler<Input>({
     ) {
       c.gap.agent(
         "the transfer date, positive amount and live endpoint parties",
+        {
+          cause:
+            "transferPair.transfer-date-positive-amount-live-endpoint-parties",
+        },
       );
       return keep(c);
     }

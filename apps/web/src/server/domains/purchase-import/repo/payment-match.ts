@@ -709,13 +709,21 @@ function singleChargeGap(
     c.gap.evidence(
       "Find the other bank charges for the retained order payment set.",
       "agent",
-      options,
+      {
+        cause:
+          "purchaseEvent.payment.find-other-bank-charges-retained-order-pay",
+        ...options,
+      },
     );
   } else if (payment.amountMinor !== charge.amountMinor) {
     c.gap.evidence(
       "Compare the retained payment amount with the bank charge.",
       "agent",
-      options,
+      {
+        cause:
+          "purchaseEvent.payment.compare-retained-payment-amount-bank-charg",
+        ...options,
+      },
     );
   } else if (
     (payment.tender === "stored_value" && !charge.storedValue) ||
@@ -724,7 +732,11 @@ function singleChargeGap(
     c.gap.evidence(
       "Check the retained payment tender against the charge account.",
       "agent",
-      options,
+      {
+        cause:
+          "purchaseEvent.payment.check-retained-payment-tender-against-char",
+        ...options,
+      },
     );
   } else if (
     payment.cardLastFour &&
@@ -733,7 +745,11 @@ function singleChargeGap(
     c.gap.evidence(
       "Find the card digits valid on the charge account on the posting date, or a corrected order payment.",
       "agent",
-      options,
+      {
+        cause:
+          "purchaseEvent.payment.find-card-digits-valid-charge-account-post",
+        ...options,
+      },
     );
   } else if (
     payment.chargedAt &&
@@ -742,13 +758,21 @@ function singleChargeGap(
     c.gap.evidence(
       "Find the bank charge in the retained order payment's posting window.",
       "agent",
-      options,
+      {
+        cause:
+          "purchaseEvent.payment.find-bank-charge-retained-order-payment-s",
+        ...options,
+      },
     );
   } else {
     c.gap.evidence(
       "Find a complete payment identity for the retained order.",
       "agent",
-      options,
+      {
+        cause:
+          "purchaseEvent.payment.find-complete-payment-identity-retained-or",
+        ...options,
+      },
     );
   }
   return true;
@@ -822,7 +846,11 @@ function ambiguousChargeChoices(
     c.gap.evidence(
       "Find the other bank charges for the retained order payment set.",
       "agent",
-      explicitOptions,
+      {
+        cause:
+          "purchaseEvent.payment.find-other-bank-charges-retained-order-pay",
+        ...explicitOptions,
+      },
     );
     return null;
   }
@@ -845,31 +873,51 @@ function ambiguousChargeChoices(
     c.gap.evidence(
       "Compare the retained payment amount with the bank charge.",
       "agent",
-      explicitOptions,
+      {
+        cause:
+          "purchaseEvent.payment.compare-retained-payment-amount-bank-charg",
+        ...explicitOptions,
+      },
     );
   } else if (!matchingTender.length) {
     c.gap.evidence(
       "Check the retained payment tender against the charge account.",
       "agent",
-      explicitOptions,
+      {
+        cause:
+          "purchaseEvent.payment.check-retained-payment-tender-against-char",
+        ...explicitOptions,
+      },
     );
   } else if (payment.cardLastFour && !matchingCard.length) {
     c.gap.evidence(
       "Find the card digits valid on the charge account on the posting date, or a corrected order payment.",
       "agent",
-      explicitOptions,
+      {
+        cause:
+          "purchaseEvent.payment.find-card-digits-valid-charge-account-post",
+        ...explicitOptions,
+      },
     );
   } else if (payment.chargedAt) {
     c.gap.evidence(
       "Find the bank charge in the retained order payment's posting window.",
       "agent",
-      explicitOptions,
+      {
+        cause:
+          "purchaseEvent.payment.find-bank-charge-retained-order-payment-s",
+        ...explicitOptions,
+      },
     );
   } else {
     c.gap.evidence(
       "Find a complete payment identity for the retained order.",
       "agent",
-      explicitOptions,
+      {
+        cause:
+          "purchaseEvent.payment.find-complete-payment-identity-retained-or",
+        ...explicitOptions,
+      },
     );
   }
   return null;
@@ -1751,7 +1799,9 @@ export const paymentMatching: Pick<
       const plan = planFor(order);
       if (plan.kind === "conflicting") {
         publishPaymentReview(() =>
-          c.gap.agent(PAYMENT_REVIEW_QUESTIONS.evidenceConflict),
+          c.gap.agent(PAYMENT_REVIEW_QUESTIONS.evidenceConflict, {
+            cause: "purchaseEvent.payment.evidence-conflict",
+          }),
         );
         continue;
       }
@@ -1762,6 +1812,8 @@ export const paymentMatching: Pick<
           // The unsuffixed legacy question is normalized as identity ambiguity.
           const question = `${PAYMENT_REVIEW_QUESTIONS.chargeChoice}: more than one charge could match the retained payment`;
           c.gap.choose(question, {
+            cause: "purchaseEvent.payment.charge-choice",
+            roster: "candidates",
             holdKind: chargeChoiceHoldKind(plan, choices.compatible, posted),
             actions: [
               ...choices.compatible.flatMap((candidate) => [
@@ -1821,6 +1873,9 @@ export const paymentMatching: Pick<
               ? "the accepted payment and the printed order total disagree"
               : `${PAYMENT_REVIEW_QUESTIONS.ownerChoice}: the charge also matches another order`,
             {
+              cause:
+                "purchaseEvent.payment.owner-choice-charge-also-matches-another-o",
+              roster: "candidates",
               holdKind:
                 competing === "amount"
                   ? "settlement_conflict"

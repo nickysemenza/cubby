@@ -164,7 +164,9 @@ export const shipmentEvent = defineReconciler<Input>({
         provenance[field] = choice.id;
       }
     if (typeof values.name !== "string") {
-      c.gap.evidence("an accepted package header", "agent");
+      c.gap.evidence("an accepted package header", "agent", {
+        cause: "shipment.accepted-package-header",
+      });
       return c.done();
     }
     for (const [field, entity] of [

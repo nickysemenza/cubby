@@ -11,6 +11,7 @@ import { requestDerivedRebuild } from "~/server/generic/derived/repo/rebuild";
 import { NEEDS_YOU_DECIDE, startPass } from "~/server/kernel/api";
 import { releaseParkedProbes } from "~/server/kernel/claim";
 import type { Claim } from "~/server/kernel/define";
+import { recheckCausePass } from "~/server/kernel/recheck-cause";
 import { wakeAfterCommit } from "~/server/kernel/wake";
 import {
   mailboxDiscoveryPass,
@@ -77,6 +78,7 @@ export async function startMailCheck(db: Database, check: MailCheck) {
           runsReconcilePass,
           hostedTurnRetirementPass,
           retentionPass,
+          recheckCausePass,
         ])
           await startPass(tx, pass, { revive: true });
         for (const pass of [NEEDS_YOU_DECIDE, purchaseDiscoveryPass])

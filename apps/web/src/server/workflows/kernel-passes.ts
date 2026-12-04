@@ -1,6 +1,7 @@
 import { agentTurnAsk } from "~/server/domains/purchase-import/operations/agent-turn-ask";
 import { mailAdmissionReleasePass } from "~/server/domains/purchase-import/repo/gmail/mail-admission-release";
 import { defineModule, type Pass } from "~/server/kernel/api";
+import { recheckCausePass } from "~/server/kernel/recheck-cause";
 
 import { calendarInvalidatePass } from "./calendar-invalidate-pass";
 import { derivedSnapshotPass } from "./derived-snapshot-pass";
@@ -35,6 +36,7 @@ const WORKFLOW_PASSES: readonly Pass[] = [
   runExecutePass,
   runsReconcilePass,
   hostedTurnRetirementPass,
+  recheckCausePass,
 ];
 
 export const workflowKernelModule = defineModule({

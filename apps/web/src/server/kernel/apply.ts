@@ -13,12 +13,11 @@ import {
  */
 import {
   HELD_BASELINE_INPUT,
-  GROUP_ANSWER_FIELD,
   resolveStage,
   nextActor,
   kernelStage,
 } from "@cubby/schemas/kernel/stage";
-import type { KernelGap } from "@cubby/schemas/kernel/stage";
+import type { KernelGap, KernelGapAction } from "@cubby/schemas/kernel/stage";
 import {
   runPurpose,
   runTrigger,
@@ -125,7 +124,7 @@ import {
   HouseholdWriteBusyError,
   type WriteMode,
 } from "./gate";
-import { DRIFT_GAP_INPUTS, isDriftGap } from "./held-gap";
+import { DRIFT_GAP_INPUTS, gapClass, isDriftGap } from "./held-gap";
 import { mergeRecords, removeRecords, reviveRetiredRecords } from "./identity";
 import { identityKeys } from "./identity-keys";
 import {
@@ -858,32 +857,20 @@ function changesOf(diff: Difference): IndexChange[] {
     })),
   ];
 }
-// A charge's duplicate question is derived from its current Purchase roster.
-const isPurchaseDuplicate = (kind: string, gap: Pick<KernelGap, "holdKind">) =>
-  kind === "purchaseEvent" && gap.holdKind === "duplicate";
-
-// A payment charge choice is derived from the current candidate charge set.
-const isPaymentChargeChoice = (
-  kind: string,
-  gap: Pick<KernelGap, "kind" | "actions">,
-) =>
-  kind === "purchaseEvent" &&
-  gap.kind === "decision" &&
-  gap.actions.length > 0 &&
-  gap.actions.every(
-    (action) =>
-      action.channel === "identity" &&
-      action.field?.startsWith("financialTransaction:") === true,
-  );
-
-/** Compare the decision a member can make, including its exact actions. */
-function gapContent(
-  kind: string,
-  { since: _since, askState: _askState, ...gap }: KernelGap,
-) {
-  return canonicalJson(
-    isPurchaseDuplicate(kind, gap) ? { ...gap, input: null } : gap,
-  );
+/**
+ * Compare the decision a member can make, including its exact actions and
+ * cause revision; a cause revision bump restarts the gap. The cause code and
+ * roster name its producer, not the decision. A candidates gap is its roster,
+ * whatever its wording.
+ */
+function gapContent({
+  since: _since,
+  askState: _askState,
+  cause: _cause,
+  roster,
+  ...gap
+}: KernelGap) {
+  return canonicalJson(roster === "candidates" ? { ...gap, input: null } : gap);
 }
 
 /** Scalars decode here; stored gap and basis JSON pass through unwalked. */
@@ -1274,7 +1261,8 @@ async function planScope(
         ...driftGaps(
           proposal.computed,
           proposal.ruling,
-          (await proposalOf(q, proposal)).proposalHash,
+          await proposalOf(q, proposal),
+          options.sweep === true,
         ),
         ...desired.gaps.filter((gap) => !isDriftGap(gap)),
       ]
@@ -1291,11 +1279,10 @@ async function planScope(
       linked ||
       (heldBaseline &&
         !isDriftGap(gap) &&
-        !isPurchaseDuplicate(item.computed.scope.kind, gap) &&
-        !isPaymentChargeChoice(item.computed.scope.kind, gap) &&
-        // On an unbooked scope, the fresh standing choices replace the stored ones.
-        (acceptedOutput ||
-          !gap.actions.some(({ field }) => field === GROUP_ANSWER_FIELD)) &&
+        // Fresh candidates replace the stored roster; on an unbooked scope,
+        // fresh standing choices replace the stored ones.
+        gap.roster !== "candidates" &&
+        (acceptedOutput || gap.roster !== "standing") &&
         !gaps.has(gap.inputHash ?? gap.input))
     )
       gaps.set(gap.inputHash ?? gap.input, gap);
@@ -1837,6 +1824,10 @@ async function applyBatch(
                     kind: "evidence",
                     input: "both records to exist before they can merge",
                     actor: "agent",
+                    workClass: "evidence_wait",
+                    holdKind: null,
+                    cause: "kernel.merge-refused",
+                    roster: "stable",
                     since: null,
                     until: null,
                     inputHash: null,
@@ -1849,29 +1840,36 @@ async function applyBatch(
                     recordSubject(recordEntity(merge.target), merge.survivorId),
                     recordSubject(recordEntity(merge.target), merge.absorbedId),
                   ].sort();
+                  const actions: KernelGapAction[] = [
+                    {
+                      channel: "identity",
+                      kind: "same",
+                      subject: first!,
+                      field: second!,
+                      label: "Same record",
+                    },
+                    {
+                      channel: "identity",
+                      kind: "distinct",
+                      subject: first!,
+                      field: second!,
+                      label: "Different records",
+                    },
+                  ];
                   plan.gaps.push({
                     kind: "decision",
                     input: "whether these two records are the same",
-                    actor: "you",
+                    ...gapClass(plan.computed.scope, {
+                      kind: "decision",
+                      actor: "you",
+                      actions,
+                    }),
+                    cause: "kernel.merge-refused",
+                    roster: "stable",
                     since: null,
                     until: null,
                     inputHash: null,
-                    actions: [
-                      {
-                        channel: "identity",
-                        kind: "same",
-                        subject: first!,
-                        field: second!,
-                        label: "Same record",
-                      },
-                      {
-                        channel: "identity",
-                        kind: "distinct",
-                        subject: first!,
-                        field: second!,
-                        label: "Different records",
-                      },
-                    ],
+                    actions,
                   });
                   break;
                 }
@@ -1963,6 +1961,10 @@ async function applyBatch(
       plan.gaps.push({
         kind: "decision",
         actor: "agent",
+        workClass: "agent_work",
+        holdKind: null,
+        cause: "bankEvent.notice.payment-conflict",
+        roster: "stable",
         input: conflict,
         cohort: paymentNoticeCohort,
         inputHash: null,
@@ -1994,7 +1996,7 @@ async function applyBatch(
       // the record shows it with its reason, and nothing waits on it.
       const current = fenced.current.get(scopeId(computed.scope));
       const priorGaps = new Map(
-        current?.gaps.map((gap) => [gapContent(computed.scope.kind, gap), gap]),
+        current?.gaps.map((gap) => [gapContent(gap), gap]),
       );
       const gaps = plan.gaps
         .flatMap((gap) => {
@@ -2010,7 +2012,7 @@ async function applyBatch(
         })
         .map((gap) => {
           if (isDriftGap(gap)) return gap;
-          const previous = priorGaps.get(gapContent(computed.scope.kind, gap));
+          const previous = priorGaps.get(gapContent(gap));
           const since =
             previous?.since ??
             gap.since ??

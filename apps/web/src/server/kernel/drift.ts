@@ -355,7 +355,8 @@ export async function proposalOf(
 export function driftGaps(
   computed: Computed,
   ruling: DriftRuling,
-  proposalHash: string,
+  proposal: { proposalHash: string; difference: object },
+  memberSweep = false,
 ): KernelGap[] {
   if (ruling === "disagreement")
     return disagreementGaps(
@@ -363,7 +364,12 @@ export function driftGaps(
       computed.desired?.disagreements ?? [],
     );
   if (ruling === "rewrite") return [cubbyDriftCheckGap()];
-  return [heldBaselineGap(computed.scope, proposalHash)];
+  return [
+    heldBaselineGap(computed.scope, proposal.proposalHash, {
+      ...proposal.difference,
+      memberSweep,
+    }),
+  ];
 }
 
 /**
@@ -392,7 +398,12 @@ export async function recordDrifts(
     proposals.map(async (plan) => {
       const { computed, ruling } = plan;
       const proposal = await proposalOf(q, plan);
-      const gaps = driftGaps(computed, ruling, proposal.proposalHash);
+      const gaps = driftGaps(
+        computed,
+        ruling,
+        proposal,
+        options.memberSweep === true,
+      );
       return {
         scopeKind: computed.scope.kind,
         scopeKey: computed.scope.key,
@@ -655,6 +666,38 @@ export async function approveDrift(
   return result;
 }
 
+/** Why a reviewed or guarded approval no longer matches its stored proposal. */
+function supersededBy(
+  current: { rules: string; proposalHash: string; inputsHash: string },
+  expected: { rules: string; proposalHash: string },
+  candidate: { proposalHash: string; plan: DriftPlan },
+  options: {
+    reviewed?: Pick<ReviewedDrift, "inputsHash" | "rules">;
+    guard?: unknown;
+  },
+): SupersededReason | null {
+  const { reviewed } = options;
+  if (
+    current.rules !== expected.rules ||
+    (reviewed && current.rules !== reviewed.rules)
+  )
+    return "rules-changed";
+  if (
+    current.proposalHash !== expected.proposalHash ||
+    candidate.proposalHash !== expected.proposalHash
+  )
+    return "proposal-changed";
+  if (
+    reviewed &&
+    (current.inputsHash !== reviewed.inputsHash ||
+      candidate.plan.computed.inputsHash !== reviewed.inputsHash)
+  )
+    return "inputs-changed";
+  return options.guard && candidate.plan.ruling === "clean"
+    ? "now-clean"
+    : null;
+}
+
 async function approveOne(
   db: Database,
   registry: KernelRegistry,
@@ -699,20 +742,12 @@ async function approveOne(
         };
       let plan = driftPlan(pair.visible, pair.hidden);
       const candidate = await proposalOf(writes, plan);
-      const superseded: SupersededReason | null =
-        current.rules !== reconciler.rules ||
-        (options.reviewed && current.rules !== options.reviewed.rules)
-          ? "rules-changed"
-          : current.proposalHash !== proposalHash ||
-              candidate.proposalHash !== proposalHash
-            ? "proposal-changed"
-            : options.reviewed &&
-                (current.inputsHash !== options.reviewed.inputsHash ||
-                  plan.computed.inputsHash !== options.reviewed.inputsHash)
-              ? "inputs-changed"
-              : options.guard && plan.ruling === "clean"
-                ? "now-clean"
-                : null;
+      const superseded = supersededBy(
+        current,
+        { rules: reconciler.rules, proposalHash },
+        { proposalHash: candidate.proposalHash, plan },
+        options,
+      );
       if (superseded)
         return {
           ...of,
@@ -941,12 +976,18 @@ export async function approveByCubby(
   );
   if (outcome.status !== "superseded" && outcome.status !== "refused")
     return outcome;
-  const gaps = [heldBaselineGap(scope, proposalHash)];
   // Only a proposal still waiting on Cubby's check becomes a Member hold;
   // the scope's other gaps stay. The write gate orders it with any refresh,
   // so it never names a hash a refresh has replaced.
-  const held = await householdWrite(db, (tx) =>
-    repositoryQueries(tx).execute<{ found: number }>(sql`
+  const held = await householdWrite(db, async (tx) => {
+    const [stored] = (
+      await repositoryQueries(tx).execute<{ difference: unknown }>(sql`
+      SELECT difference FROM "Drift" WHERE "scopeKind" = ${scope.kind}
+        AND "scopeKey" = ${scope.key} AND "proposalHash" = ${proposalHash}`)
+    ).rows;
+    if (!stored) return { rows: [] };
+    const gaps = [heldBaselineGap(scope, proposalHash, stored.difference)];
+    return repositoryQueries(tx).execute<{ found: number }>(sql`
     UPDATE "ScopeState" s SET gaps = ${JSON.stringify(gaps)}::jsonb || ${otherGaps(sql`s.gaps`)},
       stage = ${resolveStage({ ended: false, stuck: false, working: false, gaps })},
       "nextActor" = ${nextActor(gaps)}, "firstGap" = ${gaps[0]!.input}
@@ -954,8 +995,8 @@ export async function approveByCubby(
       AND s.gaps @> ${JSON.stringify([{ input: CUBBY_DRIFT_CHECK_INPUT }])}::jsonb
       AND EXISTS (SELECT 1 FROM "Drift" p WHERE p."scopeKind" = s."scopeKind"
         AND p."scopeKey" = s."scopeKey" AND p."proposalHash" = ${proposalHash})
-    RETURNING 1 AS found`),
-  );
+    RETURNING 1 AS found`);
+  });
   return held.rows.length ? "held" : outcome;
 }
 

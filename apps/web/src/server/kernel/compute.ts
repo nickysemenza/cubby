@@ -5,8 +5,16 @@
  * them for the whole batch in one statement each and runs `reconcile` again,
  * so a batch issues a bounded number of statements however many scopes it has.
  */
-import type { KernelActor, KernelGap } from "@cubby/schemas/kernel/stage";
-import { decisionKind, sourceActor } from "@cubby/schemas/kernel/stage";
+import type {
+  KernelActor,
+  KernelGap,
+  MemberHoldKind,
+} from "@cubby/schemas/kernel/stage";
+import {
+  decisionKind,
+  GROUP_ANSWER_FIELD,
+  sourceActor,
+} from "@cubby/schemas/kernel/stage";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { and, sql } from "drizzle-orm";
 
@@ -35,6 +43,7 @@ import type {
   Desired,
   DesiredRecord,
   FactRef,
+  GapOptions,
   Json,
   Key,
   Pure,
@@ -47,6 +56,7 @@ import {
   inputHashOf,
   type AskEnvelope,
 } from "./envelope";
+import { askGapCause, gapClass } from "./held-gap";
 import { entityShortcodes } from "./identity-keys";
 import {
   answerKey,
@@ -1077,32 +1087,44 @@ function createPure(
     kind: KernelGap["kind"],
     input: string,
     actor: KernelActor,
-    options: {
-      since?: Date | null;
+    options: GapOptions & {
       until?: Date | null;
-      actions?: readonly KernelGap["actions"][number][];
       inputHash?: string | null;
-      holdKind?: KernelGap["holdKind"];
-      cohort?: string;
-      relatedSubjects?: readonly string[];
-    } = {},
-  ) =>
+      holdKind?: MemberHoldKind;
+    },
+  ) => {
+    const actions = [...(options.actions ?? [])];
+    const causeRev = reconciler.causes?.[options.cause];
     gaps.push({
       kind,
       input,
-      actor,
+      ...gapClass(state.scope, {
+        kind,
+        actor,
+        actions,
+        ...(options.holdKind && {
+          workClass: "member_hold",
+          holdKind: options.holdKind,
+        }),
+      }),
+      cause: options.cause,
+      ...(causeRev !== undefined && { causeRev }),
+      // A group answer stands for its group; its choices are rebuilt each visit.
+      roster:
+        options.roster ??
+        (actions.some(({ field }) => field === GROUP_ANSWER_FIELD)
+          ? "standing"
+          : "stable"),
       ...(options.cohort && { cohort: options.cohort }),
       ...(options.relatedSubjects && {
         relatedSubjects: [...options.relatedSubjects],
       }),
-      ...(options.holdKind
-        ? { workClass: "member_hold" as const, holdKind: options.holdKind }
-        : {}),
       since: options.since?.toISOString() ?? null,
       until: options.until?.toISOString() ?? null,
-      actions: [...(options.actions ?? [])],
+      actions,
       inputHash: options.inputHash ?? null,
     });
+  };
 
   const inForce = (
     rows: readonly DecisionRow[],
@@ -1167,7 +1189,8 @@ function createPure(
     identity: identityOf,
     disagree(input, options) {
       disagreements.push(input);
-      if (!options?.asked) gap("decision", input, "agent");
+      if (!options?.asked)
+        gap("decision", input, "agent", { cause: "kernel.disagreement" });
     },
     reference(entity, ref, options) {
       const chain = [ref];
@@ -1244,6 +1267,7 @@ function createPure(
         };
       if (known && request)
         gap("answer", untyped.label, askActor(untyped), {
+          cause: askGapCause(untyped.feature),
           inputHash: known.inputHash,
         });
       if (request) asks.push({ kind: untyped, input });
@@ -1442,13 +1466,17 @@ function createPure(
       answer: (input, actor, options) => gap("answer", input, actor, options),
       agent: (input, options) => gap("decision", input, "agent", options),
       hold: (input, options) => gap("decision", input, "you", options),
-      choose(input, { holdKind, actions, since }) {
+      choose(input, { holdKind, actions, since, cause, roster }) {
         const [first, ...rest] = actions;
-        if (first) {
-          this.hold(input, { holdKind, actions: [first, ...rest], since });
-        } else {
-          this.agent(input, { since });
-        }
+        if (first)
+          this.hold(input, {
+            holdKind,
+            actions: [first, ...rest],
+            since,
+            cause,
+            roster,
+          });
+        else this.agent(input, { since, cause, roster });
       },
       time: (input, until, options) =>
         gap("time", input, "time", { ...options, until }),
