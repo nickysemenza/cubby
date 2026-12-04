@@ -293,7 +293,7 @@ const createLocationTx = defineMutationWriter({
         "location",
         fields.values,
       );
-      await fields.settle(tx, actor, newLocation.id);
+      await fields.settle(tx, actor, newLocation);
 
       if (data.pendingImageIds && data.pendingImageIds.length > 0) {
         const resolvedImageIds = await resolveAllPresent(
@@ -509,7 +509,7 @@ export const updateLocation = defineMutationWriter({
         fields.values,
         id,
       );
-      await fields.settle(tx, actor, id, before ?? {});
+      await fields.settle(tx, actor, updated, before ?? {});
 
       // Reorder existing images (first = cover) before appending new ones so
       // additions always land after the reordered set. `data.imageOrder` /

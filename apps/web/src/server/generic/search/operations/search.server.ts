@@ -1,9 +1,3 @@
-import { entityFieldModels } from "@cubby/schemas/entity-fields";
-import { entitySummary } from "@cubby/schemas/entity-summary";
-import {
-  searchDestinationSchema,
-  type SearchResultGroup,
-} from "@cubby/schemas/search";
 import type { requestEmbeddingRefreshInputSchema } from "@cubby/schemas/search";
 import type { z } from "zod";
 
@@ -11,11 +5,7 @@ import {
   searchContract,
   searchStreamsContract,
 } from "~/contracts/search.contract";
-import { listEntities } from "~/entity/model/list-contracts";
 import type { Database } from "~/server/db";
-import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
-import { listOperations } from "~/server/entity-kernel/list-operations";
-import { loadEntityReadBinding } from "~/server/entity-kernel/read-binding";
 import { findSimilarEntitiesWorkflow } from "~/server/generic/embedding/service/semantic-similarity";
 import {
   findGroupedSearchHits,
@@ -30,61 +20,6 @@ import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolv
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 import { implementSubscriptionDomain } from "~/server/operation-runtime/subscription-domain.server";
 import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
-
-/** Hydrate only returned groups, once per kind, through the canonical list projection. */
-async function withSearchFacts(
-  context: EntityKernelContext,
-  groups: SearchResultGroup[],
-): Promise<SearchResultGroup[]> {
-  await Promise.all(
-    listEntities.map(async (entity) => {
-      const hits = groups
-        .filter((group) => group.primary.entityKind === entity)
-        .map((group) => group.primary);
-      if (!hits.length) return;
-      const fields = entityFieldModels[entity].fields;
-      const binding = await loadEntityReadBinding(entity);
-      const allowed = new Set(
-        Object.keys(binding.repository.scaffold.readSchema.schema.shape),
-      );
-      const keys = [
-        ...new Set(
-          entitySummary[entity].searchFacts.flatMap((key) => {
-            const field = fields.find((item) => item.key === key);
-            return field
-              ? [
-                  ...(field.readKey ? [field.readKey] : []),
-                  ...(field.display.readPath
-                    ? [field.display.readPath.split(/[.[]/u)[0]]
-                    : []),
-                ]
-              : [];
-          }),
-        ),
-      ].filter((key): key is string => key !== undefined && allowed.has(key));
-      if (!keys.length) return;
-      const result = await (
-        await listOperations(entity)
-      ).listFields(
-        context,
-        {
-          filters: { ids: hits.map((hit) => hit.id) },
-          includeCount: false,
-          pagination: { pageIndex: 0, pageSize: hits.length },
-        },
-        keys,
-      );
-      for (const hit of hits) {
-        const row = result.items.find((item) => item.id === hit.id);
-        if (row)
-          hit.fieldFacts = searchDestinationSchema.shape.fieldFacts.parse(
-            JSON.parse(JSON.stringify(row)),
-          );
-      }
-    }),
-  );
-  return groups;
-}
 
 type RefreshInput = z.output<typeof requestEmbeddingRefreshInputSchema>;
 export async function requestEmbeddingRefreshWorkflow(
@@ -114,13 +49,10 @@ export async function requestEmbeddingRefreshWorkflow(
  */
 export const searchHandlers = implementOperationDomain(searchContract, {
   find: (context, input) => findSearchHits(context.db, input),
-  grouped: async (context, input) =>
-    withSearchFacts(context, await findGroupedSearchHits(context.db, input)),
+  grouped: (context, input) => findGroupedSearchHits(context.db, input),
   related: (context, input) => findRelatedSearchHits(context.db, input),
-  relatedGrouped: async (context, input) => {
-    const result = await findRelatedSearchGroups(context.db, input);
-    return { ...result, groups: await withSearchFacts(context, result.groups) };
-  },
+  relatedGrouped: (context, input) =>
+    findRelatedSearchGroups(context.db, input),
   debug: async (context, input) => {
     const [lexical, related] = await Promise.all([
       findSearchHits(context.db, input),

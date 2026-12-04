@@ -131,7 +131,7 @@ const loadSearchFacts = async (
   return new Map(results.flatMap((result) => [...result]));
 };
 
-const hydrateHits = async (
+export const hydrateHits = async (
   db: Database,
   candidates: InternalSearchCandidate[],
 ): Promise<InternalSearchHit[]> => {
@@ -210,7 +210,7 @@ export async function findLexicalSearchCandidates(
       UNION
       SELECT id FROM fuzzy
     )
-    SELECT sd."entityId"::text AS "entityId", e."shortcode" AS id, sd."entityKind", sd.title, sd.subtitle, sd."typeHint",
+    SELECT sd."entityId"::text AS "entityId", e."shortcode" AS id, sd."entityKind", sd.title, sd.subtitle, sd."typeHint", sd."fieldFacts",
       CASE
         WHEN ${exactCodeMatch(normalized)} OR lower(sd.title) = ${normalized}
           OR ${textArrayMatchSql({ values: sql`sd.aliases || sd.keywords`, query: normalized, match: "exact" })} THEN ${searchMatchKindSql("exact")}
@@ -310,17 +310,16 @@ export async function findRelatedSearchCandidates(
     // here: hydration only returns rows with a live SearchDocument, so the
     // result can legitimately be shorter than `refs`/`limit`.
     const refs = scan.candidates;
-    const hits = await hydrateSearchHitRefs(db, refs);
+    const hits = await readSearchHitRefs(db, refs);
     const hitByRef = new Map(
       hits.map((hit) => [`${hit.entityKind}:${hit.entityId}`, hit] as const),
     );
     const results: InternalSearchCandidate[] = refs.flatMap((ref) => {
       const hit = hitByRef.get(`${ref.entityKind}:${ref.entityId}`);
       if (!hit) return [];
-      const { imageUrl: _imageUrl, ...candidate } = hit;
       return [
         {
-          ...candidate,
+          ...hit,
           matchKind: "semantic",
           matchField: "embedding",
           matchReason: "Related meaning match",
@@ -387,7 +386,7 @@ export async function readSearchHitRefs(
     sql`
       WITH refs("entityKind", "entityId", ordinal) AS (VALUES ${values})
       SELECT sd."entityId"::text AS "entityId", e."shortcode" AS id,
-        sd."entityKind", sd.title, sd.subtitle, sd."typeHint",
+        sd."entityKind", sd.title, sd.subtitle, sd."typeHint", sd."fieldFacts",
         ${searchMatchKindSql("semantic")} AS "matchKind", ${searchMatchFieldSql("embedding")} AS "matchField",
         'Related meaning match' AS "matchReason", ARRAY[]::text[] AS "matchTerms"
       FROM refs

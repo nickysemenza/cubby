@@ -170,8 +170,7 @@ for compute start (about 0.5 s median, 0.9 s p90), visible as a long
 production endpoint: changing the project's default compute range does not
 resize an existing endpoint.
 
-The Hyperdrive origin connection caps are 16 strong + 8 cached + 32
-background. All three configurations share origin compute; the cached pool needs
+All three Hyperdrive configurations share origin compute. The cached pool needs
 headroom for short reads while expensive reads are running. Pool caps are soft
 limits, not interactive connection reservations. An idle database can still leave Hyperdrive
 no origin slots: open and lock-waiting transactions each pin an origin
@@ -204,13 +203,15 @@ or a Work read still applies. PostgreSQL enforces the limit on the connection
 that runs the statement. Writes, workflow streams, background invocations, and
 tasks registered with `afterResponse` use their own limits.
 
-The bounded-stale binding uses a dedicated origin login with a 30-second
-PostgreSQL `statement_timeout` default. Keep `HYPERDRIVE_CACHED_STATEMENT_TIMEOUT_MS`
-in the Worker configuration aligned with the login's database-level default
-when rotating the binding. Ordinary reads use that default in autocommit to
-retain Hyperdrive query caching. A shorter operation deadline or a deployment
-without a configured origin limit uses `SET LOCAL` in a transaction. Hyperdrive
-classifies those reads as transaction work and sends them to PostgreSQL.
+| Production Neon role | Binding and origin connection limit                                                            | PostgreSQL `statement_timeout` and Worker binding          | Purpose                                                                                                                                   |
+| -------------------- | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `neondb_owner`       | `HYPERDRIVE_BACKGROUND` (`cubby-background`, 32) and `PRODUCTION_DIRECT_DATABASE_URL` (direct) | `0` (unbounded)                                            | Schema owner for migrations and background queue, cron and Durable Object work.                                                           |
+| `cubby_interactive`  | `HYPERDRIVE` (`cubby-db`, 16, caching disabled)                                                | `30s` (`HYPERDRIVE_STRONG_STATEMENT_TIMEOUT_MS = "30000"`) | Read/write role for strong interactive reads and mutations. Autocommit statements inherit the limit without a round trip for `SET LOCAL`. |
+| `cubby_cached_read`  | `HYPERDRIVE_CACHED` (`cubby-db-cached`, 8, caching enabled)                                    | `30s` (`HYPERDRIVE_CACHED_STATEMENT_TIMEOUT_MS = "30000"`) | Read-only role for bounded-stale browser reads. Autocommit keeps those reads eligible for Hyperdrive query caching.                       |
+
+Keep each timeout binding aligned with its origin login when rotating credentials.
+A tighter read deadline or a binding configured with `0` applies the read limit
+with `SET LOCAL` inside a transaction.
 
 #### Background connection budget
 

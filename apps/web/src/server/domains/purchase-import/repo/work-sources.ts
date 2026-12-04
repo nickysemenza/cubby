@@ -99,7 +99,7 @@ function purchaseEvidenceSource(id: keyof typeof workLabel): WorkSource {
       executors: [workExecutor.enum.agent, workExecutor.enum.human],
     }),
     preserveReason: true,
-    entity: null,
+    entity: "purchase",
     link: { kind: "record" },
     reasons: [
       {

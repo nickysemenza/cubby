@@ -14,7 +14,14 @@ import {
   parseShortcodeFor,
   type ShortcodeFor,
 } from "@cubby/shared";
-import { and, eq, getTableColumns, inArray, sql } from "drizzle-orm";
+import {
+  and,
+  eq,
+  getTableColumns,
+  inArray,
+  sql,
+  type InferSelectModel,
+} from "drizzle-orm";
 import { uniq } from "es-toolkit";
 import { z } from "zod";
 
@@ -25,7 +32,10 @@ import { repositoryReadBinding } from "~/server/entity-kernel/read.boundary";
 import { describeUnresolvableCode } from "~/server/entity-kernel/repo/entity-identity";
 import { createAppError } from "~/server/errors/app-error";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
-import type { ShortcodeTable } from "~/server/generic/shortcode/repo/shortcode-tables";
+import type {
+  ShortcodeTable,
+  ShortcodeTableFor,
+} from "~/server/generic/shortcode/repo/shortcode-tables";
 
 export type { EntityRef } from "@cubby/schemas/identifiers";
 
@@ -99,19 +109,47 @@ export async function resolveLiveShortcodes<E extends ShortcodeEntity>(
   return resolved;
 }
 
+async function missingShortcode(
+  db: RepositoryQueryInput,
+  entity: ShortcodeEntity,
+  code: string,
+) {
+  return createAppError(
+    ENTITY_NOT_FOUND_REASON[entity],
+    (await describeUnresolvableCode(db, entity, code)) ??
+      `${ENTITY_LABEL[entity]} not found: ${code}`,
+  );
+}
+
+/** A writer that needs the stored row can resolve its live shortcode in the same SELECT. */
+export async function resolveRowOrThrow<E extends ShortcodeEntity>(
+  db: RepositoryQueryInput,
+  entity: E,
+  code: string,
+): Promise<InferSelectModel<ShortcodeTableFor<E>>> {
+  const parsed = parseShortcode(code);
+  if (parsed?.type === entity) {
+    const table: ShortcodeTable = SHORTCODE_TABLE[entity];
+    const [row] = await unwrapDb(db)
+      .select(getTableColumns(table))
+      .from(table)
+      .where(and(eq(table.shortcode, parsed.shortcode), notDeleted(table)))
+      .limit(1);
+    if (row) {
+      // SAFETY: the projection includes every column from SHORTCODE_TABLE[entity].
+      return row as InferSelectModel<ShortcodeTableFor<E>>;
+    }
+  }
+  throw await missingShortcode(db, entity, code);
+}
+
 export async function resolveOrThrow<E extends ShortcodeEntity>(
   db: RepositoryQueryInput,
   entity: E,
   code: string,
 ): Promise<EntityId<E>> {
   const id = await resolveLiveShortcode(db, code, entity);
-  if (id === null) {
-    throw createAppError(
-      ENTITY_NOT_FOUND_REASON[entity],
-      (await describeUnresolvableCode(db, entity, code)) ??
-        `${ENTITY_LABEL[entity]} not found: ${code}`,
-    );
-  }
+  if (id === null) throw await missingShortcode(db, entity, code);
   return id;
 }
 

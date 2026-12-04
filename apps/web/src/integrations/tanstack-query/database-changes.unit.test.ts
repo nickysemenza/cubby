@@ -218,6 +218,8 @@ describe("household change invalidation", () => {
     // A committed change whose notification was lost is recovered on use;
     // an idle tab makes no requests even after the recovery age expires.
     await vi.advanceTimersByTimeAsync(60_000);
+    window.dispatchEvent(new Event("pointerdown"));
+    await vi.advanceTimersByTimeAsync(240_000);
     expect(invalidate).toHaveBeenCalledTimes(4);
     window.dispatchEvent(new Event("pointerdown"));
     await vi.advanceTimersByTimeAsync(0);
@@ -256,6 +258,11 @@ describe("household change invalidation", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(invalidate).toHaveBeenCalledTimes(1);
     expect(list.state.isInvalidated).toBe(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    Socket.current.dispatchEvent(new Event("close"));
+    window.dispatchEvent(new Event("keydown"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(invalidate).toHaveBeenCalledTimes(2);
     stop();
     client.clear();
   });

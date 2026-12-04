@@ -26,7 +26,11 @@ import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/db/generated/declared-edges.gen";
-import { withTransaction } from "~/server/db/helpers/core";
+import {
+  boundTransaction,
+  withTransaction,
+  withTransactionOn,
+} from "~/server/db/helpers/core";
 import {
   associatePendingImages,
   batchUpdateWithCaseWhen,
@@ -40,10 +44,7 @@ import { product, task } from "~/server/db/schema";
 import { validateLiveEffectiveTrades } from "~/server/domains/expense/repo/inheritance-validation";
 import { syncEntityImages } from "~/server/domains/image/repo/entity-image-sync";
 import { resolveMemberAssignee } from "~/server/domains/ledger-party/repo/ledger-party-reference";
-import {
-  createEntityReader,
-  createEntityRowFetcher,
-} from "~/server/entity-kernel/repo/repository";
+import { createEntityReader } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
 import {
   type AuditEntryInput,
@@ -67,6 +68,7 @@ import {
   resolveAllOrThrow,
   resolveAllPresent,
   resolveOrThrow,
+  resolveRowOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
@@ -83,8 +85,6 @@ type TaskUpdateData = TaskUpdateInput["data"];
 export type TaskMutationHooks = {
   beforeUpdate?: (tx: DrizzleTransaction, id: TaskId) => Promise<void>;
 };
-
-const fetchTaskRow = createEntityRowFetcher(task);
 
 /**
  * One-level subtask validation, shared by create/update:
@@ -236,8 +236,9 @@ const createTaskWithOutput = async <TOutput>(
   data: TaskCreateInput,
   actor: ActorContext,
   readOutput: (db: Database, row: TaskStoredRow) => Promise<TOutput>,
+  transaction?: DrizzleTransaction,
 ): Promise<{ output: TOutput; entityId: TaskId }> => {
-  const created = await withTransaction(db, async (tx) => {
+  const created = await withTransactionOn(transaction ?? db, async (tx) => {
     let parentTaskId: TaskId | null = null;
     if (data.parentTaskId) {
       parentTaskId = await resolveOrThrow(tx, "task", data.parentTaskId);
@@ -286,7 +287,7 @@ const createTaskWithOutput = async <TOutput>(
       "create",
     );
     const created = await insertWithShortcode(tx, "task", fields.values);
-    await fields.settle(tx, actor, created.id);
+    await fields.settle(tx, actor, created);
     await assertEffectiveTaskTrade(tx, created.id);
     if (data.pendingImageIds && data.pendingImageIds.length > 0) {
       const resolvedImageIds = await resolveAllPresent(
@@ -324,11 +325,15 @@ export const createTaskRead = (
   actor: ActorContext,
   fields: readonly string[],
 ) =>
-  createTaskWithOutput(db, data, actor, (db, row) =>
-    readTaskMutationOutput(db, row, fields),
+  createTaskWithOutput(
+    db,
+    data,
+    actor,
+    (db, row) => readTaskMutationOutput(db, row, fields),
+    boundTransaction(db),
   );
 
-type TaskStoredRow = NonNullable<Awaited<ReturnType<typeof fetchTaskRow>>>;
+type TaskStoredRow = typeof task.$inferSelect;
 
 /** RETURNING supplies summary scalars; required coverage remains authoritative. */
 const readTaskMutationOutput = async (
@@ -456,24 +461,22 @@ const updateTaskWithOutput = async <TOutput>(
   actor: ActorContext,
   hooks: TaskMutationHooks | undefined,
   readOutput: (db: Database, row: TaskStoredRow) => Promise<TOutput>,
+  transaction?: DrizzleTransaction,
 ): Promise<{
   output: TOutput;
   entityId: TaskId;
+  savedColumns: { name: string };
   detachedImageKeys: string[];
 }> => {
-  const id = await resolveOrThrow(db, "task", shortcode);
-
-  const before = await fetchTaskRow(db, id);
-  if (!before) {
-    throw createAppError("TASK_NOT_FOUND", `Task ${id} not found`);
-  }
+  const before = await resolveRowOrThrow(db, "task", shortcode);
+  const id = before.id;
   const beforeBlockedBy =
     data.blockedByIds !== undefined
       ? ((await taskDependencyIds(db, [id])).blockedBy.get(id) ?? [])
       : undefined;
 
   let detachedImageKeys: string[] = [];
-  const updated = await withTransaction(db, async (tx) => {
+  const updated = await withTransactionOn(transaction ?? db, async (tx) => {
     await hooks?.beforeUpdate?.(tx, id);
     const assignments = await resolveTaskUpdateAssignments(
       tx,
@@ -509,7 +512,7 @@ const updateTaskWithOutput = async <TOutput>(
       }),
     );
     const updated = await updateLiveAndReturn(tx, task, fields.values, id);
-    await fields.settle(tx, actor, id, before);
+    await fields.settle(tx, actor, updated, before);
     if (
       [
         "trade",
@@ -575,6 +578,7 @@ const updateTaskWithOutput = async <TOutput>(
 
   return {
     output: await readOutput(db, updated),
+    savedColumns: { name: updated.name },
     entityId: id,
     detachedImageKeys,
   };
@@ -609,8 +613,14 @@ export const updateTaskRead = (
   fields: readonly string[],
   hooks?: TaskMutationHooks,
 ) =>
-  updateTaskWithOutput(db, shortcode, data, actor, hooks, (db, row) =>
-    readTaskMutationOutput(db, row, fields),
+  updateTaskWithOutput(
+    db,
+    shortcode,
+    data,
+    actor,
+    hooks,
+    (db, row) => readTaskMutationOutput(db, row, fields),
+    boundTransaction(db),
   );
 
 /** Rank writes are deliberately unaudited: materializing manual priority
@@ -684,7 +694,7 @@ export const reorderTasks = async (
           fields.values,
           moveId,
         );
-        await fields.settle(tx, actor, moveId, before ?? {});
+        await fields.settle(tx, actor, updated, before ?? {});
         await assertEffectiveTaskTrade(tx, moveId);
         const changes = before
           ? computeChanges(before, updated, ["status", "projectId", "trade"])

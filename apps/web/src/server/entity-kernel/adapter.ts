@@ -158,6 +158,8 @@ export interface EntityRepositoryWriteResult<
   TOutput = ZodOutput<S["repositoryOutput"]>,
 > {
   output: TOutput;
+  /** Authored columns from RETURNING that later writer steps leave untouched. */
+  savedColumns?: Readonly<Record<string, unknown>>;
   entityId: EntityInternalId<E>;
   detachedImageKeys?: string[];
   /** Best-effort follow-up failures, surfaced as `sideEffects.warnings`. */

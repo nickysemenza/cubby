@@ -47,7 +47,10 @@ import type {
 import type { LedgerSourceClaimNormalizedEvidence } from "@cubby/schemas/ledger-transfer";
 import type { PurchaseDocumentKind } from "@cubby/schemas/purchase";
 import { purchaseDocumentKindValues } from "@cubby/schemas/purchase-fields";
-import type { SearchableEntity } from "@cubby/schemas/search";
+import type {
+  SearchableEntity,
+  SearchDestination,
+} from "@cubby/schemas/search";
 import {
   aiUsageTransportValues,
   type AiUsageTransport,
@@ -263,6 +266,10 @@ export const searchDocument = pgTable(
     title: text("title").notNull(),
     subtitle: text("subtitle"),
     typeHint: text("typeHint"),
+    fieldFacts: jsonb("fieldFacts")
+      .$type<NonNullable<SearchDestination["fieldFacts"]>>()
+      .notNull()
+      .default({}),
     aliases: text("aliases")
       .array()
       .notNull()

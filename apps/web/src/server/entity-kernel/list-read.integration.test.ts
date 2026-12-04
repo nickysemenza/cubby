@@ -6,9 +6,12 @@ import { TEST_ACTOR, withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { getDb } from "~/server/db/helpers/core";
+import { kernelPass } from "~/server/db/kernel-schema";
 import { createInventoryEntry } from "~/server/domains/inventory/repo/crud";
 import { setInventoryOwnership } from "~/server/domains/inventory/repo/ownership-mutations";
 import { createLedgerParty } from "~/server/domains/ledger-party/repo/ledger-party";
+import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { listOperations } from "~/server/entity-kernel/list-operations";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -90,6 +93,53 @@ describe("complete list composition", () => {
       ["id", "name"],
     );
     expect(counted.meta).toMatchObject({ totalCount: 2, hasNextPage: true });
+  });
+  it("includes active and recent Runs while retaining older failures in the opening phases", async () => {
+    const old = new Date(Date.now() - 30 * 86_400_000);
+    const seed = (
+      status: "completed" | "failed" | "running",
+      endedAt: Date | null,
+    ) =>
+      insertWithShortcode(ctx.db, "run", {
+        purpose: "sweep",
+        trigger: "manual",
+        actorUserId: ctx.actor.userId,
+        actorName: "Synthetic member",
+        actorEmail: "member@example.test",
+        status,
+        endedAt,
+      });
+    const [older, recent, failed, active, stalled] = await Promise.all([
+      seed("completed", old),
+      seed("completed", new Date()),
+      seed("failed", old),
+      seed("running", null),
+      seed("completed", old),
+    ]);
+    await getDb(ctx.db).insert(kernelPass).values({
+      name: RUN_EXECUTE_PASS,
+      key: stalled.id,
+      availableAt: old,
+      admittedAt: old,
+    });
+    const all = [older, recent, failed, active, stalled];
+    const page = await (
+      await listOperations("run")
+    ).listFields(
+      buildKernelContext(ctx.db),
+      {
+        filters: {
+          ids: all.map((row) => row.shortcode),
+          phase: ["needs", "active", "finished"],
+        },
+        includeCount: true,
+      },
+      ["id"],
+    );
+    expect(page.items.map((row) => row.id).sort()).toEqual(
+      [recent, failed, active, stalled].map((row) => row.shortcode).sort(),
+    );
+    expect(page.meta.totalCount).toBe(4);
   });
   it("returns a canonical keeper after a Vendor merge", async () => {
     const keeper = await insertWithShortcode(ctx.db, "vendor", {

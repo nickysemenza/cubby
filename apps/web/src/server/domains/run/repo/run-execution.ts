@@ -248,19 +248,33 @@ export const runPassOwed = (runId: SQL): SQL<boolean> => sql<boolean>`EXISTS (
   SELECT 1 FROM "Pass" p WHERE p.name = ${RUN_EXECUTE_PASS} AND p.key = (${runId})::text
     AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL AND p.attempts < p."maxAttempts")`;
 
-/** SQL true while `runId`'s Pass holds a live claim: its executor is mid-page. */
-export const runPassWorking = (
+/** List filters can hash the open Pass keys once; detail and write guards probe one primary key. */
+function runPassMatches(
   runId: SQL,
-): SQL<boolean> => sql<boolean>`EXISTS (
-  SELECT 1 FROM "Pass" p WHERE p.name = ${RUN_EXECUTE_PASS} AND p.key = (${runId})::text
-    AND p."claimToken" IS NOT NULL AND p."claimDeadline" > now()
-    AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL)`;
+  condition: SQL,
+  population: boolean,
+): SQL<boolean> {
+  const passes = sql`FROM "Pass" p WHERE p.name = ${RUN_EXECUTE_PASS}
+    AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL AND ${condition}`;
+  return population
+    ? sql<boolean>`(${runId})::text IN (SELECT p.key ${passes})`
+    : sql<boolean>`EXISTS (SELECT 1 ${passes} AND p.key = (${runId})::text)`;
+}
+
+/** SQL true while `runId`'s Pass holds a live claim: its executor is mid-page. */
+export const runPassWorking = (runId: SQL, population = false): SQL<boolean> =>
+  runPassMatches(
+    runId,
+    sql`p."claimToken" IS NOT NULL AND p."claimDeadline" > now()`,
+    population,
+  );
 
 /** Due and unclaimed for the grace period in which the Pass was eligible to run. */
 export const runPassStalled = (
   runId: SQL,
   now: Date,
   stallMs: number,
+  population = false,
 ): SQL<boolean> => {
   const cutoff = new Date(now.getTime() - stallMs);
   const p = sql`p`;
@@ -270,10 +284,12 @@ export const runPassStalled = (
   );
   const automaticHadTime = !quietHoursEnd(now) && cutoff >= morning;
   const canStall = passFreeAt(p);
-  return sql<boolean>`EXISTS (
-    SELECT 1 FROM "Pass" p WHERE p.name = ${RUN_EXECUTE_PASS} AND p.key = (${runId})::text
-      AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL AND p.attempts < p."maxAttempts"
-      AND (${automaticHadTime} OR NOT ${passRoutineSql(p)}) AND ${canStall} <= ${cutoff.toISOString()}::timestamp)`;
+  return runPassMatches(
+    runId,
+    sql`p.attempts < p."maxAttempts"
+      AND (${automaticHadTime} OR NOT ${passRoutineSql(p)}) AND ${canStall} <= ${cutoff.toISOString()}::timestamp`,
+    population,
+  );
 };
 
 const PASS_GROUP_REASON = {

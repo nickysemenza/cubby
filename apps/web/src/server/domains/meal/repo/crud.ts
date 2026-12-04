@@ -299,7 +299,7 @@ export const createMealWithEntityId = defineMutationWriter({
       }
       const fields = holdFieldsValues("meal", mealValues, "create");
       const created = await insertWithShortcode(tx, "meal", fields.values);
-      await fields.settle(tx, actor, created.id);
+      await fields.settle(tx, actor, created);
       if (data.recipes?.length) {
         // `resolveAllOrThrow` returns ids positionally, one per input code, so
         // `recipeIds[i]` pairs with `data.recipes[i]` — the documented zip case.
@@ -377,8 +377,8 @@ export const updateMeal = defineMutationWriter({
         .from(meal)
         .where(eq(meal.id, id));
       const fields = holdFieldsValues("meal", mealPatch);
-      await updateLiveAndReturn(tx, meal, fields.values, id);
-      await fields.settle(tx, actor, id, before ?? {});
+      const updated = await updateLiveAndReturn(tx, meal, fields.values, id);
+      await fields.settle(tx, actor, updated, before ?? {});
       ({ detachedImageKeys } = await syncEntityImages(
         tx,
         "meal",

@@ -12,6 +12,7 @@ import { repositoryTransactionDatabase } from "~/server/db/repository-access.bou
 import { isDerivedSink } from "~/server/generic/derived/repo/compute";
 import { getSemanticEmbeddingConfig } from "~/server/generic/embedding/service/semantic/config";
 import { buildPrefixTsQuery } from "~/server/generic/search/repo/search-lexical";
+import { findGroupedSearchHits } from "~/server/generic/search/service/search-grouping.service";
 import { findLexicalSearchCandidates } from "~/server/generic/search/service/search.service";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import {
@@ -202,6 +203,15 @@ describe("search source selection", () => {
       })),
     ).toEqual([{ id: subject.entityId, title: "Synthetic source gauge" }]);
     expect(prepared.missing).toEqual([]);
+    await publishPreparedSearchDocuments(ctx.db, prepared);
+    const [group] = await findGroupedSearchHits(ctx.db, {
+      query: subject.id,
+      limit: 1,
+    });
+    expect(group?.primary.fieldFacts).toEqual(
+      prepared.entries[0]?.source.fieldFacts,
+    );
+    expect(JSON.stringify(group?.primary.fieldFacts)).toContain("TEST-123");
   });
 
   it("publishes, removes and retains a search page", async () => {

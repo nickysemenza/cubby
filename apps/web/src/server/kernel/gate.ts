@@ -7,7 +7,6 @@ import { retryWithBackoff } from "@cubby/shared/retry";
  * `SET LOCAL` timeouts let Postgres release the gate when a Worker dies
  * mid-transaction.
  */
-import { sleep } from "@cubby/shared/retry";
 import { sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
@@ -38,8 +37,6 @@ export type WriteMode = "background" | "member" | "queued";
 export type WriteBudget = "atomic" | "page" | "scope";
 
 const ROUTINE_HOLD_MS = 1_500;
-const QUEUED_WAIT_MS = 15_000;
-export const BACKGROUND_GATE_WAIT_MS = 500;
 const MEMBER_GATE_WAIT_MS = 10_000;
 
 const TIMEOUTS = {
@@ -73,7 +70,7 @@ export class HouseholdWriteBusyError extends WorkRetryableError {
   }
 }
 
-/** A queued writer exhausted its admission budget before starting publication. */
+/** A queued writer yielded before starting publication. */
 export class QueuedHouseholdGateBusyError extends HouseholdWriteBusyError {
   override name = "QueuedHouseholdGateBusyError";
 }
@@ -176,9 +173,6 @@ export const holdsHouseholdGate = sql`EXISTS (
   SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid() AND ${householdGateLock} AND granted
 )`;
 
-/** How often a background writer probes while the gate is held or awaited. */
-const QUEUED_POLL_MS = 50;
-
 async function enterGate(
   q: Q,
   requestedMode: WriteMode,
@@ -200,61 +194,57 @@ async function enterGate(
   const mode = effectiveMode(requestedMode);
   const started = performance.now();
   const member = mode === "member";
-  const waitMs =
-    mode === "background" ? BACKGROUND_GATE_WAIT_MS : QUEUED_WAIT_MS;
   const acquire = member
     ? sql`CASE WHEN ${writeLimits(mode, budget)} IS NOT NULL THEN ${GATE_LOCK}::text IS NOT NULL END`
     : sql`CASE WHEN pg_try_advisory_xact_lock(hashtextextended('cubby:household-write', 0))
         THEN ${writeLimits(mode, budget)} IS NOT NULL
-        WHEN current_setting('idle_in_transaction_session_timeout')::interval = interval '0'
-          THEN set_config('idle_in_transaction_session_timeout', ${String(QUEUED_WAIT_MS)}, true) IS NULL
         ELSE false END`;
   try {
-    for (;;) {
-      const {
-        rows: [state],
-      } = await q.execute<{
-        held: boolean;
-        first: boolean;
-        acquired: boolean;
-      }>(sql`
-        WITH state AS MATERIALIZED (SELECT ${holdsHouseholdGate} AS held,
-          pg_current_xact_id_if_assigned() IS NULL AND NOT EXISTS (
-            SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'advisory'
-          ) AS first)
-        SELECT held, first, CASE WHEN held THEN true
-          WHEN first OR ${!requireFirstLock} THEN ${acquire} END AS acquired FROM state`);
-      if (!state?.held && !state?.first && requireFirstLock)
-        throw new Error(
-          "The household write gate must be the transaction's first lock; open householdWrite at the mutation boundary",
-        );
-      if (state?.acquired) {
-        if (!state.held)
-          transactionGateAdmissions.set(q, {
-            lane: mode,
-            waitedMs: performance.now() - started,
-          });
-        const parent = parentTransaction(q);
-        if (parent && !("rollback" in parent)) gatedTransactions.add(q);
-        return;
+    const {
+      rows: [state],
+    } = await q.execute<{
+      held: boolean;
+      first: boolean;
+      acquired: boolean;
+    }>(sql`
+      WITH state AS MATERIALIZED (SELECT ${holdsHouseholdGate} AS held,
+        pg_current_xact_id_if_assigned() IS NULL AND NOT EXISTS (
+          SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'advisory'
+        ) AS first)
+      SELECT held, first, CASE WHEN held THEN true
+        WHEN first OR ${!requireFirstLock} THEN ${acquire} END AS acquired FROM state`);
+    if (!state?.held && !state?.first && requireFirstLock)
+      throw new Error(
+        "The household write gate must be the transaction's first lock; open householdWrite at the mutation boundary",
+      );
+    if (state?.acquired) {
+      if (!state.held) {
+        const acquiredAt = performance.now();
+        transactionGateAdmissions.set(q, {
+          lane: mode,
+          waitedMs: acquiredAt - started,
+          acquiredAt,
+        });
       }
-      // An inline writer may already own rows that the gate holder needs.
-      // Abandon that transaction on a busy probe, leaving no waiter behind.
-      if (probeOnly || !state?.first) throw new HouseholdWriteBusyError();
-      // Try-lock honors PostgreSQL's waiting members without queueing behind
-      // them. The short transaction budget is armed only after acquisition.
-      if (performance.now() - started >= waitMs) {
-        if (mode === "queued") throw new QueuedHouseholdGateBusyError();
-        throw new HouseholdWriteBusyError();
-      }
-      await sleep(QUEUED_POLL_MS);
+      const parent = parentTransaction(q);
+      if (parent && !("rollback" in parent)) gatedTransactions.add(q);
+      return;
     }
+    if (mode === "queued" && state?.first && !probeOnly)
+      throw new QueuedHouseholdGateBusyError();
+    throw new HouseholdWriteBusyError();
   } catch (error) {
     const refusal =
       findPgError(error)?.code === "55P03"
         ? new HouseholdWriteBusyError(error)
         : error;
-    noteDatabaseWriteTiming(refusal, mode, performance.now() - started);
+    const waitedMs = performance.now() - started;
+    transactionGateAdmissions.set(q, {
+      lane: mode,
+      waitedMs,
+      acquiredAt: null,
+    });
+    noteDatabaseWriteTiming(refusal, mode, waitedMs);
     throw refusal;
   }
 }

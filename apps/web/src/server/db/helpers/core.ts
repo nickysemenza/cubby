@@ -332,10 +332,10 @@ export const withTransaction = async <T>(
   const pending: AfterCommitEntry[] = [];
   const changes: DatabaseChanges = {};
   const before: BeforeCommitEntry[] = [];
-  const result = await withTrace(TraceNames.db("transaction"), async () => {
+  const result = await withTrace(TraceNames.db("transaction"), async (span) => {
     let timeout: { error: unknown } | undefined;
     const client = getDb(db);
-    let admission = transactionGateAdmissions.get(client);
+    let admission: ReturnType<typeof transactionGateAdmissions.get>;
     const transaction = client.transaction(async (tx) => {
       afterCommitQueues.set(tx, pending);
       committedChanges.set(tx, changes);
@@ -362,18 +362,37 @@ export const withTransaction = async <T>(
         if (isTransactionTimeout(error)) timeout = { error };
         throw error;
       } finally {
-        admission ??= transactionGateAdmissions.get(tx);
+        admission = transactionGateAdmissions.get(tx);
         transactionParents.delete(tx);
       }
     }, config);
-    return transaction.catch((error: unknown) => {
+    try {
+      const result = await transaction;
+      // A lock acquired under a released savepoint belongs to its parent until commit.
+      if (admission?.acquiredAt != null && isTransaction(client)) {
+        transactionGateAdmissions.set(client, admission);
+        admission = undefined;
+      }
+      return result;
+    } catch (error) {
       // ROLLBACK cannot run on a session PostgreSQL has already terminated.
       const original =
         timeout && isTransientConnectionError(error) ? timeout.error : error;
-      if (admission)
-        noteDatabaseWriteTiming(original, admission.lane, admission.waitedMs);
+      const timing = admission ?? transactionGateAdmissions.get(client);
+      if (timing)
+        noteDatabaseWriteTiming(original, timing.lane, timing.waitedMs);
       throw original;
-    });
+    } finally {
+      if (admission)
+        span.setAttributes({
+          "gate.mode": admission.lane,
+          "gate.wait_ms": admission.waitedMs,
+          "gate.hold_ms":
+            admission.acquiredAt === null
+              ? 0
+              : performance.now() - admission.acquiredAt,
+        });
+    }
   });
   // Commit succeeded: effect failures must never roll the business result back.
   if (parentBefore)

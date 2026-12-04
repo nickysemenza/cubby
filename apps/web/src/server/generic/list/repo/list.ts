@@ -749,15 +749,35 @@ export function listScaffold<
       } ELSE ${"finished"}::text END)`;
       return {
         sql: value,
-        match: (selection) =>
-          "options" in selection &&
-          selection.options.every((option) => option === "needs") &&
-          phase.stalled === null &&
-          phase.needs.length > 0
-            ? derivedValueMatch(entity, derivedSql, phase.state, context, {
-                options: phase.needs,
-              })
-            : undefined,
+        match: (selection) => {
+          if (!("options" in selection)) return undefined;
+          if (
+            selection.options.every((option) => option === "needs") &&
+            phase.stalled === null &&
+            phase.needs.length
+          )
+            return derivedValueMatch(entity, derivedSql, phase.state, context, {
+              options: phase.needs,
+            });
+          // The opening phase filter accepts every recent row. For older
+          // rows, only an active state, a needs state or a stall can admit it.
+          if (
+            recentBy &&
+            ["active", "needs", "finished"].every((option) =>
+              selection.options.includes(option),
+            ) &&
+            !selection.options.includes("older")
+          ) {
+            const options = [...phase.needs, ...phase.active];
+            const ongoing =
+              derivedValueMatch(entity, derivedSql, phase.state, context, {
+                options,
+              }) ?? among(state, options);
+            return sql`(${recentBy} IS NULL OR ${recentBy} >= now() - make_interval(days => ${phase.recentDays}::int)
+              OR (${ongoing}) IS TRUE ${phase.stalled ? sql`OR (${scalarSql(phase.stalled, context)}) IS TRUE` : sql``})`;
+          }
+          return undefined;
+        },
       };
     });
   }

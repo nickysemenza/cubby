@@ -136,6 +136,7 @@ const writeWithChange = async <
   context: EntityKernelContext,
   binding: EntityKernelCoreBinding<E, S>,
   write: (context: EntityKernelContext) => Promise<TResult>,
+  alreadyGated = false,
 ): Promise<TResult> => {
   // Every declared write, including identity-only entities, uses the transaction-bound context.
   // Everything the adapter reaches through the context must run on the
@@ -143,7 +144,7 @@ const writeWithChange = async <
   // this transaction holds and wait on it forever. Its Job intents are
   // saved in the same transaction; queue wakes wait for commit.
 
-  const result = await householdWrite(context.db, async (transactionDb) => {
+  const apply = async (transactionDb: EntityKernelContext["db"]) => {
     const result = await write({
       ...context,
       db: transactionDb,
@@ -161,9 +162,8 @@ const writeWithChange = async <
       },
     });
     return result;
-  });
-
-  return result;
+  };
+  return alreadyGated ? apply(context.db) : householdWrite(context.db, apply);
 };
 
 /**
@@ -199,28 +199,28 @@ const mutationOutput = async <E extends EntityKernelEntity>(
     EntityKernelCoreBinding<E, EntityBindingSchemas>,
     "entity" | "repository"
   >,
-  entityId: EntityInternalId<E>,
+  result: {
+    entityId: EntityInternalId<E>;
+    output: { id: string };
+    savedColumns?: Readonly<Record<string, unknown>>;
+  },
   submittedFields: readonly string[],
   responseFields: readonly string[] | undefined,
 ) => {
   const receipt = await readMutationReceiptFields(
     context.db,
     binding.entity,
-    entityId,
-    submittedFields,
-    { scaffold: binding.repository.scaffold },
-  );
-  return {
-    id: receipt.item.id,
-    ...Object.fromEntries(
-      Object.entries(receipt.item).filter(
-        ([key]) =>
-          key !== "id" &&
-          submittedFields.includes(key) &&
-          (!responseFields || responseFields.includes(key)),
-      ),
+    result.entityId,
+    submittedFields.filter(
+      (key) =>
+        key !== "id" && (!responseFields || responseFields.includes(key)),
     ),
-  };
+    {
+      scaffold: binding.repository.scaffold,
+      saved: { id: result.output.id, columns: result.savedColumns },
+    },
+  );
+  return receipt.item;
 };
 
 const buildUpdateOperation =
@@ -231,6 +231,7 @@ const buildUpdateOperation =
   >(
     binding: EntityKernelCoreBinding<E, S>,
     readMode: Read,
+    alreadyGated = false,
   ) =>
   async (
     context: EntityKernelContext,
@@ -259,8 +260,9 @@ const buildUpdateOperation =
       data: Parameters<typeof run>[2],
     ) => read(writeContext, id, data, ["id"]);
     const id = parseSchema<S["id"], string>(binding.schemas.id, input.id);
+    const updateSchema = presentSchema<S["updateInput"]>(schema);
     const validatedData = parseSchema(
-      presentSchema<S["updateInput"]>(schema),
+      updateSchema,
       await normalizeSavedRecordEmoji(
         context.db,
         binding.entity,
@@ -268,6 +270,8 @@ const buildUpdateOperation =
         input.data,
       ),
     );
+    const authoredInput = repositoryRecordInput(binding.entity, validatedData);
+    const repositoryData = parseSchema(updateSchema, authoredInput);
     const updated = await writeWithChange(
       context,
       binding,
@@ -278,25 +282,21 @@ const buildUpdateOperation =
           z.string().parse(id),
           validatedData,
         );
-        const data = Object.assign(
-          {},
+        const patches = await resolveCollectionPatches(
+          writeContext,
+          binding,
+          id,
           validatedData,
-          Object.fromEntries(
-            await resolveCollectionPatches(
-              writeContext,
-              binding,
-              id,
-              validatedData,
-            ),
-          ),
         );
         const result = await runUpdate(
           writeContext,
           id,
-          parseSchema(
-            presentSchema<S["updateInput"]>(binding.schemas.updateInput),
-            repositoryRecordInput(binding.entity, data),
-          ),
+          patches.size
+            ? parseSchema(updateSchema, {
+                ...authoredInput,
+                ...Object.fromEntries(patches),
+              })
+            : repositoryData,
         );
         await writeRecordEmoji(
           writeContext.db,
@@ -319,12 +319,13 @@ const buildUpdateOperation =
           output: await mutationOutput(
             writeContext,
             binding,
-            result.entityId,
+            result,
             submittedFields,
             responseFields,
           ),
         };
       },
+      alreadyGated,
     );
     await deleteDetachedObjects(context, updated.detachedImageKeys);
     const item = entityMutationItem.parse(updated.output);
@@ -346,7 +347,8 @@ const buildEntityOperations = <
   readMode: Read,
 ) => {
   const update = buildUpdateOperation(binding, readMode);
-  const updateRow = buildUpdateOperation(binding, false);
+  // Each bulk row owns a savepoint so a policy refusal can roll back just that row.
+  const updateRow = buildUpdateOperation(binding, false, true);
   return {
     get: defineEntityGet(binding),
     list: async (context: EntityKernelContext, input: EntityListInput) => {
@@ -501,17 +503,15 @@ const buildEntityOperations = <
         presentSchema<S["createInput"]>(schema),
         normalizeRecordEmoji(binding.entity, input.data),
       );
+      const repositoryData = parseSchema(
+        presentSchema<S["createInput"]>(schema),
+        repositoryRecordInput(binding.entity, validatedData),
+      );
       const created = await writeWithChange(
         context,
         binding,
         async (writeContext) => {
-          const result = await runCreate(
-            writeContext,
-            parseSchema(
-              presentSchema<S["createInput"]>(binding.schemas.createInput),
-              repositoryRecordInput(binding.entity, validatedData),
-            ),
-          );
+          const result = await runCreate(writeContext, repositoryData);
           await writeRecordEmoji(
             writeContext.db,
             writeContext.actorContext,
@@ -524,7 +524,7 @@ const buildEntityOperations = <
             output: await mutationOutput(
               writeContext,
               binding,
-              result.entityId,
+              result,
               submittedFields,
               responseFields,
             ),
@@ -589,6 +589,22 @@ const buildEntityOperations = <
           "CONSTRAINT_VIOLATION",
           "A bulk patch must supply at least one field.",
         );
+      const fields = Object.keys(
+        z.record(z.string(), z.unknown()).parse(validatedData),
+      );
+      const governed = fields.some(
+        (field) =>
+          Object.values(declaredClassificationPolicies).some(
+            (policy) =>
+              policy.target.entity === binding.entity &&
+              policy.fields.some((item) => item.field === field),
+          ) ||
+          (columnClassificationPolicy("spendingCategory.productExpectation")
+            .target.entity === binding.entity &&
+            field ===
+              columnClassificationPolicy("spendingCategory.productExpectation")
+                .target.field),
+      );
       let offending: string | undefined;
       let updated: {
         updatedReferences: { entity: E; id: string }[];
@@ -606,23 +622,6 @@ const buildEntityOperations = <
           };
           const updatedReferences: { entity: E; id: string }[] = [];
           const skipped: { entity: E; id: string; message: string }[] = [];
-          const fields = Object.keys(
-            z.record(z.string(), z.unknown()).parse(validatedData),
-          );
-          const governed = fields.some(
-            (field) =>
-              Object.values(declaredClassificationPolicies).some(
-                (policy) =>
-                  policy.target.entity === binding.entity &&
-                  policy.fields.some((item) => item.field === field),
-              ) ||
-              (columnClassificationPolicy("spendingCategory.productExpectation")
-                .target.entity === binding.entity &&
-                field ===
-                  columnClassificationPolicy(
-                    "spendingCategory.productExpectation",
-                  ).target.field),
-          );
           if (
             !governed &&
             canUpdateColumns(

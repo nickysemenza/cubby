@@ -24,7 +24,10 @@ import { createLogger } from "@cubby/worker-tracing";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
-import { mapConcurrently } from "~/lib/concurrency-limiter";
+import {
+  createConcurrencyLimiter,
+  mapConcurrently,
+} from "~/lib/concurrency-limiter";
 import type { UnparsedError } from "~/lib/error-utils";
 import { askResponseClaims } from "~/server/ai/response-cache";
 import type { Database } from "~/server/db/database";
@@ -108,7 +111,6 @@ import { askEnvelope, inputHashOf, type AskEnvelope } from "./envelope";
 import {
   enterHouseholdGate,
   enterWriteTransaction,
-  BACKGROUND_GATE_WAIT_MS,
   HouseholdWriteBusyError,
   type WriteMode,
 } from "./gate";
@@ -690,8 +692,9 @@ async function publishAnswer(
     } catch (error) {
       if (
         !kind.hosted ||
+        "rollback" in repositoryQueries(db) ||
         !gateRefused(error) ||
-        Date.now() + delay + BACKGROUND_GATE_WAIT_MS >= deadline
+        Date.now() + delay >= deadline
       )
         throw error;
       const { rows } = await repositoryQueries(db)
@@ -710,7 +713,7 @@ async function publishAnswer(
       if (!rows[0]?.owned) throw error;
       retry = true;
       await new Promise((resolve) => setTimeout(resolve, delay));
-      if (Date.now() + BACKGROUND_GATE_WAIT_MS >= deadline) throw error;
+      if (Date.now() >= deadline) throw error;
     }
   }
 }
@@ -1053,6 +1056,10 @@ async function executeClaimedCalls(
       ))
     RETURNING a.id`);
   const sent = new Set(marked.rows.map((row) => row.id));
+  // Producers can run concurrently. Their completed answers share the same
+  // write gate, so start only one publication transaction from this batch at a time.
+  const publications = createConcurrencyLimiter(1);
+  const publicationSignal = new AbortController().signal;
   await Promise.all(
     ready.map(async (sending) => {
       const { index, cacheToken, route } = sending;
@@ -1125,14 +1132,18 @@ async function executeClaimedCalls(
             .catch(() => false);
         let cached = await cacheAnswer(cacheToken);
         try {
-          const output = await publishAnswer(
-            db,
-            registry,
-            kind,
-            ask,
-            produced,
-            requesters.get(ask.id) ?? null,
-            background || routineGate() ? "background" : "member",
+          const output = await publications.run(
+            () =>
+              publishAnswer(
+                db,
+                registry,
+                kind,
+                ask,
+                produced,
+                requesters.get(ask.id) ?? null,
+                background || routineGate() ? "background" : "member",
+              ),
+            publicationSignal,
           );
           results[index] = { status: "answered", output };
         } catch (error) {

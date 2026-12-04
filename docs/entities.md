@@ -1974,10 +1974,11 @@ or chunk-averaging retrieval.
 
 `presentation.searchFacts` declares zero to two ordered list-field keys for Cmd+K and full search;
 generation rejects unreadable fields. They are separate from hit subtitle/placement context and
-hover-preview rosters; choose facts that add context beyond title and subtitle. Grouped search
-hydrates only returned records through the selected-field list reader, batched by kind; rows never
-query data. Grouped search loads Inventory's field context explicitly for stock placements, so a
-search-first request never depends on another route having initialized that scaffold. The shared
+hover-preview rosters; choose facts that add context beyond title and subtitle. Search document
+publication projects the declared public field envelopes alongside title and subtitle. Lexical and
+related search return those facts directly from the published document. Grouped search loads
+Inventory's field context explicitly for stock placements, so a search-first request never depends
+on another route having initialized that scaffold. The shared
 compact field renderer owns formatting; missing values leave positions empty and zero and false stay
 values. Source transaction records declare statement date and reported amount; Purchase uses
 Expense-backed recorded spend.
@@ -2527,10 +2528,10 @@ sources. Scheduled windows admit the bulk Pass and it resumes at the last commit
 manual repair joins an active cursor. Each kernel page prepares at most 50
 identities, with adapters declaring a smaller `preparationBatchSize` (default
 20; the recipe ingredient graph stays at 20). The shared 90-second claim owns
-publication and cursor advancement in one transaction. Its page writes queue
-for the household write gate (Pass `gate: "queued"`: up to 15 seconds, inside
-the page's transaction budget) rather than failing at a member's 2-second
-limit, so an import and a snapshot can each make progress.
+publication and cursor advancement in one transaction. Its page writes probe
+the household write gate once with a non-blocking try-advisory lock (Pass
+`gate: "queued"`), rolling back and releasing the connection on contention so
+the Pass yields to durable retry without holding a transaction open.
 
 A page records its cursor attempt before compute, so isolate termination
 shrinks the next attempt after three tries, down to one identity. Repeated

@@ -1,5 +1,9 @@
 // Keep this re-export before lifecycle imports: image writers initialize during their import cycle.
-export { defineMutationWriter, type MutationReceipt } from "./mutation-writer";
+export {
+  defineMutationWriter,
+  savedAuthoredColumns,
+  type MutationReceipt,
+} from "./mutation-writer";
 
 import type { ActorContext } from "@cubby/schemas/context";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
@@ -107,7 +111,11 @@ import {
   type ShortcodeInsertValues,
 } from "~/server/generic/shortcode/repo/shortcode-utils";
 
-import { defineMutationWriter, type MutationReceipt } from "./mutation-writer";
+import {
+  defineMutationWriter,
+  savedAuthoredColumns,
+  type MutationReceipt,
+} from "./mutation-writer";
 
 /* -------------------------------------------------------------------------- */
 /* Reads                                                                       */
@@ -120,7 +128,7 @@ type LiveEntityTable = PgTable & { id: AnyColumn; deletedAt: AnyColumn };
 type ReadEntityTable = PgTable & { id: AnyColumn; deletedAt?: AnyColumn };
 
 /** Full stored rows only; relation-loaded and custom projections keep their own fetcher. */
-export const createEntityRowFetcher =
+const createEntityRowFetcher =
   <T extends ReadEntityTable>(table: T) =>
   async (
     db: ReaderDb,
@@ -288,10 +296,15 @@ export function createEntityReader<
             id: entityId,
             columns: Object.keys(inserted),
             created: true,
+            after: row,
           });
-          await fields.settle(tx, actor, entityId);
+          await fields.settle(tx, actor, { ...row, id: entityId });
           return readOutput(
-            { entityId, shortcode: identity.shortcode },
+            {
+              entityId,
+              shortcode: identity.shortcode,
+              savedColumns: savedAuthoredColumns(row, inserted),
+            },
             async () => publish(await readCreated(tx, entityId), entityId),
           );
         }),
@@ -323,6 +336,7 @@ async function emitEntityWrite(
     created: boolean;
     /** The row before an update; its read-index keys are raised as it left them. */
     before?: object;
+    after: object;
   },
 ): Promise<void> {
   if (!write.table) return;
@@ -334,6 +348,7 @@ async function emitEntityWrite(
     entity: write.entity,
     created: write.created,
     before: write.before ? [{ ...write.before }] : [],
+    after: [{ ...write.after }],
   });
 }
 
@@ -419,7 +434,7 @@ export function createEntityCrud<
     actor: ActorContext,
     readOutput: (
       db: ReaderDb,
-      receipt: { entityId: EntityId<E>; shortcode: string },
+      receipt: MutationReceipt<E> & { shortcode: string },
     ) => Promise<TResult>,
   ): Promise<TResult>;
   function update<TResult>(
@@ -429,7 +444,7 @@ export function createEntityCrud<
     actor: ActorContext,
     readOutput?: (
       db: ReaderDb,
-      receipt: { entityId: EntityId<E>; shortcode: string },
+      receipt: MutationReceipt<E> & { shortcode: string },
     ) => Promise<TResult>,
   ): Promise<TOut | TResult> {
     return withTransactionOn(db, async (tx) => {
@@ -466,6 +481,7 @@ export function createEntityCrud<
           id,
           columns: written,
           created: false,
+          after: updated,
           before,
         });
       if (entityManifest[config.entity].auditable) {
@@ -525,6 +541,7 @@ export function createEntityCrud<
       return readOutput
         ? readOutput(tx, {
             entityId: id,
+            savedColumns: savedAuthoredColumns(updated, values),
             shortcode: z.object({ shortcode: z.string() }).parse(updated)
               .shortcode,
           })

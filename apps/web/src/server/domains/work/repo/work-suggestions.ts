@@ -29,6 +29,7 @@ const source: WorkSource = {
   family: "suggestion",
   executor: "human",
   entity: null,
+  mixedRecordSource: true,
   link: { kind: "suggestions" },
   admittedReasonsOnly: true,
   reasons: Object.entries({
@@ -88,6 +89,13 @@ const source: WorkSource = {
                   reason.key.slice("suggestions:".length),
                 ),
               ),
+              scope.record?.entityId
+                ? {
+                    entity: scope.record.entity,
+                    shortcode: scope.record.id,
+                    uuid: scope.record.entityId,
+                  }
+                : undefined,
             )}) refs ${entityFilter ? sql`WHERE ${entityFilter}` : sql``}`,
         },
         {

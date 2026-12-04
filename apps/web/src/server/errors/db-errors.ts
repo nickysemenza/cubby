@@ -128,7 +128,7 @@ type WriteTiming = { lane: string; waitedMs?: number };
 const writeTimings = new WeakMap<object, WriteTiming>();
 export const transactionGateAdmissions = new WeakMap<
   object,
-  Required<WriteTiming>
+  Required<WriteTiming> & { acquiredAt: number | null }
 >();
 
 /** Carry gate timing through the driver and public-error wrappers. */

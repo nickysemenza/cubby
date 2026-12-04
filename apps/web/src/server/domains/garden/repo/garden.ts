@@ -479,7 +479,7 @@ export const createPlanting = defineMutationWriter({
         "create",
       );
       const row = await insertWithShortcode(tx, "planting", fields.values);
-      await fields.settle(tx, actor, row.id);
+      await fields.settle(tx, actor, row);
       await logAuditEntry(tx, actor, {
         entityKind: "planting",
         entityId: row.id,
@@ -523,7 +523,7 @@ export const createGardenEntry = defineMutationWriter({
         "create",
       );
       const row = await insertWithShortcode(tx, "gardenEntry", fields.values);
-      await fields.settle(tx, actor, row.id);
+      await fields.settle(tx, actor, row);
       if (data.plantingIds !== undefined) {
         await replaceGardenEntryPlantings(
           tx,
@@ -654,7 +654,7 @@ export const updatePlanting = defineMutationWriter({
         fields.values,
         id,
       );
-      await fields.settle(tx, actor, id, before);
+      await fields.settle(tx, actor, updated, before);
       const changes = computeChanges(
         {
           ...before,
@@ -783,7 +783,7 @@ export const updateGardenEntry = defineMutationWriter({
         fields.values,
         id,
       );
-      await fields.settle(tx, actor, id, before);
+      await fields.settle(tx, actor, updated, before);
       let afterPlantingIds: string[] | undefined;
       if (data.plantingIds !== undefined) {
         afterPlantingIds = await replaceGardenEntryPlantings(
