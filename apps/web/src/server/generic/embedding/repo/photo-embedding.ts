@@ -17,6 +17,7 @@ import {
   sql,
 } from "drizzle-orm";
 
+import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
@@ -237,4 +238,44 @@ export async function resolveVisualProductMatches(
   return [...bestByProduct.values()].sort(
     (left, right) => right.similarity - left.similarity,
   );
+}
+
+/** Hydrate in Vectorize rank order, dropping stale slots and missing originals. */
+export async function readMatchedPhotos(db: Database, vectorIds: string[]) {
+  const ids = vectorIds.flatMap((slot) => {
+    const id = parsePhotoVectorId(slot);
+    return id ? [parseEntityId("image", id)] : [];
+  });
+  if (!ids.length) return [];
+  const rows = await unwrapDb(db)
+    .select({
+      id: image.id,
+      shortcode: image.shortcode,
+      filename: image.filename,
+      key: image.key,
+    })
+    .from(image)
+    .where(
+      and(
+        inArray(image.id, ids),
+        notDeleted(image),
+        eq(image.status, "UPLOADED"),
+        isNotNull(image.photoVectorHash),
+        ne(image.contentType, "application/pdf"),
+        or(isNull(image.storageStatus), ne(image.storageStatus, "missing")),
+      ),
+    );
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  return ids.flatMap((id) => {
+    const row = byId.get(id);
+    return row
+      ? [
+          {
+            id: row.shortcode,
+            title: row.filename,
+            imageUrl: getR2PublicUrl(row.key),
+          },
+        ]
+      : [];
+  });
 }

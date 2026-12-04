@@ -237,7 +237,7 @@ struct SearchContent: View {
             )
         ) {
             ForEach(groups) { group in
-                Section(EntityCatalog[group.key].plural) {
+                Section(group.heading ?? EntityCatalog[group.key].plural) {
                     ForEach(group.hits) { hit in
                         #if os(macOS)
                             SearchHitRow(hit: hit)
@@ -281,7 +281,7 @@ struct SearchContent: View {
             LazyVStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
                 ForEach(groups) { group in
                     let descriptor = EntityCatalog[group.key]
-                    Text(descriptor.plural)
+                    Text(group.heading ?? descriptor.plural)
                         .font(.headline)
                         .padding(.horizontal, FieldGuideTokens.Space.md)
                         .accessibilityAddTraits(.isHeader)

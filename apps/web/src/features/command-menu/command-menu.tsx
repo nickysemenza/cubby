@@ -181,7 +181,7 @@ export function GlobalCommandMenu({
     if (open) recordCommandMenuOpened();
   }, [open]);
 
-  const { results, filteredActions, isLoading, isEmpty, error, retry } =
+  const { results, media, filteredActions, isLoading, isEmpty, error, retry } =
     useGlobalSearch(search, searchScope ?? undefined);
   const families = useExpandedFamilies();
   const { collapseAll } = families;
@@ -431,6 +431,39 @@ export function GlobalCommandMenu({
                   searchScope={searchScope}
                   scopeLabel={scopeLabel}
                 />
+
+                {media.photos.length > 0 && (
+                  <CommandGroup heading="Photos">
+                    {media.photos.map((photo) => (
+                      <CommandItem
+                        key={photo.id}
+                        value={`photo-${photo.id}`}
+                        onSelect={() => goToSearchResult(photo)}
+                      >
+                        <SearchResultMedia item={photo} />
+                        <span className="truncate">{photo.title}</span>
+                      </CommandItem>
+                    ))}
+                  </CommandGroup>
+                )}
+                {media.documents.length > 0 && (
+                  <CommandGroup heading="Documents">
+                    {media.documents.map((doc) => (
+                      <CommandItem
+                        key={doc.id}
+                        value={`pdf-${doc.id}`}
+                        onSelect={() => goToEntity("image", doc.id)}
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate">{doc.filename}</div>
+                          <p className="truncate text-xs text-muted-foreground">
+                            {doc.snippet}
+                          </p>
+                        </div>
+                      </CommandItem>
+                    ))}
+                  </CommandGroup>
+                )}
 
                 <MatchingQuickActions
                   actions={filteredActions}

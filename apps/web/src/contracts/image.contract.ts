@@ -1,5 +1,6 @@
 import { imageFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/image";
 import {
+  getImageByIdSchema,
   imageBrowserDeleteInput,
   imageBrowserDeleteOut,
   imageBrowserUpdateInput,
@@ -32,6 +33,14 @@ export const imageContract = defineContract(
       input: imageRecordSightingsInput,
       output: imageRecordSightingsOut,
       invalidates: ["image"],
+    }),
+    readDocumentText: query({
+      readPolicy: "strong",
+      exposure: "capability",
+      description:
+        "Read up to 30,000 characters of Markdown extracted from an uploaded PDF using its IMG shortcode. Conversion also makes the text available to the search index.",
+      input: getImageByIdSchema,
+      output: z.object({ markdown: z.string(), tokens: z.number() }),
     }),
     analysis: query({
       note: "Native photo diagnostics",

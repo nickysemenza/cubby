@@ -14,7 +14,9 @@ import { type QuickAction, quickActions } from "./quick-actions";
 const COMMAND_SEARCH_RESULT_LIMIT = 8;
 const LEXICAL_DEBOUNCE_MS = 70;
 
+import { useMediaSearch } from "~/features/search/use-media-search";
 interface UseGlobalSearchResult {
+  media: ReturnType<typeof useMediaSearch>;
   results: SearchResultGroup[] | undefined;
   filteredActions: QuickAction[];
   isLoading: boolean;
@@ -24,7 +26,7 @@ interface UseGlobalSearchResult {
   isEmpty: boolean;
 }
 
-/** The command palette is deliberately lexical-only: it is a jump surface. */
+/** Keep fast record matches independent of the slower media lookups. */
 export function useGlobalSearch(
   searchQuery: string,
   entityKind?: SearchableEntity,
@@ -45,6 +47,11 @@ export function useGlobalSearch(
   const [query] = useDebouncedValue(searchQuery, {
     wait: LEXICAL_DEBOUNCE_MS,
   });
+  const [mediaQuery] = useDebouncedValue(searchQuery, { wait: 450 });
+  const mediaScope = !entityKind || entityKind === "image";
+  const mediaEnabled =
+    mediaScope && mediaQuery === searchQuery && mediaQuery.trim().length > 0;
+  const media = useMediaSearch(mediaQuery, mediaEnabled, 5);
   const shouldSearch = query.trim().length > 0;
   // Query options are constructed even while disabled, so their schema-derived
   // input must remain valid before the user has typed anything.
@@ -98,6 +105,7 @@ export function useGlobalSearch(
     searchQuery.trim().length > 0 && (!current || lexical.isPending);
   return {
     results,
+    media,
     filteredActions,
     isLoading,
     isFetching: lexical.isFetching,
@@ -108,6 +116,10 @@ export function useGlobalSearch(
       shouldSearch &&
       !isLoading &&
       !lexical.error &&
+      (!mediaScope || mediaEnabled) &&
+      !media.pending &&
+      !media.photos.length &&
+      !media.documents.length &&
       (results?.length ?? 0) === 0 &&
       filteredActions.length === 0,
   };

@@ -61,6 +61,7 @@ import {
   ProductFamilyToggle,
   useExpandedFamilies,
 } from "./product-family";
+import { useMediaSearch } from "./use-media-search";
 
 interface SearchPageProps {
   query?: string;
@@ -136,15 +137,11 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
     }),
     enabled: relatedShouldSearch,
   });
-  const documentsShouldSearch =
-    relatedShouldSearch && (type === "all" || type === "image");
-  const documents = useQuery({
-    ...search.documents.queryOptions({
-      query: documentsShouldSearch ? relatedDraft : "inactive-search",
-      limit: 8,
-    }),
-    enabled: documentsShouldSearch,
-  });
+  const media = useMediaSearch(
+    relatedDraft,
+    relatedShouldSearch && (type === "all" || type === "image"),
+    8,
+  );
   // Related results belong to the current draft and arrive independently.
   const waitingForDraft = draft !== debouncedDraft;
   const relatedResults = useMemo(() => {
@@ -152,15 +149,6 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
     const primaryRefs = new Set((primary.data ?? []).map((group) => group.key));
     return related.data.groups.filter((group) => !primaryRefs.has(group.key));
   }, [draft, primary.data, related.data, relatedDraft]);
-  const documentResults = useMemo(() => {
-    if (
-      !documentsShouldSearch ||
-      relatedDraft !== draft ||
-      documents.data?.status !== "ready"
-    )
-      return [];
-    return documents.data.results;
-  }, [documents.data, documentsShouldSearch, draft, relatedDraft]);
   // Session-only; nothing here persists across reloads.
   const [recents, setRecents] = useState<string[]>([]);
   const hasQuery = draft.trim().length > 0;
@@ -240,7 +228,25 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
               />
             </section>
           )}
-          {documentResults.length > 0 && (
+          {media.photos.length > 0 && (
+            <section
+              aria-label="Photos"
+              className="border-t-2 border-foreground pt-2"
+            >
+              <h2 className="font-heading text-base font-bold">Photos</h2>
+              {media.photos.map((photo) => (
+                <Link
+                  key={photo.id}
+                  {...getSearchResultRoute(photo)}
+                  className="flex min-h-11 items-center gap-3 border-b border-border px-2 py-2 hover:bg-muted/45"
+                >
+                  <SearchResultMedia item={photo} variant="list" />
+                  <span className="truncate text-sm">{photo.title}</span>
+                </Link>
+              ))}
+            </section>
+          )}
+          {media.documents.length > 0 && (
             <section
               aria-labelledby={documentsHeadingId}
               className="border-t-2 border-foreground pt-2"
@@ -256,7 +262,7 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
                   PDF manuals & receipts
                 </span>
               </Row>
-              <DocumentSearchResults results={documentResults} />
+              <DocumentSearchResults results={media.documents} />
             </section>
           )}
           {relatedDraft === draft ? (

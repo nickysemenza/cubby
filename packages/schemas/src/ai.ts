@@ -754,3 +754,20 @@ export type AiAnalysisRuntime = Record<
   string,
   z.infer<ReturnType<typeof z.json>>
 >;
+
+export const dbMetricsRowSchema = z.object({
+  route: z.string(),
+  workload: z.string(),
+  release: z.string(),
+  invocations: z.number(),
+  durationMsP50: z.number(),
+  durationMsP95: z.number(),
+  queryCountP50: z.number(),
+  queryCountP95: z.number(),
+  queryActiveWallMsP50: z.number(),
+  queryActiveWallMsP95: z.number(),
+  acquireActiveWallMsP50: z.number(),
+  acquireActiveWallMsP95: z.number(),
+  clientQueueActiveWallMsP50: z.number(),
+  clientQueueActiveWallMsP95: z.number(),
+});

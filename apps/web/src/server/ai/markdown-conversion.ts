@@ -53,11 +53,12 @@ const productionPdfMarkdownPort = (): PdfMarkdownPort | null => {
  * back cleanly to passing the raw PDF document to the model.
  */
 export async function convertPdfToMarkdown(
-  bytes: Uint8Array,
+  bytes: Uint8Array | Blob,
   filename: string,
   port?: PdfMarkdownPort | null,
 ): Promise<PdfMarkdownResult | null> {
-  if (bytes.byteLength === 0) return null;
+  const size = bytes instanceof Blob ? bytes.size : bytes.byteLength;
+  if (size === 0) return null;
   const resolvedPort = port === undefined ? productionPdfMarkdownPort() : port;
   if (!resolvedPort) return null;
 
@@ -65,14 +66,16 @@ export async function convertPdfToMarkdown(
     span.setAttributes({
       "ai.provider": "cloudflare",
       "ai.operation": "toMarkdown",
-      "document.bytes": bytes.byteLength,
+      "document.bytes": size,
     });
     try {
-      const normalizedBytes = new Uint8Array(bytes.byteLength);
-      normalizedBytes.set(bytes);
+      const blob =
+        bytes instanceof Blob
+          ? bytes
+          : new Blob([new Uint8Array(bytes)], { type: "application/pdf" });
       const result = await resolvedPort.toMarkdown({
         name: filename || "document.pdf",
-        blob: new Blob([normalizedBytes], { type: "application/pdf" }),
+        blob,
       });
       if (result.format === "error") {
         log.warn("Workers AI toMarkdown returned error", {

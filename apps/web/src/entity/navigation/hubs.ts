@@ -1,6 +1,5 @@
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { BookOpenTextIcon } from "@phosphor-icons/react/dist/csr/BookOpenText";
-import { ChartBarIcon } from "@phosphor-icons/react/dist/csr/ChartBar";
 import { ChartLineIcon } from "@phosphor-icons/react/dist/csr/ChartLine";
 import { ClockCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ClockCounterClockwise";
 import { GearIcon } from "@phosphor-icons/react/dist/csr/Gear";
@@ -141,20 +140,6 @@ export const HUBS: readonly Hub[] = [
       entityList("planting", "/garden/plantings", "Plantings"),
       entityList("plant", "/garden/plants", "Plants"),
       entityList("gardenEntry", "/garden/log", "Log"),
-    ],
-  },
-  {
-    id: "emails",
-    label: "Emails",
-    prefix: "/emails",
-    tabs: [
-      entityList("email", "/emails"),
-      {
-        to: "/emails/coverage",
-        label: "Coverage",
-        name: "Email coverage",
-        icon: ChartBarIcon,
-      },
     ],
   },
   {

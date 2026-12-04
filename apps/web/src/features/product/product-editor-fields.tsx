@@ -53,6 +53,7 @@ import { Description } from "~/ui/text/description";
 import type { SpecializedIntentRendererProps } from "../../entity/editing/entity-primitive-fields";
 import { mergeOwnedIds } from "../../entity/editing/shared-id-field";
 import type { EntityEditRecord } from "../../entity/editing/types";
+import { PrefillFromUrl } from "./prefill-from-url";
 import {
   attachedImageWithContentType,
   asPendingImage,
@@ -585,10 +586,12 @@ export function ProductIdentifyAction({
   form,
   existingImages,
   pendingImages,
+  creating = false,
 }: {
   form: UseFormReturn<FieldValues>;
   existingImages: readonly PendingImage[];
   pendingImages: readonly PendingImage[];
+  creating?: boolean;
 }) {
   const removedImageIds = z
     .array(z.string())
@@ -598,11 +601,14 @@ export function ProductIdentifyAction({
     (image) => !removedImageIds.includes(image.id),
   );
   return (
-    <IdentifyProductButton
-      form={productIdentityFormPort(form)}
-      existingImages={[...identifiable]}
-      pendingImages={[...pendingImages]}
-    />
+    <Stack gap="sm">
+      {creating && <PrefillFromUrl form={form} />}
+      <IdentifyProductButton
+        form={productIdentityFormPort(form)}
+        existingImages={[...identifiable]}
+        pendingImages={[...pendingImages]}
+      />
+    </Stack>
   );
 }
 

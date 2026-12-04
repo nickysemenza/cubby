@@ -57,6 +57,7 @@ export function productMedia({
           form={form}
           existingImages={existingImages}
           pendingImages={pendingImages}
+          creating={!record}
         />
       </Suspense>
     ),

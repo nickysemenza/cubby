@@ -36,6 +36,7 @@ import {
   initiateDocumentUpload,
   initiateImageUploadWithoutEntity,
 } from "~/server/domains/image/repo/image-storage";
+import { readDocumentText } from "~/server/domains/image/service/document-text";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { executeEntityAs } from "~/server/entity-kernel/execute";
 import { AppError, createAppError } from "~/server/errors/app-error";
@@ -226,6 +227,7 @@ export function projectImageSummaries<TImage>(
 export const imageHandlers = implementOperationDomain(imageContract, {
   recordSightings: (context, input) =>
     recordImageSightings(context.db, input.items, context.actorContext),
+  readDocumentText: (context, input) => readDocumentText(context.db, input.id),
   analysis: (context, input) => readImageAnalysis(context, input.id),
   recordAnalysis: (context, input) =>
     recordImageAnalysis(context, input.id, input.analysis),

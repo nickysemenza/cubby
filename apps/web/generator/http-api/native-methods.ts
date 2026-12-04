@@ -1,5 +1,7 @@
 /** Native convenience names for operations that need no handwritten mapping. */
 export const CLIENT_PASSTHROUGH_METHODS = {
+  "search.photos": { method: "searchPhotos", doc: null },
+  "search.documents": { method: "searchDocuments", doc: null },
   "machinery.read": { method: "readMachinery", doc: null },
   "machinery.decide": { method: "decideMachinery", doc: null },
   "machinery.previewDrift": { method: "previewMachineryDrift", doc: null },

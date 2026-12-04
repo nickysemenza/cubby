@@ -1,52 +1,51 @@
 import { entitySchema } from "@cubby/schemas/entity";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { sql, and, inArray } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { image as searchTableimage } from "~/server/db/schema";
-import { image } from "~/server/db/schema";
-import { withOptionalLimit } from "~/server/generic/embedding/repo/embedding-load-options";
+import { aiAnalysis, image } from "~/server/db/schema";
 import type {
   EmbeddingLoadOptions,
   SearchableEntityText,
   SearchReadPort,
 } from "~/server/generic/search/repo/search-read-port";
 
+import { matchingDocumentText } from "./document-text";
+
 async function loadEmbeddingText(
   db: Database | DrizzleTransaction,
   options: EmbeddingLoadOptions = {},
 ): Promise<SearchableEntityText[]> {
-  const queryConfig = withOptionalLimit(
-    {
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(
-              notDeleted(image),
-              options.ids?.length
-                ? inArray(
-                    image.id,
-                    options.ids.map((id) => parseEntityId("image", id)),
-                  )
-                : undefined,
-            ),
-          ),
-      },
-      columns: { id: true, filename: true },
-    },
-    options.limit,
-  );
-  const rows = await unwrapDb(db).query.image.findMany(queryConfig);
+  const query = unwrapDb(db)
+    .select({
+      id: image.id,
+      filename: image.filename,
+      markdown: sql<string | null>`${aiAnalysis.result}->>'markdown'`,
+    })
+    .from(image)
+    .leftJoin(aiAnalysis, matchingDocumentText)
+    .where(
+      and(
+        notDeleted(image),
+        options.ids?.length
+          ? inArray(
+              image.id,
+              options.ids.map((id) => parseEntityId("image", id)),
+            )
+          : undefined,
+      ),
+    );
+  const rows = await (options.limit === undefined
+    ? query
+    : query.limit(options.limit));
   return rows.map((row) => ({
     entityKind: "image",
     entityId: row.id,
-    embeddingText: row.filename,
+    embeddingText: [row.filename, row.markdown].filter(Boolean).join("\n"),
   }));
 }
 export const imageSearch = {
