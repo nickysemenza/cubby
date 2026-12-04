@@ -959,18 +959,19 @@ export function pagedRead(
         (next !== null && next !== "capped") ||
         call.skip + available.length < all.length;
       if (byteCapped || !more || added === 0) break;
-      const avgRowBytes = Math.max(1, accBytes / collected.length);
-      const estimatedFit = Math.floor(
-        Math.max(0, MCP_PAGE_MAX_BYTES - emptyFinalBytes - accBytes) /
-          avgRowBytes,
-      );
-      if (estimatedFit <= 0) {
+      const remainingBytes = MCP_PAGE_MAX_BYTES - emptyFinalBytes - accBytes;
+      if (remainingBytes <= 0) {
         byteCapped = true;
         break;
       }
+      const avgRowBytes = Math.max(1, accBytes / collected.length);
+      const estimatedFit = Math.floor(remainingBytes / avgRowBytes);
+      // Never stop early on an average-row heuristic when budget remains: a
+      // single large row can be followed by smaller rows that still fit.
       windowSize = Math.min(
         remaining,
-        Math.max(1, Math.min(chunkCap, estimatedFit)),
+        chunkCap,
+        Math.max(Math.min(remaining, chunkCap, 8), estimatedFit),
       );
     }
 

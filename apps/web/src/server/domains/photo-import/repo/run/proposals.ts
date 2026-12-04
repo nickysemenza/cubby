@@ -718,11 +718,18 @@ export async function listPhotoRunContextPage(
   const owner = assertPhotoContextRun(run);
   const roster = await loadRunImages(db, run.id);
   const live = roster.ordered.filter((row) => row.imageDeletedAt === null);
-  const slice = live.slice(options.cursor, options.cursor + options.limit);
-  const images = await loadPhotoRunContextImages(db, slice, {
-    withImageUrls: options.withImageUrls,
-  });
-  const dropped = slice.length - images.length;
+  let scan = options.cursor;
+  let dropped = 0;
+  const images: PhotoRunContextImageRow[] = [];
+  while (images.length < options.limit && scan < live.length) {
+    const batch = live.slice(scan, scan + (options.limit - images.length));
+    scan += batch.length;
+    const hydrated = await loadPhotoRunContextImages(db, batch, {
+      withImageUrls: options.withImageUrls,
+    });
+    dropped += batch.length - hydrated.length;
+    images.push(...hydrated);
+  }
   return {
     ...owner,
     defaults: run.input?.defaults ?? null,
@@ -818,7 +825,24 @@ export async function readRemainingPhotoRunContextPage(
       );
       return entry ? [entry] : [];
     });
-    const dropped = pageRows.length - pageImages.length;
+    let scan = options.cursor + pageRows.length;
+    let dropped = pageRows.length - pageImages.length;
+    while (
+      options.withImageUrls &&
+      pageImages.length < options.limit &&
+      scan < pendingRows.length
+    ) {
+      const batch = pendingRows.slice(
+        scan,
+        scan + (options.limit - pageImages.length),
+      );
+      scan += batch.length;
+      const extra = await loadPhotoRunContextImages(txDb, batch, {
+        withImageUrls: true,
+      });
+      dropped += batch.length - extra.length;
+      pageImages.push(...extra);
+    }
     return {
       ...owner,
       images: pageImages,
