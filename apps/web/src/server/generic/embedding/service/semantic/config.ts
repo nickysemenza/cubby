@@ -5,7 +5,7 @@ import {
 } from "@cubby/shared/ai/models";
 
 export interface SemanticEmbeddingConfig {
-  provider: "openai";
+  provider: "cloudflare";
   model: SupportedEmbeddingModel;
   dimensions: number;
 }

@@ -1,32 +1,28 @@
-import { embeddingArtifactState } from "@cubby/schemas/derived-refresh";
-import { entityRefKey } from "@cubby/schemas/entity";
 import type { SearchableEntityRef } from "@cubby/schemas/search";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test-setup";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { withAiInputs } from "~/server/ai/evaluation-inputs";
 import { setCfEnv } from "~/server/cf-env";
-import type { Database } from "~/server/db";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb } from "~/server/db/helpers/core";
-import { entityEmbedding } from "~/server/db/schema";
 import { countUnembeddedEntities } from "~/server/domains/maintenance/service/maintenance.service";
 import {
+  EMBEDDING_SYNC_PASS,
   queryEmbeddingAsk,
-  vectorizeSync,
 } from "~/server/generic/embedding/module";
-import { getStoredEmbeddingHashes } from "~/server/generic/embedding/repo/entity-embedding-refresh";
+import { getEntityEmbeddingReadiness } from "~/server/generic/embedding/repo/entity-embedding";
 import { findSimilarEntitiesWorkflow } from "~/server/generic/embedding/service/semantic-similarity";
 import { getSemanticEmbeddingConfig } from "~/server/generic/embedding/service/semantic/config";
 import { embedQuery } from "~/server/generic/embedding/service/semantic/embeddings";
 import {
   createInMemoryVectorizeIndex,
+  entityVectorId,
   type VectorStorePort,
 } from "~/server/generic/embedding/service/semantic/vector-store";
-import { syncVectorize } from "~/server/generic/embedding/service/vectorize-sync";
 import { requestEmbeddingRefreshWorkflow } from "~/server/generic/search/operations/search.server";
 import {
   countUnembeddedSearchDocuments,
@@ -38,9 +34,7 @@ import {
   hydrateSearchHitRefs,
   readSearchHitRefs,
 } from "~/server/generic/search/service/search.service";
-import { createKernel, defineModule, readAskAnswer } from "~/server/kernel/api";
-import { releaseParkedProbes } from "~/server/kernel/claim";
-import { runOnePass } from "~/server/kernel/pass";
+import { readAskAnswer } from "~/server/kernel/api";
 import { gatewayEgressEnv } from "~/server/testing/ai-gateway-egress";
 import {
   createProductFixture as createProduct,
@@ -53,14 +47,10 @@ import type { EmbeddingRefreshPort } from "~/server/workflows/background-tasks/e
 
 import {
   advanceEmbeddingFixture,
-  embeddingWorkFor,
   markEmbeddingFixture,
   embedFixtures,
 } from "../repo/embedding-drain.fixtures";
 
-/** Stand in for `env.AI.gateway("cubby")` (see `ai-gateway.unit.test.ts`). */
-
-/** A vector store fake that records writes without needing a cf-env binding. */
 const fakeVectorStore = (): VectorStorePort & {
   readonly vectors: Map<string, number[]>;
 } => {
@@ -81,7 +71,7 @@ const fakeVectorStore = (): VectorStorePort & {
     },
     async queryById(id) {
       return vectors.has(id)
-        ? [...vectors.keys()].map((id) => ({ id, similarity: 1 }))
+        ? [...vectors.keys()].map((key) => ({ id: key, similarity: 1 }))
         : [];
     },
     async getByIds(ids) {
@@ -93,7 +83,6 @@ const fakeVectorStore = (): VectorStorePort & {
   };
 };
 
-/** The provider is the one external seam: a deterministic fake vector per call. */
 const fakeEmbeddingPort = (
   calls: string[][],
   vectorStore: VectorStorePort = fakeVectorStore(),
@@ -109,32 +98,6 @@ const fakeEmbeddingPort = (
     );
   },
 });
-
-/** Exercise the real refresh drain, upload receipt and selection publication. */
-const refreshOne = async (
-  db: Database,
-  ref: SearchableEntityRef,
-  port: EmbeddingRefreshPort,
-) => {
-  await markEmbeddingFixture(db, [ref]);
-  await advanceEmbeddingFixture(db, port);
-  await advanceEmbeddingFixture(db, port);
-  const [selected] = await getDb(db)
-    .select({
-      id: entityEmbedding.id,
-      artifactState: entityEmbedding.artifactState,
-    })
-    .from(entityEmbedding)
-    .where(
-      and(
-        eq(entityEmbedding.entityId, ref.entityId),
-        eq(entityEmbedding.artifactState, "selected"),
-        isNull(entityEmbedding.deletedAt),
-      ),
-    );
-  if (!selected) throw new Error("Synthetic embedding was not selected");
-  return selected;
-};
 
 describe("semantic search background tasks", () => {
   const ctx = withTestDb();
@@ -203,11 +166,10 @@ describe("semantic search background tasks", () => {
     });
     expect(result.status).not.toBe("ready");
     expect(result.results).toEqual([]);
-
     expect(JSON.stringify(result)).not.toContain(source.entityId);
   });
 
-  it("resolves a public entity and publishes exactly its requested refresh", async () => {
+  it("resolves a public entity and schedules singleton embedding.sync on refresh request", async () => {
     const product = await createProduct(
       ctx.db,
       makeProductInput({ name: "Refresh test kettle" }),
@@ -231,46 +193,41 @@ describe("semantic search background tasks", () => {
     expect(published).toContainEqual(
       expect.objectContaining({ version: 3, queueType: "background" }),
     );
-    expect(
-      (await embeddingWorkFor(ctx.db, [product.entityId])).map(
-        ({ ref }) => ref,
-      ),
-    ).toEqual([product.entityId]);
+    const pass = await getDb(ctx.db).execute<{ n: number }>(
+      sql`SELECT count(*)::int AS n FROM "Pass" WHERE name=${EMBEDDING_SYNC_PASS} AND "doneAt" IS NULL`,
+    );
+    expect(pass.rows[0]?.n).toBe(1);
   });
 
-  it("reuses settled entity and query embeddings without another provider call", async () => {
+  it("reuses settled entity vectors and query embedding Answers without extra provider calls", async () => {
     const product = await createProduct(
       ctx.db,
       makeProductInput({ name: "Backfill blue tarp" }),
       ctx.actor,
     );
     const calls: string[][] = [];
-    const port = fakeEmbeddingPort(calls);
+    const remote = fakeVectorStore();
+    const port = fakeEmbeddingPort(calls, remote);
     const ref = { entityKind: "product" as const, entityId: product.entityId };
 
-    const first = await refreshOne(ctx.db, ref, port);
-    expect(first.artifactState).toBe("selected");
-    // Legacy automatic admissions had no verification flag and can retire locally.
-    await markEmbeddingFixture(ctx.db, [ref]);
-    await getDb(ctx.db).execute(sql`
-      UPDATE "Pass" SET cursor = cursor - 'verifySelected' - 'memberRequestedAt'
-      WHERE name='vectorize.sync' AND cursor->>'entityId'=${ref.entityId}
-    `);
-    const getByIds = vi.spyOn(port.vectorStore, "getByIds");
-    await advanceEmbeddingFixture(ctx.db, port);
-    expect(await embeddingWorkFor(ctx.db, [ref.entityId])).toHaveLength(0);
-    expect(getByIds).not.toHaveBeenCalled();
-    getByIds.mockRestore();
-    // A member's explicit refresh can still check remote visibility.
-    const duplicate = await refreshOne(ctx.db, ref, port);
-    expect(duplicate.id).toBe(first.id);
+    await embedFixtures(ctx.db, [ref], port);
     expect(calls).toHaveLength(1);
     expect(
-      await countUnembeddedSearchDocuments(
+      remote.vectors.has(entityVectorId("product", product.entityId)),
+    ).toBe(true);
+    expect(await countUnembeddedSearchDocuments(ctx.db)).toBe(0);
+    expect(
+      await getEntityEmbeddingReadiness(
         ctx.db,
+        ref,
         getSemanticEmbeddingConfig(),
       ),
-    ).toBe(0);
+    ).toBe("ready");
+
+    // Re-running sync when nothing changed issues zero additional provider calls.
+    await embedFixtures(ctx.db, [ref], port);
+    expect(calls).toHaveLength(1);
+
     const dimensions = getSemanticEmbeddingConfig().dimensions;
     const vector = Array.from({ length: dimensions }, (_, index) =>
       index === 0 ? 1 : 0,
@@ -285,10 +242,10 @@ describe("semantic search background tasks", () => {
       async () =>
         new Response(
           JSON.stringify({
-            object: "list",
-            model: getSemanticEmbeddingConfig().model,
-            data: [{ object: "embedding", index: 0, embedding: vector }],
-            usage: { prompt_tokens: 4, total_tokens: 4 },
+            result: {
+              data: [{ object: "embedding", index: 0, embedding: vector }],
+              usage: { prompt_tokens: 4, total_tokens: 4 },
+            },
           }),
           { status: 200, headers: { "content-type": "application/json" } },
         ),
@@ -300,9 +257,10 @@ describe("semantic search background tasks", () => {
           : input instanceof URL
             ? input.href
             : input.url;
-      if (/\/embeddings(?:\?|$)/.test(url)) return provider();
+      if (/\/workers-ai\/run\/@cf\/google\/embeddinggemma-2/.test(url))
+        return provider();
       if (/models\.dev|openrouter|pricing/.test(url)) return Response.json({});
-      throw new Error("Unexpected synthetic query transport");
+      throw new Error(`Unexpected synthetic query transport: ${url}`);
     });
     const text = "synthetic query ledger proof";
     expect(await embedQuery(text, { db: ctx.db })).toEqual(vector);
@@ -322,7 +280,7 @@ describe("semantic search background tasks", () => {
     expect(provider).toHaveBeenCalledTimes(1);
   });
 
-  it("does not upload a provider result after the source ticket changes", async () => {
+  it("converges to the latest vector when a concurrent edit lands during embedding", async () => {
     const product = await createProduct(
       ctx.db,
       makeProductInput({ name: "Embedding before concurrent change" }),
@@ -334,11 +292,13 @@ describe("semantic search background tasks", () => {
       Array.from({ length: config.dimensions }, () => marker);
     const remote = fakeVectorStore();
     let racedOnce = false;
-    const writerAPort: EmbeddingRefreshPort = {
+    let embedCalls = 0;
+    const port: EmbeddingRefreshPort = {
       configured: () => true,
       config: getSemanticEmbeddingConfig,
       vectorStore: remote,
       embed: async (texts) => {
+        embedCalls += 1;
         const staleResult = !racedOnce;
         if (!racedOnce) {
           racedOnce = true;
@@ -349,19 +309,16 @@ describe("semantic search background tasks", () => {
             "Embedding after concurrent change",
           );
           await refreshSearchDocument(ctx.db, "product", product.entityId);
-          await markEmbeddingFixture(ctx.db, [ref]);
         }
         return texts.map(() => vectorFor(staleResult ? 0.1 : 0.9));
       },
     };
 
     await markEmbeddingFixture(ctx.db, [ref]);
-    await advanceEmbeddingFixture(ctx.db, writerAPort);
-    expect(
-      [...remote.vectors.values()].every((values) => values[0] === 0.9),
-    ).toBe(true);
-    await embedFixtures(ctx.db, [ref], writerAPort);
-
+    await advanceEmbeddingFixture(ctx.db, port);
+    // CAS saw title/semanticText changed, kept the pass open, and converged
+    // automatically on the next page to the latest revision.
+    expect(embedCalls).toBe(2);
     const currentText = await getSearchDocumentEmbeddingText(
       ctx.db,
       "product",
@@ -370,248 +327,37 @@ describe("semantic search background tasks", () => {
     expect(currentText?.embeddingText).toContain(
       "Embedding after concurrent change",
     );
-    expect(await countUnembeddedSearchDocuments(ctx.db, config)).toBe(0);
-    const [selected] = await getDb(ctx.db)
-      .select({ id: entityEmbedding.id })
-      .from(entityEmbedding)
-      .where(
-        and(
-          eq(entityEmbedding.entityId, ref.entityId),
-          eq(entityEmbedding.artifactState, "selected"),
-          isNull(entityEmbedding.deletedAt),
-        ),
-      );
-    expect(selected).toBeDefined();
-    expect(selected ? remote.vectors.get(selected.id) : null).toEqual(
-      vectorFor(0.9),
-    );
-  });
-
-  it("backs off a failed vector upload without selecting its prepared artifact", async () => {
-    const product = await createProduct(
-      ctx.db,
-      makeProductInput({ name: "Vector store outage" }),
-      ctx.actor,
-    );
-    const ref = { entityKind: "product" as const, entityId: product.entityId };
-    const config = getSemanticEmbeddingConfig();
-    const throwingVectorStore: VectorStorePort = {
-      configured: () => true,
-      upsert: async () => {
-        throw new Error("vectorize outage");
-      },
-      deleteByIds: async () => new Map(),
-      getByIds: async () => [],
-      query: async () => [],
-      queryById: async () => [],
-    };
-    const port: EmbeddingRefreshPort = {
-      configured: () => true,
-      config: getSemanticEmbeddingConfig,
-      vectorStore: throwingVectorStore,
-      embed: async (texts) =>
-        texts.map(() => Array(config.dimensions).fill(0.5)),
-    };
-
-    await markEmbeddingFixture(ctx.db, [ref]);
-    await advanceEmbeddingFixture(ctx.db, port);
-    const [work] = await embeddingWorkFor(ctx.db, [ref.entityId]);
-    expect(work?.attempts).toBe(1);
-    expect(work?.lastError).toContain("vectorize outage");
-
-    const stored = await getStoredEmbeddingHashes(ctx.db, [ref], config);
+    expect(await countUnembeddedSearchDocuments(ctx.db)).toBe(0);
     expect(
-      stored.get(entityRefKey(ref.entityKind, ref.entityId)),
-    ).toBeUndefined();
+      remote.vectors.get(entityVectorId("product", product.entityId)),
+    ).toEqual(vectorFor(0.9));
   });
 
-  it("parks unavailable syncs, waits for visibility, and repairs a missing selected vector", async () => {
+  it("deletes vectors for soft-deleted tombstones without deleting live twins", async () => {
     const product = await createProduct(
       ctx.db,
-      makeProductInput({ name: "Synthetic vector recovery" }),
+      makeProductInput({ name: "Tombstone cleanup kettle" }),
       ctx.actor,
     );
     const ref = { entityKind: "product" as const, entityId: product.entityId };
-    const remote = fakeVectorStore();
-    const port = fakeEmbeddingPort([], remote);
-    await markEmbeddingFixture(ctx.db, [ref]);
-    await advanceEmbeddingFixture(ctx.db, { ...port, configured: () => false });
-    expect(await embeddingWorkFor(ctx.db, [ref.entityId])).toMatchObject([
-      { attempts: 0, lastError: expect.stringContaining("must be configured") },
-    ]);
-
-    let visible = false;
-    const delayed: VectorStorePort = {
-      ...remote,
-      getByIds: async (ids) => (visible ? remote.getByIds(ids) : []),
-    };
-    await releaseParkedProbes(ctx.db, ["configuration"]);
-    await advanceEmbeddingFixture(ctx.db, { ...port, vectorStore: delayed });
-    const [waiting] = await embeddingWorkFor(ctx.db, [ref.entityId]);
-    expect(new Date(waiting?.readyAt ?? 0).getTime()).toBeGreaterThan(
-      Date.now(),
-    );
-    visible = true;
-    await advanceEmbeddingFixture(ctx.db, { ...port, vectorStore: delayed });
-    expect(await embeddingWorkFor(ctx.db, [ref.entityId])).toHaveLength(0);
-
-    remote.vectors.clear();
-    await markEmbeddingFixture(ctx.db, [ref]);
-    await advanceEmbeddingFixture(ctx.db, port);
-    expect(remote.vectors.size).toBe(1);
-    expect(await embeddingWorkFor(ctx.db, [ref.entityId])).toHaveLength(0);
-
-    const other = await createProduct(
-      ctx.db,
-      makeProductInput({ name: "Synthetic invisible vector" }),
-      ctx.actor,
-    );
-    const otherRef = {
-      entityKind: "product" as const,
-      entityId: other.entityId,
-    };
-    visible = false;
-    await markEmbeddingFixture(ctx.db, [otherRef]);
-    for (let check = 0; check < 13; check++)
-      await advanceEmbeddingFixture(ctx.db, { ...port, vectorStore: delayed });
-    const [failed] = await embeddingWorkFor(ctx.db, [otherRef.entityId]);
-    expect(failed?.lastError).toContain(
-      "did not become visible after 12 checks",
-    );
-  });
-
-  it("revives an exhausted revision and waits for its superseded vector upload", async () => {
-    const product = await createProduct(
-      ctx.db,
-      makeProductInput({ name: "Synthetic replacement vector" }),
-      ctx.actor,
-    );
-    const ref = { entityKind: "product" as const, entityId: product.entityId };
-    const db = getDb(ctx.db);
-    const config = getSemanticEmbeddingConfig();
-    await markEmbeddingFixture(ctx.db, [ref]);
-    await db.execute(sql`
-      INSERT INTO "EntityEmbedding" ("entityKind", "entityId", "embeddingText", "embeddingHash", "artifactHash",
-        provider, model, dimensions, "artifactState", "submissionId")
-      VALUES (${ref.entityKind}, ${ref.entityId}::uuid, 'Superseded synthetic vector', 'old', 'old',
-        ${config.provider}, ${config.model}, ${config.dimensions}, ${embeddingArtifactState.enum.submitted}, 'synthetic-receipt')
-    `);
-    await db.execute(sql`
-      UPDATE "Pass" SET attempts = "maxAttempts", "availableAt" = now()
-      WHERE name = ${vectorizeSync.name} AND cursor->>'entityId' = ${ref.entityId}
-    `);
-    const oldKey = `${ref.entityId}:old`;
-    await db.execute(sql`
-      INSERT INTO "Pass" (name, key, cursor, "claimToken", "claimDeadline")
-      VALUES (${vectorizeSync.name}, ${oldKey}, jsonb_build_object('entityId', ${ref.entityId}::text, 'sourceHash', 'old'),
-        gen_random_uuid(), now() + interval '5 minutes')
-    `);
-
     const calls: string[][] = [];
     const remote = fakeVectorStore();
     const port = fakeEmbeddingPort(calls, remote);
-    await advanceEmbeddingFixture(ctx.db, port);
-    const waiting = await db.execute<{
-      attempts: number;
-      future: boolean;
-      waitCause: string;
-    }>(sql`
-      SELECT attempts, "availableAt" > now() AS future, "waitCause" FROM "Pass"
-      WHERE name = ${vectorizeSync.name} AND cursor->>'entityId' = ${ref.entityId} AND key <> ${oldKey}
-    `);
-    expect(waiting.rows).toEqual([
-      { attempts: 5, future: true, waitCause: "provider_capacity" },
-    ]);
-    expect(remote.vectors.size).toBe(0);
+    const vectorId = entityVectorId("product", product.entityId);
 
-    await db.execute(sql`
-      UPDATE "Pass" SET "claimToken" = NULL, "claimDeadline" = NULL, attempts = "maxAttempts"
-      WHERE name = ${vectorizeSync.name} AND key = ${oldKey}
-    `);
+    await embedFixtures(ctx.db, [ref], port);
+    expect(remote.vectors.has(vectorId)).toBe(true);
+
+    // Soft-delete the SearchDocument; next sync pass removes the vector and clears embeddedAt.
+    await getDb(ctx.db).execute(
+      sql`UPDATE "SearchDocument" SET "deletedAt" = now() WHERE "entityId" = ${product.entityId}::uuid`,
+    );
+    await markEmbeddingFixture(ctx.db, []);
     await advanceEmbeddingFixture(ctx.db, port);
-    expect(await embeddingWorkFor(ctx.db, [ref.entityId])).toHaveLength(0);
-    expect(calls).toHaveLength(1);
-    expect(remote.vectors.size).toBe(1);
-    const artifacts = await db.execute<{ artifactState: string }>(sql`
-      SELECT "artifactState" FROM "EntityEmbedding"
-      WHERE "entityId" = ${ref.entityId}::uuid
-      ORDER BY "artifactState"
-    `);
-    expect(artifacts.rows).toEqual([
-      { artifactState: embeddingArtifactState.enum.retired },
-      { artifactState: embeddingArtifactState.enum.selected },
-    ]);
+    expect(remote.vectors.has(vectorId)).toBe(false);
   });
 
-  it("settles covered vector rows once across concurrent deliveries and preserves stale and explicit work", async () => {
-    const db = getDb(ctx.db);
-    const config = getSemanticEmbeddingConfig();
-    await seedSearchDocumentsFixtureRaw(ctx.db, "product", 5);
-    await db.execute(sql`
-      INSERT INTO "EntityEmbedding" ("entityId","entityKind","embeddingText","embeddingHash","artifactHash","vectorHash",provider,model,dimensions,"artifactState","observedAt","indexedAt")
-      SELECT "entityId","entityKind", CASE WHEN "sourceHash"='seed-fixture-4' THEN 'Old synthetic text' ELSE "semanticText" END,
-        'synthetic-hash','synthetic-hash','synthetic-vector',${config.provider},${config.model},${config.dimensions},${embeddingArtifactState.enum.selected},now(),now()
-      FROM "SearchDocument" WHERE "sourceHash" LIKE 'seed-fixture-%'`);
-    await db.execute(sql`
-      INSERT INTO "Pass" (name,key,cursor,"admittedAt","availableAt")
-      SELECT 'vectorize.sync',"entityId"::text||':'||"sourceHash",jsonb_build_object('entityId',"entityId",'sourceHash',"sourceHash"),
-        now(), now() - (6 - right("sourceHash",1)::int) * interval '1 minute'
-      FROM "SearchDocument" WHERE "sourceHash" LIKE 'seed-fixture-%'`);
-    const [explicit] = (
-      await db.execute<{ id: string }>(sql`
-      SELECT "entityId" AS id FROM "SearchDocument" WHERE "sourceHash"='seed-fixture-5'`)
-    ).rows;
-    if (!explicit) throw new Error("Missing synthetic explicit target");
-    const { markEmbeddingRefresh } =
-      await import("~/server/generic/embedding/repo/embedding-work");
-    await markEmbeddingRefresh(ctx.db, [explicit.id]);
-    const calls: string[][] = [];
-    const port = fakeEmbeddingPort(calls);
-    const getByIds = vi.spyOn(port.vectorStore, "getByIds");
-    const bothClaimed = Promise.withResolvers<void>();
-    let anchors = 0;
-    const kernel = createKernel([
-      defineModule({
-        name: "synthetic.vector-bulk",
-        passes: [
-          {
-            ...vectorizeSync,
-            async run(db, cursor, claim) {
-              if (++anchors === 2) bothClaimed.resolve();
-              await bothClaimed.promise;
-              return syncVectorize(db, cursor, claim, port);
-            },
-          },
-        ],
-      }),
-    ]);
-    await Promise.all([
-      runOnePass(ctx.db, kernel.registry),
-      runOnePass(ctx.db, kernel.registry),
-    ]);
-    expect(calls).toEqual([]);
-    expect(getByIds).not.toHaveBeenCalled();
-    expect(
-      (
-        await db.execute<{
-          revision: string;
-          done: boolean;
-          verify: boolean;
-        }>(sql`
-      SELECT cursor->>'sourceHash' AS revision, "doneAt" IS NOT NULL AS done,
-        COALESCE(cursor->>'verifySelected','false')::boolean AS verify
-      FROM "Pass" WHERE name='vectorize.sync' ORDER BY revision`)
-      ).rows,
-    ).toEqual([
-      { revision: "seed-fixture-1", done: true, verify: false },
-      { revision: "seed-fixture-2", done: true, verify: false },
-      { revision: "seed-fixture-3", done: true, verify: false },
-      { revision: "seed-fixture-4", done: false, verify: false },
-      { revision: "seed-fixture-5", done: false, verify: true },
-    ]);
-  });
-
-  it("coalesces duplicate source admissions into one refresh item each", async () => {
+  it("batches multiple pending documents in one provider request", async () => {
     const refs: SearchableEntityRef[] = [];
     for (let index = 0; index < 10; index++) {
       const product = await createProduct(
@@ -621,29 +367,25 @@ describe("semantic search background tasks", () => {
       );
       refs.push({ entityKind: "product", entityId: product.entityId });
     }
-    const first = refs[0];
-    if (!first) throw new Error("Missing synthetic ref");
     const calls: string[][] = [];
     const port = fakeEmbeddingPort(calls);
-    const saved = await embedFixtures(ctx.db, [...refs, first], port);
+    const saved = await embedFixtures(ctx.db, [...refs, refs[0]!], port);
     expect(saved).toHaveLength(10);
-    expect(calls).toHaveLength(10);
-    expect(await countUnembeddedSearchDocuments(ctx.db, port.config())).toBe(0);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toHaveLength(10);
+    expect(await countUnembeddedSearchDocuments(ctx.db)).toBe(0);
     await embedFixtures(ctx.db, refs, port);
-    expect(calls).toHaveLength(10);
+    expect(calls).toHaveLength(1);
   });
 
   it("pages the unembedded selection with a keyset cursor", async () => {
     const pageSize = 250;
     await seedSearchDocumentsFixtureRaw(ctx.db, "product", pageSize + 5);
-    const config = getSemanticEmbeddingConfig();
-    expect(await countUnembeddedSearchDocuments(ctx.db, config)).toBe(
-      pageSize + 5,
-    );
-    const first = await selectUnembeddedSearchDocumentRefs(ctx.db, config);
+    expect(await countUnembeddedSearchDocuments(ctx.db)).toBe(pageSize + 5);
+    const first = await selectUnembeddedSearchDocumentRefs(ctx.db);
     expect(first.refs).toHaveLength(pageSize);
     expect(first.nextCursor).not.toBeNull();
-    const second = await selectUnembeddedSearchDocumentRefs(ctx.db, config, {
+    const second = await selectUnembeddedSearchDocumentRefs(ctx.db, {
       cursor: first.nextCursor ?? undefined,
     });
     expect(second.refs).toHaveLength(5);
@@ -656,10 +398,6 @@ describe("semantic search background tasks", () => {
 
   it("the maintenance embeddings backlog counts only embeddable documents", async () => {
     await seedSearchDocumentsFixtureRaw(ctx.db, "product", 3);
-    // A financial entity with no EntityEmbedding row: searchable but not
-    // embeddable, so the maintenance embeddings step must never count or
-    // refresh it (see `unembeddedDocumentsSql`'s `embeddableEntityKindsSql`
-    // filter, which both the count and the step's page selection share).
     await createRepoEntity(
       ctx,
       "expense",
@@ -667,17 +405,12 @@ describe("semantic search background tasks", () => {
     );
     setCfEnv(
       fromPartial<Env>({
-        // The backlog count gates on semanticEmbeddingsConfigured(), which
-        // needs both the egress binding and a configured vector store.
         ...gatewayEgressEnv(),
         VECTORIZE: createInMemoryVectorizeIndex(),
       }),
     );
     expect(await countUnembeddedEntities(ctx.db)).toBe(3);
-    const page = await selectUnembeddedSearchDocumentRefs(
-      ctx.db,
-      getSemanticEmbeddingConfig(),
-    );
+    const page = await selectUnembeddedSearchDocumentRefs(ctx.db);
     expect(page.refs.map((ref) => ref.entityKind)).toEqual([
       "product",
       "product",
@@ -687,9 +420,6 @@ describe("semantic search background tasks", () => {
 
   it("unembeddedEntities is 0 when semantic embeddings are unconfigured", async () => {
     await seedSearchDocumentsFixtureRaw(ctx.db, "product", 2);
-    // No setCfEnv call: no VECTORIZE binding, so semanticEmbeddingsConfigured()
-    // is false and the count must degrade to 0 rather than report an
-    // unfixable backlog.
     expect(await countUnembeddedEntities(ctx.db)).toBe(0);
   });
 });

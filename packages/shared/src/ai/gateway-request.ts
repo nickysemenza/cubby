@@ -2,12 +2,7 @@ import { createParser, type EventSourceMessage } from "eventsource-parser";
 import { z } from "zod";
 
 import type { AiGatewayMetadata } from "./gateway-metadata";
-import {
-  getChatModelConfig,
-  getEmbeddingModelConfig,
-  supportedChatModelSchema,
-  supportedEmbeddingModelSchema,
-} from "./models";
+import { getChatModelConfig, supportedChatModelSchema } from "./models";
 
 /**
  * Pure request-shaping helpers shared by every AI Gateway `fetch` shim (web
@@ -1376,25 +1371,13 @@ export async function runProviderGateway(args: {
     !headers.has("cf-aig-byok-alias") &&
     !headers.has("cf-aig-no-wholesale") &&
     ((args.provider === "openai" &&
-      (path === "responses" ||
-        path === "chat/completions" ||
-        path === "embeddings")) ||
+      (path === "responses" || path === "chat/completions")) ||
       (args.provider === "anthropic" && path === "v1/messages"));
   const query = await args.request.query();
   let body = query;
   let url = gatewayProviderUrl({ ...args, endpoint: args.request.endpoint });
   const rest = `https://api.cloudflare.com/client/v4/accounts/${args.accountId}/ai`;
-  if (paid && path === "embeddings") {
-    // Unified Billing has no OpenAI embeddings path; `/ai/run` takes the
-    // catalog id with the model's own input and wraps its answer in `result`.
-    const { model, ...input } = query;
-    body = {
-      model: getEmbeddingModelConfig(supportedEmbeddingModelSchema.parse(model))
-        .unifiedModelId,
-      input,
-    };
-    url = `${rest}/run`;
-  } else if (paid) {
+  if (paid) {
     const model = getChatModelConfig(
       supportedChatModelSchema.parse(query.model),
     );

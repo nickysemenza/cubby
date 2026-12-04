@@ -65,11 +65,22 @@ interface ChatModelDeclaration extends ModelDeclaration {
 
 interface EmbeddingModelDeclaration extends ModelDeclaration {
   role: "embedding";
-  provider: "openai";
+  provider: "cloudflare";
+  gatewayProvider: "workers-ai";
   dimensions: number;
   maxInputTokens: number;
-  /** Cloudflare catalog id for the paid `/ai/run` Unified Billing route. */
-  unifiedModelId: string;
+}
+
+interface RerankerModelDeclaration extends ModelDeclaration {
+  role: "reranker";
+  provider: "cloudflare";
+  gatewayProvider: "workers-ai";
+  maxInputTokens: number;
+}
+
+/** A retired model kept only so historical `AiUsage` rows remain priceable. */
+interface RetiredModelDeclaration extends ModelDeclaration {
+  role: "retired";
 }
 
 /**
@@ -101,8 +112,10 @@ interface CookbookModelDeclaration extends ModelDeclaration {
 type AiModelDeclaration =
   | ChatModelDeclaration
   | EmbeddingModelDeclaration
+  | RerankerModelDeclaration
   | DecisionModelDeclaration
-  | CookbookModelDeclaration;
+  | CookbookModelDeclaration
+  | RetiredModelDeclaration;
 
 /** Every model Cubby can call, keyed by the id the provider itself wants. */
 export const AI_MODELS = {
@@ -142,13 +155,25 @@ export const AI_MODELS = {
     catalogProvider: "anthropic",
     gatewayProvider: "anthropic",
   },
-  "text-embedding-3-small": {
+  "@cf/google/embeddinggemma-2": {
     role: "embedding",
+    provider: "cloudflare",
+    catalogProvider: "cloudflare-workers-ai",
+    gatewayProvider: "workers-ai",
+    dimensions: 512,
+    maxInputTokens: 8192,
+  },
+  "@cf/baai/bge-reranker-base": {
+    role: "reranker",
+    provider: "cloudflare",
+    catalogProvider: "cloudflare-workers-ai",
+    gatewayProvider: "workers-ai",
+    maxInputTokens: 512,
+  },
+  "text-embedding-3-small": {
+    role: "retired",
     provider: "openai",
     catalogProvider: "openai",
-    unifiedModelId: "openai/text-embedding-3-small",
-    dimensions: 1536,
-    maxInputTokens: 8191,
   },
   "typesafe/jev": {
     role: "decision",
@@ -223,11 +248,14 @@ export const storedChatModelSchema = z
   .string()
   .transform((id) => supportedChatModelSchema.safeParse(id).data);
 
-export const supportedEmbeddingModelSchema = z.enum(
-  idsWhere({ role: "embedding" }),
-);
+const supportedEmbeddingModelSchema = z.enum(idsWhere({ role: "embedding" }));
 export type SupportedEmbeddingModel = z.infer<
   typeof supportedEmbeddingModelSchema
+>;
+
+const supportedRerankerModelSchema = z.enum(idsWhere({ role: "reranker" }));
+export type SupportedRerankerModel = z.infer<
+  typeof supportedRerankerModelSchema
 >;
 
 export const supportedDecisionModelSchema = z.enum(
@@ -313,7 +341,10 @@ export const VISION_DECISION_MODEL =
   "@cf/cloudflare/clef" satisfies SupportedDecisionModel;
 
 export const DEFAULT_EMBEDDING_MODEL =
-  "text-embedding-3-small" satisfies SupportedEmbeddingModel;
+  "@cf/google/embeddinggemma-2" satisfies SupportedEmbeddingModel;
+
+export const DEFAULT_RERANKER_MODEL =
+  "@cf/baai/bge-reranker-base" satisfies SupportedRerankerModel;
 
 /**
  * The reasoning dial OpenAI's Responses API accepts. GPT-6 (like gpt-5.1)

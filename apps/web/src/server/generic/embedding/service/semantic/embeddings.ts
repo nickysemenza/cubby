@@ -1,22 +1,17 @@
 import type { OptionalAiUnavailable } from "@cubby/schemas/ai";
 import type { RunId } from "@cubby/schemas/identifiers";
-import {
-  classifyFundingRefusal,
-  paidFundingRefusal,
-} from "@cubby/shared/ai/funding-refusal";
 import { gatewayBaseURL } from "@cubby/shared/ai/gateway-request";
 import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
 import { LRUCache } from "lru-cache";
 import { z } from "zod";
 
-import { fundingResumeAt } from "~/server/ai/budget-window";
 import {
   markPreparationIncomplete,
   preparingWithoutProviders,
   readPreparationQueryEmbedding,
 } from "~/server/ai/evaluation-inputs";
-import { cachedCall } from "~/server/ai/gateway";
 import {
+  cachedCall,
   gatewayConfigured,
   gatewayFetch,
   type GatewayMetadata,
@@ -27,7 +22,6 @@ import {
   runEmbeddingFeature,
 } from "~/server/ai/run-feature";
 import type { Database } from "~/server/db";
-import { WorkDeferredError } from "~/server/kernel/work-errors";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 import { getSemanticEmbeddingConfig } from "./config";
@@ -58,21 +52,20 @@ export function optionalAiUnavailable(
   return {
     status: "unavailable",
     reason:
-      error instanceof AiUpstreamError && paidFundingRefusal(detail)
-        ? "quota"
-        : error instanceof AiUpstreamError && error.status === 429
-          ? "rate_limited"
-          : "upstream_error",
+      error instanceof AiUpstreamError && error.status === 429
+        ? "rate_limited"
+        : "upstream_error",
     detail,
   };
 }
 
-/** The OpenAI embeddings endpoint's response shape, parsed directly — there
- * is no provider SDK on this path, just the gateway's `/openai/embeddings`. */
-const embeddingsResponseSchema = z.object({
-  data: z.array(
-    z.object({ index: z.number(), embedding: z.array(z.number()) }),
-  ),
+const openAiShapedDataSchema = z.array(
+  z.object({ index: z.number().int(), embedding: z.array(z.number()) }),
+);
+const workersAiMatrixDataSchema = z.array(z.array(z.number()));
+
+const workersAiEmbeddingsPayloadSchema = z.object({
+  data: z.union([openAiShapedDataSchema, workersAiMatrixDataSchema]),
   usage: z
     .object({
       prompt_tokens: z.number().optional(),
@@ -80,6 +73,30 @@ const embeddingsResponseSchema = z.object({
     })
     .optional(),
 });
+
+function parseEmbeddingsResponse(json: unknown) {
+  const inner =
+    json &&
+    typeof json === "object" &&
+    "result" in json &&
+    json.result &&
+    typeof json.result === "object"
+      ? json.result
+      : json;
+  const body = workersAiEmbeddingsPayloadSchema.parse(inner);
+  const embeddings = body.data.map((item, index) =>
+    Array.isArray(item)
+      ? { index, vector: item }
+      : { index: item.index, vector: item.embedding },
+  );
+  return {
+    embeddings,
+    usage: {
+      promptTokens: body.usage?.prompt_tokens ?? null,
+      totalTokens: body.usage?.total_tokens ?? null,
+    },
+  };
+}
 
 export interface EmbeddingPorts {
   /**
@@ -89,7 +106,6 @@ export interface EmbeddingPorts {
   readonly fetchFor: (
     metadata: GatewayMetadata,
     observers: EmbeddingObservers,
-    funding: "openai_credit" | "paid",
   ) => typeof fetch;
   /** Provider reachability only; `embedTexts` guards on this alone. */
   readonly configured: () => boolean;
@@ -99,14 +115,11 @@ export interface EmbeddingPorts {
 
 const productionEmbeddingPorts: EmbeddingPorts = {
   // The gateway keys its cache on the request body, so changed text always
-  // misses; caching only ever short-circuits an identical (model, input)
-  // pair, which is deterministic. Repeat search queries were paying the full
-  // provider round-trip (p50 ~940ms) without this.
-  fetchFor: (metadata, observers, funding) =>
-    gatewayFetch("openai", {
+  // misses; caching only short-circuits an identical (model, input) pair.
+  fetchFor: (metadata, observers) =>
+    gatewayFetch("workers-ai", {
       ...cachedCall({ metadata }),
       ...observers,
-      funding,
     }),
   configured: gatewayConfigured,
   vectorStore: productionVectorStore,
@@ -133,8 +146,8 @@ export function semanticEmbeddingsConfigured(
 }
 
 /**
- * One provider request for the array's uncached texts — the adapter batches
- * natively, so every miss comes back from a single call regardless of size.
+ * One Workers AI request for the array's uncached texts — `@cf/google/embeddinggemma-2`
+ * batches natively via `input: string[]` with Matryoshka `dimensions: 512`.
  */
 export async function embedTexts(
   texts: string[],
@@ -176,79 +189,23 @@ export async function embedTexts(
         dimensions: config.dimensions,
         cache: ports === productionEmbeddingPorts,
         embed: async (batch, observers) => {
-          // OpenAI credit first, then paid Unified Billing with no window
-          // budget: embeddings are cheap and never wait while paid can answer.
-          const request = (funding: "openai_credit" | "paid") =>
-            ports.fetchFor(
-              metadata,
-              observers,
-              funding,
-            )(`${gatewayBaseURL("openai")}/embeddings`, {
+          const response = await ports.fetchFor(metadata, observers)(
+            `${gatewayBaseURL("workers-ai")}/run/${config.model}`,
+            {
               method: "POST",
               headers: { "content-type": "application/json" },
               body: JSON.stringify({
-                model: config.model,
                 input: batch,
                 dimensions: config.dimensions,
               }),
-            });
-          let funding: "openai_credit" | "paid" = "openai_credit";
-          let response = await request(funding);
-          if (!response.ok) {
-            const body = await response.clone().text();
-            if (
-              classifyFundingRefusal({
-                status: response.status,
-                text: body,
-                funding,
-              })
-            ) {
-              funding = "paid";
-              response = await request(funding);
-            }
-          }
+            },
+          );
           if (!response.ok) {
             const body = await response.text();
-            const failure = new AiUpstreamError(response.status, body);
-            if (funding === "paid" && paidFundingRefusal(body)) {
-              // A member's search fails readably; background work waits for funding.
-              if (opts?.interactive) throw failure;
-              throw new WorkDeferredError(
-                failure.message,
-                fundingResumeAt(),
-                "ai_funding_window",
-              );
-            }
-            throw failure;
+            throw new AiUpstreamError(response.status, body);
           }
           const json: unknown = await response.json();
-          // Paid `/ai/run` wraps the provider answer in `result`.
-          const body = embeddingsResponseSchema.parse(
-            funding === "paid" &&
-              json &&
-              typeof json === "object" &&
-              "result" in json
-              ? json.result
-              : json,
-          );
-          return {
-            ...(ports === productionEmbeddingPorts &&
-              funding === "openai_credit" && {
-                costEvidence: {
-                  standard: null,
-                  charged: null,
-                  billingReason: "subscriber_credit" as const,
-                },
-              }),
-            embeddings: body.data.map((item) => ({
-              index: item.index,
-              vector: item.embedding,
-            })),
-            usage: {
-              promptTokens: body.usage?.prompt_tokens ?? null,
-              totalTokens: body.usage?.total_tokens ?? null,
-            },
-          };
+          return parseEmbeddingsResponse(json);
         },
       },
       {

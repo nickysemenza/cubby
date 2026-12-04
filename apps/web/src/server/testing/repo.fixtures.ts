@@ -364,7 +364,7 @@ export const renameFixtureRaw = async (
 /**
  * Mint code-less deleted `Entity` identities: the tombstone a hard-deleted
  * payload leaves, and the only identity a projection row may name without a
- * backing payload row (`SearchDocument_entity_fk`, `EntityEmbedding_entity_fk`).
+ * backing payload row (`SearchDocument_entity_fk`).
  */
 export const seedEntityTombstonesFixtureRaw = async (
   db: Database,

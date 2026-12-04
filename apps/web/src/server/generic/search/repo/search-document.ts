@@ -1,9 +1,9 @@
 export { requestedRows as searchRequestedRows } from "~/server/db/helpers/requested";
-import { embeddingArtifactState } from "@cubby/schemas/derived-refresh";
 import { entityRefKey, entitySchema } from "@cubby/schemas/entity";
 import { entityMembership } from "@cubby/schemas/entity-manifest";
 import {
   embeddableEntities,
+  isEmbeddableEntity,
   type SearchableEntity,
   type SearchableEntityRef,
   searchableEntities,
@@ -13,13 +13,16 @@ import {
   type SearchMatchKind,
   type SearchMatchField,
 } from "@cubby/schemas/search";
+import {
+  DEFAULT_EMBEDDING_MODEL,
+  getEmbeddingModelConfig,
+} from "@cubby/shared/ai/models";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { isNull, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { normalizeSearchText } from "~/lib/search-normalization";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { normalizeSearchTextSql } from "~/server/db/computed/search-normalization";
 import {
   unwrapDb,
   isTransaction,
@@ -31,10 +34,35 @@ import { requested as requestedRecords } from "~/server/db/helpers/requested";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { loadSelectedDescriptions } from "~/server/domains/image/repo/image-description-selection";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { getEmbeddingTextsForRefs } from "~/server/generic/embedding/repo/entity-embedding-refresh";
-import type { SemanticEmbeddingConfig } from "~/server/generic/embedding/service/semantic/config";
+import { documentEmbeddingHash } from "~/server/generic/embedding/repo/semantic/hash";
 import type { SearchableEntityText } from "~/server/generic/search/repo/search-read-port";
 import { liveAliasSql } from "~/server/lib/live-row";
+
+export type { SearchableEntityText } from "~/server/generic/search/repo/search-read-port";
+
+/**
+ * One loader call per entity type for a whole set of ids.
+ */
+export async function getEmbeddingTextsForRefs(
+  db: Database | DrizzleTransaction,
+  idsByType: ReadonlyMap<SearchableEntity, string[]>,
+): Promise<SearchableEntityText[]> {
+  // Lazy: domain repositories reach this module, and the scaffold registry
+  // imports every repository.
+  const { kernelScaffold } = await import("~/server/entity-kernel/scaffolds");
+  const chunks = await Promise.all(
+    [...idsByType].map(([entityKind, ids]) =>
+      ids.length === 0
+        ? Promise.resolve<SearchableEntityText[]>([])
+        : (() => {
+            const port = kernelScaffold(entityKind)?.search;
+            if (!port) throw new Error(`${entityKind} has no search read port`);
+            return port.embedding(db, { ids });
+          })(),
+    ),
+  );
+  return chunks.flat();
+}
 
 /** Schema constants for search SQL; services reach them here, not in db/. */
 export const searchEntitySql = (kind: SearchableEntity) =>
@@ -123,7 +151,7 @@ const searchCoverageRowSchema = z.object({
   embeddings: z.number().int().nonnegative(),
 });
 
-/** Live search documents and embeddings per searchable entity. */
+/** Live search documents and current vector coverage per searchable entity. */
 export async function countSearchCoverage(db: Database) {
   const rows = await executeSearchDocumentSql(
     db,
@@ -132,12 +160,11 @@ export async function countSearchCoverage(db: Database) {
       SELECT
         sd."entityKind" AS "entityKind",
         count(DISTINCT sd."entityId")::int AS documents,
-        count(DISTINCT ee."entityId")::int AS embeddings
+        count(DISTINCT sd."entityId") FILTER (
+          WHERE sd."embeddedTextHash" IS NOT NULL
+            AND (sd."embeddingTextHash" IS NULL OR sd."embeddedTextHash" = sd."embeddingTextHash")
+        )::int AS embeddings
       FROM "SearchDocument" sd
-      LEFT JOIN "EntityEmbedding" ee
-        ON ee."entityKind" = sd."entityKind"
-        AND ee."entityId" = sd."entityId"
-        AND ${liveAliasSql("ee")}
       WHERE ${liveAliasSql("sd")}
       GROUP BY sd."entityKind"
     `,
@@ -572,15 +599,26 @@ async function upsertSearchDocumentBatch(
   missing: readonly SearchableEntityRef[] = [],
 ): Promise<SearchDocumentRefreshResult[]> {
   if (entries.length === 0 && missing.length === 0) return [];
+  const embeddingModel = DEFAULT_EMBEDDING_MODEL;
+  const { dimensions } = getEmbeddingModelConfig(embeddingModel);
   const rows = await Promise.all(
     entries.map(async ({ source, body }) => {
       const normalizedText = normalizeSearchText(source.title);
       const sourceHash = await searchDocumentSourceHash(source, body);
+      const embeddingTextHash = isEmbeddableEntity(source.entityKind)
+        ? await documentEmbeddingHash({
+            title: source.title,
+            text: body,
+            model: embeddingModel,
+            dimensions,
+          })
+        : null;
       return {
         ...source,
         body,
         normalizedText,
         sourceHash,
+        embeddingTextHash,
       };
     }),
   );
@@ -590,7 +628,8 @@ async function upsertSearchDocumentBatch(
     sql`
     WITH retired AS MATERIALIZED (
       SELECT d."entityKind", d."entityId", d.title, d.subtitle, d."typeHint",
-        d.aliases, d.keywords, d.body, d."normalizedText", d."sourceHash", d."semanticText", d."searchVector"
+        d.aliases, d.keywords, d.body, d."normalizedText", d."sourceHash",
+        d."embeddingTextHash", d."semanticText", d."searchVector"
       FROM "SearchDocument" d
       JOIN jsonb_to_recordset(${JSON.stringify(missing)}::jsonb)
         AS wanted("entityKind" text, "entityId" uuid)
@@ -600,20 +639,21 @@ async function upsertSearchDocumentBatch(
     INSERT INTO "SearchDocument" (
       "entityKind", "entityId", title, subtitle, "typeHint",
       aliases, keywords, body, "semanticText", "normalizedText",
-      "searchVector", "sourceHash"
+      "searchVector", "sourceHash", "embeddingTextHash"
     )
     SELECT input."entityKind", input."entityId", input.title,
       input.subtitle, input."typeHint", input.aliases, input.keywords,
       input.body, CASE WHEN input.missing THEN input."semanticText" ELSE input.body END, input."normalizedText",
       coalesce(input."searchVector", setweight(to_tsvector('simple', left(input.title, ${SEARCH_VECTOR_PART_CHARS})), 'A') ||
       setweight(to_tsvector('simple', left(concat_ws(' ', input.subtitle, array_to_string(input.aliases, ' '), array_to_string(input.keywords, ' ')), ${SEARCH_VECTOR_PART_CHARS})), 'B') ||
-      setweight(to_tsvector('simple', left(input.body, ${SEARCH_VECTOR_PART_CHARS})), 'D')), input."sourceHash"
+      setweight(to_tsvector('simple', left(input.body, ${SEARCH_VECTOR_PART_CHARS})), 'D')), input."sourceHash",
+      input."embeddingTextHash"
     -- Stream the live-row check and each conflict in the same lock order.
     FROM (
       SELECT i.*, NULL::text AS "semanticText", NULL::tsvector AS "searchVector", false AS missing
       FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS i("entityKind" text, "entityId" uuid,
         title text, subtitle text, "typeHint" text, aliases text[], keywords text[], body text,
-        "normalizedText" text, "sourceHash" text)
+        "normalizedText" text, "sourceHash" text, "embeddingTextHash" text)
       UNION ALL
       SELECT retired.*, true FROM retired
       ORDER BY "entityKind", "entityId" OFFSET 0
@@ -627,6 +667,7 @@ async function upsertSearchDocumentBatch(
         AND current_document.body = input.body
         AND current_document."semanticText" = input.body
         AND current_document.title = input.title
+        AND current_document."embeddingTextHash" IS NOT DISTINCT FROM input."embeddingTextHash"
       FOR NO KEY UPDATE
     )
     ON CONFLICT ("entityKind", "entityId") WHERE "deletedAt" IS NULL DO UPDATE SET
@@ -636,13 +677,16 @@ async function upsertSearchDocumentBatch(
       body = EXCLUDED.body, "semanticText" = EXCLUDED."semanticText",
       "normalizedText" = EXCLUDED."normalizedText",
       "searchVector" = EXCLUDED."searchVector",
-      "sourceHash" = EXCLUDED."sourceHash", "updatedAt" = now(),
+      "sourceHash" = EXCLUDED."sourceHash",
+      "embeddingTextHash" = EXCLUDED."embeddingTextHash",
+      "updatedAt" = now(),
       "deletedAt" = NULL
     WHERE NOT EXISTS (SELECT 1 FROM retired WHERE retired."entityKind" = EXCLUDED."entityKind" AND retired."entityId" = EXCLUDED."entityId")
       AND ("SearchDocument"."sourceHash" IS DISTINCT FROM EXCLUDED."sourceHash"
       OR "SearchDocument".body IS DISTINCT FROM EXCLUDED.body
       OR "SearchDocument"."semanticText" IS DISTINCT FROM EXCLUDED."semanticText"
-      OR "SearchDocument".title IS DISTINCT FROM EXCLUDED.title)
+      OR "SearchDocument".title IS DISTINCT FROM EXCLUDED.title
+      OR "SearchDocument"."embeddingTextHash" IS DISTINCT FROM EXCLUDED."embeddingTextHash")
     RETURNING "entityKind", "entityId"
     ) SELECT coalesce((SELECT jsonb_agg(jsonb_build_object('entityKind', "entityKind", 'entityId', "entityId")) FROM written), '[]'::jsonb) AS changed,
       coalesce((SELECT jsonb_agg(jsonb_build_object('entityKind', "entityKind", 'entityId', "entityId"))
@@ -880,81 +924,32 @@ const embeddableEntityKindsSql = sql.join(
 );
 
 /**
- * Live, embeddable documents whose configured vector is missing or was
- * computed from different text. Restricted to `embeddableEntities`: the
- * three financial entities are searchable but never get an `EntityEmbedding`
- * row (see `entity-manifest.ts`), so without this filter they would show up
- * here forever. This predicate is shared by the Maintenance backlog count,
- * the Maintenance Run's embedding step, and the cron assertion so they
- * cannot disagree.
+ * Live, embeddable documents whose vector has not yet been upserted for the
+ * current embedding prompt hash. Restricted to `embeddableEntities`.
  */
-/**
- * `updatedBefore` is a refresh pass's frozen cutoff: a document whose text
- * changed after the count waits for the next pass.
- */
-const unembeddedDocumentsSql = (
-  config: SemanticEmbeddingConfig,
-  updatedBefore?: string,
-): SQL => sql`
+const unembeddedDocumentsSql = (updatedBefore?: string): SQL => sql`
   FROM "SearchDocument" sd
-  LEFT JOIN "EntityEmbedding" ee
-    ON ee."entityKind" = sd."entityKind"
-    AND ee."entityId" = sd."entityId"
-    AND ee.provider = ${config.provider}
-    AND ee.model = ${config.model}
-    AND ee.dimensions = ${config.dimensions}
-    AND ${notDeleted("ee")}
-    AND ee."artifactState" = ${embeddingArtifactState.enum.selected} AND ee."artifactHash" IS NOT NULL AND ee."vectorHash" IS NOT NULL
-    AND ee."observedAt" IS NOT NULL AND ee."indexedAt" IS NOT NULL
   WHERE ${notDeleted("sd")}
     AND sd."entityKind" IN (${embeddableEntityKindsSql})
-    AND (ee.id IS NULL
-      OR ${normalizeSearchTextSql(sql`ee."embeddingText"`)} <> ${normalizeSearchTextSql(sql`sd."semanticText"`)})
+    AND (sd."embeddedTextHash" IS NULL
+      OR (sd."embeddingTextHash" IS NOT NULL
+        AND sd."embeddedTextHash" <> sd."embeddingTextHash"))
     ${updatedBefore ? sql`AND sd."updatedAt" <= ${updatedBefore}::timestamp` : sql``}
 `;
 
-/** Completeness follows published search documents and their embeddings. Retained
- * predecessor tickets do not block hourly snapshots; source edits converge on the next pass. */
-export async function searchCoverageIncomplete(
-  db: Database | DrizzleTransaction,
-  config: SemanticEmbeddingConfig,
-  kinds: readonly SearchableEntity[],
-): Promise<boolean> {
-  if (!kinds.length) return false;
-  const sources = await searchDocumentSourceSql([...kinds]);
-  const missingSources = sources
-    ? sql`EXISTS (SELECT 1 FROM (${sources.union}) source
-    WHERE NOT EXISTS (SELECT 1 FROM "SearchDocument" document
-      WHERE document."entityKind" = source."entityKind" AND document."entityId" = source."entityId"::uuid AND ${notDeleted("document")}) LIMIT 1)`
-    : sql`false`;
-  const result = await unwrapDb(db).execute(
-    sql`${sources?.sourcePrefix ?? sql``} SELECT ${missingSources} OR EXISTS (
-    SELECT 1 ${unembeddedDocumentsSql(config)}
-      AND sd."entityKind" = ANY(${columnArrayParam(kinds)}) LIMIT 1
-  ) AS missing`,
-    "objects",
-  );
-  return (
-    z.array(z.object({ missing: z.boolean() })).parse(result)[0]?.missing ??
-    false
-  );
-}
-
 export async function countUnembeddedSearchDocuments(
   db: Database | DrizzleTransaction,
-  config: SemanticEmbeddingConfig,
   updatedBefore?: string,
 ): Promise<number> {
   const result = await unwrapDb(db).execute<{ count: number }>(sql`
-    SELECT count(*)::int AS count ${unembeddedDocumentsSql(config, updatedBefore)}
+    SELECT count(*)::int AS count ${unembeddedDocumentsSql(updatedBefore)}
   `);
   return result.rows[0]?.count ?? 0;
 }
 
-/** One keyset page of unembedded refs, for publishing refresh tasks. */
+/** One keyset page of unembedded refs. */
 export async function selectUnembeddedSearchDocumentRefs(
   db: Database | DrizzleTransaction,
-  config: SemanticEmbeddingConfig,
   options: {
     cursor?: SearchDocumentCursor;
     pageSize?: number;
@@ -976,7 +971,7 @@ export async function selectUnembeddedSearchDocumentRefs(
     entityId: string;
   }>(sql`
     SELECT sd."entityKind", sd."entityId"::text AS "entityId"
-    ${unembeddedDocumentsSql(config, options.updatedBefore)}
+    ${unembeddedDocumentsSql(options.updatedBefore)}
     ${cursor}
     ORDER BY sd."entityKind", sd."entityId"
     LIMIT ${pageSize}
@@ -989,6 +984,151 @@ export async function selectUnembeddedSearchDocumentRefs(
         ? { entityKind: last.entityKind, entityId: last.entityId }
         : null,
   };
+}
+
+export interface PendingEmbeddingRow {
+  id: string;
+  entityKind: SearchableEntity;
+  entityId: string;
+  title: string;
+  semanticText: string;
+}
+
+/**
+ * Most recently updated live embeddable documents whose vector is missing or
+ * stale. Ordering newest-first lets "Index now" and fresh edits settle on the
+ * very first page of `embedding.sync`.
+ */
+export async function selectPendingEmbeddingBatch(
+  db: Database | DrizzleTransaction,
+  limit = 64,
+): Promise<PendingEmbeddingRow[]> {
+  const result = await unwrapDb(db).execute<PendingEmbeddingRow>(sql`
+    SELECT sd.id::text AS id, sd."entityKind", sd."entityId"::text AS "entityId",
+      sd.title, sd."semanticText"
+    ${unembeddedDocumentsSql()}
+    ORDER BY sd."updatedAt" DESC, sd.id ASC
+    LIMIT ${limit}
+  `);
+  return result.rows;
+}
+
+/**
+ * Optimistic compare-and-set after upserting vectors to Vectorize: only marks
+ * rows whose title and semanticText still match what was embedded, so a
+ * concurrent edit stays stale and re-embeds on the next `embedding.sync` page.
+ */
+export async function markSearchDocumentsEmbedded(
+  db: Database | DrizzleTransaction,
+  entries: ReadonlyArray<{
+    id: string;
+    title: string;
+    semanticText: string;
+    embeddingTextHash: string;
+  }>,
+): Promise<number> {
+  if (!entries.length) return 0;
+  const rows = await unwrapDb(db).execute<{ id: string }>(sql`
+    UPDATE "SearchDocument" sd
+    SET "embeddingTextHash" = input."embeddingTextHash",
+        "embeddedTextHash" = input."embeddingTextHash",
+        "embeddedAt" = now()
+    FROM jsonb_to_recordset(${JSON.stringify(entries)}::jsonb)
+      AS input(id uuid, title text, "semanticText" text, "embeddingTextHash" text)
+    WHERE sd.id = input.id
+      AND sd.title = input.title
+      AND sd."semanticText" = input."semanticText"
+      AND ${notDeleted("sd")}
+    RETURNING sd.id::text AS id
+  `);
+  return rows.rows.length;
+}
+
+export interface RetiredVectorTombstone {
+  id: string;
+  entityKind: SearchableEntity;
+  entityId: string;
+  /** True when a newer live SearchDocument exists for the same (entityKind, entityId). */
+  hasLiveTwin: boolean;
+}
+
+/**
+ * Soft-deleted SearchDocument rows that still hold a Vectorize vector marker.
+ * `hasLiveTwin` prevents deleting a vector owned by a re-indexed live twin.
+ */
+export async function selectRetiredVectorTombstones(
+  db: Database | DrizzleTransaction,
+  limit = 100,
+): Promise<RetiredVectorTombstone[]> {
+  const result = await unwrapDb(db).execute<RetiredVectorTombstone>(sql`
+    SELECT d.id::text AS id, d."entityKind", d."entityId"::text AS "entityId",
+      EXISTS (
+        SELECT 1 FROM "SearchDocument" live
+        WHERE live."entityKind" = d."entityKind"
+          AND live."entityId" = d."entityId"
+          AND ${notDeleted("live")}
+      ) AS "hasLiveTwin"
+    FROM "SearchDocument" d
+    WHERE d."deletedAt" IS NOT NULL
+      AND d."embeddedAt" IS NOT NULL
+    ORDER BY d.id ASC
+    LIMIT ${limit}
+  `);
+  return result.rows;
+}
+
+export async function clearRetiredVectorTombstones(
+  db: Database | DrizzleTransaction,
+  ids: readonly string[],
+): Promise<void> {
+  if (!ids.length) return;
+  await unwrapDb(db).execute(sql`
+    UPDATE "SearchDocument"
+    SET "embeddedAt" = NULL, "embeddedTextHash" = NULL
+    WHERE id = ANY(${uuidArrayParam(ids)})
+      AND "deletedAt" IS NOT NULL
+  `);
+}
+
+/** Test fixture helper: marks a live SearchDocument as embedded for deterministic vector search. */
+export async function seedSearchDocumentEmbedding(
+  db: Database | DrizzleTransaction,
+  ref: SearchableEntityRef,
+): Promise<string> {
+  const model = DEFAULT_EMBEDDING_MODEL;
+  const { dimensions } = getEmbeddingModelConfig(model);
+  const rows = await unwrapDb(db).execute<{
+    id: string;
+    title: string;
+    semanticText: string;
+  }>(sql`
+    SELECT id::text AS id, title, "semanticText"
+    FROM "SearchDocument"
+    WHERE "entityKind" = ${ref.entityKind}
+      AND "entityId" = ${ref.entityId}::uuid
+      AND ${notDeleted("SearchDocument")}
+    LIMIT 1
+  `);
+  const doc = rows.rows[0];
+  if (!doc)
+    throw new Error(
+      `Synthetic embedding needs a live SearchDocument for ${ref.entityKind}:${ref.entityId}`,
+    );
+  const hash = await documentEmbeddingHash({
+    title: doc.title,
+    text: doc.semanticText,
+    model,
+    dimensions,
+  });
+  await markSearchDocumentsEmbedded(db, [
+    {
+      id: doc.id,
+      title: doc.title,
+      semanticText: doc.semanticText,
+      embeddingTextHash: hash,
+    },
+  ]);
+  return `${ref.entityKind}:${ref.entityId}`;
 }
 
 export type SearchDocumentCursor = {

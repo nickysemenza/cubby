@@ -1,8 +1,4 @@
-import { entityRefKey } from "@cubby/schemas/entity";
-import type { SearchableEntityRef } from "@cubby/schemas/search";
-
 import type { Database } from "~/server/db";
-import { markEmbeddingRefresh } from "~/server/generic/embedding/repo/embedding-work";
 import { getSemanticEmbeddingConfig } from "~/server/generic/embedding/service/semantic/config";
 import {
   embedTexts,
@@ -12,7 +8,6 @@ import {
   productionVectorStore,
   type VectorStorePort,
 } from "~/server/generic/embedding/service/semantic/vector-store";
-import { prepareSearchDocuments } from "~/server/generic/search/repo/search-document";
 
 export interface EmbeddingRefreshPort {
   readonly configured: () => boolean;
@@ -28,24 +23,16 @@ export const productionEmbeddingRefreshPort: EmbeddingRefreshPort = {
   vectorStore: productionVectorStore,
 };
 
-/** Owe one refresh per source identity; the drain reads current text and configuration. */
-export async function enqueueEmbeddingRefs(
+/** Schedule the singleton `embedding.sync` pass to drain pending documents and tombstones. */
+export async function scheduleEmbeddingSync(
   db: Database,
-  prepared: Awaited<ReturnType<typeof prepareSearchDocuments>>,
-  automaticLimit?: number,
-) {
-  const refs = new Map<string, SearchableEntityRef>();
-  for (const { source } of prepared.entries)
-    refs.set(entityRefKey(source.entityKind, source.entityId), source);
-  const ids = [...refs.values()].map((ref) => ref.entityId);
-  return markEmbeddingRefresh(
-    db,
-    ids,
-    automaticLimit === undefined
-      ? undefined
-      : {
-          config: productionEmbeddingRefreshPort.config(),
-          limit: automaticLimit,
-        },
-  );
+  options?: { memberRequested?: boolean },
+): Promise<void> {
+  const { startPass } = await import("~/server/kernel/api");
+  const { EMBEDDING_SYNC_KEY, embeddingSyncPass } =
+    await import("~/server/generic/embedding/module");
+  await startPass(db, embeddingSyncPass, {
+    key: EMBEDDING_SYNC_KEY,
+    memberRequested: options?.memberRequested,
+  });
 }

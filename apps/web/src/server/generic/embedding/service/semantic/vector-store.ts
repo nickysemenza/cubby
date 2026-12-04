@@ -11,6 +11,8 @@ import { z } from "zod";
 import { getVectorIndex } from "~/server/cf-env";
 import { WorkRetryableError } from "~/server/kernel/work-errors";
 
+export { entityVectorId } from "~/server/generic/embedding/repo/semantic/hash";
+
 interface VectorizeMutation {
   mutationId: string;
 }
@@ -45,7 +47,7 @@ interface VectorQueryOptions {
   topK: number;
 }
 
-/** Physical IDs identify immutable artifacts, never mutable entity slots. */
+/** Deterministic `<entityKind>:<entityId>` vector slots; single-writer sync owns mutations. */
 export interface VectorStorePort {
   configured(): boolean;
   upsert(vectors: ReadonlyArray<StoredVector>): Promise<Map<string, string>>;
@@ -246,7 +248,11 @@ export function createInMemoryVectorizeIndex(): VectorizeIndexBinding & {
       return { mutationId: crypto.randomUUID() };
     },
     async describe() {
-      return { vectorCount: vectors.size, dimensions: 1536 };
+      const first = vectors.values().next().value;
+      return {
+        vectorCount: vectors.size,
+        dimensions: first ? first.values.length : 512,
+      };
     },
   };
 }

@@ -120,9 +120,8 @@ type MutationAuditEntry = AuditEntryFields & {
  * A delete entry, and the proof that an embedding cascade ran with it.
  *
  * The removal-path invariant (root AGENTS.md) says every path that removes an
- * entity must soft-delete its `EntityEmbedding` rows in the same transaction.
- * That used to be a hand-copied line at 21 call sites, caught only after the
- * fact by `findOrphanedEntityEmbeddings` and a real-DB test. The witness moves
+ * entity must soft-delete its `SearchDocument` rows in the same transaction
+ * (retiring both lexical search and the Vectorize tombstone). The witness moves
  * the check to compile time: `cascadeRemoval` is the only thing that can
  * produce this type, and it does the cascade before it produces one — so a
  * removal path that writes a delete entry without cascading no longer

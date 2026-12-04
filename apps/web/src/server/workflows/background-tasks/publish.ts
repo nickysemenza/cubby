@@ -341,7 +341,7 @@ export async function publishBackgroundTasks(
       ).values(),
     ];
     if (embeddingTasks.length) {
-      const { enqueueEmbeddingRefs } = await import("./embedding");
+      const { scheduleEmbeddingSync } = await import("./embedding");
       const { prepareSearchDocuments, publishPreparedSearchDocuments } =
         await import("~/server/generic/search/repo/search-document");
       for (let offset = 0; offset < embeddingTasks.length; offset += 200) {
@@ -350,8 +350,8 @@ export async function publishBackgroundTasks(
           embeddingTasks.slice(offset, offset + 200),
         );
         await publishPreparedSearchDocuments(tx, prepared);
-        await enqueueEmbeddingRefs(tx, prepared);
       }
+      await scheduleEmbeddingSync(tx, { memberRequested: true });
     }
     for (const task of parsed) {
       if (task.kind === "entity-embedding.refresh") continue;

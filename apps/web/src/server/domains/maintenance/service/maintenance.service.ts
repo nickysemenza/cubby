@@ -27,7 +27,6 @@ import {
   type StepRunOwner,
 } from "~/server/domains/run/repo/run-step";
 import { isUniqueViolation } from "~/server/errors/db-errors";
-import { getSemanticEmbeddingConfig } from "~/server/generic/embedding/service/semantic/config";
 import { semanticEmbeddingsConfigured } from "~/server/generic/embedding/service/semantic/embeddings";
 import { countUnembeddedSearchDocuments } from "~/server/generic/search/repo/search-document";
 import { launchWorkflowRun } from "~/server/workflows/runs/lifecycle";
@@ -171,6 +170,4 @@ export async function readMaintenanceStatus(
  * nothing can clear it, so the backlog is zero rather than an unfixable wall.
  */
 export const countUnembeddedEntities = async (db: Database) =>
-  semanticEmbeddingsConfigured()
-    ? countUnembeddedSearchDocuments(db, getSemanticEmbeddingConfig())
-    : 0;
+  semanticEmbeddingsConfigured() ? countUnembeddedSearchDocuments(db) : 0;

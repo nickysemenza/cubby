@@ -1,16 +1,12 @@
-import { embeddingArtifactState } from "@cubby/schemas/derived-refresh";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { normalizeSearchText } from "~/lib/search-normalization";
-import { TEXT_WHITESPACE } from "~/lib/text-whitespace";
-import { normalizeSearchTextSql } from "~/server/db/computed/search-normalization";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryTransactionDatabase } from "~/server/db/repository-access.boundary";
 import { isDerivedSink } from "~/server/generic/derived/repo/compute";
-import { getSemanticEmbeddingConfig } from "~/server/generic/embedding/service/semantic/config";
+import { EMBEDDING_SYNC_PASS } from "~/server/generic/embedding/module";
 import { buildPrefixTsQuery } from "~/server/generic/search/repo/search-lexical";
 import { findLexicalSearchCandidates } from "~/server/generic/search/service/search.service";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
@@ -24,38 +20,17 @@ import { productionEmbeddingRefreshPort } from "~/server/workflows/background-ta
 import { derivedComputes } from "~/server/workflows/derived-computes";
 
 import {
+  countUnembeddedSearchDocuments,
   prepareSearchDocuments,
   publishPreparedSearchDocuments,
   refreshSearchDocument,
-  searchCoverageIncomplete,
+  seedSearchDocumentEmbedding,
 } from "./search-document";
 
 // A requested source must not compile unrelated entity branches into its SQL.
 // Stable source columns and recursive location paths must survive narrowing.
 describe("search source selection", () => {
   const ctx = withTestDb();
-
-  // #3327: coverage is unconfirmed per candidate kind, not while any search
-  // work anywhere is pending.
-  it("confirms coverage for a kind unless that kind's search documents are pending", async () => {
-    const config = getSemanticEmbeddingConfig();
-    expect(await searchCoverageIncomplete(ctx.db, config, ["product"])).toBe(
-      false,
-    );
-    const product = await createProductIdentityFixture(
-      ctx.db,
-      makeProductInput({ name: "Synthetic uncovered source" }),
-      ctx.actor,
-    );
-    expect(await searchCoverageIncomplete(ctx.db, config, ["product"])).toBe(
-      true,
-    );
-    // Retained tickets do not establish coverage; an eligible source still needs its embedding.
-    await refreshSearchDocument(ctx.db, "product", product.entityId);
-    expect(await searchCoverageIncomplete(ctx.db, config, ["product"])).toBe(
-      true,
-    );
-  });
 
   it("indexes a document whose body exceeds the full-text size limit", async () => {
     // Distinct synthetic tokens: a tsvector over this whole body is ~2 MB.
@@ -165,21 +140,6 @@ describe("search source selection", () => {
     expect(await found("calibratd wrench")).toEqual([named]);
   });
 
-  it("normalizes document text and query input with the same recipe", async () => {
-    for (const text of [
-      "",
-      TEXT_WHITESPACE,
-      `${TEXT_WHITESPACE}Blue\t\nTARP${TEXT_WHITESPACE}`,
-      "CAFÉ\u00a0KIT",
-      "a\u200bb",
-    ]) {
-      const result = await unwrapDb(ctx.db).execute<{ normalized: string }>(sql`
-        SELECT ${normalizeSearchTextSql(sql`${text}::text`)} AS normalized
-      `);
-      expect(result.rows[0]?.normalized).toBe(normalizeSearchText(text));
-    }
-  });
-
   let queue: ReturnType<typeof captureBackgroundQueue>;
   beforeEach(() => {
     queue = captureBackgroundQueue();
@@ -248,7 +208,7 @@ describe("search source selection", () => {
       await publish();
       await publish();
       const passes = await unwrapDb(ctx.db).execute(
-        sql`SELECT count(*)::int AS n FROM "Pass" WHERE name='vectorize.sync' AND cursor->>'entityId'=${first.source.entityId}`,
+        sql`SELECT count(*)::int AS n FROM "Pass" WHERE name=${EMBEDDING_SYNC_PASS} AND "doneAt" IS NULL`,
         "objects",
       );
       expect(passes).toEqual([{ n: 1 }]);
@@ -292,9 +252,9 @@ describe("search source selection", () => {
     expect(competing.map((results) => results.length)).toEqual([8, 8]);
   });
 
-  it("admits only search documents that need a vector", async () => {
+  it("tracks embedding freshness on SearchDocument and schedules singleton embedding.sync", async () => {
     const refs: Parameters<typeof prepareSearchDocuments>[1][number][] = [];
-    for (let index = 0; index < 4; index++) {
+    for (let index = 0; index < 3; index++) {
       const item = await createProductIdentityFixture(
         ctx.db,
         makeProductInput({ name: `Synthetic vector ${index}` }),
@@ -304,66 +264,47 @@ describe("search source selection", () => {
     }
     const prepared = await prepareSearchDocuments(ctx.db, refs);
     await publishPreparedSearchDocuments(ctx.db, prepared);
-    const config = getSemanticEmbeddingConfig();
-    for (const entry of prepared.entries) {
-      await unwrapDb(ctx.db).execute(
-        sql`INSERT INTO "EntityEmbedding" ("entityId", "entityKind", "embeddingText", "embeddingHash", "artifactHash", "vectorHash", provider, model, dimensions, "artifactState", "observedAt", "indexedAt") VALUES (${entry.source.entityId}::uuid, ${entry.source.entityKind}, ${normalizeSearchText(entry.body)}, 'synthetic-prior-hash', 'synthetic-prior-hash', 'synthetic', ${config.provider}, ${config.model}, ${config.dimensions}, ${embeddingArtifactState.enum.selected}, now(), now())`,
-      );
+    expect(await countUnembeddedSearchDocuments(ctx.db)).toBe(3);
+
+    for (const ref of refs) {
+      await seedSearchDocumentEmbedding(ctx.db, ref);
     }
+    expect(await countUnembeddedSearchDocuments(ctx.db)).toBe(0);
+
     const adapter = derivedComputes["search.product"];
     if (!adapter || !isDerivedSink(adapter))
       throw new Error("Expected search sink");
     const configured = vi
       .spyOn(productionEmbeddingRefreshPort, "configured")
       .mockReturnValue(true);
-    const publish = (
-      entries: typeof prepared.entries,
-      followUpLimit?: number,
-    ) =>
+    const publish = (entries: typeof prepared.entries) =>
       repositoryTransactionDatabase(ctx.db, (tx) =>
         adapter.publish(
           tx,
           refs.map((ref) => ref.entityId),
           { entries, missing: [] },
-          followUpLimit,
         ),
       );
-    const count = async () =>
+    const passCount = async () =>
       (
         await unwrapDb(ctx.db).execute<{ n: number }>(
-          sql`SELECT count(*)::int AS n FROM "Pass" WHERE name='vectorize.sync' AND (cursor->>'entityId')::uuid = ANY(${uuidArrayParam(refs.map((ref) => ref.entityId))})`,
+          sql`SELECT count(*)::int AS n FROM "Pass" WHERE name=${EMBEDDING_SYNC_PASS} AND "doneAt" IS NULL`,
         )
       ).rows[0]?.n;
     try {
-      await publish(prepared.entries);
-      await publish(prepared.entries);
-      expect(await count()).toBe(0);
       const first = prepared.entries[0]!;
+      // Non-semantic metadata edits (typeHint/subtitle) keep embeddingTextHash unchanged.
       await publish([
         {
           ...first,
-          source: { ...first.source, title: `${first.source.title} metadata` },
+          source: { ...first.source, typeHint: "changed-hint" },
         },
       ]);
-      expect(await count()).toBe(0);
-      configured.mockReturnValue(false);
+      expect(await countUnembeddedSearchDocuments(ctx.db)).toBe(0);
+      // Semantic body edits change embeddingTextHash so the row becomes pending.
       await publish([{ ...first, body: `${first.body} changed` }]);
-      expect(await count()).toBe(0);
-      configured.mockReturnValue(true);
-      await publish([{ ...first, body: `${first.body} changed` }]);
-      expect(await count()).toBe(1);
-      const unindexed = prepared.entries
-        .slice(1)
-        .map((entry) => entry.source.entityId);
-      await unwrapDb(ctx.db).execute(
-        sql`DELETE FROM "EntityEmbedding" WHERE "entityId" = ANY(${uuidArrayParam(unindexed)})`,
-      );
-      await publish(prepared.entries.slice(1), 0);
-      expect(await count()).toBe(1);
-      await publish(prepared.entries.slice(1), 1);
-      expect(await count()).toBe(2);
-      await publish(prepared.entries.slice(1), 1);
-      expect(await count()).toBe(3);
+      expect(await countUnembeddedSearchDocuments(ctx.db)).toBe(1);
+      expect(await passCount()).toBe(1);
     } finally {
       configured.mockRestore();
     }

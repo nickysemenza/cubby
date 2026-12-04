@@ -4,7 +4,6 @@ import {
   type SearchableEntity,
   type SearchHit,
   type SearchQueryInput,
-  type SemanticCoverageGap,
   searchHitSchema,
   searchableEntities,
 } from "@cubby/schemas/search";
@@ -19,13 +18,16 @@ import type { Database } from "~/server/db";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
 import { loadRecordEmojiReferences } from "~/server/entity-kernel/repo/entity-emoji";
 import { findSemanticEntityCandidates } from "~/server/generic/embedding/repo/entity-embedding-search";
-import { getSemanticEmbeddingConfig } from "~/server/generic/embedding/service/semantic/config";
-import { SEMANTIC_MIN_QUERY_LENGTH } from "~/server/generic/embedding/service/semantic/constants";
+import {
+  SEMANTIC_MIN_QUERY_LENGTH,
+  SEMANTIC_SEARCH_RERANK_MIN_SCORE,
+} from "~/server/generic/embedding/service/semantic/constants";
 import {
   embedQuery,
   optionalAiUnavailable,
   semanticEmbeddingsConfigured,
 } from "~/server/generic/embedding/service/semantic/embeddings";
+import { rerankContexts } from "~/server/generic/embedding/service/semantic/reranker";
 import {
   productionVectorStore,
   type VectorStorePort,
@@ -67,14 +69,13 @@ export interface RelatedSearchPort {
   readonly configured: () => boolean;
   readonly embed: typeof embedQuery;
   readonly vectorStore: VectorStorePort;
+  readonly rerank?: typeof rerankContexts;
 }
 
 export type InternalRelatedSearchCandidates =
   | {
       status: "ready";
       results: InternalSearchCandidate[];
-      complete: boolean;
-      gap?: SemanticCoverageGap;
     }
   | {
       status: "unavailable";
@@ -87,6 +88,7 @@ const productionRelatedSearchPort: RelatedSearchPort = {
   configured: semanticEmbeddingsConfigured,
   embed: embedQuery,
   vectorStore: productionVectorStore,
+  rerank: rerankContexts,
 };
 
 const scopes = (entityKinds?: SearchableEntity[]) =>
@@ -303,16 +305,34 @@ export async function findRelatedSearchCandidates(
     const limit = Math.min(Math.max(input.limit ?? 5, 1), maxLimit);
     const entityKinds = scopes(input.entityKinds);
     const matchTerms = searchTerms(input.query);
+    const fetchLimit = Math.min(Math.max(limit * 3, 24), 50);
     const scan = await findSemanticEntityCandidates(
       db,
       port.vectorStore,
       embedding,
-      { entityKinds, limit, config: getSemanticEmbeddingConfig() },
+      { entityKinds, limit: fetchLimit },
     );
-    // Ghosts (a stale vector for a deleted/never-indexed entity) drop out
-    // here: hydration only returns rows with a live SearchDocument, so the
-    // result can legitimately be shorter than `refs`/`limit`.
-    const refs = scan.candidates;
+    let orderedCandidates = scan.candidates;
+    if (orderedCandidates.length > 0 && port.rerank) {
+      const reranked = await port.rerank(
+        input.query,
+        orderedCandidates.map((candidate) =>
+          [candidate.title, candidate.subtitle, candidate.semanticText]
+            .filter(Boolean)
+            .join("\n"),
+        ),
+        { db, topK: limit, operation: "globalSearch", interactive: true },
+      );
+      if (reranked) {
+        orderedCandidates = reranked
+          .filter((hit) => hit.score >= SEMANTIC_SEARCH_RERANK_MIN_SCORE)
+          .flatMap((hit) => {
+            const candidate = orderedCandidates[hit.index];
+            return candidate ? [candidate] : [];
+          });
+      }
+    }
+    const refs = orderedCandidates.slice(0, limit);
     const hits = await hydrateSearchHitRefs(db, refs);
     const hitByRef = new Map(
       hits.map((hit) => [`${hit.entityKind}:${hit.entityId}`, hit] as const),
@@ -334,8 +354,6 @@ export async function findRelatedSearchCandidates(
     return {
       status: "ready",
       results,
-      complete: scan.complete,
-      ...(scan.gap ? { gap: scan.gap } : {}),
     };
   } catch (error) {
     log.warn("related failed", { message: getErrorMessage(error) });
@@ -357,8 +375,6 @@ export async function findRelatedSearchHits(
   if (!db) throw new Error("Configured related search requires a database.");
   return {
     status: "ready",
-    complete: related.complete,
-    ...(related.gap ? { gap: related.gap } : {}),
     results: publicHits(await hydrateHits(db, related.results)),
   };
 }
