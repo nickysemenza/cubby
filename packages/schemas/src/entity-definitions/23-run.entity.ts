@@ -1656,6 +1656,19 @@ export const { definition, readSchemas } = defineEntityModel({
         where: "{deletedAt} IS NULL",
       },
       {
+        // Support default Run list ordering by startedAt DESC NULLS LAST without full-population sorts.
+        name: "Run_live_routine_startedAt_idx",
+        on: ["routine", { column: "startedAt", desc: true }, "shortcode", "id"],
+        where: "{deletedAt} IS NULL",
+      },
+      {
+        // Bound active mail_discovery search_pace lookups to the recent completion window.
+        name: "Run_mail_discovery_completed_endedAt_idx",
+        on: ["ledgerPartyId", { column: "endedAt", desc: true }],
+        where:
+          "{deletedAt} IS NULL AND {purpose} = 'mail_discovery' AND {status} = 'completed' AND {endedAt} IS NOT NULL",
+      },
+      {
         // Narrow the opening population before evaluating the live phase.
         name: "Run_live_routine_purpose_trigger_idx",
         on: ["routine", "purpose", "trigger"],
