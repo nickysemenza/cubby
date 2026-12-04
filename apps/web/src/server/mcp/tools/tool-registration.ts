@@ -44,7 +44,10 @@ import {
   batchOutputSchema,
   runMcpBatch,
 } from "~/server/mcp/batch";
-import type { KernelMcpAction } from "~/server/mcp/kernel-actions";
+import type {
+  KernelMcpAction,
+  KernelUnitRunner,
+} from "~/server/mcp/kernel-actions";
 import {
   executePurchaseAgentMutation,
   purchaseAgentSelfGoverned,
@@ -414,7 +417,6 @@ type CompiledAction = {
   name: string;
   kind: "query" | "mutation";
   spec: McpActionSpec;
-  batch: boolean;
   /** The member's own input declares the purchase-agent `_runExecution` envelope. */
   keepsRunExecution: boolean;
   input: z.ZodType;
@@ -425,7 +427,10 @@ type CompiledAction = {
   output: z.ZodType;
   /** Whether the runner's output parse leaves the published shape unchecked. */
   parsesOutput: boolean;
-  /** A composite runs its inner runner calls inside one budget of its own. */
+  /**
+   * A composite runs its inner runner calls inside one budget of its own; it
+   * is a batch that governs each item's delegated write itself.
+   */
   composite: boolean;
   telemetryEntity: (input: ActionValue) => string | undefined;
   /** Refuses parsed input the schema cannot, as invalid input. */
@@ -508,34 +513,40 @@ function compileAction(
       call: ActionCall,
       name: string,
       execution: z.output<typeof purchaseImportRunExecution> | undefined,
-    ) =>
-      settled(
-        await (call.runtime.executeOperation ?? executeOperation)({
-          operation: { id: name, kind },
-          type: kind,
-          input,
-          inputSchema: z.unknown(),
-          outputSchema: kernel.output,
-          request: {
-            principal: call.principal,
-            headers: call.headers ?? new Headers(),
-            signal: call.signal,
-            modelBacked: spec.modelBacked,
-          },
-          run: (context, parsed) =>
-            kernel.run(
-              parsed,
-              principalWithContext(call.principal, context),
-              name,
-              execution,
-            ),
-        }),
-      );
+    ) => {
+      const runUnit: KernelUnitRunner = async (
+        operation,
+        unitInput,
+        principal,
+        run,
+      ) =>
+        settled(
+          await (call.runtime.executeOperation ?? executeOperation)({
+            operation: { id: operation, kind },
+            type: kind,
+            input: unitInput,
+            inputSchema: z.unknown(),
+            // A composite's units are parsed by its own item schemas.
+            outputSchema: kernel.composite ? z.unknown() : kernel.output,
+            request: {
+              principal,
+              headers: call.headers ?? new Headers(),
+              signal: call.signal,
+              modelBacked: spec.modelBacked,
+            },
+            run: (context) => run(principalWithContext(principal, context)),
+          }),
+        );
+      return kernel.composite
+        ? kernel.run(input, call.principal, name, execution, runUnit)
+        : runUnit(name, input, call.principal, (principal) =>
+            kernel.run(input, principal, name, execution),
+          );
+    };
     return {
       name: toolAction,
       kind,
       spec,
-      batch: false,
       keepsRunExecution: false,
       input: strictSchema(toolAction, lists.schema),
       prepareInput: (args) => {
@@ -543,8 +554,8 @@ function compileAction(
         return kernel.verb ? { ...listed, action: kernel.verb } : listed;
       },
       output: paged?.output ?? kernel.output,
-      parsesOutput: true,
-      composite: false,
+      parsesOutput: !kernel.composite,
+      composite: kernel.composite === true,
       ...(paged && {
         check: (input: ActionValue) =>
           paged.check(z.looseObject({}).parse(input)),
@@ -609,7 +620,6 @@ function compileAction(
       name: toolAction,
       kind,
       spec,
-      batch: true,
       keepsRunExecution: false,
       input,
       prepareInput: (args) => args,
@@ -658,7 +668,6 @@ function compileAction(
     name: toolAction,
     kind,
     spec,
-    batch: false,
     publishedInput,
     keepsRunExecution:
       readInput instanceof z.ZodObject && "_runExecution" in readInput.shape,
@@ -929,9 +938,7 @@ function compileTools(
  * call in the generic approval flow.
  */
 const selfGoverned = (action: CompiledAction) =>
-  action.batch ||
-  action.name === "entity.commands" ||
-  purchaseAgentSelfGoverned(action.name);
+  action.composite || purchaseAgentSelfGoverned(action.name);
 
 type ToolCall =
   | { kind: "describe"; actions: () => readonly string[] }

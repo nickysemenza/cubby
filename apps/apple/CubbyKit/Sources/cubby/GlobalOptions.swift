@@ -19,6 +19,10 @@ struct GlobalOptions: ParsableArguments {
     @Flag(name: .customLong("json"), help: "Print raw JSON instead of a table.")
     var json: Bool = false
 
+    @Flag(
+        name: .customLong("compact"), help: "Print compact single-line JSON instead of pretty-printed JSON.")
+    var compact: Bool = false
+
     init() {}
 
     /// `--api-key`, falling back to `$CUBBY_API_KEY`; `nil` when neither is set. (The stored
@@ -56,6 +60,7 @@ struct CLIContext {
     let identity: ClientIdentity
     let client: CubbyClient
     let json: Bool
+    let compact: Bool
 
     static func make(from options: GlobalOptions) throws -> CLIContext {
         let baseURL = try options.resolvedBaseURL
@@ -78,7 +83,8 @@ struct CLIContext {
             credentials: credentials,
             identity: identity,
             client: CubbyClient(baseURL: baseURL, credentials: credentials, identity: identity),
-            json: options.json
+            json: options.json,
+            compact: options.compact
         )
     }
 }

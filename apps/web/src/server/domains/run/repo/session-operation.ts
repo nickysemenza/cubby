@@ -1,9 +1,11 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import type { RunId } from "@cubby/schemas/identifiers";
 import { sha256Hex } from "@cubby/shared/sha256";
+import { eq } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import { getDb } from "~/server/db/helpers/core";
+import { run as runTable } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import {
   completeOperation,
@@ -14,15 +16,27 @@ import { createAppError } from "~/server/errors/app-error";
 import { householdWrite } from "~/server/kernel/gate";
 import { canonicalJson } from "~/server/lib/canonical-json";
 
-export function sessionReceiptRun(db: Database, actor: ActorContext) {
+const receiptScopeOf = (actor: ActorContext) => actor.agentId ?? "member";
+
+/**
+ * The credential's receipt Run. An existing one is only read: `ensureRun`'s
+ * keyed touch row-locks it, which serialized every keyed write of the session.
+ */
+export async function sessionReceiptRun(
+  db: Database,
+  actor: ActorContext,
+): Promise<RunId> {
+  const clientKey = `session-receipts:${actor.userId}:${receiptScopeOf(actor)}`;
+  const [existing] = await getDb(db)
+    .select({ id: runTable.id })
+    .from(runTable)
+    .where(eq(runTable.clientKey, clientKey))
+    .limit(1);
+  if (existing) return existing.id;
   return ensureRun(
     db,
     { ...actor, runId: null },
-    {
-      purpose: "member_session",
-      clientKey: `session-receipts:${actor.userId}:${actor.agentId}`,
-      execution: false,
-    },
+    { purpose: "member_session", clientKey, execution: false },
   );
 }
 
@@ -57,7 +71,7 @@ export async function recordSessionOperation<T>(
         inputFingerprint: fingerprint,
         executor: {
           kind: "cloud",
-          name: actor.agentId!,
+          name: receiptScopeOf(actor),
           platform: "cloud",
           deviceId: null,
           osVersion: null,

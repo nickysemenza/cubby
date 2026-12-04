@@ -53,6 +53,9 @@ export function renderNativeOperations(
   const nullInputs = contract.operations
     .filter(({ input }) => input === "null")
     .map(({ id }) => JSON.stringify(id));
+  const queries = contract.operations
+    .filter(({ kind }) => kind === "query")
+    .map(({ id }) => JSON.stringify(id));
   return [
     {
       relativePath:
@@ -62,7 +65,7 @@ export function renderNativeOperations(
     {
       relativePath:
         "apps/apple/CubbyKit/Sources/CubbyKit/Generated/OperationCatalog.swift",
-      source: `${generatedHeader}// swift-format-ignore-file\npublic enum OperationCatalog {\n    public static let all: [String] = [${ids.join(", ")}]\n    public static let nullInput: Set<String> = [${nullInputs.join(", ")}]\n}\n`,
+      source: `${generatedHeader}// swift-format-ignore-file\npublic enum OperationCatalog {\n    public static let all: [String] = [${ids.join(", ")}]\n    public static let nullInput: Set<String> = [${nullInputs.join(", ")}]\n    public static let queries: Set<String> = [${queries.join(", ")}]\n}\n`,
     },
   ];
 }

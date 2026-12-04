@@ -2,6 +2,7 @@ import { mcpResultDetail } from "@cubby/schemas/mcp-detail";
 import type { purchaseImportRunExecution } from "@cubby/schemas/purchase-import";
 import { z } from "zod";
 
+import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { afterResponse } from "~/server/cf-env";
 import { withAfterCommitScope } from "~/server/db/helpers/core";
 import { checkPiWriteScope } from "~/server/db/pi-write-context";
@@ -59,6 +60,8 @@ export interface McpBatchConfig<TItemInput extends z.ZodType, TItemOutput> {
   resultDetail?: BatchResultDetail;
   uniqueIds?: boolean;
   mutation: boolean;
+  /** The operation an item runs as, for delegated write scope; defaults to `name`. */
+  operation?: (item: z.output<TItemInput>) => string;
   telemetryEntity?: (items: Array<z.output<TItemInput>>) => string | undefined;
   /** Its result is parsed by `itemOutput` before anything reads it. */
   run: (
@@ -163,12 +166,8 @@ type BatchResult<TItem> =
   | { index: number; status: "not_started" };
 
 function sessionItem(principal: Principal, index: number) {
-  const key = principal.context.headers?.get("idempotency-key");
-  if (
-    !key ||
-    !principal.context.actorContext.agentId?.startsWith("member-session:")
-  )
-    return principal;
+  const key = principal.context.headers?.get("idempotency-key")?.trim();
+  if (!key || principal.delegation) return principal;
   const headers = new Headers(principal.context.headers);
   headers.set("idempotency-key", `${key}/${index}`);
   return { ...principal, context: { ...principal.context, headers } };
@@ -198,105 +197,117 @@ export async function runMcpBatch<TItemInput extends z.ZodType, TItemOutput>(
         "Purchase-agent batches require one distinct stable operation id per item",
       );
   }
-  const results: Array<BatchResult<TItemOutput>> = [];
+  const suppliedKey =
+    config.mutation && !trusted
+      ? principal.context.headers?.get("idempotency-key")
+      : null;
+  if (suppliedKey !== null && suppliedKey !== undefined) {
+    const suffixLength = 1 + String(Math.max(0, input.items.length - 1)).length;
+    z.string()
+      .trim()
+      .min(1)
+      .max(200 - suffixLength)
+      .parse(suppliedKey);
+  }
   const startedAt = Date.now();
   const budgetMs = MCP_TOOL_DEADLINE_MS[config.mutation ? "write" : "read"];
   let slowestMs = 0;
-  await withAfterCommitScope(async () => {
-    for (const [index, item] of input.items.entries()) {
-      const elapsed = Date.now() - startedAt;
-      if (
-        index > 0 &&
-        budgetMs - elapsed <
-          Math.max(Math.min(BATCH_START_MARGIN_MS, budgetMs / 4), 2 * slowestMs)
-      ) {
-        results.push({ index, status: "not_started" });
-        continue;
-      }
-      const itemStartedAt = Date.now();
-      await withDatabaseWriteOutcome(async () => {
-        let stage: "run" | "output" = "run";
-        try {
-          const produced = trusted
-            ? await executePurchaseAgentMutation({
-                principal,
-                delegation: trusted,
-                toolName: config.name,
-                args: { index, item },
-                execution: {
-                  // SAFETY: `trusted` implies the envelope checks above passed.
-                  runId: execution!.runId,
-                  operationId: execution!.itemOperationIds![index]!,
-                },
-                run: async (transactional) => {
-                  const raw = z.record(z.string(), z.unknown()).parse(item);
-                  const action =
-                    config.name === "entity.commands"
-                      ? `entity.${z.enum(["create", "update"]).parse(raw.action)}`
-                      : config.name;
-                  assertPiControl(action, raw);
-                  await checkPiWriteScope(transactional.context.db, {
-                    action,
-                    args: raw,
-                  });
-                  return config.run(
-                    item,
-                    transactional,
-                    input.resultDetail,
-                    index,
-                  );
-                },
-              })
-            : await config.run(
-                item,
-                sessionItem(principal, index),
-                input.resultDetail,
-                index,
-              );
-          stage = "output";
-          if (input.resultDetail === "summary" && config.summaryOutput) {
-            results.push({
+  const runItem = async (
+    item: z.output<TItemInput>,
+    index: number,
+  ): Promise<BatchResult<TItemOutput>> => {
+    const elapsed = Date.now() - startedAt;
+    if (
+      index > 0 &&
+      budgetMs - elapsed <
+        Math.max(Math.min(BATCH_START_MARGIN_MS, budgetMs / 4), 2 * slowestMs)
+    )
+      return { index, status: "not_started" };
+    const itemStartedAt = Date.now();
+    return withDatabaseWriteOutcome(async () => {
+      let stage: "run" | "output" = "run";
+      try {
+        const produced = trusted
+          ? await executePurchaseAgentMutation({
+              principal,
+              delegation: trusted,
+              toolName: config.name,
+              args: { index, item },
+              execution: {
+                // SAFETY: `trusted` implies the envelope checks above passed.
+                runId: execution!.runId,
+                operationId: execution!.itemOperationIds![index]!,
+              },
+              run: async (transactional) => {
+                const raw = z.record(z.string(), z.unknown()).parse(item);
+                const action = config.operation?.(item) ?? config.name;
+                assertPiControl(action, raw);
+                await checkPiWriteScope(transactional.context.db, {
+                  action,
+                  args: raw,
+                });
+                return config.run(
+                  item,
+                  transactional,
+                  input.resultDetail,
+                  index,
+                );
+              },
+            })
+          : await config.run(
+              item,
+              sessionItem(principal, index),
+              input.resultDetail,
               index,
-              status: "succeeded",
-              reference: config.summaryOutput.parse(produced).reference,
-            });
-            return;
-          }
-          const completed =
-            input.resultDetail === "full" && config.completeOutput
-              ? await config.completeOutput(produced, item, principal)
-              : produced;
-          const parsed = config.itemOutput.parse(completed);
-          const success: BatchSuccess<TItemOutput> = {
+            );
+        stage = "output";
+        if (input.resultDetail === "summary" && config.summaryOutput)
+          return {
             index,
             status: "succeeded",
-            reference: config.reference(parsed),
+            reference: config.summaryOutput.parse(produced).reference,
           };
-          if (input.resultDetail === "full") success.item = parsed;
-          results.push(success);
-        } catch (error) {
-          results.push({
-            index,
-            status: "failed",
-            error: describeToolError(
-              (config.mutation && stage === "run"
-                ? translateDatabaseWriteFailure(error)
-                : null) ?? error,
-              {
-                operation: config.name,
-                authenticated: true,
-                entity: config.telemetryEntity?.(input.items),
-                batchIndex: index,
-              },
-              stage,
-            ),
-          });
-        } finally {
-          slowestMs = Math.max(slowestMs, Date.now() - itemStartedAt);
-        }
-      }, true);
-    }
-  }, afterResponse);
+        const completed =
+          input.resultDetail === "full" && config.completeOutput
+            ? await config.completeOutput(produced, item, principal)
+            : produced;
+        const parsed = config.itemOutput.parse(completed);
+        const success: BatchSuccess<TItemOutput> = {
+          index,
+          status: "succeeded",
+          reference: config.reference(parsed),
+        };
+        if (input.resultDetail === "full") success.item = parsed;
+        return success;
+      } catch (error) {
+        return {
+          index,
+          status: "failed",
+          error: describeToolError(
+            (config.mutation && stage === "run"
+              ? translateDatabaseWriteFailure(error)
+              : null) ?? error,
+            {
+              operation: config.name,
+              authenticated: true,
+              entity: config.telemetryEntity?.(input.items),
+              batchIndex: index,
+            },
+            stage,
+          ),
+        };
+      } finally {
+        slowestMs = Math.max(slowestMs, Date.now() - itemStartedAt);
+      }
+    }, true);
+  };
+  // Mutations run in request order, one at a time. Reads share the Worker's
+  // two database sockets, as `/api/operations/batch` does. Each item settles
+  // itself, so results stay positional.
+  const results = await withAfterCommitScope(
+    () => mapConcurrently(input.items, config.mutation ? 1 : 2, runItem),
+    afterResponse,
+  );
   const count = (status: BatchResult<TItemOutput>["status"]) =>
     results.filter((result) => result.status === status).length;
   return {
