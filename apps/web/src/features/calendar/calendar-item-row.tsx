@@ -26,6 +26,44 @@ const MONEY_TONE = {
   positive: "text-positive",
 } satisfies Record<CalendarMoneyTone, string>;
 
+const MAX_CARD_AVATARS = 2;
+
+type CardPersonMark = {
+  id: string;
+  name: string;
+  role: "purchaser" | "beneficiary";
+  inherited: boolean;
+};
+
+function cardPersonMarks(
+  item: Extract<CalendarItem, { kind: "expense" | "purchase" }>,
+  showInherited: boolean,
+): CardPersonMark[] {
+  const marks: CardPersonMark[] = [];
+  const seen = new Set<string>();
+  if (item.kind === "purchase" && item.purchaser) {
+    marks.push({
+      id: item.purchaser.id,
+      name: item.purchaser.name,
+      role: "purchaser",
+      inherited: item.purchaser.inherited,
+    });
+    seen.add(item.purchaser.id);
+  }
+  for (const party of item.spendingContext?.parties ?? []) {
+    if (!showInherited && party.inherited) continue;
+    if (seen.has(party.id)) continue;
+    marks.push({
+      id: party.id,
+      name: party.name,
+      role: "beneficiary",
+      inherited: party.inherited,
+    });
+    seen.add(party.id);
+  }
+  return marks.slice(0, MAX_CARD_AVATARS);
+}
+
 function CalendarBeneficiaries({
   item,
   compact = false,
@@ -36,11 +74,9 @@ function CalendarBeneficiaries({
   showInherited?: boolean;
 }) {
   if (item.kind !== "expense" && item.kind !== "purchase") return null;
-  // Chips name only recorded beneficiaries; inherited defaults and their
-  // markers stay in the inspector.
-  const parties = (item.spendingContext?.parties ?? []).filter(
-    (party) => showInherited || !party.inherited,
-  );
+  // Show the effective purchaser on purchases plus any explicit beneficiary
+  // who differs (up to two avatars). Inherited beneficiary markers stay in the inspector.
+  const marks = cardPersonMarks(item, showInherited);
   const sources = item.spendingContext?.beneficiarySources ?? [];
   const envelopes = sources.map(
     (source) => source.fields.effectiveBeneficiaries,
@@ -52,7 +88,7 @@ function CalendarBeneficiaries({
         envelope.result.kind === "cached" &&
         envelope.result.freshness === "stale",
     );
-  if (!parties.length && !status) return null;
+  if (!marks.length && !status) return null;
   return (
     <span
       className={cn(
@@ -65,26 +101,32 @@ function CalendarBeneficiaries({
       {status ? (
         <FieldValueMark envelope={status}>{null}</FieldValueMark>
       ) : null}
-      {parties.map((party) => (
-        <span
-          key={party.id}
-          className={cn(
-            "inline-flex shrink-0 items-center",
-            compact ? "gap-0.5" : "gap-1",
-          )}
-          title={party.name}
-        >
-          <EntityIdentityMark
-            entity="ledgerParty"
-            id={party.id}
-            name={party.name}
-            displayImage={null}
-            size={compact ? "compact" : "inline"}
-          />
-          <span className="sr-only">{party.name}</span>
-          {party.inherited && <InheritedMarker />}
-        </span>
-      ))}
+      {marks.map((mark) => {
+        const label =
+          mark.role === "purchaser"
+            ? `Bought by ${mark.name}`
+            : `For ${mark.name}`;
+        return (
+          <span
+            key={`${mark.role}:${mark.id}`}
+            className={cn(
+              "inline-flex shrink-0 items-center",
+              compact ? "gap-0.5" : "gap-1",
+            )}
+            title={label}
+          >
+            <EntityIdentityMark
+              entity="ledgerParty"
+              id={mark.id}
+              name={mark.name}
+              displayImage={null}
+              size={compact ? "compact" : "inline"}
+            />
+            <span className="sr-only">{label}</span>
+            {showInherited && mark.inherited && <InheritedMarker />}
+          </span>
+        );
+      })}
     </span>
   );
 }
@@ -223,6 +265,7 @@ function CalendarItemPresentation({
         >
           {item.title}
         </span>
+        {!card.context && <CalendarBeneficiaries item={item} compact />}
         {money}
       </span>
       {card.context && (
