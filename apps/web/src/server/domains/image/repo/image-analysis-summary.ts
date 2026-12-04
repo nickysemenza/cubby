@@ -121,6 +121,39 @@ async function loadNewestLocalAnalysisByImage(
  * no retained analysis yet is simply absent from the summary map —
  * callers read that as `analysisSummary: null`.
  */
+/**
+ * Lightweight OCR + selected cloud description batch for paged photo-run
+ * context reads, skipping identification lookups and keeping DB concurrency
+ * within the two-socket Worker pool.
+ */
+export async function loadImageTextEvidence(
+  db: Database | DrizzleTransaction,
+  imageShortcodes: ImageReadScope,
+) {
+  if (imageScopeEmpty(imageShortcodes))
+    return {
+      recognizedTextByImage: new Map<string, string | null>(),
+      descriptionEvidence: await loadSelectedDescriptionEvidence(
+        db,
+        imageShortcodes,
+      ),
+    };
+  const [localByImage, descriptionEvidence] = await Promise.all([
+    loadNewestLocalAnalysisByImage(db, imageShortcodes),
+    loadSelectedDescriptionEvidence(db, imageShortcodes),
+  ]);
+  const recognizedTextByImage = new Map<string, string | null>();
+  for (const [shortcode, localRaw] of localByImage) {
+    const local = localAnalysisRowSchema.safeParse(localRaw);
+    if (local.success && local.data.recognizedText.length > 0)
+      recognizedTextByImage.set(
+        shortcode,
+        local.data.recognizedText.map((entry) => entry.text).join("\n"),
+      );
+  }
+  return { recognizedTextByImage, descriptionEvidence };
+}
+
 export async function loadImageAnalysisEvidence(
   db: Database | DrizzleTransaction,
   imageShortcodes: ImageReadScope,
@@ -135,12 +168,11 @@ export async function loadImageAnalysisEvidence(
       ),
     };
 
-  const [localByImage, descriptionEvidence, identificationByImage] =
-    await Promise.all([
-      loadNewestLocalAnalysisByImage(db, shortcodes),
-      loadSelectedDescriptionEvidence(db, shortcodes),
-      loadImageIdentifications(db, shortcodes),
-    ]);
+  const [localByImage, descriptionEvidence] = await Promise.all([
+    loadNewestLocalAnalysisByImage(db, shortcodes),
+    loadSelectedDescriptionEvidence(db, shortcodes),
+  ]);
+  const identificationByImage = await loadImageIdentifications(db, shortcodes);
 
   const summaries = new Map<string, ImageAnalysisSummary>();
   for (const shortcode of new Set([

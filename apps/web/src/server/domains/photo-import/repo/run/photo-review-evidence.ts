@@ -168,7 +168,10 @@ export async function assertPhotoProductReviewCurrent(
 /** Only literal retained OCR/label claims support a Brand choice; catalog identity is not evidence. */
 export async function photoBrandEvidence(
   db: Database,
-  images: readonly PhotoRunImage[],
+  images: readonly Pick<
+    PhotoRunImage,
+    "id" | "recognizedText" | "descriptionEvidence"
+  >[],
   labelImageIds: ReadonlySet<string> = new Set(),
 ): Promise<NonNullable<PhotoGroupProposal["brandEvidence"]>> {
   const sources = images.flatMap((image) => [

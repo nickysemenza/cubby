@@ -1,4 +1,9 @@
-import { imageId, runShortcode, type RunId } from "@cubby/schemas/identifiers";
+import {
+  imageId,
+  ledgerPartyShortcode,
+  runShortcode,
+  type RunId,
+} from "@cubby/schemas/identifiers";
 import {
   imageProcessingJobKind,
   imageProcessingJobState,
@@ -16,6 +21,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   image,
   imageProcessingJob,
+  ledgerParty,
   photoRunImage,
   run as runTable,
   runOperation,
@@ -39,6 +45,9 @@ const runSelection = {
   shortcode: runTable.shortcode,
   purpose: runTable.purpose,
   status: runTable.status,
+  notes: runTable.notes,
+  deletedAt: runTable.deletedAt,
+  ledgerPartyShortcode: ledgerParty.shortcode,
   input: runTable.input,
   actorUserId: runTable.actorUserId,
   dispatchEventId: runTable.dispatchEventId,
@@ -51,6 +60,7 @@ export async function loadPhotoRun(db: Database, publicId: string) {
   const [row] = await getDb(db)
     .select(runSelection)
     .from(runTable)
+    .leftJoin(ledgerParty, eq(ledgerParty.id, runTable.ledgerPartyId))
     .where(eq(runTable.shortcode, runShortcode.parse(publicId)))
     .limit(1);
   if (!row) throw new PhotoRunNotFoundError(publicId);
@@ -59,6 +69,9 @@ export async function loadPhotoRun(db: Database, publicId: string) {
     ...row,
     shortcode: runShortcode.parse(row.shortcode),
     status: runStatus.parse(row.status),
+    ledgerPartyId: row.ledgerPartyShortcode
+      ? ledgerPartyShortcode.parse(row.ledgerPartyShortcode)
+      : null,
     input: storedPhotoRunInput.parse(row.input ?? null),
   };
 }
@@ -94,12 +107,14 @@ export async function loadRunImages(db: Database, runId: RunId) {
         notDeleted(imageProcessingJob),
       ),
     )
+    .orderBy(desc(imageProcessingJob.processorRevision))
     .limit(1);
   const rows = await q
     .select({
       imageId: image.id,
       shortcode: image.shortcode,
       sha256: image.sha256,
+      imageDeletedAt: image.deletedAt,
       diff: photoRunImage.commitReceipt,
       cloudDescribe: sql<ImageProcessingJobState | null>`(${cloudDescription})`,
       descriptionReady: photoDescriptionReady(image.id, image.sha256),

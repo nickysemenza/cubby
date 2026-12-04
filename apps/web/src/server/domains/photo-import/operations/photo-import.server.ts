@@ -37,8 +37,8 @@ import {
   startPhotoInventoryRun,
 } from "~/server/domains/photo-import/repo/run/photo-run";
 import {
-  readPhotoRunDefaults,
-  readRemainingPhotoRunContext,
+  listPhotoRunContextPage,
+  readRemainingPhotoRunContextPage,
   setPhotoRunDefaults,
   resolvePhotoGroupConcern,
   approvePhotoGroupProposals,
@@ -46,7 +46,6 @@ import {
   chooseExistingProductForPhotoGroup,
   discardPhotoGroupProposal,
   listPhotoGroupProposals,
-  listPhotoRunImages,
   readPhotoRunReview,
   proposePhotoGroups,
   updatePhotoGroupProductDraft,
@@ -61,7 +60,6 @@ import { commitPhotoGroup } from "~/server/domains/photo-import/repo/run/writer"
 import { reconcilePhotoImport } from "~/server/domains/photo-import/service/photo-import-reconcile.service";
 import { manifestPhotoImportRouteAdapter } from "~/server/domains/photo-import/service/photo-import-route.adapter";
 import { stagePhotoImport } from "~/server/domains/photo-import/service/photo-import-stage.service";
-import { readRun } from "~/server/domains/run/repo/run";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { buildCrudServices } from "~/server/http/request-context";
@@ -381,81 +379,96 @@ export const photoImportHandlers = implementOperationDomain(
       finalizePhotoRun(context.db, input, context.actorContext),
     reconcile: (context, input) => reconcilePhotoImport(context.db, input),
     runContext: async (context, input) => {
-      const run = await readRun(context.db, input.runId);
-      if (!run || run.purpose !== "photo_inventory" || !run.ledgerPartyId)
-        throw new Error("Photo-inventory run and owner were not found");
-      const remaining = input.remaining
-        ? await readRemainingPhotoRunContext(context.db, input.runId)
-        : undefined;
-      const all =
-        remaining?.images ??
-        (await listPhotoRunImages(context.db, input.runId));
       const cursor = input.cursor ?? 0;
-      const end =
-        cursor +
-        (input.limit ??
-          (input.remaining
-            ? PHOTO_REMAINING_PAGE_DEFAULT
-            : PHOTO_CONTEXT_PAGE_DEFAULT));
-      const boundaryGroup = remaining?.boundaryGroup
-        ? photoGroupingBoundary.parse(remaining.boundaryGroup)
+      const limit =
+        input.limit ??
+        (input.remaining
+          ? PHOTO_REMAINING_PAGE_DEFAULT
+          : PHOTO_CONTEXT_PAGE_DEFAULT);
+      const withImageUrls = input.withImageUrls === true;
+      const source = input.remaining
+        ? await readRemainingPhotoRunContextPage(context.db, input.runId, {
+            cursor,
+            limit,
+            withImageUrls,
+          })
+        : await listPhotoRunContextPage(context.db, input.runId, {
+            cursor,
+            limit,
+            withImageUrls,
+          });
+      const rawBoundary =
+        "boundaryGroup" in source ? source.boundaryGroup : null;
+      const boundaryGroup = rawBoundary
+        ? photoGroupingBoundary.parse(rawBoundary)
         : null;
       const boundaryTooLarge =
-        boundaryGroup &&
-        new TextEncoder().encode(JSON.stringify(boundaryGroup)).byteLength >
-          PHOTO_BOUNDARY_BYTES;
+        boundaryGroup !== null &&
+        utf8JsonBytes(boundaryGroup) > PHOTO_BOUNDARY_BYTES;
+      const end = cursor + limit;
+      const summaries = source.images.map((image) => {
+        const summary: z.infer<typeof photoRunContextImage> = {
+          id: image.id,
+          position: image.position,
+          capturedAt: image.capturedAt,
+          capturedAtOffsetMinutes: image.capturedAtOffsetMinutes,
+          targetState: image.targetState,
+          describe: image.describe,
+          description: clip(image.description, DESCRIPTION_CHARS),
+          recognizedText: clip(image.recognizedText, RECOGNIZED_TEXT_CHARS),
+        };
+        if (withImageUrls && image.originalUrl) {
+          summary.viewUrl = analysisImageUrl(
+            image.originalUrl,
+            PHOTO_VIEW_EDGE,
+          );
+          summary.originalUrl = image.originalUrl;
+          summary.cutoutUrl = image.cutoutUrl;
+        }
+        return summary;
+      });
       const page = {
         runId: input.runId,
-        ledgerPartyId: run.ledgerPartyId,
-        notes: run.notes,
-        defaults:
-          remaining?.defaults ??
-          (await readPhotoRunDefaults(context.db, input.runId)),
-        totalImages: remaining?.totalImages ?? all.length,
+        ledgerPartyId: source.ledgerPartyId,
+        notes: source.notes,
+        defaults: source.defaults,
+        totalImages: source.totalImages,
         remaining: input.remaining === true,
         boundaryGroup: boundaryTooLarge ? null : boundaryGroup,
         boundaryReviewRequired:
           boundaryTooLarge && boundaryGroup
             ? `Group ${boundaryGroup.groupKey} has more evidence than one model page can carry. Keep this saved group for member review and continue only with uncovered photos.`
             : null,
-        nextCursor: end < all.length ? end : null,
-        images: all.slice(cursor, end).map((image) => {
-          const summary: z.infer<typeof photoRunContextImage> = {
-            id: image.id,
-            position: image.position,
-            capturedAt: image.capturedAt,
-            capturedAtOffsetMinutes: image.capturedAtOffsetMinutes,
-            targetState: image.targetState,
-            describe: image.describe,
-            description: clip(image.description, DESCRIPTION_CHARS),
-            recognizedText: clip(image.recognizedText, RECOGNIZED_TEXT_CHARS),
-          };
-          if (input.withImageUrls) {
-            summary.viewUrl = analysisImageUrl(
-              image.originalUrl,
-              PHOTO_VIEW_EDGE,
-            );
-            summary.originalUrl = image.originalUrl;
-            summary.cutoutUrl = image.cutoutUrl;
-          }
-          return summary;
-        }),
+        nextCursor: end < source.totalAvailable ? end : null,
+        images: summaries,
       };
       if (!input.remaining) return page;
       // Advance only past returned photos. JSON overhead and UTF-8 OCR count
       // against the same budget, so a page is complete evidence, never truncated JSON.
-      while (
-        page.images.length > 1 &&
-        new TextEncoder().encode(JSON.stringify(page)).byteLength >
-          PHOTO_CONTEXT_PAGE_BYTES
-      ) {
-        page.images.pop();
-        page.nextCursor = cursor + page.images.length;
+      if (summaries.length > 0) {
+        const shellBytes = utf8JsonBytes({
+          ...page,
+          nextCursor: cursor + summaries.length,
+          images: [],
+        });
+        let usedBytes = shellBytes;
+        const kept: z.infer<typeof photoRunContextImage>[] = [];
+        for (const summary of summaries) {
+          const itemBytes = utf8JsonBytes(summary) + (kept.length > 0 ? 1 : 0);
+          if (
+            kept.length > 0 &&
+            usedBytes + itemBytes > PHOTO_CONTEXT_PAGE_BYTES
+          )
+            break;
+          kept.push(summary);
+          usedBytes += itemBytes;
+        }
+        if (kept.length < summaries.length) {
+          page.images = kept;
+          page.nextCursor = cursor + kept.length;
+        }
       }
-      if (
-        new TextEncoder().encode(JSON.stringify(page)).byteLength >
-        PHOTO_CONTEXT_PAGE_BYTES
-      )
+      if (utf8JsonBytes(page) > PHOTO_CONTEXT_PAGE_BYTES)
         throw new Error(
           "Photo Run notes or one photo exceed the bounded context budget; preserve the evidence and review this Run manually",
         );
@@ -530,3 +543,6 @@ const PHOTO_VIEW_EDGE = 2048;
 
 const clip = (text: string | null, max: number) =>
   text && text.length > max ? `${text.slice(0, max)}…` : text;
+
+const utf8JsonBytes = (value: unknown) =>
+  Buffer.byteLength(JSON.stringify(value), "utf8");

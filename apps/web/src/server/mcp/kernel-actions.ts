@@ -48,6 +48,7 @@ import {
   entityRelationMutationResultSchema,
   entitySearchResultSchema,
 } from "~/server/entity-kernel/contracts";
+import { getEntityFields } from "~/server/entity-kernel/detail-read";
 import {
   executeEntity,
   executeEntityMutationRead,
@@ -87,6 +88,8 @@ import {
   readSelection,
   type ReadSelection,
   selectionListFields,
+  selectionReadFields,
+  summaryReadFields,
 } from "./entity-field-selection";
 
 /**
@@ -165,7 +168,7 @@ const executeMcpEntity: McpEntityExecutor = async (
   selection,
 ) => {
   if (!selection) return executeDetail(context, command, detail);
-  // A selection the list reader can serve reads only its fields' groups.
+  // A selection the list or detail reader can serve reads only its fields' groups.
   if (command.action === "list" && hasListReader(command.entity)) {
     const fields = selectionListFields(command.entity, selection);
     if (fields)
@@ -174,6 +177,18 @@ const executeMcpEntity: McpEntityExecutor = async (
         { ...command, filters: command.filters ?? {} },
         fields,
       );
+  }
+  if (command.action === "get") {
+    const fields = selectionReadFields(command.entity, "get", selection);
+    if (fields) {
+      const narrow = await getEntityFields(
+        context,
+        command.entity,
+        command,
+        fields,
+      );
+      if (narrow) return narrow;
+    }
   }
   return executeEntity(context, command);
 };
@@ -184,6 +199,18 @@ const executeDetail: McpEntityExecutor = async (context, command, detail) => {
     (command.action === "create" || command.action === "update")
   )
     return executeEntityMutationRead(context, command, ["id"]);
+  if (detail === "summary" && command.action === "get") {
+    const fields = summaryReadFields(command.entity);
+    if (fields) {
+      const narrow = await getEntityFields(
+        context,
+        command.entity,
+        command,
+        fields,
+      );
+      if (narrow) return narrow;
+    }
+  }
   return detail === "summary" &&
     command.action === "list" &&
     hasListReader(command.entity)

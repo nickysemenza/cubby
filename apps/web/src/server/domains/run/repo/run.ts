@@ -19,6 +19,7 @@ import {
   runRepositoryReadSchema,
   runSchemaBindings,
 } from "~/entity/generated/entity-schema-bindings.run.gen";
+import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { formatDuration } from "~/lib/format-duration";
 import { aiChargedCostSql } from "~/server/ai/repo/ai-usage";
 import type { Database } from "~/server/db";
@@ -195,26 +196,25 @@ const runRead = {
       // Retry carries only unresolved targets; a row offers it only when
       // there are some, so the action is disabled rather than refused.
       const unresolvedOf = new Map<string, number>();
-      await Promise.all(
-        rows
-          .filter(
-            (row) =>
-              AGENT_RETRYABLE.has(row.status) && !successorOf.has(row.id),
-          )
-          .map(async (row) => {
-            const lifecycle = await runPurposeLifecycle(row.purpose);
-            if (!lifecycle) return;
-            const targets = await lifecycle.targets(
-              unwrapDb(db),
-              runEntityId.parse(row.id),
-            );
-            unresolvedOf.set(
-              row.id,
-              targets.filter((target) =>
-                UNRESOLVED_TARGET_STATES.has(target.state),
-              ).length,
-            );
-          }),
+      await mapConcurrently(
+        rows.filter(
+          (row) => AGENT_RETRYABLE.has(row.status) && !successorOf.has(row.id),
+        ),
+        2,
+        async (row) => {
+          const lifecycle = await runPurposeLifecycle(row.purpose);
+          if (!lifecycle) return;
+          const targets = await lifecycle.targets(
+            unwrapDb(db),
+            runEntityId.parse(row.id),
+          );
+          unresolvedOf.set(
+            row.id,
+            targets.filter((target) =>
+              UNRESOLVED_TARGET_STATES.has(target.state),
+            ).length,
+          );
+        },
       );
       return {
         successorOf,
@@ -288,13 +288,18 @@ const runRead = {
       };
     });
     const phrases = bind.batch(async (page) => {
-      const [actor, outcome, step, line, link, runs] = await Promise.all([
+      // Pair loaders two at a time to match the two-socket Worker request DB pool.
+      const [actor, outcome] = await Promise.all([
         actors.load(page),
         outcomes.load(page),
+      ]);
+      const [step, runs] = await Promise.all([
         steps.load(page),
+        relatedRuns.load(page),
+      ]);
+      const [line, link] = await Promise.all([
         lineage.load(page),
         links.load(page),
-        relatedRuns.load(page),
       ]);
       return { actor, outcome, step, line, link, runs };
     });

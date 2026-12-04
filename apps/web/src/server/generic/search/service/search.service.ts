@@ -13,6 +13,7 @@ import { createLogger } from "@cubby/worker-tracing";
 import { type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { normalizeSearchText } from "~/lib/search-normalization";
 import type { Database } from "~/server/db";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
@@ -125,8 +126,10 @@ const loadSearchFacts = async (
     batch.push(candidate);
     batches.set(load, batch);
   }
-  const results = await Promise.all(
-    Array.from(batches, ([load, refs]) => load(db, refs)),
+  const results = await mapConcurrently(
+    Array.from(batches),
+    2,
+    ([load, refs]) => load(db, refs),
   );
   return new Map(results.flatMap((result) => [...result]));
 };
@@ -135,11 +138,11 @@ const hydrateHits = async (
   db: Database,
   candidates: InternalSearchCandidate[],
 ): Promise<InternalSearchHit[]> => {
-  const [emojis, images, facts] = await Promise.all([
+  const [emojis, images] = await Promise.all([
     loadRecordEmojiReferences(db, candidates),
     hydrateThumbnails(db, candidates),
-    loadSearchFacts(db, candidates),
   ]);
+  const facts = await loadSearchFacts(db, candidates);
   return candidates.map((candidate) => {
     const key = entityRefKey(candidate.entityKind, candidate.entityId);
     return {

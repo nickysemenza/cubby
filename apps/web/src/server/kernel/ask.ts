@@ -902,6 +902,33 @@ const withBatchGateLimiter = <T>(fn: () => Promise<T>): Promise<T> =>
       );
 
 /**
+ * Caps pre-send Ask DB work (`fileAsk`, cache lookup, claim, `sent` update) to
+ * the Worker's two-connection pool when a caller launches many concurrent asks
+ * (e.g. `settleDecisionChoices`), releasing before `kind.produce` so batched
+ * waves still gather all cache misses without deadlocking.
+ */
+const askDbLimiter = new AsyncLocalStorage<{
+  limiter: ReturnType<typeof createConcurrencyLimiter>;
+  signal: AbortSignal;
+}>();
+
+const runInAskDbGate = <T>(fn: () => Promise<T>): Promise<T> => {
+  const scope = askDbLimiter.getStore();
+  return scope ? scope.limiter.run(fn, scope.signal) : fn();
+};
+
+export const withAskDbLimiter = <T>(fn: () => Promise<T>): Promise<T> =>
+  askDbLimiter.getStore()
+    ? fn()
+    : askDbLimiter.run(
+        {
+          limiter: createConcurrencyLimiter(2),
+          signal: new AbortController().signal,
+        },
+        fn,
+      );
+
+/**
  * Run claimed asks: admission, the response cache's in-flight claims, one
  * `sent` statement for the batch, the calls, then each Answer committed. A
  * hosted Ask whose try failed and left it queued retires its waiters.
@@ -951,135 +978,141 @@ async function executeClaimedCalls(
   }[] = [];
   const requesters = new Map<string, string | null>();
   const fundingRuns = new Map<string, string | null>();
-  for (const [index, entry] of entries.entries()) {
-    const target = { table: "Ask" as const, id: entry.ask.id };
-    try {
-      if (!entry.kind.produce)
-        throw new Error(`Ask ${entry.kind.feature} declares no producer`);
-      const {
-        rows: [owner],
-      } = await q.execute<{ runId: string | null }>(sql`
-        SELECT coalesce(${runId}::uuid, (
-          SELECT s."runId" FROM "AskScope" s JOIN "Run" r ON r.id=s."runId"
-          WHERE s."askId"=${entry.ask.id}::uuid AND s."cancelledAt" IS NULL
-            AND ${askRunCanProduce("r", sql`${entry.kind.runOwner ?? "running"}`)}
-          ORDER BY (r.status=${"running"}) DESC, s."createdAt", s."runId" LIMIT 1
-        )) AS "runId"`);
-      const requester = owner?.runId ?? null;
-      requesters.set(entry.ask.id, requester);
-      const fundingRun =
-        !entry.kind.runOwner &&
-        (entry.kind.admit || entry.kind.admitRoute) &&
-        requester
-          ? await (
-              await import("~/server/domains/run/repo/execution-context")
-            ).askFundingRun(db, runEntityId.parse(requester))
-          : requester;
-      fundingRuns.set(entry.ask.id, fundingRun);
-      if (entry.kind.runOwner && !fundingRun) {
-        results[index] = {
-          status: "failed",
-          error: await releaseRunOwnedClaim(db, entry.ask),
-        };
-        continue;
-      }
-      await entry.kind.admit?.(db, { runId: fundingRun, askId: entry.ask.id });
-      const route = entry.kind.admitRoute
-        ? await entry.kind.admitRoute(db, entry.input, {
-            runId: fundingRun,
-            inputHash: entry.ask.inputHash,
-          })
-        : includedRouteOf(entry);
-      const claim = await askResponseClaims.claim(entry.ask.inputHash);
-      if (claim.kind === "hit") {
-        const output = await (async () => {
-          const replay = storedProduced.parse(JSON.parse(claim.value));
-          return publishAnswer(
-            db,
-            registry,
-            entry.kind,
-            entry.ask,
-            replay,
-            requesters.get(entry.ask.id) ?? null,
-            background || routineGate() ? "background" : "member",
-          );
-        })().catch(async (error: UnparsedError) => {
-          if (!entry.kind.hosted) throw error;
-          const contention = gateRefused(error);
-          const deferred = await deferAnswerRecovery(
-            db,
-            entry.ask,
-            error,
-            !contention && invalidAnswerPublication(error)
-              ? "invalid"
-              : "cached",
-          );
-          results[index] = {
-            status: "failed",
-            error: contention ? (deferred ?? error) : error,
-          };
-        });
-        if (output === undefined) continue;
-        results[index] = {
-          status: "answered",
-          output: entry.kind.output.parse(output),
-        };
-        continue;
-      }
-      if (claim.kind === "busy")
-        throw inFlight(
-          "Another request holds this answer's call; no duplicate call was placed.",
-          entry.kind.hosted ? Date.now() + CLAIM_LEASE_MS : 0,
-        );
-      ready.push({ index, cacheToken: claim.token, route });
-    } catch (error) {
-      if (entry.kind.runOwner) {
-        const { rows } = await q.execute<{ waiting: boolean }>(sql`
-          SELECT (${askRunPaused(sql`a`, sql`${entry.kind.runOwner}`)} OR ${askRunFinished(sql`a`)}) AS waiting
-          FROM "Ask" a WHERE a.id = ${entry.ask.id}::uuid`);
-        if (rows[0]?.waiting) {
+  const sent = await runInAskDbGate(async () => {
+    for (const [index, entry] of entries.entries()) {
+      const target = { table: "Ask" as const, id: entry.ask.id };
+      try {
+        if (!entry.kind.produce)
+          throw new Error(`Ask ${entry.kind.feature} declares no producer`);
+        const {
+          rows: [owner],
+        } = await q.execute<{ runId: string | null }>(sql`
+          SELECT coalesce(${runId}::uuid, (
+            SELECT s."runId" FROM "AskScope" s JOIN "Run" r ON r.id=s."runId"
+            WHERE s."askId"=${entry.ask.id}::uuid AND s."cancelledAt" IS NULL
+              AND ${askRunCanProduce("r", sql`${entry.kind.runOwner ?? "running"}`)}
+            ORDER BY (r.status=${"running"}) DESC, s."createdAt", s."runId" LIMIT 1
+          )) AS "runId"`);
+        const requester = owner?.runId ?? null;
+        requesters.set(entry.ask.id, requester);
+        const fundingRun =
+          !entry.kind.runOwner &&
+          (entry.kind.admit || entry.kind.admitRoute) &&
+          requester
+            ? await (
+                await import("~/server/domains/run/repo/execution-context")
+              ).askFundingRun(db, runEntityId.parse(requester))
+            : requester;
+        fundingRuns.set(entry.ask.id, fundingRun);
+        if (entry.kind.runOwner && !fundingRun) {
           results[index] = {
             status: "failed",
             error: await releaseRunOwnedClaim(db, entry.ask),
           };
           continue;
         }
+        await entry.kind.admit?.(db, {
+          runId: fundingRun,
+          askId: entry.ask.id,
+        });
+        const route = entry.kind.admitRoute
+          ? await entry.kind.admitRoute(db, entry.input, {
+              runId: fundingRun,
+              inputHash: entry.ask.inputHash,
+            })
+          : includedRouteOf(entry);
+        const claim = await askResponseClaims.claim(entry.ask.inputHash);
+        if (claim.kind === "hit") {
+          const output = await (async () => {
+            const replay = storedProduced.parse(JSON.parse(claim.value));
+            return publishAnswer(
+              db,
+              registry,
+              entry.kind,
+              entry.ask,
+              replay,
+              requesters.get(entry.ask.id) ?? null,
+              background || routineGate() ? "background" : "member",
+            );
+          })().catch(async (error: UnparsedError) => {
+            if (!entry.kind.hosted) throw error;
+            const contention = gateRefused(error);
+            const deferred = await deferAnswerRecovery(
+              db,
+              entry.ask,
+              error,
+              !contention && invalidAnswerPublication(error)
+                ? "invalid"
+                : "cached",
+            );
+            results[index] = {
+              status: "failed",
+              error: contention ? (deferred ?? error) : error,
+            };
+          });
+          if (output === undefined) continue;
+          results[index] = {
+            status: "answered",
+            output: entry.kind.output.parse(output),
+          };
+          continue;
+        }
+        if (claim.kind === "busy")
+          throw inFlight(
+            "Another request holds this answer's call; no duplicate call was placed.",
+            entry.kind.hosted ? Date.now() + CLAIM_LEASE_MS : 0,
+          );
+        ready.push({ index, cacheToken: claim.token, route });
+      } catch (error) {
+        if (entry.kind.runOwner) {
+          const { rows } = await q.execute<{ waiting: boolean }>(sql`
+            SELECT (${askRunPaused(sql`a`, sql`${entry.kind.runOwner}`)} OR ${askRunFinished(sql`a`)}) AS waiting
+            FROM "Ask" a WHERE a.id = ${entry.ask.id}::uuid`);
+          if (rows[0]?.waiting) {
+            results[index] = {
+              status: "failed",
+              error: await releaseRunOwnedClaim(db, entry.ask),
+            };
+            continue;
+          }
+        }
+        await settleFailure(
+          q,
+          target,
+          entry.ask.token,
+          entry.ask.attempts,
+          error,
+          entry.ask.wakeVersion,
+        );
+        results[index] = { status: "failed", error };
       }
-      await settleFailure(
-        q,
-        target,
-        entry.ask.token,
-        entry.ask.attempts,
-        error,
-        entry.ask.wakeVersion,
-      );
-      results[index] = { status: "failed", error };
     }
-  }
-  if (!ready.length) return results;
-  // One statement marks the batch sent before any request leaves.
-  const marked = await q.execute<{ id: string }>(sql`
-    UPDATE "Ask" a SET state = ${ASK.sent}, "sentAt" = now(), "includedRoute" = r.route, "waitCause" = NULL, executor = NULL
-    FROM jsonb_to_recordset(${JSON.stringify(
-      ready.map(({ index, route }) => ({
-        id: entries[index]!.ask.id,
-        token: entries[index]!.ask.token,
-        route: noCostAskRoute(route),
-        owner: fundingRuns.get(entries[index]!.ask.id) ?? null,
-        run_mode: entries[index]!.kind.runOwner ?? null,
-      })),
-    )}::jsonb) AS r(id uuid, token uuid, route text, owner uuid, run_mode text)
-    WHERE a.id = r.id AND a."claimToken" = r.token AND a.state = ${ASK.queued}
-      AND a."claimDeadline" > now() AND a."cancelledAt" IS NULL
-      AND (a."includedRoute" IS NULL OR a."includedRoute" = r.route)
-      AND (r.run_mode IS NULL OR EXISTS (
-        SELECT 1 FROM "Run" owner JOIN "AskScope" s ON s."runId"=owner.id
-        WHERE owner.id = r.owner AND s."askId"=a.id AND s."cancelledAt" IS NULL
-          AND ${notDeleted("owner")}
-          AND ${askRunCanProduce("owner", sql`r.run_mode`)}
-      ))
-    RETURNING a.id`);
-  const sent = new Set(marked.rows.map((row) => row.id));
+    if (!ready.length) return null;
+    // One statement marks the batch sent before any request leaves.
+    const marked = await q.execute<{ id: string }>(sql`
+      UPDATE "Ask" a SET state = ${ASK.sent}, "sentAt" = now(), "includedRoute" = r.route, "waitCause" = NULL, executor = NULL
+      FROM jsonb_to_recordset(${JSON.stringify(
+        ready.map(({ index, route }) => ({
+          id: entries[index]!.ask.id,
+          token: entries[index]!.ask.token,
+          route: noCostAskRoute(route),
+          owner: fundingRuns.get(entries[index]!.ask.id) ?? null,
+          run_mode: entries[index]!.kind.runOwner ?? null,
+        })),
+      )}::jsonb) AS r(id uuid, token uuid, route text, owner uuid, run_mode text)
+      WHERE a.id = r.id AND a."claimToken" = r.token AND a.state = ${ASK.queued}
+        AND a."claimDeadline" > now() AND a."cancelledAt" IS NULL
+        AND (a."includedRoute" IS NULL OR a."includedRoute" = r.route)
+        AND (r.run_mode IS NULL OR EXISTS (
+          SELECT 1 FROM "Run" owner JOIN "AskScope" s ON s."runId"=owner.id
+          WHERE owner.id = r.owner AND s."askId"=a.id AND s."cancelledAt" IS NULL
+            AND ${notDeleted("owner")}
+            AND ${askRunCanProduce("owner", sql`r.run_mode`)}
+        ))
+      RETURNING a.id`);
+    return new Set(marked.rows.map((row) => row.id));
+  });
+  if (!sent) return results;
   // Producers can run concurrently. Their completed answers share the same
   // write gate, so start only one publication transaction from this batch at a time.
   await withBatchGateLimiter(() =>
@@ -1310,98 +1343,110 @@ export async function withAsk<I, O>(
   const q = repositoryQueries(db);
   const envelope = askEnvelope(untyped, input);
   const inputHash = await inputHashOf(envelope);
-  let row: AskRow | undefined;
-  let claimed: NonNullable<Awaited<ReturnType<typeof claimAsk>>>;
-  try {
-    row = await fileAsk(db, untyped, envelope, inputHash, options);
-    const known = await readAnswerOutput(q, inputHash);
-    if (known !== undefined) return kind.output.parse(known);
-    if (row.cancelled)
-      throw new AskAbandonedError(
-        kind.hosted && hostedTurnRetired(row.lastError)
-          ? "The Run's model turn was retired before its answer could publish."
-          : `A member gave up on the ${kind.feature} answer for ${inputHash}.`,
-      );
-    if (settledWithoutAnswer(row.lastError))
-      throw new AskExhaustedError(
-        `The ${kind.feature} answer could not be obtained.`,
-      );
-    if (row.state === "answered") {
-      const settled = await readAnswerOutput(q, inputHash);
-      if (settled !== undefined) return kind.output.parse(settled);
-    }
-    if (row.state === "sent" && row.lapsed) {
-      await expireAsks(db, registry);
+  const prepared = await runInAskDbGate(async () => {
+    let row: AskRow | undefined;
+    try {
       row = await fileAsk(db, untyped, envelope, inputHash, options);
-      const settled = await readAnswerOutput(q, inputHash);
-      if (settled !== undefined) return kind.output.parse(settled);
+      const known = await readAnswerOutput(q, inputHash);
+      if (known !== undefined)
+        return { kind: "answered" as const, value: kind.output.parse(known) };
+      if (row.cancelled)
+        throw new AskAbandonedError(
+          kind.hosted && hostedTurnRetired(row.lastError)
+            ? "The Run's model turn was retired before its answer could publish."
+            : `A member gave up on the ${kind.feature} answer for ${inputHash}.`,
+        );
+      if (settledWithoutAnswer(row.lastError))
+        throw new AskExhaustedError(
+          `The ${kind.feature} answer could not be obtained.`,
+        );
+      if (row.state === "answered") {
+        const settled = await readAnswerOutput(q, inputHash);
+        if (settled !== undefined)
+          return {
+            kind: "answered" as const,
+            value: kind.output.parse(settled),
+          };
+      }
+      if (row.state === "sent" && row.lapsed) {
+        await expireAsks(db, registry);
+        row = await fileAsk(db, untyped, envelope, inputHash, options);
+        const settled = await readAnswerOutput(q, inputHash);
+        if (settled !== undefined)
+          return {
+            kind: "answered" as const,
+            value: kind.output.parse(settled),
+          };
+      }
+      if (row.state === "unknown" || (row.state === "sent" && row.lapsed))
+        throw new AskUnknownError(
+          `The ${kind.feature} call for ${inputHash} went out and its outcome is unknown.`,
+          inputHash,
+        );
+      if (
+        kind.hosted &&
+        row.state === "sent" &&
+        row.waitCause === kernelWaitCause.enum.in_flight &&
+        row.claimDeadline
+      )
+        throw new HostedAnswerPublicationWait(new Date(row.claimDeadline));
+      if (row.state === "sent")
+        throw inFlight(
+          "Another worker is placing this call; no duplicate call was placed.",
+          kind.hosted && row.claimDeadline ? Date.parse(row.claimDeadline) : 0,
+        );
+      const rejection =
+        row.attempts >= row.maxAttempts && !kind.hosted
+          ? storedContentRejection(row.lastError)
+          : null;
+      if (rejection)
+        throw new AskRejectedError(
+          `The ${kind.feature} request is not sent again: ${rejection}`,
+        );
+      if (row.attempts >= row.maxAttempts)
+        throw new AskExhaustedError(
+          `The ${kind.feature} call for ${inputHash} spent its ${row.maxAttempts} attempts.${row.lastError ? ` Last error: ${row.lastError}` : ""}`,
+        );
+      if (row.waitCause === "funding" && new Date(row.availableAt) > new Date())
+        throw new WorkDeferredError(
+          "The model Ask waits for funding",
+          new Date(row.availableAt),
+          "ai_funding_window",
+        );
+      const held = await claimAsk(db, row.id, kind.claimLimit, kind.runOwner);
+      if (!held)
+        throw inFlight(
+          new Date(row.availableAt) > new Date()
+            ? `The ${kind.feature} call waits until ${row.availableAt}${row.waitCause ? ` for ${row.waitCause}` : " before its next try"}; no call was placed.`
+            : `Another request holds this ask${kind.claimLimit ? " or its claim partition is full" : ""}; no duplicate call was placed.`,
+          kind.hosted
+            ? Math.max(
+                row.claimDeadline
+                  ? Date.parse(row.claimDeadline)
+                  : Date.now() + CLAIM_LEASE_MS,
+                Date.parse(row.availableAt) || 0,
+              )
+            : 0,
+        );
+      // Another caller's failed try may have retired the waiters this call
+      // restored before its claim; holding the claim now, restore them again so
+      // an outcome of this send reaches its Run and Pass.
+      if (kind.hosted) await recordWaiters(q, untyped, row.id, options);
+      return { kind: "claimed" as const, row, claimed: held };
+    } catch (error) {
+      // On a pool handle `ensureAsk` may already have committed a queued Ask
+      // and its waiter, which the runner claims; a failure before this call's
+      // own claim leaves it to the runner.
+      if (runnerOwned(untyped, options)) await wakeAfterCommit(db);
+      if (kind.hosted && row && !(error instanceof WorkDeferredError))
+        await retireHostedWaiters(q, [{ id: row.id, token: null }])
+          // SILENT: a Run that finishes retires its hosted Asks; the caller's error wins.
+          .catch(() => undefined);
+      throw error;
     }
-    if (row.state === "unknown" || (row.state === "sent" && row.lapsed))
-      throw new AskUnknownError(
-        `The ${kind.feature} call for ${inputHash} went out and its outcome is unknown.`,
-        inputHash,
-      );
-    if (
-      kind.hosted &&
-      row.state === "sent" &&
-      row.waitCause === kernelWaitCause.enum.in_flight &&
-      row.claimDeadline
-    )
-      throw new HostedAnswerPublicationWait(new Date(row.claimDeadline));
-    if (row.state === "sent")
-      throw inFlight(
-        "Another worker is placing this call; no duplicate call was placed.",
-        kind.hosted && row.claimDeadline ? Date.parse(row.claimDeadline) : 0,
-      );
-    const rejection =
-      row.attempts >= row.maxAttempts && !kind.hosted
-        ? storedContentRejection(row.lastError)
-        : null;
-    if (rejection)
-      throw new AskRejectedError(
-        `The ${kind.feature} request is not sent again: ${rejection}`,
-      );
-    if (row.attempts >= row.maxAttempts)
-      throw new AskExhaustedError(
-        `The ${kind.feature} call for ${inputHash} spent its ${row.maxAttempts} attempts.${row.lastError ? ` Last error: ${row.lastError}` : ""}`,
-      );
-    if (row.waitCause === "funding" && new Date(row.availableAt) > new Date())
-      throw new WorkDeferredError(
-        "The model Ask waits for funding",
-        new Date(row.availableAt),
-        "ai_funding_window",
-      );
-    const held = await claimAsk(db, row.id, kind.claimLimit, kind.runOwner);
-    if (!held)
-      throw inFlight(
-        new Date(row.availableAt) > new Date()
-          ? `The ${kind.feature} call waits until ${row.availableAt}${row.waitCause ? ` for ${row.waitCause}` : " before its next try"}; no call was placed.`
-          : `Another request holds this ask${kind.claimLimit ? " or its claim partition is full" : ""}; no duplicate call was placed.`,
-        kind.hosted
-          ? Math.max(
-              row.claimDeadline
-                ? Date.parse(row.claimDeadline)
-                : Date.now() + CLAIM_LEASE_MS,
-              Date.parse(row.availableAt) || 0,
-            )
-          : 0,
-      );
-    claimed = held;
-    // Another caller's failed try may have retired the waiters this call
-    // restored before its claim; holding the claim now, restore them again so
-    // an outcome of this send reaches its Run and Pass.
-    if (kind.hosted) await recordWaiters(q, untyped, row.id, options);
-  } catch (error) {
-    // On a pool handle `ensureAsk` may already have committed a queued Ask
-    // and its waiter, which the runner claims; a failure before this call's
-    // own claim leaves it to the runner.
-    if (runnerOwned(untyped, options)) await wakeAfterCommit(db);
-    if (kind.hosted && row && !(error instanceof WorkDeferredError))
-      await retireHostedWaiters(q, [{ id: row.id, token: null }])
-        // SILENT: a Run that finishes retires its hosted Asks; the caller's error wins.
-        .catch(() => undefined);
-    throw error;
-  }
+  });
+  if (prepared.kind === "answered") return prepared.value;
+  const { row, claimed } = prepared;
   const [result] = await executeClaimed(
     db,
     registry,

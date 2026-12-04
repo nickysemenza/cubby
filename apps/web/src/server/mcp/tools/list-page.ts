@@ -8,9 +8,9 @@ import { z } from "zod";
 import type { McpPageSpec } from "~/contracts/mcp-define";
 import { canonicalJson } from "~/server/lib/canonical-json";
 import {
+  isSelectableRow,
   type ReadSelection,
   rowSelection,
-  selectableRow,
   selectRow,
 } from "~/server/mcp/entity-field-selection";
 
@@ -68,6 +68,8 @@ const MEMBER_META_KEYS = new Set([
 const position = z.strictObject({
   o: z.number().int().nonnegative(),
   c: z.string().min(1).optional(),
+  /** Fit window from a byte-truncated page so the next `pages` fetch avoids re-reading from offset 0. */
+  w: z.number().int().positive().optional(),
   /** The issuing read's query, so a cursor cannot continue another read. */
   q: z.string().min(1).optional(),
 });
@@ -372,6 +374,47 @@ const metaOf = (output: Fields) => outputObject.safeParse(output.meta).data;
 const totalOf = (output: Fields) =>
   numberOf(output.totalCount) ?? numberOf(metaOf(output)?.totalCount);
 
+/**
+ * Choose a `pageSize` for `pages`-based members (`pageIndex`, `pageSize`) so
+ * reaching `offset` minimizes discarded rows while supplying at least `target`
+ * usable rows. Avoids O(N^2) re-fetches of page 0 after a byte-truncated page.
+ */
+function alignedPageWindow(offset: number, target: number, max: number) {
+  if (target <= 0) return { pageIndex: 0, pageSize: 0, skip: 0 };
+  const clampedTarget = Math.min(target, max);
+  if (offset === 0 || offset % clampedTarget === 0) {
+    return {
+      pageIndex: Math.floor(offset / clampedTarget),
+      pageSize: clampedTarget,
+      skip: 0,
+    };
+  }
+  const upper = Math.min(max, Math.max(clampedTarget * 2, clampedTarget + 16));
+  let bestSize = clampedTarget;
+  let bestSkip = offset % clampedTarget;
+  let bestUsable = bestSize - bestSkip;
+  for (let candidate = clampedTarget; candidate <= upper; candidate++) {
+    const skip = offset % candidate;
+    const usable = candidate - skip;
+    if (usable < clampedTarget) continue;
+    if (
+      bestUsable < clampedTarget ||
+      skip < bestSkip ||
+      (skip === bestSkip && candidate < bestSize)
+    ) {
+      bestSize = candidate;
+      bestSkip = skip;
+      bestUsable = usable;
+      if (skip === 0) break;
+    }
+  }
+  return {
+    pageIndex: Math.floor(offset / bestSize),
+    pageSize: bestSize,
+    skip: bestSkip,
+  };
+}
+
 /** One member call for the page at `at`, and which of its rows the page starts at. */
 function memberRequest(
   paging: MemberPaging,
@@ -381,13 +424,19 @@ function memberRequest(
 ) {
   switch (paging.kind) {
     case "pages": {
-      const pageSize = size ?? 0;
-      const pageIndex = pageSize === 0 ? 0 : Math.floor(at.o / pageSize);
-      const page = { pageIndex, pageSize };
+      const requested = size ?? 0;
+      const page = alignedPageWindow(at.o, requested, max);
       return {
-        args: paging.nested ? { pagination: page } : page,
-        skip: at.o - pageIndex * pageSize,
-        limit: pageSize,
+        args: paging.nested
+          ? {
+              pagination: {
+                pageIndex: page.pageIndex,
+                pageSize: page.pageSize,
+              },
+            }
+          : { pageIndex: page.pageIndex, pageSize: page.pageSize },
+        skip: page.skip,
+        limit: page.pageSize,
       };
     }
     case "offset":
@@ -564,8 +613,20 @@ export function oneOrManyLists(
   };
 }
 
-const bytes = (value: unknown) =>
-  new TextEncoder().encode(JSON.stringify(value)).byteLength;
+/**
+ * Per-detail single-fetch cap for `pages`-backed reads so a caller passing
+ * `pageSize: 500` with `resultDetail: "full"` or `"compact"` does not hydrate
+ * hundreds of rows into Worker heap only to discard 95% under `MCP_PAGE_MAX_BYTES`.
+ * When rows are small and fit under the byte budget, `read` fetches additional
+ * bounded chunks up to the requested `pageSize`.
+ */
+const PAGES_CHUNK_CAP_FULL = 25;
+const PAGES_CHUNK_CAP_COMPACT = 30;
+const PAGES_CHUNK_CAP_SUMMARY = 200;
+const MAX_ADAPTIVE_CHUNKS = 4;
+
+const utf8Bytes = (text: string) => Buffer.byteLength(text, "utf8");
+const bytes = (value: unknown) => utf8Bytes(JSON.stringify(value));
 
 export interface PagedRead {
   /** The published input: the member's, with `cursor`/`pageSize` for its paging. */
@@ -637,47 +698,13 @@ export function pagedRead(
     resultDetail: z.string().optional(),
   });
 
-  /** One page of a member result: rows, continuation, and whether it fits. */
-  const pageOf = (
-    result: MemberResult,
-    at: Position,
-    pageSize: number | undefined,
-    call: ReturnType<typeof memberRequest>,
-    selection: ReadSelection | null,
-    query: string,
-  ) => {
-    const parsed = outputObject.safeParse(result);
-    const all = parsed.data?.[items];
-    if (!parsed.data || !Array.isArray(all))
-      return { fits: true, incomplete: false, value: result };
-    const data = parsed.data;
-    // Linked rows reference each other, so their page is the member's whole result.
-    const available = spec.refetch
-      ? all
-      : all.slice(
-          call.skip,
-          pageSize === undefined ? undefined : call.skip + pageSize,
-        );
-    const selected = selection
-      ? available.map((value) => {
-          const source = selectableRow.safeParse(value);
-          return source.success
-            ? selectRow(source.data, row, selection)
-            : value;
-        })
-      : available;
-    const next = memberNext(
-      paging,
-      spec.refetch === true,
-      data,
-      at,
-      all.length,
-      available.length,
-      call.limit,
-      size.max,
-    );
-    const total = totalOf(data);
-    const incomplete = data.truncated === true || next === "capped";
+  const selectOne = (value: unknown, selection: ReadSelection | null) =>
+    selection && isSelectableRow(value)
+      ? selectRow(value, row, selection)
+      : value;
+
+  /** Extract envelope fields outside `items` and pagination continuations. */
+  const envelopeOf = (data: Fields): Fields => {
     const base: Fields = {};
     for (const [key, value] of Object.entries(data)) {
       if (MEMBER_NEXT_KEYS.has(key)) continue;
@@ -692,45 +719,289 @@ export function pagedRead(
       }
       base[key] = value;
     }
+    return base;
+  };
+
+  /** One page of a member result: rows, continuation, and whether it fits. */
+  const pageOf = (
+    result: MemberResult,
+    at: Position,
+    pageSize: number | undefined,
+    call: ReturnType<typeof memberRequest>,
+    selection: ReadSelection | null,
+    query: string,
+  ) => {
+    const parsed = outputObject.safeParse(result);
+    const all = parsed.data?.[items];
+    if (!parsed.data || !Array.isArray(all))
+      return {
+        fits: true,
+        incomplete: false,
+        byteCapped: false,
+        itemBytes: 0,
+        rowCount: 0,
+        more: false,
+        value: result,
+      };
+    const data = parsed.data;
+    // Linked rows reference each other, so their page is the member's whole result.
+    const available = spec.refetch
+      ? all
+      : all.slice(
+          call.skip,
+          pageSize === undefined ? undefined : call.skip + pageSize,
+        );
+    const next = memberNext(
+      paging,
+      spec.refetch === true,
+      data,
+      at,
+      all.length,
+      available.length,
+      call.limit,
+      size.max,
+    );
+    const total = totalOf(data);
+    const incomplete = data.truncated === true || next === "capped";
+    const base = envelopeOf(data);
     const render = (
-      count: number,
+      rowsOut: unknown[],
       cursor: Position | null,
       truncated: boolean,
     ) => ({
       ...base,
-      [items]: selected.slice(0, count),
+      [items]: rowsOut,
       pageSize: pageSize ?? available.length,
       nextCursor: cursor ? encodeCursor({ ...cursor, q: query }) : null,
       ...(total === undefined ? {} : { totalCount: total }),
       ...(truncated ? { truncated: true } : {}),
     });
-    const complete = render(
-      selected.length,
-      next === "capped" ? null : next,
-      incomplete,
-    );
-    if (bytes(complete) <= MCP_PAGE_MAX_BYTES || selected.length <= 1)
-      return { fits: true, incomplete, value: complete };
-    if (spec.refetch) return { fits: false, incomplete, value: complete };
-    // The longest prefix under the cap; one row always ships, so paging progresses.
+
+    if (spec.refetch) {
+      const selected = selection
+        ? available.map((value) => selectOne(value, selection))
+        : available;
+      const complete = render(
+        selected,
+        next === "capped" ? null : next,
+        incomplete,
+      );
+      const fits =
+        bytes(complete) <= MCP_PAGE_MAX_BYTES || selected.length <= 1;
+      return {
+        fits,
+        incomplete,
+        byteCapped: !fits,
+        itemBytes: 0,
+        rowCount: selected.length,
+        more: next !== null && next !== "capped",
+        value: complete,
+      };
+    }
+
     const after = (count: number): Position =>
       paging.kind === "keyset" && at.c
         ? { c: at.c, o: at.o + count }
-        : { o: at.o + count };
-    const fits = (count: number) =>
-      bytes(render(count, after(count), true)) <= MCP_PAGE_MAX_BYTES;
-    let low = 1;
-    let high = selected.length - 1;
-    while (low < high) {
-      const middle = Math.ceil((low + high) / 2);
-      if (fits(middle)) low = middle;
-      else high = middle - 1;
+        : paging.kind === "pages"
+          ? { o: at.o + count, w: count }
+          : { o: at.o + count };
+
+    // Incrementally select and measure rows so oversized pages never select or
+    // serialize discarded trailing rows or run O(log N) full-page stringify passes.
+    const emptyTruncatedBytes = bytes(
+      render([], after(Math.max(1, available.length)), true),
+    );
+    const selected: unknown[] = [];
+    let accBytes = 0;
+    let byteCapped = false;
+    for (let index = 0; index < available.length; index++) {
+      const projected = selectOne(available[index], selection);
+      const rowBytes =
+        utf8Bytes(JSON.stringify(projected)) + (index > 0 ? 1 : 0);
+      if (
+        index > 0 &&
+        emptyTruncatedBytes + accBytes + rowBytes > MCP_PAGE_MAX_BYTES
+      ) {
+        byteCapped = true;
+        break;
+      }
+      selected.push(projected);
+      accBytes += rowBytes;
+    }
+
+    if (!byteCapped) {
+      const complete = render(
+        selected,
+        next === "capped" ? null : next,
+        incomplete,
+      );
+      if (bytes(complete) <= MCP_PAGE_MAX_BYTES || selected.length <= 1) {
+        return {
+          fits: true,
+          incomplete,
+          byteCapped: false,
+          itemBytes: accBytes,
+          rowCount: selected.length,
+          more: next !== null && next !== "capped",
+          value: complete,
+        };
+      }
+      byteCapped = true;
+    }
+
+    // Confirm exact byte fit for the truncated envelope (cursor length can vary
+    // by a few bytes from the placeholder estimate above); keep at least 1 row.
+    while (
+      selected.length > 1 &&
+      bytes(render(selected, after(selected.length), true)) > MCP_PAGE_MAX_BYTES
+    ) {
+      selected.pop();
     }
     return {
       fits: true,
       incomplete: true,
-      value: render(low, after(low), true),
+      byteCapped: true,
+      itemBytes: accBytes,
+      rowCount: selected.length,
+      more: true,
+      value: render(selected, after(selected.length), true),
     };
+  };
+
+  /**
+   * Adaptive chunked reader for `pages`-backed endpoints (`entity_read.list`)
+   * when the caller asks for more rows than `detailCap` (e.g. `pageSize: 500`):
+   * reads small chunks until either `requested` rows or the 100 KB byte cap is
+   * reached, preventing 500-row hydration OOMs while keeping small-row pages full.
+   */
+  const readChunkedPages = async (
+    at: Position,
+    requested: number,
+    initialWindow: number,
+    detailCap: number,
+    selection: ReadSelection | null,
+    query: string | undefined,
+    callMember: (call: ReturnType<typeof memberRequest>) => Promise<unknown>,
+  ) => {
+    let offset = at.o;
+    let remaining = requested;
+    let windowSize = initialWindow;
+    let base: Fields | null = null;
+    let total: number | undefined;
+    let incomplete = false;
+    let more = false;
+    let envelopeBytes = 0;
+    let accBytes = 0;
+    const collected: unknown[] = [];
+    let byteCapped = false;
+
+    for (let chunk = 0; chunk < MAX_ADAPTIVE_CHUNKS && remaining > 0; chunk++) {
+      const call = memberRequest(
+        paging,
+        { ...at, o: offset },
+        Math.min(remaining, windowSize),
+        size.max,
+      );
+      const result = await callMember(call);
+      const parsed = outputObject.safeParse(result);
+      const all = parsed.data?.[items];
+      if (!parsed.data || !Array.isArray(all)) return result;
+      const data = parsed.data;
+      if (base === null) {
+        base = envelopeOf(data);
+        total = totalOf(data);
+        envelopeBytes = bytes({
+          ...base,
+          [items]: [],
+          pageSize: requested,
+          nextCursor: encodeCursor({
+            o: offset + requested,
+            w: requested,
+            q: query,
+          }),
+          ...(total === undefined ? {} : { totalCount: total }),
+          truncated: true,
+        });
+      }
+      const available = all.slice(
+        call.skip,
+        call.skip + Math.min(remaining, windowSize),
+      );
+      let added = 0;
+      for (let index = 0; index < available.length; index++) {
+        const projected = selectOne(available[index], selection);
+        const rowBytes =
+          utf8Bytes(JSON.stringify(projected)) + (collected.length > 0 ? 1 : 0);
+        if (
+          collected.length > 0 &&
+          envelopeBytes + accBytes + rowBytes > MCP_PAGE_MAX_BYTES
+        ) {
+          byteCapped = true;
+          break;
+        }
+        collected.push(projected);
+        accBytes += rowBytes;
+        added += 1;
+      }
+      offset += added;
+      remaining -= added;
+      const next = memberNext(
+        paging,
+        false,
+        data,
+        { o: offset - added },
+        all.length,
+        available.length,
+        call.limit,
+        size.max,
+      );
+      incomplete = incomplete || data.truncated === true || next === "capped";
+      more = next !== null && next !== "capped";
+      if (byteCapped || !more || added === 0) break;
+      const avgRowBytes = Math.max(1, accBytes / collected.length);
+      const estimatedFit = Math.floor(
+        Math.max(0, MCP_PAGE_MAX_BYTES - envelopeBytes - accBytes) /
+          avgRowBytes,
+      );
+      if (estimatedFit <= 0) {
+        byteCapped = true;
+        break;
+      }
+      windowSize = Math.min(
+        remaining,
+        Math.max(1, Math.min(detailCap, estimatedFit)),
+      );
+    }
+
+    const renderCollected = (truncated: boolean, nextPos: Position | null) => ({
+      ...base,
+      [items]: collected,
+      pageSize: requested,
+      nextCursor: nextPos ? encodeCursor({ ...nextPos, q: query }) : null,
+      ...(total === undefined ? {} : { totalCount: total }),
+      ...(truncated ? { truncated: true } : {}),
+    });
+    const truncated = byteCapped || incomplete || (more && remaining > 0);
+    const nextPos: Position | null =
+      more || byteCapped
+        ? { o: offset, w: Math.max(1, collected.length) }
+        : null;
+    while (
+      collected.length > 1 &&
+      bytes(
+        renderCollected(true, {
+          o: at.o + collected.length,
+          w: collected.length,
+        }),
+      ) > MCP_PAGE_MAX_BYTES
+    ) {
+      collected.pop();
+      byteCapped = true;
+    }
+    const finalNext: Position | null = byteCapped
+      ? { o: at.o + collected.length, w: collected.length }
+      : nextPos;
+    return renderCollected(byteCapped || truncated, finalNext);
   };
 
   return {
@@ -756,6 +1027,12 @@ export function pagedRead(
       // The published schema refuses an undecodable cursor first.
       if (!at) throw new Error(`${name}: undecodable cursor`);
       const query = queryOf(input);
+      const effectiveDetail =
+        resultDetail === "full" ||
+        resultDetail === "compact" ||
+        resultDetail === "summary"
+          ? resultDetail
+          : detail;
       const selection = selects
         ? rowSelection(name, row, {
             fields,
@@ -765,17 +1042,57 @@ export function pagedRead(
                 : detail,
           })
         : null;
-      let current = pageSize ?? size.fallback;
+      const requested = pageSize ?? size.fallback;
+      const callMember = (call: ReturnType<typeof memberRequest>) =>
+        fetch(
+          Object.fromEntries(
+            Object.entries({ ...member, ...call.args }).filter(
+              ([, value]) => value !== undefined,
+            ),
+          ),
+        );
+
+      const hasGroupBy =
+        Array.isArray(input.groupBy) && input.groupBy.length > 0;
+      const detailCap =
+        effectiveDetail === "full"
+          ? PAGES_CHUNK_CAP_FULL
+          : effectiveDetail === "summary" && !fields
+            ? PAGES_CHUNK_CAP_SUMMARY
+            : PAGES_CHUNK_CAP_COMPACT;
+      const initialWindow =
+        paging.kind === "pages" &&
+        !spec.refetch &&
+        !hasGroupBy &&
+        requested !== undefined &&
+        requested > 0
+          ? Math.min(requested, at.w ?? detailCap)
+          : requested;
+
+      if (
+        paging.kind === "pages" &&
+        !spec.refetch &&
+        !hasGroupBy &&
+        requested !== undefined &&
+        initialWindow !== undefined &&
+        initialWindow < requested
+      ) {
+        return readChunkedPages(
+          at,
+          requested,
+          initialWindow,
+          detailCap,
+          selection,
+          query,
+          callMember,
+        );
+      }
+
+      let current = requested;
       for (;;) {
         const call = memberRequest(paging, at, current, size.max);
         const page = pageOf(
-          await fetch(
-            Object.fromEntries(
-              Object.entries({ ...member, ...call.args }).filter(
-                ([, value]) => value !== undefined,
-              ),
-            ),
-          ),
+          await callMember(call),
           at,
           current,
           call,
