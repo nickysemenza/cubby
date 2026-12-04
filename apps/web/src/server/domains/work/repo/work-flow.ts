@@ -19,6 +19,7 @@ import {
   openScopeWorkWhere,
 } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { workScopeStateSql } from "~/server/domains/run/repo/run-execution";
 import { classifiedGapSql } from "~/server/kernel/held-gap-classification";
 
 type WorkFlow = z.infer<typeof workFlow>;
@@ -83,7 +84,7 @@ export async function readWorkFlow(
         ${"gap"}::text AS source, s."scopeKind" AS producer,
         coalesce(g.gap->>'holdKind', g.gap->>'kind') AS cause,
         (stored.gap->>'since')::timestamptz AT TIME ZONE 'UTC' AS at, false AS resolved
-      FROM "ScopeState" s
+      FROM ${workScopeStateSql()} s
       LEFT JOIN "Drift" d USING ("scopeKind", "scopeKey")
       CROSS JOIN LATERAL jsonb_array_elements(s.gaps) stored(gap)
       CROSS JOIN LATERAL (${gap}) g

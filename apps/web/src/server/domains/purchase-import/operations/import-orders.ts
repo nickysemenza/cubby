@@ -129,7 +129,6 @@ import {
   openImportReviewSql,
 } from "~/server/domains/run/repo/import-review-read";
 import { executeAtomicOperation } from "~/server/domains/run/repo/operation";
-import { publishPreparedImport } from "~/server/domains/run/repo/prepared-import-work";
 import {
   assertRunCapability,
   runPurposePolicy,
@@ -1171,8 +1170,6 @@ async function prepareInRun(
             }),
           }),
         );
-        if (scope.purpose === "file_import")
-          await publishPreparedImport(transactionDb, scope.runId, result);
         return result;
       });
     },
@@ -1438,10 +1435,7 @@ export async function commitPurchaseImport(
       kind: "commit_purchase_import",
       payload: operationArgs(input),
       subject: "Commit",
-      recordFailure:
-        scope.purpose === "file_import"
-          ? (tx) => publishPreparedImport(tx, scope.runId, null)
-          : true,
+      recordFailure: true,
     },
     async (ledger) => {
       const replayed = await ledger.replay(getDb(db), recordedCommit);
@@ -2562,8 +2556,6 @@ export async function commitPurchaseImport(
           auditIds,
           scopeGapCounts: [...scopeGapCounts],
         });
-        if (scope.purpose === "file_import")
-          await publishPreparedImport(database, scope.runId, null);
         await getDb(database)
           .update(runTable)
           .set({

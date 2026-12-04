@@ -35,6 +35,7 @@ import {
   livePurchasePaperworkWait,
   pricedOrderLinesWait,
 } from "~/server/domains/financial-transaction/repo/work-facts";
+import { workScopeStateSql } from "~/server/domains/run/repo/run-execution";
 import {
   catalogResearchWaits,
   storedCatalogResearchWait,
@@ -249,7 +250,7 @@ export function scopeGapRecordsSql(
       SELECT s."scopeKind", s."scopeKey", s.stage, detail.gap,
         ${gapSinceSql(sql`detail.gap`, sql`p."createdAt"`, sql`coalesce(s."inputsChangedAt", s."reconciledAt")`)} AS since,
         ${subjectTokens(sql`detail.gap`)} AS subject_tokens
-      FROM "ScopeState" s
+      FROM ${workScopeStateSql()} s
       LEFT JOIN "Drift" p USING ("scopeKind", "scopeKey")
       CROSS JOIN LATERAL jsonb_array_elements(s.gaps) stored(gap)
       CROSS JOIN LATERAL (${classifiedGapSql(sql`stored.gap`, sql`s."scopeKind"`, sql`s."scopeKey"`, sql`p.difference`)} OFFSET 0) detail

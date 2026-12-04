@@ -1,4 +1,3 @@
-import { PREPARED_IMPORT_SCOPE } from "@cubby/schemas/kernel/background-work";
 import { askState } from "@cubby/schemas/kernel/machinery";
 import { runStatus } from "@cubby/schemas/run-fields";
 import { ENDED_RUN_STATUSES } from "@cubby/schemas/run-work-progress";
@@ -173,9 +172,6 @@ export async function stopRunExecution(
       UPDATE "Pass" SET "cancelledAt" = now(), "updatedAt" = now()
       WHERE "runId" = ${runId}::uuid AND "doneAt" IS NULL AND "cancelledAt" IS NULL
       ${mode === "ended" ? sql`AND name = ${RUN_EXECUTE_PASS}` : sql``}`);
-    await q.execute(sql`
-      DELETE FROM "ScopeState" WHERE "scopeKind" = ${PREPARED_IMPORT_SCOPE}
-      AND "scopeKey" = ${runId} AND rules = 'work-publication'`);
     await requestHostedTurnRetirement(tx, true);
   });
 }

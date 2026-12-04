@@ -192,9 +192,6 @@ export async function reconcileRunPasses(
     await import("~/server/domains/transaction-import/repo/statement-history");
   await runTransaction(resumeInterruptedHistory);
   await runTransaction(recoverHistoryPublications);
-  const { repairPreparedImportWork } =
-    await import("~/server/domains/run/repo/prepared-import-work");
-  await runTransaction(repairPreparedImportWork);
   // A Run parked on Asks eligible only at infinity (funding or device) has no
   // recovery deadline, and cancelling an idle Ask's waiters does not wake the
   // Pass. Once no live Ask remains, revisit its step under the ordinary claim.
