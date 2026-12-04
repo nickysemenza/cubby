@@ -8,12 +8,7 @@ import type { ReadonlyDeep } from "type-fest";
 import { convertAmountToPrice } from "~/lib/recipe-costing";
 import { renderValueOrError } from "~/lib/result";
 import { wasm } from "~/lib/wasm";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "~/ui/primitives/tooltip";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
 import { NoneValue } from "~/ui/text/none-value";
 
 type FormatAmountRequest = Pick<WAmount, "value" | "unit"> & {
@@ -118,21 +113,13 @@ export const formatAmounts = (
  * Helper function for rendering a hoverable unit icon with tooltip
  */
 export const getHoverableMeasureUnitIcon = (x: string) => (
-  <TooltipProvider>
-    <Tooltip>
-      <TooltipTrigger>
-        {wasm.is_valid_unit(x, []) ? (
-          <CheckIcon aria-label="Known unit" className="size-4 text-positive" />
-        ) : (
-          <XIcon
-            aria-label="Unknown unit"
-            className="size-4 text-destructive"
-          />
-        )}
-      </TooltipTrigger>
-      <TooltipContent>
-        <p>{wasm.amount_kind({ unit: x, value: 1 })}</p>
-      </TooltipContent>
-    </Tooltip>
-  </TooltipProvider>
+  <LazyTooltip content={() => <p>{wasm.amount_kind({ unit: x, value: 1 })}</p>}>
+    <button type="button">
+      {wasm.is_valid_unit(x, []) ? (
+        <CheckIcon aria-label="Known unit" className="size-4 text-positive" />
+      ) : (
+        <XIcon aria-label="Unknown unit" className="size-4 text-destructive" />
+      )}
+    </button>
+  </LazyTooltip>
 );

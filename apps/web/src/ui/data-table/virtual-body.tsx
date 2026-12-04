@@ -1,5 +1,5 @@
 import { useElementScrollRestoration } from "@tanstack/react-router";
-import type { RowData } from "@tanstack/react-table";
+import type { RowData, RowSelectionState } from "@tanstack/react-table";
 import type { VirtualItem } from "@tanstack/react-virtual";
 import { cn } from "cn";
 import {
@@ -13,6 +13,7 @@ import {
 import type { RTableProps } from "~/entity/table/table";
 import { TableBody, TableCell, TableRow } from "~/ui/primitives/table";
 
+import { CellEditorRetentionContext } from "./cell-editor-retention";
 import { columnOffsetValue, columnWidthValue } from "./column-layout";
 import { RowLinesContext } from "./density";
 import { useTableVirtualizer } from "./hooks/use-table-virtualizer";
@@ -41,9 +42,10 @@ function ghostRowsStyle(rowHeight: number): React.CSSProperties {
 export interface VirtualRecordRow<TItem extends RowData> {
   row: Row<TItem>;
   rowIndex: number;
+  /** The row's virtualizer key; its editors retain the row by it. */
   virtualKey: string;
   height: string;
-  retainVirtualRow: (key: string) => () => void;
+  isSelected: boolean;
 }
 
 export interface VirtualTableBodyHandle {
@@ -52,13 +54,17 @@ export interface VirtualTableBodyHandle {
 
 export function VirtualTableBody<TItem extends RowData>({
   ref,
+  table,
   controller,
   columnHeadHeight,
   rowDetail,
   renderRecordRow,
   isLoading,
   infiniteScroll,
-}: Pick<RTableProps<TItem>, "rowDetail" | "isLoading" | "infiniteScroll"> & {
+}: Pick<
+  RTableProps<TItem>,
+  "table" | "rowDetail" | "isLoading" | "infiniteScroll"
+> & {
   renderRecordRow: (entry: VirtualRecordRow<TItem>) => ReactNode;
   ref: Ref<VirtualTableBodyHandle>;
   controller: ReturnType<typeof useDataTableController<TItem>>;
@@ -155,7 +161,7 @@ export function VirtualTableBody<TItem extends RowData>({
     });
   // One active row per table; see row-activity.
   const [rowActivity] = useState(createRowActivityStore);
-  const renderTableBody = () => {
+  const renderTableBody = (rowSelection: RowSelectionState | undefined) => {
     // Keep loaded rows usable after a failed refresh; status lives below the table.
     if (isLoading && rows.length === 0)
       return (
@@ -274,12 +280,13 @@ export function VirtualTableBody<TItem extends RowData>({
           </TableRow>
         );
       }
+      const row = rows[item.rowIndex]!;
       return renderRecordRow({
-        row: rows[item.rowIndex]!,
+        row,
         rowIndex: item.rowIndex,
         virtualKey: String(virtualRow.key),
         height: `${virtualRow.size}px`,
-        retainVirtualRow,
+        isSelected: rowSelection?.[row.id] === true,
       });
     };
 
@@ -307,9 +314,11 @@ export function VirtualTableBody<TItem extends RowData>({
     if (totalSize > cursor)
       bodyRows.push(spacer("gap-bottom", totalSize - cursor));
     return (
-      <RowActivityStoreContext value={rowActivity}>
-        <RowLinesContext value={dConfig.lines}>{bodyRows}</RowLinesContext>
-      </RowActivityStoreContext>
+      <CellEditorRetentionContext value={retainVirtualRow}>
+        <RowActivityStoreContext value={rowActivity}>
+          <RowLinesContext value={dConfig.lines}>{bodyRows}</RowLinesContext>
+        </RowActivityStoreContext>
+      </CellEditorRetentionContext>
     );
   };
 
@@ -323,7 +332,11 @@ export function VirtualTableBody<TItem extends RowData>({
         isTransitioning && "opacity-55 delay-120",
       )}
     >
-      {renderTableBody()}
+      {/* One selection subscription for the body: memoized rows compare
+          their `isSelected` snapshot, so a toggle re-renders only its row. */}
+      <table.Subscribe source={table.atoms.rowSelection!}>
+        {(rowSelection) => renderTableBody(rowSelection)}
+      </table.Subscribe>
     </TableBody>
   );
 }

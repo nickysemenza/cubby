@@ -10,11 +10,7 @@ import {
 } from "react";
 
 import { OptionGlyph } from "~/ui/media/option-glyph";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "~/ui/primitives/tooltip";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
 import { NoneValue } from "~/ui/text/none-value";
 import { Pill } from "~/ui/text/pill";
 import { DenseCellContext } from "~/ui/values/stacked-value";
@@ -55,14 +51,7 @@ type ValueProps = {
 
 function withDescription(node: ReactElement, description?: string) {
   if (!description) return node;
-  return (
-    <Tooltip>
-      <TooltipTrigger render={node} />
-      <TooltipContent side="top" className="max-w-xs">
-        {description}
-      </TooltipContent>
-    </Tooltip>
-  );
+  return <LazyTooltip content={description}>{node}</LazyTooltip>;
 }
 
 function Lead({

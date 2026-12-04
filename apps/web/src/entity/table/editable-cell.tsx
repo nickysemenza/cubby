@@ -8,7 +8,6 @@ import {
 } from "@cubby/schemas/date-range";
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import { ArrowCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowCounterClockwise";
-import { PencilIcon } from "@phosphor-icons/react/dist/csr/Pencil";
 import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { cn } from "cn";
 import { useId } from "react";
@@ -17,6 +16,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -43,13 +43,12 @@ import {
   TooltipTrigger,
 } from "~/ui/primitives/tooltip";
 
-import { CellEditTrigger } from "../../ui/data-table/cell-edit-trigger";
-import { CellEditorOverlay } from "../../ui/data-table/cell-editor-overlay";
 import {
-  cellEditGroup,
-  cellEditPencil,
-  useCellSurface,
-} from "../../ui/data-table/cell-surface";
+  type EditTriggerMode,
+  renderCellEditDisplay,
+  useCellEditTriggerPresentation,
+} from "../../ui/data-table/cell-edit-trigger";
+import { CellEditorOverlay } from "../../ui/data-table/cell-editor-overlay";
 import { DatePickerInput } from "../../ui/dates/date-picker-input";
 import {
   showAmountAndPrice,
@@ -123,7 +122,7 @@ interface EditableCellCommonProps<T> {
   value: T | null;
   onSave: (value: T | null) => Promise<void>;
   renderValue: (value: T | null) => React.ReactNode;
-  trigger?: "wrap" | "pencil" | "pencil-wrap";
+  trigger?: EditTriggerMode;
   autoOpen?: boolean;
 }
 
@@ -182,68 +181,109 @@ export function EditableCell<T extends string>(
 export function EditableCell(props: EditableDateCellProps): React.ReactNode;
 export function EditableCell(props: EditableCurrencyCellProps): React.ReactNode;
 export function EditableCell(props: EditableCellProps) {
+  const { autoOpen = false, trigger = "wrap" } = props;
+  const [isEditing, setIsEditing] = useState(autoOpen);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const presentation = useCellEditTriggerPresentation();
+
+  return (
+    <>
+      {renderCellEditDisplay(
+        {
+          mode: trigger,
+          ref: triggerRef,
+          onStartEdit: () => setIsEditing(true),
+          highlightCoarsePencil: true,
+          children: renderEditableValue(props),
+        },
+        presentation,
+      )}
+      {autoOpen && <AutoOpenEditor setIsEditing={setIsEditing} />}
+      {isEditing && (
+        <ActiveCellEditor
+          triggerRef={triggerRef}
+          setIsEditing={setIsEditing}
+          cancelOnOutside={props.config.type !== "date"}
+        >
+          {(cancel) => renderEditableEditor(props, cancel)}
+        </ActiveCellEditor>
+      )}
+    </>
+  );
+}
+
+function renderEditableValue(props: EditableCellProps) {
+  if (isTextCellProps(props) || isSelectCellProps(props)) {
+    return props.renderValue(props.value);
+  }
+  if (isDateCellProps(props)) return renderMeasurement(props);
+  return renderMeasurement(props);
+}
+
+function renderMeasurement<T>({
+  value,
+  renderValue,
+}: Pick<EditableCellCommonProps<T>, "value" | "renderValue">) {
+  return <span className="tabular-nums">{renderValue(value)}</span>;
+}
+
+function renderEditableEditor(props: EditableCellProps, cancel: () => void) {
   if (isSelectCellProps(props)) {
-    const { config } = props;
+    const { config, value, onSave } = props;
     return (
-      <EditableSelectCellInternal
-        value={props.value}
-        onSave={props.onSave}
+      <EditableSelectEditor
+        value={value}
+        onSave={onSave}
         options={config.options}
-        placeholder={config.placeholder}
+        placeholder={config.placeholder ?? "Select..."}
         clearable={config.clearable}
         suggest={config.suggest}
-        renderValue={props.renderValue}
-        trigger={props.trigger ?? "wrap"}
-        autoOpen={props.autoOpen ?? false}
+        onCancel={cancel}
+        onCommit={cancel}
       />
     );
   }
 
   if (isDateCellProps(props)) {
-    const { config } = props;
+    const { config, value, onSave } = props;
     return (
-      <EditableDateCellInternal
+      <EditableDateEditor
+        value={value}
+        onSave={onSave}
+        placeholder={config.placeholder}
         clearable={config.clearable}
         clearLabel={config.clearLabel}
         clearDisabledReason={config.clearDisabledReason}
-        value={props.value}
-        onSave={props.onSave}
-        placeholder={config.placeholder}
-        renderValue={props.renderValue}
-        trigger={props.trigger ?? "wrap"}
-        autoOpen={props.autoOpen ?? false}
+        onCancel={cancel}
+        onCommit={cancel}
       />
     );
   }
 
   if (isTextCellProps(props)) {
-    const { config } = props;
     return (
-      <EditableInputCellInternal
+      <EditableInputEditor
         value={props.value}
         onSave={props.onSave}
-        config={config}
+        config={props.config}
         parseValue={(value) => value}
-        renderValue={props.renderValue}
-        trigger={props.trigger ?? "wrap"}
-        autoOpen={props.autoOpen ?? false}
+        onCancel={cancel}
+        onCommit={cancel}
       />
     );
   }
 
-  const { config } = props;
   return (
-    <EditableInputCellInternal
+    <EditableInputEditor
       value={props.value}
       onSave={props.onSave}
-      config={config}
+      config={props.config}
       parseValue={(value) => {
         const parsed = Number.parseFloat(value);
         return Number.isNaN(parsed) ? null : parsed;
       }}
-      renderValue={props.renderValue}
-      trigger={props.trigger ?? "wrap"}
-      autoOpen={props.autoOpen ?? false}
+      onCancel={cancel}
+      onCommit={cancel}
     />
   );
 }
@@ -270,53 +310,6 @@ export function useCellEditState() {
     cancel,
     requestCancel,
   };
-}
-
-type EditTriggerMode = "wrap" | "pencil" | "pencil-wrap";
-
-function EditableDisplay({
-  mode,
-  triggerRef,
-  onStartEdit,
-  children,
-}: {
-  mode: EditTriggerMode;
-  triggerRef: React.Ref<HTMLButtonElement>;
-  onStartEdit: () => void;
-  children: React.ReactNode;
-}) {
-  const surface = useCellSurface();
-  if (mode !== "wrap") {
-    return (
-      <span className={cellEditGroup({ surface })}>
-        <span
-          className={
-            mode === "pencil-wrap"
-              ? "min-w-0 break-words whitespace-pre-wrap"
-              : "min-w-0 truncate"
-          }
-        >
-          {children}
-        </span>
-        <CellEditTrigger
-          ref={triggerRef}
-          onStartEdit={onStartEdit}
-          hidePencilIcon
-          aria-label="Edit value"
-          className={cellEditPencil({ surface })}
-        >
-          {/* Idle rows keep the trigger (editor anchor) but not its glyph. */}
-          <PencilIcon className="size-3 text-muted-foreground pointer-coarse:text-hairline" />
-        </CellEditTrigger>
-      </span>
-    );
-  }
-
-  return (
-    <CellEditTrigger ref={triggerRef} onStartEdit={onStartEdit}>
-      {children}
-    </CellEditTrigger>
-  );
 }
 
 /**
@@ -383,67 +376,51 @@ export function useEditorCommit<T>(args: {
   return { isPending, commit, clearFailure: () => reportFailure(null) };
 }
 
-// Open after the trigger ref is attached so the overlay has a positioning anchor.
-function AutoOpenEditor({ open }: { open: () => void }) {
-  useEffect(open, [open]);
+function AutoOpenEditor({
+  setIsEditing,
+}: {
+  setIsEditing: (editing: boolean) => void;
+}) {
+  useEffect(() => setIsEditing(true), [setIsEditing]);
   return null;
 }
 
-function EditableInputCellInternal<T>({
-  value,
-  onSave,
-  config,
-  parseValue,
-  renderValue,
-  trigger,
-  autoOpen,
+export function ActiveCellEditor({
+  triggerRef,
+  setIsEditing,
+  cancelOnOutside = true,
+  children,
 }: {
-  value: T | null;
-  onSave: (value: T | null) => Promise<void>;
-  config: EditableTextConfig | EditableNumberConfig | EditableCurrencyConfig;
-  parseValue: (value: string) => T | null;
-  renderValue: (value: T | null) => React.ReactNode;
-  trigger: EditTriggerMode;
-  autoOpen: boolean;
+  triggerRef: React.RefObject<HTMLButtonElement | null>;
+  setIsEditing: (editing: boolean) => void;
+  cancelOnOutside?: boolean;
+  children: (cancel: () => void) => React.ReactNode;
 }) {
-  const displayValue = value;
-  const edit = useCellEditState();
+  const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
+  // An auto-open editor first renders before its trigger ref has attached.
+  useLayoutEffect(() => {
+    setAnchor(triggerRef.current);
+  }, [triggerRef]);
 
-  // Money and numbers are measurements, same as dates: mono + tabular, which is
-  // what `meta.numeric` already gives the equivalent table COLUMN. Free text
-  // keeps the prose face.
-  const measured = config.type === "currency" || config.type === "number";
+  const requestCancel = useCallback(
+    (focusOptions?: FocusOptions) => {
+      setIsEditing(false);
+      triggerRef.current?.focus(focusOptions);
+    },
+    [setIsEditing, triggerRef],
+  );
+  const cancel = useCallback(() => requestCancel(), [requestCancel]);
 
   return (
-    <>
-      <EditableDisplay
-        mode={trigger}
-        triggerRef={edit.triggerRef}
-        onStartEdit={edit.open}
+    anchor && (
+      <CellEditorOverlay
+        anchorEl={anchor}
+        onRequestCancel={requestCancel}
+        cancelOnOutside={cancelOnOutside}
       >
-        {measured ? (
-          <span className="tabular-nums">{renderValue(displayValue)}</span>
-        ) : (
-          renderValue(displayValue)
-        )}
-      </EditableDisplay>
-      {autoOpen && <AutoOpenEditor open={edit.open} />}
-      {edit.isEditing && (
-        <CellEditorOverlay
-          anchorEl={edit.triggerRef.current}
-          onRequestCancel={edit.requestCancel}
-        >
-          <EditableInputEditor
-            value={value}
-            onSave={onSave}
-            config={config}
-            parseValue={parseValue}
-            onCancel={edit.cancel}
-            onCommit={edit.cancel}
-          />
-        </CellEditorOverlay>
-      )}
-    </>
+        {children(cancel)}
+      </CellEditorOverlay>
+    )
   );
 }
 
@@ -589,61 +566,6 @@ function EditableInputEditor<T>({
   );
 }
 
-function EditableSelectCellInternal({
-  value,
-  onSave,
-  options,
-  placeholder = "Select...",
-  clearable,
-  suggest,
-  renderValue,
-  trigger,
-  autoOpen,
-}: {
-  value: string | null;
-  onSave: (value: string | null) => Promise<void>;
-  options: PickerOption[];
-  placeholder?: string;
-  clearable?: boolean;
-  suggest?: FieldSuggestionSource;
-  renderValue: (value: string | null) => React.ReactNode;
-  trigger: EditTriggerMode;
-  autoOpen: boolean;
-}) {
-  const displayValue = value;
-  const edit = useCellEditState();
-
-  return (
-    <>
-      <EditableDisplay
-        mode={trigger}
-        triggerRef={edit.triggerRef}
-        onStartEdit={edit.open}
-      >
-        {renderValue(displayValue)}
-      </EditableDisplay>
-      {autoOpen && <AutoOpenEditor open={edit.open} />}
-      {edit.isEditing && (
-        <CellEditorOverlay
-          anchorEl={edit.triggerRef.current}
-          onRequestCancel={edit.requestCancel}
-        >
-          <EditableSelectEditor
-            value={value}
-            onSave={onSave}
-            options={options}
-            placeholder={placeholder}
-            clearable={clearable}
-            suggest={suggest}
-            onCancel={edit.cancel}
-            onCommit={edit.cancel}
-          />
-        </CellEditorOverlay>
-      )}
-    </>
-  );
-}
-
 function EditableSelectEditor({
   value,
   onSave,
@@ -711,65 +633,6 @@ function EditableSelectEditor({
         </Button>
       </div>
     </div>
-  );
-}
-
-function EditableDateCellInternal({
-  value,
-  onSave,
-  placeholder,
-  clearable = true,
-  clearLabel,
-  clearDisabledReason,
-  renderValue,
-  trigger,
-  autoOpen,
-}: {
-  value: string | null;
-  onSave: (value: string | null) => Promise<void>;
-  placeholder?: string;
-  clearable?: boolean;
-  clearLabel?: string;
-  clearDisabledReason?: string | undefined;
-  renderValue: (value: string | null) => React.ReactNode;
-  trigger: EditTriggerMode;
-  autoOpen: boolean;
-}) {
-  const displayValue = value;
-  const edit = useCellEditState();
-
-  return (
-    <>
-      <EditableDisplay
-        mode={trigger}
-        triggerRef={edit.triggerRef}
-        onStartEdit={edit.open}
-      >
-        {/* Dates are measurements: tabular figures on every surface, so a
-            detail-page date and the same value in a table align the same way.
-            Mono is reserved for codes and identifiers. */}
-        <span className="tabular-nums">{renderValue(displayValue)}</span>
-      </EditableDisplay>
-      {autoOpen && <AutoOpenEditor open={edit.open} />}
-      {edit.isEditing && (
-        <CellEditorOverlay
-          anchorEl={edit.triggerRef.current}
-          onRequestCancel={edit.requestCancel}
-          cancelOnOutside={false}
-        >
-          <EditableDateEditor
-            clearable={clearable}
-            clearLabel={clearLabel}
-            clearDisabledReason={clearDisabledReason}
-            value={value}
-            onSave={onSave}
-            placeholder={placeholder}
-            onCancel={edit.cancel}
-            onCommit={edit.cancel}
-          />
-        </CellEditorOverlay>
-      )}
-    </>
   );
 }
 
@@ -867,19 +730,23 @@ export function EditableAmountCell({
   trigger = "wrap",
 }: EditableAmountCellProps) {
   const edit = useCellEditState();
+  const presentation = useCellEditTriggerPresentation();
+  const display =
+    unitMappings === undefined
+      ? tryFormatAmount(amount)
+      : showAmountAndPrice(amount, unitMappings);
   return (
     <>
-      <EditableDisplay
-        mode={trigger}
-        triggerRef={edit.triggerRef}
-        onStartEdit={edit.open}
-      >
-        {(renderDisplay ?? ((content: React.ReactNode) => content))(
-          unitMappings === undefined
-            ? tryFormatAmount(amount)
-            : showAmountAndPrice(amount, unitMappings),
-        )}
-      </EditableDisplay>
+      {renderCellEditDisplay(
+        {
+          mode: trigger,
+          ref: edit.triggerRef,
+          onStartEdit: edit.open,
+          highlightCoarsePencil: true,
+          children: renderDisplay ? renderDisplay(display) : display,
+        },
+        presentation,
+      )}
       {edit.isEditing && (
         <CellEditorOverlay
           anchorEl={edit.triggerRef.current}
@@ -976,15 +843,18 @@ export function EditableDateRangeCell({
   semantics: "deadline" | "period";
 }) {
   const edit = useCellEditState();
+  const presentation = useCellEditTriggerPresentation();
   return (
     <>
-      <EditableDisplay
-        mode="wrap"
-        triggerRef={edit.triggerRef}
-        onStartEdit={edit.open}
-      >
-        {renderValue()}
-      </EditableDisplay>
+      {renderCellEditDisplay(
+        {
+          mode: "wrap",
+          ref: edit.triggerRef,
+          onStartEdit: edit.open,
+          children: renderValue(),
+        },
+        presentation,
+      )}
       {edit.isEditing && (
         <CellEditorOverlay
           anchorEl={edit.triggerRef.current}

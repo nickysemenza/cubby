@@ -1,10 +1,9 @@
 "use client";
 
-import { PencilIcon } from "@phosphor-icons/react/dist/csr/Pencil";
 import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { cn } from "cn";
 import type React from "react";
-import { useCallback, useState } from "react";
+import { useCallback, useContext, useRef, useState } from "react";
 
 import { entityLabel } from "~/entity/entities";
 import { Picker } from "~/entity/picker/picker";
@@ -12,26 +11,26 @@ import { useSelectedPickerItems } from "~/entity/picker/selected-items";
 import type { FieldSuggestionSource } from "~/entity/suggestions/field-suggestion";
 import { useFieldGuess } from "~/entity/suggestions/field-suggestion-apply";
 import { Button } from "~/ui/primitives/button";
-import { useDenseCell } from "~/ui/values/stacked-value";
+import { DenseCellContext } from "~/ui/values/stacked-value";
 
 import type {
   ComboboxItem,
   PickerEntity,
 } from "../../ui/combobox/combobox-types";
-import { CellEditTrigger } from "../../ui/data-table/cell-edit-trigger";
-import { CellEditorOverlay } from "../../ui/data-table/cell-editor-overlay";
 import {
-  CellFrame,
+  cellEditPencilIcon,
+  renderCellEditDisplay,
+  renderCellEditTrigger,
+  useCellEditTriggerPresentation,
+} from "../../ui/data-table/cell-edit-trigger";
+import {
   CELL_RAIL_BUTTON_CLASS,
+  renderCellFrame,
 } from "../../ui/data-table/cell-frame";
-import {
-  cellEditGroup,
-  cellEditPencil,
-  useCellSurface,
-} from "../../ui/data-table/cell-surface";
-import { useRowActive } from "../../ui/data-table/row-activity";
 import type { SearchProviderProps } from "../picker/with-search-hook";
-import { useCellEditState, useEditorCommit } from "./editable-cell";
+import { ActiveCellEditor, useEditorCommit } from "./editable-cell";
+
+const pencilRailButtonClass = cn(CELL_RAIL_BUTTON_CLASS, "justify-center p-0");
 
 const NO_ITEMS: readonly ComboboxItem[] = [];
 
@@ -82,80 +81,71 @@ export function EditableEntityCell<TId extends string>({
   trigger = "wrap",
   suggest,
 }: EditableEntityCellProps<TId>) {
-  const displayValue = value;
-  const edit = useCellEditState();
-  const rowActive = useRowActive();
-  const dense = useDenseCell();
-  const surface = useCellSurface();
+  const [isEditing, setIsEditing] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const cell = useContext(DenseCellContext);
+  const presentation = useCellEditTriggerPresentation();
+  const display = renderValue(value);
+  const pencilLabel =
+    trigger === "pencil"
+      ? `Edit ${entityLabel(label).toLowerCase()}`
+      : undefined;
+  const open = () => setIsEditing(true);
 
-  const editor = edit.isEditing && (
-    <CellEditorOverlay
-      anchorEl={edit.triggerRef.current}
-      onRequestCancel={edit.requestCancel}
-    >
-      <EditableEntityEditor
-        value={value}
-        onSave={onSave}
-        SearchProvider={SearchProvider}
-        scope={scope}
-        label={label}
-        clearable={clearable}
-        filterItems={filterItems}
-        suggest={suggest}
-        onCancel={edit.cancel}
-        onCommit={edit.cancel}
-      />
-    </CellEditorOverlay>
+  const editor = isEditing && (
+    <ActiveCellEditor triggerRef={triggerRef} setIsEditing={setIsEditing}>
+      {(cancel) => (
+        <EditableEntityEditor
+          value={value}
+          onSave={onSave}
+          SearchProvider={SearchProvider}
+          scope={scope}
+          label={label}
+          clearable={clearable}
+          filterItems={filterItems}
+          suggest={suggest}
+          onCancel={cancel}
+          onCommit={cancel}
+        />
+      )}
+    </ActiveCellEditor>
   );
 
-  if (trigger === "pencil" && dense) {
-    return (
-      <>
-        <CellFrame
-          overlay
-          trailing={
-            <CellEditTrigger
-              ref={edit.triggerRef}
-              onStartEdit={edit.open}
-              hidePencilIcon
-              aria-label={`Edit ${entityLabel(label).toLowerCase()}`}
-              className={cn(CELL_RAIL_BUTTON_CLASS, "justify-center p-0")}
-            >
-              <PencilIcon className="size-3 text-muted-foreground" />
-            </CellEditTrigger>
-          }
-        >
-          {renderValue(displayValue)}
-        </CellFrame>
-        {editor}
-      </>
-    );
-  }
-
-  if (trigger === "pencil") {
-    return (
-      <span className={cellEditGroup({ surface })}>
-        <span className="min-w-0 truncate">{renderValue(displayValue)}</span>
-        <CellEditTrigger
-          ref={edit.triggerRef}
-          onStartEdit={edit.open}
-          hidePencilIcon
-          aria-label={`Edit ${entityLabel(label).toLowerCase()}`}
-          className={cellEditPencil({ surface })}
-        >
-          {/* Idle rows keep the trigger (editor anchor) but not its glyph. */}
-          {rowActive && <PencilIcon className="size-3 text-muted-foreground" />}
-        </CellEditTrigger>
-        {editor}
-      </span>
-    );
-  }
+  const triggerDisplay =
+    trigger === "pencil" && cell && !cell.identity
+      ? renderCellFrame(
+          {
+            overlay: true,
+            children: display,
+            trailing: () =>
+              renderCellEditTrigger(
+                {
+                  ref: triggerRef,
+                  onStartEdit: open,
+                  hidePencilIcon: true,
+                  "aria-label": pencilLabel,
+                  className: pencilRailButtonClass,
+                  children: cellEditPencilIcon,
+                },
+                presentation,
+              ),
+          },
+          cell,
+        )
+      : renderCellEditDisplay(
+          {
+            mode: trigger,
+            ref: triggerRef,
+            onStartEdit: open,
+            children: display,
+            pencilLabel,
+          },
+          presentation,
+        );
 
   return (
     <>
-      <CellEditTrigger ref={edit.triggerRef} onStartEdit={edit.open}>
-        {renderValue(displayValue)}
-      </CellEditTrigger>
+      {triggerDisplay}
       {editor}
     </>
   );

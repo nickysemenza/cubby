@@ -7,7 +7,12 @@ import * as React from "react";
 
 import { useHydrationGate } from "~/ui/hooks/use-hydrated";
 
-import { type CellSurface, useCellSurface } from "./cell-surface";
+import {
+  cellEditGroup,
+  cellEditPencil,
+  type CellSurface,
+  useCellSurface,
+} from "./cell-surface";
 import { useRowActive } from "./row-activity";
 
 interface CellEditTriggerProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
@@ -95,6 +100,23 @@ const triggerClasses = {
   ledger: surfaceClasses("ledger"),
 };
 
+export const cellEditPencilIcon = (
+  <PencilIcon className="size-3 text-muted-foreground" />
+);
+const coarsePencilIcon = (
+  <PencilIcon className="size-3 text-muted-foreground pointer-coarse:text-hairline" />
+);
+
+export function useCellEditTriggerPresentation(disabled?: boolean) {
+  return {
+    gate: useHydrationGate(disabled),
+    rowActive: useRowActive(),
+    surface: useCellSurface(),
+  };
+}
+
+type TriggerPresentation = ReturnType<typeof useCellEditTriggerPresentation>;
+
 /**
  * The shared display-mode trigger for editable cells: click or Enter/Space to
  * edit, hover-revealed pencil, and a focus ring.
@@ -102,18 +124,25 @@ const triggerClasses = {
  * This is a real button. Callers with links or popovers render that rich
  * content beside a pencil-only trigger instead of nesting controls.
  */
-export function CellEditTrigger({
-  ref,
-  onStartEdit,
-  hidePencilIcon,
-  className,
-  children,
-  ...rest
-}: CellEditTriggerProps) {
-  const gate = useHydrationGate(rest.disabled);
+export function CellEditTrigger(props: CellEditTriggerProps) {
+  const presentation = useCellEditTriggerPresentation(props.disabled);
+  return renderCellEditTrigger(props, presentation);
+}
+
+/** Build the button directly when the caller already owns the cell's render. */
+export function renderCellEditTrigger(
+  {
+    ref,
+    onStartEdit,
+    hidePencilIcon,
+    className,
+    children,
+    ...rest
+  }: CellEditTriggerProps,
+  { gate, rowActive, surface }: TriggerPresentation,
+) {
   // Idle table rows skip the hover pencil entirely; see row-activity.
-  const rowActive = useRowActive();
-  const classes = triggerClasses[useCellSurface()];
+  const classes = triggerClasses[surface];
   const buttonClass = hidePencilIcon ? classes.icon : classes.value;
   return (
     <button
@@ -143,11 +172,64 @@ export function CellEditTrigger({
           <span className={classes.label}>{children}</span>
           {rowActive && (
             <span data-cell-edit-pencil aria-hidden className={classes.pencil}>
-              <PencilIcon className="size-3 text-muted-foreground" />
+              {cellEditPencilIcon}
             </span>
           )}
         </>
       )}
     </button>
+  );
+}
+
+export type EditTriggerMode = "wrap" | "pencil" | "pencil-wrap";
+
+export function renderCellEditDisplay(
+  {
+    mode,
+    ref,
+    onStartEdit,
+    children,
+    pencilLabel,
+    highlightCoarsePencil,
+  }: {
+    mode: EditTriggerMode;
+    ref: React.Ref<HTMLButtonElement>;
+    onStartEdit: () => void;
+    children: React.ReactNode;
+    pencilLabel?: string;
+    highlightCoarsePencil?: boolean;
+  },
+  presentation: TriggerPresentation,
+) {
+  if (mode === "wrap") {
+    return renderCellEditTrigger({ ref, onStartEdit, children }, presentation);
+  }
+
+  const { surface } = presentation;
+  return (
+    <span className={cellEditGroup({ surface })}>
+      <span
+        className={
+          mode === "pencil-wrap"
+            ? "min-w-0 break-words whitespace-pre-wrap"
+            : "min-w-0 truncate"
+        }
+      >
+        {children}
+      </span>
+      {renderCellEditTrigger(
+        {
+          ref,
+          onStartEdit,
+          hidePencilIcon: true,
+          "aria-label": pencilLabel ?? "Edit value",
+          className: cellEditPencil({ surface }),
+          children: highlightCoarsePencil
+            ? coarsePencilIcon
+            : cellEditPencilIcon,
+        },
+        presentation,
+      )}
+    </span>
   );
 }

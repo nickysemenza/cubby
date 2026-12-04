@@ -140,8 +140,12 @@ export function CellEditorOverlay({
   cancelOnOutside?: boolean;
   children: React.ReactNode;
 }) {
-  const retainRow = React.useContext(CellEditorRetentionContext);
-  React.useLayoutEffect(retainRow, [retainRow]);
+  const retainVirtualRow = React.useContext(CellEditorRetentionContext);
+  React.useLayoutEffect(() => {
+    const virtualKey =
+      anchorEl?.closest<HTMLElement>("[data-virtual-key]")?.dataset.virtualKey;
+    return virtualKey === undefined ? undefined : retainVirtualRow(virtualKey);
+  }, [anchorEl, retainVirtualRow]);
   const overlayRef = React.useRef<HTMLDivElement>(null);
   const [saving, setSaving] = React.useState(false);
   const tabMove = React.useRef<boolean | null>(null);

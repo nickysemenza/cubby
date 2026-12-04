@@ -32,6 +32,10 @@ export type CachedColumnRenderMeta = {
     identity: boolean;
   }>;
   entityColumnRole: string | undefined;
+  /** The cell's dense context differs from the row's `DEFAULT_DENSE_CELL`. */
+  needsDenseCellProvider: boolean;
+  /** Selection and action cells render their control without value chrome. */
+  isStructuralColumn: boolean;
   isImageCell: boolean;
   /** Declared provenance, unless the column handles its own workbench. */
   provenance: EntityFieldProvenance | null;
@@ -55,7 +59,9 @@ export function columnRenderMeta<TData extends RowData>(
 ): CachedColumnRenderMeta {
   const { pinned, boundary, inset } = pinnedColumnPosition(table, column);
   const meta = column.columnDef.meta;
-  const isImageCell = meta?.entityColumnRole === "image";
+  const role = meta?.entityColumnRole;
+  const isImageCell = role === "image";
+  const linksTo = meta?.linksTo ?? null;
   return {
     columnId: column.id,
     pinned,
@@ -71,11 +77,10 @@ export function columnRenderMeta<TData extends RowData>(
       pinned && "table-pinned-cell sticky z-10",
       boundary,
     ),
-    denseCell: Object.freeze({
-      linksTo: meta?.linksTo ?? null,
-      identity: meta?.entityColumnRole === "identity",
-    }),
-    entityColumnRole: meta?.entityColumnRole,
+    denseCell: Object.freeze({ linksTo, identity: role === "identity" }),
+    entityColumnRole: role,
+    needsDenseCellProvider: linksTo !== null || role === "identity",
+    isStructuralColumn: role === "selection" || role === "action",
     isImageCell,
     provenance:
       isImageCell || meta?.provenanceWorkbenchHandled

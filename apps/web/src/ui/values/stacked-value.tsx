@@ -17,6 +17,17 @@ export const DenseCellContext = createContext<{
   identity?: boolean;
 } | null>(null);
 
+/**
+ * A resting desktop cell with no linked entity, identity role or rail host.
+ * A table row provides it once; only cells that differ provide their own.
+ * `floatingRail` keeps `CellFrame` on its desktop-cell path.
+ */
+export const DEFAULT_DENSE_CELL = Object.freeze({
+  linksTo: null,
+  identity: false,
+  floatingRail: null,
+});
+
 export const useIdentityCell = () =>
   useContext(DenseCellContext)?.identity === true;
 

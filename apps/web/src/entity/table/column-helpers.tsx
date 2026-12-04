@@ -70,11 +70,7 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
 } from "~/ui/primitives/dropdown-menu";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "~/ui/primitives/tooltip";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
 import { tryFormatAmount } from "~/ui/text/format-amount";
 import { NoneValue } from "~/ui/text/none-value";
 import { renderScalarValue } from "~/ui/values/scalar-value";
@@ -328,6 +324,11 @@ export function createNameColumn<T extends BaseRow>(
         ) : (
           label
         );
+      const nameWithTooltip = (label: string) => (
+        <LazyTooltip content={label}>
+          <span className="block truncate">{linkName(label)}</span>
+        </LazyTooltip>
+      );
       // Only wrap when a prefix or suffix is actually present — every other
       // entity's name column renders exactly as before (no extra markup).
       const wrapWithSuffix = (nameEl: ReactNode) =>
@@ -425,39 +426,13 @@ export function createNameColumn<T extends BaseRow>(
             config={{ type: "text" }}
             trigger="pencil"
             renderValue={(v) =>
-              withLines(
-                wrapWithSuffix(
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={<span className="block truncate" />}
-                    >
-                      {linkName(v || value)}
-                    </TooltipTrigger>
-                    <TooltipContent side="top" className="max-w-xs">
-                      {v || value}
-                    </TooltipContent>
-                  </Tooltip>,
-                ),
-              )
+              withLines(wrapWithSuffix(nameWithTooltip(v || value)))
             }
           />,
         );
       }
 
-      return wrapExpandable(
-        withLines(
-          wrapWithSuffix(
-            <Tooltip>
-              <TooltipTrigger render={<span className="block truncate" />}>
-                {linkName(value)}
-              </TooltipTrigger>
-              <TooltipContent side="top" className="max-w-xs">
-                {value}
-              </TooltipContent>
-            </Tooltip>,
-          ),
-        ),
-      );
+      return wrapExpandable(withLines(wrapWithSuffix(nameWithTooltip(value))));
     },
   };
 

@@ -1,4 +1,11 @@
 import type { EntityFieldProvenance } from "@cubby/schemas/entity-fields";
+import { entityRoster } from "@cubby/schemas/entity-roster";
+import {
+  fieldDecisionOf,
+  fieldValueOf,
+  type ReadableFieldEnvelope,
+} from "@cubby/schemas/field-envelope";
+import { FIELD_STALE_LABEL } from "@cubby/schemas/field-envelope-presentation";
 import type { ParsedShortcode } from "@cubby/shared";
 import { BugIcon } from "@phosphor-icons/react/dist/csr/Bug";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
@@ -10,7 +17,12 @@ import {
   type MouseEvent,
   memo,
   type PointerEvent,
+  type ReactNode,
+  useCallback,
   useContext,
+  useEffect,
+  useMemo,
+  useRef,
   useState,
 } from "react";
 
@@ -18,10 +30,17 @@ import { WhyValue } from "~/entity/fields/explanation/why-value";
 import { isInspectableFieldProvenance } from "~/entity/fields/field-provenance";
 import { fieldResolutionFor } from "~/entity/fields/field-resolution";
 import { ProposalCount } from "~/entity/suggestions/proposal-counts";
-import { FieldRecordValue } from "~/ui/derived/record-value";
+import {
+  semanticChangeValue,
+  ValueChangeScope,
+} from "~/ui/derived/value-change";
+import { WaitingValue } from "~/ui/derived/value-mark";
 import { Button } from "~/ui/primitives/button";
 import { TableCell, TableRow, tableCellClassName } from "~/ui/primitives/table";
-import { DenseCellContext } from "~/ui/values/stacked-value";
+import {
+  DEFAULT_DENSE_CELL,
+  DenseCellContext,
+} from "~/ui/values/stacked-value";
 
 import {
   DesktopCellRail,
@@ -62,15 +81,23 @@ type DataCell<TItem extends RowData> = ReturnType<
 const insideScrollingTable = (element: Element) =>
   element.closest("[data-table-scrolling]") !== null;
 
+/** Every entity's title field: only these cells can carry a proposal count. */
+const titleFields: ReadonlySet<string> = new Set(
+  Object.values(entityRoster).map((entry) => entry.titleField),
+);
+
+type ExplainColumn = (
+  row: unknown,
+  parsed: ParsedShortcode | null,
+) => ColumnExplanation | undefined;
+
 type EntityColumn = {
   tdClassName: string;
   restingCell: DesktopFrameCell;
   touchCell: DesktopFrameCell;
   inspectableProvenance: EntityFieldProvenance | null;
-  explain: (
-    row: unknown,
-    parsed: ParsedShortcode | null,
-  ) => ColumnExplanation | undefined;
+  explain: ExplainColumn;
+  isTitleField: boolean;
 };
 
 /** Entity lookups per cached column; a shared layout cache resolves once. */
@@ -91,29 +118,87 @@ function entityColumn(column: CachedColumnRenderMeta): EntityColumn {
         column.explanation,
         column.columnId,
       ),
+      isTitleField: titleFields.has(column.columnId),
     };
     entityColumns.set(column, resolved);
   }
   return resolved;
 }
 
-function DesktopDataCell<TItem extends RowData>({
-  cell,
-  column,
-  identity,
-  cellContentClass,
-  rowActive,
-  coarsePointer,
-  activity,
-}: {
-  cell: DataCell<TItem>;
-  column: CachedColumnRenderMeta;
+/** `FieldValueMark`'s presentation, without a component per table cell. */
+function markedValue(
+  envelope: ReadableFieldEnvelope | undefined,
+  children: ReactNode,
+): ReactNode {
+  const provenance = envelope
+    ? fieldDecisionOf(envelope)?.provenance
+    : undefined;
+  const inherited = provenance?.kind === "inherited";
+  const stale =
+    envelope?.result.kind === "cached" && envelope.result.freshness === "stale";
+  const missing = envelope?.result.kind === "missing";
+  if (!inherited && !stale && !missing) return children;
+
+  return (
+    <span
+      data-slot="derived-value"
+      className={cn(
+        "inline-flex max-w-full min-w-0 items-center gap-1",
+        inherited && "text-muted-foreground",
+      )}
+    >
+      {inherited ? (
+        <>
+          <span
+            className="w-3 shrink-0 text-muted-foreground"
+            aria-hidden="true"
+          >
+            ↳
+          </span>
+          <span className="sr-only">Inherited, </span>
+        </>
+      ) : null}
+      <span className="min-w-0 truncate">
+        {missing ? <WaitingValue /> : children}
+      </span>
+      {!missing && stale ? (
+        <span className="shrink-0 font-sans text-xs text-muted-foreground">
+          {FIELD_STALE_LABEL}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+const TOUCH_DENSE_CELL: DesktopFrameCell = {
+  linksTo: null,
+  floatingRail: "in-flow",
+};
+
+type RowCellState = {
   identity: RowIdentity | null;
   cellContentClass: string;
   rowActive: boolean;
   coarsePointer: boolean;
   activity: RowActivityStore;
-}) {
+  railHost: HTMLSpanElement | null;
+  railSlotRef: (slot: HTMLSpanElement | null) => (() => void) | undefined;
+};
+
+/** One cell as plain elements: rows mount dozens, so no component per cell. */
+function renderDesktopCell<TItem extends RowData>(
+  cell: DataCell<TItem>,
+  column: CachedColumnRenderMeta,
+  {
+    identity,
+    cellContentClass,
+    rowActive,
+    coarsePointer,
+    activity,
+    railHost,
+    railSlotRef,
+  }: RowCellState,
+) {
   const record = cell.row.original;
   const parsed = identity?.parsed ?? null;
   const {
@@ -122,49 +207,16 @@ function DesktopDataCell<TItem extends RowData>({
     touchCell,
     inspectableProvenance,
     explain,
+    isTitleField,
   } = entityColumn(column);
-  const [railHost, setRailHost] = useState<HTMLSpanElement | null>(null);
-  const denseCell = coarsePointer
-    ? touchCell
-    : rowActive && railHost
-      ? { ...restingCell, floatingRail: railHost }
-      : restingCell;
+  const denseCell = column.needsDenseCellProvider
+    ? coarsePointer
+      ? touchCell
+      : rowActive && railHost
+        ? { ...restingCell, floatingRail: railHost }
+        : restingCell
+    : restingCell;
   const rendered = flexRender(cell.column.columnDef.cell, cell.getContext());
-  const content =
-    inspectableProvenance && parsed ? (
-      <RelationFieldWorkbench
-        sourceEntity={parsed.type}
-        sourceId={parsed.shortcode}
-        provenance={inspectableProvenance}
-        summary={rendered}
-      />
-    ) : (
-      rendered
-    );
-  const explanation = explain(record, parsed);
-  const field = explanation?.field ?? cell.column.id;
-  const resolution = fieldResolutionFor(record, field, explanation?.path);
-  // Every rail overlays the active row; a derived value reads muted, and an
-  // inherited one keeps its marker visible without hovering.
-  const value = (
-    <FieldRecordValue record={record} field={field} resolution={resolution}>
-      {content}
-    </FieldRecordValue>
-  );
-  // The image column's cover already opens the display-image chain; a second
-  // ⓘ rail over a row-height thumbnail covered it and the hover preview.
-  const hasExplanation = explanation && identity && !column.isImageCell;
-  const why =
-    rowActive && hasExplanation ? (
-      <WhyValue
-        entity={explanation.entity}
-        id={identity.id}
-        field={explanation.field}
-        label={explanation.label}
-        surface="list"
-        resolution={resolution}
-      />
-    ) : null;
   const cellKey = tableCellKey(cell.row.id, cell.column.id);
   const activateCellFromPointer = (
     event: PointerEvent<HTMLTableCellElement>,
@@ -173,9 +225,85 @@ function DesktopDataCell<TItem extends RowData>({
     if (insideScrollingTable(event.currentTarget)) return;
     if (!railPopupOpen(event.currentTarget)) activity.activateCell(cellKey);
   };
+  let body: ReactNode;
+  if (column.isStructuralColumn) {
+    // Selection and action controls carry no field value, explanation or
+    // proposals; the block wrapper keeps their inline alignment.
+    body = <span className="relative block min-w-0 truncate">{rendered}</span>;
+  } else {
+    const content =
+      inspectableProvenance && parsed ? (
+        <RelationFieldWorkbench
+          sourceEntity={parsed.type}
+          sourceId={parsed.shortcode}
+          provenance={inspectableProvenance}
+          summary={rendered}
+        />
+      ) : (
+        rendered
+      );
+    const explanation = explain(record, parsed);
+    const resolution = fieldResolutionFor(
+      record,
+      explanation?.field ?? cell.column.id,
+      explanation?.path,
+    );
+    // Every rail overlays the active row; a derived value reads muted, and an
+    // inherited one keeps its marker visible without hovering.
+    const value = markedValue(resolution ?? undefined, content);
+    // The image column's cover already opens the display-image chain; a second
+    // ⓘ rail over a row-height thumbnail covered it and the hover preview.
+    const hasExplanation = explanation && identity && !column.isImageCell;
+    const why =
+      rowActive && hasExplanation ? (
+        <WhyValue
+          entity={explanation.entity}
+          id={identity.id}
+          field={explanation.field}
+          label={explanation.label}
+          surface="list"
+          resolution={resolution}
+        />
+      ) : null;
+    const framed = (
+      <span
+        className={
+          coarsePointer && why
+            ? "relative flex min-w-0 items-center gap-0.5"
+            : "relative block min-w-0 truncate"
+        }
+      >
+        {coarsePointer && why ? (
+          <span data-cell-value="" className="min-w-0 flex-1 truncate">
+            {value}
+          </span>
+        ) : (
+          value
+        )}
+        {coarsePointer
+          ? why && (
+              <span data-cell-rail="" className="flex shrink-0 items-center">
+                {why}
+              </span>
+            )
+          : rowActive && (
+              <CellKeyProvider value={cellKey}>
+                <DesktopCellRail slotRef={railSlotRef}>{why}</DesktopCellRail>
+              </CellKeyProvider>
+            )}
+      </span>
+    );
+    body = isTitleField ? (
+      <ProposalCount record={record} field={cell.column.id}>
+        {framed}
+      </ProposalCount>
+    ) : (
+      framed
+    );
+  }
   return (
-    // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- The cell renderer supplies its content and its column header names the field.
     <td
+      key={cell.id}
       data-slot="table-cell"
       data-column-id={cell.column.id}
       data-entity-column-role={column.entityColumnRole}
@@ -190,44 +318,136 @@ function DesktopDataCell<TItem extends RowData>({
       style={column.inset}
     >
       <div className={cellContentClass}>
-        <DenseCellContext value={denseCell}>
-          <ProposalCount record={record} field={cell.column.id}>
-            <span
-              className={
-                coarsePointer && why
-                  ? "relative flex min-w-0 items-center gap-0.5"
-                  : "relative block min-w-0 truncate"
-              }
-            >
-              {coarsePointer && why ? (
-                <span data-cell-value="" className="min-w-0 flex-1 truncate">
-                  {value}
-                </span>
-              ) : (
-                value
-              )}
-              {coarsePointer
-                ? why && (
-                    <span
-                      data-cell-rail=""
-                      className="flex shrink-0 items-center"
-                    >
-                      {why}
-                    </span>
-                  )
-                : rowActive && (
-                    <CellKeyProvider value={cellKey}>
-                      <DesktopCellRail slotRef={setRailHost}>
-                        {why}
-                      </DesktopCellRail>
-                    </CellKeyProvider>
-                  )}
-            </span>
-          </ProposalCount>
-        </DenseCellContext>
+        {/* The row provides `rowDenseCell`; only a column with its own
+            density metadata provides a cell context. Keep the wrapper shape
+            constant across hover/focus so active editors never remount. */}
+        {column.needsDenseCellProvider ? (
+          <DenseCellContext value={denseCell}>{body}</DenseCellContext>
+        ) : (
+          body
+        )}
       </div>
     </td>
   );
+}
+
+/** A field's displayed value for change feedback; null where untracked. */
+function trackedFieldValue(
+  record: unknown,
+  parsed: ParsedShortcode,
+  explain: ExplainColumn,
+  columnId: string,
+): { field: string; value: unknown } | null {
+  const explanation = explain(record, parsed);
+  const field = explanation?.field ?? columnId;
+  const envelope = fieldResolutionFor(record, field, explanation?.path);
+  if (envelope?.result.kind === "missing") return null;
+  return {
+    field,
+    value: envelope
+      ? fieldValueOf(envelope)
+      : typeof record === "object" &&
+          record !== null &&
+          Object.hasOwn(record, field)
+        ? Reflect.get(record, field)
+        : undefined,
+  };
+}
+
+const CHANGE_FLASH_KEYFRAMES: Keyframe[] = [
+  { backgroundColor: "var(--brand-info-surface)", offset: 0 },
+  { backgroundColor: "var(--brand-info-surface)", offset: 0.75 },
+  { backgroundColor: "transparent", offset: 1 },
+];
+
+type ValueBaseline = {
+  scope: string;
+  record: unknown;
+  /** Each column's content text at its last observed value change. */
+  texts?: Map<string, { field: string; text: string }>;
+  /** Flashes still owned by each column's current value. */
+  flashes?: Map<string, Animation>;
+};
+
+function cellContent(row: HTMLTableRowElement | null, columnId: string) {
+  if (!row) return null;
+  for (const cell of row.children)
+    if (cell instanceof HTMLElement && cell.dataset.columnId === columnId)
+      return cell.firstElementChild;
+  return null;
+}
+
+/**
+ * Flashes the cells whose displayed value changed between two versions of
+ * one mounted record. Values compare semantically only when a cell's value
+ * object changes; a cell's text is read only then.
+ */
+function flashChangedValues(
+  rowElement: HTMLTableRowElement | null,
+  columns: readonly CachedColumnRenderMeta[],
+  previous: ValueBaseline,
+  record: unknown,
+  parsed: ParsedShortcode,
+): ValueBaseline {
+  const texts = new Map<string, { field: string; text: string }>();
+  const flashes = new Map<string, Animation>();
+  let reducedMotion: boolean | undefined;
+  for (const column of columns) {
+    if (column.isStructuralColumn) continue;
+    const { columnId } = column;
+    const { explain } = entityColumn(column);
+    const before = trackedFieldValue(
+      previous.record,
+      parsed,
+      explain,
+      columnId,
+    );
+    const after = trackedFieldValue(record, parsed, explain, columnId);
+    const seen = previous.texts?.get(columnId);
+    if (
+      before &&
+      after &&
+      before.field === after.field &&
+      Object.is(before.value, after.value)
+    ) {
+      if (seen) texts.set(columnId, seen);
+      const flash = previous.flashes?.get(columnId);
+      if (flash) flashes.set(columnId, flash);
+      continue;
+    }
+    // A value that starts or stops being tracked, or changes field, sets a
+    // quiet baseline.
+    if (!before || !after || before.field !== after.field) continue;
+    const content = cellContent(rowElement, columnId);
+    const text = content?.textContent ?? "";
+    texts.set(columnId, { field: after.field, text });
+    if (
+      Object.is(
+        semanticChangeValue(before.value),
+        semanticChangeValue(after.value),
+      ) ||
+      (seen?.field === after.field && seen.text === text)
+    )
+      continue;
+    reducedMotion ??=
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+    if (reducedMotion) continue;
+    const animation = content?.animate?.(CHANGE_FLASH_KEYFRAMES, {
+      duration: 2000,
+      easing: "ease-out",
+    });
+    if (animation) flashes.set(columnId, animation);
+  }
+  // A changed or departed cell's earlier flash ends with its old value.
+  if (previous.flashes)
+    for (const [columnId, flash] of previous.flashes)
+      if (flashes.get(columnId) !== flash) flash.cancel();
+  return {
+    scope: previous.scope,
+    record,
+    texts: texts.size > 0 ? texts : undefined,
+    flashes: flashes.size > 0 ? flashes : undefined,
+  };
 }
 
 /** A caller without a layout cache derives each cell's column on render. */
@@ -250,6 +470,8 @@ function cellColumn<TItem extends RowData>(
 
 interface DesktopDataRowProps<TItem extends RowData> {
   row: Row<TItem>;
+  /** Virtualizer key; an open cell editor retains the row by it. */
+  virtualKey?: string;
   /** Flat index of this row within the controller's `rows` array. */
   rowIndex: number;
   isSelected: boolean;
@@ -302,6 +524,7 @@ function isInteractiveEventTarget(target: EventTarget | null) {
 
 function DesktopDataRowInner<TItem extends RowData>({
   row,
+  virtualKey,
   rowIndex,
   isSelected,
   isCurrent,
@@ -319,21 +542,86 @@ function DesktopDataRowInner<TItem extends RowData>({
   const store = useContext(RowActivityStoreContext);
   const queryClient = useQueryClient();
   const { cellContentClass } = rowLineClasses(useContext(RowLinesContext));
-  const identity = rowIdentity(row.original);
+  const record = row.original;
+  const identity = rowIdentity(record);
   const coarsePointer = useCoarsePointer();
   const active = activity.active || isCurrent || coarsePointer;
-  const renderCell = (cell: DataCell<TItem>) => (
-    <DesktopDataCell
-      key={cell.id}
-      cell={cell}
-      column={cellColumn(cell, columnCache, queryClient, cellClassName)}
-      identity={identity}
-      cellContentClass={cellContentClass}
-      activity={store}
-      rowActive={active}
-      coarsePointer={coarsePointer}
-    />
+  const [railHost, setRailHost] = useState<HTMLSpanElement | null>(null);
+  // One stable slot ref per row: only the active cell mounts a rail, and a
+  // departing cell's cleanup never clears its successor's slot.
+  const railSlotRef = useCallback((element: HTMLSpanElement | null) => {
+    if (!element) return undefined;
+    setRailHost(element);
+    return () =>
+      setRailHost((current) => (current === element ? null : current));
+  }, []);
+  const rowDenseCell = useMemo<DesktopFrameCell>(
+    () =>
+      coarsePointer
+        ? TOUCH_DENSE_CELL
+        : active && railHost
+          ? { linksTo: null, floatingRail: railHost }
+          : DEFAULT_DENSE_CELL,
+    [coarsePointer, active, railHost],
   );
+  const cellState: RowCellState = {
+    identity,
+    cellContentClass,
+    rowActive: active,
+    coarsePointer,
+    activity: store,
+    railHost,
+    railSlotRef,
+  };
+  const renderCell = (cell: DataCell<TItem>) =>
+    renderDesktopCell(
+      cell,
+      cellColumn(cell, columnCache, queryClient, cellClassName),
+      cellState,
+    );
+  const leadingCells = [
+    ...row.getStartVisibleCells(),
+    ...row.getCenterVisibleCells(),
+  ].filter((cell) => !unpaintedColumns?.has(cell.column.id));
+  const endCells = row.getEndVisibleCells();
+
+  // Change feedback: mounting records a baseline and nothing else; a later
+  // version of the same record in the same scope flashes its changed cells.
+  const scope = useContext(ValueChangeScope);
+  const rowElement = useRef<HTMLTableRowElement>(null);
+  const valueBaseline = useRef<ValueBaseline | null>(null);
+  useEffect(() => {
+    const previous = valueBaseline.current;
+    if (!previous) {
+      valueBaseline.current = { scope, record };
+      return;
+    }
+    const parsed = rowIdentity(record)?.parsed;
+    const previousParsed = rowIdentity(previous.record)?.parsed;
+    if (
+      !scope ||
+      previous.scope !== scope ||
+      !parsed ||
+      !previousParsed ||
+      previousParsed.type !== parsed.type ||
+      previousParsed.shortcode !== parsed.shortcode
+    ) {
+      if (previous.flashes)
+        for (const flash of previous.flashes.values()) flash.cancel();
+      valueBaseline.current = { scope, record };
+      return;
+    }
+    valueBaseline.current = flashChangedValues(
+      rowElement.current,
+      [...leadingCells, ...endCells].map((cell) =>
+        cellColumn(cell, columnCache, queryClient, cellClassName),
+      ),
+      previous,
+      record,
+      parsed,
+    );
+    // oxlint-disable-next-line react/exhaustive-deps -- Only a new record version or scope is a change; cells and columns are read from the committed render.
+  }, [record, scope]);
   const handleRowClick = onRowClick
     ? (e: MouseEvent<HTMLTableRowElement>) => {
         if (isInteractiveEventTarget(e.target)) return;
@@ -355,7 +643,9 @@ function DesktopDataRowInner<TItem extends RowData>({
 
   return (
     <TableRow
+      ref={rowElement}
       data-cell-row={rowIndex}
+      data-virtual-key={virtualKey}
       data-row-nested={row.depth > 0 ? "" : undefined}
       data-state={isSelected && "selected"}
       // Inspection is independent of batch selection.
@@ -427,11 +717,11 @@ function DesktopDataRowInner<TItem extends RowData>({
       style={height ? { height } : undefined}
     >
       <RowActiveProvider value={active}>
-        {[...row.getStartVisibleCells(), ...row.getCenterVisibleCells()]
-          .filter((cell) => !unpaintedColumns?.has(cell.column.id))
-          .map(renderCell)}
-        <TableCell data-spacer aria-hidden className={cellClassName} />
-        {row.getEndVisibleCells().map(renderCell)}
+        <DenseCellContext value={rowDenseCell}>
+          {leadingCells.map(renderCell)}
+          <TableCell data-spacer aria-hidden className={cellClassName} />
+          {endCells.map(renderCell)}
+        </DenseCellContext>
         {isDebugEnabled && (
           <TableCell className={cellClassName}>
             <DebugDialog
@@ -457,6 +747,7 @@ function rowPropsAreEqual<TItem extends RowData>(
 ): boolean {
   return (
     previous.row.original === next.row.original &&
+    previous.virtualKey === next.virtualKey &&
     // Always-equal (false===false) for non-tree tables, so this is inert there;
     // required so a toggled parent's chevron re-renders when its expanded state
     // flips (row.original is unchanged by an expand/collapse). Compares the
