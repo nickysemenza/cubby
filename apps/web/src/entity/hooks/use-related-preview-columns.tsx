@@ -40,8 +40,8 @@ export interface RelatedPreviewOperations {
   previews: typeof relatedData.previews;
 }
 
-// Keep descriptor inputs within relatedPreviewInput's sourceIds contract.
-const RELATED_PREVIEW_SOURCE_ID_LIMIT = 1000;
+// Infinite lists retain earlier pages. Keep each preview read to one page of IDs.
+const RELATED_PREVIEW_SOURCE_ID_LIMIT = 50;
 
 const productionRelatedPreviewOperations: RelatedPreviewOperations = {
   previews: relatedData.previews,
@@ -144,14 +144,20 @@ export function useRelatedPreviewStore({
 
     const queries: ReturnType<typeof operations.previews.queryOptions>[] = [];
     const sourceIdChunks: string[][] = [];
+    const seenSourceIds = new Set<string>();
     // Appending a roster page keeps earlier preview query keys intact.
     for (const sourceIds of sourceIdPages) {
+      const uniquePageIds = sourceIds.filter((id) => {
+        if (seenSourceIds.has(id)) return false;
+        seenSourceIds.add(id);
+        return true;
+      });
       for (
         let start = 0;
-        start < sourceIds.length;
+        start < uniquePageIds.length;
         start += RELATED_PREVIEW_SOURCE_ID_LIMIT
       ) {
-        const chunkIds = sourceIds.slice(
+        const chunkIds = uniquePageIds.slice(
           start,
           start + RELATED_PREVIEW_SOURCE_ID_LIMIT,
         );

@@ -246,6 +246,9 @@ export const ask = pgTable(
     index("Ask_work_open_idx")
       .on(table.state, table.availableAt, table.id)
       .where(openAskWorkWhere(sql`${table.state}`, sql`${table.cancelledAt}`)),
+    index("Ask_answeredAt_idx")
+      .on(table.answeredAt.desc())
+      .where(sql`${table.answeredAt} IS NOT NULL`),
     index("Ask_claim_idx").on(table.state, table.availableAt),
     index("Ask_sent_deadline_idx")
       .on(table.claimDeadline)
@@ -444,6 +447,9 @@ export const scopeState = pgTable(
       .where(
         openScopeWorkWhere(sql`${table.gaps}`, sql`${table.mergedIntoKey}`),
       ),
+    index("ScopeState_reconciledAt_idx")
+      .on(table.reconciledAt.desc())
+      .where(sql`${table.reconciledAt} IS NOT NULL`),
     index("ScopeState_stage_idx").on(table.stage, table.nextActor),
     // List rows probe gap containment per record (`memberActionScopes`); a
     // pending list would be rescanned by every probe.
@@ -536,6 +542,14 @@ export const kernelPass = pgTable(
   },
   (table) => [
     primaryKey({ name: "Pass_pkey", columns: [table.name, table.key] }),
+    index("Pass_doneAt_idx")
+      .on(table.doneAt.desc())
+      .where(
+        sql`${table.doneAt} IS NOT NULL AND ${table.name} <> 'mail.check'`,
+      ),
+    index("Pass_name_updatedAt_hist_idx")
+      .on(table.name, table.updatedAt.desc())
+      .where(sql`jsonb_array_length(${table.durationHistory}) > 0`),
     index("Pass_claim_idx")
       .on(table.availableAt)
       .where(sql`${table.doneAt} IS NULL AND ${table.cancelledAt} IS NULL`),

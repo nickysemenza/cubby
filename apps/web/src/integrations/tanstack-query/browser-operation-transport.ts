@@ -359,7 +359,8 @@ function queryBatcherFor(headers: HeadersInit) {
           });
       },
       {
-        max: 20,
+        // Each operation can queue multiple statements on the Worker's two read sockets.
+        max: 4,
         concurrency: 4,
         sendOne: ({ item, headers }, signal) =>
           queryRequests.run(() => postOperation(item, headers, signal), signal),

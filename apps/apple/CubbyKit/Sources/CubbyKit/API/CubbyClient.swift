@@ -43,15 +43,19 @@ public actor CubbyClient {
         return try await native_product_findOrCreateByCode(body: .scan(.init(kind: .scan, value: raw)))
     }
 
-    /// Products that are physically stocked somewhere — the only ones worth a Spotlight entry.
-    public func stockedProducts(page: Int = 1, pageSize: Int = 200) async throws -> ListPage<EntityRow> {
-        try await list(
-            EntityCatalog[.product], page: page, pageSize: pageSize,
-            filters: EntityFilterState([
-                EntityFilterParameter.Product.relatedInventoryPresenceFilter: [
-                    PresenceFilterValue.has.rawValue
-                ]
-            ]))
+    /// Spotlight indexes stocked products and all rows of its other exposed kinds.
+    public func spotlightPage(_ descriptor: EntityDescriptor, page: Int, pageSize: Int) async throws
+        -> ListPage<EntityRow>
+    {
+        var filters = EntityFilterState()
+        if descriptor.key == .product {
+            filters.set(
+                [PresenceFilterValue.has.rawValue],
+                for: EntityFilterParameter.Product.relatedInventoryPresenceFilter)
+        }
+        return try await list(
+            descriptor, page: page, pageSize: pageSize, filters: filters,
+            fields: descriptor.spotlightFields)
     }
 
     /// The ids of products that have at least one image, newest first. List rows carry image ids
@@ -98,7 +102,7 @@ public actor CubbyClient {
         sort: String? = nil,
         filters: EntityFilterState = EntityFilterState(),
         groupBy: [ListGroupDimension] = [], resultMembership: ListResultMembership = .known,
-        nesting: ListNestingRequest? = nil
+        nesting: ListNestingRequest? = nil, fields: [String]? = nil
     ) async throws -> ListPage<EntityRow> {
         switch descriptor.key.nativeReadKind {
         case .usdaFood:
@@ -107,7 +111,7 @@ public actor CubbyClient {
         case .kernel:
             let result = try await descriptor.listPage(
                 client: self, page: page, pageSize: pageSize, sort: sort, filters: filters,
-                groupBy: groupBy, resultMembership: resultMembership, nesting: nesting)
+                groupBy: groupBy, resultMembership: resultMembership, nesting: nesting, fields: fields)
             return ListPage(
                 items: result.items.compactMap(descriptor.row(from:)), meta: result.meta)
         case .unavailable:

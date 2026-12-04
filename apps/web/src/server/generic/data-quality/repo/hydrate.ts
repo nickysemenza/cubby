@@ -198,10 +198,12 @@ export const loadDataQualities = async <E extends ScoredEntity>(
   if (!uniqueIds.length) return new Map();
   const hydrate = (reader: Database | DrizzleTransaction) =>
     hydrateQualityRows(reader, entity, uniqueIds, source);
-  if (source === "live" && !storedEntryFor(entity).related) return hydrate(db);
-  // Non-paged readers (e.g. the complete member work record export) can
-  // request larger sets. Only page callers enforce a response-size limit.
-  if (hasWorkStatementBudget()) return hydrate(db);
+  if (
+    source === "stored" ||
+    !storedEntryFor(entity).related ||
+    hasWorkStatementBudget()
+  )
+    return hydrate(db);
   const client = unwrapDb(db);
   return client.transaction(async (tx) => {
     const nested = "rollback" in client;

@@ -13,23 +13,32 @@ function isJsonObject(value: JSONType): value is JsonObject {
   return value !== null && !Array.isArray(value) && typeof value === "object";
 }
 
-function stripMockMetadata(value: JSONType): JSONType {
-  if (Array.isArray(value)) return value.map(stripMockMetadata);
-  if (!isJsonObject(value)) return value;
-
-  return Object.fromEntries(
-    Object.entries(value)
-      .filter(([key]) => key !== "mock" && key !== "mockValue")
-      .map(([key, entry]) => [key, stripMockMetadata(entry)]),
-  );
-}
-
-function stripMockFromJsonSchema(schema: JsonObject): JsonObject {
-  const stripped = stripMockMetadata(schema);
-  if (!isJsonObject(stripped)) {
-    throw new Error("A JSON Schema root must be an object");
+/**
+ * One copy of a converted schema as JSON, without `mock`/`mockValue` keys.
+ * Refuses what `z.json()` refuses (undefined, non-finite numbers, non-plain
+ * objects); output schemas are megabytes, so validation and stripping share
+ * this one walk instead of copying the tree once each.
+ */
+function jsonWithoutMock(value: unknown): JSONType {
+  if (value === null || typeof value === "string" || typeof value === "boolean")
+    return value;
+  if (typeof value === "number") {
+    if (Number.isFinite(value)) return value;
+    throw new Error("A JSON Schema number must be finite");
   }
-  return stripped;
+  if (Array.isArray(value)) return value.map(jsonWithoutMock);
+  if (typeof value === "object") {
+    const prototype: unknown = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== null)
+      throw new Error("A JSON Schema object must be a plain object");
+    const result: JsonObject = {};
+    for (const [key, entry] of Object.entries(value)) {
+      if (key !== "mock" && key !== "mockValue")
+        result[key] = jsonWithoutMock(entry);
+    }
+    return result;
+  }
+  throw new Error(`A JSON Schema cannot hold a ${typeof value}`);
 }
 
 /**
@@ -67,14 +76,6 @@ function factorOutputUnions(schema: JsonObject): JsonObject {
   if (!isJsonObject(output))
     throw new Error("A JSON Schema root must be an object");
   return count ? { ...output, definitions } : schema;
-}
-
-export function sdkOutputSchema(schema: z.core.$ZodType): z.ZodType {
-  // The SDK normalizer returns undefined for non-object outputs, then its
-  // validator crashes while parsing structured content. This guard prevents
-  // the regression that took out union-returning `list_problems` in #341;
-  // response validation still uses the real schema.
-  return schema instanceof z.ZodObject ? schema : z.looseObject({});
 }
 
 export function safeToJsonSchema(
@@ -143,14 +144,11 @@ export function safeToJsonSchema(
         }
       },
     });
-    const parsed = z.json().parse(converted);
+    const parsed = jsonWithoutMock(converted);
     if (!isJsonObject(parsed)) {
       throw new Error("A generated JSON Schema root must be an object");
     }
-    const stripped =
-      io === "output"
-        ? factorOutputUnions(stripMockFromJsonSchema(parsed))
-        : stripMockFromJsonSchema(parsed);
+    const stripped = io === "output" ? factorOutputUnions(parsed) : parsed;
     return io === "output" && stripped.type === undefined
       ? { ...stripped, type: "object" }
       : stripped;

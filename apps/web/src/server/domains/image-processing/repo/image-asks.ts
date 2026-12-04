@@ -6,11 +6,40 @@ import { ask } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 
 type ImageJob = typeof imageProcessingJob.$inferSelect;
+type ImageAskJob = Pick<
+  ImageJob,
+  | "askId"
+  | "attempts"
+  | "id"
+  | "imageId"
+  | "kind"
+  | "lane"
+  | "processorRevision"
+  | "runAt"
+  | "runId"
+  | "sourceContentHash"
+>;
 
 export async function queueImageAsk(
   db: Database,
-  job: ImageJob,
+  job: ImageAskJob,
   previousAskId?: string | null,
+) {
+  const queued = await fileImageAsk(db, job, previousAskId);
+  if (!job.askId)
+    await repositoryQueries(db)
+      .update(imageProcessingJob)
+      .set({ askId: queued.id })
+      .where(eq(imageProcessingJob.id, job.id));
+  return queued;
+}
+
+/** Claim callers attach the Ask together with the attempt and lease. */
+export async function fileImageAsk(
+  db: Database,
+  job: ImageAskJob,
+  previousAskId?: string | null,
+  previousGeneration?: number | null,
 ) {
   const { deviceImageAsk, imageProcessAsk, imageLiftAsk } =
     await import("~/server/domains/image-processing/module");
@@ -23,11 +52,12 @@ export async function queueImageAsk(
         : imageProcessAsk;
   if (job.askId) return { id: job.askId, kind };
   const q = repositoryQueries(db);
-  const previous = previousAskId
-    ? await q.execute<{ generation: number }>(sql`
+  const previous =
+    previousAskId && previousGeneration === undefined
+      ? await q.execute<{ generation: number }>(sql`
     SELECT (input->'input'->>'generation')::int AS generation
     FROM "Ask" WHERE id = ${previousAskId}::uuid`)
-    : null;
+      : null;
   const input = {
     receiptId: job.id,
     imageId: job.imageId,
@@ -35,8 +65,9 @@ export async function queueImageAsk(
     processorRevision: job.processorRevision,
     kind: job.kind,
     generation:
-      (previous?.rows[0]?.generation ?? (previousAskId ? job.attempts : -1)) +
-      1,
+      (previousGeneration ??
+        previous?.rows[0]?.generation ??
+        (previousAskId ? job.attempts : -1)) + 1,
   };
   const id = await queueAsk(
     db,
@@ -51,13 +82,6 @@ export async function queueImageAsk(
     },
     !previousAskId && job.attempts === 0 ? job.id : undefined,
   );
-  await queueAsk(db, kind, input, {
-    record: { entity: "imageJob", id: job.id },
-  });
-  await q
-    .update(imageProcessingJob)
-    .set({ askId: id })
-    .where(eq(imageProcessingJob.id, job.id));
   await q
     .update(ask)
     .set({

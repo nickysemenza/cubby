@@ -58,6 +58,7 @@ const inputSchema = z.object({
   nesting: z.unknown().optional(),
   resultMembership: listResultMembership.optional(),
   includeCount: z.boolean().optional(),
+  includeSummaries: z.boolean().optional(),
 });
 
 const filterIdsSchema = z
@@ -115,7 +116,7 @@ export function defineListOperations<
     );
   const reader = binding.repository.listRead;
   return {
-    /** Narrow published projections share the canonical selector and full-population totals. */
+    /** Narrow published projections share the canonical selector. */
     async listFields(
       context: EntityKernelContext,
       value: unknown,
@@ -140,6 +141,7 @@ export function defineListOperations<
             "page",
             undefined,
             input.includeCount,
+            input.includeSummaries,
           ),
       );
       const sums = result.sums;

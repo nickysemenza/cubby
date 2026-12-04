@@ -19,10 +19,12 @@ extension JSONValue {
         }
     }
 
-    /// The cover already chosen for this record: `displayImages[0]`, preferred
-    /// representation, then `url`. The server owns direct-versus-related precedence.
+    /// A selected cover or the first full-gallery image, in its preferred representation.
     public var displayCoverURL: URL? {
-        guard let first = recordValue("displayImages")?.arrayValue?.first else { return nil }
+        guard
+            let first = recordValue("displayCover")?["image"]
+                ?? recordValue("displayImages")?.arrayValue?.first
+        else { return nil }
         let value =
             first["representations"]?["preferred"]?.stringValue
             ?? first["url"]?.stringValue

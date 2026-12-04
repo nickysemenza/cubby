@@ -10,7 +10,7 @@ import Foundation
 /// sign-in, and projecting thousands of rows into searchable items must not stall the UI.
 actor SpotlightIndexer {
     static let refreshInterval: TimeInterval = 24 * 60 * 60
-    static let pageSize = 200
+    static let pageSize = 100
     /// Per-kind cap; a kitchen has a few hundred products, not tens of thousands.
     static let maxPerKind = 2_000
 
@@ -64,11 +64,8 @@ actor SpotlightIndexer {
     private static func items(for descriptor: EntityDescriptor, client: CubbyClient) async throws
         -> [CSSearchableItem]
     {
-        // Only stocked products earn a Spotlight entry; everything else is indexed whole.
         let rows = try await ListPage.collectAll(limit: maxPerKind, pageSize: pageSize) { page, size in
-            descriptor.key == .product
-                ? try await client.stockedProducts(page: page, pageSize: size)
-                : try await client.list(descriptor, page: page, pageSize: size)
+            try await client.spotlightPage(descriptor, page: page, pageSize: size)
         }
         return rows.map { row in
             let attributes = CSSearchableItemAttributeSet(contentType: .text)

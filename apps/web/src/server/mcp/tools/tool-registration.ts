@@ -66,16 +66,13 @@ import {
   describeToolOutputSchema,
   withProgressiveDisclosure,
 } from "./progressive-disclosure";
-import {
-  declareToolInputJsonSchema,
-  declareToolOutputSchema,
-} from "./tool-catalog";
+import { declareToolListing, type ToolListing } from "./tool-catalog";
 import {
   describeToolError,
   SettledToolFailure,
   type ToolErrorDetail,
 } from "./tool-error";
-import { safeToJsonSchema, sdkOutputSchema } from "./tool-json-schema";
+import { safeToJsonSchema } from "./tool-json-schema";
 
 /**
  * The MCP SDK adapter registers every generated tool binding
@@ -688,19 +685,6 @@ function compileAction(
   };
 }
 
-type CompiledTool = {
-  uiResourceUri?: string;
-  name: string;
-  declaration: string;
-  description: string;
-  annotations: ToolAnnotations;
-  actions: Map<string, CompiledAction>;
-  actionJson: Map<string, JsonObject>;
-  compact: boolean;
-  inputJsonSchema: JsonObject;
-  output: z.ZodType;
-};
-
 const runExecutionJsonSchema = safeToJsonSchema(
   purchaseImportRunExecution,
   "input",
@@ -798,74 +782,140 @@ function toolSchema(
   };
 }
 
-const compiledTools = new WeakMap<McpToolBindings, CompiledTool[]>();
-
 /**
- * Compile the bindings once per isolate: the merged JSON Schema of `entity`
- * alone is several hundred kilobytes of work, and `createMcpServer` runs per
- * request.
+ * One generated tool. `createMcpServer` runs per request and a call reaches
+ * one tool, so registration reads only the binding: the action schemas, the
+ * published JSON Schema and the description each compile once per isolate,
+ * when a call, `describe`, `tools/list` or the agent catalog first reads them.
  */
-function compileTools(
-  bindings: McpToolBindings,
-  descriptions: Readonly<Record<string, { description: string }>>,
-): CompiledTool[] {
-  const cached = compiledTools.get(bindings);
-  if (cached) return cached;
-  const tools = Object.entries(bindings).map(([name, tool]): CompiledTool => {
-    const compact = !Object.values(tool.actions).some(
-      (binding) => "kernel" in binding,
+class CompiledTool implements ToolListing {
+  readonly name: string;
+  readonly declaration: string;
+  readonly annotations: ToolAnnotations;
+  readonly uiResourceUri?: string;
+  /** The SDK registration's `_meta`, shared so `tools/list` entries stay cached. */
+  readonly meta?: { readonly ui: { readonly resourceUri: string } };
+  readonly compact: boolean;
+  readonly actionNames: readonly string[];
+  readonly #binding: McpToolBindings[string];
+  #actions?: Map<string, CompiledAction>;
+  #published?: {
+    readonly description: string;
+    readonly inputJsonSchema: JsonObject;
+  };
+  #output?: z.ZodType;
+
+  constructor(
+    name: string,
+    binding: McpToolBindings[string],
+    declaration: string,
+  ) {
+    this.name = name;
+    this.#binding = binding;
+    this.declaration = declaration;
+    this.annotations = annotationsFor(binding);
+    this.actionNames = Object.keys(binding.actions);
+    this.compact = !Object.values(binding.actions).some(
+      (action) => "kernel" in action,
     );
-    const actions = new Map(
-      Object.entries(tool.actions).map(([action, binding]) => [
-        action,
-        compileAction(`${name}.${action}`, binding),
-      ]),
-    );
-    const withJson = [...actions.values()].map((action) => ({
-      action,
-      json: actionJsonSchema(action),
-    }));
-    const outputs = [
-      ...new Set([...actions.values()].map((action) => action.output)),
-    ];
-    const declaration = descriptions[name]?.description ?? name;
     const uiResources = [
       ...new Set(
-        Object.values(tool.actions).flatMap(({ spec }) =>
+        Object.values(binding.actions).flatMap(({ spec }) =>
           spec.uiResourceUri ? [spec.uiResourceUri] : [],
         ),
       ),
     ];
     if (
       uiResources.length > 1 ||
-      (uiResources.length && Object.keys(tool.actions).length !== 1)
+      (uiResources.length && this.actionNames.length !== 1)
     )
       throw new Error(
         `MCP render tool ${name} must own one action and one UI resource`,
       );
-    return {
-      name,
-      uiResourceUri: uiResources[0],
-      declaration,
-      ...toolSchema(declaration, withJson, true, compact),
-      annotations: annotationsFor(tool),
-      actions,
-      compact,
-      actionJson: new Map(
-        withJson.map(({ action, json }) => [shortName(action), json]),
-      ),
-      output: compact
-        ? z.union([
-            describeToolOutputSchema,
-            // SAFETY: generated compact tools always have at least one action output.
-            ...(outputs as [z.ZodType, ...z.ZodType[]]),
-          ])
-        : outputs.length === 1
-          ? outputs[0]!
-          : // SAFETY: a tool has at least one action; zod needs a tuple type.
-            z.union(outputs as [z.ZodType, z.ZodType, ...z.ZodType[]]),
+    this.uiResourceUri = uiResources[0];
+    this.meta = this.uiResourceUri
+      ? { ui: { resourceUri: this.uiResourceUri } }
+      : undefined;
+  }
+
+  get actions(): ReadonlyMap<string, CompiledAction> {
+    this.#actions ??= new Map(
+      Object.entries(this.#binding.actions).map(([action, binding]) => [
+        action,
+        compileAction(`${this.name}.${action}`, binding),
+      ]),
+    );
+    return this.#actions;
+  }
+
+  /**
+   * The merged JSON Schema of `entity` alone is several hundred kilobytes of
+   * work. Per-action documents are dropped once the description has read
+   * their required fields; `describe` converts only the actions it names.
+   */
+  #publish() {
+    if (this.#published) return this.#published;
+    const schema = toolSchema(
+      this.declaration,
+      [...this.actions.values()].map((action) => ({
+        action,
+        json: actionJsonSchema(action),
+      })),
+      true,
+      this.compact,
+    );
+    this.#published = {
+      description: schema.description,
+      inputJsonSchema: schema.inputJsonSchema,
     };
-  });
+    return this.#published;
+  }
+
+  /** The full published input of one action, for `describe`. */
+  actionInputJson(name: string): JsonObject | undefined {
+    const action = this.actions.get(name);
+    return action ? actionJsonSchema(action) : undefined;
+  }
+
+  get description(): string {
+    return this.#publish().description;
+  }
+
+  get inputJsonSchema(): JsonObject {
+    return this.#publish().inputJsonSchema;
+  }
+
+  get output(): z.ZodType {
+    if (this.#output) return this.#output;
+    const outputs = [
+      ...new Set([...this.actions.values()].map((action) => action.output)),
+    ];
+    this.#output = this.compact
+      ? z.union([
+          describeToolOutputSchema,
+          // SAFETY: generated compact tools always have at least one action output.
+          ...(outputs as [z.ZodType, ...z.ZodType[]]),
+        ])
+      : outputs.length === 1
+        ? outputs[0]!
+        : // SAFETY: a tool has at least one action; zod needs a tuple type.
+          z.union(outputs as [z.ZodType, z.ZodType, ...z.ZodType[]]);
+    return this.#output;
+  }
+}
+
+const compiledTools = new WeakMap<McpToolBindings, CompiledTool[]>();
+
+function compileTools(
+  bindings: McpToolBindings,
+  descriptions: Readonly<Record<string, { description: string }>>,
+): CompiledTool[] {
+  const cached = compiledTools.get(bindings);
+  if (cached) return cached;
+  const tools = Object.entries(bindings).map(
+    ([name, tool]) =>
+      new CompiledTool(name, tool, descriptions[name]?.description ?? name),
+  );
   compiledTools.set(bindings, tools);
   return tools;
 }
@@ -906,6 +956,21 @@ function actionArguments(
   };
 }
 
+/** Every action parses its own arguments; the SDK sees one loose bag. */
+const registeredInput = z.looseObject({
+  action: z.string(),
+  input: z.looseObject({}).optional(),
+});
+
+/**
+ * The SDK's normalizer returns undefined for a non-object output schema and
+ * its validator then crashes while parsing structured content (the regression
+ * that took out union-returning `list_problems`). Every action's result is
+ * parsed with its exact schema before it is returned, and `tools/list`
+ * publishes the declared output, so the SDK only needs an open object.
+ */
+const registeredOutput = z.looseObject({});
+
 export function registerMcpTools(
   server: McpServer,
   bindings: McpToolBindings,
@@ -932,7 +997,7 @@ function registerCompiledTool(
   runtime: McpToolRegistrationRuntime,
   sibling?: CompiledTool,
 ): void {
-  const actionNames = [...tool.actions.keys()];
+  const { actionNames } = tool;
   const actionOf = (params: ToolArguments) => {
     const name = z.object({ action: z.string() }).safeParse(params)
       .data?.action;
@@ -948,8 +1013,7 @@ function registerCompiledTool(
       ),
     );
   });
-  declareToolInputJsonSchema(server, tool.name, tool.inputJsonSchema);
-  declareToolOutputSchema(server, tool.name, tool.output);
+  declareToolListing(server, tool.name, tool);
 
   const callback = async (
     params: ToolArguments,
@@ -1139,25 +1203,20 @@ function registerCompiledTool(
       }
     });
 
-  const registeredInput = z.looseObject({
-    action: z.string(),
-    input: z.looseObject({}).optional(),
-  });
   const scopedCallback = (params: ToolArguments, extra: ToolExtra) =>
     withDatabaseWriteOutcome(() => callback(params, extra));
   const registeredCallback = tool.compact
     ? withProgressiveDisclosure(scopedCallback, tool, sibling)
     : scopedCallback;
+  // The description and schemas `tools/list` publishes come from the
+  // declared listing, so registering a tool compiles nothing.
   server.registerTool(
     tool.name,
     {
-      description: tool.description,
       inputSchema: registeredInput,
-      outputSchema: sdkOutputSchema(tool.output),
+      outputSchema: registeredOutput,
       annotations: tool.annotations,
-      ...(tool.uiResourceUri
-        ? { _meta: { ui: { resourceUri: tool.uiResourceUri } } }
-        : {}),
+      ...(tool.meta ? { _meta: tool.meta } : {}),
     },
     // SAFETY: the SDK's conditional ToolCallback type does not reduce for a
     // loose object. This callback accepts that argument bag, parses each

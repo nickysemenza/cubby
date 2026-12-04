@@ -984,6 +984,12 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       { on: ["ledgerPartyId", { column: "receivedAt", desc: true }] },
       {
+        // Compact partial index for live Email count(*) Index-Only Scans (dashboard.counts).
+        name: "Email_live_id_idx",
+        on: ["id"],
+        where: "{deletedAt} IS NULL",
+      },
+      {
         // Page-scoped sender attribution (`readSenderAttributions`) filters on
         // this exact normalized address; keep the expression textually equal.
         name: "Email_sender_address_idx",

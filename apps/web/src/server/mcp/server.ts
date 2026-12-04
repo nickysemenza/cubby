@@ -27,8 +27,8 @@ import { createMcpClientValidator } from "./validation";
 /**
  * MCP Server for Cubby inventory and product management.
  *
- * The tools are compiled once per isolate (`registerMcpTools`); the McpServer
- * and transport are per request — the SDK's `connect()` runs once per
+ * Each tool compiles once per isolate, on its first call or listing
+ * (`registerMcpTools`); the McpServer and transport are per request — the SDK's `connect()` runs once per
  * instance, and a stateless transport cannot be reused.
  */
 
@@ -68,6 +68,46 @@ Workflow tips:
 - Every paged read (entity_read.list and search, and each generated list) takes \`cursor\` and \`pageSize\`, returns \`pageSize\`, \`nextCursor\` (pass it back unchanged as \`cursor\` with the same filters; null on the last page), \`totalCount\` when known and \`truncated\` when the page ended early under the response size cap. Generated lists return compact rows by default; pass \`fields\` or \`resultDetail: "full"\` for more. Every other action documents its own batch behavior.
 - structuredContent is canonical; text content mirrors the same JSON.`;
 
+let entityCatalogText: string | undefined;
+
+/**
+ * The `entities://catalog` document. It is static per deploy and converting
+ * every kernel action's input costs about a megabyte of JSON, so it is built
+ * once per isolate on first read.
+ */
+function entityCatalog(): string {
+  if (entityCatalogText !== undefined) return entityCatalogText;
+  const compiled = compiledMcpTools(MCP_TOOL_BINDINGS, MCP_TOOL_DECLARATIONS);
+  entityCatalogText = JSON.stringify({
+    entities: ENTITY_KERNEL_ENTITIES,
+    actions: Object.fromEntries(
+      (["entity_read", "entity"] as const).flatMap((name) => {
+        const tool = compiled.find((candidate) => candidate.name === name);
+        return Object.entries(MCP_TOOL_BINDINGS[name].actions).flatMap(
+          ([action, binding]) => {
+            const input = tool?.actions.get(action)?.input;
+            return "kernel" in binding && input
+              ? [
+                  [
+                    `${name}.${action}`,
+                    {
+                      writes: name === "entity",
+                      inputSchema: z.toJSONSchema(input, {
+                        unrepresentable: "any",
+                        io: "input",
+                      }),
+                    },
+                  ],
+                ]
+              : [];
+          },
+        );
+      }),
+    ),
+  });
+  return entityCatalogText;
+}
+
 function registerEntityCatalog(server: McpServer) {
   server.registerResource(
     "entities_catalog",
@@ -82,36 +122,7 @@ function registerEntityCatalog(server: McpServer) {
         {
           uri: "entities://catalog",
           mimeType: "application/json",
-          text: JSON.stringify({
-            entities: ENTITY_KERNEL_ENTITIES,
-            actions: Object.fromEntries(
-              (["entity_read", "entity"] as const).flatMap((name) => {
-                const compiled = compiledMcpTools(
-                  MCP_TOOL_BINDINGS,
-                  MCP_TOOL_DECLARATIONS,
-                ).find((tool) => tool.name === name);
-                return Object.entries(MCP_TOOL_BINDINGS[name].actions).flatMap(
-                  ([action, binding]) => {
-                    const input = compiled?.actions.get(action)?.input;
-                    return "kernel" in binding && input
-                      ? [
-                          [
-                            `${name}.${action}`,
-                            {
-                              writes: name === "entity",
-                              inputSchema: z.toJSONSchema(input, {
-                                unrepresentable: "any",
-                                io: "input",
-                              }),
-                            },
-                          ],
-                        ]
-                      : [];
-                  },
-                );
-              }),
-            ),
-          }),
+          text: entityCatalog(),
         },
       ],
     }),

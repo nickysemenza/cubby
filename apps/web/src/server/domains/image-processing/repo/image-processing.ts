@@ -102,7 +102,7 @@ import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/short
 import { UNREGISTERED_ASK_KIND } from "~/server/kernel/vocab";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
 
-import { queueCloudImageAsk, queueImageAsk } from "./image-asks";
+import { fileImageAsk, queueCloudImageAsk, queueImageAsk } from "./image-asks";
 import {
   imageJobClaimable,
   imageJobDisplayStateSql,
@@ -518,19 +518,22 @@ export async function retireObsoleteImageProcessingJobs(
  */
 async function rebuildTransparentDerivative(
   tx: DrizzleTransaction,
-  job: { id: ImageJobId; imageId: ImageId; sourceContentHash: string },
+  job: { imageId: ImageId; sourceContentHash: string },
+  key: string,
 ) {
-  await tx
+  const [created] = await tx
     .insert(imageDerivative)
     .values({
       imageId: parseEntityId("image", job.imageId),
       purpose: "transparent",
       status: "pending",
-      key: generateImageKey(`image-${job.imageId}-transparent.png`),
+      key,
       sourceContentHash: job.sourceContentHash,
       processorRevision: IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
     })
-    .onConflictDoNothing();
+    .onConflictDoNothing()
+    .returning({ id: imageDerivative.id, key: imageDerivative.key });
+  if (created) return created;
   const [live] = await tx
     .select({ id: imageDerivative.id, key: imageDerivative.key })
     .from(imageDerivative)
@@ -546,10 +549,6 @@ async function rebuildTransparentDerivative(
       ),
     );
   if (!live) throw new Error("Transparent derivative was not rebuilt");
-  await tx
-    .update(imageProcessingJob)
-    .set({ derivativeId: live.id })
-    .where(eq(imageProcessingJob.id, job.id));
   return live;
 }
 
@@ -560,6 +559,7 @@ export type DeviceImageClaimBatch = {
   handedOffIds: ImageJobId[];
   refusedIds: ImageJobId[];
   refusedKind?: ImageProcessingJobKind;
+  subjectLiftFull?: boolean;
 };
 
 /**
@@ -656,6 +656,18 @@ export async function claimImageProcessingJob(
       // A retry prefers a different device than the one its last attempt ran
       // on. Within that preference, take the oldest eligible work first.
       const devicePull = input.processorRevisions !== undefined;
+      const batch = input.deviceBatch;
+      const liftLimit =
+        batch && !batch.subjectLiftFull && input.kinds.includes("subject_lift")
+          ? (await import("~/server/domains/image-processing/module"))
+              .imageLiftAsk.claimLimit
+          : undefined;
+      const liftCapacity = liftLimit
+        ? (await import("~/server/kernel/claim")).livePartitionClaims(
+            sql`${liftLimit.partition}`,
+            sql`now()`,
+          )
+        : undefined;
       const ranOnThisDevice = input.deviceId
         ? sql<boolean>`coalesce((
             SELECT ${imageProcessingEvent.details}->'executor'->>'deviceId'
@@ -674,19 +686,35 @@ export async function claimImageProcessingJob(
         tx
           .select({
             id: imageProcessingJob.id,
+            shortcode: imageProcessingJob.shortcode,
             imageId: imageProcessingJob.imageId,
             kind: imageProcessingJob.kind,
             sourceContentHash: imageProcessingJob.sourceContentHash,
             processorRevision: imageProcessingJob.processorRevision,
-            previousAttemptId: imageProcessingJob.attemptId,
-            previousLease: imageProcessingJob.leaseUntil,
+            attemptId: imageProcessingJob.attemptId,
+            attempts: imageProcessingJob.attempts,
+            askId: imageProcessingJob.askId,
+            leaseUntil: imageProcessingJob.leaseUntil,
             lane: imageProcessingJob.lane,
-            submissionId: imageProcessingJob.submissionId,
             derivativeId: imageProcessingJob.derivativeId,
+            runAt: imageProcessingJob.runAt,
             runId: imageProcessingJob.runId,
+            previousAsk: {
+              state: ask.state,
+              cancelledAt: ask.cancelledAt,
+              generation: sql<
+                number | null
+              >`(${ask.input}->'input'->>'generation')::int`,
+            },
             originalKey: image.key,
             originalContentType: image.contentType,
+            imageShortcode: image.shortcode,
             derivativeKey: imageDerivative.key,
+            liftAvailable:
+              liftLimit && liftCapacity
+                ? sql<boolean>`CASE WHEN ${imageProcessingJob.kind} = ${"subject_lift"}
+                  THEN ${liftCapacity} < ${liftLimit.slots} ELSE true END`
+                : sql<boolean>`true`,
           })
           .from(imageProcessingJob)
           .innerJoin(
@@ -701,6 +729,13 @@ export async function claimImageProcessingJob(
           .leftJoin(
             imageDerivative,
             and(eq(imageDerivative.id, imageProcessingJob.derivativeId)),
+          )
+          .leftJoin(
+            ask,
+            and(
+              eq(imageProcessingJob.lane, "device"),
+              eq(ask.id, imageProcessingJob.askId),
+            ),
           )
           .where(
             and(
@@ -723,6 +758,9 @@ export async function claimImageProcessingJob(
                 : imageJobClaimable(),
               currentImageProcessingProcessor(),
               devicePull ? eq(imageProcessingJob.lane, "device") : undefined,
+              batch?.subjectLiftFull
+                ? ne(imageProcessingJob.kind, "subject_lift")
+                : undefined,
               input.processorRevisions
                 ? inArray(imageProcessingJob.processorRevision, [
                     ...input.processorRevisions,
@@ -758,7 +796,7 @@ export async function claimImageProcessingJob(
                 ? { of: [imageProcessingJob, image] }
                 : { of: [imageProcessingJob, image], skipLocked: true },
           );
-      const batch = input.deviceBatch;
+      let candidate: Awaited<ReturnType<typeof candidates>>[number] | undefined;
       if (
         batch &&
         batch.candidateLimit > 0 &&
@@ -766,43 +804,49 @@ export async function claimImageProcessingJob(
       ) {
         // Rank once at household scale, then re-check the bounded identities for every claim.
         // The retry budget bounds the page even when output reservation refuses candidates.
-        batch.candidateIds = (await candidates(batch.candidateLimit)).map(
-          (candidate) => candidate.id,
-        );
+        const ranked = await candidates(batch.candidateLimit);
+        batch.candidateIds = ranked.map((job) => job.id);
+        [candidate] = ranked;
+      } else {
+        [candidate] = await candidates(1, batch?.candidateIds);
       }
-      const [candidate] = await candidates(1, batch?.candidateIds);
       if (!candidate) return null;
-
-      const [receipt] = await tx
-        .select()
-        .from(imageProcessingJob)
-        .where(eq(imageProcessingJob.id, candidate.id));
-      if (!receipt) return null;
+      if (batch && !candidate.liftAvailable) {
+        // Capacity is checked again by claimExternalAsk under its partition lock.
+        // Avoid filing and rolling back a new Ask when the partition is already full.
+        batch.subjectLiftFull = true;
+        batch.refusedIds.push(candidate.id);
+        batch.candidateIds = undefined;
+        return null;
+      }
+      const {
+        previousAsk,
+        attemptId: previousAttemptId,
+        leaseUntil: previousLease,
+      } = candidate;
       const transactionDb = databaseForTransaction(tx);
-      const [previousAsk] =
-        receipt.lane === "device" && receipt.askId
-          ? await tx
-              .select({ state: ask.state, cancelledAt: ask.cancelledAt })
-              .from(ask)
-              .where(eq(ask.id, receipt.askId))
-          : [];
       const previousAskId =
-        receipt.lane === "device" &&
+        candidate.lane === "device" &&
         (!previousAsk ||
           previousAsk.cancelledAt ||
-          (previousAsk.state === askState.enum.answered && !receipt.leaseUntil))
-          ? receipt.askId
+          (previousAsk.state === askState.enum.answered && !previousLease))
+          ? candidate.askId
           : null;
       const { claimExternalAsk, activateExternalAsk } =
         await import("~/server/kernel/ask");
       const executor =
         input.deviceId ?? (input.runnerClaim ? "kernel" : "cloud");
+      const receipt = candidate;
       const take = async (step: Database) => {
-        const { id, kind } = await queueImageAsk(
-          step,
-          previousAskId ? { ...receipt, askId: null } : receipt,
-          previousAskId,
-        );
+        const { id, kind } =
+          receipt.lane === "device"
+            ? await fileImageAsk(
+                step,
+                previousAskId ? { ...receipt, askId: null } : receipt,
+                previousAskId,
+                previousAsk?.generation ?? null,
+              )
+            : await queueImageAsk(step, receipt);
         if (input.runnerClaim)
           return input.runnerClaim.id === id &&
             (await activateExternalAsk(step, input.runnerClaim, executor))
@@ -816,7 +860,7 @@ export async function claimImageProcessingJob(
       };
       // A full claim partition must leave both the Ask and its job untouched.
       const claim =
-        receipt.lane === "device" && (!receipt.askId || previousAskId)
+        candidate.lane === "device" && (!candidate.askId || previousAskId)
           ? await withTransactionDatabase(transactionDb, async (step) => {
               const admitted = await take(step);
               if (!admitted) throw new DeviceImageAdmissionRefused();
@@ -836,14 +880,10 @@ export async function claimImageProcessingJob(
       }
       const attemptId = claim.token;
       const leaseExpiresAt = claim.deadline;
-      if (
-        devicePull &&
-        candidate.previousLease &&
-        candidate.previousAttemptId
-      ) {
+      if (devicePull && previousLease && previousAttemptId) {
         const previous = latestImageExecutionReceipt(
           candidate.id,
-          candidate.previousAttemptId,
+          previousAttemptId,
         );
         const [running] = await tx
           .select({ id: previous.id })
@@ -851,7 +891,7 @@ export async function claimImageProcessingJob(
           .where(eq(previous.state, "running"));
         if (running)
           await appendExecutionReceipt(tx, {
-            id: candidate.previousAttemptId,
+            id: previousAttemptId,
             jobId: candidate.id,
             patch: {
               state: "released",
@@ -864,29 +904,37 @@ export async function claimImageProcessingJob(
       if (candidate.lane === "device" && !input.deviceBatch)
         await ringDeviceWorkAt(tx, leaseExpiresAt);
       let derivativeId = candidate.derivativeId;
-      if (candidate.kind === "subject_lift" && !candidate.derivativeKey)
-        derivativeId = (await rebuildTransparentDerivative(tx, candidate)).id;
-
+      let derivativeKey = candidate.derivativeKey;
       // Every lease gets a new server-chosen key. A late PUT authorized by an
       // earlier presigned URL can therefore never overwrite the next attempt.
-      const derivativeKey =
-        candidate.kind === "subject_lift"
-          ? generateImageKey(`image-${candidate.imageId}-transparent.png`)
-          : candidate.derivativeKey;
-      if (candidate.kind === "subject_lift" && derivativeId) {
+      if (candidate.kind === "subject_lift") {
+        derivativeKey = generateImageKey(
+          `image-${candidate.imageId}-transparent.png`,
+        );
+        let needsNewKey = true;
+        if (!candidate.derivativeKey) {
+          const derivative = await rebuildTransparentDerivative(
+            tx,
+            candidate,
+            derivativeKey,
+          );
+          derivativeId = derivative.id;
+          needsNewKey = derivative.key !== derivativeKey;
+        }
         if (candidate.derivativeKey)
           await tx
             .insert(imageProcessingOrphan)
             .values({
               key: candidate.derivativeKey,
-              attemptId: candidate.previousAttemptId,
+              attemptId: previousAttemptId,
               reason: "Superseded image-processing output key",
             })
             .onConflictDoNothing();
-        await tx
-          .update(imageDerivative)
-          .set({ key: derivativeKey!, status: "pending", failureReason: null })
-          .where(eq(imageDerivative.id, derivativeId));
+        if (derivativeId && needsNewKey)
+          await tx
+            .update(imageDerivative)
+            .set({ key: derivativeKey, status: "pending", failureReason: null })
+            .where(eq(imageDerivative.id, derivativeId));
       }
       await tx
         .update(imageProcessingJob)
@@ -896,7 +944,8 @@ export async function claimImageProcessingJob(
           dispatchedAt: now,
           leaseUntil: leaseExpiresAt,
           waitReason: null,
-          ...(candidate.previousLease
+          ...(derivativeId !== candidate.derivativeId ? { derivativeId } : {}),
+          ...(previousLease
             ? { failures: sql`${imageProcessingJob.failures} + 1` }
             : {}),
         })
@@ -907,23 +956,21 @@ export async function claimImageProcessingJob(
         kind: "projection",
         categories: ["image", "imageJob"],
         ringFromBackground: true,
-        changes: await imageProcessingRecordChanges(
-          tx,
-          [candidate.id],
-          [parseEntityId("image", candidate.imageId)],
-        ),
+        changes: {
+          imageJob: [candidate.shortcode],
+          image: [candidate.imageShortcode],
+        },
       });
-      const {
-        previousAttemptId: _previousAttemptId,
-        previousLease: _previousLease,
-        lane: _lane,
-        ...claimed
-      } = candidate;
       return {
-        ...claimed,
         id: parseEntityId("imageJob", claim.id),
+        imageId: parseEntityId("image", candidate.imageId),
+        kind: candidate.kind,
+        sourceContentHash: candidate.sourceContentHash,
+        processorRevision: candidate.processorRevision,
+        originalKey: candidate.originalKey,
+        originalContentType: candidate.originalContentType,
+        runId: candidate.runId,
         derivativeId,
-        imageId: parseEntityId("image", claimed.imageId),
         derivativeKey,
         attemptId,
         leaseExpiresAt,
@@ -940,6 +987,7 @@ export async function finalizeCompanionImageLeases(
   db: Database,
   input: {
     claims: readonly ImageProcessingCommand[];
+    deviceId: string;
     leaseMs: number;
   },
 ): Promise<Date> {
@@ -949,15 +997,10 @@ export async function finalizeCompanionImageLeases(
   const { markExternalAskSent, renewExternalAsk } =
     await import("~/server/kernel/api");
   for (const claim of input.claims) {
-    const rows = await getDb(db).execute<{ executor: string }>(
-      sql`SELECT executor FROM "Ask" WHERE id=${claim.jobId}::uuid`,
-    );
-    const executor = rows.rows[0]?.executor;
     if (
-      !executor ||
       !(await renewExternalAsk(
         db,
-        { id: claim.jobId, token: claim.attemptId, executor },
+        { id: claim.jobId, token: claim.attemptId, executor: input.deviceId },
         input.leaseMs,
       ))
     )

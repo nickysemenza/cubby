@@ -258,8 +258,9 @@ observer), and Activity shows "Update required to process images". Activity's "T
 always names the worker phase (idle, connected, pulling, processing N, update required, paused
 from the web, automatic work off, asleep, disconnected with the last error).
 Below the device, Work lists Runs in progress and Runs needing attention (the manifest's
-`in-progress` and `attention` saved views, which exclude system AI passes, each bounded to 10) and
-reloads every 15 s while on screen. The household job queue is web's
+`in-progress` and `attention` saved views, which exclude system AI passes, each bounded to 10).
+While Work is open, both sections refresh when this device enters or leaves active work, every 15 s
+while a Run or local job is active, and every 120 s while idle. The household job queue is web's
 ([Work hands off household diagnostics](DESIGN.md#work-hands-off-household-diagnostics)).
 
 On iOS, a `BGProcessingTaskRequest` (`com.nickysemenza.cubby.image-queue`)

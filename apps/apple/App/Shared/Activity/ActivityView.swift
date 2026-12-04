@@ -10,8 +10,14 @@ struct ActivityView: View {
     @State private var inProgress: GenericEntityListModel?
     @State private var attention: GenericEntityListModel?
 
-    /// Reloading while Work is on screen keeps both Run sections current.
-    private static let refreshInterval = Duration.seconds(15)
+    private var hasLocalWork: Bool {
+        appModel.companionImageActivity.phase == .processing
+            || !appModel.backgroundActivity.visibleActivities.isEmpty
+    }
+
+    private var refreshInterval: Duration {
+        hasLocalWork || !(inProgress?.rows.isEmpty ?? true) ? .seconds(15) : .seconds(120)
+    }
 
     var body: some View {
         List {
@@ -32,11 +38,10 @@ struct ActivityView: View {
         .fieldGuideSectionStyle()
         .navigationTitle("Work")
         .refreshControl { await load() }
-        // Reload when this device's own phase changes (a job finished, a reconnect).
-        .task(id: appModel.companionImageActivity.phase) { await load() }
-        .task {
+        .task(id: hasLocalWork) { await load() }
+        .task(id: refreshInterval) {
             while !Task.isCancelled {
-                do { try await Task.sleep(for: Self.refreshInterval) } catch { return }
+                do { try await Task.sleep(for: refreshInterval) } catch { return }
                 await load()
             }
         }
@@ -76,8 +81,10 @@ struct ActivityView: View {
         guard appModel.phase == .signedIn else { return }
         if inProgress == nil { inProgress = Self.runs(phase: "active", client: appModel.client) }
         if attention == nil { attention = Self.runs(phase: "needs", client: appModel.client) }
-        await inProgress?.refresh()
+        // The active rows set the next polling interval, which can restart the polling task.
         await attention?.refresh()
+        guard !Task.isCancelled else { return }
+        await inProgress?.refresh()
     }
 
     /// The Run list's opening filters narrowed to one phase (Active, Needs you), flat and bounded
