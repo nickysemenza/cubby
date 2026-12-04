@@ -37,8 +37,8 @@ The required test matrix runs on GitHub-hosted runners: four browser shards and
 four Vitest shards on `ubuntu-latest`, with two browser workers per shard. Every
 shard restores or builds its own web output through Nx; the content-keyed
 `build-cf` is the only staleness check, and there is no shared-build producer
-or artifact prerequisite between shards. Plan, reporting and the final gate use
-`ubuntu-slim`. Rust keeps its ARM runner and Apple checks their macOS runners.
+or artifact prerequisite between shards. Plan and the final gate use
+`ubuntu-slim`. `Test report` runs on `ubuntu-latest`. Rust keeps its ARM runner and Apple checks their macOS runners.
 
 `.github/actions/setup-playwright` shares an exact-version Chromium headless
 shell cache between Vitest's component-browser tests and E2E, stored under the
@@ -408,10 +408,14 @@ because `Test report` does not wait for it.
 
 ### Test report
 
-`Test report` waits for Validation and the test lanes (not Rust or Apple),
-installs the web workspace dependency closure without postinstall generation,
-and merges every Vitest and Playwright shard blob into one report (`vitest --merge-reports`, `playwright merge-reports`):
-an index page linking the Vitest and Playwright HTML reports. It publishes that
+`Test report` waits for the test lanes (not Validation, Rust or Apple) and runs
+on `ubuntu-latest`. `apps/web/tooling/ci-report/tool-versions.ts` resolves
+`vitest`, `@vitest/ui`, `vite` and `playwright` from `pnpm-lock.yaml`, and the
+job caches only those packages across runs.
+`apps/web/tooling/ci-report/vitest.merge.config.ts` reads project names and
+roots from the downloaded Vitest blobs so merging avoids loading runtime Vite
+plugins. Vitest and Playwright shard merges run concurrently and assemble an
+index page linking the Vitest and Playwright HTML reports. It publishes that
 directory to the Nx cache Worker, which serves it at `/reports/{run}/{attempt}/`,
 and uploads it as a 14-day artifact. Uploads share an eight-request limit and
 retry transient failures twice. Workflows set `NX_CACHE_URL` as a plain value

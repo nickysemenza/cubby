@@ -420,18 +420,44 @@ jobs:
   # report. Outside `CI passed`, so merging never delays or fails the gate.
   report:
     name: Test report
-    needs: [validation, lanes]
+    needs: lanes
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-slim
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      # Merging reads blobs and the Vitest config's project names only;
-      # generated contracts are never loaded.
-      - uses: ./.github/actions/setup-node-with-deps
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          generate: "false"
-          workspace-filter: "@cubby/web..."
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Resolve report tool versions
+        id: tools-version
+        run: node apps/web/tooling/ci-report/tool-versions.ts
+      - name: Restore report tools
+        id: tools-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/ci-report-tools/node_modules
+          key: ci-report-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.tools-version.outputs.key }}
+      - name: Install report tools
+        if: steps.tools-cache.outputs.cache-hit != 'true'
+        env:
+          TOOL_SPECS: ${{ steps.tools-version.outputs.specs }}
+        run: |
+          read -r -a specs <<< "$TOOL_SPECS"
+          npm --prefix "$RUNNER_TEMP/ci-report-tools" install --no-save --no-package-lock --no-audit --no-fund --ignore-scripts "${specs[@]}"
+      - name: Save report tools
+        if: steps.tools-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/ci-report-tools/node_modules
+          key: ci-report-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.tools-version.outputs.key }}
+      - name: Link report tools
+        run: |
+          ln -sfn "$RUNNER_TEMP/ci-report-tools/node_modules" apps/web/node_modules
+          mkdir -p node_modules/@cubby
+          ln -sfn "$PWD/packages/shared" node_modules/@cubby/shared
       - name: Download Vitest blobs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -444,32 +470,45 @@ jobs:
           pattern: playwright-blob-${{ github.sha }}-desktop-*
           path: apps/web/all-blob-reports
           merge-multiple: true
-      # Each merge exits nonzero when the merged results contain failures,
-      # after writing its report. The integration projects must be enabled
-      # for their blobs to resolve; the github-actions reporter writes the
-      # Vitest job summary.
-      - name: Merge Vitest reports
-        continue-on-error: true
-        working-directory: apps/web
-        env:
-          CUBBY_VITEST_ENSURED: "1"
-          CUBBY_TEST_INTEGRATION: "1"
-        run: pnpm exec vitest --merge-reports --reporter=html --reporter=github-actions
-      - name: Merge Playwright reports
-        continue-on-error: true
-        working-directory: apps/web
-        run: pnpm exec playwright merge-reports --reporter html ./all-blob-reports
-      # The Nx cache Worker serves the published report publicly
-      # (apps/nx-cache); the artifact is the fallback for fork PRs.
-      - name: Assemble report
+      # Merge Vitest and Playwright blobs concurrently; either exits nonzero
+      # when merged results contain failures after writing its HTML report.
+      - name: Merge and assemble reports
         working-directory: apps/web
         run: |
+          pw_log="$RUNNER_TEMP/playwright-merge.log"
+          vitest_pid=""
+          pw_pid=""
+          if compgen -G '.vitest/blob/*.json' >/dev/null; then
+            ./node_modules/.bin/vitest --config tooling/ci-report/vitest.merge.config.ts --merge-reports --reporter=html --reporter=github-actions &
+            vitest_pid=$!
+          fi
+          if compgen -G 'all-blob-reports/*' >/dev/null; then
+            ./node_modules/.bin/playwright merge-reports --reporter html ./all-blob-reports >"$pw_log" 2>&1 &
+            pw_pid=$!
+          fi
+          if [[ -n "$vitest_pid" ]]; then
+            vitest_rc=0
+            wait "$vitest_pid" || vitest_rc=$?
+            if [[ "$vitest_rc" -ne 0 && ! -f .vitest/index.html ]]; then
+              echo "::warning::Vitest report merge exited with code $vitest_rc without writing an HTML report."
+            fi
+          fi
+          if [[ -n "$pw_pid" ]]; then
+            pw_rc=0
+            wait "$pw_pid" || pw_rc=$?
+            cat "$pw_log"
+            if [[ "$pw_rc" -ne 0 && ! -f playwright-report/index.html ]]; then
+              echo "::warning::Playwright report merge exited with code $pw_rc without writing an HTML report."
+            fi
+          fi
           mkdir -p test-report
           [ ! -f .vitest/index.html ] || { rm -rf .vitest/blob; mv .vitest test-report/vitest; }
           [ ! -f playwright-report/index.html ] || mv playwright-report test-report/playwright
           printf '%s\n' '<!doctype html><meta charset="utf-8"><title>Cubby test report</title>' \
             '<ul><li><a href="vitest/">Vitest</a></li><li><a href="playwright/">Playwright</a></li></ul>' \
             > test-report/index.html
+      # The Nx cache Worker serves the published report publicly
+      # (apps/nx-cache); the artifact is the fallback for fork PRs.
       - name: Publish report
         id: hosted
         continue-on-error: true
