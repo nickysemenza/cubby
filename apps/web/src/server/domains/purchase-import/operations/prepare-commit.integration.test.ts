@@ -1398,6 +1398,45 @@ describe("caller-driven purchase import writes", () => {
     checksum: digit.repeat(64),
   });
 
+  it("offers one Run for review when a prepared batch has unresolved Products", async () => {
+    const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
+    const { prepared } = await prepareMemberImport(ctx.db, ctx.actor, {
+      key: "prepared-product-review",
+      orders: [
+        {
+          stableOrderId: "prepared-product-review",
+          vendorId: vendor.shortcode,
+          source: source("prepared-product-review", "c"),
+          extraction: {
+            status: "ready",
+            candidate: candidate("PRODUCT-REVIEW", [
+              { ...service(10, "Synthetic hand tool"), costType: "tools" },
+              {
+                ...service(12, "Synthetic workshop supply"),
+                costType: "materials",
+              },
+            ]),
+          },
+        },
+      ],
+      defaultTrade: "other",
+    });
+    const { needsYou } = await import("~/server/kernel/api");
+    const work = await needsYou(ctx.db, {
+      actor: "you",
+      memberPartyId: party.id,
+      entities: ["run"],
+    });
+    expect(work.items).toMatchObject([
+      {
+        entity: "run",
+        shortcode: prepared.runId,
+        stage: "needs_you",
+        actions: [],
+      },
+    ]);
+  });
+
   async function purchaseLines(purchaseId: string) {
     return getDb(ctx.db)
       .select({
@@ -2098,6 +2137,75 @@ describe("caller-driven purchase import writes", () => {
     ]);
     expect(committed.items[0]?.outcome).toBe("created");
     await expect(prepared.commit()).resolves.toEqual(committed);
+    await expect(
+      commitPurchaseImport(
+        ctx.db,
+        {
+          ...prepared.commitInput,
+          _runExecution: {
+            ...prepared.commitInput._runExecution,
+            operationId: "commit:second-operation",
+          },
+        },
+        ctx.actor,
+      ),
+    ).rejects.toThrow(/fenced in completed/i);
+  });
+
+  it("refuses member approval after a Pi commit with findings before review finalizes", async () => {
+    const { vendor } = await memberImportWorld(ctx.db, ctx.actor);
+    const prepared = await prepareMemberImport(ctx.db, ctx.actor, {
+      key: "pi-review-pending",
+      orders: [
+        {
+          stableOrderId: "pi-review-pending",
+          vendorId: vendor.shortcode,
+          source: source("pi-review-pending", "b"),
+          extraction: {
+            status: "ready",
+            candidate: candidate("PI-REVIEW-PENDING", [service()]),
+          },
+        },
+      ],
+      defaultTrade: "other",
+    });
+    const db = getDb(ctx.db);
+    const [owner] = await db
+      .select({ id: run.id, status: run.status })
+      .from(run)
+      .where(eq(run.shortcode, prepared.prepared.runId));
+    expect(owner?.status).toBe("running");
+    // The Pi's atomic booking has committed, but its separate review
+    // transaction has yet to update the Run.
+    const piOperationId = "commit:pi-review";
+    await db.insert(runOperation).values({
+      runId: owner!.id,
+      operationId: piOperationId,
+      kind: "commit_purchase_import",
+      state: "completed",
+      inputFingerprint: "synthetic-pi-commit",
+      result: {
+        runId: prepared.prepared.runId,
+        operationId: piOperationId,
+        status: "running",
+        requiresReview: true,
+        items: [
+          {
+            stableOrderId: "pi-review-pending",
+            outcome: "conflict",
+            purchaseId: null,
+            findingCount: 1,
+          },
+        ],
+      },
+    });
+    const beforePurchases = await db.select().from(purchase);
+    const beforeExpenses = await db.select().from(expense);
+    await expect(prepared.commit()).rejects.toThrow(
+      "This prepared import has already been committed",
+    );
+    expect(await db.select().from(purchase)).toEqual(beforePurchases);
+    expect(await db.select().from(expense)).toEqual(beforeExpenses);
   });
 
   it.each(["cancel", "expire"] as const)(

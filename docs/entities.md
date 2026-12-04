@@ -1032,7 +1032,8 @@ person. An option may ask for a pick, a reason or a Distinct-from Source (`url` 
 refuse. Clients check completeness with the shared rules (`packages/schemas/src/report-choice.ts`,
 mirrored by CubbyKit's `ReportChoiceAnswers`) and send the body the answers assemble
 (`commitPreparedInput`) with a fresh operation id per answer change. `run.import-prepared-orders`
-uses it.
+uses it. A prepared file import can book once per Run, including while review is being finalized.
+A rolled-back member commit can be corrected and submitted with a fresh operation id.
 
 Run import report eligibility comes from each Run kind's `importReport` flag in `RUN_KINDS`, derived
 as `IMPORT_REPORT_RUN_PURPOSES` (including `mail_import`); web and server use its predicate and Swift its generated constant. This is

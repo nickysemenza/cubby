@@ -45,6 +45,14 @@ import {
 
 export const PREPARED_IMPORT_WAIT = "Prepared, waiting to commit";
 
+export const preparedImportHasCommitSql = (
+  runId: SQL,
+  { allowFailed = false } = {},
+) =>
+  sql<boolean>`EXISTS (SELECT 1 FROM "RunOperation" o WHERE o."runId" = ${runId}
+    AND o.kind = 'commit_purchase_import'
+    ${allowFailed ? sql`AND o.state <> ${importOperationStatusOut.shape.state.enum.failed}` : sql``})`;
+
 /** The durable prepare receipt stays available through an unstarted or refused commit. */
 export const preparedImportWaitingSql = (owner: {
   id: SQL;
@@ -54,7 +62,7 @@ export const preparedImportWaitingSql = (owner: {
   sql<boolean>`(${owner.status} = ${runStatus.enum.running} AND ${owner.purpose} = ${runPurpose.enum.file_import}
     AND EXISTS (SELECT 1 FROM "RunOperation" o WHERE o."runId" = ${owner.id}
       AND o.kind = 'prepare_purchase_import' AND o.state = ${importOperationStatusOut.shape.state.enum.completed})
-    AND NOT EXISTS (SELECT 1 FROM "RunOperation" o WHERE o."runId" = ${owner.id} AND o.kind = 'commit_purchase_import'))`;
+    AND NOT ${preparedImportHasCommitSql(owner.id)})`;
 
 export const RUN_EXECUTE_PASS = "run.execute";
 const MAIL_SEARCH_PACE_MINUTES = 60;

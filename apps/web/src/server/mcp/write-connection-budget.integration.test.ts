@@ -1,4 +1,4 @@
-import { backgroundWork } from "@cubby/schemas/kernel/background-work";
+import { needsYouPage } from "@cubby/schemas/kernel/work";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { beforeEach, afterEach, describe, expect, it } from "vitest";
@@ -269,20 +269,18 @@ describe("MCP write connection budget", () => {
       .parse(
         await call("purchase_import", { action: "prepare", ...prepareInput }),
       );
-    const background = async () =>
-      backgroundWork.parse(
+    const containsPreparation = async () => {
+      const snapshot = needsYouPage.parse(
         await call("machinery_read", {
-          action: "background_work",
+          action: "needs_you",
           resultDetail: "full",
         }),
       );
-    const containsPreparation = (snapshot: z.output<typeof backgroundWork>) =>
-      snapshot.groups.some(
-        (group) =>
-          group.label === "Prepared import" &&
-          group.samples.some((target) => target.run?.id === prepared.runId),
+      return snapshot.items.some(
+        (item) => item.entity === "run" && item.shortcode === prepared.runId,
       );
-    expect(containsPreparation(await background())).toBe(true);
+    };
+    expect(await containsPreparation()).toBe(true);
     const commit = {
       prepareOperationId: "prepare:syn-100",
       defaultTrade: "other",
@@ -305,7 +303,7 @@ describe("MCP write connection budget", () => {
       _runExecution: { run: prepared.runId, operationId: "commit:syn-100" },
       ...commit,
     });
-    expect(containsPreparation(await background())).toBe(false);
+    expect(await containsPreparation()).toBe(false);
     const assignment = z.object({ run: z.string() }).parse(
       await call("run", {
         action: "member_session_start",

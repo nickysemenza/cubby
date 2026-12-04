@@ -1150,11 +1150,8 @@ async function checkCohortScope(
     const { preparePurchaseImportOut } =
       await import("@cubby/schemas/purchase-import");
     const preparation = preparePurchaseImportOut.safeParse(prep?.result);
-    if (!prep || !preparation.success) throw noProof();
-    if (!preparedImportReady(preparation.data))
-      throw new PiCohortEvidenceWait(
-        "Waiting for a prepared Product identity. A new preparation with resolved lines reopens the import.",
-      );
+    if (!prep || !preparation.success || !preparedImportReady(preparation.data))
+      throw noProof();
     await unchanged([prep.id]);
     return;
   }

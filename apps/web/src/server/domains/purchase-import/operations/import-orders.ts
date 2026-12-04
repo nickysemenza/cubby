@@ -137,6 +137,7 @@ import {
   assertRunCapability,
   runPurposePolicy,
 } from "~/server/domains/run/repo/purpose-policy";
+import { preparedImportHasCommitSql } from "~/server/domains/run/repo/run-execution";
 import {
   insertOperation,
   readOperation,
@@ -1530,6 +1531,21 @@ export async function commitPurchaseImport(
           };
         await checkPiWriteScope(database);
         await assertLiveImportScope(database, actor, scope);
+        if (scope.purpose === "file_import" && !inDelegatedPreparedImport()) {
+          const [priorCommit] = await getDb(database)
+            .select({ id: runTable.id })
+            .from(runTable)
+            .where(
+              and(
+                eq(runTable.id, scope.runId),
+                preparedImportHasCommitSql(sql`${runTable.id}`, {
+                  allowFailed: true,
+                }),
+              ),
+            );
+          if (priorCommit)
+            throw new Error("This prepared import has already been committed");
+        }
         const recorded = await readOperation(getDb(database), {
           runId: scope.runId,
           operationId: input.prepareOperationId,
