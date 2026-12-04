@@ -178,8 +178,8 @@ writes for reconciliation before removing an investigation branch.
 
 Neon is the only persistent application database; dev and CI databases are
 synthetic and disposable. Fresh databases apply
-`20261020233250_0000_baseline/migration.sql`, including derived DDL, optional
-Neon diagnostics and fresh-install Automatic rule defaults. `db:check` compares
+`20261204095830_0000_baseline/migration.sql`, including derived DDL, optional
+Neon diagnostics and fresh-install system records. `db:check` compares
 the resulting catalog with `schema.ts` plus desired-state derived DDL.
 
 `baseline.json` pins the baseline SQL hash and the count and SHA-256 fingerprint
@@ -196,20 +196,19 @@ baseline hash is immutable after adoption.
 A new consolidation needs explicit authorization. Before merging it, serialize
 with production deployment and verify that Neon has applied the complete retired
 journal. Clear any `PRODUCTION_MIGRATION_THROUGH` boundary first; retired tags
-are rejected. Compare a fresh baseline catalog with production using
-`db:check --against-production` and record the retired ledger fingerprint
-read-only. No reset or manual deletion of production
+are rejected. Compare the fresh baseline catalog before any follow-on migrations
+with production and record the retired ledger fingerprint read-only. After
+deployment, compare the full journal with production using
+`db:check --against-production`. No reset or manual deletion of production
 bookkeeping is part of this procedure. If Neon is behind, apply its missing
-original migrations from the preceding revision before deploying the
-consolidation.
+original migrations from the preceding revision before deploying the consolidation.
 
 ### Drizzle v1 history
 
 Each migration lives in `<UTC timestamp>_<name>/migration.sql`, whose bytes are
-immutable once merged. The snapshot graph starts at the format-9 generation
-baseline `20261106180850_0116_adr25-l2f-image/snapshot.json`; keep every
-snapshot after it, because v1 reconstructs later state from the complete graph.
-Earlier SQL folders remain executable history.
+immutable once merged. The format-9 snapshot graph starts at
+`20261204095830_0000_baseline/snapshot.json`. Keep every later
+snapshot because v1 reconstructs state from the complete graph.
 
 The runner validates applied SQL hashes before Drizzle adds `name` and
 `applied_at` to legacy bookkeeping; new receipts use full folder names. SQLite

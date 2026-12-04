@@ -1,0 +1,57 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "d460c849-12b6-48cb-b00c-7d3a07186af4",
+  "prevIds": [
+    "21db35ed-fffc-4b35-9d1f-696b04e0570e"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Suggestion",
+        "financeReviewFingerprint"
+      ],
+      "writes": [
+        "s|col|public.Suggestion.financeReviewFingerprint",
+        "n|col|public.Suggestion.financeReviewFingerprint",
+        "e|col|public.Suggestion.financeReviewFingerprint"
+      ],
+      "reads": [
+        "n|tbl|public.Suggestion",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Suggestion",
+        "confirmedValue"
+      ],
+      "writes": [
+        "s|col|public.Suggestion.confirmedValue",
+        "n|col|public.Suggestion.confirmedValue",
+        "e|col|public.Suggestion.confirmedValue"
+      ],
+      "reads": [
+        "n|tbl|public.Suggestion",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"financeReviewFingerprint\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Suggestion\",\"confirmedValue\"]"
+    }
+  ]
+}

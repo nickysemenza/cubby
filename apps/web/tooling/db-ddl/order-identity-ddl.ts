@@ -1,6 +1,6 @@
 /** Move order addresses without publishing records or altering their accepted inputs. */
 export const orderIdentityDdl = () => String.raw`
-CREATE FUNCTION cubby_move_order_scope_keys(moves jsonb, deploy boolean) RETURNS void
+CREATE FUNCTION cubby_move_order_scope_keys(moves jsonb) RETURNS void
 LANGUAGE plpgsql AS $order_move$
 BEGIN
 CREATE TEMP TABLE order_scope_move ON COMMIT DROP AS
@@ -130,10 +130,7 @@ UPDATE "ScopeState" s SET
 FROM order_state_move m
 WHERE (m."scopeKind", m."scopeKey") = (s."scopeKind", s."scopeKey");
 UPDATE "ScopeDirty" d SET "scopeKey" = m.new_key, seq = d.seq + 1,
-  "availableAt" = CASE WHEN deploy
-    THEN greatest(d."availableAt", clock_timestamp() + interval '15 minutes') ELSE d."availableAt" END,
-  "claimedSeq" = NULL, "claimToken" = CASE WHEN deploy THEN gen_random_uuid() END,
-  "claimDeadline" = CASE WHEN deploy THEN clock_timestamp() + interval '15 minutes' END
+  "claimedSeq" = NULL, "claimToken" = NULL, "claimDeadline" = NULL
 FROM order_scope_move m
 WHERE d."scopeKind" = 'purchaseEvent' AND d."scopeKey" = m.old_key AND m.old_key <> m.new_key;
 -- A Sweep stores a closed roster, plus the scope addresses already visited.
@@ -165,12 +162,9 @@ FROM order_scope_move m JOIN "FactKey" f ON f.key = m.new_key
 WHERE m.mapping_class = 'keyed' AND f."factKind" = 'orderObservation'
 GROUP BY m.tuple_key, f."factKind", f."factId"
 ON CONFLICT DO NOTHING;
--- Only an unsettled collision with live work needs the shared scope at cutover.
-INSERT INTO "ScopeDirty" ("scopeKind","scopeKey",lane,reason,"availableAt","claimToken","claimDeadline")
-SELECT 'purchaseEvent', pending.tuple_key, 'money', 'follow-up',
-  CASE WHEN deploy THEN clock_timestamp() + interval '15 minutes' ELSE now() END,
-  CASE WHEN deploy THEN gen_random_uuid() END,
-  CASE WHEN deploy THEN clock_timestamp() + interval '15 minutes' END
+-- Only an unsettled collision with live work needs the shared scope.
+INSERT INTO "ScopeDirty" ("scopeKind","scopeKey",lane,reason,"availableAt")
+SELECT 'purchaseEvent', pending.tuple_key, 'money', 'follow-up', now()
 FROM (
   SELECT DISTINCT m.tuple_key
   FROM order_scope_move m

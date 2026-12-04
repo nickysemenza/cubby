@@ -1,5 +1,3 @@
-import { readFile } from "node:fs/promises";
-
 import { entitySchema } from "@cubby/schemas/entity";
 import { kernelStage, type KernelGap } from "@cubby/schemas/kernel/stage";
 import type { PaginationParams, SortParams } from "@cubby/schemas/pagination";
@@ -138,26 +136,6 @@ describe("purchase reconciliation=mismatch filter", () => {
         firstGap: expect.stringContaining("priced order lines"),
       },
     ]);
-
-    const legacyKey = `work:purchase:${purchase.id}`;
-    await repositoryQueries(ctx.db).execute(sql`
-      UPDATE "ScopeState"
-      SET gaps = '[{"kind":"decision","actor":"agent","input":"Synthetic obsolete paperwork","cohort":"purchasesNotReconciling","actions":[]}]'::jsonb
-      WHERE "scopeKind" = 'purchaseEvent' AND "scopeKey" = ${legacyKey}`);
-    const migration = await readFile(
-      new URL(
-        "../../../../../drizzle/20261204003350_retire_paperwork_agent_work/migration.sql",
-        import.meta.url,
-      ),
-      "utf8",
-    );
-    await repositoryQueries(ctx.db).execute(sql.raw(migration));
-    const { rows } = await repositoryQueries(ctx.db).execute<{
-      gaps: unknown;
-    }>(sql`
-      SELECT gaps FROM "ScopeState" WHERE "scopeKind" = 'purchaseEvent' AND "scopeKey" = ${legacyKey}`);
-    expect(rows).toEqual([{ gaps: [] }]);
-    expect(await waits()).toMatchObject([{ shortcode: purchase.shortcode }]);
   });
 
   it("lists mismatches, omits other verdicts, and honours recorded exceptions", async () => {

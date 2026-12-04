@@ -4,8 +4,6 @@
  * never asks about or overwrites a person's value, and never reapplies a
  * value a person ruled out.
  */
-import { readFile } from "node:fs/promises";
-
 import {
   parseEntityId,
   parseShortcodeFor,
@@ -24,12 +22,7 @@ import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
 import { decideField } from "~/server/ai/policy/field-rules";
 import { setCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
-import {
-  decision,
-  factKey,
-  scopeDep,
-  scopeDirty,
-} from "~/server/db/kernel-schema";
+import { decision, scopeDep, scopeDirty } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   auditLog,
@@ -221,26 +214,6 @@ describe("fields scope", () => {
     });
     const second = await insertFieldsFixture(ctx.db, "product", {
       name: first.name,
-    });
-    // Existing rows have no membership for a newly declared read index.
-    await getDb(ctx.db)
-      .delete(factKey)
-      .where(
-        and(
-          eq(factKey.factKind, "index:Product"),
-          eq(factKey.factId, first.id),
-        ),
-      );
-    const migration = await readFile(
-      new URL(
-        "../../../../drizzle/20261129031331_field_identity_peers/migration.sql",
-        import.meta.url,
-      ),
-      "utf8",
-    );
-    await getDb(ctx.db).transaction(async (tx) => {
-      for (const statement of migration.split("--> statement-breakpoint"))
-        await tx.execute(sql.raw(statement));
     });
     const [category] = await getDb(ctx.db)
       .select()

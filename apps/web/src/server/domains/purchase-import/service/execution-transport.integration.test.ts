@@ -173,11 +173,6 @@ describe("household AI funding at the paid transport boundary", () => {
 
   it("resumes same-window imports and releases discovery through its retained Pass", async () => {
     const runId = await setup("mail_import");
-    const legacyJobs = [{ kind: "purchase.dispatch", input: { runId } }];
-    await getDb(ctx.db)
-      .update(kernelPass)
-      .set({ cursor: { coordinator: true, runId, events: [], legacyJobs } })
-      .where(eq(kernelPass.key, runId));
     const refused = new AiBudgetExhaustedError(await readAiBudget(ctx.db));
     await pauseForFunding(ctx.db, runId, refused);
     const discovery = await setup("mail_discovery");
@@ -197,14 +192,6 @@ describe("household AI funding at the paid transport boundary", () => {
     ).toBe(4);
     expect(await status(stopped)).toMatchObject({ status: "paused" });
     expect(await status(runId)).toMatchObject({ status: "running" });
-    expect(
-      (
-        await getDb(ctx.db)
-          .select()
-          .from(kernelPass)
-          .where(eq(kernelPass.key, runId))
-      )[0]?.cursor,
-    ).toMatchObject({ legacyJobs });
     expect(await status(discovery)).toMatchObject({
       status: "paused_auth",
       failureCode: "execution_limit",

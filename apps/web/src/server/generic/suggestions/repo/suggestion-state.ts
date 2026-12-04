@@ -164,7 +164,6 @@ export async function transitionSuggestionState(
 const retired = {
   active: false,
   status: "superseded",
-  confirmedValue: null,
   suppression: null,
 } satisfies SuggestionStatePatch;
 
