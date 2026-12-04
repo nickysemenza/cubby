@@ -631,9 +631,11 @@ describe("finance.book_transaction", () => {
       "finance",
       {
         action: "book_transaction",
-        transactionId,
-        purchaseId: purchase.shortcode,
-        economicRole: "reimbursement",
+        input: {
+          transactionId,
+          purchaseId: purchase.shortcode,
+          economicRole: "reimbursement",
+        },
       },
       kernelRequestContext(kernelCtx(ctx)),
     );

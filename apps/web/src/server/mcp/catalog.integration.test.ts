@@ -114,7 +114,7 @@ describe("MCP catalog", () => {
     const result = await callMcpTool(
       createMcpServer(),
       "run_read",
-      { action: "run_context", runId: run.publicId },
+      { action: "run_context", input: { runId: run.publicId } },
       kernelRequestContext(kernel),
       { entityKernel: kernel },
     );
@@ -243,7 +243,7 @@ describe("MCP catalog", () => {
       const response = await callMcpTool(
         createMcpServer(),
         "finance",
-        { action: "record", ...input, dryRun },
+        { action: "record", input: { ...input, dryRun } },
         kernelRequestContext(kernel),
         { entityKernel: kernel },
       );
@@ -377,9 +377,8 @@ describe("MCP catalog", () => {
       "purchase_import",
       {
         action: "commit",
+        input: { prepareOperationId: "prepare:catalog-order", resolutions: [] },
         _runExecution: { runId: run.id, operationId: "commit:catalog-order" },
-        prepareOperationId: "prepare:catalog-order",
-        resolutions: [],
       },
       kernelRequestContext(kernel),
       {
@@ -523,7 +522,7 @@ describe("MCP catalog", () => {
         tool,
         {
           action,
-          ...args,
+          ...(tool === "entity" ? args : { input: args }),
           _runExecution: {
             runId,
             operationId: crypto.randomUUID(),
@@ -669,11 +668,10 @@ describe("MCP catalog", () => {
     });
     if (!finding) throw new Error("Synthetic finding missing");
     const call = (operationAction?: string) => {
-      const args: ToolArguments = {
-        action: "review_import_evidence",
-        id: finding.id,
-      };
-      if (operationAction !== undefined) args.operationAction = operationAction;
+      const input: Record<string, string> = { id: finding.id };
+      if (operationAction !== undefined)
+        input.operationAction = operationAction;
+      const args: ToolArguments = { action: "review_import_evidence", input };
       return callMcpTool(
         createMcpServer(),
         "purchase_import",
@@ -731,8 +729,7 @@ describe("MCP catalog", () => {
       "purchase_import",
       {
         action: "review_import_evidence",
-        operationAction: "apply",
-        id: proposal.id,
+        input: { operationAction: "apply", id: proposal.id },
       },
       kernelRequestContext(kernel),
       { entityKernel: kernel },
@@ -816,7 +813,7 @@ describe("MCP catalog", () => {
     const queue = await callMcpTool(
       createMcpServer(),
       "suggestions_read",
-      { action: "list", entity: "product" },
+      { action: "list", input: { entity: "product" } },
       kernelRequestContext(kernel),
       { entityKernel: kernel },
     );
