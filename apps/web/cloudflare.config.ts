@@ -117,8 +117,6 @@ export const productionWorker = defineWorker({
     BETTER_AUTH_SECRET: bindings.secret(),
     // Also queries Workers Observability and the Analytics Engine SQL API.
     AI_GATEWAY_API_KEY: bindings.secret(),
-    // Comma-separated authorized household forwarding senders (optional sender=member mapping).
-    INBOUND_EMAIL_ALLOWED_SENDERS: bindings.secret(),
     // Release identity: deploy uploads these with each Worker version
     // (`cf deploy --secrets-file`), so the build output stays commit-free.
     CUBBY_SOURCE_COMMIT: bindings.secret(),

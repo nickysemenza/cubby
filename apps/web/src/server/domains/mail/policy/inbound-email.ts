@@ -464,10 +464,9 @@ export function verifyInboundEnvelope(input: {
   rawSize: number;
   headers: Pick<Headers, "get">;
   configuredInbox: string | null | undefined;
-  allowedSendersRaw: string | null | undefined;
+  allowedSendersRaw?: string | null;
 }): InboundEnvelopeVerification {
-  const allowedSenders = parseAllowedInboundSenders(input.allowedSendersRaw);
-  if (!input.configuredInbox?.trim() || allowedSenders.size === 0) {
+  if (!input.configuredInbox?.trim()) {
     return {
       ok: false,
       code: "unconfigured",
@@ -489,10 +488,19 @@ export function verifyInboundEnvelope(input: {
   }
 
   const verifiedSender = normalizeEmailAddress(input.from);
-  const memberEmail = verifiedSender
-    ? allowedSenders.get(verifiedSender)
-    : undefined;
-  if (!verifiedSender || !memberEmail) {
+  if (!verifiedSender) {
+    return {
+      ok: false,
+      code: "sender_unauthorized",
+      reason: "Sender is not authorized to forward to this inbox.",
+    };
+  }
+  const allowedSenders = parseAllowedInboundSenders(input.allowedSendersRaw);
+  const memberEmail =
+    allowedSenders.size > 0
+      ? allowedSenders.get(verifiedSender)
+      : verifiedSender;
+  if (!memberEmail) {
     return {
       ok: false,
       code: "sender_unauthorized",

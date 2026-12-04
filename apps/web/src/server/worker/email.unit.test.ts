@@ -9,8 +9,10 @@ const INBOX = "inbox@cubby.nickysemenza.com";
 const VALID_AUTH =
   "mx.cloudflare.net; spf=pass smtp.mailfrom=alice@example.com; dkim=pass header.d=example.com header.s=s1; dmarc=pass header.from=example.com";
 
-function makeEnv(overrides: Partial<Env> = {}): Env {
-  return fromPartial<Env>({
+function makeEnv(
+  overrides: Partial<Env> & { INBOUND_EMAIL_ALLOWED_SENDERS?: string } = {},
+): Env {
+  return fromPartial<Env & { INBOUND_EMAIL_ALLOWED_SENDERS?: string }>({
     INBOUND_EMAIL_ADDRESS: INBOX,
     INBOUND_EMAIL_ALLOWED_SENDERS: "alice@example.com,bob@example.com",
     HYPERDRIVE_BACKGROUND: {
