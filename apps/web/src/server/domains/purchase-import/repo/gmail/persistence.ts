@@ -694,6 +694,7 @@ export async function disposeUnrelatedOriginals(
     .from(emailTable)
     .where(
       and(
+        eq(emailTable.provider, "gmail"),
         eq(emailTable.classification, "unrelated"),
         isNotNull(emailTable.orderMailId),
         isNull(emailTable.contentClearedAt),

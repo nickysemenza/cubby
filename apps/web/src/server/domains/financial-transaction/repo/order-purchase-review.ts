@@ -55,6 +55,7 @@ import {
 import { readEmailPurchaseAssociations } from "~/server/domains/email/repo/email-purchase-associations";
 import { emailPurchaseAssociationsSql } from "~/server/domains/email/repo/email-sql";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import { RETAINED_MAIL_PROVIDERS } from "~/server/domains/mail/repo/retained-mail";
 import {
   RECEIPT_DAYS,
   resolvePurchaseOwner,
@@ -185,7 +186,7 @@ export async function readOrderReviewCandidates(
         .where(
           and(
             eq(emailTable.ledgerPartyId, input.ledgerPartyId),
-            eq(emailTable.provider, "gmail"),
+            inArray(emailTable.provider, [...RETAINED_MAIL_PROVIDERS]),
             eq(emailTable.mailboxId, input.mailboxId),
             eq(emailTable.threadId, input.threadId),
             ne(emailTable.messageId, input.messageId),
@@ -448,7 +449,7 @@ async function soleLinkedPurchase(
     .where(
       and(
         eq(emailTable.ledgerPartyId, mail.ledgerPartyId),
-        eq(emailTable.provider, "gmail"),
+        inArray(emailTable.provider, [...RETAINED_MAIL_PROVIDERS]),
         eq(emailTable.mailboxId, mail.mailboxId),
         eq(emailTable.messageId, mail.messageId),
         notDeleted(emailTable),

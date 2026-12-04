@@ -13,6 +13,7 @@ export const isMailExtractionCall = (
     call.arguments.action === "prepare");
 
 const evidence = mailMessageRef.extend({
+  provider: z.string().optional(),
   checksum: z.string().regex(/^[a-f0-9]{64}$/),
   evidenceVersion: z.string().optional(),
 });
@@ -22,6 +23,7 @@ const claim = z
     kind: z.literal("email"),
     evidenceVersion: z.string().optional(),
     email: mailMessageRef.extend({
+      provider: z.string().optional(),
       checksum: evidence.shape.checksum.optional(),
     }),
     read: z.object({ checksum: evidence.shape.checksum }).nullable().optional(),

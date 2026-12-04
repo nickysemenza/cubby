@@ -748,32 +748,32 @@ async function partitionOwnership(
     [
       ...new Map(
         sources.map((source) => [
-          JSON.stringify([source.mailboxId, source.messageId]),
-          { mailbox: source.mailboxId, message: source.messageId },
+          JSON.stringify([source.provider, source.mailboxId, source.messageId]),
+          {
+            provider: source.provider,
+            mailbox: source.mailboxId,
+            message: source.messageId,
+          },
         ]),
       ).values(),
     ],
-    { mailbox: "text", message: "text" },
+    { provider: "text", mailbox: "text", message: "text" },
     "requested_mail",
   );
-  // Retained mail sources are Gmail-only; the provider completes the
-  // (party, provider, mailbox, message) unique key so each pair is a point probe.
+  // The provider completes the (party, provider, mailbox, message) unique key so
+  // each tuple is a point probe.
   const messages: LockedMailSource[] = await tx
     .select(lockedMailSourceFields)
     .from(emailTable)
     .innerJoin(
       pairs.from,
       and(
+        eq(emailTable.provider, pairs.col("provider")),
         eq(emailTable.mailboxId, pairs.col("mailbox")),
         eq(emailTable.messageId, pairs.col("message")),
       ),
     )
-    .where(
-      and(
-        eq(emailTable.ledgerPartyId, partyId),
-        eq(emailTable.provider, "gmail"),
-      ),
-    )
+    .where(eq(emailTable.ledgerPartyId, partyId))
     .for("update", { of: emailTable });
   const owners = new Map<string, typeof run.$inferSelect>();
   const fresh: RetainedMail[] = [];
@@ -1281,6 +1281,7 @@ export async function admitMailImport(
           const selected = requestedRows(
             admittedSources.map((source) => ({
               party: source.ledgerPartyId,
+              provider: source.provider,
               mailbox: source.mailboxId,
               message: source.messageId,
               mail: source.id,
@@ -1288,6 +1289,7 @@ export async function admitMailImport(
             })),
             {
               party: "uuid",
+              provider: "text",
               mailbox: "text",
               message: "text",
               mail: "uuid",
@@ -1295,7 +1297,7 @@ export async function admitMailImport(
             },
             "requested_mail",
           );
-          // Gmail-only sources: the provider completes the unique key.
+          // The provider completes the (party, provider, mailbox, message) unique key.
           const assigned = await tx
             .update(emailTable)
             .set({
@@ -1307,7 +1309,7 @@ export async function admitMailImport(
             .where(
               and(
                 eq(emailTable.ledgerPartyId, selected.col("party")),
-                eq(emailTable.provider, "gmail"),
+                eq(emailTable.provider, selected.col("provider")),
                 eq(emailTable.mailboxId, selected.col("mailbox")),
                 eq(emailTable.messageId, selected.col("message")),
                 eq(emailTable.orderMailId, selected.col("mail")),

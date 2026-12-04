@@ -977,6 +977,7 @@ export async function claimMailImportWork(db: Database, runId: string) {
       remaining: pending.length - index,
       email: {
         ...ref,
+        provider: email.provider,
         checksum: email.checksum,
         sender: email.sender,
         subject: email.subject,

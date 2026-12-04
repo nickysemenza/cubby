@@ -16,6 +16,7 @@ import { z } from "zod";
 import type { Database } from "~/server/db";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { email, run, runOperation } from "~/server/db/schema";
+import { RETAINED_MAIL_PROVIDERS } from "~/server/domains/mail/repo/retained-mail";
 import {
   insertOperation,
   setOperationResult,
@@ -61,7 +62,7 @@ export async function recordMailAttempt(
       .where(
         and(
           eq(email.ledgerPartyId, owner.ledgerPartyId),
-          eq(email.provider, "gmail"),
+          inArray(email.provider, [...RETAINED_MAIL_PROVIDERS]),
           eq(email.mailboxId, input.source.mailboxId),
           eq(email.messageId, input.source.messageId),
         ),

@@ -76,7 +76,10 @@ import {
   loadExpenseAllocations,
   type ExpenseAllocationRow,
 } from "~/server/domains/household-contribution/repo/allocation";
-import { retainedMailJoin } from "~/server/domains/mail/repo/retained-mail";
+import {
+  RETAINED_MAIL_PROVIDERS,
+  retainedMailJoin,
+} from "~/server/domains/mail/repo/retained-mail";
 import {
   importedLineMatchesExpense,
   matchCompletePaymentSet,
@@ -1101,7 +1104,7 @@ export async function itemiseRecordedSourceOrder(
     .where(
       and(
         eq(email.id, observation.emailId),
-        eq(email.provider, "gmail"),
+        inArray(email.provider, [...RETAINED_MAIL_PROVIDERS]),
         eq(email.ledgerPartyId, ownerId),
         eq(email.checksum, observation.checksum),
         eq(orderMail.rawChecksum, observation.checksum),

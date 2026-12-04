@@ -97,6 +97,7 @@ import {
 } from "~/server/domains/financial-transaction/repo/payment-notice";
 import { linkStagedPurchaseAttachment } from "~/server/domains/image/repo/image-storage";
 import {
+  RETAINED_MAIL_PROVIDERS,
   readRetainedMail,
   readRetainedMailIdentity,
   retainedMailJoin,
@@ -308,7 +309,7 @@ async function mailboxRow(db: Database, mail: RetainedMail) {
     .where(
       and(
         eq(emailTable.ledgerPartyId, mail.ledgerPartyId),
-        eq(emailTable.provider, "gmail"),
+        eq(emailTable.provider, mail.provider),
         eq(emailTable.orderMailId, mail.id),
         notDeleted(emailTable),
         eq(emailTable.mailboxId, mail.mailboxId),
@@ -330,7 +331,7 @@ async function liveEmailForRetainedMail(
     .where(
       and(
         eq(emailTable.ledgerPartyId, mail.ledgerPartyId),
-        eq(emailTable.provider, "gmail"),
+        inArray(emailTable.provider, [...RETAINED_MAIL_PROVIDERS]),
         eq(emailTable.mailboxId, mail.mailboxId),
         eq(emailTable.messageId, mail.messageId),
         notDeleted(emailTable),
@@ -567,7 +568,7 @@ export async function readMailImportOutcomes(
         .where(
           and(
             inArray(emailTable.ledgerPartyId, parties),
-            eq(emailTable.provider, "gmail"),
+            inArray(emailTable.provider, [...RETAINED_MAIL_PROVIDERS]),
             eq(emailTable.mailboxId, input.mailboxId),
             eq(emailTable.messageId, input.messageId),
             notDeleted(emailTable),
@@ -707,7 +708,7 @@ export async function readMail(
       .where(
         and(
           inArray(emailTable.ledgerPartyId, parties),
-          eq(emailTable.provider, "gmail"),
+          inArray(emailTable.provider, [...RETAINED_MAIL_PROVIDERS]),
           eq(emailTable.mailboxId, input.mailboxId),
           eq(emailTable.messageId, input.messageId),
           notDeleted(emailTable),
@@ -716,6 +717,7 @@ export async function readMail(
       .limit(1);
     if (
       source &&
+      source.email.provider === "gmail" &&
       (!source.originalId ||
         source.email.classification === "unrelated" ||
         source.email.contentClearedAt)
@@ -1104,10 +1106,9 @@ export async function settleMail(
     );
   return withTransaction(db, async (tx) => {
     await enterHouseholdGate(tx);
-    // Settled mail is Gmail-only; the provider completes the unique key.
     const identity = and(
       eq(emailTable.ledgerPartyId, input.mail.ledgerPartyId),
-      eq(emailTable.provider, "gmail"),
+      inArray(emailTable.provider, [...RETAINED_MAIL_PROVIDERS]),
       eq(emailTable.mailboxId, input.mail.mailboxId),
       eq(emailTable.messageId, input.mail.messageId),
       notDeleted(emailTable),
@@ -1413,7 +1414,7 @@ async function disposedUnrelatedMail(
           emailTable.ledgerPartyId,
           await memberPartyIds(db, actor.userId),
         ),
-        eq(emailTable.provider, "gmail"),
+        inArray(emailTable.provider, [...RETAINED_MAIL_PROVIDERS]),
         eq(emailTable.mailboxId, input.mailboxId),
         eq(emailTable.messageId, input.messageId),
         eq(emailTable.checksum, input.checksum),
