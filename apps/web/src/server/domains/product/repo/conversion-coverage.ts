@@ -1,9 +1,9 @@
 /** Persistence seam for the catalog-wide conversion projection. */
 import { productCoverageProblemQueries } from "@cubby/schemas/entity-definitions/problems/queries/product-coverage";
-import { parseEntityId, type ProductId } from "@cubby/schemas/identifiers";
+import type { ProductId } from "@cubby/schemas/identifiers";
 import { sourceActor, type KernelGap } from "@cubby/schemas/kernel/stage";
 import type { ProductConversionCoverageFreshness } from "@cubby/schemas/problems";
-import { and, asc, eq, gt, inArray, lte, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { type Database } from "~/server/db/database";
@@ -253,30 +253,3 @@ export const markProductConversionCoverageInputStale = async (
   if (productIds.length)
     await recordChange(db, { kind: "source", categories: ["product"] });
 };
-
-/** Products a broad pass covers; `createdBefore` is its frozen cutoff. */
-const coverageSourceWhere = (createdBefore?: string) =>
-  and(
-    notDeleted(product),
-    createdBefore ? lte(product.createdAt, new Date(createdBefore)) : undefined,
-  );
-
-/** A broad pass pages product owners, independently of changed endpoints. */
-export async function selectProductCoverageIdsPage(
-  db: Database,
-  options: { after?: string; limit: number; createdBefore?: string },
-) {
-  return getDb(db)
-    .select({ id: product.id })
-    .from(product)
-    .where(
-      and(
-        coverageSourceWhere(options.createdBefore),
-        options.after
-          ? gt(product.id, parseEntityId("product", options.after))
-          : undefined,
-      ),
-    )
-    .orderBy(asc(product.id))
-    .limit(Math.max(1, Math.min(options.limit, 25)));
-}

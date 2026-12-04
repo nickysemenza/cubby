@@ -62,11 +62,33 @@ import {
   type WorkSource,
 } from "./work-source";
 
-/** Bind values are part of identity; minor-unit money binds as bigint. */
-const bindIdentity = (compiled: { sql: string; params: unknown[] }) =>
-  JSON.stringify([compiled.sql, compiled.params], (_key, value: unknown) =>
-    typeof value === "bigint" ? `${value}n` : value,
-  );
+/**
+ * Names each distinct SQL expression once. Bind values are part of identity
+ * (prepared contexts can differ by Problem); minor-unit money binds as bigint.
+ */
+const sqlInterner = (prefix: string) => {
+  const dialect = new PgDialect();
+  const names = new Map<string, string>();
+  const expressions: Record<string, SQL> = {};
+  return {
+    expressions,
+    name: (value: SQL) => {
+      const compiled = dialect.sqlToQuery(value);
+      const identity = JSON.stringify(
+        [compiled.sql, compiled.params],
+        (_key, param: unknown) =>
+          typeof param === "bigint" ? `${param}n` : param,
+      );
+      let name = names.get(identity);
+      if (!name) {
+        name = `${prefix}_${names.size}`;
+        names.set(identity, name);
+        expressions[name] = value;
+      }
+      return name;
+    },
+  };
+};
 
 type GapEntity = (typeof workQueueGapViews)[number]["entity"];
 const gapView = (entity: GapEntity) => {
@@ -174,9 +196,10 @@ export const gapPublicationRead = ({
   const publication = alias(qualitySnapshot, `work_${entity}_quality`);
   const own = new Set<DataCheck>(dataChecksByEntity[entity].options);
   const table = storedEntryFor(entity).table;
+  const checks = workQueueGapChecks(gapView(entity));
   const computed = scope.record
     ? []
-    : workQueueGapChecks(gapView(entity)).flatMap((check) => {
+    : checks.flatMap((check) => {
         const expression = liveQualityGap(entity, check, table);
         return expression ? [{ check, expression }] : [];
       });
@@ -211,16 +234,12 @@ export const gapPublicationRead = ({
     // possible reason text available for the queue's scoped completeness read.
     missingInputs:
       scope.record?.quality ||
-      workQueueGapChecks(gapView(entity)).every((check) =>
-        liveQualityGap(entity, check, table),
-      )
+      checks.every((check) => liveQualityGap(entity, check, table))
         ? sql`false`
         : isNull(publication.checks),
     missingColumns: {
-      reason: workQueueGapChecks(gapView(entity))
-        .map((check) => dataCheckMessage[check])
-        .join(" "),
-      reasonKeys: workQueueGapChecks(gapView(entity)),
+      reason: checks.map((check) => dataCheckMessage[check]).join(" "),
+      reasonKeys: checks,
     },
     admission: admittedChecks.length
       ? or(
@@ -464,22 +483,10 @@ export const entityProblemSources = (
     });
     const routes = new Map<string, string>();
     const columns: Record<string, SQL> = {};
-    const facts: Record<string, SQL> = {};
-    const expressions = new Map<string, string>();
-    const dialect = new PgDialect();
+    const facts = sqlInterner("fact");
     const factName = `${baseName}_facts`;
-    // Bind values are part of identity: prepared contexts can differ by Problem.
-    const project = (value: SQL): SQL => {
-      const compiled = dialect.sqlToQuery(value);
-      const key = bindIdentity(compiled);
-      let name = expressions.get(key);
-      if (!name) {
-        name = `fact_${expressions.size}`;
-        expressions.set(key, name);
-        facts[name] = value;
-      }
-      return sql`${sql.identifier(factName)}.${sql.identifier(name)}`;
-    };
+    const project = (value: SQL): SQL =>
+      sql`${sql.identifier(factName)}.${sql.identifier(facts.name(value))}`;
     for (const { index, filters: problemFilters } of admitted) {
       const filters = read.parseFilters(
         compileProblemFilters(entity, problemFilters),
@@ -505,8 +512,7 @@ export const entityProblemSources = (
         : sql`false`;
     }
     // Labels and routing are evaluated after the membership predicates.
-    const routedColumns: Record<string, SQL> = {};
-    const routedNames = new Map<string, string>();
+    const routed = sqlInterner("route");
     if (typeof read.columns === "function")
       for (const { index, source } of admitted) {
         for (const [key, value] of Object.entries(read.columns(source))) {
@@ -516,15 +522,7 @@ export const entityProblemSources = (
                 sql`, `,
               )}]::text[]`
             : sql`${value}`;
-          const compiled = dialect.sqlToQuery(expression);
-          const identity = bindIdentity(compiled);
-          let name = routedNames.get(identity);
-          if (!name) {
-            name = `route_${routedNames.size}`;
-            routedNames.set(identity, name);
-            routedColumns[name] = expression;
-          }
-          routes.set(`${index}:${key}`, name);
+          routes.set(`${index}:${key}`, routed.name(expression));
         }
       }
     // Materialize facts before testing membership so PostgreSQL cannot inline
@@ -533,7 +531,10 @@ export const entityProblemSources = (
       .select({
         code: sql`${read.table.shortcode}`.as("code"),
         ...Object.fromEntries(
-          Object.entries(facts).map(([key, value]) => [key, value.as(key)]),
+          Object.entries(facts.expressions).map(([key, value]) => [
+            key,
+            value.as(key),
+          ]),
         ),
       })
       .from(read.table)
@@ -555,7 +556,7 @@ export const entityProblemSources = (
               ]),
             )),
         ...Object.fromEntries(
-          Object.entries(routedColumns).map(([key, value]) => [
+          Object.entries(routed.expressions).map(([key, value]) => [
             key,
             value.as(key),
           ]),

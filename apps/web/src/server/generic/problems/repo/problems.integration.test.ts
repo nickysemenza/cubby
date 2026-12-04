@@ -481,7 +481,6 @@ describe("problems — purchase financial settlement mismatches", () => {
       ctx.actor,
     );
     expect(await mismatches()).toEqual([]);
-    await publishQualityFixtures(ctx.db, "purchase");
   });
 
   it("compares against incurred spend only, so a planned line can't manufacture a mismatch", async () => {
@@ -508,7 +507,6 @@ describe("problems — purchase financial settlement mismatches", () => {
     );
 
     expect(await mismatches()).toEqual([]);
-    await publishQualityFixtures(ctx.db, "purchase");
   });
 
   // Existence checks must still prefer projected totals while
@@ -566,7 +564,6 @@ describe("problems — purchase financial settlement mismatches", () => {
       ctx.actor,
     );
     expect(await mismatches()).toEqual([]);
-    await publishQualityFixtures(ctx.db, "purchase");
   });
 });
 

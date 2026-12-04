@@ -25,6 +25,7 @@ import {
   workQueueOutSchema,
   type WorkCauseQueueInput,
   type WorkCauseQueueOutput,
+  type WorkExecutor,
   type WorkQueueGap,
   type WorkQueueInput,
   type WorkQueueOut,
@@ -280,6 +281,9 @@ const routedWork = sql`SELECT work.*, routing.owner_codes,
           ELSE ARRAY[]::text[] END AS owner_codes
       ) routing`;
 
+const MISSING_INPUTS_MESSAGE =
+  "The derived-data pass still has inputs to publish.";
+
 /** The record ledger reads only this record's declared sources. */
 async function queryRecordWork(
   db: Database,
@@ -369,7 +373,7 @@ async function queryRecordWork(
         source,
         count: keys.size,
         label: byId.get(source)?.inputLabel ?? source,
-        message: "The derived-data pass still has inputs to publish.",
+        message: MISSING_INPUTS_MESSAGE,
       })),
     },
   };
@@ -532,10 +536,17 @@ function admitCause(source: WorkSource, input: CauseInput, scope: WorkScope) {
   );
 }
 
+/** A row without a kernel cause takes its class from its executor. */
+const executorWorkClass = {
+  automatic: gapWorkClass.enum.evidence_wait,
+  agent: gapWorkClass.enum.agent_work,
+  human: gapWorkClass.enum.member_hold,
+  external: gapWorkClass.enum.evidence_wait,
+} as const satisfies Record<WorkExecutor, z.infer<typeof gapWorkClass>>;
 const causeWorkClass = sql`coalesce(cause->>'workClass', CASE executor
-  WHEN ${workExecutor.enum.agent} THEN ${gapWorkClass.enum.agent_work}
-  WHEN ${workExecutor.enum.human} THEN ${gapWorkClass.enum.member_hold}
-  ELSE ${gapWorkClass.enum.evidence_wait} END)`;
+  WHEN ${workExecutor.enum.agent} THEN ${executorWorkClass.agent}
+  WHEN ${workExecutor.enum.human} THEN ${executorWorkClass.human}
+  ELSE ${executorWorkClass.external} END)`;
 const causeKey = sql`concat(source, '/', coalesce(cause->>'reconciler', ''),
   '/', coalesce(cause->>'gapKind', ''), '/', ${causeWorkClass})`;
 
@@ -701,13 +712,7 @@ function sourceClasses(source: WorkSource, input: CauseInput) {
     ...new Set(
       executors
         .filter((executor) => !requested || executor === requested)
-        .map((executor) =>
-          executor === "agent"
-            ? ("agent_work" as const)
-            : executor === "human"
-              ? ("member_hold" as const)
-              : ("evidence_wait" as const),
-        ),
+        .map((executor) => executorWorkClass[executor]),
     ),
   ];
 }
@@ -836,7 +841,7 @@ async function acceptCause(
       source: source.id,
       label: descriptor.label,
       count: result.missing,
-      message: "The derived-data pass still has inputs to publish.",
+      message: MISSING_INPUTS_MESSAGE,
     });
   for (const message of result.messages)
     incomplete.push({

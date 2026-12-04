@@ -6,7 +6,7 @@ import { displayGtin } from "@cubby/schemas/external-id";
  *
  * Duplicate brand-and-model products, orphaned (no-inventory) products, products with no
  * conversion/price coverage, fresh-UPC enrichment candidates, the shared
- * effective-mapping synthesis, plus the coverage data pull, recipe-usage counts,
+ * effective-mapping synthesis, plus the coverage data pull
  * and linked-product-id lookup the service layer composes.
  */
 import type {
@@ -24,7 +24,6 @@ import { isMiscProduct } from "@cubby/shared";
 import { createLogger } from "@cubby/worker-tracing";
 import {
   and,
-  countDistinct,
   eq,
   gt,
   inArray,
@@ -59,9 +58,6 @@ import {
   product,
   productUnitMappings,
   project,
-  recipe,
-  recipeSection,
-  recipeSectionIngredient,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { productHasDisplayableImageSql } from "~/server/domains/image/repo/image-displayability";
@@ -206,15 +202,9 @@ export const loadSoldButStockedPresenterTotals = async (
 
 export const findToolsUsedOutsideOwnership = async (
   db: Database,
-  options: {
-    today?: string;
-    projectDateWindows?:
-      | Awaited<ReturnType<typeof loadProjectDateWindows>>
-      | ReturnType<typeof loadProjectDateWindows>;
-  } = {},
 ): Promise<ProblemItem<"toolsUsedOutsideOwnership">[]> => {
   const dbClient = getDb(db);
-  const today = options.today ?? householdLocalDate();
+  const today = householdLocalDate();
 
   const edgesPromise = dbClient
     .select({
@@ -245,10 +235,9 @@ export const findToolsUsedOutsideOwnership = async (
     );
   const [edges, loadedWindows, ownership] = await Promise.all([
     edgesPromise,
-    options.projectDateWindows ??
-      edgesPromise.then((edges) =>
-        edges.length > 0 ? loadProjectDateWindows(db) : null,
-      ),
+    edgesPromise.then((edges) =>
+      edges.length > 0 ? loadProjectDateWindows(db) : null,
+    ),
     edgesPromise.then((edges) =>
       loadProductOwnershipTimelines(
         dbClient,
@@ -390,13 +379,6 @@ export const synthesizeEffectiveMappings = (
   }
 };
 
-// ProblemItem<"productsWithBetterUpcData"> (productWithBetterUpcDataSchema): a product whose
-// stored UPC-sourced fields have a gap (no brandName, price, or image) that
-// a *fresh* UPC lookup could fill. A purchase-derived price already closes the
-// price gap. `proposed` carries the value the live lookup would write per field
-// (null ⇒ no change), so the panel can show the actual before→after, not just
-// which fields are missing.
-
 // DB-only prefilter for ProblemItem<"productsWithBetterUpcData">. The service layer owns the UPC
 // client call and proposed-value construction; the repo layer only identifies
 // products with stored UPC-sourced gaps that are worth looking up.
@@ -455,79 +437,19 @@ export const findProductsWithUpcGaps = async (
   }));
 };
 
-// Distinct non-deleted recipes each product feeds into, via its linked
-// ingredient (product → ingredient → recipeSectionIngredient → recipe). A
-// prioritization signal for the Problems page: a data gap on a product used in
-// 12 recipes matters more than one used in none. Only products that HAVE an
-// ingredient are returned (with a count that may be 0); non-food products are
-// omitted, so the card can tell "0 recipes" apart from "no ingredient link".
-export const recipeUsageCountsByProduct = async (
-  db: Database,
-  productShortcodes: string[],
-): Promise<Record<string, number>> => {
-  if (productShortcodes.length === 0) return {};
-
-  const rows = await getDb(db)
-    .select({
-      shortcode: product.shortcode,
-      count: countDistinct(recipe.id),
-    })
-    .from(product)
-    .leftJoin(
-      recipeSectionIngredient,
-      and(
-        eq(recipeSectionIngredient.ingredientId, product.ingredientId),
-        notDeleted(recipeSectionIngredient),
-      ),
-    )
-    .leftJoin(
-      recipeSection,
-      and(
-        eq(recipeSection.id, recipeSectionIngredient.recipeSectionId),
-        notDeleted(recipeSection),
-      ),
-    )
-    .leftJoin(
-      recipe,
-      and(eq(recipe.id, recipeSection.recipeId), notDeleted(recipe)),
-    )
-    .where(
-      and(
-        notDeleted(product),
-        isNotNull(product.ingredientId),
-        inArray(product.shortcode, productShortcodes),
-      ),
-    )
-    .groupBy(product.shortcode);
-
-  return Object.fromEntries(rows.map((r) => [r.shortcode, Number(r.count)]));
-};
-
-// DB pull shared by BOTH coverage detectors (partial-coverage + islanding):
-// every non-deleted product with its stored mappings, the fields needed to
-// synthesize derived edges (USDA link + price), and the linked ingredient's
-// naKinds. A superset of both detectors' needs, so the service can run one scan,
-// one USDA enrichment, and one effective-mapping synthesis per product instead
-// of doing all of it twice (the perf win behind the always-on navbar badge).
-// The coverage grading (USDA enrichment, synthesis, conversionCoverage,
-// islanding) all lives in the service.
-// Carries `shortcode` (product) and `ingredient.shortcode` — needed by the
-// service layer to populate `ProblemItem<"ingredientsWithPartialCoverage">.shortcode`/
-// `ingredientShortcode` and `ProblemItem<"productsWithIslandedMappings">.shortcode` (see
-// problems.service.ts's `findProductCoverageProblems`, which owns assembling
-// those rows and currently omits both fields from its push()es).
+// One DB pull for both coverage facets (partial coverage and islanding): the
+// stored mappings, the fields that synthesize derived edges (USDA link +
+// price), and the linked ingredient's naKinds. Grading lives in the service.
 export const loadProductsForCoverage = async (
   db: Database,
-  productIds?: readonly ProductId[],
+  productIds: readonly ProductId[],
 ) => {
   const rows = await getDb(db).query.product.findMany({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(
           table,
-          productIds == null
-            ? notDeleted(product)
-            : and(notDeleted(product), inArray(product.id, [...productIds])),
+          and(notDeleted(product), inArray(product.id, [...productIds])),
         ),
     },
     columns: {
@@ -574,9 +496,7 @@ export const loadProductsForCoverage = async (
       ingredient: { columns: { naKinds: true, shortcode: true } },
     },
   });
-  const pricing = await loadProductPricing(db, rows, {
-    wholeCatalog: productIds == null,
-  });
+  const pricing = await loadProductPricing(db, rows);
   const gtins = await loadPrimaryGtins(
     db,
     rows.map((row) => row.id),

@@ -59,38 +59,25 @@ export const executeProblem = async (
   const definition = problemQuery(key);
   if (!definition) throw new Error(`No registered Problem declares "${key}"`);
   if (definition.source.kind === "derived") {
-    const offset =
-      (options.pageIndex ?? 0) * (options.sampleSize ?? PROBLEM_SAMPLE_SIZE);
-    const diagnostic =
+    const size = options.sampleSize ?? PROBLEM_SAMPLE_SIZE;
+    const offset = (options.pageIndex ?? 0) * size;
+    const diagnostic = await runDiagnostic(
+      db,
+      definition.source.diagnostic,
+      options.diagnostic ?? {},
       options.mode === "count"
-        ? await runDiagnostic(
-            db,
-            definition.source.diagnostic,
-            options.diagnostic ?? {},
-            { kind: "count" },
-          )
-        : await runDiagnostic(
-            db,
-            definition.source.diagnostic,
-            options.diagnostic,
-            {
-              kind: "sample",
-              limit: offset + (options.sampleSize ?? PROBLEM_SAMPLE_SIZE),
-            },
-          );
-    const items =
-      "items" in diagnostic && Array.isArray(diagnostic.items)
-        ? diagnostic.items.slice(
-            offset,
-            offset + (options.sampleSize ?? PROBLEM_SAMPLE_SIZE),
-          )
-        : [];
+        ? { kind: "count" }
+        : { kind: "sample", limit: offset + size },
+    );
     return {
       // Derived rows intentionally have no common list row contract. Keeping
       // this empty prevents entity presenters from treating a pair/group as an
       // entity; consumers use `items` and the declared grain instead.
       data: [],
-      items,
+      items:
+        "items" in diagnostic && Array.isArray(diagnostic.items)
+          ? diagnostic.items.slice(offset, offset + size)
+          : [],
       count: diagnostic.count,
       source: definition.source,
       status: diagnostic.status,
@@ -116,11 +103,10 @@ export const findProblemByType = async (
 }> => {
   const definition = problemQuery(key);
   if (!definition) throw new Error(`No registered Problem declares "${key}"`);
-  if (isProjectAttentionProblemKey(key))
-    return (
-      await import("~/server/generic/problems/service/problems.service")
-    ).findEntityProblemByType(db, key, upcLookupClient, usdaClient, page);
-  if (definition.source.kind === "derived") {
+  if (
+    definition.source.kind === "derived" &&
+    !isProjectAttentionProblemKey(key)
+  ) {
     const result = await executeProblem(db, key, {
       diagnostic: { upcLookupClient },
       ...(page ? { pageIndex: page.pageIndex, sampleSize: page.pageSize } : {}),
