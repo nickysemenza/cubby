@@ -756,6 +756,26 @@ describe("Mail import source admission", () => {
       runId: id,
       status: "researching",
     });
+    await expect(
+      resolveMail(
+        ctx.db,
+        {
+          mailboxId,
+          messageId: original.messageId,
+          checksum: original.rawChecksum,
+          disposition: {
+            kind: "unresolved",
+            category: "identity_ambiguity",
+            question: "purchaser",
+            reason: "Synthetic purchaser question",
+          },
+        },
+        actor,
+      ),
+    ).rejects.toMatchObject({
+      reason: "MAIL_REQUEST_REFUSED",
+      message: expect.stringContaining("directly proves its purchaser"),
+    });
     const unavailable = vi.fn<DecisionPort>(async () => {
       throw new Error("Synthetic decision service unavailable on replay");
     });

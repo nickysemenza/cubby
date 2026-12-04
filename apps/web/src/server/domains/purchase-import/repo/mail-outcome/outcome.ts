@@ -74,7 +74,6 @@ export async function mailOutcomeSnapshotFor(input: {
   runId: RunId;
   checksum: string;
   judgment: z.infer<typeof mailImportOutcome>;
-  purchaserGroup?: MailOutcomeSnapshot["purchaserGroup"];
   ruleRevision?: string;
   createdAt: Date;
 }): Promise<MailOutcomeSnapshot> {
@@ -88,7 +87,6 @@ export async function mailOutcomeSnapshotFor(input: {
   return mailOutcomeSnapshot.parse({
     id: crypto.randomUUID(),
     judgment: input.judgment,
-    purchaserGroup: input.purchaserGroup,
     producer,
     checksum: input.checksum,
     fingerprint: await sha256Hex(

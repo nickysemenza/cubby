@@ -167,6 +167,7 @@ import {
 } from "../repo/mail-rule-evidence";
 import {
   assertPurchaserBinding,
+  readPurchaserGroup,
   readPurchaserProof,
 } from "../repo/purchaser-evidence";
 import { ingestGmailMessages } from "../service/gmail/ingest";
@@ -1162,6 +1163,20 @@ export async function settleMail(
         "MAIL_EVIDENCE_STALE",
         "This disposed Email changed; read it again before resolving.",
       );
+    const judgment = settledMailJudgment(input);
+    if (
+      judgment.kind === "unresolved" &&
+      judgment.question === "purchaser" &&
+      (await readPurchaserGroup(
+        databaseForTransaction(tx),
+        originalEmail.id,
+        input.mail.rawChecksum,
+      ))
+    )
+      throw createAppError(
+        "MAIL_REQUEST_REFUSED",
+        "The retained seller Email directly proves its purchaser. Continue through the order import or link using that Email.",
+      );
     const settled: Partial<typeof emailTable.$inferInsert> = {
       status: input.status,
       updatedAt: new Date(),
@@ -1222,25 +1237,14 @@ export async function settleMail(
         );
       const emailId = settledEmails[0]!.id;
       const now = new Date();
-      const judgment = assertNamedWait(
-        await withAwaitedOrder(tx, originalEmail, settledMailJudgment(input)),
+      const outcomeJudgment = assertNamedWait(
+        await withAwaitedOrder(tx, originalEmail, judgment),
         input.namedWait,
       );
-      const purchaserGroup =
-        judgment.kind === "unresolved" && judgment.question === "purchaser"
-          ? await (
-              await import("~/server/domains/purchase-import/repo/purchaser-evidence")
-            ).readPurchaserGroup(
-              databaseForTransaction(tx),
-              parseEntityId("email", emailId),
-              input.mail.rawChecksum,
-            )
-          : undefined;
       const mailOutcome = await mailOutcomeSnapshotFor({
         runId: outcomeRunId,
         checksum: input.mail.rawChecksum,
-        judgment,
-        purchaserGroup,
+        judgment: outcomeJudgment,
         ruleRevision: input.ruleRevision,
         createdAt: now,
       });

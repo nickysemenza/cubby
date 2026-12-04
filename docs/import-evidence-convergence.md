@@ -118,8 +118,11 @@ An own-mail purchaser can also come from the live Vendor Account marked as
 standing for that mailbox owner and seller. The current retained original must
 name the owner directly, prove the seller, and support one order. Explicit
 purchaser evidence takes priority. Forwards, shared copies and conflicting
-ownership go to Agent research. When the latest import research still needs a
-purchaser, the member can answer for the current Email.
+ownership go to Agent research. Before accepting a purchaser question, Mail
+resolution checks the current retained original for direct seller-mail proof.
+When that proof exists, the caller continues through the ordinary order import
+or link. When purchaser evidence is still missing, the member can answer for
+the current Email.
 
 An exact, unique match on a Vendor name or alias can save the statement seller as a Vendor
 alias. Unbooked charges with the same unresolved statement seller use one
