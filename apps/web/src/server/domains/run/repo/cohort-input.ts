@@ -1,13 +1,16 @@
 import { entitySchema } from "@cubby/schemas/entity-core";
 import { decisionActorKind, gapWorkClass } from "@cubby/schemas/kernel/stage";
+import { mailboxClassification } from "@cubby/schemas/mailbox-research";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { workExecutor } from "@cubby/schemas/work-queue";
 import { sql, type SQL } from "drizzle-orm";
 
 import { notDeleted } from "~/server/db/helpers/predicates";
 
+const UNREPORTED_ATTEMPT_LIMIT = 2;
+
 /** Timestamp of a new input for a record. Projection and reconciliation audit rows cannot reopen it. */
-export function cohortInputAt(id: SQL, kind: SQL, previous: SQL) {
+function cohortInputAt(id: SQL, kind: SQL, previous: SQL) {
   const subject = sql`${kind} || ':' || ${id}::text`;
   return sql`greatest(
     (select max(a."createdAt") from "AuditLog" a where a."entityKind"=${kind} AND a."entityId"=${id}::uuid
@@ -70,8 +73,9 @@ export const scheduledCohortSourceWait = (
 )`;
 
 /**
- * A completed assignment's wait is owed only until its next durable input.
- * Keep the run and record lookups keyed before checking intervening changes.
+ * Return the latest assignment outcome for each record and cause on its current input.
+ * Expired retry receipts still count toward the per-revision cap. Only scheduled
+ * evidence waits expire on the clock.
  */
 export function currentCohortWaits(
   record?: SQL,
@@ -90,7 +94,7 @@ export function currentCohortWaits(
         AND assignment.kind = 'member_session_assignment'
         AND assignment.state IN (${runStatus.enum.completed}, ${runStatus.enum.failed})
         AND assignment.result ? 'wait'
-        AND coalesce((assignment.result #>> '{wait,until}')::timestamptz, 'infinity'::timestamptz) > now()
+        ${record ? sql`AND assignment."operationId" = 'member-session:' || ${record}` : sql``}
       OFFSET 0
     ) assignment ON true
     -- Both routine values use the leading column of the live Run index.
@@ -100,25 +104,31 @@ export function currentCohortWaits(
   // Evidence reads keep newer attempt rows for the same cause, so an older
   // evidence wait cannot supersede the latest outcome.
   return sql`
+    WITH waiting AS MATERIALIZED (${assignments}),
     ${
       evidenceOnly
-        ? sql`
-      WITH waiting AS MATERIALIZED (${assignments}), relevant AS MATERIALIZED (
-        SELECT candidate.* FROM waiting candidate WHERE EXISTS (
-          SELECT FROM waiting evidence
-          WHERE NOT evidence.attempted AND NOT evidence.unreported
-            AND evidence.result->>'entityId' = candidate.result->>'entityId'
-            AND (evidence.result #>> '{wait,cause}') IS NOT DISTINCT FROM (candidate.result #>> '{wait,cause}')
-        )
-      )`
+        ? sql`potential_evidence AS MATERIALIZED (
+          SELECT result->>'entityId' AS entity, result #>> '{wait,cause}' AS cause
+          FROM waiting GROUP BY 1, 2
+          HAVING bool_or(NOT unreported) OR count(*) FILTER (WHERE unreported) >= ${UNREPORTED_ATTEMPT_LIMIT}
+        ),`
         : sql``
     }
+    current_revision AS (
     SELECT binding.id, binding.shortcode, binding.kind, assignment.owner,
       assignment.result #>> '{wait,reason}' AS reason,
       assignment.result #> '{wait,shared}' = 'true'::jsonb AS shared,
       assignment.attempted, assignment.unreported,
-      assignment.result #>> '{wait,cause}' AS cause, assignment.ended
-    FROM ${evidenceOnly ? sql`relevant` : sql`(${assignments})`} assignment
+      assignment.result #>> '{wait,cause}' AS cause, assignment.ended,
+      assignment."cohortId",
+      (assignment.result #>> '{wait,until}')::timestamptz AS "waitUntil"
+    FROM waiting assignment
+    ${
+      evidenceOnly
+        ? sql`JOIN potential_evidence candidate ON candidate.entity = assignment.result->>'entityId'
+          AND candidate.cause IS NOT DISTINCT FROM (assignment.result #>> '{wait,cause}')`
+        : sql``
+    }
     JOIN LATERAL (
       SELECT binding.id, binding.shortcode, binding.kind FROM "Entity" binding
       WHERE binding.id = CASE WHEN pg_input_is_valid(assignment.result->>'entityId', ${"uuid"})
@@ -130,7 +140,13 @@ export function currentCohortWaits(
         AND ${record ? sql`binding.shortcode = ${record}` : sql`true`}
       OFFSET 0
     ) binding ON true
-    WHERE CASE WHEN assignment.result #>> '{wait,unreported}' = 'true'
+    WHERE CASE WHEN assignment.result #>> '{wait,sourceChecksum}' IS NOT NULL THEN EXISTS (
+        SELECT FROM "Email" original
+        WHERE original.id = binding.id AND ${notDeleted("original")}
+          AND original.checksum = (assignment.result #>> '{wait,sourceChecksum}')
+          AND (original.classification IS NULL OR original.classification = ${mailboxClassification.enum.uncertain})
+      ) ELSE
+      CASE WHEN (assignment.attempted OR assignment.unreported) AND assignment.result #>> '{wait,gapSince}' IS NULL
         THEN NOT coalesce(${cohortInputAt(sql`binding.id`, sql`binding.kind`, sql`assignment."cohortId"`)}
           > assignment."startedAt", false)
         ELSE true END
@@ -162,13 +178,20 @@ export function currentCohortWaits(
         SELECT FROM "ScopeState" source
         CROSS JOIN LATERAL jsonb_array_elements(source.gaps) changed(gap)
         WHERE source."scopeKind" = split_part(assignment.result #>> '{wait,cause}', '/', 2)
-          AND source."scopeKey" IN (binding.id::text, binding.kind || ':' || binding.id,
-            'work:' || binding.kind || ':' || binding.id)
+          AND source."scopeKey" IN (
+            SELECT unnest(ARRAY[binding.id::text, binding.kind || ':' || binding.id,
+              'work:' || binding.kind || ':' || binding.id])
+            UNION ALL
+            SELECT k."scopeKey" FROM "RecordKey" k
+            WHERE k.entity = binding.kind AND k."entityId" = binding.id
+              AND k."scopeKind" = split_part(assignment.result #>> '{wait,cause}', '/', 2)
+              AND k."mergedAt" IS NULL AND k."rejectedAt" IS NULL)
           AND source."mergedIntoKey" IS NULL
           AND changed.gap->>'kind' = split_part(assignment.result #>> '{wait,cause}', '/', 3)
-          AND changed.gap->>'input' = assignment.result #>> '{wait,gap}'
-          AND changed.gap->>'inputHash' IS NOT NULL
-          AND (changed.gap->>'since')::timestamptz > assignment."startedAt"
+          AND (assignment.result #>> '{wait,gapSince}' IS NOT NULL OR (
+            changed.gap->>'inputHash' IS NOT NULL AND changed.gap->>'input' = assignment.result #>> '{wait,gap}'))
+          AND (changed.gap->>'since')::timestamptz > greatest(
+            (assignment.result #>> '{wait,gapSince}')::timestamptz, assignment."startedAt" AT TIME ZONE 'UTC')
       )
       AND NOT EXISTS (
         SELECT FROM "RunOperation" preparation
@@ -178,18 +201,29 @@ export function currentCohortWaits(
           AND preparation.state = ${runStatus.enum.completed}
           AND split_part(assignment.result #>> '{wait,cause}', '/', 2) = 'preparedImport'
       )
-      AND NOT EXISTS (
-        SELECT FROM "Email" original
-        WHERE split_part(assignment.result #>> '{wait,cause}', '/', 1) = 'email:email'
-          AND original.id = binding.id AND ${notDeleted("original")}
-          AND original.checksum <> (assignment.result #>> '{wait,sourceChecksum}')
-      )
       AND CASE WHEN split_part(assignment.result #>> '{wait,cause}', '/', 1) = 'order-source-review' THEN NOT EXISTS (
         SELECT FROM "SourceOrderObservation" original
         WHERE original."purchaseId" = binding.id
           AND original."createdAt" > assignment."startedAt"
           AND original."runId" IS DISTINCT FROM assignment."cohortId"
       ) ELSE true END
+    END
+    ), latest AS (
+      SELECT DISTINCT ON (id, cause) current_revision.*,
+        count(*) FILTER (WHERE unreported) OVER (PARTITION BY id, cause) AS failures
+      FROM current_revision
+      ORDER BY id, cause, ended DESC, "cohortId" DESC
+    )
+    SELECT id, shortcode, kind, owner, shared, attempted, unreported, cause, ended,
+      CASE
+        WHEN attempted THEN 'Waiting for new evidence. The agent found no proof in this revision.'
+        WHEN unreported AND failures >= ${UNREPORTED_ATTEMPT_LIMIT} THEN 'Waiting for new evidence. The agent could not verify an outcome after two attempts.'
+        ELSE reason
+      END AS reason,
+      CASE WHEN unreported AND failures < ${UNREPORTED_ATTEMPT_LIMIT} THEN
+        coalesce("waitUntil", (ended AT TIME ZONE 'UTC') + interval '1 hour') END AS "retryAt"
+    FROM latest
+    WHERE attempted OR unreported OR "waitUntil" IS NULL OR "waitUntil" > now()
   `;
 }
 
@@ -199,6 +233,6 @@ export const cohortWorkWaitDeferral = () => sql`
     work.entity, work.id, concat(work.source, '/', coalesce(work.cause->>'reconciler',''),
       '/', coalesce(work.cause->>'gapKind',''), '/', ${gapWorkClass.enum.agent_work}::text)
   ) IN (
-    SELECT waiting.kind, waiting.shortcode, waiting.cause FROM (${currentCohortWaits()}) waiting WHERE NOT waiting.attempted AND NOT waiting.unreported
+    SELECT waiting.kind, waiting.shortcode, waiting.cause FROM (${currentCohortWaits(undefined, { evidenceOnly: true })}) waiting WHERE waiting."retryAt" IS NULL
   )
 `;

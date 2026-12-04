@@ -32,11 +32,6 @@ export async function closeCohortAssignments(
     .where(and(eq(run.id, runId), eq(run.purpose, "agent_work")));
   if (!cohort) return null;
   const { progress } = cohort;
-  const retryUntil = unreportedRetryUntil(
-    cohort.failure,
-    cohort.error,
-    stopReason,
-  );
   const receipt = await readOperation(tx, { runId, operationId: "cohort" });
   const parsed = z
     .object({
@@ -51,6 +46,7 @@ export async function closeCohortAssignments(
             shared: z.boolean().optional(),
             fields: z.array(z.string()).optional(),
             sourceChecksum: z.string().optional(),
+            basis: z.object({ since: z.string() }).optional(),
           }),
         )
         .default([]),
@@ -174,6 +170,7 @@ export async function closeCohortAssignments(
         ...(attempted && { attempted: true }),
         memberChoice: item.memberChoice,
         gap: offer?.gap ?? null,
+        ...(offer?.basis && { gapSince: offer.basis.since }),
         shared: offer?.shared ?? false,
         fields: offer?.fields ?? [],
         ...(offer?.sourceChecksum && { sourceChecksum: offer.sourceChecksum }),
@@ -193,7 +190,6 @@ export async function closeCohortAssignments(
           outcome,
           Boolean(offer),
           attempted,
-          retryUntil,
           cohort.failure === "user_cancelled",
         ),
       );
@@ -218,7 +214,6 @@ function failedCohortAssignment<T extends object, W extends object>(
   outcome: T & { wait: W },
   offered: boolean,
   attempted: boolean,
-  retryUntil: string | undefined,
   cancelled: boolean,
 ) {
   // A member stop is owned by the Run's existing stop receipt.
@@ -228,22 +223,6 @@ function failedCohortAssignment<T extends object, W extends object>(
     wait: {
       ...outcome.wait,
       unreported: !attempted,
-      ...(retryUntil ? { until: retryUntil } : {}),
     },
   };
-}
-
-function unreportedRetryUntil(
-  failure: string | null,
-  error: string | null,
-  stopReason?: string,
-) {
-  if (
-    !failure &&
-    !error &&
-    (!stopReason ||
-      stopReason === "Waiting for a verified outcome for the assigned gap")
-  )
-    return;
-  return new Date(Date.now() + 60 * 60_000).toISOString();
 }

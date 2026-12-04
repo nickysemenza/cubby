@@ -346,18 +346,6 @@ describe("Member session assignments", () => {
         (await readMemberSession(ctx.db, ctx.actor, owners[0]!.shortcode))
           .assignments,
       ).toMatchObject([{ record: file.shortcode, state: "claimed" }]);
-      await getDb(ctx.db)
-        .update(run)
-        .set({ status: "failed", endedAt: new Date() })
-        .where(eq(run.id, owners[0]!.id));
-      expect(await admitAgentWork(ctx.db)).toMatchObject({
-        reason: expect.stringContaining("ended without verified outcomes"),
-        at: expect.any(Date),
-      });
-      await getDb(ctx.db)
-        .update(run)
-        .set({ status: "running", endedAt: null })
-        .where(eq(run.id, owners[0]!.id));
       await expect(
         startMemberSession(
           ctx.db,
@@ -771,7 +759,7 @@ describe("Member session assignments", () => {
     expect(restored?.cancelledAt).toBeNull();
   });
 
-  it("keeps a bare reported wait in Agent work without re-admitting the same basis", async () => {
+  it("names attempted waits and allows one retry for an unreported assignment", async () => {
     const { reconcileSettledRun } =
       await import("~/server/domains/purchase-import/operations/run-review");
     const { insertFieldsFixture } =
@@ -799,6 +787,12 @@ describe("Member session assignments", () => {
         work: [
           {
             record: vendor.output.id,
+            action: "suggestions.research",
+            fields: ["notes"],
+            shared: true,
+          },
+          {
+            record: untouched.output.id,
             action: "suggestions.research",
             fields: ["notes"],
             shared: true,
@@ -833,29 +827,79 @@ describe("Member session assignments", () => {
     ).toMatchObject({ status: "needs_review" });
     const { currentCohortWaits } =
       await import("~/server/domains/run/repo/cohort-input");
-    const attempted = async () =>
+    const waits = async (record: string) =>
       (
-        await getDb(ctx.db).execute<{ attempted: boolean }>(sql`
-        SELECT attempted FROM (${currentCohortWaits(sql`${vendor.output.id}`)}) owed
+        await getDb(ctx.db).execute<{
+          attempted: boolean;
+          unreported: boolean;
+          retryAt: string | null;
+        }>(sql`
+        SELECT attempted, unreported, "retryAt"::text FROM (${currentCohortWaits(sql`${record}`)}) owed
       `)
       ).rows;
-    expect(await attempted()).toEqual([{ attempted: true }]);
-    expect(
-      (
-        await getDb(ctx.db).execute<{ unreported: boolean }>(sql`
-          SELECT unreported FROM (${currentCohortWaits(sql`${untouched.output.id}`)}) owed`)
-      ).rows,
-    ).toEqual([]);
+    expect(await waits(vendor.output.id)).toEqual([
+      { attempted: true, unreported: false, retryAt: null },
+    ]);
+    expect(await waits(untouched.output.id)).toEqual([
+      { attempted: false, unreported: true, retryAt: expect.any(String) },
+    ]);
+    await getDb(ctx.db)
+      .update(run)
+      .set({ endedAt: new Date(Date.now() - 2 * 60 * 60_000) })
+      .where(eq(run.id, parent.id));
+    const retry = await startMemberSession(
+      ctx.db,
+      ctx.actor,
+      [untouched.output.id],
+      async () => true,
+      Date.now(),
+      {
+        cause: "research:vendor///agent_work",
+        basis: "synthetic-second-cohort",
+        work: [
+          {
+            record: untouched.output.id,
+            action: "suggestions.research",
+            fields: ["notes"],
+            shared: true,
+          },
+        ],
+      },
+    );
+    const [retryRun] = await getDb(ctx.db)
+      .select()
+      .from(run)
+      .where(eq(run.shortcode, retry.run));
+    if (!retryRun) throw new Error("Missing synthetic retry Run");
+    await reconcileSettledRun(ctx.db, {
+      runId: retryRun.id,
+      generation: retryRun.dispatchEventId,
+      operationId: "finish-unreported-retry",
+    });
+    expect(await waits(untouched.output.id)).toEqual([
+      { attempted: false, unreported: true, retryAt: null },
+    ]);
     const { readRecordWorkQueue } =
       await import("~/server/domains/work/service/work-queue-read");
-    const read = () =>
+    const read = (id: string) =>
       readRecordWorkQueue(ctx.db, {
-        id: vendor.output.id,
+        id,
         memberPartyId: party.id,
         memberOnly: true,
       });
-    expect((await read()).items).not.toContainEqual(
-      expect.objectContaining({ executor: "external", reason: detail }),
+    expect((await read(vendor.output.id)).items).toContainEqual(
+      expect.objectContaining({
+        executor: "external",
+        reason:
+          "Waiting for new evidence. The agent found no proof in this revision.",
+      }),
+    );
+    expect((await read(untouched.output.id)).items).toContainEqual(
+      expect.objectContaining({
+        executor: "external",
+        reason:
+          "Waiting for new evidence. The agent could not verify an outcome after two attempts.",
+      }),
     );
     const { decide } = await import("~/server/kernel/api");
     await decide(ctx.db, ctx.actor, [
@@ -867,7 +911,17 @@ describe("Member session assignments", () => {
         value: "Synthetic manufacturer evidence",
       },
     ]);
-    expect(await attempted()).toEqual([]);
+    expect(await waits(vendor.output.id)).toEqual([]);
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: `vendor:${untouched.entityId}`,
+        field: "notes",
+        value: "Synthetic replacement evidence",
+      },
+    ]);
+    expect(await waits(untouched.output.id)).toEqual([]);
   });
   it("hands competing postings and duplicate Purchases to the member with a decision", async () => {
     const { importWriterInput } =

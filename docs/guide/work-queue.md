@@ -71,8 +71,11 @@ lists. Deletions follow [member-session authority](../adr/0031-member-sessions-a
 
 Use [open work](../jobs.md#open-work) and [session authority](../adr/0031-member-sessions-answer-record-gaps.md#authority).
 Product and Vendor public research waits for Member research sessions.
-Untouched assignments remain eligible. An identical cohort without verified
-outcomes waits one hour. Changed evidence can admit a new attempt.
+A record the agent attempted without finding proof waits for new evidence.
+An offered assignment without a reported attempt can retry once after one hour.
+If the retry also ends without an attempt, the record waits for new evidence.
+A new original checksum or a newer decision basis reopens the work. A member
+stop continues to prevent automatic admission.
 
 For Email, Pi can classify an owned retained original as related using
 its checksum and a verbatim confirmation clause. Missing originals wait for

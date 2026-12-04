@@ -145,13 +145,11 @@ const cohortWorkWaitSource: WorkSource = {
         'since', to_char(waiting.ended, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
       )`,
     })
-      .from(sql`(
-      SELECT DISTINCT ON (shortcode, cause) *
-      FROM (${currentCohortWaits(scope.record ? sql`${scope.record.id}` : undefined, { evidenceOnly: true })}) candidates
-      ORDER BY shortcode, cause, ended DESC
-    ) waiting`)
+      .from(
+        sql`(${currentCohortWaits(scope.record ? sql`${scope.record.id}` : undefined, { evidenceOnly: true })}) waiting`,
+      )
       .where(
-        sql`CASE WHEN NOT waiting.attempted AND NOT waiting.unreported
+        sql`CASE WHEN waiting."retryAt" IS NULL
           AND (waiting.shared OR waiting.owner = ${scope.memberPartyId ?? null}::uuid)
           THEN NOT ${cohortHasMemberChoice(sql`waiting.id`, sql`waiting.kind || ':' || waiting.id`)}
           ELSE false END`,
