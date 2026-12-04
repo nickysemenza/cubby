@@ -17,6 +17,24 @@ export type ChargeMatchRead = {
   cardLastFours: readonly string[];
   storedValue: boolean;
 };
+export function matchesPaymentCharge(
+  payment: PaymentMatchRead,
+  charge: ChargeMatchRead,
+) {
+  return (
+    charge.amountMinor === payment.amountMinor &&
+    (payment.tender === "stored_value"
+      ? charge.storedValue
+      : payment.tender === "card"
+        ? !charge.storedValue
+        : true) &&
+    (payment.cardLastFour === null ||
+      charge.cardLastFours.includes(payment.cardLastFour)) &&
+    (payment.chargedAt === null ||
+      withinPostingInstantWindow(charge.occurredAt, payment.chargedAt))
+  );
+}
+
 /** Reads: the whole retained payment set and eligible charge candidate set; missing candidates reject the entire match. Input order is retained. */
 export function completePaymentMatches(
   payments: readonly PaymentMatchRead[],
@@ -29,18 +47,8 @@ export function completePaymentMatches(
     amountMinor: bigint;
   }[] = [];
   for (const [paymentIndex, payment] of payments.entries()) {
-    const matches = [...unused.values()].filter(
-      (charge) =>
-        charge.amountMinor === payment.amountMinor &&
-        (payment.tender === "stored_value"
-          ? charge.storedValue
-          : payment.tender === "card"
-            ? !charge.storedValue
-            : true) &&
-        (payment.cardLastFour === null ||
-          charge.cardLastFours.includes(payment.cardLastFour)) &&
-        (payment.chargedAt === null ||
-          withinPostingInstantWindow(charge.occurredAt, payment.chargedAt)),
+    const matches = [...unused.values()].filter((charge) =>
+      matchesPaymentCharge(payment, charge),
     );
     const [match] = matches;
     if (matches.length !== 1 || !match) return null;

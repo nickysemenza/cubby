@@ -845,6 +845,20 @@ function changesOf(diff: Difference): IndexChange[] {
 const isPurchaseDuplicate = (kind: string, gap: Pick<KernelGap, "holdKind">) =>
   kind === "purchaseEvent" && gap.holdKind === "duplicate";
 
+// A payment charge choice is derived from the current candidate charge set.
+const isPaymentChargeChoice = (
+  kind: string,
+  gap: Pick<KernelGap, "kind" | "actions">,
+) =>
+  kind === "purchaseEvent" &&
+  gap.kind === "decision" &&
+  gap.actions.length > 0 &&
+  gap.actions.every(
+    (action) =>
+      action.channel === "identity" &&
+      action.field?.startsWith("financialTransaction:") === true,
+  );
+
 /** Compare the decision a member can make, including its exact actions. */
 function gapContent(
   kind: string,
@@ -1254,6 +1268,7 @@ async function planScope(
       (heldBaseline &&
         !isDriftGap(gap) &&
         !isPurchaseDuplicate(item.computed.scope.kind, gap) &&
+        !isPaymentChargeChoice(item.computed.scope.kind, gap) &&
         // On an unbooked scope, the fresh standing choices replace the stored ones.
         (acceptedOutput ||
           !gap.actions.some(({ field }) => field === GROUP_ANSWER_FIELD)) &&
@@ -1791,6 +1806,16 @@ async function applyBatch(
               throw new KernelRefusal(
                 `${plan.computed.scope.kind} ${plan.computed.scope.key}: merge refused (${verdict.reason})`,
               );
+            } else if (verdict.reason === "unknown-record") {
+              plan.gaps.push({
+                kind: "evidence",
+                input: "both records to exist before they can merge",
+                actor: "agent",
+                since: null,
+                until: null,
+                inputHash: null,
+                actions: [],
+              });
             } else {
               const [first, second] = [
                 recordSubject(recordEntity(merge.target), merge.survivorId),

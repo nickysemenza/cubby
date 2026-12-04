@@ -65,6 +65,7 @@ import {
 } from "~/server/domains/purchase-import/policy/payment-keys";
 import {
   completePaymentMatches,
+  matchesPaymentCharge,
   orderProofGaps,
   type ChargeMatchRead,
   type OrderProofDependency,
@@ -496,21 +497,18 @@ function paymentChoices(
     string,
     { owners: Set<string>; invalid: boolean }
   >();
-  return (order: Order, amounts?: ReadonlySet<bigint>) => {
+  return (order: Order, amounts: ReadonlySet<bigint>) => {
     const event = orderEventKey(order);
     const decisions = c.identityDecisions(event);
-    let roster = movements;
-    if (amounts) {
-      const selected = new Set(
-        [...amounts].flatMap((amount) => byAmount.get(amount) ?? []),
-      );
-      // An explicit selection at another amount can suppress an automatic match.
-      for (const [subject, choice] of decisions) {
-        const movement = bySubject.get(subject);
-        if (movement && choice === "same") selected.add(movement);
-      }
-      roster = [...selected].sort((a, b) => a.position - b.position);
+    const selected = new Set(
+      [...amounts].flatMap((amount) => byAmount.get(amount) ?? []),
+    );
+    // An explicit selection at another amount can suppress an automatic match.
+    for (const [subject, choice] of decisions) {
+      const movement = bySubject.get(subject);
+      if (movement && choice === "same") selected.add(movement);
     }
+    const roster = [...selected].sort((a, b) => a.position - b.position);
     const eligible: ChargeMatchRead[] = [];
     const explicit: ChargeMatchRead[] = [];
     let purchaseId: string | null | undefined;
@@ -654,6 +652,7 @@ function planOrder(
     rows,
     payments,
     candidates,
+    explicit,
     matches,
     partial,
   };
@@ -661,11 +660,12 @@ function planOrder(
 
 function chargeChoiceHoldKind(
   plan: Extract<ReturnType<typeof planOrder>, { kind: "planned" }>,
+  choices: readonly ChargeMatchRead[],
   posted: ReadonlySet<string>,
 ) {
   if (
     plan.payments.length === 1 &&
-    plan.candidates.filter(
+    choices.filter(
       (candidate) =>
         posted.has(candidate.id) &&
         completePaymentMatches(plan.payments, [candidate]),
@@ -698,46 +698,173 @@ function singleChargeGap(
   };
   const [payment] = plan.payments;
   if (!payment || plan.payments.length !== 1) {
-    c.gap.agent(
+    c.gap.evidence(
       "Find the other bank charges for the retained order payment set.",
+      "agent",
       options,
     );
   } else if (payment.amountMinor !== charge.amountMinor) {
-    c.gap.agent(
+    c.gap.evidence(
       "Compare the retained payment amount with the bank charge.",
+      "agent",
       options,
     );
   } else if (
     (payment.tender === "stored_value" && !charge.storedValue) ||
     (payment.tender === "card" && charge.storedValue)
   ) {
-    c.gap.agent(
+    c.gap.evidence(
       "Check the retained payment tender against the charge account.",
+      "agent",
       options,
     );
   } else if (
     payment.cardLastFour &&
     !charge.cardLastFours.includes(payment.cardLastFour)
   ) {
-    c.gap.agent(
+    c.gap.evidence(
       "Find the card digits valid on the charge account on the posting date, or a corrected order payment.",
+      "agent",
       options,
     );
   } else if (
     payment.chargedAt &&
     !withinPostingInstantWindow(charge.occurredAt, payment.chargedAt)
   ) {
-    c.gap.agent(
+    c.gap.evidence(
       "Find the bank charge in the retained order payment's posting window.",
+      "agent",
       options,
     );
   } else {
-    c.gap.agent(
+    c.gap.evidence(
       "Find a complete payment identity for the retained order.",
+      "agent",
       options,
     );
   }
   return true;
+}
+
+function needsChargeReview(
+  plan: Extract<ReturnType<typeof planOrder>, { kind: "planned" }>,
+) {
+  return (
+    plan.payments.length > 0 &&
+    !plan.matches &&
+    (plan.explicit.length > 0 ||
+      plan.candidates.some((candidate) =>
+        plan.payments.some(
+          (payment) => payment.amountMinor === candidate.amountMinor,
+        ),
+      ))
+  );
+}
+
+/**
+ * Only charges that actually satisfy a retained payment's amount, tender, card,
+ * and posting window belong in a member charge choice. When none match — such
+ * as repeating same-amount charges from other billing cycles — emit the
+ * missing-evidence agent gap instead of asking the member to pick among them.
+ */
+function ambiguousChargeChoices(
+  plan: Extract<ReturnType<typeof planOrder>, { kind: "planned" }>,
+  event: string,
+  c: Pure,
+): {
+  compatible: readonly ChargeMatchRead[];
+  staleExplicit: readonly ChargeMatchRead[];
+} | null {
+  if (singleChargeGap(plan, event, c)) return null;
+  const matchedPerPayment = plan.payments.map((payment) =>
+    plan.candidates.filter((candidate) =>
+      matchesPaymentCharge(payment, candidate),
+    ),
+  );
+  if (matchedPerPayment.every((matches) => matches.length > 0)) {
+    const matched = new Map<string, ChargeMatchRead>();
+    for (const matches of matchedPerPayment)
+      for (const candidate of matches) matched.set(candidate.id, candidate);
+    if (matched.size >= plan.payments.length) {
+      // Incompatible explicit selections stay rejectable ("Different payment")
+      // without receiving a "Same payment" action.
+      const staleExplicit = plan.explicit.filter(
+        (candidate) => !matched.has(candidate.id),
+      );
+      if (matched.size + staleExplicit.length > 1)
+        return { compatible: [...matched.values()], staleExplicit };
+    }
+  }
+  const explicitOptions = plan.explicit.length
+    ? {
+        relatedSubjects: plan.explicit.map((charge) =>
+          recordSubject("financialTransaction", charge.id),
+        ),
+        actions: plan.explicit.map((charge) => ({
+          channel: "identity" as const,
+          kind: "distinct" as const,
+          subject: event,
+          field: recordSubject("financialTransaction", charge.id),
+          label: "Different payment",
+        })),
+      }
+    : undefined;
+  const [payment] = plan.payments;
+  if (!payment || plan.payments.length !== 1) {
+    c.gap.evidence(
+      "Find the other bank charges for the retained order payment set.",
+      "agent",
+      explicitOptions,
+    );
+    return null;
+  }
+  const sameAmount = plan.candidates.filter(
+    (candidate) => candidate.amountMinor === payment.amountMinor,
+  );
+  const matchingTender = sameAmount.filter((candidate) =>
+    payment.tender === "stored_value"
+      ? candidate.storedValue
+      : payment.tender === "card"
+        ? !candidate.storedValue
+        : true,
+  );
+  const matchingCard = matchingTender.filter(
+    (candidate) =>
+      payment.cardLastFour === null ||
+      candidate.cardLastFours.includes(payment.cardLastFour),
+  );
+  if (!sameAmount.length) {
+    c.gap.evidence(
+      "Compare the retained payment amount with the bank charge.",
+      "agent",
+      explicitOptions,
+    );
+  } else if (!matchingTender.length) {
+    c.gap.evidence(
+      "Check the retained payment tender against the charge account.",
+      "agent",
+      explicitOptions,
+    );
+  } else if (payment.cardLastFour && !matchingCard.length) {
+    c.gap.evidence(
+      "Find the card digits valid on the charge account on the posting date, or a corrected order payment.",
+      "agent",
+      explicitOptions,
+    );
+  } else if (payment.chargedAt) {
+    c.gap.evidence(
+      "Find the bank charge in the retained order payment's posting window.",
+      "agent",
+      explicitOptions,
+    );
+  } else {
+    c.gap.evidence(
+      "Find a complete payment identity for the retained order.",
+      "agent",
+      explicitOptions,
+    );
+  }
+  return null;
 }
 
 function contenderReview(input: PaymentMatchInput, c: Pure) {
@@ -1620,40 +1747,39 @@ export const paymentMatching: Pick<
         );
         continue;
       }
-      const ambiguous =
-        plan.payments.length &&
-        !plan.matches &&
-        plan.candidates.some((candidate) =>
-          plan.payments.some(
-            (payment) => payment.amountMinor === candidate.amountMinor,
-          ),
-        );
-      if (ambiguous) {
+      if (needsChargeReview(plan)) {
         publishPaymentReview(() => {
-          if (singleChargeGap(plan, event, c)) return;
+          const choices = ambiguousChargeChoices(plan, event, c);
+          if (!choices) return;
           // The unsuffixed legacy question is normalized as identity ambiguity.
           const question = `${PAYMENT_REVIEW_QUESTIONS.chargeChoice}: more than one charge could match the retained payment`;
           c.gap.choose(question, {
-            holdKind: chargeChoiceHoldKind(plan, posted),
-            actions: (plan.partial
-              ? plan.candidates
-              : choicesFor(order).eligible
-            ).flatMap((candidate) => [
-              {
-                channel: "identity" as const,
-                kind: "same" as const,
-                subject: event,
-                field: recordSubject("financialTransaction", candidate.id),
-                label: "Same payment",
-              },
-              {
+            holdKind: chargeChoiceHoldKind(plan, choices.compatible, posted),
+            actions: [
+              ...choices.compatible.flatMap((candidate) => [
+                {
+                  channel: "identity" as const,
+                  kind: "same" as const,
+                  subject: event,
+                  field: recordSubject("financialTransaction", candidate.id),
+                  label: "Same payment",
+                },
+                {
+                  channel: "identity" as const,
+                  kind: "distinct" as const,
+                  subject: event,
+                  field: recordSubject("financialTransaction", candidate.id),
+                  label: "Different payment",
+                },
+              ]),
+              ...choices.staleExplicit.map((candidate) => ({
                 channel: "identity" as const,
                 kind: "distinct" as const,
                 subject: event,
                 field: recordSubject("financialTransaction", candidate.id),
                 label: "Different payment",
-              },
-            ]),
+              })),
+            ],
           });
         });
         continue;
