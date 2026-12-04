@@ -11,6 +11,7 @@ import { Image } from "~/ui/media/image";
 import { TileOverlay } from "~/ui/media/tile-overlay";
 import { Button } from "~/ui/primitives/button";
 import { Skeleton } from "~/ui/primitives/skeleton";
+import { Spinner } from "~/ui/primitives/spinner";
 
 import { SectionHeader } from "../../ui/data-table/section-header";
 import {
@@ -101,7 +102,10 @@ export function ShelfCard({
       flush
       data-entity-card
       className={cn(
-        "group/shelf-card relative flex min-w-0 flex-col transition-colors duration-150 hover:bg-muted/50",
+        "group/shelf-card relative flex min-w-0 flex-col transition-colors duration-150 [content-visibility:auto] hover:bg-muted/50",
+        compact
+          ? "[contain-intrinsic-size:auto_140px]"
+          : "[contain-intrinsic-size:auto_220px]",
         selected && "border-primary ring-2 ring-[var(--brand-signal)]",
       )}
       onMouseEnter={onRowHover}
@@ -243,7 +247,11 @@ export function ShelfGrid<T>({
   contactSheet?: boolean;
   onRetry?: () => void;
 }) {
-  const sentinelRef = useInfiniteScrollSentinel(infiniteScroll, "400px");
+  const sentinelRef = useInfiniteScrollSentinel(
+    infiniteScroll,
+    "900px",
+    items.length,
+  );
   const failure = error ? (
     <div className="space-y-2 py-3">
       <ErrorDisplay error={error} />
@@ -305,7 +313,30 @@ export function ShelfGrid<T>({
             ))
           : items.map(renderCard)}
       </div>
-      {infiniteScroll && <div ref={sentinelRef} className="h-10" aria-hidden />}
+      {infiniteScroll && (
+        <div
+          ref={sentinelRef}
+          className="flex min-h-10 items-center justify-center gap-2 py-3 text-xs text-muted-foreground"
+        >
+          {infiniteScroll.isFetchNextPageError ? (
+            <>
+              <span>Could not load more items</span>
+              <button
+                type="button"
+                className="cursor-pointer font-medium text-link underline-offset-2 hover:underline"
+                onClick={() => infiniteScroll.retryNextPage?.()}
+              >
+                Retry
+              </button>
+            </>
+          ) : infiniteScroll.isFetchingNextPage ? (
+            <>
+              <Spinner size="sm" />
+              <span>Loading more…</span>
+            </>
+          ) : null}
+        </div>
+      )}
     </div>
   );
 }

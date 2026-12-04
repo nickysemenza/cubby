@@ -5,11 +5,7 @@ import { InfoIcon } from "@phosphor-icons/react/dist/csr/Info";
 import { cn } from "cn";
 import type { ReactNode } from "react";
 
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "~/ui/primitives/popover";
+import { LazyPopover } from "~/ui/primitives/popover";
 
 /** A phase section's square mark: Needs you, Active, Recently finished. */
 export function SectionPhaseMark({
@@ -210,23 +206,20 @@ export function SectionHeader({
             </button>
           ) : null}
           {!onExclude && excludeReason ? (
-            <Popover>
-              <PopoverTrigger
-                render={
-                  <button
-                    type="button"
-                    className={actionClass}
-                    aria-label={`Why exclusion is unavailable: ${title}`}
-                    title="Why exclusion is unavailable"
-                  />
-                }
-              >
-                <InfoIcon aria-hidden className="size-3.5" />
-              </PopoverTrigger>
-              <PopoverContent align="end">
-                <p>{excludeReason}</p>
-              </PopoverContent>
-            </Popover>
+            <LazyPopover
+              align="end"
+              trigger={
+                <button
+                  type="button"
+                  className={actionClass}
+                  aria-label={`Why exclusion is unavailable: ${title}`}
+                  title="Why exclusion is unavailable"
+                >
+                  <InfoIcon aria-hidden className="size-3.5" />
+                </button>
+              }
+              content={() => <p>{excludeReason}</p>}
+            />
           ) : null}
           {actions}
         </div>

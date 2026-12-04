@@ -21,31 +21,16 @@ import { ShelfCard, ShelfGrid } from "~/entity/table/shelf";
 import { Picker } from "~/ui/combobox/picker";
 import type { GroupConfig } from "~/ui/data-table/use-grouped-list";
 import { Image } from "~/ui/media/image";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "~/ui/primitives/tooltip";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
 
 import { recordCaption } from "./record-caption";
 
-/**
- * A list row as the shelf reads it: its id, its server-resolved cover
- * images, and whatever declared fields the caption names.
- */
-const shelfRowSchema = z.looseObject({
-  id: z.string(),
-});
-type ShelfRow = z.infer<typeof shelfRowSchema>;
+type ShelfRow = { id: string };
 
 /** The record's title, the manifest's `titleField` (a non-nullable text read field). */
 function shelfTitle(entity: BrowserRoutedEntity, row: ShelfRow): string {
-  return (
-    z
-      .string()
-      .catch("")
-      .parse(readPathValue(row, entityRoster[entity].titleField)) || row.id
-  );
+  const value = readPathValue(row, entityRoster[entity].titleField);
+  return typeof value === "string" && value.length > 0 ? value : row.id;
 }
 
 // Image browser rows are the media record itself, not an entity carrying
@@ -71,7 +56,7 @@ function shelfImages(entity: BrowserRoutedEntity, row: ShelfRow) {
  * titled by `titleField`, pictured by the server-resolved `displayImages`,
  * captioned by `list.shelf.subtitle`. The data table stays one toggle away.
  */
-export function EntityShelf<TRow extends { id: string }>({
+export function EntityShelf<TRow extends ShelfRow>({
   entity,
   items,
   isLoading,
@@ -106,10 +91,7 @@ export function EntityShelf<TRow extends { id: string }>({
   useEntityMetadata(entity);
   const [imageFit, setImageFit] = useState<"fit" | "fill">("fit");
   const omitted = contactSheet
-    ? items.filter(
-        (record) =>
-          shelfImages(entity, shelfRowSchema.parse(record)).length === 0,
-      ).length
+    ? items.filter((record) => shelfImages(entity, record).length === 0).length
     : 0;
   return (
     <>
@@ -146,46 +128,39 @@ export function EntityShelf<TRow extends { id: string }>({
         onRetry={onRetry}
         emptyState={emptyState ?? <EntityEmptyState entity={entity} />}
         renderCard={(record) => {
-          const row = shelfRowSchema.parse(record);
-          const images = shelfImages(entity, row);
-          const title = shelfTitle(entity, row);
-          const params = browserEntityDetailParams(entity, row.id);
+          const images = shelfImages(entity, record);
+          const title = shelfTitle(entity, record);
+          const params = browserEntityDetailParams(entity, record.id);
           if (contactSheet) {
             const image = images[0];
             if (!image) return null;
             return (
-              <Tooltip key={row.id}>
-                <TooltipTrigger
-                  render={
-                    <Link
-                      to={entities[entity].routes.detail}
-                      params={params}
-                      aria-label={title}
-                      aria-current={
-                        currentRowId === row.id ? "true" : undefined
-                      }
-                      className="relative block size-8 overflow-hidden bg-muted/20 hover:outline hover:outline-1 hover:-outline-offset-1 hover:outline-ring focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-current:outline-2 aria-current:-outline-offset-2 aria-current:outline-ring"
-                      onMouseEnter={
-                        onRowHover ? () => onRowHover(record) : undefined
-                      }
-                      onMouseLeave={
-                        onRowHoverEnd ? () => onRowHoverEnd(record) : undefined
-                      }
-                      onClick={(event) => {
-                        if (
-                          !onInspect ||
-                          event.button !== 0 ||
-                          event.metaKey ||
-                          event.ctrlKey ||
-                          event.altKey ||
-                          event.shiftKey
-                        )
-                          return;
-                        event.preventDefault();
-                        onInspect(record);
-                      }}
-                    />
+              <LazyTooltip key={record.id} content={title}>
+                <Link
+                  to={entities[entity].routes.detail}
+                  params={params}
+                  aria-label={title}
+                  aria-current={currentRowId === record.id ? "true" : undefined}
+                  className="relative block size-8 overflow-hidden bg-muted/20 [contain:strict] hover:outline hover:outline-1 hover:-outline-offset-1 hover:outline-ring focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-current:outline-2 aria-current:-outline-offset-2 aria-current:outline-ring"
+                  onMouseEnter={
+                    onRowHover ? () => onRowHover(record) : undefined
                   }
+                  onMouseLeave={
+                    onRowHoverEnd ? () => onRowHoverEnd(record) : undefined
+                  }
+                  onClick={(event) => {
+                    if (
+                      !onInspect ||
+                      event.button !== 0 ||
+                      event.metaKey ||
+                      event.ctrlKey ||
+                      event.altKey ||
+                      event.shiftKey
+                    )
+                      return;
+                    event.preventDefault();
+                    onInspect(record);
+                  }}
                 >
                   <Image
                     src={image.url}
@@ -197,14 +172,13 @@ export function EntityShelf<TRow extends { id: string }>({
                         : "absolute inset-0 size-full object-cover"
                     }
                   />
-                </TooltipTrigger>
-                <TooltipContent role="tooltip">{title}</TooltipContent>
-              </Tooltip>
+                </Link>
+              </LazyTooltip>
             );
           }
           return (
             <ShelfCard
-              key={row.id}
+              key={record.id}
               record={record}
               to={entities[entity].routes.detail}
               params={params}
@@ -212,10 +186,10 @@ export function EntityShelf<TRow extends { id: string }>({
               extraCount={
                 (entity === "image"
                   ? images.length
-                  : rowDisplayCover(row).count) - 1
+                  : rowDisplayCover(record).count) - 1
               }
               title={title}
-              subtitle={recordCaption(queryClient, entity, row)}
+              subtitle={recordCaption(queryClient, entity, record)}
               entity={entity}
               compact={compact}
               onInspect={onInspect ? () => onInspect(record) : undefined}
@@ -223,7 +197,7 @@ export function EntityShelf<TRow extends { id: string }>({
               onRowHoverEnd={
                 onRowHoverEnd ? () => onRowHoverEnd(record) : undefined
               }
-              selected={currentRowId === row.id}
+              selected={currentRowId === record.id}
             />
           );
         }}

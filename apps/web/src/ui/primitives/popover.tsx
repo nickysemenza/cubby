@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import { Popover as PopoverPrimitive } from "@base-ui/react/popover"
+import { useRender } from "@base-ui/react/use-render"
 
 import { cn } from "cn"
 import { popoverElevationClassName } from "~/ui/overlays/popover-elevation"
@@ -100,7 +101,67 @@ function PopoverDescription({
   )
 }
 
+/**
+ * Renders only its trigger at rest; mounts the Base UI Popover and invokes
+ * `content` on first press so repeated rows, cards and headers pay zero
+ * resting popover fibers or subscriptions.
+ */
+function LazyPopover({
+  trigger,
+  content,
+  contentClassName,
+  align,
+  side,
+  sideOffset,
+  stopPropagation = false,
+  onOpenChange,
+}: {
+  trigger: React.ReactElement;
+  content: React.ReactNode | (() => React.ReactNode);
+  contentClassName?: string;
+  align?: PopoverPrimitive.Positioner.Props["align"];
+  side?: PopoverPrimitive.Positioner.Props["side"];
+  sideOffset?: PopoverPrimitive.Positioner.Props["sideOffset"];
+  stopPropagation?: boolean;
+  onOpenChange?: (open: boolean) => void;
+}) {
+  const [activated, setActivated] = React.useState(false);
+  const [open, setOpen] = React.useState(false);
+  const handleOpenChange = (next: boolean) => {
+    setOpen(next);
+    onOpenChange?.(next);
+  };
+  const resting = useRender({
+    render: trigger,
+    props: {
+      "aria-haspopup": "dialog",
+      "aria-expanded": false,
+      onClick(event: React.MouseEvent<HTMLElement>) {
+        if (stopPropagation) event.stopPropagation();
+        setActivated(true);
+        handleOpenChange(true);
+      },
+    },
+  });
+  if (!activated) return resting;
+  return (
+    <Popover open={open} onOpenChange={handleOpenChange}>
+      <PopoverTrigger render={trigger} />
+      <PopoverContent
+        align={align}
+        side={side}
+        sideOffset={sideOffset}
+        className={contentClassName}
+        onClick={stopPropagation ? (event) => event.stopPropagation() : undefined}
+      >
+        {open ? (typeof content === "function" ? content() : content) : null}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 export {
+  LazyPopover,
   Popover,
   PopoverContent,
   PopoverHeader,

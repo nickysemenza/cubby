@@ -25,6 +25,10 @@ import {
 } from "~/entity/entity-query";
 import { readRecordField } from "~/entity/entity-references";
 import { recordOpeningState } from "~/entity/navigation/record-opening-state";
+import {
+  matchesMediaQuery,
+  subscribeMediaQuery,
+} from "~/ui/hooks/use-media-query";
 import { SidePanel } from "~/ui/overlays/side-panel";
 import { Button } from "~/ui/primitives/button";
 import { Sheet, SheetContent, SheetTitle } from "~/ui/primitives/sheet";
@@ -88,20 +92,18 @@ interface PreviewPresentationPort {
 
 const previewPresentation = (): PreviewPresentation => {
   if (!globalThis.window) return "mobile";
-  if (globalThis.window.matchMedia(DOCK_MEDIA_QUERY).matches) return "dock";
-  if (globalThis.window.matchMedia(SHEET_MEDIA_QUERY).matches) return "sheet";
+  if (matchesMediaQuery(DOCK_MEDIA_QUERY)) return "dock";
+  if (matchesMediaQuery(SHEET_MEDIA_QUERY)) return "sheet";
   return "mobile";
 };
 
 const subscribePreviewPresentation = (onStoreChange: () => void) => {
   if (!globalThis.window) return () => undefined;
-  const dock = globalThis.window.matchMedia(DOCK_MEDIA_QUERY);
-  const sheet = globalThis.window.matchMedia(SHEET_MEDIA_QUERY);
-  dock.addEventListener("change", onStoreChange);
-  sheet.addEventListener("change", onStoreChange);
+  const unsubDock = subscribeMediaQuery(DOCK_MEDIA_QUERY, onStoreChange);
+  const unsubSheet = subscribeMediaQuery(SHEET_MEDIA_QUERY, onStoreChange);
   return () => {
-    dock.removeEventListener("change", onStoreChange);
-    sheet.removeEventListener("change", onStoreChange);
+    unsubDock();
+    unsubSheet();
   };
 };
 

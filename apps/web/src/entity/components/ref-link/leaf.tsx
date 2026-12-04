@@ -32,11 +32,7 @@ import {
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 import { HoverCard, HoverCardContent } from "~/ui/primitives/hover-card";
 import { Spinner } from "~/ui/primitives/spinner";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "~/ui/primitives/tooltip";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
 import {
   type RecordPillFact,
   RecordPillHost,
@@ -527,10 +523,7 @@ export function AuditRefLink({
     </Link>
   );
   return layout === "row" ? (
-    <Tooltip>
-      <TooltipTrigger render={link} />
-      <TooltipContent>{title}</TooltipContent>
-    </Tooltip>
+    <LazyTooltip content={title}>{link}</LazyTooltip>
   ) : (
     link
   );
@@ -589,12 +582,7 @@ export function FilterRefLink({
     </Link>
   );
 
-  return (
-    <Tooltip>
-      <TooltipTrigger render={link} />
-      <TooltipContent>{label}</TooltipContent>
-    </Tooltip>
-  );
+  return <LazyTooltip content={label}>{link}</LazyTooltip>;
 }
 
 // ── order ──────────────────────────────────────────────────────────────────
