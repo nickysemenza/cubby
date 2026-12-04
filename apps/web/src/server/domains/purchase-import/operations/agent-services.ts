@@ -1,4 +1,4 @@
-import { runEntityId } from "@cubby/schemas/identifiers";
+import { type EmailId, runEntityId } from "@cubby/schemas/identifiers";
 /**
  * The import agent's only authority over Cubby: one Run's services. Each call
  * opens its own database scope. Domain writes travel through the Run's
@@ -23,6 +23,7 @@ import { sha256Uuid } from "@cubby/shared/sha256";
 import { z } from "zod";
 
 import { runWithExecutionCtx, withCfEnv } from "~/server/cf-env";
+import type { Database } from "~/server/db";
 import type {
   PurchaseCoordinatorClaim,
   PurchaseDispatchEnvironment,
@@ -31,14 +32,13 @@ import type {
 import { assertNotInMaintenance } from "~/server/http/maintenance";
 import { retryWriteAdmission } from "~/server/kernel/gate";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
-import { getAuthSecret } from "~/server/lib/auth-configuration";
 
 /** The MCP endpoint the delegation bearer's audience names. */
 const MCP_URL = "https://cubby.internal/api/mcp";
 
 type HostContext = { waitUntil(promise: Promise<unknown>): void };
 
-/** One database scope with this Worker's bindings. */
+/** One database scope with this Worker's bindings, routed to the background Hyperdrive pool. */
 function withHostDatabase<T>(
   env: Env,
   ctx: HostContext,
@@ -49,10 +49,13 @@ function withHostDatabase<T>(
   ) => Promise<T>,
 ): Promise<T> {
   assertNotInMaintenance(env);
+  const connectionString =
+    env.HYPERDRIVE_BACKGROUND?.connectionString ??
+    env.HYPERDRIVE.connectionString;
   return withCfEnv(env, () =>
     runWithExecutionCtx(ctx, async () => {
       const { db, withInvocationDb } = await import("~/server/db");
-      return withInvocationDb(env.HYPERDRIVE.connectionString, async () =>
+      return withInvocationDb(connectionString, async () =>
         fn(
           db,
           await import("~/server/domains/run/repo/run-control"),
@@ -140,6 +143,23 @@ export function wakeWaitingDispatch(
   });
 }
 
+/** Fence on an already-open database handle or transaction without opening a second pool. */
+export async function fenceDispatchOnDb(
+  db: Database,
+  runId: string,
+  token: string,
+): Promise<void> {
+  const [{ fenceClaim }, { repositoryQueries }] = await Promise.all([
+    import("~/server/kernel/claim"),
+    import("~/server/db/repository-access.boundary"),
+  ]);
+  await fenceClaim(
+    repositoryQueries(db),
+    { table: "Pass", name: "run.execute", key: runId },
+    token,
+  );
+}
+
 /** Host RPCs and every scoped effect require the Run's live Pass token. */
 export function fenceDispatch(
   env: Env,
@@ -147,18 +167,9 @@ export function fenceDispatch(
   runId: string,
   token: string,
 ): Promise<void> {
-  return withHostDatabase(env, ctx, async (db) => {
-    const [{ fenceClaim }, { repositoryQueries }] = await Promise.all([
-      import("~/server/kernel/claim"),
-      import("~/server/db/repository-access.boundary"),
-    ]);
-    const q = repositoryQueries(db);
-    await fenceClaim(
-      q,
-      { table: "Pass", name: "run.execute", key: runId },
-      token,
-    );
-  });
+  return withHostDatabase(env, ctx, (db) =>
+    fenceDispatchOnDb(db, runId, token),
+  );
 }
 
 /** The committed Answer precedes replaying a complete model response to Pi. */
@@ -168,14 +179,16 @@ export function agentModelTurn(
   rawRunId: string,
   input: { generation: string; request: z.JSONType; recovery?: "unknown" },
   send: () => Promise<Response>,
-  fence: () => Promise<void>,
+  fence: (db: Database) => Promise<void>,
 ): Promise<Response> {
   return withHostDatabase(env, ctx, async (db, service) => {
     const scope = await service.loadRunScope(db, runEntityId.parse(rawRunId));
     if (scope.public.dispatchEventId !== input.generation)
       throw new WorkSupersededError();
     const { runAgentTurn } = await import("./agent-turn-ask");
-    return runAgentTurn(db, { runId: rawRunId, ...input }, send, fence);
+    return runAgentTurn(db, { runId: rawRunId, ...input }, send, () =>
+      fence(db),
+    );
   });
 }
 
@@ -209,6 +222,8 @@ export function coordinatorEnvironment(
   };
 }
 
+const MAX_CACHED_EMAIL_IDS = 256;
+
 /** The services of `runId`, executing with this Worker's bindings. */
 export function runServicesFor(
   env: Env,
@@ -218,18 +233,20 @@ export function runServicesFor(
     fence,
     claimToken,
   }: {
-    /** pi's services: refuse database work once the coordinator lost its turn. */
-    fence?: () => Promise<void>;
+    /** pi's services: refuse database work once the coordinator lost its turn, on the RPC's own pool/tx. */
+    fence?: (db: Database) => Promise<void>;
     claimToken?: () => string | undefined;
   } = {},
 ): RunServices {
   const runId = runEntityId.parse(rawRunId);
-  const withDatabase = async <T>(
+  const emailIdCache = new Map<string, EmailId>();
+  const withDatabase = <T>(
     fn: Parameters<typeof withHostDatabase<T>>[2],
-  ): Promise<T> => {
-    await fence?.();
-    return withHostDatabase(env, ctx, fn);
-  };
+  ): Promise<T> =>
+    withHostDatabase(env, ctx, async (db, service, operation) => {
+      await fence?.(db);
+      return fn(db, service, operation);
+    });
 
   const requireAgentScope = async (
     db: typeof import("~/server/db").db,
@@ -242,10 +259,17 @@ export function runServicesFor(
       );
     return scope;
   };
-  const withAgentDatabase: typeof withDatabase = (fn) =>
+  const withAgentDatabase = <T>(
+    fn: (
+      database: typeof import("~/server/db").db,
+      service: typeof import("~/server/domains/run/repo/run-control"),
+      operation: typeof import("~/server/domains/run/repo/operation"),
+      scope: Awaited<ReturnType<typeof requireAgentScope>>,
+    ) => Promise<T>,
+  ): Promise<T> =>
     withDatabase(async (db, service, operation) => {
-      await requireAgentScope(db, service);
-      return fn(db, service, operation);
+      const scope = await requireAgentScope(db, service);
+      return fn(db, service, operation, scope);
     });
   return {
     admitPaidInference: () =>
@@ -312,44 +336,104 @@ export function runServicesFor(
       const target = new URL(MCP_URL);
       target.search = new URL(request.url).search;
       const headers = new Headers(request.headers);
+      const contextHeaders = new Headers(request.headers);
+      contextHeaders.set("origin", target.origin);
       const body =
         request.method === "GET" || request.method === "HEAD"
           ? undefined
           : await request.arrayBuffer();
-      return withDatabase(async (db, service) => {
-        const scope = await requireAgentScope(db, service);
+      return withHostDatabase(env, ctx, async (db, service) => {
+        if (fence) await fence(db);
         const [
-          { findActivePurchaseAgentGrant, issuePurchaseAgentDelegation },
-          { handleMcpHttpRequest },
+          { PURCHASE_AGENT_OAUTH_CLIENT_ID },
+          { delegatedMcpPrincipal, delegatedRunHolds },
+          { createRequestContext, requireActor },
+          { memoizeInRequest, withRequestMemo },
+          { unauthorizedResponse },
+          { handleMcpHttpRequest, serveMcpWithPrincipal },
         ] = await Promise.all([
           import("~/server/domains/run/repo/agent-auth"),
+          import("~/server/http/authenticate"),
+          import("~/server/http/request-context"),
+          import("~/server/http/request-memo"),
+          import("~/server/mcp/auth"),
           import("~/server/mcp/http-handler"),
         ]);
-        const grant = await findActivePurchaseAgentGrant(db, scope.actorUserId);
-        if (!grant) {
+        const auth = await service.loadAgentMcpAuth(
+          db,
+          runId,
+          PURCHASE_AGENT_OAUTH_CLIENT_ID,
+        );
+        if (!agentImportRunPurpose.safeParse(auth.purpose).success)
+          throw new Error(
+            "This host service is available only to Mail import and photo inventory Runs",
+          );
+        if (!auth.grantId) {
           await service.pauseRunForAuthorization(db, runId);
           throw new Error("Purchase Agent authorization is required");
         }
         const passToken = claimToken?.();
         if (!passToken)
           throw new Error("Coordinator has no active Pass claim.");
-        // A fresh run-bound bearer per request; the MCP handler verifies it,
-        // the live grant, and LedgerParty ownership exactly as for any client.
-        headers.set(
-          "authorization",
-          `Bearer ${await issuePurchaseAgentDelegation({
+        const generation = stampedGeneration(body, auth.dispatchEventId);
+        if (
+          auth.status !== "running" ||
+          !generation ||
+          !delegatedRunHolds(
+            {
+              actorUserId: auth.actorUserId,
+              ledgerPartyId: auth.ledgerPartyId,
+              public: { purpose: auth.purpose },
+            },
+            auth.actorUserId,
+            auth.party,
+          )
+        )
+          return unauthorizedResponse();
+        if (!fence) {
+          const { ClaimLapsedError } = await import("~/server/kernel/claim");
+          try {
+            await fenceDispatchOnDb(db, runId, passToken);
+          } catch (error) {
+            if (error instanceof ClaimLapsedError)
+              return unauthorizedResponse();
+            throw error;
+          }
+        }
+        const grantId = auth.grantId;
+        return withRequestMemo(async () => {
+          await memoizeInRequest(
+            `currentParty:strong:${auth.actorUserId}`,
+            () => Promise.resolve(auth.party),
+          );
+          const context = requireActor(
+            await createRequestContext({
+              headers: contextHeaders,
+              actor: {
+                userId: auth.actorUserId,
+                sessionId: null,
+                channel: "mcp",
+                oauthClientId: PURCHASE_AGENT_OAUTH_CLIENT_ID,
+                runId,
+                agentId: `pi:${runId}:${model}`,
+                generation,
+              },
+            }),
+          );
+          const principal = delegatedMcpPrincipal(context, contextHeaders, {
             runId,
-            userId: scope.actorUserId,
-            grantId: grant.id,
+            grantId,
             passToken,
-            model,
-            generation: stampedGeneration(body, scope.public.dispatchEventId),
-            secret: getAuthSecret(),
-          })}`,
-        );
-        return handleMcpHttpRequest(
-          new Request(target, { method: request.method, headers, body }),
-        );
+            generation,
+          });
+          return handleMcpHttpRequest(
+            new Request(target, { method: request.method, headers, body }),
+            (req, progress) => {
+              progress.authenticated();
+              return serveMcpWithPrincipal(req, progress, principal);
+            },
+          );
+        });
       });
     },
 
@@ -365,9 +449,8 @@ export function runServicesFor(
     },
     claimNextWork: (input) => {
       const ref = purchaseAgentOperationRef.parse(input);
-      return withAgentDatabase(async (db, service, operation) => {
-        const scope = await service.loadRunScope(db, runId);
-        return operation.executeLeasedOperation(
+      return withAgentDatabase(async (db, _service, operation, scope) =>
+        operation.executeLeasedOperation(
           db,
           {
             runId,
@@ -388,27 +471,38 @@ export function runServicesFor(
                 ).claimPhotoInventoryWork(db, runId);
             }
           },
-        );
-      });
+        ),
+      );
     },
 
     recordAgentUsage: (input) => {
       const { source, ...event } = agentUsageEvent.parse(input);
-      return withDatabase(async (db) => {
-        const [{ recordAiUsage }, { runEntityId }, { readRunEmailId }] =
-          await Promise.all([
-            import("~/server/ai/usage"),
-            import("@cubby/schemas/identifiers"),
-            import("~/server/domains/purchase-import/repo/gmail/persistence"),
-          ]);
-        const emailId = source
-          ? await readRunEmailId(db, { runId, ...source })
-          : null;
+      if (claimToken && !claimToken())
+        return Promise.reject(new Error("Coordinator has no Pass claim"));
+      return withHostDatabase(env, ctx, async (db) => {
+        const { recordAiUsage } = await import("~/server/ai/usage");
+        let emailId: EmailId | null = null;
+        if (source) {
+          const cacheKey = `${source.mailboxId}\0${source.messageId}`;
+          const cached = emailIdCache.get(cacheKey);
+          if (cached !== undefined) {
+            emailId = cached;
+          } else {
+            const { readRunEmailId } =
+              await import("~/server/domains/purchase-import/repo/gmail/persistence");
+            emailId = await readRunEmailId(db, { runId, ...source });
+            if (emailId) {
+              if (emailIdCache.size >= MAX_CACHED_EMAIL_IDS)
+                emailIdCache.clear();
+              emailIdCache.set(cacheKey, emailId);
+            }
+          }
+        }
         await recordAiUsage(db, {
           ...event,
           entity: emailId ? { entityKind: "email", entityId: emailId } : null,
           eventId: await sha256Uuid(`purchase-agent:${runId}:${event.eventId}`),
-          runId: runEntityId.parse(runId),
+          runId,
           // Prompt-cache traffic is token evidence, not a caller cache.
           cacheStatus: "none",
         });
@@ -417,8 +511,8 @@ export function runServicesFor(
 
     updateAgentProgress: (input) => {
       const report = agentProgressReport.parse(input);
-      return withDatabase((db, service) =>
-        service.updateAgentProgress(db, { runId, ...report }),
+      return withHostDatabase(env, ctx, (db, service) =>
+        service.updateAgentProgress(db, { runId, ...report }, { fence }),
       );
     },
 

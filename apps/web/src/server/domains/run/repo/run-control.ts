@@ -1,5 +1,7 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import {
+  parseEntityId,
+  parseShortcodeFor,
   userId,
   runEntityId,
   vendorAccountId,
@@ -11,6 +13,7 @@ import {
   coordinatorModelFor,
   importRunAgentIdentity,
 } from "@cubby/schemas/import-run-agent";
+import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import {
   type AgentFailureCode,
   type AgentProgressEvent,
@@ -40,6 +43,7 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
+import { oauthRefreshToken, session } from "~/server/db/auth.schema";
 import { vendorAccountLabelSql } from "~/server/db/computed/vendor-account-label";
 import {
   databaseForTransaction,
@@ -221,12 +225,85 @@ export async function loadRunScopeByShortcode(db: Database, publicId: string) {
   return loadRunScope(db, row.id);
 }
 
+/**
+ * Single-query authorization snapshot for an in-process coordinator MCP call:
+ * verifies the Run's live LedgerParty ownership, the actor's active OAuth
+ * delegation grant, and the actor's member LedgerParty without Vendor joins.
+ */
+export async function loadAgentMcpAuth(
+  db: Database,
+  runId: RunId,
+  clientId: string,
+) {
+  const parsedRunId = runEntityId.parse(runId);
+  const now = new Date();
+  const [row] = await getDb(db)
+    .select({
+      runId: runTable.id,
+      agentId: runTable.agentSessionId,
+      purpose: runTable.purpose,
+      status: runTable.status,
+      dispatchEventId: runTable.dispatchEventId,
+      ledgerPartyId: runTable.ledgerPartyId,
+      actorUserId: runTable.actorUserId,
+      grantId: sql<string | null>`(
+        SELECT ${oauthRefreshToken.id}
+        FROM ${oauthRefreshToken}
+        INNER JOIN ${session}
+          ON ${session.id} = ${oauthRefreshToken.sessionId}
+          AND ${session.expiresAt} > ${now}
+        WHERE ${oauthRefreshToken.clientId} = ${clientId}
+          AND ${oauthRefreshToken.userId} = ${outer(runTable.actorUserId)}
+          AND ${oauthRefreshToken.revoked} IS NULL
+          AND (${oauthRefreshToken.expiresAt} IS NULL OR ${oauthRefreshToken.expiresAt} > ${now})
+        ORDER BY ${oauthRefreshToken.createdAt} DESC
+        LIMIT 1
+      )`,
+      party: sql<{ id: string; shortcode: string; name: string } | null>`(
+        SELECT jsonb_build_object('id', mp.id, 'shortcode', mp.shortcode, 'name', mp.name)
+        FROM "LedgerParty" mp
+        WHERE mp."userId" = ${outer(runTable.actorUserId)}
+          AND mp.kind = ${ledgerPartyKind.enum.member}
+          AND ${notDeleted("mp")}
+        LIMIT 1
+      )`,
+    })
+    .from(runTable)
+    .innerJoin(
+      ledgerParty,
+      and(eq(ledgerParty.id, runTable.ledgerPartyId), notDeleted(ledgerParty)),
+    )
+    .where(eq(runTable.id, parsedRunId))
+    .limit(1);
+  // Only runs that group AI work lack a party, and they have no import scope.
+  if (!row || !row.agentId || !row.actorUserId || !row.ledgerPartyId)
+    throw new Error("Import run ownership is unavailable");
+  return {
+    runId: row.runId,
+    agentId: row.agentId,
+    purpose: row.purpose,
+    status: row.status,
+    dispatchEventId: row.dispatchEventId,
+    ledgerPartyId: row.ledgerPartyId,
+    actorUserId: userId.parse(row.actorUserId),
+    grantId: row.grantId,
+    party: row.party
+      ? {
+          id: parseEntityId("ledgerParty", row.party.id),
+          shortcode: parseShortcodeFor("ledgerParty", row.party.shortcode),
+          name: row.party.name,
+        }
+      : null,
+  };
+}
+
 export async function updateAgentProgress(
   db: Database,
   rawInput: AgentProgressEvent,
+  options?: { fence?: (tx: Database) => Promise<void> },
 ) {
   const input = agentProgressEvent.parse(rawInput);
-  return recordRunProgress(db, input);
+  return recordRunProgress(db, input, undefined, options);
 }
 
 export async function pauseRunForAuthorization(db: Database, runId: RunId) {

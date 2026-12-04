@@ -21,7 +21,7 @@ import {
   runWorkSample,
 } from "@cubby/schemas/run-work-progress";
 import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
-import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, eq, exists, inArray, isNull, ne, sql } from "drizzle-orm";
 import type { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -139,7 +139,7 @@ export async function recordRunStepPage(
   runId: RunId,
   key: string,
   page: Parameters<typeof writeRunStepPage>[3],
-) {
+): Promise<boolean> {
   if (!hasWorkflowExecution()) return writeRunStepPage(db, runId, key, page);
   return withTransactionDatabase(db, async (tx) => {
     await assertWorkflowEffect(tx);
@@ -159,8 +159,10 @@ async function writeRunStepPage(
     pausedReason?: string | null;
     pausedUntil?: Date | null;
     meta?: RunStepMeta;
+    /** Guard the write against a Run that stopped/cancelled while the page ran. */
+    requireRunning?: boolean;
   },
-) {
+): Promise<boolean> {
   const delta = page.delta ?? {};
   const failedRefs = (page.errors ?? []).flatMap((error) =>
     error.ref ? [error.ref] : [],
@@ -201,10 +203,33 @@ async function writeRunStepPage(
         ...(isTerminalStep(page.state) && { endedAt: now }),
       }),
     })
-    .where(and(eq(runStep.runId, runId), eq(runStep.key, key)))
+    .where(
+      and(
+        eq(runStep.runId, runId),
+        eq(runStep.key, key),
+        ...(page.requireRunning
+          ? [
+              exists(
+                getDb(db)
+                  .select({ id: run.id })
+                  .from(run)
+                  .where(
+                    and(
+                      eq(run.id, runId),
+                      eq(run.status, runStatus.enum.running),
+                      notDeleted(run),
+                      isNull(run.retiredAt),
+                    ),
+                  ),
+              ),
+            ]
+          : []),
+      ),
+    )
     .returning({ id: runStep.id });
   if (changed.length)
     await recordChange(db, { kind: "projection", categories: ["run"] });
+  return changed.length > 0;
 }
 
 /** Re-admits a failed step: its failures become work again, counts stay history. */

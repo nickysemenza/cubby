@@ -28,6 +28,19 @@ export const touchedDrainWork = () => [
   ...(explicitDrain.getStore()?.values() ?? []),
 ];
 
+const roundActivity = new AsyncLocalStorage<{
+  asks: boolean;
+  passes: boolean;
+}>();
+export const withKernelRoundActivity = <T>(
+  activity: { asks: boolean; passes: boolean },
+  work: () => Promise<T>,
+): Promise<T> => roundActivity.run(activity, work);
+export const noteKernelRoundActivity = (kind: "asks" | "passes") => {
+  const current = roundActivity.getStore();
+  if (current) current[kind] = true;
+};
+
 /** Background providers yield durable work rather than polling a sibling invocation. */
 export const inWorkContext = (): boolean => active.getStore() === true;
 export const withWorkContext = <T>(work: () => Promise<T>): Promise<T> =>

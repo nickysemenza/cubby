@@ -301,8 +301,15 @@ async function advance(
       availableAt: null,
       waitCause: "sweep_turn",
     };
-  if (RUN_KINDS[purpose].execution === "steps")
-    return advanceSteps(db, claim, cursor, runId, params);
+  if (RUN_KINDS[purpose].execution === "steps") {
+    const liveOwner =
+      before.status === "running" &&
+      before.deletedAt === null &&
+      before.retiredAt === null
+        ? before
+        : undefined;
+    return advanceSteps(db, claim, cursor, runId, params, liveOwner);
+  }
   const pending = await (
     await import("~/server/domains/purchase-import/service/gmail/reclassification-run")
   ).advanceReclassificationRun(db, params);
@@ -316,10 +323,11 @@ async function advanceSteps(
   cursor: RunPassCursor,
   runId: RunId,
   params: { runId: RunId; attempt: number },
+  liveOwner?: Awaited<ReturnType<typeof readRun>>,
 ): Promise<PassResult> {
   const next = await (
     await import("~/server/domains/run/service/step-run")
-  ).advanceStepRun(db, params);
+  ).advanceStepRun(db, params, undefined, liveOwner);
   if (next.kind === "finished" || next.kind === "lost") {
     return { cursor, done: true };
   }

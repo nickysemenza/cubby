@@ -188,21 +188,15 @@ async function jsonRpcFailure<TError>(failure: {
   );
 }
 
-async function serveAuthenticatedMcp(
-  request: Request,
+export async function serveMcpWithPrincipal(
+  _request: Request,
   progress: McpRequestProgress,
+  principal: import("~/server/http/authenticate").Principal,
 ): Promise<Response> {
   const { handleMcpRequest } = await import("~/server/mcp/server");
-  const { unauthorizedResponse } = await import("~/server/mcp/auth");
-  const { authenticate, isChallenge, MCP_AUTH } =
-    await import("~/server/http/authenticate");
   const { recordMcpToolCall } =
     await import("~/server/observability/analytics-engine");
 
-  const principal = await authenticate(request, MCP_AUTH, {
-    onVerified: progress.authenticated,
-  });
-  if (isChallenge(principal)) return unauthorizedResponse();
   const { request: served, parsedBody } = await progress.readBody();
   const { actorContext } = principal.context;
   const runId = principal.delegation?.runId;
@@ -226,4 +220,19 @@ async function serveAuthenticatedMcp(
       },
     },
   });
+}
+
+async function serveAuthenticatedMcp(
+  request: Request,
+  progress: McpRequestProgress,
+): Promise<Response> {
+  const { unauthorizedResponse } = await import("~/server/mcp/auth");
+  const { authenticate, isChallenge, MCP_AUTH } =
+    await import("~/server/http/authenticate");
+
+  const principal = await authenticate(request, MCP_AUTH, {
+    onVerified: progress.authenticated,
+  });
+  if (isChallenge(principal)) return unauthorizedResponse();
+  return serveMcpWithPrincipal(request, progress, principal);
 }

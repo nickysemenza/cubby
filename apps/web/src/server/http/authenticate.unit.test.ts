@@ -190,6 +190,21 @@ describe("MCP tokens", () => {
   });
 
   it("carries a delegation only while its grant and Run hold", async () => {
+    const party = {
+      id: "00000000-0000-4000-8000-000000000010",
+      shortcode: "PER-0001",
+      name: "Synthetic Member",
+    };
+    const currentParty = vi.fn(async () => party);
+    ports.context.mockResolvedValue({
+      actorContext: {
+        userId: "user-fixture",
+        channel: "mcp",
+        oauthClientId: "agent-fixture",
+        runId: RUN_ID,
+      },
+      currentParty,
+    });
     ports.verifyMcpToken.mockResolvedValue({
       userId: "user-fixture",
       sessionId: null,
@@ -209,6 +224,12 @@ describe("MCP tokens", () => {
         },
         context: { actorContext: { runId: RUN_ID } },
       },
+    );
+    expect(currentParty).toHaveBeenCalledTimes(1);
+    expect(ports.delegationHolds).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ runId: RUN_ID, grantId: "grant-fixture" }),
+      party,
     );
 
     ports.delegationHolds.mockResolvedValue(false);

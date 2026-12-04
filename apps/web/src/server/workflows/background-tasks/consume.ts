@@ -58,7 +58,12 @@ export async function handleBackgroundQueueBatch(
       ...bodies.flatMap((body) => (body?.at && !body.routine ? [body.at] : [])),
       ...replayed.flatMap((wake) => (wake.at ? [wake.at] : [])),
     ]);
-    if (bodies.some((body) => body?.ring) || replayed.some((wake) => wake.ring))
+    const hasRing =
+      bodies.some((body) => body?.ring) || replayed.some((wake) => wake.ring);
+    const hasScheduledWake =
+      bodies.some((body) => Boolean(body?.at) && !body?.routine) ||
+      replayed.some((wake) => Boolean(wake.at));
+    if (hasRing)
       await (
         await import("~/server/domains/image-processing/repo/image-processing-ring")
       ).ringDueDeviceWork(db);
@@ -66,14 +71,16 @@ export async function handleBackgroundQueueBatch(
       const { ran, exhausted } = await runProductionKernel(db, {
         budgetMs: KERNEL_SLICE_MS,
       });
-      let alertAt: Date | null;
-      try {
-        const { dispatchBackgroundAlerts } =
-          await import("~/server/generic/push/repo/delivery");
-        alertAt = await dispatchBackgroundAlerts(db);
-      } catch (error) {
-        ports.captureException(error);
-        alertAt = null; // The next daytime check retries dispatch after a failed scan.
+      let alertAt: Date | null = null;
+      if (ran > 0 || hasRing || hasScheduledWake) {
+        try {
+          const { dispatchBackgroundAlerts } =
+            await import("~/server/generic/push/repo/delivery");
+          alertAt = await dispatchBackgroundAlerts(db);
+        } catch (error) {
+          ports.captureException(error);
+          alertAt = null; // The next daytime check retries dispatch after a failed scan.
+        }
       }
       return { ran, exhausted, alertAt };
     });

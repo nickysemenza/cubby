@@ -118,6 +118,7 @@ export async function recordRunProgress(
   db: Database,
   input: AgentProgressEvent,
   now = new Date(),
+  options?: { fence?: (tx: Database) => Promise<void> },
 ): Promise<{ recorded: boolean }> {
   const id = runEntityId.parse(input.runId);
   return withTransactionDatabase(db, async (database) => {
@@ -140,6 +141,7 @@ export async function recordRunProgress(
       .where(eq(run.id, id))
       .for("no key update");
     await assertWorkflowEffect(database);
+    await options?.fence?.(database);
     if (!current) throw new Error("Progress Run does not exist");
     if (current.duplicate) return { recorded: false };
     const generation =

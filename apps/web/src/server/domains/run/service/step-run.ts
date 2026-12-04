@@ -21,6 +21,7 @@ type JsonValue = RunStepInput["boundary"];
 import type { Database } from "~/server/db";
 import { measurePage, type PageWork } from "~/server/kernel/page-work";
 import type { WorkflowRunParams } from "~/server/workflows/runs/contract";
+import { currentRunExecution } from "~/server/workflows/runs/execution";
 import {
   claimWorkflowRun,
   launchWorkflowRun,
@@ -281,16 +282,35 @@ export async function advanceStepRun(
   db: Database,
   params: WorkflowRunParams,
   plan?: StepPlan,
+  prefetchedOwner?: RunRow,
 ): Promise<StepAdvance> {
-  const owner = await claimWorkflowRun(db, params);
+  let owner: RunRow | null;
+  if (prefetchedOwner) {
+    const execution = currentRunExecution();
+    owner =
+      execution &&
+      execution.runId === params.runId &&
+      execution.generation === params.attempt &&
+      prefetchedOwner.status === "running" &&
+      prefetchedOwner.deletedAt === null &&
+      prefetchedOwner.retiredAt === null
+        ? prefetchedOwner
+        : null;
+  } else {
+    owner = await claimWorkflowRun(db, params);
+  }
   if (!owner || !isStepRunPurpose(owner.purpose)) return { kind: "lost" };
   const steps = plan ?? (await planForRun(owner));
-  await ensureRunSteps(
-    db,
-    owner.id,
-    steps.map((entry) => entry.declaration),
-  );
-  const rows = await listRunSteps(db, owner.id);
+  let rows = await listRunSteps(db, owner.id);
+  const existingKeys = new Set(rows.map((step) => step.key));
+  if (steps.some((entry) => !existingKeys.has(entry.declaration.key))) {
+    await ensureRunSteps(
+      db,
+      owner.id,
+      steps.map((entry) => entry.declaration),
+    );
+    rows = await listRunSteps(db, owner.id);
+  }
   const next = rows.find((step) => !isTerminalStep(step.state));
   if (!next) {
     await finishStepRun(db, owner, rows, params.attempt);
@@ -347,8 +367,6 @@ export async function advanceStepRun(
   const { result: page, sample } = await measurePage((work) =>
     entry.driver.page({ ...context(step), work }),
   );
-  if (!(await claimWorkflowRun(db, params, "id")))
-    return lostAfterPage(db, owner);
   const recorded = await recordStepPage(db, owner, step, {
     declaration: entry.declaration,
     page,
@@ -446,13 +464,15 @@ async function recordStepPage(
   if (meta.work)
     meta.work.current.activity =
       page.kind === "progress" && page.waitSeconds ? "capacity" : "publishing";
-  await recordRunStepPage(db, owner.id, step.key, {
+  const written = await recordRunStepPage(db, owner.id, step.key, {
     ...(page.delta && { delta: page.delta }),
     ...(page.errors && { errors: page.errors }),
     ...(page.cursor !== undefined && { cursor: page.cursor }),
     meta,
     ...(ending && { state: counts.failed > 0 ? "failed" : "done" }),
+    requireRunning: true,
   });
+  if (!written) return lostAfterPage(db, owner);
   if (page.kind === "paused") {
     await pauseStep(db, owner, step, page.reason, page.until, input.attempt);
     return { kind: "paused", waitReason: page.waitReason };

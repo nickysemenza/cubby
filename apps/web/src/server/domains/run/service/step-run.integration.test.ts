@@ -845,4 +845,213 @@ describe("step-ledger Runs", () => {
       endedAt: null,
     });
   });
+
+  it("skips ensureRunSteps and redundant Run reads on steady-state step pages while fencing cancellation", async () => {
+    const { withDatabaseOperationMetrics } =
+      await import("~/server/db/db-observability");
+    const { id, params } = await startRun();
+    const scan = scripted("scan", [
+      { kind: "progress", delta: { done: 1 }, cursor: 1, done: false },
+      { kind: "progress", delta: { done: 1 }, cursor: 2, done: false },
+      { kind: "progress", delta: { done: 1 }, cursor: 3, done: true },
+    ]);
+    // Page 1 creates RunStep rows and transitions the step to running.
+    await advanceStepRun(ctx.db, params, [scan.entry]);
+    const prefetched = await readRun(id);
+    expect(prefetched).toBeDefined();
+
+    // Page 2 with prefetchedOwner: listRunSteps + recordRunStepPage (BEGIN, Pass fence, guarded UPDATE, recordChange, COMMIT) — no ensureRunSteps INSERT and no extra Run SELECT.
+    const steady = await withRunPassFixture(ctx.db, id, () =>
+      withDatabaseOperationMetrics(async (metrics) => {
+        const result = await advanceStepRunImplementation(
+          ctx.db,
+          params,
+          [scan.entry],
+          prefetched,
+        );
+        return { result, queries: metrics.queryCount };
+      }),
+    );
+    expect(steady.result).toEqual({ kind: "continue" });
+    expect(steady.queries).toBeLessThanOrEqual(6);
+
+    // If a member cancels the Run while page 3 executes, the guarded UPDATE detects it and stops AI work.
+    const cancelDuringPage = scripted("scan", [
+      { kind: "progress", delta: { done: 1 }, cursor: 4, done: true },
+    ]);
+    const originalPage = cancelDuringPage.entry.driver.page;
+    cancelDuringPage.entry.driver.page = async (stepCtx) => {
+      await getDb(ctx.db)
+        .update(run)
+        .set({ status: "failed", failureCode: "user_cancelled" })
+        .where(eq(run.id, id));
+      return originalPage(stepCtx);
+    };
+    const cancelled = await advanceStepRun(
+      ctx.db,
+      params,
+      [cancelDuringPage.entry],
+      prefetched,
+    );
+    expect(cancelled).toEqual({ kind: "lost" });
+    const [stepRow] = await readRunSteps(ctx.db, id);
+    expect(stepRow?.done).toBe(2);
+    expect(stepRow?.state).toBe("running");
+  });
+
+  it("matches runWork ask counts in one statement via runAskSummary", async () => {
+    const { withDatabaseOperationMetrics } =
+      await import("~/server/db/db-observability");
+    const { repositoryQueries } =
+      await import("~/server/db/repository-access.boundary");
+    const { runAskSummary, runWork } = await import("~/server/kernel/api");
+    const { id } = await startRun();
+    const q = repositoryQueries(ctx.db);
+    const rejectedError = JSON.stringify({
+      causes: [{ name: "ProviderRejectedError", status: 400 }],
+    });
+    const producer = "model";
+    const answered = "answered";
+    const queued = "queued";
+    const unknown = "unknown";
+    const unknownError = "synthetic ambiguous outcome";
+    const exhaustedError = "synthetic exhausted error";
+    // Insert one Ask in each classification: answered, abandoned, stuck (unknown),
+    // stuck (exhausted), rejected (ended), and queued (pending).
+    await q.execute(sql`
+      WITH inserted AS (
+        INSERT INTO "Ask" ("inputHash", feature, producer, "promptVersion", input, state, attempts, "maxAttempts", "cancelledAt", "lastError")
+        VALUES
+          ('syn-summary-answered-' || ${id}, 'fields.extract', ${producer}, '1', '{}'::jsonb, ${answered}, 1, 3, NULL, NULL),
+          ('syn-summary-abandoned-' || ${id}, 'fields.extract', ${producer}, '1', '{}'::jsonb, ${queued}, 0, 3, now(), NULL),
+          ('syn-summary-unknown-' || ${id}, 'fields.extract', ${producer}, '1', '{}'::jsonb, ${unknown}, 1, 3, NULL, ${unknownError}),
+          ('syn-summary-exhausted-' || ${id}, 'fields.extract', ${producer}, '1', '{}'::jsonb, ${queued}, 3, 3, NULL, ${exhaustedError}),
+          ('syn-summary-rejected-' || ${id}, 'fields.extract', ${producer}, '1', '{}'::jsonb, ${queued}, 3, 3, NULL, ${rejectedError}),
+          ('syn-summary-pending-' || ${id}, 'fields.extract', ${producer}, '1', '{}'::jsonb, ${queued}, 0, 3, NULL, NULL)
+        RETURNING id
+      )
+      INSERT INTO "AskScope" ("askId", "scopeKind", "scopeKey", "runId")
+      SELECT id, 'fields', 'run:' || ${id}, ${id}::uuid FROM inserted`);
+
+    const full = await runWork(ctx.db, id);
+    const expected = {
+      total: full.asks.length,
+      completed: full.asks.filter((ask) => ask.state === "answered").length,
+      failed: full.asks.filter(
+        (ask) =>
+          ask.stage === "stuck" ||
+          (ask.stage === "ended" && ask.state !== "abandoned"),
+      ).length,
+      skipped: full.asks.filter((ask) => ask.state === "abandoned").length,
+    };
+    const measured = await withDatabaseOperationMetrics(async (metrics) => {
+      const summary = await runAskSummary(ctx.db, id);
+      return { summary, queries: metrics.queryCount };
+    });
+    expect(measured.queries).toBe(1);
+    expect(measured.summary).toEqual({
+      ...expected,
+      pending:
+        expected.total -
+        expected.completed -
+        expected.failed -
+        expected.skipped,
+    });
+    expect(measured.summary).toEqual({
+      total: 6,
+      completed: 1,
+      failed: 3,
+      skipped: 1,
+      pending: 1,
+    });
+  });
+
+  it("looks up reclassification receipts by exact key without scanning the Run", async () => {
+    const { withDatabaseOperationMetrics } =
+      await import("~/server/db/db-observability");
+    const { mailHandlingReceipt } = await import("~/server/db/retained-tables");
+    const {
+      readReclassificationReceiptByKey,
+      readReclassificationReceiptsByKeys,
+      reclassificationReceiptKey,
+    } =
+      await import("~/server/domains/purchase-import/repo/gmail/reclassification-receipt");
+    const party = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic receipt member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const { id } = await startRun();
+    const mailboxId = crypto.randomUUID();
+    const emails = await Promise.all(
+      [1, 2, 3].map(async (n) => {
+        const checksum = String(n).repeat(64);
+        return insertWithShortcode(ctx.db, "email", {
+          ledgerPartyId: party.id,
+          mailboxId,
+          messageId: `synthetic-rcp-msg-${n}`,
+          threadId: `synthetic-rcp-thread-${n}`,
+          sender: "sender@example.test",
+          subject: `Synthetic ${n}`,
+          receivedAt: new Date(),
+          checksum,
+          status: "pending",
+          runId: id,
+        });
+      }),
+    );
+    await getDb(ctx.db)
+      .insert(mailHandlingReceipt)
+      .values(
+        emails.map((mail) => ({
+          runId: id,
+          emailId: mail.id,
+          key: reclassificationReceiptKey(id, mail.id, mail.checksum),
+          receipt: {
+            result: {
+              id: mail.shortcode,
+              outcome: "confirmed",
+              classification: "related",
+              stage: null,
+              conflict: false,
+              error: null,
+            },
+            observationId: null,
+            sourceChecksum: mail.checksum,
+          },
+        })),
+      );
+
+    const point = await withDatabaseOperationMetrics(async (metrics) => {
+      const receipt = await readReclassificationReceiptByKey(
+        ctx.db,
+        id,
+        emails[1]!.id,
+        emails[1]!.checksum,
+      );
+      return { receipt, queries: metrics.queryCount };
+    });
+    expect(point.queries).toBe(1);
+    expect(point.receipt?.emailId).toBe(emails[1]!.id);
+    expect(point.receipt?.result.outcome).toBe("confirmed");
+
+    const missing = await readReclassificationReceiptByKey(
+      ctx.db,
+      id,
+      emails[1]!.id,
+      "9".repeat(64),
+    );
+    expect(missing).toBeNull();
+
+    const batch = await readReclassificationReceiptsByKeys(ctx.db, id, [
+      reclassificationReceiptKey(id, emails[0]!.id, emails[0]!.checksum),
+      reclassificationReceiptKey(id, emails[2]!.id, emails[2]!.checksum),
+    ]);
+    expect(batch.size).toBe(2);
+    expect(
+      batch.get(
+        reclassificationReceiptKey(id, emails[0]!.id, emails[0]!.checksum),
+      )?.emailId,
+    ).toBe(emails[0]!.id);
+  });
 });
