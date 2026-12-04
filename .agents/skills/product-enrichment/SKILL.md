@@ -18,20 +18,7 @@ gaps with `pageSize` and `cursor`; `machinery_read.read` shows a record's comple
 evidence and actions. Research backlog uses the entity's `research-queue` saved
 view. Use the [open work rules](../../../docs/guide/work-queue.md#open-work) for unsettled facts.
 
-Use supplied `PRD-` identifiers regardless of inventory. Enrichment never
-decides whether an import line becomes a Product and never receives inventory.
-Enrichment never invents a price or date; a historical acquisition of unknown cost is an Expense with `cost: null` and no `date`.
-The Research queue is the `research-queue` saved view on Products (and on
-Purchases and Expenses for import gaps). For a backlog, `entity_read.list product` with `sort=dataQuality` ascending puts the
-records with the most missing checks first, in pages of 25. Every check counts
-the same, so filter by `dataGap` to prioritize identity over a missing photo. Narrow to a specific gap with
-`filters.dataGap` on a check id: `product_brand`, `product_external_id`,
-`product_category`, `product_price`, `product_image`,
-`amazon_asin`. Start with summary/count reads, then
-request the relevant page; request full records only for candidates being
-researched. The `product_external_id` check is the combined Identifier gap;
-a model or any live nonblank external ID satisfies it, so do not research a
-second identifier solely because the other field is empty.
+Use supplied `PRD-` identifiers regardless of inventory. Enrichment never decides whether an import line becomes a Product, never receives inventory, and never invents a price or date (unknown cost is an Expense with `cost: null` and no `date`). For a backlog, `entity_read.list product` with `sort=dataQuality` ascending puts records with the most missing checks first in pages of 25. Filter by `filters.dataGap` (`product_brand`, `product_external_id`, `product_category`, `product_price`, `product_image`, `amazon_asin`) to prioritize identity over photos. Start with summary/count reads and fetch full records only for active candidates. Any nonblank `model` or live external ID satisfies `product_external_id`, so do not chase a second identifier just because the other field is empty.
 
 A Product with `commodity: true` is interchangeable goods bought from any seller
 with no single listing (loose produce, bulk meat or fish, herb bunches); the
@@ -60,9 +47,7 @@ adding another image; skip redundant catalog views.
 
 ## Research and identity
 
-Search uploaded manuals with `search_read.documents` using the model or a distinctive feature. Check the filename, owning Product and quoted passage before using a match as evidence. Use `image_read.read_document_text` with the returned IMG shortcode for up to 30,000 characters of extracted text.
-
-For a public manufacturer or retailer URL, try `product_enrichment_read.fetch_page_markdown` first. Verify the final URL and exact variant in the returned content. Use Chrome when the page requires a signed-in session or the extracted page omits the evidence you need.
+Search uploaded manuals with `search_read.documents` (verify filename, Product, and quote) and call `image_read.read_document_text` on the `IMG-` code for up to 30,000 characters. For public manufacturer or retailer URLs, try `product_enrichment_read.fetch_page_markdown` first and verify the final URL and variant; use Chrome when login is required or key evidence is missing.
 
 Park last. Attach any proved image and write the sourced facts before recording a research wait.
 An image attached after parking reopens the check.
@@ -160,14 +145,7 @@ order context makes it clear; never guess, and leave it unset when uncertain. It
 only informs project suggestions and is independent of `stockTracked`.
 
 Change identifier slots with `entity.update product` collection patches on
-`externalIds` (`{op: "add"|"replace"|"remove", key, value?, expect?}`), which
-preserve unrelated IDs; a full `externalIds` array is a deliberate complete
-replacement. Check `product_enrichment_read.external_id_collisions` before each new ID. Only an
-exact-variant part number goes in as `manufacturer_part` under its registered
-issuer source; a family/style number stays in `model`. Brand renaming never
-relabels an existing identifier tuple.
-Use the [identity merge proof](references/product-identity.md#either-side-first)
-for collisions. Preserve the identifier's owner until that proof passes.
+`externalIds` (`{op: "add"|"replace"|"remove", key, value?, expect?}`) to preserve unrelated IDs; a full `externalIds` array replaces everything. Check `product_enrichment_read.external_id_collisions` before each new ID. Brand renaming never relabels an existing identifier tuple. Use the [identity merge proof](references/product-identity.md#either-side-first) for collisions and preserve the current owner until that proof passes.
 
 Research individually, then batch settled writes: collision checks up to 100,
 metadata/identifier/image writes up to 50, image verification up to 20. Each
