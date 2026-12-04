@@ -21,9 +21,9 @@ import type { z } from "zod";
 import { verbBulkAction } from "~/entity/actions/action-verb-ui";
 import { createDataQualityColumn } from "~/entity/display/list-field-renderers";
 import { isBrowserRoutedEntity } from "~/entity/entities";
-import { withGroupFilters } from "~/entity/entity-list/group-drill-down";
 import {
   buildFiltersFromManifest,
+  compileFilterCodec,
   type FilterSpecCore,
   nullableSentinelOptions,
 } from "~/entity/filters";
@@ -117,6 +117,7 @@ const FILTER_SPECS: readonly FilterSpecCore[] = [
   { columnId: "view", kind: "text" },
   ...workQueueList.specs,
 ];
+const queueFilterCodec = compileFilterCodec(FILTER_SPECS);
 const HIDDEN_COLUMNS = { family: false, date: false };
 const COPY_ACTIONS: BulkActionsConfig<QueueTableRow> = {
   actions: [
@@ -561,7 +562,6 @@ function WorkQueue({
     filterFields: FILTER_FIELDS,
     scrollRestorationId: label,
   });
-  const { setColumnFilters } = tableState;
   const rows = table.getRowModel().rows;
   const selectedRows = table.getFilteredSelectedRowModel().rows;
   const [isSelectingAll, setIsSelectingAll] = useState(false);
@@ -653,13 +653,9 @@ function WorkQueue({
   const setView = (next: WorkQueueView | undefined) => {
     void navigate({
       to: ".",
-      search: (previous) => ({ ...previous, cause: undefined }),
+      search: (previous) => ({ ...previous, cause: undefined, view: next }),
       replace: true,
     });
-    tableState.setColumnFilters((previous) => [
-      ...previous.filter((filter) => filter.id !== "view"),
-      ...(next ? [{ id: "view", value: next }] : []),
-    ]);
   };
   const tabsTarget = usePageWorkbenchTarget("tabs", true);
   const PreviewSheet = inspection.PreviewSheet;
@@ -683,16 +679,22 @@ function WorkQueue({
   const drill = useCallback(
     ([cause, type]: readonly string[]) => {
       if (!cause) return;
-      if (type)
-        setColumnFilters((previous) =>
-          withGroupFilters(previous, [{ id: "entity", value: [type] }]),
-        );
+      const entity = type
+        ? queueFilterCodec.encode((columnId) =>
+            columnId === "entity" ? [type] : undefined,
+          ).entity
+        : undefined;
       void navigate({
         to: ".",
-        search: (previous) => ({ ...previous, cause, layout: "table" }),
+        search: (previous) => ({
+          ...previous,
+          ...(entity === undefined ? {} : { entity }),
+          cause,
+          layout: "table",
+        }),
       });
     },
-    [navigate, setColumnFilters],
+    [navigate],
   );
   const orderPicker = (
     <Picker

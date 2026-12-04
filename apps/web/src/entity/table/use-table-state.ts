@@ -230,7 +230,7 @@ export function useTableState(options: TableStateOptions): TableStateReturn {
   // even without write-through because the active mobile hook can flip after
   // hydration (useIsMobile is false at SSR); embedded peer tables explicitly
   // opt out so they cannot consume the page owner's params.
-  const [sorting, setSortingRaw] = useState<SortingState>(() => {
+  const [localSorting, setSortingRaw] = useState<SortingState>(() => {
     const fromUrl = paramToSort(urlStateSource[SORT_KEY]);
     return (
       fromUrl ??
@@ -240,18 +240,14 @@ export function useTableState(options: TableStateOptions): TableStateReturn {
   });
   // Lazy initializer: URL filters win over the caller's seed, so a shared link
   // restores the same rows before first paint.
-  const [columnFilters, setColumnFiltersRaw] = useState<ColumnFiltersState>(
-    () =>
-      resolveOpeningFilters(
-        codec.decode(urlStateSource),
-        urlStateSource,
-        initialFilter,
-      ),
+  const [localFilters, setColumnFiltersRaw] = useState<ColumnFiltersState>(() =>
+    resolveOpeningFilters(
+      codec.decode(urlStateSource),
+      urlStateSource,
+      initialFilter,
+    ),
   );
-  const hasPrimarySearch = columnFilters.some(
-    (filter) => filter.id === primarySearch?.key && Boolean(filter.value),
-  );
-  const [pagination, setPaginationRaw] = useState<PaginationState>(() => {
+  const [localPagination, setPaginationRaw] = useState<PaginationState>(() => {
     const page = syncPaginationToUrl
       ? Number(urlStateSource[PAGE_KEY])
       : Number.NaN;
@@ -322,9 +318,9 @@ export function useTableState(options: TableStateOptions): TableStateReturn {
   const serializedUrlState = useMemo(
     () =>
       serializeUrlState(
-        sorting,
-        columnFilters,
-        pagination,
+        localSorting,
+        localFilters,
+        localPagination,
         codec,
         initialSort,
         initialSortDesc,
@@ -332,9 +328,9 @@ export function useTableState(options: TableStateOptions): TableStateReturn {
         initialFilter,
       ),
     [
-      sorting,
-      columnFilters,
-      pagination,
+      localSorting,
+      localFilters,
+      localPagination,
       codec,
       initialSort,
       initialSortDesc,
@@ -386,6 +382,19 @@ export function useTableState(options: TableStateOptions): TableStateReturn {
   // Seeded with the mount value, which also covers the first run (the lazy
   // initializers already read that URL).
   const lastObservedSearch = useRef(serializedRawSearchState);
+
+  // A navigation can change filters and the active view in the same render.
+  // Give that view the URL's state immediately, before the effect saves it.
+  const externalState =
+    urlSync &&
+    lastObservedSearch.current !== serializedRawSearchState &&
+    pendingLocalWrite.current !== true;
+  const sorting = externalState ? urlState.sorting : localSorting;
+  const columnFilters = externalState ? urlState.columnFilters : localFilters;
+  const pagination = externalState ? urlState.pagination : localPagination;
+  const hasPrimarySearch = columnFilters.some(
+    (filter) => filter.id === primarySearch?.key && Boolean(filter.value),
+  );
 
   const setSorting = useCallback(
     (value: SortingState | ((old: SortingState) => SortingState)) =>

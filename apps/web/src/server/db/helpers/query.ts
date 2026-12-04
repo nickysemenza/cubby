@@ -238,12 +238,19 @@ export const countWhere = (
   source: PgTable | SQL = table,
 ): Promise<number> =>
   traceListCount(async () => {
-    const [row] = await unwrapDb(db)
-      .select({ count: sql<number>`count(*)::int` })
-      .from(source)
-      .where(where);
+    const [row] = await countWhereQuery(db, source, where);
     return row?.count ?? 0;
   }, getTableName(table));
+
+export const countWhereQuery = (
+  db: Database | RepositoryQueryTransaction,
+  source: PgTable | SQL,
+  where?: SQL,
+) =>
+  unwrapDb(db)
+    .select({ count: sql<number>`count(*)::int` })
+    .from(source)
+    .where(where);
 
 /**
  * Build ORDER BY clauses from a normalized sort stack (see `normalizeSorts`).

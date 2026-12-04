@@ -850,8 +850,6 @@ export function defineRepository<
     sorts,
     pagination,
     projection,
-    readIntent = "page",
-    preparation,
     includeCount = true,
     includeSummaries = true,
   ) => {
@@ -861,13 +859,11 @@ export function defineRepository<
         sorts,
         pagination,
         projection,
-        readIntent,
-        preparation,
         includeCount,
         includeMetrics: includeSummaries,
         reader: readerOf(ctx),
       }),
-      readIntent === "page" && projection !== undefined && includeSummaries
+      projection !== undefined && includeSummaries
         ? scaffold.totalSummary(ctx.db, filters)
         : undefined,
     ]);

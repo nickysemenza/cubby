@@ -40,10 +40,18 @@ export function runStalledSql({
   population = false,
 }: { now?: Date; population?: boolean } = {}): SQL<boolean> {
   const id = outer(run.id);
+  const activeScope = sql`s."runId" IS NOT NULL AND s."cancelledAt" IS NULL`;
   const stuck = sql`FROM "Ask" a JOIN "AskScope" s ON s."askId" = a.id
-    WHERE s."runId" IS NOT NULL AND s."cancelledAt" IS NULL AND ${askStuckSql(sql`a`)}`;
+    WHERE ${activeScope} AND ${askStuckSql(sql`a`)}`;
+  // The planner overestimates exhausted Asks. Keep the scope lookup keyed by
+  // each actual stuck id so a population read cannot scan the waiter table.
   const hasStuckAsk = population
-    ? sql`${id} IN (SELECT s."runId" ${stuck})`
+    ? sql`${id} IN (
+      WITH stuck_asks AS MATERIALIZED (SELECT a.id FROM "Ask" a WHERE ${askStuckSql(sql`a`)})
+      SELECT scope."runId" FROM stuck_asks a CROSS JOIN LATERAL (
+        SELECT s."runId" FROM "AskScope" s WHERE s."askId" = a.id AND ${activeScope} OFFSET 0
+      ) scope
+    )`
     : sql`EXISTS (SELECT 1 ${stuck} AND s."runId" = ${id})`;
   return sql<boolean>`(${run.purpose} <> ${runPurpose.enum.agent_work} AND NOT ${parkedMailDiscoveryPredicate({ purpose: outer(run.purpose), status: outer(run.status), failureCode: outer(run.failureCode) })} AND NOT ${runPassWorking(id, population, sql`${now.toISOString()}::timestamp`)} AND (
     ${runPassStalled(id, now, STALL_MS, population)} OR ${hasStuckAsk}))`;
