@@ -29,6 +29,8 @@ export const SHARED_PLATFORM_DOMAINS: ReadonlySet<string> = new Set([
   "sparkpostmail.com",
   "bigcartel.com",
   "ecwid.com",
+  "exploretock.com",
+  "memberful.com",
   "order.online",
   "paypal.com",
   "shopify.com",
@@ -41,13 +43,8 @@ export const SHARED_PLATFORM_DOMAINS: ReadonlySet<string> = new Set([
   "wixsite.com",
 ]);
 
-/**
- * Registrable domains many unrelated merchants send from or are hosted on:
- * free mail, storefront and payment platforms, and mail relays. A match on
- * one of these never identifies a Vendor (terminology "Sender proof").
- */
-export const SHARED_SENDER_DOMAINS: ReadonlySet<string> = new Set([
-  // Free mail
+/** Personal mailbox providers. */
+export const FREE_MAIL_DOMAINS: ReadonlySet<string> = new Set([
   "aol.com",
   "fastmail.com",
   "gmail.com",
@@ -61,16 +58,25 @@ export const SHARED_SENDER_DOMAINS: ReadonlySet<string> = new Set([
   "proton.me",
   "protonmail.com",
   "yahoo.com",
+]);
+
+/** Registrable domains that cannot by themselves identify a Vendor. */
+const SHARED_SENDER_DOMAINS: ReadonlySet<string> = new Set([
+  ...FREE_MAIL_DOMAINS,
   ...SHARED_PLATFORM_DOMAINS,
 ]);
 
-/** The registrable domain of a sender address, unless it is shared. */
-export const distinctSenderDomain = (address: string): string | null => {
-  const domain = getDomain(address.slice(address.lastIndexOf("@") + 1), {
+export const senderDomain = (address: string): string | null =>
+  getDomain(address.slice(address.lastIndexOf("@") + 1), {
     allowPrivateDomains: true,
   });
-  return domain && !SHARED_SENDER_DOMAINS.has(domain) ? domain : null;
-};
+
+const distinctDomain = (domain: string | null): string | null =>
+  domain && !SHARED_SENDER_DOMAINS.has(domain) ? domain : null;
+
+/** The registrable domain of a sender address, unless it is shared. */
+export const distinctSenderDomain = (address: string): string | null =>
+  distinctDomain(senderDomain(address));
 
 /** These provider-wide endpoints cannot become exclusive seller identities. */
 export const broadcastSender = (address: string): boolean =>
@@ -86,3 +92,6 @@ export const vendorWebsiteDomain = (website: string | null): string | null => {
     return null;
   }
 };
+
+export const distinctWebsiteDomain = (website: string | null): string | null =>
+  distinctDomain(vendorWebsiteDomain(website));

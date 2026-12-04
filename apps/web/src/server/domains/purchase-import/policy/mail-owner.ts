@@ -84,6 +84,15 @@ const FORWARDED_BODY =
 
 type OwnMailInput = Pick<RetainedMail, "sender" | "subject" | "content">;
 
+export function mailSenders(mail: OwnMailInput): Set<string> {
+  const headers = mail.content.headers ?? {};
+  return new Set([
+    ...headerAddresses(headers.from),
+    ...headerAddresses(headers.sender),
+    ...headerAddresses(mail.sender ?? undefined),
+  ]);
+}
+
 export function hasMailForwardingEvidence({
   headers,
   subject,
@@ -134,11 +143,7 @@ export function isOwnMail(
     return false;
   const to = headerAddresses(headers.to);
   if (![...to].some((address) => owner.has(address))) return false;
-  const senders = new Set([
-    ...headerAddresses(headers.from),
-    ...headerAddresses(headers.sender),
-    ...headerAddresses(mail.sender ?? undefined),
-  ]);
+  const senders = mailSenders(mail);
   if (!senders.size) return false;
   const household = addressSet([evidence.owner, ...evidence.householdMembers]);
   return ![...senders].some((address) => household.has(address));

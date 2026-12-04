@@ -25,9 +25,8 @@ import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
-  distinctSenderDomain,
+  distinctWebsiteDomain,
   senderAddress,
-  SHARED_SENDER_DOMAINS,
   vendorWebsiteDomain,
 } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
@@ -124,25 +123,21 @@ const purchaserEvidenceRequired = (
  */
 export async function readPurchaserProof(
   tx: Database,
-  input: Omit<
-    PurchaserEvidenceInput,
-    "decision" | "session" | "sellerSender"
-  > & {
+  input: Omit<PurchaserEvidenceInput, "decision" | "session"> & {
     vendorId: VendorId;
     session: { partyId: LedgerPartyId; url: string; quote: string } | null;
     email: { emailId: EmailId; checksum: string } | null;
     allowStanding?: boolean;
   },
 ): Promise<PurchaserProof> {
-  const { senderProofVendor } =
-    await import("~/server/domains/purchase-import/repo/import-vendor");
-  const [seller] = await getDb(tx)
-    .select({ website: vendor.website })
-    .from(vendor)
-    .where(and(eq(vendor.id, input.vendorId), notDeleted(vendor)))
-    .limit(1);
-  const address = senderAddress(input.mail?.sender ?? null);
-  const site = vendorWebsiteDomain(seller?.website ?? null);
+  const [seller] = input.session
+    ? await getDb(tx)
+        .select({ website: vendor.website })
+        .from(vendor)
+        .where(and(eq(vendor.id, input.vendorId), notDeleted(vendor)))
+        .limit(1)
+    : [];
+  const site = distinctWebsiteDomain(seller?.website ?? null);
   const sessionSite = input.session
     ? vendorWebsiteDomain(input.session.url)
     : null;
@@ -152,19 +147,9 @@ export async function readPurchaserProof(
       ? {
           partyId: input.session.partyId,
           quote: input.session.quote,
-          sellerSite:
-            !!site && sessionSite === site && !SHARED_SENDER_DOMAINS.has(site),
+          sellerSite: site !== null && sessionSite === site,
         }
       : null,
-    // Seller-bound: the sender writes from the Vendor's own website domain,
-    // or Sender proof names this Vendor.
-    sellerSender:
-      !!address &&
-      ((!!site &&
-        !SHARED_SENDER_DOMAINS.has(site) &&
-        distinctSenderDomain(address) === site) ||
-        (await senderProofVendor(tx, input.mail?.sender ?? null))?.vendor.id ===
-          input.vendorId),
     decision: input.email ? await readPurchaserDecision(tx, input.email) : null,
   });
   if (
@@ -174,17 +159,6 @@ export async function readPurchaserProof(
     ("basis" in direct && direct.basis !== "direct_mail") ||
     ("absent" in direct &&
       (direct.absent === "household_forward" || input.owner?.evidence))
-  )
-    return direct;
-  const current = await readPurchaserGroup(
-    tx,
-    input.email.emailId,
-    input.email.checksum,
-    input.htmlText,
-  );
-  if (
-    current?.vendorId !== input.vendorId ||
-    current.partyId !== input.sourcePartyId
   )
     return direct;
   const [account] = await getDb(tx)
@@ -200,13 +174,23 @@ export async function readPurchaserProof(
     )
     .for("share")
     .limit(1);
-  return account
-    ? {
-        basis: "standing_vendor_account",
-        partyId: current.partyId,
-        accountId: account.id,
-      }
-    : direct;
+  if (!account) return direct;
+  const current = await readPurchaserGroup(
+    tx,
+    input.email.emailId,
+    input.email.checksum,
+    input.htmlText,
+  );
+  if (
+    current?.vendorId !== input.vendorId ||
+    current.partyId !== input.sourcePartyId
+  )
+    return direct;
+  return {
+    basis: "standing_vendor_account",
+    partyId: current.partyId,
+    accountId: account.id,
+  };
 }
 
 /**
@@ -629,7 +613,6 @@ function provePurchaserGroup(
       members: others,
       warnings: [],
     },
-    sellerSender: true,
     orderId: null,
   });
   if ("partyId" in proof && proof.partyId === owner.partyId)

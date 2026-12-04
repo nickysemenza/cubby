@@ -5,7 +5,7 @@
 import { vendorId } from "@cubby/schemas/identifiers";
 import { describe, expect, it } from "vitest";
 
-import { vendorSearchTerms } from "./vendor-identity";
+import { vendorSearchGap, vendorSearchTerms } from "./vendor-identity";
 import { vendorMailQueries } from "./vendor-mail-scope";
 
 const id = vendorId.parse("00000000-0000-4000-8000-00000000000a");
@@ -65,5 +65,14 @@ describe("vendor mail queries", () => {
       "store+100001@t.shopifyemail.com",
       "store+200002@t.shopifyemail.com",
     ]);
+    expect(
+      vendorSearchGap(
+        {
+          website: "https://shopifyemail.com",
+          orderEmailSenders: ["noreply@order.online"],
+        },
+        () => false,
+      ),
+    ).toMatchObject({ fix: "add_identity" });
   });
 });

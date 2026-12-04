@@ -9,9 +9,9 @@ import { and, eq, ilike, or, sql } from "drizzle-orm";
 
 import {
   distinctSenderDomain,
+  distinctWebsiteDomain,
   senderAddress,
   broadcastSender,
-  SHARED_SENDER_DOMAINS,
   SHARED_PLATFORM_DOMAINS,
   vendorWebsiteDomain,
 } from "~/lib/vendor/domains";
@@ -105,10 +105,7 @@ export async function importVendorCandidates(
         name: row.name,
         website: row.website,
         exactNameMatch: exactName(row, name),
-        websiteDomainMatch:
-          domain !== null &&
-          site === domain &&
-          !SHARED_SENDER_DOMAINS.has(site),
+        websiteDomainMatch: domain !== null && site === domain,
       };
       return {
         id: row.id,
@@ -333,8 +330,8 @@ export async function paymentNoticeIssuerVendors(
  * An imported order's Vendor (terminology "Sender proof", "Vendor alias"):
  * an exact sender address one Vendor records, else the one Vendor whose
  * website registrable domain is the sender's (a shared domain never counts),
- * each learning the merchant name as an alias with the Email in research notes;
- * else the exact name or alias. A new Vendor beside a same-domain or
+ * else the exact name or alias. On a shared domain, an exact address can
+ * corroborate a known merchant name. A new Vendor beside a same-domain or
  * similar-name candidate needs a sourced Distinct-from decision.
  */
 export async function resolveImportVendor(
@@ -347,10 +344,7 @@ export async function resolveImportVendor(
   const proof = await senderProofVendor(db, input.sender);
   if (
     proof &&
-    (!SHARED_PLATFORM_DOMAINS.has(
-      vendorWebsiteDomain(`https://${proof.address.split("@").at(-1)}`) ?? "",
-    ) ||
-      exactName(proof.vendor, name))
+    (distinctSenderDomain(proof.address) || exactName(proof.vendor, name))
   )
     return learnSenderAlias(
       db,
@@ -388,17 +382,10 @@ export async function resolveImportVendor(
       distinctFrom: [...cleared],
       actor,
     });
-  // A researched website a shared platform hosts names no seller.
-  const site = vendorWebsiteDomain(input.website ?? null);
-  const website =
-    site &&
-    !SHARED_PLATFORM_DOMAINS.has(site) &&
-    !SHARED_SENDER_DOMAINS.has(site)
-      ? (input.website ?? null)
-      : null;
-  // A shared website domain or spelling key is a candidate, never proof:
-  // separately operated sellers share both. Reuse needs the order's vendorId
-  // (seller-specific evidence); creation needs each one in distinctFrom.
+  const website = distinctWebsiteDomain(input.website ?? null)
+    ? (input.website ?? null)
+    : null;
+  // A coincident domain or spelling key requires a sourced identity decision.
   const same = (
     await vendorIdentityMatches(db, { names: [name], website })
   ).filter((row) => !cleared.has(parseShortcodeFor("vendor", row.shortcode)));

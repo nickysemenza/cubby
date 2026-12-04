@@ -50,11 +50,7 @@ import { uniqBy } from "es-toolkit";
 import { z } from "zod";
 
 import { vendorRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.vendor.gen";
-import {
-  SHARED_PLATFORM_DOMAINS,
-  SHARED_SENDER_DOMAINS,
-  vendorWebsiteDomain,
-} from "~/lib/vendor/domains";
+import { distinctWebsiteDomain } from "~/lib/vendor/domains";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import { fieldLabelIndexName } from "~/server/ai/fields/repo/plan";
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -603,13 +599,7 @@ export async function vendorIdentityMatches(
     excludeIds?: readonly VendorId[];
   },
 ) {
-  const domain = vendorWebsiteDomain(input.website);
-  const site =
-    domain &&
-    !SHARED_PLATFORM_DOMAINS.has(domain) &&
-    !SHARED_SENDER_DOMAINS.has(domain)
-      ? domain
-      : null;
+  const site = distinctWebsiteDomain(input.website);
   const keys = new Set(
     input.names.map(statementMerchantKey).filter((key) => key.length > 0),
   );
@@ -636,7 +626,8 @@ export async function vendorIdentityMatches(
         ))
     )
       return [];
-    const sameSite = site !== null && vendorWebsiteDomain(row.website) === site;
+    const sameSite =
+      site !== null && distinctWebsiteDomain(row.website) === site;
     const sameKey = [row.name, ...row.aliases].some((value) =>
       keys.has(statementMerchantKey(value)),
     );

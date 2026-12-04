@@ -2,7 +2,7 @@ import { ledgerPartyKind } from "@cubby/schemas/ledger-party-fields";
 import { vendorEmailSenderPolicies } from "@cubby/schemas/vendor-import-fields";
 import { arrayOverlaps, sql } from "drizzle-orm";
 
-import { vendorWebsiteDomain } from "~/lib/vendor/domains";
+import { distinctWebsiteDomain } from "~/lib/vendor/domains";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty, vendor } from "~/server/db/schema";
@@ -21,7 +21,7 @@ export const purchaserSender = defineReadIndex(vendor, {
   name: "vendor.purchaserSender",
   values: (row) => {
     if (row.deletedAt) return [];
-    const domain = vendorWebsiteDomain(row.website);
+    const domain = distinctWebsiteDomain(row.website);
     return [
       ...(row.orderEmailSenders ?? []),
       ...Object.keys(

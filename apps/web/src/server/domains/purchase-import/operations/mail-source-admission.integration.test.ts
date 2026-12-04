@@ -510,6 +510,21 @@ describe("Mail import source admission", () => {
   // member; it never covers another Email or stands as a precedent.
   it("binds the member a purchaser answer names, for that Email only", async () => {
     const { party, vendor } = await world();
+    const otherUserId = testUserId("admission-cc-member");
+    const otherAddress = "cc-member@example.test";
+    await getDb(ctx.db).insert(user).values({
+      id: otherUserId,
+      name: "Other Synthetic Member",
+      email: otherAddress,
+      emailVerified: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Other Synthetic Member",
+      kind: "member",
+      userId: otherUserId,
+    });
     const [recipient] = await getDb(ctx.db)
       .select({ email: user.email })
       .from(user)
@@ -517,7 +532,8 @@ describe("Mail import source admission", () => {
     const resent = (
       messageId: string,
       orderId: string,
-      sender = "Receipt Relay <relay@resend.example>",
+      sender = "Synthetic Sender <synthetic-receipts@gmail.com>",
+      cc?: string,
     ) =>
       retain(
         party.id,
@@ -529,16 +545,17 @@ describe("Mail import source admission", () => {
             from: sender,
             to: recipient!.email,
             subject: `Your order ${orderId}`,
+            ...(cc ? { cc } : {}),
           },
         },
       );
     const answered = await resent("answered-resend", "SYN-31");
-    // Another relay: Sender proof the answered import teaches the first
-    // relay must not answer for it.
+    // The purchaser decision for one receipt does not cover another one.
     const unanswered = await resent(
-      "unanswered-resend",
+      "shared-receipt",
       "SYN-32",
-      "Other Relay <relay@other-resend.example>",
+      "Synthetic Receipt <payments@messaging.squareup.com>",
+      otherAddress,
     );
     const { id, actor } = await mailRun(
       party,
@@ -724,7 +741,7 @@ describe("Mail import source admission", () => {
     ).rejects.toThrow(/attribution is third_party; owner_default/);
   });
 
-  it("admits and imports a supporting original of the same purchase, replaying without another admission", async () => {
+  it("imports a direct platform receipt for the mailbox owner and replays without another admission", async () => {
     const { party, vendor } = await world();
     const shipment = await retain(
       party.id,
@@ -736,7 +753,10 @@ describe("Mail import source admission", () => {
       party.id,
       "supporting-original",
       "Order SYN-5 confirmed: Synthetic kettle USD 24.00",
-      { threadId: "synthetic-thread-5" },
+      {
+        threadId: "synthetic-thread-5",
+        sender: "Synthetic Receipt <payments@messaging.squareup.com>",
+      },
     );
     const { id, actor } = await mailRun(party, [shipment], "discovery");
     const port = decisions({
@@ -785,10 +805,14 @@ describe("Mail import source admission", () => {
     expect(committed.items[0]?.outcome).toBe("created");
     expect(
       await getDb(ctx.db)
-        .select()
+        .select({ purchaser: vendorAccount.ledgerPartyId })
         .from(purchase)
+        .innerJoin(
+          vendorAccount,
+          eq(vendorAccount.id, purchase.vendorAccountId),
+        )
         .where(and(eq(purchase.orderId, "SYN-5"), notDeleted(purchase))),
-    ).toHaveLength(1);
+    ).toEqual([{ purchaser: party.id }]);
   });
 
   it.each([

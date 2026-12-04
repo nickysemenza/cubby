@@ -11,12 +11,14 @@ import type {
   VendorAccountId,
 } from "@cubby/schemas/identifiers";
 
+import { FREE_MAIL_DOMAINS, senderDomain } from "~/lib/vendor/domains";
 import type { mailAttributionChoices } from "~/server/ai/policy/prompts/mail";
 import type { RetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import {
   addressSet,
   headerAddresses,
   isOwnMail,
+  mailSenders,
 } from "~/server/domains/purchase-import/policy/mail-owner";
 import type {
   HouseholdMailMember,
@@ -61,8 +63,6 @@ export type PurchaserEvidenceInput = {
     quote: string;
     sellerSite: boolean;
   } | null;
-  /** The sender proves the order's Vendor (terminology "Sender proof"). */
-  sellerSender: boolean;
   orderId: string | null;
 };
 
@@ -89,12 +89,7 @@ function householdSender(
   mail: NonNullable<PurchaserEvidenceInput["mail"]>,
   members: readonly HouseholdMailMember[],
 ) {
-  const headers = mail.content.headers ?? {};
-  const senders = new Set([
-    ...headerAddresses(headers.from),
-    ...headerAddresses(headers.sender),
-    ...headerAddresses(mail.sender ?? undefined),
-  ]);
+  const senders = mailSenders(mail);
   return members.find((member) =>
     [...addressSet([member])].some((address) => senders.has(address)),
   );
@@ -109,10 +104,8 @@ const namesOrder = (orderId: string | null, text: string) => {
 /**
  * The first proof present decides: P1 a member decision; P2 the calling
  * member's authenticated account on the Vendor's own site, quoting the order
- * id; P3 the seller's own mail (its sender proves the Vendor), addressed
- * directly to the mailbox owner and to no other member, not confidently a
- * third party's. Only the seller's own evidence names the purchaser: a
- * third party's resend, or a signed-in page naming no order, proves nobody.
+ * id; P3 order mail from a non-personal domain, addressed directly to the
+ * mailbox owner alone among household members, without a third-party judgment.
  */
 export function purchaserProof(input: PurchaserEvidenceInput): PurchaserProof {
   if (input.decision)
@@ -126,10 +119,13 @@ export function purchaserProof(input: PurchaserEvidenceInput): PurchaserProof {
   if (!mail) return { absent: "ambiguous" };
   const members = input.owner?.members ?? [];
   if (
-    input.sellerSender &&
     isOwnMail(mail, input.owner?.evidence ?? null, input.htmlText) &&
     !addressesOtherMember(mail, members) &&
-    input.judgment !== "third_party"
+    input.judgment !== "third_party" &&
+    [...mailSenders(mail)].every((address) => {
+      const domain = senderDomain(address);
+      return domain !== null && !FREE_MAIL_DOMAINS.has(domain);
+    })
   )
     return { partyId: input.sourcePartyId, basis: "direct_mail" };
   return householdSender(mail, members)?.mailImport

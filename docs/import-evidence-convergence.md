@@ -114,12 +114,15 @@ receipt/order/member evidence remain authoritative. A member can name a standing
 purchaser for a household cash account. That answer applies to unbooked spending
 from that account. Funding attribution remains its own dated contract.
 
-An own-mail purchaser can also come from the live Vendor Account marked as
-standing for that mailbox owner and seller. The current retained original must
-name the owner directly, prove the seller, and support one order. Explicit
-purchaser evidence takes priority. Forwards, shared copies and conflicting
-ownership go to Agent research. When the latest import research still needs a
-purchaser, the member can answer for the current Email.
+An order Email from a non-personal domain proves the mailbox owner bought it
+when the retained original addresses that owner directly, addresses no other
+household member, and carries neither forwarding evidence nor a third-party
+judgment. A commerce platform or mail relay can deliver this evidence without
+identifying the Vendor. An Email-specific member decision or a signed-in order
+page naming the order takes priority. Standing Vendor Account answers apply to
+verified direct originals from the same proven seller. Forwards, personal-mail
+senders and shared copies need other purchaser evidence. When import research
+still needs a purchaser, the member can answer for the current Email.
 
 An exact, unique match on a Vendor name or alias can save the statement seller as a Vendor
 alias. Unbooked charges with the same unresolved statement seller use one

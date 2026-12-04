@@ -4,11 +4,7 @@ import { ProblemItem } from "@cubby/schemas/problems-raw-read";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import { sql } from "drizzle-orm";
 
-import {
-  SHARED_PLATFORM_DOMAINS,
-  SHARED_SENDER_DOMAINS,
-  vendorWebsiteDomain,
-} from "~/lib/vendor/domains";
+import { distinctWebsiteDomain } from "~/lib/vendor/domains";
 import { type Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
@@ -46,13 +42,8 @@ export const findDuplicateVendors = async (
       if (key)
         groups.set(`name:${key}`, [...(groups.get(`name:${key}`) ?? []), row]);
     }
-    const site = vendorWebsiteDomain(row.website);
-    if (
-      !site ||
-      SHARED_PLATFORM_DOMAINS.has(site) ||
-      SHARED_SENDER_DOMAINS.has(site)
-    )
-      continue;
+    const site = distinctWebsiteDomain(row.website);
+    if (!site) continue;
     groups.set(`site:${site}`, [...(groups.get(`site:${site}`) ?? []), row]);
   }
   const closed = await readDistinctVendorPairs(db);
