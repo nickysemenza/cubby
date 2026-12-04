@@ -1620,6 +1620,52 @@ export const getImageByKey = async (
 };
 
 /**
+ * Look up an image row by R2 object key for R2 Event Notification verification.
+ * Returns null when the object does not correspond to a tracked Image row.
+ */
+export const getImageForR2EventByKey = async (
+  db: Database,
+  key: string,
+): Promise<{
+  id: ImageId;
+  key: string;
+  status: "PENDING" | "UPLOADED" | "FAILED";
+  contentType: string;
+  size: number;
+  width: number | null;
+  height: number | null;
+  detectedContentType: string | null;
+  sha256: string | null;
+  storageStatus:
+    | "unverified"
+    | "available"
+    | "missing"
+    | "metadata_mismatch"
+    | null;
+  verifiedAt: Date | null;
+} | null> => {
+  const row = await getDb(db).query.image.findFirst({
+    where: {
+      RAW: (table: PgTable) => relationalSql(table, eq(image.key, key)),
+    },
+    columns: {
+      id: true,
+      key: true,
+      status: true,
+      contentType: true,
+      size: true,
+      width: true,
+      height: true,
+      detectedContentType: true,
+      sha256: true,
+      storageStatus: true,
+      verifiedAt: true,
+    },
+  });
+  return row ?? null;
+};
+
+/**
  * Unassociated PENDING image rows older than the threshold — the abandoned
  * uploads the cull deletes. Shared by {@link cullPendingImages} and
  * {@link countCullablePendingImages} so the Maintenance card's "N affected"

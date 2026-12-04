@@ -44,3 +44,30 @@ export type BackgroundTaskMessage = z.infer<typeof backgroundTaskMessageSchema>;
 export type BackgroundTaskMessageInput = z.input<
   typeof backgroundTaskMessageSchema
 >;
+
+/** Cloudflare R2 Event Notification message delivered to a bound Queue. */
+export const r2EventNotificationSchema = z.object({
+  account: z.string().min(1),
+  action: z.enum([
+    "PutObject",
+    "CopyObject",
+    "CompleteMultipartUpload",
+    "DeleteObject",
+    "LifecycleDeletion",
+  ]),
+  bucket: z.string().min(1),
+  object: z.object({
+    key: z.string().min(1),
+    size: z.number().int().nonnegative().optional(),
+    eTag: z.string().optional(),
+  }),
+  eventTime: z.string().min(1),
+});
+export type R2EventNotification = z.infer<typeof r2EventNotificationSchema>;
+
+export const isR2ObjectCreateAction = (
+  action: R2EventNotification["action"],
+): boolean =>
+  action === "PutObject" ||
+  action === "CopyObject" ||
+  action === "CompleteMultipartUpload";

@@ -316,10 +316,15 @@ database URLs from Hyperdrive and does not need a `DATABASE_URL` secret.
 
 ### R2 and media domain
 
-The main app uses the S3-compatible R2 endpoint for account
-`9f10f078d35d86c78dedece2300a6b88`, bucket `foo`, key prefix `cubby`, and
-public origin `https://media.nickysemenza.com`. The R2 access-key pair is scoped
-for that bucket and stored only as Worker secrets.
+The main app accesses bucket `foo` through the native R2 binding `MEDIA_BUCKET`
+with key prefix `cubby` and public origin `https://media.nickysemenza.com`.
+Client uploads and companion downloads use short-lived HMAC-SHA256 signed Worker
+capability URLs (`/api/uploads?token=...&exp=...` and
+`/api/media-grants?token=...&exp=...`, signed with `BETTER_AUTH_SECRET`), which
+stream directly into `MEDIA_BUCKET` without waking Postgres or carrying S3
+credentials. R2 `object-create` Event Notifications on prefixes `cubby/images/`
+and `cubby/documents/` deliver to `cubby-background` to verify unverified
+uploaded rows and schedule EXIF metadata extraction idempotently.
 
 USDA releases live in a second bucket, `cubby-usda-releases`, read through the
 main Worker's native R2 binding `USDA_RELEASES`. Each release is a `YYYY-MM/`
@@ -343,9 +348,7 @@ cf workers secrets list --worker cubby
 
 | Name                   | Storage                        | Purpose                                                                                                                                           |
 | ---------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `BETTER_AUTH_SECRET`   | `cubby` Worker secret          | Better Auth signing/encryption                                                                                                                    |
-| `R2_ACCESS_KEY_ID`     | `cubby` Worker secret          | Main R2 S3 credential                                                                                                                             |
-| `R2_SECRET_ACCESS_KEY` | `cubby` Worker secret          | Main R2 S3 credential                                                                                                                             |
+| `BETTER_AUTH_SECRET`   | `cubby` Worker secret          | Better Auth signing/encryption and HMAC signing for `/api/uploads` & `/api/media-grants`                                                          |
 | `GOOGLE_CLIENT_SECRET` | `cubby` Worker secret          | Google OAuth confidential credential                                                                                                              |
 | `GOOGLE_CLIENT_ID`     | Checked-in Worker `vars` value | Public Google OAuth client identifier                                                                                                             |
 | `APNS_KEY_ID`          | `cubby` Worker secret          | APNs token-auth key id (Live Activities, import alerts and background result alerts)                                                              |

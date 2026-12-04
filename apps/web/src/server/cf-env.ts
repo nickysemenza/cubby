@@ -251,6 +251,14 @@ export const getAiGatewayEgress = (gatewayId: string) =>
 
 export const getAppOrigin = () => currentEnv()?.APP_ORIGIN;
 
+/** Native R2 bucket binding for user media and documents (`env.MEDIA_BUCKET`). */
+export const getMediaBucket = (): Env["MEDIA_BUCKET"] | undefined =>
+  currentEnv()?.MEDIA_BUCKET;
+
+/** Worker signing secret for stateless HMAC capabilities (R2 upload/download grants). */
+export const getSigningSecret = (): string | undefined =>
+  currentEnv()?.BETTER_AUTH_SECRET;
+
 type SourceReleaseEnv = Partial<
   Pick<Env, "CUBBY_SOURCE_COMMIT" | "CUBBY_SOURCE_BRANCH" | "CUBBY_SOURCE_DATE">
 >;

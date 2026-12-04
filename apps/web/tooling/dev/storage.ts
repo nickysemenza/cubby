@@ -1,8 +1,9 @@
 import type { R2Bucket } from "@cloudflare/workers-types";
 
-export type LocalStorageEnv = Pick<Env, "R2_BUCKET_NAME" | "R2_KEY_PREFIX"> & {
-  LOCAL_DEV_STORAGE: R2Bucket;
-};
+export type LocalStorageEnv = Pick<
+  Env,
+  "R2_BUCKET_NAME" | "R2_KEY_PREFIX" | "MEDIA_BUCKET"
+>;
 
 const s3Prefix = "/__local-storage/s3/";
 const transformPrefix = "/cdn-cgi/image/";
@@ -95,7 +96,7 @@ export async function handleLocalStorageRequest(
       metadata.set("Content-Type", "application/octet-stream");
     // Synthetic local uploads can arrive without Content-Length; R2 requires
     // a known-length stream or buffer even when ordinary HTTP accepts them.
-    const stored = await env.LOCAL_DEV_STORAGE.put(
+    const stored = await env.MEDIA_BUCKET.put(
       key,
       await request.arrayBuffer(),
       {
@@ -110,7 +111,7 @@ export async function handleLocalStorageRequest(
     return response(null, 200, new Headers({ ETag: stored.httpEtag }));
   }
   if (s3 && request.method === "DELETE") {
-    await env.LOCAL_DEV_STORAGE.delete(key);
+    await env.MEDIA_BUCKET.delete(key);
     return response(null, 204);
   }
   if (request.method !== "GET" && request.method !== "HEAD") {
@@ -120,7 +121,7 @@ export async function handleLocalStorageRequest(
       new Headers({ Allow: s3 ? methods : "GET, HEAD, OPTIONS" }),
     );
   }
-  return readObject(request, env.LOCAL_DEV_STORAGE, key);
+  return readObject(request, env.MEDIA_BUCKET, key);
 }
 
 async function readObject(request: Request, bucket: R2Bucket, key: string) {

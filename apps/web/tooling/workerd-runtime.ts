@@ -105,7 +105,11 @@ export async function openWorkerdRuntime<T>(
       cleanup.defer(published.close);
       publicUrl = published.origin;
     }
-    objectStorage = { endpoint: storage.url, publicUrl };
+    objectStorage = {
+      endpoint: storage.url,
+      publicUrl,
+      attachBucket: storage.attachBucket,
+    };
     phase("object storage");
   }
 

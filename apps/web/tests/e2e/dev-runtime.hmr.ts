@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { AwsClient } from "aws4fetch";
 import { z } from "zod";
 
 import { dashboardCountsOut } from "@cubby/schemas/dashboard";
@@ -119,29 +118,14 @@ test("the USDA release object and UPC cache serve their synthetic fixtures", asy
   });
 });
 
-test("local R2 serves one dummy-signed upload through signed, public and CDN paths", async ({
+test("local R2 serves an uploaded object through local, public and CDN paths", async ({
   request,
   baseURL,
 }) => {
   const key = `cubby-local/hmr-probe/${randomUUID()}.bin`;
   const objectPath = `/__local-storage/s3/cubby-local/${key}`;
   const bytes = "synthetic-original-bytes";
-  // The SDK's expired dummy signature must still be accepted locally.
-  const url = new URL(objectPath, baseURL);
-  url.searchParams.set("X-Amz-Expires", "0");
-  const signed = await new AwsClient({
-    accessKeyId: "dummy",
-    secretAccessKey: "dummy",
-    service: "s3",
-    region: "auto",
-  }).sign(
-    new Request(url, {
-      method: "PUT",
-      headers: { "Content-Type": "application/octet-stream" },
-    }),
-    { aws: { signQuery: true, allHeaders: true } },
-  );
-  const upload = await request.put(signed.url, {
+  const upload = await request.put(new URL(objectPath, baseURL).toString(), {
     headers: { "Content-Type": "application/octet-stream" },
     data: bytes,
   });

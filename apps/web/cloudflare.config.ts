@@ -115,8 +115,6 @@ export const productionWorker = defineWorker({
   ],
   env: {
     BETTER_AUTH_SECRET: bindings.secret(),
-    R2_ACCESS_KEY_ID: bindings.secret(),
-    R2_SECRET_ACCESS_KEY: bindings.secret(),
     // Also queries Workers Observability and the Analytics Engine SQL API.
     AI_GATEWAY_API_KEY: bindings.secret(),
     // Release identity: deploy uploads these with each Worker version
@@ -129,12 +127,12 @@ export const productionWorker = defineWorker({
     ALLOW_SIGNUP: bindings.text("false"),
     E2E_AUTH_TEST_MODE: bindings.text("false"),
     APP_ORIGIN: bindings.text("https://cubby.nickysemenza.com"),
-    R2_ENDPOINT: bindings.text(
-      "https://9f10f078d35d86c78dedece2300a6b88.r2.cloudflarestorage.com",
-    ),
     R2_BUCKET_NAME: bindings.text("foo"),
     R2_PUBLIC_URL: bindings.text("https://media.nickysemenza.com"),
     R2_KEY_PREFIX: bindings.text("cubby"),
+    MEDIA_BUCKET: bindings.r2({
+      name: "foo",
+    }),
     GOOGLE_CLIENT_ID: bindings.text(
       "183601884678-9rddrge4anct24rnbvqb5jm5q9fb8oqg.apps.googleusercontent.com",
     ),

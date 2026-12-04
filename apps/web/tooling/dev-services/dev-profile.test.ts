@@ -28,7 +28,7 @@ test("disposable dev validation instances do not share the interactive session",
 test("refuses inherited remote database and object storage targets", () => {
   for (const env of [
     { DATABASE_URL: "postgresql://user:secret@db.example.com/cubby" },
-    { R2_ENDPOINT: "https://example.r2.cloudflarestorage.com" },
+    { R2_PUBLIC_URL: "https://media.example.com" },
     {
       WRANGLER_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE:
         "postgresql://user:secret@db.example.com/cubby",
