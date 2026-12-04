@@ -6,6 +6,7 @@ import {
 } from "@cubby/schemas/kernel/stage";
 import { sql, type SQL } from "drizzle-orm";
 
+import { visibleFieldGapSql } from "~/server/ai/policy/field-rules";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 /** The member-facing input of a held change; Needs you clusters on it. */
 export const HELD_BASELINE_INPUT = "approval of the change to accepted records";
@@ -85,5 +86,6 @@ export function classifiedGapSql(
         WHEN ${content("actor")} = 'you' THEN ${"agent"}::text
         ELSE ${content("actor")} END
     ) AS gap
-    FROM LATERAL (SELECT (${holdKind}) AS hold OFFSET 0) classification`;
+    FROM LATERAL (SELECT (${holdKind}) AS hold OFFSET 0) classification
+    WHERE ${visibleFieldGapSql(scopeKind, gap)}`;
 }

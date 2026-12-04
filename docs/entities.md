@@ -3827,6 +3827,9 @@ model. A below-bar answer for an empty or Cubby-held field is a guess: `suggesti
 the Answer used by the record's current fields scope. The picker shows it as a pinned "Cubby's guess"
 group with its runner-up, never selected. Choosing the guess records an assignment Decision; choosing
 another value is an ordinary edit and records the correction. A person-held field has no guess.
+An inferred empty value produces neither a guess nor a review action. Members can explicitly clear
+a field. Stored offers for inferred empty values are hidden and clear on the next ordinary
+reconciliation of that field scope.
 
 Edit forms ask on their unsaved basis. Each actual model call is keyed by its complete request and
 choices, model policy, parameters, prompt version and output schema. Equal questions reuse an Answer;

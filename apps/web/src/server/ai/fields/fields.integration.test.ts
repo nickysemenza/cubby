@@ -21,6 +21,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
+import { decideField } from "~/server/ai/policy/field-rules";
 import { setCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
 import {
@@ -51,6 +52,7 @@ import {
   productionVectorStore,
 } from "~/server/generic/embedding/service/semantic/vector-store";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { readFieldSuggestions } from "~/server/generic/suggestions/repo/field-gaps";
 import { reviewSuggestion } from "~/server/generic/suggestions/repo/review";
 import {
   createKernel,
@@ -59,6 +61,7 @@ import {
   defineModule,
   defineReconciler,
   emitWrites,
+  loadMachineryRows,
   reconcileNow,
   startPass,
   withAsk,
@@ -1214,6 +1217,71 @@ describe("fields scope", () => {
         (row) => row.field === "emoji" && row.channel === "assignment",
       ),
     ).toEqual([]);
+  });
+
+  it("hides inferred empty offers and applies a member's explicit clear", async () => {
+    const record = await createRepoEntity(ctx, "project", {
+      name: "Synthetic empty field offer",
+      kind: "household",
+      emoji: "🪴",
+    });
+    const proposal = { value: "", label: null, confidence: 1, runnerUp: null };
+    expect(
+      decideField({
+        apply: "review",
+        current: "🪴",
+        currentUndecided: false,
+        fillOnly: false,
+        personHolds: false,
+        vetoed: [],
+        replaced: [],
+        proposal,
+      }),
+    ).toMatchObject({ kind: "keep" });
+    await seedFieldSuggestion(ctx.db, {
+      entity: "project",
+      recordId: record.entityId,
+      field: "emoji",
+      suggestedValue: proposal.value,
+    });
+    expect(
+      await readFieldSuggestions(ctx.db, {
+        records: [{ entity: "project", id: record.entityId }],
+      }),
+    ).toEqual([]);
+    expect(
+      await readFieldGuess(ctx.db, "project", record.entityId, "emoji"),
+    ).toBeNull();
+    const capability = fieldsCapabilities().find(
+      ({ entity }) => entity === "project",
+    );
+    if (!capability) throw new Error("Project field machinery is missing");
+    expect(
+      (await loadMachineryRows(ctx.db, capability, [record.entityId])).get(
+        record.entityId,
+      ),
+    ).toMatchObject({ stage: "waiting", firstGap: "Cubby's answer" });
+    const kernel = createKernel([fieldsKernelModule]);
+    const review = await kernel.machinery(ctx.db, ctx.actor, {
+      entity: "project",
+      id: record.entityId,
+    });
+    expect(review.gaps.items).not.toContainEqual(
+      expect.objectContaining({ input: "Review field" }),
+    );
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "none",
+        subject: `project:${record.entityId}`,
+        field: "emoji",
+        value: null,
+      },
+    ]);
+    await kernel.reconcileNow(ctx.db, [
+      { kind: FIELDS_SCOPE, key: `project:${record.entityId}` },
+    ]);
+    expect((await stored(record.entityId)).emoji).toBeNull();
   });
 
   it("keeps vetoes independent of corrections and replays only the exact field command", async () => {

@@ -12,6 +12,7 @@ import { sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
+import { visibleFieldGapSql } from "~/server/ai/policy/field-rules";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { openScopeWorkWhere } from "~/server/db/kernel-schema";
@@ -183,6 +184,7 @@ export async function listWorkCauseKeys(
     SELECT DISTINCT s."scopeKind" AS reconciler, idea->>'kind' AS "gapKind"
     FROM "ScopeState" s CROSS JOIN LATERAL jsonb_array_elements(s.gaps) idea
     WHERE s."scopeKind" NOT IN (${askRetryScope}, ${unknownAskScope}, 'importReview') AND ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
+      AND ${visibleFieldGapSql(sql`s."scopeKind"`, sql`idea`)}
       AND NOT ${storedCatalogResearchWait(sql`s."scopeKind"`, sql`s."scopeKey"`, sql`idea`)}
       AND NOT (s."scopeKind" = 'quality' AND s.rules IS NOT DISTINCT FROM 'derived-work'
         AND idea->>'cohort' IS NOT NULL)

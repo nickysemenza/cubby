@@ -19,6 +19,7 @@ import {
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { emptyFieldProposal } from "~/server/ai/policy/field-rules";
 import type { RepositoryQueryInput } from "~/server/db/repository-access.boundary";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
@@ -138,6 +139,7 @@ export async function readFieldGuess(
   const guess = answer?.output.proposal;
   if (
     !guess ||
+    emptyFieldProposal(guess.value) ||
     !stored ||
     (assignment && assignment.kind !== "release") ||
     String(stored[field] ?? "") === guess.value
@@ -149,12 +151,13 @@ export async function readFieldGuess(
     fingerprint: answer.id,
     value: await publicValue(db, reference, guess.value),
     confidence: guess.confidence,
-    runnerUp: guess.runnerUp
-      ? {
-          value: await publicValue(db, reference, guess.runnerUp.value),
-          confidence: guess.runnerUp.confidence,
-        }
-      : null,
+    runnerUp:
+      guess.runnerUp && !emptyFieldProposal(guess.runnerUp.value)
+        ? {
+            value: await publicValue(db, reference, guess.runnerUp.value),
+            confidence: guess.runnerUp.confidence,
+          }
+        : null,
   };
 }
 

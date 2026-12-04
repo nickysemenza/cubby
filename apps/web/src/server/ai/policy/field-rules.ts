@@ -9,6 +9,37 @@
  * clears it when it is the stored value.
  */
 import type { SuggestApplyPolicy } from "@cubby/schemas/field-suggestion-policy";
+import { FIELDS_SCOPE } from "@cubby/schemas/kernel/capability";
+import { decisionKind, kernelGapKind } from "@cubby/schemas/kernel/stage";
+import { sql, type SQL } from "drizzle-orm";
+
+export function emptyFieldProposal(value: unknown): boolean {
+  return (
+    value == null ||
+    (typeof value === "string" && value.trim() === "") ||
+    (Array.isArray(value) && value.length === 0)
+  );
+}
+
+/** SQL counterpart of emptyFieldProposal for stored JSON values. */
+export const emptyFieldProposalSql = (value: SQL) =>
+  sql`(coalesce(${value}, 'null'::jsonb) IN ('null'::jsonb, '[]'::jsonb)
+    OR (jsonb_typeof(${value}) = 'string' AND (${value} #>> '{}') ~ '^[[:space:]]*$'))`;
+
+// These schema constants are fixed. Inline them to preserve page query budgets.
+const fieldScopeSql = sql.raw(`'${FIELDS_SCOPE}'`);
+const decisionGapSql = sql.raw(`'${kernelGapKind.enum.decision}'`);
+const proposalActionKindsSql = sql.raw(
+  `'${decisionKind.enum.set}', '${decisionKind.enum.veto}'`,
+);
+
+/** Hide old inferred offers while their scopes wait for ordinary reconciliation. */
+export const visibleFieldGapSql = (scope: SQL, gap: SQL) => sql`(
+  ${scope} <> ${fieldScopeSql} OR ${gap}->>'kind' <> ${decisionGapSql} OR NOT EXISTS (
+    SELECT FROM jsonb_array_elements(${gap}->'actions') action
+    HAVING count(*) > 0 AND bool_and(coalesce(action->>'kind' IN (${proposalActionKindsSql}), false)
+      AND ${emptyFieldProposalSql(sql`action->'value'`)})
+  ))`;
 
 /** The confidence at which Cubby saves an answer on its own. */
 const AUTOMATIC_BAR = 0.85;
@@ -83,7 +114,8 @@ export function decideField(input: FieldInputs): FieldVerdict {
   const empty = input.currentUndecided || ruledOut;
   const verdict = ((): FieldVerdict => {
     const proposal = input.proposal;
-    if (!proposal) return keep("Cubby proposed no value");
+    if (!proposal || emptyFieldProposal(proposal.value))
+      return keep("Cubby proposed no value");
     if (vetoed.has(valueKey(proposal.value)))
       return keep("A person ruled this value out");
     if (!empty && valueKey(proposal.value) === valueKey(input.current))
