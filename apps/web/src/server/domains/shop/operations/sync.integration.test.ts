@@ -397,3 +397,46 @@ it("bisects backfill slices on upstream_response_rejected and skips only an unre
     ),
   ).toHaveLength(2);
 });
+
+it("counts upstream_tool rate limits, records refusal detail, and yields backfill behind incremental", async () => {
+  const { party } = await memberImportWorld(ctx.db, ctx.actor);
+  const to = householdLocalDate();
+  const from = shiftPlainDate(to, -3);
+  const id = await startShopSync(
+    ctx.db,
+    ctx.actor,
+    party.id,
+    "backfill",
+    false,
+    from,
+  );
+  searchOrders.mockReset().mockResolvedValue({
+    ok: false,
+    code: "shop_rate_limited",
+    source: "upstream_tool",
+    retryAfterMs: 60_000,
+    detail: "Synthetic quota exceeded",
+  });
+  const before = Date.now();
+  expect(await nextPage()).toBe(true);
+  const [stored] = await readPasses(ctx.db, {
+    name: runExecutePass.name,
+    runId: id,
+  });
+  expect(stored).toMatchObject({
+    waitCause: "rate_limited",
+    cursor: {
+      page: {
+        counts: { upstream429Count: 1, localDeferralCount: 0 },
+        lastRateLimit: {
+          source: "upstream_tool",
+          retryAfterMs: 60_000,
+          detail: "Synthetic quota exceeded",
+        },
+      },
+    },
+  });
+  expect(stored?.availableAt?.getTime()).toBeGreaterThanOrEqual(
+    before + 65_000,
+  );
+});

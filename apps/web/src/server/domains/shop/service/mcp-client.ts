@@ -1,4 +1,5 @@
 import type { shopRateLimitSource } from "@cubby/schemas/shop-fields";
+import { createLogger } from "@cubby/worker-tracing";
 import {
   Client,
   StreamableHTTPClientTransport,
@@ -8,13 +9,20 @@ import { z } from "zod";
 import { retryAfterMs, SHOP_RESOURCE } from "../policy/oauth";
 import type { ShopOrderSearch } from "../policy/read";
 
+const log = createLogger("shop.mcp");
+
 export class ShopRateLimitedError extends Error {
   readonly code = "shop_rate_limited";
   constructor(
     readonly retryAfterMs: number,
     readonly source: z.infer<typeof shopRateLimitSource> = "local_gate",
+    readonly detail?: string,
   ) {
-    super(`shop_rate_limited: Retry after ${retryAfterMs} ms.`);
+    super(
+      detail
+        ? `shop_rate_limited: Retry after ${retryAfterMs} ms (${detail}).`
+        : `shop_rate_limited: Retry after ${retryAfterMs} ms.`,
+    );
   }
 }
 
@@ -35,12 +43,14 @@ export class ShopUpstreamRejectedError extends Error {
 type ShopAccess = {
   accessToken(): Promise<string>;
   retryAfterMs(): Promise<number>;
-  limit(ms: number, http429?: boolean): Promise<number>;
+  limit(ms: number, upstream?: boolean): Promise<number>;
+  recordSuccess?(): Promise<void>;
 };
 
 const shopError = z.object({
   code: z.string(),
-  retry_after: z.number().positive().optional(),
+  retry_after: z.coerce.number().positive().optional(),
+  retryAfter: z.coerce.number().positive().optional(),
 });
 const textBlock = z.object({ type: z.literal("text"), text: z.string() });
 const readResult = z.object({
@@ -117,10 +127,14 @@ export class ShopMcpClient {
               response.headers.get("Retry-After"),
               Date.now(),
             );
-            limited = new ShopRateLimitedError(
-              await limit(delay, true),
-              "http_429",
-            );
+            const waitMs = await limit(delay, true);
+            log.warn("shop_rate_limited", {
+              tool: name,
+              source: "http_429",
+              requestedMs: delay,
+              retryAfterMs: waitMs,
+            });
+            limited = new ShopRateLimitedError(waitMs, "http_429");
             await response.body?.cancel();
             throw limited;
           }
@@ -140,16 +154,30 @@ export class ShopMcpClient {
       const refusal = shopError.safeParse(
         result._meta?.["com.shopify/error"],
       ).data;
-      if (refusal?.code === "rate_limited")
-        throw new ShopRateLimitedError(
-          await limit((refusal.retry_after ?? 60) * 1000, false),
-          "upstream_tool",
-        );
+      const detail = textBlock
+        .safeParse(result.content[0])
+        .data?.text.trim()
+        .slice(0, 200);
+      if (refusal?.code === "rate_limited") {
+        const rawRetryAfterSec = refusal.retry_after ?? refusal.retryAfter;
+        const requestedMs = (rawRetryAfterSec ?? 60) * 1000;
+        const waitMs = await limit(requestedMs, true);
+        const summary =
+          detail ||
+          (result._meta
+            ? JSON.stringify(result._meta).slice(0, 200)
+            : undefined);
+        log.warn("shop_rate_limited", {
+          tool: name,
+          source: "upstream_tool",
+          rawRetryAfterSec: rawRetryAfterSec ?? null,
+          requestedMs,
+          retryAfterMs: waitMs,
+          detail: summary ?? null,
+        });
+        throw new ShopRateLimitedError(waitMs, "upstream_tool", summary);
+      }
       if (result.isError) {
-        const detail = textBlock
-          .safeParse(result.content[0])
-          .data?.text.trim()
-          .slice(0, 200);
         if (refusal?.code === "upstream_response_rejected")
           throw new ShopUpstreamRejectedError(name, detail || undefined);
         throw new Error(
@@ -158,9 +186,12 @@ export class ShopMcpClient {
             : `Shop ${name} failed (${refusal?.code ?? "tool_error"}).`,
         );
       }
-      if (result.structuredContent !== undefined)
-        return record.parse(result.structuredContent);
-      return record.parse(JSON.parse(textBlock.parse(result.content[0]).text));
+      const parsed =
+        result.structuredContent !== undefined
+          ? record.parse(result.structuredContent)
+          : record.parse(JSON.parse(textBlock.parse(result.content[0]).text));
+      await this.account?.recordSuccess?.();
+      return parsed;
     } catch (error) {
       // The SDK wraps transport exceptions. Preserve the typed admission error.
       throw limited ?? error;

@@ -24,7 +24,8 @@ export class ShopAccountDurableObject
       const { ShopMcpClient } = await this.loadMcp();
       const profile = await new ShopMcpClient({
         retryAfterMs: () => this.store.retryAfterMs(),
-        limit: (ms, http429) => this.store.limit(ms, http429),
+        limit: (ms, upstream) => this.store.limit(ms, upstream),
+        recordSuccess: () => this.store.clearLimitStreak(),
         accessToken: async () => token,
       }).getAccount();
       return profile.buyer?.email ?? null;
@@ -41,7 +42,8 @@ export class ShopAccountDurableObject
       ({ ShopMcpClient }) =>
         new ShopMcpClient({
           retryAfterMs: () => this.store.retryAfterMs(),
-          limit: (ms, http429) => this.store.limit(ms, http429),
+          limit: (ms, upstream) => this.store.limit(ms, upstream),
+          recordSuccess: () => this.store.clearLimitStreak(),
           accessToken: () => this.oauth.accessToken(),
         }),
     );
@@ -64,6 +66,7 @@ export class ShopAccountDurableObject
           code: error.code,
           source: error.source,
           retryAfterMs: error.retryAfterMs,
+          ...(error.detail && { detail: error.detail }),
         };
       }
       if (error instanceof ShopUpstreamRejectedError) {
