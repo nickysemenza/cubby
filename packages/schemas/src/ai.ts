@@ -764,6 +764,7 @@ export const executionMetrics = z.object({
       durationMsP50: z.number(),
       durationMsP95: z.number(),
       errors: z.number(),
+      quietNoProgressClaims: z.number().int().nonnegative().default(0),
     }),
   ),
   wakes: z.array(
@@ -780,6 +781,7 @@ export const executionMetrics = z.object({
       wakeCount: z.number(),
       maxAcquireMs: z.number(),
       quietRoutineWakes: z.number(),
+      quietNoProgressClaims: z.number().int().nonnegative().default(0),
     }),
   ),
   laneContention: z.array(

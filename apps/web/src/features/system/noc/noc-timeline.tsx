@@ -51,6 +51,9 @@ export function NocNeonTimeline({
               ? `slowest acquire ${formatDuration(hour.maxAcquireMs)}`
               : null,
             hour.quietHour ? "quiet hours" : null,
+            hour.quietNoProgressClaims
+              ? `${formatCount(hour.quietNoProgressClaims)} quiet no-progress ${hour.quietNoProgressClaims === 1 ? "claim" : "claims"}`
+              : null,
             hour.unexpectedQuietWake ? "unexpected quiet-hour wake" : null,
           ]
             .filter(Boolean)

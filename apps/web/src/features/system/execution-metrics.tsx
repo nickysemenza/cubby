@@ -184,31 +184,44 @@ function NeonTimeline({
   timeline: ExecutionMetrics["neonTimeline"];
 }) {
   const max = Math.max(1, ...timeline.map((hour) => hour.wakeCount));
-  const unexpected = sum(timeline.map((hour) => hour.quietRoutineWakes));
+  const unexpectedRoutine = sum(timeline.map((hour) => hour.quietRoutineWakes));
+  const quietNoProgress = sum(
+    timeline.map((hour) => hour.quietNoProgressClaims),
+  );
   const total = sum(timeline.map((hour) => hour.wakeCount));
+  const captionParts = [
+    unexpectedRoutine
+      ? `${formatCount(unexpectedRoutine)} routine ${unexpectedRoutine === 1 ? "wake" : "wakes"} during quiet hours`
+      : null,
+    quietNoProgress
+      ? `${formatCount(quietNoProgress)} no-progress pass ${quietNoProgress === 1 ? "claim" : "claims"} during quiet hours`
+      : null,
+  ].filter(Boolean);
   return (
     <Section
       headingAs="h3"
       compact
       title="Database wakes, last 24 hours"
       caption={
-        unexpected
-          ? `${formatCount(unexpected)} routine ${unexpected === 1 ? "wake" : "wakes"} during quiet hours`
-          : "No routine wakes during quiet hours"
+        captionParts.length
+          ? captionParts.join(" · ")
+          : "No unexpected wakes during quiet hours"
       }
     >
       {/* oxlint-disable jsx-a11y/prefer-tag-over-role -- A drawn bar chart is one image to assistive tech; its label carries the totals. */}
       <div
         role="img"
-        aria-label={`${formatCount(total)} wakes in 24 hours; ${formatCount(unexpected)} routine wakes during quiet hours`}
+        aria-label={`${formatCount(total)} wakes in 24 hours; ${formatCount(unexpectedRoutine)} routine wakes and ${formatCount(quietNoProgress)} no-progress pass claims during quiet hours`}
         className="grid h-20 grid-cols-24 items-end gap-px border-b border-border"
       >
         {timeline.map((hour) => {
           const quiet = isQuietHour(hour.pacificHour);
+          const flagged =
+            hour.quietRoutineWakes > 0 || hour.quietNoProgressClaims > 0;
           return (
             <div
               key={hour.hour}
-              title={`${String(hour.pacificHour).padStart(2, "0")}:00 PT · ${formatCount(hour.wakeCount)} wakes · max acquire ${formatDuration(hour.maxAcquireMs)}${hour.quietRoutineWakes ? ` · ${formatCount(hour.quietRoutineWakes)} routine during quiet hours` : ""}`}
+              title={`${String(hour.pacificHour).padStart(2, "0")}:00 PT · ${formatCount(hour.wakeCount)} wakes · max acquire ${formatDuration(hour.maxAcquireMs)}${hour.quietRoutineWakes ? ` · ${formatCount(hour.quietRoutineWakes)} routine during quiet hours` : ""}${hour.quietNoProgressClaims ? ` · ${formatCount(hour.quietNoProgressClaims)} no-progress pass claims during quiet hours` : ""}`}
               className={cn(
                 "flex h-full flex-col justify-end",
                 quiet && "bg-muted",
@@ -217,9 +230,7 @@ function NeonTimeline({
               <div
                 className={cn(
                   "w-full rounded-t-[2px]",
-                  hour.quietRoutineWakes
-                    ? "bg-destructive"
-                    : "bg-muted-foreground/60",
+                  flagged ? "bg-destructive" : "bg-muted-foreground/60",
                 )}
                 style={{
                   height: hour.wakeCount

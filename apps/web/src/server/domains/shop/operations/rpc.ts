@@ -4,6 +4,7 @@ import type {
   ShopRead,
   ShopOrders,
   ShopOrderSearch,
+  ShopPendingFetchInput,
   ShopRecord,
 } from "../policy/read";
 
@@ -19,6 +20,12 @@ export interface ShopAccountRpc {
   pollDevice(): Promise<ShopStatus>;
   disconnect(): Promise<ShopStatus>;
   searchOrders(input: ShopOrderSearch): Promise<ShopRead<ShopOrders>>;
+  schedulePendingFetch(input: ShopPendingFetchInput): Promise<void>;
+  consumePrefetchedOrders(
+    runId: string,
+    request: ShopOrderSearch,
+  ): Promise<ShopRead<ShopOrders> | null>;
+  cancelPendingFetch(runId: string): Promise<void>;
   getOrder(id: string): Promise<ShopRead<ShopOrders>>;
   getAccount(): Promise<ShopRead<ShopRecord>>;
   lookupCatalog(ids: string[]): Promise<ShopRead<ShopRecord>>;

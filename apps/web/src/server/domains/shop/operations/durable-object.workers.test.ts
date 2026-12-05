@@ -2,6 +2,8 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, it } from "vitest";
 
+import { householdDateTime, householdLocalDate } from "~/lib/household-date";
+
 import type { ShopAccount } from "../repo/account-store";
 
 it("isolates member state, retains rotated credentials and gates rate limits through RPC", async () => {
@@ -95,4 +97,67 @@ it("disconnects a connected member cleanly", async () => {
     connected: false,
     issue: null,
   });
+});
+
+it("fetches pending Shop orders inside the DO alarm and caches the result before waking Postgres", async () => {
+  const account = env.SHOP_ACCOUNT.getByName(crypto.randomUUID());
+  await account.startDevice();
+  await runInDurableObject(account, async (_instance, ctx) => {
+    const stored = await ctx.storage.get<ShopAccount>("account");
+    if (stored?.pending?.kind !== "device")
+      throw new Error("Missing test device code");
+    await ctx.storage.put("account", {
+      ...stored,
+      pending: { ...stored.pending, nextPollAt: 0 },
+    });
+  });
+  expect((await account.pollDevice()).connected).toBe(true);
+  const runId = crypto.randomUUID();
+  const request = {
+    filters: {
+      status: "all" as const,
+      date: { from: "2026-01-01", to: "2026-01-14" },
+    },
+    pagination: { limit: 10 },
+  };
+  await account.schedulePendingFetch({
+    runId,
+    generation: 1,
+    mode: "backfill",
+    request,
+    readyAt: Date.now() + 1_000,
+  });
+  // During quiet hours, the DO alarm parks until 07:00 PT without fetching or waking Postgres.
+  await runInDurableObject(account, async (instance, ctx) => {
+    const clock = Symbol.for("cubby.test.admission-clock-offset");
+    const holder = globalThis as { [clock]?: number };
+    const key = `pendingFetch:${runId}`;
+    const entry = await ctx.storage.get<Record<string, unknown>>(key);
+    expect(entry).toBeDefined();
+    await ctx.storage.put(key, { ...entry, readyAt: 0 });
+    holder[clock] =
+      householdDateTime(householdLocalDate(), 1 * 60).getTime() - Date.now();
+    try {
+      await instance.alarm();
+      expect(await ctx.storage.get(`prefetched:${runId}`)).toBeUndefined();
+      expect(await ctx.storage.getAlarm()).not.toBeNull();
+    } finally {
+      delete holder[clock];
+    }
+    // During daytime, the DO alarm fetches and caches the result for the Worker to consume.
+    holder[clock] =
+      householdDateTime(householdLocalDate(), 12 * 60).getTime() - Date.now();
+    try {
+      await instance.alarm();
+    } finally {
+      delete holder[clock];
+    }
+  });
+  const prefetched = await account.consumePrefetchedOrders(runId, request);
+  expect(prefetched).toEqual({
+    ok: true,
+    data: { orders: [], shipments: [] },
+  });
+  // Consumed once and removed.
+  expect(await account.consumePrefetchedOrders(runId, request)).toBeNull();
 });

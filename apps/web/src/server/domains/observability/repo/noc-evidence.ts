@@ -16,6 +16,7 @@ import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { runStalledSql } from "~/server/domains/run/repo/run-rollup";
 import { productionKernel } from "~/server/kernel/kernel";
+import { PASS_DAYLIGHT_KEY } from "~/server/kernel/pass-timing";
 import { scopeGapRecordsSql } from "~/server/kernel/work";
 
 import { qualityRules } from "./cohorts";
@@ -127,7 +128,7 @@ export async function readNocEvidence(
       ${vendor(sql`coalesce("Run"."vendorId",account."vendorId")`)}
     ), quiet_holds AS (
       SELECT 1 FROM "ScopeDirty" WHERE ${quietHeld} ${vendorId ? sql`AND "scopeKey" IN (SELECT id::text FROM selected)` : sql``}
-      UNION ALL SELECT 1 FROM "Pass" WHERE ${quietHeld} AND "doneAt" IS NULL AND "cancelledAt" IS NULL
+      UNION ALL SELECT 1 FROM "Pass" WHERE (${quietHeld} OR ("admittedAt" IS NULL AND coalesce(cursor ? ${PASS_DAYLIGHT_KEY}, false) AND "availableAt" > now() AND "claimToken" IS NULL)) AND "doneAt" IS NULL AND "cancelledAt" IS NULL
         ${vendorId ? sql`AND key IN (SELECT id::text FROM runs)` : sql``}
       UNION ALL SELECT 1 FROM "Ask" WHERE ${quietHeld} AND state=${askState.enum.queued} AND "cancelledAt" IS NULL
         ${

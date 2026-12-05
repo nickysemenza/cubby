@@ -45,7 +45,10 @@ function wakeTimeline(
       maxAcquireMs: row?.maxAcquireMs ?? 0,
       quietHour:
         hourPacific >= QUIET_HOURS_START || hourPacific < QUIET_HOURS_END,
-      unexpectedQuietWake: (row?.quietRoutineWakes ?? 0) > 0,
+      quietNoProgressClaims: row?.quietNoProgressClaims ?? 0,
+      unexpectedQuietWake:
+        (row?.quietRoutineWakes ?? 0) > 0 ||
+        (row?.quietNoProgressClaims ?? 0) > 0,
     };
   });
 }

@@ -3,6 +3,7 @@ import { createLogger } from "@cubby/worker-tracing";
 import { sql, type SQL } from "drizzle-orm";
 
 import type { UnparsedError } from "~/lib/error-utils";
+import { quietHoursEnd } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
 import { withDatabaseRequestMetrics } from "~/server/db/db-observability";
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -14,11 +15,16 @@ import { reportServerError } from "~/server/errors/report-error";
 import { classifyWorkFailure, stopsPage } from "~/server/kernel/failure";
 import { contentionBackoff } from "~/server/kernel/pass-timing";
 import {
+  daylightYieldedPassCursorSql,
   memberRunIdSql,
   passRoutineSql,
   runOwnedPassRoutineSql,
 } from "~/server/kernel/pass-timing";
-import { quietHoursWaitCause } from "~/server/kernel/quiet-hours";
+import {
+  quietHoursWaitCause,
+  stallsForDaylight,
+  workAdmissionQuietHoursEnd,
+} from "~/server/kernel/quiet-hours";
 import { isoText } from "~/server/kernel/sql-time";
 /**
  * Passes (ADR 0029 section 7): one row per registered pass instance with a
@@ -406,6 +412,8 @@ export async function runOnePass(
       const cursor = claimed.cursor as Json | null;
       const startedAt = performance.now();
       let outcome: "ok" | "error" | "waiting" = "error";
+      let settledWaitCause: string | null = null;
+      let noProgress = false;
       let wait:
         | { at: string | null; wait: boolean; routine: boolean }
         | undefined;
@@ -418,16 +426,22 @@ export async function runOnePass(
         );
         span.setAttribute("kernel.pass.result_done", result.done);
         const itemError = result.itemError ? rawError(result.itemError) : null;
+        const morning = workAdmissionQuietHoursEnd();
+        const yieldedToDaylight =
+          !result.done &&
+          morning !== null &&
+          stallsForDaylight(result.waitCause, result.waitForDaylight);
         const restartPending =
           pass.activeStart !== undefined
             ? sql`coalesce(cursor ? ${"restartCursor"}, false)`
             : sql`false`;
         const restart = sql`${result.done || pass.activeStart === "restart-now"} AND (${restartPending})`;
         // A member's promotion lasts until the cycle ends: completion, a
-        // restart, or a scheduled recheck with no wait behind it.
+        // restart, a quiet-hours stall yield, or a scheduled recheck with no wait behind it.
         const keepsPromotion =
           !result.done &&
           !result.waitForDaylight &&
+          !yieldedToDaylight &&
           (result.availableAt === undefined ||
             result.availableAt === null ||
             result.waitCause !== undefined ||
@@ -438,11 +452,14 @@ export async function runOnePass(
           : sql`now()`;
         const settle = (tx: Database) => {
           const parked = !result.done && result.availableAt === null;
+          const baseNextAt = result.availableAt
+            ? sql`greatest(${result.availableAt.toISOString()}::timestamp, ${result.waitCause === "provider_capacity" ? sql`now() + ${contentionBackoff(sql`"Pass"`)}` : sql`'-infinity'::timestamp`})`
+            : sql`now()`;
           const nextAt = parked
             ? sql`'infinity'::timestamp`
-            : result.availableAt
-              ? sql`greatest(${result.availableAt.toISOString()}::timestamp, ${result.waitCause === "provider_capacity" ? sql`now() + ${contentionBackoff(sql`"Pass"`)}` : sql`'-infinity'::timestamp`})`
-              : sql`now()`;
+            : yieldedToDaylight && morning
+              ? sql`greatest(${baseNextAt}, ${morning.toISOString()}::timestamp)`
+              : baseNextAt;
           // Publication can update the cursor with the outcome of a page write.
           const resultCursor = sql`${JSON.stringify(result.cursor)}::jsonb`;
           const nextCursor = floor
@@ -458,24 +475,25 @@ export async function runOnePass(
                   || jsonb_build_object(${"restartCursor"}::text, cursor->${"restartCursor"})
                 ELSE ${nextCursor} END`
               : nextCursor;
+          const settledCursor = yieldedToDaylight
+            ? sql`CASE WHEN NOT (${restart}) THEN ${daylightYieldedPassCursorSql(checkpoint)} ELSE ${checkpoint} END`
+            : sql`CASE WHEN ${keepsPromotion} AND coalesce(cursor ? ${PASS_MEMBER_KEY}, false) AND NOT (${restart})
+              THEN coalesce(nullif(${checkpoint}, 'null'::jsonb), '{}'::jsonb)
+                || jsonb_build_object(${PASS_MEMBER_KEY}::text, cursor->${PASS_MEMBER_KEY})
+              ELSE ${checkpoint} END`;
           return repositoryQueries(tx).execute<{
             at: string | null;
             wait: boolean;
             routine: boolean;
           }>(sql`
-        UPDATE "Pass" SET cursor = CASE WHEN "wakeVersion" = ${claimed.wakeVersion} THEN
-            CASE WHEN ${keepsPromotion} AND coalesce(cursor ? ${PASS_MEMBER_KEY}, false) AND NOT (${restart})
-              THEN coalesce(nullif(${checkpoint}, 'null'::jsonb), '{}'::jsonb)
-                || jsonb_build_object(${PASS_MEMBER_KEY}::text, cursor->${PASS_MEMBER_KEY})
-              ELSE ${checkpoint} END
-            ELSE cursor END,
+        UPDATE "Pass" SET cursor = CASE WHEN "wakeVersion" = ${claimed.wakeVersion} THEN ${settledCursor} ELSE cursor END,
           "doneAt" = CASE WHEN "wakeVersion" = ${claimed.wakeVersion} AND ${result.done} AND NOT (${restartPending}) THEN now() ELSE NULL END,
           "availableAt" = CASE WHEN "wakeVersion" = ${claimed.wakeVersion} THEN CASE WHEN ${restart} THEN ${restartAt} ELSE ${nextAt} END ELSE CASE WHEN "waitCause" = ${kernelWaitCause.enum.funding} THEN "availableAt" ELSE least("availableAt", now()) END END,
-          "admittedAt" = CASE WHEN ${(result.waitCause === "in_flight" && pass.activeStart !== "restart-now") || result.waitForDaylight === true} OR "wakeVersion" = ${claimed.wakeVersion} AND (${result.done} OR ${restart} OR ${result.waitCause === "sweep_turn"}) THEN NULL ELSE "admittedAt" END,
+          "admittedAt" = CASE WHEN ${(result.waitCause === "in_flight" && pass.activeStart !== "restart-now") || result.waitForDaylight === true || yieldedToDaylight} OR "wakeVersion" = ${claimed.wakeVersion} AND (${result.done} OR ${restart} OR ${result.waitCause === "sweep_turn"}) THEN NULL ELSE "admittedAt" END,
           attempts = CASE WHEN ${parked} THEN attempts ELSE 0 END,
           "transientFailures" = 0,
           "claimToken" = NULL, "claimDeadline" = NULL,
-          "waitCause" = CASE WHEN "wakeVersion" = ${claimed.wakeVersion} THEN ${result.done || result.waitCause ? sql`${result.done ? null : result.waitCause}::text` : quietHoursWaitCause(nextAt, sql`(${result.waitForDaylight === true} OR "admittedAt" IS NULL) AND ${runOwnedPassRoutineSql(sql`"Pass"`)}`)}  ELSE CASE WHEN "waitCause" = ${kernelWaitCause.enum.funding} THEN "waitCause" END END, "lastError" = ${itemError}, "updatedAt" = now()
+          "waitCause" = CASE WHEN "wakeVersion" = ${claimed.wakeVersion} THEN ${result.done || result.waitCause || yieldedToDaylight ? sql`${result.done ? null : (result.waitCause ?? kernelWaitCause.enum.quiet_hours)}::text` : quietHoursWaitCause(nextAt, sql`(${result.waitForDaylight === true} OR "admittedAt" IS NULL) AND ${runOwnedPassRoutineSql(sql`"Pass"`)}`)} ELSE CASE WHEN "waitCause" = ${kernelWaitCause.enum.funding} THEN "waitCause" END END, "lastError" = ${itemError}, "updatedAt" = now()
           ${
             result.durationSample
               ? sql`, "durationHistory" = (
@@ -488,7 +506,7 @@ export async function runOnePass(
           }
         WHERE name = ${claimed.name} AND key = ${claimed.key}
         RETURNING ${isoText(sql`"availableAt"`)} AS at, "doneAt" IS NULL AND "availableAt" > now()
-          AND isfinite("availableAt") AS wait, ${result.waitCause === "in_flight" ? passRoutineSql(sql`"Pass"`) : sql`false`} AS routine`);
+          AND isfinite("availableAt") AS wait, ${yieldedToDaylight || result.waitCause === "in_flight" ? passRoutineSql(sql`"Pass"`) : sql`false`} AS routine`);
         };
         const publishPage = result.publish;
         const publish =
@@ -518,7 +536,16 @@ export async function runOnePass(
               }),
         );
         wait = published.rows[0];
-        outcome = itemError ? "error" : result.waitCause ? "waiting" : "ok";
+        outcome = itemError
+          ? "error"
+          : result.waitCause || result.waitForDaylight
+            ? "waiting"
+            : "ok";
+        settledWaitCause = result.done
+          ? null
+          : (result.waitCause ??
+            (result.waitForDaylight ? kernelWaitCause.enum.quiet_hours : null));
+        noProgress = outcome === "waiting";
         if (itemError) {
           span.setError("Pass page skipped items");
           reportServerError(result.itemError, {
@@ -551,13 +578,25 @@ export async function runOnePass(
           });
         } else await settle(db);
         const failure = classifyWorkFailure(error);
-        if (failure.kind === "deferred" || failure.kind === "paused")
+        if (failure.kind === "deferred" || failure.kind === "paused") {
           outcome = "waiting";
+          noProgress = true;
+          settledWaitCause =
+            failure.kind === "deferred"
+              ? (failure.probe ??
+                (failure.reason === "ai_funding_window"
+                  ? kernelWaitCause.enum.funding
+                  : failure.reason))
+              : kernelWaitCause.enum.provider_capacity;
+        }
       } finally {
         recordPassPageMetric({
           name: claimed.name,
           outcome,
           durationMs: performance.now() - startedAt,
+          waitCause: settledWaitCause,
+          quietHours: quietHoursEnd() !== null,
+          noProgress,
         });
       }
       // The page's wait is a deadline it set; a delivery's own offer also covers it.

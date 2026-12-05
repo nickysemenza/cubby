@@ -142,13 +142,21 @@ export function recordPassPageMetric(
     name: string;
     outcome: "ok" | "error" | "waiting";
     durationMs: number;
+    waitCause?: string | null;
+    quietHours?: boolean;
+    noProgress?: boolean;
   },
   dataset: AnalyticsEngineWriter | undefined = getTelemetryDataset(),
 ) {
   writeExecutionMetric(
     "passPage",
-    [input.name, input.outcome],
-    [input.durationMs],
+    [
+      input.name,
+      input.outcome,
+      input.waitCause ?? "",
+      input.quietHours ? "quiet" : "day",
+    ],
+    [input.durationMs, Number(Boolean(input.noProgress))],
     dataset,
   );
 }

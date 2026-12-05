@@ -23,6 +23,17 @@ export const backgroundTaskMessageSchema = z.strictObject({
   emptyTurns: z.number().int().min(1).max(4).optional(),
   /** An opaque urgent lost-wake recovery token; only immediate permits carry one. */
   recovery: recoveryToken.optional(),
+  /** Parked passes whose external DO fetch succeeded and are now ready to claim. */
+  wakePasses: z
+    .array(
+      z.strictObject({
+        name: z.string().min(1).max(120),
+        key: z.string().min(1).max(200),
+      }),
+    )
+    .min(1)
+    .max(20)
+    .optional(),
   /** Grouped urgent replay; marker and ring intent also survive an admission RPC outage. */
   recoveryBatch: z
     .strictObject({

@@ -23,7 +23,14 @@ describe("Analytics Engine telemetry", () => {
   it("writes one payload-free point per execution and isolates writer failures", () => {
     const writer = { writeDataPoint: vi.fn() };
     recordPassPageMetric(
-      { name: "fixture.pass", outcome: "error", durationMs: 442 },
+      {
+        name: "fixture.pass",
+        outcome: "error",
+        durationMs: 442,
+        waitCause: "rate_limited",
+        quietHours: true,
+        noProgress: true,
+      },
       writer,
     );
     recordAskCallMetric(
@@ -40,8 +47,8 @@ describe("Analytics Engine telemetry", () => {
     expect(writer.writeDataPoint.mock.calls.map(([point]) => point)).toEqual([
       {
         indexes: ["pass_page"],
-        blobs: ["fixture.pass", "error"],
-        doubles: [442],
+        blobs: ["fixture.pass", "error", "rate_limited", "quiet"],
+        doubles: [442, 1],
       },
       {
         indexes: ["ask_call"],
@@ -79,7 +86,15 @@ describe("Analytics Engine telemetry", () => {
                   routine: "1",
                 },
               ]
-            : [],
+            : sql.includes("AS quietNoProgressClaims") &&
+                sql.includes("GROUP BY hour")
+              ? [
+                  {
+                    hour: "2026-11-01 08:00:00",
+                    quietNoProgressClaims: "4",
+                  },
+                ]
+              : [],
         });
       });
     try {
@@ -95,13 +110,23 @@ describe("Analytics Engine telemetry", () => {
         }),
         () => readExecutionMetrics(new Date("2026-11-01T20:00:00Z")),
       );
-      expect(requests).toHaveBeenCalledTimes(5);
+      expect(requests).toHaveBeenCalledTimes(6);
       expect(rows.neonTimeline).toHaveLength(24);
       expect(
         rows.neonTimeline.filter((row) => row.pacificHour === 1),
       ).toMatchObject([
-        { wakeCount: 3, quietRoutineWakes: 2, maxAcquireMs: 420 },
-        { wakeCount: 1, quietRoutineWakes: 1, maxAcquireMs: 40 },
+        {
+          wakeCount: 3,
+          quietRoutineWakes: 2,
+          quietNoProgressClaims: 4,
+          maxAcquireMs: 420,
+        },
+        {
+          wakeCount: 1,
+          quietRoutineWakes: 1,
+          quietNoProgressClaims: 0,
+          maxAcquireMs: 40,
+        },
       ]);
     } finally {
       requests.mockRestore();

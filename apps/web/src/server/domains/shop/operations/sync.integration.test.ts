@@ -1,10 +1,15 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { expect, it, vi } from "vitest";
 
-import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
+import {
+  householdDateTime,
+  householdLocalDate,
+  quietHoursEnd,
+  shiftPlainDate,
+} from "~/lib/household-date";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { withCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
@@ -22,8 +27,15 @@ import { readConvergence } from "~/server/domains/observability/repo/purchases";
 import { memberImportWorld } from "~/server/domains/purchase-import/operations/order-import.fixtures";
 import { readRun } from "~/server/domains/run/repo/ai-work-state";
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
-import { createKernel, defineModule } from "~/server/kernel/api";
+import {
+  createKernel,
+  defineModule,
+  definePass,
+  startPass,
+} from "~/server/kernel/api";
+import { nextWakeSql } from "~/server/kernel/claim";
 import { runOnePass } from "~/server/kernel/pass";
+import { PASS_DAYLIGHT_KEY } from "~/server/kernel/pass-timing";
 import { readPasses } from "~/server/kernel/pass.fixtures";
 import { runExecutePass } from "~/server/workflows/runs/run-pass";
 
@@ -35,10 +47,33 @@ import type { ShopAccountRpc } from "./rpc";
 import { startShopSync } from "./sync";
 
 const searchOrders = vi.fn<ShopAccountRpc["searchOrders"]>();
+const schedulePendingFetch = vi.fn<ShopAccountRpc["schedulePendingFetch"]>(
+  async () => {},
+);
+const consumePrefetchedOrders = vi.fn<
+  ShopAccountRpc["consumePrefetchedOrders"]
+>(async () => null);
+const cancelPendingFetch = vi.fn<ShopAccountRpc["cancelPendingFetch"]>(
+  async () => {},
+);
+async function isPassParked(runId: string) {
+  const { rows } = await getDb(ctx.db).execute<{ parked: boolean }>(
+    sql`SELECT NOT isfinite("availableAt") AS parked FROM "Pass" WHERE name = ${runExecutePass.name} AND key = ${runId}`,
+  );
+  return rows[0]?.parked === true;
+}
 function nextPage() {
   return withCfEnv(
     fromPartial<Env>({
-      SHOP_ACCOUNT: { getByName: () => fromPartial({ searchOrders }) },
+      SHOP_ACCOUNT: {
+        getByName: () =>
+          fromPartial({
+            searchOrders,
+            schedulePendingFetch,
+            consumePrefetchedOrders,
+            cancelPendingFetch,
+          }),
+      },
     }),
     () => runOnePass(ctx.db, kernel.registry),
   );
@@ -47,9 +82,11 @@ const ctx = withTestDb();
 const kernel = createKernel([
   defineModule({ name: "shop-test", passes: [runExecutePass] }),
 ]);
-it("parks a limited page with its cursor and keeps the Run running", async () => {
+it("parks a limited page in Postgres and hands retries to the Shop DO", async () => {
   const { party } = await memberImportWorld(ctx.db, ctx.actor);
   const id = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  schedulePendingFetch.mockClear();
+  consumePrefetchedOrders.mockReset().mockResolvedValue(null);
   searchOrders.mockReset().mockResolvedValue({
     ok: false,
     code: "shop_rate_limited",
@@ -67,12 +104,24 @@ it("parks a limited page with its cursor and keeps the Run running", async () =>
     attempts: 0,
     cursor: { runId: id, purpose: "shop_sync" },
   });
-  expect(stored?.availableAt?.getTime()).toBeGreaterThanOrEqual(
-    before + 60_000,
+  expect(await isPassParked(id)).toBe(true);
+  const nextWake = await getDb(ctx.db).execute<{ next: string | null }>(
+    sql`SELECT ${await nextWakeSql(kernel.registry, { only: "immediate" })} AS next`,
   );
-  expect(stored?.availableAt?.getTime()).toBeLessThanOrEqual(
-    Date.now() + 60_000,
-  );
+  expect(nextWake.rows[0]?.next).toBeNull();
+  expect(schedulePendingFetch).toHaveBeenCalledExactlyOnceWith({
+    runId: id,
+    generation: 1,
+    mode: "incremental",
+    request: {
+      filters: { status: "in_progress" },
+      pagination: { limit: 10 },
+    },
+    readyAt: expect.any(Number),
+  });
+  expect(
+    schedulePendingFetch.mock.calls[0]?.[0].readyAt,
+  ).toBeGreaterThanOrEqual(before + 60_000);
   expect(await readRun(ctx.db, id)).toMatchObject({
     status: "running",
     failureCode: null,
@@ -163,15 +212,24 @@ it("slices backfill by inclusive placement date and retains the next slice on a 
       source: "local_gate",
       retryAfterMs: 50000,
     });
+  schedulePendingFetch.mockClear();
+  consumePrefetchedOrders.mockReset().mockResolvedValue(null);
   const beforeFirst = Date.now();
   await nextPage();
-  const [paced] = await readPasses(ctx.db, {
-    name: runExecutePass.name,
-    runId: id,
-  });
-  expect(paced?.availableAt?.getTime()).toBeGreaterThanOrEqual(
-    beforeFirst + 60_000,
+  expect(await isPassParked(id)).toBe(true);
+  expect(schedulePendingFetch).toHaveBeenCalledWith(
+    expect.objectContaining({
+      runId: id,
+      mode: "backfill",
+      request: {
+        filters: { status: "all", date: { from: shiftPlainDate(to, -1), to } },
+        pagination: { limit: 10 },
+      },
+    }),
   );
+  expect(
+    schedulePendingFetch.mock.calls[0]?.[0].readyAt,
+  ).toBeGreaterThanOrEqual(beforeFirst + 60_000);
   await getDb(ctx.db)
     .update(kernelPass)
     .set({ availableAt: new Date(0) })
@@ -422,6 +480,8 @@ it("counts upstream_tool rate limits, records refusal detail, and yields backfil
     false,
     from,
   );
+  schedulePendingFetch.mockClear();
+  consumePrefetchedOrders.mockReset().mockResolvedValue(null);
   searchOrders.mockReset().mockResolvedValue({
     ok: false,
     code: "shop_rate_limited",
@@ -448,7 +508,126 @@ it("counts upstream_tool rate limits, records refusal detail, and yields backfil
       },
     },
   });
-  expect(stored?.availableAt?.getTime()).toBeGreaterThanOrEqual(
-    before + 65_000,
+  expect(await isPassParked(id)).toBe(true);
+  expect(
+    schedulePendingFetch.mock.calls[0]?.[0].readyAt,
+  ).toBeGreaterThanOrEqual(before + 65_000);
+});
+
+it("consumes prefetched DO orders without repeating searchOrders", async () => {
+  const { party } = await memberImportWorld(ctx.db, ctx.actor);
+  const to = householdLocalDate();
+  const id = await startShopSync(
+    ctx.db,
+    ctx.actor,
+    party.id,
+    "backfill",
+    false,
+    to,
   );
+  schedulePendingFetch.mockClear();
+  searchOrders.mockReset();
+  consumePrefetchedOrders.mockReset().mockResolvedValueOnce({
+    ok: true,
+    data: {
+      orders: [shopOrderFixture()],
+      pagination: { has_next_page: false },
+    },
+  });
+  expect(await nextPage()).toBe(true);
+  expect(searchOrders).not.toHaveBeenCalled();
+  expect(await readRun(ctx.db, id)).toMatchObject({
+    status: "completed",
+    imported: 1,
+  });
+});
+
+it("releases overnight admission when a member-started Run stalls during quiet hours (ADR 0030)", async () => {
+  const clock = Symbol.for("cubby.test.admission-clock-offset");
+  const holder = globalThis as { [clock]?: number };
+  const targetNight = householdDateTime(householdLocalDate(), 1 * 60);
+  holder[clock] = targetNight.getTime() - Date.now();
+  try {
+    const morning = quietHoursEnd();
+    expect(morning).not.toBeNull();
+
+    // 1. Member-started Shop backfill parked on rate_limited releases admission overnight.
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const id = await startShopSync(
+      ctx.db,
+      ctx.actor,
+      party.id,
+      "backfill",
+      false,
+      householdLocalDate(),
+    );
+    schedulePendingFetch.mockClear();
+    consumePrefetchedOrders.mockReset().mockResolvedValue(null);
+    searchOrders.mockReset().mockResolvedValue({
+      ok: false,
+      code: "shop_rate_limited",
+      source: "upstream_tool",
+      retryAfterMs: 60_000,
+      detail: "Synthetic night 429",
+    });
+    expect(await nextPage()).toBe(true);
+    const [shopRow] = await getDb(ctx.db)
+      .select({
+        admittedAt: kernelPass.admittedAt,
+        waitCause: kernelPass.waitCause,
+        cursor: kernelPass.cursor,
+      })
+      .from(kernelPass)
+      .where(eq(kernelPass.runId, id));
+    expect(shopRow?.admittedAt).toBeNull();
+    expect(shopRow?.waitCause).toBe("rate_limited");
+    expect(shopRow?.cursor).toMatchObject({
+      [PASS_DAYLIGHT_KEY]: expect.any(String),
+    });
+
+    // 2. Any member-promoted Pass with a timed capacity wait parks until 07:00 PT with no immediate wake.
+    const stalledPass = definePass({
+      name: "synthetic.stalled-overnight",
+      async run(_db, cursor) {
+        return {
+          cursor,
+          done: false,
+          availableAt: new Date(Date.now() + 60_000),
+          waitCause: "provider_capacity",
+        };
+      },
+    });
+    const localKernel = createKernel([
+      defineModule({ name: "quiet-stall-test", passes: [stalledPass] }),
+    ]);
+    await startPass(ctx.db, stalledPass, {
+      key: "member-job",
+      cursor: { step: 1 },
+      memberRequested: true,
+    });
+    expect(await runOnePass(ctx.db, localKernel.registry)).toBe(true);
+    const [stalledRow] = await getDb(ctx.db)
+      .select({
+        admittedAt: kernelPass.admittedAt,
+        availableAt: kernelPass.availableAt,
+        waitCause: kernelPass.waitCause,
+        cursor: kernelPass.cursor,
+      })
+      .from(kernelPass)
+      .where(eq(kernelPass.name, stalledPass.name));
+    expect(stalledRow?.admittedAt).toBeNull();
+    expect(stalledRow?.waitCause).toBe("provider_capacity");
+    expect(stalledRow?.cursor).toMatchObject({
+      [PASS_DAYLIGHT_KEY]: expect.any(String),
+    });
+    expect(stalledRow?.availableAt?.getTime()).toBeGreaterThanOrEqual(
+      morning!.getTime() - 1_000,
+    );
+    const immediateNext = await getDb(ctx.db).execute<{ next: string | null }>(
+      sql`SELECT ${await nextWakeSql(localKernel.registry, { only: "immediate" })} AS next`,
+    );
+    expect(immediateNext.rows[0]?.next).toBeNull();
+  } finally {
+    delete holder[clock];
+  }
 });

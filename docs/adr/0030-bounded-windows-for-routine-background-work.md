@@ -14,6 +14,12 @@ Needs you items, import-completion Sweeps, new history selections and mailbox
 censuses are independent starts. Their first claim waits until morning.
 A routine Run that parks waiting for its Asks releases its admission. Settlement
 or recovery can resume that checkpoint at 07:00 Pacific.
+A member-admitted Run that stalls on a rate limit, upstream refusal, funding window,
+or capacity wait during quiet hours also releases its overnight admission and parks
+until 07:00 Pacific (unless a member explicitly restarts it). Provider-backed passes
+such as Shop backfill check their Durable Object gate and fetch through a Durable
+Object alarm before claiming in Postgres, so gated or refused attempts do not wake
+Neon between retries.
 
 Funding resets, provider deadlines and live claims have named deadlines. A
 condition only its writer can change parks until that writer acts. Member
