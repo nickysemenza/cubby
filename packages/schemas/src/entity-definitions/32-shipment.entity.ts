@@ -120,6 +120,8 @@ export const { definition, readSchemas } = defineEntityModel({
     detail: {
       omitRelations: {
         "tracking-emails": "Shown with witnessed paths in Connected records.",
+        "tracking-shop-orders":
+          "Shown with witnessed paths in Connected records.",
       },
       summary: [
         {
@@ -739,6 +741,26 @@ export default defineEntity(
           ])
           .named("tracking-emails", "Tracking evidence"),
         "email.shipment.tracking-emails",
+      ),
+      r.declare(
+        r
+          .path("shopOrder", "many", [
+            { edge: "ShipmentObservation.shipmentId", direction: "incoming" },
+            {
+              edge: "ShipmentObservationCapture.observationId",
+              direction: "incoming",
+            },
+            {
+              edge: "ShipmentObservationCapture.captureId",
+              direction: "outgoing",
+            },
+            {
+              edge: "ShipmentSourceCapture.shopOrderId",
+              direction: "outgoing",
+            },
+          ])
+          .named("tracking-shop-orders", "Tracking evidence"),
+        "shopOrder.shipment.tracking-shop-orders",
       ),
       r.declare(
         r.field("purchaseId").named("purchase", "Purchase"),

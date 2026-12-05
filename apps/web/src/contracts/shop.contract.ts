@@ -72,8 +72,16 @@ export const shopContract = defineContract(
     }),
     orderPayload: query({
       input: z.object({ id: shortcodeSchema("shopOrder") }),
-      output: z.object({ rawPayload: z.record(z.string(), z.json()) }),
-      cache: { tags: [["shopOrder"]] },
+      output: z.object({
+        rawPayload: z.record(z.string(), z.json()),
+        shipments: z.array(
+          z.object({
+            id: shortcodeSchema("shipment"),
+            trackingNumber: z.string().nullable(),
+          }),
+        ),
+      }),
+      cache: { tags: [["shopOrder"], ["shipment"]] },
     }),
     status: query({
       input: z.undefined(),

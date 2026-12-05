@@ -22,7 +22,11 @@ import {
 } from "drizzle-orm/pg-core";
 
 import { user } from "../auth.schema";
-import { email, shipment } from "../generated/entity-table-definitions.gen";
+import {
+  email,
+  shipment,
+  shopOrder,
+} from "../generated/entity-table-definitions.gen";
 
 export const shipmentPackageObservation = pgTable(
   "ShipmentPackageObservation",
@@ -66,6 +70,7 @@ export const shipmentSourceCapture = pgTable(
     originalContent: jsonb("originalContent").$type<RetainedMailContent>(),
     source: jsonb("source").notNull().$type<ShipmentEvidenceSource>(),
     emailId: uuid("emailId").$type<EntityId<"email">>(),
+    shopOrderId: uuid("shopOrderId").$type<EntityId<"shopOrder">>(),
     actorUserId: text("actorUserId").notNull(),
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
   },
@@ -83,6 +88,20 @@ export const shipmentSourceCapture = pgTable(
       columns: [table.emailId],
       foreignColumns: [email.id],
     }),
+    foreignKey({
+      name: [
+        "ShipmentSourceCapture",
+        "shopOrderId",
+        getTableName(shopOrder),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.shopOrderId],
+      foreignColumns: [shopOrder.id],
+    }),
+    index("ShipmentSourceCapture_shopOrder_idx").on(table.shopOrderId),
     foreignKey({
       name: [
         "ShipmentSourceCapture",
