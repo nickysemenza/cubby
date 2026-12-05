@@ -121,15 +121,12 @@ export type RepairImageDimensionsInput = z.infer<
   typeof repairImageDimensionsInputSchema
 >;
 
-export const mcpDurableSqlBindingSchema = z.enum([
+const mcpDurableSqlBindingSchema = z.enum([
   "HOUSEHOLD_MACHINERY",
   "PROVIDER_GATE",
   "PURCHASE_IMPORT_RUN",
   "SHOP_ACCOUNT",
 ]);
-export type McpDurableSqlBindingName = z.infer<
-  typeof mcpDurableSqlBindingSchema
->;
 
 const doSqlParam = z.union([z.string(), z.number(), z.null()]);
 const doSqlCell = z.union([
@@ -147,7 +144,6 @@ export const doSqlReadInputSchema = z.strictObject({
   sql: z.string().min(1).max(100_000).optional(),
   params: z.array(doSqlParam).max(100).optional(),
 });
-export type DoSqlReadInput = z.infer<typeof doSqlReadInputSchema>;
 
 export const doSqlWriteInputSchema = z.strictObject({
   binding: mcpDurableSqlBindingSchema,
@@ -155,7 +151,6 @@ export const doSqlWriteInputSchema = z.strictObject({
   sql: z.string().min(1).max(100_000),
   params: z.array(doSqlParam).max(100).optional(),
 });
-export type DoSqlWriteInput = z.infer<typeof doSqlWriteInputSchema>;
 
 export const doSqlOutSchema = z.object({
   ok: z.boolean(),
