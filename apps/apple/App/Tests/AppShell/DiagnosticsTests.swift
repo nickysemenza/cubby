@@ -128,6 +128,14 @@ struct DiagnosticsTests {
         #expect(!failingString.contains("synthetic-sig"))
         #expect(!failingString.contains("synthetic-key"))
         #expect(failingString.contains("example.invalid/upload"))
+
+        let wrapped = NSError(
+            domain: "SyntheticWrapper", code: 7, userInfo: [NSUnderlyingErrorKey: original])
+        let scrubbedWrapped = Diagnostics.sentryCapturableError(wrapped) as NSError
+        let nested = scrubbedWrapped.userInfo[NSUnderlyingErrorKey] as? NSError
+        let nestedString = nested?.userInfo[NSURLErrorFailingURLStringErrorKey] as? String ?? ""
+        #expect(!nestedString.contains("synthetic-sig"))
+        #expect(nestedString.contains("example.invalid/upload"))
     }
 
     @Test func recognizesTestLaunchMarkers() {

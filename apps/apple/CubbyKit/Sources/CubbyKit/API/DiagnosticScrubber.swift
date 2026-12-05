@@ -79,7 +79,7 @@ public enum DiagnosticScrubber {
         let paginationToken =
             #"[\w-]*(?:page|next|prev|previous|continuation|pagination|sync|cursor)[_-]?token"#
         let labels =
-            #"(?:password|passwd|secret|api_?key|token|access_token|refresh_token|authorization|cookie|set-cookie)"#
+            #"(?:password|passwd|secret|client[-_]?secret|code[-_]?verifier|api_?key|token|access[-_]?token|refresh[-_]?token|id[-_]?token|session[-_]?token|authorization|cookie|set-cookie)"#
         let value = #"[^\s,;}&"'<>]"#
         var replacements: [(String, String)] = [
             (

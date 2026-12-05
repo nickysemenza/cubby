@@ -138,22 +138,58 @@ nonisolated enum Diagnostics {
         return diagnostic
     }
 
-    /// Scrub query secrets out of `NSError` URL metadata before Sentry serializes `userInfo`.
+    /// Scrub query secrets out of `NSError` URL metadata and nested underlying errors before Sentry serializes `userInfo`.
     static func sentryCapturableError(_ error: any Error) -> any Error {
-        guard error is URLError else { return error }
-        let nsError = error as NSError
+        scrubbedNSError(error as NSError, depth: 0) ?? error
+    }
+
+    private static func scrubbedNSError(_ nsError: NSError, depth: Int) -> NSError? {
+        guard depth < 8 else { return nil }
         var scrubbedInfo = nsError.userInfo
+        var changed = false
         if let failingString = scrubbedInfo[NSURLErrorFailingURLStringErrorKey] as? String {
-            scrubbedInfo[NSURLErrorFailingURLStringErrorKey] = DiagnosticScrubber.scrubDiagnosticText(
-                failingString)
+            let clean = DiagnosticScrubber.scrubDiagnosticText(failingString)
+            if clean != failingString {
+                scrubbedInfo[NSURLErrorFailingURLStringErrorKey] = clean
+                changed = true
+            }
         }
         if let failingURL = scrubbedInfo[NSURLErrorFailingURLErrorKey] as? URL {
-            let clean = DiagnosticScrubber.scrubDiagnosticText(failingURL.absoluteString)
-            scrubbedInfo[NSURLErrorFailingURLErrorKey] = URL(string: clean) ?? clean
+            let original = failingURL.absoluteString
+            let clean = DiagnosticScrubber.scrubDiagnosticText(original)
+            if clean != original {
+                scrubbedInfo[NSURLErrorFailingURLErrorKey] = URL(string: clean) ?? clean
+                changed = true
+            }
         }
         if let description = scrubbedInfo[NSLocalizedDescriptionKey] as? String {
-            scrubbedInfo[NSLocalizedDescriptionKey] = DiagnosticScrubber.scrubDiagnosticText(description)
+            let clean = DiagnosticScrubber.scrubDiagnosticText(description)
+            if clean != description {
+                scrubbedInfo[NSLocalizedDescriptionKey] = clean
+                changed = true
+            }
         }
+        if let underlying = scrubbedInfo[NSUnderlyingErrorKey] as? NSError,
+            let cleanUnderlying = scrubbedNSError(underlying, depth: depth + 1)
+        {
+            scrubbedInfo[NSUnderlyingErrorKey] = cleanUnderlying
+            changed = true
+        }
+        if let multiple = scrubbedInfo[NSMultipleUnderlyingErrorsKey] as? [NSError] {
+            var updated = multiple
+            var anyUpdated = false
+            for index in multiple.indices {
+                if let cleanUnderlying = scrubbedNSError(multiple[index], depth: depth + 1) {
+                    updated[index] = cleanUnderlying
+                    anyUpdated = true
+                }
+            }
+            if anyUpdated {
+                scrubbedInfo[NSMultipleUnderlyingErrorsKey] = updated
+                changed = true
+            }
+        }
+        guard changed else { return nil }
         return NSError(domain: nsError.domain, code: nsError.code, userInfo: scrubbedInfo)
     }
 

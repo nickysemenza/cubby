@@ -206,6 +206,12 @@ struct ErrorDiagnosticTests {
         let authDiagnostic = ErrorDiagnostic(error: auth, context: "auth.googleSignIn")
         #expect(!authDiagnostic.copyableReport.contains("synthetic-secret"))
         #expect(!authDiagnostic.copyableReport.contains("synthetic-verifier"))
+        let quotedText = #"clientSecret="synthetic-secret" code_verifier=synthetic-verifier"#
+        #expect(!DiagnosticScrubber.scrubDiagnosticText(quotedText).contains("synthetic-secret"))
+        #expect(!DiagnosticScrubber.scrubDiagnosticText(quotedText).contains("synthetic-verifier"))
+        #expect(
+            !DiagnosticScrubber.scrubDiagnosticText(quotedText, preservingResponseFields: true)
+                .contains("synthetic-verifier"))
 
         let untrusted = """
             {"code":"INTERNAL_SERVER_ERROR","message":"Failed","diagnostics":{
