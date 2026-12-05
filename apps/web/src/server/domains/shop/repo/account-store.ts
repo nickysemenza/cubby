@@ -88,6 +88,34 @@ export class ShopAccountStore {
       localDeferralCount: stats.get("localDeferralCount") ?? 0,
     };
   }
+  async gateDetails() {
+    const stats = await this.storage.get<number | string>([
+      "retryAt",
+      "upstream429Count",
+      "localDeferralCount",
+      "consecutiveLimits",
+      "lastErrorDetail",
+      "gateUpdatedAt",
+    ]);
+    const until = Number(stats.get("retryAt") ?? 0);
+    const pending = await this.listPendingFetches();
+    const updatedAt = Number(stats.get("gateUpdatedAt") ?? 0);
+    const detail = stats.get("lastErrorDetail");
+    return {
+      retryAt: until > Date.now() ? new Date(until).toISOString() : null,
+      upstream429Count: Number(stats.get("upstream429Count") ?? 0),
+      localDeferralCount: Number(stats.get("localDeferralCount") ?? 0),
+      streak: Number(stats.get("consecutiveLimits") ?? 0),
+      lastErrorDetail: typeof detail === "string" ? detail : null,
+      waitingRunCount: pending.length,
+      updatedAt: updatedAt > 0 ? new Date(updatedAt).toISOString() : null,
+    };
+  }
+  async recordErrorDetail(detail: string | undefined) {
+    if (!detail) return;
+    await this.storage.put("lastErrorDetail", detail);
+    await this.storage.put("gateUpdatedAt", Date.now());
+  }
   async recordDeferral() {
     await this.storage.transaction(async (tx) =>
       tx.put(
@@ -114,12 +142,16 @@ export class ShopAccountStore {
           ((await tx.get<number>("upstream429Count")) ?? 0) + 1,
         );
       await tx.put("retryAt", until);
+      await tx.put("gateUpdatedAt", Date.now());
       return until - Date.now();
     });
   }
   async clearLimitStreak() {
     if ((await this.storage.get<number>("consecutiveLimits")) !== undefined)
       await this.storage.delete("consecutiveLimits");
+    if ((await this.storage.get<string>("lastErrorDetail")) !== undefined)
+      await this.storage.delete("lastErrorDetail");
+    await this.storage.put("gateUpdatedAt", Date.now());
   }
   async schedulePendingFetch(entry: PendingShopFetch) {
     await this.storage.transaction(async (tx) => {

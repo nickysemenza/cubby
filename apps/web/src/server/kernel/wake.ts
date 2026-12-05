@@ -16,12 +16,18 @@ export async function wakeAfterCommit(
   await repositoryAfterCommit(
     db,
     async () => {
-      const { wakeKernel } =
-        await import("~/server/workflows/background-tasks/publish");
-      await wakeKernel({
-        source: routine ? "kernel.routine" : "kernel.dirty",
-        routine,
-      });
+      const [{ wakeKernel }, { notifyHouseholdMachineryDirty }] =
+        await Promise.all([
+          import("~/server/workflows/background-tasks/publish"),
+          import("~/server/machinery/client"),
+        ]);
+      await Promise.all([
+        wakeKernel({
+          source: routine ? "kernel.routine" : "kernel.dirty",
+          routine,
+        }),
+        notifyHouseholdMachineryDirty(),
+      ]);
     },
     routine ? "kernel.routine-wake" : "kernel.wake",
   );

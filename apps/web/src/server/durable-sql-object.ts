@@ -115,6 +115,9 @@ function readResult(
 }
 
 export abstract class SqlDurableObject extends DurableObject<Env> {
+  /** Override in alarm-driven DOs to rearm alarms after an operator `--write` SQL mutation. */
+  protected onOperatorWrite?(): void | Promise<void>;
+
   operatorSql(input: DurableSqlOperation): DurableSqlResult {
     const operation = durableSqlOperation.safeParse(input);
     if (!operation.success)
@@ -122,17 +125,20 @@ export abstract class SqlDurableObject extends DurableObject<Env> {
     try {
       const op = operation.data;
       const sql = op.kind === "schema" ? catalog : admitStatement(op);
+      const isWrite = op.kind === "query" && op.write;
       const run = () =>
         readResult(
           this.ctx.storage.sql.exec(
             sql,
             ...(op.kind === "query" ? op.params : []),
           ),
-          op.kind === "query" && op.write,
+          isWrite,
         );
-      return op.kind === "query" && op.write
-        ? this.ctx.storage.transactionSync(run)
-        : run();
+      const result = isWrite ? this.ctx.storage.transactionSync(run) : run();
+      if (isWrite && result.ok && this.onOperatorWrite) {
+        this.ctx.waitUntil(Promise.resolve(this.onOperatorWrite()));
+      }
+      return result;
     } catch (error) {
       return {
         ok: false,

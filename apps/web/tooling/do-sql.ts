@@ -18,8 +18,8 @@ import {
 const help = `Query one production Durable Object with Cloudflare operator credentials.
 
 pnpm do-sql list [--binding BINDING]
-pnpm do-sql schema --binding BINDING --id OBJECT_ID
-pnpm do-sql query --binding BINDING --id OBJECT_ID --sql 'SELECT ...' [--params '[...]'] [--write]
+pnpm do-sql schema --binding BINDING (--id OBJECT_ID | --name OBJECT_NAME)
+pnpm do-sql query --binding BINDING (--id OBJECT_ID | --name OBJECT_NAME) --sql 'SELECT ...' [--params '[...]'] [--write]
 
 Bindings: ${durableSqlBinding.options.join(", ")}
 Writes accept one INSERT, UPDATE or DELETE. Parameters are positional strings, numbers or null.`;
@@ -59,7 +59,7 @@ const namespace = z.object({
   dispatch_namespace: z.string().nullish(),
 });
 const listedObject = z.object({
-  id: durableSqlTarget.shape.id,
+  id: z.string().regex(/^[0-9a-f]{64}$/u),
   hasStoredData: z.boolean().optional(),
 });
 
@@ -204,6 +204,7 @@ async function main() {
       help: { type: "boolean", short: "h" },
       binding: { type: "string" },
       id: { type: "string" },
+      name: { type: "string" },
       sql: { type: "string" },
       params: { type: "string" },
       write: { type: "boolean" },
@@ -229,17 +230,20 @@ async function main() {
   )
     throw new Error("Only query accepts --sql, --params and --write.");
   if (command === "list") {
-    if (values.id !== undefined)
+    if (values.id !== undefined || values.name !== undefined)
       throw new Error("list accepts only --binding.");
     console.log(JSON.stringify(await discover(binding.data)));
     return;
   }
-  const target = durableSqlTarget.safeParse({
-    binding: binding.data,
-    id: values.id,
-  });
+  const target = durableSqlTarget.safeParse(
+    values.name !== undefined
+      ? { binding: binding.data, name: values.name }
+      : { binding: binding.data, id: values.id },
+  );
   if (!target.success)
-    throw new Error("Provide --binding and the 64-character --id from list.");
+    throw new Error(
+      "Provide --binding and either --name or the 64-character --id from list.",
+    );
   let params: unknown;
   try {
     params = JSON.parse(values.params ?? "[]");
@@ -260,11 +264,14 @@ async function main() {
     throw new Error(
       "Provide --sql and an optional array of positional strings, numbers or null.",
     );
-  const [ns] = await discover(target.data.binding);
-  if (!ns?.objects.some((object) => object.id === target.data.id))
-    throw new Error(
-      "Object ID was not listed in the selected production namespace.",
-    );
+  if ("id" in target.data) {
+    const targetId = target.data.id;
+    const [ns] = await discover(target.data.binding);
+    if (!ns?.objects.some((object) => object.id === targetId))
+      throw new Error(
+        "Object ID was not listed in the selected production namespace.",
+      );
+  }
   let result;
   try {
     result = await execute(target.data, op.data);

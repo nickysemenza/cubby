@@ -17,6 +17,7 @@ import { StateBadge } from "~/ui/records/state-badge";
 import { CoverageCalendar } from "./coverage-calendar";
 import { EmailFunnel, TemplateDriftAlerts } from "./email-funnel";
 import { IntakeLedgers } from "./intake-ledgers";
+import { ProviderGatesPanel } from "./provider-gates";
 import { OrderRecoveryInbox, PurchaseConvergence } from "./reconciliation";
 import { ShopSyncTimeline } from "./shop-sync";
 
@@ -177,6 +178,7 @@ export function SourcesObservability({
       {data ? (
         <>
           <CoverageCalendar months={data.coverageCalendar} />
+          <ProviderGatesPanel gates={data.providerGates} />
           <ShopSyncTimeline timeline={data.shopTimeline} />
           <PurchaseConvergence convergence={data.purchaseConvergence} />
           <OrderRecoveryInbox items={data.orderRecoveryInbox} />

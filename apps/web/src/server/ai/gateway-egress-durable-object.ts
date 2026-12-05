@@ -1,5 +1,6 @@
 import type { DurableObjectState } from "@cloudflare/workers-types";
 import type { FundingRefusalSource } from "@cubby/schemas/mail-import-settings";
+import type { ProviderGateState } from "@cubby/schemas/provider-gate";
 import {
   classifyFundingRefusal,
   type FundingRefusal,
@@ -17,7 +18,7 @@ import {
 } from "@cubby/shared/ai/gateway-request";
 import { retryAfterMs } from "@cubby/shared/retry";
 import { scrubCredentialValues } from "@cubby/worker-tracing/scrub-error-message";
-import { count, eq, inArray, lt, lte, max, min, sql } from "drizzle-orm";
+import { count, eq, gt, inArray, lt, lte, max, min, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 
 import { aiBudgetWindow } from "~/server/ai/budget-window";
@@ -184,6 +185,55 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
       this.clearCreditRefusal(bucket);
       this.bumpCreditEpoch(bucket);
     }
+  }
+
+  async providerGateState(now = Date.now()): Promise<ProviderGateState> {
+    const activeRefusals = this.db
+      .select()
+      .from(creditRefusals)
+      .where(gt(creditRefusals.untilMs, now))
+      .all();
+    const activeCooldowns = this.db
+      .select()
+      .from(cooldowns)
+      .where(gt(cooldowns.untilMs, now))
+      .all();
+
+    let status: ProviderGateState["status"] = "open";
+    let blockedUntilMs: number | null = null;
+    let lastErrorDetail: string | null = null;
+
+    if (activeRefusals.length > 0) {
+      const longest = activeRefusals.reduce((a, b) =>
+        b.untilMs > a.untilMs ? b : a,
+      );
+      status = "funding";
+      blockedUntilMs = longest.untilMs;
+      lastErrorDetail = `${longest.bucket}: ${longest.reason}`;
+    } else if (activeCooldowns.length > 0) {
+      const longest = activeCooldowns.reduce((a, b) =>
+        b.untilMs > a.untilMs ? b : a,
+      );
+      status = "rate_limited";
+      blockedUntilMs = longest.untilMs;
+      lastErrorDetail = `Cooldown active on ${longest.bucket}`;
+    }
+
+    return {
+      gateKey: "ai:gateway",
+      provider: "ai",
+      label: "AI Gateway",
+      connected: true,
+      status,
+      blockedUntil:
+        blockedUntilMs !== null ? new Date(blockedUntilMs).toISOString() : null,
+      streak: activeRefusals.length + activeCooldowns.length,
+      upstream429Count: activeCooldowns.length,
+      localDeferralCount: 0,
+      lastErrorDetail,
+      waitingRunCount: 0,
+      updatedAt: new Date(now).toISOString(),
+    };
   }
 
   private clearCreditRefusal(bucket = CREDIT_BUCKET) {

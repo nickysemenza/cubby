@@ -3,6 +3,7 @@ import {
   sourcesOverviewData,
   type SourcesOverview,
 } from "@cubby/schemas/observability";
+import type { ProviderGateState } from "@cubby/schemas/provider-gate";
 import { and, desc, eq, isNotNull, isNull } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
@@ -91,11 +92,13 @@ export async function shopTimeline(
 export async function readSourcesOverview(
   db: Database,
   gate: (id: string) => ReturnType<ShopAccountRpc["gateState"]>,
+  readProviderGates?: () => Promise<ProviderGateState[]>,
 ): Promise<NonNullable<SourcesOverview["data"]>> {
   const [
     email,
     coverageCalendar,
     shop,
+    providerGates,
     purchaseConvergence,
     orderRecoveryInbox,
     bankBalanceSheet,
@@ -104,6 +107,7 @@ export async function readSourcesOverview(
     readEmailFunnels(db),
     readCoverageCalendar(db),
     shopTimeline(db, gate),
+    readProviderGates ? readProviderGates() : Promise.resolve([]),
     readConvergence(db),
     readRecovery(db),
     readBankBalanceSheet(db),
@@ -113,6 +117,7 @@ export async function readSourcesOverview(
     ...email,
     coverageCalendar,
     shopTimeline: shop,
+    providerGates,
     purchaseConvergence,
     orderRecoveryInbox,
     bankBalanceSheet,

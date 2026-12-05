@@ -7,6 +7,7 @@ import { formatCount } from "~/lib/number-format";
 import { Disclosure } from "~/ui/layout/disclosure";
 import { type Fact, Facts, FactsDensityProvider } from "~/ui/records/facts";
 
+import { GATE_STATUS_LABEL } from "../system/sources/provider-gate-model";
 import { formatAge, waitCauseLabel } from "./run-health-model";
 
 const exact = (at: string | null) =>
@@ -85,6 +86,7 @@ export function RunDebugDrawer({
                   value: exact(health.lastWatchdogNudgeAt),
                   className: mono,
                 },
+                ...gateFacts(health.externalGate),
               ]}
             />
           </FactsDensityProvider>
@@ -119,6 +121,60 @@ export function RunDebugDrawer({
       </Disclosure>
     </div>
   );
+}
+
+/** The provider gate this Run waits behind, one row per recorded field. */
+function gateFacts(gate: RunHealth["externalGate"]): Fact[] {
+  if (!gate) return [];
+  return [
+    {
+      id: "gate",
+      label: "External gate",
+      value: gate.gateKey,
+      className: mono,
+    },
+    {
+      id: "gate-status",
+      label: "Gate status",
+      value: GATE_STATUS_LABEL[gate.status],
+      className: mono,
+      tone: gate.status === "open" ? undefined : "warning",
+    },
+    {
+      id: "gate-until",
+      label: "Gate blocked until",
+      value: exact(gate.blockedUntil),
+      className: mono,
+    },
+    {
+      id: "gate-streak",
+      label: "Gate streak",
+      value: formatCount(gate.streak),
+      className: mono,
+    },
+    {
+      id: "gate-429",
+      label: "Gate 429s",
+      value: formatCount(gate.upstream429Count),
+      className: mono,
+    },
+    {
+      id: "gate-deferrals",
+      label: "Gate deferrals",
+      value: formatCount(gate.localDeferralCount),
+      className: mono,
+    },
+    {
+      id: "gate-error",
+      label: "Gate last error",
+      value: gate.lastErrorDetail ? (
+        <pre className="max-h-40 overflow-auto font-mono text-xs break-words whitespace-pre-wrap text-destructive">
+          {gate.lastErrorDetail}
+        </pre>
+      ) : undefined,
+      fullWidth: true,
+    },
+  ];
 }
 
 function passFacts(pass: RunHealth["debug"]["passes"][number]): Fact[] {

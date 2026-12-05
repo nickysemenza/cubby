@@ -29,6 +29,8 @@ export type RippleKey =
   | "gardenEntry"
   | "search"
   | "maintenance"
+  | "machinery"
+  | "providerGate"
   | "problemsSearch"
   | "recommendations"
   | "connections"

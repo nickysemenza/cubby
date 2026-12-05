@@ -8,6 +8,9 @@ import {
   classifyImageProvenanceOutSchema,
   backfillImageSearchInputSchema,
   backfillImageSearchOutSchema,
+  doSqlReadInputSchema,
+  doSqlWriteInputSchema,
+  doSqlOutSchema,
 } from "@cubby/schemas/maintenance";
 import { z } from "zod";
 
@@ -68,6 +71,19 @@ export const maintenanceContract = defineContract(
       input: backfillImageSearchInputSchema,
       output: backfillImageSearchOutSchema,
       invalidates: ["maintenance"],
+    }),
+    doSqlRead: query({
+      description:
+        "Run a read-only SQLite schema inspection or SELECT query against a named Durable Object. Never modifies storage.",
+      input: doSqlReadInputSchema,
+      output: doSqlOutSchema,
+    }),
+    doSqlWrite: mutation({
+      description:
+        "Break-glass single INSERT, UPDATE, or DELETE statement against a named Durable Object's SQLite storage. Automatically rearms DO alarms on completion.",
+      input: doSqlWriteInputSchema,
+      output: doSqlOutSchema,
+      invalidates: ["maintenance", "runOnly", "machinery", "providerGate"],
     }),
   },
   { exposure: "capability" },

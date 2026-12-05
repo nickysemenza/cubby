@@ -12,6 +12,8 @@ import type { UsdaReleaseRpc } from "./domains/usda-release/operations/rpc";
 // runtime implementations. ConfiguredWorkerRpc checks live config declarations;
 // config-runtime-boundary.test.ts checks the entry module's actual re-export names.
 import type { DurableSqlRpc, DurableSqlEntrypointRpc } from "./durable-sql-rpc";
+import type { HouseholdMachineryRpc } from "./machinery/household/rpc";
+import type { ProviderGateRpc } from "./machinery/provider-gate/rpc";
 
 export type AiResponseCacheDurableObject = AiResponseCacheRpc &
   DurableSqlRpc &
@@ -35,6 +37,12 @@ export type PurchaseImportRunAgent = PurchaseImportRunAgentRpc &
 export type UsdaReleaseDurableObject = UsdaReleaseRpc &
   DurableSqlRpc &
   Rpc.DurableObjectBranded;
+export type HouseholdMachineryDurableObject = HouseholdMachineryRpc &
+  DurableSqlRpc &
+  Rpc.DurableObjectBranded;
+export type ProviderGateDurableObject = ProviderGateRpc &
+  DurableSqlRpc &
+  Rpc.DurableObjectBranded;
 
 export type AiGatewayEgressDurableObject =
   import("./ai/gateway-egress-contract").AiGatewayEgressRpc &
@@ -56,6 +64,8 @@ export interface WorkerRpc {
   ImageProcessingDurableObject: ImageProcessingDurableObject;
   PurchaseImportRunAgent: PurchaseImportRunAgent;
   UsdaReleaseDurableObject: UsdaReleaseDurableObject;
+  HouseholdMachineryDurableObject: HouseholdMachineryDurableObject;
+  ProviderGateDurableObject: ProviderGateDurableObject;
 }
 
 type Worker = typeof import("../../cloudflare.config").productionWorker;

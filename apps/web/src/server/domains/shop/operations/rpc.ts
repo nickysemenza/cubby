@@ -1,3 +1,5 @@
+import type { ProviderGateState } from "@cubby/schemas/provider-gate";
+
 import type { ShopStatus } from "~/contracts/shop.contract";
 
 import type {
@@ -15,6 +17,7 @@ export interface ShopAccountRpc {
     upstream429Count: number;
     localDeferralCount: number;
   }>;
+  providerGateState(gateKey: string, label: string): Promise<ProviderGateState>;
   status(): Promise<ShopStatus>;
   startDevice(): Promise<ShopStatus>;
   pollDevice(): Promise<ShopStatus>;

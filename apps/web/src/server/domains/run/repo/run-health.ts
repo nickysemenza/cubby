@@ -1,5 +1,6 @@
 import { askState, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { kernelStage } from "@cubby/schemas/kernel/stage";
+import type { ProviderGateState } from "@cubby/schemas/provider-gate";
 import type { RunProgressEvent } from "@cubby/schemas/run-fields";
 import { type RunHealth, type RunWaitingOn } from "@cubby/schemas/run-health";
 import { runStatusEnded } from "@cubby/schemas/run-work-progress";
@@ -102,6 +103,7 @@ export function buildRunHealth(
     lastTool: WorkOperation | undefined;
     cost: RunHealth["cost"];
     lastWatchdogNudgeAt: string | null;
+    externalGate?: ProviderGateState | null;
   },
 ): RunHealth {
   const { passes, ask } = rows;
@@ -112,9 +114,18 @@ export function buildRunHealth(
   const funding =
     input.failureCode === "execution_limit" &&
     ["paused_auth", "needs_review"].includes(input.status);
-  const waitingOn = funding
+  const rawWaitingOn = funding
     ? { cause: "funding", until: null, detail: "Waiting for AI funding" }
     : rows.waitingOn;
+  const externalGate = input.externalGate ?? null;
+  const waitingOn =
+    rawWaitingOn && !rawWaitingOn.until && externalGate?.blockedUntil
+      ? {
+          ...rawWaitingOn,
+          until: externalGate.blockedUntil,
+          detail: externalGate.lastErrorDetail ?? rawWaitingOn.detail,
+        }
+      : rawWaitingOn;
   const stallReason =
     (actualLease && !actualLease.expired) || waitingOn
       ? null
@@ -188,6 +199,7 @@ export function buildRunHealth(
     phases,
     stallReason: verdict === "stalled" ? stallReason : null,
     lastWatchdogNudgeAt: input.lastWatchdogNudgeAt,
+    externalGate: ended ? null : externalGate,
     debug: { passes },
   };
 }

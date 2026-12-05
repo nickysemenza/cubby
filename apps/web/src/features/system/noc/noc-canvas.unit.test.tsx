@@ -160,6 +160,7 @@ const data: NocTopologyData = {
     unexpectedQuietWake: hour === 3,
   })),
   neonTimelineObserved: true,
+  providerGates: [],
   summary: {
     activeRuns: 0,
     stalledRuns: 1,
@@ -294,4 +295,41 @@ it("explains a cold night when no snapshot is retained", () => {
     screen.getByRole("button", { name: /Refresh/ }).hasAttribute("disabled"),
   ).toBe(true);
   expect(document.querySelector("[data-noc-node]")).toBeNull();
+});
+
+it("flags blocked provider gates with a live countdown in the toolbar", () => {
+  const blockedUntil = new Date(Date.now() + 5 * 60_000).toISOString();
+  const gate = (status: "rate_limited" | "disconnected", key: string) => ({
+    gateKey: key,
+    provider: "shop" as const,
+    label: `Shop · ${key}`,
+    connected: status !== "disconnected",
+    status,
+    blockedUntil: status === "rate_limited" ? blockedUntil : null,
+    streak: 2,
+    upstream429Count: 2,
+    localDeferralCount: 0,
+    lastErrorDetail: null,
+    waitingRunCount: 1,
+    updatedAt: null,
+  });
+  render(
+    <Harness
+      topology={{
+        meta,
+        data: {
+          ...data,
+          providerGates: [
+            gate("rate_limited", "one"),
+            gate("disconnected", "two"),
+          ],
+        },
+      }}
+    />,
+    { wrapper: harness.wrapper },
+  );
+  // Disconnected is not "blocked": only the rate-limited gate counts.
+  const pill = screen.getByText(/^1 gate blocked · \+[45] min/);
+  expect(pill.getAttribute("title")).toContain("Shop · one");
+  expect(pill.getAttribute("title")).not.toContain("Shop · two");
 });

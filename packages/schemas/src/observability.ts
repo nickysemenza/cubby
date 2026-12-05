@@ -5,6 +5,7 @@ import {
   runShortcode,
   vendorShortcode,
 } from "./identifier-fields";
+import { providerGateState } from "./provider-gate";
 import { scheduledJobs } from "./scheduled-jobs";
 const count = z.int().nonnegative();
 const meta = z.object({
@@ -90,6 +91,7 @@ export const sourcesOverviewData = z.object({
     totalLocalDeferrals: count,
     recentWindows: z.array(window),
   }),
+  providerGates: z.array(providerGateState).default([]),
   purchaseConvergence: z.object({
     total: count,
     threeWayMatched: count,
@@ -355,6 +357,7 @@ export const nocTopologyData = z.object({
     )
     .length(24),
   neonTimelineObserved: z.boolean(),
+  providerGates: z.array(providerGateState).default([]),
   summary: z.object({
     activeRuns: count,
     stalledRuns: count,

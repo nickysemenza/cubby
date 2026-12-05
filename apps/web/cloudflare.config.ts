@@ -208,6 +208,14 @@ export const productionWorker = defineWorker({
       worker: "cubby",
       exportName: "UsdaReleaseDurableObject",
     }),
+    HOUSEHOLD_MACHINERY: bindings.durableObject({
+      worker: "cubby",
+      exportName: "HouseholdMachineryDurableObject",
+    }),
+    PROVIDER_GATE: bindings.durableObject({
+      worker: "cubby",
+      exportName: "ProviderGateDurableObject",
+    }),
 
     AI: bindings.ai({}),
     IMAGES: bindings.images({}),
@@ -244,6 +252,12 @@ export const productionWorker = defineWorker({
       storage: "sqlite",
     }),
     PurchaseImportRunAgent: exports.durableObject({
+      storage: "sqlite",
+    }),
+    HouseholdMachineryDurableObject: exports.durableObject({
+      storage: "sqlite",
+    }),
+    ProviderGateDurableObject: exports.durableObject({
       storage: "sqlite",
     }),
     CoordinatorGateDurableObject: exports.durableObject({ state: "deleted" }),
