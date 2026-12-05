@@ -1,0 +1,246 @@
+import type { SourcesOverview } from "@cubby/schemas/observability";
+import { render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
+import { createBrowserTestHarness } from "~/lib/test/browser-harness";
+
+import { SourcesObservability } from "./sources-observability";
+
+const NOW = Date.now();
+const at = (minutes: number) => new Date(NOW + minutes * 60_000).toISOString();
+
+// Synthetic only: invented Vendors, shortcodes and counts.
+const populated: SourcesOverview = {
+  meta: {
+    computedAt: at(-4),
+    fromCache: false,
+    nightMode: false,
+    quietHoursActive: false,
+    quietHoursUntil: null,
+  },
+  data: {
+    globalEmailFunnel: {
+      known: 900,
+      related: 120,
+      disregarded: 780,
+      bodyDropped: 3,
+      previewReady: 110,
+      previewSkipped: 6,
+      accepted: 104,
+      linked: 98,
+      failed: 2,
+      pending: 4,
+      unsettled: 8,
+      approximateInboxNote: "Synthetic inbox totals are approximate.",
+    },
+    vendorFunnels: [
+      {
+        vendorId: "vendor-a",
+        vendorShortcode: "VEN-AAAA",
+        vendorName: "Fixture Grocer",
+        known: 60,
+        related: 40,
+        disregarded: 20,
+        previewReady: 38,
+        accepted: 36,
+        linked: 35,
+        failed: 1,
+        unattributedCount: 0,
+      },
+    ],
+    vendorOverlapNote: "Synthetic overlap note.",
+    templateDriftAlerts: [
+      {
+        vendorId: "vendor-b",
+        vendorName: "Fixture Hardware",
+        recentSkipRate: 0.4,
+        baselineSkipRate: 0.05,
+        independentOrderCount: 7,
+        reason: "receipt template changed",
+      },
+    ],
+    coverageCalendar: [
+      {
+        month: "2026-03",
+        mailState: "searched_with_hits",
+        shopState: "observed_only",
+        emailCount: 14,
+        shopOrderCount: 2,
+      },
+    ],
+    shopTimeline: {
+      connectedMembers: 2,
+      activeRetryAt: at(12),
+      totalUpstream429s: 3,
+      totalLocalDeferrals: 5,
+      recentWindows: [
+        {
+          id: "00000000-0000-4000-8000-000000000001",
+          runId: null,
+          ledgerPartyId: "00000000-0000-4000-8000-000000000002",
+          mode: "incremental",
+          windowFrom: at(-60 * 24 * 7),
+          windowTo: at(-60),
+          completedAt: at(-30),
+          nativeOrders: 4,
+          emailOrders: 2,
+          standaloneShipments: 1,
+          linkedPurchases: 5,
+          pagesFetched: 3,
+          upstream429Count: 1,
+          localDeferralCount: 0,
+        },
+      ],
+    },
+    purchaseConvergence: {
+      total: 10,
+      threeWayMatched: 6,
+      twoWayMatched: 2,
+      singleSource: 1,
+      shippingNotExpected: 1,
+      missingEvidence: 1,
+      recent: [
+        {
+          shortcode: "PUR-AAAA",
+          vendorName: "Fixture Grocer",
+          hasEmail: true,
+          hasShop: true,
+          shopOriginIndependent: false,
+          hasBank: true,
+          hasShipment: false,
+          shippingExpected: false,
+        },
+      ],
+    },
+    orderRecoveryInbox: [
+      {
+        kind: "unallocated_charge",
+        vendorName: "Fixture Cafe",
+        vendorShortcode: null,
+        orderCount: 3,
+        totalCents: 4_250,
+        effort: "medium",
+        actionLabel: "Review charges",
+        targetLink: "/financial-transactions",
+      },
+    ],
+    bankBalanceSheet: {
+      declaredRows: 200,
+      retainedMemberships: 198,
+      uniqueOccurrences: 190,
+      acceptedTransactions: 185,
+      allocatedPurchases: 120,
+      heldOrReviewCount: 4,
+      unmatchedCount: 6,
+    },
+    attachmentSearch: {
+      totalImages: 50,
+      photoVectorsReady: 40,
+      photoVectorsPending: 5,
+      photoVectorsBackingOff: 3,
+      photoVectorsParked: 2,
+      pdfTotal: 10,
+      pdfMarkdownCached: 9,
+      textVectorsReady: 300,
+      textVectorsStale: 10,
+      textVectorsMissing: 5,
+    },
+  },
+};
+
+const coldNight: SourcesOverview = {
+  meta: {
+    computedAt: null,
+    fromCache: true,
+    nightMode: true,
+    quietHoursActive: true,
+    quietHoursUntil: at(300),
+  },
+  data: null,
+};
+
+let harness: ReturnType<typeof createBrowserTestHarness>;
+let restore: () => void;
+
+function serve(overview: SourcesOverview) {
+  restore = overrideOperationDispatch(async (operation) => {
+    if (operation === "observability.sourcesOverview")
+      return { ok: true, data: overview };
+    throw new Error(`Unexpected operation: ${operation}`);
+  });
+}
+
+beforeEach(() => {
+  harness = createBrowserTestHarness();
+});
+
+afterEach(() => {
+  restore();
+  harness.dispose();
+});
+
+function renderConsole() {
+  render(<SourcesObservability mailCoverage={<p>Mail coverage slot</p>} />, {
+    wrapper: harness.wrapper,
+  });
+}
+
+describe("SourcesObservability", () => {
+  it("renders every source section from a populated snapshot", async () => {
+    serve(populated);
+    renderConsole();
+
+    expect(
+      await screen.findByRole("heading", { name: "Email intake" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Mail coverage slot")).toBeInTheDocument();
+    expect(screen.getByText(/^Snapshot .*ago$/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled();
+    expect(
+      screen.getByRole("region", { name: "Template drift alerts" }),
+    ).toHaveTextContent("Fixture Hardware");
+    expect(
+      screen.getByRole("link", { name: "Fixture Grocer" }),
+    ).toHaveAttribute("href", "/vendors/VEN-AAAA");
+    expect(
+      screen.getByText("Mar 2026 Mail: Searched, found orders, 14 emails"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("table", { name: "Recent Shop sync windows" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "PUR-AAAA" })).toHaveAttribute(
+      "href",
+      "/purchases/PUR-AAAA",
+    );
+    expect(screen.getByText("✓ Email mirror")).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Review charges" }),
+    ).toHaveAttribute("href", "/financial-transactions");
+    expect(
+      screen.getByRole("table", { name: "Bank import balance sheet" }),
+    ).toHaveTextContent("Declared CSV rows");
+    expect(
+      screen.getByRole("heading", { name: "Attachment search" }),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps Mail coverage and explains the cold night when no snapshot exists", async () => {
+    serve(coldNight);
+    renderConsole();
+
+    expect(
+      await screen.findByText(/No snapshot was retained before quiet hours/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/^Night cache · Neon sleeping until/),
+    ).toBeVisible();
+    expect(screen.getByText("Mail coverage slot")).toBeInTheDocument();
+    const refresh = screen.getByRole("button", { name: "Refresh" });
+    expect(refresh).toBeDisabled();
+    expect(refresh).toHaveAccessibleDescription(/^Refresh resumes/);
+    expect(
+      screen.queryByRole("heading", { name: "Email intake" }),
+    ).not.toBeInTheDocument();
+  });
+});
