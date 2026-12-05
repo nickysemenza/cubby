@@ -1,6 +1,5 @@
 import type { ResponsiveBar as NivoResponsiveBar } from "@nivo/bar";
 import type { ResponsiveLine as NivoResponsiveLine } from "@nivo/line";
-import type { ResponsiveNetwork as NivoResponsiveNetwork } from "@nivo/network";
 import type { ResponsivePie as NivoResponsivePie } from "@nivo/pie";
 import type { ResponsiveSankey as NivoResponsiveSankey } from "@nivo/sankey";
 import type { ResponsiveSunburst as NivoResponsiveSunburst } from "@nivo/sunburst";
@@ -78,16 +77,6 @@ export const ResponsiveSankey = browserOnlyChart<typeof NivoResponsiveSankey>(
         import("@nivo/sankey").then((m) => ({
           // SAFETY: props reach it unchanged from the typed export below.
           default: m.ResponsiveSankey as ComponentType<object>,
-        })),
-);
-
-export const ResponsiveNetwork = browserOnlyChart<typeof NivoResponsiveNetwork>(
-  import.meta.env.SSR
-    ? null
-    : () =>
-        import("@nivo/network").then((m) => ({
-          // SAFETY: the typed export forwards props unchanged to this renderer.
-          default: m.ResponsiveNetwork as ComponentType<object>,
         })),
 );
 
