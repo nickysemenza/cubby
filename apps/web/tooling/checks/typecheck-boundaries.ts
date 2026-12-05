@@ -29,6 +29,7 @@ const sharedServerModules = new Set([
   "domains/usda-release/operations/rpc.ts",
   "machinery/household/rpc.ts",
   "machinery/provider-gate/rpc.ts",
+  "machinery/run/rpc.ts",
   "workflows/runs/contract.ts",
   "ai/gateway-egress-contract.ts",
   "worker-bindings.ts",

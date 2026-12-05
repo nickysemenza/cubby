@@ -13,6 +13,7 @@ import {
   type RunId,
 } from "@cubby/schemas/identifiers";
 import { moneyToMinor } from "@cubby/shared";
+import { sha256Hex } from "@cubby/shared/sha256";
 import {
   and,
   between,
@@ -563,9 +564,24 @@ export function intakeShopOrder(
           ? { ...candidate, orderId: matchedOrderId }
           : candidate;
         const id = saved.shortcode;
+        // S4: live-data target hints (vendor, legacyMatch orderId, statement lump
+        // targetPurchaseId) enter the prepare RunOperation payload fingerprint.
+        // Fold them into both stableOrderId and itemOperationId so re-intake
+        // after a prior `conflict` in the same Run gets a fresh operation id
+        // when live hints drift instead of throwing RUN_OPERATION_REPLAY_CONFLICT.
+        const bookingHintDigest = (
+          await sha256Hex(
+            JSON.stringify([
+              checksum,
+              seller.shortcode,
+              matchedOrderId ?? null,
+              targetPurchaseId ?? null,
+            ]),
+          )
+        ).slice(0, 16);
         const code = await bookConnectedOrder(tx, actor, runId, {
-          stableOrderId: id,
-          itemOperationId: id + ":" + checksum,
+          stableOrderId: `${id}:${bookingHintDigest}`,
+          itemOperationId: `${id}:${checksum}:${bookingHintDigest}`,
           vendorId: parseShortcodeFor("vendor", seller.shortcode),
           ...(targetPurchaseId ? { targetPurchaseId } : {}),
           source: {

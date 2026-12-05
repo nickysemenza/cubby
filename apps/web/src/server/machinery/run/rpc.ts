@@ -1,0 +1,74 @@
+import type { KernelWaitCause } from "@cubby/schemas/kernel/machinery";
+
+export type HostedRunPurpose = "shop_sync" | "mail_discovery";
+
+export type RunActorStatus =
+  | "starting"
+  | "confirmed"
+  | "running"
+  | "parked"
+  | "flushing"
+  | "finishing"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface RunStartInput {
+  runId: string;
+  purpose: HostedRunPurpose;
+  generation: number;
+  trigger: "manual" | "scheduled" | "event" | "backfill";
+  memberRequested: boolean;
+  /** Purpose-specific immutable start input (JSON-serializable). */
+  input: Record<string, unknown>;
+  /** Optional initial cursor payload written alongside run_meta. */
+  initialCursor?: Record<string, unknown>;
+  /** Optional initial delay before first alarm turn. */
+  runAfterMs?: number;
+  /** True when the Neon Run row already exists with commitSeq = 0. */
+  neonRowConfirmed?: boolean;
+  /** Optional 2-phase confirm deadline for member starts before Neon commit. */
+  confirmDeadlineMs?: number;
+}
+
+export interface RunResumeInput {
+  generation: number;
+  memberRequested: boolean;
+  runAfterMs?: number;
+  reason?: string;
+}
+
+export interface RunCancelInput {
+  generation?: number;
+  reason?: string;
+}
+
+export interface RunActorState {
+  runId: string;
+  purpose: HostedRunPurpose | null;
+  generation: number;
+  trigger: string | null;
+  memberRequested: boolean;
+  status: RunActorStatus | "empty";
+  waitCause: KernelWaitCause | null;
+  gateKey: string | null;
+  retryAt: string | null;
+  attempts: number;
+  lastError: string | null;
+  commitSeqLanded: number;
+  commitSeqNext: number;
+  cancelRequestedAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface RunActorRpc {
+  start(input: RunStartInput): Promise<RunActorState>;
+  confirm(generation?: number): Promise<RunActorState>;
+  wake(reason?: string, runAfterMs?: number): Promise<RunActorState>;
+  pause(reason?: string): Promise<RunActorState>;
+  resume(input: RunResumeInput): Promise<RunActorState>;
+  cancel(input?: RunCancelInput): Promise<RunActorState>;
+  promote(generation?: number): Promise<RunActorState>;
+  retrySlice(generation?: number): Promise<RunActorState>;
+  state(): Promise<RunActorState>;
+}

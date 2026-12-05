@@ -19,6 +19,7 @@ export { PurchaseImportRunAgent } from "./server/domains/purchase-import/operati
 export { UsdaReleaseDurableObject } from "./server/domains/usda-release/operations/durable-object";
 export { HouseholdMachineryDurableObject } from "./server/machinery/household/durable-object";
 export { ProviderGateDurableObject } from "./server/machinery/provider-gate/durable-object";
+export { RunDurableObject } from "./server/machinery/run/durable-object";
 
 export default Sentry.withSentry(workerSentryOptions, {
   fetch: handleHttpRequest,

@@ -36,3 +36,4 @@ export { DurableObjectSql } from "~/server/durable-sql-entrypoint";
 export { ImageProcessingDurableObject } from "~/server/domains/image-processing/operations/durable-object";
 export { HouseholdMachineryDurableObject } from "~/server/machinery/household/durable-object";
 export { ProviderGateDurableObject } from "~/server/machinery/provider-gate/durable-object";
+export { RunDurableObject } from "~/server/machinery/run/durable-object";

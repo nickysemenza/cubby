@@ -1592,6 +1592,8 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       // Stable queue generation; duplicate and late deliveries are fenced to it.
       { key: "dispatchEventId", kind: "text" },
+      // Monotonic commit sequence fenced by RunDurableObject; NULL when Pass-hosted.
+      { key: "commitSeq", kind: "integer" },
       { key: "agentSessionId", kind: "text" },
       // Caller attribution for the work the run groups (see `ActorContext`).
       {

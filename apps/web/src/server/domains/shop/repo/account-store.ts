@@ -5,6 +5,7 @@ import type { ShopStatus } from "~/contracts/shop.contract";
 import type {
   ShopOrders,
   ShopOrderSearch,
+  ShopPendingFetchHost,
   ShopPendingFetchInput,
   ShopRead,
 } from "../policy/read";
@@ -44,6 +45,7 @@ export type PrefetchedShopFetch = {
   fetchedAt: number;
   lastWakeAt: number;
   response: ShopRead<ShopOrders>;
+  host?: ShopPendingFetchHost;
 };
 
 export function shopSearchCacheKey(request: ShopOrderSearch): string {

@@ -1,0 +1,1208 @@
+import type { DurableObjectState } from "@cloudflare/workers-types";
+import {
+  kernelWaitCause,
+  type KernelWaitCause,
+} from "@cubby/schemas/kernel/machinery";
+import { createLogger } from "@cubby/worker-tracing";
+import { asc, desc, eq, lte } from "drizzle-orm";
+import {
+  drizzle,
+  type DrizzleSqliteDODatabase,
+} from "drizzle-orm/durable-sqlite";
+import { z } from "zod";
+
+import { runWithExecutionCtx, withCfEnv } from "~/server/cf-env";
+import type { Database } from "~/server/db";
+import { SqlDurableObject } from "~/server/durable-sql-object";
+import { retryDoCall } from "~/server/lib/do-retry";
+
+import type {
+  PendingCommitRecord,
+  RunActorHost,
+  RunMetaSnapshot,
+  RunTurnOutcome,
+} from "./host";
+import { initializeRunActor } from "./initialization";
+import type {
+  HostedRunPurpose,
+  RunActorRpc,
+  RunActorState,
+  RunActorStatus,
+  RunCancelInput,
+  RunResumeInput,
+  RunStartInput,
+} from "./rpc";
+import {
+  cursorState,
+  fetchBuffer,
+  pendingCommit,
+  runMeta,
+  stepLog,
+} from "./sql-schema";
+
+const log = createLogger("machinery.run");
+const SINGLETON_ROW_ID = 1;
+const MAX_STEP_LOG_ROWS = 200;
+const MAX_UNCAUGHT_ATTEMPTS = 8;
+const DEFAULT_CONFIRM_WINDOW_MS = 60_000;
+const IMMEDIATE_ALARM_DELAY_MS = 50;
+const MACHINERY_LOCATION_HINT = "wnam" as const;
+
+type RunDb = DrizzleSqliteDODatabase;
+
+const hostedRunPurposeSchema = z.enum(["shop_sync", "mail_discovery"]);
+const runActorStatusSchema = z.enum([
+  "starting",
+  "confirmed",
+  "running",
+  "parked",
+  "flushing",
+  "finishing",
+  "completed",
+  "failed",
+  "cancelled",
+]);
+const pendingCommitStateSchema = z.enum(["pending", "committed", "fenced_out"]);
+
+function isTerminalStatus(
+  status: string,
+): status is "completed" | "failed" | "cancelled" {
+  return (
+    status === "completed" || status === "failed" || status === "cancelled"
+  );
+}
+
+function parsePurpose(value: string): HostedRunPurpose {
+  return hostedRunPurposeSchema.parse(value);
+}
+
+function parseStatus(value: string): RunActorStatus {
+  const parsed = runActorStatusSchema.safeParse(value);
+  return parsed.success ? parsed.data : "failed";
+}
+
+function parseWaitCause(value: string | null): KernelWaitCause | null {
+  if (!value) return null;
+  const parsed = kernelWaitCause.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
+
+function parseCommitState(value: string): PendingCommitRecord["state"] {
+  const parsed = pendingCommitStateSchema.safeParse(value);
+  return parsed.success ? parsed.data : "pending";
+}
+
+function parseJsonObject(raw: string): Record<string, unknown> {
+  try {
+    const parsed = z.record(z.string(), z.unknown()).safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : {};
+  } catch {
+    return {};
+  }
+}
+
+function parseJsonUnknown(raw: string | null): unknown {
+  if (raw === null) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+function emptyPublicState(): RunActorState {
+  return {
+    runId: "",
+    purpose: null,
+    generation: 0,
+    trigger: null,
+    memberRequested: false,
+    status: "empty",
+    waitCause: null,
+    gateKey: null,
+    retryAt: null,
+    attempts: 0,
+    lastError: null,
+    commitSeqLanded: 0,
+    commitSeqNext: 1,
+    cancelRequestedAt: null,
+    updatedAt: null,
+  };
+}
+
+export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
+  private readonly db: RunDb;
+  private schemaReady = false;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.db = drizzle(ctx.storage, { paramsInErrors: true });
+    ctx.blockConcurrencyWhile(async () => {
+      await initializeRunActor(ctx.storage);
+      this.schemaReady = true;
+    });
+  }
+
+  private async ensureSchema(): Promise<void> {
+    if (this.schemaReady) return;
+    await initializeRunActor(this.ctx.storage);
+    this.schemaReady = true;
+  }
+
+  private readMetaRow() {
+    const [row] = this.db
+      .select()
+      .from(runMeta)
+      .where(eq(runMeta.id, SINGLETON_ROW_ID))
+      .all();
+    return row ?? null;
+  }
+
+  private toSnapshot(row: typeof runMeta.$inferSelect): RunMetaSnapshot {
+    return {
+      runId: row.runId,
+      purpose: parsePurpose(row.purpose),
+      generation: row.generation,
+      trigger: row.trigger,
+      memberRequested: row.memberRequested === 1,
+      status: parseStatus(row.status),
+      waitCause: parseWaitCause(row.waitCause),
+      gateKey: row.gateKey,
+      retryAtMs: row.retryAtMs,
+      attempts: row.attempts,
+      lastError: row.lastError,
+      commitSeqLanded: row.commitSeqLanded,
+      commitSeqNext: row.commitSeqNext,
+      cancelRequestedAtMs: row.cancelRequestedAtMs,
+      confirmDeadlineMs: row.confirmDeadlineMs,
+      input: parseJsonObject(row.inputJson),
+      createdAtMs: row.createdAtMs,
+      updatedAtMs: row.updatedAtMs,
+    };
+  }
+
+  private toPublicState(
+    row: typeof runMeta.$inferSelect | null,
+  ): RunActorState {
+    if (!row) return emptyPublicState();
+    return {
+      runId: row.runId,
+      purpose: parsePurpose(row.purpose),
+      generation: row.generation,
+      trigger: row.trigger,
+      memberRequested: row.memberRequested === 1,
+      status: parseStatus(row.status),
+      waitCause: parseWaitCause(row.waitCause),
+      gateKey: row.gateKey,
+      retryAt:
+        row.retryAtMs !== null ? new Date(row.retryAtMs).toISOString() : null,
+      attempts: row.attempts,
+      lastError: row.lastError,
+      commitSeqLanded: row.commitSeqLanded,
+      commitSeqNext: row.commitSeqNext,
+      cancelRequestedAt:
+        row.cancelRequestedAtMs !== null
+          ? new Date(row.cancelRequestedAtMs).toISOString()
+          : null,
+      updatedAt: new Date(row.updatedAtMs).toISOString(),
+    };
+  }
+
+  private async syncMachinery(
+    row: typeof runMeta.$inferSelect,
+    statusOverride?:
+      | "running"
+      | "parked"
+      | "completed"
+      | "failed"
+      | "cancelled",
+  ) {
+    const machineryNs = this.env.HOUSEHOLD_MACHINERY;
+    if (!machineryNs) return;
+    const status =
+      statusOverride ??
+      (isTerminalStatus(row.status)
+        ? row.status
+        : row.status === "parked"
+          ? "parked"
+          : "running");
+    const stub = machineryNs.get(machineryNs.idFromName("household"), {
+      locationHint: MACHINERY_LOCATION_HINT,
+    });
+    const isTerminal = isTerminalStatus(status);
+    try {
+      await retryDoCall(
+        () =>
+          stub.upsertRun({
+            runId: row.runId,
+            purpose: row.purpose,
+            status,
+            trigger: row.trigger,
+            waitCause: isTerminal ? null : parseWaitCause(row.waitCause),
+            gateKey: isTerminal ? null : row.gateKey,
+            retryAt:
+              !isTerminal && row.retryAtMs !== null
+                ? new Date(row.retryAtMs).toISOString()
+                : null,
+            startedAt: new Date(row.createdAtMs).toISOString(),
+            updatedAt: new Date(row.updatedAtMs).toISOString(),
+            endedAt: isTerminal
+              ? new Date(row.updatedAtMs).toISOString()
+              : null,
+            lastError: row.lastError,
+          }),
+        { maxAttempts: 2 },
+      );
+    } catch (error) {
+      log.warn("run_actor_machinery_sync_failed", {
+        runId: row.runId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  private async publishChange(runId: string) {
+    const freshness = this.env.DB_FRESHNESS;
+    if (!freshness) return;
+    try {
+      const stub = freshness.get(freshness.idFromName("household"));
+      await stub.publishChanges([
+        { entity: "machinery", kind: "updated" },
+        { entity: "run", id: runId, kind: "updated" },
+      ]);
+    } catch {
+      // SILENT: Doorbell notification is best-effort; reads converge on next query.
+    }
+  }
+
+  private async cancelGateWaiter(row: typeof runMeta.$inferSelect) {
+    if (!row.gateKey) return;
+    try {
+      if (row.gateKey.startsWith("gmail:") && this.env.PROVIDER_GATE) {
+        const stub = this.env.PROVIDER_GATE.get(
+          this.env.PROVIDER_GATE.idFromName(row.gateKey),
+          { locationHint: MACHINERY_LOCATION_HINT },
+        );
+        await stub.cancelWaiter(row.runId);
+      } else if (row.gateKey.startsWith("shop:") && this.env.SHOP_ACCOUNT) {
+        const partyId = row.gateKey.slice("shop:".length);
+        if (partyId) {
+          const stub = this.env.SHOP_ACCOUNT.get(
+            this.env.SHOP_ACCOUNT.idFromName(partyId),
+          );
+          await stub.cancelPendingFetch(row.runId);
+        }
+      }
+    } catch {
+      // SILENT: Gate waiter cleanup is best-effort on cancel/teardown.
+    }
+  }
+
+  private async armAlarm(atMs: number | null) {
+    if (atMs === null) {
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
+    const clamped = Math.max(Date.now() + IMMEDIATE_ALARM_DELAY_MS, atMs);
+    await this.ctx.storage.setAlarm(clamped);
+  }
+
+  private appendStepLogRow(
+    step: string,
+    kind: string,
+    detail?: unknown,
+    now = Date.now(),
+  ) {
+    this.db
+      .insert(stepLog)
+      .values({
+        atMs: now,
+        step,
+        kind,
+        detailJson: detail === undefined ? null : JSON.stringify(detail),
+      })
+      .run();
+    const oldestToKeep = this.db
+      .select({ id: stepLog.id })
+      .from(stepLog)
+      .orderBy(desc(stepLog.id))
+      .offset(MAX_STEP_LOG_ROWS)
+      .limit(1)
+      .all();
+    if (oldestToKeep[0]) {
+      this.db.delete(stepLog).where(lte(stepLog.id, oldestToKeep[0].id)).run();
+    }
+  }
+
+  protected override async onOperatorWrite(): Promise<void> {
+    if (!this.schemaReady) return;
+    const row = this.readMetaRow();
+    if (!row || isTerminalStatus(row.status)) {
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
+    if (row.status === "parked" && row.retryAtMs === null) {
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
+    const target =
+      row.status === "starting"
+        ? (row.confirmDeadlineMs ?? Date.now() + DEFAULT_CONFIRM_WINDOW_MS)
+        : (row.retryAtMs ?? Date.now() + IMMEDIATE_ALARM_DELAY_MS);
+    await this.armAlarm(target);
+  }
+
+  async state(): Promise<RunActorState> {
+    // Keep torn-down actors at zero bytes instead of recreating SQLite tables on read.
+    if (!this.schemaReady) return emptyPublicState();
+    return this.toPublicState(this.readMetaRow());
+  }
+
+  async start(input: RunStartInput): Promise<RunActorState> {
+    await this.ensureSchema();
+    const now = Date.now();
+    const existing = this.readMetaRow();
+    if (existing && existing.generation > input.generation) {
+      return this.toPublicState(existing);
+    }
+    if (
+      existing &&
+      existing.generation === input.generation &&
+      existing.runId === input.runId &&
+      !isTerminalStatus(existing.status)
+    ) {
+      return this.toPublicState(existing);
+    }
+
+    const confirmed = input.neonRowConfirmed !== false;
+    const status: RunActorStatus = confirmed ? "running" : "starting";
+    const confirmDeadlineMs = confirmed
+      ? null
+      : (input.confirmDeadlineMs ?? now + DEFAULT_CONFIRM_WINDOW_MS);
+    const retryAtMs = input.runAfterMs ?? null;
+
+    this.ctx.storage.transactionSync(() => {
+      this.db
+        .insert(runMeta)
+        .values({
+          id: SINGLETON_ROW_ID,
+          runId: input.runId,
+          purpose: input.purpose,
+          generation: input.generation,
+          trigger: input.trigger,
+          memberRequested: input.memberRequested ? 1 : 0,
+          status,
+          waitCause: null,
+          gateKey: null,
+          retryAtMs,
+          attempts: 0,
+          lastError: null,
+          commitSeqLanded: 0,
+          commitSeqNext: 1,
+          cancelRequestedAtMs: null,
+          confirmDeadlineMs,
+          inputJson: JSON.stringify(input.input),
+          createdAtMs: existing?.createdAtMs ?? now,
+          updatedAtMs: now,
+        })
+        .onConflictDoUpdate({
+          target: runMeta.id,
+          set: {
+            runId: input.runId,
+            purpose: input.purpose,
+            generation: input.generation,
+            trigger: input.trigger,
+            memberRequested: input.memberRequested ? 1 : 0,
+            status,
+            waitCause: null,
+            gateKey: null,
+            retryAtMs,
+            attempts: 0,
+            lastError: null,
+            cancelRequestedAtMs: null,
+            confirmDeadlineMs,
+            inputJson: JSON.stringify(input.input),
+            updatedAtMs: now,
+          },
+        })
+        .run();
+
+      if (input.initialCursor) {
+        this.db
+          .insert(cursorState)
+          .values({
+            stepKey: "main",
+            cursorJson: JSON.stringify(input.initialCursor),
+            updatedAtMs: now,
+          })
+          .onConflictDoUpdate({
+            target: cursorState.stepKey,
+            set: {
+              cursorJson: JSON.stringify(input.initialCursor),
+              updatedAtMs: now,
+            },
+          })
+          .run();
+      }
+      this.appendStepLogRow(
+        "start",
+        status,
+        { generation: input.generation },
+        now,
+      );
+    });
+
+    const row = this.readMetaRow()!;
+    await this.armAlarm(
+      confirmed
+        ? (retryAtMs ?? now + IMMEDIATE_ALARM_DELAY_MS)
+        : confirmDeadlineMs,
+    );
+    await this.syncMachinery(row);
+    await this.publishChange(row.runId);
+    return this.toPublicState(row);
+  }
+
+  async confirm(generation?: number): Promise<RunActorState> {
+    if (!this.schemaReady) return emptyPublicState();
+    const now = Date.now();
+    const row = this.readMetaRow();
+    if (!row || isTerminalStatus(row.status)) return this.toPublicState(row);
+    if (generation !== undefined && generation < row.generation) {
+      return this.toPublicState(row);
+    }
+    if (row.status === "starting") {
+      this.db
+        .update(runMeta)
+        .set({
+          status: "running",
+          confirmDeadlineMs: null,
+          updatedAtMs: now,
+        })
+        .where(eq(runMeta.id, SINGLETON_ROW_ID))
+        .run();
+      this.appendStepLogRow(
+        "confirm",
+        "running",
+        { generation: row.generation },
+        now,
+      );
+      const updated = this.readMetaRow()!;
+      await this.armAlarm(updated.retryAtMs ?? now + IMMEDIATE_ALARM_DELAY_MS);
+      await this.syncMachinery(updated);
+      return this.toPublicState(updated);
+    }
+    return this.toPublicState(row);
+  }
+
+  async wake(reason = "wake", runAfterMs?: number): Promise<RunActorState> {
+    if (!this.schemaReady) return emptyPublicState();
+    const now = Date.now();
+    const row = this.readMetaRow();
+    if (!row || isTerminalStatus(row.status)) return this.toPublicState(row);
+    if (row.status === "starting") return this.toPublicState(row);
+
+    const targetMs = runAfterMs ?? null;
+    this.db
+      .update(runMeta)
+      .set({
+        status: "running",
+        waitCause: null,
+        retryAtMs: targetMs,
+        updatedAtMs: now,
+      })
+      .where(eq(runMeta.id, SINGLETON_ROW_ID))
+      .run();
+    this.appendStepLogRow("wake", reason, { runAfterMs: targetMs }, now);
+
+    const updated = this.readMetaRow()!;
+    await this.armAlarm(targetMs ?? now + IMMEDIATE_ALARM_DELAY_MS);
+    await this.syncMachinery(updated, "running");
+    return this.toPublicState(updated);
+  }
+
+  async pause(reason = "paused"): Promise<RunActorState> {
+    if (!this.schemaReady) return emptyPublicState();
+    const now = Date.now();
+    const row = this.readMetaRow();
+    if (!row || isTerminalStatus(row.status)) return this.toPublicState(row);
+
+    this.db
+      .update(runMeta)
+      .set({
+        status: "parked",
+        waitCause: null,
+        retryAtMs: null,
+        lastError: reason,
+        updatedAtMs: now,
+      })
+      .where(eq(runMeta.id, SINGLETON_ROW_ID))
+      .run();
+    this.appendStepLogRow("pause", "parked", { reason }, now);
+
+    const updated = this.readMetaRow()!;
+    await this.armAlarm(null);
+    await this.cancelGateWaiter(updated);
+    await this.syncMachinery(updated, "parked");
+    await this.publishChange(updated.runId);
+    return this.toPublicState(updated);
+  }
+
+  async resume(input: RunResumeInput): Promise<RunActorState> {
+    if (!this.schemaReady) return emptyPublicState();
+    const now = Date.now();
+    const row = this.readMetaRow();
+    if (!row) return emptyPublicState();
+    if (input.generation < row.generation) {
+      return this.toPublicState(row);
+    }
+
+    const nextGeneration = Math.max(row.generation, input.generation);
+    const targetMs = input.runAfterMs ?? null;
+    this.db
+      .update(runMeta)
+      .set({
+        generation: nextGeneration,
+        memberRequested: input.memberRequested ? 1 : 0,
+        status: "running",
+        waitCause: null,
+        gateKey: null,
+        retryAtMs: targetMs,
+        attempts: 0,
+        lastError: null,
+        cancelRequestedAtMs: null,
+        confirmDeadlineMs: null,
+        updatedAtMs: now,
+      })
+      .where(eq(runMeta.id, SINGLETON_ROW_ID))
+      .run();
+    this.appendStepLogRow(
+      "resume",
+      "running",
+      {
+        generation: nextGeneration,
+        memberRequested: input.memberRequested,
+        reason: input.reason ?? null,
+      },
+      now,
+    );
+
+    const updated = this.readMetaRow()!;
+    await this.armAlarm(targetMs ?? now + IMMEDIATE_ALARM_DELAY_MS);
+    await this.syncMachinery(updated, "running");
+    await this.publishChange(updated.runId);
+    return this.toPublicState(updated);
+  }
+
+  async cancel(input?: RunCancelInput): Promise<RunActorState> {
+    if (!this.schemaReady) return emptyPublicState();
+    const now = Date.now();
+    const row = this.readMetaRow();
+    if (!row || isTerminalStatus(row.status)) return this.toPublicState(row);
+    if (input?.generation !== undefined && input.generation < row.generation) {
+      return this.toPublicState(row);
+    }
+
+    const reason = input?.reason ?? "cancelled";
+    this.db
+      .update(runMeta)
+      .set({
+        status: "finishing",
+        cancelRequestedAtMs: row.cancelRequestedAtMs ?? now,
+        waitCause: null,
+        retryAtMs: null,
+        lastError: reason,
+        updatedAtMs: now,
+      })
+      .where(eq(runMeta.id, SINGLETON_ROW_ID))
+      .run();
+    this.appendStepLogRow("cancel", "finishing", { reason }, now);
+
+    const updated = this.readMetaRow()!;
+    await this.cancelGateWaiter(updated);
+    await this.armAlarm(now + IMMEDIATE_ALARM_DELAY_MS);
+    await this.syncMachinery(updated, "cancelled");
+    await this.publishChange(updated.runId);
+    return this.toPublicState(updated);
+  }
+
+  async promote(generation?: number): Promise<RunActorState> {
+    if (!this.schemaReady) return emptyPublicState();
+    const now = Date.now();
+    const row = this.readMetaRow();
+    if (!row || isTerminalStatus(row.status)) return this.toPublicState(row);
+    if (generation !== undefined && generation < row.generation) {
+      return this.toPublicState(row);
+    }
+
+    const clearWait =
+      row.waitCause === "quiet_hours" ||
+      (row.status === "parked" && row.waitCause === null);
+    this.db
+      .update(runMeta)
+      .set({
+        memberRequested: 1,
+        status: clearWait ? "running" : row.status,
+        waitCause: clearWait ? null : row.waitCause,
+        retryAtMs: clearWait ? null : row.retryAtMs,
+        updatedAtMs: now,
+      })
+      .where(eq(runMeta.id, SINGLETON_ROW_ID))
+      .run();
+    this.appendStepLogRow("promote", "member", { clearWait }, now);
+
+    const updated = this.readMetaRow()!;
+    if (clearWait || updated.status === "running") {
+      await this.armAlarm(now + IMMEDIATE_ALARM_DELAY_MS);
+    }
+    await this.syncMachinery(updated);
+    return this.toPublicState(updated);
+  }
+
+  async retrySlice(generation?: number): Promise<RunActorState> {
+    if (!this.schemaReady) return emptyPublicState();
+    const now = Date.now();
+    const row = this.readMetaRow();
+    if (!row || isTerminalStatus(row.status)) return this.toPublicState(row);
+    if (generation !== undefined && generation < row.generation) {
+      return this.toPublicState(row);
+    }
+
+    this.db
+      .update(runMeta)
+      .set({
+        status: "running",
+        waitCause: null,
+        retryAtMs: null,
+        attempts: 0,
+        lastError: null,
+        updatedAtMs: now,
+      })
+      .where(eq(runMeta.id, SINGLETON_ROW_ID))
+      .run();
+    this.appendStepLogRow("retry_slice", "running", undefined, now);
+
+    const updated = this.readMetaRow()!;
+    await this.armAlarm(now + IMMEDIATE_ALARM_DELAY_MS);
+    await this.syncMachinery(updated, "running");
+    return this.toPublicState(updated);
+  }
+
+  private createHost(initialRow: typeof runMeta.$inferSelect): RunActorHost {
+    let snapshot = this.toSnapshot(initialRow);
+    const refreshSnapshot = () => {
+      const latest = this.readMetaRow();
+      if (latest) snapshot = this.toSnapshot(latest);
+    };
+
+    return {
+      env: this.env,
+      get meta() {
+        refreshSnapshot();
+        return snapshot;
+      },
+      readCursor: <T>(stepKey: string): T | null => {
+        const [row] = this.db
+          .select()
+          .from(cursorState)
+          .where(eq(cursorState.stepKey, stepKey))
+          .all();
+        if (!row) return null;
+        // SAFETY: Callers validate parsed cursor state with Zod before relying on fields.
+        return parseJsonUnknown(row.cursorJson) as T | null;
+      },
+      writeCursor: (stepKey: string, cursor: unknown): void => {
+        const now = Date.now();
+        this.db
+          .insert(cursorState)
+          .values({
+            stepKey,
+            cursorJson: JSON.stringify(cursor),
+            updatedAtMs: now,
+          })
+          .onConflictDoUpdate({
+            target: cursorState.stepKey,
+            set: {
+              cursorJson: JSON.stringify(cursor),
+              updatedAtMs: now,
+            },
+          })
+          .run();
+      },
+      readFetchBuffer: <T>(
+        seq: number,
+      ): { requestKey: string; page: T } | null => {
+        const [row] = this.db
+          .select()
+          .from(fetchBuffer)
+          .where(eq(fetchBuffer.seq, seq))
+          .all();
+        if (!row) return null;
+        return {
+          requestKey: row.requestKey,
+          // SAFETY: Callers validate fetched page payloads against their purpose schema.
+          page: parseJsonUnknown(row.pageJson) as T,
+        };
+      },
+      writeFetchBuffer: (
+        seq: number,
+        requestKey: string,
+        page: unknown,
+      ): void => {
+        const now = Date.now();
+        this.db
+          .insert(fetchBuffer)
+          .values({
+            seq,
+            requestKey,
+            pageJson: JSON.stringify(page),
+            fetchedAtMs: now,
+          })
+          .onConflictDoUpdate({
+            target: fetchBuffer.seq,
+            set: {
+              requestKey,
+              pageJson: JSON.stringify(page),
+              fetchedAtMs: now,
+            },
+          })
+          .run();
+      },
+      clearFetchBuffer: (seq?: number): void => {
+        if (seq === undefined) {
+          this.db.delete(fetchBuffer).run();
+        } else {
+          this.db.delete(fetchBuffer).where(eq(fetchBuffer.seq, seq)).run();
+        }
+      },
+      readPendingCommits: (): PendingCommitRecord[] => {
+        return this.db
+          .select()
+          .from(pendingCommit)
+          .where(eq(pendingCommit.state, "pending"))
+          .orderBy(asc(pendingCommit.seq))
+          .all()
+          .map((row) => ({
+            seq: row.seq,
+            kind: row.kind,
+            payload: parseJsonUnknown(row.payloadJson),
+            state: parseCommitState(row.state),
+            attempts: row.attempts,
+            appendedAtMs: row.appendedAtMs,
+            committedAtMs: row.committedAtMs,
+            result: parseJsonUnknown(row.resultJson),
+          }));
+      },
+      stageCommit: (input): { seq: number; expectedCommitSeq: number } => {
+        const now = Date.now();
+        let stagedSeq = 1;
+        let expectedCommitSeq = 0;
+        this.ctx.storage.transactionSync(() => {
+          const metaRow = this.readMetaRow();
+          if (!metaRow)
+            throw new Error("RunActor state missing during stageCommit");
+          stagedSeq = metaRow.commitSeqNext;
+          expectedCommitSeq = metaRow.commitSeqNext - 1;
+          this.db
+            .insert(pendingCommit)
+            .values({
+              seq: stagedSeq,
+              kind: input.kind,
+              payloadJson: JSON.stringify(input.payload),
+              state: "pending",
+              attempts: 0,
+              appendedAtMs: now,
+              committedAtMs: null,
+              resultJson: null,
+            })
+            .run();
+          this.db
+            .update(runMeta)
+            .set({
+              commitSeqNext: stagedSeq + 1,
+              updatedAtMs: now,
+            })
+            .where(eq(runMeta.id, SINGLETON_ROW_ID))
+            .run();
+          if (input.cursorUpdate) {
+            this.db
+              .insert(cursorState)
+              .values({
+                stepKey: input.cursorUpdate.stepKey,
+                cursorJson: JSON.stringify(input.cursorUpdate.cursor),
+                updatedAtMs: now,
+              })
+              .onConflictDoUpdate({
+                target: cursorState.stepKey,
+                set: {
+                  cursorJson: JSON.stringify(input.cursorUpdate.cursor),
+                  updatedAtMs: now,
+                },
+              })
+              .run();
+          }
+        });
+        refreshSnapshot();
+        return { seq: stagedSeq, expectedCommitSeq };
+      },
+      markCommitLanded: (seq: number, result?: unknown): void => {
+        const now = Date.now();
+        this.ctx.storage.transactionSync(() => {
+          this.db
+            .update(pendingCommit)
+            .set({
+              state: "committed",
+              committedAtMs: now,
+              resultJson: result === undefined ? null : JSON.stringify(result),
+            })
+            .where(eq(pendingCommit.seq, seq))
+            .run();
+          const metaRow = this.readMetaRow();
+          if (metaRow && seq > metaRow.commitSeqLanded) {
+            this.db
+              .update(runMeta)
+              .set({
+                commitSeqLanded: seq,
+                commitSeqNext: Math.max(metaRow.commitSeqNext, seq + 1),
+                updatedAtMs: now,
+              })
+              .where(eq(runMeta.id, SINGLETON_ROW_ID))
+              .run();
+          }
+        });
+        refreshSnapshot();
+      },
+      markCommitFencedOut: (seq: number): void => {
+        const now = Date.now();
+        this.db
+          .update(pendingCommit)
+          .set({
+            state: "fenced_out",
+            committedAtMs: now,
+          })
+          .where(eq(pendingCommit.seq, seq))
+          .run();
+      },
+      bumpPendingCommitAttempts: (seq: number): void => {
+        const [existing] = this.db
+          .select({ attempts: pendingCommit.attempts })
+          .from(pendingCommit)
+          .where(eq(pendingCommit.seq, seq))
+          .all();
+        if (!existing) return;
+        this.db
+          .update(pendingCommit)
+          .set({ attempts: existing.attempts + 1 })
+          .where(eq(pendingCommit.seq, seq))
+          .run();
+      },
+      recordDirectCommitLanded: (landedSeq: number): void => {
+        const now = Date.now();
+        const metaRow = this.readMetaRow();
+        if (!metaRow) return;
+        if (landedSeq > metaRow.commitSeqLanded) {
+          this.db
+            .update(runMeta)
+            .set({
+              commitSeqLanded: landedSeq,
+              commitSeqNext: Math.max(metaRow.commitSeqNext, landedSeq + 1),
+              updatedAtMs: now,
+            })
+            .where(eq(runMeta.id, SINGLETON_ROW_ID))
+            .run();
+          refreshSnapshot();
+        }
+      },
+      appendStepLog: (step: string, kind: string, detail?: unknown): void => {
+        this.appendStepLogRow(step, kind, detail);
+      },
+      isCancelled: (): boolean => {
+        const latest = this.readMetaRow();
+        return !latest || latest.cancelRequestedAtMs !== null;
+      },
+      withDatabase: async <T>(
+        work: (db: Database) => Promise<T>,
+      ): Promise<T> => {
+        const connectionString =
+          this.env.HYPERDRIVE_BACKGROUND?.connectionString ??
+          this.env.HYPERDRIVE?.connectionString;
+        if (!connectionString) {
+          throw new Error("RunDurableObject PostgreSQL binding unavailable");
+        }
+        const { db, withInvocationDb } = await import("~/server/db");
+        return withCfEnv(this.env, () =>
+          runWithExecutionCtx(
+            { waitUntil: (task) => this.ctx.waitUntil(task) },
+            () => withInvocationDb(connectionString, () => work(db)),
+            this.env.APP_ORIGIN ?? "https://cubby.local",
+          ),
+        );
+      },
+    };
+  }
+
+  private async finishAndCleanup(
+    row: typeof runMeta.$inferSelect,
+    status: "completed" | "failed" | "cancelled",
+    detail: string | null,
+  ) {
+    const now = Date.now();
+    const finalRow: typeof runMeta.$inferSelect = {
+      ...row,
+      status,
+      waitCause: null,
+      retryAtMs: null,
+      lastError: status === "completed" ? null : detail,
+      updatedAtMs: now,
+    };
+    await this.cancelGateWaiter(finalRow);
+    await this.syncMachinery(finalRow, status);
+    await this.publishChange(finalRow.runId);
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+    this.schemaReady = false;
+  }
+
+  async alarm(): Promise<void> {
+    if (!this.schemaReady) return;
+    const now = Date.now();
+    await this.ctx.storage.deleteAlarm();
+    const row = this.readMetaRow();
+    if (!row) return;
+
+    if (isTerminalStatus(row.status)) {
+      await this.finishAndCleanup(row, row.status, row.lastError);
+      return;
+    }
+
+    if (row.status === "starting") {
+      const deadline =
+        row.confirmDeadlineMs ?? row.createdAtMs + DEFAULT_CONFIRM_WINDOW_MS;
+      if (now >= deadline) {
+        log.warn("run_actor_unconfirmed_start_expired", { runId: row.runId });
+        await this.finishAndCleanup(
+          row,
+          "cancelled",
+          "unconfirmed_start_expired",
+        );
+        return;
+      }
+      await this.armAlarm(deadline);
+      return;
+    }
+
+    if (row.cancelRequestedAtMs !== null || row.status === "finishing") {
+      await this.finishAndCleanup(
+        row,
+        "cancelled",
+        row.lastError ?? "cancelled",
+      );
+      return;
+    }
+
+    if (
+      row.status === "parked" &&
+      row.waitCause === null &&
+      row.retryAtMs === null
+    ) {
+      return;
+    }
+
+    if (row.retryAtMs !== null && row.retryAtMs > now) {
+      await this.armAlarm(row.retryAtMs);
+      return;
+    }
+
+    this.db
+      .update(runMeta)
+      .set({
+        status: "running",
+        waitCause: null,
+        retryAtMs: null,
+        updatedAtMs: now,
+      })
+      .where(eq(runMeta.id, SINGLETON_ROW_ID))
+      .run();
+
+    const activeRow = this.readMetaRow()!;
+    const host = this.createHost(activeRow);
+
+    let outcome: RunTurnOutcome;
+    try {
+      outcome = await this.dispatchTurn(parsePurpose(activeRow.purpose), host);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const latest = this.readMetaRow();
+      if (!latest) return;
+      if (latest.cancelRequestedAtMs !== null) {
+        await this.finishAndCleanup(
+          latest,
+          "cancelled",
+          latest.lastError ?? "cancelled",
+        );
+        return;
+      }
+      const nextAttempts = latest.attempts + 1;
+      const failNow = Date.now();
+      this.appendStepLogRow(
+        "alarm_error",
+        "error",
+        { attempts: nextAttempts, message },
+        failNow,
+      );
+      if (nextAttempts >= MAX_UNCAUGHT_ATTEMPTS) {
+        log.error("run_actor_exhausted_attempts", {
+          runId: latest.runId,
+          purpose: latest.purpose,
+          attempts: nextAttempts,
+          error: message,
+        });
+        await this.finishAndCleanup(latest, "failed", message);
+        return;
+      }
+      const backoffMs = Math.min(300_000, 2_000 * 2 ** (nextAttempts - 1));
+      const retryAtMs = failNow + backoffMs;
+      this.db
+        .update(runMeta)
+        .set({
+          status: "parked",
+          waitCause: "retry",
+          retryAtMs,
+          attempts: nextAttempts,
+          lastError: message,
+          updatedAtMs: failNow,
+        })
+        .where(eq(runMeta.id, SINGLETON_ROW_ID))
+        .run();
+      const parked = this.readMetaRow()!;
+      await this.armAlarm(retryAtMs);
+      await this.syncMachinery(parked, "parked");
+      await this.publishChange(parked.runId);
+      return;
+    }
+
+    const latest = this.readMetaRow();
+    if (!latest) return;
+    if (latest.cancelRequestedAtMs !== null) {
+      await this.finishAndCleanup(
+        latest,
+        "cancelled",
+        latest.lastError ?? "cancelled",
+      );
+      return;
+    }
+
+    const afterNow = Date.now();
+    switch (outcome.kind) {
+      case "continue": {
+        this.db
+          .update(runMeta)
+          .set({
+            status: "running",
+            waitCause: null,
+            retryAtMs: null,
+            attempts: 0,
+            lastError: null,
+            updatedAtMs: afterNow,
+          })
+          .where(eq(runMeta.id, SINGLETON_ROW_ID))
+          .run();
+        if (outcome.detail) {
+          this.appendStepLogRow(
+            "turn",
+            "continue",
+            { detail: outcome.detail },
+            afterNow,
+          );
+        }
+        const updated = this.readMetaRow()!;
+        await this.armAlarm(
+          afterNow + (outcome.delayMs ?? IMMEDIATE_ALARM_DELAY_MS),
+        );
+        await this.syncMachinery(updated, "running");
+        return;
+      }
+      case "wait": {
+        this.db
+          .update(runMeta)
+          .set({
+            status: "parked",
+            waitCause: outcome.cause,
+            gateKey: outcome.gateKey ?? latest.gateKey,
+            retryAtMs: outcome.retryAtMs,
+            attempts: 0,
+            lastError: outcome.detail ?? null,
+            updatedAtMs: afterNow,
+          })
+          .where(eq(runMeta.id, SINGLETON_ROW_ID))
+          .run();
+        this.appendStepLogRow(
+          "turn",
+          "wait",
+          {
+            cause: outcome.cause,
+            gateKey: outcome.gateKey ?? null,
+            retryAtMs: outcome.retryAtMs,
+            detail: outcome.detail ?? null,
+          },
+          afterNow,
+        );
+        const updated = this.readMetaRow()!;
+        await this.armAlarm(outcome.retryAtMs);
+        await this.syncMachinery(updated, "parked");
+        await this.publishChange(updated.runId);
+        return;
+      }
+      case "paused": {
+        this.db
+          .update(runMeta)
+          .set({
+            status: "parked",
+            waitCause: null,
+            retryAtMs: outcome.retryAtMs ?? null,
+            attempts: 0,
+            lastError: outcome.detail ?? null,
+            updatedAtMs: afterNow,
+          })
+          .where(eq(runMeta.id, SINGLETON_ROW_ID))
+          .run();
+        this.appendStepLogRow(
+          "turn",
+          "paused",
+          { detail: outcome.detail ?? null },
+          afterNow,
+        );
+        const updated = this.readMetaRow()!;
+        await this.armAlarm(outcome.retryAtMs ?? null);
+        await this.syncMachinery(updated, "parked");
+        await this.publishChange(updated.runId);
+        return;
+      }
+      case "terminal": {
+        await this.finishAndCleanup(
+          latest,
+          outcome.status,
+          outcome.error ?? outcome.detail ?? null,
+        );
+        return;
+      }
+    }
+  }
+
+  private async dispatchTurn(
+    purpose: HostedRunPurpose,
+    host: RunActorHost,
+  ): Promise<RunTurnOutcome> {
+    switch (purpose) {
+      case "shop_sync": {
+        const { executeShopSyncTurn } = await import("./shop-sync-runner");
+        return executeShopSyncTurn(host);
+      }
+      case "mail_discovery": {
+        const { executeMailDiscoveryTurn } =
+          await import("./mail-discovery-runner");
+        return executeMailDiscoveryTurn(host);
+      }
+    }
+  }
+}

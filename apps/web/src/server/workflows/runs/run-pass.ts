@@ -69,7 +69,14 @@ import {
 } from "~/server/kernel/quiet-hours";
 import { wakeAfterCommit } from "~/server/kernel/wake";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
+import { retryDoCall } from "~/server/lib/do-retry";
 import { call, leased, runEffect } from "~/server/lib/effect-runtime";
+import {
+  getProviderGateStub,
+  getRunStub,
+  hasRunActorBinding,
+  isRunActorHostedPurpose,
+} from "~/server/machinery/client";
 
 import { runCoordinatorPage } from "./coordinator-page";
 import { withWorkflowExecution } from "./execution";
@@ -195,6 +202,28 @@ async function holdForMember(
  * pending `ScopeDirty` work grows so mail ingestion never outruns async
  * `emailState` and downstream kernel reconciliation.
  */
+export async function advanceHostedMailDiscoveryPage(
+  db: Database,
+  params: { runId: RunId; attempt: number; purpose: "mail_discovery" },
+  cursor: Parameters<
+    typeof import("~/server/domains/purchase-import/operations/gmail/discovery").advanceMailDiscoveryPage
+  >[2],
+  options?: { signal?: AbortSignal },
+) {
+  const { advanceMailDiscoveryPage } =
+    await import("~/server/domains/purchase-import/operations/gmail/discovery");
+  return advanceMailDiscoveryPage(db, params, cursor, options);
+}
+
+export async function continueHostedMailDiscovery(
+  db: Database,
+  params: { runId: RunId; attempt: number; purpose: "mail_discovery" },
+) {
+  const { continueMailDiscovery } =
+    await import("~/server/domains/purchase-import/operations/gmail/discovery");
+  return continueMailDiscovery(db, params);
+}
+
 export function computeBroadMailDelayMs(dirtyScopes: number): number {
   if (dirtyScopes >= 512) return 60_000;
   if (dirtyScopes >= 128) return 15_000;
@@ -219,6 +248,27 @@ async function advance(
   const before = await readRun(db, runId);
   if (!before || before.purpose !== cursor.purpose)
     return { cursor, done: true };
+  // RunDO-hosted Runs only park a relay Pass for unknown-Ask / funding wakes.
+  // Forward the wake to the RunDO and retire the relay Pass.
+  if (before.commitSeq !== null && hasRunActorBinding()) {
+    const stub = getRunStub(before.id);
+    if (stub) {
+      const reason =
+        before.status === "paused" &&
+        before.failureCode === RUN_ASK_OUTCOME_WAIT
+          ? "ask_outcome"
+          : before.status === "paused_auth" &&
+              before.failureCode === "execution_limit"
+            ? "funding_ready"
+            : "pass_relay";
+      await retryDoCall(() => stub.wake(reason), { maxAttempts: 2 }).catch(
+        () => {
+          // SILENT: RunDO backstop alarm or next wake covers delivery.
+        },
+      );
+    }
+    return { cursor, done: true };
+  }
   if (before.purpose === "shop_sync") {
     const { getShopAccountNamespace } = await import("~/server/cf-env");
     const { advanceShopSync } =
@@ -710,23 +760,63 @@ export async function liveCoordinatorRuns(db: Database): Promise<string[]> {
   return result.rows.map((row) => row.runId);
 }
 
-/** Stop a Run's Pass; a live page stops at its next renewal or fence. */
-export async function cancelRunPass(db: Database, runId: string) {
+/** Stop a Run's Pass (and RunDO host / provider gate waiter); a live page stops at its next fence. */
+export async function cancelRunPass(
+  db: Database,
+  runId: string,
+  options?: { generation?: number; reason?: string; skipRunActor?: boolean },
+) {
   await cancelWork(db, passTarget(runId));
   const parsed = runEntityId.safeParse(runId);
   if (!parsed.success) return;
   const [owner] = await getDb(db)
-    .select({ purpose: run.purpose, party: run.ledgerPartyId })
+    .select({
+      purpose: run.purpose,
+      party: run.ledgerPartyId,
+      actorUserId: run.actorUserId,
+      commitSeq: run.commitSeq,
+    })
     .from(run)
     .where(eq(run.id, parsed.data))
     .limit(1);
-  if (owner?.purpose === "shop_sync" && owner.party) {
-    const { getShopAccountNamespace } = await import("~/server/cf-env");
-    await getShopAccountNamespace()
-      ?.getByName(owner.party)
-      .cancelPendingFetch(runId)
-      .catch(() => {
-        // SILENT: DO cleanup is best-effort; an alarm wake sees the cancelled Run.
-      });
-  }
+  if (!owner) return;
+  const shouldCancelActor =
+    !options?.skipRunActor &&
+    hasRunActorBinding() &&
+    (isRunActorHostedPurpose(owner.purpose) || owner.commitSeq !== null);
+  const cancelExternal = async () => {
+    if (shouldCancelActor) {
+      const stub = getRunStub(runId);
+      if (stub) {
+        await retryDoCall(
+          () =>
+            stub.cancel({
+              generation: options?.generation,
+              reason: options?.reason ?? "cancelled",
+            }),
+          { maxAttempts: 2 },
+        ).catch(() => {
+          // SILENT: DO cleanup is best-effort; alarm sees the cancelled Run.
+        });
+      }
+    }
+    if (owner.purpose === "mail_discovery" && owner.actorUserId) {
+      const gate = getProviderGateStub(`gmail:${owner.actorUserId}`);
+      if (gate) {
+        await gate.cancelWaiter(runId).catch(() => {
+          // SILENT: Gate waiter cleanup is best-effort.
+        });
+      }
+    }
+    if (owner.purpose === "shop_sync" && owner.party) {
+      const { getShopAccountNamespace } = await import("~/server/cf-env");
+      await getShopAccountNamespace()
+        ?.getByName(owner.party)
+        .cancelPendingFetch(runId)
+        .catch(() => {
+          // SILENT: DO cleanup is best-effort; an alarm wake sees the cancelled Run.
+        });
+    }
+  };
+  await runAfterCommit(db, cancelExternal);
 }

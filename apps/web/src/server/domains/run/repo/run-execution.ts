@@ -42,7 +42,9 @@ import {
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   memberRunForPassSql,
+  memberRunIdSql,
   PASS_DEPLOY_FENCE,
+  PASS_MEMBER_KEY,
   passFreeAt,
   passEligibleAt,
   passRoutineSql,
@@ -180,14 +182,27 @@ export const isPassRunPurpose = (
 
 export { runWorkClass } from "@cubby/schemas/run-fields";
 
-/** A Run's own member request or a member's promotion of one of its Passes. */
-export const runPassMemberRequestedSql = (
+/** includes-deleted: origin keeps its member-request admission class after deletion or retirement. */
+const hostedRunMemberRequestedSql = (
   runId: SQL,
 ): SQL<boolean> => sql<boolean>`EXISTS (
+  SELECT 1 FROM "Run" r
+  WHERE r.id = (${runId})::uuid
+    AND r."commitSeq" IS NOT NULL
+    AND (
+      (r.progress->>${PASS_MEMBER_KEY}) IS NOT NULL
+      OR ${memberRunIdSql(sql`r.id`)}
+    )
+)`;
+
+/** A Run's own member request or a member's promotion of one of its Passes or RunDO host. */
+export const runPassMemberRequestedSql = (
+  runId: SQL,
+): SQL<boolean> => sql<boolean>`(EXISTS (
   SELECT 1 FROM "Pass" p
   WHERE p.name = ${RUN_EXECUTE_PASS} AND p.key = ${runId}
     AND NOT ${runOwnedPassRoutineSql(sql`p`)}
-)`;
+) OR ${hostedRunMemberRequestedSql(runId)})`;
 
 /** Work the Run starts inherits a member request; a paid grant is never inherited. */
 export async function runPassMemberRequested(
@@ -367,10 +382,16 @@ export async function readRunPass(
   return (await readRunPasses(db, [runId])).get(runId) ?? null;
 }
 
-/** SQL true while `runId`'s Pass is claimable or held: its execution is still owed. */
-export const runPassOwed = (runId: SQL): SQL<boolean> => sql<boolean>`EXISTS (
+/** SQL true while `runId`'s Pass or RunDO host still owes execution. */
+export const runPassOwed = (runId: SQL): SQL<boolean> => sql<boolean>`(EXISTS (
   SELECT 1 FROM "Pass" p WHERE p.name = ${RUN_EXECUTE_PASS} AND p.key = (${runId})::text
-    AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL AND p.attempts < p."maxAttempts")`;
+    AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL AND p.attempts < p."maxAttempts")
+  OR EXISTS (
+  SELECT 1 FROM "Run" r WHERE r.id = (${runId})::uuid
+    AND r."commitSeq" IS NOT NULL
+    AND r.status IN (${runStatus.enum.running}, ${runStatus.enum.paused})
+    AND ${notDeleted("r")}
+    AND r."retiredAt" IS NULL))`;
 
 /** List filters can hash the open Pass keys once; detail and write guards probe one primary key. */
 function runPassMatches(
@@ -385,17 +406,35 @@ function runPassMatches(
     : sql<boolean>`EXISTS (SELECT 1 ${passes} AND p.key = (${runId})::text)`;
 }
 
-/** SQL true while `runId`'s Pass holds a live claim: its executor is mid-page. */
+/** SQL true while `runId`'s Pass holds a live claim or its RunDO host is actively running. */
 export const runPassWorking = (
   runId: SQL,
   population = false,
   at = sql`now()`,
-): SQL<boolean> =>
-  runPassMatches(
+): SQL<boolean> => {
+  const passWorking = runPassMatches(
     runId,
     sql`p."claimToken" IS NOT NULL AND p."claimDeadline" > ${at}`,
     population,
   );
+  const hostedRunning = population
+    ? sql<boolean>`(${runId})::uuid IN (
+        SELECT r.id FROM "Run" r
+        WHERE r."commitSeq" IS NOT NULL
+          AND r.status = ${runStatus.enum.running}
+          AND ${notDeleted("r")}
+          AND r."retiredAt" IS NULL
+      )`
+    : sql<boolean>`EXISTS (
+        SELECT 1 FROM "Run" r
+        WHERE r.id = (${runId})::uuid
+          AND r."commitSeq" IS NOT NULL
+          AND r.status = ${runStatus.enum.running}
+          AND ${notDeleted("r")}
+          AND r."retiredAt" IS NULL
+      )`;
+  return sql<boolean>`(${passWorking} OR ${hostedRunning})`;
+};
 
 /** Due and unclaimed for the grace period in which the Pass was eligible to run. */
 export const runPassStalled = (runId: SQL, now: Date, population = false) => {
@@ -534,26 +573,46 @@ export async function readDuePassPositions(
   );
 }
 
-/** A mail admission owner must still owe this exact Run generation. */
+/** A mail admission owner must still owe this exact Run generation (Pass or RunDO). */
 export const runHasLivePass = (input: {
   id: SQL;
   purpose: SQL;
   generation: SQL;
   requireAttempt?: boolean;
-}): SQL<boolean> => sql<boolean>`EXISTS (
+}): SQL<boolean> => sql<boolean>`(EXISTS (
  SELECT 1 FROM "Pass" p WHERE p.name = ${RUN_EXECUTE_PASS} AND p.key = (${input.id})::text
  AND p.cursor->>'purpose' = ${input.purpose} AND p.cursor->>'generation' = (${input.generation})::text
  AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL AND p.attempts < p."maxAttempts"
- ${input.requireAttempt ? sql`AND ((p.cursor->>'generation')::int > 1 OR p.attempts > 0 OR p."claimToken" IS NOT NULL)` : sql``})`;
+ ${input.requireAttempt ? sql`AND ((p.cursor->>'generation')::int > 1 OR p.attempts > 0 OR p."claimToken" IS NOT NULL)` : sql``})
+ OR EXISTS (
+ SELECT 1 FROM "Run" r WHERE r.id = (${input.id})::uuid
+ AND r."commitSeq" IS NOT NULL
+ AND r.purpose = ${input.purpose}
+ AND r.status IN (${runStatus.enum.running}, ${runStatus.enum.paused})
+ AND ${notDeleted("r")}
+ AND r."retiredAt" IS NULL
+ AND coalesce((r.progress->>'attempt')::int, 0) >= 1
+ AND (r.progress->>'attempt') = (${input.generation})::text
+ ${input.requireAttempt ? sql`AND (coalesce((r.progress->>'attempt')::int, 0) > 1 OR r."commitSeq" > 0)` : sql``}))`;
 
-/** The frozen future funding deadline of a Run's kernel work, or all work when unscoped. */
+/** The frozen future funding deadline of a Run's kernel or RunDO work, or all work when unscoped. */
 export const fundingWaitUntilSql = (runId?: SQL): SQL => sql`least(
   (SELECT min(p."availableAt") FROM "Pass" p WHERE p."waitCause" = ${kernelWaitCause.enum.funding}
     AND p."doneAt" IS NULL AND p."cancelledAt" IS NULL AND p."availableAt" > now()
     ${runId ? sql`AND p."runId" = ${runId}` : sql``}),
   (SELECT min(a."availableAt") FROM "Ask" a WHERE a.state = ${askState.enum.queued}
     AND a."waitCause" = ${kernelWaitCause.enum.funding} AND a."cancelledAt" IS NULL AND a."availableAt" > now()
-    ${runId ? sql`AND EXISTS (SELECT 1 FROM "AskScope" s WHERE s."askId" = a.id AND s."runId" = ${runId})` : sql``})
+    ${runId ? sql`AND EXISTS (SELECT 1 FROM "AskScope" s WHERE s."askId" = a.id AND s."runId" = ${runId})` : sql``}),
+  (SELECT min(((r.progress->>'fundingWaitUntil')::timestamptz AT TIME ZONE 'UTC'))
+    FROM "Run" r WHERE r."commitSeq" IS NOT NULL
+    AND r.status = ${runStatus.enum.paused_auth}
+    AND r."failureCode" = ${"execution_limit"}
+    AND ${notDeleted("r")}
+    AND r."retiredAt" IS NULL
+    AND (r.progress->>'fundingReleasedAt') IS NULL
+    AND (r.progress->>'fundingWaitUntil') IS NOT NULL
+    AND (r.progress->>'fundingWaitUntil')::timestamptz > now()
+    ${runId ? sql`AND r.id = ${runId}` : sql``})
 )`;
 
 /** Admission checks whether the Run's current executor still holds its Pass. */

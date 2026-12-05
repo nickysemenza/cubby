@@ -20,5 +20,6 @@ export const gateWaiters = sqliteTable("gate_waiters", {
   priority: integer("priority").notNull().default(0),
   readyAtMs: integer("ready_at_ms").notNull(),
   respectQuietHours: integer("respect_quiet_hours").notNull().default(1),
+  host: text("host").notNull().default("pass"),
   registeredAtMs: integer("registered_at_ms").notNull(),
 });

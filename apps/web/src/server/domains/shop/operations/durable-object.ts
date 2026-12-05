@@ -12,6 +12,7 @@ import { SqlDurableObject } from "~/server/durable-sql-object";
 
 import type {
   ShopOrderSearch,
+  ShopPendingFetchHost,
   ShopPendingFetchInput,
   ShopRead,
 } from "../policy/read";
@@ -21,6 +22,7 @@ import {
   ShopAccountStore,
   shopSearchCacheKey,
   type PendingShopFetch,
+  type PrefetchedShopFetch,
 } from "../repo/account-store";
 import type { ShopMcpClient } from "../service/mcp-client";
 import { ShopOAuthSession } from "../service/oauth";
@@ -234,16 +236,17 @@ export class ShopAccountDurableObject
         return;
       }
       const fetchedAt = Date.now();
-      const cached = {
+      const cached: PrefetchedShopFetch = {
         runId: due.runId,
         generation: due.generation,
         requestKey: shopSearchCacheKey(due.request),
         fetchedAt,
         lastWakeAt: fetchedAt,
         response,
+        ...(due.host ? { host: due.host } : {}),
       };
       await this.store.savePrefetched(cached);
-      const woke = await this.enqueueRunWake(due.runId);
+      const woke = await this.enqueueRunWake(due.runId, due.host);
       if (!woke)
         await this.store.updatePrefetched({ ...cached, lastWakeAt: 0 });
     } catch (error) {
@@ -252,7 +255,7 @@ export class ShopAccountDurableObject
         error: error instanceof Error ? error.message : String(error),
       });
       await this.store.deletePendingFetch(due.runId);
-      await this.enqueueRunWake(due.runId);
+      await this.enqueueRunWake(due.runId, due.host);
     }
     await this.rearmAlarm();
   }
@@ -276,13 +279,33 @@ export class ShopAccountDurableObject
         continue;
       }
       if (now - entry.lastWakeAt >= PREFETCH_WAKE_RETRY_MS) {
-        const woke = await this.enqueueRunWake(entry.runId);
+        const woke = await this.enqueueRunWake(entry.runId, entry.host);
         if (woke)
           await this.store.updatePrefetched({ ...entry, lastWakeAt: now });
       }
     }
   }
-  private async enqueueRunWake(runId: string): Promise<boolean> {
+  private async enqueueRunWake(
+    runId: string,
+    host?: ShopPendingFetchHost,
+  ): Promise<boolean> {
+    if (host === "run") {
+      const runNamespace = this.env.RUN;
+      if (!runNamespace) return false;
+      try {
+        const stub = runNamespace.get(runNamespace.idFromName(runId), {
+          locationHint: "wnam",
+        });
+        await stub.wake("shop_prefetch");
+        return true;
+      } catch (error) {
+        log.error("shop_run_wake_failed", {
+          runId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return false;
+      }
+    }
     const queue = this.env.BACKGROUND_QUEUE;
     if (!queue) return false;
     try {

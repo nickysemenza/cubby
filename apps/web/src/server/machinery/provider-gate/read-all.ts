@@ -75,7 +75,6 @@ export async function readAllProviderGates(
       .select({
         ledgerPartyId: mailboxCursor.ledgerPartyId,
         provider: mailboxCursor.provider,
-        providerRetryAt: mailboxCursor.providerRetryAt,
         updatedAt: mailboxCursor.updatedAt,
       })
       .from(mailboxCursor),
@@ -90,8 +89,7 @@ export async function readAllProviderGates(
     const existing = mailByMember.get(cursor.ledgerPartyId);
     if (
       !existing ||
-      (cursor.providerRetryAt?.getTime() ?? 0) >
-        (existing.providerRetryAt?.getTime() ?? 0)
+      cursor.updatedAt.getTime() > existing.updatedAt.getTime()
     ) {
       mailByMember.set(cursor.ledgerPartyId, cursor);
     }
@@ -128,37 +126,19 @@ export async function readAllProviderGates(
               provider: "gmail",
               label,
               connected: true,
-              blockedUntil:
-                state.blockedUntil ??
-                (mailCursor.providerRetryAt &&
-                mailCursor.providerRetryAt.getTime() > now
-                  ? mailCursor.providerRetryAt.toISOString()
-                  : null),
-              status:
-                state.status !== "open"
-                  ? state.status
-                  : mailCursor.providerRetryAt &&
-                      mailCursor.providerRetryAt.getTime() > now
-                    ? "rate_limited"
-                    : "open",
             }))
             .catch(() => null),
         );
       } else {
-        const retryAt =
-          mailCursor.providerRetryAt &&
-          mailCursor.providerRetryAt.getTime() > now
-            ? mailCursor.providerRetryAt.toISOString()
-            : null;
         tasks.push(
           Promise.resolve({
             gateKey,
             provider: "gmail",
             label,
             connected: true,
-            status: retryAt ? "rate_limited" : "open",
-            blockedUntil: retryAt,
-            streak: retryAt ? 1 : 0,
+            status: "open",
+            blockedUntil: null,
+            streak: 0,
             upstream429Count: 0,
             localDeferralCount: 0,
             lastErrorDetail: null,

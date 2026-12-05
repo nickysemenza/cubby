@@ -98,6 +98,7 @@ export const runtimeInfoSchema = z.object({
     shopAccount: z.boolean(),
     householdMachinery: z.boolean().default(false),
     providerGate: z.boolean().default(false),
+    runActor: z.boolean().default(false),
     usdaRelease: z.boolean(),
     mediaBucket: z.boolean(),
     images: z.boolean(),
@@ -125,6 +126,7 @@ const mcpDurableSqlBindingSchema = z.enum([
   "HOUSEHOLD_MACHINERY",
   "PROVIDER_GATE",
   "PURCHASE_IMPORT_RUN",
+  "RUN",
   "SHOP_ACCOUNT",
 ]);
 

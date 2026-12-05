@@ -4,7 +4,10 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
-import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
+import {
+  repositoryAfterCommit,
+  repositoryQueries as getDb,
+} from "~/server/db/repository-access.boundary";
 import {
   lockMailDiscoveryRunAdmission,
   mailDiscoveryWaitersToRelease,
@@ -16,6 +19,8 @@ import {
   withPassPageTransaction,
 } from "~/server/kernel/api";
 import { wakeAfterCommit } from "~/server/kernel/wake";
+import { retryDoCall } from "~/server/lib/do-retry";
+import { getRunStub, hasRunActorBinding } from "~/server/machinery/client";
 
 /**
  * Bring forward the admission waiters a vacancy on this mailbox admits.
@@ -45,14 +50,42 @@ export async function releaseMailDiscoveryAdmission(
   // deadline the holder's publication keeps. The bumped version discards an
   // in-flight holder's cursor and wait; Run progress is the discovery
   // checkpoint, so the page only repeats from it.
-  const woken = await getDb(tx).execute<{ key: string }>(sql`
-    UPDATE "Pass" SET "availableAt" = least("availableAt", now()),
-      "waitCause" = NULL, "wakeVersion" = "wakeVersion" + 1, "updatedAt" = now()
-    WHERE name = ${RUN_EXECUTE_PASS} AND key = ANY(${textArrayParam(waiters)})
-      AND "doneAt" IS NULL AND "cancelledAt" IS NULL
-      AND ("availableAt" > now() OR "claimToken" IS NOT NULL)
-    RETURNING key`);
-  if (woken.rows.length) await wakeAfterCommit(tx);
+  const hostedWaiters = hasRunActorBinding()
+    ? await getDb(tx).execute<{ id: string }>(sql`
+        SELECT id FROM "Run"
+        WHERE id = ANY(${textArrayParam(waiters)}::uuid[])
+          AND "commitSeq" IS NOT NULL`)
+    : { rows: [] };
+  const hostedIds = hostedWaiters.rows.map((row) => row.id);
+  const hostedSet = new Set(hostedIds);
+  const passWaiters = waiters.filter((id) => !hostedSet.has(id));
+  if (passWaiters.length) {
+    const woken = await getDb(tx).execute<{ key: string }>(sql`
+      UPDATE "Pass" SET "availableAt" = least("availableAt", now()),
+        "waitCause" = NULL, "wakeVersion" = "wakeVersion" + 1, "updatedAt" = now()
+      WHERE name = ${RUN_EXECUTE_PASS} AND key = ANY(${textArrayParam(passWaiters)})
+        AND "doneAt" IS NULL AND "cancelledAt" IS NULL
+        AND ("availableAt" > now() OR "claimToken" IS NOT NULL)
+      RETURNING key`);
+    if (woken.rows.length) await wakeAfterCommit(tx);
+  }
+  if (hostedIds.length) {
+    await repositoryAfterCommit(tx, async () => {
+      await Promise.all(
+        hostedIds.map(async (waiterRunId) => {
+          const stub = getRunStub(waiterRunId);
+          if (!stub) return;
+          try {
+            await retryDoCall(() => stub.wake("mail_admission"), {
+              maxAttempts: 2,
+            });
+          } catch {
+            // SILENT: mail.admission-release Pass and backstop alarm cover delivery.
+          }
+        }),
+      );
+    });
+  }
 }
 
 /** A durable announcement only exists after an occupancy-changing write. */

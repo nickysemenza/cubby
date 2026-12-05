@@ -421,7 +421,6 @@ export const mailboxCursor = pgTable(
     coverage: jsonb("coverage").$type<MailboxCoverage>(),
     historyId: text("historyId"),
     lastPolledAt: timestamp("lastPolledAt", { mode: "date" }),
-    providerRetryAt: timestamp("providerRetryAt", { mode: "date" }),
     admissionVersion: integer("admissionVersion").notNull().default(0),
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
     updatedAt: timestamp("updatedAt", { mode: "date" })

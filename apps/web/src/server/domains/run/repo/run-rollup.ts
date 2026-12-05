@@ -74,6 +74,7 @@ export async function readRunRollups(
         id: run.id,
         code: run.shortcode,
         status: run.status,
+        commitSeq: run.commitSeq,
         prepared: preparedImportWaitingSql({
           id: outer(run.id),
           status: outer(run.status),
@@ -98,6 +99,9 @@ export async function readRunRollups(
     const pass = runPassRollup(passes.get(owner.id), positions.get(owner.id));
     const counts: Partial<Record<WorkWaitingOnReason, number>> = {};
     if (pass) counts[pass.reason] = 1;
+    else if (owner.commitSeq !== null && owner.status === "running") {
+      counts.leased = 1;
+    }
     for (const ask of asks.rows.filter((item) => item.runId === owner.id)) {
       const reason =
         ask.state === "sent"

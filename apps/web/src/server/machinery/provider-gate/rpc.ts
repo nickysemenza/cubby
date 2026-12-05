@@ -17,6 +17,8 @@ export interface ProviderGateAcquireInput {
   priority: number;
   respectQuietHours?: boolean;
   readyAtMs?: number;
+  /** Where to deliver the wake: RunDO ("run") or legacy Pass queue ("pass"). */
+  host?: "pass" | "run";
   now?: number;
 }
 

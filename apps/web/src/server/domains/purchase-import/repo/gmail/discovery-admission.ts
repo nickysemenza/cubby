@@ -201,11 +201,19 @@ async function readMailboxDiscoveryRuns(
       controlled: sql<boolean>`${run.input}->'controlled' IS NOT NULL`,
       memberRequested: runPassMemberRequestedSql(sql`${run.id}::text`),
       live: sql<boolean>`(${notDeleted(run)} AND ${run.retiredAt} IS NULL AND ${runHasLivePass(execution)})`,
-      admissionReady: sql<boolean>`coalesce((SELECT ${firstStartAtSql(
-        clock,
-        passRoutineSql(pass),
-      )} <= ${clock} FROM "Pass" p
-        WHERE p.name=${RUN_EXECUTE_PASS} AND p.key=${run.id}::text), true)`,
+      admissionReady: sql<boolean>`coalesce(
+        (SELECT ${firstStartAtSql(
+          clock,
+          passRoutineSql(pass),
+        )} <= ${clock} FROM "Pass" p
+          WHERE p.name=${RUN_EXECUTE_PASS} AND p.key=${run.id}::text),
+        CASE WHEN ${run.commitSeq} IS NOT NULL
+          THEN ${firstStartAtSql(
+            clock,
+            sql`NOT ${runPassMemberRequestedSql(sql`${run.id}::text`)}`,
+          )} <= ${clock}
+          ELSE true END
+      )`,
       pageScopedKey: sql<
         string | null
       >`${run.progress}->${mailboxDiscoveryProgress.keyof().enum.page}->>'scopedKey'`,

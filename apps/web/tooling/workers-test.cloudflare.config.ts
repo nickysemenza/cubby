@@ -58,6 +58,10 @@ export const testWorker = defineWorker({
       worker: "cubby-calendar-test",
       exportName: "ProviderGateDurableObject",
     }),
+    RUN: bindings.durableObject({
+      worker: "cubby-calendar-test",
+      exportName: "RunDurableObject",
+    }),
     LOADER: bindings.workerLoader(),
   },
   exports: {
@@ -78,6 +82,7 @@ export const testWorker = defineWorker({
       storage: "sqlite",
     },
     ProviderGateDurableObject: { type: "durable-object", storage: "sqlite" },
+    RunDurableObject: { type: "durable-object", storage: "sqlite" },
   },
 });
 

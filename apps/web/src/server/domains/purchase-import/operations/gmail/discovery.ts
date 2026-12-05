@@ -85,6 +85,7 @@ import { createAppError } from "~/server/errors/app-error";
 import type { PassPageTransaction } from "~/server/kernel/api";
 import type { Json } from "~/server/kernel/define";
 import { WorkPausedError } from "~/server/kernel/work-errors";
+import { hasRunActorBinding } from "~/server/machinery/client";
 import type { WorkflowRunParams } from "~/server/workflows/runs/contract";
 import {
   assertWorkflowEffect,
@@ -462,24 +463,39 @@ async function createDiscoveryPasses(
             input: input.frozen,
             progress,
           });
-          await startRunPass(tx, {
-            runId,
-            purpose: "mail_discovery",
-            generation: 1,
-            restart: false,
-            memberRequested: input.memberRequested,
-          });
-          await getDb(tx)
-            .update(runTable)
-            .set({
-              status: "paused",
-              endedAt: null,
-              failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
-              dispatchError:
-                "Mail discovery is queued for shared search capacity",
-              progress: { ...progress, attempt: 1 },
-            })
-            .where(eq(runTable.id, runId));
+          if (hasRunActorBinding()) {
+            await getDb(tx)
+              .update(runTable)
+              .set({
+                status: "paused",
+                endedAt: null,
+                commitSeq: 0,
+                failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
+                dispatchError:
+                  "Mail discovery is queued for shared search capacity",
+                progress: { ...progress, attempt: 0 },
+              })
+              .where(eq(runTable.id, runId));
+          } else {
+            await startRunPass(tx, {
+              runId,
+              purpose: "mail_discovery",
+              generation: 1,
+              restart: false,
+              memberRequested: input.memberRequested,
+            });
+            await getDb(tx)
+              .update(runTable)
+              .set({
+                status: "paused",
+                endedAt: null,
+                failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
+                dispatchError:
+                  "Mail discovery is queued for shared search capacity",
+                progress: { ...progress, attempt: 1 },
+              })
+              .where(eq(runTable.id, runId));
+          }
           await launch(runId);
           scheduled.push(runId);
         }
@@ -490,6 +506,7 @@ async function createDiscoveryPasses(
         trigger: input.trigger,
         cause: input.cause,
         status: "running",
+        ...(hasRunActorBinding() ? { execution: false } : {}),
         ...(input.clientKey ? { clientKey: input.clientKey } : {}),
         notes: input.notes,
         input: input.frozen,

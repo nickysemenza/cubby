@@ -17,7 +17,11 @@ import {
 import { and, eq, sql } from "drizzle-orm";
 
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
-import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import {
+  getDb,
+  runAfterCommit,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { run as runTable, ledgerParty, user } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
@@ -27,6 +31,11 @@ import {
   insertWithShortcode,
   type ShortcodeGeneratorPort,
 } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
+import {
+  hasRunActorBinding,
+  isRunActorHostedPurpose,
+} from "~/server/machinery/client";
 
 const completedRun = sqlEnumConstant(runStatus, runStatus.enum.completed);
 
@@ -96,6 +105,17 @@ export async function ensureRun(
   }
   const trigger = input.trigger ?? "ephemeral";
   const completed = trigger === "ephemeral" || input.status === "completed";
+  const useRunActor =
+    !completed &&
+    input.execution !== false &&
+    hasRunActorBinding() &&
+    isRunActorHostedPurpose(input.purpose);
+  const cause =
+    input.cause ?? (trigger === "scheduled" ? "scheduled" : "member_request");
+  const memberRequested =
+    cause === "member_request" ||
+    trigger === "manual" ||
+    trigger === "foreground";
   const snapshot = await actorSnapshot(database, actor.userId);
   if (input.parentRunId) {
     await assertRunParent(database, input.parentRunId, {
@@ -103,6 +123,22 @@ export async function ensureRun(
       ledgerPartyId: snapshot.ledgerPartyId,
     });
   }
+  const stampedProgress: Record<string, unknown> | null =
+    useRunActor && memberRequested
+      ? {
+          ...(input.progress &&
+          typeof input.progress === "object" &&
+          !Array.isArray(input.progress)
+            ? input.progress
+            : {}),
+          [PASS_MEMBER_KEY]: now.toISOString(),
+        }
+      : null;
+  // SAFETY: `Run.progress` is stored as JSONB; stamping `memberRequestedAt` onto
+  // an existing progress object (or fresh object) preserves all typed fields.
+  const initialProgress: RunProgress | null = stampedProgress
+    ? (stampedProgress as RunProgress)
+    : (input.progress ?? null);
   const values = {
     id: runEntityId.parse(crypto.randomUUID()),
     // Only import runs carry a member scope. Ephemeral runs have none, so
@@ -118,9 +154,9 @@ export async function ensureRun(
     actorLedgerPartyKind: snapshot.ledgerPartyKind,
     purpose: input.purpose,
     parentRunId: input.parentRunId ?? null,
-    cause:
-      input.cause ?? (trigger === "scheduled" ? "scheduled" : "member_request"),
+    cause,
     attempt: 1,
+    commitSeq: useRunActor ? 0 : null,
     trigger,
     status: completed ? runStatus.enum.completed : runStatus.enum.running,
     startedAt: now,
@@ -131,7 +167,7 @@ export async function ensureRun(
     clientKey: input.clientKey ?? null,
     notes: input.notes ?? null,
     input: input.input ?? null,
-    progress: input.progress ?? null,
+    progress: initialProgress,
   };
   return withTransactionDatabase(db, async (tx) => {
     const row = !input.clientKey
@@ -152,7 +188,25 @@ export async function ensureRun(
       input.execution !== false &&
       isExecutedRunPurpose(input.purpose)
     ) {
-      {
+      if (useRunActor && isRunActorHostedPurpose(input.purpose)) {
+        const actorPurpose = input.purpose;
+        const { buildRunActorInput, startOrResumeRunActor, toRunActorTrigger } =
+          await import("~/server/workflows/runs/lifecycle");
+        const actorInput = buildRunActorInput(row);
+        const actorTrigger = toRunActorTrigger(trigger);
+        await runAfterCommit(tx, async () => {
+          await startOrResumeRunActor({
+            runId: row.id,
+            purpose: actorPurpose,
+            generation: 1,
+            trigger: actorTrigger,
+            memberRequested,
+            actorInput,
+            preferStart: true,
+            reason: "ensure_run",
+          });
+        });
+      } else {
         const { startRunPass } =
           await import("~/server/workflows/runs/run-pass");
         await startRunPass(tx, {
