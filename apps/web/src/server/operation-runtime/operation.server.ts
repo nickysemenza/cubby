@@ -66,6 +66,7 @@ import {
   selectOperationContext,
 } from "~/server/http/request-context";
 import type { RequestOrigin, Workload } from "~/server/http/workload";
+import { withExternalOAuthMember } from "~/server/lib/external-oauth-member";
 import {
   type ObservedFailure,
   type OperationObservation,
@@ -751,7 +752,10 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
           z.object({ dryRun: z.literal(true) }).safeParse(input).success;
         state.mutationStarted = options.type === "mutation" && !mailPreview;
         const run = (selected: typeof context) =>
-          options.run(selected, input, signal);
+          withExternalOAuthMember(
+            async () => (await selected.currentParty())?.id ?? null,
+            () => options.run(selected, input, signal),
+          );
         // Only an authenticated non-delegated write that supplies an
         // Idempotency-Key gets a replay receipt; unkeyed writes have nothing
         // to replay against, and delegated runs own their own ledger.

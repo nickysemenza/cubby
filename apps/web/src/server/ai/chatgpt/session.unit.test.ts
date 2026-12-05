@@ -126,6 +126,25 @@ describe("ChatGPT credential ownership", () => {
           redirectUri: "http://127.0.0.1:12345/auth/callback",
         }),
       ).rejects.toThrow("originally registered");
+
+      // Disconnecting an empty member session writes a local tombstone that
+      // still allows connecting a personal account afterward.
+      records.delete("connection");
+      await session.disconnect();
+      expect(records.get("connection")).toMatchObject({
+        connected: false,
+        clientId: null,
+        subject: "",
+      });
+      expect(
+        await session.connect({
+          code: "example-code",
+          clientId: "oaiapp_example",
+          verifier: "v".repeat(43),
+          nonce: "example-nonce-value",
+          redirectUri: "http://127.0.0.1:12345/auth/callback",
+        }),
+      ).toMatchObject({ connected: true, email: "user@example.com" });
     } finally {
       vi.unstubAllGlobals();
     }

@@ -1,0 +1,114 @@
+import { getErrorMessage } from "@cubby/shared";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect } from "react";
+
+import type { ShopStatus } from "~/contracts/shop.contract";
+import { shop } from "~/integrations/tanstack-query/generated/domains/shop.gen";
+import { Row } from "~/ui/layout/row";
+import { Stack } from "~/ui/layout/stack";
+import { Button } from "~/ui/primitives/button";
+import { StatusText } from "~/ui/text/status-text";
+
+export function ShopConnection() {
+  const client = useQueryClient();
+  const options = shop.status.queryOptions();
+  const status = useQuery(options);
+  const onSuccess = (data: ShopStatus) =>
+    client.setQueryData(options.queryKey, data);
+  const start = useMutation(shop.startDevice.mutationOptions({ onSuccess }));
+  const {
+    mutate: poll,
+    isPending: polling,
+    isError: pollFailed,
+  } = useMutation(shop.pollDevice.mutationOptions({ onSuccess }));
+  const disconnect = useMutation(
+    shop.disconnect.mutationOptions({ onSuccess }),
+  );
+  const device = status.data?.device;
+  useEffect(() => {
+    if (!device || polling || pollFailed) return;
+    const timer = setTimeout(
+      () => poll(),
+      Math.max(250, device.nextPollAt - Date.now()),
+    );
+    return () => clearTimeout(timer);
+  }, [device, poll, polling, pollFailed]);
+  const delay = status.data?.retryAfterMs;
+  const { refetch } = status;
+  useEffect(() => {
+    if (!delay) return;
+    const timer = setTimeout(() => void refetch(), delay);
+    return () => clearTimeout(timer);
+  }, [delay, refetch]);
+  if (status.isPending)
+    return <StatusText>Checking Shop connection…</StatusText>;
+  if (status.isError)
+    return (
+      <StatusText tone="destructive">
+        {getErrorMessage(status.error)}
+      </StatusText>
+    );
+  return (
+    <Stack gap="sm">
+      <StatusText>
+        {status.data.connected
+          ? `Connected to Shop${status.data.accountEmail ? ` as ${status.data.accountEmail}` : ""}.`
+          : "Shop is disconnected."}
+      </StatusText>
+      {status.data.issue && (
+        <StatusText tone="destructive">{status.data.issue}</StatusText>
+      )}
+      {delay ? (
+        <StatusText>
+          Shop is rate limited. Try again after{" "}
+          {new Date(status.dataUpdatedAt + delay).toLocaleTimeString()}.
+        </StatusText>
+      ) : null}
+      {device && (
+        <StatusText>
+          Open{" "}
+          <a
+            className="underline"
+            href={device.verificationUrl}
+            target="_blank"
+            rel="noreferrer"
+          >
+            Shop verification
+          </a>{" "}
+          and enter <strong>{device.userCode}</strong>.
+        </StatusText>
+      )}
+      <Row align="center" gap="sm" wrap>
+        {!device && !status.data.connected && (
+          <>
+            <Button
+              nativeButton={false}
+              render={<a href="/api/shop/oauth/start">Continue with Shop</a>}
+            />
+            <Button
+              variant="outline"
+              disabled={start.isPending}
+              onClick={() => start.mutate()}
+            >
+              Use a device code
+            </Button>
+          </>
+        )}
+        {device && pollFailed && (
+          <Button variant="outline" onClick={() => poll()}>
+            Check device sign-in
+          </Button>
+        )}
+        {(status.data.connected || device) && (
+          <Button
+            variant="outline"
+            disabled={disconnect.isPending}
+            onClick={() => disconnect.mutate()}
+          >
+            {status.data.connected ? "Disconnect Shop" : "Cancel sign-in"}
+          </Button>
+        )}
+      </Row>
+    </Stack>
+  );
+}

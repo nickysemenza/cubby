@@ -1,15 +1,32 @@
 import type { GatewayQuery } from "@cubby/shared/ai/gateway-request";
 import { z } from "zod";
 
+import { externalOAuthMember } from "~/server/lib/external-oauth-member";
+
 import { getChatGptPlanNamespace } from "../../cf-env";
 import type { ChatGptPlanOutcome, ChatGptPlanRpc } from "./rpc";
 import { chatGptInferenceDeadline, chatGptResponseLifetime } from "./rpc";
 
 const inferenceBody = z.looseObject({ model: z.string().min(1) });
 
-/** Household-wide connection, including unattended jobs without a user session. */
-function chatGptPlan(): ChatGptPlanRpc | undefined {
-  return getChatGptPlanNamespace()?.getByName("household");
+/** Keep the original object (and its rotating credentials) in place. A member
+ * with a saved disconnect or reauthorization issue keeps that explicit state. */
+export async function resolveChatGptPlan(
+  namespace: Env["CHATGPT_PLAN"],
+  ledgerPartyId?: string | null,
+): Promise<ChatGptPlanRpc> {
+  if (ledgerPartyId) {
+    const member = namespace.getByName(ledgerPartyId);
+    if (await member.hasConnection()) return member;
+  }
+  return namespace.getByName("household");
+}
+
+async function chatGptPlan() {
+  const namespace = getChatGptPlanNamespace();
+  return namespace
+    ? resolveChatGptPlan(namespace, await externalOAuthMember())
+    : undefined;
 }
 
 export interface ChatGptCallOptions {
@@ -27,7 +44,7 @@ export async function chatGptInference(
   body: GatewayQuery,
   options?: ChatGptCallOptions,
 ): Promise<Response | null> {
-  const plan = chatGptPlan();
+  const plan = await chatGptPlan();
   return plan ? connectedChatGptInference(plan, body, options) : null;
 }
 
@@ -118,18 +135,23 @@ export async function inferChatGptPlan(
 
 /** The household plan's availability; null where this runtime has no plan storage. */
 export async function chatGptPlanAvailability(nowMs: number) {
-  const plan = chatGptPlan();
+  const plan = await chatGptPlan();
   return plan ? plan.availability(nowMs) : null;
 }
 
 /** Feeds the plan's availability; a runtime without plan storage has none to feed. */
 export async function noteChatGptPlanOutcome(outcome: ChatGptPlanOutcome) {
-  await chatGptPlan()?.noteOutcome(outcome);
+  await (await chatGptPlan())?.noteOutcome(outcome);
 }
 
-export function requireChatGptPlan(): ChatGptPlanRpc {
-  const plan = chatGptPlan();
-  if (!plan)
+export async function requireChatGptPlan(
+  ledgerPartyId?: string | null,
+  authorize = false,
+): Promise<ChatGptPlanRpc> {
+  const namespace = getChatGptPlanNamespace();
+  if (!namespace)
     throw new Error("ChatGPT plan storage is unavailable in this runtime");
-  return plan;
+  return authorize && ledgerPartyId
+    ? namespace.getByName(ledgerPartyId)
+    : resolveChatGptPlan(namespace, ledgerPartyId);
 }

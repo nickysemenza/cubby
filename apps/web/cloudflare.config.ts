@@ -196,6 +196,10 @@ export const productionWorker = defineWorker({
       worker: "cubby",
       exportName: "ChatGptPlanDurableObject",
     }),
+    SHOP_ACCOUNT: bindings.durableObject({
+      worker: "cubby",
+      exportName: "ShopAccountDurableObject",
+    }),
     PURCHASE_IMPORT_RUN: bindings.durableObject({
       worker: "cubby",
       exportName: "PurchaseImportRunAgent",
@@ -234,6 +238,9 @@ export const productionWorker = defineWorker({
       storage: "sqlite",
     }),
     ChatGptPlanDurableObject: exports.durableObject({
+      storage: "sqlite",
+    }),
+    ShopAccountDurableObject: exports.durableObject({
       storage: "sqlite",
     }),
     PurchaseImportRunAgent: exports.durableObject({

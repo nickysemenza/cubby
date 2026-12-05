@@ -43,3 +43,4 @@ live contract details in place.
 | [0030](0030-bounded-windows-for-routine-background-work.md)   | Bounded windows for routine background work                                        |
 | [0031](0031-member-sessions-answer-record-gaps.md)            | Member sessions answer record gaps                                                 |
 | [0032](0032-accepted-history-stands.md)                       | Accepted history stands                                                            |
+| [0033](0033-multi-source-orders-and-shop-mcp.md)              | Multi-source order convergence and Shop MCP                                        |

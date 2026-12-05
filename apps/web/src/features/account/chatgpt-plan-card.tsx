@@ -111,8 +111,8 @@ export function ChatGptPlanSettings() {
         !status.data?.welcomeDismissed ? (
           <Stack gap="sm">
             <p className="text-sm">
-              Background AI work in Cubby uses your ChatGPT plan. Manage usage
-              in ChatGPT settings.
+              Cubby can use this plan for your AI work. Manage usage in ChatGPT
+              settings.
             </p>
             <Button
               variant="outline"
@@ -161,7 +161,7 @@ export function ChatGptPlanSettings() {
             <p className="text-sm text-muted-foreground">
               {status.data?.needsReauthorization
                 ? "Cubby skips this plan until you reconnect and uses the next available funding source. Subscription-only tasks remain unavailable."
-                : "This connection powers the household’s Workers calls. Subscription limits apply. Embeddings and other providers retain their existing billing."}
+                : "Member AI requests and purchase-import runs can use this connection. Subscription limits apply. Embeddings and other providers retain their existing billing."}
             </p>
             {!status.data?.needsReauthorization ? (
               <>

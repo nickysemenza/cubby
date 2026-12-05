@@ -24,6 +24,10 @@ Member edits teach Cubby on sibling records. Needs you holds only real ambiguity
 
 One Cloudflare Worker runs the web app, API, MCP server, email intake, queues, and maintenance. Neon PostgreSQL sleeps overnight from 23:00 to 07:00 Pacific. AI calls run on a funding-first ladder across free credits and plans before paid billing. Native Cloudflare bindings replace extra services, and daily screens never require knowing the underlying schema.
 
+### Break and simplify in place
+
+There are no external API consumers to protect. Refactor, rearchitect, or break contracts, schemas, and internal layers in place whenever a cleaner model beats carrying compatibility shims or legacy paths. Preserve accepted household data through migrations, then delete the old code.
+
 ## What it does
 
 - **Food, recipes, and nutrition.** Recipes join to stocked Products, staples, unit mappings, and USDA FoodData Central for per-person meal nutrition and recipe cost. Import recipes from URLs with Browser Run scraping or from EPUB cookbooks.

@@ -254,6 +254,7 @@ export const getBackgroundDatabaseConnectionString = () =>
 
 export const getAiResponseCacheNamespace = () =>
   currentEnv()?.AI_RESPONSE_CACHE;
+export const getShopAccountNamespace = () => currentEnv()?.SHOP_ACCOUNT;
 export const getChatGptPlanNamespace = () => currentEnv()?.CHATGPT_PLAN;
 
 export const getAiGatewayEgress = (gatewayId: string) =>

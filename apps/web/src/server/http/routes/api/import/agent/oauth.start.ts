@@ -1,7 +1,6 @@
 import { APP_ORIGIN } from "~/lib/auth-constants";
 import type { HttpRouteHandlers } from "~/lib/http/route-handler";
 import {
-  createPkcePair,
   createPurchaseAgentOAuthState,
   ensurePurchaseAgentOAuthClient,
   purchaseAgentAuthorizeURL,
@@ -13,6 +12,7 @@ import {
   requireActor,
 } from "~/server/http/request-context";
 import { getAuthSecret } from "~/server/lib/auth-configuration";
+import { createPkcePair } from "~/server/lib/external-oauth-session";
 
 export const handlers: HttpRouteHandlers<Record<never, never>, "GET"> = {
   GET: async ({ request }) => {

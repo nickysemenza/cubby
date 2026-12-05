@@ -1,5 +1,4 @@
 import type { PurchaseAgentConnectionStatus } from "@cubby/schemas/purchase-import-debug";
-import { encodeBase64Url } from "@cubby/shared/base64";
 import { signJWT, verifyJWT } from "better-auth/crypto";
 import { and, desc, eq, gt, isNull, or } from "drizzle-orm";
 import { z } from "zod";
@@ -272,14 +271,4 @@ export function readCookie(request: Request, name: string): string | null {
     if (key === name) return decodeURIComponent(value.join("="));
   }
   return null;
-}
-
-export async function createPkcePair() {
-  const bytes = crypto.getRandomValues(new Uint8Array(48));
-  const verifier = encodeBase64Url(bytes);
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(verifier),
-  );
-  return { verifier, challenge: encodeBase64Url(new Uint8Array(digest)) };
 }

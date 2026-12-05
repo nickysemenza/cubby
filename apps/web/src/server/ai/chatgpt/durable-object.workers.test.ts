@@ -91,3 +91,48 @@ describe("ChatGPT plan availability", () => {
     },
   );
 });
+
+it("uses the stored household grant until a member has their own connection, including an explicit disconnect", async () => {
+  const { resolveChatGptPlan } = await import("./client");
+  const first = crypto.randomUUID(),
+    second = crypto.randomUUID();
+  const legacy = env.CHATGPT_PLAN.getByName("household");
+  const saved = {
+    connected: true,
+    clientId: "example-client",
+    subject: "example",
+    accessToken: "example",
+    refreshToken: "example",
+    expiresAt: 0,
+    email: "legacy@example.com",
+  };
+  await runInDurableObject(legacy, (_, ctx) =>
+    ctx.storage.put("connection", saved),
+  );
+  const status = async (id?: string) =>
+    (await resolveChatGptPlan(env.CHATGPT_PLAN, id)).status();
+  expect((await status(first)).email).toBe("legacy@example.com");
+  const member = env.CHATGPT_PLAN.getByName(first);
+  await runInDurableObject(member, (_, ctx) =>
+    ctx.storage.put("connection", { ...saved, email: "member@example.com" }),
+  );
+  expect((await status(first)).email).toBe("member@example.com");
+  expect((await status(second)).email).toBe("legacy@example.com");
+  await runInDurableObject(member, (_, ctx) =>
+    ctx.storage.put("connection", {
+      ...saved,
+      connected: false,
+      accessToken: null,
+      refreshToken: null,
+    }),
+  );
+  expect((await status(first)).connected).toBe(false);
+  expect((await status()).email).toBe("legacy@example.com");
+
+  // Disconnecting a member who only inherited the household plan records a
+  // local disconnect on that member without revoking or touching household.
+  await env.CHATGPT_PLAN.getByName(second).disconnect();
+  expect((await status(second)).connected).toBe(false);
+  expect((await status()).email).toBe("legacy@example.com");
+  expect((await status()).connected).toBe(true);
+});

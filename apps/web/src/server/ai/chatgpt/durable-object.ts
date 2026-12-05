@@ -28,6 +28,9 @@ export class ChatGptPlanDurableObject extends SqlDurableObject {
     );
   }
 
+  async hasConnection() {
+    return (await this.ctx.storage.get("connection")) !== undefined;
+  }
   status() {
     return this.session.status();
   }

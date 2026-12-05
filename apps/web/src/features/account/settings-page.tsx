@@ -25,6 +25,7 @@ import { AiFundingSettings } from "~/features/account/ai-funding";
 import { AppearanceSettings } from "~/features/account/appearance-settings";
 import { ChatGptPlanSettings } from "~/features/account/chatgpt-plan-card";
 import { PurchaseImportAgentConnection } from "~/features/account/purchase-import-agent-connection";
+import { ShopConnection } from "~/features/account/shop-connection";
 import { CalendarConnectDialog } from "~/features/calendar/calendar-connect-dialog";
 import { MailImportSettings } from "~/features/email/mail-import-card";
 import { MaintenanceSettings } from "~/features/maintenance/maintenance-settings";
@@ -101,6 +102,7 @@ export function SettingsPage({
                 title: "ChatGPT plan",
                 content: <ChatGptPlanSettings />,
               },
+              { id: "shop", title: "Shop", content: <ShopConnection /> },
               {
                 id: "ai-funding",
                 title: "AI funding",
