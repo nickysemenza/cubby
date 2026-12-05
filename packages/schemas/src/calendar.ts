@@ -510,6 +510,14 @@ const calendarFeedDocumentInspection = z.object({
   byteLength: z.number().int().nonnegative(),
 });
 
+const calDavCollectionSchema = z.enum([
+  "tasks",
+  "completed-tasks",
+  "meals",
+  "reminders",
+  "my-reminders",
+]);
+
 export const calendarFeedInspectionOut = z.object({
   schemaVersion: z.literal(1),
   inspectedAt: z.iso.datetime(),
@@ -544,10 +552,12 @@ export const calendarFeedInspectionOut = z.object({
         tasks: z.number().int().nonnegative(),
         completedTasks: z.number().int().nonnegative(),
         meals: z.number().int().nonnegative(),
+        reminders: z.number().int().nonnegative(),
+        myReminders: z.number().int().nonnegative(),
       }),
       uncertainWrites: z.array(
         z.object({
-          collection: z.enum(["tasks", "completed-tasks", "meals"]),
+          collection: calDavCollectionSchema,
           filename: z.string(),
           shortcode: z.string().nullable(),
           startedAt: z.iso.datetime(),
@@ -569,7 +579,7 @@ export const clearCalendarUncertainWriteInput = z.object({
     .union([taskShortcode, mealShortcode])
     .optional()
     .describe("Leased record required for a delegated confirmation."),
-  collection: z.enum(["tasks", "completed-tasks", "meals"]),
+  collection: calDavCollectionSchema,
   filename: z.string().min(1),
 });
 

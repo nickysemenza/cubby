@@ -138,11 +138,17 @@ function SetupNotes() {
         calendars.
       </Description>
       <Description size="xs">
-        Create, rename, and reschedule Tasks and Meals in Calendar. Delete
-        events and complete or reopen Tasks in Cubby. Timed meals snap to Cubby
-        meal slots; notes, locations, alerts, and other Calendar-only fields are
-        discarded.
+        Rename and reschedule Tasks, and create, rename, and reschedule Meals in
+        Calendar. Timed meals snap to Cubby meal slots; notes, locations,
+        alerts, and other Calendar-only fields are discarded.
       </Description>
+      <Description size="xs">
+        Turn on Reminders for the same account to add Cubby Reminders, with
+        every open and done top-level Task, and My Cubby Reminders, with Tasks
+        assigned to you. Create, rename, reschedule, check off, and reopen them
+        in Reminders. Cubby picks a trade for each new reminder.
+      </Description>
+      <Description size="xs">Delete Tasks and Meals in Cubby.</Description>
     </Stack>
   );
 }

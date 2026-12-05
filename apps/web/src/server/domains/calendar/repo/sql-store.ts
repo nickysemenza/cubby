@@ -1,19 +1,25 @@
 import type { DurableObjectStorage } from "@cloudflare/workers-types";
+import type { UserId } from "@cubby/schemas/identifiers";
 import { and, count, eq, gt, lt, ne, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { migrate } from "drizzle-orm/durable-sqlite/migrator";
 
 import type { IcsFeed } from "../service/ics";
-import type {
-  CalDavCollection,
-  CalDavResource,
-  CalendarIdentity,
+import {
+  CALDAV_COLLECTION_SPEC,
+  calDavResourceOwner,
+  calendarProjectionSchema,
+  type CalDavCollection,
+  type CalDavIdentityScope,
+  type CalDavResource,
+  type CalendarEntity,
+  type CalendarIdentity,
 } from "./caldav-types";
-import { calendarProjectionSchema } from "./caldav-types";
 import type { StoredCalendarDocument } from "./contracts";
 import migration from "./migrations/20260907210455_bright_tyger_tiger/migration.sql?raw";
 import resetMigration from "./migrations/20260908023453_watery_tomas/migration.sql?raw";
 import receiptMigration from "./migrations/20261107171347_flashy_lester/migration.sql?raw";
+import remindersMigration from "./migrations/20261204234534_reminders_scopes/migration.sql?raw";
 import {
   calendarMeta,
   calendarResources,
@@ -35,6 +41,7 @@ export class CalendarSqlStore {
         "20260907210455_bright_tyger_tiger": migration,
         "20260908023453_watery_tomas": resetMigration,
         "20261107171347_flashy_lester": receiptMigration,
+        "20261204234534_reminders_scopes": remindersMigration,
       },
     });
     this.db.insert(calendarMeta).values({ id: 1 }).onConflictDoNothing().run();
@@ -91,27 +98,21 @@ export class CalendarSqlStore {
   stageResources(generation: number, resources: CalDavResource[]) {
     this.assertNextGeneration(generation);
     this.db.transaction((tx) => {
-      for (const resource of resources) {
+      for (const resource of resources)
         tx.insert(calendarResources)
-          .values({
-            generation,
-            collection: resource.collection,
-            filename: resource.filename,
-            uid: resource.uid,
-            shortcode: resource.projection.id,
-            body: resource.body,
-            etag: resource.etag,
-            start: resource.start,
-            end: resource.end,
-            projection: JSON.stringify(resource.projection),
-          })
+          .values(resourceRow(generation, resource))
           .run();
-      }
     });
   }
 
-  /** Publish the committed event without rebuilding unrelated collections or feeds. */
-  publishWrite(resource: CalDavResource) {
+  /**
+   * Publish a committed write without rebuilding unrelated collections or feeds:
+   * every placement of the record is replaced, so an event and its reminders move together.
+   */
+  publishWrite(
+    written: { collection: CalDavCollection; identity: CalendarIdentity },
+    resources: CalDavResource[],
+  ) {
     this.db.transaction(() => {
       const generation = this.meta().generation;
       this.db
@@ -119,28 +120,23 @@ export class CalendarSqlStore {
         .where(
           and(
             eq(calendarResources.generation, generation),
-            eq(calendarResources.shortcode, resource.projection.id),
+            eq(calendarResources.shortcode, written.identity.shortcode),
           ),
         )
         .run();
-      this.db
-        .insert(calendarResources)
-        .values({
-          ...resource,
-          generation,
-          shortcode: resource.projection.id,
-          projection: JSON.stringify(resource.projection),
-        })
-        .run();
-      const remembered = this.rememberIdentity({
-        entity: resource.projection.entity,
-        shortcode: resource.projection.id,
-        filename: resource.filename,
-        uid: resource.uid,
-      });
-      if (!remembered)
+      for (const resource of resources)
+        this.db
+          .insert(calendarResources)
+          .values(resourceRow(generation, resource))
+          .run();
+      if (!this.rememberIdentity(written.identity))
         throw new Error("Calendar identity conflicts with the committed write");
-      this.clearUncertainWrite(resource.collection, resource.filename);
+      this.clearUncertainWrite(written.collection, written.identity.filename);
+      this.db
+        .update(calendarMeta)
+        .set({ changeSeq: sql`${calendarMeta.changeSeq} + 1` })
+        .where(eq(calendarMeta.id, 1))
+        .run();
     });
   }
 
@@ -161,6 +157,7 @@ export class CalendarSqlStore {
         .select(
           tx
             .select({
+              scope: calendarResources.scope,
               shortcode: calendarResources.shortcode,
               entity: sql<
                 CalendarIdentity["entity"]
@@ -174,7 +171,9 @@ export class CalendarSqlStore {
             // SQLite INSERT/SELECT/ON CONFLICT requires a WHERE to disambiguate ON.
             .where(eq(calendarResources.generation, generation)),
         )
-        .onConflictDoNothing({ target: calendarIdentities.shortcode })
+        .onConflictDoNothing({
+          target: [calendarIdentities.scope, calendarIdentities.shortcode],
+        })
         .run();
       for (const [feed, document] of Object.entries(documents)) {
         const value = { feed, ...document, revision: generation };
@@ -189,6 +188,7 @@ export class CalendarSqlStore {
           generatedAt: documents.all.generatedAt,
           origin,
           refreshFailedAt: null,
+          changeSeq: sql`${calendarMeta.changeSeq} + 1`,
         })
         .where(eq(calendarMeta.id, 1))
         .run();
@@ -199,8 +199,10 @@ export class CalendarSqlStore {
     return generation;
   }
 
+  /** The SQL range clauses exclude undated rows; reminder queries filter in memory. */
   list(
     collection: CalDavCollection,
+    actorId: UserId,
     range?: { start?: string; end?: string },
   ): CalDavResource[] {
     return this.db
@@ -208,8 +210,7 @@ export class CalendarSqlStore {
       .from(calendarResources)
       .where(
         and(
-          eq(calendarResources.generation, this.meta().generation),
-          eq(calendarResources.collection, collection),
+          this.visible(collection, actorId),
           range?.start ? gt(calendarResources.end, range.start) : undefined,
           range?.end ? lt(calendarResources.start, range.end) : undefined,
         ),
@@ -219,19 +220,38 @@ export class CalendarSqlStore {
       .map(decodeResource);
   }
 
-  get(collection: CalDavCollection, filename: string): CalDavResource | null {
+  get(
+    collection: CalDavCollection,
+    filename: string,
+    actorId: UserId,
+  ): CalDavResource | null {
     const row = this.db
       .select()
       .from(calendarResources)
       .where(
         and(
-          eq(calendarResources.generation, this.meta().generation),
-          eq(calendarResources.collection, collection),
+          this.visible(collection, actorId),
           eq(calendarResources.filename, filename),
         ),
       )
       .get();
     return row ? decodeResource(row) : null;
+  }
+
+  /** A personal collection shows only rows its authenticated user owns. */
+  private visible(collection: CalDavCollection, actorId: UserId) {
+    return and(
+      eq(calendarResources.generation, this.meta().generation),
+      eq(calendarResources.collection, collection),
+      CALDAV_COLLECTION_SPEC[collection].perUser
+        ? eq(calendarResources.ownerUserId, actorId)
+        : undefined,
+    );
+  }
+
+  ctag() {
+    const { generation, changeSeq } = this.meta();
+    return `${generation}-${changeSeq}`;
   }
 
   byUid(uid: string) {
@@ -249,12 +269,15 @@ export class CalendarSqlStore {
       .where(eq(calendarResources.generation, this.meta().generation))
       .groupBy(calendarResources.collection)
       .all();
-    const counts = { tasks: 0, completedTasks: 0, meals: 0 };
-    for (const row of rows) {
-      if (row.collection === "completed-tasks")
-        counts.completedTasks = row.total;
-      else counts[row.collection] = row.total;
-    }
+    const counts = {
+      tasks: 0,
+      completedTasks: 0,
+      meals: 0,
+      reminders: 0,
+      myReminders: 0,
+    };
+    for (const row of rows)
+      counts[CALDAV_COLLECTION_SPEC[row.collection].countKey] = row.total;
     return counts;
   }
 
@@ -296,15 +319,23 @@ export class CalendarSqlStore {
       .run();
   }
 
-  identityFor(shortcode: CalendarIdentity["shortcode"]) {
+  identityFor(
+    scope: CalDavIdentityScope,
+    shortcode: CalendarIdentity["shortcode"],
+  ): CalendarIdentity | undefined {
     return this.db
       .select()
       .from(calendarIdentities)
-      .where(eq(calendarIdentities.shortcode, shortcode))
+      .where(
+        and(
+          eq(calendarIdentities.scope, scope),
+          eq(calendarIdentities.shortcode, shortcode),
+        ),
+      )
       .get();
   }
   rememberIdentity(identity: CalendarIdentity) {
-    const existing = this.identityFor(identity.shortcode);
+    const existing = this.identityFor(identity.scope, identity.shortcode);
     if (existing)
       return (
         existing.entity === identity.entity &&
@@ -313,22 +344,29 @@ export class CalendarSqlStore {
       );
     if (
       this.byUid(identity.uid) ||
-      this.identityAt(identity.entity, identity.filename)
+      this.identityAt(identity.scope, identity.entity, identity.filename)
     )
       return false;
     this.db
       .insert(calendarIdentities)
       .values(identity)
-      .onConflictDoNothing({ target: calendarIdentities.shortcode })
+      .onConflictDoNothing({
+        target: [calendarIdentities.scope, calendarIdentities.shortcode],
+      })
       .run();
     return true;
   }
-  identityAt(entity: "task" | "meal", filename: string) {
+  identityAt(
+    scope: CalDavIdentityScope,
+    entity: CalendarEntity,
+    filename: string,
+  ) {
     return this.db
       .select()
       .from(calendarIdentities)
       .where(
         and(
+          eq(calendarIdentities.scope, scope),
           eq(calendarIdentities.entity, entity),
           eq(calendarIdentities.filename, filename),
         ),
@@ -349,29 +387,13 @@ export class CalendarSqlStore {
     this.db
       .update(calendarUncertainWrites)
       .set(receipt)
-      .where(
-        and(
-          eq(
-            calendarUncertainWrites.entity,
-            collection === "meals" ? "meal" : "task",
-          ),
-          eq(calendarUncertainWrites.filename, filename),
-        ),
-      )
+      .where(uncertainWriteAt(collection, filename))
       .run();
   }
   clearUncertainWrite(collection: CalDavCollection, filename: string) {
     this.db
       .delete(calendarUncertainWrites)
-      .where(
-        and(
-          eq(
-            calendarUncertainWrites.entity,
-            collection === "meals" ? "meal" : "task",
-          ),
-          eq(calendarUncertainWrites.filename, filename),
-        ),
-      )
+      .where(uncertainWriteAt(collection, filename))
       .run();
   }
   refreshFailed() {
@@ -383,11 +405,47 @@ export class CalendarSqlStore {
   }
 }
 
+/** A marker blocks one resource path within its identity scope. */
+function uncertainWriteAt(collection: CalDavCollection, filename: string) {
+  const { scope, entity } = CALDAV_COLLECTION_SPEC[collection];
+  return and(
+    eq(calendarUncertainWrites.scope, scope),
+    eq(calendarUncertainWrites.entity, entity),
+    eq(calendarUncertainWrites.filename, filename),
+  );
+}
+
+function resourceRow(
+  generation: number,
+  resource: CalDavResource,
+): typeof calendarResources.$inferInsert {
+  return {
+    generation,
+    collection: resource.collection,
+    filename: resource.filename,
+    uid: resource.uid,
+    shortcode: resource.projection.id,
+    scope: CALDAV_COLLECTION_SPEC[resource.collection].scope,
+    ownerUserId: calDavResourceOwner(resource.collection, resource.projection),
+    body: resource.body,
+    etag: resource.etag,
+    start: resource.start,
+    end: resource.end,
+    projection: JSON.stringify(resource.projection),
+  };
+}
+
 function decodeResource(
   row: typeof calendarResources.$inferSelect,
 ): CalDavResource {
   return {
-    ...row,
+    collection: row.collection,
+    filename: row.filename,
+    uid: row.uid,
+    body: row.body,
+    etag: row.etag,
+    start: row.start,
+    end: row.end,
     projection: calendarProjectionSchema.parse(JSON.parse(row.projection)),
   };
 }

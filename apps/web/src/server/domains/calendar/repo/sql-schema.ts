@@ -7,7 +7,11 @@ import {
   index,
 } from "drizzle-orm/sqlite-core";
 
-import type { CalDavCollection } from "./caldav-types";
+import type {
+  CalDavCollection,
+  CalDavIdentityScope,
+  CalendarEntity,
+} from "./caldav-types";
 
 export const calendarMeta = sqliteTable("calendar_meta", {
   id: integer("id").primaryKey(),
@@ -18,6 +22,8 @@ export const calendarMeta = sqliteTable("calendar_meta", {
   dirtyReason: text("dirty_reason"),
   refreshFailedAt: text("refresh_failed_at"),
   dirtySequence: integer("dirty_sequence").notNull().default(0),
+  /** Bumped by every publication and write; backs the collection CTag. */
+  changeSeq: integer("change_seq").notNull().default(0),
 });
 export const calendarResources = sqliteTable(
   "calendar_resources",
@@ -27,10 +33,17 @@ export const calendarResources = sqliteTable(
     filename: text("filename").notNull(),
     uid: text("uid").notNull(),
     shortcode: text("shortcode").notNull(),
+    scope: text("scope")
+      .$type<CalDavIdentityScope>()
+      .notNull()
+      .default("vevent"),
+    /** The assignee's login for a per-user collection row. */
+    ownerUserId: text("owner_user_id"),
     body: text("body").notNull(),
     etag: text("etag").notNull(),
-    start: text("start").notNull(),
-    end: text("end").notNull(),
+    // Undated reminders have no bounds.
+    start: text("start"),
+    end: text("end"),
     projection: text("projection").notNull(),
   },
   (table) => [
@@ -38,8 +51,10 @@ export const calendarResources = sqliteTable(
       columns: [table.generation, table.collection, table.filename],
     }),
     uniqueIndex("calendar_resource_uid").on(table.generation, table.uid),
+    // One record can appear once per scope: as an event, a reminder, and a personal reminder.
     uniqueIndex("calendar_resource_entity").on(
       table.generation,
+      table.scope,
       table.shortcode,
     ),
     index("calendar_resource_dates").on(
@@ -68,13 +83,22 @@ export const calendarCredentials = sqliteTable("calendar_credentials", {
 export const calendarIdentities = sqliteTable(
   "calendar_identities",
   {
-    shortcode: text("shortcode").primaryKey(),
-    entity: text("entity").$type<"task" | "meal">().notNull(),
+    scope: text("scope")
+      .$type<CalDavIdentityScope>()
+      .notNull()
+      .default("vevent"),
+    shortcode: text("shortcode").notNull(),
+    entity: text("entity").$type<CalendarEntity>().notNull(),
     filename: text("filename").notNull(),
     uid: text("uid").notNull().unique(),
   },
   (table) => [
-    uniqueIndex("calendar_identity_path").on(table.entity, table.filename),
+    primaryKey({ columns: [table.scope, table.shortcode] }),
+    uniqueIndex("calendar_identity_path").on(
+      table.scope,
+      table.entity,
+      table.filename,
+    ),
   ],
 );
 
@@ -82,7 +106,11 @@ export const calendarIdentities = sqliteTable(
 export const calendarUncertainWrites = sqliteTable(
   "calendar_uncertain_writes",
   {
-    entity: text("entity").$type<"task" | "meal">().notNull(),
+    scope: text("scope")
+      .$type<CalDavIdentityScope>()
+      .notNull()
+      .default("vevent"),
+    entity: text("entity").$type<CalendarEntity>().notNull(),
     collection: text("collection").$type<CalDavCollection>().notNull(),
     filename: text("filename").notNull(),
     uid: text("uid").notNull().unique(),
@@ -90,5 +118,7 @@ export const calendarUncertainWrites = sqliteTable(
     startedAt: text("started_at").notNull(),
     auditId: text("audit_id"),
   },
-  (table) => [primaryKey({ columns: [table.entity, table.filename] })],
+  (table) => [
+    primaryKey({ columns: [table.scope, table.entity, table.filename] }),
+  ],
 );
