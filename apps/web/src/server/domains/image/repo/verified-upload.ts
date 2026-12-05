@@ -32,7 +32,7 @@ export async function persistVerifiedUpload<Row extends Upload>(
         row.sha256
       ) {
         await ensureCurrentImageWork(transactionDb, row.id, row.sha256, runId);
-        if (row.contentType !== "image/avif") hasEmbeddablePhoto = true;
+        hasEmbeddablePhoto = true;
       }
     if (hasEmbeddablePhoto) {
       const { productionEmbeddingRefreshPort, schedulePhotoEmbeddingSync } =

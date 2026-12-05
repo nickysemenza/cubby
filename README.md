@@ -32,10 +32,10 @@ There are no external API consumers to protect. Refactor, rearchitect, or break 
 
 - **Food, recipes, and nutrition.** Recipes join to stocked Products, staples, unit mappings, and USDA FoodData Central for per-person meal nutrition and recipe cost. Import recipes from URLs with Browser Run scraping or from EPUB cookbooks.
 - **Belongings, photos, and QR labels.** A nested Location tree holds Inventory with printable QR labels, barcode scanning, and deliberate recounts. Photograph a closet or shelf for photo inventory Runs and Visual identify against existing Products.
-- **Orders, mail, and documents.** Gmail discovery, forwarded `inbox@cubby.nickysemenza.com` mail, retailer orders, receipts, and bank statements converge on the same Purchase. PDF invoices and manuals are indexed with OCR and Cloudflare AI Search.
+- **Orders, mail, and documents.** Gmail discovery, forwarded `inbox@cubby.nickysemenza.com` mail, retailer batch capture, Shop MCP, receipts, and bank statements converge on the same Purchase. PDF invoices and manuals are indexed with OCR and Cloudflare AI Search.
 - **Money and spending.** `Expense` is the single spend ledger. Contribution reports compare each member's outlay, transfers, and consumption, spending views split orders line by line, and cash-flow projections add planned expenses and project estimates.
 - **Projects, upkeep, and garden.** Track renovations, annual maintenance, task dependencies, and tool cost per use. Plan garden beds, track plantings from sowed to finished, and log dated notes and harvests with photos.
-- **Calendar and two-way CalDAV.** A 7-view calendar combines meals, tasks, expenses, and project spans. Two-way CalDAV and `webcal://` feeds run from a SQLite Durable Object so Calendar.app never wakes Neon.
+- **Calendar, Reminders, and two-way CalDAV.** A 7-view calendar combines meals, tasks, expenses, and project spans. Two-way CalDAV, Apple Reminders (`VTODO` lists), and `webcal://` feeds run from a SQLite Durable Object so Calendar.app and Reminders.app never wake Neon.
 - **Multimodal search.** Global search combines PostgreSQL full-text and trigram matching with 512d EmbeddingGemma 2 text and photo vectors, BGE reranking, PDF AI Search, and visual photo similarity.
 - **Agents and MCP.** In-app Pi and external Claude Code or Codex sessions share one OAuth MCP contract, identical tool authority, and the household playbooks in [.agents/skills/](.agents/skills).
 
@@ -47,7 +47,7 @@ These are standing decisions. Any proposal that contradicts one is rejected.
 2. **Inventory is a ballpark, not a ledger.** Cooking a recipe, logging a meal, or importing an order never deducts or receives stock. Only a deliberate recount updates counts.
 3. **All money lives on `Expense`.** Spend is always `SUM(Expense.cost)`. `Purchase.statedTotal` is a reconciliation cue, never summed, and card transactions are settlement evidence rather than spend.
 4. **Product is the shared hub and owns `fdc_id`.** Groceries, clothes, tools, appliances, books, and seed packets are all Products. Ingredient nutrition always resolves through a Product to USDA FoodData Central.
-5. **Cubby acts first, accepted history stands, and nights stay quiet.** [Member-session authority](docs/adr/0031-member-sessions-answer-record-gaps.md#authority) and [open work](docs/guide/work-queue.md#open-work) govern automatic writes, [accepted history stands](docs/adr/0032-accepted-history-stands.md), and [one answer covers its group](docs/guide/entity-connections.md#standing-answers). New automatic work waits from 23:00 to 07:00 Pacific so Neon can sleep.
+5. **Cubby acts first, accepted history stands, and nights stay quiet.** [Agent write authority](docs/adr/0031-member-sessions-answer-record-gaps.md#authority) and [open work](docs/guide/work-queue.md#open-work) govern automatic writes, [accepted history stands](docs/adr/0032-accepted-history-stands.md), and [one answer covers its group](docs/guide/entity-connections.md#standing-answers). New automatic work waits from 23:00 to 07:00 Pacific so Neon can sleep.
 6. **Never retain unrelated mail bodies.** Keep sender, subject, and received date for every scanned Email, and drop body and attachments when unrelated.
 7. **Awesome without overkill.** Rare interactive imports stay interactive with no queue or dead-letter plumbing. Cheap derived values compute at the source, and work scales only with changed inputs.
 
@@ -150,7 +150,7 @@ flowchart LR
   Agents(["Claude / Codex<br/>sessions"]) --> MCP["/api/mcp"]
   Web(["Web app"]) --> SSR["Pages +<br/>server functions"]
   Apple(["iOS / macOS app,<br/>cubby CLI"]) --> HTTP["/api/operations/{operationId}<br/>+ /api/uploads"]
-  Cal(["Calendar apps"]) --> Feeds["CalDAV +<br/>webcal feeds"]
+  Cal(["Calendar &amp; Reminders"]) --> Feeds["CalDAV, VTODO +<br/>webcal feeds"]
   Gmail(["Gmail + forwarded mail<br/>inbox@cubby.nickysemenza.com"]) -- "discovery /<br/>Email Routing" --> BG["Cron, queues +<br/>Email Worker"]
 
   MCP & SSR & HTTP & Feeds & BG --> Ops["Contracts +<br/>operations"]
@@ -174,7 +174,7 @@ flowchart LR
   class Loader,CF platform
 ```
 
-Architecture and workflow guides cover [Cloudflare platform architecture](docs/guide/cloudflare-platform.md), [evidence intake](docs/guide/import-journey.md#evidence-intake), [reconciler publication](docs/guide/work-queue.md#reconciler-publication), [executor authority](docs/guide/work-queue.md#scopes-asks-and-passes), [Work queue routing](docs/guide/work-queue.md#choose-the-executor), [Connect Calendar](docs/guide/caldav.md), and [Member sessions](docs/guide/burn-down.md).
+Architecture and workflow guides cover [Cloudflare platform architecture](docs/guide/cloudflare-platform.md), [evidence intake](docs/guide/import-journey.md#evidence-intake), [reconciler publication](docs/guide/work-queue.md#reconciler-publication), [executor authority](docs/guide/work-queue.md#scopes-asks-and-passes), [Work queue routing](docs/guide/work-queue.md#choose-the-executor), [Connect Calendar](docs/guide/caldav.md), and [Burn-down workflow](docs/guide/burn-down.md).
 
 ```sh
 pnpm install

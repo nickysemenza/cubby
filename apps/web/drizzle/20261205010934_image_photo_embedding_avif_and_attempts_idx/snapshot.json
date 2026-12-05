@@ -1,0 +1,42 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "e199b343-5500-4f59-a1c0-80b4c531839f",
+  "prevIds": [
+    "1e7b2dfd-27c5-40de-84c2-7fd44b369506"
+  ],
+  "footprints": [
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Image",
+        "Image_photo_embedding_pending_idx"
+      ],
+      "writes": [
+        "s|idx|public.Image_photo_embedding_pending_idx",
+        "n|idx|public.Image_photo_embedding_pending_idx",
+        "e|idx|public.Image_photo_embedding_pending_idx",
+        "n|rel|public.Image_photo_embedding_pending_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Image",
+        "n|sch|public",
+        "n|col|public.Image.updatedAt"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "804a7170fbe3095c"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"Image_photo_embedding_pending_idx\"]",
+      "set": {
+        "where": "\"deletedAt\" IS NULL AND \"status\" = 'UPLOADED' AND \"contentType\" <> 'application/pdf' AND \"sha256\" IS NOT NULL AND (\"photoVectorHash\" IS NULL OR \"photoEmbeddedAt\" IS NULL) AND \"photoEmbedAttempts\" < 3"
+      }
+    }
+  ]
+}

@@ -1048,7 +1048,7 @@ export const { definition, readSchemas } = defineEntityModel(
           name: "Image_photo_embedding_pending_idx",
           on: ["updatedAt"],
           where:
-            "{deletedAt} IS NULL AND {status} = 'UPLOADED' AND {contentType} <> 'application/pdf' AND {contentType} <> 'image/avif' AND {sha256} IS NOT NULL AND ({photoVectorHash} IS NULL OR {photoEmbeddedAt} IS NULL)",
+            "{deletedAt} IS NULL AND {status} = 'UPLOADED' AND {contentType} <> 'application/pdf' AND {sha256} IS NOT NULL AND ({photoVectorHash} IS NULL OR {photoEmbeddedAt} IS NULL) AND {photoEmbedAttempts} < 3",
         },
         {
           name: "Image_photo_vector_cleanup_idx",

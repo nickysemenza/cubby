@@ -12,6 +12,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  lt,
   ne,
   or,
   sql,
@@ -51,16 +52,17 @@ export async function loadImagesForVisualLookup(
   }));
 }
 
+const MAX_PHOTO_EMBED_ATTEMPTS = 3;
+
 /**
- * Live, uploaded, non-PDF/non-AVIF Image rows whose multimodal visual vector is
- * missing or stale. Includes unattached Run photos (e.g. `photo_inventory`), not
- * just `EntityAttachment`-linked photos. `excludeIds` lets one sync run step
- * past rows whose renditions already failed instead of re-selecting them.
+ * Live, uploaded, non-PDF Image rows whose multimodal visual vector is missing
+ * or stale and whose durable retry budget has not been exhausted. Rows that
+ * failed recently wait 6 hours before retrying so broken originals cannot
+ * poison-pill newer photos across runs.
  */
 export async function selectPendingPhotoEmbeddingBatch(
   db: Database | DrizzleTransaction,
   limit = 16,
-  excludeIds: readonly ImageId[] = [],
 ): Promise<PendingPhotoEmbeddingRow[]> {
   const rows = await unwrapDb(db)
     .select({
@@ -75,13 +77,14 @@ export async function selectPendingPhotoEmbeddingBatch(
         notDeleted(image),
         eq(image.status, "UPLOADED"),
         ne(image.contentType, "application/pdf"),
-        ne(image.contentType, "image/avif"),
         isNotNull(image.sha256),
         or(isNull(image.storageStatus), ne(image.storageStatus, "missing")),
         or(isNull(image.photoVectorHash), isNull(image.photoEmbeddedAt)),
-        excludeIds.length > 0
-          ? sql`NOT (${image.id} = ANY(${uuidArrayParam(excludeIds)}))`
-          : undefined,
+        lt(image.photoEmbedAttempts, MAX_PHOTO_EMBED_ATTEMPTS),
+        or(
+          isNull(image.photoEmbedFailedAt),
+          lt(image.photoEmbedFailedAt, sql`now() - interval '6 hours'`),
+        ),
       ),
     )
     .orderBy(desc(image.updatedAt), asc(image.id))
@@ -94,6 +97,25 @@ export async function selectPendingPhotoEmbeddingBatch(
       ...row,
       id: parseEntityId("image", row.id),
     }));
+}
+
+/**
+ * Record a failed photo-embedding attempt durably so the row backs off for 6h
+ * and stops retrying after `MAX_PHOTO_EMBED_ATTEMPTS` without starving newer
+ * photos behind it.
+ */
+export async function recordPhotoEmbeddingFailures(
+  db: Database | DrizzleTransaction,
+  ids: readonly ImageId[],
+): Promise<void> {
+  if (!ids.length) return;
+  await unwrapDb(db).execute(sql`
+    UPDATE "Image"
+    SET "photoEmbedAttempts" = "photoEmbedAttempts" + 1,
+        "photoEmbedFailedAt" = now()
+    WHERE id = ANY(${uuidArrayParam(ids)})
+      AND ${notDeleted("Image")}
+  `);
 }
 
 /**
@@ -112,7 +134,9 @@ export async function markImagesPhotoEmbedded(
   const rows = await unwrapDb(db).execute<{ id: string }>(sql`
     UPDATE "Image" i
     SET "photoVectorHash" = input."photoVectorHash",
-        "photoEmbeddedAt" = now()
+        "photoEmbeddedAt" = now(),
+        "photoEmbedFailedAt" = NULL,
+        "photoEmbedAttempts" = 0
     FROM jsonb_to_recordset(${JSON.stringify(entries)}::jsonb)
       AS input(id uuid, sha256 text, "photoVectorHash" text)
     WHERE i.id = input.id
@@ -217,7 +241,6 @@ export async function resolveVisualProductMatches(
         notDeleted(image),
         eq(image.status, "UPLOADED"),
         ne(image.contentType, "application/pdf"),
-        ne(image.contentType, "image/avif"),
       ),
     );
 

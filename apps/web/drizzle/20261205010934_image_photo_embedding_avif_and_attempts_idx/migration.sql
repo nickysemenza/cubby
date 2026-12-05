@@ -1,0 +1,2 @@
+DROP INDEX "Image_photo_embedding_pending_idx";--> statement-breakpoint
+CREATE INDEX "Image_photo_embedding_pending_idx" ON "Image" ("updatedAt") WHERE "deletedAt" IS NULL AND "status" = 'UPLOADED' AND "contentType" <> 'application/pdf' AND "sha256" IS NOT NULL AND ("photoVectorHash" IS NULL OR "photoEmbeddedAt" IS NULL) AND "photoEmbedAttempts" < 3;
