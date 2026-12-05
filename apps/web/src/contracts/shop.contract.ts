@@ -12,7 +12,7 @@ const shopDevicePrompt = z.object({
 
 const shopStatus = z.object({
   connected: z.boolean(),
-  authMode: z.enum(["cimd", "device"]).nullable(),
+  authMode: z.literal("device").nullable(),
   accountEmail: z.string().nullable(),
   issue: z.string().nullable(),
   retryAfterMs: z.number(),

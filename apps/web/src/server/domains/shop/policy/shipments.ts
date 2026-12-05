@@ -61,11 +61,12 @@ export function shopShipmentCaptures(
       (trackingNumber === parentNumber && typeof raw.carrier === "string"
         ? raw.carrier.trim()
         : null);
-    const status =
+    const rawStatus =
       event.type ?? event.delivery_status ?? event.status ?? "unknown";
+    const normalizedStatus = rawStatus.toLowerCase();
     const kind =
-      shipmentEventKind.safeParse(status).data ??
-      aliases.get(status) ??
+      shipmentEventKind.safeParse(normalizedStatus).data ??
+      aliases.get(normalizedStatus) ??
       "unknown";
     const stamp = event.occurred_at ?? event.updated_at;
     const instant = z.iso.datetime({ offset: true }).safeParse(stamp).data;
@@ -81,7 +82,7 @@ export function shopShipmentCaptures(
         instant || day
           ? ("stated_event" as const)
           : ("notification_received" as const),
-      rawStatus: event.description ?? status,
+      rawStatus: event.description ?? rawStatus,
       location: typeof event.location === "string" ? event.location : null,
       carrierName,
       carrierId: null,

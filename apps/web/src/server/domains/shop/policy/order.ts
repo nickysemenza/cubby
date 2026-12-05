@@ -43,9 +43,15 @@ const items = z.array(
       id: z.string().nullish(),
       image_url: z.string().nullish(),
     }),
-    quantity: z.object({ original: z.int().positive() }),
+    quantity: z.object({ total: z.int().positive() }),
+    totals: z.array(z.object({ type: z.string(), amount: z.int() })).nullish(),
   }),
 );
+const lineMinor = (entry: z.infer<typeof items>[number]) =>
+  BigInt(
+    entry.totals?.find((row) => row.type === "total")?.amount ??
+      entry.item.price * entry.quantity.total,
+  );
 const validDomain = (value?: string | null) =>
   value && /^(?:[a-z0-9-]+\.)+[a-z0-9-]+$/iu.test(value)
     ? value.toLowerCase()
@@ -99,7 +105,8 @@ export async function mapShopOrder(
     !row.shopifyOrderId ||
     !placedAt ||
     !sellerName ||
-    !row.currency
+    !row.currency ||
+    row.currency === "XXX"
   )
     return {
       row: {
@@ -110,13 +117,10 @@ export async function mapShopOrder(
       },
       candidate: null,
     };
-  const lineSum = priced.reduce(
-    (sum, { item, quantity }) =>
-      sum + BigInt(item.price) * BigInt(quantity.original),
-    0n,
-  );
+  const lineSum = priced.reduce((sum, entry) => sum + lineMinor(entry), 0n);
   const delta = row.total - lineSum;
-  const lines: ExtractedPurchaseLine[] = priced.map(({ item, quantity }) => {
+  const lines: ExtractedPurchaseLine[] = priced.map((entry) => {
+    const { item, quantity } = entry;
     const sku =
       item.id && /^gid:\/\/shopify\/ProductVariant\/\d+$/u.test(item.id)
         ? item.id
@@ -127,11 +131,8 @@ export async function mapShopOrder(
         : null;
     return {
       title: item.title,
-      quantity: quantity.original,
-      amount: shopAmount(
-        BigInt(item.price) * BigInt(quantity.original),
-        row.currency,
-      ),
+      quantity: quantity.total,
+      amount: shopAmount(lineMinor(entry), row.currency),
       lineKind: "principal",
       ...(sku && { sku, itemNumber: sku }),
       ...(image?.origin === "https://cdn.shopify.com" && {
@@ -185,12 +186,12 @@ export async function mapShopOrder(
       row.currency,
       total,
       priced
-        .map(({ item, quantity }) =>
+        .map((entry) =>
           JSON.stringify([
-            item.id ?? null,
-            item.title,
-            item.price,
-            quantity.original,
+            entry.item.id ?? null,
+            entry.item.title,
+            lineMinor(entry).toString(),
+            entry.quantity.total,
           ]),
         )
         .sort(),

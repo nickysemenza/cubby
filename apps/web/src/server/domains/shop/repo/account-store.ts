@@ -7,7 +7,7 @@ type Credential = {
   refreshToken: string | null;
   expiresAt: number;
   clientId: string;
-  authMode: "cimd" | "device";
+  authMode: "device";
   scopes: string;
   accountEmail: string | null;
 };
@@ -17,16 +17,9 @@ type PendingDevice = NonNullable<ShopStatus["device"]> & {
   deviceCode: string;
   intervalMs: number;
 };
-type PendingPkce = {
-  kind: "cimd";
-  verifier: string;
-  state: string;
-  expiresAt: number;
-  origin: string;
-};
 export type ShopAccount = {
   credential: Credential | null;
-  pending: PendingPkce | PendingDevice | null;
+  pending: PendingDevice | null;
   issue: string | null;
 };
 

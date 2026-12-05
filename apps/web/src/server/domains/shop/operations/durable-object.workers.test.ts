@@ -4,24 +4,30 @@ import { expect, it } from "vitest";
 
 import type { ShopAccount } from "../repo/account-store";
 
-it("isolates single-use PKCE state, retains rotated credentials and refuses the next call through RPC", async () => {
+it("isolates member state, retains rotated credentials and gates rate limits through RPC", async () => {
   const first = env.SHOP_ACCOUNT.getByName(crypto.randomUUID());
   const second = env.SHOP_ACCOUNT.getByName(crypto.randomUUID());
-  const url = new URL(await first.startCimd("https://member.example"));
-  const state = url.searchParams.get("state")!;
-  const code = url.searchParams.get("code_challenge")!;
-  await expect(Promise.resolve(second.finishCimd(state, code))).rejects.toThrow(
-    "expired",
-  );
-  expect(await first.finishCimd(state, code)).toMatchObject({
+  const pending = await first.startDevice();
+  expect(pending.device).toMatchObject({ userCode: "EXAMPLE" });
+  expect(JSON.stringify(pending)).not.toContain("synthetic-device");
+  expect((await second.status()).device).toBeNull();
+  expect((await first.pollDevice()).connected).toBe(false);
+  await runInDurableObject(first, async (_instance, ctx) => {
+    const stored = await ctx.storage.get<ShopAccount>("account");
+    if (stored?.pending?.kind !== "device")
+      throw new Error("Missing test device code");
+    await ctx.storage.put("account", {
+      ...stored,
+      pending: { ...stored.pending, nextPollAt: 0 },
+    });
+  });
+  expect(await first.pollDevice()).toMatchObject({
     connected: true,
-    authMode: "cimd",
+    authMode: "device",
     accountEmail: "buyer@example.com",
     issue: null,
+    device: null,
   });
-  await expect(Promise.resolve(first.finishCimd(state, code))).rejects.toThrow(
-    "expired",
-  );
   const reads = await Promise.all([
     first.searchOrders({}),
     first.searchOrders({}),
@@ -61,12 +67,9 @@ it("isolates single-use PKCE state, retains rotated credentials and refuses the 
   expect((await first.status()).retryAfterMs).toBeGreaterThan(0);
   expect((await second.status()).retryAfterMs).toBe(0);
 });
-it("starts and polls device sign-in on the member stub without exposing renewable secrets", async () => {
+it("disconnects a connected member cleanly", async () => {
   const account = env.SHOP_ACCOUNT.getByName(crypto.randomUUID());
-  const status = await account.startDevice();
-  expect(status.device).toMatchObject({ userCode: "EXAMPLE" });
-  expect(JSON.stringify(status)).not.toContain("synthetic-device");
-  expect((await account.pollDevice()).connected).toBe(false);
+  await account.startDevice();
   await runInDurableObject(account, async (_instance, ctx) => {
     const stored = await ctx.storage.get<ShopAccount>("account");
     if (stored?.pending?.kind !== "device")
