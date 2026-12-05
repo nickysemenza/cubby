@@ -38,6 +38,7 @@ export const purchaseHasOrderOwner = (id: SQL) => sql<boolean>`EXISTS (
 
 export const settlementCohort = "purchaseFinancialSettlementMismatches";
 export const duplicateSpendCohort = "duplicateSpendCandidates";
+export const duplicatePurchaseCohort = "duplicatePurchaseCandidates";
 export const refCohort = "duplicateFinancialTransactionSourceRefs";
 
 /** A reference group is visible only when each claimant's account is visible. */
