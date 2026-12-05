@@ -13,6 +13,7 @@ import {
 } from "react-hook-form";
 import { z } from "zod";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import {
   renderIntentField,
   type PrimitiveFieldModel,
@@ -38,6 +39,7 @@ import { showErrorToast } from "~/ui/feedback/error-details";
 import { AliasesField } from "~/ui/forms/aliases-field";
 import { Row } from "~/ui/layout/row";
 import { Button } from "~/ui/primitives/button";
+import { RecordPillHost } from "~/ui/records/record-pill";
 
 import { useActionMutation } from "../hooks/use-action-mutation";
 import { VerbMenuItem } from "./action-verb-ui";
@@ -594,8 +596,14 @@ export function BulkEditDialogBody({
               <ul>
                 {skipped.map((row) => (
                   <li key={row.id}>
-                    {items.find((item) => item.id === row.id)?.name ?? row.id} (
-                    {row.id}): {row.message}
+                    <RecordPillHost host="prose">
+                      <EntityRefLink
+                        entity={entity}
+                        id={row.id}
+                        name={items.find((item) => item.id === row.id)?.name}
+                      />
+                    </RecordPillHost>
+                    : {row.message}
                   </li>
                 ))}
               </ul>

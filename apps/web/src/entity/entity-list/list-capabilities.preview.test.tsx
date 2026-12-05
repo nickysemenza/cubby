@@ -755,6 +755,8 @@ it("bulk-edits all matching identities including an unloaded record", async () =
           },
         };
       }
+      if (operation === "entityMedia.displayImages")
+        return { ok: true, data: {} };
       throw new Error(`Unexpected selection operation ${operation}`);
     });
     await harness.loadRouter();
@@ -798,11 +800,13 @@ it("bulk-edits all matching identities including an unloaded record", async () =
         },
       ]),
     );
-    expect(
-      await within(dialog).findByText(
-        /Example unloaded task.*Choose a different status/,
-      ),
-    ).toBeVisible();
+    const skippedLink = await within(dialog).findByRole("link", {
+      name: unloaded.name,
+    });
+    expect(skippedLink).toHaveAttribute("href", `/tasks/${unloaded.id}`);
+    expect(skippedLink.closest("li")).toHaveTextContent(
+      "Choose a different status.",
+    );
   } finally {
     releaseNextPage();
     restore();

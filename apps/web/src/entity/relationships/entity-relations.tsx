@@ -16,6 +16,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useRouter } from "@tanstack/react-router";
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import {
   EntityIcon,
   browserEntityDetailLink,
@@ -39,6 +40,7 @@ import { PrevNextButtons } from "~/ui/navigation/prev-next-buttons";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
 import { RecordList, RecordRow } from "~/ui/records/record-list";
+import { RecordPillHost } from "~/ui/records/record-pill";
 import { Description } from "~/ui/text/description";
 
 import {
@@ -903,7 +905,17 @@ function EdgeInspector({
       }
     >
       <p className="text-sm">
-        {edge.source.entityId} → {edge.target.entityId}
+        <RecordPillHost host="prose">
+          <EntityRefLink
+            entity={edge.source.entityKind}
+            id={edge.source.entityId}
+          />{" "}
+          →{" "}
+          <EntityRefLink
+            entity={edge.target.entityKind}
+            id={edge.target.entityId}
+          />
+        </RecordPillHost>
       </p>
       <p className="text-xs text-muted-foreground">
         Evidence: <GraphSourceLabel edge={edge} />

@@ -4,12 +4,14 @@ import { countLabel } from "@cubby/shared/pluralize";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import type { WorkActionProps } from "~/entity/work-queue/work-actions";
 import { ProblemItemsAction } from "~/features/work-queue/problem-items-action";
 import { vendor } from "~/integrations/tanstack-query/generated/domains/vendor.gen";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
+import { RecordPillHost } from "~/ui/records/record-pill";
 
 /** `1 purchase` / `4 purchases` — a vendor's weight in the merge decision. */
 const purchases = (n: number) => countLabel(n, "purchase");
@@ -140,7 +142,11 @@ export function VendorMergeReview({
         return (
           <fieldset key={absorbed} className="space-y-1">
             <legend className="text-xs font-medium">
-              Order {orderId} · {survivor} and {absorbed}
+              <RecordPillHost host="prose">
+                Order {orderId} ·{" "}
+                <EntityRefLink entity="purchase" id={survivor} /> and{" "}
+                <EntityRefLink entity="purchase" id={absorbed} />
+              </RecordPillHost>
             </legend>
             <div className="flex flex-wrap gap-1">
               {(["same", "distinct"] as const).map((value) => (

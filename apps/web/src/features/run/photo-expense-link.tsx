@@ -14,6 +14,7 @@ import { showErrorToast } from "~/ui/feedback/error-details";
 import { Row } from "~/ui/layout/row";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
+import { RecordPillHost } from "~/ui/records/record-pill";
 import { Description } from "~/ui/text/description";
 import { StatusText } from "~/ui/text/status-text";
 import { DateDisplay } from "~/ui/values/date-display";
@@ -175,8 +176,18 @@ export function ExpenseLinkReview({
               <li
                 key={`${attribution.role}:${attribution.partyId ?? "unattributed"}`}
               >
-                {attribution.role}: {attribution.partyId ?? "Unattributed"} ·{" "}
-                {formatCurrency(attribution.amount)}
+                <RecordPillHost host="prose">
+                  {attribution.role}:{" "}
+                  {attribution.partyId ? (
+                    <EntityRefLink
+                      entity="ledgerParty"
+                      id={attribution.partyId}
+                    />
+                  ) : (
+                    "Unattributed"
+                  )}{" "}
+                  · {formatCurrency(attribution.amount)}
+                </RecordPillHost>
               </li>
             ))}
           </ul>

@@ -22,6 +22,7 @@ import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { type ReactNode, useMemo, useState } from "react";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import {
   entities,
   EntityIcon,
@@ -269,7 +270,10 @@ function ConnectionEvidenceCard({
         {sourceNode ? (
           <GraphRecordLink node={sourceNode} />
         ) : (
-          <span className="font-mono text-2xs">{edge.source.entityId}</span>
+          <EntityRefLink
+            entity={edge.source.entityKind}
+            id={edge.source.entityId}
+          />
         )}
         <span aria-hidden className="text-muted-foreground">
           →
@@ -277,7 +281,10 @@ function ConnectionEvidenceCard({
         {targetNode ? (
           <GraphRecordLink node={targetNode} />
         ) : (
-          <span className="font-mono text-2xs">{edge.target.entityId}</span>
+          <EntityRefLink
+            entity={edge.target.entityKind}
+            id={edge.target.entityId}
+          />
         )}
       </Row>
 

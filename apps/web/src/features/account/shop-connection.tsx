@@ -3,10 +3,12 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 
 import type { ShopStatus } from "~/contracts/shop.contract";
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { shop } from "~/integrations/tanstack-query/generated/domains/shop.gen";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
+import { RecordPillHost } from "~/ui/records/record-pill";
 import { StatusText } from "~/ui/text/status-text";
 
 export function ShopConnection() {
@@ -103,7 +105,12 @@ export function ShopConnection() {
           </>
         )}
         {sync.data && (
-          <StatusText>Started Shop sync {sync.data.run}.</StatusText>
+          <StatusText>
+            <RecordPillHost host="prose">
+              Started Shop sync{" "}
+              <EntityRefLink entity="run" id={sync.data.run} />.
+            </RecordPillHost>
+          </StatusText>
         )}
         {sync.isError && (
           <StatusText tone="destructive">

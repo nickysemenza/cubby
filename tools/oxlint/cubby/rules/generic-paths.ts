@@ -714,6 +714,210 @@ export const noPlaceholderEntityRefNameRule = defineRule({
   },
 });
 
+const RAW_SHORTCODE_IDENT_RE =
+  /^(?:shortcode|shortCode|[a-z][A-Za-z0-9]*Shortcode|runId|parentRunId|purchaseId|replacesPurchaseIds|productId|expenseId|vendorId|vendorAccountId|emailId|shipmentId|shopOrderId|imageId|taskId|projectId|locationId|recipeId|ingredientId|plantId|plantingId|mealId|memberId|deviceId|cookbookId|inventoryId|wishId|financialAccountId|financialTransactionId|ledgerPartyId|partyId|ledgerTransferId|gardenEntryId|imageSightingId|productCategoryId|spendingCategoryId|collectionId|forkedFromRecipeId)$/;
+
+const ENTITY_HREF_RE =
+  /\/(?:runs|purchases|products|expenses|vendors|emails|shipments|shop-orders|images|tasks|projects|locations|recipes|ingredients|plants|plantings|meals|members|devices|cookbooks|inventory|wishes|collections)\//;
+
+function rawShortcodeExprName(node: ESTree.Node): string | null {
+  const expr = unwrapExpression(node);
+  if (expr.type === "Identifier") return expr.name;
+  if (expr.type === "ChainExpression")
+    return rawShortcodeExprName(expr.expression);
+  if (
+    expr.type === "MemberExpression" &&
+    !expr.computed &&
+    expr.property.type === "Identifier"
+  ) {
+    if (
+      expr.property.name === "run" &&
+      expr.object.type === "MemberExpression" &&
+      !expr.object.computed &&
+      expr.object.property.type === "Identifier" &&
+      expr.object.property.name === "data"
+    )
+      return "run";
+    return expr.property.name;
+  }
+  if (
+    expr.type === "CallExpression" &&
+    expr.callee.type === "MemberExpression" &&
+    !expr.callee.computed &&
+    expr.callee.property.type === "Identifier" &&
+    expr.callee.property.name === "join"
+  )
+    return rawShortcodeExprName(expr.callee.object);
+  return null;
+}
+
+function collectRenderedExpressions(
+  node: ESTree.Node,
+  out: ESTree.Node[] = [],
+): ESTree.Node[] {
+  const expr = unwrapExpression(node);
+  if (expr.type === "JSXElement" || expr.type === "JSXFragment") return out;
+  if (expr.type === "ConditionalExpression") {
+    collectRenderedExpressions(expr.consequent, out);
+    collectRenderedExpressions(expr.alternate, out);
+    return out;
+  }
+  if (expr.type === "LogicalExpression") {
+    if (expr.operator !== "&&") collectRenderedExpressions(expr.left, out);
+    collectRenderedExpressions(expr.right, out);
+    return out;
+  }
+  if (expr.type === "TemplateLiteral") {
+    for (const part of expr.expressions) collectRenderedExpressions(part, out);
+    return out;
+  }
+  if (expr.type === "BinaryExpression" && expr.operator === "+") {
+    collectRenderedExpressions(expr.left, out);
+    collectRenderedExpressions(expr.right, out);
+    return out;
+  }
+  out.push(expr);
+  return out;
+}
+
+function linkShortcodeText(
+  opening: ESTree.JSXOpeningElement,
+  sourceCode: { getText(node: ESTree.Node): string },
+): string | null {
+  if (opening.name.type !== "JSXIdentifier") return null;
+  const tag = opening.name.name;
+  if (tag === "Link") {
+    let paramsAttr: ESTree.JSXAttribute | undefined;
+    for (const attr of opening.attributes) {
+      if (
+        attr.type === "JSXAttribute" &&
+        attr.name.type === "JSXIdentifier" &&
+        attr.name.name === "params"
+      )
+        paramsAttr = attr;
+    }
+    if (
+      !paramsAttr?.value ||
+      paramsAttr.value.type !== "JSXExpressionContainer" ||
+      paramsAttr.value.expression.type === "JSXEmptyExpression"
+    )
+      return null;
+    const expr = unwrapExpression(paramsAttr.value.expression);
+    if (expr.type === "ObjectExpression") {
+      for (const prop of expr.properties) {
+        if (
+          prop.type === "Property" &&
+          !prop.computed &&
+          prop.key.type === "Identifier" &&
+          prop.key.name === "shortcode"
+        )
+          return sourceCode.getText(unwrapExpression(prop.value));
+      }
+    }
+    if (
+      expr.type === "CallExpression" &&
+      expr.callee.type === "Identifier" &&
+      expr.callee.name === "entityDetailParams" &&
+      expr.arguments[0] &&
+      expr.arguments[0].type !== "SpreadElement"
+    )
+      return sourceCode.getText(unwrapExpression(expr.arguments[0]));
+    return null;
+  }
+  if (tag === "a") {
+    for (const attr of opening.attributes) {
+      if (
+        attr.type !== "JSXAttribute" ||
+        attr.name.type !== "JSXIdentifier" ||
+        attr.name.name !== "href" ||
+        !attr.value ||
+        attr.value.type !== "JSXExpressionContainer" ||
+        attr.value.expression.type === "JSXEmptyExpression"
+      )
+        continue;
+      const expr = unwrapExpression(attr.value.expression);
+      if (
+        expr.type === "TemplateLiteral" &&
+        expr.quasis.some((q) => ENTITY_HREF_RE.test(q.value.raw)) &&
+        expr.expressions.length === 1 &&
+        expr.expressions[0]
+      )
+        return sourceCode.getText(unwrapExpression(expr.expressions[0]));
+    }
+  }
+  return null;
+}
+
+/**
+ * Raw entity shortcodes rendered as plain JSX text or inside hand-rolled
+ * `<Link>` / `<a>` elements instead of clickable `<EntityRefLink />` pills.
+ */
+export const noRawEntityShortcodeRule = defineRule({
+  meta: {
+    type: "problem",
+    docs: {
+      description:
+        "Render entity shortcodes as clickable EntityRefLink pills instead of raw text or hand-rolled links.",
+    },
+    messages: {
+      rawText:
+        "Render entity shortcodes as clickable <EntityRefLink /> pills (or <ShortcodeProse>) instead of raw text.",
+      handRolledLink:
+        "Use <EntityRefLink /> instead of rendering a raw entity shortcode inside a hand-rolled link.",
+    },
+  },
+  createOnce(context) {
+    const checkChildContainer = (
+      child: ESTree.JSXExpressionContainer,
+      linkCode: string | null,
+    ) => {
+      if (child.expression.type === "JSXEmptyExpression") return;
+      for (const expr of collectRenderedExpressions(child.expression)) {
+        if (
+          linkCode !== null &&
+          context.sourceCode.getText(expr) === linkCode
+        ) {
+          context.report({ node: expr, messageId: "handRolledLink" });
+          continue;
+        }
+        const name = rawShortcodeExprName(expr);
+        if (
+          name !== null &&
+          (name === "run" || RAW_SHORTCODE_IDENT_RE.test(name))
+        ) {
+          context.report({
+            node: expr,
+            messageId: linkCode !== null ? "handRolledLink" : "rawText",
+          });
+        }
+      }
+    };
+    return {
+      JSXElement(node) {
+        if (
+          node.openingElement.name.type === "JSXIdentifier" &&
+          node.openingElement.name.name === "ShortcodeProse"
+        )
+          return;
+        const linkCode = linkShortcodeText(
+          node.openingElement,
+          context.sourceCode,
+        );
+        for (const child of node.children) {
+          if (child.type === "JSXExpressionContainer")
+            checkChildContainer(child, linkCode);
+        }
+      },
+      JSXFragment(node) {
+        for (const child of node.children) {
+          if (child.type === "JSXExpressionContainer")
+            checkChildContainer(child, null);
+        }
+      },
+    };
+  },
+});
+
 function isNestedInClassSource(node: ESTree.Node): boolean {
   for (let cur = node.parent; cur; cur = cur.parent) {
     if (cur.type === "JSXOpeningElement") return true;

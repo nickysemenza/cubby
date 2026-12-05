@@ -1,4 +1,6 @@
+import type { EntityPhase } from "@cubby/schemas/entity-definitions/definition";
 import type { KernelStage } from "@cubby/schemas/kernel/stage";
+import { runStatus } from "@cubby/schemas/run-fields";
 import type {
   ScheduledJob,
   ScheduledJobCadence,
@@ -6,8 +8,9 @@ import type {
   ScheduledJobs,
 } from "@cubby/schemas/scheduled-jobs";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import type { z } from "zod";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { formatCompactRelative, formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
@@ -18,6 +21,7 @@ import { Section } from "~/ui/layout/section";
 import { Stack } from "~/ui/layout/stack";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Facts } from "~/ui/records/facts";
+import { RecordPillHost } from "~/ui/records/record-pill";
 import { StateBadge } from "~/ui/records/state-badge";
 
 export const scheduledJobsQueryOptions = () =>
@@ -54,6 +58,46 @@ const OUTCOME_STATE = {
     phase: "active" | "finished";
   }
 >;
+
+const MAINTENANCE_STATUS_STATE = {
+  running: { option: { label: "Running", stage: "working" }, phase: "active" },
+  paused: { option: { label: "Paused", stage: "waiting" }, phase: "active" },
+  paused_auth: {
+    option: { label: "Agent authorization needed", stage: "needs_you" },
+    phase: "needs",
+  },
+  paused_offline: {
+    option: { label: "Paused offline", stage: "waiting" },
+    phase: "active",
+  },
+  needs_review: {
+    option: { label: "Needs review", stage: "needs_you" },
+    phase: "needs",
+  },
+  completed: {
+    option: { label: "Completed", stage: "done" },
+    phase: "finished",
+  },
+  failed: { option: { label: "Failed", stage: "stuck" }, phase: "needs" },
+  dispatch_failed: {
+    option: { label: "Dispatch failed", stage: "stuck" },
+    phase: "needs",
+  },
+} as const satisfies Record<
+  z.infer<typeof runStatus>,
+  {
+    option: { label: string; stage: KernelStage };
+    phase: EntityPhase;
+  }
+>;
+
+function MaintenanceStatus({ status }: { status: string }) {
+  const parsed = runStatus.safeParse(status);
+  if (!parsed.success)
+    return <span className="text-muted-foreground">{status}</span>;
+  const state = MAINTENANCE_STATUS_STATE[parsed.data];
+  return <StateBadge option={state.option} phase={state.phase} />;
+}
 
 const MONO = "font-mono tabular-nums whitespace-nowrap";
 
@@ -194,13 +238,12 @@ function ScheduleFacts({ data }: { data: ScheduledJobs }) {
         {
           label: "Maintenance",
           value: data.maintenance ? (
-            <Link
-              to="/runs/$shortcode"
-              params={{ shortcode: data.maintenance.runId }}
-              className="text-link hover:underline"
-            >
-              {data.maintenance.runId} · {data.maintenance.status}
-            </Link>
+            <span className="inline-flex flex-wrap items-center gap-1.5">
+              <RecordPillHost host="prose">
+                <EntityRefLink entity="run" id={data.maintenance.runId} />
+              </RecordPillHost>
+              <MaintenanceStatus status={data.maintenance.status} />
+            </span>
           ) : (
             "Not run yet"
           ),
