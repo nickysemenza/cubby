@@ -174,7 +174,7 @@ runs:
     - name: Install sentry-cli
       if: inputs.sentry-cli == 'true'
       shell: bash
-      run: brew install getsentry/tools/sentry-cli
+      run: brew install --cask sentry-cli
 
     # App package versions float within their declared ranges. Xcode's normal
     # resolver fetches any delta from an advisory dependency clone cache, so a
