@@ -20,10 +20,11 @@ import type {
   RetailerCaptureOrderInput,
 } from "@cubby/schemas/retailer-capture";
 import { moneyToMinor } from "@cubby/shared";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
+import { decision, recordKey } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sourceOrderObservation } from "~/server/db/schema";
 import {
@@ -39,7 +40,11 @@ import {
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { decide, type DecisionInput } from "~/server/kernel/api";
 import { wakeAfterCommit } from "~/server/kernel/wake";
-import { jsonSnapshot, sha256CanonicalJson } from "~/server/lib/canonical-json";
+import {
+  canonicalJson,
+  jsonSnapshot,
+  sha256CanonicalJson,
+} from "~/server/lib/canonical-json";
 
 function buildExtractionOutcome(
   order: RetailerCaptureOrderInput,
@@ -289,6 +294,92 @@ export async function ingestRetailerCapture(
       })),
     );
 
+    const targetPurchaseIds = [
+      ...new Set(
+        prepared.flatMap((item) =>
+          item.targetPurchaseId ? [item.targetPurchaseId] : [],
+        ),
+      ),
+    ];
+    const targetOwnerRows = targetPurchaseIds.length
+      ? await q
+          .select({
+            entityId: recordKey.entityId,
+            scopeKey: recordKey.scopeKey,
+          })
+          .from(recordKey)
+          .where(
+            and(
+              eq(recordKey.scopeKind, "purchaseEvent"),
+              eq(recordKey.entity, "purchase"),
+              inArray(recordKey.entityId, targetPurchaseIds),
+              isNull(recordKey.rejectedAt),
+              isNull(recordKey.mergedAt),
+            ),
+          )
+      : [];
+    const targetOwnersByPurchase = new Map<string, string[]>();
+    for (const row of targetOwnerRows) {
+      const owners = targetOwnersByPurchase.get(row.entityId) ?? [];
+      if (!owners.includes(row.scopeKey)) owners.push(row.scopeKey);
+      targetOwnersByPurchase.set(row.entityId, owners);
+    }
+
+    const decisionSubjects = new Set<string>();
+    for (let index = 0; index < prepared.length; index++) {
+      const item = prepared[index]!;
+      const observation = observations[index]!;
+      const event = orderEventKey(observation);
+      decisionSubjects.add(event);
+      decisionSubjects.add(`purchaseEvent:${event}`);
+      for (const owner of item.targetPurchaseId
+        ? (targetOwnersByPurchase.get(item.targetPurchaseId) ?? [])
+        : [])
+        decisionSubjects.add(`purchaseEvent:${owner}`);
+    }
+    const existingDecisions = decisionSubjects.size
+      ? await q
+          .select({
+            id: decision.id,
+            subject: decision.subject,
+            field: decision.field,
+            kind: decision.kind,
+            value: decision.value,
+            at: decision.at,
+          })
+          .from(decision)
+          .where(
+            and(
+              eq(decision.channel, "assignment"),
+              inArray(decision.subject, [...decisionSubjects]),
+            ),
+          )
+          .orderBy(desc(decision.at), desc(decision.id))
+      : [];
+    const latestBySubjectField = new Map<
+      string,
+      (typeof existingDecisions)[number]
+    >();
+    for (const row of existingDecisions) {
+      const slot = `${row.subject}\0${row.field}`;
+      if (!latestBySubjectField.has(slot)) latestBySubjectField.set(slot, row);
+    }
+    const latestDecision = (subjects: readonly string[], field: string) => {
+      let best: (typeof existingDecisions)[number] | undefined;
+      for (const subject of subjects) {
+        const candidate = latestBySubjectField.get(`${subject}\0${field}`);
+        if (
+          candidate &&
+          (!best ||
+            candidate.at.getTime() > best.at.getTime() ||
+            (candidate.at.getTime() === best.at.getTime() &&
+              candidate.id > best.id))
+        )
+          best = candidate;
+      }
+      return best;
+    };
+
     const decisions: DecisionInput[] = [];
     const allQueuedScopes = new Set<string>();
     const items: IngestRetailerCaptureItemOut[] = [];
@@ -303,42 +394,79 @@ export async function ingestRetailerCapture(
       else ingestedCount++;
 
       const event = orderEventKey(observation);
-      const scopeKeys = [...new Set([event, ...orderPaymentKeys(observation)])];
+      const targetOwnerScopes = item.targetPurchaseId
+        ? (targetOwnersByPurchase.get(item.targetPurchaseId) ?? [])
+        : [];
+      const scopeKeys = [
+        ...new Set([
+          event,
+          ...orderPaymentKeys(observation),
+          ...targetOwnerScopes,
+        ]),
+      ];
       const scopes = scopeKeys.map((key) => ({
         kind: "purchaseEvent",
         key,
       }));
-      for (const key of scopeKeys) allQueuedScopes.add(key);
 
-      if (!replayed) {
-        if (item.targetPurchaseId) {
-          decisions.push({
-            channel: "assignment",
-            kind: "set",
-            subject: event,
-            field: "purchaseId",
-            value: item.targetPurchaseId,
-            scopes,
-          });
-        }
-        const subject = `purchaseEvent:${event}`;
-        for (const [field, value] of Object.entries({
-          vendorAccountId: item.vendorAccountId ?? undefined,
-          defaultTrade: item.raw.defaultTrade,
-          defaultProjectId: item.defaultProjectId,
-        })) {
-          if (value !== undefined) {
-            decisions.push({
-              channel: "assignment",
-              kind: "set",
-              subject,
-              field,
-              value,
-              scopes,
-            });
-          }
+      const itemDecisions: DecisionInput[] = [];
+      const maybeAssign = (
+        subject: string,
+        checkSubjects: readonly string[],
+        field: string,
+        value: DecisionInput["value"],
+      ) => {
+        const current = latestDecision(checkSubjects, field);
+        if (
+          current?.kind === "set" &&
+          canonicalJson(jsonSnapshot.parse(current.value)) ===
+            canonicalJson(jsonSnapshot.parse(value))
+        )
+          return;
+        itemDecisions.push({
+          channel: "assignment",
+          kind: "set",
+          subject,
+          field,
+          value,
+          scopes,
+        });
+      };
+
+      if (item.targetPurchaseId) {
+        maybeAssign(event, [event], "purchaseId", item.targetPurchaseId);
+      }
+      const subject = `purchaseEvent:${event}`;
+      const scopeCheckSubjects = [
+        subject,
+        ...targetOwnerScopes.map((key) => `purchaseEvent:${key}`),
+      ];
+      for (const [field, value] of Object.entries({
+        vendorAccountId: item.vendorAccountId ?? undefined,
+        defaultTrade: item.raw.defaultTrade,
+        defaultProjectId: item.defaultProjectId,
+      })) {
+        if (value !== undefined) {
+          maybeAssign(subject, scopeCheckSubjects, field, value);
         }
       }
+      for (const resolution of item.productResolutions ?? []) {
+        if (resolution.kind !== "existing") continue;
+        const binding = observation.productBindings.find(
+          (row) => row.lineIndex === resolution.lineIndex,
+        );
+        maybeAssign(
+          subject,
+          scopeCheckSubjects,
+          `line:${binding?.stableLineId ?? resolution.lineIndex}`,
+          { kind: "existing", productId: resolution.productId },
+        );
+      }
+
+      decisions.push(...itemDecisions);
+      const queuedForItem =
+        !replayed || itemDecisions.length > 0 ? scopeKeys : [];
+      for (const key of queuedForItem) allQueuedScopes.add(key);
 
       items.push({
         externalKey: item.raw.source.externalKey,
@@ -347,7 +475,8 @@ export async function ingestRetailerCapture(
         vendorId: item.raw.vendorId,
         targetPurchaseId: item.raw.targetPurchaseId ?? null,
         status: replayed ? "replayed" : "ingested",
-        queuedScopeCount: scopeKeys.length,
+        recordedDecisionCount: itemDecisions.length,
+        queuedScopeCount: queuedForItem.length,
       });
     }
 
@@ -355,12 +484,17 @@ export async function ingestRetailerCapture(
       await decide(tx, actor, decisions);
     }
 
-    await wakeAfterCommit(tx);
+    if (ingestedCount > 0 || decisions.length > 0) {
+      await wakeAfterCommit(tx);
+    }
 
     return {
       ingestedCount,
       replayedCount,
+      recordedDecisionCount: decisions.length,
       queuedScopes: allQueuedScopes.size,
+      reconciledScopes: 0,
+      ledgerChangesApplied: false,
       items,
     };
   });

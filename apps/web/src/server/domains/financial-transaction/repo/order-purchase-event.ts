@@ -718,10 +718,19 @@ export function reconcileOrderPurchase(
         ),
     ),
   );
+  const hasTargetDecision = (row: OrderHead) => {
+    const event = orderEventKey(row.observation);
+    return (
+      c.decision("assignment", event, "purchaseId")?.kind === "set" ||
+      c.decision("assignment", `purchaseEvent:${event}`, "purchaseId")?.kind ===
+        "set"
+    );
+  };
   const ownsCapture = (row: OrderHead) =>
     sourceScope(row.observation.id) === input.key ||
     (!sourceScope(row.observation.id) &&
       !row.observation.extraction.candidate?.payments.length &&
+      !hasTargetDecision(row) &&
       orderEventKey(row.observation) === input.key);
   let ownOrders = sourceHeads.filter(
     (row) => !row.cancelled && ownsCapture(row),
@@ -854,14 +863,17 @@ export function reconcileOrderPurchase(
       (row) => !row.cancelled && orderEventKey(row.observation) === input.key,
     );
     if (observed.length) {
+      let hasUnbound = false;
       for (const row of observed) {
         const scope = sourceScope(row.observation.id);
         if (scope && scope !== input.key)
           c.emit({ kind: "purchaseEvent", key: scope });
+        else if (!scope) hasUnbound = true;
       }
-      c.gap.evidence("a resolved payment identity for the order", "agent", {
-        cause: "purchaseEvent.order.resolved-payment-identity-order",
-      });
+      if (hasUnbound)
+        c.gap.evidence("a resolved payment identity for the order", "agent", {
+          cause: "purchaseEvent.order.resolved-payment-identity-order",
+        });
     }
     return keep(c);
   }
@@ -953,13 +965,15 @@ export function reconcileOrderPurchase(
     new Set(complete.map((row) => row.observation.sourceKind)).size > 1
       ? []
       : complete.filter(proven);
+  const totalsDisagree =
+    new Set(complete.map((row) => row.totalMinor?.toString() ?? "")).size > 1;
   const authorityRank = (row: OrderHead) =>
     orderAuthorityRank(
       row.observation.sourceKind,
       row.observation.extraction.candidate,
     );
   const accepted =
-    (provenComplete.length === 1
+    (totalsDisagree && provenComplete.length === 1
       ? provenComplete
       : complete.length
         ? complete
@@ -2188,11 +2202,39 @@ export function reconcileOrderPurchase(
       return keep(c);
     }
   }
+  const recordedAllocations = input.allocations.filter(
+    (row) => !row.deletedAt && row.purchaseId === purchaseId,
+  );
+  const [settlement] = recordedAllocations;
+  const statementChargeKey =
+    settlement &&
+    recordedAllocations.length === 1 &&
+    !matched.size &&
+    !manualAllocations.length &&
+    ownsLivePurchase &&
+    !candidate.payments.length &&
+    currentBank &&
+    settlement.transactionId === currentBank.id &&
+    currentBank.kind === "purchase" &&
+    currentBank.status === "posted" &&
+    currentBank.ledgerTransferId === null &&
+    currentBank.amount === settlement.amountMinor &&
+    accepted.totalMinor === settlement.amountMinor &&
+    (!existingPurchase?.vendorId ||
+      existingPurchase.vendorId === orderVendor) &&
+    c.decision(
+      "identity",
+      orderEventKey(accepted.observation),
+      recordSubject("financialTransaction", currentBank.id),
+    )?.kind === "same"
+      ? ownKeyFor(c, allocationRecords, settlement.id)
+      : undefined;
   if (
     input.allocations.some(
       (row) =>
         !row.deletedAt &&
         row.purchaseId === purchaseId &&
+        !(statementChargeKey && row.id === settlement?.id) &&
         !matched.has(row.transactionId) &&
         !manualAllocations.some(
           (seed) => seed.values.transactionId === row.transactionId,
@@ -2201,6 +2243,15 @@ export function reconcileOrderPurchase(
   ) {
     c.disagree("current payment evidence does not explain recorded settlement");
     return keep(c);
+  }
+  if (statementChargeKey && settlement) {
+    write(allocationRecords, statementChargeKey, {
+      transactionId: settlement.transactionId,
+      purchaseId: settlement.purchaseId,
+      amountMinor: settlement.amountMinor,
+      confirmsMerchant: settlement.confirmsMerchant,
+    });
+    keptAllocations.add(statementChargeKey);
   }
   for (const [transactionId, amountMinor] of matched) {
     if (
@@ -2273,30 +2324,27 @@ export function reconcileOrderPurchase(
   for (const key of c.existing(bookingVendors))
     c.retire(bookingVendors, key, "keep");
   if (existingPurchase) publishHeader(true);
-  const recordedAllocations = input.allocations.filter(
-    (row) => !row.deletedAt && row.purchaseId === purchaseId,
-  );
-  const [settlement] = recordedAllocations;
   const [plannedSettlement] = manualAllocations;
   const hasRecordedCharge =
-    recordedAllocations.length === 1 &&
-    manualAllocations.length === 1 &&
-    plannedSettlement &&
-    settlement?.amountMinor === accepted.totalMinor &&
-    c.recordId(allocationRecords, plannedSettlement.naturalKey) ===
-      settlement.id &&
-    plannedSettlement.values.purchaseId === settlement.purchaseId &&
-    plannedSettlement.values.transactionId === settlement.transactionId &&
-    plannedSettlement.values.amountMinor === settlement.amountMinor &&
-    input.transactions.some(
-      (row) =>
-        row.id === settlement.transactionId &&
-        !row.deletedAt &&
-        row.kind === "purchase" &&
-        row.status === "posted" &&
-        row.ledgerTransferId === null &&
-        row.amount === settlement.amountMinor,
-    );
+    Boolean(statementChargeKey) ||
+    (recordedAllocations.length === 1 &&
+      manualAllocations.length === 1 &&
+      plannedSettlement &&
+      settlement?.amountMinor === accepted.totalMinor &&
+      c.recordId(allocationRecords, plannedSettlement.naturalKey) ===
+        settlement.id &&
+      plannedSettlement.values.purchaseId === settlement.purchaseId &&
+      plannedSettlement.values.transactionId === settlement.transactionId &&
+      plannedSettlement.values.amountMinor === settlement.amountMinor &&
+      input.transactions.some(
+        (row) =>
+          row.id === settlement.transactionId &&
+          !row.deletedAt &&
+          row.kind === "purchase" &&
+          row.status === "posted" &&
+          row.ledgerTransferId === null &&
+          row.amount === settlement.amountMinor,
+      ));
   if (!matched.size && !hasRecordedCharge)
     c.gap.evidence("the bank charge", sourceActor("the bank"), {
       cause: "purchaseEvent.order.bank-charge",

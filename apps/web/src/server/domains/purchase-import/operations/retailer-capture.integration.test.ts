@@ -687,6 +687,10 @@ describe("retailer shortlist and durable retailer capture intake", () => {
     );
     expect(first.ingestedCount).toBe(1);
     expect(first.replayedCount).toBe(0);
+    expect(first.recordedDecisionCount).toBe(3);
+    expect(first.queuedScopes).toBeGreaterThanOrEqual(3);
+    expect(first.reconciledScopes).toBe(0);
+    expect(first.ledgerChangesApplied).toBe(false);
 
     await runProductionKernel(ctx.db, { budgetMs: 15_000 });
 
@@ -769,6 +773,10 @@ describe("retailer shortlist and durable retailer capture intake", () => {
     );
     expect(replay.ingestedCount).toBe(0);
     expect(replay.replayedCount).toBe(1);
+    expect(replay.recordedDecisionCount).toBe(0);
+    expect(replay.queuedScopes).toBe(0);
+    expect(replay.reconciledScopes).toBe(0);
+    expect(replay.ledgerChangesApplied).toBe(false);
 
     await runProductionKernel(ctx.db, { budgetMs: 15_000 });
 
@@ -930,7 +938,7 @@ describe("retailer shortlist and durable retailer capture intake", () => {
     expect(resolvedState?.gaps).toEqual([]);
   });
 
-  it("itemizes a statement-backed Purchase from a payment-free targeted capture without creating a duplicate Purchase or asking for bank-charge evidence", async () => {
+  it("routes a payment-free targeted capture without creating a duplicate Purchase, holds until payment proof arrives, and itemizes without a bank-charge gap once matched", async () => {
     const {
       member,
       vendor: seller,
@@ -982,6 +990,48 @@ describe("retailer shortlist and durable retailer capture intake", () => {
       }),
     );
 
+    await runProductionKernel(ctx.db, { budgetMs: 15_000 });
+
+    // No duplicate unbacked Purchase is created, and no false duplicate-order hold appears.
+    const livePurchasesBefore = await q
+      .select()
+      .from(purchase)
+      .where(notDeleted(purchase));
+    expect(livePurchasesBefore).toHaveLength(1);
+    expect(livePurchasesBefore[0]?.id).toBe(p.id);
+
+    const gapsBefore = (
+      await q
+        .select()
+        .from(scopeState)
+        .where(eq(scopeState.scopeKind, "purchaseEvent"))
+    ).flatMap((s) => s.gaps.map((g) => g.cause));
+    expect(gapsBefore).not.toContain(
+      "purchaseEvent.order.whether-order-records-same",
+    );
+    expect(gapsBefore).not.toContain("purchaseEvent.order.bank-charge");
+
+    // Without printed payment evidence or an explicit same-payment decision, the
+    // settled aggregate stays held for settlement proof.
+    const expensesBefore = await q
+      .select()
+      .from(expense)
+      .where(and(eq(expense.purchaseId, p.id), notDeleted(expense)));
+    expect(expensesBefore).toHaveLength(1);
+    expect(expensesBefore[0]?.lineBasis).toBe("allocation");
+
+    // Once the order is explicitly linked to the posted bank charge, it itemizes in
+    // place with no duplicate Purchase and no bank-charge gap.
+    const [obs] = await q.select().from(sourceOrderObservation);
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "identity",
+        kind: "same",
+        subject: orderEventKey(obs!),
+        field: `financialTransaction:${tx.id}`,
+        scopes: [{ kind: "purchaseEvent", key: tx.id }],
+      },
+    ]);
     await runProductionKernel(ctx.db, { budgetMs: 15_000 });
 
     const livePurchases = await q
@@ -1126,8 +1176,7 @@ describe("retailer shortlist and durable retailer capture intake", () => {
     expect(txState?.gaps).toEqual([]);
   });
 
-  it("refuses to auto-itemize on cross-member authority conflicts, joint household cards, amount mismatches, and preserves genuine baseline holds", async () => {
-    // 1. Cross-member authority conflict: another member targets the card owner's Purchase with payments: [].
+  it("refuses to auto-itemize on cross-member authority conflicts", async () => {
     const crossMember = await seedStatementBackedPurchase({
       amount: 50,
       merchant: "Synthetic Gear Supply",
@@ -1165,7 +1214,14 @@ describe("retailer shortlist and durable retailer capture intake", () => {
                 costType: "tools",
               },
             ],
-            payments: [],
+            payments: [
+              {
+                amount: 50,
+                chargedAt: "2026-10-14T12:00:00Z",
+                tender: "card",
+                cardLastFour: "4242",
+              },
+            ],
             productResolutions: [
               {
                 kind: "existing",
@@ -1271,7 +1327,7 @@ describe("retailer shortlist and durable retailer capture intake", () => {
     expect(txState?.gaps.length).toBeGreaterThan(0);
   });
 
-  it("preserves genuine member baseline holds and joint household card authority boundaries", async () => {
+  it("preserves genuine member baseline holds on baseline-protected Purchases", async () => {
     const {
       member,
       vendor: seller,
