@@ -27,6 +27,7 @@ export const repositoryOwners = [
   "src/server/kernel/ask-rejection.ts",
   "src/server/domains/run/repo/run-rollup.ts",
   "src/server/domains/work/repo/work-flow.ts",
+  "src/server/domains/work/repo/retailer-shortlist.ts",
   "src/server/domains/run/repo/work-attention.ts",
   "src/server/domains/run/repo/import-review-read.ts",
   "src/server/domains/image-processing/repo/execution-receipts.ts",

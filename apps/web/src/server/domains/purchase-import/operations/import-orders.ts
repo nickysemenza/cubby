@@ -29,6 +29,7 @@ import {
   importOperationStatusOut,
   type CommitPurchaseImportInput,
   type ExtractedPurchaseLine,
+  type ImportWriterInput,
   type PreparePurchaseImportInput,
   type PurchaseImportRunExecution,
 } from "@cubby/schemas/purchase-import";
@@ -1615,7 +1616,8 @@ export async function commitPurchaseImport(
         const acceptedReplayObservations = new Set<string>();
         const createdProductIds = new Set<ProductId>();
         const evidence: Array<
-          Parameters<typeof appendOrderEvidence>[1][number] & {
+          Omit<Parameters<typeof appendOrderEvidence>[1][number], "input"> & {
+            input: ImportWriterInput;
             orderVendorId: string;
           }
         > = [];

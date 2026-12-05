@@ -7233,4 +7233,48 @@ describe("evidence-facts kernel", () => {
       passSpy.mockRestore();
     }
   });
+
+  it("retires legacy needs-you.decide Pass rows cleanly and drains Cubby drift checks inline", async () => {
+    const q = repositoryQueries(ctx.db);
+    await q.execute(sql`
+      INSERT INTO "Pass" (name, key, cursor, "availableAt")
+      VALUES ('needs-you.decide', ${"default"}, 'null'::jsonb, now())
+    `);
+
+    await kernelWith({ conserved: "amount" }).kernel.append(ctx.db, [
+      charge("ORD-INLINE-DRIFT", 1500),
+      receipt("ORD-INLINE-DRIFT", "Synthetic Grocer"),
+    ]);
+    await settle(kernelWith({ conserved: "amount" }).kernel);
+
+    const next = kernelWith({
+      purchaseVersion: 2,
+      conserved: "amount",
+    }).kernel;
+    await sweep(next, "ORD-INLINE-DRIFT");
+    await settle(next);
+
+    // Money-conserving rewrite was approved directly by the runner without
+    // scheduling any new needs-you.decide Pass, and the legacy row was
+    // cancelled cleanly rather than marked as an unregistered failure.
+    expect(
+      (await purchases(ctx.db)).find(
+        (row) => row.orderRef === "ORD-INLINE-DRIFT",
+      )?.merchant,
+    ).toBe("SYNTHETIC GROCER");
+    const passes = (
+      await q.execute<{
+        name: string;
+        cancelledAt: string | null;
+        lastError: string | null;
+      }>(sql`
+        SELECT name, "cancelledAt"::text AS "cancelledAt", "lastError"
+        FROM "Pass"
+        WHERE name = 'needs-you.decide'
+      `)
+    ).rows;
+    expect(passes).toHaveLength(1);
+    expect(passes[0]?.cancelledAt).not.toBeNull();
+    expect(passes[0]?.lastError).toBeNull();
+  });
 });

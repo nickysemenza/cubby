@@ -31,12 +31,13 @@ export const touchedDrainWork = () => [
 const roundActivity = new AsyncLocalStorage<{
   asks: boolean;
   passes: boolean;
+  drifts: boolean;
 }>();
 export const withKernelRoundActivity = <T>(
-  activity: { asks: boolean; passes: boolean },
+  activity: { asks: boolean; passes: boolean; drifts: boolean },
   work: () => Promise<T>,
 ): Promise<T> => roundActivity.run(activity, work);
-export const noteKernelRoundActivity = (kind: "asks" | "passes") => {
+export const noteKernelRoundActivity = (kind: "asks" | "passes" | "drifts") => {
   const current = roundActivity.getStore();
   if (current) current[kind] = true;
 };

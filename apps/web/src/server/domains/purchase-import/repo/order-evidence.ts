@@ -242,7 +242,9 @@ export const retainedPaymentEvidence = defineEvidence({
 export async function appendOrderEvidence(
   db: Database,
   inputs: readonly {
-    input: ImportWriterInput;
+    input: Omit<ImportWriterInput, "runId"> & {
+      runId: ImportWriterInput["runId"] | null;
+    };
     orderKey: string;
     emailId?: string | null;
     answerHash?: string | null;

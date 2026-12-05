@@ -27,6 +27,7 @@
     "./image-policy": "./src/generated/image-policy.gen.ts",
     "./image-identification": "./src/image-identification.ts",
     "./extracted-order": "./src/extracted-order.ts",
+    "./retailer-capture": "./src/retailer-capture.ts",
     "./purchase-import-debug": "./src/purchase-import-debug.ts",
     "./mailbox-research": "./src/mailbox-research.ts",
     "./mail-coverage-control": "./src/mail-coverage-control.ts",
