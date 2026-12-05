@@ -84,7 +84,7 @@ import {
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { emailReviewsForEmailSql } from "~/server/domains/email/repo/email-decision-sql";
-import { emailPurchaseEvidenceSql } from "~/server/domains/email/repo/email-purchase-links";
+import { emailLinkedPurchaseEvidenceSql } from "~/server/domains/email/repo/email-purchase-links";
 import { readKeyedOrderTargets } from "~/server/domains/financial-transaction/repo/order-purchase-review";
 import {
   readRetainedMail,
@@ -2223,7 +2223,7 @@ export async function importPendingEmails(
                 notDeleted(emailTable),
                 retainedEmailImportContentCondition(),
                 untouchedAutomaticUnresolved(false, undefined, false),
-                sql`NOT EXISTS (SELECT 1 FROM (${emailPurchaseEvidenceSql()}) evidence WHERE evidence.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked}))`,
+                sql`NOT EXISTS (SELECT 1 FROM (${emailLinkedPurchaseEvidenceSql()}) evidence WHERE evidence.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked}))`,
               ),
             )
             .orderBy(asc(emailTable.id)),

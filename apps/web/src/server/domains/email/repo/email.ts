@@ -50,7 +50,7 @@ import { readEmailFinancialAssociations } from "~/server/domains/email/repo/emai
 import { readEmailPurchaseAssociations } from "~/server/domains/email/repo/email-purchase-associations";
 import {
   emailInScopeSql,
-  emailPurchaseEvidenceSql,
+  emailLinkedPurchaseEvidenceSql,
   cachedEmailLinkedSql,
   emailLinkRankSql,
   emailLinkStateSql,
@@ -568,7 +568,7 @@ export const emailScaffold = listScaffold("email", emailTable, {
         WHERE ${notDeleted(emailTable)} AND ${orderMail.vendorId} IS NOT NULL
         UNION
         SELECT ${emailTable.id}, p."vendorId" FROM ${emailTable}
-        CROSS JOIN LATERAL (${emailPurchaseEvidenceSql()}) evidence
+        CROSS JOIN LATERAL (${emailLinkedPurchaseEvidenceSql()}) evidence
         JOIN "Purchase" p ON p.id = evidence."purchaseId"
         WHERE ${notDeleted(emailTable)} AND ${notDeleted("p")} AND evidence.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
       )
@@ -578,7 +578,7 @@ export const emailScaffold = listScaffold("email", emailTable, {
         (${mailCoverageStage.enum.known}::text, true),
         (${mailCoverageStage.enum.classified}::text, ${emailTable.classification} IS NOT NULL),
         (${mailCoverageStage.enum.retained}::text, ${emailTable.contentClearedAt} IS NULL AND EXISTS (SELECT 1 FROM ${orderMail} WHERE ${orderMail.id} = ${emailTable.orderMailId} AND ${orderMail.ledgerPartyId} = ${emailTable.ledgerPartyId})),
-        (${mailCoverageStage.enum.linked}::text, EXISTS (SELECT 1 FROM (${emailPurchaseEvidenceSql()}) evidence JOIN "Purchase" p ON p.id = evidence."purchaseId" WHERE ${notDeleted("p")} AND p."vendorId" = membership.vendor AND evidence.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})))
+        (${mailCoverageStage.enum.linked}::text, EXISTS (SELECT 1 FROM (${emailLinkedPurchaseEvidenceSql()}) evidence JOIN "Purchase" p ON p.id = evidence."purchaseId" WHERE ${notDeleted("p")} AND p."vendorId" = membership.vendor AND evidence.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})))
       ) stages(stage, included)
       WHERE stages.included
     `,

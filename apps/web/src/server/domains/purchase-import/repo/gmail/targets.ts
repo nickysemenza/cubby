@@ -154,27 +154,25 @@ export async function listGmailSyncTargets(
   knownAttributions?: readonly SenderAttribution[],
   knownCharges?: readonly UnallocatedCharge[],
 ): Promise<GmailSyncTarget[]> {
-  const [members, vendors, charges, receiptSenders] = await Promise.all([
-    listMemberMailboxes(db),
-    getDb(db)
-      .select({
-        id: vendor.id,
-        shortcode: vendor.shortcode,
-        website: vendor.website,
-        orderEmailSenders: vendor.orderEmailSenders,
-      })
-      .from(vendor)
-      .where(and(notDeleted(vendor), isNull(vendor.systemKey))),
-    knownCharges ?? listUnallocatedCharges(db),
-    getDb(db)
-      .selectDistinct({
-        sender: email.sender,
-        mailboxId: email.mailboxId,
-        ledgerPartyId: email.ledgerPartyId,
-      })
-      .from(email)
-      .where(and(notDeleted(email), eq(email.classification, "related"))),
-  ]);
+  const members = await listMemberMailboxes(db);
+  const vendors = await getDb(db)
+    .select({
+      id: vendor.id,
+      shortcode: vendor.shortcode,
+      website: vendor.website,
+      orderEmailSenders: vendor.orderEmailSenders,
+    })
+    .from(vendor)
+    .where(and(notDeleted(vendor), isNull(vendor.systemKey)));
+  const charges = knownCharges ?? (await listUnallocatedCharges(db));
+  const receiptSenders = await getDb(db)
+    .selectDistinct({
+      sender: email.sender,
+      mailboxId: email.mailboxId,
+      ledgerPartyId: email.ledgerPartyId,
+    })
+    .from(email)
+    .where(and(notDeleted(email), eq(email.classification, "related")));
   const attributions =
     knownAttributions ??
     (await readSenderAttributions(db, [
