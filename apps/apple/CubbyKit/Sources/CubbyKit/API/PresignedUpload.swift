@@ -64,8 +64,10 @@ public enum PresignedUpload {
         contentType: String,
         session: URLSession = .cubbyShared
     ) async throws {
-        let (body, response) = try await session.upload(
-            for: makeRequest(url: url, contentType: contentType), from: data)
+        let (body, response) = try await normalizingTransportCancellation {
+            try await session.upload(
+                for: makeRequest(url: url, contentType: contentType), from: data)
+        }
         try validate(response: response, body: body)
     }
 
@@ -75,8 +77,10 @@ public enum PresignedUpload {
         contentType: String,
         session: URLSession = .cubbyShared
     ) async throws {
-        let (body, response) = try await session.upload(
-            for: makeRequest(url: url, contentType: contentType), fromFile: fileURL)
+        let (body, response) = try await normalizingTransportCancellation {
+            try await session.upload(
+                for: makeRequest(url: url, contentType: contentType), fromFile: fileURL)
+        }
         try validate(response: response, body: body)
     }
 

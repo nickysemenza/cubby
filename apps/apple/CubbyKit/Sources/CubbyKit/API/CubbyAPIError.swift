@@ -11,11 +11,19 @@ public struct CubbyAPIError: Error, LocalizedError, Sendable {
     public let detail: ErrorDetail?
     public let rawBody: Data
 
-    public init(status: Int, operationID: String, detail: ErrorDetail?, rawBody: Data = Data()) {
+    public let responseRequestId: String?
+    public let responseCFRayId: String?
+
+    public init(
+        status: Int, operationID: String, detail: ErrorDetail?, rawBody: Data = Data(),
+        responseRequestId: String? = nil, responseCFRayId: String? = nil
+    ) {
         self.status = status
         self.operationID = operationID
         self.detail = detail
         self.rawBody = rawBody
+        self.responseRequestId = responseRequestId
+        self.responseCFRayId = responseCFRayId
     }
 
     /// `true` for a 401 response — callers use this to drop the stored credential and return to
@@ -51,8 +59,22 @@ public struct CubbyAPIError: Error, LocalizedError, Sendable {
         return "Cubby could not complete this request (HTTP \(status))."
     }
 
+    public var resolvedRequestId: String? { detail?.requestId ?? responseRequestId }
+    public var resolvedCFRayId: String? { detail?.diagnostics?.cfRayId ?? responseCFRayId }
+    public var resolvedSentryEventId: String? { detail?.diagnostics?.sentryEventId }
+
+    public var resolvedCloudflareURL: URL? {
+        detail?.diagnostics?.cloudflareUrl.flatMap(URL.init(string:))
+            ?? resolvedCFRayId.map { _ in CubbyObservability.cloudflareObservabilityURL }
+    }
+
+    public var resolvedSentryURL: URL? {
+        detail?.diagnostics?.sentryUrl.flatMap(URL.init(string:))
+            ?? resolvedSentryEventId.flatMap(CubbyObservability.sentryEventURL(for:))
+    }
+
     public var failureReason: String? {
-        detail?.requestId.map { "Request \($0)" } ?? operationID
+        resolvedRequestId.map { "Request \($0)" } ?? operationID
     }
 
     public var recoverySuggestion: String? {
@@ -105,7 +127,7 @@ public struct CubbyAPIError: Error, LocalizedError, Sendable {
     }
 
     public struct Diagnostics: Decodable, Sendable {
-        public struct Cause: Decodable, Sendable {
+        public struct Cause: Decodable, Sendable, Equatable {
             public let name: String
             public let message: String
             public let stack: String?
@@ -113,6 +135,16 @@ public struct CubbyAPIError: Error, LocalizedError, Sendable {
             public let status: Int?
         }
 
+        public struct HTTPFailure: Decodable, Sendable, Equatable {
+            public let url: String
+            public let status: Int?
+            public let statusText: String?
+            public let contentType: String?
+            public let body: String?
+            public let elapsedMs: Double
+        }
+
+        public let http: HTTPFailure?
         public let origin: String
         public let operation: String
         public let entity: String?
@@ -125,6 +157,29 @@ public struct CubbyAPIError: Error, LocalizedError, Sendable {
         public let sentryUrl: String?
         public let cfRayId: String?
         public let cloudflareUrl: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case origin, operation, entity, module, stage, causes, truncated, batchIndex, sentryEventId,
+                sentryUrl, cfRayId, cloudflareUrl, http
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            origin = try values.decode(String.self, forKey: .origin)
+            operation = try values.decode(String.self, forKey: .operation)
+            stage = try values.decode(String.self, forKey: .stage)
+            causes = try values.decode([Cause].self, forKey: .causes)
+            entity = try values.decodeIfPresent(String.self, forKey: .entity)
+            module = try values.decodeIfPresent(String.self, forKey: .module)
+            truncated = try values.decodeIfPresent(Bool.self, forKey: .truncated)
+            batchIndex = try values.decodeIfPresent(Int.self, forKey: .batchIndex)
+            sentryEventId = try values.decodeIfPresent(String.self, forKey: .sentryEventId)
+            sentryUrl = try values.decodeIfPresent(String.self, forKey: .sentryUrl)
+            cfRayId = try values.decodeIfPresent(String.self, forKey: .cfRayId)
+            cloudflareUrl = try values.decodeIfPresent(String.self, forKey: .cloudflareUrl)
+            // Older responses with an unfamiliar HTTP extension still carry usable causes and IDs.
+            http = try? values.decode(HTTPFailure.self, forKey: .http)
+        }
     }
 
     /// The `ApiError` body, hand-decoded so a body that is merely *shaped* like JSON still
@@ -172,9 +227,14 @@ public struct CubbyAPIError: Error, LocalizedError, Sendable {
     /// Decodes a raw response body into a `CubbyAPIError`. A body that isn't an `ApiError`
     /// object (an HTML error page, an empty body, plain text) decodes to `detail == nil` rather
     /// than throwing.
-    public static func decode(status: Int, operationID: String, body: Data) -> CubbyAPIError {
+    public static func decode(
+        status: Int, operationID: String, body: Data, responseRequestId: String? = nil,
+        responseCFRayId: String? = nil
+    ) -> CubbyAPIError {
         let detail = try? JSONDecoder().decode(ErrorDetail.self, from: body)
-        return CubbyAPIError(status: status, operationID: operationID, detail: detail, rawBody: body)
+        return CubbyAPIError(
+            status: status, operationID: operationID, detail: detail, rawBody: body,
+            responseRequestId: responseRequestId, responseCFRayId: responseCFRayId)
     }
 
 }
@@ -192,7 +252,91 @@ extension Error {
             let code = api.detail?.code ?? "HTTP_\(api.status)"
             return "\(code): \(api.errorDescription ?? "Request failed")"
         }
+        if let auth = self as? AuthError { return auth.message }
+        if let urlError = self as? URLError {
+            return "\(urlError.localizedDescription) (URLError \(urlError.code.rawValue))"
+        }
+        if let decoding = self as? DecodingError {
+            // Some readers carry the field path and rejected value only in debugDescription.
+            if case .dataCorrupted(let context) = decoding,
+                let line = DiagnosticScrubber.scrubDiagnosticText(context.debugDescription)
+                    .split(whereSeparator: \.isNewline).first
+            {
+                return "\(decoding.diagnosticMessage) \(line.prefix(240))"
+            }
+            return decoding.diagnosticMessage
+        }
         if let localized = (self as? LocalizedError)?.errorDescription { return localized }
         return String(describing: self)
+    }
+}
+
+extension Error {
+    public var isCancellation: Bool {
+        func cancelled(_ error: any Error) -> Bool {
+            if error is CancellationError || (error as? AuthError) == .cancelled { return true }
+            let nsError = error as NSError
+            return nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
+        }
+        return cancelled(self) || underlyingDiagnosticErrors.contains(where: cancelled)
+    }
+
+    /// Foundation errors can share underlying causes, or even point back to an ancestor.
+    var underlyingDiagnosticErrors: [any Error] {
+        let root = self as NSError
+        var seen = [ObjectIdentifier(root): root]
+        var result: [any Error] = []
+        var pending = Array(root.underlyingErrors.reversed())
+        while let next = pending.popLast() {
+            let nsError = next as NSError
+            guard seen.updateValue(nsError, forKey: ObjectIdentifier(nsError)) == nil else { continue }
+            result.append(next)
+            pending.append(contentsOf: nsError.underlyingErrors.reversed())
+        }
+        return result
+    }
+}
+
+/// URLSession may report cancellation through either the Swift task or its NSError.
+func normalizingTransportCancellation<T: Sendable>(
+    isolation: isolated (any Actor)? = #isolation, _ operation: () async throws -> T
+) async throws -> T {
+    do {
+        return try await operation()
+    } catch let error where Task.isCancelled || error.isCancellation {
+        throw CancellationError()
+    }
+}
+
+extension DecodingError {
+    var diagnosticMessage: String {
+        let context: Context
+        var missingKey: (any CodingKey)?
+        let problem: String
+        switch self {
+        case .keyNotFound(let key, let detail):
+            context = detail
+            missingKey = key
+            problem = "Missing key"
+        case .valueNotFound(let type, let detail):
+            context = detail
+            problem = "Missing value (expected \(type))"
+        case .typeMismatch(let type, let detail):
+            context = detail
+            problem = "Type mismatch (expected \(type))"
+        case .dataCorrupted(let detail):
+            context = detail
+            problem = "Invalid data"
+        @unknown default:
+            return "The response could not be decoded."
+        }
+        let path = (context.codingPath + [missingKey].compactMap { $0 }).reduce(into: "") { path, key in
+            if let index = key.intValue {
+                path += "[\(index)]"
+            } else {
+                path += (path.isEmpty ? "" : ".") + key.stringValue
+            }
+        }
+        return "\(problem) at \(path.isEmpty ? "response root" : path)."
     }
 }

@@ -265,16 +265,26 @@ struct NativeHTTPTransport: Sendable {
         }
         let task = session.dataTask(with: request)
         task.delegate = delegate
-        let (data, response) = try await withTaskCancellationHandler {
-            try Task.checkCancellation()
-            return try await delegate.collect(task)
-        } onCancel: {
-            task.cancel()
+        let (data, response) = try await normalizingTransportCancellation {
+            try await withTaskCancellationHandler {
+                try Task.checkCancellation()
+                return try await delegate.collect(task)
+            } onCancel: {
+                task.cancel()
+            }
         }
         try Task.checkCancellation()
         guard (200..<300).contains(response.statusCode) else {
+            func header(_ field: String) -> String? {
+                guard
+                    let value = response.value(forHTTPHeaderField: field)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty
+                else { return nil }
+                return value
+            }
             throw CubbyAPIError.decode(
-                status: response.statusCode, operationID: operationName, body: data)
+                status: response.statusCode, operationID: operationName, body: data,
+                responseRequestId: header("x-request-id"), responseCFRayId: header("cf-ray"))
         }
         return (data, response.statusCode)
     }

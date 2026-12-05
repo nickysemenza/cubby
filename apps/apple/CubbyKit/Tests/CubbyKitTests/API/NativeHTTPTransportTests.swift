@@ -375,6 +375,24 @@ struct NativeHTTPTransportTests {
         #expect(await credentials.current() == .bearer("valid"))
     }
 
+    @Test func proxyFailurePreservesResponseIdentifiers() async throws {
+        let (credentials, _) = try provider(with: nil)
+        NativeTransportStub.handler.withLock {
+            $0 = { _ in
+                (502, Data("Bad gateway".utf8), ["CF-Ray": " test-ray ", "X-Request-Id": " test-request "])
+            }
+        }
+        do {
+            _ = try await transport(credentials).send(operationID: "entity.list")
+            Issue.record("Expected proxy failure")
+        } catch let error as CubbyAPIError {
+            #expect(error.status == 502)
+            #expect(error.detail == nil)
+            #expect(error.responseCFRayId == "test-ray")
+            #expect(error.responseRequestId == "test-request")
+        }
+    }
+
     @Test func cancellationKeepsItsIdentity() async throws {
         let (credentials, _) = try provider(with: nil)
         let gate = Gate()
@@ -392,7 +410,7 @@ struct NativeHTTPTransportTests {
             _ = try await pending.value
             Issue.record("Expected cancellation")
         } catch {
-            #expect(error is CancellationError || (error as? URLError)?.code == .cancelled)
+            #expect(error is CancellationError)
         }
     }
 
