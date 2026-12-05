@@ -1,9 +1,9 @@
 import { computedFieldEnvelope } from "@cubby/schemas/field-envelope";
 import { testShortcode } from "@cubby/schemas/testing";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, renderHook } from "@testing-library/react";
+import { act, render, renderHook, screen } from "@testing-library/react";
 import { fromPartial } from "@total-typescript/shoehorn";
-import type { ReactNode } from "react";
+import { type ReactNode, Suspense, startTransition, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
@@ -16,9 +16,12 @@ import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 import type { CubbyRow as Row } from "../../ui/data-table/table-features";
 import type { ActionVerbId } from "./action-verbs";
 import { useDismissEmailForPurchaseAction } from "./email-entity-actions";
-import { defineEntityAction } from "./entity-action-definition";
+import {
+  defineEntityAction,
+  lazyEntityActionModule,
+} from "./entity-action-definition";
 import type { EntityActionHandles } from "./entity-actions";
-import { useEntityActions } from "./entity-actions";
+import { preloadEntityActions, useEntityActions } from "./entity-actions";
 
 installFeatures();
 
@@ -282,6 +285,112 @@ describe("useEntityActions", () => {
     expect(() => rerender({ entity: "task" })).toThrow(
       /must be constant for a component instance/,
     );
+  });
+
+  it("replays lazy action hooks under concurrent rendering and resolves synchronously once preloaded", async () => {
+    const firstModule = lazyEntityActionModule(() =>
+      Promise.resolve().then(() => ({
+        useFirst: (): EntityActionHandles => {
+          const [label] = useState("first-ready");
+          return {
+            run: succeeds,
+            rowMenuItem: () => null,
+            dialog: <span>{label}</span>,
+          };
+        },
+      })),
+    );
+    const secondModule = lazyEntityActionModule(() =>
+      Promise.resolve().then(() => ({
+        useSecond: (): EntityActionHandles => {
+          const [label] = useState("second-ready");
+          return {
+            run: succeeds,
+            rowMenuItem: () => null,
+            dialog: <span>{label}</span>,
+          };
+        },
+      })),
+    );
+    const lazyRegistry: readonly EntityActionDefinition[] = [
+      defineEntityAction({
+        verb: "addToInventory",
+        entities: ["product"],
+        arity: "both",
+        ...firstModule((m) => m.useFirst),
+      }),
+      defineEntityAction({
+        verb: "discard",
+        entities: ["product"],
+        arity: "single",
+        ...secondModule((m) => m.useSecond),
+      }),
+    ];
+
+    function Host() {
+      const actions = useEntityActions<TestRow>("product", lazyRegistry);
+      const [trailing] = useState("trailing-hook");
+      return (
+        <div>
+          {actions.dialogs}
+          <span>{trailing}</span>
+        </div>
+      );
+    }
+
+    using consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+
+    const { rerender } = render(
+      <Suspense fallback={<span>loading</span>}>{null}</Suspense>,
+      { wrapper: metadataWrapper },
+    );
+    await act(async () => {
+      startTransition(() => {
+        rerender(
+          <Suspense fallback={<span>loading</span>}>
+            <Host />
+          </Suspense>,
+        );
+      });
+    });
+
+    expect(await screen.findByText("first-ready")).toBeVisible();
+    expect(screen.getByText("second-ready")).toBeVisible();
+    expect(screen.getByText("trailing-hook")).toBeVisible();
+    expect(consoleError).not.toHaveBeenCalled();
+
+    // A fresh lazy module awaited via preloadEntityActions resolves
+    // synchronously without a Suspense boundary.
+    const preloadedModule = lazyEntityActionModule(() =>
+      Promise.resolve({
+        usePreloaded: (): EntityActionHandles => {
+          const [label] = useState("preloaded-ready");
+          return {
+            run: succeeds,
+            rowMenuItem: () => null,
+            dialog: <span>{label}</span>,
+          };
+        },
+      }),
+    );
+    const preloadedRegistry: readonly EntityActionDefinition[] = [
+      defineEntityAction({
+        verb: "addToInventory",
+        entities: ["product"],
+        arity: "both",
+        ...preloadedModule((m) => m.usePreloaded),
+      }),
+    ];
+    await preloadEntityActions("product", preloadedRegistry);
+    const { result } = renderHook(
+      () => useEntityActions<TestRow>("product", preloadedRegistry),
+      { wrapper: metadataWrapper },
+    );
+    expect(
+      render(<div>{result.current.dialogs}</div>).container.textContent,
+    ).toBe("preloaded-ready");
   });
 });
 

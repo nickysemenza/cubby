@@ -1,27 +1,18 @@
-import { use } from "react";
-
 import {
   INVENTORY_DIALOG_READ_FIELDS,
   EXPENSE_MARK_PURCHASED_READ_FIELDS,
   EXPENSE_RECEIVE_READ_FIELDS,
 } from "~/entity/actions/action-read-fields";
-import { defineEntityAction } from "~/entity/actions/entity-action-definition";
-import type { EntityActionHandles } from "~/entity/actions/entity-actions";
-
-function actionModule<M>(load: () => Promise<M>) {
-  let module: M | undefined;
-  let pending: Promise<M> | undefined;
-  const preload = () =>
-    (pending ??= load().then((loaded) => (module = loaded)));
-  return (hook: (module: M) => () => EntityActionHandles) => ({
-    preload,
-    use: () => hook(module ?? use(preload()))(),
-  });
-}
+import {
+  defineEntityAction,
+  lazyEntityActionModule,
+} from "~/entity/actions/entity-action-definition";
 
 // Query planning needs readFields synchronously. Load the hooks and dialogs
 // only when the matching entity actually mounts its actions.
-const recipe = actionModule(() => import("./recipe/recipe-entity-actions"));
+const recipe = lazyEntityActionModule(
+  () => import("./recipe/recipe-entity-actions"),
+);
 const recipeEntityActionDefinitions = [
   defineEntityAction({
     verb: "duplicate",
@@ -34,7 +25,7 @@ const recipeEntityActionDefinitions = [
   }),
 ] as const;
 
-const inventoryLocation = actionModule(
+const inventoryLocation = lazyEntityActionModule(
   () => import("./inventory/inventory-location-entity-actions"),
 );
 const inventoryLocationEntityActionDefinitions = [
@@ -75,7 +66,7 @@ const inventoryLocationEntityActionDefinitions = [
   }),
 ] as const;
 
-const discard = actionModule(
+const discard = lazyEntityActionModule(
   () => import("./inventory/discard-inventory-action"),
 );
 const discardInventoryActionDefinition = defineEntityAction({
@@ -94,7 +85,9 @@ const discardInventoryActionDefinition = defineEntityAction({
   ...discard((m) => m.useDiscardInventoryAction),
 });
 
-const receive = actionModule(() => import("./expense/receive-expense-action"));
+const receive = lazyEntityActionModule(
+  () => import("./expense/receive-expense-action"),
+);
 const receiveExpenseActionDefinition = defineEntityAction({
   verb: "receive",
   entities: ["expense"],
@@ -106,7 +99,9 @@ const receiveExpenseActionDefinition = defineEntityAction({
   ...receive((m) => m.useReceiveExpenseAction),
 });
 
-const tracker = actionModule(() => import("./task/tracker-entity-actions"));
+const tracker = lazyEntityActionModule(
+  () => import("./task/tracker-entity-actions"),
+);
 const markExpensePurchasedActionDefinition = defineEntityAction({
   readFields: EXPENSE_MARK_PURCHASED_READ_FIELDS,
   verb: "markPurchased",
@@ -130,7 +125,7 @@ const createProjectFromTasksActionDefinition = defineEntityAction({
   ...tracker((m) => m.useCreateProjectFromTasksAction),
 });
 
-const addToInventory = actionModule(
+const addToInventory = lazyEntityActionModule(
   () => import("./product/add-to-inventory-action"),
 );
 const addToInventoryActionDefinition = defineEntityAction({
