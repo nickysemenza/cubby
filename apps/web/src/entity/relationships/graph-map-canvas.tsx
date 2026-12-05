@@ -6,19 +6,13 @@ import type {
 } from "@cubby/schemas/entity-graph";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import {
-  Background,
-  BackgroundVariant,
   type Connection,
   MarkerType,
-  MiniMap,
   type NodeChange,
   Position,
-  ReactFlow,
   type ReactFlowInstance,
-  SelectionMode,
   type Viewport,
 } from "@xyflow/react";
-import { cn } from "cn";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
@@ -32,9 +26,12 @@ import {
 } from "~/entity/entities";
 import { entityMetadata, entityMetadataQueryOptions } from "~/entity/metadata";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { useColorScheme } from "~/ui/hooks/use-appearance";
 
 import { graphBranchKey, graphRefKey } from "./entity-graph-state";
+import {
+  FlowStudioShell,
+  useFlowStudioKeyboard,
+} from "./flow/flow-studio-shell";
 import { GraphCanvasDock } from "./flow/graph-canvas-dock";
 import {
   GraphCanvasProvider,
@@ -47,7 +44,6 @@ import type {
   GraphLensMode,
   GraphNodeViewModel,
   GraphPrecomputedFact,
-  GraphToolMode,
 } from "./flow/graph-flow-types";
 import {
   extractNodeHealth,
@@ -69,9 +65,6 @@ import {
   type GraphMapRect,
 } from "./graph-map-layout";
 import { graphBranchCount } from "./graph-map-state";
-
-import "@xyflow/react/dist/style.css";
-import "./graph-map.css";
 
 const MIN_ZOOM = 0.15;
 const MAX_ZOOM = 2.5;
@@ -260,7 +253,6 @@ export function GraphMapCanvas({
   lensMode?: GraphLensMode;
   onLensModeChange?: (lens: GraphLensMode) => void;
 }) {
-  const colorScheme = useColorScheme();
   const queryClient = useQueryClient();
 
   const [positions, setPositions] = useState<Record<string, GraphMapRect>>(
@@ -280,8 +272,6 @@ export function GraphMapCanvas({
   const lensMode = controlledLens ?? localLens;
   const setLensMode = onLensModeChange ?? setLocalLens;
 
-  const [toolMode, setToolMode] = useState<GraphToolMode>("select");
-  const [spacePanning, setSpacePanning] = useState(false);
   const [locked, setLocked] = useState(false);
   const [showMiniMap, setShowMiniMap] = useState(true);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | undefined>();
@@ -1258,35 +1248,24 @@ export function GraphMapCanvas({
     [onFindPath],
   );
 
-  // Keyboard shortcuts (Space temporary pan, V select, H pan, F fit, C center, E expand, L cycle layout, Esc clear).
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.target;
-      if (
-        target instanceof HTMLElement &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      if (event.code === "Space" && !event.repeat) {
-        setSpacePanning(true);
-        return;
-      }
+  // Studio keys (V, H, Space, F, Esc) plus graph keys: C center, E expand, L cycle layout, Cmd/Ctrl+Z undo/redo.
+  const { setToolMode, panMode } = useFlowStudioKeyboard({
+    onFitView: fitAll,
+    onEscape: () => {
+      setIsolatedNodeId(undefined);
+      onSelectEdge(undefined);
+    },
+    onShortcut: (event) => {
+      const key = event.key.toLowerCase();
       if (event.metaKey || event.ctrlKey) {
-        if (event.key.toLowerCase() === "z") {
+        if (key === "z") {
           event.preventDefault();
           if (event.shiftKey) handleRedo();
           else handleUndo();
         }
         return;
       }
-      const key = event.key.toLowerCase();
-      if (key === "v") setToolMode("select");
-      else if (key === "h") setToolMode("pan");
-      else if (key === "f") fitAll();
-      else if (key === "c") centerSelection();
+      if (key === "c") centerSelection();
       else if (key === "l") {
         const order: readonly GraphLayoutMode[] = [
           "layered",
@@ -1299,32 +1278,9 @@ export function GraphMapCanvas({
       } else if (key === "e") {
         const current = nodesByKey.get(selected);
         if (current) onExpandNode?.(current);
-      } else if (event.key === "Escape") {
-        setIsolatedNodeId(undefined);
-        onSelectEdge(undefined);
       }
-    };
-    const onKeyUp = (event: KeyboardEvent) => {
-      if (event.code === "Space") setSpacePanning(false);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("keyup", onKeyUp);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("keyup", onKeyUp);
-    };
-  }, [
-    fitAll,
-    centerSelection,
-    layoutMode,
-    handleReorganize,
-    handleUndo,
-    handleRedo,
-    nodesByKey,
-    selected,
-    onExpandNode,
-    onSelectEdge,
-  ]);
+    },
+  });
 
   const actions = useMemo<GraphCanvasActions>(
     () => ({
@@ -1370,153 +1326,127 @@ export function GraphMapCanvas({
     ],
   );
 
-  const effectivePanMode = toolMode === "pan" || spacePanning;
-
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <section
-        ref={containerRef}
-        className="graph-map @container min-h-0 flex-1"
-        data-full-bleed={fullBleed}
-        data-animating={animating}
-        data-path-mode={Boolean(pathStartKey)}
-        aria-label="Relationship graph"
-      >
-        <GraphCanvasProvider actions={actions} interaction={interactionState}>
-          <ReactFlow<GraphCanvasFlowNode, GraphFlowEdge>
-            className={cn(
-              "opacity-0 transition-opacity duration-200 ease-out data-[ready=true]:opacity-100 motion-reduce:transition-none",
-            )}
-            data-ready={ready}
-            colorMode={colorScheme}
-            nodes={flowNodes}
-            edges={flowEdges}
-            nodeTypes={GRAPH_NODE_TYPES}
-            edgeTypes={GRAPH_EDGE_TYPES}
-            onInit={(instance) => {
-              flowRef.current = instance;
-            }}
-            onNodeClick={(_, node) => {
-              if (node.type === "record") {
-                if (pathStartKey && node.id !== pathStartKey) {
-                  onFindPath?.(pathStartKey, node.id);
-                } else {
-                  onSelect(node.id);
-                }
+      <GraphCanvasProvider actions={actions} interaction={interactionState}>
+        <FlowStudioShell<GraphCanvasFlowNode, GraphFlowEdge>
+          className="min-h-0 flex-1"
+          canvasLabel="Relationship graph"
+          canvasRef={containerRef}
+          canvasAttributes={{
+            "data-animating": animating,
+            "data-path-mode": Boolean(pathStartKey),
+          }}
+          fullBleed={fullBleed}
+          ready={ready}
+          panMode={panMode}
+          showMiniMap={showMiniMap}
+          miniMapNodeColor={minimapNodeColor}
+          statusMessage={layingOut ? "Placing new records…" : undefined}
+          nodes={flowNodes}
+          edges={flowEdges}
+          nodeTypes={GRAPH_NODE_TYPES}
+          edgeTypes={GRAPH_EDGE_TYPES}
+          onInit={(instance) => {
+            flowRef.current = instance;
+          }}
+          onNodeClick={(_, node) => {
+            if (node.type === "record") {
+              if (pathStartKey && node.id !== pathStartKey) {
+                onFindPath?.(pathStartKey, node.id);
+              } else {
+                onSelect(node.id);
               }
+            }
+          }}
+          onNodeDragStart={() => {
+            dragStartSnapshotRef.current = {
+              positions: { ...positionsRef.current },
+              pinned: [...pinnedRef.current],
+            };
+          }}
+          onNodeDragStop={(_, node) => {
+            if (dragStartSnapshotRef.current) {
+              pushHistory(dragStartSnapshotRef.current);
+              dragStartSnapshotRef.current = null;
+            }
+            if (node.type === "record" || node.type === "branch") {
+              setPinnedSet((old) => {
+                if (old.has(node.id)) return old;
+                const next = new Set(old).add(node.id);
+                camera.pinned = [...next];
+                return next;
+              });
+            }
+          }}
+          onNodesChange={handleNodesChange}
+          onEdgeClick={(_, edge) => {
+            if (!edge.id.startsWith("stem:")) onSelectEdge(edge.id);
+          }}
+          onEdgesChange={(changes) => {
+            const selection = changes.find(
+              (change) => change.type === "select" && change.selected,
+            );
+            if (selection?.type === "select") onSelectEdge(selection.id);
+          }}
+          onConnect={handleConnect}
+          onSelectionChange={({ nodes: selectedFlowNodes }) => {
+            const recordIds = selectedFlowNodes
+              .filter((item) => item.type === "record")
+              .map((item) => item.id);
+            onSelectionChangeNodes?.(recordIds);
+          }}
+          onPaneClick={() => {
+            setIsolatedNodeId(undefined);
+            onSelectEdge(undefined);
+          }}
+          nodesDraggable={!locked}
+          nodesConnectable={!locked}
+          minZoom={MIN_ZOOM}
+          maxZoom={MAX_ZOOM}
+          defaultViewport={camera.viewport ?? DEFAULT_VIEWPORT}
+          onMoveEnd={(_, viewport) => {
+            camera.viewport = viewport;
+          }}
+        >
+          <GraphCanvasDock
+            toolMode={panMode ? "pan" : "select"}
+            onToolModeChange={setToolMode}
+            layoutMode={layoutMode}
+            onLayoutModeChange={(mode) => handleReorganize(mode)}
+            groupingMode={groupingMode}
+            onGroupingModeChange={(mode) => {
+              setGroupingMode(mode);
+              setCollapsedGroups(new Set());
+              triggerAnimation();
+              setLayoutTrigger((n) => n + 1);
             }}
-            onNodeDragStart={() => {
-              dragStartSnapshotRef.current = {
-                positions: { ...positionsRef.current },
-                pinned: [...pinnedRef.current],
-              };
-            }}
-            onNodeDragStop={(_, node) => {
-              if (dragStartSnapshotRef.current) {
-                pushHistory(dragStartSnapshotRef.current);
-                dragStartSnapshotRef.current = null;
-              }
-              if (node.type === "record" || node.type === "branch") {
-                setPinnedSet((old) => {
-                  if (old.has(node.id)) return old;
-                  const next = new Set(old).add(node.id);
-                  camera.pinned = [...next];
-                  return next;
-                });
-              }
-            }}
-            onNodesChange={handleNodesChange}
-            onEdgeClick={(_, edge) => {
-              if (!edge.id.startsWith("stem:")) onSelectEdge(edge.id);
-            }}
-            onEdgesChange={(changes) => {
-              const selection = changes.find(
-                (change) => change.type === "select" && change.selected,
-              );
-              if (selection?.type === "select") onSelectEdge(selection.id);
-            }}
-            onConnect={handleConnect}
-            onSelectionChange={({ nodes: selectedFlowNodes }) => {
-              const recordIds = selectedFlowNodes
-                .filter((item) => item.type === "record")
-                .map((item) => item.id);
-              onSelectionChangeNodes?.(recordIds);
-            }}
-            onPaneClick={() => {
-              setIsolatedNodeId(undefined);
-              onSelectEdge(undefined);
-            }}
-            nodesDraggable={!locked}
-            nodesConnectable={!locked}
-            edgesReconnectable={false}
-            deleteKeyCode={null}
-            onlyRenderVisibleElements
-            minZoom={MIN_ZOOM}
-            maxZoom={MAX_ZOOM}
-            defaultViewport={camera.viewport ?? DEFAULT_VIEWPORT}
-            onMoveEnd={(_, viewport) => {
-              camera.viewport = viewport;
-            }}
-            panOnDrag={effectivePanMode ? true : [1, 2]}
-            selectionOnDrag={!effectivePanMode}
-            selectionMode={SelectionMode.Partial}
-            zoomOnScroll
-            zoomOnPinch
-            zoomOnDoubleClick={false}
-            fitView={false}
-            proOptions={{ hideAttribution: true }}
-          >
-            <Background variant={BackgroundVariant.Dots} gap={24} size={1.25} />
-            <GraphCanvasDock
-              toolMode={effectivePanMode ? "pan" : "select"}
-              onToolModeChange={setToolMode}
-              layoutMode={layoutMode}
-              onLayoutModeChange={(mode) => handleReorganize(mode)}
-              groupingMode={groupingMode}
-              onGroupingModeChange={(mode) => {
-                setGroupingMode(mode);
-                setCollapsedGroups(new Set());
-                triggerAnimation();
-                setLayoutTrigger((n) => n + 1);
-              }}
-              lensMode={lensMode}
-              onLensModeChange={setLensMode}
-              locked={locked}
-              onToggleLock={() => setLocked((value) => !value)}
-              showMiniMap={showMiniMap}
-              onToggleMiniMap={() => setShowMiniMap((value) => !value)}
-              canUndo={historyState.past.length > 0}
-              canRedo={historyState.future.length > 0}
-              onUndo={handleUndo}
-              onRedo={handleRedo}
-              onZoomIn={() => void flowRef.current?.zoomIn({ duration: 160 })}
-              onZoomOut={() => void flowRef.current?.zoomOut({ duration: 160 })}
-              onZoomTo={zoomTo}
-              onFitAll={fitAll}
-              onFitFocus={fitFocus}
-              onCenterSelection={centerSelection}
-              onReorganize={() => handleReorganize()}
-              onClearPins={handleClearPins}
-              pinnedCount={pinnedSet.size}
-              showSiblings={showSiblings}
-              onToggleSiblings={onToggleSiblings}
-              onCollapseAll={onCollapseAll}
-              onExportSvg={handleExportSvg}
-            />
-            {showMiniMap ? (
-              <MiniMap
-                pannable
-                zoomable
-                nodeColor={minimapNodeColor}
-                className="hidden @min-[540px]:block"
-              />
-            ) : null}
-          </ReactFlow>
-        </GraphCanvasProvider>
-        {layingOut ? (
-          <output className="sr-only">Placing new records…</output>
-        ) : null}
-      </section>
+            lensMode={lensMode}
+            onLensModeChange={setLensMode}
+            locked={locked}
+            onToggleLock={() => setLocked((value) => !value)}
+            showMiniMap={showMiniMap}
+            onToggleMiniMap={() => setShowMiniMap((value) => !value)}
+            canUndo={historyState.past.length > 0}
+            canRedo={historyState.future.length > 0}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            onZoomIn={() => void flowRef.current?.zoomIn({ duration: 160 })}
+            onZoomOut={() => void flowRef.current?.zoomOut({ duration: 160 })}
+            onZoomTo={zoomTo}
+            onFitAll={fitAll}
+            onFitFocus={fitFocus}
+            onCenterSelection={centerSelection}
+            onReorganize={() => handleReorganize()}
+            onClearPins={handleClearPins}
+            pinnedCount={pinnedSet.size}
+            showSiblings={showSiblings}
+            onToggleSiblings={onToggleSiblings}
+            onCollapseAll={onCollapseAll}
+            onExportSvg={handleExportSvg}
+          />
+        </FlowStudioShell>
+      </GraphCanvasProvider>
       {error !== null && (
         <ErrorDisplay
           error={error}

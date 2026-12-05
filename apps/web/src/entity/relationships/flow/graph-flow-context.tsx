@@ -1,4 +1,3 @@
-import { type ReactFlowState, useStore } from "@xyflow/react";
 import {
   createContext,
   type ReactNode,
@@ -8,11 +7,7 @@ import {
   useRef,
 } from "react";
 
-import type {
-  GraphCanvasActions,
-  GraphLensMode,
-  GraphZoomTier,
-} from "./graph-flow-types";
+import type { GraphCanvasActions, GraphLensMode } from "./graph-flow-types";
 
 export interface GraphCanvasInteractionState {
   lens: GraphLensMode;
@@ -134,29 +129,4 @@ export function useGraphCanvasActions(): GraphCanvasActions {
 
 export function useGraphCanvasInteraction(): GraphCanvasInteractionState {
   return useContext(GraphCanvasInteractionContext);
-}
-
-const selectZoomTier = (state: ReactFlowState): GraphZoomTier =>
-  state.transform[2] < 0.45
-    ? "macro"
-    : state.transform[2] < 0.85
-      ? "standard"
-      : "detail";
-
-/**
- * Subscribes only to discrete semantic zoom tier transitions (`0.45` and `0.85`),
- * preventing node re-renders on intermediate zoom frames.
- */
-export function useZoomTier(): GraphZoomTier {
-  return useStore(selectZoomTier);
-}
-
-const selectShowEdgeLabels = (state: ReactFlowState): boolean =>
-  state.transform[2] >= 0.72;
-
-/**
- * Subscribes only to the `0.72` zoom threshold for displaying edge pill labels.
- */
-export function useShowEdgeLabels(): boolean {
-  return useStore(selectShowEdgeLabels);
 }

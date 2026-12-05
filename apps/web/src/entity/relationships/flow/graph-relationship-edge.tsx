@@ -4,16 +4,17 @@ import {
   type Edge,
   EdgeLabelRenderer,
   type EdgeProps,
-  getBezierPath,
-  type Position,
 } from "@xyflow/react";
 import { cn } from "cn";
 import { type CSSProperties, memo } from "react";
 
 import {
+  computeFlowEdgeGeometry,
+  useFlowShowEdgeLabels,
+} from "./flow-studio-shell";
+import {
   useGraphCanvasActions,
   useGraphCanvasInteraction,
-  useShowEdgeLabels,
 } from "./graph-flow-context";
 import type { GraphEdgeViewModel } from "./graph-flow-types";
 
@@ -23,85 +24,6 @@ export type GraphFlowEdge = Edge<
   FlowEdgeData<GraphEdgeViewModel>,
   "relationship"
 >;
-
-const PARALLEL_OFFSET_PX = 28;
-
-interface EdgeGeometry {
-  edgePath: string;
-  labelX: number;
-  labelY: number;
-}
-
-function computeEdgeGeometry({
-  sourceX,
-  sourceY,
-  targetX,
-  targetY,
-  sourcePosition,
-  targetPosition,
-  parallelIndex,
-  parallelCount,
-}: {
-  sourceX: number;
-  sourceY: number;
-  targetX: number;
-  targetY: number;
-  sourcePosition: Position;
-  targetPosition: Position;
-  parallelIndex: number;
-  parallelCount: number;
-}): EdgeGeometry {
-  if (parallelCount <= 1) {
-    const [edgePath, labelX, labelY] = getBezierPath({
-      sourceX,
-      sourceY,
-      sourcePosition,
-      targetX,
-      targetY,
-      targetPosition,
-    });
-    return { edgePath, labelX, labelY };
-  }
-
-  const dx = targetX - sourceX;
-  const dy = targetY - sourceY;
-  const len = Math.hypot(dx, dy);
-  if (len < 1) {
-    const [edgePath, labelX, labelY] = getBezierPath({
-      sourceX,
-      sourceY,
-      sourcePosition,
-      targetX,
-      targetY,
-      targetPosition,
-    });
-    return { edgePath, labelX, labelY };
-  }
-
-  // Canonicalize the perpendicular normal direction by endpoint order so
-  // opposite-direction parallel edges (A->B and B->A) always fan apart.
-  const forward =
-    sourceX < targetX || (sourceX === targetX && sourceY <= targetY);
-  const cdx = forward ? dx : -dx;
-  const cdy = forward ? dy : -dy;
-  const nx = -cdy / len;
-  const ny = cdx / len;
-
-  const offset = parallelIndex * PARALLEL_OFFSET_PX;
-  const midX = (sourceX + targetX) / 2;
-  const midY = (sourceY + targetY) / 2;
-
-  // For quadratic Bezier Q(cx, cy), B(0.5) = mid + 0.5 * (control - mid),
-  // so placing control at mid + 2 * offset shifts the curve midpoint by `offset`.
-  const cx = midX + nx * offset * 2;
-  const cy = midY + ny * offset * 2;
-
-  return {
-    edgePath: `M ${sourceX} ${sourceY} Q ${cx} ${cy} ${targetX} ${targetY}`,
-    labelX: midX + nx * offset,
-    labelY: midY + ny * offset,
-  };
-}
 
 function resolveStrokeStyle({
   isStem,
@@ -184,7 +106,7 @@ const GraphRelationshipEdge = memo(function GraphRelationshipEdge({
 }: EdgeProps<GraphFlowEdge>) {
   const actions = useGraphCanvasActions();
   const interaction = useGraphCanvasInteraction();
-  const showEdgeLabels = useShowEdgeLabels();
+  const showEdgeLabels = useFlowShowEdgeLabels();
 
   const isStem = Boolean(data?.isStem);
   const isDerived = Boolean(data?.isDerived);
@@ -200,7 +122,7 @@ const GraphRelationshipEdge = memo(function GraphRelationshipEdge({
   const isActive = Boolean(selected || isHovered || isHighlighted || isPath);
   const isDimmed = interaction.dimOthers && !isActive;
 
-  const { edgePath, labelX, labelY } = computeEdgeGeometry({
+  const { edgePath, labelX, labelY } = computeFlowEdgeGeometry({
     sourceX,
     sourceY,
     targetX,

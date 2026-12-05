@@ -10,10 +10,6 @@ export type GraphLayoutMode = "layered" | "radial" | "cluster";
 
 export type GraphLensMode = "domain" | "spend" | "health" | "recency";
 
-export type GraphToolMode = "select" | "pan";
-
-export type GraphZoomTier = "macro" | "standard" | "detail";
-
 export type GraphGroupingMode = "none" | "entityKind" | "container";
 
 export interface GraphPrecomputedFact {

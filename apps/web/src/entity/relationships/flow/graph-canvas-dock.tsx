@@ -43,16 +43,16 @@ import { Kbd } from "~/ui/primitives/kbd";
 import { Separator } from "~/ui/primitives/separator";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 
+import type { FlowToolMode } from "./flow-studio-shell";
 import type {
   GraphGroupingMode,
   GraphLayoutMode,
   GraphLensMode,
-  GraphToolMode,
 } from "./graph-flow-types";
 
 export interface GraphCanvasDockProps {
-  toolMode: GraphToolMode;
-  onToolModeChange: (mode: GraphToolMode) => void;
+  toolMode: FlowToolMode;
+  onToolModeChange: (mode: FlowToolMode) => void;
   layoutMode: GraphLayoutMode;
   onLayoutModeChange: (mode: GraphLayoutMode) => void;
   groupingMode: GraphGroupingMode;
