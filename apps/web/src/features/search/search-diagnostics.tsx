@@ -178,11 +178,20 @@ export function SearchDiagnosticsBar({
   const active = lanes.filter(
     (item) => item.state !== "idle" && item.state !== "skipped",
   );
+  // Rebase the waterfall to the earliest active fetch in the current wave so
+  // background refetches (e.g. window focus minutes later) do not crush every
+  // bar into the right edge of the track.
+  const timed = active.filter((item) => item.detail !== "Client cache");
+  const originSource = timed.length > 0 ? timed : active;
+  const origin =
+    originSource.length > 0
+      ? Math.min(...originSource.map((item) => item.startedAtOffsetMs))
+      : 0;
   const end = Math.max(
     1,
     ...active.map(
       (item) =>
-        item.startedAtOffsetMs +
+        Math.max(0, item.startedAtOffsetMs - origin) +
         (item.clientMs ?? item.diagnostics?.totalMs ?? 0),
     ),
   );
@@ -208,8 +217,9 @@ export function SearchDiagnosticsBar({
       {active.length > 0 && (
         <div aria-label="Lane timing waterfall" className="space-y-0.5">
           {active.map((item) => {
+            const offset = Math.max(0, item.startedAtOffsetMs - origin);
             const duration = item.clientMs ?? item.diagnostics?.totalMs ?? 0;
-            const description = `${item.label} starts at +${ms(item.startedAtOffsetMs)}, ${item.clientMs === null ? item.state : ms(duration)}`;
+            const description = `${item.label} starts at +${ms(offset)}, ${item.clientMs === null ? item.state : ms(duration)}`;
             return (
               <div
                 key={item.id}
@@ -225,7 +235,7 @@ export function SearchDiagnosticsBar({
                   <span
                     className="absolute inset-y-0 min-w-px rounded-sm bg-primary/70"
                     style={{
-                      left: `min(calc(100% - 1px), ${(100 * item.startedAtOffsetMs) / end}%)`,
+                      left: `min(calc(100% - 1px), ${(100 * offset) / end}%)`,
                       width: `${(100 * duration) / end}%`,
                     }}
                   />

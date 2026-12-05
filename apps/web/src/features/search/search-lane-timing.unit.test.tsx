@@ -31,13 +31,22 @@ it("separates a delayed lane's client RTT from its queue time and cached reopens
   const sampleCount = snapshot().commandSearch.records.length;
   function Panel({ gate }: { gate: SearchLaneGate }) {
     const timeline = useSearchLaneTiming("sample", undefined, true);
+    const lexical = {
+      id: "lexical" as const,
+      label: "Lexical",
+      state: "ready" as const,
+      startedAtOffsetMs: 0,
+      clientMs: 25,
+      resultCount: 1,
+      diagnostics,
+    };
     const lane = useSearchLaneQuery(timeline, "photos", gate, {
       queryKey: search.photos.queryKey({ query: "sample", limit: 5 }),
       queryFn: fetch,
       enabled: gate === "active",
       staleTime: Infinity,
     });
-    return <SearchDiagnosticsBar lanes={[lane.metrics]} />;
+    return <SearchDiagnosticsBar lanes={[lexical, lane.metrics]} />;
   }
   const view = (gate: SearchLaneGate) => (
     <QueryClientProvider client={client}>
@@ -70,5 +79,52 @@ it("separates a delayed lane's client RTT from its queue time and cached reopens
     ui.unmount();
     client.clear();
     clock.mockRestore();
+  }
+});
+
+it("rebases the waterfall to the earliest active fetch after a delayed refetch wave", () => {
+  const diagnostics: SearchDiagnostics = {
+    totalMs: 40,
+    readPolicy: "cached",
+    returnedCount: 2,
+    stages: [],
+  };
+  const ui = render(
+    <SearchDiagnosticsBar
+      lanes={[
+        {
+          id: "lexical",
+          label: "Lexical",
+          state: "ready",
+          startedAtOffsetMs: 15_000,
+          clientMs: 100,
+          resultCount: 2,
+          diagnostics,
+        },
+        {
+          id: "semantic",
+          label: "Semantic",
+          state: "ready",
+          startedAtOffsetMs: 15_010,
+          clientMs: 190,
+          resultCount: 2,
+          diagnostics,
+        },
+      ]}
+    />,
+  );
+  try {
+    const lexicalRow = screen.getByTitle("Lexical starts at +0ms, 100ms");
+    const semanticRow = screen.getByTitle("Semantic starts at +10ms, 190ms");
+    expect(lexicalRow).toBeVisible();
+    expect(semanticRow).toBeVisible();
+    const lexicalBar = lexicalRow.querySelector<HTMLElement>("span[style]");
+    const semanticBar = semanticRow.querySelector<HTMLElement>("span[style]");
+    expect(lexicalBar?.style.left).toBe("min(100% - 1px, 0%)");
+    expect(lexicalBar?.style.width).toBe("50%");
+    expect(semanticBar?.style.left).toBe("min(100% - 1px, 5%)");
+    expect(semanticBar?.style.width).toBe("95%");
+  } finally {
+    ui.unmount();
   }
 });
