@@ -35,17 +35,11 @@ function useWorkNavStatus() {
   };
 }
 
-/** The Work row's trailing signal: a static warning glyph, then the needs-you count. */
+/** The Needs-you row's trailing signal: the needs-you count, and a glyph while it may be stale. */
 export function WorkBadgeLink(link: BadgeLinkProps) {
-  const { needsYou, stuck, behind } = useWorkNavStatus();
-  const label = [
-    stuck && "Background work stuck",
-    behind && "May be out of date",
-  ]
-    .filter(Boolean)
-    .join(", ");
+  const { needsYou, behind } = useWorkNavStatus();
   const badge =
-    needsYou || stuck || behind ? (
+    needsYou || behind ? (
       <span
         className={
           link.railLabel
@@ -53,7 +47,7 @@ export function WorkBadgeLink(link: BadgeLinkProps) {
             : "ml-auto flex shrink-0 items-center gap-1 pl-1 font-mono text-xs text-foreground-strong tabular-nums"
         }
       >
-        {(stuck || behind) && <BadgeWarning label={label} />}
+        {behind && <BadgeWarning label="May be out of date" />}
         {needsYou !== undefined &&
           (needsYou > 0 || (behind && !link.railLabel)) &&
           (link.railLabel ? (
@@ -71,30 +65,43 @@ export function WorkBadgeLink(link: BadgeLinkProps) {
   return <BadgeLink {...link} badge={badge} stale={behind} />;
 }
 
-/**
- * One part of the same signal on the Work Overview tab: needs-you count and
- * stuck glyph from the single cached `workQueue.status` read.
- */
-export function WorkTabStatus({ part }: { part: "overview" }) {
-  const { needsYou, stuck } = useWorkNavStatus();
-  if (part !== "overview" || (!needsYou && !stuck)) return null;
-  return (
-    <span className="inline-flex items-center gap-1">
-      {stuck ? (
-        <>
-          <WarningIcon
-            aria-hidden
-            className="size-3.5 shrink-0 text-warning-ink"
-          />
-          <span className="sr-only">, background work stuck</span>
-        </>
-      ) : null}
-      {needsYou ? (
-        <span className="font-mono text-xs font-normal text-muted-foreground tabular-nums">
-          <span aria-hidden="true">{formatCount(needsYou)}</span>
-          <span className="sr-only">, {formatCount(needsYou)} need you</span>
-        </span>
-      ) : null}
+/** The System row's trailing signal: a warning glyph while background work is stuck. */
+export function SystemBadgeLink(link: BadgeLinkProps) {
+  const { stuck } = useWorkNavStatus();
+  const badge = stuck ? (
+    <span
+      className={
+        link.railLabel
+          ? "absolute -top-1 -right-1 flex items-center"
+          : "ml-auto flex shrink-0 items-center pl-1"
+      }
+    >
+      <BadgeWarning label="Background work stuck" />
     </span>
+  ) : null;
+  return <BadgeLink {...link} badge={badge} />;
+}
+
+/** The Needs-you tab's count from the single cached `workQueue.status` read. */
+export function WorkTabStatus() {
+  const { needsYou } = useWorkNavStatus();
+  if (!needsYou) return null;
+  return (
+    <span className="font-mono text-xs font-normal text-muted-foreground tabular-nums">
+      <span aria-hidden="true">{formatCount(needsYou)}</span>
+      <span className="sr-only">, {formatCount(needsYou)} need you</span>
+    </span>
+  );
+}
+
+/** The Pipelines tab's stuck glyph from the same read. */
+export function StuckTabStatus() {
+  const { stuck } = useWorkNavStatus();
+  if (!stuck) return null;
+  return (
+    <>
+      <WarningIcon aria-hidden className="size-3.5 shrink-0 text-warning-ink" />
+      <span className="sr-only">, background work stuck</span>
+    </>
   );
 }

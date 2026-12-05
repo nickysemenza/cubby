@@ -197,6 +197,7 @@
     "./sweep": "./src/sweep.ts",
     "./run": "./src/run.ts",
     "./work-queue": "./src/work-queue.ts",
+    "./scheduled-jobs": "./src/scheduled-jobs.ts",
     "./work-status": "./src/work-status.ts",
     "./work-diagnostic-facts": "./src/work-diagnostic-facts.ts",
     "./relation-list": "./src/relation-list.ts",

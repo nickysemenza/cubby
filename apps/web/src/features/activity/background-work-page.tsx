@@ -2,7 +2,7 @@ import type { BackgroundWork } from "@cubby/schemas/kernel/background-work";
 import { countLabel } from "@cubby/shared/pluralize";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { Page } from "~/entity/page/page";
@@ -402,7 +402,12 @@ function WorkFlowTable() {
   );
 }
 
-export function BackgroundWorkPage() {
+/** Pipelines → Background: open work by state, its waits and the retained flow. */
+export function BackgroundWorkPage({
+  paneSwitcher,
+}: {
+  paneSwitcher: ReactNode;
+}) {
   const [showFlow, setShowFlow] = useState(false);
   const [filter, setFilter] = useState<BackgroundWorkFilter | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<string[]>([]);
@@ -510,11 +515,12 @@ export function BackgroundWorkPage() {
   return (
     <Page
       variant="list"
-      title="Background Work"
+      title="Pipelines"
       layout="full"
       bodyGutter="standard"
       actions={
         <>
+          {paneSwitcher}
           {data ? (
             <span className="text-sm text-muted-foreground">
               Observed {age === 0 ? "just now" : `${age} min ago`}
@@ -551,16 +557,16 @@ export function BackgroundWorkPage() {
               </p>
               <p className="text-muted-foreground">
                 Claimed means a live worker lease. This snapshot contains open
-                work; completed Runs appear in{" "}
-                <Link to="/work/history" className="underline">
-                  History
+                work; finished Runs appear in{" "}
+                <Link to="/system/runs" className="underline">
+                  Runs
                 </Link>
                 .
               </p>
               <p className="text-muted-foreground">
                 Exhausted work appears in{" "}
-                <Link to="/work" className="underline">
-                  Work health
+                <Link to="/system/pipelines" search={{}} className="underline">
+                  Stuck work
                 </Link>
                 .
               </p>
@@ -650,8 +656,12 @@ export function BackgroundWorkPage() {
                 })}
                 <p className="text-muted-foreground">
                   Times are Pacific.{" "}
-                  <Link to="/work" className="text-link hover:underline">
-                    Open Work diagnostics
+                  <Link
+                    to="/system/pipelines"
+                    search={{}}
+                    className="text-link hover:underline"
+                  >
+                    Open stuck work
                   </Link>
                 </p>
               </>

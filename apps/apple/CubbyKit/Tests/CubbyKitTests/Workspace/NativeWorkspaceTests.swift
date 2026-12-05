@@ -85,16 +85,16 @@ struct NativeWorkspaceTests {
             !policy.isWorkspaceDocument(
                 URL(
                     string:
-                        "https://example.invalid/connections?nativeWorkspace=connections&nativeWorkspace=run-evidence"
+                        "https://example.invalid/graph?nativeWorkspace=connections&nativeWorkspace=run-evidence"
                 )!, surface: surface))
         #expect(
             !policy.isWorkspaceDocument(
-                URL(string: "https://evil.test/connections?nativeWorkspace=connections")!, surface: surface))
+                URL(string: "https://evil.test/graph?nativeWorkspace=connections")!, surface: surface))
         #expect(
             policy.isWorkspaceDocument(
                 URL(
                     string:
-                        "https://example.invalid/connections?nativeWorkspace=connections&source=task&id=TSK-4K7M"
+                        "https://example.invalid/graph?nativeWorkspace=connections&source=task&id=TSK-4K7M"
                 )!, surface: surface))
     }
 
@@ -108,7 +108,7 @@ struct NativeWorkspaceTests {
         #expect(policy.isWorkspaceEntry(policy.workspaceURL(surface), surface: surface))
         #expect(
             !policy.isWorkspaceDocument(
-                URL(string: "https://example.invalid/work/queue?nativeWorkspace=work")!, surface: surface))
+                URL(string: "https://example.invalid/work/handled?nativeWorkspace=work")!, surface: surface))
         #expect(
             !policy.isWorkspaceDocument(
                 URL(string: "https://other.example.invalid/work?nativeWorkspace=work")!, surface: surface))

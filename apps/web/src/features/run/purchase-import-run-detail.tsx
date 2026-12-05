@@ -10,7 +10,6 @@ import { agentImportRunPurpose } from "@cubby/schemas/import-run-agent";
 import { runInputsErased } from "@cubby/schemas/run-fields";
 import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import {
   type ReactNode,
   useEffect,
@@ -59,7 +58,6 @@ import {
 import { Badge } from "~/ui/reui/badge";
 import { Description } from "~/ui/text/description";
 import { StatusText } from "~/ui/text/status-text";
-import { AiCost } from "~/ui/values/ai-cost";
 
 import {
   AgentContextPerCall,
@@ -180,37 +178,10 @@ function RunActionButtons({
   );
 }
 
-/**
- * Why a Run paused by a funding stop (`pauseExecutionRun`) waits: every
- * funding source refused. It resumes on its own once one answers again.
- */
-const fundingWait = (
-  run: Pick<RunDetail, "status" | "failureCode" | "dispatch">,
-) =>
-  run.failureCode === "execution_limit" && run.status === "paused_auth"
-    ? run.dispatch.error
-    : null;
-
-function FundingWaitNote({ reason }: { reason: string }) {
-  return (
-    <p className="max-w-md text-right text-xs break-words text-muted-foreground">
-      {reason}{" "}
-      <Link to="/settings" hash="ai-funding" className="underline">
-        AI funding
-      </Link>
-    </p>
-  );
-}
-
+/** Lifecycle commands; the Run's health, waits and recovery live in its Work header. */
 function RunControls({ run }: { run: RunDetail }) {
-  const waiting = fundingWait(run);
   return (
     <Stack gap="sm">
-      {waiting ? (
-        <DetailAction>
-          <FundingWaitNote reason={waiting} />
-        </DetailAction>
-      ) : null}
       <DetailAction>
         <RunActionButtons runId={run.publicId} actions={runActions(run)}>
           {run.purpose === "photo_inventory" &&
@@ -365,12 +336,6 @@ function AgentWorkOverview({
         </strong>
         {run.endedAt ? null : " · still running"}
       </p>
-      {usage.data ? (
-        <div className="mt-1" aria-live="polite">
-          <Description size="xs">Run and all nested work</Description>
-          <AiCost cost={usage.data} />
-        </div>
-      ) : null}
       <AgentContextPerCall messages={messages} />
       <AgentTokenAccounting
         piUsage={modelUsage}
@@ -798,7 +763,6 @@ const isStoppedRun = (run: RunDetail) => !isActiveRun(run);
 function hasRunControls(run: RunDetail): boolean {
   return (
     runActions(run).length > 0 ||
-    Boolean(fundingWait(run)) ||
     runInputsErased(run.retirementReason) ||
     Boolean(run.restartInputs)
   );

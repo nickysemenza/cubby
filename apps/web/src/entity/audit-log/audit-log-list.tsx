@@ -138,6 +138,8 @@ interface AuditLogListProps {
    */
   record?: boolean;
   entityKind?: AuditEntityKind;
+  /** Any of these kinds, e.g. one wayfinding domain's. */
+  entityKinds?: readonly AuditEntityKind[];
   entityId?: string;
   /** Everything one Run wrote (a RUN- shortcode). */
   runId?: string;
@@ -216,6 +218,7 @@ export function AuditLogList({
   cubbyChanges = false,
   record = false,
   entityKind,
+  entityKinds,
   entityId,
   runId,
   channel,
@@ -249,6 +252,7 @@ export function AuditLogList({
   } = useInfiniteQuery({
     ...cursorQueryOptions(operations.list, {
       entityKind,
+      entityKinds: entityKinds?.length ? [...entityKinds] : undefined,
       entityId,
       runId,
       // A fixed channel already names the writer, so its writer chips are hidden.

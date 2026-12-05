@@ -1,12 +1,13 @@
 # One view of the work
 
-Work (`/work`) shows Kernel health and Needs you grouped by cause, with two
-top-level tabs: **Overview** (`/work`) and **Queue** (`/work/queue`). The
-sidebar badge and Work tab status read `needsYouCount` and `stuckCount` from
-`workQueue.status` in one query. Today on web and Apple shows the first five
-groups from the same Needs you digest. A group opens its records, evidence and
-current answer actions in Work Overview. A stuck model request shows its own
-retry and give-up actions.
+The household hub **Needs you** (`/work`) has three tabs: **Needs you**
+(`/work`), **Handled** (`/work/handled`) and **Rules** (`/work/standing-rules`).
+Operator machinery lives in **System** (`/system`). The Needs you badge reads
+`needsYouCount` and the System badge reads `stuckCount` from `workQueue.status`
+in one query. Today on web and Apple shows the first five groups from the same
+Needs you digest. A group opens its records, evidence and current answer
+actions in place. Stuck work shows one calm line on Needs you and its
+diagnostics, retry and give-up actions in System → Pipelines.
 See [open work](#open-work) for routing.
 
 An exact approval previews the writes and Ask costs for one proposal or the
@@ -15,18 +16,14 @@ previewed proposals. The server skips any whose inputs or effects changed.
 From eligible record machinery, **Reconcile in a Sweep** opens a Run for
 review under the accepted-history rule.
 
-Secondary work routes stay reachable by direct URL and from the links at the
-bottom of Work Overview:
-
-| Surface                                 | Purpose                                                                                    |
-| --------------------------------------- | ------------------------------------------------------------------------------------------ |
-| Overview (`/work`)                      | Kernel health, Needs you, stuck work and links to secondary work views.                    |
-| Queue (`/work/queue`)                   | Live sources with Type, Owner, Family, Executor and Reason filters.                        |
-| Background (`/work/background`)         | Runnable work, deadlines, stops and failures.                                              |
-| Changes by Cubby (`/work/suggestions`)  | Applied Suggestions and receipts. A record, family or Run scope opens pending Suggestions. |
-| Standing rules (`/work/standing-rules`) | Standing account identities, Vendor aliases and mail purchasers.                           |
-| History (`/work/history`)               | Retained Runs and changes.                                                                 |
-| Settings → Maintenance                  | Upkeep and one-off repairs.                                                                |
+| Surface                                  | Purpose                                                                                             |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Needs you (`/work`)                      | Member questions by cause, answered in place.                                                       |
+| Handled (`/work/handled`)                | Receipts by day with domain and record filters; Cubby's changes; a scope opens pending Suggestions. |
+| Rules (`/work/standing-rules`)           | Standing account identities, Vendor aliases and mail purchasers.                                    |
+| System → Pipelines (`/system/pipelines`) | Kernel pulse, scheduled and recurring jobs, stuck work; `pane=background` and `pane=queue`.         |
+| System → Runs (`/system/runs`)           | Retained Runs; a Run's record stays at `/runs/$shortcode`.                                          |
+| Settings → Maintenance                   | Upkeep and one-off repairs.                                                                         |
 
 Work shows the next eligible time or the prerequisite it needs.
 

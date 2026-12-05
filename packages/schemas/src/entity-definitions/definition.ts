@@ -2125,7 +2125,6 @@ const buildMetadataSchemas = () => {
             z.strictObject({
               label: nonEmptyString(),
               path: nonEmptyString(),
-              search: z.record(z.string(), z.string()).optional(),
             }),
           )
           .optional()

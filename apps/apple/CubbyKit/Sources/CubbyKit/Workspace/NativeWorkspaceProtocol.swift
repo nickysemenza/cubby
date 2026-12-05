@@ -22,7 +22,7 @@ public struct NativeWorkspacePolicy: Sendable {
             return parts.url!
         case .connections(let entity, let id):
             var parts = URLComponents(
-                url: baseURL.appending(path: "connections"), resolvingAgainstBaseURL: false)!
+                url: baseURL.appending(path: "graph"), resolvingAgainstBaseURL: false)!
             var query = [URLQueryItem(name: "nativeWorkspace", value: "connections")]
             if let entity, let id {
                 query += [URLQueryItem(name: "source", value: entity), URLQueryItem(name: "id", value: id)]
@@ -43,7 +43,7 @@ public struct NativeWorkspacePolicy: Sendable {
                 URLQueryItem(name: "nativeWorkspace", value: "work")
             ]
         case .connections:
-            guard trusts(url), url.path == baseURL.appending(path: "connections").path,
+            guard trusts(url), url.path == baseURL.appending(path: "graph").path,
                 let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
             else { return false }
             return query.filter { $0.name == "nativeWorkspace" } == [

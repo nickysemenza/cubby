@@ -1,8 +1,11 @@
+import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import { isStepRunPurpose } from "@cubby/schemas/run-fields";
 import type { SuggestionFamily } from "@cubby/schemas/suggestion";
 import { StackIcon } from "@phosphor-icons/react/dist/csr/Stack";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
 
+import { entityDetailFor } from "~/entity/entity-detail";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { ReportBlocks } from "~/entity/entity-detail/report-slot";
 import { useEntityMetadata } from "~/entity/metadata";
@@ -14,15 +17,20 @@ import {
   useSectionCount,
   useSectionEmpty,
 } from "~/ui/data-table/detail-section-state";
+import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { Button } from "~/ui/primitives/button";
-import type { KeyNumber } from "~/ui/records/key-numbers";
+import { Skeleton } from "~/ui/primitives/skeleton";
+import { type KeyNumber, KeyNumbers } from "~/ui/records/key-numbers";
 import { RecordList } from "~/ui/records/record-list";
 
 import { DecisionLedger } from "./decision-ledger";
 import { decisionFacetCounts, presenterFor } from "./decision-presenters";
-import { RunMachinery } from "./run-machinery";
-import { runPollInterval } from "./run-polling";
-import { RunStepStrip } from "./run-step-strip";
+import { RunDebugDrawer } from "./run-debug-drawer";
+import { RUN_DEBUG_ID, RunHealthHeader } from "./run-health-header";
+import { useSecondClock } from "./run-health-model";
+import { useRun } from "./run-lineage";
+import { RunPhaseWaterfall, useRunMachinery } from "./run-phase-waterfall";
+import { runHealthPollInterval } from "./run-polling";
 import {
   type BreakdownGroup,
   ReasonBreakdown,
@@ -30,7 +38,6 @@ import {
 } from "./run-step-timeline";
 import { humanizeKey, runOverview, type RunStepView } from "./run-view-model";
 
-const LIVE_POLL_MS = 3_000;
 // The declared Run slot ids, which the detail page uses as section ids.
 const DIAGNOSTICS_ID = "diagnostics";
 const DECISIONS_ID = "decisions";
@@ -95,7 +102,8 @@ const scrollTo = (id: string) =>
  * Steps, Decisions and Diagnostics sections poll once together.
  */
 function useRunDetail(record: RunOut) {
-  const polling = () => runPollInterval(record, LIVE_POLL_MS);
+  const health = useRun(record.id).data?.health;
+  const polling = () => runHealthPollInterval(health);
   const [selectedFamily, setFamily] = useRunFamily(record.id);
   const steps = useQuery({
     ...runDetail.steps.queryOptions({ runId: record.id }),
@@ -131,6 +139,7 @@ function useRunDetail(record: RunOut) {
   const rows = decisions.data?.rows ?? [];
   const facets = presenter ? decisionFacetCounts(rows, presenter) : [];
   return {
+    polling,
     steps,
     overview,
     family,
@@ -144,8 +153,9 @@ function useRunDetail(record: RunOut) {
 }
 
 /**
- * A step-ledger Run's Steps section: the honest per-step strip and the
- * RunStep timeline. Decisions and Diagnostics are their own declared slots.
+ * A step-ledger Run's Steps section: its decision figures, plan and the
+ * RunStep timeline. The step strip lives in the Work waterfall; Decisions
+ * and Diagnostics are their own declared slots.
  */
 export function RunStepsDetail({ record }: { record: RunOut }) {
   useEntityMetadata("financialTransaction");
@@ -271,7 +281,9 @@ export function RunStepsDetail({ record }: { record: RunOut }) {
 
   return (
     <div className="grid gap-4">
-      <RunStepStrip overview={overview} figures={figures} />
+      {figures.length ? (
+        <KeyNumbers layout="inline" label="Run figures" items={figures} />
+      ) : null}
       <ReportBlocks
         blocks={runPlanBlocks({
           runId: record.id,
@@ -292,7 +304,7 @@ export function RunStepsDetail({ record }: { record: RunOut }) {
 
 /** The Suggestions the Run published in its current family, with evidence. */
 export function RunDecisions({ record }: { record: RunOut }) {
-  const { decisions, presenter, rows, family, families, setFamily } =
+  const { polling, decisions, presenter, rows, family, families, setFamily } =
     useRunDetail(record);
   const [facet, setFacet] = useRunFacet(record.id);
   useSectionCount(presenter ? decisions.data?.total : undefined);
@@ -333,7 +345,7 @@ export function RunDecisions({ record }: { record: RunOut }) {
         <DecisionLedger
           key={family}
           runId={record.id}
-          poll={() => runPollInterval(record, LIVE_POLL_MS)}
+          poll={polling}
           rows={rows}
           total={decisions.data.total}
           presenter={presenter}
@@ -345,9 +357,72 @@ export function RunDecisions({ record }: { record: RunOut }) {
   );
 }
 
-/** The kernel work carrying this Run, including raw pass and ask diagnostics. */
+/**
+ * The Run's Work section, first on every Run purpose: the shared health
+ * header, the phase and machinery waterfall, and the raw debug drawer. Every
+ * read here refreshes on the health verdict's cadence.
+ */
 export function RunDiagnostics({ record }: { record: RunOut }) {
-  return <RunMachinery record={record} />;
+  const runQuery = useRun(record.id);
+  const health = runQuery.data?.health;
+  const polling = () => runHealthPollInterval(health);
+  const machinery = useRunMachinery(record.id, health);
+  // The record carries the active-work estimate; keep it as fresh as health.
+  const detail = useQuery({
+    ...entityDetailFor("run").queryOptions(record.id),
+    refetchInterval: polling,
+  });
+  const stepRun = isStepRunPurpose(record.purpose);
+  const steps = useQuery({
+    ...runDetail.steps.queryOptions({ runId: record.id }),
+    enabled: stepRun,
+    refetchInterval: polling,
+  });
+  const now = useSecondClock(
+    health !== undefined && health.verdict !== "ended",
+  );
+  if (runQuery.isPending) return <Skeleton className="h-24 w-full" />;
+  if (runQuery.isError)
+    return (
+      <ErrorDisplay
+        error={runQuery.error}
+        title="this Run's health"
+        onRetry={() => void runQuery.refetch()}
+      />
+    );
+  const run = runQuery.data;
+  const overview =
+    stepRun && steps.data
+      ? runOverview(steps.data, undefined, now, steps.data.input)
+      : null;
+  return (
+    <div className="grid min-w-0 gap-3">
+      <RunHealthHeader
+        run={run}
+        machinery={machinery.data}
+        workPhase={
+          fieldValueOf((detail.data ?? record).fields.workProgress)?.current ??
+          null
+        }
+        now={now}
+      />
+      <RunPhaseWaterfall
+        health={run.health}
+        machinery={machinery.data}
+        overview={overview}
+        waitUntil={run.health.waitingOn?.until ?? null}
+        now={now}
+      />
+      {machinery.isError ? (
+        <ErrorDisplay
+          error={machinery.error}
+          title="this Run's machinery"
+          onRetry={() => void machinery.refetch()}
+        />
+      ) : null}
+      <RunDebugDrawer health={run.health} id={RUN_DEBUG_ID} />
+    </div>
+  );
 }
 
 type RunOut = DetailRecordOf<"run">;

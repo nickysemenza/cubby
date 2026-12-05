@@ -28,8 +28,8 @@ const scopeSearchSchema = z.object({
   family: suggestionListFamily.optional().catch(undefined),
   auditFamily: suggestionFamily.optional().catch(undefined),
   /**
-   * The page tab: absent lists pending work; automatic history shares its scope.
-   * Legacy `applied_automatically` URLs redirect to the automatic tab.
+   * `automatic` (or the legacy `applied_automatically`) shows Cubby's changes;
+   * absent, a record, family, Run or Sweep scope lists its pending Suggestions.
    */
   status: z
     .enum(["applied_automatically", "automatic"])

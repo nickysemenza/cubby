@@ -357,7 +357,12 @@ function SavedViewsMenuItems({
             </DropdownMenuItem>
             {view.id === "research-queue" && (
               <DropdownMenuItem
-                render={<Link to="/work/queue" search={{ view: "research" }} />}
+                render={
+                  <Link
+                    to="/system/pipelines"
+                    search={{ pane: "queue", view: "research" }}
+                  />
+                }
               >
                 <ListChecksIcon className="size-3.5" />
                 <span>Work queue</span>

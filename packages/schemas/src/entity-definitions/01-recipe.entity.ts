@@ -279,7 +279,7 @@ export const { definition, readSchemas } = defineEntityModel(
           },
         ],
         links: [
-          { label: "Graph", path: "/entities", search: { tab: "recipes" } },
+          { label: "Graph", path: "/recipes/graph" },
           { label: "Import", path: "/recipes/import" },
         ],
       },

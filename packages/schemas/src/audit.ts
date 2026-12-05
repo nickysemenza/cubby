@@ -52,6 +52,8 @@ export const auditLogActionSchema = z.enum(["create", "update", "delete"]);
 
 export const auditLogListInput = z.object({
   entityKind: auditEntitySchema.optional(),
+  /** Any of these entity kinds, e.g. one wayfinding domain's; ANDs with entityKind. */
+  entityKinds: z.array(auditEntitySchema).min(1).max(64).optional(),
   entityId: auditableEntityIdSchema.optional(),
   channel: oneOrMany(auditChannelSchema).optional(),
   action: oneOrMany(auditLogActionSchema).optional(),

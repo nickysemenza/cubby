@@ -124,7 +124,7 @@ holds that refusal, so plan calls skip it without sending
 (`withPlanAvailability`) while members' own use shares the quota. Paid runs
 until the gateway balance is empty or its BYOK credential refuses. Work needs
 no member spend approval: Cubby sets no household limit, offer or grant, and
-`/ai` and Settings report each source's spend this window for diagnosis.
+System → Infra reports each source's spend this window for diagnosis.
 
 - **Accounting.** Credit usage records `chargedCost = 0` with its standard
   comparison cost under billing reason `subscriber_credit`; usage rows name the

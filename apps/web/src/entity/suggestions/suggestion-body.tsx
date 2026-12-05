@@ -99,7 +99,10 @@ function ProvenanceCaption({ model, runId, at }: SuggestionProvenance) {
       ) : null}
       {" · "}
       {/* Plain anchors: the body also renders in router-less form surfaces. */}
-      <a href="/ai?tab=usage" className="underline-offset-2 hover:underline">
+      <a
+        href="/system/infra?view=usage"
+        className="underline-offset-2 hover:underline"
+      >
         AI usage
       </a>
     </Description>

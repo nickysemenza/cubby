@@ -140,12 +140,7 @@ function DeclaredListActions({
         <Button
           key={link.path}
           variant="outline"
-          render={
-            <Link
-              to={link.path}
-              search={"search" in link ? link.search : undefined}
-            />
-          }
+          render={<Link to={link.path} />}
           nativeButton={false}
         >
           {link.label}

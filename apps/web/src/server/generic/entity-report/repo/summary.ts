@@ -303,7 +303,7 @@ export async function emailSummary(
       links: [
         {
           label: "Mail coverage",
-          href: `/emails/coverage?${scope.coverageParam}=${encodeURIComponent(code)}`,
+          href: `/system/sources?${scope.coverageParam}=${encodeURIComponent(code)}`,
         },
       ],
       empty: "No related Emails.",

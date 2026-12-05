@@ -416,7 +416,7 @@ export const { definition, readSchemas } = defineEntityModel({
     list: {
       rail: [{ field: "receivedAt" }],
       views: ["table"],
-      links: [{ label: "Mail coverage", path: "/emails/coverage" }],
+      links: [{ label: "Order coverage", path: "/system/sources" }],
       savedViews: [
         {
           id: "pipeline-worklist",

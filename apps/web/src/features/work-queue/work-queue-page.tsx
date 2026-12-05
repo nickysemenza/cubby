@@ -13,7 +13,14 @@ import {
 import { CURRENT_MEMBER_FILTER } from "@cubby/shared";
 import { TrayIcon } from "@phosphor-icons/react/dist/csr/Tray";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
 import type { z } from "zod";
@@ -285,7 +292,7 @@ function WorkRowActions({ work }: { work: QueueTableRow }) {
           variant="ghost"
           size="xs"
           nativeButton={false}
-          render={<Link to="/work/suggestions" search={suggestions} />}
+          render={<Link to="/work/handled" search={suggestions} />}
         >
           Review
         </Button>
@@ -445,11 +452,20 @@ function queueColumns(
 /** The queue projects canonical work; filters never write assignment or source state. */
 export function WorkQueuePage({
   search,
+  paneSwitcher,
 }: {
   search: Partial<Pick<WorkQueueSearch, "layout" | "view" | "cause" | "order">>;
+  /** Pipelines' pane picker, beside the page's own actions. */
+  paneSwitcher: ReactNode;
 }) {
   return (
-    <Page title="Work queue" listChrome="workbench" layout="full" canvas>
+    <Page
+      title="Pipelines"
+      listChrome="workbench"
+      layout="full"
+      canvas
+      actions={paneSwitcher}
+    >
       <WorkQueue
         layout={search.layout}
         cause={search.cause}

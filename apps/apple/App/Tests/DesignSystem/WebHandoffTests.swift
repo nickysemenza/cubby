@@ -22,7 +22,7 @@ struct WebHandoffTests {
     }
 
     @Test func routeSortsItsQueryAndCarriesNoFragment() {
-        #expect(url(.route(path: "/work/queue")) == "https://cubby.example.invalid/work/queue")
+        #expect(url(.route(path: "/work/handled")) == "https://cubby.example.invalid/work/handled")
         #expect(
             url(.route(path: "/finance/expenses", query: ["view": "analytics", "group": "month"]))
                 == "https://cubby.example.invalid/finance/expenses?group=month&view=analytics")

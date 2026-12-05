@@ -70,16 +70,16 @@ resolves concepts whose names differ across layers.
 One name per thing, and a sidebar row and its page title use the same words.
 Code, API, MCP, route and database identifiers keep their names.
 
-| Label                   | Names                                                                     | Not                  |
-| ----------------------- | ------------------------------------------------------------------------- | -------------------- |
-| **People**              | Ledger Parties (`ledgerParty`, `/ledger-parties`)                         | Ledger Parties       |
-| **Garden log**          | Garden Entries; one record is a **Log entry**                             | Garden Entries       |
-| **Print labels**        | The label printing page (`/labels`)                                       | Labels               |
-| **Connections**         | The one surface for how records relate (`/connections`)                   | Graph, Relationships |
-| **Item categories**     | Product Categories (`productCategory`)                                    | Categories           |
-| **Spending categories** | Spending Categories (`spendingCategory`)                                  | Categories           |
-| **Waiting for {fact}**  | An Evidence wait, naming what it waits on ("Waiting for the bank charge") | Evidence wait        |
-| **Your call**           | A Member hold                                                             | Member hold          |
+| Label                   | Names                                                                     | Not            |
+| ----------------------- | ------------------------------------------------------------------------- | -------------- |
+| **People**              | Ledger Parties (`ledgerParty`, `/ledger-parties`)                         | Ledger Parties |
+| **Garden log**          | Garden Entries; one record is a **Log entry**                             | Garden Entries |
+| **Print labels**        | The label printing page (`/labels`)                                       | Labels         |
+| **Connections**         | The one surface for how records relate (`/graph`)                         | Relationships  |
+| **Item categories**     | Product Categories (`productCategory`)                                    | Categories     |
+| **Spending categories** | Spending Categories (`spendingCategory`)                                  | Categories     |
+| **Waiting for {fact}**  | An Evidence wait, naming what it waits on ("Waiting for the bank charge") | Evidence wait  |
+| **Your call**           | A Member hold                                                             | Member hold    |
 
 Member-facing rows show no raw stage labels and no Gap, Sweep or Drift.
 

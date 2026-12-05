@@ -29,10 +29,11 @@ export function workRowHref(row: WorkRowSource) {
   const suggestions = suggestionsSearch(row);
   if (suggestions)
     return suggestions.record
-      ? `/work/suggestions?${new URLSearchParams({ record: suggestions.record }).toString()}`
-      : "/work/suggestions";
+      ? `/work/handled?${new URLSearchParams({ record: suggestions.record }).toString()}`
+      : "/work/handled";
   const reason = reasonSearch(row);
-  if (reason) return `/work/queue?${new URLSearchParams(reason).toString()}`;
+  if (reason)
+    return `/system/pipelines?${new URLSearchParams({ pane: "queue", ...reason }).toString()}`;
   if (row.entity === null || row.id === null) return undefined;
   return isBrowserRoutedEntity(row.entity)
     ? `/${entities[row.entity].basePath}/${row.id}`
@@ -59,7 +60,7 @@ export function WorkRowLink({
   if (suggestions)
     return (
       <Link
-        to="/work/suggestions"
+        to="/work/handled"
         search={suggestions}
         title={row.name}
         className={cn(LINK_CLASS, className)}
@@ -80,8 +81,8 @@ export function WorkRowLink({
   if (reason)
     return (
       <Link
-        to="/work/queue"
-        search={reason}
+        to="/system/pipelines"
+        search={{ pane: "queue", ...reason }}
         title={row.name}
         className={cn(LINK_CLASS, className)}
       >

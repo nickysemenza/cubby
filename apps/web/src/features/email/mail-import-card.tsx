@@ -68,8 +68,12 @@ export function MailImportSettings() {
       <Description size="xs">
         At 7 a.m. and 7 p.m. Pacific, Mail import checks for new mail.
         Unambiguous purchases are imported. Uncertain new mail waits in the{" "}
-        <Link to="/work/queue" className="underline">
-          Work queue
+        <Link
+          to="/system/pipelines"
+          search={{ pane: "queue" }}
+          className="underline"
+        >
+          work queue
         </Link>
         . Turning this off prevents new automatic imports; previously admitted
         work may finish. Inventory is never received automatically.
@@ -131,7 +135,7 @@ export function MailImportSettings() {
         ) : null}
         {mailboxes.length > 0 ? <NeedsYouLink /> : null}
         <Link
-          to="/emails/coverage"
+          to="/system/sources"
           search={{}}
           className="self-start text-sm underline"
         >

@@ -4,7 +4,6 @@ import { z } from "zod";
 
 import { entityMetadataQueryOptions } from "~/entity/metadata";
 import { SettingsPage } from "~/features/account/settings-page";
-import { aiFunding } from "~/integrations/tanstack-query/generated/domains/aiFunding.gen";
 import { ledgerParty } from "~/integrations/tanstack-query/generated/domains/ledgerParty.gen";
 import { oauth } from "~/integrations/tanstack-query/generated/domains/oauth.gen";
 import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
@@ -20,7 +19,6 @@ export const Route = createFileRoute("/_authenticated/settings")({
     const { queryClient } = context;
     void Promise.allSettled([
       queryClient.prefetchQuery(oauth.listConnectedApps.queryOptions(null)),
-      queryClient.prefetchQuery(aiFunding.status.queryOptions({})),
       queryClient.prefetchQuery(run.agentConnection.queryOptions()),
       queryClient.prefetchQuery(ledgerParty.memberLogins.queryOptions(null)),
       queryClient.prefetchQuery(entityMetadataQueryOptions("ledgerParty")),

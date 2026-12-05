@@ -16,7 +16,7 @@ const searchSchema = z.object({
   view: mailCoverageView.optional().catch(undefined),
 });
 
-export const Route = createFileRoute("/_authenticated/emails/coverage")({
+export const Route = createFileRoute("/_authenticated/system/sources")({
   validateSearch: searchSchema,
   beforeLoad: async ({ context }) => {
     // Disclosed Email rows and receipt evidence must work without a prior entity-page visit.
@@ -38,7 +38,7 @@ export const Route = createFileRoute("/_authenticated/emails/coverage")({
       purchaseImport.mailCoverage.queryOptions({}),
     );
   },
-  head: () => ({ meta: [{ title: pageTitle("Order coverage") }] }),
+  head: () => ({ meta: [{ title: pageTitle("Sources") }] }),
   component: CoverageRoute,
 });
 
@@ -46,7 +46,7 @@ function CoverageRoute() {
   const navigate = Route.useNavigate();
   const { vendor, mailbox, account, view } = Route.useSearch();
   return (
-    <Page variant="list" title="Order coverage" layout="full">
+    <Page variant="list" title="Sources" layout="full">
       <MailCoveragePage
         vendorId={vendor}
         mailboxId={mailbox}

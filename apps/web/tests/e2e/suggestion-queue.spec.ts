@@ -42,7 +42,7 @@ test("Changes by Cubby lists a reconciled field and its provenance", async ({
   ).toBe(await resolveOrThrow(db, "productCategory", category.id));
   await gotoAuthenticatedPage(
     page,
-    `/work/suggestions?status=automatic&record=product:${item.id}`,
+    `/work/handled?status=automatic&record=product:${item.id}`,
   );
   const feed = page.getByRole("list", {
     name: "Activity",
@@ -85,7 +85,7 @@ test("Changes by Cubby lists a reconciled field and its provenance", async ({
   });
   await gotoAuthenticatedPage(
     page,
-    `/work/suggestions?status=automatic&record=product:${rejected.id}`,
+    `/work/handled?status=automatic&record=product:${rejected.id}`,
   );
   await feed
     .getByRole("button", { name: "Wrong, clear it", exact: true })

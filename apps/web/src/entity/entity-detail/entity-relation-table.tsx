@@ -235,7 +235,7 @@ export function RelationSectionActions({
           nativeButton={false}
           render={
             <Link
-              to="/connections"
+              to="/graph"
               search={{
                 source: plan.source,
                 id: recordId,
@@ -770,7 +770,7 @@ function LiveEntityRelationTable({
           <Description size="xs">
             Showing {plan.limit} of {list.totalCount} ·{" "}
             <Link
-              to="/connections"
+              to="/graph"
               search={{
                 source: plan.source,
                 id: recordId,

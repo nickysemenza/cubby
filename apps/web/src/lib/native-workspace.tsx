@@ -34,7 +34,7 @@ export function isNativeConnections(
   pathname: string,
   mode: "run-evidence" | "connections" | "work" | undefined,
 ) {
-  return mode === "connections" && pathname === "/connections";
+  return mode === "connections" && pathname === "/graph";
 }
 
 export function isNativeWork(pathname: string, mode: string | undefined) {

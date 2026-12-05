@@ -153,6 +153,7 @@ export async function getAuditLog(
   db: Database,
   params: {
     entityKind?: AuditEntityKind;
+    entityKinds?: readonly AuditEntityKind[];
     entityId?: string;
     /**
      * Repo-only cohort narrowing (uuids, not shortcodes): the entity timeline
@@ -194,6 +195,8 @@ export async function getAuditLog(
       )))`,
   ];
 
+  if (params.entityKinds?.length)
+    conditions.push(inArray(auditLog.entityKind, [...params.entityKinds]));
   if (params.entityKind) {
     conditions.push(eq(auditLog.entityKind, params.entityKind));
   }

@@ -136,7 +136,7 @@ Mac. There is no native graph canvas, depth picker, recommendation sheet or
 inline relationship alternative. Native record fields and record navigation
 remain native; the title, Done action, authenticated session, and dismissal are
 owned by Swift. Secondary Mac windows gate hosted content on the signed-in phase.
-Only `/connections` retains this mode; navigation search and record selection
+Only `/graph` retains this mode; navigation search and record selection
 may change within that document, while record links hand off to native.
 Connections and Run evidence share one host, session bootstrap, lifecycle and
 strict origin/frame checks. A different route or duplicated mode does not gain

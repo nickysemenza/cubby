@@ -1,7 +1,7 @@
 import type { ImageShortcode } from "@cubby/schemas/identifiers";
 import type { PhotoRunReview } from "@cubby/schemas/photo-import-run";
 import { countLabel } from "@cubby/shared/pluralize";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { useEffect, useRef, type ReactNode } from "react";
 
 import { operationCommandRequest } from "~/contracts/define";
@@ -13,7 +13,6 @@ import { DetailAction } from "~/entity/entity-detail/detail-action-bar";
 import { useWorkflowCommand } from "~/entity/hooks/use-workflow-command";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { photoImport } from "~/integrations/tanstack-query/generated/domains/photoImport.gen";
-import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { copyText } from "~/lib/clipboard";
 import { settleConcurrently } from "~/lib/concurrency-limiter";
 import { ProgressMeter, countedProgress } from "~/ui/feedback/progress-meter";
@@ -22,30 +21,11 @@ import { Row } from "~/ui/layout/row";
 import { Section } from "~/ui/layout/section";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
-import { Description } from "~/ui/text/description";
 import { StatusText } from "~/ui/text/status-text";
-import { AiCost } from "~/ui/values/ai-cost";
 
 import { runHasAgent } from "./agent-observation";
 import { PhotoGroupReview, usePhotoRunReview } from "./photo-group-review";
 import { RunLink, useRun } from "./run-lineage";
-import { runPollInterval } from "./run-polling";
-
-function PhotoRunCost({ run }: { run: RunDetail }) {
-  const usage = useQuery({
-    ...runOperations.aiUsage.queryOptions({ runId: run.publicId, limit: 1 }),
-    refetchInterval: () => runPollInterval(run, 5_000),
-  });
-  if (usage.isError)
-    return <StatusText tone="destructive">{usage.error.message}</StatusText>;
-  if (!usage.data) return null;
-  return (
-    <div aria-live="polite">
-      <Description size="xs">Run cost · includes all nested work</Description>
-      <AiCost cost={usage.data} />
-    </div>
-  );
-}
 
 function PhotoRunProgress({
   run,
@@ -146,7 +126,6 @@ function PhotoRunProgress({
           }
         />
         <Disclosure trace summary="Processing details">
-          <PhotoRunCost run={run} />
           {imageWork.length ? (
             <div
               className="flex flex-wrap gap-x-5 gap-y-2 border-t border-border pt-3"
