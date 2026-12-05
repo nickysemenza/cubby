@@ -2008,7 +2008,7 @@ export function reconcileOrderPurchase(
           spendingCategoryId:
             line.lineKind === "principal"
               ? (prior?.spendingCategoryId ??
-                (previousDecisions.has("spendingCategoryId")
+                (previousDecisions.has("spendingCategoryId") || !linkedProductId
                   ? carried?.spendingCategoryId
                   : null) ??
                 null)
