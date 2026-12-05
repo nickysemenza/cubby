@@ -48,12 +48,15 @@ import {
 } from "~/server/db/schema";
 import type { RunTargetRow } from "~/server/domains/run/repo/purpose-lifecycle";
 import { getRunHeaderByShortcode } from "~/server/domains/run/repo/run";
+import {
+  buildRunHealth,
+  readRunHealthRows,
+} from "~/server/domains/run/repo/run-health";
 import { DEBUG_EVENT_KIND } from "~/server/domains/run/repo/run-operation";
 import { usageModelTier } from "~/server/observability/execution-tier";
 import { runPurposeLifecycle } from "~/server/workflows/runs/run-purposes";
 
 import { loadRunReportedWork } from "./import-review-gaps";
-import { buildRunHealth, readRunHealthRows } from "./run-health";
 import { listRunTargetOutcomes, readMailRunGapCategories } from "./run-target";
 
 /**

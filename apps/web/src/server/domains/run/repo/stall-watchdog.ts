@@ -11,10 +11,12 @@ import {
   repositoryQueries,
   repositoryTransactionDatabase,
 } from "~/server/db/repository-access.boundary";
+import {
+  preparedImportWaitingSql,
+  runPassStalled,
+} from "~/server/domains/run/repo/run-execution";
+import { runWaitSql, runOwnsAsk } from "~/server/domains/run/repo/run-health";
 import { wakeAtDeadline } from "~/server/kernel/wake";
-
-import { preparedImportWaitingSql, runPassStalled } from "./run-execution";
-import { runWaitSql, runOwnsAsk } from "./run-health";
 
 export async function nudgeStalledRuns(db: Database, now = new Date()) {
   if (quietHoursEnd(now)) return 0;

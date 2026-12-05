@@ -17,9 +17,11 @@ import {
 } from "~/server/kernel/pass-timing";
 import { firstStartAtSql } from "~/server/kernel/quiet-hours";
 import { isoText } from "~/server/kernel/sql-time";
-import { RUN_WAITER } from "~/server/kernel/vocab";
 
 import { runPassStalled } from "./run-execution";
+
+/** Matches `RUN_WAITER` in `server/kernel/vocab.ts` without crossing the repository boundary. */
+const RUN_WAITER = "run";
 
 /** Only live waiter links authorize attribution of a shared Ask to a Run. */
 export const runOwnsAsk = (runId: SQL) =>

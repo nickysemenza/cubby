@@ -40,9 +40,9 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
 import { run } from "~/server/db/schema";
 import type { readRunProgressTargets } from "~/server/domains/run/repo/run-detail";
+import { runWaitSql } from "~/server/domains/run/repo/run-health";
 import { passPageStartedAt } from "~/server/kernel/context";
 
-import { runWaitSql } from "./run-health";
 import { listRunSteps, isTerminalStep, type RunStepRow } from "./run-step";
 
 /** First-phase samples can start after a deployment; the older ledger remains authoritative. */

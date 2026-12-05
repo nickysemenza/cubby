@@ -18,6 +18,7 @@ import {
   passRoutineSql,
   runOwnedPassRoutineSql,
 } from "~/server/kernel/pass-timing";
+import { quietHoursWaitCause } from "~/server/kernel/quiet-hours";
 import { isoText } from "~/server/kernel/sql-time";
 /**
  * Passes (ADR 0029 section 7): one row per registered pass instance with a
@@ -47,7 +48,6 @@ import {
 } from "./context";
 import type { Claim, Json, Pass, PassResult } from "./define";
 import { enterHouseholdGate, type WriteMode, type WriteBudget } from "./gate";
-import { quietHoursWaitCause } from "./quiet-hours";
 import type { KernelRegistry } from "./registry";
 import { wakeAfterCommit, wakeAtDeadline } from "./wake";
 

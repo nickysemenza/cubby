@@ -36,6 +36,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { email as emailTable, run as runTable } from "~/server/db/schema";
 import { aiUsage } from "~/server/db/schema";
+import { runWaitSql } from "~/server/domains/run/repo/run-health";
 import {
   readRunRollups,
   runStalledSql,
@@ -66,7 +67,6 @@ import {
   type RunPhraseContext,
 } from "../run-phrases";
 import { UNRESOLVED_TARGET_STATES } from "./purpose-lifecycle";
-import { runWaitSql } from "./run-health";
 import { listRunStepsForRuns } from "./run-step";
 import {
   emptyMailRunOutcomeCounts,

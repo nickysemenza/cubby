@@ -1,4 +1,5 @@
 import { FIELDS_SCOPE } from "@cubby/schemas/kernel/capability";
+import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -8,17 +9,6 @@ import {
   repositorySavepoint,
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
-
-import { MAX_SCOPE_ATTEMPTS } from "./claim";
-import { isRoutineScopeWork } from "./context";
-import type { Key, ScopeRef } from "./define";
-import {
-  admitHouseholdGate,
-  anyGateHeld,
-  holdsAnyGate,
-  holdsGate,
-  type GateLane,
-} from "./gate";
 /**
  * Dirtying (ADR 0029 section 5). Every input mutation, in its own
  * transaction, raises `KeyRev` for each of its keys before it reads
@@ -34,7 +24,18 @@ import {
  * the gate, so transactions that mutate kernel inputs never interleave their
  * kernel locks.
  */
-import { quietHoursWaitCause } from "./quiet-hours";
+import { workAdmissionQuietHoursEnd } from "~/server/kernel/quiet-hours";
+
+import { MAX_SCOPE_ATTEMPTS } from "./claim";
+import { isRoutineScopeWork } from "./context";
+import type { Key, ScopeRef } from "./define";
+import {
+  admitHouseholdGate,
+  anyGateHeld,
+  holdsAnyGate,
+  holdsGate,
+  type GateLane,
+} from "./gate";
 import type { KernelRegistry } from "./registry";
 import { int8, int8Map, decodeRows } from "./sql-scalars";
 
@@ -178,6 +179,10 @@ export async function markDirty(
       ? [sql`UNION SELECT ${reconciler.scope}, found.key FROM (${from}) found`]
       : [];
   });
+  const quietWaitCause =
+    routine && workAdmissionQuietHoursEnd() !== null
+      ? sql`${kernelWaitCause.enum.quiet_hours}::text`
+      : sql`NULL::text`;
   const result = await q.execute(sql`
     WITH lanes (kind, lane) AS (VALUES ${lanes}),
     targets AS (
@@ -191,7 +196,7 @@ export async function markDirty(
       ${sql.join(fromOutputs, sql` `)}
     ), upserted AS (
       INSERT INTO "ScopeDirty" ("scopeKind", "scopeKey", lane, seq, reason, "availableAt", "admittedAt", "waitCause")
-      SELECT targets.kind, targets.key, lanes.lane, 1, ${input.reason}, now(), CASE WHEN ${routine} THEN NULL ELSE now() END, ${quietHoursWaitCause(sql`now()::timestamp`, sql`${routine}::boolean`)}
+      SELECT targets.kind, targets.key, lanes.lane, 1, ${input.reason}, now(), CASE WHEN ${routine} THEN NULL ELSE now() END, ${quietWaitCause}
       FROM targets JOIN lanes ON lanes.kind = targets.kind
       WHERE NOT EXISTS (
         SELECT 1 FROM jsonb_to_recordset(${JSON.stringify([...(input.excludes ?? []), ...(input.exclude ? [input.exclude] : []), ...kernelApplyScopes()])}::jsonb) AS excluded(kind text, key text)

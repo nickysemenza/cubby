@@ -65,7 +65,7 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
   await page.setViewportSize({ width: 1440, height: 1100 });
   await gotoAuthenticatedPage(page, "/work");
   await expect(
-    page.getByRole("heading", { name: "Needs you", exact: false }),
+    page.getByRole("heading", { name: "Needs you", level: 2 }),
   ).toBeVisible();
   await expect(page.getByTestId("work-health")).toHaveCount(0);
   await expect(page.getByRole("tab")).toHaveCount(0);
