@@ -1,0 +1,168 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "7ddbfc73-222d-489c-be87-3051ff618c6c",
+  "prevIds": [
+    "024662e3-021e-4c66-b420-34efe6bc19b2"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Run",
+        "Run_completed_mail_import_sources_idx"
+      ],
+      "writes": [
+        "s|idx|public.Run_completed_mail_import_sources_idx",
+        "n|idx|public.Run_completed_mail_import_sources_idx",
+        "e|idx|public.Run_completed_mail_import_sources_idx",
+        "n|rel|public.Run_completed_mail_import_sources_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Run",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "QualitySnapshot",
+        "QualitySnapshot_research_gap_idx"
+      ],
+      "writes": [
+        "s|idx|public.QualitySnapshot_research_gap_idx",
+        "n|idx|public.QualitySnapshot_research_gap_idx",
+        "e|idx|public.QualitySnapshot_research_gap_idx",
+        "n|rel|public.QualitySnapshot_research_gap_idx"
+      ],
+      "reads": [
+        "n|tbl|public.QualitySnapshot",
+        "n|sch|public",
+        "n|col|public.QualitySnapshot.kind",
+        "n|col|public.QualitySnapshot.entityId",
+        "n|col|public.QualitySnapshot.computedAt"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ScopeState",
+        "ScopeState_cubby_drift_check_idx"
+      ],
+      "writes": [
+        "s|idx|public.ScopeState_cubby_drift_check_idx",
+        "n|idx|public.ScopeState_cubby_drift_check_idx",
+        "e|idx|public.ScopeState_cubby_drift_check_idx",
+        "n|rel|public.ScopeState_cubby_drift_check_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ScopeState",
+        "n|sch|public",
+        "n|col|public.ScopeState.scopeKind",
+        "n|col|public.ScopeState.scopeKey"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Run",
+        "name": "Run_completed_mail_import_sources_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "(\"input\" -> 'sources') jsonb_path_ops",
+            "isExpression": true,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"deletedAt\" IS NULL AND \"purpose\" = 'mail_import' AND \"status\" = 'completed' AND jsonb_typeof(\"input\" -> 'sources') = 'array'",
+        "with": "",
+        "method": "gin",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "QualitySnapshot",
+        "name": "QualitySnapshot_research_gap_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "kind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "entityId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "computedAt",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"kind\" IN ('product', 'vendor', 'purchase', 'expense') AND jsonb_path_exists(\"checks\", '$.* ? (@ == \"gap\")')",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ScopeState",
+        "name": "ScopeState_cubby_drift_check_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "scopeKind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "scopeKey",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"firstGap\" = 'Cubby''s check that the change keeps recorded money'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

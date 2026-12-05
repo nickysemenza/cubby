@@ -12,7 +12,7 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
-import { drift } from "~/server/db/kernel-schema";
+import { cubbyDriftCheckWhere, drift } from "~/server/db/kernel-schema";
 import {
   repositoryQueries,
   type RepositoryQueryClient,
@@ -92,7 +92,7 @@ export async function drainCubbyDriftChecks(
     SELECT p."scopeKind" AS kind, p."scopeKey" AS key, p."proposalHash"
     FROM "Drift" p
     JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
-    WHERE s."firstGap" = ${CUBBY_DRIFT_CHECK_INPUT}
+    WHERE ${cubbyDriftCheckWhere(sql`s."firstGap"`)}
     ORDER BY p."scopeKind", p."scopeKey"
     LIMIT ${limit}`);
   let processed = 0;

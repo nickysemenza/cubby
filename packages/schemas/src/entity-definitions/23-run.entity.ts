@@ -1701,6 +1701,15 @@ export const { definition, readSchemas } = defineEntityModel({
         where: "({input}->>'evidenceRevision') IS NOT NULL",
       },
       {
+        // Email quality checks probe completed mail_import Run sources per page
+        // instead of scanning and detoasting every Run row.
+        name: "Run_completed_mail_import_sources_idx",
+        on: [{ sql: "({input} -> 'sources') jsonb_path_ops" }],
+        using: "gin",
+        where:
+          "{deletedAt} IS NULL AND {purpose} = 'mail_import' AND {status} = 'completed' AND jsonb_typeof({input} -> 'sources') = 'array'",
+      },
+      {
         name: "Run_vendorAccount_started_idx",
         on: ["vendorAccountId", { column: "startedAt", desc: true }],
       },

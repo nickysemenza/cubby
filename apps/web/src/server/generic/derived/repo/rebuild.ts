@@ -10,6 +10,7 @@ import {
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { researchQualityGapWhere } from "~/server/db/quality-snapshot-schema";
 import {
   repositoryBeforeCommit,
   repositoryQueries as getDb,
@@ -131,11 +132,13 @@ export async function enumerateEditedResearch(
     if (!declaration) return [];
     return [
       sql`SELECT p.id, p."updatedAt"::text AS revision, ${declaration.target}::text AS target
-      FROM ${sql.identifier(declaration.table)} p
-      JOIN "QualitySnapshot" q ON q."entityId" = p.id AND q.kind = ${view.entity}
-      JOIN "Entity" identity ON identity.id = p.id
-      WHERE ${notDeleted("identity")} AND identity."mergedIntoId" IS NULL
+      FROM "QualitySnapshot" q
+      JOIN ${sql.identifier(declaration.table)} p ON p.id = q."entityId"
+      JOIN "Entity" identity ON identity.id = p.id AND identity.kind = ${view.entity}
+      WHERE q.kind = ${view.entity}
+        AND ${researchQualityGapWhere(sql`q.kind`, sql`q.checks`)}
         AND p."updatedAt" > q."computedAt"
+        AND ${notDeleted("identity")} AND identity."mergedIntoId" IS NULL
         AND EXISTS (SELECT FROM unnest(${textArrayParam(workQueueGapChecks(view))}) AS field
           WHERE q.checks->>field = ${"gap"})`,
     ];
