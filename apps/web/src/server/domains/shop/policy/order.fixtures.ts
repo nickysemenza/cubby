@@ -21,7 +21,11 @@ export const shopOrderFixture = (total = 1500) => ({
         title: "Synthetic notebook",
         image_url: "https://cdn.shopify.com/synthetic.png?key=synthetic-secret",
       },
-      quantity: { original: 2 },
+      quantity: { total: 2, fulfilled: 2 },
+      totals: [
+        { type: "subtotal", amount: 1200 },
+        { type: "total", amount: 1200 },
+      ],
     },
   ],
   permalink_url:

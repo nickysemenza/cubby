@@ -9,8 +9,6 @@ import type {
 
 export interface ShopAccountRpc {
   status(): Promise<ShopStatus>;
-  startCimd(origin: string): Promise<string>;
-  finishCimd(state: string, code: string | null): Promise<ShopStatus>;
   startDevice(): Promise<ShopStatus>;
   pollDevice(): Promise<ShopStatus>;
   disconnect(): Promise<ShopStatus>;

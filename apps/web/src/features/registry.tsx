@@ -188,6 +188,11 @@ const detailSlots = {
   },
   imageJob: { attempts: reportSlot<"imageJob">("imageJob.attempts") },
   shipment: { tracking: reportSlot<"shipment">("shipment.tracking") },
+  shopOrder: {
+    payload: slot<"shopOrder">(() =>
+      named(import("~/features/shop/shop-order-payload"), "ShopOrderPayload"),
+    ),
+  },
   product: {
     ownership: slot(() =>
       named(

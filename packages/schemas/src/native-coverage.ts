@@ -490,6 +490,10 @@ export const nativeCoverage = {
       { section: "evaluations", label: "Open evaluation progress on web" },
       "Records checked, pace and outcomes by record are web-only for now; native shows the Run's progress and steps reports.",
     ),
+    "shopOrder.payload": handoff(
+      { section: "payload", label: "Open Shop snapshot on web" },
+      "Shop line items, fulfillment events, and the raw Shop JSON snapshot are inspected on web.",
+    ),
   },
   /**
    * Finance verbs a report's `records` block offers. `RecordsBlockView.verbButton` switches over

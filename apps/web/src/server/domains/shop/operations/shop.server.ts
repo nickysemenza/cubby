@@ -6,6 +6,7 @@ import { implementOperationDomain } from "~/server/operation-runtime/operation-d
 
 import type { ShopRead, ShopOrders } from "../policy/read";
 import { scrubRecord } from "../policy/scrub";
+import { readShopOrderRawPayload } from "../repo/shop-order-read";
 import { memberShopAccount } from "./member-account";
 import { startShopSync } from "./sync";
 
@@ -44,6 +45,8 @@ export const shopHandlers = implementOperationDomain(shopContract, {
     if (!owner) throw new Error("Shop sync could not start.");
     return { run: parseShortcodeFor("run", owner.shortcode) };
   },
+  orderPayload: async (context, { id }) =>
+    readShopOrderRawPayload(context.db, id),
   status: async (context) => (await memberShopAccount(context)).status(),
   startDevice: async (context) =>
     (await memberShopAccount(context)).startDevice(),

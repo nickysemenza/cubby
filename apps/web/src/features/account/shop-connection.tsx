@@ -81,16 +81,9 @@ export function ShopConnection() {
       )}
       <Row align="center" gap="sm" wrap>
         {!device && !status.data.connected && (
-          <>
-            <Button disabled={start.isPending} onClick={() => start.mutate()}>
-              Sign in with a device code
-            </Button>
-            <Button
-              variant="outline"
-              nativeButton={false}
-              render={<a href="/api/shop/oauth/start">Use browser sign-in</a>}
-            />
-          </>
+          <Button disabled={start.isPending} onClick={() => start.mutate()}>
+            Connect Shop
+          </Button>
         )}
         {status.data.connected && (
           <Button

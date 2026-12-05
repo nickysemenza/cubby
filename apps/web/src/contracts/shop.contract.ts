@@ -12,7 +12,7 @@ const shopDevicePrompt = z.object({
 
 const shopStatus = z.object({
   connected: z.boolean(),
-  authMode: z.enum(["cimd", "device"]).nullable(),
+  authMode: z.literal("device").nullable(),
   accountEmail: z.string().nullable(),
   issue: z.string().nullable(),
   retryAfterMs: z.number(),
@@ -69,6 +69,19 @@ export const shopContract = defineContract(
       description:
         "Read one live Shop order or shipment by the external ID returned by search_live_orders for this member.",
       input: z.object({ id: z.string().min(1).max(128) }),
+    }),
+    orderPayload: query({
+      input: z.object({ id: shortcodeSchema("shopOrder") }),
+      output: z.object({
+        rawPayload: z.record(z.string(), z.json()),
+        shipments: z.array(
+          z.object({
+            id: shortcodeSchema("shipment"),
+            trackingNumber: z.string().nullable(),
+          }),
+        ),
+      }),
+      cache: { tags: [["shopOrder"], ["shipment"]] },
     }),
     status: query({
       input: z.undefined(),

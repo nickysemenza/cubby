@@ -521,11 +521,11 @@ function useRecordSections<E extends GenericDetailEntity>(
     sections.push({
       id: "images",
       title: "Images",
-      knownCount: images.length,
+      knownCount: images.length || rowDisplayCover(record).count,
       content: (
         <>
           {imageChain}
-          <EntityImageList images={images} />
+          {images.length > 0 && <EntityImageList images={images} />}
         </>
       ),
     });

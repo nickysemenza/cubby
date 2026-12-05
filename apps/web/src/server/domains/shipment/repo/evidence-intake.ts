@@ -4,9 +4,9 @@ import {
   parseShortcodeFor,
   type EmailId,
   type PurchaseId,
+  type ShopOrderId,
   type ShortcodeFor,
 } from "@cubby/schemas/identifiers";
-import { importSourceKind } from "@cubby/schemas/purchase-import";
 import {
   recordShipmentEvidenceInput,
   retainedShipmentEvidence,
@@ -279,10 +279,7 @@ async function shipmentSourceOwners(db: Database, shipmentId: string) {
       eq(shipmentSourceCapture.id, shipmentObservation.sourceCaptureId),
     )
     .leftJoin(email, eq(email.id, shipmentSourceCapture.emailId))
-    .leftJoin(
-      shopOrder,
-      sql`${shipmentSourceCapture.source}->>'kind' = ${importSourceKind.enum.shop_order} AND ${shopOrder.shortcode} = ${shipmentSourceCapture.source}->>'shopOrderId'`,
-    )
+    .leftJoin(shopOrder, eq(shopOrder.id, shipmentSourceCapture.shopOrderId))
     .where(
       eq(shipmentObservation.shipmentId, parseEntityId("shipment", shipmentId)),
     );
@@ -316,6 +313,7 @@ export async function retainSourceCapture(
         assertNotFuture("observation.time", observation.time.value);
   const source = input.source;
   let emailId: EmailId | null = null;
+  let shopOrderId: ShopOrderId | null = null;
   let ownerId: string | null = null;
   let sourceKey: string;
   let checksum: string;
@@ -395,6 +393,7 @@ export async function retainSourceCapture(
       );
     const [row] = await getDb(db)
       .select({
+        id: shopOrder.id,
         owner: shopOrder.ledgerPartyId,
         payload: shopOrder.rawPayload,
         capturedAt: shopOrder.lastSyncedAt,
@@ -437,6 +436,7 @@ export async function retainSourceCapture(
         "Shop shipment evidence must match the retained Shop order snapshot.",
       );
     assertNotFuture("capturedAt", source.capturedAt);
+    shopOrderId = row.id;
     ownerId = row.owner;
     sourceKey = `shop_order:${source.shopOrderId}`;
     checksum = await canonicalDigest({
@@ -490,6 +490,7 @@ export async function retainSourceCapture(
       source,
       originalContent,
       emailId,
+      shopOrderId,
       actorUserId: actor.userId,
     }),
   ]);
