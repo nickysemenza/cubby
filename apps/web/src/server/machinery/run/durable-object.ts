@@ -4,7 +4,7 @@ import {
   type KernelWaitCause,
 } from "@cubby/schemas/kernel/machinery";
 import { createLogger } from "@cubby/worker-tracing";
-import { asc, desc, eq, lte } from "drizzle-orm";
+import { and, asc, desc, eq, lt, lte } from "drizzle-orm";
 import {
   drizzle,
   type DrizzleSqliteDODatabase,
@@ -62,6 +62,7 @@ const runActorStatusSchema = z.enum([
   "failed",
   "cancelled",
 ]);
+const terminalStatusSchema = z.enum(["completed", "failed", "cancelled"]);
 const pendingCommitStateSchema = z.enum(["pending", "committed", "fenced_out"]);
 
 function isTerminalStatus(
@@ -78,6 +79,13 @@ function parsePurpose(value: string): HostedRunPurpose {
 
 function parseStatus(value: string): RunActorStatus {
   const parsed = runActorStatusSchema.safeParse(value);
+  return parsed.success ? parsed.data : "failed";
+}
+
+function parseTerminalStatus(
+  value: string | null,
+): "completed" | "failed" | "cancelled" {
+  const parsed = terminalStatusSchema.safeParse(value);
   return parsed.success ? parsed.data : "failed";
 }
 
@@ -110,6 +118,17 @@ function parseJsonUnknown(raw: string | null): unknown {
   }
 }
 
+/** Transient database/network connectivity failures should not burn Run attempts. */
+function isTransientDatabaseError(error: unknown): boolean {
+  const message =
+    error instanceof Error
+      ? `${error.name} ${error.message}`
+      : String(error ?? "");
+  return /DATABASE_CONNECTION_TIMEOUT|timeout exceeded when trying to connect|ECONNREFUSED|ECONNRESET|ETIMEDOUT|connection terminated|57P01|53300|08006|08001|fetch failed|network connection lost/iu.test(
+    message,
+  );
+}
+
 function emptyPublicState(): RunActorState {
   return {
     runId: "",
@@ -137,19 +156,33 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.db = drizzle(ctx.storage, { paramsInErrors: true });
-    ctx.blockConcurrencyWhile(async () => {
-      await initializeRunActor(ctx.storage);
-      this.schemaReady = true;
-    });
+    // Keep read-only state() calls on torn-down/unused actors at zero bytes by
+    // deferring initializeRunActor until the actor actually writes or already has tables.
+    this.schemaReady = this.hasMetaTable();
+  }
+
+  private hasMetaTable(): boolean {
+    try {
+      const rows = this.ctx.storage.sql
+        .exec(
+          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'run_meta' LIMIT 1",
+        )
+        .toArray();
+      return rows.length > 0;
+    } catch {
+      return false;
+    }
   }
 
   private async ensureSchema(): Promise<void> {
-    if (this.schemaReady) return;
+    if (this.schemaReady && this.hasMetaTable()) return;
     await initializeRunActor(this.ctx.storage);
     this.schemaReady = true;
   }
 
   private readMetaRow() {
+    if (!this.schemaReady && !this.hasMetaTable()) return null;
+    this.schemaReady = true;
     const [row] = this.db
       .select()
       .from(runMeta)
@@ -261,15 +294,14 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
     }
   }
 
-  private async publishChange(runId: string) {
+  private async publishChange() {
     const freshness = this.env.DB_FRESHNESS;
     if (!freshness) return;
     try {
-      const stub = freshness.get(freshness.idFromName("household"));
-      await stub.publishChanges([
-        { entity: "machinery", kind: "updated" },
-        { entity: "run", id: runId, kind: "updated" },
-      ]);
+      await freshness.getByName("household").publishChanges({
+        machinery: null,
+        run: null,
+      });
     } catch {
       // SILENT: Doorbell notification is best-effort; reads converge on next query.
     }
@@ -334,8 +366,26 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
     }
   }
 
+  private async withDatabase<T>(
+    work: (db: Database) => Promise<T>,
+  ): Promise<T> {
+    const connectionString =
+      this.env.HYPERDRIVE_BACKGROUND?.connectionString ??
+      this.env.HYPERDRIVE?.connectionString;
+    if (!connectionString) {
+      throw new Error("RunDurableObject PostgreSQL binding unavailable");
+    }
+    const { db, withInvocationDb } = await import("~/server/db");
+    return withCfEnv(this.env, () =>
+      runWithExecutionCtx(
+        { waitUntil: (task) => this.ctx.waitUntil(task) },
+        () => withInvocationDb(connectionString, () => work(db)),
+        this.env.APP_ORIGIN ?? "https://cubby.local",
+      ),
+    );
+  }
+
   protected override async onOperatorWrite(): Promise<void> {
-    if (!this.schemaReady) return;
     const row = this.readMetaRow();
     if (!row || isTerminalStatus(row.status)) {
       await this.ctx.storage.deleteAlarm();
@@ -353,8 +403,7 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
   }
 
   async state(): Promise<RunActorState> {
-    // Keep torn-down actors at zero bytes instead of recreating SQLite tables on read.
-    if (!this.schemaReady) return emptyPublicState();
+    if (!this.hasMetaTable()) return emptyPublicState();
     return this.toPublicState(this.readMetaRow());
   }
 
@@ -369,7 +418,8 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
       existing &&
       existing.generation === input.generation &&
       existing.runId === input.runId &&
-      !isTerminalStatus(existing.status)
+      !isTerminalStatus(existing.status) &&
+      existing.status !== "flushing"
     ) {
       return this.toPublicState(existing);
     }
@@ -380,8 +430,17 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
       ? null
       : (input.confirmDeadlineMs ?? now + DEFAULT_CONFIRM_WINDOW_MS);
     const retryAtMs = input.runAfterMs ?? null;
+    const seqBase = Math.max(0, input.commitSeqBase ?? 0);
+    const generationChanged =
+      existing !== null && existing.generation < input.generation;
+    const nextControlVersion = (existing?.controlVersion ?? 0) + 1;
 
     this.ctx.storage.transactionSync(() => {
+      if (generationChanged) {
+        this.db.delete(pendingCommit).run();
+        this.db.delete(cursorState).run();
+        this.db.delete(fetchBuffer).run();
+      }
       this.db
         .insert(runMeta)
         .values({
@@ -397,8 +456,10 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
           retryAtMs,
           attempts: 0,
           lastError: null,
-          commitSeqLanded: 0,
-          commitSeqNext: 1,
+          commitSeqLanded: seqBase,
+          commitSeqNext: seqBase + 1,
+          controlVersion: nextControlVersion,
+          terminalStatus: null,
           cancelRequestedAtMs: null,
           confirmDeadlineMs,
           inputJson: JSON.stringify(input.input),
@@ -419,6 +480,10 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
             retryAtMs,
             attempts: 0,
             lastError: null,
+            commitSeqLanded: seqBase,
+            commitSeqNext: seqBase + 1,
+            controlVersion: nextControlVersion,
+            terminalStatus: null,
             cancelRequestedAtMs: null,
             confirmDeadlineMs,
             inputJson: JSON.stringify(input.input),
@@ -447,7 +512,7 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
       this.appendStepLogRow(
         "start",
         status,
-        { generation: input.generation },
+        { generation: input.generation, commitSeqBase: seqBase },
         now,
       );
     });
@@ -459,24 +524,24 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
         : confirmDeadlineMs,
     );
     await this.syncMachinery(row);
-    await this.publishChange(row.runId);
+    await this.publishChange();
     return this.toPublicState(row);
   }
 
   async confirm(generation?: number): Promise<RunActorState> {
-    if (!this.schemaReady) return emptyPublicState();
-    const now = Date.now();
     const row = this.readMetaRow();
     if (!row || isTerminalStatus(row.status)) return this.toPublicState(row);
     if (generation !== undefined && generation < row.generation) {
       return this.toPublicState(row);
     }
+    const now = Date.now();
     if (row.status === "starting") {
       this.db
         .update(runMeta)
         .set({
           status: "running",
           confirmDeadlineMs: null,
+          controlVersion: row.controlVersion + 1,
           updatedAtMs: now,
         })
         .where(eq(runMeta.id, SINGLETON_ROW_ID))
@@ -496,12 +561,18 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
   }
 
   async wake(reason = "wake", runAfterMs?: number): Promise<RunActorState> {
-    if (!this.schemaReady) return emptyPublicState();
-    const now = Date.now();
     const row = this.readMetaRow();
-    if (!row || isTerminalStatus(row.status)) return this.toPublicState(row);
-    if (row.status === "starting") return this.toPublicState(row);
+    if (
+      !row ||
+      isTerminalStatus(row.status) ||
+      row.status === "starting" ||
+      row.status === "flushing" ||
+      row.status === "finishing"
+    ) {
+      return this.toPublicState(row);
+    }
 
+    const now = Date.now();
     const targetMs = runAfterMs ?? null;
     this.db
       .update(runMeta)
@@ -509,6 +580,7 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
         status: "running",
         waitCause: null,
         retryAtMs: targetMs,
+        controlVersion: row.controlVersion + 1,
         updatedAtMs: now,
       })
       .where(eq(runMeta.id, SINGLETON_ROW_ID))
@@ -522,11 +594,17 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
   }
 
   async pause(reason = "paused"): Promise<RunActorState> {
-    if (!this.schemaReady) return emptyPublicState();
-    const now = Date.now();
     const row = this.readMetaRow();
-    if (!row || isTerminalStatus(row.status)) return this.toPublicState(row);
+    if (
+      !row ||
+      isTerminalStatus(row.status) ||
+      row.status === "flushing" ||
+      row.status === "finishing"
+    ) {
+      return this.toPublicState(row);
+    }
 
+    const now = Date.now();
     this.db
       .update(runMeta)
       .set({
@@ -534,6 +612,7 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
         waitCause: null,
         retryAtMs: null,
         lastError: reason,
+        controlVersion: row.controlVersion + 1,
         updatedAtMs: now,
       })
       .where(eq(runMeta.id, SINGLETON_ROW_ID))
@@ -544,74 +623,95 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
     await this.armAlarm(null);
     await this.cancelGateWaiter(updated);
     await this.syncMachinery(updated, "parked");
-    await this.publishChange(updated.runId);
+    await this.publishChange();
     return this.toPublicState(updated);
   }
 
   async resume(input: RunResumeInput): Promise<RunActorState> {
-    if (!this.schemaReady) return emptyPublicState();
-    const now = Date.now();
     const row = this.readMetaRow();
     if (!row) return emptyPublicState();
     if (input.generation < row.generation) {
       return this.toPublicState(row);
     }
 
+    const now = Date.now();
     const nextGeneration = Math.max(row.generation, input.generation);
-    const targetMs = input.runAfterMs ?? null;
-    this.db
-      .update(runMeta)
-      .set({
-        generation: nextGeneration,
-        memberRequested: input.memberRequested ? 1 : 0,
-        status: "running",
-        waitCause: null,
-        gateKey: null,
-        retryAtMs: targetMs,
-        attempts: 0,
-        lastError: null,
-        cancelRequestedAtMs: null,
-        confirmDeadlineMs: null,
-        updatedAtMs: now,
-      })
-      .where(eq(runMeta.id, SINGLETON_ROW_ID))
-      .run();
-    this.appendStepLogRow(
-      "resume",
-      "running",
-      {
-        generation: nextGeneration,
-        memberRequested: input.memberRequested,
-        reason: input.reason ?? null,
-      },
-      now,
+    const generationChanged = nextGeneration > row.generation;
+    const seqBase = Math.max(
+      row.commitSeqLanded,
+      input.commitSeqBase ?? row.commitSeqLanded,
     );
+    const targetMs = input.runAfterMs ?? null;
+
+    this.ctx.storage.transactionSync(() => {
+      if (generationChanged) {
+        this.db.delete(pendingCommit).run();
+        this.db.delete(cursorState).run();
+        this.db.delete(fetchBuffer).run();
+      }
+      this.db
+        .update(runMeta)
+        .set({
+          generation: nextGeneration,
+          memberRequested: input.memberRequested ? 1 : 0,
+          status: "running",
+          waitCause: null,
+          gateKey: null,
+          retryAtMs: targetMs,
+          attempts: 0,
+          lastError: null,
+          commitSeqLanded: seqBase,
+          commitSeqNext: Math.max(
+            generationChanged ? seqBase + 1 : row.commitSeqNext,
+            seqBase + 1,
+          ),
+          controlVersion: row.controlVersion + 1,
+          terminalStatus: null,
+          cancelRequestedAtMs: null,
+          confirmDeadlineMs: null,
+          updatedAtMs: now,
+        })
+        .where(eq(runMeta.id, SINGLETON_ROW_ID))
+        .run();
+      this.appendStepLogRow(
+        "resume",
+        "running",
+        {
+          generation: nextGeneration,
+          memberRequested: input.memberRequested,
+          commitSeqBase: seqBase,
+          reason: input.reason ?? null,
+        },
+        now,
+      );
+    });
 
     const updated = this.readMetaRow()!;
     await this.armAlarm(targetMs ?? now + IMMEDIATE_ALARM_DELAY_MS);
     await this.syncMachinery(updated, "running");
-    await this.publishChange(updated.runId);
+    await this.publishChange();
     return this.toPublicState(updated);
   }
 
   async cancel(input?: RunCancelInput): Promise<RunActorState> {
-    if (!this.schemaReady) return emptyPublicState();
-    const now = Date.now();
     const row = this.readMetaRow();
     if (!row || isTerminalStatus(row.status)) return this.toPublicState(row);
     if (input?.generation !== undefined && input.generation < row.generation) {
       return this.toPublicState(row);
     }
 
+    const now = Date.now();
     const reason = input?.reason ?? "cancelled";
     this.db
       .update(runMeta)
       .set({
         status: "finishing",
+        terminalStatus: "cancelled",
         cancelRequestedAtMs: row.cancelRequestedAtMs ?? now,
         waitCause: null,
         retryAtMs: null,
         lastError: reason,
+        controlVersion: row.controlVersion + 1,
         updatedAtMs: now,
       })
       .where(eq(runMeta.id, SINGLETON_ROW_ID))
@@ -622,22 +722,27 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
     await this.cancelGateWaiter(updated);
     await this.armAlarm(now + IMMEDIATE_ALARM_DELAY_MS);
     await this.syncMachinery(updated, "cancelled");
-    await this.publishChange(updated.runId);
+    await this.publishChange();
     return this.toPublicState(updated);
   }
 
   async promote(generation?: number): Promise<RunActorState> {
-    if (!this.schemaReady) return emptyPublicState();
-    const now = Date.now();
     const row = this.readMetaRow();
-    if (!row || isTerminalStatus(row.status)) return this.toPublicState(row);
+    if (
+      !row ||
+      isTerminalStatus(row.status) ||
+      row.status === "flushing" ||
+      row.status === "finishing"
+    ) {
+      return this.toPublicState(row);
+    }
     if (generation !== undefined && generation < row.generation) {
       return this.toPublicState(row);
     }
 
-    const clearWait =
-      row.waitCause === "quiet_hours" ||
-      (row.status === "parked" && row.waitCause === null);
+    const now = Date.now();
+    // Only un-park quiet-hours waits on promote; explicit pauses/reauth/Ask waits stay parked.
+    const clearWait = row.waitCause === "quiet_hours";
     this.db
       .update(runMeta)
       .set({
@@ -645,6 +750,7 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
         status: clearWait ? "running" : row.status,
         waitCause: clearWait ? null : row.waitCause,
         retryAtMs: clearWait ? null : row.retryAtMs,
+        controlVersion: row.controlVersion + 1,
         updatedAtMs: now,
       })
       .where(eq(runMeta.id, SINGLETON_ROW_ID))
@@ -660,14 +766,13 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
   }
 
   async retrySlice(generation?: number): Promise<RunActorState> {
-    if (!this.schemaReady) return emptyPublicState();
-    const now = Date.now();
     const row = this.readMetaRow();
     if (!row || isTerminalStatus(row.status)) return this.toPublicState(row);
     if (generation !== undefined && generation < row.generation) {
       return this.toPublicState(row);
     }
 
+    const now = Date.now();
     this.db
       .update(runMeta)
       .set({
@@ -676,6 +781,8 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
         retryAtMs: null,
         attempts: 0,
         lastError: null,
+        terminalStatus: null,
+        controlVersion: row.controlVersion + 1,
         updatedAtMs: now,
       })
       .where(eq(runMeta.id, SINGLETON_ROW_ID))
@@ -857,6 +964,16 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
             })
             .where(eq(pendingCommit.seq, seq))
             .run();
+          // Prune older committed payloads so long backfills stay bounded in SQLite.
+          this.db
+            .delete(pendingCommit)
+            .where(
+              and(
+                eq(pendingCommit.state, "committed"),
+                lt(pendingCommit.seq, seq),
+              ),
+            )
+            .run();
           const metaRow = this.readMetaRow();
           if (metaRow && seq > metaRow.commitSeqLanded) {
             this.db
@@ -920,24 +1037,8 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
         const latest = this.readMetaRow();
         return !latest || latest.cancelRequestedAtMs !== null;
       },
-      withDatabase: async <T>(
-        work: (db: Database) => Promise<T>,
-      ): Promise<T> => {
-        const connectionString =
-          this.env.HYPERDRIVE_BACKGROUND?.connectionString ??
-          this.env.HYPERDRIVE?.connectionString;
-        if (!connectionString) {
-          throw new Error("RunDurableObject PostgreSQL binding unavailable");
-        }
-        const { db, withInvocationDb } = await import("~/server/db");
-        return withCfEnv(this.env, () =>
-          runWithExecutionCtx(
-            { waitUntil: (task) => this.ctx.waitUntil(task) },
-            () => withInvocationDb(connectionString, () => work(db)),
-            this.env.APP_ORIGIN ?? "https://cubby.local",
-          ),
-        );
-      },
+      withDatabase: <T>(work: (db: Database) => Promise<T>): Promise<T> =>
+        this.withDatabase(work),
     };
   }
 
@@ -957,21 +1058,127 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
     };
     await this.cancelGateWaiter(finalRow);
     await this.syncMachinery(finalRow, status);
-    await this.publishChange(finalRow.runId);
+    await this.publishChange();
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
     this.schemaReady = false;
   }
 
+  /**
+   * Ensure Neon agrees on a DO-originated terminal status before tearing down
+   * local storage. Retries with capped backoff and no attempt ceiling during a
+   * Neon outage so Runs are never stranded `running` in Postgres.
+   */
+  private async enterFlushingOrCleanup(
+    row: typeof runMeta.$inferSelect,
+    status: "completed" | "failed" | "cancelled",
+    detail: string | null,
+    neonTerminalConfirmed: boolean,
+  ): Promise<void> {
+    if (
+      neonTerminalConfirmed ||
+      (!this.env.HYPERDRIVE_BACKGROUND?.connectionString &&
+        !this.env.HYPERDRIVE?.connectionString)
+    ) {
+      await this.finishAndCleanup(row, status, detail);
+      return;
+    }
+    const now = Date.now();
+    this.db
+      .update(runMeta)
+      .set({
+        status: "flushing",
+        terminalStatus: status,
+        waitCause: null,
+        retryAtMs: null,
+        lastError: detail,
+        updatedAtMs: now,
+      })
+      .where(eq(runMeta.id, SINGLETON_ROW_ID))
+      .run();
+    await this.flushTerminalToNeon(this.readMetaRow()!);
+  }
+
+  private async flushTerminalToNeon(
+    row: typeof runMeta.$inferSelect,
+  ): Promise<void> {
+    const targetStatus = parseTerminalStatus(row.terminalStatus);
+    const turnGeneration = row.generation;
+    try {
+      const { flushHostedRunTerminalToNeon } = await import("./fence");
+      const result = await this.withDatabase((db) =>
+        flushHostedRunTerminalToNeon(db, {
+          runId: row.runId,
+          purpose: parsePurpose(row.purpose),
+          generation: turnGeneration,
+          status: targetStatus,
+          detail: row.lastError,
+        }),
+      );
+      const latest = this.readMetaRow();
+      if (!latest) return;
+      // If resume() bumped generation while flushing, do not delete the new generation.
+      if (latest.generation !== turnGeneration) {
+        if (latest.status === "running") {
+          await this.armAlarm(Date.now() + IMMEDIATE_ALARM_DELAY_MS);
+        }
+        return;
+      }
+      if (result === "superseded") {
+        // Neon moved to a newer attempt; tear down stale local state only if generation still matches.
+        await this.finishAndCleanup(latest, "cancelled", "superseded");
+        return;
+      }
+      await this.finishAndCleanup(latest, targetStatus, latest.lastError);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const latest = this.readMetaRow();
+      if (!latest || latest.generation !== turnGeneration) return;
+      const now = Date.now();
+      const nextAttempts = latest.attempts + 1;
+      const backoffMs = Math.min(
+        300_000,
+        5_000 * 2 ** Math.min(nextAttempts - 1, 6),
+      );
+      const retryAtMs = now + backoffMs;
+      log.warn("run_actor_terminal_flush_retry", {
+        runId: latest.runId,
+        targetStatus,
+        attempts: nextAttempts,
+        retryAtMs,
+        error: message,
+      });
+      this.db
+        .update(runMeta)
+        .set({
+          status: "flushing",
+          retryAtMs,
+          attempts: nextAttempts,
+          updatedAtMs: now,
+        })
+        .where(eq(runMeta.id, SINGLETON_ROW_ID))
+        .run();
+      await this.armAlarm(retryAtMs);
+    }
+  }
+
   async alarm(): Promise<void> {
-    if (!this.schemaReady) return;
     const now = Date.now();
     await this.ctx.storage.deleteAlarm();
     const row = this.readMetaRow();
     if (!row) return;
 
+    if (row.status === "flushing") {
+      if (row.retryAtMs !== null && row.retryAtMs > now) {
+        await this.armAlarm(row.retryAtMs);
+        return;
+      }
+      await this.flushTerminalToNeon(row);
+      return;
+    }
+
     if (isTerminalStatus(row.status)) {
-      await this.finishAndCleanup(row, row.status, row.lastError);
+      await this.enterFlushingOrCleanup(row, row.status, row.lastError, false);
       return;
     }
 
@@ -980,10 +1187,11 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
         row.confirmDeadlineMs ?? row.createdAtMs + DEFAULT_CONFIRM_WINDOW_MS;
       if (now >= deadline) {
         log.warn("run_actor_unconfirmed_start_expired", { runId: row.runId });
-        await this.finishAndCleanup(
+        await this.enterFlushingOrCleanup(
           row,
           "cancelled",
           "unconfirmed_start_expired",
+          false,
         );
         return;
       }
@@ -992,10 +1200,11 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
     }
 
     if (row.cancelRequestedAtMs !== null || row.status === "finishing") {
-      await this.finishAndCleanup(
+      await this.enterFlushingOrCleanup(
         row,
         "cancelled",
         row.lastError ?? "cancelled",
+        false,
       );
       return;
     }
@@ -1025,71 +1234,125 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
       .run();
 
     const activeRow = this.readMetaRow()!;
+    const turnGeneration = activeRow.generation;
+    const turnControlVersion = activeRow.controlVersion;
     const host = this.createHost(activeRow);
 
     let outcome: RunTurnOutcome;
     try {
       outcome = await this.dispatchTurn(parsePurpose(activeRow.purpose), host);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      const latest = this.readMetaRow();
-      if (!latest) return;
-      if (latest.cancelRequestedAtMs !== null) {
-        await this.finishAndCleanup(
-          latest,
-          "cancelled",
-          latest.lastError ?? "cancelled",
-        );
-        return;
-      }
-      const nextAttempts = latest.attempts + 1;
-      const failNow = Date.now();
-      this.appendStepLogRow(
-        "alarm_error",
-        "error",
-        { attempts: nextAttempts, message },
-        failNow,
-      );
-      if (nextAttempts >= MAX_UNCAUGHT_ATTEMPTS) {
-        log.error("run_actor_exhausted_attempts", {
-          runId: latest.runId,
-          purpose: latest.purpose,
-          attempts: nextAttempts,
-          error: message,
-        });
-        await this.finishAndCleanup(latest, "failed", message);
-        return;
-      }
-      const backoffMs = Math.min(300_000, 2_000 * 2 ** (nextAttempts - 1));
-      const retryAtMs = failNow + backoffMs;
-      this.db
-        .update(runMeta)
-        .set({
-          status: "parked",
-          waitCause: "retry",
-          retryAtMs,
-          attempts: nextAttempts,
-          lastError: message,
-          updatedAtMs: failNow,
-        })
-        .where(eq(runMeta.id, SINGLETON_ROW_ID))
-        .run();
-      const parked = this.readMetaRow()!;
-      await this.armAlarm(retryAtMs);
-      await this.syncMachinery(parked, "parked");
-      await this.publishChange(parked.runId);
+      await this.handleTurnError(error, turnGeneration);
       return;
     }
 
+    await this.applyTurnOutcome(outcome, turnGeneration, turnControlVersion);
+  }
+
+  private async handleTurnError(
+    error: unknown,
+    turnGeneration: number,
+  ): Promise<void> {
+    const message = error instanceof Error ? error.message : String(error);
     const latest = this.readMetaRow();
     if (!latest) return;
+    // Discard error from an older generation superseded mid-turn.
+    if (latest.generation !== turnGeneration) {
+      if (latest.status === "running") {
+        await this.armAlarm(Date.now() + IMMEDIATE_ALARM_DELAY_MS);
+      }
+      return;
+    }
     if (latest.cancelRequestedAtMs !== null) {
-      await this.finishAndCleanup(
+      await this.enterFlushingOrCleanup(
         latest,
         "cancelled",
         latest.lastError ?? "cancelled",
+        false,
       );
       return;
+    }
+    const failNow = Date.now();
+    const transient = isTransientDatabaseError(error);
+    const nextAttempts = transient ? latest.attempts : latest.attempts + 1;
+    this.appendStepLogRow(
+      "alarm_error",
+      transient ? "transient_db_error" : "error",
+      { attempts: nextAttempts, transient, message },
+      failNow,
+    );
+    if (!transient && nextAttempts >= MAX_UNCAUGHT_ATTEMPTS) {
+      log.error("run_actor_exhausted_attempts", {
+        runId: latest.runId,
+        purpose: latest.purpose,
+        attempts: nextAttempts,
+        error: message,
+      });
+      await this.enterFlushingOrCleanup(latest, "failed", message, false);
+      return;
+    }
+    const exponent = Math.min(Math.max(0, nextAttempts), 7);
+    const backoffMs = transient
+      ? Math.min(300_000, 10_000 * 2 ** Math.min(exponent, 5))
+      : Math.min(300_000, 2_000 * 2 ** Math.max(0, exponent - 1));
+    const retryAtMs = failNow + backoffMs;
+    this.db
+      .update(runMeta)
+      .set({
+        status: "parked",
+        waitCause: "retry",
+        retryAtMs,
+        attempts: nextAttempts,
+        lastError: message,
+        updatedAtMs: failNow,
+      })
+      .where(eq(runMeta.id, SINGLETON_ROW_ID))
+      .run();
+    const parked = this.readMetaRow()!;
+    await this.armAlarm(retryAtMs);
+    await this.syncMachinery(parked, "parked");
+    await this.publishChange();
+  }
+
+  private async applyTurnOutcome(
+    outcome: RunTurnOutcome,
+    turnGeneration: number,
+    turnControlVersion: number,
+  ): Promise<void> {
+    const latest = this.readMetaRow();
+    if (!latest) return;
+
+    // P1-2: Never apply an older generation's outcome over a newer generation.
+    if (latest.generation !== turnGeneration) {
+      if (latest.status === "running") {
+        await this.armAlarm(Date.now() + IMMEDIATE_ALARM_DELAY_MS);
+      }
+      return;
+    }
+
+    if (latest.cancelRequestedAtMs !== null || latest.status === "finishing") {
+      await this.enterFlushingOrCleanup(
+        latest,
+        "cancelled",
+        latest.lastError ?? "cancelled",
+        outcome.kind === "terminal" && outcome.neonTerminalConfirmed === true,
+      );
+      return;
+    }
+
+    // P1-2: A control RPC (wake/pause/promote/retrySlice) raced with this turn.
+    const controlRaced = latest.controlVersion !== turnControlVersion;
+    if (controlRaced && outcome.kind !== "terminal") {
+      if (latest.status === "parked" && latest.retryAtMs === null) {
+        return;
+      }
+      if (
+        latest.status === "running" &&
+        (outcome.kind === "wait" || outcome.kind === "paused")
+      ) {
+        await this.armAlarm(Date.now() + IMMEDIATE_ALARM_DELAY_MS);
+        return;
+      }
     }
 
     const afterNow = Date.now();
@@ -1150,7 +1413,7 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
         const updated = this.readMetaRow()!;
         await this.armAlarm(outcome.retryAtMs);
         await this.syncMachinery(updated, "parked");
-        await this.publishChange(updated.runId);
+        await this.publishChange();
         return;
       }
       case "paused": {
@@ -1175,14 +1438,15 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
         const updated = this.readMetaRow()!;
         await this.armAlarm(outcome.retryAtMs ?? null);
         await this.syncMachinery(updated, "parked");
-        await this.publishChange(updated.runId);
+        await this.publishChange();
         return;
       }
       case "terminal": {
-        await this.finishAndCleanup(
+        await this.enterFlushingOrCleanup(
           latest,
           outcome.status,
           outcome.error ?? outcome.detail ?? null,
+          outcome.neonTerminalConfirmed === true,
         );
         return;
       }

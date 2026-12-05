@@ -25,6 +25,8 @@ export interface RunStartInput {
   initialCursor?: Record<string, unknown>;
   /** Optional initial delay before first alarm turn. */
   runAfterMs?: number;
+  /** Initial Neon commitSeq already landed on this Run (used on retry after teardown). */
+  commitSeqBase?: number;
   /** True when the Neon Run row already exists with commitSeq = 0. */
   neonRowConfirmed?: boolean;
   /** Optional 2-phase confirm deadline for member starts before Neon commit. */
@@ -34,6 +36,8 @@ export interface RunStartInput {
 export interface RunResumeInput {
   generation: number;
   memberRequested: boolean;
+  /** Current Neon Run.commitSeq so resumed actors never replay stale sequence numbers. */
+  commitSeqBase?: number;
   runAfterMs?: number;
   reason?: string;
 }

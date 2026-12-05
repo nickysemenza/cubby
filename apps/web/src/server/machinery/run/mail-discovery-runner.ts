@@ -153,7 +153,7 @@ async function parkOnProviderGate(
         cause: acquired.cause,
         retryAtMs: acquired.retryAt
           ? Date.parse(acquired.retryAt)
-          : (options.readyAtMs ?? null),
+          : (options.readyAtMs ?? Date.now() + 15 * 60_000),
         gateKey,
         detail: options.detail ?? acquired.detail,
       };
@@ -453,10 +453,18 @@ async function resolvePostDoneOutcome(
 ): Promise<RunTurnOutcome> {
   const after = await readRun(ctx.db, ctx.runId);
   if (!after || after.deletedAt || after.retiredAt) {
-    return { kind: "terminal", status: "cancelled" };
+    return {
+      kind: "terminal",
+      status: "cancelled",
+      neonTerminalConfirmed: true,
+    };
   }
   if (after.status === "completed") {
-    return { kind: "terminal", status: "completed" };
+    return {
+      kind: "terminal",
+      status: "completed",
+      neonTerminalConfirmed: true,
+    };
   }
   if (after.status === "paused" || after.status === "paused_auth") {
     await cancelGmailGateWaiter(ctx.host, ctx.effectiveActorUserId);
@@ -471,9 +479,11 @@ async function resolvePostDoneOutcome(
       kind: "terminal",
       status: after.failureCode === "user_cancelled" ? "cancelled" : "failed",
       detail: after.dispatchError ?? after.failureCode,
+      neonTerminalConfirmed: true,
     };
   }
-  return { kind: "terminal", status: "completed" };
+  // Neon still reports the Run live after done:true; recheck instead of tearing down.
+  return { kind: "continue", delayMs: 250, detail: "post_done_recheck" };
 }
 
 async function handleUnknownAskError(
@@ -556,10 +566,19 @@ async function handleFundingOrProviderStop(
     });
   }
   if (providerStop?.probe === "configuration") {
+    await withTransactionDatabase(ctx.db, async (tx) => {
+      await parkRelayPass(tx, {
+        runId: ctx.runId,
+        generation: ctx.generation,
+        availableAt: "infinity",
+        waitCause: "configuration",
+      });
+      await announceMailDiscoveryVacancy(tx, ctx.runId);
+    });
     return {
       kind: "wait",
       cause: "configuration",
-      retryAtMs: null,
+      retryAtMs: Date.now() + 30 * 60_000,
       gateKey: AI_GATEWAY_KEY,
       detail: providerStop.message,
     };
@@ -634,8 +653,23 @@ async function handleTurnError(
     return { kind: "paused", retryAtMs: null, detail };
   }
   if (failure.kind === "deferred") {
-    if (failure.probe === "configuration" || failure.probe === "rendition") {
-      return { kind: "wait", cause: failure.probe, retryAtMs: null, detail };
+    const probe = failure.probe;
+    if (probe === "configuration" || probe === "rendition") {
+      await withTransactionDatabase(ctx.db, async (tx) => {
+        await parkRelayPass(tx, {
+          runId: ctx.runId,
+          generation: ctx.generation,
+          availableAt: "infinity",
+          waitCause: probe,
+        });
+        await announceMailDiscoveryVacancy(tx, ctx.runId);
+      });
+      return {
+        kind: "wait",
+        cause: probe,
+        retryAtMs: Date.now() + 30 * 60_000,
+        detail,
+      };
     }
     if (failure.reason === "rate_limit") {
       return parkOnProviderGate(ctx.host, `gmail:${ctx.effectiveActorUserId}`, {

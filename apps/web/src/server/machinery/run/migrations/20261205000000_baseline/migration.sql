@@ -13,6 +13,8 @@ CREATE TABLE IF NOT EXISTS `run_meta` (
   `last_error` text,
   `commit_seq_landed` integer NOT NULL DEFAULT 0,
   `commit_seq_next` integer NOT NULL DEFAULT 1,
+  `control_version` integer NOT NULL DEFAULT 0,
+  `terminal_status` text,
   `cancel_requested_at_ms` integer,
   `confirm_deadline_ms` integer,
   `input_json` text NOT NULL DEFAULT '{}',

@@ -624,6 +624,7 @@ async function drainPendingCommit(
         kind: "terminal",
         status: "cancelled",
         detail: error.message,
+        neonTerminalConfirmed: true,
       };
     }
     if (error instanceof HouseholdWriteBusyError) {
@@ -653,6 +654,7 @@ async function drainPendingCommit(
         commitOutcome.kind === "stopped"
           ? `run_stopped:${commitOutcome.status ?? "missing"}`
           : "run_superseded",
+      neonTerminalConfirmed: true,
     };
   }
 
@@ -662,7 +664,11 @@ async function drainPendingCommit(
 
   if (payload.completeRun || payload.nextFollowUp.kind === "completed") {
     await cancelShopPendingFetchBestEffort(account, runId);
-    return { kind: "terminal", status: "completed" };
+    return {
+      kind: "terminal",
+      status: "completed",
+      neonTerminalConfirmed: true,
+    };
   }
 
   if (payload.nextFollowUp.kind === "pace_backfill") {
@@ -1147,7 +1153,11 @@ export async function executeShopSyncTurn(
   );
   if (page.done) {
     await cancelShopPendingFetchBestEffort(account, runId);
-    return { kind: "terminal", status: "completed" };
+    return {
+      kind: "terminal",
+      status: "completed",
+      neonTerminalConfirmed: true,
+    };
   }
 
   const request = buildShopSearchRequest(input.mode, page);

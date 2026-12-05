@@ -196,7 +196,7 @@ export async function startShopSync(
         ...ensureInput,
         execution: false,
       });
-      const [initialized] = await getDb(tx)
+      await getDb(tx)
         .update(run)
         .set({
           commitSeq: 0,
@@ -209,9 +209,27 @@ export async function startShopSync(
             eq(run.status, "running"),
             isNull(run.commitSeq),
           ),
+        );
+      // Always issue idempotent start() for live running rows so a prior failed
+      // after-commit DO RPC is recovered on same-hour scheduled retries.
+      const [liveRow] = await getDb(tx)
+        .select({
+          id: run.id,
+          commitSeq: run.commitSeq,
+          attempt: sql<number | null>`(${run.progress}->>'attempt')::int`,
+        })
+        .from(run)
+        .where(
+          and(
+            eq(run.id, createdId),
+            eq(run.purpose, "shop_sync"),
+            eq(run.status, "running"),
+          ),
         )
-        .returning({ id: run.id });
-      if (initialized) {
+        .limit(1);
+      if (liveRow) {
+        const generation = liveRow.attempt ?? 1;
+        const commitSeqBase = liveRow.commitSeq ?? 0;
         await runAfterCommit(tx, async () => {
           const stub = getRunStub(createdId);
           if (!stub) return;
@@ -220,9 +238,10 @@ export async function startShopSync(
               stub.start({
                 runId: createdId,
                 purpose: "shop_sync",
-                generation: 1,
+                generation,
                 trigger: scheduled ? "scheduled" : "manual",
                 memberRequested: !scheduled,
+                commitSeqBase,
                 neonRowConfirmed: true,
                 input: {
                   kind: "shop_sync",

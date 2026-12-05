@@ -15,6 +15,8 @@ export const runMeta = sqliteTable("run_meta", {
   lastError: text("last_error"),
   commitSeqLanded: integer("commit_seq_landed").notNull().default(0),
   commitSeqNext: integer("commit_seq_next").notNull().default(1),
+  controlVersion: integer("control_version").notNull().default(0),
+  terminalStatus: text("terminal_status"),
   cancelRequestedAtMs: integer("cancel_requested_at_ms"),
   confirmDeadlineMs: integer("confirm_deadline_ms"),
   inputJson: text("input_json").notNull().default("{}"),

@@ -416,7 +416,11 @@ describe("executeShopSyncTurn (Ship 2 RunDO runner)", () => {
     );
 
     const outcome = await executeShopSyncTurn(t.host);
-    expect(outcome).toEqual({ kind: "terminal", status: "completed" });
+    expect(outcome).toEqual({
+      kind: "terminal",
+      status: "completed",
+      neonTerminalConfirmed: true,
+    });
     expect(t.consumePrefetchedOrders).not.toHaveBeenCalled();
     expect(t.searchOrders).not.toHaveBeenCalled();
     expect(t.withDatabase).toHaveBeenCalledTimes(1);

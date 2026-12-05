@@ -51,13 +51,33 @@ export async function releaseMailDiscoveryAdmission(
   // in-flight holder's cursor and wait; Run progress is the discovery
   // checkpoint, so the page only repeats from it.
   const hostedWaiters = hasRunActorBinding()
-    ? await getDb(tx).execute<{ id: string }>(sql`
-        SELECT id FROM "Run"
+    ? await getDb(tx).execute<{
+        id: string;
+        trigger: string;
+        commitSeq: number;
+        attempt: number | null;
+        memberRequested: boolean;
+        actorUserId: string;
+        ledgerPartyId: string | null;
+        channel: string;
+        input: unknown;
+      }>(sql`
+        SELECT
+          id,
+          trigger,
+          "commitSeq",
+          (progress->>'attempt')::int AS attempt,
+          (progress->>'memberRequestedAt') IS NOT NULL AS "memberRequested",
+          "actorUserId",
+          "ledgerPartyId",
+          channel,
+          input
+        FROM "Run"
         WHERE id = ANY(${textArrayParam(waiters)}::uuid[])
           AND "commitSeq" IS NOT NULL`)
     : { rows: [] };
-  const hostedIds = hostedWaiters.rows.map((row) => row.id);
-  const hostedSet = new Set(hostedIds);
+  const hostedRows = hostedWaiters.rows;
+  const hostedSet = new Set(hostedRows.map((row) => row.id));
   const passWaiters = waiters.filter((id) => !hostedSet.has(id));
   if (passWaiters.length) {
     const woken = await getDb(tx).execute<{ key: string }>(sql`
@@ -69,16 +89,57 @@ export async function releaseMailDiscoveryAdmission(
       RETURNING key`);
     if (woken.rows.length) await wakeAfterCommit(tx);
   }
-  if (hostedIds.length) {
+  if (hostedRows.length) {
     await repositoryAfterCommit(tx, async () => {
       await Promise.all(
-        hostedIds.map(async (waiterRunId) => {
-          const stub = getRunStub(waiterRunId);
+        hostedRows.map(async (waiter) => {
+          const stub = getRunStub(waiter.id);
           if (!stub) return;
           try {
-            await retryDoCall(() => stub.wake("mail_admission"), {
+            const state = await retryDoCall(() => stub.wake("mail_admission"), {
               maxAttempts: 2,
             });
+            if (
+              state &&
+              typeof state === "object" &&
+              "status" in state &&
+              state.status === "empty"
+            ) {
+              const rawInput =
+                waiter.input &&
+                typeof waiter.input === "object" &&
+                !Array.isArray(waiter.input)
+                  ? { ...waiter.input }
+                  : {};
+              const trigger =
+                waiter.trigger === "scheduled" ||
+                waiter.trigger === "event" ||
+                waiter.trigger === "backfill"
+                  ? waiter.trigger
+                  : "manual";
+              await retryDoCall(
+                () =>
+                  stub.start({
+                    runId: waiter.id,
+                    purpose: "mail_discovery",
+                    generation: waiter.attempt ?? 1,
+                    trigger,
+                    memberRequested: Boolean(waiter.memberRequested),
+                    commitSeqBase: waiter.commitSeq,
+                    neonRowConfirmed: true,
+                    input: {
+                      ...rawInput,
+                      kind: "mail_discovery",
+                      actorUserId: waiter.actorUserId,
+                      channel: waiter.channel,
+                      ...(waiter.ledgerPartyId
+                        ? { ledgerPartyId: waiter.ledgerPartyId }
+                        : {}),
+                    },
+                  }),
+                { maxAttempts: 2 },
+              );
+            }
           } catch {
             // SILENT: mail.admission-release Pass and backstop alarm cover delivery.
           }

@@ -12,9 +12,10 @@ import {
 import { QueryBuilder } from "drizzle-orm/pg-core";
 
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { run } from "~/server/db/schema";
+import { queueMailAdmissionRelease } from "~/server/domains/purchase-import/repo/gmail/mail-admission-release";
 import { withPassPage } from "~/server/kernel/context";
 import {
   WorkflowInterruptedError,
@@ -43,6 +44,7 @@ function hostedRunLiveSql(
         and(
           eq(run.id, id),
           isNotNull(run.commitSeq),
+          inArray(run.status, ["running", "paused", "paused_auth"]),
           sql`COALESCE((${run.progress}->>'attempt')::int, 1) = ${generation}`,
           notDeleted(run),
           isNull(run.retiredAt),
@@ -109,13 +111,17 @@ export async function advanceRunCommitSeq(
   if (!row || row.deletedAt || row.retiredAt) {
     return { outcome: "stopped", status: row?.status ?? null };
   }
+  const currentAttempt = row.attempt ?? 1;
+  if (currentAttempt !== input.generation) {
+    return { outcome: "superseded", currentAttempt };
+  }
   if (row.commitSeq !== null && row.commitSeq >= input.nextSeq) {
     return { outcome: "already_landed", commitSeq: row.commitSeq };
   }
   if (!statuses.includes(row.status)) {
     return { outcome: "stopped", status: row.status };
   }
-  return { outcome: "superseded", currentAttempt: row.attempt ?? null };
+  return { outcome: "superseded", currentAttempt };
 }
 
 /**
@@ -135,6 +141,85 @@ async function assertHostedRunLiveInTx(
   if (!row?.ok) {
     throw new WorkflowInterruptedError("superseded");
   }
+}
+
+/**
+ * Persist a RunDO-originated terminal status (`completed` / `failed` / `cancelled`)
+ * into Neon fenced on `(id, commitSeq IS NOT NULL, attempt = generation, live status)`.
+ * Also queues `mail_discovery` admission release inside the same transaction when
+ * transitioning a live mail_discovery Run out of `running` / `paused`.
+ */
+export async function flushHostedRunTerminalToNeon(
+  db: Database,
+  input: {
+    runId: string;
+    purpose: "shop_sync" | "mail_discovery";
+    generation: number;
+    status: "completed" | "failed" | "cancelled";
+    detail: string | null;
+  },
+): Promise<"flushed" | "already_terminal" | "superseded"> {
+  const id = runEntityId.parse(input.runId);
+  const neonStatus: RunStatus =
+    input.status === "completed" ? "completed" : "failed";
+  const failureCode =
+    input.status === "completed"
+      ? null
+      : input.status === "cancelled"
+        ? "user_cancelled"
+        : "execution_failed";
+
+  return withTransactionDatabase(db, async (tx) => {
+    const [updated] = await getDb(tx)
+      .update(run)
+      .set({
+        status: neonStatus,
+        endedAt: new Date(),
+        ...(failureCode ? { failureCode } : {}),
+        ...(input.detail ? { dispatchError: input.detail.slice(0, 500) } : {}),
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(run.id, id),
+          isNotNull(run.commitSeq),
+          inArray(run.status, ["running", "paused", "paused_auth"]),
+          notDeleted(run),
+          isNull(run.retiredAt),
+          sql`COALESCE((${run.progress}->>'attempt')::int, 1) = ${input.generation}`,
+        ),
+      )
+      .returning({ id: run.id, purpose: run.purpose });
+
+    if (updated) {
+      if (updated.purpose === "mail_discovery") {
+        await queueMailAdmissionRelease(tx, updated.id);
+      }
+      return "flushed";
+    }
+
+    const [row] = await getDb(tx)
+      .select({
+        status: run.status,
+        deletedAt: run.deletedAt,
+        retiredAt: run.retiredAt,
+        attempt: sql<number | null>`(${run.progress}->>'attempt')::int`,
+      })
+      .from(run)
+      .where(eq(run.id, id))
+      .limit(1);
+
+    if (!row || row.deletedAt || row.retiredAt) return "already_terminal";
+    if ((row.attempt ?? 1) !== input.generation) return "superseded";
+    if (
+      row.status !== "running" &&
+      row.status !== "paused" &&
+      row.status !== "paused_auth"
+    ) {
+      return "already_terminal";
+    }
+    return "superseded";
+  });
 }
 
 /**

@@ -261,11 +261,52 @@ async function advance(
               before.failureCode === "execution_limit"
             ? "funding_ready"
             : "pass_relay";
-      await retryDoCall(() => stub.wake(reason), { maxAttempts: 2 }).catch(
-        () => {
-          // SILENT: RunDO backstop alarm or next wake covers delivery.
+      await retryDoCall(
+        async () => {
+          const state = await stub.wake(reason);
+          if (
+            state.status === "empty" &&
+            (before.status === "running" ||
+              before.status === "paused" ||
+              before.status === "paused_auth") &&
+            (before.purpose === "shop_sync" ||
+              before.purpose === "mail_discovery")
+          ) {
+            const {
+              buildRunActorInput,
+              startOrResumeRunActor,
+              toRunActorTrigger,
+            } = await import("./lifecycle");
+            const attempt =
+              typeof before.progress === "object" &&
+              before.progress !== null &&
+              "attempt" in before.progress &&
+              typeof before.progress.attempt === "number"
+                ? before.progress.attempt
+                : Math.max(1, cursor.generation);
+            const memberRequested =
+              typeof before.progress === "object" &&
+              before.progress !== null &&
+              "memberRequestedAt" in before.progress &&
+              before.progress.memberRequestedAt !== null &&
+              before.progress.memberRequestedAt !== undefined;
+            await startOrResumeRunActor({
+              runId: before.id,
+              purpose: before.purpose,
+              generation: attempt,
+              trigger: toRunActorTrigger(before.trigger),
+              memberRequested,
+              commitSeqBase: before.commitSeq ?? 0,
+              actorInput: buildRunActorInput(before),
+              preferStart: true,
+              reason,
+            });
+          }
         },
-      );
+        { maxAttempts: 2 },
+      ).catch(() => {
+        // SILENT: RunDO backstop alarm or next wake covers delivery.
+      });
     }
     return { cursor, done: true };
   }

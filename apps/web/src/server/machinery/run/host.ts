@@ -59,6 +59,11 @@ export type RunTurnOutcome =
       status: "completed" | "failed" | "cancelled";
       detail?: string | null;
       error?: string | null;
+      /**
+       * True when the runner already persisted or observed the terminal status
+       * in Neon (so the DO can immediately deleteAll without a flush loop).
+       */
+      neonTerminalConfirmed?: boolean;
     };
 
 export interface RunActorHost {

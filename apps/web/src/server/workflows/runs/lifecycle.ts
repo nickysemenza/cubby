@@ -129,11 +129,14 @@ export async function startOrResumeRunActor(input: {
   trigger: "manual" | "scheduled" | "event" | "backfill";
   memberRequested: boolean;
   actorInput: Record<string, unknown>;
+  /** Current Neon Run.commitSeq so restarted/resumed actors never replay stale seqs. */
+  commitSeqBase?: number;
   reason?: string;
   preferStart?: boolean;
 }): Promise<void> {
   const stub = getRunStub(input.runId);
   if (!stub) return;
+  const commitSeqBase = Math.max(0, input.commitSeqBase ?? 0);
   await retryDoCall(
     async () => {
       if (input.preferStart) {
@@ -143,6 +146,7 @@ export async function startOrResumeRunActor(input: {
           generation: input.generation,
           trigger: input.trigger,
           memberRequested: input.memberRequested,
+          commitSeqBase,
           neonRowConfirmed: true,
           input: input.actorInput,
         });
@@ -150,6 +154,7 @@ export async function startOrResumeRunActor(input: {
           await stub.resume({
             generation: input.generation,
             memberRequested: input.memberRequested,
+            commitSeqBase,
             reason: input.reason ?? "launch",
           });
         } else if (input.memberRequested && !started.memberRequested) {
@@ -160,6 +165,7 @@ export async function startOrResumeRunActor(input: {
       const resumed = await stub.resume({
         generation: input.generation,
         memberRequested: input.memberRequested,
+        commitSeqBase,
         reason: input.reason ?? "resume",
       });
       if (resumed.status === "empty") {
@@ -169,6 +175,7 @@ export async function startOrResumeRunActor(input: {
           generation: input.generation,
           trigger: input.trigger,
           memberRequested: input.memberRequested,
+          commitSeqBase,
           neonRowConfirmed: true,
           input: input.actorInput,
         });
@@ -466,30 +473,27 @@ async function launchMailDiscoveryRunActor(
       ...mailDiscoveryLaunchState(admitted, historyPause),
       endedAt: null,
       commitSeq: sql`coalesce(${runTable.commitSeq}, 0)`,
-      progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'historyPause' - 'fundingReleasedAt' - 'fundingWaitUntil' - 'admissionRequestedAt' ${admitted || input.memberRequested || !input.automatic ? sql`- 'admissionRecovery' - 'slotYield'` : sql``} ${input.memberRequested || !input.automatic ? sql`- 'databaseRetry'` : sql``}) || ${JSON.stringify({ ...admissionProgress, ...memberProgress })}::jsonb || jsonb_build_object('attempt', ${generation}::int)`,
+      progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'historyPause' - 'fundingReleasedAt' - 'fundingWaitUntil' - 'admissionRequestedAt' ${effectiveMemberRequested ? sql`` : sql`- ${PASS_MEMBER_KEY}`} ${admitted || input.memberRequested || !input.automatic ? sql`- 'admissionRecovery' - 'slotYield'` : sql``} ${input.memberRequested || !input.automatic ? sql`- 'databaseRetry'` : sql``}) || ${JSON.stringify({ ...admissionProgress, ...memberProgress })}::jsonb || jsonb_build_object('attempt', ${generation}::int)`,
     })
     .where(eq(runTable.id, input.runId));
-  if (
-    !input.automatic ||
-    !actorLive ||
-    input.memberRequested ||
-    currentAttempt === 0
-  ) {
-    const actorInput = buildRunActorInput(owner, scope);
-    const actorTrigger = toRunActorTrigger(owner.trigger);
-    await repositoryAfterCommit(tx, async () => {
-      await startOrResumeRunActor({
-        runId: input.runId,
-        purpose: "mail_discovery",
-        generation,
-        trigger: actorTrigger,
-        memberRequested: effectiveMemberRequested,
-        actorInput,
-        preferStart: currentAttempt === 0,
-        reason: input.automatic ? "launch" : "member_launch",
-      });
+  // Always dispatch idempotent start/resume after commit so an orphaned Run whose
+  // initial after-commit DO RPC failed is revived cleanly.
+  const actorInput = buildRunActorInput(owner, scope);
+  const actorTrigger = toRunActorTrigger(owner.trigger);
+  const commitSeqBase = owner.commitSeq ?? 0;
+  await repositoryAfterCommit(tx, async () => {
+    await startOrResumeRunActor({
+      runId: input.runId,
+      purpose: "mail_discovery",
+      generation,
+      trigger: actorTrigger,
+      memberRequested: effectiveMemberRequested,
+      actorInput,
+      commitSeqBase,
+      preferStart: currentAttempt === 0 || actorLive,
+      reason: input.automatic ? "launch" : "member_launch",
     });
-  }
+  });
   if (!input.automatic) await reviveRunAsks(tx, input.runId);
   return {
     attempt: generation,
@@ -743,12 +747,13 @@ async function launchPassRun(
           failureCode: null,
           dispatchError: null,
           commitSeq: sql`coalesce(${runTable.commitSeq}, 0)`,
-          progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingReleasedAt' - 'fundingWaitUntil' - 'admissionRequestedAt') || ${JSON.stringify(memberProgress)}::jsonb || jsonb_build_object('attempt', ${generation}::int)`,
+          progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingReleasedAt' - 'fundingWaitUntil' - 'admissionRequestedAt' ${effectiveMemberRequested ? sql`` : sql`- ${PASS_MEMBER_KEY}`}) || ${JSON.stringify(memberProgress)}::jsonb || jsonb_build_object('attempt', ${generation}::int)`,
         })
         .where(eq(runTable.id, input.runId));
       const actorPurpose = input.purpose;
       const actorInput = buildRunActorInput(owner);
       const actorTrigger = toRunActorTrigger(owner.trigger);
+      const commitSeqBase = owner.commitSeq ?? 0;
       await repositoryAfterCommit(tx, async () => {
         await startOrResumeRunActor({
           runId: input.runId,
@@ -757,6 +762,7 @@ async function launchPassRun(
           trigger: actorTrigger,
           memberRequested: effectiveMemberRequested,
           actorInput,
+          commitSeqBase,
           preferStart: currentAttempt === 0,
           reason: input.automatic ? "launch" : "member_launch",
         });

@@ -59,11 +59,11 @@ describe("RunDurableObject in workerd", () => {
       retryAt: null,
     });
 
-    // Promote raises memberRequested and schedules immediate wake.
+    // Promote raises memberRequested without overriding an explicit pause.
     const promoted = await runStub.promote(1);
     expect(promoted).toMatchObject({
       memberRequested: true,
-      status: "running",
+      status: "parked",
       waitCause: null,
     });
 
@@ -136,6 +136,39 @@ describe("RunDurableObject in workerd", () => {
           r.runId === runId && r.status === "cancelled",
       ),
     ).toBe(true);
+
+    // P0-1 regression: retrying a cancelled Run after deleteAll() seeds commitSeqBase from Neon.
+    const retried = await runStub.start({
+      runId,
+      purpose: "shop_sync",
+      generation: 3,
+      trigger: "manual",
+      memberRequested: true,
+      commitSeqBase: 2,
+      neonRowConfirmed: true,
+      runAfterMs: futureMs,
+      input: { kind: "shop_sync", mode: "incremental" },
+    });
+    expect(retried).toMatchObject({
+      generation: 3,
+      status: "running",
+      commitSeqLanded: 2,
+      commitSeqNext: 3,
+    });
+  });
+
+  it("keeps unused RunDO at zero tables on read-only state()", async () => {
+    const runId = crypto.randomUUID();
+    const runStub = env.RUN.getByName(runId);
+    const operator: DurableSqlEntrypointRpc =
+      createExecutionContext().exports.DurableObjectSql;
+
+    expect((await runStub.state()).status).toBe("empty");
+    const schema = await operator.execute(
+      { binding: "RUN", name: runId },
+      { kind: "schema" },
+    );
+    expect(schema).toMatchObject({ ok: true, rows: [] });
   });
 
   it("wakes a RunDO waiter directly from ProviderGateDurableObject when host is run", async () => {

@@ -74,6 +74,8 @@ async function readRunWorkflow(
         },
       };
     }
+    const actorMissingWhileRunning =
+      actorState?.status === "empty" && owner.status === "running";
     const state =
       owner.status === "completed"
         ? "done"
@@ -81,12 +83,19 @@ async function readRunWorkflow(
           ? "cancelled"
           : owner.status === "paused" || owner.status === "paused_auth"
             ? "waiting"
-            : "working";
+            : actorMissingWhileRunning
+              ? "stuck"
+              : "working";
     return {
       purpose: owner.purpose,
       attempt,
       instanceId: `run:${owner.id}`,
-      instance: { state, error: null },
+      instance: {
+        state,
+        error: actorMissingWhileRunning
+          ? "Run actor missing; retry to relaunch"
+          : null,
+      },
     };
   }
   if (isPassRunPurpose(owner.purpose)) {
