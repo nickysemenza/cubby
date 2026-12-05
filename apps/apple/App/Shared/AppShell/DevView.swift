@@ -9,6 +9,9 @@ struct DevView: View {
     @Environment(AppModel.self) private var model
     @State private var line = "2 cups flour"
     @State private var apiResult: String?
+    @State private var apiError: ErrorDiagnostic?
+    @State private var testError: ErrorDiagnostic?
+    @State private var previewRetried = false
     @State private var checking = false
     @State private var sentryResult: String?
     @AppStorage("developerOverlays") private var developerOverlays = false
@@ -52,6 +55,7 @@ struct DevView: View {
                 }
                 .disabled(checking)
                 if let apiResult { diagnostic(apiResult) }
+                if let apiError { DiagnosticMessage(diagnostic: apiError) }
             }
 
             Section("App") {
@@ -79,18 +83,62 @@ struct DevView: View {
                 value("Environment", Diagnostics.environment(for: model.baseURL), font: .fieldGuideCode)
                 value("Release", Diagnostics.release, font: .fieldGuideCode)
                 Button("Send test event") {
+                    guard !Diagnostics.isTestHost() else { return }
+                    testError = nil
                     let id = SentrySDK.capture(message: "Cubby test event")
                     sentryResult = "message \(id)"
                 }
                 Button("Report test error") {
-                    Diagnostics.report(TestError(), context: "dev.testError")
-                    sentryResult = "reported TestError via Diagnostics.report"
+                    sentryResult = nil
+                    testError = Diagnostics.report(TestError(), context: "dev.testError")
                 }
                 if let sentryResult { diagnostic(sentryResult) }
+                if let testError { DiagnosticMessage(diagnostic: testError) }
+            }
+
+            Section("Recent errors") {
+                Button("Preview error sheet") {
+                    previewRetried = false
+                    model.presentDiagnostic(Self.previewError) { previewRetried = true }
+                }
+                if previewRetried { Text("Preview retry completed.").font(.footnote) }
+                ForEach(Diagnostics.log.entries) { entry in
+                    Button {
+                        model.presentDiagnostic(entry)
+                    } label: {
+                        VStack(alignment: .leading) {
+                            Text(entry.title).font(.headline)
+                            Text(entry.summary).font(.footnote)
+                            Text(entry.timestamp.formatted()).font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if !Diagnostics.log.entries.isEmpty {
+                    Button("Clear", role: .destructive) { Diagnostics.log.clear() }
+                }
             }
         }
         .formStyle(.grouped)
         .navigationTitle("Dev")
+    }
+
+    private static var previewError: ErrorDiagnostic {
+        let raw = #"""
+            {
+              "code": "VALIDATION_FAILED", "message": "The sample record could not be saved.",
+              "requestId": "preview-request", "reason": "invalid_input",
+              "validationIssues": [{"path":["fields","title"],"code":"required","message":"Enter a title."}],
+              "diagnostics": {
+                "origin":"server", "operation":"entity.mutate", "entity":"product", "module":"preview", "stage":"validate",
+                "sentryEventId":"0123456789abcdef0123456789abcdef", "cfRayId":"0000000000000001-SJC",
+                "causes":[{"name":"ValidationError","message":"Missing title.","stack":"validateTitle()\nsavePreviewRecord()"}],
+                "http":{"url":"https://example.invalid/preview","status":422,"statusText":"Unprocessable Content",
+                        "contentType":"text/plain","elapsedMs":18,"body":"Missing title."}
+              }
+            }
+            """#
+        let error = CubbyAPIError.decode(status: 400, operationID: "entity.mutate", body: Data(raw.utf8))
+        return ErrorDiagnostic(error: error, context: "dev.preview")
     }
 
     /// Raw values stay selectable so a diagnostic can be copied out of the form.
@@ -109,6 +157,8 @@ struct DevView: View {
     }
 
     private func check() async {
+        apiResult = nil
+        apiError = nil
         checking = true
         defer { checking = false }
         do {
@@ -116,8 +166,7 @@ struct DevView: View {
             apiResult =
                 "\(page.meta.totalCount.map { $0.formatted() } ?? "Count unavailable") products · first: \(page.items.first?.title ?? "none")"
         } catch {
-            apiResult = String(describing: error)
-            model.handle(error)
+            apiError = model.handleInlineError(error, context: "dev.apiCheck")
         }
     }
 }

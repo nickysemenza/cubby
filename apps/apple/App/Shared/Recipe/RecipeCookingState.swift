@@ -121,7 +121,7 @@ struct RecipeCookingPresentation: ViewModifier {
                         model.recipeCooking.pending == request
                     else { return }
                     model.recipeCooking.pending = nil
-                    model.handle(error)
+                    model.handle(error, context: "recipe.cookHandoff")
                 }
             }
             .onChange(of: ObjectIdentifier(model.client)) { _, _ in model.recipeCooking.reset() }

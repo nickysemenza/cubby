@@ -7,6 +7,12 @@ import Observation
     import UIKit
 #endif
 
+struct PresentedError: Identifiable {
+    var id: UUID { diagnostic.id }
+    let diagnostic: ErrorDiagnostic
+    let retry: (@MainActor () async -> Void)?
+}
+
 /// Root app state: which server, whether we are signed in, and the clients bound to both.
 ///
 /// Changing `baseURL` rebuilds the clients and re-reads the credential for that host, so a dev
@@ -188,19 +194,15 @@ final class AppModel {
     /// a base-URL change, its replacement).
     let requestTrace = RequestTrace()
     let nativeWorkspaces = NativeWorkspaceContext()
-    var lastError: String?
-    @ObservationIgnored private var lastErrorRetry: (@MainActor () async -> Void)?
-    var canRetryLastError: Bool { lastError != nil && lastErrorRetry != nil }
+    var activeError: PresentedError?
+    var canRetryLastError: Bool { activeError?.retry != nil }
 
-    func dismissLastError() {
-        lastError = nil
-        lastErrorRetry = nil
-    }
+    func dismissLastError() { activeError = nil }
 
     /// Consume before scheduling so alert dismissal cannot discard the requested retry.
     @discardableResult
     func retryLastError() -> Task<Void, Never>? {
-        guard let retry = lastErrorRetry, lastError != nil else { return nil }
+        guard let retry = activeError?.retry else { return nil }
         dismissLastError()
         return Task { await retry() }
     }
@@ -311,14 +313,15 @@ final class AppModel {
     static func preview(
         signedIn: Bool,
         baseURL: URL = URL(string: "http://cubby.test.invalid")!,
-        store: (any SessionTokenStore)? = nil
+        store: (any SessionTokenStore)? = nil,
+        protocolClass: URLProtocol.Type = OfflineURLProtocol.self
     ) -> AppModel {
         let store = store ?? InMemorySessionTokenStore()
         let credential = CubbyCredential.bearer("preview.token")
         if signedIn { try? store.save(credential, for: CubbyBaseURL.host(of: baseURL)) }
         let model = AppModel(store: store, baseURL: baseURL)
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [OfflineURLProtocol.self]
+        configuration.protocolClasses = [protocolClass]
         model.client = CubbyClient(
             baseURL: baseURL, credentials: model.credentials, identity: Self.identity,
             session: URLSession(configuration: configuration), requestObserver: model.requestTrace)
@@ -358,12 +361,9 @@ final class AppModel {
             let credential = try await flow.signIn(email: email, password: password)
             guard auth === flow else { return }
             await finishSignIn(with: credential)
-        } catch let error as AuthError {
-            lastError = error.message
-            Diagnostics.report(error, context: "auth.signIn")
         } catch {
-            lastError = String(describing: error)
-            Diagnostics.report(error, context: "auth.signIn")
+            guard auth === flow, !error.isCancellation else { return }
+            handle(error, context: "auth.signIn")
         }
     }
 
@@ -375,12 +375,9 @@ final class AppModel {
                 let credential = try await flow.signInForDevelopment()
                 guard auth === flow else { return }
                 await finishSignIn(with: credential)
-            } catch let error as AuthError {
-                lastError = error.message
-                Diagnostics.report(error, context: "auth.developmentSignIn")
             } catch {
-                lastError = String(describing: error)
-                Diagnostics.report(error, context: "auth.developmentSignIn")
+                guard auth === flow, !error.isCancellation else { return }
+                handle(error, context: "auth.developmentSignIn")
             }
         }
     #endif
@@ -394,15 +391,9 @@ final class AppModel {
             let credential = try await flow.signInWithGoogle(authenticate: authenticate)
             guard auth === flow else { return }
             await finishSignIn(with: credential)
-        } catch AuthError.cancelled {
-            // Closing the system browser is a normal user action; remain signed out without an
-            // error banner or diagnostic event.
-        } catch let error as AuthError {
-            lastError = error.message
-            Diagnostics.report(error, context: "auth.googleSignIn")
         } catch {
-            lastError = String(describing: error)
-            Diagnostics.report(error, context: "auth.googleSignIn")
+            guard auth === flow, !error.isCancellation else { return }
+            handle(error, context: "auth.googleSignIn")
         }
     }
 
@@ -433,7 +424,8 @@ final class AppModel {
                 token: token, to: request.port, nonce: request.nonce, origin: origin,
                 session: session)
         } catch {
-            cliAuthNotice = "Could not reach the command line: \(String(describing: error))"
+            guard !error.isCancellation else { return }
+            cliAuthNotice = "Could not reach the command line: \(error.userMessage)"
             Diagnostics.report(error, context: "auth.cliHandoff")
         }
     }
@@ -475,8 +467,7 @@ final class AppModel {
         } catch {
             // The credential is cleared locally regardless; a failed server call is not a
             // reason to stay signed in on the device.
-            lastError = String(describing: error)
-            Diagnostics.report(error, context: "auth.signOut")
+            if !error.isCancellation { handle(error, context: "auth.signOut") }
         }
         photoMatches.reset()
         photoLibrary.reset()
@@ -486,30 +477,41 @@ final class AppModel {
         ImageCaches.reset()
     }
 
-    /// Called by any screen that receives a `CubbyAPIError`: a 401 means the middleware already
-    /// dropped the credential, so the UI should follow it out.
-    func handle(_ error: any Error, retry: (@MainActor () async -> Void)? = nil) {
-        Diagnostics.report(error, context: "app.handle")
-        lastError = error.userMessage
-        lastErrorRetry = retry
-        if let apiError = error as? CubbyAPIError {
-            if apiError.isUnauthorized {
-                lastErrorRetry = nil
-                stopAutomaticPhotoMatching()
-                UserDefaults.standard.set(false, forKey: Self.photoMatchingPendingKey)
-                #if os(iOS)
-                    PhotoBackgroundProcessing.cancel()
-                #endif
-                storedLibraryMetadataSync?.setSignedIn(false)
-                photoMatches.reset()
-                photoLibrary.reset()
-                credential = nil
-                phase = .signedOut
-                Task {
-                    try? await companionImageWorker?.stopAndDiscardPendingResults()
-                }
-            }
+    func presentDiagnostic(_ diagnostic: ErrorDiagnostic, retry: (@MainActor () async -> Void)? = nil) {
+        activeError = PresentedError(diagnostic: diagnostic, retry: retry)
+    }
+
+    func handle(
+        _ error: any Error, context: String = "app.handle", retry: (@MainActor () async -> Void)? = nil
+    ) {
+        guard let diagnostic = handleInlineError(error, context: context),
+            (error as? CubbyAPIError)?.isUnauthorized != true
+        else { return }
+        presentDiagnostic(diagnostic, retry: retry)
+    }
+
+    @discardableResult
+    func handleInlineError(_ error: any Error, context: String) -> ErrorDiagnostic? {
+        guard !error.isCancellation, let diagnostic = Diagnostics.report(error, context: context) else {
+            return nil
         }
+        if (error as? CubbyAPIError)?.isUnauthorized == true {
+            stopAutomaticPhotoMatching()
+            UserDefaults.standard.set(false, forKey: Self.photoMatchingPendingKey)
+            #if os(iOS)
+                PhotoBackgroundProcessing.cancel()
+            #endif
+            storedLibraryMetadataSync?.setSignedIn(false)
+            photoMatches.reset()
+            photoLibrary.reset()
+            credential = nil
+            phase = .signedOut
+            Task { [companionImageWorker] in
+                try? await companionImageWorker?.stopAndDiscardPendingResults()
+            }
+            presentDiagnostic(diagnostic)
+        }
+        return diagnostic
     }
 
     /// Any screen that created, updated, or deleted an entity calls this with every entity kind

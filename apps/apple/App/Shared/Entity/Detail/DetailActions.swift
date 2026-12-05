@@ -104,8 +104,7 @@ final class RecordActionPresenter {
                     plan, on: entity, row: row, values: [:], confirmed: confirmed)
                 finish(plan, outcome, appModel: appModel, onFinished: onFinished)
             } catch {
-                Diagnostics.report(error, context: "detail.heroAction")
-                appModel.handle(error)
+                appModel.handle(error, context: "detail.heroAction")
             }
         }
     }

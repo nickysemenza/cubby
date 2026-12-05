@@ -155,7 +155,7 @@ struct WhyThisValueView: View {
     @Environment(AppModel.self) private var appModel
     @State private var machinery = MachineryModel()
     @State private var resolved: FieldExplanationOutput?
-    @State private var loadError: String?
+    @State private var loadError: ErrorDiagnostic?
     @State private var editor: EditorRequest?
 
     private struct EditorRequest: Identifiable, Hashable {
@@ -180,9 +180,7 @@ struct WhyThisValueView: View {
                 } else if let resolved {
                     content(resolved)
                 } else if let loadError {
-                    Text(loadError).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                    Button("Retry explanation") { Task { await load() } }
-                        .frame(minHeight: FieldGuideTokens.touchTarget)
+                    InlineLoadFailure(diagnostic: loadError) { await load() }
                 } else {
                     ProgressView().controlSize(.small)
                         .accessibilityLabel("Loading explanation")
@@ -271,8 +269,7 @@ struct WhyThisValueView: View {
             DisclosureGroup("Field details") { content(resolved, showsChoice: false) }
         }
         if let loadError {
-            MachineryRaw(label: "Raw error", value: loadError)
-            Button("Retry explanation") { Task { await load() } }
+            InlineLoadFailure(diagnostic: loadError) { await load() }
         }
     }
 
@@ -819,11 +816,10 @@ struct WhyThisValueView: View {
                 subject: subject, field: field.key, surface: surface, scope: scope)
             try Task.checkCancellation()
             resolved = result
-        } catch is CancellationError {
+        } catch  where error.isCancellation {
         } catch {
             guard !Task.isCancelled else { return }
-            loadError = String(describing: error)
-            appModel.handle(error)
+            loadError = appModel.handleInlineError(error, context: "detail.fieldExplanation")
         }
     }
 }
@@ -850,7 +846,7 @@ private struct DataExceptionControl: View {
     @State private var reason: DataExceptionReason?
     @State private var note = ""
     @State private var saving = false
-    @State private var saveError: String?
+    @State private var saveError: ErrorDiagnostic?
 
     private var knownCheck: Bool { DataCheck.allCases.contains(draft.check) }
     private var permittedOptions: [Option] {
@@ -896,8 +892,7 @@ private struct DataExceptionControl: View {
                 Button("Clear exception") { Task { await clear() } }.disabled(saving)
             }
             if let saveError {
-                Text(saveError).font(.caption).foregroundStyle(FieldGuideTokens.destructive)
-                    .textSelection(.enabled)
+                ActionFailureNotice(title: "Couldn’t update exception", diagnostic: saveError)
             }
             if saving { ProgressView().controlSize(.small).accessibilityLabel("Saving exception") }
         }
@@ -916,9 +911,9 @@ private struct DataExceptionControl: View {
                 .init(entityId: draft.entityID, check: draft.check, reason: reason, note: note))
             editing = false
             onChanged()
+        } catch  where error.isCancellation {
         } catch {
-            saveError = String(describing: error)
-            appModel.handle(error)
+            saveError = appModel.handleInlineError(error, context: "detail.saveException")
         }
     }
 
@@ -932,9 +927,9 @@ private struct DataExceptionControl: View {
                 .init(entityId: draft.entityID, check: draft.check))
             editing = false
             onChanged()
+        } catch  where error.isCancellation {
         } catch {
-            saveError = String(describing: error)
-            appModel.handle(error)
+            saveError = appModel.handleInlineError(error, context: "detail.clearException")
         }
     }
 }
@@ -966,7 +961,7 @@ struct DisplayImageChainView: View {
     let onClose: () -> Void
     @Environment(AppModel.self) private var appModel
     @State private var chain: ImageChainExplanation?
-    @State private var loadError: String?
+    @State private var loadError: ErrorDiagnostic?
 
     var body: some View {
         ScrollView {
@@ -989,9 +984,7 @@ struct DisplayImageChainView: View {
                 if let chain {
                     DisplayImageChainStack(chain: chain)
                 } else if let loadError {
-                    Text(loadError).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                    Button("Retry") { Task { await load() } }
-                        .frame(minHeight: FieldGuideTokens.touchTarget)
+                    InlineLoadFailure(diagnostic: loadError) { await load() }
                 } else {
                     ProgressView().controlSize(.small).accessibilityLabel("Loading image sources")
                 }
@@ -1015,11 +1008,10 @@ struct DisplayImageChainView: View {
                 .init(entityKind: subject.entity, entityId: subject.id))
             try Task.checkCancellation()
             chain = result
-        } catch is CancellationError {
+        } catch  where error.isCancellation {
         } catch {
             guard !Task.isCancelled else { return }
-            loadError = String(describing: error)
-            appModel.handle(error)
+            loadError = appModel.handleInlineError(error, context: "detail.displayImageChain")
         }
     }
 }
