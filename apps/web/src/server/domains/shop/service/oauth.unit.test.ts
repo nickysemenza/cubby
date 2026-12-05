@@ -21,11 +21,11 @@ function harness(upstream: typeof fetch) {
   let retryUntil = 0;
   const store = fromPartial<ShopAccountStore>({
     read: async () => structuredClone(value),
-    save: async (next) => {
+    save: async (next: ShopAccount) => {
       value = structuredClone(next);
     },
     retryAfterMs: async () => Math.max(0, retryUntil - Date.now()),
-    limit: async (ms) => {
+    limit: async (ms: number) => {
       retryUntil = Math.max(retryUntil, Date.now() + ms);
       return retryUntil - Date.now();
     },
