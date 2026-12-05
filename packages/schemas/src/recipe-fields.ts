@@ -2,11 +2,28 @@ import { z } from "zod";
 import { id, ingredientShortcode, recipeShortcode } from "./identifier-fields";
 import { amount, positiveAmount } from "./codec";
 import { timestampedFields } from "./base-entity";
-import { rawRecipeTopLevel, recipeRefOut } from "./recipe-shared";
+import {
+  densityQualifier,
+  ingredientUsage,
+  itemsRelation,
+  rawRecipeTopLevel,
+  recipeRefOut,
+  storedIngredientQuantitySchema,
+  storedParseQualitySchema,
+} from "./recipe-shared";
 
 const ingredientProvenance = {
   rawLine: z.string().nullish(),
   modifier: z.string().nullish(),
+  parserVersion: z.string().nullish(),
+  optional: z.boolean().optional(),
+  usage: ingredientUsage.nullish(),
+  form: z.string().nullish(),
+  densityQualifier: densityQualifier.nullish(),
+  itemsRelation: itemsRelation.nullish(),
+  alternateIngredientIds: z.array(ingredientShortcode).nullish(),
+  quantity: storedIngredientQuantitySchema.nullish(),
+  parseQuality: storedParseQualitySchema.nullish(),
 };
 
 /**

@@ -10,11 +10,17 @@ import {
 import type {
   CookbookId,
   IngredientId,
+  IngredientShortcode,
   RecipeId,
 } from "@cubby/schemas/identifiers";
 import {
+  type DensityQualifier,
+  type IngredientUsage,
+  type ItemsRelation,
   type RecipeYield,
   type recipeIngredientInput,
+  type StoredIngredientQuantity,
+  type StoredParseQuality,
 } from "@cubby/schemas/recipe";
 import { and, eq, inArray, isNull, ne, or } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
@@ -101,17 +107,41 @@ type ProcessedIngredient = {
   amounts: z.infer<typeof amount>[];
   rawLine: string | null;
   modifier: string | null;
+  parserVersion: string | null;
+  optional: boolean | undefined;
+  usage: IngredientUsage | null;
+  form: string | null;
+  densityQualifier: DensityQualifier | null;
+  itemsRelation: ItemsRelation | null;
+  alternateIngredientIds: IngredientShortcode[] | null;
+  quantity: StoredIngredientQuantity | null;
+  parseQuality: StoredParseQuality | null;
+  hasV2Metadata: boolean;
 };
 
 const processIngredient = async (
   tx: DrizzleTransaction,
   ingredientInput: z.infer<typeof recipeIngredientInput>,
 ): Promise<ProcessedIngredient> => {
-  // Provenance (raw import line + parser modifier) rides along on both branches;
-  // null when the input came from a manual/UI edit rather than an import.
+  // Provenance (raw import line + parser modifier + v2 AST columns) rides along
+  // on both branches; null when the input came from a manual/UI edit.
+  const hasV2Metadata =
+    ingredientInput.parserVersion !== undefined ||
+    ingredientInput.quantity !== undefined ||
+    ingredientInput.parseQuality !== undefined;
   const provenance = {
     rawLine: ingredientInput.rawLine ?? null,
     modifier: ingredientInput.modifier ?? null,
+    parserVersion: ingredientInput.parserVersion ?? null,
+    optional: ingredientInput.optional,
+    usage: ingredientInput.usage ?? null,
+    form: ingredientInput.form ?? null,
+    densityQualifier: ingredientInput.densityQualifier ?? null,
+    itemsRelation: ingredientInput.itemsRelation ?? null,
+    alternateIngredientIds: ingredientInput.alternateIngredientIds ?? null,
+    quantity: ingredientInput.quantity ?? null,
+    parseQuality: ingredientInput.parseQuality ?? null,
+    hasV2Metadata,
   };
 
   // For ingredient types, just use the ingredient ID directly
@@ -152,8 +182,8 @@ const processIngredients = async (
 /**
  * The single source of truth for a `RecipeSectionIngredient` insert row. Every
  * insert site (create, replace-all, section add) goes through here, so the
- * column set — notably the `rawLine`/`modifier` provenance — lives in one place
- * and a new column can't be silently dropped by a missed call site.
+ * column set — notably the `rawLine`/`modifier` and v2 parser columns — lives
+ * in one place and a new column can't be silently dropped by a missed call site.
  */
 const sectionIngredientValues = (
   recipeSectionId: string,
@@ -162,6 +192,15 @@ const sectionIngredientValues = (
     amounts: z.infer<typeof amount>[];
     rawLine?: string | null;
     modifier?: string | null;
+    parserVersion?: string | null;
+    optional?: boolean;
+    usage?: IngredientUsage | null;
+    form?: string | null;
+    densityQualifier?: DensityQualifier | null;
+    itemsRelation?: ItemsRelation | null;
+    alternateIngredientIds?: IngredientShortcode[] | null;
+    quantity?: StoredIngredientQuantity | null;
+    parseQuality?: StoredParseQuality | null;
   },
   sortOrder: number,
 ) => ({
@@ -170,6 +209,15 @@ const sectionIngredientValues = (
   amounts: ing.amounts,
   rawLine: ing.rawLine ?? null,
   modifier: ing.modifier ?? null,
+  parserVersion: ing.parserVersion ?? null,
+  optional: ing.optional ?? false,
+  usage: ing.usage ?? null,
+  form: ing.form ?? null,
+  densityQualifier: ing.densityQualifier ?? null,
+  itemsRelation: ing.itemsRelation ?? null,
+  alternateIngredientIds: ing.alternateIngredientIds ?? null,
+  quantity: ing.quantity ?? null,
+  parseQuality: ing.parseQuality ?? null,
   sortOrder,
 });
 
@@ -499,10 +547,38 @@ async function updateSectionIngredients(
           .set({
             ingredientId: processedIngredient.ingredientId,
             amounts: processedIngredient.amounts,
-            // Omit (undefined) rather than null so a manual edit doesn't erase
-            // the provenance captured at import time.
+            // Omit (undefined) rather than null on manual edits so provenance
+            // captured at import time isn't erased; when v2 metadata is
+            // explicitly supplied (import/reparse), write every v2 column.
             rawLine: processedIngredient.rawLine ?? undefined,
-            modifier: processedIngredient.modifier ?? undefined,
+            modifier: processedIngredient.hasV2Metadata
+              ? processedIngredient.modifier
+              : (processedIngredient.modifier ?? undefined),
+            parserVersion: processedIngredient.hasV2Metadata
+              ? processedIngredient.parserVersion
+              : (processedIngredient.parserVersion ?? undefined),
+            optional: processedIngredient.optional,
+            usage: processedIngredient.hasV2Metadata
+              ? processedIngredient.usage
+              : (processedIngredient.usage ?? undefined),
+            form: processedIngredient.hasV2Metadata
+              ? processedIngredient.form
+              : (processedIngredient.form ?? undefined),
+            densityQualifier: processedIngredient.hasV2Metadata
+              ? processedIngredient.densityQualifier
+              : (processedIngredient.densityQualifier ?? undefined),
+            itemsRelation: processedIngredient.hasV2Metadata
+              ? processedIngredient.itemsRelation
+              : (processedIngredient.itemsRelation ?? undefined),
+            alternateIngredientIds: processedIngredient.hasV2Metadata
+              ? processedIngredient.alternateIngredientIds
+              : (processedIngredient.alternateIngredientIds ?? undefined),
+            quantity: processedIngredient.hasV2Metadata
+              ? processedIngredient.quantity
+              : (processedIngredient.quantity ?? undefined),
+            parseQuality: processedIngredient.hasV2Metadata
+              ? processedIngredient.parseQuality
+              : (processedIngredient.parseQuality ?? undefined),
             sortOrder: i,
           })
           .where(eq(recipeSectionIngredient.id, ingredientUpdate.id)),

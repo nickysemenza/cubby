@@ -1,21 +1,32 @@
-import type { RecipeShortcode } from "@cubby/schemas/identifiers";
+import type {
+  IngredientShortcode,
+  RecipeShortcode,
+} from "@cubby/schemas/identifiers";
+import {
+  type recipeIngredientInput,
+  recipeLineAsInput,
+} from "@cubby/schemas/recipe";
+import {
+  storedIngredientQuantitySchema,
+  storedParseQualitySchema,
+} from "@cubby/schemas/recipe-shared";
+import type { z } from "zod";
 
 import { computeParseDrift } from "~/lib/parse-drift";
-import { resolveOrCreateIngredients } from "~/server/domains/ingredient/operations.server";
+import { resolveIngredientLinesBatch } from "~/server/domains/ingredient/service/ingredient-resolver.service";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
-import { executeEntityAs } from "~/server/entity-kernel/execute";
+import { executeEntity, executeEntityAs } from "~/server/entity-kernel/execute";
 import { createAppError } from "~/server/errors/app-error";
 
-import { patchRecipeLine, type RecipeLinePatch } from "./recipe-line-patch";
+type LineInput = z.infer<typeof recipeIngredientInput>;
 
 /**
- * Re-parse one stored recipe line with the current parser and write what changed.
+ * Re-parse one stored recipe line with the current v2 parser and persist all
+ * updated fields (amounts, modifier, ingredient/sub-recipe link, `parserVersion`,
+ * and all v2 AST metadata columns).
  *
- * The one rule behind every "Re-parse" (web's usage table, native's report row): the line's source
- * text is parsed, compared to what is stored on three axes (amount, modifier, name), a drifted
- * name goes through find-or-create (the same resolution a Problems batch re-parse uses) so the
- * line points at a real ingredient, and only the drifted axes are written. A parse that drifted to
- * no amount leaves the stored amount alone: a line patch cannot clear amounts.
+ * A parse that drifted to no amount leaves the stored amount alone: a line
+ * re-parse cannot clear amounts.
  */
 export async function reparseRecipeLine(
   context: EntityKernelContext,
@@ -26,14 +37,17 @@ export async function reparseRecipeLine(
     id: input.recipeId,
     missing: "error",
   });
-  const line = detail.item?.sections
-    .flatMap((section) => section.ingredients)
-    .find((candidate) => candidate.id === input.lineId);
-  if (!line)
+  const located = detail.item?.sections.flatMap((section) =>
+    section.ingredients
+      .filter((candidate) => candidate.id === input.lineId)
+      .map((line) => ({ section, line })),
+  )[0];
+  if (!located || !detail.item)
     throw createAppError(
       "RECIPE_NOT_FOUND",
       `Line ${input.lineId} is not in recipe ${input.recipeId}`,
     );
+  const { section, line } = located;
   if (!line.rawLine)
     throw createAppError(
       "CONSTRAINT_VIOLATION",
@@ -47,40 +61,137 @@ export async function reparseRecipeLine(
 
   // The parser is loaded here, not at the top: it stays off the Worker's first-request path.
   const { wasm } = await import("~/lib/wasm");
+  const fresh = wasm.parse_ingredient(line.rawLine);
+  const primaryItem = fresh.items[0];
+  const primaryName = primaryItem?.name ?? "";
+
+  const knownNames = [line.ingredient.name, ...(line.ingredient.aliases ?? [])];
+  const knownCanonical = new Set(
+    knownNames.map((n) => wasm.canonicalize_ingredient_name(n).toLowerCase()),
+  );
+  const freshCanonical = (
+    primaryItem?.canonical_name ||
+    wasm.canonicalize_ingredient_name(primaryName)
+  ).toLowerCase();
+
   const drift = computeParseDrift(
     {
-      knownNames: [line.ingredient.name, ...(line.ingredient.aliases ?? [])],
+      knownNames,
       amounts: line.amounts,
       modifier: line.modifier ?? null,
     },
-    wasm.parse_ingredient(line.rawLine),
+    {
+      name: primaryName,
+      amounts: fresh.effective_amounts,
+      modifier: fresh.modifier,
+    },
   );
+  // Canonical equality (e.g. "AP flour" -> "all-purpose flour") is NOT name drift.
+  const effectiveNameDrift =
+    drift.name !== null && !knownCanonical.has(freshCanonical)
+      ? drift.name
+      : null;
 
   const freshAmounts =
     drift.amounts?.filter((amount) => amount.value > 0) ?? [];
-  const patch: RecipeLinePatch = {};
-  if (freshAmounts.length > 0)
-    patch.amounts = freshAmounts.map((amount) => ({
-      value: amount.value,
-      unit: amount.unit,
-      ...(amount.upper_value != null && { upperValue: amount.upper_value }),
-    }));
-  if (drift.modifier !== null) patch.modifier = drift.modifier;
-  if (drift.name !== null) {
-    const [resolved] = await resolveOrCreateIngredients(context, [drift.name]);
-    if (resolved) patch.ingredientId = resolved.id;
+  const nextAmounts =
+    freshAmounts.length > 0
+      ? freshAmounts.map((amount) => ({
+          value: amount.value,
+          unit: amount.unit,
+          ...(amount.upper_value != null && amount.upper_value > amount.value
+            ? { upperValue: amount.upper_value }
+            : {}),
+        }))
+      : null;
+
+  let nextIngredientId = line.ingredient.id;
+  let nextSubRecipeId: RecipeShortcode | null = null;
+  let nextAlternateIngredientIds: IngredientShortcode[] | null =
+    line.alternateIngredientIds ?? null;
+
+  if (
+    effectiveNameDrift !== null ||
+    (fresh.items_relation === "alternate" && fresh.items.length > 1)
+  ) {
+    const [resolved] = await resolveIngredientLinesBatch(
+      [{ raw: line.rawLine, parsed: fresh }],
+      { db: context.db, enableAi: false },
+    );
+    if (resolved) {
+      if (effectiveNameDrift !== null) {
+        if (resolved.kind === "recipe") {
+          nextSubRecipeId = resolved.recipeId;
+        } else {
+          nextIngredientId = resolved.ingredientId;
+        }
+      }
+      if (fresh.items_relation === "alternate") {
+        nextAlternateIngredientIds =
+          resolved.alternateIngredientIds.length > 0
+            ? resolved.alternateIngredientIds
+            : null;
+      }
+    }
+  } else if (fresh.items_relation !== "alternate") {
+    nextAlternateIngredientIds = null;
   }
+
+  const versionDrifted = line.parserVersion !== fresh.parser_version;
   const changed = [
-    ...(patch.amounts ? (["amount"] as const) : []),
-    ...(patch.modifier !== undefined ? (["modifier"] as const) : []),
-    ...(patch.ingredientId ? (["name"] as const) : []),
+    ...(nextAmounts ? (["amount"] as const) : []),
+    ...(drift.modifier !== null ? (["modifier"] as const) : []),
+    ...(effectiveNameDrift !== null ? (["name"] as const) : []),
   ];
-  if (changed.length === 0)
+  if (changed.length === 0 && !versionDrifted) {
     return { recipeId: input.recipeId, status: "unchanged" as const, changed };
-  await patchRecipeLine(context, {
-    recipeId: input.recipeId,
-    lineId: input.lineId,
-    patch,
+  }
+
+  const baseInput = recipeLineAsInput(line);
+  const sharedV2 = {
+    id: baseInput.id,
+    amounts: nextAmounts ?? baseInput.amounts,
+    rawLine: line.rawLine,
+    modifier:
+      drift.modifier !== null ? drift.modifier : (fresh.modifier ?? null),
+    parserVersion: fresh.parser_version,
+    optional: fresh.optional ?? false,
+    usage: fresh.usage,
+    form: primaryItem?.form ?? null,
+    densityQualifier: fresh.density_qualifier ?? null,
+    itemsRelation: fresh.items_relation,
+    alternateIngredientIds: nextAlternateIngredientIds,
+    quantity: storedIngredientQuantitySchema.parse(fresh.quantity),
+    parseQuality: storedParseQualitySchema.parse(fresh.parse_notes),
+  };
+  const updatedLine: LineInput = nextSubRecipeId
+    ? {
+        ...sharedV2,
+        type: "recipe",
+        recipeId: nextSubRecipeId,
+        ingredientId: null,
+      }
+    : {
+        ...sharedV2,
+        type: "ingredient",
+        ingredientId: nextIngredientId,
+        recipeId: null,
+      };
+
+  const ingredients = section.ingredients.map((candidate) =>
+    candidate.id === input.lineId ? updatedLine : recipeLineAsInput(candidate),
+  );
+  const sections = detail.item.sections.map((candidate) =>
+    candidate.id === section.id
+      ? { id: candidate.id, ingredients }
+      : { id: candidate.id },
+  );
+
+  await executeEntity(context, {
+    action: "update",
+    entity: "recipe",
+    id: input.recipeId,
+    data: { sections },
   });
   return { recipeId: input.recipeId, status: "updated" as const, changed };
 }

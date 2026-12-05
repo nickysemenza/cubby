@@ -1,7 +1,7 @@
 import { timestampedFields } from "./base-entity";
 import { fdcId } from "@cubby/usda";
 import { z } from "zod";
-import { positiveAmount, dateTime } from "./codec";
+import { dateTime } from "./codec";
 import { optionalFieldResolutionsSchema } from "./field-resolution";
 import { cookbookShortcode, recipeShortcode } from "./identifier-fields";
 import {
@@ -19,12 +19,62 @@ export const recipeRefOut = z.object({ id: recipeShortcode, name: z.string() });
 // Recipe source values - single source of truth for both Zod and Drizzle
 export const recipeSourceValues = ["Book", "Website", "Other"] as const;
 
-// Recipe yield schema - what the recipe produces. Reuses `positiveAmount`
-// (value > 0, unit non-empty) rather than hand-rolling `{value, unit}` — that
-// was already this schema's exact constraint, so this is behavior-preserving
-// and additionally picks up `positiveAmount`'s optional `upperValue`, giving
-// recipes range yields ("makes 10-12 cookies") for free.
-export const recipeYieldSchema = positiveAmount;
+/** Semantic category of a v2 yield measurement (mirrors `recipe_types::YieldUnitKind`). */
+export const yieldUnitKindSchema = z.enum([
+  "serving",
+  "count",
+  "weight",
+  "volume",
+  "batch",
+  "other",
+]);
+
+const positiveAmountObjectFields = {
+  value: z.number().positive("Amount must be greater than zero"),
+  unit: z.string().min(1),
+  upperValue: z.number().positive().optional(),
+};
+
+/** One equivalent v2 yield measurement (preserving singular count nouns & `upperValue`). */
+const yieldAmountSchema = z
+  .object({
+    ...positiveAmountObjectFields,
+    unitKind: yieldUnitKindSchema.optional(),
+  })
+  .refine((a) => a.upperValue === undefined || a.upperValue > a.value, {
+    error: "Upper bound must be greater than the amount",
+    path: ["upperValue"],
+  });
+export type YieldAmount = z.infer<typeof yieldAmountSchema>;
+
+/** Integer servings range from a v2 yield (e.g. `"Serves 4-6"` -> `{ min: 4, max: 6 }`). */
+const servingsRangeSchema = z
+  .object({
+    min: z.number().int().positive(),
+    max: z.number().int().positive().optional(),
+  })
+  .refine((s) => s.max === undefined || s.max >= s.min, {
+    error: "Max servings must be greater than or equal to min servings",
+    path: ["max"],
+  });
+
+// Recipe yield schema - what the recipe produces. Carries the primary positive
+// amount (`value`, `unit`, optional `upperValue`) plus optional v2 metadata
+// (`raw`, `equivalents`, `servings` range).
+export const recipeYieldSchema = z
+  .object({
+    ...positiveAmountObjectFields,
+    /** Raw yield line preserved from source (e.g. `"Makes 2 cups (480 g), serves 8"`). */
+    raw: z.string().optional().meta({ opaque: true }),
+    /** All equivalent yield measurements from v2 parsing (preserving singular count nouns). */
+    equivalents: z.array(yieldAmountSchema).optional().meta({ opaque: true }),
+    /** Parsed servings range (`"Serves 4-6"` -> `{ min: 4, max: 6 }`). */
+    servings: servingsRangeSchema.optional().meta({ opaque: true }),
+  })
+  .refine((a) => a.upperValue === undefined || a.upperValue > a.value, {
+    error: "Upper bound must be greater than the amount",
+    path: ["upperValue"],
+  });
 export type RecipeYield = z.infer<typeof recipeYieldSchema>;
 
 export const recipeTotals = nutritionTotals;
@@ -46,6 +96,90 @@ export const ingredientUsage = z.enum([
   "garnish",
   "marinade",
 ]);
+export type IngredientUsage = z.infer<typeof ingredientUsage>;
+
+/** Volume-to-weight density/packing qualifier (mirrors `ingredient::DensityQualifier`). */
+export const densityQualifier = z.enum([
+  "chopped",
+  "diced",
+  "sliced",
+  "grated",
+  "shredded",
+  "melted",
+  "sifted",
+  "packed",
+  "whole",
+  "halved",
+  "crushed",
+  "minced",
+]);
+export type DensityQualifier = z.infer<typeof densityQualifier>;
+
+/** Relationship among parsed food items on a line (mirrors `ingredient::ItemsRelation`). */
+export const itemsRelation = z.enum(["single", "alternate", "compound"]);
+export type ItemsRelation = z.infer<typeof itemsRelation>;
+
+/** Edible state inferred from form/prep cues (mirrors `ingredient::EdibleState`). */
+export const edibleState = z.enum([
+  "as_purchased",
+  "edible_portion",
+  "drained",
+  "cooked",
+]);
+
+/** Stored v2 measure inside `RecipeSectionIngredient.quantity` (matches `WAmount` wire shape). */
+export const storedQuantityMeasureSchema = z.object({
+  unit: z.string(),
+  value: z.number(),
+  upper_value: z.number().optional(),
+});
+
+const storedQuantityTermSchema = z.object({
+  measure: storedQuantityMeasureSchema,
+  per_unit: storedQuantityMeasureSchema.optional(),
+});
+
+const storedAmountExprSchema = z.object({
+  terms: z.array(storedQuantityTermSchema),
+});
+
+const storedPlusExtraSchema = z.object({
+  text: z.string(),
+  amount: storedAmountExprSchema.optional(),
+  purpose: z.string().optional(),
+});
+
+const storedMeasuredQuantitySchema = z.object({
+  equivalents: z.array(storedAmountExprSchema),
+  divided: z.boolean().optional(),
+  plus_extra: storedPlusExtraSchema.optional(),
+});
+
+/** Stored typed v2 quantity (`RecipeSectionIngredient.quantity`, matches `WQuantity`). */
+export const storedIngredientQuantitySchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("none") }),
+  z.object({
+    kind: z.literal("measured"),
+    value: storedMeasuredQuantitySchema,
+  }),
+]);
+export type StoredIngredientQuantity = z.infer<
+  typeof storedIngredientQuantitySchema
+>;
+
+export const parseConfidenceSchema = z.enum(["high", "medium", "low"]);
+
+/** Stored parse diagnostics (`RecipeSectionIngredient.parseQuality`, matches `WParseNotes`). */
+export const storedParseQualitySchema = z.object({
+  confidence: parseConfidenceSchema,
+  fell_back: z.boolean(),
+  unparsed_digit: z.boolean(),
+  ambiguous_unit: z.boolean().default(false),
+  compound_sum: z.boolean().default(false),
+  container_size: z.boolean().default(false),
+  alternate_items: z.boolean().default(false),
+});
+export type StoredParseQuality = z.infer<typeof storedParseQualitySchema>;
 
 const componentSource = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("own-full") }),
@@ -267,7 +401,10 @@ export const resolveRecipeServingValue = (
   recipe: Pick<RawRecipeTopLevel, "servings" | "yield">,
 ): number | null =>
   recipe.servings ??
-  (recipe.yield?.unit === "servings" ? recipe.yield.value : null);
+  recipe.yield?.servings?.min ??
+  (recipe.yield?.unit === "serving" || recipe.yield?.unit === "servings"
+    ? recipe.yield.value
+    : null);
 
 /** Read consumers use the same effective result as lists and explanations. */
 export const recipeServingsForRead = (

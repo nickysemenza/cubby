@@ -127,7 +127,11 @@ const fieldsOf = (
 
 const isAmount = (schema: JsonSchema) => {
   const properties = schema.properties ?? {};
-  const keys = Object.keys(properties).sort().join();
+  const keys = Object.entries(properties)
+    .filter(([, property]) => property.opaque !== true)
+    .map(([key]) => key)
+    .sort()
+    .join();
   return (
     (keys === "unit,value" || keys === "unit,upperValue,value") &&
     properties.value?.type === "number" &&

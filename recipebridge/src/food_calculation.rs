@@ -14,7 +14,7 @@ use wasm_bindgen::prelude::*;
 
 use crate::costing::{WNutrientTarget, resolve_mapped_food};
 use crate::estimates::scale_totals_impl;
-use crate::needs::yield_ratio_measure;
+use crate::needs::{yield_ratio_measure, yield_ratio_measure_multi};
 use crate::{
     WAmount, WEstimateCoverage, WMeasureEstimate, WNamedEstimate, WNutritionTotals, WProductInput,
     WUnavailableReason,
@@ -65,6 +65,9 @@ pub enum WFoodAmountSource {
         #[serde(default)]
         #[cfg_attr(feature = "wasm", tsify(type = "WAmount | null"))]
         recipe_yield: Option<WAmount>,
+        #[serde(default)]
+        #[cfg_attr(feature = "wasm", tsify(optional))]
+        recipe_yield_equivalents: Vec<WAmount>,
         #[serde(default)]
         #[cfg_attr(feature = "wasm", tsify(type = "number | null"))]
         servings: Option<f64>,
@@ -203,6 +206,7 @@ fn recipe_factor(
     amount: &WAmount,
     yield_basis: &WFoodYieldBasis,
     recipe_yield: Option<&WAmount>,
+    recipe_yield_equivalents: &[WAmount],
     servings: Option<f64>,
     scale: f64,
 ) -> Result<(f64, Option<f64>), WUnavailableReason> {
@@ -246,10 +250,17 @@ fn recipe_factor(
         return Err(WUnavailableReason::YieldMissing);
     }
 
-    let Some(recipe_yield) = recipe_yield else {
+    let scaled_yields: Vec<WAmount> = recipe_yield
+        .into_iter()
+        .chain(recipe_yield_equivalents.iter())
+        .map(|y| scale_amount(y, scale))
+        .collect();
+    if scaled_yields.is_empty() {
         return Err(WUnavailableReason::YieldMissing);
-    };
-    ratio_from_yield(amount, &scale_amount(recipe_yield, scale)).ok_or(WUnavailableReason::NoData)
+    }
+    yield_ratio_measure_multi(&scaled_yields, std::slice::from_ref(amount))
+        .map(|r| (r.value(), r.upper_value()))
+        .ok_or(WUnavailableReason::NoData)
 }
 
 impl WFoodYieldBasis {
@@ -290,6 +301,7 @@ fn recipe_food(
     batch: WNutritionTotals,
     yield_basis: WFoodYieldBasis,
     recipe_yield: Option<WAmount>,
+    recipe_yield_equivalents: Vec<WAmount>,
     servings: Option<f64>,
     scale: f64,
 ) -> WFoodAmountResult {
@@ -305,6 +317,7 @@ fn recipe_food(
         &amount,
         &yield_basis,
         recipe_yield.as_ref(),
+        &recipe_yield_equivalents,
         servings,
         scale,
     ) {
@@ -394,6 +407,7 @@ pub fn calculate_food_amount_impl(input: WFoodAmountInput) -> Result<WFoodAmount
             batch,
             yield_basis,
             recipe_yield,
+            recipe_yield_equivalents,
             servings,
             scale,
         } => Ok(recipe_food(
@@ -401,6 +415,7 @@ pub fn calculate_food_amount_impl(input: WFoodAmountInput) -> Result<WFoodAmount
             batch,
             yield_basis,
             recipe_yield,
+            recipe_yield_equivalents,
             servings,
             scale,
         )),
@@ -597,6 +612,7 @@ mod tests {
             batch(),
             basis(800.0, None),
             None,
+            vec![],
             Some(8.0),
             2.0,
         );
@@ -617,6 +633,7 @@ mod tests {
                 upper_value: Some(1_000.0),
                 unit: "g".to_string(),
             }),
+            vec![],
             None,
             1.0,
         );
@@ -640,6 +657,7 @@ mod tests {
                 upper_value: Some(10.0),
                 unit: "cup".to_string(),
             }),
+            vec![],
             None,
             1.0,
         );
@@ -669,6 +687,7 @@ mod tests {
             batch(),
             basis(800.0, None),
             Some(amount(4.0, "cup")),
+            vec![],
             None,
             1.0,
         );
@@ -702,6 +721,7 @@ mod tests {
             batch,
             basis(500.0, None),
             None,
+            vec![],
             None,
             1.0,
         );

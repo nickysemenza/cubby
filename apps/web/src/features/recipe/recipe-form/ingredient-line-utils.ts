@@ -17,6 +17,11 @@ interface ParseIngredientLinesOptions {
   requireName?: boolean;
 }
 
+/** Primary display name of a v2 `WIngredient` (`items[0].name`, or `""`). */
+export const primaryIngredientName = (
+  parsed: Pick<ReadonlyDeep<WIngredient>, "items">,
+): string => parsed.items[0]?.name ?? "";
+
 export const parseIngredientLines = (
   lines: readonly string[],
   options: ParseIngredientLinesOptions = {},
@@ -34,8 +39,41 @@ export const parseIngredientLines = (
       // Trimmed: a whitespace-only name is no more an ingredient than an empty
       // one, and the server drops it (it keys on the trimmed name) — a row kept
       // here would find no match and abort the whole import.
-      (item) => !options.requireName || item.parsed.name.trim().length > 0,
+      (item) =>
+        !options.requireName ||
+        primaryIngredientName(item.parsed).trim().length > 0,
     );
+};
+
+/**
+ * Use already-parsed v2 ingredients (e.g. from the server's hybrid Rust + LLM
+ * pipeline) when aligned 1-to-1 with raw lines, falling back to browser WASM
+ * parsing otherwise.
+ */
+export const parsedIngredientLinesFromSection = (
+  section: {
+    ingredients: readonly string[];
+    parsedIngredients?: readonly ReadonlyDeep<WIngredient>[];
+  },
+  options: ParseIngredientLinesOptions = {},
+): ParsedIngredientLine[] => {
+  if (
+    section.parsedIngredients &&
+    section.parsedIngredients.length === section.ingredients.length
+  ) {
+    return section.ingredients
+      .map((raw, index) => ({
+        raw: raw.trim(),
+        parsed: section.parsedIngredients![index]!,
+      }))
+      .filter(
+        (item) =>
+          item.raw.length > 0 &&
+          (!options.requireName ||
+            primaryIngredientName(item.parsed).trim().length > 0),
+      );
+  }
+  return parseIngredientLines(section.ingredients, options);
 };
 
 export const parsedIngredientNames = (
@@ -43,7 +81,7 @@ export const parsedIngredientNames = (
 ): string[] =>
   uniq(
     parsed
-      .map((item) => item.parsed.name)
+      .map((item) => primaryIngredientName(item.parsed))
       .filter((name) => name.trim().length > 0),
   );
 
@@ -58,7 +96,7 @@ export const parsedIngredientToFormItem = (
   type: "ingredient",
   ingredient: { id: match.id, name: match.name },
   recipe: null,
-  amounts: item.parsed.amounts.map((a) =>
+  amounts: item.parsed.effective_amounts.map((a) =>
     amountSchema.parse({
       value: a.value,
       unit: a.unit,
@@ -89,9 +127,10 @@ export async function resolveParsedIngredientGroups(
 
   return parsedGroups.map((group) =>
     group.map((item) => {
-      const match = resolved.get(item.parsed.name);
+      const name = primaryIngredientName(item.parsed);
+      const match = resolved.get(name);
       if (!match) {
-        throw new Error(`No match found for ingredient: ${item.parsed.name}`);
+        throw new Error(`No match found for ingredient: ${name}`);
       }
       return parsedIngredientToFormItem(item, match);
     }),

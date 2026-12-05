@@ -3,9 +3,10 @@
 use std::cell::OnceCell;
 use std::collections::HashSet;
 
+use ingredient::DensityQualifier;
 use ingredient::unit::{
     ConversionStep, Measure, MeasureGraph, MeasureKind, canonical_amount,
-    convert_measure_with_graph_explained, make_graph,
+    convert_measure_with_qualifier_explained, make_graph,
 };
 
 use crate::food_mappings::{ProductPairs, WProductInput, product_non_price_mapping_pairs};
@@ -27,18 +28,23 @@ fn resolve_with_fallback(
 
 pub(super) fn resolve_on_graph(
     amounts: &[Measure],
+    qualifier: Option<DensityQualifier>,
     graph: &MeasureGraph,
     target: MeasureKind,
 ) -> Option<ResolvedConversion> {
-    resolve_with_fallback(amounts, |amount| convert(amount, graph, target.clone()))
+    resolve_with_fallback(amounts, |amount| {
+        convert(amount, qualifier, graph, target.clone())
+    })
 }
 
 fn convert(
     amount: &Measure,
+    qualifier: Option<DensityQualifier>,
     graph: &MeasureGraph,
     target: MeasureKind,
 ) -> Option<ResolvedConversion> {
-    let (measure, steps) = convert_measure_with_graph_explained(amount, target, graph)?;
+    let (measure, steps) =
+        convert_measure_with_qualifier_explained(amount, qualifier, target, graph)?;
     Some(ResolvedConversion { measure, steps })
 }
 
@@ -139,19 +145,23 @@ impl ProductGraphs {
     pub(super) fn resolve(
         &self,
         amounts: &[Measure],
+        qualifier: Option<DensityQualifier>,
         target: MeasureKind,
     ) -> Option<ResolvedConversion> {
         resolve_with_fallback(amounts, |amount| {
-            self.resolve_amount(amount, target.clone()).ok().flatten()
+            self.resolve_amount(amount, qualifier, target.clone())
+                .ok()
+                .flatten()
         })
     }
 
     fn resolve_amount(
         &self,
         amount: &Measure,
+        qualifier: Option<DensityQualifier>,
         target: MeasureKind,
     ) -> Result<Option<ResolvedConversion>, AmbiguousPackage> {
-        if let Some(resolved) = convert(amount, self.shared_graph(), target.clone()) {
+        if let Some(resolved) = convert(amount, qualifier, self.shared_graph(), target.clone()) {
             return Ok(Some(resolved));
         }
         let mut selected: Option<ResolvedConversion> = None;
@@ -162,7 +172,7 @@ impl ProductGraphs {
             let Some(graph) = self.product_graph(index) else {
                 continue;
             };
-            if let Some(candidate) = convert(amount, graph, target.clone()) {
+            if let Some(candidate) = convert(amount, qualifier, graph, target.clone()) {
                 // The unit engine has rounded both results to public precision.
                 if selected
                     .as_ref()
@@ -178,15 +188,25 @@ impl ProductGraphs {
 
     /// Distinguish absent mappings from conflicting package interpretations so
     /// availability can retain authored-unit fallback only for absent routes.
-    pub fn weight(&self, amount: &Measure) -> Result<Option<Measure>, AmbiguousPackage> {
-        self.resolve_amount(amount, MeasureKind::Weight)
+    pub fn weight(
+        &self,
+        amount: &Measure,
+        qualifier: Option<DensityQualifier>,
+    ) -> Result<Option<Measure>, AmbiguousPackage> {
+        self.resolve_amount(amount, qualifier, MeasureKind::Weight)
             .map(|value| value.map(|resolved| resolved.measure))
     }
 
     /// Inventory has a known product identity, while shared density and food
     /// mappings can still complete its own package route.
     pub fn product_weight(&self, index: usize, amount: &Measure) -> Option<Measure> {
-        convert(amount, self.product_graph(index)?, MeasureKind::Weight).map(|value| value.measure)
+        convert(
+            amount,
+            None,
+            self.product_graph(index)?,
+            MeasureKind::Weight,
+        )
+        .map(|value| value.measure)
     }
 
     /// A price-only product may borrow an unambiguous sibling package; a
@@ -195,12 +215,13 @@ impl ProductGraphs {
         &self,
         index: usize,
         amounts: &[Measure],
+        qualifier: Option<DensityQualifier>,
     ) -> Option<ResolvedConversion> {
         let target = MeasureKind::Other("each".to_string());
         if self.products.get(index)?.pairs.is_empty() {
-            self.resolve(amounts, target)
+            self.resolve(amounts, qualifier, target)
         } else {
-            resolve_on_graph(amounts, self.product_graph(index)?, target)
+            resolve_on_graph(amounts, qualifier, self.product_graph(index)?, target)
         }
     }
 }

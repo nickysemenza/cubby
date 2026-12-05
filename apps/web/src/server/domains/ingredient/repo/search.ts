@@ -20,24 +20,28 @@ import { rawProductWithMappings } from "@cubby/schemas/product-raw-read";
  */
 import { type RecipeRef } from "@cubby/schemas/recipe";
 import type { RawRecipeTopLevel as RecipeTopLevel } from "@cubby/schemas/recipe-shared";
+import { searchableEntitySchema } from "@cubby/schemas/search";
 import {
   and,
   eq,
+  ilike,
   inArray,
   isNotNull,
   isNull,
   notInArray,
+  or,
   sql,
 } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { QueryBuilder } from "drizzle-orm/pg-core";
 import { groupBy } from "es-toolkit";
-import type { z } from "zod";
+import { z } from "zod";
 
 import { ingredientRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.ingredient.gen";
+import { normalizeSearchText } from "~/lib/search-normalization";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { getDb, unwrapDb } from "~/server/db/helpers/core";
-import { notDeleted } from "~/server/db/helpers/predicates";
+import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { recipeSourceRelations } from "~/server/db/helpers/relations";
 import {
@@ -62,7 +66,12 @@ import {
 import { batchEnrichWithFood } from "~/server/domains/usda-food/repo/usda-helpers";
 import { loadIngredientRecipeEvidence } from "~/server/generic/field-explanation/repo/field-explanation-evidence";
 import { listScaffold } from "~/server/generic/list/repo/list";
+import {
+  buildAnyPrefixTsQuery,
+  typoMatch,
+} from "~/server/generic/search/repo/search-lexical";
 import { liveAliasSqlText } from "~/server/lib/live-row";
+import { nameOrAliasSql } from "~/server/lib/name-alias-match";
 
 import { buildIngredientWhere } from "./internal-types";
 
@@ -142,6 +151,228 @@ export const getIngredientMatches = async (
     map[n] = byKey.get(n.toLowerCase()) ?? null;
   }
   return map;
+};
+
+export interface ExactIngredientMatch {
+  id: IngredientId;
+  shortcode: IngredientShortcode;
+  name: string;
+  aliases: string[];
+}
+
+export interface IngredientMergeCandidate {
+  id: IngredientId;
+  shortcode: IngredientShortcode;
+  name: string;
+  aliases: string[];
+  productCount: number;
+}
+
+/**
+ * One batched SQL query for Stage 1 deterministic ingredient matching:
+ * returns live standalone ingredients matching any requested name/canonical key
+ * on exact lowercased `name`/`aliases` OR via English-stemmed FTS (so stored
+ * plurals like "scallions" are fetched alongside exact matches for JS-side
+ * canonical verification).
+ */
+export const findExactIngredientCandidatesBatch = async (
+  db: Database | DrizzleTransaction,
+  names: readonly string[],
+): Promise<ExactIngredientMatch[]> => {
+  const uniqueNames = [
+    ...new Set(names.map((n) => n.trim()).filter((n) => n.length > 0)),
+  ];
+  if (uniqueNames.length === 0) return [];
+
+  const exactPredicate = nameOrAliasSql({
+    name: ingredient.name,
+    aliases: ingredient.aliases,
+    names: uniqueNames,
+  });
+
+  const stemmedTerms = uniqueNames.slice(0, 200);
+  const stemmedOrQuery = sql.join(
+    stemmedTerms.map((term) => sql`plainto_tsquery('english', ${term})`),
+    sql` || `,
+  );
+  const stemmedPredicate = sql`to_tsvector('english', ${ingredient.name}) @@ (${stemmedOrQuery})`;
+
+  const rows = await unwrapDb(db)
+    .select({
+      id: ingredient.id,
+      shortcode: ingredient.shortcode,
+      name: ingredient.name,
+      aliases: ingredient.aliases,
+    })
+    .from(ingredient)
+    .where(
+      and(
+        notDeleted(ingredient),
+        isNull(ingredient.recipeId),
+        or(exactPredicate, stemmedPredicate),
+      ),
+    );
+
+  return rows.map((row) => ({
+    id: row.id,
+    shortcode: parseShortcodeFor("ingredient", row.shortcode),
+    name: row.name,
+    aliases: row.aliases,
+  }));
+};
+
+const LEXICAL_INGREDIENT_BATCH_CHUNK = 40;
+
+const lexicalIngredientRowSchema = z.object({
+  key: z.string(),
+  id: z.string(),
+  shortcode: z.string(),
+  name: z.string(),
+  aliases: z.array(z.string()).nullable(),
+  productCount: z.coerce.number().int(),
+});
+
+/**
+ * Batched Postgres trigram + FTS shortlist retrieval for Stage 2 ingredient
+ * merge candidates. Returns up to `limitPerQuery` live standalone ingredients
+ * per query, each annotated with its live linked-product count.
+ */
+export const findLexicalIngredientCandidatesBatch = async (
+  db: Database | DrizzleTransaction,
+  queries: readonly string[],
+  limitPerQuery = 20,
+): Promise<Map<string, IngredientMergeCandidate[]>> => {
+  const uniqueQueries = [
+    ...new Set(queries.map((q) => q.trim()).filter((q) => q.length > 0)),
+  ];
+  const byQuery = new Map<string, IngredientMergeCandidate[]>();
+  if (uniqueQueries.length === 0) return byQuery;
+
+  const productCountSql = sql.raw(
+    `(SELECT count(*) FROM "Product" p WHERE p."ingredientId" = "Ingredient"."id" AND ${liveAliasSqlText("p")})::int`,
+  );
+
+  for (
+    let offset = 0;
+    offset < uniqueQueries.length;
+    offset += LEXICAL_INGREDIENT_BATCH_CHUNK
+  ) {
+    const chunk = uniqueQueries.slice(
+      offset,
+      offset + LEXICAL_INGREDIENT_BATCH_CHUNK,
+    );
+    const arms = chunk.flatMap((query) => {
+      const normalized = normalizeSearchText(query);
+      if (!normalized) return [];
+      const anyPrefix = buildAnyPrefixTsQuery(query);
+      const predicates = [
+        ilike(ingredient.name, ilikeContains(normalized)),
+        sql`to_tsvector('english', ${ingredient.name}) @@ plainto_tsquery('english', ${normalized})`,
+        sql`similarity(lower(${ingredient.name}), ${normalized}) >= 0.25`,
+        ...(anyPrefix
+          ? [
+              sql`EXISTS (
+                SELECT 1
+                FROM "SearchDocument" sd
+                WHERE ${notDeleted("sd")}
+                  AND sd."entityKind" = ${searchableEntitySchema.enum.ingredient}
+                  AND sd."entityId" = ${ingredient.id}
+                  AND (
+                    sd."searchVector" @@ to_tsquery('simple', ${anyPrefix})
+                    OR ${typoMatch(normalized)}
+                  )
+              )`,
+            ]
+          : []),
+      ];
+      return [
+        sql`(
+          SELECT
+            ${query}::text AS "key",
+            ${ingredient.id}::text AS "id",
+            ${ingredient.shortcode} AS "shortcode",
+            ${ingredient.name} AS "name",
+            ${ingredient.aliases} AS "aliases",
+            ${productCountSql} AS "productCount",
+            row_number() OVER (
+              ORDER BY
+                (lower(${ingredient.name}) = ${normalized}) DESC,
+                similarity(lower(${ingredient.name}), ${normalized}) DESC,
+                ${productCountSql} DESC,
+                ${ingredient.name} ASC
+            ) AS "rank"
+          FROM ${ingredient}
+          WHERE ${and(
+            notDeleted(ingredient),
+            isNull(ingredient.recipeId),
+            or(...predicates),
+          )}
+          ORDER BY "rank"
+          LIMIT ${limitPerQuery}
+        )`,
+      ];
+    });
+
+    if (arms.length === 0) continue;
+    const raw = await unwrapDb(db).execute(
+      sql`SELECT "key", "id", "shortcode", "name", "aliases", "productCount" FROM (${sql.join(arms, sql` UNION ALL `)}) candidates ORDER BY "key", "rank"`,
+      "objects",
+    );
+    for (const row of z.array(lexicalIngredientRowSchema).parse(raw)) {
+      const candidate: IngredientMergeCandidate = {
+        id: parseEntityId("ingredient", row.id),
+        shortcode: parseShortcodeFor("ingredient", row.shortcode),
+        name: row.name,
+        aliases: row.aliases ?? [],
+        productCount: row.productCount,
+      };
+      const existing = byQuery.get(row.key);
+      if (existing) existing.push(candidate);
+      else byQuery.set(row.key, [candidate]);
+    }
+  }
+
+  return byQuery;
+};
+
+/** Hydrate live standalone ingredients (with product counts) by entity ID. */
+export const loadIngredientMergeCandidatesByIds = async (
+  db: Database | DrizzleTransaction,
+  ids: readonly IngredientId[],
+): Promise<Map<IngredientId, IngredientMergeCandidate>> => {
+  const uniqueIds = [...new Set(ids)];
+  if (uniqueIds.length === 0) return new Map();
+
+  const productCountSql = sql<number>`(SELECT count(*) FROM "Product" p WHERE p."ingredientId" = "Ingredient"."id" AND ${sql.raw(liveAliasSqlText("p"))})::int`;
+  const rows = await unwrapDb(db)
+    .select({
+      id: ingredient.id,
+      shortcode: ingredient.shortcode,
+      name: ingredient.name,
+      aliases: ingredient.aliases,
+      productCount: productCountSql,
+    })
+    .from(ingredient)
+    .where(
+      and(
+        notDeleted(ingredient),
+        isNull(ingredient.recipeId),
+        inArray(ingredient.id, uniqueIds),
+      ),
+    );
+
+  return new Map(
+    rows.map((row) => [
+      row.id,
+      {
+        id: row.id,
+        shortcode: parseShortcodeFor("ingredient", row.shortcode),
+        name: row.name,
+        aliases: row.aliases,
+        productCount: row.productCount,
+      },
+    ]),
+  );
 };
 
 const qb = new QueryBuilder();

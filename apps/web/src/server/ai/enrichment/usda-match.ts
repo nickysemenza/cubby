@@ -2,9 +2,10 @@
 //
 // Cookbook ingredients ("AP flour", "orange juice") rarely match the USDA
 // description verbatim, and raw name-search is dominated by branded products.
-// `usda-shortlist.ts` assembles a shortlist from a handful of WASM-derived
-// query variants; this asks the decision tier to pick exactly one candidate
-// in a single call via `runAiSelection` (no agentic search loop).
+// `usda-shortlist.ts` assembles a shortlist from v2 WASM-derived query
+// variants (`canonicalName`, `form`, `edibleState`, `brand`); this asks the
+// decision tier to pick exactly one candidate in a single call via
+// `runAiSelection` (no agentic search loop).
 import type { Confidence } from "@cubby/schemas/ai";
 import type { IngredientId } from "@cubby/schemas/identifiers";
 import type { UsdaFoodListRow } from "@cubby/schemas/usda";
@@ -16,12 +17,14 @@ import { runAiSelection } from "~/server/ai/selection";
 import type { Database } from "~/server/db";
 
 import {
+  buildUsdaQueryProfile,
   buildUsdaShortlist,
   usdaFoodSpec,
+  type UsdaIngredientHint,
   type UsdaLookupPort,
 } from "./usda-shortlist";
 
-export type { UsdaLookupPort } from "./usda-shortlist";
+export type { UsdaIngredientHint, UsdaLookupPort } from "./usda-shortlist";
 
 export interface UsdaFoodSuggestion {
   food: UsdaFoodListRow | null;
@@ -35,6 +38,24 @@ export interface UsdaMatchAiPort {
 
 const productionUsdaMatchAiPort: UsdaMatchAiPort = { select: runAiSelection };
 
+const formatSubjectDescriptor = (
+  ingredientName: string,
+  hint?: UsdaIngredientHint,
+): string => {
+  const profile = buildUsdaQueryProfile(ingredientName, hint);
+  const qualifiers = [
+    profile.canonicalName.toLowerCase() !== ingredientName.trim().toLowerCase()
+      ? `canonical: ${profile.canonicalName}`
+      : null,
+    profile.form ? `form: ${profile.form}` : null,
+    profile.edibleState ? `state: ${profile.edibleState}` : null,
+    profile.brand ? `brand: ${profile.brand}` : null,
+  ].filter(Boolean);
+  return qualifiers.length > 0
+    ? `${ingredientName} (${qualifiers.join(", ")})`
+    : ingredientName;
+};
+
 /**
  * Shortlist USDA foods ourselves ({@link buildUsdaShortlist}), then ask the
  * decision tier to pick exactly one in a single call. Returns the
@@ -45,10 +66,19 @@ export async function suggestUsdaFood(
   usdaService: UsdaLookupPort,
   db: Database,
   ingredientName: string,
-  opts: { owner: AiCallOwner; ingredientId?: IngredientId },
+  opts: {
+    owner: AiCallOwner;
+    ingredientId?: IngredientId;
+    hint?: UsdaIngredientHint;
+  },
   ai: UsdaMatchAiPort = productionUsdaMatchAiPort,
 ): Promise<UsdaFoodSuggestion> {
-  const shortlist = await buildUsdaShortlist(usdaService, ingredientName);
+  const shortlist = await buildUsdaShortlist(
+    usdaService,
+    ingredientName,
+    25,
+    opts.hint,
+  );
   if (shortlist.length === 0) {
     return {
       food: null,
@@ -57,8 +87,9 @@ export async function suggestUsdaFood(
     };
   }
 
+  const descriptor = formatSubjectDescriptor(ingredientName, opts.hint);
   const { selected, confidence, reasoning } = await ai.select(usdaFoodSpec, {
-    subject: USDA_FOOD_SUGGEST_FEATURE.subject(ingredientName),
+    subject: USDA_FOOD_SUGGEST_FEATURE.subject(descriptor),
     candidates: shortlist,
     usage: {
       db,

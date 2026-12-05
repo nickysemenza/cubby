@@ -201,7 +201,7 @@ mod workerd_detection_tests {
 pub(crate) type UnitMappingPairs = Vec<(Measure, Measure)>;
 
 /// A measurement value + unit (mirrors `Measure`).
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi, from_wasm_abi))]
 pub struct WAmount {
     pub unit: String,

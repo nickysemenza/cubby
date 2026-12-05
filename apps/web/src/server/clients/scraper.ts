@@ -19,6 +19,7 @@ import {
 import { createLogger } from "@cubby/worker-tracing";
 import { z } from "zod";
 
+import { wRecipeYieldToRecipeYield } from "~/lib/import-recipe-normalizer";
 import { getBrowser } from "~/server/cf-env";
 import { wasm } from "~/server/wasm";
 
@@ -100,7 +101,7 @@ interface BrowserQuickActionResult {
 const isChefStepsHost = (url: URL): boolean =>
   url.hostname === "chefsteps.com" || url.hostname === "www.chefsteps.com";
 
-const hasUsableRecipeContent = (scraped: WScrapedRecipe): boolean =>
+export const hasUsableRecipeContent = (scraped: WScrapedRecipe): boolean =>
   scraped.sections.some(
     (section) =>
       section.ingredients.length > 0 || section.instructions.length > 0,
@@ -450,6 +451,181 @@ const scrapeRecipe = async (
   }
 };
 
+export type RecipePageFetchOutcome =
+  | {
+      kind: "scraped";
+      recipe: ImportRecipe;
+      finalUrl: string;
+    }
+  | {
+      kind: "unstructured";
+      html?: string;
+      markdown?: string;
+      title?: string | null;
+      finalUrl: string;
+      directFailureReason: string | null;
+    };
+
+/**
+ * Fetch a recipe URL with the fast $0 structured scraper first, falling back to
+ * Browser Run `/content` (and retrying structured parse) before returning any
+ * captured HTML or Browser Run `/markdown` for downstream page-gating and LLM
+ * extraction.
+ */
+export const fetchRecipePageOrScrape = async (
+  url: string,
+  options?: ScraperFetchOptions,
+): Promise<RecipePageFetchOutcome> => {
+  const validatedUrl = validateExternalHttpUrl(url);
+  const fetchResponse = options?.fetchResponse ?? fetchExternalResponse;
+  const parseRecipe = options?.parseRecipe ?? wasm.parse_scraped_recipe;
+  const directTimeoutMs =
+    options?.directTimeoutMs ?? DEFAULT_DIRECT_FETCH_TIMEOUT_MS;
+  const browserTimeoutMs =
+    options?.browserTimeoutMs ?? DEFAULT_BROWSER_TIMEOUT_MS;
+
+  let fetchUrl = validatedUrl.toString();
+  let finalUrl = fetchUrl;
+  if (isChefStepsHost(validatedUrl)) {
+    const activityId = validatedUrl.pathname.split("/").filter(Boolean).pop();
+    if (activityId) {
+      fetchUrl = `https://www.chefsteps.com/api/v0/activities/${activityId}`;
+    }
+  }
+
+  let directFailureReason: string | null = null;
+  let directHtml: string | undefined;
+  let directTitle: string | null = null;
+
+  const response = await directFetchOrFailureReason(() =>
+    fetchResponse(fetchUrl, {
+      method: "GET",
+      timeoutMs: directTimeoutMs,
+      onRedirect: (target) => {
+        finalUrl = target.toString();
+      },
+    }),
+  );
+
+  if (typeof response === "string") {
+    directFailureReason = response;
+  } else if (!response.ok) {
+    if (!BROWSER_FALLBACK_STATUSES.has(response.status)) {
+      throw new Error(`Recipe source returned ${response.status}`);
+    }
+    directFailureReason = `HTTP ${response.status}`;
+  } else {
+    const contentType = assertResponseContentType(response, [
+      "text/html",
+      "text/plain",
+      "application/xhtml+xml",
+      "application/json",
+    ]);
+    const html = new TextDecoder().decode(
+      await readResponseWithLimit(response, MAX_EXTERNAL_HTML_BYTES),
+    );
+    try {
+      const parsed = parseRecipe(html, fetchUrl);
+      if (hasUsableRecipeContent(parsed)) {
+        return {
+          kind: "scraped",
+          recipe: scrapedToImportRecipe(parsed),
+          finalUrl,
+        };
+      }
+      directFailureReason =
+        "direct fetch returned HTML without usable recipe content";
+    } catch (error) {
+      directFailureReason = getErrorMessage(error);
+    }
+    if (contentType !== "application/json" && html.trim().length > 0) {
+      directHtml = html;
+      directTitle = htmlToReadableMarkdown(html).title;
+    }
+  }
+
+  const browser =
+    options?.browser !== undefined ? options.browser : getBrowser();
+
+  if (browser) {
+    log.info("Falling back to Browser Run for recipe fetch", {
+      url: sanitizeExternalUrl(validatedUrl),
+      reason: directFailureReason,
+    });
+    try {
+      const rendered = await runBrowserQuickAction(
+        browser,
+        "content",
+        validatedUrl,
+        browserTimeoutMs,
+      );
+      try {
+        const parsed = parseRecipe(rendered.content, rendered.finalUrl);
+        if (hasUsableRecipeContent(parsed)) {
+          return {
+            kind: "scraped",
+            recipe: scrapedToImportRecipe(parsed),
+            finalUrl: rendered.finalUrl,
+          };
+        }
+      } catch {
+        // SILENT: unstructured rendered page continues to readable Markdown + LLM path.
+      }
+      if (rendered.content.trim().length > 0) {
+        return {
+          kind: "unstructured",
+          html: rendered.content,
+          title: rendered.title ?? directTitle,
+          finalUrl: rendered.finalUrl,
+          directFailureReason,
+        };
+      }
+    } catch (browserError) {
+      if (browserError instanceof ExternalFetchError) throw browserError;
+      // Try Browser Run /markdown if /content failed and we don't have direct HTML.
+      if (!directHtml) {
+        try {
+          const md = await runBrowserQuickAction(
+            browser,
+            "markdown",
+            validatedUrl,
+            browserTimeoutMs,
+          );
+          if (md.content.trim().length > 0) {
+            return {
+              kind: "unstructured",
+              markdown: md.content,
+              title: md.title ?? directTitle,
+              finalUrl: md.finalUrl,
+              directFailureReason,
+            };
+          }
+        } catch (markdownError) {
+          if (markdownError instanceof ExternalFetchError) throw markdownError;
+        }
+        throw new Error(
+          `Failed to scrape recipe from ${sanitizeExternalUrl(validatedUrl)}: direct fetch failed (${directFailureReason}); Browser Run fallback failed (${getErrorMessage(browserError)}). Paste the page HTML manually.`,
+          { cause: browserError },
+        );
+      }
+    }
+  }
+
+  if (directHtml) {
+    return {
+      kind: "unstructured",
+      html: directHtml,
+      title: directTitle,
+      finalUrl,
+      directFailureReason,
+    };
+  }
+
+  throw new Error(
+    `Failed to scrape recipe from ${sanitizeExternalUrl(validatedUrl)}: ${directFailureReason}. Browser Run fallback is unavailable; paste the page HTML manually.`,
+  );
+};
+
 export const scrapeToImportRecipe = async (
   url: string,
   options?: ScraperFetchOptions,
@@ -621,29 +797,26 @@ export const fetchPageMarkdownWithBrowserFallback = async (
   }
 };
 
-// Parse-only path for pasted HTML — skips the server fetch (which some sites
-// block) and runs the same WASM parser + converter as a URL scrape. `url` is
-// required: it's the source provenance kept on the recipe and is also used by
-// the parser to resolve relative image/source links.
-export const htmlToImportRecipe = (html: string, url: string): ImportRecipe => {
-  validateExternalHttpUrl(url);
-  return scrapedToImportRecipe(wasm.parse_scraped_recipe(html, url));
-};
-
 // The scraper's WASM output → the shared `ImportRecipe` carrier. Yield arrives
-// already structured (`{value, unit}`) — the union's object branch; the import
-// converter uses it directly without re-parsing.
-const scrapedToImportRecipe = (w: WScrapedRecipe): ImportRecipe => {
+// already structured (`WRecipeYield`) and is projected to the v2 `RecipeYield`
+// schema (preserving singular count nouns, `equivalents[]`, `raw`, and `servings`).
+export const scrapedToImportRecipe = (w: WScrapedRecipe): ImportRecipe => {
+  const recipeYield = wRecipeYieldToRecipeYield(w.recipe_yield) ?? undefined;
   return {
     meta: {
       title: w.name,
       description: w.description,
-      recipe_yield: w.recipe_yield,
+      recipe_yield: recipeYield,
       // JSON-LD durations are ISO-8601, so the scraper always fills a count
       // alongside each prose string — unlike the EPUB path, where a count can
       // legitimately be absent while the string is present.
       times: w.times,
       equipment: w.equipment?.length ? w.equipment : undefined,
+      notes: w.notes?.length ? w.notes : undefined,
+      category: w.category,
+      cuisine: w.cuisine,
+      keywords: w.keywords?.length ? w.keywords : undefined,
+      author: w.author,
     },
     sections: w.sections.map((section) => ({
       name: sanitizeSectionName(section.name) ?? undefined,
@@ -651,7 +824,7 @@ const scrapedToImportRecipe = (w: WScrapedRecipe): ImportRecipe => {
       parsedIngredients: section.parsed_ingredients,
       instructions: section.instructions,
     })),
-    servings: w.servings,
+    servings: w.servings ?? recipeYield?.servings?.min,
     image: w.image ? { kind: "url", url: w.image } : undefined,
     // Carried for provenance; the converter doesn't store it yet (see docs/todos).
     url: w.url,

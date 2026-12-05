@@ -500,7 +500,7 @@ public actor CubbyClient {
                 .init(
                     targetLocationId: target,
                     moves: moves.map {
-                        .init(entryId: $0.entryId, quantity: $0.quantity.map { PositiveAmountInput($0) })
+                        .init(entryId: $0.entryId, quantity: $0.quantity.map { PositiveAmount($0) })
                     })
         )
     }
@@ -513,7 +513,7 @@ public actor CubbyClient {
     ) async throws -> InventoryEntryCode {
         let body: JSONValue = [
             "productId": .string(product.rawValue), "locationId": .string(location.rawValue),
-            "amount": try JSONValue(encoding: PositiveAmountInput(count)),
+            "amount": try JSONValue(encoding: PositiveAmount(count)),
         ]
         return InventoryEntryCode(try await EntityCatalog[.inventory].create(body, client: self))
     }

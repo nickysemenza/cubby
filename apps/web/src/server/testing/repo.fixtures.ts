@@ -565,16 +565,12 @@ export const makeCookbookExtraction = (
   edges: recipes.flatMap((r) =>
     r.sections.flatMap((s) =>
       s.ingredients.flatMap((line) =>
-        line.ref
-          ? [
-              {
-                from: r.id,
-                to: line.ref.target_id,
-                kind: line.ref.kind,
-                method: line.ref.method,
-              },
-            ]
-          : [],
+        (line.refs ?? []).map((ref) => ({
+          from: r.id,
+          to: ref.target_id,
+          kind: ref.kind,
+          method: ref.method,
+        })),
       ),
     ),
   ),

@@ -522,10 +522,12 @@ function BookTree({
   // plain ingredient line, and the chip says so rather than promising a link.
   const linkFor = useCallback(
     (line: CookbookIngredientLine): SubRecipeLink | undefined => {
-      const ref = line.ref;
       // Only an ingredient-position reference becomes a recipe link on import;
       // a mention in a step or a note is prose, not a dependency.
-      if (!ref || ref.kind !== "ingredient") return undefined;
+      const ref = line.refs?.find(
+        (candidate) => candidate.kind === "ingredient",
+      );
+      if (!ref) return undefined;
       const targetId = ref.target_id;
       const targetName = namesById.get(targetId);
       if (!targetName) return undefined;

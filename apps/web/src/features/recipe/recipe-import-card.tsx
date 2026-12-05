@@ -74,6 +74,14 @@ type RecipeImportCardProps = {
   parsedLines?: readonly (readonly ParsedLineRow[])[];
 };
 
+const formatImportYieldLabel = (
+  recipeYield: ImportRecipe["meta"]["recipe_yield"],
+): string => {
+  if (!recipeYield) return "";
+  if (isRecipeYieldText(recipeYield)) return recipeYield;
+  return recipeYield.raw || `${recipeYield.value} ${recipeYield.unit}`;
+};
+
 /** Cheap structural signature so memoized cards skip re-render unless content changed. */
 function recipeMemoKey(r: ImportRecipe): string {
   let ings = 0;
@@ -82,7 +90,7 @@ function recipeMemoKey(r: ImportRecipe): string {
     ings += s.ingredients.length;
     ins += s.instructions.length;
   }
-  return `${r.meta.title}|${r.sections.length}|${ings}|${ins}|${r.meta.recipe_yield ?? ""}|${r.meta.description?.length ?? 0}|${r.meta.notes?.length ?? 0}`;
+  return `${r.meta.title}|${r.sections.length}|${ings}|${ins}|${formatImportYieldLabel(r.meta.recipe_yield)}|${r.meta.description?.length ?? 0}|${r.meta.notes?.length ?? 0}`;
 }
 
 const STATUS_BADGE = {
@@ -151,7 +159,7 @@ function RecipeImportCardImpl({
               .parse_ingredient_lines(
                 recipe.sections.flatMap((s) => s.ingredients),
               )
-              .map((parsed) => parsed.name)
+              .map((parsed) => parsed.items[0]?.name ?? "")
         ).filter((n) => n.length > 0),
       ),
     [recipe, parsedLines],
@@ -195,9 +203,7 @@ function RecipeImportCardImpl({
           </span>
           {recipe.meta.recipe_yield && (
             <Description as="span" size="xs">
-              {isRecipeYieldText(recipe.meta.recipe_yield)
-                ? recipe.meta.recipe_yield
-                : `${recipe.meta.recipe_yield.value} ${recipe.meta.recipe_yield.unit}`}
+              {formatImportYieldLabel(recipe.meta.recipe_yield)}
             </Description>
           )}
           <Badge variant={badge.variant}>{badge.label}</Badge>

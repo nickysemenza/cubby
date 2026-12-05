@@ -1,3 +1,4 @@
+import type { EdibleState } from "@cubby/recipebridge";
 import type { UsdaFoodListRow } from "@cubby/schemas/usda";
 import { type DataType } from "@cubby/usda";
 
@@ -7,11 +8,10 @@ import { wasm } from "~/lib/wasm";
  *
  * Cookbook ingredients ("AP flour", "orange juice") rarely match the USDA
  * description verbatim, and a single raw name-search is dominated by branded
- * products. Instead of letting the model drive its own agentic search loop,
- * this runs a handful of query variants derived from the WASM ingredient
- * grammar (never a hand-listed vocabulary — see
- * docs: size-unit-vocabulary-derives-from-wasm) up front, merges the results,
- * and hands the model one shortlist to pick from.
+ * products. This derives structured query profiles from the v2 WASM ingredient
+ * parser (`canonical_name`, `form`, `edible_state`, `brand`), queries generic
+ * whole-food tables (`sr_legacy_food` + `foundation_food`) first, and only
+ * queries `branded_food` when a brand is present or generic results are sparse.
  */
 import { USDA_FOOD_SUGGEST_FEATURE } from "~/server/ai/policy/features";
 import type { UsdaShortlistEntry } from "~/server/ai/policy/prompts/ingredient-selection";
@@ -21,53 +21,120 @@ export interface UsdaLookupPort {
   listFoods: USDAService["listFoods"];
 }
 
+export interface UsdaIngredientHint {
+  canonicalName?: string | null;
+  form?: string | null;
+  edibleState?: EdibleState | null;
+  brand?: string | null;
+}
+
+export interface UsdaQueryProfile {
+  rawName: string;
+  canonicalName: string;
+  form: string | null;
+  edibleState: EdibleState | null;
+  brand: string | null;
+  headNoun: string | null;
+}
+
+const BRANDED_FALLBACK_MIN_GENERIC_RESULTS = 5;
+
+const containsToken = (haystack: string, needle: string): boolean => {
+  const tokens = new Set(haystack.toLowerCase().split(/[\s,-]+/u));
+  return needle
+    .toLowerCase()
+    .split(/[\s,-]+/u)
+    .filter(Boolean)
+    .every((tok) => tokens.has(tok));
+};
+
+const dedupeQueries = (candidates: readonly (string | null | undefined)[]) => {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    const trimmed = candidate.replace(/\s+/gu, " ").trim();
+    if (trimmed.length === 0) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  return out;
+};
+
 /**
- * Query variants to search USDA with, in preference order: the ingredient
- * name verbatim, the WASM parser's cleaned-up name (strips amount/modifier),
- * and the head noun of the parser's own "name" segments (its last
- * whitespace-delimited token) — never a hand-listed synonym table. Trimmed,
- * empties dropped, deduped case-insensitively; the head noun is dropped
- * outright when it is 2 characters or shorter (too short to search on).
+ * Extract structured v2 ingredient identity (`canonicalName`, `form`,
+ * `edibleState`, `brand`, and head noun) from the WASM parser, honoring any
+ * explicit caller overrides.
  */
-function usdaQueryVariants(name: string): string[] {
-  const parsedName = wasm.parse_ingredient(name).name;
+export function buildUsdaQueryProfile(
+  name: string,
+  hint?: UsdaIngredientHint,
+): UsdaQueryProfile {
+  const parsed = wasm.parse_ingredient(name);
+  const primary = parsed.items[0];
   const { segments } = wasm.decompose_ingredient(name);
   const nameText = segments
     .filter((segment) => segment.field === "name")
     .map((segment) => segment.text)
     .join(" ")
     .trim();
-  const headNoun = nameText.split(/\s+/).filter(Boolean).at(-1) ?? "";
 
-  const candidates: (string | null)[] = [
-    name,
-    parsedName,
-    headNoun.length > 2 ? headNoun : null,
-  ];
+  const canonicalName =
+    hint?.canonicalName?.trim() ||
+    primary?.canonical_name.trim() ||
+    wasm.canonicalize_ingredient_name(name).trim() ||
+    name.trim();
+  const form = hint?.form?.trim() || primary?.form?.trim() || null;
+  const edibleState = hint?.edibleState ?? primary?.edible_state ?? null;
+  const brand = hint?.brand?.trim() || primary?.brand?.trim() || null;
 
-  const seen = new Set<string>();
-  const variants: string[] = [];
-  for (const candidate of candidates) {
-    if (!candidate) continue;
-    const trimmed = candidate.trim();
-    if (trimmed.length === 0) continue;
-    const key = trimmed.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    variants.push(trimmed);
-  }
-  return variants;
+  const nounSource = nameText || canonicalName;
+  const lastToken = nounSource.split(/\s+/u).filter(Boolean).at(-1) ?? "";
+  const headNoun = lastToken.length > 2 ? lastToken : null;
+
+  return {
+    rawName: name.trim(),
+    canonicalName,
+    form,
+    edibleState,
+    brand,
+    headNoun,
+  };
 }
 
-/** One search config per {@link usdaQueryVariants} slot, in order. */
-const VARIANT_SEARCH_SPECS: {
-  dataType: DataType | undefined;
-  pageSize: number;
-}[] = [
-  { dataType: "sr_legacy_food", pageSize: 15 },
-  { dataType: undefined, pageSize: 15 },
-  { dataType: "sr_legacy_food", pageSize: 10 },
-];
+/**
+ * Build prioritized generic USDA query strings from a structured v2 profile:
+ * 1. `<canonicalName> <form>` (plus `cooked`/`drained` edible state when informative)
+ * 2. `<canonicalName>`
+ * 3. verbatim `rawName`
+ * 4. parser head noun (>2 chars)
+ */
+export function usdaQueryVariants(
+  name: string,
+  hint?: UsdaIngredientHint,
+): string[] {
+  const profile = buildUsdaQueryProfile(name, hint);
+  const qualifiedParts: string[] = [profile.canonicalName];
+  if (profile.form && !containsToken(profile.canonicalName, profile.form)) {
+    qualifiedParts.push(profile.form);
+  }
+  if (
+    (profile.edibleState === "cooked" || profile.edibleState === "drained") &&
+    !containsToken(qualifiedParts.join(" "), profile.edibleState)
+  ) {
+    qualifiedParts.push(profile.edibleState);
+  }
+  const qualified = qualifiedParts.join(" ").trim();
+
+  return dedupeQueries([
+    qualified,
+    profile.canonicalName,
+    profile.rawName,
+    profile.headNoun,
+  ]);
+}
 
 function formatShortlistLine(food: UsdaFoodListRow): string {
   const brand = food.brandedFoodInfo?.brand_owner
@@ -76,41 +143,114 @@ function formatShortlistLine(food: UsdaFoodListRow): string {
   return `FDC ${food.fdc_id} [${food.foodInfo.data_type}${brand}]: ${food.foodInfo.description}`;
 }
 
+interface SearchSpec {
+  query: string;
+  dataType: DataType | undefined;
+  pageSize: number;
+}
+
 /**
- * Run every {@link usdaQueryVariants} search concurrently, merge the results
- * in variant order (a variant missing because it deduped away is simply
- * skipped), dedupe by `fdc_id`, and cap at `limit`. Every USDA food is
- * linkable by `fdc_id` (including `foundation_food`).
+ * Assemble a deduped USDA shortlist:
+ * - Queries `sr_legacy_food` + `foundation_food` first using structured v2
+ *   `{ canonicalName, form, edibleState }` variants.
+ * - Queries `branded_food` ONLY when `brand` is present on the ingredient OR
+ *   when generic queries return fewer than 5 results.
  */
 export async function buildUsdaShortlist(
   usdaService: UsdaLookupPort,
   name: string,
   limit = 25,
+  hint?: UsdaIngredientHint,
 ): Promise<UsdaShortlistEntry[]> {
-  const variants = usdaQueryVariants(name);
-  const perVariant = await Promise.all(
-    variants.map((query, index) => {
-      const spec = VARIANT_SEARCH_SPECS[index];
-      return usdaService.listFoods(
-        query,
-        spec?.dataType,
-        { orderBy: "relevance", direction: "asc" },
-        { pageIndex: 0, pageSize: spec?.pageSize ?? 15 },
-      );
-    }),
-  );
+  const profile = buildUsdaQueryProfile(name, hint);
+  const variants = usdaQueryVariants(name, hint);
+  const primaryQuery = variants[0] ?? profile.canonicalName;
+  const secondaryQuery = variants[1];
+  const fallbackQuery = variants[2];
+
+  const genericSpecs: SearchSpec[] = [];
+  if (primaryQuery) {
+    genericSpecs.push({
+      query: primaryQuery,
+      dataType: "sr_legacy_food",
+      pageSize: 15,
+    });
+    genericSpecs.push({
+      query: primaryQuery,
+      dataType: "foundation_food",
+      pageSize: 10,
+    });
+  }
+  if (secondaryQuery) {
+    genericSpecs.push({
+      query: secondaryQuery,
+      dataType: "sr_legacy_food",
+      pageSize: 10,
+    });
+  }
+  if (fallbackQuery) {
+    genericSpecs.push({
+      query: fallbackQuery,
+      dataType: "sr_legacy_food",
+      pageSize: 8,
+    });
+  }
+
+  const brandedQuery = profile.brand
+    ? containsToken(profile.rawName, profile.brand)
+      ? profile.rawName
+      : `${profile.brand} ${profile.canonicalName}`.trim()
+    : null;
+
+  const initialSpecs: SearchSpec[] = brandedQuery
+    ? [
+        ...genericSpecs,
+        { query: brandedQuery, dataType: "branded_food", pageSize: 15 },
+      ]
+    : genericSpecs;
+
+  const runSpecs = (specs: readonly SearchSpec[]) =>
+    Promise.all(
+      specs.map((spec) =>
+        usdaService.listFoods(
+          spec.query,
+          spec.dataType,
+          { orderBy: "relevance", direction: "asc" },
+          { pageIndex: 0, pageSize: spec.pageSize },
+        ),
+      ),
+    );
 
   const byId = new Map<number, UsdaShortlistEntry>();
-  for (const { data } of perVariant) {
-    for (const food of data) {
-      if (byId.has(food.fdc_id)) continue;
-      byId.set(food.fdc_id, {
-        fdcId: food.fdc_id,
-        line: formatShortlistLine(food),
-        food,
-      });
+  const collect = (pages: Awaited<ReturnType<typeof runSpecs>>) => {
+    for (const { data } of pages) {
+      for (const food of data) {
+        if (byId.has(food.fdc_id)) continue;
+        byId.set(food.fdc_id, {
+          fdcId: food.fdc_id,
+          line: formatShortlistLine(food),
+          food,
+        });
+      }
     }
+  };
+
+  collect(await runSpecs(initialSpecs));
+
+  // Only fall back to branded_food when no brand was declared AND generic
+  // sr_legacy_food + foundation_food queries returned sparse results.
+  if (
+    !brandedQuery &&
+    primaryQuery &&
+    byId.size < BRANDED_FALLBACK_MIN_GENERIC_RESULTS
+  ) {
+    collect(
+      await runSpecs([
+        { query: primaryQuery, dataType: "branded_food", pageSize: 15 },
+      ]),
+    );
   }
+
   return [...byId.values()].slice(0, limit);
 }
 

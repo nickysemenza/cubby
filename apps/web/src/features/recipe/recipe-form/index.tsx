@@ -46,7 +46,13 @@ import {
 } from "./adapters";
 import { FieldArrayItemControls } from "./field-array-item-controls";
 import { EditorTally, YieldServingsFields } from "./form-strips";
-import { ImportToolsPanel } from "./import-tools-panel";
+import {
+  ImportToolsPanel,
+  type ImportToolTab,
+  type OpenTool,
+  type StagedImportImage,
+  type StagedImportPdf,
+} from "./import-tools-panel";
 import { IngredientFieldArray } from "./ingredient-field-array";
 import {
   useIngredientImport,
@@ -63,6 +69,38 @@ import {
 } from "./types";
 import { UnsavedEditsGuard } from "./unsaved-edits-guard";
 
+const MAX_STAGED_IMAGES = 4;
+const MAX_STAGED_PDF_BYTES = 20 * 1024 * 1024;
+const ALLOWED_IMAGE_MIME_TYPES = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+]);
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.addEventListener(
+      "load",
+      () => {
+        if (typeof reader.result === "string") {
+          resolve(reader.result);
+        } else {
+          reject(new Error(`Could not read ${file.name}`));
+        }
+      },
+      { once: true },
+    );
+    reader.addEventListener(
+      "error",
+      () => reject(reader.error ?? new Error(`Could not read ${file.name}`)),
+      { once: true },
+    );
+    reader.readAsDataURL(file);
+  });
+}
+
 export const RecipeForm: FC<RecipeFormProps> = (props) => {
   const { mode, isPending, error, onCancel } = props;
   const tagsId = useId();
@@ -78,16 +116,23 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
 
   // Which import tool panel is open. They're plumbing, not recipe data, so
   // they collapse behind a toolbar; scraping starts open when creating fresh.
-  const [openTool, setOpenTool] = useState<"scrape" | "text" | "html" | null>(
+  const [openTool, setOpenTool] = useState<OpenTool>(
     mode === "create" ? "scrape" : null,
   );
-  const toggleTool = (tool: "scrape" | "text" | "html") =>
+  const toggleTool = (tool: ImportToolTab) =>
     setOpenTool((current) => (current === tool ? null : tool));
 
+  const [textImportMode, setTextImportMode] = useState<"prose" | "lines">(
+    "prose",
+  );
+  const [proseInput, setProseInput] = useState("");
   const [textImportIngredients, setTextImportIngredients] = useState("");
   const [textImportInstructions, setTextImportInstructions] = useState("");
   // Pasted page HTML, for the parse-only fallback when a URL scrape is blocked.
   const [htmlInput, setHtmlInput] = useState("");
+  const [stagedImages, setStagedImages] = useState<StagedImportImage[]>([]);
+  const [imageContextText, setImageContextText] = useState("");
+  const [stagedPdf, setStagedPdf] = useState<StagedImportPdf | null>(null);
 
   const [debouncedIngredients] = useDebouncedValue(textImportIngredients, {
     wait: 200,
@@ -125,10 +170,19 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
     [instructionLines, ingredientImport.namesForHighlighting],
   );
 
-  // Scrape mutation + parse-only fallback for pasted HTML
+  // Unified import mutations: URL scrape, HTML, unstructured text, photos, PDF
   const scrapeMutation = useMutation(recipeOperations.scrape.mutationOptions());
   const parseHtmlMutation = useMutation(
     recipeOperations.parseHtml.mutationOptions(),
+  );
+  const extractTextMutation = useMutation(
+    recipeOperations.extractFromText.mutationOptions(),
+  );
+  const extractImageMutation = useMutation(
+    recipeOperations.extractFromImage.mutationOptions(),
+  );
+  const extractPdfMutation = useMutation(
+    recipeOperations.extractFromPdf.mutationOptions(),
   );
 
   const recipe = mode === "edit" ? props.entity : undefined;
@@ -184,7 +238,10 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
     // and a half-applied import (recipe name set, no sections) reads as a
     // successful scrape of an empty recipe.
     const ingredientGroups = await resolveGroups(
-      result.sections.map((section) => section.ingredients),
+      result.sections.map((section) => ({
+        ingredients: section.ingredients,
+        parsedIngredients: section.parsedIngredients,
+      })),
     );
 
     const patch = importRecipeToFormPatch(result, {
@@ -290,6 +347,128 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
     }
   };
 
+  const handleAddImageFiles = async (files: FileList | File[]) => {
+    const incoming = Array.from(files);
+    const remaining = MAX_STAGED_IMAGES - stagedImages.length;
+    if (remaining <= 0) {
+      toast.error(`You can attach at most ${MAX_STAGED_IMAGES} photos.`);
+      return;
+    }
+    const next: StagedImportImage[] = [];
+    for (const file of incoming.slice(0, remaining)) {
+      if (!ALLOWED_IMAGE_MIME_TYPES.has(file.type)) {
+        toast.error(
+          `Unsupported image format for "${file.name}". Use JPEG, PNG, WebP, or GIF.`,
+        );
+        continue;
+      }
+      try {
+        const dataUrl = await readFileAsDataUrl(file);
+        next.push({
+          id: `${file.name}-${file.size}-${Date.now()}-${Math.random()}`,
+          name: file.name,
+          dataUrl,
+        });
+      } catch (readError) {
+        showErrorToast(readError, `Could not read ${file.name}`);
+      }
+    }
+    if (next.length > 0) {
+      setStagedImages((current) =>
+        [...current, ...next].slice(0, MAX_STAGED_IMAGES),
+      );
+    }
+  };
+
+  const handleRemoveImage = (id: string) => {
+    setStagedImages((current) => current.filter((image) => image.id !== id));
+  };
+
+  const handleSelectPdfFile = async (file: File) => {
+    if (
+      file.type !== "application/pdf" &&
+      !file.name.toLowerCase().endsWith(".pdf")
+    ) {
+      toast.error("Please select a PDF file.");
+      return;
+    }
+    if (file.size > MAX_STAGED_PDF_BYTES) {
+      toast.error("PDF exceeds the 20 MB limit.");
+      return;
+    }
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      setStagedPdf({
+        name: file.name,
+        sizeBytes: file.size,
+        dataBase64: dataUrl,
+      });
+    } catch (readError) {
+      showErrorToast(readError, `Could not read ${file.name}`);
+    }
+  };
+
+  const doExtractText = async () => {
+    if (!proseInput.trim()) return;
+    try {
+      const result = await extractTextMutation.mutateAsync({
+        text: proseInput,
+        url: urlValue?.trim() ? urlValue.trim() : undefined,
+      });
+      if (!result?.sections.length) {
+        toast.error("No recipe found in that text.");
+        return;
+      }
+      await applyImportResult(result);
+      setProseInput("");
+      setOpenTool(null);
+    } catch (extractError) {
+      // SILENT: extraction failures are toasted by the global MutationCache onError handler.
+      console.error("Text recipe extraction failed:", extractError);
+    }
+  };
+
+  const doExtractImages = async () => {
+    if (stagedImages.length === 0) return;
+    try {
+      const result = await extractImageMutation.mutateAsync({
+        images: stagedImages.map((image) => image.dataUrl),
+        contextText: imageContextText.trim() || undefined,
+      });
+      if (!result?.sections.length) {
+        toast.error("No recipe found in those photos.");
+        return;
+      }
+      await applyImportResult(result);
+      setStagedImages([]);
+      setImageContextText("");
+      setOpenTool(null);
+    } catch (extractError) {
+      // SILENT: extraction failures are toasted by the global MutationCache onError handler.
+      console.error("Photo recipe extraction failed:", extractError);
+    }
+  };
+
+  const doExtractPdf = async () => {
+    if (!stagedPdf) return;
+    try {
+      const result = await extractPdfMutation.mutateAsync({
+        dataBase64: stagedPdf.dataBase64,
+        filename: stagedPdf.name,
+      });
+      if (!result?.sections.length) {
+        toast.error("No recipe found in that PDF.");
+        return;
+      }
+      await applyImportResult(result);
+      setStagedPdf(null);
+      setOpenTool(null);
+    } catch (extractError) {
+      // SILENT: extraction failures are toasted by the global MutationCache onError handler.
+      console.error("PDF recipe extraction failed:", extractError);
+    }
+  };
+
   // Guard an import behind a confirmation when it would overwrite existing work.
   const confirmOrRun = (run: () => void) => {
     if (formHasContent()) {
@@ -305,6 +484,18 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
   const handleParseHtml = () => {
     if (!htmlInput.trim() || !urlValue) return;
     confirmOrRun(() => void doParseHtml());
+  };
+  const handleExtractText = () => {
+    if (!proseInput.trim()) return;
+    confirmOrRun(() => void doExtractText());
+  };
+  const handleExtractImages = () => {
+    if (stagedImages.length === 0) return;
+    confirmOrRun(() => void doExtractImages());
+  };
+  const handleExtractPdf = () => {
+    if (!stagedPdf) return;
+    confirmOrRun(() => void doExtractPdf());
   };
 
   // A shared/deep-linked URL (PWA share target or the "Import from URL" entry
@@ -397,12 +588,24 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
             openTool={openTool}
             onToggleTool={toggleTool}
             urlValue={urlValue}
+            textImportMode={textImportMode}
+            onTextImportModeChange={setTextImportMode}
+            proseInput={proseInput}
+            onProseInputChange={setProseInput}
             textImportIngredients={textImportIngredients}
             onTextImportIngredientsChange={setTextImportIngredients}
             textImportInstructions={textImportInstructions}
             onTextImportInstructionsChange={setTextImportInstructions}
             htmlInput={htmlInput}
             onHtmlInputChange={setHtmlInput}
+            stagedImages={stagedImages}
+            imageContextText={imageContextText}
+            onImageContextTextChange={setImageContextText}
+            onAddImageFiles={(files) => void handleAddImageFiles(files)}
+            onRemoveImage={handleRemoveImage}
+            stagedPdf={stagedPdf}
+            onSelectPdfFile={(file) => void handleSelectPdfFile(file)}
+            onClearPdf={() => setStagedPdf(null)}
             ingredientLines={ingredientLines}
             instructionLines={instructionLines}
             richInstructions={richInstructions}
@@ -411,8 +614,14 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
             progress={progress}
             scrapePending={scrapeMutation.isPending}
             parseHtmlPending={parseHtmlMutation.isPending}
+            extractTextPending={extractTextMutation.isPending}
+            extractImagePending={extractImageMutation.isPending}
+            extractPdfPending={extractPdfMutation.isPending}
             onScrape={handleScrape}
             onParseHtml={handleParseHtml}
+            onExtractText={handleExtractText}
+            onExtractImages={handleExtractImages}
+            onExtractPdf={handleExtractPdf}
             onImportAll={handleImportAll}
           />
 

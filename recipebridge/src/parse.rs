@@ -1,26 +1,33 @@
 //! Parsing + formatting exports: ingredient lines, rich instruction text,
-//! scraped recipes, and freeform yields.
+//! scraped recipes, readable Markdown extraction, canonicalization, drift
+//! comparison, and freeform yields.
 //!
 //! The `W*` types here are a deliberate boundary layer, not duplication of the
 //! upstream `ingredient` types. Each one declares the **stable TS wire contract**
-//! — decoupled from the upstream type's internal representation (e.g. `Measure`'s
-//! private `Unit`/`Rational64` fields, which `Tsify` can't see through because it
-//! infers `.d.ts` from Rust field *types*, not `serialize_with` output) — and its
+//! — decoupled from the upstream type's internal representation — and its
 //! `From<upstream>` impl is a **compile-time drift tripwire**.
 //!
 //! Upstream types whose serde shape already is the contract cross as-is:
 //! `ingredient`'s and `recipe-types`' `wasm` features derive Tsify on
-//! `Confidence`, `IngredientUsage`, and `RecipeTimes`.
+//! `Confidence`, `IngredientUsage`, `IngredientItem`, `ItemsRelation`,
+//! `DensityQualifier`, `SubRecipeHint`, `DriftField`, `YieldUnitKind`,
+//! `ServingsRange`, and `RecipeTimes`.
 
 use ingredient::{
-    Confidence, Decomposition, Field, ParseNotes, decompose as decompose_str,
-    from_str as parse_ingredient_str,
+    AmountExpr, Confidence, Decomposition, DensityQualifier, DriftField, Field, IngredientItem,
+    ItemsRelation, MeasuredQuantity, PARSER_VERSION, ParseDrift, ParseNotes, PlusExtra, Quantity,
+    QuantityTerm, SubRecipeHint, canonicalize_ingredient_name as canonicalize_name_str,
+    decompose as decompose_str, from_str as parse_ingredient_str,
     ingredient::Ingredient,
+    parse_drift as compute_parse_drift,
     rich_text::{Chunk, RichParser},
     unit::Measure,
     usage::IngredientUsage,
 };
-use recipe_scraper::{RecipeSection, RecipeTimes, RecipeYield, ScrapedRecipe};
+use recipe_scraper::{
+    RecipeSection, RecipeTimes, RecipeYield, ScrapedRecipe, ServingsRange, YieldAmount,
+    YieldUnitKind,
+};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "wasm")]
 use tsify_next::Tsify;
@@ -30,13 +37,10 @@ use wasm_bindgen::prelude::*;
 use crate::WAmount;
 
 /// Non-failing metadata about *how* a line parsed (mirrors `ParseNotes`):
-/// parse fidelity, not costability. "a pinch of salt" is a clean parse whose
-/// uncostable quantity a consumer derives from the unit, not from here. Review
-/// surfaces key off the discrete `fell_back` / `unparsed_digit` booleans rather
-/// than a `confidence` threshold. Booleans are always emitted (no skip) so the
-/// TS shape is a definite `{ confidence, fell_back, unparsed_digit }`.
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
-#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
+/// parse fidelity, not costability. Booleans are always emitted (no skip) so the
+/// TS shape is definite.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi, from_wasm_abi))]
 pub struct WParseNotes {
     /// Convenience rollup of the booleans below.
     pub confidence: Confidence,
@@ -44,24 +48,231 @@ pub struct WParseNotes {
     pub fell_back: bool,
     /// A digit was present but produced no amount — a likely missed quantity.
     pub unparsed_digit: bool,
+    /// A unit in the parsed quantity is vague or non-standard.
+    pub ambiguous_unit: bool,
+    /// The quantity contains an additive compound sum (e.g. `"1 cup plus 2 tbsp"`).
+    pub compound_sum: bool,
+    /// The quantity contains a per-unit container/package size (e.g. `"2 (14.5 oz) cans"`).
+    pub container_size: bool,
+    /// The line expresses alternative food items.
+    pub alternate_items: bool,
 }
 
 impl From<ParseNotes> for WParseNotes {
     fn from(n: ParseNotes) -> Self {
+        let ParseNotes {
+            confidence,
+            fell_back,
+            unparsed_digit,
+            ambiguous_unit,
+            compound_sum,
+            container_size,
+            alternate_items,
+        } = n;
         Self {
-            confidence: n.confidence,
-            fell_back: n.fell_back,
-            unparsed_digit: n.unparsed_digit,
+            confidence,
+            fell_back,
+            unparsed_digit,
+            ambiguous_unit,
+            compound_sum,
+            container_size,
+            alternate_items,
         }
     }
 }
 
-/// A parsed ingredient (mirrors `Ingredient`).
-#[derive(Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
+impl WParseNotes {
+    fn to_parse_notes(self) -> ParseNotes {
+        ParseNotes {
+            confidence: self.confidence,
+            fell_back: self.fell_back,
+            unparsed_digit: self.unparsed_digit,
+            ambiguous_unit: self.ambiguous_unit,
+            compound_sum: self.compound_sum,
+            container_size: self.container_size,
+            alternate_items: self.alternate_items,
+        }
+    }
+}
+
+/// One term inside an additive [`WAmountExpr`] (mirrors `QuantityTerm`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi, from_wasm_abi))]
+pub struct WQuantityTerm {
+    pub measure: WAmount,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_unit: Option<WAmount>,
+}
+
+impl From<QuantityTerm> for WQuantityTerm {
+    fn from(t: QuantityTerm) -> Self {
+        let QuantityTerm { measure, per_unit } = t;
+        Self {
+            measure: WAmount::from(measure),
+            per_unit: per_unit.map(WAmount::from),
+        }
+    }
+}
+
+impl WQuantityTerm {
+    pub(crate) fn to_quantity_term(&self) -> QuantityTerm {
+        QuantityTerm {
+            measure: self.measure.to_measure(),
+            per_unit: self.per_unit.as_ref().map(WAmount::to_measure),
+        }
+    }
+}
+
+/// One measurement expression composed of additive [`WQuantityTerm`]s (mirrors `AmountExpr`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi, from_wasm_abi))]
+pub struct WAmountExpr {
+    pub terms: Vec<WQuantityTerm>,
+}
+
+impl From<AmountExpr> for WAmountExpr {
+    fn from(e: AmountExpr) -> Self {
+        let AmountExpr { terms } = e;
+        Self {
+            terms: terms.into_iter().map(WQuantityTerm::from).collect(),
+        }
+    }
+}
+
+impl WAmountExpr {
+    pub(crate) fn to_amount_expr(&self) -> AmountExpr {
+        AmountExpr {
+            terms: self
+                .terms
+                .iter()
+                .map(WQuantityTerm::to_quantity_term)
+                .collect(),
+        }
+    }
+}
+
+/// Structured trailing extra/surplus phrase (mirrors `PlusExtra`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi, from_wasm_abi))]
+pub struct WPlusExtra {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<WAmountExpr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
+}
+
+impl From<PlusExtra> for WPlusExtra {
+    fn from(p: PlusExtra) -> Self {
+        let PlusExtra {
+            text,
+            amount,
+            purpose,
+        } = p;
+        Self {
+            text,
+            amount: amount.map(WAmountExpr::from),
+            purpose,
+        }
+    }
+}
+
+impl WPlusExtra {
+    pub(crate) fn to_plus_extra(&self) -> PlusExtra {
+        PlusExtra {
+            text: self.text.clone(),
+            amount: self.amount.as_ref().map(WAmountExpr::to_amount_expr),
+            purpose: self.purpose.clone(),
+        }
+    }
+}
+
+/// A measured ingredient quantity (mirrors `MeasuredQuantity`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi, from_wasm_abi))]
+pub struct WMeasuredQuantity {
+    pub equivalents: Vec<WAmountExpr>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub divided: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plus_extra: Option<WPlusExtra>,
+}
+
+impl From<MeasuredQuantity> for WMeasuredQuantity {
+    fn from(m: MeasuredQuantity) -> Self {
+        let MeasuredQuantity {
+            equivalents,
+            divided,
+            plus_extra,
+        } = m;
+        Self {
+            equivalents: equivalents.into_iter().map(WAmountExpr::from).collect(),
+            divided,
+            plus_extra: plus_extra.map(WPlusExtra::from),
+        }
+    }
+}
+
+impl WMeasuredQuantity {
+    pub(crate) fn to_measured_quantity(&self) -> MeasuredQuantity {
+        MeasuredQuantity {
+            equivalents: self
+                .equivalents
+                .iter()
+                .map(WAmountExpr::to_amount_expr)
+                .collect(),
+            divided: self.divided,
+            plus_extra: self.plus_extra.as_ref().map(WPlusExtra::to_plus_extra),
+        }
+    }
+}
+
+/// Top-level typed v2 quantity (`none` | `measured`) mirroring `ingredient::Quantity`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi, from_wasm_abi))]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum WQuantity {
+    #[default]
+    None,
+    Measured(WMeasuredQuantity),
+}
+
+impl From<Quantity> for WQuantity {
+    fn from(q: Quantity) -> Self {
+        match q {
+            Quantity::None => Self::None,
+            Quantity::Measured(m) => Self::Measured(WMeasuredQuantity::from(m)),
+        }
+    }
+}
+
+impl WQuantity {
+    pub(crate) fn to_quantity(&self) -> Quantity {
+        match self {
+            Self::None => Quantity::None,
+            Self::Measured(m) => Quantity::Measured(m.to_measured_quantity()),
+        }
+    }
+
+    /// Resolve effective measures (summing additive terms and multiplying
+    /// container counts by `per_unit`).
+    pub(crate) fn effective_measures(&self) -> Vec<Measure> {
+        self.to_quantity().effective_measures()
+    }
+}
+
+/// A parsed v2 ingredient (mirrors `ingredient::Ingredient` plus resolved `effective_amounts`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi, from_wasm_abi))]
 pub struct WIngredient {
-    pub name: String,
-    pub amounts: Vec<WAmount>,
+    pub parser_version: String,
+    pub raw: String,
+    pub items: Vec<IngredientItem>,
+    pub items_relation: ItemsRelation,
+    pub quantity: WQuantity,
+    /// Resolved measures computed via `ingredient.effective_measures()` (summing
+    /// additive terms and multiplying container counts by `per_unit`).
+    pub effective_amounts: Vec<WAmount>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modifier: Option<String>,
     /// Whether the line is optional (e.g. wrapped in parentheses). Omitted when
@@ -70,47 +281,169 @@ pub struct WIngredient {
     pub optional: bool,
     /// The role the line declares ("oil, for frying" → `frying_medium`).
     pub usage: IngredientUsage,
+    /// Volume-to-weight density qualifier (chopped, sifted, packed, melted, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub density_qualifier: Option<DensityQualifier>,
+    /// Extracted sub-recipe cross-reference hint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_recipe_hint: Option<SubRecipeHint>,
     /// Non-failing metadata about how this line parsed (confidence + flags).
     pub parse_notes: WParseNotes,
 }
 
-impl From<Ingredient> for WIngredient {
-    fn from(i: Ingredient) -> Self {
-        Self {
-            name: i.name,
-            amounts: i.amounts.iter().map(WAmount::from).collect(),
-            modifier: i.modifier,
-            optional: i.optional,
-            usage: i.usage,
-            parse_notes: i.parse_notes.into(),
+impl WIngredient {
+    /// Surface name of the primary parsed item (or `""` if empty).
+    pub fn primary_name(&self) -> &str {
+        self.items.first().map_or("", |item| item.name.as_str())
+    }
+
+    /// Canonical normalized lookup noun of the primary parsed item (or `""` if empty).
+    pub fn primary_canonical_name(&self) -> &str {
+        self.items
+            .first()
+            .map_or("", |item| item.canonical_name.as_str())
+    }
+
+    /// Reconstruct the upstream `Ingredient` for drift comparison and formatting.
+    pub(crate) fn to_ingredient(&self) -> Ingredient {
+        Ingredient {
+            parser_version: self.parser_version.clone(),
+            raw: self.raw.clone(),
+            items: self.items.clone(),
+            items_relation: self.items_relation,
+            quantity: self.quantity.to_quantity(),
+            modifier: self.modifier.clone(),
+            optional: self.optional,
+            usage: self.usage,
+            density_qualifier: self.density_qualifier,
+            sub_recipe_hint: self.sub_recipe_hint.clone(),
+            parse_notes: self.parse_notes.to_parse_notes(),
         }
     }
 }
 
-/// Structured yield, e.g. `{ value: 12, unit: "pancakes" }`.
-#[derive(Serialize, Deserialize)]
+impl From<Ingredient> for WIngredient {
+    fn from(i: Ingredient) -> Self {
+        let effective_amounts = i.effective_measures().iter().map(WAmount::from).collect();
+        // Exhaustive destructure so upstream field additions fail compilation.
+        let Ingredient {
+            parser_version,
+            raw,
+            items,
+            items_relation,
+            quantity,
+            modifier,
+            optional,
+            usage,
+            density_qualifier,
+            sub_recipe_hint,
+            parse_notes,
+        } = i;
+        Self {
+            parser_version,
+            raw,
+            items,
+            items_relation,
+            quantity: WQuantity::from(quantity),
+            effective_amounts,
+            modifier,
+            optional,
+            usage,
+            density_qualifier,
+            sub_recipe_hint,
+            parse_notes: parse_notes.into(),
+        }
+    }
+}
+
+/// Deterministic parse-drift summary comparing a stored and reparsed `WIngredient`.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
+pub struct WParseDrift {
+    pub semantic_changed: bool,
+    pub version_changed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed_fields: Vec<DriftField>,
+}
+
+impl From<ParseDrift> for WParseDrift {
+    fn from(d: ParseDrift) -> Self {
+        let ParseDrift {
+            semantic_changed,
+            version_changed,
+            changed_fields,
+        } = d;
+        Self {
+            semantic_changed,
+            version_changed,
+            changed_fields,
+        }
+    }
+}
+
+/// One equivalent yield measurement (mirrors `YieldAmount`, preserving singular
+/// count nouns and optional `upper_value`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "wasm", derive(Tsify))]
-pub struct WRecipeYield {
+pub struct WYieldAmount {
     pub value: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upper_value: Option<f64>,
     pub unit: String,
+    pub unit_kind: YieldUnitKind,
+}
+
+impl From<YieldAmount> for WYieldAmount {
+    fn from(y: YieldAmount) -> Self {
+        let YieldAmount {
+            value,
+            upper_value,
+            unit,
+            unit_kind,
+        } = y;
+        Self {
+            value,
+            upper_value,
+            unit,
+            unit_kind,
+        }
+    }
+}
+
+/// Structured v2 yield (mirrors `RecipeYield`: raw text, servings range, and
+/// equivalent measurements with preserved singular count nouns).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
+pub struct WRecipeYield {
+    pub raw: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub equivalents: Vec<WYieldAmount>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub servings: Option<ServingsRange>,
 }
 
 impl From<RecipeYield> for WRecipeYield {
     fn from(y: RecipeYield) -> Self {
+        let RecipeYield {
+            raw,
+            equivalents,
+            servings,
+        } = y;
         Self {
-            value: y.value,
-            unit: y.unit,
+            raw,
+            equivalents: equivalents.into_iter().map(WYieldAmount::from).collect(),
+            servings,
         }
     }
 }
 
-/// Result of parsing a freeform yield string into structured yield + servings.
+/// Result of parsing a freeform yield string into structured v2 yield + servings.
 #[derive(Serialize, Deserialize)]
 #[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
 pub struct WYieldResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe_yield: Option<WRecipeYield>,
-    /// Servings as integer (extracted from yield if unit is "serving(s)").
+    /// Minimum servings count as integer (extracted from `recipe_yield.servings`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub servings: Option<u32>,
 }
@@ -144,8 +477,8 @@ impl From<RecipeSection> for WRecipeSection {
     }
 }
 
-/// A scraped recipe (the cubby-facing subset of `ScrapedRecipe`); the TS side
-/// converts it to the shared `ImportRecipe` carrier.
+/// A scraped recipe (mirrors `ScrapedRecipe`); the TS side converts it to the
+/// shared `ImportRecipe` carrier.
 #[derive(Serialize, Deserialize)]
 #[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
 pub struct WScrapedRecipe {
@@ -158,15 +491,30 @@ pub struct WScrapedRecipe {
     /// Headnote / intro blurb (schema.org `description`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// Parsed yield (e.g., `{ value: 12, unit: "pancakes" }`).
+    /// Parsed v2 yield (raw, equivalents, servings range).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe_yield: Option<WRecipeYield>,
-    /// Servings as integer (extracted from yield if unit is "serving(s)").
+    /// Minimum servings count as integer (extracted from `recipe_yield.servings`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub servings: Option<u32>,
     /// Prep/cook/active/total times, from the JSON-LD ISO-8601 durations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub times: Option<RecipeTimes>,
+    /// Dish category (schema.org `recipeCategory`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    /// Cuisine (schema.org `recipeCuisine`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cuisine: Option<String>,
+    /// Keywords / tags (schema.org `keywords`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keywords: Vec<String>,
+    /// Recipe author (schema.org `author`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    /// Tips / do-ahead notes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     /// Special equipment (schema.org HowTo `tool`); empty when the source lists none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub equipment: Vec<String>,
@@ -174,16 +522,37 @@ pub struct WScrapedRecipe {
 
 impl From<ScrapedRecipe> for WScrapedRecipe {
     fn from(r: ScrapedRecipe) -> Self {
+        let ScrapedRecipe {
+            sections,
+            name,
+            url,
+            image,
+            recipe_yield,
+            servings,
+            description,
+            times,
+            category,
+            cuisine,
+            keywords,
+            author,
+            notes,
+            equipment,
+        } = r;
         Self {
-            sections: r.sections.into_iter().map(WRecipeSection::from).collect(),
-            name: r.name,
-            url: r.url,
-            image: r.image,
-            description: r.description,
-            recipe_yield: r.recipe_yield.map(WRecipeYield::from),
-            servings: r.servings,
-            times: r.times,
-            equipment: r.equipment,
+            sections: sections.into_iter().map(WRecipeSection::from).collect(),
+            name,
+            url,
+            image,
+            description,
+            recipe_yield: recipe_yield.map(WRecipeYield::from),
+            servings,
+            times,
+            category,
+            cuisine,
+            keywords,
+            author,
+            notes,
+            equipment,
         }
     }
 }
@@ -278,6 +647,27 @@ impl From<Decomposition> for WDecomposition {
     }
 }
 
+/// Semver version of the ingredient parser AST and parsing rules (`ingredient::PARSER_VERSION`).
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
+pub fn parser_version() -> String {
+    PARSER_VERSION.to_string()
+}
+
+/// Normalize a surface ingredient name into its canonical lookup noun
+/// (lowercased, punctuation/hyphen normalized, culinary abbreviations expanded,
+/// brand/prep/size clutter removed).
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
+pub fn canonicalize_ingredient_name(input: String) -> String {
+    canonicalize_name_str(&input)
+}
+
+/// Deterministically compare a previously stored parsed ingredient with a newly
+/// reparsed one to detect version bumps and semantic parse drift.
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
+pub fn parse_drift(stored: WIngredient, reparsed: WIngredient) -> WParseDrift {
+    compute_parse_drift(&stored.to_ingredient(), &reparsed.to_ingredient()).into()
+}
+
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn parse_ingredient(input: &str) -> WIngredient {
     parse_ingredient_str(input).into()
@@ -328,9 +718,8 @@ pub fn format_amount(amount: WAmount) -> String {
 
 /// The display rules every amount cell shares, around a `render` of the measure:
 /// an empty unit is a bare count (a plain number, `1.5` rather than the unit
-/// formatter's `1½`; a ranged one renders as `whole`), and `each`, which parses to
-/// `Unit::Whole` and renders unit-less (`3`, `2 - 4`), is re-attached to stay
-/// visible (`3 each`).
+/// formatter's `1½`; a ranged one renders as `whole`). `Unit::Each` is distinct
+/// from `Unit::Whole` in v2 and renders `"3 each"` directly.
 fn format_amount_for_display(
     mut amount: WAmount,
     render: impl FnOnce(Measure) -> String,
@@ -341,15 +730,10 @@ fn format_amount_for_display(
         }
         amount.unit = "whole".to_string();
     }
-    let text = render(amount.to_measure());
-    if amount.unit == "each" {
-        format!("{text} each")
-    } else {
-        text
-    }
+    render(amount.to_measure())
 }
 
-/// [`format_amount`] for display, with the shared bare-count and `each` rules.
+/// [`format_amount`] for display, with the shared bare-count rule.
 /// Web and native amount cells both render through this; pinned by the `amount`
 /// cases in `packages/shared/golden-vectors/display-format.json`.
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
@@ -360,12 +744,6 @@ pub fn format_amount_labeled(amount: WAmount) -> String {
 /// Format an amount the way it would be read off a shopping list rather than
 /// out of the conversion graph, with the same display rules as
 /// [`format_amount_labeled`].
-///
-/// `format_amount` renders the measure as stored, and `Measure::denormalize`
-/// (which it does not call) ladders teaspoons and cents but deliberately leaves
-/// `Gram` and `Milliliter` untouched. That is exactly the pair the shopping
-/// list produces, which is why a flour shortfall prints as "1360 g" instead of
-/// "3 lb".
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn format_amount_shopper(amount: WAmount) -> String {
     format_amount_for_display(amount, |measure| measure.format_shopper())
@@ -374,10 +752,6 @@ pub fn format_amount_shopper(amount: WAmount) -> String {
 /// Render a quantity float as an *editable* ASCII fraction for the recipe editor's
 /// quantity cell: `0.333… → "1/3"`, `1.5 → "1 1/2"`, `34 → "34"`, decimal fallback for
 /// non-fractions (`0.37 → "0.37"`). The inverse of `parse_quantity`.
-///
-/// Thin WASM shim over `ingredient::util::format_quantity_ascii` — the algorithm lives
-/// upstream alongside the parser's glyph `format_quantity`, sharing the fraction logic
-/// (see that fn for the denominator-cap + `1e-6` recheck details).
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn format_quantity(value: f64) -> String {
     ingredient::util::format_quantity_ascii(value)
@@ -385,13 +759,9 @@ pub fn format_quantity(value: f64) -> String {
 
 /// Parse a quantity string (`"1/3"`, `"1 1/2"`, `"⅓"`, `"0.5"`, `"34"`) back to an
 /// f64, reusing the ingredient parser's measurement grammar (mixed numbers, vulgar
-/// fractions). The inverse of `format_quantity`. The editor's quantity cell holds
-/// only a quantity — the unit is a separate field — so a faux `"<qty> x"` line backs
-/// up the bare-measurement parse when the grammar wants a trailing token.
+/// fractions). The inverse of `format_quantity`.
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn parse_quantity(input: &str) -> Result<f64, String> {
-    // Trim once up front so both parse paths (bare-measurement and the faux-line
-    // fallback) see the same normalized input.
     let trimmed = input.trim();
     let parser = ingredient::IngredientParser::new();
     if let Ok(measures) = parser.parse_amount(trimmed)
@@ -401,28 +771,16 @@ pub fn parse_quantity(input: &str) -> Result<f64, String> {
     }
     parser
         .from_str(&format!("{trimmed} x"))
-        .amounts
+        .effective_measures()
         .first()
-        .map(|m| m.value())
+        .map(Measure::value)
         .ok_or_else(|| format!("could not parse quantity {input:?}"))
 }
 
 /// Parse an amount string (`"1 1/2 cups"`, `"2.5 lb"`, `"5 each"`, bare `"3"`) into a
-/// structured `{ value, unit }` — the unit-KEEPING sibling of [`parse_quantity`], which
-/// runs the same `parse_amount` grammar and then throws the unit away.
-///
-/// This is the only correct way to turn free-text amount input (a clipboard paste, a
-/// typed cell) into a stored `Amount`. The grammar owns mixed numbers (`"1 1/2"` → 1.5),
-/// vulgar fractions, ranges, and unit normalization — none of which a TS regex
-/// reproduces: the hand-rolled `^(-?\d+(?:\.\d+)?)\s*(.*)$` it replaces read
-/// `"1 1/2 cups"` as `1` of `"1/2 cups"`, a 33% understatement carrying a unit that can
-/// never resolve in the unit graph, and then saved it.
-///
-/// Errors rather than guessing when the input carries no recognizable measurement, so
-/// the caller rejects the paste instead of persisting garbage.
+/// structured `{ value, unit }` — the unit-KEEPING sibling of [`parse_quantity`].
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn parse_amount(input: &str) -> Result<WAmount, String> {
-    // Trim up front so the grammar sees the same normalized input `parse_quantity` does.
     let trimmed = input.trim();
     ingredient::IngredientParser::new()
         .parse_amount(trimmed)
@@ -433,9 +791,8 @@ pub fn parse_amount(input: &str) -> Result<WAmount, String> {
 
 /// Singularize a unit for display labels ("churros" → "churro", "cups" → "cup").
 /// Wraps the parser's `singular` so cubby and ingredient-parser agree on the rule,
-/// including the `-es` guard ("glasses" → "glass", not "glasse"). It expects a
-/// plural; an already-singular word is out of contract (e.g. "glass" → "glas").
-/// See `singularize_unit_table` in the tests for the locked-in cases.
+/// including irregulars ("leaves" → "leaf", "loaves" → "loaf") and `-ss`/`-es`
+/// guards ("glasses" → "glass", "glass" → "glass").
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn singularize_unit(unit: String) -> String {
     ingredient::unit::singular(&unit).to_string()
@@ -449,8 +806,16 @@ pub fn parse_scraped_recipe(body: &str, url: &str) -> Result<WScrapedRecipe, Str
         .map(WScrapedRecipe::from)
 }
 
-/// Parse a freeform yield string ("Makes about 12 pancakes", "Serves 4") into a
-/// structured `{ recipe_yield?, servings? }`, using the same parser the web
+/// Strip web page chrome into compact readable Markdown for downstream LLM
+/// recipe extraction on non-schema pages.
+#[cfg(feature = "html")]
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
+pub fn extract_readable_markdown(html: String) -> String {
+    recipe_scraper::extract_readable_markdown(&html)
+}
+
+/// Parse a freeform yield string ("Makes about 12 pancakes", "Serves 4-6") into a
+/// structured v2 `{ recipe_yield?, servings? }`, using the same parser the web
 /// scraper uses for JSON-LD yields (so cookbook and web yields stay consistent).
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn parse_yield(input: &str) -> WYieldResult {
@@ -470,11 +835,7 @@ pub fn parse_rich_text(text: String, ingredient_names: Vec<String>) -> Result<WR
 }
 
 // Golden tests — drift tripwires for the ingredient / recipe-scraper crates
-// (pinned by exact git rev in Cargo.toml). The parse_* fns are plain Rust
-// without the `wasm` feature, so they run natively under `cargo test`. The
-// asserts pin the W-bridge serde shapes the TS side reads; a parser rev bump
-// that changes classification, the snake_case rename, yield/singularization, or
-// the rich-text chunk contract fails here instead of three layers downstream.
+// (pinned by exact git rev in Cargo.toml).
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -488,30 +849,21 @@ mod tests {
         }
     }
 
-    /// The shopping-list ladder. `format_amount` renders the base unit the
-    /// availability engine reconciles in, which is why a flour shortfall used
-    /// to read "1360 g" on a surface meant to be carried to a shop.
     #[rstest]
     #[case("g", 1360.0, "3 lb")]
     #[case("g", 500.0, "1.1 lb")]
-    // Below a pound, grams ARE the answer — an ounce tier would just be a
-    // different number to reconcile against a recipe that said grams.
     #[case("g", 300.0, "300 g")]
     #[case("g", 100.0, "100 g")]
     #[case("g", 12.0, "12 g")]
-    // Fractions render as glyphs — the parser's own quantity formatting.
     #[case("ml", 1500.0, "1\u{00bd} l")]
     #[case("ml", 250.0, "250 ml")]
-    // Volume already ladders upstream via `denormalize`; this must not undo it.
     #[case("tsp", 48.0, "1 cup")]
-    // Non-weight, non-volume units pass through untouched.
     #[case("whole", 3.0, "3")]
     #[case("each", 3.0, "3 each")]
     fn shopper_amounts(#[case] unit: &str, #[case] value: f64, #[case] expected: &str) {
         assert_eq!(format_amount_shopper(amount(unit, value)), expected);
     }
 
-    /// A range scales by one factor, so both ends stay in the same unit.
     #[test]
     fn shopper_amount_keeps_ranges_together() {
         let ranged = WAmount {
@@ -527,9 +879,6 @@ mod tests {
         );
     }
 
-    /// One line per `IngredientUsage` variant: the usage drift
-    /// tripwire. A parser change that drops or reclassifies a role would silently
-    /// mis-cost (e.g. "oil, for frying" billed as a full ingredient) — caught here.
     #[rstest]
     #[case("2 cups flour", IngredientUsage::Normal)]
     #[case("oil, for frying", IngredientUsage::FryingMedium)]
@@ -542,8 +891,6 @@ mod tests {
         assert_eq!(parse_ingredient(line).usage, expected);
     }
 
-    /// The snake_case wire contract the TS side reads (`frying_medium`, not
-    /// `FryingMedium`) — locks the serde rename against an accidental drop.
     #[test]
     fn usage_serde_is_snake_case() {
         assert_eq!(
@@ -556,34 +903,43 @@ mod tests {
         );
     }
 
-    /// `parse_ingredient` golden over serde — confirms the full W-bridge shape
-    /// (name, one `{value, unit}` amount, snake_case usage, modifier omitted when
-    /// absent, definite `parse_notes`), mirroring
-    /// `component_source_serde_matches_the_zod_contract`.
     #[test]
     fn parse_ingredient_golden_shape() {
         let parsed = parse_ingredient("2 1/2 cups flour");
-        assert_eq!(parsed.name, "flour");
+        assert_eq!(parsed.primary_name(), "flour");
+        assert_eq!(parsed.primary_canonical_name(), "flour");
         assert_eq!(parsed.usage, IngredientUsage::Normal);
+        assert_eq!(parsed.parser_version, parser_version());
         assert_eq!(
             serde_json::to_value(&parsed).unwrap(),
             serde_json::json!({
-                "name": "flour",
-                "amounts": [{ "unit": "cup", "value": 2.5 }],
+                "parser_version": parser_version(),
+                "raw": "2 1/2 cups flour",
+                "items": [{ "name": "flour", "canonical_name": "flour" }],
+                "items_relation": "single",
+                "quantity": {
+                    "kind": "measured",
+                    "value": {
+                        "equivalents": [{
+                            "terms": [{ "measure": { "unit": "cup", "value": 2.5 } }]
+                        }]
+                    }
+                },
+                "effective_amounts": [{ "unit": "cup", "value": 2.5 }],
                 "usage": "normal",
                 "parse_notes": {
                     "confidence": "high",
                     "fell_back": false,
                     "unparsed_digit": false,
+                    "ambiguous_unit": false,
+                    "compound_sum": false,
+                    "container_size": false,
+                    "alternate_items": false,
                 },
             })
         );
     }
 
-    /// `optional` round-trips from upstream `Ingredient::optional` (regression:
-    /// the field was previously dropped at the boundary, so a parenthesized
-    /// "optional" line lost that signal on the way to TS). A parenthesized line
-    /// emits `optional: true`; a normal line omits the key (skip_serializing_if).
     #[test]
     fn optional_ingredient_surfaces() {
         let opt = parse_ingredient("(½ cup chopped walnuts)");
@@ -602,10 +958,6 @@ mod tests {
         );
     }
 
-    /// `parse_notes` drift tripwire: the confidence rollup + the discrete
-    /// `unparsed_digit` review signal the TS side keys off. A structured parse is
-    /// High; a clean name-only line is Medium; a digit that yields no amount is
-    /// Low and flags `unparsed_digit` (the silent-dropped-quantity case).
     #[rstest]
     #[case("2 cups flour", Confidence::High, false)]
     #[case("Chocolate Chip Cookies", Confidence::Medium, false)]
@@ -624,12 +976,6 @@ mod tests {
         );
     }
 
-    /// `parse_ingredient_lines` ≡ N sequential `parse_ingredient` calls — the
-    /// equivalence contract the TS loop-collapse relies on. Mixed batch: a
-    /// structured line, an amount-less name, an empty string, an optional
-    /// parenthesized line, and a usage-classified line. Compared over serde so
-    /// the whole wire shape (amounts, flags, notes) is pinned, plus the
-    /// `transparent` array serialization.
     #[test]
     fn parse_ingredient_lines_matches_sequential() {
         let lines = [
@@ -656,17 +1002,17 @@ mod tests {
         );
     }
 
-    /// `parse_scraped_recipe` drift tripwire: pins the `From<ScrapedRecipe>`
-    /// reshaping the TS import relies on — `name`/`url` wrapped in `Some`, sections
-    /// carried through, yield parsed. A scraper field rename would surface here
-    /// rather than silently producing an empty import.
     #[cfg(feature = "html")]
     #[test]
     fn parse_scraped_recipe_reshapes_jsonld() {
-        let html = r#"<html><head><script type="application/ld+json">{"name":"Test Cake","recipeIngredient":["2 cups flour","1 cup sugar"],"recipeInstructions":"Mix. Bake.","recipeYield":"8 servings"}</script></head><body></body></html>"#;
+        let html = r#"<html><head><script type="application/ld+json">{"name":"Test Cake","author":"Chef Test","recipeCategory":"Dessert","recipeCuisine":"American","keywords":"cake, baking","recipeIngredient":["2 cups flour","1 cup sugar"],"recipeInstructions":"Mix. Bake.","recipeYield":"8 servings"}</script></head><body></body></html>"#;
         let r = parse_scraped_recipe(html, "https://example.com/cake").expect("scrapes");
         assert_eq!(r.name, "Test Cake");
         assert_eq!(r.url, "https://example.com/cake");
+        assert_eq!(r.category.as_deref(), Some("Dessert"));
+        assert_eq!(r.cuisine.as_deref(), Some("American"));
+        assert_eq!(r.author.as_deref(), Some("Chef Test"));
+        assert_eq!(r.keywords, vec!["cake", "baking"]);
         assert!(
             r.sections
                 .iter()
@@ -684,43 +1030,65 @@ mod tests {
             .sections
             .iter()
             .flat_map(|section| section.parsed_ingredients.iter())
-            .find(|ingredient| ingredient.name.contains("flour"))
+            .find(|ingredient| ingredient.primary_name().contains("flour"))
             .expect("flour parsed");
-        assert_eq!(flour.name, "flour");
+        assert_eq!(flour.primary_name(), "flour");
     }
 
-    /// `parse_yield` pins the cookbook/web yield-consistency contract: a count
-    /// yield carries the generic `whole` unit and no servings; a "Serves N" line
-    /// populates `servings`. (Both surface the same parser the web scraper uses.)
+    #[cfg(feature = "html")]
+    #[test]
+    fn extract_readable_markdown_strips_chrome() {
+        let html = "<html><body><nav>Nav links</nav><main><h1>Roast Chicken</h1><p>Season well.</p></main><footer>Copyright</footer></body></html>";
+        let md = extract_readable_markdown(html.to_string());
+        assert!(md.contains("Roast Chicken"), "got: {md}");
+        assert!(md.contains("Season well."), "got: {md}");
+        assert!(!md.contains("Nav links"), "got: {md}");
+    }
+
+    #[test]
+    fn canonicalize_and_drift_exports_work() {
+        assert_eq!(
+            canonicalize_ingredient_name("AP Flour".to_string()),
+            "all-purpose flour"
+        );
+        assert_eq!(parser_version(), PARSER_VERSION);
+
+        let mut stored = parse_ingredient("2 cups flour");
+        let reparsed = parse_ingredient("2 cups flour");
+        stored.parser_version = "1.0.0".to_string();
+        let drift = parse_drift(stored, reparsed);
+        assert!(drift.version_changed);
+        assert!(!drift.semantic_changed);
+        assert_eq!(drift.changed_fields, vec![DriftField::ParserVersion]);
+    }
+
     #[rstest]
-    #[case("Makes about 12 pancakes", 12.0, None)]
-    #[case("Serves 4", 4.0, Some(4))]
-    fn parse_yield_table(#[case] input: &str, #[case] value: f64, #[case] servings: Option<u32>) {
+    #[case("Makes about 12 pancakes", 12.0, "pancake", None)]
+    #[case("Serves 4-6", 4.0, "serving", Some(4))]
+    fn parse_yield_table(
+        #[case] input: &str,
+        #[case] value: f64,
+        #[case] expected_unit: &str,
+        #[case] servings: Option<u32>,
+    ) {
         let result = parse_yield(input);
         let y = result.recipe_yield.expect("recipe_yield present");
-        assert_eq!(y.value, value);
-        // The parser emits a generic count unit ("whole") for bare counts; the
-        // display layer relabels using the trailing noun.
-        assert_eq!(y.unit, "whole");
+        let first = y.equivalents.first().expect("equivalent present");
+        assert_eq!(first.value, value);
+        assert_eq!(first.unit, expected_unit);
         assert_eq!(result.servings, servings);
     }
 
-    /// `singularize_unit` for display labels. The `-es` guard is the real lock:
-    /// "glasses" → "glass" (not "glasse"). Note the singularizer's contract is
-    /// plural → singular; an already-singular "glass" is out of scope and returns
-    /// the naive strip "glas", so it isn't asserted here.
     #[rstest]
     #[case("cups", "cup")]
     #[case("churros", "churro")]
     #[case("glasses", "glass")]
+    #[case("glass", "glass")]
+    #[case("leaves", "leaf")]
     fn singularize_unit_table(#[case] plural: &str, #[case] expected: &str) {
         assert_eq!(singularize_unit(plural.to_string()), expected);
     }
 
-    /// Shim sanity: `format_quantity` delegates to `ingredient::util::
-    /// format_quantity_ascii` (exhaustive cases — negatives, denom cap, decimal
-    /// fallback — live in that crate's `util` tests). Just confirms the WASM export
-    /// is wired to the upstream formatter.
     #[rstest]
     #[case(1.0 / 3.0, "1/3")]
     #[case(1.0 / 16.0, "1/16")]
@@ -729,9 +1097,6 @@ mod tests {
         assert_eq!(format_quantity(value), expected);
     }
 
-    /// Unparseable input falls through the bare-measurement parse *and* the faux-line
-    /// fallback to an `Err`, rather than panicking or returning a bogus number — the
-    /// editor surfaces this as `aria-invalid` and retains the typed text.
     #[rstest]
     #[case("xyz")]
     #[case("")]
@@ -739,8 +1104,6 @@ mod tests {
         assert!(parse_quantity(input).is_err(), "expected Err for {input:?}");
     }
 
-    /// `parse_quantity` reads the leading quantity (mixed numbers, vulgar glyphs,
-    /// decimals) the way the editor's qty cell feeds it — no unit.
     #[rstest]
     #[case("1/3", 1.0 / 3.0)]
     #[case("1/2", 0.5)]
@@ -756,18 +1119,11 @@ mod tests {
         );
     }
 
-    /// `parse_amount` over the exact clipboard-paste cases the data-table's amount
-    /// cell feeds it. The first two rows are the regression: the TS regex this
-    /// replaces (`^(-?\d+(?:\.\d+)?)\s*(.*)$`) read them as `1` of `"1/2 cups"` and
-    /// `1` of `",5 kg"` — a wrong number plus a unit no unit-graph edge can reach —
-    /// and then SAVED that. Bare counts canonicalize to the engine's `whole`
-    /// (`Unit::Whole`, which `"each"` also parses to), so a unit-less paste yields a
-    /// schema-valid unit rather than the old `""`.
     #[rstest]
     #[case("1 1/2 cups", 1.5, "cup")]
-    #[case("1,5 kg", 1.0, "whole")]
+    #[case("1,5 kg", 1.5, "kg")]
     #[case("2.5 lb", 2.5, "lb")]
-    #[case("5 each", 5.0, "whole")]
+    #[case("5 each", 5.0, "each")]
     #[case("3", 3.0, "whole")]
     #[case("  12 oz  ", 12.0, "oz")]
     #[case("⅓ cup", 1.0 / 3.0, "cup")]
@@ -781,9 +1137,6 @@ mod tests {
         assert_eq!(a.unit, unit, "unit for {input}");
     }
 
-    /// A ranged paste keeps its upper bound, so `"2-3 cups"` round-trips into the
-    /// persisted `Amount`'s `upperValue` instead of silently collapsing to its lower
-    /// bound.
     #[test]
     fn parse_amount_carries_a_range() {
         let a = parse_amount("2-3 cups").expect("parses");
@@ -791,10 +1144,6 @@ mod tests {
         assert_eq!(a.upper_value, Some(3.0));
     }
 
-    /// Text carrying no recognizable measurement is an `Err`, never a guess — the
-    /// caller surfaces "not an amount" and leaves the cell alone. This is the whole
-    /// point of routing paste through the grammar: the old regex had no failure mode
-    /// short of a leading non-digit, so anything digit-initial was persisted.
     #[rstest]
     #[case("not an amount")]
     #[case("")]
@@ -803,9 +1152,6 @@ mod tests {
         assert!(parse_amount(input).is_err(), "expected Err for {input:?}");
     }
 
-    /// `parse_amount` and `parse_quantity` read the SAME grammar — the former keeps
-    /// the unit, the latter drops it. Pinned so the two can't drift into disagreeing
-    /// about a value (they share one `IngredientParser::parse_amount` call).
     #[rstest]
     #[case("1 1/2 cups")]
     #[case("2.5 lb")]
@@ -816,8 +1162,6 @@ mod tests {
         assert!((a.value - q).abs() < 1e-9, "{input}: {} vs {q}", a.value);
     }
 
-    /// `format(parse(x))` is stable for fraction strings — the editor can resync a
-    /// blurred cell without drift.
     #[rstest]
     #[case("1/3")]
     #[case("1 1/2")]
@@ -828,15 +1172,9 @@ mod tests {
         assert_eq!(format_quantity(v), s);
     }
 
-    /// `WDecomposition::from` invariant: the segments always concatenate back to
-    /// the whole `source` (no characters dropped or duplicated). This is the
-    /// contract the TS renderer relies on to draw the carve with no offset math.
-    /// Built directly from a `Decomposition` so the gap-walking is exercised
-    /// without depending on a specific parser carving.
     #[test]
     fn decomposition_segments_cover_source() {
         use ingredient::FieldSpan;
-        // "AA NN, MM" — a gap (space) before NN, the ", " gap before MM.
         let d = Decomposition {
             source: "AA NN, MM".to_string(),
             spans: vec![
@@ -858,10 +1196,8 @@ mod tests {
             ],
         };
         let w = WDecomposition::from(d);
-        // Segments concatenate back to the source verbatim.
         let joined: String = w.segments.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(joined, "AA NN, MM");
-        // Labeled fields appear in input order; gaps are unlabeled.
         let labeled: Vec<(&str, bool)> = w
             .segments
             .iter()
@@ -879,15 +1215,14 @@ mod tests {
         );
     }
 
-    /// Malformed spans lose highlighting, never authored text or WASM availability.
     #[test]
     fn decomposition_tolerates_non_char_boundary_span() {
         use ingredient::FieldSpan;
         let w = WDecomposition::from(Decomposition {
-            source: "é".to_string(), // bytes [0xC3, 0xA9]
+            source: "é".to_string(),
             spans: vec![FieldSpan {
                 field: Field::Name,
-                range: 1..2, // starts mid-codepoint
+                range: 1..2,
                 text: "x".to_string(),
             }],
         });
@@ -896,9 +1231,6 @@ mod tests {
         assert!(w.segments[0].field.is_none());
     }
 
-    /// Empty-spans case (whole-line recognizer / name-only fallback): a single
-    /// unlabeled segment equal to the whole source, so the TS side renders plain
-    /// text with no special-casing.
     #[test]
     fn decomposition_empty_spans_is_one_plain_segment() {
         let w = WDecomposition::from(Decomposition {
@@ -910,9 +1242,6 @@ mod tests {
         assert!(w.segments[0].field.is_none());
     }
 
-    /// `decompose_ingredient` over a real parse: the carve of a standard line
-    /// covers the source and labels amount/name spans. The `"lowercase"` serde
-    /// rename (the TS string union) is pinned alongside.
     #[test]
     fn decompose_ingredient_real_parse() {
         let w = decompose_ingredient("2 cups flour");
@@ -930,9 +1259,6 @@ mod tests {
         );
     }
 
-    /// `parse_rich_text` chunk sequence + the `{kind, value}` serde tag shape the
-    /// richtext UI consumes: known ingredient names → `Ing`, an inline measure →
-    /// `Measure`, the rest → `Text`.
     #[test]
     fn parse_rich_text_chunks_and_tag_shape() {
         let items = parse_rich_text(

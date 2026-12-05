@@ -1,3 +1,4 @@
+import type { WAmount } from "@cubby/recipebridge";
 import type {
   CookbookIngredientLine,
   CookbookRecipe,
@@ -5,6 +6,43 @@ import type {
 import type { ImportRecipe } from "@cubby/schemas/import-recipe";
 
 import type { ParsedLineRow, SubRecipeLink } from "../parsed-ingredient-table";
+
+const cookbookLineAmounts = (
+  parsed: CookbookIngredientLine["parsed"],
+): WAmount[] => {
+  const quantity = parsed.quantity;
+  if (!quantity || quantity.kind !== "measured") return [];
+  const amounts: WAmount[] = [];
+  for (const expr of quantity.value.equivalents) {
+    for (const term of expr.terms) {
+      if (term.per_unit) {
+        const value = term.measure.value * term.per_unit.value;
+        const hasRange =
+          term.measure.upper_value != null || term.per_unit.upper_value != null;
+        const upperValue = hasRange
+          ? (term.measure.upper_value ?? term.measure.value) *
+            (term.per_unit.upper_value ?? term.per_unit.value)
+          : undefined;
+        amounts.push({
+          unit: term.per_unit.unit,
+          value,
+          ...(upperValue != null && upperValue > value
+            ? { upper_value: upperValue }
+            : {}),
+        });
+      } else {
+        amounts.push({
+          unit: term.measure.unit,
+          value: term.measure.value,
+          ...(term.measure.upper_value != null
+            ? { upper_value: term.measure.upper_value }
+            : {}),
+        });
+      }
+    }
+  }
+  return amounts;
+};
 
 const cardTimes = (
   times: CookbookRecipe["meta"]["times"],
@@ -74,12 +112,8 @@ export const parsedLinesFor = (
     section.ingredients.map((line) => ({
       raw: line.raw,
       parsed: {
-        name: line.parsed.name,
-        amounts: line.parsed.amounts.map((amount) => ({
-          unit: amount.unit,
-          value: amount.value,
-          upper_value: amount.upper_value ?? undefined,
-        })),
+        name: line.parsed.items[0]?.name ?? "",
+        amounts: cookbookLineAmounts(line.parsed),
         modifier: line.parsed.modifier ?? null,
       },
       link: linkFor(line),

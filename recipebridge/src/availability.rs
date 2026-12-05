@@ -16,6 +16,7 @@
 //! are dropped before they can poison a sum.
 
 use ingredient::unit::Measure;
+use ingredient::{DensityQualifier, IngredientUsage};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "wasm")]
 use tsify_next::Tsify;
@@ -39,6 +40,18 @@ const COVERAGE_EPSILON: f64 = 1e-6;
 pub struct WAvailabilityNeed {
     pub amount: WAmount,
     pub line_index: u32,
+    /// Optional lines do not trigger required shortfalls.
+    #[serde(default)]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub optional: bool,
+    /// Optional persisted v2 usage role (e.g. `seasoning`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "IngredientUsage | null"))]
+    pub usage: Option<IngredientUsage>,
+    /// Optional volume-to-weight density qualifier (e.g. `chopped`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "DensityQualifier | null"))]
+    pub density_qualifier: Option<DensityQualifier>,
 }
 
 /// One product backing an ingredient: its synthesis input (mappings derived
@@ -48,6 +61,16 @@ pub struct WAvailabilityNeed {
 pub struct WAvailabilityProduct {
     pub product: WProductInput,
     pub on_hand: Vec<WAmount>,
+}
+
+/// One substitutable alternate ingredient (for `"buttermilk or plain yogurt"`).
+#[derive(Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(from_wasm_abi))]
+pub struct WAvailabilityAlternate {
+    pub ingredient_id: String,
+    #[serde(default)]
+    pub usually_on_hand: bool,
+    pub products: Vec<WAvailabilityProduct>,
 }
 
 /// One ingredient's needs against its inventory. `key` is opaque — echoed back so
@@ -64,6 +87,11 @@ pub struct WAvailabilityGroup {
     pub usually_on_hand: bool,
     pub needs: Vec<WAvailabilityNeed>,
     pub products: Vec<WAvailabilityProduct>,
+    /// Substitutable alternate ingredients: availability is satisfied if the
+    /// primary OR ANY alternate covers the need.
+    #[serde(default)]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub alternates: Vec<WAvailabilityAlternate>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -134,6 +162,11 @@ pub struct WAvailabilityGroupResult {
     #[cfg_attr(feature = "wasm", tsify(type = "number | null"))]
     pub shortfall: Option<f64>,
     pub sources: Vec<WAvailabilitySource>,
+    /// Present when a substitutable alternate ingredient satisfied or improved
+    /// availability for this group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub satisfied_by_alternate_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -220,36 +253,53 @@ pub fn availability_status_for(
     }
 }
 
-fn evaluate_group(group: &WAvailabilityGroup) -> WAvailabilityGroupResult {
-    // No needs → nothing to satisfy. Return an inert `Ok` (a zero requirement is
-    // met), not `Missing` — `Missing` would render as "you're short on this" for
-    // a group that needs nothing. `basis_unit` is empty: there's no unit to
-    // compare in.
-    if group.needs.is_empty() {
-        return WAvailabilityGroupResult {
-            key: group.key.clone(),
-            basis_unit: String::new(),
-            need_value: Some(0.0),
-            have_value: None,
-            status: WAvailabilityStatus::Ok,
-            covered: true,
-            availability_source: None,
-            shortfall: None,
-            sources: Vec::new(),
+fn candidate_rank(result: &WAvailabilityGroupResult) -> u8 {
+    if result.status == WAvailabilityStatus::Ok {
+        3
+    } else if result.covered {
+        2
+    } else if result.status == WAvailabilityStatus::Short {
+        1
+    } else {
+        0
+    }
+}
+
+fn is_better_candidate(
+    candidate: &WAvailabilityGroupResult,
+    current: &WAvailabilityGroupResult,
+) -> bool {
+    let cand_rank = candidate_rank(candidate);
+    let curr_rank = candidate_rank(current);
+    if cand_rank != curr_rank {
+        return cand_rank > curr_rank;
+    }
+    if cand_rank == 1 {
+        return match (candidate.shortfall, current.shortfall) {
+            (Some(c), Some(cur)) => c < cur,
+            _ => false,
         };
     }
+    false
+}
 
+fn evaluate_against(
+    key: &str,
+    needs: &[&WAvailabilityNeed],
+    products: &[WAvailabilityProduct],
+    usually_on_hand: bool,
+    satisfied_by_alternate_id: Option<String>,
+) -> WAvailabilityGroupResult {
     // Needs may use shared density/food edges, but may not stitch together
     // package edges belonging to different products. Inventory retains its
     // known product identity through the same graph owner.
-    let graphs = ProductGraphs::new(group.products.iter().map(|product| &product.product));
+    let graphs = ProductGraphs::new(products.iter().map(|product| &product.product));
 
     // Convert each need to weight. Gram basis only when EVERY need converts, so
     // contributions are summable in one unit (the gram-first rule).
-    let weight_results: Vec<_> = group
-        .needs
+    let weight_results: Vec<_> = needs
         .iter()
-        .map(|n| graphs.weight(&n.amount.to_measure()))
+        .map(|n| graphs.weight(&n.amount.to_measure(), n.density_qualifier))
         .collect();
     let ambiguous = weight_results.iter().any(Result::is_err);
     let weights: Vec<Option<Measure>> = weight_results
@@ -262,20 +312,15 @@ fn evaluate_group(group: &WAvailabilityGroup) -> WAvailabilityGroupResult {
     let basis = if ambiguous {
         Basis::Incoherent
     } else if all_weight {
-        // all_weight ⇒ every entry is Some, so the first weight's unit is the basis.
         match weights.iter().flatten().next() {
             Some(m) => Basis::Weight(m.unit().to_str().into_owned()),
-            None => Basis::Incoherent, // unreachable (non-empty, all Some); defensive
+            None => Basis::Incoherent,
         }
     } else {
-        match group.needs.first() {
+        match needs.first() {
             None => Basis::Unit(String::new()),
             Some(first) => {
-                if group
-                    .needs
-                    .iter()
-                    .all(|n| n.amount.unit == first.amount.unit)
-                {
+                if needs.iter().all(|n| n.amount.unit == first.amount.unit) {
                     Basis::Unit(first.amount.unit.clone())
                 } else {
                     Basis::Incoherent
@@ -284,13 +329,7 @@ fn evaluate_group(group: &WAvailabilityGroup) -> WAvailabilityGroupResult {
         }
     };
 
-    // Per-need contribution in the basis unit (grams when all_weight, else the
-    // authored value — the same gram-first fallback as the TS service). Zipped
-    // with `weights` so there's no parallel-index access: under a weight basis
-    // every `weight` is Some, and the authored-value fallback (never hit) keeps
-    // it panic-free.
-    let sources: Vec<WAvailabilitySource> = group
-        .needs
+    let sources: Vec<WAvailabilitySource> = needs
         .iter()
         .zip(&weights)
         .map(|(n, weight)| {
@@ -306,12 +345,10 @@ fn evaluate_group(group: &WAvailabilityGroup) -> WAvailabilityGroupResult {
         .collect();
     let need_total: f64 = sources.iter().filter_map(|s| s.need_value).sum();
 
-    // On-hand total, counted ONCE per group (across all its products) — summing
-    // per-line would multiply inventory by the number of needs.
-    let any_entries = group.products.iter().any(|p| !p.on_hand.is_empty());
+    let any_entries = products.iter().any(|p| !p.on_hand.is_empty());
     let mut have_total = 0.0_f64;
     let mut any_convertible = false;
-    for (i, p) in group.products.iter().enumerate() {
+    for (i, p) in products.iter().enumerate() {
         for on_hand in &p.on_hand {
             let value = match &basis {
                 Basis::Weight(_) => graphs
@@ -329,19 +366,13 @@ fn evaluate_group(group: &WAvailabilityGroup) -> WAvailabilityGroupResult {
 
     let mut sources = sources;
     let (status, basis_unit, need_value, have_value) = match &basis {
-        // Mixed units with no weight basis: surface as unconvertible rather than
-        // a confident-but-wrong total. `need_total` here is the meaningless
-        // mixed-unit sum (e.g. 2 + 300), so expose it as null — both the total
-        // and per-source values — so nothing downstream can render it as a
-        // quantity.
         Basis::Incoherent => {
             for s in &mut sources {
                 s.need_value = None;
             }
             (
                 WAvailabilityStatus::Unconvertible,
-                group
-                    .needs
+                needs
                     .first()
                     .map(|n| n.amount.unit.clone())
                     .unwrap_or_default(),
@@ -358,9 +389,9 @@ fn evaluate_group(group: &WAvailabilityGroup) -> WAvailabilityGroupResult {
     };
 
     let covered_by_inventory = status == WAvailabilityStatus::Ok;
-    let covered = covered_by_inventory || group.usually_on_hand;
+    let covered = covered_by_inventory || usually_on_hand;
     WAvailabilityGroupResult {
-        key: group.key.clone(),
+        key: key.to_string(),
         basis_unit,
         need_value,
         have_value,
@@ -368,14 +399,79 @@ fn evaluate_group(group: &WAvailabilityGroup) -> WAvailabilityGroupResult {
         covered,
         availability_source: if covered_by_inventory {
             Some(WAvailabilitySourceKind::Inventory)
-        } else if group.usually_on_hand {
+        } else if usually_on_hand {
             Some(WAvailabilitySourceKind::Assumed)
         } else {
             None
         },
         shortfall: need_value.and_then(|need| shortfall_for(need, have_value, status)),
         sources,
+        satisfied_by_alternate_id,
     }
+}
+
+fn evaluate_group(group: &WAvailabilityGroup) -> WAvailabilityGroupResult {
+    // Optional lines never trigger required shortfalls, and unmeasured
+    // seasonings (`usage = Seasoning` with non-positive amount) must not poison
+    // salt groups.
+    let required_needs: Vec<&WAvailabilityNeed> = group
+        .needs
+        .iter()
+        .filter(|n| {
+            if n.optional {
+                return false;
+            }
+            if n.usage == Some(IngredientUsage::Seasoning)
+                && !(n.amount.value.is_finite() && n.amount.value > 0.0)
+            {
+                return false;
+            }
+            true
+        })
+        .collect();
+
+    if required_needs.is_empty() {
+        return WAvailabilityGroupResult {
+            key: group.key.clone(),
+            basis_unit: String::new(),
+            need_value: Some(0.0),
+            have_value: None,
+            status: WAvailabilityStatus::Ok,
+            covered: true,
+            availability_source: None,
+            shortfall: None,
+            sources: Vec::new(),
+            satisfied_by_alternate_id: None,
+        };
+    }
+
+    let mut best = evaluate_against(
+        &group.key,
+        &required_needs,
+        &group.products,
+        group.usually_on_hand,
+        None,
+    );
+
+    if best.status != WAvailabilityStatus::Ok {
+        for alt in &group.alternates {
+            let candidate = evaluate_against(
+                &group.key,
+                &required_needs,
+                &alt.products,
+                alt.usually_on_hand,
+                Some(alt.ingredient_id.clone()),
+            );
+            if is_better_candidate(&candidate, &best) {
+                best = candidate;
+                if best.status == WAvailabilityStatus::Ok {
+                    break;
+                }
+            }
+        }
+    }
+
+    best
 }
 
 /// Evaluate availability for a batch of ingredient groups in one call. Each
@@ -477,6 +573,24 @@ mod tests {
         WAvailabilityNeed {
             amount: amt(value, unit),
             line_index,
+            optional: false,
+            usage: None,
+            density_qualifier: None,
+        }
+    }
+
+    fn group(
+        key: &str,
+        usually_on_hand: bool,
+        needs: Vec<WAvailabilityNeed>,
+        products: Vec<WAvailabilityProduct>,
+    ) -> WAvailabilityGroup {
+        WAvailabilityGroup {
+            key: key.into(),
+            usually_on_hand,
+            needs,
+            products,
+            alternates: vec![],
         }
     }
 
@@ -487,16 +601,16 @@ mod tests {
     #[test]
     fn gram_basis_ok_when_enough_on_hand() {
         // need 100 g, have 1 cup = 120 g → ok.
-        let g = eval(WAvailabilityGroup {
-            key: "k".into(),
-            usually_on_hand: false,
-            needs: vec![need(100.0, "g", 0)],
-            products: vec![product(
+        let g = eval(group(
+            "k",
+            false,
+            vec![need(100.0, "g", 0)],
+            vec![product(
                 "p",
                 vec![mapping(1.0, "cup", 120.0, "g")],
                 vec![amt(1.0, "cup")],
             )],
-        });
+        ));
         assert_eq!(g.basis_unit, "g");
         assert_eq!(g.need_value, Some(100.0));
         assert_eq!(g.have_value, Some(120.0));
@@ -510,16 +624,16 @@ mod tests {
     #[test]
     fn sub_gram_need_keeps_its_weight() {
         // 1 cup = 120 g ⇒ 1 tsp = 2.5 g ⇒ 1 pinch (1/16 tsp) = 0.15625 g.
-        let g = eval(WAvailabilityGroup {
-            key: "k".into(),
-            usually_on_hand: false,
-            needs: vec![need(1.0, "pinch", 0)],
-            products: vec![product(
+        let g = eval(group(
+            "k",
+            false,
+            vec![need(1.0, "pinch", 0)],
+            vec![product(
                 "p",
                 vec![mapping(1.0, "cup", 120.0, "g")],
                 vec![amt(0.05, "g")],
             )],
-        });
+        ));
         assert_eq!(g.basis_unit, "g");
         assert_eq!(g.need_value, Some(0.15625));
         // 0.05 g on hand against a 0.15625 g need is short, not satisfied.
@@ -528,40 +642,40 @@ mod tests {
 
     #[test]
     fn short_when_some_but_not_enough() {
-        let g = eval(WAvailabilityGroup {
-            key: "k".into(),
-            usually_on_hand: false,
-            needs: vec![need(200.0, "g", 0)],
-            products: vec![product(
+        let g = eval(group(
+            "k",
+            false,
+            vec![need(200.0, "g", 0)],
+            vec![product(
                 "p",
                 vec![mapping(1.0, "cup", 120.0, "g")],
                 vec![amt(1.0, "cup")],
             )],
-        });
+        ));
         assert_eq!(g.status, WAvailabilityStatus::Short);
         assert_eq!(g.have_value, Some(120.0));
     }
 
     #[test]
     fn missing_when_no_inventory() {
-        let g = eval(WAvailabilityGroup {
-            key: "k".into(),
-            usually_on_hand: false,
-            needs: vec![need(100.0, "g", 0)],
-            products: vec![product("p", vec![mapping(1.0, "cup", 120.0, "g")], vec![])],
-        });
+        let g = eval(group(
+            "k",
+            false,
+            vec![need(100.0, "g", 0)],
+            vec![product("p", vec![mapping(1.0, "cup", 120.0, "g")], vec![])],
+        ));
         assert_eq!(g.status, WAvailabilityStatus::Missing);
         assert_eq!(g.have_value, None);
     }
 
     #[test]
     fn staple_assumption_covers_missing_stock_without_mutating_stock_verdict() {
-        let g = eval(WAvailabilityGroup {
-            key: "salt".into(),
-            usually_on_hand: true,
-            needs: vec![need(1.0, "tsp", 0)],
-            products: vec![product("p", vec![], vec![])],
-        });
+        let g = eval(group(
+            "salt",
+            true,
+            vec![need(1.0, "tsp", 0)],
+            vec![product("p", vec![], vec![])],
+        ));
 
         assert_eq!(g.status, WAvailabilityStatus::Missing);
         assert_eq!(g.have_value, None);
@@ -575,12 +689,12 @@ mod tests {
 
     #[test]
     fn staple_assumption_covers_unconvertible_stock_but_keeps_uncertainty() {
-        let g = eval(WAvailabilityGroup {
-            key: "salt".into(),
-            usually_on_hand: true,
-            needs: vec![need(100.0, "g", 0)],
-            products: vec![product("p", vec![], vec![amt(1.0, "cup")])],
-        });
+        let g = eval(group(
+            "salt",
+            true,
+            vec![need(100.0, "g", 0)],
+            vec![product("p", vec![], vec![amt(1.0, "cup")])],
+        ));
 
         assert_eq!(g.status, WAvailabilityStatus::Unconvertible);
         assert_eq!(g.have_value, None);
@@ -595,12 +709,12 @@ mod tests {
     #[test]
     fn unconvertible_when_on_hand_unit_has_no_path() {
         // need grams, on hand in an unrelated unit with no weight path.
-        let g = eval(WAvailabilityGroup {
-            key: "k".into(),
-            usually_on_hand: false,
-            needs: vec![need(100.0, "g", 0)],
-            products: vec![product("p", vec![], vec![amt(2.0, "clove")])],
-        });
+        let g = eval(group(
+            "k",
+            false,
+            vec![need(100.0, "g", 0)],
+            vec![product("p", vec![], vec![amt(2.0, "clove")])],
+        ));
         // need has no weight path either → authored-unit basis "g"; the clove
         // on-hand doesn't match "g" → nothing convertible.
         assert_eq!(g.status, WAvailabilityStatus::Unconvertible);
@@ -609,12 +723,12 @@ mod tests {
     #[test]
     fn authored_unit_basis_when_no_weight_path() {
         // No mappings: need "2 clove", on hand "5 clove" → same-unit compare, ok.
-        let g = eval(WAvailabilityGroup {
-            key: "k".into(),
-            usually_on_hand: false,
-            needs: vec![need(2.0, "clove", 0)],
-            products: vec![product("p", vec![], vec![amt(5.0, "clove")])],
-        });
+        let g = eval(group(
+            "k",
+            false,
+            vec![need(2.0, "clove", 0)],
+            vec![product("p", vec![], vec![amt(5.0, "clove")])],
+        ));
         assert_eq!(g.basis_unit, "clove");
         assert_eq!(g.need_value, Some(2.0));
         assert_eq!(g.have_value, Some(5.0));
@@ -624,16 +738,16 @@ mod tests {
     #[test]
     fn aggregated_needs_sum_in_grams_with_sources() {
         // two lines, 50 g + 100 g, have 1 cup = 120 g → need 150 > 120 → short.
-        let g = eval(WAvailabilityGroup {
-            key: "ing".into(),
-            usually_on_hand: false,
-            needs: vec![need(50.0, "g", 0), need(100.0, "g", 3)],
-            products: vec![product(
+        let g = eval(group(
+            "ing",
+            false,
+            vec![need(50.0, "g", 0), need(100.0, "g", 3)],
+            vec![product(
                 "p",
                 vec![mapping(1.0, "cup", 120.0, "g")],
                 vec![amt(1.0, "cup")],
             )],
-        });
+        ));
         assert_eq!(g.need_value, Some(150.0));
         assert_eq!(g.have_value, Some(120.0));
         assert_eq!(g.status, WAvailabilityStatus::Short);
@@ -648,16 +762,16 @@ mod tests {
     fn inventory_counted_once_across_lines_not_per_line() {
         // Two lines needing 60 g each (120 total), 120 g on hand → exactly ok.
         // Summing inventory per-line would double it to 240 and wrongly pass big.
-        let g = eval(WAvailabilityGroup {
-            key: "ing".into(),
-            usually_on_hand: false,
-            needs: vec![need(60.0, "g", 0), need(60.0, "g", 1)],
-            products: vec![product(
+        let g = eval(group(
+            "ing",
+            false,
+            vec![need(60.0, "g", 0), need(60.0, "g", 1)],
+            vec![product(
                 "p",
                 vec![mapping(1.0, "cup", 120.0, "g")],
                 vec![amt(1.0, "cup")],
             )],
-        });
+        ));
         assert_eq!(g.need_value, Some(120.0));
         assert_eq!(g.have_value, Some(120.0));
         assert_eq!(g.status, WAvailabilityStatus::Ok);
@@ -669,12 +783,12 @@ mod tests {
         // 2 + 300 = 302 "cup". Now → unconvertible, inventory not trusted, and
         // the meaningless sum is represented as null (total AND per-source) so nothing
         // downstream can render "302" as a quantity.
-        let g = eval(WAvailabilityGroup {
-            key: "ing".into(),
-            usually_on_hand: false,
-            needs: vec![need(2.0, "cup", 0), need(300.0, "g", 1)],
-            products: vec![product("p", vec![], vec![amt(2.0, "cup")])],
-        });
+        let g = eval(group(
+            "ing",
+            false,
+            vec![need(2.0, "cup", 0), need(300.0, "g", 1)],
+            vec![product("p", vec![], vec![amt(2.0, "cup")])],
+        ));
         assert_eq!(g.status, WAvailabilityStatus::Unconvertible);
         assert_eq!(g.have_value, None);
         assert_eq!(g.need_value, None); // not the bogus 302
@@ -687,15 +801,15 @@ mod tests {
     #[test]
     fn multi_product_completes_the_weight_path() {
         // A's density also completes B's inventory conversion.
-        let g = eval(WAvailabilityGroup {
-            key: "ing".into(),
-            usually_on_hand: false,
-            needs: vec![need(100.0, "g", 0)],
-            products: vec![
+        let g = eval(group(
+            "ing",
+            false,
+            vec![need(100.0, "g", 0)],
+            vec![
                 product("a", vec![mapping(1.0, "cup", 120.0, "g")], vec![]),
                 product("b", vec![], vec![amt(1.0, "cup")]),
             ],
-        });
+        ));
         assert_eq!(g.have_value, Some(120.0));
         assert_eq!(g.status, WAvailabilityStatus::Ok);
     }
@@ -714,12 +828,7 @@ mod tests {
         };
         let b = || product("b", vec![mapping(1.0, "each", 200.0, "g")], vec![]);
         for products in [vec![a(), b()], vec![b(), a()]] {
-            let mut group = WAvailabilityGroup {
-                key: "food".into(),
-                usually_on_hand: false,
-                needs: vec![need(1.0, "cup", 0)],
-                products,
-            };
+            let mut group = group("food", false, vec![need(1.0, "cup", 0)], products);
             let result = evaluate_group(&group);
             assert_eq!(result.need_value, Some(100.0));
             assert_eq!(result.have_value, Some(100.0));
@@ -756,16 +865,16 @@ mod tests {
         let mut steps = 0;
         while steps <= 20 {
             let have_g = need_g * (steps as f64) / 10.0;
-            let g = eval(WAvailabilityGroup {
-                key: "k".into(),
-                usually_on_hand: false,
-                needs: vec![need(need_g, "g", 0)],
-                products: vec![product(
+            let g = eval(group(
+                "k",
+                false,
+                vec![need(need_g, "g", 0)],
+                vec![product(
                     "p",
                     vec![mapping(1.0, "g", 1.0, "g")],
                     vec![amt(have_g, "g")],
                 )],
-            });
+            ));
             // never Ok when strictly short of the need
             if have_g + COVERAGE_EPSILON < need_g {
                 assert_ne!(
@@ -810,24 +919,19 @@ mod tests {
         // `evaluate_group`) and the defensive empty-needs basis.
         let result = evaluate_availability(WAvailabilityInput {
             groups: vec![
-                WAvailabilityGroup {
-                    key: "a".into(),
-                    usually_on_hand: false,
-                    needs: vec![need(100.0, "g", 0)],
-                    products: vec![product(
+                group(
+                    "a",
+                    false,
+                    vec![need(100.0, "g", 0)],
+                    vec![product(
                         "p",
                         vec![mapping(1.0, "cup", 120.0, "g")],
                         vec![amt(1.0, "cup")],
                     )],
-                },
+                ),
                 // No needs, no inventory — the empty-needs guard yields an inert
                 // `Ok` (a zero requirement is satisfied) rather than panicking.
-                WAvailabilityGroup {
-                    key: "empty".into(),
-                    usually_on_hand: false,
-                    needs: vec![],
-                    products: vec![],
-                },
+                group("empty", false, vec![], vec![]),
             ],
         });
         assert_eq!(result.groups.len(), 2);
@@ -844,16 +948,16 @@ mod tests {
         // before it poisons the total to Inf/NaN — the hardening guard. Use an
         // authored-unit basis so the raw f64 reaches the finite() filter without
         // going through the rational graph (which can't represent Inf).
-        let g = eval(WAvailabilityGroup {
-            key: "k".into(),
-            usually_on_hand: false,
-            needs: vec![need(50.0, "clove", 0), need(f64::INFINITY, "clove", 1)],
-            products: vec![product(
+        let g = eval(group(
+            "k",
+            false,
+            vec![need(50.0, "clove", 0), need(f64::INFINITY, "clove", 1)],
+            vec![product(
                 "p",
                 vec![],
                 vec![amt(10.0, "clove"), amt(f64::INFINITY, "clove")],
             )],
-        });
+        ));
         assert!(g.need_value.is_some_and(f64::is_finite));
         assert_eq!(g.need_value, Some(50.0)); // infinite need contribution dropped
         assert_eq!(g.have_value, Some(10.0)); // infinite on-hand dropped
@@ -862,6 +966,84 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&g).unwrap()["sources"][1]["need_value"],
             serde_json::Value::Null
+        );
+    }
+
+    #[test]
+    fn optional_and_unmeasured_seasoning_and_alternates_in_availability() {
+        // Optional-only need triggers no shortfall even with zero stock.
+        let opt_only = eval(group(
+            "walnuts",
+            false,
+            vec![WAvailabilityNeed {
+                amount: amt(0.5, "cup"),
+                line_index: 0,
+                optional: true,
+                usage: None,
+                density_qualifier: None,
+            }],
+            vec![],
+        ));
+        assert_eq!(opt_only.status, WAvailabilityStatus::Ok);
+        assert!(opt_only.covered);
+        assert_eq!(opt_only.shortfall, None);
+
+        // Mixed required (100 g) + optional (50 g) with 100 g on hand -> Ok, shortfall 0.
+        let mixed = eval(group(
+            "walnuts",
+            false,
+            vec![
+                need(100.0, "g", 0),
+                WAvailabilityNeed {
+                    amount: amt(50.0, "g"),
+                    line_index: 1,
+                    optional: true,
+                    usage: None,
+                    density_qualifier: None,
+                },
+            ],
+            vec![product("p", vec![], vec![amt(100.0, "g")])],
+        ));
+        assert_eq!(mixed.status, WAvailabilityStatus::Ok);
+        assert_eq!(mixed.need_value, Some(100.0));
+        assert_eq!(mixed.shortfall, Some(0.0));
+
+        // Unmeasured seasoning (value 0) does not poison salt group.
+        let salt = eval(group(
+            "salt",
+            false,
+            vec![
+                need(5.0, "g", 0),
+                WAvailabilityNeed {
+                    amount: amt(0.0, "whole"),
+                    line_index: 1,
+                    optional: false,
+                    usage: Some(IngredientUsage::Seasoning),
+                    density_qualifier: None,
+                },
+            ],
+            vec![product("p", vec![], vec![amt(50.0, "g")])],
+        ));
+        assert_eq!(salt.status, WAvailabilityStatus::Ok);
+        assert_eq!(salt.need_value, Some(5.0));
+
+        // Alternates: buttermilk missing, plain yogurt in stock -> satisfied by yogurt!
+        let alt_satisfied = eval(WAvailabilityGroup {
+            key: "buttermilk".into(),
+            usually_on_hand: false,
+            needs: vec![need(1.0, "cup", 0)],
+            products: vec![product("bm", vec![], vec![])],
+            alternates: vec![WAvailabilityAlternate {
+                ingredient_id: "plain-yogurt".into(),
+                usually_on_hand: false,
+                products: vec![product("yogurt", vec![], vec![amt(2.0, "cup")])],
+            }],
+        });
+        assert_eq!(alt_satisfied.status, WAvailabilityStatus::Ok);
+        assert!(alt_satisfied.covered);
+        assert_eq!(
+            alt_satisfied.satisfied_by_alternate_id.as_deref(),
+            Some("plain-yogurt")
         );
     }
 }

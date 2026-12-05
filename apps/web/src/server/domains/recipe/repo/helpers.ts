@@ -112,22 +112,34 @@ export const computeRecipeUsages = (
 const sectionIngredientToAPI = (
   sectionIngredient: SectionIngredientDB,
 ): SectionIngredient => {
+  const sharedFields = {
+    id: sectionIngredient.id,
+    amounts: sectionIngredient.amounts,
+    rawLine: sectionIngredient.rawLine,
+    modifier: sectionIngredient.modifier,
+    parserVersion: sectionIngredient.parserVersion,
+    optional: sectionIngredient.optional,
+    usage: sectionIngredient.usage,
+    form: sectionIngredient.form,
+    densityQualifier: sectionIngredient.densityQualifier,
+    itemsRelation: sectionIngredient.itemsRelation,
+    alternateIngredientIds: sectionIngredient.alternateIngredientIds,
+    quantity: sectionIngredient.quantity,
+    parseQuality: sectionIngredient.parseQuality,
+    createdAt: sectionIngredient.createdAt,
+    updatedAt: sectionIngredient.updatedAt,
+  };
   if (sectionIngredient.ingredient?.recipe) {
     return {
-      id: sectionIngredient.id,
+      ...sharedFields,
       type: "recipe",
       recipe: dbRecipeToTopLevel(sectionIngredient.ingredient.recipe),
       ingredient: null,
-      amounts: sectionIngredient.amounts,
-      rawLine: sectionIngredient.rawLine,
-      modifier: sectionIngredient.modifier,
-      createdAt: sectionIngredient.createdAt,
-      updatedAt: sectionIngredient.updatedAt,
     };
   } else {
     const ingredient = sectionIngredient.ingredient;
     return {
-      id: sectionIngredient.id,
+      ...sharedFields,
       type: "ingredient",
       recipe: null,
       ingredient: {
@@ -137,11 +149,6 @@ const sectionIngredientToAPI = (
         createdAt: ingredient.createdAt,
         updatedAt: ingredient.updatedAt,
       },
-      amounts: sectionIngredient.amounts,
-      rawLine: sectionIngredient.rawLine,
-      modifier: sectionIngredient.modifier,
-      createdAt: sectionIngredient.createdAt,
-      updatedAt: sectionIngredient.updatedAt,
     };
   }
 };

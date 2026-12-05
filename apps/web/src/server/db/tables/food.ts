@@ -1,6 +1,7 @@
 import type { Amount } from "@cubby/schemas/codec";
 import type {
   IngredientId,
+  IngredientShortcode,
   LedgerPartyId,
   MealFoodEntryId,
   MealId,
@@ -10,10 +11,18 @@ import type {
   RecipeId,
 } from "@cubby/schemas/identifiers";
 import type { MealFoodNutrients } from "@cubby/schemas/meal";
-import type { StoredRecipeInstruction } from "@cubby/schemas/recipe-shared";
+import type {
+  DensityQualifier,
+  IngredientUsage,
+  ItemsRelation,
+  StoredIngredientQuantity,
+  StoredParseQuality,
+  StoredRecipeInstruction,
+} from "@cubby/schemas/recipe-shared";
 import { sql, getTableName } from "drizzle-orm";
 import {
   type PgTableExtraConfigValue,
+  boolean,
   check,
   doublePrecision,
   foreignKey,
@@ -162,6 +171,17 @@ export const recipeSectionIngredient = pgTable(
       .default(sql`'[]'::jsonb`),
     rawLine: text("rawLine"),
     modifier: text("modifier"),
+    parserVersion: text("parserVersion"),
+    optional: boolean("optional").notNull().default(false),
+    usage: text("usage").$type<IngredientUsage>(),
+    form: text("form"),
+    densityQualifier: text("densityQualifier").$type<DensityQualifier>(),
+    itemsRelation: text("itemsRelation").$type<ItemsRelation>(),
+    alternateIngredientIds: jsonb("alternateIngredientIds").$type<
+      IngredientShortcode[]
+    >(),
+    quantity: jsonb("quantity").$type<StoredIngredientQuantity>(),
+    parseQuality: jsonb("parseQuality").$type<StoredParseQuality>(),
     sortOrder: integer("sortOrder"),
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
     updatedAt: timestamp("updatedAt", { mode: "date" })
@@ -201,6 +221,7 @@ export const recipeSectionIngredient = pgTable(
       table.recipeSectionId,
     ),
     index("RecipeSectionIngredient_ingredientId_idx").on(table.ingredientId),
+    index("RecipeSectionIngredient_parserVersion_idx").on(table.parserVersion),
   ],
 );
 

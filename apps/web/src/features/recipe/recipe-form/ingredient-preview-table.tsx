@@ -1,3 +1,4 @@
+import type { WIngredient } from "@cubby/recipebridge";
 import type { ImageUrlSummary } from "@cubby/schemas/image-summary";
 import { EyeIcon } from "@phosphor-icons/react/dist/csr/Eye";
 import { EyeSlashIcon } from "@phosphor-icons/react/dist/csr/EyeSlash";
@@ -7,6 +8,7 @@ import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle"
 import { cn } from "cn";
 import { uniq } from "es-toolkit";
 import { useMemo, useState } from "react";
+import type { ReadonlyDeep } from "type-fest";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { captureRequest } from "~/entity/editing/editor-requests";
@@ -39,9 +41,11 @@ import {
 } from "../use-resolve-ingredient-names";
 import {
   type ParsedIngredientLine,
+  parsedIngredientLinesFromSection,
   parsedIngredientNames,
   parsedIngredientToFormItem,
   parseIngredientLines,
+  primaryIngredientName,
   resolveParsedIngredientGroups,
 } from "./ingredient-line-utils";
 import type { IngItem } from "./types";
@@ -111,14 +115,15 @@ export function IngredientPreviewTable({
   const ingredientsWithMatch: ParsedIngredientWithMatch[] = useMemo(() => {
     const occurrences = new Map<string, number>();
     return parsedIngredients.map((p) => {
-      const match = ingredientMatchMap.get(p.parsed.name) ?? null;
+      const name = primaryIngredientName(p.parsed);
+      const match = ingredientMatchMap.get(name) ?? null;
       const occurrence = occurrences.get(p.raw) ?? 0;
       occurrences.set(p.raw, occurrence + 1);
       return {
         ...p,
         rowKey: `${p.raw}\u0000${occurrence}`,
         match: match ? { id: match.id, name: match.name } : null,
-        isLoading: !ingredientMatchMap.has(p.parsed.name),
+        isLoading: !ingredientMatchMap.has(name),
       };
     });
   }, [parsedIngredients, ingredientMatchMap]);
@@ -203,7 +208,9 @@ export function IngredientPreviewTable({
                       ] ?? null)
                     : null
                 }
-                onCreateClick={() => handleCreateIngredient(item.parsed.name)}
+                onCreateClick={() =>
+                  handleCreateIngredient(primaryIngredientName(item.parsed))
+                }
               />
             ),
           },
@@ -214,8 +221,8 @@ export function IngredientPreviewTable({
             headClassName: showRaw ? "w-[20%]" : "w-1/4",
             cellClassName: "text-muted-foreground",
             cell: (item) =>
-              item.parsed.amounts.length > 0 ? (
-                formatAmounts(item.parsed.amounts)
+              item.parsed.effective_amounts.length > 0 ? (
+                formatAmounts(item.parsed.effective_amounts)
               ) : item.parsed.parse_notes.unparsed_digit ? (
                 <Tooltip>
                   <TooltipTrigger
@@ -285,13 +292,14 @@ function IngredientNameCell({
 }) {
   const isMatched = item.match !== null;
   const isLoading = item.isLoading;
+  const name = primaryIngredientName(item.parsed);
   return (
     <>
       <Row align="center" gap="sm" className="min-w-0">
         {isLoading ? (
           <>
             <Spinner className="text-muted-foreground" />
-            <span className="min-w-0 truncate">{item.parsed.name}</span>
+            <span className="min-w-0 truncate">{name}</span>
           </>
         ) : isMatched && item.match ? (
           <EntityRefLink
@@ -305,9 +313,7 @@ function IngredientNameCell({
         ) : (
           <>
             <WarningCircleIcon className="size-4 text-warning" />
-            <span className="min-w-0 truncate text-warning-ink">
-              {item.parsed.name}
-            </span>
+            <span className="min-w-0 truncate text-warning-ink">{name}</span>
             <Button
               type="button"
               variant="ghost"
@@ -333,10 +339,11 @@ export function useIngredientImport(ingredientLines: string[]) {
     // Names to highlight in instructions: parsed names + matched canonical names + aliases
     const names = new Set<string>();
     parsedIngredients.forEach((p) => {
-      if (p.parsed.name.length > 0) {
-        names.add(p.parsed.name);
+      const name = primaryIngredientName(p.parsed);
+      if (name.length > 0) {
+        names.add(name);
       }
-      const match = ingredientMatchMap.get(p.parsed.name);
+      const match = ingredientMatchMap.get(name);
       if (match) {
         names.add(match.name);
         for (const alias of match.aliases) {
@@ -349,13 +356,13 @@ export function useIngredientImport(ingredientLines: string[]) {
     // name has no map entry yet, so it counts as missing until the lookup settles.
     const missing = uniq(
       parsedIngredients
+        .map((p) => primaryIngredientName(p.parsed))
         .filter(
-          (p) =>
-            !ingredientMatchMap.has(p.parsed.name) ||
-            ingredientMatchMap.get(p.parsed.name) === null,
-        )
-        .filter((p) => p.parsed.name.length > 0)
-        .map((p) => p.parsed.name),
+          (name) =>
+            name.length > 0 &&
+            (!ingredientMatchMap.has(name) ||
+              ingredientMatchMap.get(name) === null),
+        ),
     );
 
     return {
@@ -371,13 +378,16 @@ export function useIngredientImport(ingredientLines: string[]) {
   // server costs the same one round-trip and keeps the import off the cached
   // match map, which can lag a create this same form just made.
   const importAll = async (): Promise<IngItem[]> => {
-    const rows = parsedIngredients.filter((p) => p.parsed.name.length > 0);
+    const rows = parsedIngredients.filter(
+      (p) => primaryIngredientName(p.parsed).length > 0,
+    );
     const matches = await resolveNames(parsedIngredientNames(rows));
 
     return rows.map((p) => {
-      const match = matches.get(ingredientNameKey(p.parsed.name));
+      const name = primaryIngredientName(p.parsed);
+      const match = matches.get(ingredientNameKey(name));
       if (!match) {
-        throw new Error(`No match found for ingredient: ${p.parsed.name}`);
+        throw new Error(`No match found for ingredient: ${name}`);
       }
       return parsedIngredientToFormItem(p, match);
     });
@@ -386,18 +396,25 @@ export function useIngredientImport(ingredientLines: string[]) {
   return {
     isLoading,
     missingCount: missingIngredients.length,
-    matchedCount: parsedIngredients.filter(
-      (p) =>
-        p.parsed.name.length > 0 &&
-        ingredientMatchMap.get(p.parsed.name) !== null,
+    matchedCount: parsedIngredients.filter((p) => {
+      const name = primaryIngredientName(p.parsed);
+      return name.length > 0 && ingredientMatchMap.get(name) !== null;
+    }).length,
+    totalCount: parsedIngredients.filter(
+      (p) => primaryIngredientName(p.parsed).length > 0,
     ).length,
-    totalCount: parsedIngredients.filter((p) => p.parsed.name.length > 0)
-      .length,
     namesForHighlighting,
     importAll,
     isImporting: isResolving,
   };
 }
+
+export type IngredientResolveGroup =
+  | readonly string[]
+  | {
+      ingredients: readonly string[];
+      parsedIngredients?: readonly ReadonlyDeep<WIngredient>[];
+    };
 
 /**
  * Imperatively resolve grouped ingredient lines (e.g. one group per scraped
@@ -415,9 +432,13 @@ export function useIngredientResolver() {
     total: 0,
   });
 
-  const resolveGroups = async (groups: string[][]): Promise<IngItem[][]> => {
-    const parsedGroups = groups.map((lines) =>
-      parseIngredientLines(lines, { requireName: true }),
+  const resolveGroups = async (
+    groups: readonly IngredientResolveGroup[],
+  ): Promise<IngItem[][]> => {
+    const parsedGroups = groups.map((group) =>
+      !("ingredients" in group)
+        ? parseIngredientLines(group, { requireName: true })
+        : parsedIngredientLinesFromSection(group, { requireName: true }),
     );
     const uniqueNames = parsedIngredientNames(parsedGroups.flat());
     setProgress({ done: 0, total: uniqueNames.length });

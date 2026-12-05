@@ -25,6 +25,7 @@ fn ingredient_row(id: &str, unit: &str, value: f64) -> WNeedsRow {
         target_id: id.to_string(),
         name: id.to_string(),
         amounts: vec![amount(unit, value)],
+        ..Default::default()
     }
 }
 
@@ -34,6 +35,7 @@ fn sub_row(id: &str, unit: &str, value: f64) -> WNeedsRow {
         target_id: id.to_string(),
         name: id.to_string(),
         amounts: vec![amount(unit, value)],
+        ..Default::default()
     }
 }
 
@@ -43,6 +45,7 @@ fn recipe(id: &str, recipe_yield: Option<WAmount>, rows: Vec<WNeedsRow>) -> WNee
         name: id.to_string(),
         recipe_yield,
         rows,
+        ..Default::default()
     }
 }
 
@@ -262,6 +265,7 @@ fn flags_an_amount_less_sub_recipe_reference() {
                     target_id: "sauce".into(),
                     name: "sauce".into(),
                     amounts: vec![],
+                    ..Default::default()
                 }],
             ),
             recipe(
@@ -287,6 +291,7 @@ fn reports_an_amount_less_ingredient_rather_than_dropping_it() {
                 target_id: "salt".into(),
                 name: "salt".into(),
                 amounts: vec![],
+                ..Default::default()
             }],
         )],
     });
@@ -516,12 +521,14 @@ fn prefers_mass_canonical_amount_for_multi_amount_ingredient() {
                     target_id: "flour".into(),
                     name: "flour".into(),
                     amounts: vec![amount("cup", 1.0), amount("g", 120.0)],
+                    ..Default::default()
                 },
                 WNeedsRow {
                     kind: WRowKind::Ingredient,
                     target_id: "broth".into(),
                     name: "broth".into(),
                     amounts: vec![amount("cup", 2.0), amount("ml", 480.0)],
+                    ..Default::default()
                 },
             ],
         )],

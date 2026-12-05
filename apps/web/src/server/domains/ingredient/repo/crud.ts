@@ -16,7 +16,7 @@ import {
   rawIngredientWithRecipesAndProduct,
   type RawIngredientWithRecipesAndProduct as IngredientWithRecipesAndProductOut,
 } from "@cubby/schemas/ingredient-raw-read";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -114,6 +114,66 @@ export const findOrCreateIngredient = async (
     },
     and(eq(ingredient.id, entry.id), notDeleted(ingredient)),
   );
+};
+
+/**
+ * Append a distinct surface name to an existing standalone ingredient's
+ * `aliases` array ONLY when it does not duplicate the ingredient's own name or
+ * aliases and does not collide (case-insensitively) with any other live
+ * standalone ingredient's name or aliases.
+ */
+export const appendIngredientAliasIfSafe = async (
+  db: Database | DrizzleTransaction,
+  ingredientId: IngredientId,
+  alias: string,
+): Promise<boolean> => {
+  const trimmed = alias.trim();
+  if (trimmed.length === 0) return false;
+  const trimmedLower = trimmed.toLowerCase();
+
+  const [target] = await unwrapDb(db)
+    .select({
+      id: ingredient.id,
+      name: ingredient.name,
+      aliases: ingredient.aliases,
+    })
+    .from(ingredient)
+    .where(
+      and(
+        eq(ingredient.id, ingredientId),
+        isNull(ingredient.recipeId),
+        notDeleted(ingredient),
+      ),
+    )
+    .limit(1);
+
+  if (!target) return false;
+  if (
+    target.name.trim().toLowerCase() === trimmedLower ||
+    target.aliases.some(
+      (existing) => existing.trim().toLowerCase() === trimmedLower,
+    )
+  ) {
+    return false;
+  }
+
+  const [collision] = await unwrapDb(db)
+    .select({ id: ingredient.id })
+    .from(ingredient)
+    .where(
+      and(buildIngredientWhere(true, trimmed), ne(ingredient.id, ingredientId)),
+    )
+    .limit(1);
+
+  if (collision) return false;
+
+  await updateAndReturn(
+    db,
+    ingredient,
+    { aliases: [...target.aliases, trimmed] },
+    and(eq(ingredient.id, ingredientId), notDeleted(ingredient)),
+  );
+  return true;
 };
 
 export interface UnlinkedProductCandidate {

@@ -1,4 +1,5 @@
 import type {
+  WAvailabilityAlternate,
   WAvailabilityGroup,
   WAvailabilityGroupResult,
   WNeedsRecipe,
@@ -15,6 +16,7 @@ import type { Amount } from "@cubby/schemas/codec";
 import type { RecipeId } from "@cubby/schemas/identifiers";
 import {
   type IngredientId,
+  ingredientShortcode,
   type IngredientShortcode,
   type ProductId,
   type ProductShortcode,
@@ -24,6 +26,10 @@ import {
 } from "@cubby/schemas/identifiers";
 import type { RawIngredientWithFoodLean as IngredientWithFoodLeanOut } from "@cubby/schemas/ingredient-raw-read";
 import type { RawRecipeGraph as RecipeGraphOut } from "@cubby/schemas/recipe-raw-read";
+import type {
+  DensityQualifier,
+  IngredientUsage,
+} from "@cubby/schemas/recipe-shared";
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import { uniq } from "es-toolkit";
 
@@ -91,6 +97,10 @@ type NeedContribution = {
   amount: Amount | null;
   lineIndex: number;
   via: NeedVia[];
+  optional: boolean;
+  usage: IngredientUsage | null;
+  densityQualifier: DensityQualifier | null;
+  alternateIngredientIds: IngredientShortcode[];
 };
 
 /** A contribution the evaluator can actually score. */
@@ -117,28 +127,35 @@ type EvaluatedNeeds = {
   blocked: BlockedSubRecipe[];
   rootsByShortcode: Map<RecipeShortcode, RecipeGraphOut>;
   /**
-   * Per ingredient, the money-reaching unit mappings of the first product that
-   * carries a price. Absent means "nothing here can be priced", which callers
-   * must report as unknown rather than as zero.
+   * Per ingredient, the money-reaching unit mappings of EVERY product that
+   * carries a price (one mapping set per priced product). Shortfall costing
+   * evaluates each product and picks the cheapest — matching `costing/engine.rs`.
    */
-  pricedMappings: Map<IngredientShortcode, UnitMapping[]>;
+  pricedMappings: Map<IngredientShortcode, UnitMapping[][]>;
 };
 
-const estimateIngredientShortfallCost = (
-  pricedMappings: ReadonlyMap<IngredientShortcode, UnitMapping[]>,
+export const estimateIngredientShortfallCost = (
+  pricedMappings: ReadonlyMap<IngredientShortcode, UnitMapping[][]>,
   ingredientId: IngredientShortcode | null,
   basisUnit: string | null,
   shortfall: number | null,
 ): number | null => {
   if (ingredientId == null || basisUnit == null) return null;
   if (shortfall == null || shortfall <= 0) return null;
-  const mappings = pricedMappings.get(ingredientId);
-  if (!mappings) return null;
-  const priced = convertAmountToPrice(
-    { value: shortfall, unit: basisUnit },
-    mappings,
-  );
-  return priced.isOk() ? priced.value.value : null;
+  const candidateMappingSets = pricedMappings.get(ingredientId);
+  if (!candidateMappingSets || candidateMappingSets.length === 0) return null;
+  let cheapest: number | null = null;
+  for (const mappings of candidateMappingSets) {
+    const priced = convertAmountToPrice(
+      { value: shortfall, unit: basisUnit },
+      mappings,
+    );
+    if (!priced.isOk()) continue;
+    const cost = priced.value.value;
+    if (!Number.isFinite(cost)) continue;
+    if (cheapest === null || cost < cheapest) cheapest = cost;
+  }
+  return cheapest;
 };
 
 const aggregatedNeedSources = (group: NeedGroup): AggregatedNeed["sources"] => {
@@ -178,7 +195,7 @@ const availabilityFieldsForGroup = (group: NeedGroup) => {
 
 const aggregatedNeedForGroup = (
   group: NeedGroup,
-  pricedMappings: ReadonlyMap<IngredientShortcode, UnitMapping[]>,
+  pricedMappings: ReadonlyMap<IngredientShortcode, UnitMapping[][]>,
 ): AggregatedNeed[] => {
   // Preserve an amount-less ingredient in the result: it cannot produce a
   // numeric purchase quantity, but hiding it would falsely make the list look
@@ -261,8 +278,10 @@ const recipeIngredientAvailabilityForGroup = (
 const toWNeedsRecipe = (recipe: RecipeGraphOut): WNeedsRecipe => ({
   id: recipe.id,
   name: recipe.name,
-  // `recipeYieldSchema` is {value, unit} — structurally a WAmount already.
-  recipe_yield: recipe.yield ?? null,
+  recipe_yield: recipe.yield ? toWAmount(recipe.yield) : null,
+  ...(recipe.yield?.equivalents && recipe.yield.equivalents.length > 0
+    ? { recipe_yield_equivalents: recipe.yield.equivalents.map(toWAmount) }
+    : {}),
   rows: recipe.sections.flatMap((section) =>
     section.ingredients.map((si) => ({
       kind:
@@ -270,6 +289,15 @@ const toWNeedsRecipe = (recipe: RecipeGraphOut): WNeedsRecipe => ({
       target_id: si.type === "recipe" ? si.recipe.id : si.ingredient.id,
       name: getRecipeIngredientName(si),
       amounts: si.amounts.map(toWAmount),
+      ...(si.quantity ? { quantity: si.quantity } : {}),
+      optional: si.optional ?? false,
+      ...(si.usage ? { usage: si.usage } : {}),
+      ...(si.densityQualifier
+        ? { density_qualifier: si.densityQualifier }
+        : {}),
+      ...(si.alternateIngredientIds && si.alternateIngredientIds.length > 0
+        ? { alternate_ingredient_ids: si.alternateIngredientIds }
+        : {}),
     })),
   ),
 });
@@ -350,12 +378,26 @@ export class AvailabilityService {
       recipes: [...roots, ...Object.values(closure)].map(toWNeedsRecipe),
     });
 
+    const parseOptionalIngredientShortcodes = (
+      rawIds: readonly string[] | undefined,
+    ): IngredientShortcode[] =>
+      (rawIds ?? []).flatMap((rawId) => {
+        const parsed = ingredientShortcode.safeParse(rawId);
+        return parsed.success ? [parsed.data] : [];
+      });
+
     const contributions: NeedContribution[] = expanded.needs.map((n) => ({
       ingredientId: parseShortcodeFor("ingredient", n.ingredient_id),
       name: n.name,
       amount: n.amount ? fromWAmount(n.amount) : null,
       lineIndex: n.line_index,
       via: toVia(n.via),
+      optional: n.optional ?? false,
+      usage: n.usage ?? null,
+      densityQualifier: n.density_qualifier ?? null,
+      alternateIngredientIds: parseOptionalIngredientShortcodes(
+        n.alternate_ingredient_ids,
+      ),
     }));
 
     const blocked: BlockedSubRecipe[] = expanded.blocked.map((b) => ({
@@ -372,17 +414,16 @@ export class AvailabilityService {
         groups: [],
         blocked,
         rootsByShortcode,
-        pricedMappings: new Map<IngredientShortcode, UnitMapping[]>(),
+        pricedMappings: new Map<IngredientShortcode, UnitMapping[][]>(),
       };
     }
 
-    // Load each distinct ingredient (food-enriched, for density mappings) + one
-    // batched inventory read across all their products. The id set already
-    // includes ingredients reached through sub-recipes, because the expansion
-    // walked the closure for us.
-    const distinctIngredientIds = uniq(
-      contributions.map((c) => c.ingredientId),
-    );
+    // Load each distinct primary + alternate ingredient (food-enriched, for
+    // density mappings) + one batched inventory read across all their products.
+    const distinctIngredientIds = uniq([
+      ...contributions.map((c) => c.ingredientId),
+      ...contributions.flatMap((c) => c.alternateIngredientIds),
+    ]);
     const ingredientEntries = await getIngredientsByIDs(
       this.db,
       this.usdaClient,
@@ -427,43 +468,68 @@ export class AvailabilityService {
     );
 
     /**
-     * Per ingredient, the unit mappings of the first product that can actually
-     * price it — the "which product do we buy this as" decision, made once.
-     *
-     * `unitMappings` alone never reaches money: a product's price is a separate
-     * field, so this runs the same synthesis the costing engine does
-     * (`getAllUnitMappingsFromProduct`), which adds the price edge. Ingredients
-     * with no priced product simply don't appear.
+     * Per ingredient, the synthesized unit mappings of EVERY product carrying
+     * an effective price — shortfall costing evaluates all of them and picks
+     * the cheapest, aligning with `costing/engine.rs`.
      */
-    const pricedMappings = new Map<IngredientShortcode, UnitMapping[]>();
-    for (const [ingredientId, products] of ingMap) {
-      for (const product of products.product) {
+    const pricedMappings = new Map<IngredientShortcode, UnitMapping[][]>();
+    for (const [ingredientId, entry] of ingMap) {
+      const mappingSets: UnitMapping[][] = [];
+      for (const product of entry.product) {
         if (product.pricing.effectivePrice == null) continue;
-        pricedMappings.set(
-          ingredientId,
+        mappingSets.push(
           getAllUnitMappingsFromProduct({
             ...product,
             price: product.pricing.effectivePrice,
           }),
         );
-        break;
+      }
+      if (mappingSets.length > 0) {
+        pricedMappings.set(ingredientId, mappingSets);
       }
     }
 
     const groupsInput: WAvailabilityGroup[] = evaluable
       .filter((g) => g.withAmount.length > 0)
-      .map((g) => ({
-        key: g.ingredientId,
-        usually_on_hand: ingMap.get(g.ingredientId)?.usuallyOnHand ?? false,
-        needs: g.withAmount.map((c) => ({
-          amount: toWAmount(c.amount),
-          line_index: c.lineIndex,
-        })),
-        products: (ingMap.get(g.ingredientId)?.product ?? []).map((p) => ({
-          product: toWProductInput(p),
-          on_hand: (inventoryByProduct.get(p.id) ?? []).map(toWAmount),
-        })),
-      }));
+      .map((g) => {
+        const alternateIds = uniq(
+          g.withAmount.flatMap((c) => c.alternateIngredientIds),
+        ).filter((altId) => altId !== g.ingredientId);
+        const alternates: WAvailabilityAlternate[] = alternateIds.flatMap(
+          (altId) => {
+            const altEntry = ingMap.get(altId);
+            if (!altEntry) return [];
+            return [
+              {
+                ingredient_id: altId,
+                usually_on_hand: altEntry.usuallyOnHand,
+                products: altEntry.product.map((p) => ({
+                  product: toWProductInput(p),
+                  on_hand: (inventoryByProduct.get(p.id) ?? []).map(toWAmount),
+                })),
+              },
+            ];
+          },
+        );
+        return {
+          key: g.ingredientId,
+          usually_on_hand: ingMap.get(g.ingredientId)?.usuallyOnHand ?? false,
+          needs: g.withAmount.map((c) => ({
+            amount: toWAmount(c.amount),
+            line_index: c.lineIndex,
+            optional: c.optional,
+            ...(c.usage ? { usage: c.usage } : {}),
+            ...(c.densityQualifier
+              ? { density_qualifier: c.densityQualifier }
+              : {}),
+          })),
+          products: (ingMap.get(g.ingredientId)?.product ?? []).map((p) => ({
+            product: toWProductInput(p),
+            on_hand: (inventoryByProduct.get(p.id) ?? []).map(toWAmount),
+          })),
+          ...(alternates.length > 0 ? { alternates } : {}),
+        };
+      });
 
     const byKey = new Map(
       (groupsInput.length

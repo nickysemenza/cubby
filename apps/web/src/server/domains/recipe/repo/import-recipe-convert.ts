@@ -1,16 +1,39 @@
-import type { WAmount } from "@cubby/recipebridge";
+import type {
+  IngredientItem,
+  WAmount,
+  WIngredient,
+  WParseNotes,
+  WQuantity,
+} from "@cubby/recipebridge";
 import { type Amount, sanitizeSectionName } from "@cubby/schemas/codec";
 import type { ActorContext } from "@cubby/schemas/context";
 import {
   type CookbookExtraction,
+  type CookbookIngredientLine,
   type CookbookRecipe,
   flattenCookbookRecipes,
 } from "@cubby/schemas/cookbook";
 import { type RecipeCreateInput } from "@cubby/schemas/entities/recipe";
 import { entityRefKey } from "@cubby/schemas/entity";
-import type { IngredientShortcode, RecipeId } from "@cubby/schemas/identifiers";
+import type {
+  CookbookId,
+  IngredientShortcode,
+  RecipeId,
+  RecipeShortcode,
+} from "@cubby/schemas/identifiers";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { ImportRecipe } from "@cubby/schemas/import-recipe";
+import {
+  type RecipeYield,
+  recipeYieldSchema,
+  type StoredIngredientQuantity,
+  storedIngredientQuantitySchema,
+  type StoredParseQuality,
+  storedParseQualitySchema,
+  storedQuantityMeasureSchema,
+  type YieldAmount,
+  yieldUnitKindSchema,
+} from "@cubby/schemas/recipe-shared";
 
 import {
   cookbookRecipeNotes,
@@ -22,10 +45,17 @@ import { wasm } from "~/lib/wasm";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { withTransaction } from "~/server/db/helpers/core";
 import { findOrCreateIngredient } from "~/server/domains/ingredient/repo/crud";
+import { findExactIngredientCandidatesBatch } from "~/server/domains/ingredient/repo/search";
+import type {
+  ResolvableIngredientLine,
+  ResolvedIngredientLine,
+  ResolveIngredientLinesOptions,
+} from "~/server/domains/ingredient/service/ingredient-resolver.service";
 import { lookupShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import {
   type CookbookRef,
+  findHouseholdRecipesByExactTitles,
   normalizeTitle,
   upsertCookbookRecipe,
   upsertRecipe,
@@ -37,6 +67,695 @@ const parsedAmountToInput = (parsed: WAmount): Amount => {
     amount.upperValue = parsed.upper_value;
   }
   return amount;
+};
+
+/**
+ * Derive effective amounts from a v2 `WQuantity` when a stored cookbook
+ * snapshot carries `quantity` without a precomputed `effective_amounts` array.
+ */
+const effectiveAmountsFromQuantity = (
+  quantity: WQuantity | undefined,
+): WAmount[] => {
+  if (!quantity || quantity.kind !== "measured") return [];
+  const out: WAmount[] = [];
+  for (const expr of quantity.value.equivalents) {
+    for (const term of expr.terms) {
+      if (term.per_unit) {
+        out.push({
+          value: term.measure.value,
+          unit: term.measure.unit,
+          ...(term.measure.upper_value != null
+            ? { upper_value: term.measure.upper_value }
+            : {}),
+        });
+        out.push({
+          value: term.measure.value * term.per_unit.value,
+          unit: term.per_unit.unit,
+          ...(term.measure.upper_value != null
+            ? { upper_value: term.measure.upper_value * term.per_unit.value }
+            : {}),
+        });
+      } else {
+        out.push({
+          value: term.measure.value,
+          unit: term.measure.unit,
+          ...(term.measure.upper_value != null
+            ? { upper_value: term.measure.upper_value }
+            : {}),
+        });
+      }
+    }
+  }
+  return out;
+};
+
+const normalizeStoredQuantity = (
+  raw: CookbookIngredientLine["parsed"]["quantity"],
+): WQuantity => {
+  if (!raw || raw.kind !== "measured") return { kind: "none" };
+  return {
+    kind: "measured",
+    value: {
+      equivalents: raw.value.equivalents.map((expr) => ({
+        terms: expr.terms.map((term) => ({
+          measure: {
+            unit: term.measure.unit,
+            value: term.measure.value,
+            ...(term.measure.upper_value != null
+              ? { upper_value: term.measure.upper_value }
+              : {}),
+          },
+          ...(term.per_unit
+            ? {
+                per_unit: {
+                  unit: term.per_unit.unit,
+                  value: term.per_unit.value,
+                  ...(term.per_unit.upper_value != null
+                    ? { upper_value: term.per_unit.upper_value }
+                    : {}),
+                },
+              }
+            : {}),
+        })),
+      })),
+      ...(raw.value.divided ? { divided: true } : {}),
+      ...(raw.value.plus_extra
+        ? {
+            plus_extra: {
+              text: raw.value.plus_extra.text,
+              ...(raw.value.plus_extra.purpose != null
+                ? { purpose: raw.value.plus_extra.purpose }
+                : {}),
+              ...(raw.value.plus_extra.amount
+                ? {
+                    amount: {
+                      terms: raw.value.plus_extra.amount.terms.map((term) => ({
+                        measure: {
+                          unit: term.measure.unit,
+                          value: term.measure.value,
+                          ...(term.measure.upper_value != null
+                            ? { upper_value: term.measure.upper_value }
+                            : {}),
+                        },
+                        ...(term.per_unit
+                          ? {
+                              per_unit: {
+                                unit: term.per_unit.unit,
+                                value: term.per_unit.value,
+                                ...(term.per_unit.upper_value != null
+                                  ? { upper_value: term.per_unit.upper_value }
+                                  : {}),
+                              },
+                            }
+                          : {}),
+                      })),
+                    },
+                  }
+                : {}),
+            },
+          }
+        : {}),
+    },
+  };
+};
+
+const normalizeStoredParseNotes = (
+  raw: CookbookIngredientLine["parsed"]["parse_notes"],
+): WParseNotes => ({
+  confidence: raw?.confidence ?? "medium",
+  fell_back: raw?.fell_back ?? false,
+  unparsed_digit: raw?.unparsed_digit ?? false,
+  ambiguous_unit: raw?.ambiguous_unit ?? false,
+  compound_sum: raw?.compound_sum ?? false,
+  container_size: raw?.container_size ?? false,
+  alternate_items: raw?.alternate_items ?? false,
+});
+
+/**
+ * Convert a v2 `CookbookIngredientLine["parsed"]` (nullable fields, optional
+ * `effective_amounts`) into a clean `WIngredient`.
+ */
+const cookbookParsedToWIngredient = (
+  line: CookbookIngredientLine,
+): WIngredient => {
+  const rawParsed = line.parsed;
+  const quantity = normalizeStoredQuantity(rawParsed.quantity);
+  const rawEffective = Reflect.get(rawParsed, "effective_amounts");
+  const effectiveAmounts: WAmount[] = Array.isArray(rawEffective)
+    ? rawEffective.flatMap((entry) => {
+        const parsedMeasure = storedQuantityMeasureSchema.safeParse(entry);
+        return parsedMeasure.success ? [parsedMeasure.data] : [];
+      })
+    : effectiveAmountsFromQuantity(quantity);
+
+  const items: IngredientItem[] = rawParsed.items.map((item) => ({
+    name: item.name,
+    canonical_name: item.canonical_name,
+    ...(item.form != null ? { form: item.form } : {}),
+    ...(item.prep && item.prep.length > 0 ? { prep: [...item.prep] } : {}),
+    ...(item.edible_state != null ? { edible_state: item.edible_state } : {}),
+    ...(item.brand != null ? { brand: item.brand } : {}),
+  }));
+
+  return {
+    parser_version: rawParsed.parser_version ?? wasm.parser_version(),
+    raw: rawParsed.raw ?? line.raw,
+    items,
+    items_relation: rawParsed.items_relation ?? "single",
+    quantity,
+    effective_amounts: effectiveAmounts,
+    ...(rawParsed.modifier != null ? { modifier: rawParsed.modifier } : {}),
+    ...(rawParsed.optional ? { optional: true } : {}),
+    usage: rawParsed.usage ?? "normal",
+    ...(rawParsed.density_qualifier != null
+      ? { density_qualifier: rawParsed.density_qualifier }
+      : {}),
+    ...(rawParsed.sub_recipe_hint != null
+      ? {
+          sub_recipe_hint: {
+            referenced_title: rawParsed.sub_recipe_hint.referenced_title,
+            ...(rawParsed.sub_recipe_hint.page != null
+              ? { page: rawParsed.sub_recipe_hint.page }
+              : {}),
+            method: rawParsed.sub_recipe_hint.method,
+          },
+        }
+      : {}),
+    parse_notes: normalizeStoredParseNotes(rawParsed.parse_notes),
+  };
+};
+
+/**
+ * Normalize either a v2 `RecipeYield` (`{ value, unit, ... }`) or a raw WASM
+ * `WRecipeYield` (`{ raw, equivalents, servings }`) into a valid `RecipeYield`.
+ */
+const ensureRecipeYield = (value: unknown): RecipeYield | null => {
+  if (!value || typeof value !== "object") return null;
+  const parsedExisting = recipeYieldSchema.safeParse(value);
+  if (parsedExisting.success) return parsedExisting.data;
+
+  const rawEquivs = Reflect.get(value, "equivalents");
+  if (!Array.isArray(rawEquivs) || rawEquivs.length === 0) return null;
+  const equivalents: YieldAmount[] = [];
+  for (const eq of rawEquivs) {
+    if (!eq || typeof eq !== "object") continue;
+    const eqVal = Reflect.get(eq, "value");
+    const eqUnit = Reflect.get(eq, "unit");
+    if (
+      typeof eqVal !== "number" ||
+      eqVal <= 0 ||
+      typeof eqUnit !== "string" ||
+      !eqUnit
+    )
+      continue;
+    const eqUpper =
+      Reflect.get(eq, "upperValue") ?? Reflect.get(eq, "upper_value");
+    const eqKind = yieldUnitKindSchema.safeParse(
+      Reflect.get(eq, "unitKind") ?? Reflect.get(eq, "unit_kind"),
+    );
+    equivalents.push({
+      value: eqVal,
+      unit: eqUnit,
+      ...(typeof eqUpper === "number" && eqUpper > eqVal
+        ? { upperValue: eqUpper }
+        : {}),
+      ...(eqKind.success ? { unitKind: eqKind.data } : {}),
+    });
+  }
+  const primary = equivalents[0];
+  if (!primary) return null;
+  const rawText = Reflect.get(value, "raw");
+  const servings = Reflect.get(value, "servings");
+  const minServings =
+    servings && typeof servings === "object"
+      ? Reflect.get(servings, "min")
+      : undefined;
+  const maxServings =
+    servings && typeof servings === "object"
+      ? Reflect.get(servings, "max")
+      : undefined;
+  return {
+    value: primary.value,
+    unit: primary.unit,
+    ...(primary.upperValue !== undefined
+      ? { upperValue: primary.upperValue }
+      : {}),
+    ...(typeof rawText === "string" ? { raw: rawText } : {}),
+    equivalents,
+    ...(typeof minServings === "number" && minServings > 0
+      ? {
+          servings: {
+            min: Math.trunc(minServings),
+            ...(typeof maxServings === "number" && maxServings >= minServings
+              ? { max: Math.trunc(maxServings) }
+              : {}),
+          },
+        }
+      : {}),
+  };
+};
+
+/**
+ * Clean canonical creation name for deterministic repo-layer resolution:
+ * uses `canonical_name` + SKU-bearing `form` if absent, never prep noise.
+ */
+const canonicalCreationName = (item: {
+  readonly name: string;
+  readonly canonical_name: string;
+  readonly form?: string | null;
+}): string => {
+  const base =
+    item.canonical_name.trim() ||
+    wasm.canonicalize_ingredient_name(item.name).trim() ||
+    item.name.trim();
+  const form = item.form?.trim();
+  if (!form || !base) return base;
+  const baseTokens = new Set(base.toLowerCase().split(/[\s-]+/u));
+  const formTokens = form
+    .toLowerCase()
+    .split(/[\s-]+/u)
+    .filter(Boolean);
+  return formTokens.length > 0 && formTokens.every((t) => baseTokens.has(t))
+    ? base
+    : `${form} ${base}`;
+};
+
+/**
+ * Optional batch resolver injected by service/operation callers to run the full
+ * 4-stage AI ingredient & sub-recipe resolver while keeping this repo module
+ * free of upward `service/` imports (`cubby/domain-layers`).
+ */
+type BatchIngredientLineResolver = (
+  lines: readonly ResolvableIngredientLine[],
+  options: Omit<ResolveIngredientLinesOptions, "db">,
+) => Promise<ResolvedIngredientLine[]>;
+
+type DeterministicResolveOpts = {
+  cookbookId?: CookbookId;
+  titleToId?: ReadonlyMap<string, RecipeId>;
+  extractionNameById?: ReadonlyMap<string, string>;
+  sharedIds?: Map<string, IngredientShortcode>;
+};
+
+type DeterministicRecipeMatch = {
+  recipeId: RecipeShortcode;
+  matchStage: "cookbook_ref" | "sub_recipe_hint" | "household_exact";
+};
+
+async function resolveDeterministicRecipes(
+  exec: Database | DrizzleTransaction,
+  lines: readonly ResolvableIngredientLine[],
+  canQueryDb: boolean,
+  opts: DeterministicResolveOpts,
+): Promise<Map<number, DeterministicRecipeMatch>> {
+  const recipeMatchByLine = new Map<number, DeterministicRecipeMatch>();
+  const cookbookIdsByLine = new Map<
+    number,
+    { id: RecipeId; matchStage: "cookbook_ref" | "sub_recipe_hint" }
+  >();
+  const householdTitleQueries = new Map<
+    number,
+    { titles: string[]; hasHint: boolean }
+  >();
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const ingredientRef = line.cookbookRefs?.find(
+      (ref) => ref.kind === "ingredient",
+    );
+    if (ingredientRef && opts.extractionNameById && opts.titleToId) {
+      const targetName = opts.extractionNameById.get(ingredientRef.target_id);
+      const targetId = targetName
+        ? opts.titleToId.get(normalizeTitle(targetName))
+        : undefined;
+      if (targetId) {
+        cookbookIdsByLine.set(i, { id: targetId, matchStage: "cookbook_ref" });
+        continue;
+      }
+    }
+    const hintTitle = line.parsed.sub_recipe_hint?.referenced_title.trim();
+    if (hintTitle) {
+      const sameBookId = opts.titleToId?.get(normalizeTitle(hintTitle));
+      if (sameBookId) {
+        cookbookIdsByLine.set(i, {
+          id: sameBookId,
+          matchStage: "sub_recipe_hint",
+        });
+        continue;
+      }
+      householdTitleQueries.set(i, { titles: [hintTitle], hasHint: true });
+      continue;
+    }
+    const primary = line.parsed.items[0];
+    const titles = primary
+      ? [
+          ...new Set(
+            [primary.name.trim(), primary.canonical_name.trim()].filter(
+              Boolean,
+            ),
+          ),
+        ]
+      : [];
+    if (titles.length > 0) {
+      householdTitleQueries.set(i, { titles, hasHint: false });
+    }
+  }
+
+  if (cookbookIdsByLine.size > 0) {
+    const ids = [...new Set([...cookbookIdsByLine.values()].map((e) => e.id))];
+    const codes = await lookupShortcodes(
+      exec,
+      ids.map((id) => ({ entity: "recipe" as const, id })),
+    );
+    for (const [lineIdx, entry] of cookbookIdsByLine) {
+      const code = codes.get(entityRefKey("recipe", entry.id));
+      if (!code) {
+        throw new Error(`Recipe ${entry.id} could not be resolved`);
+      }
+      recipeMatchByLine.set(lineIdx, {
+        recipeId: parseShortcodeFor("recipe", code),
+        matchStage: entry.matchStage,
+      });
+    }
+  }
+
+  if (canQueryDb && householdTitleQueries.size > 0) {
+    const allTitles = [
+      ...new Set(
+        [...householdTitleQueries.values()]
+          .flatMap((q) => q.titles)
+          .map(normalizeTitle)
+          .filter(Boolean),
+      ),
+    ];
+    if (allTitles.length > 0) {
+      const matches = await findHouseholdRecipesByExactTitles(exec, allTitles);
+      const byTitle = new Map<string, typeof matches>();
+      for (const m of matches) {
+        const key = normalizeTitle(m.name);
+        const list = byTitle.get(key);
+        if (list) list.push(m);
+        else byTitle.set(key, [m]);
+      }
+      for (const [lineIdx, query] of householdTitleQueries) {
+        if (recipeMatchByLine.has(lineIdx)) continue;
+        const found = query.titles.flatMap(
+          (t) => byTitle.get(normalizeTitle(t)) ?? [],
+        );
+        const unique = [...new Map(found.map((m) => [m.id, m])).values()];
+        const picked =
+          unique.length === 1
+            ? unique[0]
+            : opts.cookbookId
+              ? unique.find((m) => m.cookbookId === opts.cookbookId)
+              : undefined;
+        if (picked) {
+          recipeMatchByLine.set(lineIdx, {
+            recipeId: picked.shortcode,
+            matchStage: query.hasHint ? "sub_recipe_hint" : "household_exact",
+          });
+        }
+      }
+    }
+  }
+
+  return recipeMatchByLine;
+}
+
+type DeterministicItemInfo = {
+  surfaceName: string;
+  creationName: string;
+  lookupKeys: string[];
+  dedupeKey: string;
+};
+
+const toDeterministicItemInfo = (item: {
+  readonly name: string;
+  readonly canonical_name: string;
+  readonly form?: string | null;
+}): DeterministicItemInfo => {
+  const surfaceName = item.name.trim();
+  const creationName = canonicalCreationName(item) || surfaceName;
+  const canonicalName =
+    item.canonical_name.trim() ||
+    wasm.canonicalize_ingredient_name(surfaceName).trim() ||
+    surfaceName;
+  const lookupKeys = [
+    ...new Set(
+      [creationName, canonicalName, surfaceName]
+        .map((s) => s.trim())
+        .filter(Boolean),
+    ),
+  ];
+  return {
+    surfaceName,
+    creationName,
+    lookupKeys,
+    dedupeKey: creationName.toLowerCase(),
+  };
+};
+
+async function resolveDeterministicIngredients(
+  exec: Database | DrizzleTransaction,
+  uniqueItems: ReadonlyMap<string, DeterministicItemInfo>,
+  canQueryDb: boolean,
+  sharedIds: Map<string, IngredientShortcode> | undefined,
+): Promise<Map<string, IngredientShortcode>> {
+  const resolvedIds = new Map<string, IngredientShortcode>();
+  if (sharedIds) {
+    for (const [key, info] of uniqueItems) {
+      for (const lk of info.lookupKeys) {
+        const hit = sharedIds.get(lk.toLowerCase());
+        if (hit) {
+          resolvedIds.set(key, hit);
+          break;
+        }
+      }
+    }
+  }
+
+  const uncached = [...uniqueItems.values()].filter(
+    (info) => !resolvedIds.has(info.dedupeKey),
+  );
+  if (canQueryDb && uncached.length > 0) {
+    const exactRows = await findExactIngredientCandidatesBatch(
+      exec,
+      uncached.flatMap((info) => info.lookupKeys),
+    );
+    const exactIndex = new Map<string, IngredientShortcode>();
+    const canonIndex = new Map<string, IngredientShortcode>();
+    for (const row of exactRows) {
+      for (const name of [row.name, ...row.aliases]) {
+        const lower = name.trim().toLowerCase();
+        if (lower && !exactIndex.has(lower))
+          exactIndex.set(lower, row.shortcode);
+        const canon = wasm
+          .canonicalize_ingredient_name(name)
+          .trim()
+          .toLowerCase();
+        if (canon && !canonIndex.has(canon))
+          canonIndex.set(canon, row.shortcode);
+      }
+    }
+    for (const info of uncached) {
+      for (const lk of info.lookupKeys) {
+        const lower = lk.toLowerCase();
+        const hit = exactIndex.get(lower) ?? canonIndex.get(lower);
+        if (hit) {
+          resolvedIds.set(info.dedupeKey, hit);
+          for (const k of info.lookupKeys) sharedIds?.set(k.toLowerCase(), hit);
+          break;
+        }
+      }
+    }
+  }
+
+  for (const info of uncached) {
+    if (resolvedIds.has(info.dedupeKey)) continue;
+    const aliases =
+      info.surfaceName &&
+      info.surfaceName.toLowerCase() !== info.creationName.toLowerCase()
+        ? [info.surfaceName]
+        : undefined;
+    const created = await findOrCreateIngredient(
+      exec,
+      info.creationName,
+      aliases,
+    );
+    const shortcode = parseShortcodeFor("ingredient", created.shortcode);
+    resolvedIds.set(info.dedupeKey, shortcode);
+    for (const k of info.lookupKeys) sharedIds?.set(k.toLowerCase(), shortcode);
+  }
+
+  return resolvedIds;
+}
+
+/**
+ * Default deterministic Stage 0 + Stage 1 batch repo resolver used when no
+ * service-layer AI resolver is injected.
+ */
+async function resolveLinesDeterministicBatch(
+  exec: Database | DrizzleTransaction,
+  lines: readonly ResolvableIngredientLine[],
+  opts: DeterministicResolveOpts = {},
+): Promise<ResolvedIngredientLine[]> {
+  if (lines.length === 0) return [];
+  const canQueryDb =
+    typeof exec === "object" &&
+    exec !== null &&
+    ("select" in exec || "query" in exec);
+
+  const recipeMatchByLine = await resolveDeterministicRecipes(
+    exec,
+    lines,
+    canQueryDb,
+    opts,
+  );
+
+  const primaryByLine = new Map<number, DeterministicItemInfo>();
+  const alternatesByLine = new Map<number, DeterministicItemInfo[]>();
+  const uniqueItems = new Map<string, DeterministicItemInfo>();
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (!recipeMatchByLine.has(i)) {
+      const primary = line.parsed.items[0] ?? {
+        name: line.raw.trim(),
+        canonical_name: "",
+      };
+      const info = toDeterministicItemInfo(primary);
+      primaryByLine.set(i, info);
+      if (info.dedupeKey && !uniqueItems.has(info.dedupeKey)) {
+        uniqueItems.set(info.dedupeKey, info);
+      }
+    }
+    if (
+      line.parsed.items_relation === "alternate" &&
+      line.parsed.items.length > 1
+    ) {
+      const alts = line.parsed.items
+        .slice(1)
+        .map(toDeterministicItemInfo)
+        .filter((info) => info.dedupeKey.length > 0);
+      if (alts.length > 0) {
+        alternatesByLine.set(i, alts);
+        for (const alt of alts) {
+          if (!uniqueItems.has(alt.dedupeKey))
+            uniqueItems.set(alt.dedupeKey, alt);
+        }
+      }
+    }
+  }
+
+  const resolvedIds = await resolveDeterministicIngredients(
+    exec,
+    uniqueItems,
+    canQueryDb,
+    opts.sharedIds,
+  );
+
+  return lines.map((line, i): ResolvedIngredientLine => {
+    const alternates = (alternatesByLine.get(i) ?? [])
+      .map((alt) => resolvedIds.get(alt.dedupeKey))
+      .filter((id): id is IngredientShortcode => Boolean(id));
+
+    const recipeMatch = recipeMatchByLine.get(i);
+    if (recipeMatch) {
+      return {
+        kind: "recipe",
+        recipeId: recipeMatch.recipeId,
+        matchStage: recipeMatch.matchStage,
+        alternateIngredientIds: [...new Set(alternates)],
+      };
+    }
+
+    const primary = primaryByLine.get(i);
+    const ingredientId = primary
+      ? resolvedIds.get(primary.dedupeKey)
+      : undefined;
+    if (!ingredientId) {
+      throw new Error(`Failed to resolve ingredient line: "${line.raw}"`);
+    }
+    return {
+      kind: "ingredient",
+      ingredientId,
+      matchStage: "exact",
+      alternateIngredientIds: [
+        ...new Set(alternates.filter((id) => id !== ingredientId)),
+      ],
+    };
+  });
+}
+
+type ParsedLineLike = {
+  readonly parser_version: string;
+  readonly items: readonly {
+    readonly name: string;
+    readonly canonical_name: string;
+    readonly form?: string | null;
+  }[];
+  readonly items_relation: WIngredient["items_relation"];
+  readonly quantity: unknown;
+  readonly effective_amounts: readonly WAmount[];
+  readonly modifier?: string | null;
+  readonly optional?: boolean;
+  readonly usage: WIngredient["usage"];
+  readonly density_qualifier?: WIngredient["density_qualifier"] | null;
+  readonly sub_recipe_hint?: {
+    readonly referenced_title: string;
+    readonly page?: number | null;
+  } | null;
+  readonly parse_notes: unknown;
+};
+
+const buildSectionIngredientInput = (
+  rawLine: string,
+  parsed: ParsedLineLike,
+  resolved: ResolvedIngredientLine,
+): NonNullable<
+  RecipeCreateInput["sections"][number]["ingredients"]
+>[number] => {
+  const amounts = parsed.effective_amounts
+    .filter((amount) => amount.value > 0)
+    .map(parsedAmountToInput);
+  const primaryItem = parsed.items[0];
+  const quantity: StoredIngredientQuantity =
+    storedIngredientQuantitySchema.parse(parsed.quantity);
+  const parseQuality: StoredParseQuality = storedParseQualitySchema.parse(
+    parsed.parse_notes,
+  );
+  const shared = {
+    amounts,
+    rawLine,
+    modifier: parsed.modifier ?? null,
+    parserVersion: parsed.parser_version,
+    optional: parsed.optional ?? false,
+    usage: parsed.usage,
+    form: primaryItem?.form ?? null,
+    densityQualifier: parsed.density_qualifier ?? null,
+    itemsRelation: parsed.items_relation,
+    alternateIngredientIds:
+      resolved.alternateIngredientIds.length > 0
+        ? resolved.alternateIngredientIds
+        : null,
+    quantity,
+    parseQuality,
+  };
+
+  if (resolved.kind === "recipe") {
+    return {
+      type: "recipe" as const,
+      ingredientId: null,
+      recipeId: resolved.recipeId,
+      ...shared,
+    };
+  }
+  return {
+    type: "ingredient" as const,
+    ingredientId: resolved.ingredientId,
+    recipeId: null,
+    ...shared,
+  };
 };
 
 /**
@@ -59,100 +778,67 @@ export type CookbookImportContext = {
   // recipe to use an ingredient pays the find-or-create round trip; the rest of
   // the book reuses it for free.
   ingredientIdByName: Map<string, IngredientShortcode>;
+  /** Optional cookbook ID so exact household recipe lookups prefer same-book matches. */
+  cookbookId?: CookbookId;
 };
 
-/**
- * Memoize ingredient resolution. The same ingredient can appear in multiple
- * sections (e.g. "almond extract" in both the Cake and Glaze of a recipe);
- * without memoization the parallel `Promise.all` fires two concurrent
- * find-or-create inserts for it, both SELECT-miss, and the second INSERT
- * violates the unique name index. Keying by normalized name (and recipe id for
- * sub-recipe links) collapses duplicates to one find-or-create.
- *
- * The optional `sharedIds` map (from a {@link CookbookImportContext}) extends
- * that memo across the *whole* import: a hit returns immediately with no DB
- * call, and every newly-resolved id is cached for later recipes. The executor
- * (`exec`) is the cookbook import's bare `db` (so each find-or-create commits
- * autonomously, keeping a cached id valid even when a later recipe is
- * error-isolated) or a single-recipe caller's transaction.
- */
-const makeIngredientResolvers = (
-  exec: Database | DrizzleTransaction,
-  sharedIds?: Map<string, IngredientShortcode>,
-) => {
-  const plain = new Map<string, Promise<IngredientShortcode>>();
-  return {
-    resolvePlain: (name: string): Promise<IngredientShortcode> => {
-      const key = name.trim().toLowerCase();
-      const cached = sharedIds?.get(key);
-      if (cached) return Promise.resolve(cached);
-      let p = plain.get(key);
-      if (!p) {
-        p = findOrCreateIngredient(exec, name).then((i) => {
-          const shortcode = parseShortcodeFor("ingredient", i.shortcode);
-          sharedIds?.set(key, shortcode);
-          return shortcode;
-        });
-        plain.set(key, p);
-      }
-      return p;
-    },
-  };
+export type ImportRecipeConvertOptions = {
+  /** Optional full 4-stage service-layer batch resolver. */
+  resolveLines?: BatchIngredientLineResolver;
 };
 
 /**
  * The converter from a raw `ImportRecipe` (scraper) into a
  * `RecipeCreateInput`: parses ingredient lines and the yield via WASM and
- * find-or-creates ingredients (memoized). Cookbook recipes take the other
- * path below; their lines arrive already parsed.
+ * resolves sub-recipes + ingredients in ONE batch across all sections.
  */
 const importRecipeToRecipeInput = async (
   cr: ImportRecipe,
   db: Database,
+  options: ImportRecipeConvertOptions = {},
 ): Promise<RecipeCreateInput> => {
   const normalized = normalizeImportRecipe(cr);
+
+  const sectionParsed = normalized.sections.map((section) => {
+    const parsedLines: readonly ParsedLineLike[] =
+      section.parsedIngredients ??
+      wasm.parse_ingredient_lines(section.ingredients);
+    return { section, parsedLines };
+  });
+
+  const flatLines: ResolvableIngredientLine[] = sectionParsed.flatMap(
+    ({ section, parsedLines }) =>
+      section.ingredients.map((raw, i) => ({
+        raw,
+        parsed: parsedLines[i]!,
+      })),
+  );
 
   const build = async (
     exec: Database | DrizzleTransaction,
   ): Promise<RecipeCreateInput> => {
-    const { resolvePlain } = makeIngredientResolvers(exec);
+    const resolvedFlat = options.resolveLines
+      ? await options.resolveLines(flatLines, {})
+      : await resolveLinesDeterministicBatch(exec, flatLines);
+
+    let cursor = 0;
     return {
       name: normalized.name,
       meta: normalized.meta,
-      yield: normalized.yield,
+      yield: ensureRecipeYield(normalized.yield),
       servings: normalized.servings,
       notes: normalized.notes,
-      sections: await Promise.all(
-        normalized.sections.map(async (section) => {
-          // One batch WASM call for the whole section instead of one per line
-          // — output order matches input (parse_ingredient_lines contract),
-          // so indexing by position below is safe.
-          const parsedLines =
-            section.parsedIngredients ??
-            wasm.parse_ingredient_lines(section.ingredients);
-          return {
-            name: section.name,
-            instructions: section.instructions,
-            ingredients: await Promise.all(
-              section.ingredients.map(async (line, i) => {
-                const parsed = parsedLines[i]!;
-                const ingredientId = await resolvePlain(parsed.name);
-                return {
-                  type: "ingredient" as const,
-                  ingredientId,
-                  recipeId: null,
-                  // Map the parser's WAmount (snake `upper_value`) to the persisted
-                  // Amount (camel `upperValue`). The `> value` guard drops a
-                  // degenerate equal range at the source.
-                  amounts: parsed.amounts.map(parsedAmountToInput),
-                  rawLine: line,
-                  modifier: parsed.modifier ?? null,
-                };
-              }),
-            ),
-          };
-        }),
-      ),
+      sections: sectionParsed.map(({ section, parsedLines }) => ({
+        name: section.name,
+        instructions: section.instructions,
+        ingredients: section.ingredients.map((raw, i) =>
+          buildSectionIngredientInput(
+            raw,
+            parsedLines[i]!,
+            resolvedFlat[cursor++]!,
+          ),
+        ),
+      })),
     };
   };
 
@@ -167,16 +853,16 @@ export type CookbookRecipeConvertOptions = {
    * re-uploading or re-extracting the EPUB.
    */
   reparseIngredients?: boolean;
+  /** Optional full 4-stage service-layer batch resolver. */
+  resolveLines?: BatchIngredientLineResolver;
 };
 
 /**
  * A recipe item from the extracted book tree → `RecipeCreateInput`. Initial
- * imports reuse the crate's parsed lines (`line.parsed`, the same `WIngredient`
- * shape the wasm parser returns) and resolved cross-recipe references
- * (`line.ref`, by item id); reprocessing passes `reparseIngredients: true` so
- * `line.raw` is freshly parsed through `wasm.parse_ingredient_lines`. A
- * reference to a recipe not yet imported stays a plain ingredient line, which
- * is why callers import in dependency order.
+ * imports reuse the crate's v2 parsed lines (`line.parsed`) and resolved
+ * cross-recipe references (`line.refs[]`, by item id); reprocessing passes
+ * `reparseIngredients: true` so `line.raw` is freshly parsed through
+ * `wasm.parse_ingredient_lines`.
  */
 export const cookbookRecipeToRecipeInput = async (
   item: CookbookRecipe,
@@ -186,21 +872,51 @@ export const cookbookRecipeToRecipeInput = async (
   options: CookbookRecipeConvertOptions = {},
 ): Promise<RecipeCreateInput> => {
   const parsedYield = normalizeImportYield(item.meta.recipe_yield ?? undefined);
-  const nameById = new Map(
+  const extractionNameById = new Map(
     flattenCookbookRecipes(importCtx.extraction).map((entry) => [
       entry.recipe.id,
       entry.recipe.name,
     ]),
   );
-  const targetRecipeIdFor = (targetId: string): RecipeId | undefined => {
-    const name = nameById.get(targetId);
-    return name ? importCtx.titleToId.get(normalizeTitle(name)) : undefined;
-  };
   const equipment = item.meta.equipment.filter((line) => line.trim() !== "");
-  const { resolvePlain } = makeIngredientResolvers(
-    db,
-    importCtx.ingredientIdByName,
+
+  const sectionPrepared = item.sections.map((section) => {
+    const reparsedLines = options.reparseIngredients
+      ? wasm.parse_ingredient_lines(section.ingredients.map((line) => line.raw))
+      : null;
+    const parsedLines: ParsedLineLike[] = section.ingredients.map((line, i) => {
+      if (reparsedLines) return reparsedLines[i]!;
+      return cookbookParsedToWIngredient(line);
+    });
+    return { section, parsedLines };
+  });
+
+  const flatLines: ResolvableIngredientLine[] = sectionPrepared.flatMap(
+    ({ section, parsedLines }) =>
+      section.ingredients.map((line, i) => ({
+        raw: line.raw,
+        parsed: parsedLines[i]!,
+        cookbookRefs: line.refs,
+      })),
   );
+
+  const resolvedFlat = options.resolveLines
+    ? await options.resolveLines(flatLines, {
+        cookbookContext: {
+          cookbookId: importCtx.cookbookId,
+          titleToId: importCtx.titleToId,
+          extractionNameById,
+        },
+        sharedIngredientCache: importCtx.ingredientIdByName,
+      })
+    : await resolveLinesDeterministicBatch(db, flatLines, {
+        cookbookId: importCtx.cookbookId,
+        titleToId: importCtx.titleToId,
+        extractionNameById,
+        sharedIds: importCtx.ingredientIdByName,
+      });
+
+  let cursor = 0;
   return {
     name: item.name,
     meta: {
@@ -209,73 +925,23 @@ export const cookbookRecipeToRecipeInput = async (
       equipment: equipment.length > 0 ? equipment : null,
       page: item.meta.page ?? null,
     },
-    yield: parsedYield.yield,
+    yield: ensureRecipeYield(parsedYield.yield),
     servings: parsedYield.servingsFromYield,
     notes: cookbookRecipeNotes(item),
     tags: chapter ? [chapter] : null,
-    sections: await Promise.all(
-      item.sections.map(async (section) => {
-        const reparsedLines = options.reparseIngredients
-          ? wasm.parse_ingredient_lines(
-              section.ingredients.map((line) => line.raw),
-            )
-          : null;
-        return {
-          name: sanitizeSectionName(section.name),
-          instructions: section.steps.map((step) => ({
-            instruction: step.text,
-          })),
-          ingredients: await Promise.all(
-            section.ingredients.map(async (line, i) => {
-              const parsed = reparsedLines?.[i] ?? line.parsed;
-              const amounts = parsed.amounts.map((amount) =>
-                parsedAmountToInput({
-                  unit: amount.unit,
-                  value: amount.value,
-                  upper_value: amount.upper_value ?? undefined,
-                }),
-              );
-              const targetRecipeId =
-                line.ref?.kind === "ingredient"
-                  ? targetRecipeIdFor(line.ref.target_id)
-                  : undefined;
-              if (targetRecipeId) {
-                const codes = await lookupShortcodes(db, [
-                  { entity: "recipe", id: targetRecipeId },
-                ]);
-                const recipeId = codes.get(
-                  entityRefKey("recipe", targetRecipeId),
-                );
-                if (!recipeId) {
-                  throw new Error(
-                    `Recipe ${targetRecipeId} could not be resolved`,
-                  );
-                }
-                return {
-                  type: "recipe" as const,
-                  ingredientId: null,
-                  recipeId: parseShortcodeFor("recipe", recipeId),
-                  amounts,
-                  rawLine: line.raw,
-                  modifier: parsed.modifier ?? null,
-                };
-              }
-              const ingredientName =
-                parsed.name.trim().length > 0 ? parsed.name : line.parsed.name;
-              const ingredientId = await resolvePlain(ingredientName);
-              return {
-                type: "ingredient" as const,
-                ingredientId,
-                recipeId: null,
-                amounts,
-                rawLine: line.raw,
-                modifier: parsed.modifier ?? null,
-              };
-            }),
-          ),
-        };
-      }),
-    ),
+    sections: sectionPrepared.map(({ section, parsedLines }) => ({
+      name: sanitizeSectionName(section.name),
+      instructions: section.steps.map((step) => ({
+        instruction: step.text,
+      })),
+      ingredients: section.ingredients.map((line, i) =>
+        buildSectionIngredientInput(
+          line.raw,
+          parsedLines[i]!,
+          resolvedFlat[cursor++]!,
+        ),
+      ),
+    })),
   };
 };
 
@@ -284,8 +950,9 @@ export const upsertImportRecipe = async (
   cr: ImportRecipe,
   db: Database,
   actor: ActorContext,
+  options: ImportRecipeConvertOptions = {},
 ) => {
-  const recipeInput = await importRecipeToRecipeInput(cr, db);
+  const recipeInput = await importRecipeToRecipeInput(cr, db, options);
   return await upsertRecipe(recipeInput, db, actor);
 };
 
@@ -294,7 +961,7 @@ export const upsertImportRecipe = async (
  * re-imports upsert by (book, name). See {@link upsertCookbookRecipe}.
  *
  * Sub-recipe links come from the crate's resolved references: an ingredient
- * line whose `ref` targets a recipe already imported from this book becomes
+ * line whose `refs[]` targets a recipe already imported from this book becomes
  * a recipe-linked line. Import in dependency order (`topoOrder`) so forward
  * references resolve on the first pass.
  */
@@ -311,7 +978,7 @@ export const upsertCookbookRecipeFromCookbook = async (
     item,
     chapter,
     db,
-    importCtx,
+    { ...importCtx, cookbookId: importCtx.cookbookId ?? cookbookRef.id },
     options,
   );
 

@@ -14,15 +14,16 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use ingredient::unit::{Measure, MeasureKind, convert_with_fallback, make_graph};
+use ingredient::unit::{Measure, MeasureKind, Unit, convert_with_fallback, make_graph};
+use ingredient::{DensityQualifier, IngredientUsage};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "wasm")]
 use tsify_next::Tsify;
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
-use crate::WAmount;
 use crate::costing::WRowKind;
+use crate::{WAmount, WQuantity};
 
 /// Synthetic unit standing for "one batch of the sub-recipe". Must be already
 /// lowercase and already singular so `Measure::normalize`'s `Unit::Other`
@@ -32,7 +33,7 @@ const BATCH_UNIT: &str = "cubbybatch";
 
 /// One flattened section-ingredient row. Sections carry no meaning here, so the
 /// caller flattens them away.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "wasm", derive(Tsify))]
 pub struct WNeedsRow {
     pub kind: WRowKind,
@@ -43,19 +44,45 @@ pub struct WNeedsRow {
     /// ("salt, to taste").
     #[serde(default)]
     pub amounts: Vec<WAmount>,
+    /// Optional structured v2 quantity (`equivalents`, additive `terms`,
+    /// `per_unit` container sizes). When present and measured, overrides
+    /// `amounts` via `effective_measures()`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "WQuantity | null"))]
+    pub quantity: Option<WQuantity>,
+    /// Optional ingredient lines do not trigger required shortfalls.
+    #[serde(default)]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub optional: bool,
+    /// Optional persisted v2 usage role (e.g. `seasoning`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "IngredientUsage | null"))]
+    pub usage: Option<IngredientUsage>,
+    /// Optional volume-to-weight density qualifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "DensityQualifier | null"))]
+    pub density_qualifier: Option<DensityQualifier>,
+    /// Optional alternate ingredient ids for `"X or Y"` lines.
+    #[serde(default)]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub alternate_ingredient_ids: Vec<String>,
 }
 
 /// One recipe in the closure — a planned root, or a transitively reached sub.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "wasm", derive(Tsify))]
 pub struct WNeedsRecipe {
     pub id: String,
     pub name: String,
-    /// Required for this recipe to be usable *as* a sub-recipe: without it
-    /// there's no way to know how much of a batch the parent is asking for.
+    /// Primary yield for this recipe as a sub-recipe (optional when referenced
+    /// in `"batch"` / `"recipe"` units).
     #[serde(default)]
     #[cfg_attr(feature = "wasm", tsify(optional, type = "WAmount | null"))]
     pub recipe_yield: Option<WAmount>,
+    /// Additional yield equivalents from a v2 `RecipeYield` (e.g. `2 cup`, `480 g`).
+    #[serde(default)]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub recipe_yield_equivalents: Vec<WAmount>,
     pub rows: Vec<WNeedsRow>,
 }
 
@@ -103,6 +130,18 @@ pub struct WExpandedNeed {
     pub line_index: u32,
     /// Empty for a row written directly on the planned recipe.
     pub via: Vec<WNeedsVia>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub optional: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub usage: Option<IngredientUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub density_qualifier: Option<DensityQualifier>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub alternate_ingredient_ids: Vec<String>,
 }
 
 /// Why a sub-recipe's needs are absent. Values match the zod
@@ -157,7 +196,13 @@ pub struct WYieldFractionInput {
     #[cfg_attr(feature = "wasm", tsify(optional, type = "WAmount | null"))]
     pub recipe_yield: Option<WAmount>,
     #[serde(default)]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub recipe_yield_equivalents: Vec<WAmount>,
+    #[serde(default)]
     pub amounts: Vec<WAmount>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "WQuantity | null"))]
+    pub quantity: Option<WQuantity>,
 }
 
 /// Exactly one of `fraction` / `reason` is present. `fraction` is batches of the
@@ -194,6 +239,34 @@ fn usable_yield(recipe_yield: &WAmount) -> bool {
 ///
 /// This is the single implementation of yield scaling. The tree UI reaches it
 /// through the [`recipe_yield_fraction`] export rather than approximating it.
+/// Resolve effective `WAmount`s for a row or yield-fraction input: structured
+/// v2 `quantity` (summing additive terms & multiplying `count * per_unit`) when
+/// measured, else flat `amounts`.
+fn resolve_row_amounts(quantity: Option<&WQuantity>, amounts: &[WAmount]) -> Vec<WAmount> {
+    if let Some(q) = quantity {
+        let eff = q.effective_measures();
+        if !eff.is_empty() {
+            return eff.iter().map(WAmount::from).collect();
+        }
+    }
+    amounts.to_vec()
+}
+
+fn direct_batch_measure(amounts: &[WAmount]) -> Option<Measure> {
+    amounts.iter().find_map(|a| {
+        let m = a.to_measure();
+        if m.unit().normalize() == Unit::Batch && m.value().is_finite() && m.value() > 0.0 {
+            Some(match m.upper_value() {
+                Some(u) if u > m.value() => Measure::with_range(BATCH_UNIT, m.value(), u),
+                _ => Measure::new(BATCH_UNIT, m.value()),
+            })
+        } else {
+            None
+        }
+    })
+}
+
+#[cfg(test)]
 pub(crate) fn yield_fraction(recipe_yield: &WAmount, amounts: &[WAmount]) -> Option<f64> {
     yield_ratio_measure(recipe_yield, amounts).map(|fraction| fraction.value())
 }
@@ -201,16 +274,33 @@ pub(crate) fn yield_fraction(recipe_yield: &WAmount, amounts: &[WAmount]) -> Opt
 /// The validated batch conversion shared with meal food calculation. Returning
 /// the measure preserves range bounds; each caller owns its disclosure policy.
 pub(crate) fn yield_ratio_measure(recipe_yield: &WAmount, amounts: &[WAmount]) -> Option<Measure> {
-    // A zero/negative/non-finite yield is not merely useless, it's dangerous:
-    // `make_graph` divides by the mapping's value, and the rational conversion
-    // SATURATES rather than going infinite, so `finite()` can't reject the
-    // result. A "1 batch = 0 g" edge silently yields a ~9.2e16 factor that
-    // multiplies every descendant need while still reading as real data. The
-    // costing engine gates its weight edge on `> 0.0` for exactly this reason.
-    if !usable_yield(recipe_yield) {
-        return None;
+    yield_ratio_measure_multi(std::slice::from_ref(recipe_yield), amounts)
+}
+
+/// Multi-equivalent yield ratio: connects every usable yield equivalent (plus
+/// `"1 batch"` / `"1 recipe"` via `Unit::Batch`) to `1 cubbybatch`.
+pub(crate) fn yield_ratio_measure_multi(
+    yields: &[WAmount],
+    amounts: &[WAmount],
+) -> Option<Measure> {
+    let usable: Vec<&WAmount> = yields.iter().filter(|y| usable_yield(y)).collect();
+    if usable.is_empty() {
+        return direct_batch_measure(amounts);
     }
-    let pairs = [(recipe_yield.to_measure(), Measure::new(BATCH_UNIT, 1.0))];
+
+    let mut pairs: Vec<(Measure, Measure)> = Vec::with_capacity(usable.len() + 1);
+    let mut has_batch_yield = false;
+    for y in usable {
+        let m = y.to_measure();
+        if m.unit().normalize() == Unit::Batch {
+            has_batch_yield = true;
+        }
+        pairs.push((m, Measure::new(BATCH_UNIT, 1.0)));
+    }
+    if !has_batch_yield {
+        pairs.push((Measure::new("batch", 1.0), Measure::new(BATCH_UNIT, 1.0)));
+    }
+
     let graph = make_graph(&pairs);
     let measures: Vec<Measure> = amounts.iter().map(WAmount::to_measure).collect();
     let fraction = convert_with_fallback(
@@ -218,36 +308,41 @@ pub(crate) fn yield_ratio_measure(recipe_yield: &WAmount, amounts: &[WAmount]) -
         &graph,
         MeasureKind::Other(BATCH_UNIT.to_string()),
     )?;
-    // Belt and braces against a saturated rational or a non-positive amount.
     (fraction.value().is_finite() && fraction.value() > 0.0).then_some(fraction)
 }
 
-/// The batch fraction a parent's written amounts represent, or the reason the
-/// engine declines to guess.
-///
-/// The single ladder behind both [`expand_recipe_needs`] — which turns an `Err`
-/// into a disclosed omission — and the [`recipe_yield_fraction`] export, which
-/// hands the verdict to the tree UI so it can decide its own fallback. Cycle and
-/// UnknownRecipe are deliberately NOT here: those are properties of the
-/// recursion, not of this pair of amounts.
-///
-/// Order matters and mirrors `expand_batch`: a reference with no amount at all
-/// is `NoAmount` even when the sub-recipe also lacks a yield, because that's the
-/// nearer of the two fixes.
 pub fn yield_verdict(
     recipe_yield: Option<&WAmount>,
+    amounts: &[WAmount],
+) -> Result<f64, WNeedsBlockReason> {
+    yield_verdict_multi(recipe_yield, &[], amounts)
+}
+
+/// Multi-equivalent + `Unit::Batch` verdict ladder.
+pub fn yield_verdict_multi(
+    recipe_yield: Option<&WAmount>,
+    equivalents: &[WAmount],
     amounts: &[WAmount],
 ) -> Result<f64, WNeedsBlockReason> {
     if amounts.is_empty() {
         return Err(WNeedsBlockReason::NoAmount);
     }
-    // A declared-but-unusable yield (0, negative, non-finite) is reported as
-    // missing rather than unscalable: the fix is "give this recipe a yield", not
-    // "these units don't relate", and that's what the disclosure will say.
-    let Some(recipe_yield) = recipe_yield.filter(|y| usable_yield(y)) else {
+    let all_yields: Vec<WAmount> = recipe_yield
+        .into_iter()
+        .chain(equivalents.iter())
+        .filter(|y| usable_yield(y))
+        .cloned()
+        .collect();
+    if all_yields.is_empty() {
+        // "1 batch" / "0.5 recipe" is self-denominating even without a declared yield.
+        if let Some(batch) = direct_batch_measure(amounts) {
+            return Ok(batch.value());
+        }
         return Err(WNeedsBlockReason::MissingYield);
-    };
-    yield_fraction(recipe_yield, amounts).ok_or(WNeedsBlockReason::Unscalable)
+    }
+    yield_ratio_measure_multi(&all_yields, amounts)
+        .map(|m| m.value())
+        .ok_or(WNeedsBlockReason::Unscalable)
 }
 
 #[derive(Clone)]
@@ -256,6 +351,10 @@ struct PartialNeed {
     name: String,
     amount: Option<WAmount>,
     via: Vec<WNeedsVia>,
+    optional: bool,
+    usage: Option<IngredientUsage>,
+    density_qualifier: Option<DensityQualifier>,
+    alternate_ingredient_ids: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -346,25 +445,37 @@ impl<'a> Expander<'a> {
         let mut out = BatchExpansion::default();
 
         for row in &recipe.rows {
+            let resolved_amounts = resolve_row_amounts(row.quantity.as_ref(), &row.amounts);
             match row.kind {
-                WRowKind::Ingredient => out.needs.push(PartialNeed {
-                    ingredient_id: row.target_id.clone(),
-                    name: row.name.clone(),
-                    amount: canonical_w_amount(&row.amounts),
-                    via: Vec::new(),
-                }),
+                WRowKind::Ingredient => {
+                    // Unmeasured seasonings ("salt to taste", `usage = Seasoning`
+                    // with no amount) must not poison salt groups with a
+                    // missing-amount entry.
+                    if resolved_amounts.is_empty() && row.usage == Some(IngredientUsage::Seasoning)
+                    {
+                        continue;
+                    }
+                    out.needs.push(PartialNeed {
+                        ingredient_id: row.target_id.clone(),
+                        name: row.name.clone(),
+                        amount: canonical_w_amount(&resolved_amounts),
+                        via: Vec::new(),
+                        optional: row.optional,
+                        usage: row.usage,
+                        density_qualifier: row.density_qualifier,
+                        alternate_ingredient_ids: row.alternate_ingredient_ids.clone(),
+                    });
+                }
                 WRowKind::Recipe => {
                     let blocked = |reason| PartialBlock {
                         recipe_id: row.target_id.clone(),
                         name: row.name.clone(),
                         reason,
-                        amount: row.amounts.first().cloned(),
+                        amount: resolved_amounts.first().cloned(),
                         via: Vec::new(),
                     };
 
                     if visited.contains(&row.target_id) {
-                        // The result now depends on the visited set rather than
-                        // the recipe id, so nothing on this path may be cached.
                         *taint = true;
                         out.blocked.push(blocked(WNeedsBlockReason::Cycle));
                         continue;
@@ -373,7 +484,11 @@ impl<'a> Expander<'a> {
                         out.blocked.push(blocked(WNeedsBlockReason::UnknownRecipe));
                         continue;
                     };
-                    let fraction = match yield_verdict(sub.recipe_yield.as_ref(), &row.amounts) {
+                    let fraction = match yield_verdict_multi(
+                        sub.recipe_yield.as_ref(),
+                        &sub.recipe_yield_equivalents,
+                        &resolved_amounts,
+                    ) {
                         Ok(fraction) => fraction,
                         Err(reason) => {
                             out.blocked.push(blocked(reason));
@@ -392,11 +507,12 @@ impl<'a> Expander<'a> {
                             name: need.name,
                             amount: need.amount.map(|a| a.scale(fraction)),
                             via: prepend(&hop, need.via),
+                            optional: row.optional || need.optional,
+                            usage: need.usage,
+                            density_qualifier: need.density_qualifier,
+                            alternate_ingredient_ids: need.alternate_ingredient_ids,
                         });
                     }
-                    // A partially-expandable sub still contributes what it
-                    // could: the dough's flour lands even when the dough's own
-                    // poolish is cyclic, and the block names exactly what didn't.
                     for block in expansion.blocked {
                         out.blocked.push(PartialBlock {
                             via: prepend(&hop, block.via),
@@ -442,6 +558,10 @@ pub fn expand_recipe_needs_impl(input: &WNeedsInput) -> Result<WNeedsResult, Str
                 amount: need.amount.map(|a| a.scale(line.scale)),
                 line_index: line.line_index,
                 via: need.via,
+                optional: need.optional,
+                usage: need.usage,
+                density_qualifier: need.density_qualifier,
+                alternate_ingredient_ids: need.alternate_ingredient_ids,
             });
         }
         for block in expansion.blocked {
@@ -474,7 +594,12 @@ pub fn expand_recipe_needs(input: WNeedsInput) -> Result<WNeedsResult, String> {
 /// module deliberately knows nothing about costing.
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn recipe_yield_fraction(input: WYieldFractionInput) -> WYieldFraction {
-    match yield_verdict(input.recipe_yield.as_ref(), &input.amounts) {
+    let resolved = resolve_row_amounts(input.quantity.as_ref(), &input.amounts);
+    match yield_verdict_multi(
+        input.recipe_yield.as_ref(),
+        &input.recipe_yield_equivalents,
+        &resolved,
+    ) {
         Ok(fraction) => WYieldFraction {
             fraction: Some(fraction),
             reason: None,
@@ -519,13 +644,17 @@ mod tests {
     }
 
     #[test]
+    fn resolves_pint_to_two_cups() {
+        let f = yield_fraction(&amount("cup", 4.0), &[amount("pint", 1.0)]);
+        assert!(f.is_some_and(|v| (v - 0.5).abs() < 1e-6), "got {f:?}");
+    }
+
+    #[test]
     fn treats_an_unrecognized_unit_as_unscalable() {
-        // "pint" isn't in the unit table, so it parses as Unit::Other and has
-        // no edge to cup. Blocked-and-disclosed is the right degradation —
-        // guessing a conversion here is how a shopping list becomes confidently
-        // wrong.
+        // "ladle" isn't in the unit table, so it parses as Unit::Other and has
+        // no edge to cup.
         assert_eq!(
-            yield_fraction(&amount("cup", 4.0), &[amount("pint", 1.0)]),
+            yield_fraction(&amount("cup", 4.0), &[amount("ladle", 1.0)]),
             None
         );
     }
@@ -625,16 +754,107 @@ mod tests {
     fn export_returns_exactly_one_of_fraction_or_reason() {
         let ok = recipe_yield_fraction(WYieldFractionInput {
             recipe_yield: Some(amount("cup", 4.0)),
+            recipe_yield_equivalents: vec![],
             amounts: vec![amount("cup", 1.0)],
+            quantity: None,
         });
         assert!(ok.fraction.is_some_and(|f| (f - 0.25).abs() < 1e-9));
         assert!(ok.reason.is_none());
 
         let declined = recipe_yield_fraction(WYieldFractionInput {
             recipe_yield: None,
+            recipe_yield_equivalents: vec![],
             amounts: vec![amount("cup", 1.0)],
+            quantity: None,
         });
         assert!(declined.fraction.is_none());
         assert_eq!(declined.reason, Some(WNeedsBlockReason::MissingYield));
+    }
+
+    #[test]
+    fn typed_quantity_container_size_and_batch_and_equivalents_in_needs() {
+        let parsed_cans = crate::parse_ingredient("2 (14.5 oz) cans diced tomatoes");
+        let input: WNeedsInput = serde_json::from_value(serde_json::json!({
+            "lines": [{"recipe_id": "parent", "scale": 1.0, "line_index": 0}],
+            "recipes": [
+                {
+                    "id": "sub",
+                    "name": "Sauce",
+                    "recipe_yield": {"value": 2, "unit": "cup"},
+                    "recipe_yield_equivalents": [{"value": 480, "unit": "g"}],
+                    "rows": [
+                        {
+                            "kind": "ingredient",
+                            "target_id": "tomato",
+                            "name": "diced tomatoes",
+                            "quantity": parsed_cans.quantity
+                        },
+                        {
+                            "kind": "ingredient",
+                            "target_id": "salt",
+                            "name": "salt",
+                            "amounts": [],
+                            "usage": "seasoning"
+                        }
+                    ]
+                },
+                {
+                    "id": "parent",
+                    "name": "Dinner",
+                    "rows": [
+                        {
+                            "kind": "recipe",
+                            "target_id": "sub",
+                            "name": "Sauce",
+                            "amounts": [{"value": 1, "unit": "batch"}]
+                        },
+                        {
+                            "kind": "ingredient",
+                            "target_id": "buttermilk",
+                            "name": "buttermilk",
+                            "amounts": [{"value": 1, "unit": "cup"}],
+                            "optional": true,
+                            "alternate_ingredient_ids": ["yogurt"]
+                        }
+                    ]
+                }
+            ]
+        }))
+        .unwrap();
+
+        let res = expand_recipe_needs_impl(&input).expect("expands");
+        assert!(res.blocked.is_empty());
+        // Unmeasured seasoning is suppressed; only tomato (from 1 batch sub) + buttermilk remain.
+        assert_eq!(res.needs.len(), 2);
+        let tomato = res
+            .needs
+            .iter()
+            .find(|n| n.ingredient_id == "tomato")
+            .expect("tomato need");
+        let tomato_amt = tomato.amount.as_ref().expect("tomato amount");
+        assert_eq!(tomato_amt.unit, "oz");
+        assert!((tomato_amt.value - 29.0).abs() < 1e-6);
+
+        let buttermilk = res
+            .needs
+            .iter()
+            .find(|n| n.ingredient_id == "buttermilk")
+            .expect("buttermilk need");
+        assert!(buttermilk.optional);
+        assert_eq!(buttermilk.alternate_ingredient_ids, vec!["yogurt"]);
+
+        // Multi-equivalent yield also scales via weight equivalent (240 g of 480 g = 0.5).
+        let eq_frac = yield_verdict_multi(
+            Some(&amount("cup", 2.0)),
+            &[amount("g", 480.0)],
+            &[amount("g", 240.0)],
+        );
+        assert_eq!(eq_frac, Ok(0.5));
+
+        // "0.5 recipe" scales even when sub-recipe has no declared yield.
+        assert_eq!(
+            yield_verdict_multi(None, &[], &[amount("recipe", 0.5)]),
+            Ok(0.5)
+        );
     }
 }

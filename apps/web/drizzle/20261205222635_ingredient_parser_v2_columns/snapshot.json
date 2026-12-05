@@ -1,0 +1,363 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "94bc91ca-c2ce-4449-89fa-fc4290b506b4",
+  "prevIds": [
+    "dd16e6a4-d253-48a7-b7f7-e9339d01ddab"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "RecipeSectionIngredient",
+        "parserVersion"
+      ],
+      "writes": [
+        "s|col|public.RecipeSectionIngredient.parserVersion",
+        "n|col|public.RecipeSectionIngredient.parserVersion",
+        "e|col|public.RecipeSectionIngredient.parserVersion"
+      ],
+      "reads": [
+        "n|tbl|public.RecipeSectionIngredient",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "RecipeSectionIngredient",
+        "optional"
+      ],
+      "writes": [
+        "s|col|public.RecipeSectionIngredient.optional",
+        "n|col|public.RecipeSectionIngredient.optional",
+        "e|col|public.RecipeSectionIngredient.optional"
+      ],
+      "reads": [
+        "n|tbl|public.RecipeSectionIngredient",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "RecipeSectionIngredient",
+        "usage"
+      ],
+      "writes": [
+        "s|col|public.RecipeSectionIngredient.usage",
+        "n|col|public.RecipeSectionIngredient.usage",
+        "e|col|public.RecipeSectionIngredient.usage"
+      ],
+      "reads": [
+        "n|tbl|public.RecipeSectionIngredient",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "RecipeSectionIngredient",
+        "form"
+      ],
+      "writes": [
+        "s|col|public.RecipeSectionIngredient.form",
+        "n|col|public.RecipeSectionIngredient.form",
+        "e|col|public.RecipeSectionIngredient.form"
+      ],
+      "reads": [
+        "n|tbl|public.RecipeSectionIngredient",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "RecipeSectionIngredient",
+        "densityQualifier"
+      ],
+      "writes": [
+        "s|col|public.RecipeSectionIngredient.densityQualifier",
+        "n|col|public.RecipeSectionIngredient.densityQualifier",
+        "e|col|public.RecipeSectionIngredient.densityQualifier"
+      ],
+      "reads": [
+        "n|tbl|public.RecipeSectionIngredient",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "RecipeSectionIngredient",
+        "itemsRelation"
+      ],
+      "writes": [
+        "s|col|public.RecipeSectionIngredient.itemsRelation",
+        "n|col|public.RecipeSectionIngredient.itemsRelation",
+        "e|col|public.RecipeSectionIngredient.itemsRelation"
+      ],
+      "reads": [
+        "n|tbl|public.RecipeSectionIngredient",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "RecipeSectionIngredient",
+        "alternateIngredientIds"
+      ],
+      "writes": [
+        "s|col|public.RecipeSectionIngredient.alternateIngredientIds",
+        "n|col|public.RecipeSectionIngredient.alternateIngredientIds",
+        "e|col|public.RecipeSectionIngredient.alternateIngredientIds"
+      ],
+      "reads": [
+        "n|tbl|public.RecipeSectionIngredient",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "RecipeSectionIngredient",
+        "quantity"
+      ],
+      "writes": [
+        "s|col|public.RecipeSectionIngredient.quantity",
+        "n|col|public.RecipeSectionIngredient.quantity",
+        "e|col|public.RecipeSectionIngredient.quantity"
+      ],
+      "reads": [
+        "n|tbl|public.RecipeSectionIngredient",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "RecipeSectionIngredient",
+        "parseQuality"
+      ],
+      "writes": [
+        "s|col|public.RecipeSectionIngredient.parseQuality",
+        "n|col|public.RecipeSectionIngredient.parseQuality",
+        "e|col|public.RecipeSectionIngredient.parseQuality"
+      ],
+      "reads": [
+        "n|tbl|public.RecipeSectionIngredient",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "RecipeSectionIngredient",
+        "RecipeSectionIngredient_parserVersion_idx"
+      ],
+      "writes": [
+        "s|idx|public.RecipeSectionIngredient_parserVersion_idx",
+        "n|idx|public.RecipeSectionIngredient_parserVersion_idx",
+        "e|idx|public.RecipeSectionIngredient_parserVersion_idx",
+        "n|rel|public.RecipeSectionIngredient_parserVersion_idx"
+      ],
+      "reads": [
+        "n|tbl|public.RecipeSectionIngredient",
+        "n|sch|public",
+        "n|col|public.RecipeSectionIngredient.parserVersion"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RecipeSectionIngredient",
+        "name": "parserVersion",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RecipeSectionIngredient",
+        "name": "optional",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RecipeSectionIngredient",
+        "name": "usage",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RecipeSectionIngredient",
+        "name": "form",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RecipeSectionIngredient",
+        "name": "densityQualifier",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RecipeSectionIngredient",
+        "name": "itemsRelation",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RecipeSectionIngredient",
+        "name": "alternateIngredientIds",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RecipeSectionIngredient",
+        "name": "quantity",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RecipeSectionIngredient",
+        "name": "parseQuality",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RecipeSectionIngredient",
+        "name": "RecipeSectionIngredient_parserVersion_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "parserVersion",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

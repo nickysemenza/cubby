@@ -356,8 +356,14 @@ export const recipeHandlers = implementOperationDomain(recipeContract, {
   },
   harvestEquivalences: (context) =>
     harvestEquivalencesReport(context.db, context.usdaClient),
-  scrape: (_context, input) => imports.scrapeWorkflow(input),
-  parseHtml: async (_context, input) => imports.parseHtmlWorkflow(input),
+  scrape: (context, input) => imports.scrapeWorkflow(context, input),
+  parseHtml: (context, input) => imports.parseHtmlWorkflow(context, input),
+  extractFromText: (context, input) =>
+    imports.extractFromTextWorkflow(context, input),
+  extractFromImage: (context, input) =>
+    imports.extractFromImageWorkflow(context, input),
+  extractFromPdf: (context, input) =>
+    imports.extractFromPdfWorkflow(context, input),
   upsertCookbook: (context, input) =>
     imports.upsertCookbookWorkflow(context, input),
   getCookbookSource: (context, input) =>
@@ -383,13 +389,13 @@ export const recipeHandlers = implementOperationDomain(recipeContract, {
       input.detail,
     ),
   tags: (context) => getAllTags(context.db),
-  scrapeUrl: (_context, input) => imports.scrapeWorkflow(input.url),
+  scrapeUrl: (context, input) => imports.scrapeWorkflow(context, input.url),
   importFromUrl: async (context, input) =>
     withLineCoverage(
       context,
       await imports.insertImportWorkflow(
         context,
-        await imports.scrapeWorkflow(input.url),
+        await imports.scrapeWorkflow(context, input.url),
       ),
     ),
   createFromText: async (context, input) => {

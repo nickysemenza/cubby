@@ -19,13 +19,16 @@ import type {
   RawRecipeGraph as RecipeGraphOut,
   RawRecipeOutput as RecipeOut,
 } from "@cubby/schemas/recipe-raw-read";
+import { searchableEntitySchema } from "@cubby/schemas/search";
 import {
   and,
   eq,
   getTableName,
+  ilike,
   inArray,
   isNotNull,
   ne,
+  or,
   type SQL,
   sql,
 } from "drizzle-orm";
@@ -40,6 +43,7 @@ import {
   type RecipeGraphRecipe,
 } from "~/lib/recipe-graph";
 import { recipeOutSignature } from "~/lib/recipe-signature";
+import { normalizeSearchText } from "~/lib/search-normalization";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
   DECLARED_EDGE_DELETE_HOOKS,
@@ -51,7 +55,7 @@ import {
   galleryBinding,
   updateLiveAndReturn,
 } from "~/server/db/helpers/crud";
-import { notDeleted } from "~/server/db/helpers/predicates";
+import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import {
   relations,
@@ -114,6 +118,10 @@ import { loadRecipeMealEvidence } from "~/server/generic/field-explanation/repo/
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { recipeListLabels } from "~/server/generic/list/repo/list-display-labels";
 import { deleteByPolicy } from "~/server/generic/removal/repo/dispositions";
+import {
+  buildAnyPrefixTsQuery,
+  typoMatch,
+} from "~/server/generic/search/repo/search-lexical";
 import {
   resolveAllOrThrow,
   resolveAllPresent,
@@ -283,6 +291,163 @@ export const getCookbookRecipeIdsByTitle = async (
     columns: { id: true, name: true },
   });
   return new Map(rows.map((r) => [normalizeTitle(r.name), r.id]));
+};
+
+export interface HouseholdRecipeMatch {
+  id: RecipeId;
+  shortcode: RecipeShortcode;
+  name: string;
+  cookbookId: CookbookId | null;
+}
+
+/**
+ * Batch exact title lookup across all live household recipes (case-insensitive,
+ * trimmed) for Stage 0 sub-recipe resolution across every import entrypoint.
+ */
+export const findHouseholdRecipesByExactTitles = async (
+  db: Database | DrizzleTransaction,
+  normalizedTitles: readonly string[],
+  excludeRecipeId?: RecipeId,
+): Promise<HouseholdRecipeMatch[]> => {
+  const keys = [
+    ...new Set(
+      normalizedTitles
+        .map((t) => normalizeTitle(t))
+        .filter((t) => t.length > 0),
+    ),
+  ];
+  if (keys.length === 0) return [];
+
+  const rows = await unwrapDb(db)
+    .select({
+      id: recipe.id,
+      shortcode: recipe.shortcode,
+      name: recipe.name,
+      cookbookId: recipe.cookbookId,
+    })
+    .from(recipe)
+    .where(
+      and(
+        notDeleted(recipe),
+        inArray(sql`lower(btrim(${recipe.name}))`, keys),
+        excludeRecipeId ? ne(recipe.id, excludeRecipeId) : undefined,
+      ),
+    );
+
+  return rows.map((row) => ({
+    id: row.id,
+    shortcode: parseShortcodeFor("recipe", row.shortcode),
+    name: row.name,
+    cookbookId: row.cookbookId,
+  }));
+};
+
+const LEXICAL_RECIPE_BATCH_CHUNK = 40;
+
+const lexicalRecipeRowSchema = z.object({
+  key: z.string(),
+  id: z.string(),
+  shortcode: z.string(),
+  name: z.string(),
+  cookbookId: z.string().nullable(),
+});
+
+/**
+ * Batched Postgres trigram + FTS top-K recipe title shortlist for Stage 0
+ * ambiguous sub-recipe resolution.
+ */
+export const findLexicalRecipeCandidatesBatch = async (
+  db: Database | DrizzleTransaction,
+  queries: readonly string[],
+  limitPerQuery = 10,
+  excludeRecipeId?: RecipeId,
+): Promise<Map<string, HouseholdRecipeMatch[]>> => {
+  const uniqueQueries = [
+    ...new Set(queries.map((q) => q.trim()).filter((q) => q.length > 0)),
+  ];
+  const byQuery = new Map<string, HouseholdRecipeMatch[]>();
+  if (uniqueQueries.length === 0) return byQuery;
+
+  for (
+    let offset = 0;
+    offset < uniqueQueries.length;
+    offset += LEXICAL_RECIPE_BATCH_CHUNK
+  ) {
+    const chunk = uniqueQueries.slice(
+      offset,
+      offset + LEXICAL_RECIPE_BATCH_CHUNK,
+    );
+    const arms = chunk.flatMap((query) => {
+      const normalized = normalizeSearchText(query);
+      if (!normalized) return [];
+      const anyPrefix = buildAnyPrefixTsQuery(query);
+      const predicates = [
+        ilike(recipe.name, ilikeContains(normalized)),
+        sql`to_tsvector('english', ${recipe.name}) @@ plainto_tsquery('english', ${normalized})`,
+        sql`similarity(lower(${recipe.name}), ${normalized}) >= 0.3`,
+        ...(anyPrefix
+          ? [
+              sql`EXISTS (
+                SELECT 1
+                FROM "SearchDocument" sd
+                WHERE ${notDeleted("sd")}
+                  AND sd."entityKind" = ${searchableEntitySchema.enum.recipe}
+                  AND sd."entityId" = ${recipe.id}
+                  AND (
+                    sd."searchVector" @@ to_tsquery('simple', ${anyPrefix})
+                    OR ${typoMatch(normalized)}
+                  )
+              )`,
+            ]
+          : []),
+      ];
+      return [
+        sql`(
+          SELECT
+            ${query}::text AS "key",
+            ${recipe.id}::text AS "id",
+            ${recipe.shortcode} AS "shortcode",
+            ${recipe.name} AS "name",
+            ${recipe.cookbookId}::text AS "cookbookId",
+            row_number() OVER (
+              ORDER BY
+                (lower(btrim(${recipe.name})) = ${normalized}) DESC,
+                similarity(lower(${recipe.name}), ${normalized}) DESC,
+                ${recipe.name} ASC
+            ) AS "rank"
+          FROM ${recipe}
+          WHERE ${and(
+            notDeleted(recipe),
+            excludeRecipeId ? ne(recipe.id, excludeRecipeId) : undefined,
+            or(...predicates),
+          )}
+          ORDER BY "rank"
+          LIMIT ${limitPerQuery}
+        )`,
+      ];
+    });
+
+    if (arms.length === 0) continue;
+    const raw = await unwrapDb(db).execute(
+      sql`SELECT "key", "id", "shortcode", "name", "cookbookId" FROM (${sql.join(arms, sql` UNION ALL `)}) candidates ORDER BY "key", "rank"`,
+      "objects",
+    );
+    for (const row of z.array(lexicalRecipeRowSchema).parse(raw)) {
+      const candidate: HouseholdRecipeMatch = {
+        id: parseEntityId("recipe", row.id),
+        shortcode: parseShortcodeFor("recipe", row.shortcode),
+        name: row.name,
+        cookbookId: row.cookbookId
+          ? parseEntityId("cookbook", row.cookbookId)
+          : null,
+      };
+      const existing = byQuery.get(row.key);
+      if (existing) existing.push(candidate);
+      else byQuery.set(row.key, [candidate]);
+    }
+  }
+
+  return byQuery;
 };
 
 /** A nullable tag array is empty when null or zero-length. */
@@ -696,25 +861,35 @@ export const duplicateRecipe = async (
       instructions: section.instructions.map((inst) => ({
         instruction: inst.instruction,
       })),
-      ingredients: section.ingredients.map((ing) =>
-        ing.type === "ingredient"
+      ingredients: section.ingredients.map((ing) => {
+        const sharedProvenance = {
+          amounts: ing.amounts,
+          rawLine: ing.rawLine,
+          modifier: ing.modifier,
+          parserVersion: ing.parserVersion,
+          optional: ing.optional,
+          usage: ing.usage,
+          form: ing.form,
+          densityQualifier: ing.densityQualifier,
+          itemsRelation: ing.itemsRelation,
+          alternateIngredientIds: ing.alternateIngredientIds,
+          quantity: ing.quantity,
+          parseQuality: ing.parseQuality,
+        };
+        return ing.type === "ingredient"
           ? {
               type: "ingredient" as const,
               ingredientId: ing.ingredient.id,
               recipeId: null,
-              amounts: ing.amounts,
-              rawLine: ing.rawLine,
-              modifier: ing.modifier,
+              ...sharedProvenance,
             }
           : {
               type: "recipe" as const,
               recipeId: ing.recipe.id,
               ingredientId: null,
-              amounts: ing.amounts,
-              rawLine: ing.rawLine,
-              modifier: ing.modifier,
-            },
-      ),
+              ...sharedProvenance,
+            };
+      }),
     })),
   };
 
