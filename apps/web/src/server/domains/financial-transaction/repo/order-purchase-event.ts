@@ -2295,6 +2295,28 @@ export function reconcileOrderPurchase(
     });
     keptAllocations.add(key);
   }
+  const isSupersededLumpSeed = (seed: OrderSeed) => {
+    if (seed.target !== expenseRecords || keptExpenses.has(seed.naturalKey))
+      return false;
+    const id = c.recordId(expenseRecords, seed.naturalKey);
+    if (oldLump && id === oldLump.id) return true;
+    return (
+      keptExpenses.size > 0 &&
+      seed.values.lineBasis === "allocation" &&
+      seed.values.economicRole !== "reimbursement"
+    );
+  };
+  const supersededLumpIds = new Set<string>();
+  const oldLumpKey = oldLump ? ownKeyFor(c, expenseRecords, oldLump.id) : null;
+  if (oldLump && (!oldLumpKey || !keptExpenses.has(oldLumpKey)))
+    supersededLumpIds.add(oldLump.id);
+  for (const seed of seeds) {
+    if (!isSupersededLumpSeed(seed)) continue;
+    const id = c.recordId(expenseRecords, seed.naturalKey);
+    if (id) supersededLumpIds.add(id);
+    if (seed.baseline && seed.naturalKey.startsWith("legacy:"))
+      supersededLumpIds.add(seed.naturalKey.slice("legacy:".length));
+  }
   for (const seed of seeds) {
     const kept =
       seed.target === expenseRecords
@@ -2305,10 +2327,11 @@ export function reconcileOrderPurchase(
             ? keptAttributions
             : null;
     if (!kept || kept.has(seed.naturalKey)) continue;
+    if (isSupersededLumpSeed(seed)) continue;
     if (
-      seed.target === expenseRecords &&
-      oldLump &&
-      c.recordId(expenseRecords, seed.naturalKey) === oldLump.id
+      seed.target === attributionRecords &&
+      typeof seed.values.expenseId === "string" &&
+      supersededLumpIds.has(seed.values.expenseId)
     )
       continue;
     write(seed.target, seed.naturalKey, seed.values);
