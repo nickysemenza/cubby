@@ -73,12 +73,10 @@ export function PlacementDetail({
   );
 }
 
-export const productFamilyPlacementCount = (group: ProductSearchGroup) =>
+const productFamilyPlacementCount = (group: ProductSearchGroup) =>
   Math.max(group.placements.length, group.placementCount ?? 0);
 
-export const productFamilyComponentPlacementCount = (
-  group: ProductSearchGroup,
-) =>
+const productFamilyComponentPlacementCount = (group: ProductSearchGroup) =>
   Math.max(
     group.componentPlacements.length,
     group.componentPlacementCount ?? 0,
@@ -351,8 +349,6 @@ export function useExpandedFamilies() {
     collapseAll,
   };
 }
-
-export type ExpandedFamilies = ReturnType<typeof useExpandedFamilies>;
 
 /** The pointer disclosure beside a family's parent row. */
 export function ProductFamilyToggle({

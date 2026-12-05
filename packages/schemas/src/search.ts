@@ -210,9 +210,6 @@ export type SearchPlacementSummary = z.infer<
 export const searchProductFamilyInputSchema = z.object({
   productId: productShortcode,
 });
-export type SearchProductFamilyInput = z.infer<
-  typeof searchProductFamilyInputSchema
->;
 
 export const searchProductFamilyOutSchema = z.object({
   placements: z.array(searchInventoryPlacementSchema),
