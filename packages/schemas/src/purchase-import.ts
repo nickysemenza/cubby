@@ -1,3 +1,4 @@
+import { externalIdSource } from "./external-id";
 import { entityIdSchema } from "./identifier-fields";
 import type { RunTargetState } from "./activity-fields";
 import {
@@ -183,7 +184,35 @@ const orderSourceReferences = z.object({
   payments: z.array(extractionQuote).max(100),
 });
 
+const orderAliasKind = z.enum([
+  "platform_order_id",
+  "order_status_token",
+  "invoice_number",
+]);
+export const orderAlias = z
+  .object({
+    source: externalIdSource,
+    kind: orderAliasKind,
+    value: z.string().trim().min(1).max(2048),
+  })
+  .overwrite((alias) =>
+    alias.kind === "order_status_token"
+      ? {
+          ...alias,
+          value: (alias.value.split(/[?#]/u, 1)[0] ?? "")
+            .replace(/^.*\/orders\//u, "")
+            .replace(/\/$/u, ""),
+        }
+      : alias,
+  )
+  .refine(
+    (alias) =>
+      alias.kind !== "order_status_token" ||
+      /^[A-Za-z0-9_-]+$/u.test(alias.value),
+    "Expected an order status token or /orders/<token> path",
+  );
 export const extractedOrderCandidate = z.object({
+  orderAliases: z.array(orderAlias).max(50).optional(),
   orderId: z.string().trim().min(1).max(300).nullable(),
   sourceReferences: orderSourceReferences
     .optional()
@@ -812,7 +841,9 @@ export const importWriterInput = z.object({
   ledgerPartyId: entityIdSchema("ledgerParty"),
   vendorId: entityIdSchema("vendor"),
   vendorAccountId: entityIdSchema("vendorAccount").nullable(),
-  source: importSourceIdentity,
+  source: importSourceIdentity.extend({
+    kind: importSourceKind.exclude(["browser_order"]),
+  }),
   extraction: importExtractionOutcome,
   primaryDocumentImageId: entityIdSchema("image").nullable(),
   screenshotImageId: entityIdSchema("image").nullable(),

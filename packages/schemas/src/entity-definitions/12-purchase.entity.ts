@@ -46,6 +46,29 @@ export const { definition, readSchemas } = defineEntityModel({
   key: "purchase",
   edges: [
     fkEdge({
+      column: "EntityExternalId.entityId",
+      from: "row:EntityExternalId",
+      to: "purchase",
+      partitioned: true,
+      toEnd: {
+        role: "metadata",
+        label: "external ids",
+        description: "Identifiers assigned by an external source.",
+      },
+      order: 10,
+      onDelete: {
+        code: "soft-delete-metadata",
+        effect: "soft-delete",
+        description:
+          "Release external identifiers when the purchase is deleted.",
+      },
+      onMerge: {
+        code: "repoint-external-identifiers",
+        effect: "repoint",
+        description: "Move external identifiers to the surviving purchase.",
+      },
+    }),
+    fkEdge({
       column: "Expense.purchaseId",
       from: "expense",
       to: "purchase",

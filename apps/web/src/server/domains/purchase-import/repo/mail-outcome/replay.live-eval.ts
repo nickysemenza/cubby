@@ -680,7 +680,8 @@ describe("isolated Mail coordinator replay", () => {
                           call("claim", "claim_next_import_work"),
                           ...scriptedReads,
                           call("extract", EXTRACT_ORDER_TOOL, {
-                            mail: {
+                            source: {
+                              kind: "mail",
                               mailboxId,
                               messageId: from("claim", "email.messageId"),
                               checksum: from("claim", "read.checksum"),

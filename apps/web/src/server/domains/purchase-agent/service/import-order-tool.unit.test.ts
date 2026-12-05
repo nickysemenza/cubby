@@ -1,7 +1,13 @@
 import {
+  extractedOrderInput,
+  extractedMailOrderInput,
+  extractionProposalIdentity,
+} from "@cubby/schemas/extracted-order";
+import {
   commitPurchaseImportInput,
   preparePurchaseImportInput,
 } from "@cubby/schemas/purchase-import";
+import { sha256Hex } from "@cubby/shared/sha256";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonObject } from "@earendil-works/pi-ai";
 import type { ToolExecutionApi } from "@earendil-works/pi-durable";
@@ -21,7 +27,7 @@ const sourceText =
   "Order SYN-100 on 2026-09-20. Synthetic mug 1 x $12.00. Total $12.00.";
 const ordinaryMail = { ...mail, text: sourceText };
 const extraction = {
-  mail,
+  source: { kind: "mail", ...mail },
   vendor: { name: "Synthetic Shop" },
   extraction: {
     status: "ready",
@@ -51,6 +57,29 @@ const extraction = {
   },
   products: [{ kind: "new" }],
 };
+
+it("accepts deterministic extracts without mail excerpts and preserves the digest of a retained mail attempt", async () => {
+  const { sourceReferences: _references, ...candidate } =
+    extraction.extraction.candidate;
+  for (const kind of ["receipt_photo", "vendor_export"]) {
+    const proposal = {
+      ...extraction,
+      source: {
+        kind,
+        externalKey: "synthetic-original",
+        checksum: mail.checksum,
+      },
+      extraction: { status: "ready", candidate },
+    };
+    expect(extractedOrderInput.safeParse(proposal).success).toBe(true);
+    expect(extractedMailOrderInput.safeParse(proposal).success).toBe(false);
+  }
+  const { source: _source, ...fields } =
+    extractedMailOrderInput.parse(extraction);
+  expect(
+    await extractionProposalIdentity(extractedMailOrderInput.parse(extraction)),
+  ).toBe(await sha256Hex(JSON.stringify({ mail, ...fields })));
+});
 
 function writerPeer(
   options: {

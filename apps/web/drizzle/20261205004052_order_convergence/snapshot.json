@@ -1,0 +1,121 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "e2a67493-2aa3-42f8-8f86-6cafcbbfbb58",
+  "prevIds": [
+    "1e7b2dfd-27c5-40de-84c2-7fd44b369506"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SourceOrderObservation",
+        "orderScopeKey"
+      ],
+      "writes": [
+        "s|col|public.SourceOrderObservation.orderScopeKey",
+        "n|col|public.SourceOrderObservation.orderScopeKey",
+        "e|col|public.SourceOrderObservation.orderScopeKey"
+      ],
+      "reads": [
+        "n|tbl|public.SourceOrderObservation",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "VendorAccount",
+        "cursor"
+      ],
+      "writes": [
+        "s|col|public.VendorAccount.cursor",
+        "n|col|public.VendorAccount.cursor",
+        "e|col|public.VendorAccount.cursor"
+      ],
+      "reads": [
+        "n|tbl|public.VendorAccount",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SourceOrderObservation",
+        "sourceKind"
+      ],
+      "writes": [
+        "s|colprop|public.SourceOrderObservation.sourceKind.default"
+      ],
+      "reads": [
+        "n|tbl|public.SourceOrderObservation",
+        "n|sch|public",
+        "n|col|public.SourceOrderObservation.sourceKind"
+      ],
+      "sqlHash": "5cbc1db6fd468295"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "EntityExternalId"
+      ],
+      "writes": [
+        "s|ck|public.EntityExternalId.EntityExternalId_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.EntityExternalId",
+        "n|sch|public",
+        "n|col|public.EntityExternalId.entityKind",
+        "n|col|public.EntityExternalId.kind",
+        "e|col|public.EntityExternalId.entityKind",
+        "e|col|public.EntityExternalId.kind"
+      ],
+      "sqlHash": "fb305654a7a95f5a"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SourceOrderObservation",
+        "name": "orderScopeKey",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"VendorAccount\",\"cursor\"]"
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"SourceOrderObservation\",\"sourceKind\"]",
+      "set": {
+        "default": null
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"EntityExternalId\",\"EntityExternalId_kind_check\"]",
+      "set": {
+        "value": "(\"entityKind\", \"kind\") IN (('product', 'asin'), ('product', 'retailer_sku'), ('product', 'internet_number'), ('product', 'item_number'), ('product', 'catalog_number'), ('product', 'manufacturer_part'), ('product', 'gtin_14'), ('purchase', 'platform_order_id'), ('purchase', 'order_status_token'), ('purchase', 'invoice_number'), ('vendor', 'platform_shop_id'), ('project', 'folder'))"
+      }
+    }
+  ]
+}

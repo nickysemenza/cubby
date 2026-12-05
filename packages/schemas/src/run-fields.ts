@@ -42,7 +42,6 @@ export type { RunPurpose } from "./activity-fields";
 import type { PhotoInventoryRunInput } from "./photo-run-input.js";
 import { plainDate } from "./base-entity.js";
 import { financialTransactionNonZeroAmount } from "./financial-transaction-fields.js";
-import { vendorAccountCursor } from "./vendor-account-fields.js";
 import {
   EMAIL_RECLASSIFY_LIMIT,
   MAIL_HISTORY_FALLBACK_LIMIT,
@@ -324,11 +323,10 @@ const researchObjective = z.discriminatedUnion("kind", [
     vendorId: z.uuid(),
     range: researchDateRange.nullable(),
   }),
-  z.strictObject({
+  z.object({
     kind: z.literal("account_history"),
     vendorAccountId: z.uuid(),
     range: researchDateRange.nullable(),
-    cursor: vendorAccountCursor.nullable(),
   }),
   z.strictObject({
     kind: z.literal("charge_hunt"),

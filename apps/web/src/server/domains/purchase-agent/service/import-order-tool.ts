@@ -1,4 +1,7 @@
-import { extractedOrderInput } from "@cubby/schemas/extracted-order";
+import {
+  extractedMailOrderInput,
+  extractionSourceDigestFields,
+} from "@cubby/schemas/extracted-order";
 import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
 import { MAIL_READ_RESPONSE_MAX_BYTES } from "@cubby/schemas/mailbox-research";
 import {
@@ -63,7 +66,7 @@ export function importExtractedOrderTool(
   ordinaryEvidence: () => (MailAttemptEvidence & { text: string }) | undefined,
 ) {
   const { $schema: _inputDialect, ...parameters } = z.toJSONSchema(
-    extractedOrderInput,
+    extractedMailOrderInput,
     {
       target: "draft-7",
       io: "input",
@@ -94,7 +97,7 @@ export function importExtractedOrderTool(
           value.kind === "operation_error" || value.kind === "writer_refusal",
         diagnostics,
       });
-      const parsed = extractedOrderInput.safeParse(raw);
+      const parsed = extractedMailOrderInput.safeParse(raw);
       if (!parsed.success)
         return finish({
           kind: "incomplete",
@@ -106,9 +109,9 @@ export function importExtractedOrderTool(
       const claimed = ordinaryEvidence();
       if (
         !claimed ||
-        claimed.mailboxId !== args.mail.mailboxId ||
-        claimed.messageId !== args.mail.messageId ||
-        claimed.checksum !== args.mail.checksum
+        claimed.mailboxId !== args.source.mailboxId ||
+        claimed.messageId !== args.source.messageId ||
+        claimed.checksum !== args.source.checksum
       )
         return finish({
           kind: "incomplete",
@@ -131,6 +134,7 @@ export function importExtractedOrderTool(
       const refs = candidate.sourceReferences;
       const quotes = refs
         ? [
+            ...(candidate.orderAliases ?? []).map((alias) => alias.value),
             refs.orderId,
             refs.orderedAt,
             refs.printedGrandTotal,
@@ -170,7 +174,7 @@ export function importExtractedOrderTool(
       const identity = await sha256Hex(
         JSON.stringify({
           runId,
-          mail: args.mail,
+          ...extractionSourceDigestFields(args.source),
           vendorId: args.vendorId,
           vendor: args.vendor,
           targetPurchaseId: args.targetPurchaseId,
@@ -193,10 +197,10 @@ export function importExtractedOrderTool(
             itemOperationId: `extract:${identity}:item`,
             source: {
               kind: "mail_message",
-              externalKey: `${mailProvider}:${args.mail.mailboxId}:${args.mail.messageId}`,
-              checksum: args.mail.checksum,
+              externalKey: `${mailProvider}:${args.source.mailboxId}:${args.source.messageId}`,
+              checksum: args.source.checksum,
             },
-            evidenceChecksum: args.mail.checksum,
+            evidenceChecksum: args.source.checksum,
             extractionRevision: "mail-extraction@2",
             extraction: args.extraction,
             lineIds,

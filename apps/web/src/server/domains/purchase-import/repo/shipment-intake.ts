@@ -5,10 +5,11 @@ import {
   type RunId,
   type LedgerPartyId,
 } from "@cubby/schemas/identifiers";
-import type { ImportWriterInput } from "@cubby/schemas/purchase-import";
+import type { importSourceIdentity } from "@cubby/schemas/purchase-import";
 import type { RetainedShipmentEvidence } from "@cubby/schemas/shipment-evidence";
 import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
 import { and, eq, sql } from "drizzle-orm";
+import type { z } from "zod";
 
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
@@ -27,7 +28,7 @@ import { createAppError } from "~/server/errors/app-error";
 export async function recordImportedShipmentEvidence(
   db: Database,
   input: {
-    source: ImportWriterInput["source"];
+    source: z.infer<typeof importSourceIdentity>;
     runId: RunId | null;
     ledgerPartyId: LedgerPartyId;
     purchaseId: PurchaseId;

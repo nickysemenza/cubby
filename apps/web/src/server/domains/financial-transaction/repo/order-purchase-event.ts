@@ -31,6 +31,7 @@ import {
   normalizeOrderKey,
   resolvePurchaseOwner,
 } from "~/server/domains/purchase-import/policy/order-identity";
+import { orderAuthorityRank } from "~/server/domains/purchase-import/policy/order-source-descriptors";
 import {
   orderEventKey,
   orderPurchaseNaturalKey,
@@ -952,6 +953,11 @@ export function reconcileOrderPurchase(
     new Set(complete.map((row) => row.observation.sourceKind)).size > 1
       ? []
       : complete.filter(proven);
+  const authorityRank = (row: OrderHead) =>
+    orderAuthorityRank(
+      row.observation.sourceKind,
+      row.observation.extraction.candidate,
+    );
   const accepted =
     (provenComplete.length === 1
       ? provenComplete
@@ -960,6 +966,7 @@ export function reconcileOrderPurchase(
         : confirmations
     ).sort(
       (a, b) =>
+        (complete.length ? authorityRank(b) - authorityRank(a) : 0) ||
         b.observation.createdAt.getTime() - a.observation.createdAt.getTime() ||
         b.observation.id.localeCompare(a.observation.id),
     )[0] ?? ownOrders[0]!;
@@ -1513,9 +1520,44 @@ export function reconcileOrderPurchase(
   const ownLineIds = new Set(
     c.existing(expenseRecords).map((key) => c.recordId(expenseRecords, key)),
   );
+  // A more precise source may replace this scope's own generated breakdown
+  // when the existing lines still match the coarser source exactly.
+  const principalFacts = (row: OrderHead) =>
+    JSON.stringify(
+      row.lines
+        .filter((line) => line.lineKind === "principal")
+        .map((line) =>
+          JSON.stringify([
+            line.title.trim().toLowerCase(),
+            line.amountMinor?.toString(),
+            line.quantity ?? 1,
+          ]),
+        )
+        .sort(),
+    );
+  const refinesBreakdown = complete.some(
+    (row) =>
+      authorityRank(row) < authorityRank(accepted) &&
+      row.totalMinor === accepted.totalMinor &&
+      // Replacing the adjustment must preserve the goods or services purchased.
+      principalFacts(row) === principalFacts(accepted) &&
+      row.lines.length === currentLines.length &&
+      row.lines.every((line) =>
+        currentLines.some(
+          (recorded) =>
+            recorded.id ===
+              c.recordId(
+                expenseRecords,
+                `line:${line.binding?.stableLineId ?? line.lineIndex}`,
+              ) &&
+            recorded.cost === line.amountMinor &&
+            recorded.lineKind === line.lineKind,
+        ),
+      ),
+  );
   const provenRevision =
-    provenComplete.length === 1 &&
-    provenComplete[0] === accepted &&
+    ((provenComplete.length === 1 && provenComplete[0] === accepted) ||
+      refinesBreakdown) &&
     !manualSeeds.length &&
     ![...scopeChoices.keys()].some((field) =>
       field.startsWith("line-record:"),

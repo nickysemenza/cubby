@@ -140,10 +140,11 @@ export const sourceOrderObservation = pgTable(
       .primaryKey()
       .default(sql`gen_random_uuid()`),
     sourceClaimId: uuid("sourceClaimId"),
+    orderScopeKey: text("orderScopeKey"),
     orderKey: text("orderKey").notNull(),
     ledgerPartyId: uuid("ledgerPartyId").$type<LedgerPartyId>(),
     emailId: uuid("emailId").$type<EntityId<"email">>(),
-    sourceKind: text("sourceKind").notNull().default("browser_order"),
+    sourceKind: text("sourceKind").notNull(),
     sourceExternalKey: text("sourceExternalKey").notNull().default(""),
     answerHash: text("answerHash"),
     purchaseId: uuid("purchaseId").$type<PurchaseId>(),

@@ -63,6 +63,7 @@ import {
 import { acceptedOrdersBoundTo } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { type RetainedMailSource } from "~/server/domains/purchase-import/repo/import-scope";
 import type { MailRuleCandidate } from "~/server/domains/purchase-import/repo/mail-rule-evidence";
+import { purchaseForOrderAliases } from "~/server/domains/purchase-import/repo/order-aliases";
 import {
   canonicalOrderId,
   normalizeOrderKey,
@@ -687,10 +688,19 @@ export async function reviewOrderTarget(
     { lock: input.phase === "commit" ? "update" : "share", writable: true },
   );
   const claim = retained?.association;
+  const aliasOwner = await purchaseForOrderAliases(
+    db,
+    input.candidate.orderAliases,
+  );
+  if (requestedId && aliasOwner && requestedId !== aliasOwner)
+    throw createAppError(
+      "ORDER_IDENTITY_CANDIDATE",
+      "The selected Purchase and order identifiers disagree.",
+    );
   const resolution = await purchaseOwnerFor(db, {
     vendorId: input.vendorId,
     orderId,
-    explicit: requestedId,
+    explicit: requestedId ?? aliasOwner,
     partyId: input.ledgerPartyId,
     date: input.candidate.orderedAt
       ? householdLocalDate(new Date(input.candidate.orderedAt))
@@ -716,6 +726,11 @@ export async function reviewOrderTarget(
   }
   const target =
     resolution.kind === "existing" ? resolution.purchase : undefined;
+  if (aliasOwner && target && input.distinctFrom.includes(target.shortcode))
+    throw createAppError(
+      "ORDER_IDENTITY_CANDIDATE",
+      "The order identifier belongs to a Purchase marked distinct.",
+    );
   if (target && claim && claim.purchaseId !== target.id)
     throw new Error("This source already belongs to a different Purchase.");
   if (orderId === null && input.mail) {

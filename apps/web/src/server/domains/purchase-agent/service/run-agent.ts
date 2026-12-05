@@ -8,7 +8,7 @@ import {
   type ContextBreakdown,
 } from "@cubby/schemas/context-breakdown";
 import {
-  extractedOrderInput,
+  extractedMailOrderInput,
   extractionProposalIdentity,
 } from "@cubby/schemas/extracted-order";
 import {
@@ -523,7 +523,10 @@ export class PurchaseImportRunAgent
       if (extractionBlock) return { block: extractionBlock };
       const named = z
         .object({
-          mail: mailMessageRef.extend({ checksum: z.string().optional() }),
+          source: mailMessageRef.extend({
+            kind: z.literal("mail"),
+            checksum: z.string().optional(),
+          }),
         })
         .safeParse(call.arguments);
       const namedOrders = z
@@ -538,10 +541,10 @@ export class PurchaseImportRunAgent
         .safeParse(call.arguments.input);
       const foreignMail =
         named.success &&
-        (named.data.mail.mailboxId !== source.mailboxId ||
-          named.data.mail.messageId !== source.messageId ||
-          (named.data.mail.checksum !== undefined &&
-            named.data.mail.checksum !== source.checksum));
+        (named.data.source.mailboxId !== source.mailboxId ||
+          named.data.source.messageId !== source.messageId ||
+          (named.data.source.checksum !== undefined &&
+            named.data.source.checksum !== source.checksum));
       const foreignOrder =
         namedOrders.success &&
         namedOrders.data.orders.some((order) => {
@@ -572,7 +575,7 @@ export class PurchaseImportRunAgent
       const identity = await extractionIdentity(call);
       const proposal =
         call.name === EXTRACT_ORDER_TOOL
-          ? extractedOrderInput.safeParse(call.arguments)
+          ? extractedMailOrderInput.safeParse(call.arguments)
           : undefined;
       const admitted = await this.services().mailAttempt({
         source: { ...source, evidenceVersion: source.evidenceVersion },
@@ -1408,7 +1411,7 @@ function validExtraction(
   call: Pick<import("@earendil-works/pi-ai").ToolCall, "name" | "arguments">,
 ) {
   return call.name === EXTRACT_ORDER_TOOL
-    ? extractedOrderInput.safeParse(call.arguments).success
+    ? extractedMailOrderInput.safeParse(call.arguments).success
     : preparationFacts.safeParse(call.arguments.input).success;
 }
 
@@ -1429,7 +1432,7 @@ async function extractionIdentity(
     "id" | "name" | "arguments"
   >,
 ) {
-  const parsed = extractedOrderInput.safeParse(call.arguments);
+  const parsed = extractedMailOrderInput.safeParse(call.arguments);
   if (parsed.success) return extractionProposalIdentity(parsed.data);
   const prepared = preparationFacts.safeParse(call.arguments.input);
   if (prepared.success)

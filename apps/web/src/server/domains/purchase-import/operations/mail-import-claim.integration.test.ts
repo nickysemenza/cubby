@@ -722,7 +722,8 @@ describe("Mail import claim", () => {
       invocation: "initial-call",
       publicationPossible: false,
       proposal: {
-        mail: {
+        source: {
+          kind: "mail",
           mailboxId,
           messageId: source.messageId,
           checksum: source.rawChecksum,

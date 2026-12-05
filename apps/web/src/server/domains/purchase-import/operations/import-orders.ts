@@ -122,6 +122,7 @@ import {
   modelStyleTokens,
   sharesModelWithinManufacturer,
 } from "~/server/domains/purchase-import/repo/manufacturer-identity";
+import { retainOrderAliases } from "~/server/domains/purchase-import/repo/order-aliases";
 import { recordRetainedImportAcceptance } from "~/server/domains/purchase-import/repo/source-claim-family";
 import { sourceOrderKey } from "~/server/domains/purchase-import/repo/source-order-key";
 import { actorSnapshot, ensureRun } from "~/server/domains/run/repo/ensure-run";
@@ -2366,7 +2367,12 @@ export async function commitPurchaseImport(
                   );
               }
             }
-            if (item && item.outcome !== "conflict" && saved && observation)
+            if (item && item.outcome !== "conflict" && saved && observation) {
+              await retainOrderAliases(
+                database,
+                saved.id,
+                observation.extraction.candidate?.orderAliases,
+              );
               await (
                 await import("~/server/domains/purchase-import/repo/shipment-intake")
               ).recordImportedShipmentEvidence(
@@ -2384,6 +2390,7 @@ export async function commitPurchaseImport(
                 },
                 actorInRun(actor, scope.runId),
               );
+            }
             if (
               !item ||
               item.outcome === "conflict" ||

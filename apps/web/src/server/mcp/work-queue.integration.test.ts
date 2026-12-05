@@ -756,6 +756,7 @@ describe("Agent work authority", () => {
           purchaseId: purchase.id,
           emailId: owner === other.id ? privateMail.id : undefined,
           orderKey: key,
+          sourceKind: "mail_message",
           sourceExternalKey: key,
           checksum: createHash("sha256").update(key).digest("hex"),
           contentFingerprint: key,

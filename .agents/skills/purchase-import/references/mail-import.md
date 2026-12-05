@@ -123,7 +123,7 @@ recovery when Code Mode is unavailable.
      Vendor `search` / `entity_read` finds; or by `vendor.name` exactly as
      the Email names the seller.
      For an ordinary complete Email body without attachments or omitted content,
-     call `import_extracted_order` once with `mail` (the claim's mailboxId,
+     call `import_extracted_order` once with `source` (kind `mail`, the claim's mailboxId,
      messageId and read checksum), the Vendor, the target Purchase when
      `known.purchases` holds this order (otherwise
      `distinctFromPurchases` for each reviewed candidate it is not),

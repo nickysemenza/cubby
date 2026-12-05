@@ -108,6 +108,7 @@ async function carriedExpenseIds(
         ledgerPartyId: orders.ledgerPartyId,
         vendorId: orders.vendorId,
         orderKey: orders.orderKey,
+        orderScopeKey: orders.orderScopeKey,
         extraction: sql<{
           candidate: { orderId: string | null };
         }>`jsonb_build_object('candidate', jsonb_build_object('orderId', ${orders.extraction}#>'{candidate,orderId}'))`,

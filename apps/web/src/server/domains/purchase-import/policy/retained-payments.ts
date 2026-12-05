@@ -49,8 +49,23 @@ const proofDetail = (set: readonly RetainedPayment[]) =>
 export function normalizePaymentSet(
   rows: readonly RetainedPaymentRow[],
 ): NormalizedPayment[] | "conflicting_sources" {
-  const sourceCount = new Set(rows.map((row) => row.sourceClaimId)).size;
-  const byLeg = Object.values(groupBy(rows, paymentKey));
+  const sources = Object.values(
+    groupBy(rows, (row) => row.sourceClaimId ?? ""),
+  );
+  const split = sources.find((set) => set.length > 1);
+  const total = split?.reduce((sum, row) => sum + row.amountMinor, 0n);
+  // An undifferentiated total corroborates the set, never an individual leg.
+  const detailed = sources.filter(
+    (set) =>
+      !(
+        set.length === 1 &&
+        set[0]?.tender === "unknown" &&
+        set[0].cardLastFour === null &&
+        set[0].amountMinor === total
+      ),
+  );
+  const sourceCount = detailed.length;
+  const byLeg = Object.values(groupBy(detailed.flat(), paymentKey));
   const payments: NormalizedPayment[] = [];
   for (const group of byLeg) {
     const [first, ...others] = Object.values(
