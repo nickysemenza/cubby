@@ -22,8 +22,15 @@ export const decisionImageSchema = z.union([
 ]);
 export type DecisionImage = z.infer<typeof decisionImageSchema>;
 
-function embeddedImages(images: readonly DecisionImage[]) {
-  if (images.length > 4) throw new Error("Clef supports at most 4 images.");
+/**
+ * Validate embedded media shared by Workers AI vision models (Clef / Clairic):
+ * up to 4 PNG/JPEG/WebP images, <= 16 MP, <= 4 MiB each, <= 8 MiB total decoded bytes.
+ */
+export function validateEmbeddedImages(
+  images: readonly DecisionImage[],
+  label = "Clef",
+) {
+  if (images.length > 4) throw new Error(`${label} supports at most 4 images.`);
   let totalBytes = 0;
   return images.map((value) => {
     const image = decisionImageSchema.parse(value);
@@ -32,20 +39,22 @@ function embeddedImages(images: readonly DecisionImage[]) {
       const match = /^data:image\/(?:png|jpeg|webp);base64,(.*)$/i.exec(image);
       if (!match)
         throw new Error(
-          "Clef images require embedded PNG, JPEG, or WebP data URLs.",
+          `${label} images require embedded PNG, JPEG, or WebP data URLs.`,
         );
       base64 = match[1]!;
     } else {
       base64 = image.base64;
       if ((image.width === undefined) !== (image.height === undefined)) {
-        throw new Error("Clef image dimensions require both width and height.");
+        throw new Error(
+          `${label} image dimensions require both width and height.`,
+        );
       }
       if (
         image.width !== undefined &&
         image.height !== undefined &&
         image.width * image.height > 16_000_000
       ) {
-        throw new Error("Clef image exceeds 16 megapixels.");
+        throw new Error(`${label} image exceeds 16 megapixels.`);
       }
     }
     if (
@@ -53,15 +62,15 @@ function embeddedImages(images: readonly DecisionImage[]) {
       base64.length % 4 !== 0 ||
       !/^[A-Za-z0-9+/]*={0,2}$/.test(base64)
     ) {
-      throw new Error("Clef image contains invalid base64.");
+      throw new Error(`${label} image contains invalid base64.`);
     }
     const bytes =
       (base64.length / 4) * 3 -
       (base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0);
-    if (bytes > 4 * MIB) throw new Error("Clef image exceeds 4 MiB.");
+    if (bytes > 4 * MIB) throw new Error(`${label} image exceeds 4 MiB.`);
     totalBytes += bytes;
     if (totalBytes > 8 * MIB)
-      throw new Error("Clef images exceed 8 MiB total decoded bytes.");
+      throw new Error(`${label} images exceed 8 MiB total decoded bytes.`);
     return typeof image === "string"
       ? image
       : { content_type: image.content_type, base64 };
@@ -107,7 +116,9 @@ export function buildChoiceInput(
   if (allowNone) criteria[NONE_KEY] = "No listed choice is a suitable match.";
   return {
     state: args.subject,
-    ...(args.images?.length ? { images: embeddedImages(args.images) } : {}),
+    ...(args.images?.length
+      ? { images: validateEmbeddedImages(args.images) }
+      : {}),
     questions: {
       selection: {
         type: "choice",

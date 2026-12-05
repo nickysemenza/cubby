@@ -69,6 +69,8 @@ interface EmbeddingModelDeclaration extends ModelDeclaration {
   gatewayProvider: "workers-ai";
   dimensions: number;
   maxInputTokens: number;
+  /** Neurons consumed per 1M input tokens on Workers AI. */
+  neuronsPerMillionInputTokens: number;
 }
 
 interface RerankerModelDeclaration extends ModelDeclaration {
@@ -76,6 +78,21 @@ interface RerankerModelDeclaration extends ModelDeclaration {
   provider: "cloudflare";
   gatewayProvider: "workers-ai";
   maxInputTokens: number;
+  /** Neurons consumed per 1M input tokens on Workers AI. */
+  neuronsPerMillionInputTokens: number;
+}
+
+/**
+ * A typed slot-extraction model on Workers AI (Clairic / Clairic Flash).
+ * Runs directly on `/workers-ai/run/<model>` with typed field definitions.
+ */
+interface ExtractionModelDeclaration extends ModelDeclaration {
+  role: "extraction";
+  provider: "cloudflare";
+  gatewayProvider: "workers-ai";
+  vision: boolean;
+  /** Neurons consumed per 1M input tokens on Workers AI. */
+  neuronsPerMillionInputTokens: number;
 }
 
 /** A retired model kept only so historical `AiUsage` rows remain priceable. */
@@ -97,6 +114,8 @@ interface DecisionModelDeclaration extends ModelDeclaration {
   selector?: string;
   /** pi-ai classifier model id when it differs from Cubby's `AI_MODELS` key. */
   piModelId?: string;
+  /** Neurons consumed per 1M input tokens on Workers AI (Cloudflare-hosted models only). */
+  neuronsPerMillionInputTokens?: number;
 }
 
 /**
@@ -114,6 +133,7 @@ type AiModelDeclaration =
   | EmbeddingModelDeclaration
   | RerankerModelDeclaration
   | DecisionModelDeclaration
+  | ExtractionModelDeclaration
   | CookbookModelDeclaration
   | RetiredModelDeclaration;
 
@@ -162,6 +182,7 @@ export const AI_MODELS = {
     gatewayProvider: "workers-ai",
     dimensions: 512,
     maxInputTokens: 8192,
+    neuronsPerMillionInputTokens: 154,
   },
   "@cf/baai/bge-reranker-base": {
     role: "reranker",
@@ -169,6 +190,7 @@ export const AI_MODELS = {
     catalogProvider: "cloudflare-workers-ai",
     gatewayProvider: "workers-ai",
     maxInputTokens: 512,
+    neuronsPerMillionInputTokens: 283,
   },
   "text-embedding-3-small": {
     role: "retired",
@@ -189,6 +211,32 @@ export const AI_MODELS = {
     gatewayProvider: "workers-ai",
     selector: "clef",
     vision: true,
+    neuronsPerMillionInputTokens: 21_818,
+  },
+  "@cf/cloudflare/clef-flash": {
+    role: "decision",
+    provider: "cloudflare",
+    catalogProvider: "cloudflare-workers-ai",
+    gatewayProvider: "workers-ai",
+    selector: "clef-flash",
+    vision: true,
+    neuronsPerMillionInputTokens: 3_455,
+  },
+  "@cf/cloudflare/clairic-flash": {
+    role: "extraction",
+    provider: "cloudflare",
+    catalogProvider: "cloudflare-workers-ai",
+    gatewayProvider: "workers-ai",
+    vision: true,
+    neuronsPerMillionInputTokens: 9_091,
+  },
+  "@cf/cloudflare/clairic": {
+    role: "extraction",
+    provider: "cloudflare",
+    catalogProvider: "cloudflare-workers-ai",
+    gatewayProvider: "workers-ai",
+    vision: true,
+    neuronsPerMillionInputTokens: 21_818,
   },
   "classifier:gpt-6-luna": {
     role: "decision",
@@ -263,6 +311,13 @@ export const supportedDecisionModelSchema = z.enum(
 );
 export type SupportedDecisionModel = z.infer<
   typeof supportedDecisionModelSchema
+>;
+
+export const supportedExtractionModelSchema = z.enum(
+  idsWhere({ role: "extraction" }),
+);
+export type SupportedExtractionModel = z.infer<
+  typeof supportedExtractionModelSchema
 >;
 
 /** Decision models reached over Workers AI System One. */
@@ -340,6 +395,18 @@ export const DECISION_MODEL = "typesafe/jev" satisfies SupportedDecisionModel;
 export const VISION_DECISION_MODEL =
   "@cf/cloudflare/clef" satisfies SupportedDecisionModel;
 
+/** Fast low-cost Workers AI vision classifier (`@cf/cloudflare/clef-flash`). */
+export const FAST_VISION_DECISION_MODEL =
+  "@cf/cloudflare/clef-flash" satisfies SupportedDecisionModel;
+
+/** Default Workers AI typed slot-extraction model (`@cf/cloudflare/clairic-flash`). */
+export const EXTRACTION_MODEL =
+  "@cf/cloudflare/clairic-flash" satisfies SupportedExtractionModel;
+
+/** Higher-capacity Workers AI typed slot-extraction escalation model (`@cf/cloudflare/clairic`). */
+export const EXTRACTION_ESCALATION_MODEL =
+  "@cf/cloudflare/clairic" satisfies SupportedExtractionModel;
+
 export const DEFAULT_EMBEDDING_MODEL =
   "@cf/google/embeddinggemma-2" satisfies SupportedEmbeddingModel;
 
@@ -385,4 +452,25 @@ export function getDecisionModelConfig(
   model: SupportedDecisionModel,
 ): DecisionModelDeclaration {
   return AI_MODELS[model];
+}
+
+export function getExtractionModelConfig(
+  model: SupportedExtractionModel,
+): ExtractionModelDeclaration {
+  return AI_MODELS[model];
+}
+
+/**
+ * Workers AI daily free-neuron rate (neurons per 1M input tokens) for a
+ * declared Cloudflare-hosted model, or `null` for non-Workers-AI / BYOK models.
+ */
+export function workersAiNeuronsPerMillionInputTokens(
+  model: string,
+): number | null {
+  if (!Object.hasOwn(AI_MODELS, model)) return null;
+  // SAFETY: own-key check narrows `model` to a declared `AiModelId`.
+  const row = AI_MODELS[model as AiModelId];
+  return "neuronsPerMillionInputTokens" in row
+    ? row.neuronsPerMillionInputTokens
+    : null;
 }

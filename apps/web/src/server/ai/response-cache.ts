@@ -69,6 +69,11 @@ export interface AiResponseCacheKeyInput {
   /** The JSON Schema the provider is asked to answer with. */
   outputSchema?: object;
   embedding?: { text: string; dimensions: number };
+  extraction?: {
+    state: string;
+    fields: Record<string, unknown>;
+    images?: readonly (string | { content_type: string; base64: string })[];
+  };
   request?: AiChatRequest;
 }
 

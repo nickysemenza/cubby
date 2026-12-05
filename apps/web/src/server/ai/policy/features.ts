@@ -128,6 +128,7 @@ export type {
   AiChatFeature,
   AiDecisionFeature,
   AiEmbeddingFeature,
+  AiExtractionFeature,
   AiFeature,
   AiStructuredFeature,
 } from "~/server/ai/policy/feature-identity";

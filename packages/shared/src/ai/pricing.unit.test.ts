@@ -124,6 +124,60 @@ describe("projectAiModelPricing", () => {
       }),
     ).toBeNull();
   });
+
+  it("falls back to verified Workers AI rates for newly added Cloudflare slugs absent from models.dev", () => {
+    expect(pricing["@cf/cloudflare/clef-flash"]).toEqual({
+      provider: "cloudflare",
+      cost: { input: 0.038, output: 0 },
+      limit: null,
+    });
+    expect(pricing["@cf/cloudflare/clairic-flash"]).toEqual({
+      provider: "cloudflare",
+      cost: { input: 0.1, output: 0 },
+      limit: null,
+    });
+    expect(pricing["@cf/cloudflare/clairic"]).toEqual({
+      provider: "cloudflare",
+      cost: { input: 0.24, output: 0 },
+      limit: null,
+    });
+    expect(
+      estimateAiUsageCost(pricing, "cloudflare", "@cf/cloudflare/clef-flash", {
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+      }),
+    ).toBeCloseTo(0.038, 8);
+    expect(
+      estimateAiUsageCost(
+        pricing,
+        "cloudflare",
+        "@cf/cloudflare/clairic-flash",
+        { inputTokens: 1_000_000, outputTokens: 0 },
+      ),
+    ).toBeCloseTo(0.1, 8);
+    expect(
+      estimateAiUsageCost(pricing, "cloudflare", "@cf/cloudflare/clairic", {
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+      }),
+    ).toBeCloseTo(0.24, 8);
+  });
+
+  it("prefers live models.dev pricing over Workers AI fallbacks when present", () => {
+    const providers = catalog();
+    providers["cloudflare-workers-ai"]!.models["@cf/cloudflare/clairic-flash"] =
+      {
+        ...providers["cloudflare-workers-ai"]!.models["@cf/cloudflare/clef"]!,
+        id: "@cf/cloudflare/clairic-flash",
+        name: "@cf/cloudflare/clairic-flash",
+        cost: { input: 0.12, output: 0 },
+      };
+    const projected = projectAiModelPricing(providers);
+    expect(projected["@cf/cloudflare/clairic-flash"]?.cost).toEqual({
+      input: 0.12,
+      output: 0,
+    });
+  });
 });
 
 // Reservations cannot use JSON bytes as billed tokens, underprice repeated

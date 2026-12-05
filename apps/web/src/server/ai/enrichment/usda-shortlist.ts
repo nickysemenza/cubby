@@ -69,13 +69,6 @@ const VARIANT_SEARCH_SPECS: {
   { dataType: "sr_legacy_food", pageSize: 10 },
 ];
 
-/** A product can only link a food by NDB number or UPC. */
-function isLinkable(food: UsdaFoodListRow): boolean {
-  return (
-    food.legacyFoodInfo?.ndb_number != null || !!food.brandedFoodInfo?.gtin_upc
-  );
-}
-
 function formatShortlistLine(food: UsdaFoodListRow): string {
   const brand = food.brandedFoodInfo?.brand_owner
     ? `, ${food.brandedFoodInfo.brand_owner}`
@@ -86,9 +79,8 @@ function formatShortlistLine(food: UsdaFoodListRow): string {
 /**
  * Run every {@link usdaQueryVariants} search concurrently, merge the results
  * in variant order (a variant missing because it deduped away is simply
- * skipped), dedupe by `fdc_id`, drop foods Cubby cannot link, and cap at
- * `limit`. The model picks from a closed set, so an unlinkable food must
- * never be a choice — filtering here is the only way to enforce that.
+ * skipped), dedupe by `fdc_id`, and cap at `limit`. Every USDA food is
+ * linkable by `fdc_id` (including `foundation_food`).
  */
 export async function buildUsdaShortlist(
   usdaService: UsdaLookupPort,
@@ -102,7 +94,7 @@ export async function buildUsdaShortlist(
       return usdaService.listFoods(
         query,
         spec?.dataType,
-        { orderBy: "fdc_id", direction: "asc" },
+        { orderBy: "relevance", direction: "asc" },
         { pageIndex: 0, pageSize: spec?.pageSize ?? 15 },
       );
     }),
@@ -111,7 +103,7 @@ export async function buildUsdaShortlist(
   const byId = new Map<number, UsdaShortlistEntry>();
   for (const { data } of perVariant) {
     for (const food of data) {
-      if (byId.has(food.fdc_id) || !isLinkable(food)) continue;
+      if (byId.has(food.fdc_id)) continue;
       byId.set(food.fdc_id, {
         fdcId: food.fdc_id,
         line: formatShortlistLine(food),

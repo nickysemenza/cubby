@@ -7,17 +7,18 @@ import {
   type AiGatewayEgressRpc,
 } from "~/server/ai/gateway-egress-contract";
 
-/** The egress object's daily Clef token ledger, in memory and without pruning. */
-export function memoryWorkersAiClaims(): AiGatewayEgressRpc["claimWorkersAiTokens"] {
+/** The egress object's shared daily Workers AI neuron ledger, in memory and without pruning. */
+export function memoryWorkersAiClaims(): AiGatewayEgressRpc["claimWorkersAiNeurons"] {
   const days = new Map<string, number>();
   const claims = new Map<string, number>();
-  return async (day, eventId, tokens) => {
+  return async (day, eventId, neurons) => {
     const claimed = claims.get(eventId);
-    if (claimed !== undefined) return { priorTokens: claimed };
-    const priorTokens = days.get(day) ?? 0;
-    days.set(day, priorTokens + tokens);
-    claims.set(eventId, priorTokens);
-    return { priorTokens };
+    if (claimed !== undefined) return { priorNeurons: claimed };
+    const priorNeurons = days.get(day) ?? 0;
+    const micro = Math.max(0, Math.round(neurons * 1_000_000)) / 1_000_000;
+    days.set(day, priorNeurons + micro);
+    claims.set(eventId, priorNeurons);
+    return { priorNeurons };
   };
 }
 
@@ -28,12 +29,12 @@ export function memoryWorkersAiClaims(): AiGatewayEgressRpc["claimWorkersAiToken
  */
 export const gatewayEgressEnv = (
   token = "synthetic-gateway-token",
-  claimWorkersAiTokens = memoryWorkersAiClaims(),
+  claimWorkersAiNeurons = memoryWorkersAiClaims(),
 ) => ({
   AI_GATEWAY_EGRESS: {
     getByName: () =>
       fromPartial<ReturnType<Env["AI_GATEWAY_EGRESS"]["getByName"]>>({
-        claimWorkersAiTokens,
+        claimWorkersAiNeurons,
         fetch: async (request: Request) => {
           const input = gatewayEgressInput.parse(await request.json());
           return runProviderGateway({

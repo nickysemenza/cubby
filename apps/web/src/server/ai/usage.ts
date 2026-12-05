@@ -6,13 +6,15 @@ import type { GatewayResponseInfo } from "@cubby/shared/ai/gateway-request";
 import {
   providerFor,
   type SupportedChatModel,
-  VISION_DECISION_MODEL,
+  workersAiNeuronsPerMillionInputTokens,
 } from "@cubby/shared/ai/models";
 import {
   atFlexTier,
   accountAiUsage,
   type AiAvoidedUsage,
   type AiCostEvidence,
+  WORKERS_AI_DAILY_INCLUDED_NEURONS,
+  WORKERS_AI_USD_PER_NEURON,
 } from "@cubby/shared/ai/pricing";
 import { createLogger } from "@cubby/worker-tracing";
 import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
@@ -445,19 +447,25 @@ export async function recordAiUsage(
   const occurredAt = new Date();
   const eventId = input.eventId ?? crypto.randomUUID();
   const snapshot = port.snapshot ?? snapshotAiUsagePrice;
-  const clefTokens =
+  const neuronsPerMillion =
     input.transport === "gateway" &&
-    input.model === VISION_DECISION_MODEL &&
     input.gatewayCacheStatus !== "hit" &&
     input.inputTokens != null &&
     input.inputTokens > 0
-      ? input.inputTokens
+      ? workersAiNeuronsPerMillionInputTokens(input.model)
+      : null;
+  const workersAiNeurons =
+    neuronsPerMillion !== null && input.inputTokens != null
+      ? (input.inputTokens * neuronsPerMillion) / 1_000_000
       : null;
   const billing =
-    clefTokens !== null
-      ? accountWorkersAiUsage(input, eventId, occurredAt, clefTokens).then(
-          (accounted) => usageBilling(accounted, snapshot),
-        )
+    workersAiNeurons !== null
+      ? accountWorkersAiUsage(
+          input,
+          eventId,
+          occurredAt,
+          workersAiNeurons,
+        ).then((accounted) => usageBilling(accounted, snapshot))
       : insideProduce()
         ? usageBilling(input, snapshot)
         : undefined;
@@ -479,45 +487,39 @@ export async function recordAiUsage(
   else await afterResponse(settle);
 }
 
-// Cloudflare prices Clef at 21,818 neurons per million input tokens.
-const CLEF_NEURONS_PER_TOKEN = 21_818 / 1_000_000;
-const DAILY_INCLUDED_NEURONS = 10_000;
-const USD_PER_NEURON = 0.011 / 1_000;
-
 /**
- * Splits a Clef call between the shared daily allowance and overage from the
- * tokens the household egress object has claimed today. Without a claim the
- * row keeps its unadjusted cost, so usage is never lost.
+ * Splits a Cloudflare Workers AI call between the shared 10,000-neuron daily
+ * allowance and paid overage from the neurons the household egress object has
+ * claimed today across all Workers AI models. Without a claim the row keeps
+ * its unadjusted cost, so usage is never lost.
  */
 async function accountWorkersAiUsage(
   input: RecordAiUsageInput,
   eventId: string,
   occurredAt: Date,
-  tokens: number,
+  neurons: number,
 ): Promise<RecordAiUsageInput> {
   try {
     const egress = getAiGatewayEgress(CUBBY_AI_GATEWAY_ID);
     if (!egress) throw new Error("AI_GATEWAY_EGRESS is unavailable");
-    const { priorTokens } = await egress.claimWorkersAiTokens(
+    const { priorNeurons } = await egress.claimWorkersAiNeurons(
       // oxlint-disable-next-line cubby/no-ad-hoc-calendar-day -- Workers AI's allowance resets at 00:00 UTC
       occurredAt.toISOString().slice(0, 10),
       eventId,
-      tokens,
+      neurons,
     );
-    const prior = priorTokens * CLEF_NEURONS_PER_TOKEN;
-    const current = tokens * CLEF_NEURONS_PER_TOKEN;
     const overage = Math.max(
       0,
-      current - Math.max(0, DAILY_INCLUDED_NEURONS - prior),
+      neurons - Math.max(0, WORKERS_AI_DAILY_INCLUDED_NEURONS - priorNeurons),
     );
     return {
       ...input,
       costEvidence: {
         standard: input.costEvidence?.standard ?? null,
         charged: { source: "estimate", pricingSource: "caller" },
-        billingReason: overage ? "overage" : "included",
+        billingReason: overage > 0 ? "overage" : "included",
         adjustment: {
-          chargedAmount: overage * USD_PER_NEURON,
+          chargedAmount: overage * WORKERS_AI_USD_PER_NEURON,
           description:
             "Estimated from Cubby's recorded Workers AI usage and the shared daily allowance",
         },

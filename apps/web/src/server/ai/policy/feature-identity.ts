@@ -10,6 +10,7 @@ import {
   DECISION_MODEL,
   DEFAULT_EMBEDDING_MODEL,
   DEFAULT_RERANKER_MODEL,
+  EXTRACTION_MODEL,
   FAST_MODEL,
   type OpenAiEffort,
   QUALITY_MODEL,
@@ -17,6 +18,7 @@ import {
   type SupportedChatModel,
   type SupportedDecisionModel,
   type SupportedEmbeddingModel,
+  type SupportedExtractionModel,
   type SupportedRerankerModel,
 } from "@cubby/shared/ai/models";
 import type { z } from "zod";
@@ -57,8 +59,8 @@ export interface AiChatRequest {
   messages: AiMessage[];
 }
 
-/** Embeddings and rerankers share the catalog, while retaining their own runners. */
-type AiTier = ChatTier | "decision" | "embedding" | "reranker";
+/** Extractions, embeddings, and rerankers share the catalog, while retaining their own runners. */
+type AiTier = ChatTier | "decision" | "extraction" | "embedding" | "reranker";
 
 /**
  * The model id each tier's features are stamped with. Chat tiers name their
@@ -70,11 +72,15 @@ export const MODEL_FOR_TIER = {
   standard: STANDARD_MODEL,
   quality: QUALITY_MODEL,
   decision: DECISION_MODEL,
+  extraction: EXTRACTION_MODEL,
   embedding: DEFAULT_EMBEDDING_MODEL,
   reranker: DEFAULT_RERANKER_MODEL,
 } as const satisfies Record<
   AiTier,
-  AiModel | SupportedEmbeddingModel | SupportedRerankerModel
+  | AiModel
+  | SupportedExtractionModel
+  | SupportedEmbeddingModel
+  | SupportedRerankerModel
 >;
 
 export interface AiFeatureShared {
@@ -104,6 +110,9 @@ type AiChatFeatureTier = {
 /** The decision tier has no output to cap and no reasoning dial. */
 type AiDecisionFeatureTier = { tier: "decision" };
 
+/** Typed slot extraction on Workers AI (Clairic / Clairic Flash). */
+type AiExtractionFeatureTier = { tier: "extraction" };
+
 type AiEmbeddingFeatureTier = { tier: "embedding" };
 type AiRerankerFeatureTier = { tier: "reranker" };
 
@@ -115,6 +124,9 @@ export type AiChatFeature = AiFeatureShared &
 /** A feature placed as one closed-set choice by `ai/jev.ts`. */
 export type AiDecisionFeature = AiFeatureShared &
   AiDecisionFeatureTier & { model: SupportedDecisionModel };
+/** A feature placed as typed slot extraction by `ai/clairic-model.ts`. */
+export type AiExtractionFeature = AiFeatureShared &
+  AiExtractionFeatureTier & { model: SupportedExtractionModel };
 export type AiEmbeddingFeature = AiFeatureShared &
   AiEmbeddingFeatureTier & { model: typeof DEFAULT_EMBEDDING_MODEL };
 export type AiRerankerFeature = AiFeatureShared &
@@ -123,6 +135,7 @@ export type AiRerankerFeature = AiFeatureShared &
 export type AiFeature =
   | AiChatFeature
   | AiDecisionFeature
+  | AiExtractionFeature
   | AiEmbeddingFeature
   | AiRerankerFeature;
 
@@ -152,6 +165,7 @@ export function defineFeature<
     (
       | (AiChatFeatureTier & { request: (...args: never[]) => AiChatRequest })
       | AiDecisionFeatureTier
+      | AiExtractionFeatureTier
       | AiEmbeddingFeatureTier
       | AiRerankerFeatureTier
     ),

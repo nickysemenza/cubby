@@ -78,7 +78,7 @@ export const normalizeImportTimes = (
 });
 
 export const normalizeImportYield = (
-  recipeYield: ImportRecipe["meta"]["recipe_yield"],
+  recipeYield: ImportRecipe["meta"]["recipe_yield"] | null,
 ): Omit<NormalizedImportYield, "servings"> => {
   const stringYield = z.string().safeParse(recipeYield);
   if (stringYield.success) {
@@ -90,7 +90,7 @@ export const normalizeImportYield = (
   }
 
   return {
-    yield: recipeYield === undefined ? null : amount.parse(recipeYield),
+    yield: recipeYield == null ? null : amount.parse(recipeYield),
     servingsFromYield: null,
   };
 };

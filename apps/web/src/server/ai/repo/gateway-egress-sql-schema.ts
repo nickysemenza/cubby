@@ -40,21 +40,22 @@ export const creditEpochs = sqliteTable("credit_epochs", {
   epoch: integer("epoch").notNull(),
 });
 
-// Workers AI Clef input tokens claimed per UTC day (`YYYY-MM-DD`), which
-// splits each call between the shared daily neuron allowance and overage.
-export const workersAiDailyUsage = sqliteTable("workers_ai_daily_usage", {
+// Workers AI micro-neurons (1 neuron = 1_000_000 micro-neurons) claimed per
+// UTC day (`YYYY-MM-DD`) across all Cloudflare Workers AI models, splitting
+// each call between the shared 10,000-neuron daily allowance and overage.
+export const workersAiDailyNeurons = sqliteTable("workers_ai_daily_neurons", {
   day: text("day").primaryKey(),
-  tokens: integer("tokens").notNull(),
+  microNeurons: integer("micro_neurons").notNull(),
 });
 
 // One row per claimed usage event, so a retried claim returns its first
-// answer instead of counting its tokens twice.
-export const workersAiDailyClaims = sqliteTable(
-  "workers_ai_daily_claims",
+// answer instead of counting its neurons twice.
+export const workersAiDailyNeuronClaims = sqliteTable(
+  "workers_ai_daily_neuron_claims",
   {
     eventId: text("event_id").primaryKey(),
     day: text("day").notNull(),
-    priorTokens: integer("prior_tokens").notNull(),
+    priorMicroNeurons: integer("prior_micro_neurons").notNull(),
   },
-  (table) => [index("workers_ai_daily_claims_day").on(table.day)],
+  (table) => [index("workers_ai_daily_neuron_claims_day").on(table.day)],
 );

@@ -131,7 +131,8 @@ export async function admitModel(
   tier: AiFeature["tier"],
   planAndPaidOnly = false,
 ): Promise<void> {
-  if (tier === "decision" || tier === "embedding") return;
+  if (tier === "decision" || tier === "embedding" || tier === "extraction")
+    return;
   const status = await (await import("./funding")).readAiFundingStatus(db);
   if (
     (planAndPaidOnly
@@ -175,8 +176,10 @@ const featureName = (feature: AiFeature) =>
     : feature.feature;
 const isHistoryFeature = (feature: AiFeature) =>
   historyFeatures.some((f) => f.feature === feature.feature);
+const isModelAskFeature = (feature: AiFeature) =>
+  feature.tier !== "embedding" && feature.tier !== "extraction";
 const declarations = [...AI_FEATURES, RUN_SUMMARY_FEATURE].filter(
-  (feature) => feature.tier !== "embedding",
+  isModelAskFeature,
 );
 
 export const modelAsks = declarations.map((feature) =>

@@ -500,3 +500,40 @@ fn empty_input_expands_to_nothing() {
     assert!(needs.is_empty());
     assert!(blocked.is_empty());
 }
+
+#[test]
+fn prefers_mass_canonical_amount_for_multi_amount_ingredient() {
+    // Mirrors "1 cup (120 g) flour": mass-first canonical selection picks 120 g
+    // over 1 cup, and scales cleanly with the planned line scale.
+    let (needs, blocked) = expand(WNeedsInput {
+        lines: vec![line("parent", 2.0, 0)],
+        recipes: vec![recipe(
+            "parent",
+            None,
+            vec![
+                WNeedsRow {
+                    kind: WRowKind::Ingredient,
+                    target_id: "flour".into(),
+                    name: "flour".into(),
+                    amounts: vec![amount("cup", 1.0), amount("g", 120.0)],
+                },
+                WNeedsRow {
+                    kind: WRowKind::Ingredient,
+                    target_id: "broth".into(),
+                    name: "broth".into(),
+                    amounts: vec![amount("cup", 2.0), amount("ml", 480.0)],
+                },
+            ],
+        )],
+    });
+
+    assert!(blocked.is_empty(), "{blocked:?}");
+    let flour = need(&needs, "flour").amount.as_ref().expect("flour amount");
+    assert_eq!(flour.unit, "g");
+    close(flour.value, 240.0);
+
+    // Without a weight amount, falls back to the first written amount.
+    let broth = need(&needs, "broth").amount.as_ref().expect("broth amount");
+    assert_eq!(broth.unit, "cup");
+    close(broth.value, 4.0);
+}

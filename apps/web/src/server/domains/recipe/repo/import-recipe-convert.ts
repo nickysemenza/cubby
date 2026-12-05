@@ -159,19 +159,31 @@ const importRecipeToRecipeInput = async (
   return withTransaction(db, build);
 };
 
+export type CookbookRecipeConvertOptions = {
+  /**
+   * Re-parse every ingredient line's `raw` text via the current WASM parser
+   * instead of trusting the `line.parsed` snapshot stored in `Cookbook.rawJson`.
+   * Used during cookbook reprocessing so parser upgrades apply without
+   * re-uploading or re-extracting the EPUB.
+   */
+  reparseIngredients?: boolean;
+};
+
 /**
- * A recipe item from the extracted book tree → `RecipeCreateInput`. The
- * crate already parsed every ingredient line (`line.parsed`, the same
- * `WIngredient` shape the wasm parser returns) and resolved cross-recipe
- * references (`line.ref`, by item id); this converter only resolves
- * ingredient and recipe ids. A reference to a recipe not yet imported stays a
- * plain ingredient line, which is why callers import in dependency order.
+ * A recipe item from the extracted book tree → `RecipeCreateInput`. Initial
+ * imports reuse the crate's parsed lines (`line.parsed`, the same `WIngredient`
+ * shape the wasm parser returns) and resolved cross-recipe references
+ * (`line.ref`, by item id); reprocessing passes `reparseIngredients: true` so
+ * `line.raw` is freshly parsed through `wasm.parse_ingredient_lines`. A
+ * reference to a recipe not yet imported stays a plain ingredient line, which
+ * is why callers import in dependency order.
  */
-const cookbookRecipeToRecipeInput = async (
+export const cookbookRecipeToRecipeInput = async (
   item: CookbookRecipe,
   chapter: string | null,
   db: Database,
   importCtx: CookbookImportContext,
+  options: CookbookRecipeConvertOptions = {},
 ): Promise<RecipeCreateInput> => {
   const parsedYield = normalizeImportYield(item.meta.recipe_yield ?? undefined);
   const nameById = new Map(
@@ -202,55 +214,67 @@ const cookbookRecipeToRecipeInput = async (
     notes: cookbookRecipeNotes(item),
     tags: chapter ? [chapter] : null,
     sections: await Promise.all(
-      item.sections.map(async (section) => ({
-        name: sanitizeSectionName(section.name),
-        instructions: section.steps.map((step) => ({ instruction: step.text })),
-        ingredients: await Promise.all(
-          section.ingredients.map(async (line) => {
-            const amounts = line.parsed.amounts.map((amount) =>
-              parsedAmountToInput({
-                unit: amount.unit,
-                value: amount.value,
-                upper_value: amount.upper_value ?? undefined,
-              }),
-            );
-            const targetRecipeId =
-              line.ref?.kind === "ingredient"
-                ? targetRecipeIdFor(line.ref.target_id)
-                : undefined;
-            if (targetRecipeId) {
-              const codes = await lookupShortcodes(db, [
-                { entity: "recipe", id: targetRecipeId },
-              ]);
-              const recipeId = codes.get(
-                entityRefKey("recipe", targetRecipeId),
+      item.sections.map(async (section) => {
+        const reparsedLines = options.reparseIngredients
+          ? wasm.parse_ingredient_lines(
+              section.ingredients.map((line) => line.raw),
+            )
+          : null;
+        return {
+          name: sanitizeSectionName(section.name),
+          instructions: section.steps.map((step) => ({
+            instruction: step.text,
+          })),
+          ingredients: await Promise.all(
+            section.ingredients.map(async (line, i) => {
+              const parsed = reparsedLines?.[i] ?? line.parsed;
+              const amounts = parsed.amounts.map((amount) =>
+                parsedAmountToInput({
+                  unit: amount.unit,
+                  value: amount.value,
+                  upper_value: amount.upper_value ?? undefined,
+                }),
               );
-              if (!recipeId) {
-                throw new Error(
-                  `Recipe ${targetRecipeId} could not be resolved`,
+              const targetRecipeId =
+                line.ref?.kind === "ingredient"
+                  ? targetRecipeIdFor(line.ref.target_id)
+                  : undefined;
+              if (targetRecipeId) {
+                const codes = await lookupShortcodes(db, [
+                  { entity: "recipe", id: targetRecipeId },
+                ]);
+                const recipeId = codes.get(
+                  entityRefKey("recipe", targetRecipeId),
                 );
+                if (!recipeId) {
+                  throw new Error(
+                    `Recipe ${targetRecipeId} could not be resolved`,
+                  );
+                }
+                return {
+                  type: "recipe" as const,
+                  ingredientId: null,
+                  recipeId: parseShortcodeFor("recipe", recipeId),
+                  amounts,
+                  rawLine: line.raw,
+                  modifier: parsed.modifier ?? null,
+                };
               }
+              const ingredientName =
+                parsed.name.trim().length > 0 ? parsed.name : line.parsed.name;
+              const ingredientId = await resolvePlain(ingredientName);
               return {
-                type: "recipe" as const,
-                ingredientId: null,
-                recipeId: parseShortcodeFor("recipe", recipeId),
+                type: "ingredient" as const,
+                ingredientId,
+                recipeId: null,
                 amounts,
                 rawLine: line.raw,
-                modifier: line.parsed.modifier ?? null,
+                modifier: parsed.modifier ?? null,
               };
-            }
-            const ingredientId = await resolvePlain(line.parsed.name);
-            return {
-              type: "ingredient" as const,
-              ingredientId,
-              recipeId: null,
-              amounts,
-              rawLine: line.raw,
-              modifier: line.parsed.modifier ?? null,
-            };
-          }),
-        ),
-      })),
+            }),
+          ),
+        };
+      }),
     ),
   };
 };
@@ -281,12 +305,14 @@ export const upsertCookbookRecipeFromCookbook = async (
   db: Database,
   actor: ActorContext,
   importCtx: CookbookImportContext,
+  options: CookbookRecipeConvertOptions = {},
 ) => {
   const recipeInput = await cookbookRecipeToRecipeInput(
     item,
     chapter,
     db,
     importCtx,
+    options,
   );
 
   // (cookbookId, title)-scoped upsert + "Book" provenance + FK link.

@@ -1,8 +1,10 @@
 import { runEntityId } from "@cubby/schemas/identifiers";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { fromPartial } from "@total-typescript/shoehorn";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { runWithExecutionCtx } from "~/server/cf-env";
+import { runWithExecutionCtx, setCfEnv } from "~/server/cf-env";
 import { createDatabase } from "~/server/db/database-runtime";
+import { gatewayEgressEnv } from "~/server/testing/ai-gateway-egress";
 
 import type { snapshotAiUsagePrice } from "./pricing";
 import {
@@ -12,6 +14,7 @@ import {
 } from "./usage";
 const snapshot = vi.fn<typeof snapshotAiUsagePrice>();
 beforeEach(() => snapshot.mockResolvedValue({ amount: null, evidence: null }));
+afterEach(() => setCfEnv(undefined));
 
 const runId = runEntityId.parse("00000000-0000-4000-8000-000000000001");
 
@@ -292,5 +295,71 @@ describe("recordAiUsage", () => {
     expect(
       await emitted({ gatewayCacheStatus: "miss", chargedCost: 0.003 }),
     ).toMatchObject({ chargedCost: 0.003 });
+  });
+
+  it("shares the 10,000 daily free neuron allowance across all Cloudflare Workers AI models", async () => {
+    setCfEnv(fromPartial<Env>(gatewayEgressEnv()));
+
+    // 1. Clef consumes 400k tokens -> 8,727.2 neurons (all within 10,000 free).
+    const clef = await emitted({
+      provider: "cloudflare",
+      model: "@cf/cloudflare/clef",
+      inputTokens: 400_000,
+      outputTokens: 0,
+    });
+    expect(clef).toMatchObject({
+      chargedCost: 0,
+      costEvidence: { billingReason: "included" },
+    });
+
+    // 2. Clairic Flash consumes 200k tokens -> 1,818.2 neurons.
+    //    Remaining free = 1,272.8 neurons; overage = 545.4 neurons * ($0.011 / 1,000).
+    const clairicFlash = await emitted({
+      provider: "cloudflare",
+      model: "@cf/cloudflare/clairic-flash",
+      inputTokens: 200_000,
+      outputTokens: 0,
+    });
+    expect(clairicFlash?.costEvidence).toMatchObject({
+      billingReason: "overage",
+    });
+    expect(clairicFlash?.chargedCost).toBeCloseTo(545.4 * (0.011 / 1_000), 8);
+
+    // 3. EmbeddingGemma-2 consumes 10k tokens -> 1.54 neurons (now fully overage).
+    const embedding = await emitted({
+      provider: "cloudflare",
+      model: "@cf/google/embeddinggemma-2",
+      inputTokens: 10_000,
+      outputTokens: 0,
+    });
+    expect(embedding?.costEvidence).toMatchObject({
+      billingReason: "overage",
+    });
+    expect(embedding?.chargedCost).toBeCloseTo(1.54 * (0.011 / 1_000), 8);
+
+    // 4. TypeSafe Jev (BYOK) never draws from the Cloudflare free neuron pool.
+    snapshot.mockResolvedValueOnce({
+      amount: 0.042,
+      evidence: {
+        source: "estimate",
+        pricingSource: "models.dev",
+        pricingSnapshot: {
+          provider: "typesafe",
+          model: "typesafe/jev",
+          capturedAt: "2026-12-05T00:00:00Z",
+          rates: { input: 0.042, output: 0 },
+        },
+      },
+    });
+    const jev = await emitted({
+      provider: "typesafe",
+      model: "typesafe/jev",
+      inputTokens: 1_000_000,
+      outputTokens: 0,
+    });
+    expect(jev).toMatchObject({
+      chargedCost: 0.042,
+      costEvidence: { billingReason: "standard" },
+    });
   });
 });

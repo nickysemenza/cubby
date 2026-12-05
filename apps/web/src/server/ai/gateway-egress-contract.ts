@@ -98,14 +98,14 @@ export interface AiGatewayEgressRpc {
     now?: number,
   ): Promise<void>;
   /**
-   * Adds one Workers AI Clef call's input tokens to `day`'s (UTC
-   * `YYYY-MM-DD`) total and returns the total claimed before it. Idempotent
-   * on `eventId`.
+   * Adds one Workers AI call's neurons to `day`'s (UTC `YYYY-MM-DD`) shared
+   * daily total across all Cloudflare Workers AI models and returns the total
+   * neurons claimed before it. Idempotent on `eventId`.
    */
-  claimWorkersAiTokens(
+  claimWorkersAiNeurons(
     day: string,
     eventId: string,
-    tokens: number,
-  ): Promise<{ priorTokens: number }>;
+    neurons: number,
+  ): Promise<{ priorNeurons: number }>;
   providerGateState(now?: number): Promise<ProviderGateState>;
 }

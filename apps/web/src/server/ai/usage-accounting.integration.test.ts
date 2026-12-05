@@ -65,14 +65,14 @@ async function stubDecisionEgress() {
       }),
     });
   });
-  const claimWorkersAiTokens = memoryWorkersAiClaims();
+  const claimWorkersAiNeurons = memoryWorkersAiClaims();
   setCfEnv(
     fromPartial<Env>({
       AI_GATEWAY_EGRESS: {
         getByName: () =>
           fromPartial<ReturnType<Env["AI_GATEWAY_EGRESS"]["getByName"]>>({
             fetch: fetchEgress,
-            claimWorkersAiTokens,
+            claimWorkersAiNeurons,
           }),
       },
     }),
@@ -302,9 +302,10 @@ describe("AiUsage accounting", () => {
       cacheStatus: "none",
       gatewayLogId: "log-embedding",
       transport: "gateway",
-      costEvidence: { billingReason: "standard" },
+      costEvidence: { billingReason: "included" },
     });
     expect(rows[0]?.standardCost).toBeGreaterThan(0);
+    expect(rows[0]?.chargedCost).toBe(0);
   });
 
   it("records one row for one location vision model call", async () => {

@@ -600,30 +600,30 @@ describe("Jev BYOK egress", () => {
   });
 });
 
-// A retried claim must not count its tokens twice, every caller must see the
-// day's earlier tokens, and past days must not accumulate.
+// A retried claim must not count its neurons twice, every caller must see the
+// day's earlier neurons, and past days must not accumulate.
 describe("Workers AI daily usage", () => {
-  it("claims each event once and forgets past days", async () => {
+  it("claims each event once with micro-neuron precision and forgets past days", async () => {
     const name = crypto.randomUUID();
     const first = env.AI_GATEWAY_EGRESS.getByName(name);
     const second = env.AI_GATEWAY_EGRESS.getByName(name);
     const today = new Date().toISOString().slice(0, 10);
-    expect(await first.claimWorkersAiTokens(today, "a", 100)).toEqual({
-      priorTokens: 0,
+    expect(await first.claimWorkersAiNeurons(today, "a", 100.25)).toEqual({
+      priorNeurons: 0,
     });
-    expect(await second.claimWorkersAiTokens(today, "b", 50)).toEqual({
-      priorTokens: 100,
+    expect(await second.claimWorkersAiNeurons(today, "b", 50.000616)).toEqual({
+      priorNeurons: 100.25,
     });
-    expect(await second.claimWorkersAiTokens(today, "a", 100)).toEqual({
-      priorTokens: 0,
+    expect(await second.claimWorkersAiNeurons(today, "a", 100.25)).toEqual({
+      priorNeurons: 0,
     });
-    expect(await first.claimWorkersAiTokens(today, "c", 1)).toEqual({
-      priorTokens: 150,
+    expect(await first.claimWorkersAiNeurons(today, "c", 1)).toEqual({
+      priorNeurons: 150.250616,
     });
-    await first.claimWorkersAiTokens("2000-01-01", "past", 900);
+    await first.claimWorkersAiNeurons("2000-01-01", "past", 900);
     expect(
-      await first.claimWorkersAiTokens("2000-01-01", "past-retry", 1),
-    ).toEqual({ priorTokens: 0 });
+      await first.claimWorkersAiNeurons("2000-01-01", "past-retry", 1),
+    ).toEqual({ priorNeurons: 0 });
   });
 
   // Populated baseline objects gain the ledger without losing held refusals.
@@ -632,11 +632,12 @@ describe("Workers AI daily usage", () => {
     const now = Date.parse("2099-10-01T02:00:00Z");
     await stub.noteCreditResponse(400, CONSOLE_LIMIT, now);
     await runInDurableObject(stub, (_instance, state) => {
-      state.storage.sql.exec("DROP TABLE workers_ai_daily_claims");
-      state.storage.sql.exec("DROP TABLE workers_ai_daily_usage");
+      state.storage.sql.exec("DROP TABLE workers_ai_daily_neuron_claims");
+      state.storage.sql.exec("DROP TABLE workers_ai_daily_neurons");
       state.storage.sql.exec(
-        "DELETE FROM __drizzle_migrations WHERE name = ?",
+        "DELETE FROM __drizzle_migrations WHERE name IN (?, ?)",
         "20261202222900_workers_ai_daily_usage",
+        "20261205201158_workers_ai_daily_neurons",
       );
     });
     await evictDurableObject(stub);
@@ -645,8 +646,51 @@ describe("Workers AI daily usage", () => {
       reason: CONSOLE_LIMIT,
     });
     const today = new Date().toISOString().slice(0, 10);
-    expect(await stub.claimWorkersAiTokens(today, "first", 10)).toEqual({
-      priorTokens: 0,
+    expect(await stub.claimWorkersAiNeurons(today, "first", 10)).toEqual({
+      priorNeurons: 0,
+    });
+  });
+
+  // Populated Clef token ledgers migrate losslessly into micro-neurons.
+  it("migrates prior Clef token usage into the shared neuron ledger", async () => {
+    const stub = env.AI_GATEWAY_EGRESS.getByName(crypto.randomUUID());
+    const today = new Date().toISOString().slice(0, 10);
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec("DROP TABLE workers_ai_daily_neuron_claims");
+      state.storage.sql.exec("DROP TABLE workers_ai_daily_neurons");
+      state.storage.sql.exec(
+        "DELETE FROM __drizzle_migrations WHERE name = ?",
+        "20261205201158_workers_ai_daily_neurons",
+      );
+      state.storage.sql.exec(
+        "CREATE TABLE workers_ai_daily_usage (day text PRIMARY KEY, tokens integer NOT NULL)",
+      );
+      state.storage.sql.exec(
+        "CREATE TABLE workers_ai_daily_claims (event_id text PRIMARY KEY, day text NOT NULL, prior_tokens integer NOT NULL)",
+      );
+      state.storage.sql.exec(
+        "CREATE INDEX workers_ai_daily_claims_day ON workers_ai_daily_claims (day)",
+      );
+      state.storage.sql.exec(
+        "INSERT INTO workers_ai_daily_usage (day, tokens) VALUES (?, ?)",
+        today,
+        1_000,
+      );
+      state.storage.sql.exec(
+        "INSERT INTO workers_ai_daily_claims (event_id, day, prior_tokens) VALUES (?, ?, ?)",
+        "legacy-event",
+        today,
+        0,
+      );
+    });
+    await evictDurableObject(stub);
+    expect(
+      await stub.claimWorkersAiNeurons(today, "legacy-event", 21.818),
+    ).toEqual({
+      priorNeurons: 0,
+    });
+    expect(await stub.claimWorkersAiNeurons(today, "next-event", 5)).toEqual({
+      priorNeurons: 21.818,
     });
   });
 });
