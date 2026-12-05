@@ -98,18 +98,21 @@ export async function selectRetainedClassificationTargets(
       FROM "Email" JOIN "LedgerParty" owner ON owner.id="Email"."ledgerPartyId"
       WHERE ${retainedMailClassificationPending()} AND owner."userId" IS NOT NULL
         AND "Email".checksum ~ '^[a-f0-9]{64}$'
-    ), questions AS MATERIALIZED (
-      SELECT a.id, a."inputHash", a."sentAt", a."cancelledAt", a."lastError",
-        a.input #>> '{input,owner,ledgerPartyId}' AS party, a.input #>> '{input,owner,mailboxId}' AS mailbox,
-        a.input #>> '{input,message,messageId}' AS message, a.input #>> '{input,message,checksum}' AS checksum
-      FROM "Ask" a WHERE a.feature=${RETAINED_MAIL_CLASSIFICATION_FEATURE}
-        AND a."promptVersion"=${promptVersion}
     ), ready AS MATERIALIZED (
       SELECT DISTINCT ON (c.id) c.*, (ans."inputHash" IS NOT NULL OR (${terminalSent(sql`a`)})) AS cached,
         coalesce(ans.output->>'disposition'=${"classified"}, false) AS verdict,
         coalesce(ans.output->>'relevance'=${"related"}, false) AS related
-      FROM candidates c LEFT JOIN questions a ON a.party=c."ledgerPartyId"::text AND a.mailbox=c."mailboxId"
-        AND a.message=c."messageId" AND a.checksum=c.checksum
+      FROM candidates c
+      LEFT JOIN LATERAL (
+        SELECT a.id, a."inputHash", a."sentAt", a."cancelledAt", a."lastError"
+        FROM "Ask" a
+        WHERE a.feature=${RETAINED_MAIL_CLASSIFICATION_FEATURE}
+          AND a."promptVersion"=${promptVersion}
+          AND a.input #>> '{input,owner,ledgerPartyId}' = c."ledgerPartyId"::text
+          AND a.input #>> '{input,owner,mailboxId}' = c."mailboxId"
+          AND a.input #>> '{input,message,messageId}' = c."messageId"
+          AND a.input #>> '{input,message,checksum}' = c.checksum
+      ) a ON true
       LEFT JOIN "Answer" ans ON ans."inputHash"=a."inputHash"
       WHERE ans.output->>'disposition'=${"classified"}
         OR (c.awaiting AND (

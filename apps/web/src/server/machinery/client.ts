@@ -8,7 +8,7 @@ import { retryDoCall } from "~/server/lib/do-retry";
 const MACHINERY_LOCATION_HINT = "wnam" as const;
 const HOUSEHOLD_MACHINERY_NAME = "household";
 
-function getHouseholdMachineryStub() {
+export function getHouseholdMachineryStub() {
   const ns = getHouseholdMachineryNamespace();
   if (!ns) return null;
   return ns.get(ns.idFromName(HOUSEHOLD_MACHINERY_NAME), {
@@ -32,10 +32,20 @@ export function getRunStub(runId: string) {
   });
 }
 
+import type { HostedRunPurpose } from "./run/rpc";
+
 export function isRunActorHostedPurpose(
   purpose: string,
-): purpose is "shop_sync" | "mail_discovery" {
-  return purpose === "shop_sync" || purpose === "mail_discovery";
+): purpose is HostedRunPurpose {
+  return (
+    purpose === "shop_sync" ||
+    purpose === "mail_discovery" ||
+    purpose === "mail_import" ||
+    purpose === "photo_inventory" ||
+    purpose === "sweep" ||
+    purpose === "maintenance" ||
+    purpose === "mail_reclassify"
+  );
 }
 
 export function hasRunActorBinding(): boolean {

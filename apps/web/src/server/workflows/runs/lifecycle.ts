@@ -8,8 +8,11 @@ import {
   HISTORICAL_MAIL_IMPORT_OFF_LABEL,
 } from "@cubby/schemas/mailbox-research";
 import {
+  mailReclassifyRunInput,
   RUN_ASK_OUTCOME_WAIT,
   runStatus,
+  runWorkClass,
+  sweepRunInput,
   type ExecutedRunPurpose,
   type RunPurpose,
 } from "@cubby/schemas/run-fields";
@@ -95,7 +98,10 @@ export function buildRunActorInput(
   owner: Pick<
     typeof runTable.$inferSelect,
     "purpose" | "actorUserId" | "ledgerPartyId" | "input"
-  >,
+  > & {
+    agentSessionId?: string | null;
+    dispatchEventId?: string | null;
+  },
   scope?: ReturnType<typeof retainedMailDiscoveryScope>,
 ): Record<string, unknown> {
   if (owner.purpose === "mail_discovery") {
@@ -106,6 +112,45 @@ export function buildRunActorInput(
       ledgerPartyId: owner.ledgerPartyId,
       mailboxId: parsed?.mailboxId ?? null,
       broadMail: scope?.kind === "mailbox" && scope.mode === "broad",
+    };
+  }
+  if (owner.purpose === "mail_reclassify") {
+    const parsed = mailReclassifyRunInput.safeParse(owner.input).data;
+    return {
+      kind: "mail_reclassify",
+      actorUserId: owner.actorUserId,
+      ledgerPartyId: owner.ledgerPartyId,
+      mailboxId: parsed?.mailboxId ?? null,
+      mode: parsed?.mode ?? "relevance",
+      retained: parsed?.retained === true,
+      fallback: parsed?.fallback === true,
+    };
+  }
+  if (owner.purpose === "sweep") {
+    const parsed = sweepRunInput.safeParse(owner.input).data;
+    return {
+      kind: "sweep",
+      actorUserId: owner.actorUserId,
+      ledgerPartyId: owner.ledgerPartyId,
+      families: parsed?.families.map((entry) => entry.family) ?? [],
+    };
+  }
+  if (owner.purpose === "maintenance") {
+    return {
+      kind: "maintenance",
+      actorUserId: owner.actorUserId,
+      ledgerPartyId: owner.ledgerPartyId,
+    };
+  }
+  if (owner.purpose === "mail_import" || owner.purpose === "photo_inventory") {
+    return {
+      kind: owner.purpose,
+      actorUserId: owner.actorUserId,
+      ledgerPartyId: owner.ledgerPartyId,
+      ...(owner.agentSessionId ? { agentSessionId: owner.agentSessionId } : {}),
+      ...(owner.dispatchEventId
+        ? { dispatchEventId: owner.dispatchEventId }
+        : {}),
     };
   }
   const base =
@@ -131,6 +176,10 @@ export async function startOrResumeRunActor(input: {
   actorInput: Record<string, unknown>;
   /** Current Neon Run.commitSeq so restarted/resumed actors never replay stale seqs. */
   commitSeqBase?: number;
+  initialCursor?: Record<string, unknown>;
+  runAfterMs?: number;
+  event?: Record<string, unknown>;
+  drainAdmitted?: boolean;
   reason?: string;
   preferStart?: boolean;
 }): Promise<void> {
@@ -149,16 +198,33 @@ export async function startOrResumeRunActor(input: {
           commitSeqBase,
           neonRowConfirmed: true,
           input: input.actorInput,
+          ...(input.initialCursor
+            ? { initialCursor: input.initialCursor }
+            : {}),
+          ...(input.runAfterMs !== undefined
+            ? { runAfterMs: input.runAfterMs }
+            : {}),
         });
         if (started.status !== "running") {
           await stub.resume({
             generation: input.generation,
             memberRequested: input.memberRequested,
             commitSeqBase,
+            ...(input.runAfterMs !== undefined
+              ? { runAfterMs: input.runAfterMs }
+              : {}),
             reason: input.reason ?? "launch",
           });
         } else if (input.memberRequested && !started.memberRequested) {
           await stub.promote(input.generation);
+        }
+        if (input.event) {
+          await stub.enqueueEvent(input.event, {
+            generation: input.generation,
+            memberRequested: input.memberRequested,
+            drainAdmitted: input.drainAdmitted,
+            runAfterMs: input.runAfterMs,
+          });
         }
         return;
       }
@@ -166,6 +232,9 @@ export async function startOrResumeRunActor(input: {
         generation: input.generation,
         memberRequested: input.memberRequested,
         commitSeqBase,
+        ...(input.runAfterMs !== undefined
+          ? { runAfterMs: input.runAfterMs }
+          : {}),
         reason: input.reason ?? "resume",
       });
       if (resumed.status === "empty") {
@@ -178,6 +247,20 @@ export async function startOrResumeRunActor(input: {
           commitSeqBase,
           neonRowConfirmed: true,
           input: input.actorInput,
+          ...(input.initialCursor
+            ? { initialCursor: input.initialCursor }
+            : {}),
+          ...(input.runAfterMs !== undefined
+            ? { runAfterMs: input.runAfterMs }
+            : {}),
+        });
+      }
+      if (input.event) {
+        await stub.enqueueEvent(input.event, {
+          generation: input.generation,
+          memberRequested: input.memberRequested,
+          drainAdmitted: input.drainAdmitted,
+          runAfterMs: input.runAfterMs,
         });
       }
     },
@@ -674,6 +757,128 @@ async function reviveRunAsks(tx: Database, runId: RunId) {
   });
 }
 
+function hasMemberRequestProgress(progress: unknown): boolean {
+  return (
+    typeof progress === "object" &&
+    progress !== null &&
+    PASS_MEMBER_KEY in progress &&
+    progress[PASS_MEMBER_KEY] !== null &&
+    progress[PASS_MEMBER_KEY] !== undefined
+  );
+}
+
+async function launchHostedPassRunActor(
+  tx: Database,
+  ctx: {
+    owner: typeof runTable.$inferSelect;
+    input: LaunchWorkflowRunInput & { purpose: HostedRunPurpose };
+    pass: Awaited<ReturnType<typeof readRunPass>>;
+  },
+): Promise<LaunchedWorkflowRun | null> {
+  const { owner, input, pass } = ctx;
+  const currentAttempt =
+    progressAttempt.safeParse(owner.progress).data?.attempt ?? 0;
+  const actorLive =
+    owner.commitSeq !== null &&
+    currentAttempt > 0 &&
+    owner.status === "running";
+  const effectiveMemberRequested = Boolean(
+    input.memberRequested ||
+    runWorkClass(owner) === "immediate" ||
+    hasMemberRequestProgress(owner.progress) ||
+    (!input.automatic && owner.status !== "running"),
+  );
+  const actorInput = buildRunActorInput(owner);
+  const actorTrigger = toRunActorTrigger(owner.trigger);
+  const commitSeqBase = owner.commitSeq ?? 0;
+
+  if (input.automatic && owner.commitSeq !== null) {
+    if (!actorLive && currentAttempt > 0) return null;
+    if (actorLive) {
+      // Revive an orphaned Run whose initial post-commit DO RPC was lost without disturbing a live/parked actor.
+      await repositoryAfterCommit(tx, async () => {
+        const stub = getRunStub(input.runId);
+        if (!stub) return;
+        await retryDoCall(
+          async () => {
+            const state = await stub.state();
+            if (state.status === "empty") {
+              await stub.start({
+                runId: input.runId,
+                purpose: input.purpose,
+                generation: currentAttempt,
+                trigger: actorTrigger,
+                memberRequested: effectiveMemberRequested,
+                commitSeqBase,
+                neonRowConfirmed: true,
+                input: actorInput,
+              });
+            } else if (input.memberRequested && !state.memberRequested) {
+              await stub.promote(currentAttempt);
+            }
+          },
+          { maxAttempts: 2 },
+        );
+      });
+      return {
+        attempt: currentAttempt,
+        instanceId: `run:${input.runId}`,
+      };
+    }
+  }
+  if (owner.status === "completed") {
+    if (input.automatic) return null;
+    if (!(await runOwesWork(tx, input.runId)))
+      throw new Error("Completed Run cannot be relaunched; create a new Run");
+  }
+  const generation = actorLive ? currentAttempt : currentAttempt + 1;
+  if (pass) {
+    const { cancelWork } = await import("~/server/kernel/api");
+    await cancelWork(tx, {
+      table: "Pass",
+      name: RUN_EXECUTE_PASS,
+      key: input.runId,
+    });
+  }
+  // `mailReclassificationCheckpoint` is a strict Zod object, so never stamp extra keys onto it.
+  const memberProgress =
+    effectiveMemberRequested && input.purpose !== "mail_reclassify"
+      ? { [PASS_MEMBER_KEY]: new Date().toISOString() }
+      : {};
+  await getDb(tx)
+    .update(runTable)
+    .set({
+      status: "running",
+      endedAt: null,
+      failureCode: null,
+      dispatchError: null,
+      commitSeq: sql`coalesce(${runTable.commitSeq}, 0)`,
+      progress:
+        input.purpose === "mail_reclassify"
+          ? sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingWaitUntil' - 'fundingReleasedAt') || jsonb_build_object('attempt', ${generation}::int)`
+          : sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingReleasedAt' - 'fundingWaitUntil' - 'admissionRequestedAt' ${effectiveMemberRequested ? sql`` : sql`- ${PASS_MEMBER_KEY}`}) || ${JSON.stringify(memberProgress)}::jsonb || jsonb_build_object('attempt', ${generation}::int)`,
+    })
+    .where(eq(runTable.id, input.runId));
+  await repositoryAfterCommit(tx, async () => {
+    await startOrResumeRunActor({
+      runId: input.runId,
+      purpose: input.purpose,
+      generation,
+      trigger: actorTrigger,
+      memberRequested: effectiveMemberRequested,
+      actorInput,
+      commitSeqBase,
+      preferStart: currentAttempt === 0 || actorLive,
+      reason: input.automatic ? "launch" : "member_launch",
+    });
+  });
+  if (!input.automatic) await reviveRunAsks(tx, input.runId);
+  return {
+    attempt: generation,
+    instanceId: `run:${input.runId}`,
+  };
+}
+
 /**
  * Launch, resume or retry a step-ledger or AI-work Run through its Pass. A
  * live Pass keeps its generation and transient backoff. A finished, cancelled
@@ -702,76 +907,11 @@ async function launchPassRun(
       hasRunActorBinding() &&
       (isRunActorHostedPurpose(input.purpose) || owner.commitSeq !== null);
     if (useRunActor && isRunActorHostedPurpose(input.purpose)) {
-      const currentAttempt =
-        progressAttempt.safeParse(owner.progress).data?.attempt ?? 0;
-      const actorLive =
-        owner.commitSeq !== null &&
-        currentAttempt > 0 &&
-        owner.status === "running";
-      if (input.automatic && owner.commitSeq !== null) {
-        if (!actorLive && currentAttempt > 0) return null;
-        if (actorLive) {
-          return {
-            attempt: currentAttempt,
-            instanceId: `run:${input.runId}`,
-          };
-        }
-      }
-      if (owner.status === "completed") {
-        if (input.automatic) return null;
-        if (!(await runOwesWork(tx, input.runId)))
-          throw new Error(
-            "Completed Run cannot be relaunched; create a new Run",
-          );
-      }
-      const generation = actorLive ? currentAttempt : currentAttempt + 1;
-      if (pass) {
-        const { cancelWork } = await import("~/server/kernel/api");
-        await cancelWork(tx, {
-          table: "Pass",
-          name: RUN_EXECUTE_PASS,
-          key: input.runId,
-        });
-      }
-      const effectiveMemberRequested = Boolean(
-        input.memberRequested || !input.automatic,
-      );
-      const memberProgress = effectiveMemberRequested
-        ? { [PASS_MEMBER_KEY]: new Date().toISOString() }
-        : {};
-      await getDb(tx)
-        .update(runTable)
-        .set({
-          status: "running",
-          endedAt: null,
-          failureCode: null,
-          dispatchError: null,
-          commitSeq: sql`coalesce(${runTable.commitSeq}, 0)`,
-          progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingReleasedAt' - 'fundingWaitUntil' - 'admissionRequestedAt' ${effectiveMemberRequested ? sql`` : sql`- ${PASS_MEMBER_KEY}`}) || ${JSON.stringify(memberProgress)}::jsonb || jsonb_build_object('attempt', ${generation}::int)`,
-        })
-        .where(eq(runTable.id, input.runId));
-      const actorPurpose = input.purpose;
-      const actorInput = buildRunActorInput(owner);
-      const actorTrigger = toRunActorTrigger(owner.trigger);
-      const commitSeqBase = owner.commitSeq ?? 0;
-      await repositoryAfterCommit(tx, async () => {
-        await startOrResumeRunActor({
-          runId: input.runId,
-          purpose: actorPurpose,
-          generation,
-          trigger: actorTrigger,
-          memberRequested: effectiveMemberRequested,
-          actorInput,
-          commitSeqBase,
-          preferStart: currentAttempt === 0,
-          reason: input.automatic ? "launch" : "member_launch",
-        });
+      return launchHostedPassRunActor(tx, {
+        owner,
+        input: { ...input, purpose: input.purpose },
+        pass,
       });
-      if (!input.automatic) await reviveRunAsks(tx, input.runId);
-      return {
-        attempt: generation,
-        instanceId: `run:${input.runId}`,
-      };
     }
     const live =
       pass !== null &&
@@ -809,7 +949,7 @@ async function launchPassRun(
         endedAt: null,
         failureCode: null,
         dispatchError: null,
-        progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingReleasedAt' - 'admissionRequestedAt') || jsonb_build_object('attempt', ${generation}::int)`,
+        progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingReleasedAt' - 'fundingWaitUntil' - 'admissionRequestedAt') || jsonb_build_object('attempt', ${generation}::int)`,
       })
       .where(eq(runTable.id, input.runId));
     if (!input.automatic) await reviveRunAsks(tx, input.runId);
@@ -1435,4 +1575,32 @@ export async function claimWorkflowRun(
     )
     .limit(1);
   return row ?? null;
+}
+
+/**
+ * Bounded stale-Run expiry page for maintenance's `runs` step, preserving
+ * live-coordinator exemptions without running Pass reconciliation per page.
+ */
+export async function expireStaleRunsPageForMaintenance(
+  db: Database,
+  now = new Date(),
+  options: { after?: { updatedAt: string; id: string } | null } = {},
+) {
+  const [
+    { expireStaleRunsPage },
+    { liveCoordinatorRuns },
+    { liveHostedCoordinatorRunIds },
+  ] = await Promise.all([
+    import("~/server/domains/purchase-import/operations/run-review"),
+    import("~/server/workflows/runs/run-pass"),
+    import("~/server/workflows/catch-up"),
+  ]);
+  const [passLive, hostedLive] = await Promise.all([
+    liveCoordinatorRuns(db),
+    liveHostedCoordinatorRunIds(now),
+  ]);
+  return expireStaleRunsPage(db, now, {
+    exempt: [...new Set([...passLive, ...hostedLive])],
+    after: options.after,
+  });
 }

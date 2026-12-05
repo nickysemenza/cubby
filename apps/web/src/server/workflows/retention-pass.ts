@@ -5,8 +5,8 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { definePass } from "~/server/kernel/api";
 import { passPageLimit } from "~/server/kernel/context";
 
-const IMAGE_EVENT_PAGE_SIZE = 2_000;
-const PASS_LIMIT = 2_000;
+const IMAGE_EVENT_PAGE_SIZE = 500;
+const PASS_LIMIT = 500;
 const imageEventPruneCursor = z.object({
   occurredAt: z.iso.datetime(),
   id: z.uuid(),
@@ -34,29 +34,33 @@ export const retentionPass = definePass({
             after,
             passPageLimit(IMAGE_EVENT_PAGE_SIZE),
           );
+    if (page.next || page.ids.length > 0) {
+      return {
+        cursor: page.next ?? "passes",
+        done: false,
+        async publish(tx) {
+          await pruneImageProcessingEvents(tx, page.ids);
+        },
+      };
+    }
     const limit = passPageLimit(PASS_LIMIT);
-    const morePasses =
-      !page.next &&
-      (await claim.fenced(async (tx) => {
-        const deleted = await repositoryQueries(tx).execute<{
-          pruned: number;
-        }>(sql`
-          WITH doomed AS (
-            SELECT name, key FROM "Pass"
-            WHERE name <> ${recordedOrderHistoryPass.name} AND (
-              ("doneAt" IS NOT NULL AND "updatedAt" < now() - interval '8 days')
-              OR ("cancelledAt" IS NOT NULL AND "updatedAt" < now() - interval '14 days')
-            )
-            LIMIT ${limit} FOR UPDATE SKIP LOCKED
-          ) DELETE FROM "Pass" p USING doomed d WHERE p.name = d.name AND p.key = d.key RETURNING 1`);
-        return deleted.rows.length === limit;
-      }));
+    const morePasses = await claim.fenced(async (tx) => {
+      const deleted = await repositoryQueries(tx).execute<{
+        pruned: number;
+      }>(sql`
+        WITH doomed AS (
+          SELECT name, key FROM "Pass"
+          WHERE name <> ${recordedOrderHistoryPass.name} AND (
+            ("doneAt" IS NOT NULL AND "updatedAt" < now() - interval '8 days')
+            OR ("cancelledAt" IS NOT NULL AND "updatedAt" < now() - interval '14 days')
+          )
+          LIMIT ${limit} FOR UPDATE SKIP LOCKED
+        ) DELETE FROM "Pass" p USING doomed d WHERE p.name = d.name AND p.key = d.key RETURNING 1`);
+      return deleted.rows.length === limit;
+    });
     return {
-      cursor: page.next ?? (morePasses ? "passes" : null),
-      done: !page.next && !morePasses,
-      async publish(tx) {
-        await pruneImageProcessingEvents(tx, page.ids);
-      },
+      cursor: morePasses ? "passes" : null,
+      done: !morePasses,
     };
   },
 });

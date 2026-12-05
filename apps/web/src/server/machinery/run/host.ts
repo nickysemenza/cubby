@@ -86,6 +86,8 @@ export interface RunActorHost {
   bumpPendingCommitAttempts(seq: number): void;
   /** Advance local landed seq after a direct fenced Neon write (used by multi-tx mail_discovery). */
   recordDirectCommitLanded(landedSeq: number): void;
+  /** Adopt a newer Neon attempt generation in place instead of tearing down an active RunDO. */
+  adoptGeneration(generation: number): void;
   appendStepLog(step: string, kind: string, detail?: unknown): void;
   isCancelled(): boolean;
   /** Opens a scoped Neon connection only when the turn actually needs Postgres. */

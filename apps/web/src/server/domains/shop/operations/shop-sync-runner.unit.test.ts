@@ -188,6 +188,9 @@ function createTestHost(overrides?: {
     recordDirectCommitLanded(seq) {
       commitSeqLanded = Math.max(commitSeqLanded, seq);
     },
+    adoptGeneration(generation) {
+      meta.generation = Math.max(meta.generation, generation);
+    },
     appendStepLog() {},
     isCancelled: () => false,
     withDatabase,

@@ -1,4 +1,6 @@
 import { drainProgress } from "@cubby/schemas/kernel/background-work";
+import type { ActiveRunSummary } from "@cubby/schemas/provider-gate";
+import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -9,6 +11,7 @@ import {
   shiftPlainDate,
 } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   repositoryQueries,
   repositoryTransactionDatabase,
@@ -21,7 +24,14 @@ import { ClaimLapsedError, drainWorkState } from "~/server/kernel/claim";
 import { touchDrainWork, withExplicitDrain } from "~/server/kernel/context";
 import { definePass } from "~/server/kernel/define";
 import { KERNEL_SLICE_MS } from "~/server/kernel/runner";
+import { retryDoCall } from "~/server/lib/do-retry";
 import { call, leased, runEffect } from "~/server/lib/effect-runtime";
+import {
+  getHouseholdMachineryStub,
+  getRunStub,
+  hasRunActorBinding,
+  isRunActorHostedPurpose,
+} from "~/server/machinery/client";
 import { startMailCheck } from "~/server/worker/mail-check";
 
 export const DRAIN_PASS = "household.drain";
@@ -95,6 +105,9 @@ export const drainPass = definePass({
                     cursor=p.cursor || '{"drainAdmitted":true}'::jsonb
                   FROM due WHERE p.name=${RUN_EXECUTE_PASS} AND p.key=due.key`);
               });
+              if (hasRunActorBinding()) {
+                await admitQuietHoursHostedRuns(db);
+              }
             }
             const state = await drainWorkState(db, registry);
             const next =
@@ -118,6 +131,71 @@ export const drainPass = definePass({
     );
   },
 });
+
+async function admitQuietHoursHostedRuns(db: Database): Promise<void> {
+  const machinery = getHouseholdMachineryStub();
+  let runIds: string[] = [];
+  let machineryReadSucceeded = false;
+  if (machinery) {
+    try {
+      const active: ActiveRunSummary[] = await retryDoCall(
+        async (): Promise<ActiveRunSummary[]> =>
+          machinery.listRuns({ includeFinished: false, limit: 200 }),
+        { maxAttempts: 2 },
+      );
+      machineryReadSucceeded = true;
+      runIds = active
+        .filter(
+          (entry) =>
+            isRunActorHostedPurpose(entry.purpose) &&
+            entry.status !== "completed" &&
+            entry.status !== "failed" &&
+            entry.status !== "cancelled" &&
+            (entry.waitingCause === "quiet_hours" || entry.yieldedToDaylight),
+        )
+        .map((entry) => entry.runId);
+    } catch {
+      // SILENT: Fall back to Neon lookup only when HouseholdMachineryDO is unreachable.
+    }
+  }
+  if (!machineryReadSucceeded) {
+    const { rows } = await repositoryQueries(db).execute<{ id: string }>(sql`
+      SELECT r.id::text AS id FROM "Run" r
+      WHERE r."commitSeq" IS NOT NULL
+        AND r.purpose IN (
+          ${runPurpose.enum.shop_sync},
+          ${runPurpose.enum.mail_discovery},
+          ${runPurpose.enum.mail_import},
+          ${runPurpose.enum.photo_inventory},
+          ${runPurpose.enum.sweep},
+          ${runPurpose.enum.maintenance},
+          ${runPurpose.enum.mail_reclassify}
+        )
+        AND r.status = ${runStatus.enum.running}
+        AND ${notDeleted("r")}
+        AND r."retiredAt" IS NULL
+      LIMIT 50`);
+    for (const row of rows) {
+      const stub = getRunStub(row.id);
+      if (!stub) continue;
+      try {
+        const state = await stub.state();
+        if (state.status === "parked" && state.waitCause === "quiet_hours") {
+          runIds.push(row.id);
+        }
+      } catch {
+        // SILENT: Best-effort state probe during explicit drain.
+      }
+    }
+  }
+  await Promise.allSettled(
+    runIds.map(async (runId) => {
+      const stub = getRunStub(runId);
+      if (!stub) return;
+      await retryDoCall(() => stub.wake("drain"), { maxAttempts: 2 });
+    }),
+  );
+}
 
 export async function readDrainProgress(db: Database) {
   const { rows } = await repositoryQueries(db).execute<{

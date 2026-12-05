@@ -14,6 +14,10 @@ export interface ScheduledPassEntry {
   updatedAt: string;
 }
 
+export type CoordinatorSlotResult =
+  | { ok: true; expiresAtMs: number }
+  | { ok: false; retryAtMs: number; activeCount: number };
+
 export interface HouseholdMachineryRpc {
   upsertRun(summary: ActiveRunSummary): Promise<void>;
   finishRun(summary: ActiveRunSummary): Promise<void>;
@@ -34,4 +38,9 @@ export interface HouseholdMachineryRpc {
     cursor?: unknown;
   }): Promise<void>;
   listScheduledPasses(): Promise<ScheduledPassEntry[]>;
+  acquireCoordinatorSlot(
+    runId: string,
+    options?: { maxSlots?: number; leaseMs?: number; now?: number },
+  ): Promise<CoordinatorSlotResult>;
+  releaseCoordinatorSlot(runId: string): Promise<void>;
 }

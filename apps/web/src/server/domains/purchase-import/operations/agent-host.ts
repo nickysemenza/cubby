@@ -254,17 +254,29 @@ class PurchaseImportRunAgentHost
   private liveUntil = 0;
   private readonly admitted = new Set<Promise<unknown>>();
   private claimToken: string | undefined;
+  private claimGeneration: string | undefined;
   private readonly turns = new CoordinatorTurnBoundary();
   private async executionFence(): Promise<void> {
     if (!this.claimToken) throw new Error("Coordinator has no Pass claim");
-    await fenceDispatch(this.env, this.ctx, this.runId(), this.claimToken);
+    await fenceDispatch(
+      this.env,
+      this.ctx,
+      this.runId(),
+      this.claimToken,
+      this.claimGeneration,
+    );
   }
 
   private async executionFenceOnDb(
     db: import("~/server/db").Database,
   ): Promise<void> {
     if (!this.claimToken) throw new Error("Coordinator has no Pass claim");
-    await fenceDispatchOnDb(db, this.runId(), this.claimToken);
+    await fenceDispatchOnDb(
+      db,
+      this.runId(),
+      this.claimToken,
+      this.claimGeneration,
+    );
   }
 
   private retirementStarted(): boolean {
@@ -545,9 +557,16 @@ class PurchaseImportRunAgentHost
           !!claim.drainAdmitted && !!quietHoursEnd(),
           async () => {
             if (await this.fenced()) return refused;
-            await fenceDispatch(this.env, this.ctx, this.runId(), claim.token);
+            await fenceDispatch(
+              this.env,
+              this.ctx,
+              this.runId(),
+              claim.token,
+              claim.generation,
+            );
             await this.ctx.storage.put("cubby_admitted", claim.token);
             this.claimToken = claim.token;
+            this.claimGeneration = claim.generation;
             this.turns.stopSendingAt(claim.sendBefore);
             return work();
           },
@@ -638,6 +657,7 @@ class PurchaseImportRunAgentHost
     });
     if (this.claimToken === token) {
       this.claimToken = undefined;
+      this.claimGeneration = undefined;
     }
   }
 

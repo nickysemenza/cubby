@@ -72,8 +72,10 @@ import {
   assertRunActive,
   loadRunScope,
   loadRunScopeByShortcode,
+  scheduleCoordinatorExecution,
 } from "~/server/domains/run/repo/run-control";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { hasRunActorBinding } from "~/server/machinery/client";
 
 export type StartPhotoInventoryRunInput = {
   /** The household member the photos belong to; defaults to the creator's own party. */
@@ -291,11 +293,15 @@ async function armPhotoCoordinator(
 ) {
   return withTransaction(db, async (tx) => {
     const eventId = crypto.randomUUID();
+    const useRunActor = hasRunActorBinding();
     const [started] = await tx
       .update(runTable)
       .set({
         dispatchEventId: eventId,
         dispatchError: null,
+        ...(useRunActor
+          ? { commitSeq: sql`coalesce(${runTable.commitSeq}, 0)` }
+          : {}),
         updatedAt: new Date(),
       })
       .where(
@@ -309,13 +315,20 @@ async function armPhotoCoordinator(
           ...guards,
         ),
       )
-      .returning({ id: runTable.id, publicId: runTable.shortcode });
+      .returning({
+        id: runTable.id,
+        publicId: runTable.shortcode,
+        trigger: runTable.trigger,
+        commitSeq: runTable.commitSeq,
+      });
     if (started) {
-      const { startRunPass } = await import("~/server/workflows/runs/run-pass");
-      await startRunPass(databaseForTransaction(tx), {
+      await scheduleCoordinatorExecution(databaseForTransaction(tx), {
         runId: started.id,
-        coordinator: { eventId, purpose: "photo_inventory" },
+        purpose: "photo_inventory",
+        eventId,
+        trigger: started.trigger,
         memberRequested: true,
+        commitSeqBase: started.commitSeq,
       });
     }
     return started

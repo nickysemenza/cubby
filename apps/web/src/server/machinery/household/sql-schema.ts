@@ -39,3 +39,9 @@ export const dirtySignal = sqliteTable("dirty_signal", {
   lastNotifiedAtMs: integer("last_notified_at_ms"),
   lastDrainedAtMs: integer("last_drained_at_ms"),
 });
+
+export const coordinatorSlots = sqliteTable("coordinator_slots", {
+  runId: text("run_id").primaryKey(),
+  expiresAtMs: integer("expires_at_ms").notNull(),
+  acquiredAtMs: integer("acquired_at_ms").notNull(),
+});

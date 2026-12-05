@@ -22,6 +22,8 @@ import {
   withWorkflowExecution,
 } from "~/server/workflows/runs/execution";
 
+import type { HostedRunPurpose } from "./rpc";
+
 export type RunCommitFenceResult =
   | { outcome: "advanced"; commitSeq: number }
   | { outcome: "already_landed"; commitSeq: number }
@@ -153,7 +155,7 @@ export async function flushHostedRunTerminalToNeon(
   db: Database,
   input: {
     runId: string;
-    purpose: "shop_sync" | "mail_discovery";
+    purpose: HostedRunPurpose;
     generation: number;
     status: "completed" | "failed" | "cancelled";
     detail: string | null;
@@ -169,7 +171,7 @@ export async function flushHostedRunTerminalToNeon(
         ? "user_cancelled"
         : "execution_failed";
 
-  return withTransactionDatabase(db, async (tx) => {
+  const outcome = await withTransactionDatabase(db, async (tx) => {
     const [updated] = await getDb(tx)
       .update(run)
       .set({
@@ -195,7 +197,7 @@ export async function flushHostedRunTerminalToNeon(
       if (updated.purpose === "mail_discovery") {
         await queueMailAdmissionRelease(tx, updated.id);
       }
-      return "flushed";
+      return "flushed" as const;
     }
 
     const [row] = await getDb(tx)
@@ -209,17 +211,33 @@ export async function flushHostedRunTerminalToNeon(
       .where(eq(run.id, id))
       .limit(1);
 
-    if (!row || row.deletedAt || row.retiredAt) return "already_terminal";
-    if ((row.attempt ?? 1) !== input.generation) return "superseded";
+    if (!row || row.deletedAt || row.retiredAt)
+      return "already_terminal" as const;
+    if ((row.attempt ?? 1) !== input.generation) return "superseded" as const;
     if (
       row.status !== "running" &&
       row.status !== "paused" &&
       row.status !== "paused_auth"
     ) {
-      return "already_terminal";
+      return "already_terminal" as const;
     }
-    return "superseded";
+    return "superseded" as const;
   });
+
+  if (
+    input.purpose === "sweep" &&
+    (outcome === "flushed" || outcome === "already_terminal")
+  ) {
+    try {
+      const { wakeNextScheduledSweep } =
+        await import("~/server/domains/run/repo/run-step");
+      await withTransactionDatabase(db, (tx) => wakeNextScheduledSweep(tx, id));
+    } catch {
+      // SILENT: Best-effort sweep handoff; scheduled sweep recheck wakes the next sweep on failure.
+    }
+  }
+
+  return outcome;
 }
 
 /**

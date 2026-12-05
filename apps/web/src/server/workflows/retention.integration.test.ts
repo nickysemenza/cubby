@@ -87,7 +87,7 @@ describe("Execution retention", () => {
 
     const occurredAt = "2020-01-01T00:00:00.000001Z";
     const attemptId = crypto.randomUUID();
-    const pageSize = 2_000;
+    const pageSize = 500;
     await db.execute(sql`
       INSERT INTO "ImageProcessingEvent" ("jobId", "eventKey", event, details, "occurredAt")
       SELECT ${jobId}::uuid, 'protected:' || n, 'execution.receipt',
@@ -132,6 +132,9 @@ describe("Execution retention", () => {
     expect(first?.cursor).toMatchObject({ occurredAt });
     expect(await runNext()).toBe(true);
     expect(await receiptKeys()).toEqual(["receipt:2"]);
+    const [mid] = await readPasses(ctx.db, { name: "retention" });
+    expect(mid?.cursor).toBe("passes");
+    expect(await runNext()).toBe(true);
     const [last] = await readPasses(ctx.db, { name: "retention" });
     expect(last?.cursor).toBeNull();
     expect(await runNext()).toBe(false);

@@ -1691,6 +1691,8 @@ export const pendingCullCutoff = (olderThanHours: number) => {
   return cutoffDate;
 };
 
+const PENDING_IMAGE_CULL_LIMIT = 100;
+
 export const cullPendingImages = async (
   db: Database,
   olderThanHours: number,
@@ -1706,6 +1708,8 @@ export const cullPendingImages = async (
       .select({ id: image.id })
       .from(image)
       .where(cullablePendingImageWhere(cutoffDate))
+      .orderBy(asc(image.createdAt), asc(image.id))
+      .limit(PENDING_IMAGE_CULL_LIMIT)
       .for("update", { skipLocked: true });
 
     const deleted = await deleteImagesTx(

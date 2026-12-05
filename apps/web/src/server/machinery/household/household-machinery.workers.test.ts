@@ -111,4 +111,52 @@ describe("HouseholdMachineryDurableObject in workerd", () => {
     );
     expect(alarmAfterWrite).not.toBeNull();
   });
+
+  it("enforces 4-slot coordinator concurrency leases with expiry reaping and release", async () => {
+    const name = `household-slots-${crypto.randomUUID()}`;
+    const machinery = env.HOUSEHOLD_MACHINERY.getByName(name);
+    const now = Date.now();
+
+    for (let i = 1; i <= 4; i++) {
+      const res = await machinery.acquireCoordinatorSlot(`run-${i}`, {
+        maxSlots: 4,
+        leaseMs: 60_000,
+        now,
+      });
+      expect(res.ok).toBe(true);
+    }
+
+    // 5th distinct run is deferred until a slot frees or expires.
+    const fifth = await machinery.acquireCoordinatorSlot("run-5", {
+      maxSlots: 4,
+      leaseMs: 60_000,
+      now: now + 1_000,
+    });
+    expect(fifth).toMatchObject({ ok: false, activeCount: 4 });
+
+    // Re-acquiring an already-held slot renews cleanly.
+    const renew = await machinery.acquireCoordinatorSlot("run-1", {
+      maxSlots: 4,
+      leaseMs: 60_000,
+      now: now + 1_000,
+    });
+    expect(renew.ok).toBe(true);
+
+    // Releasing frees capacity immediately.
+    await machinery.releaseCoordinatorSlot("run-2");
+    const fifthAfterRelease = await machinery.acquireCoordinatorSlot("run-5", {
+      maxSlots: 4,
+      leaseMs: 60_000,
+      now: now + 2_000,
+    });
+    expect(fifthAfterRelease.ok).toBe(true);
+
+    // Expired leases are reaped automatically.
+    const sixthAfterExpiry = await machinery.acquireCoordinatorSlot("run-6", {
+      maxSlots: 4,
+      leaseMs: 60_000,
+      now: now + 120_000,
+    });
+    expect(sixthAfterExpiry.ok).toBe(true);
+  });
 });

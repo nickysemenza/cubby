@@ -19,7 +19,12 @@ import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 
 import type { Database } from "~/server/db";
-import { getDb, withTransaction } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  getDb,
+  runAfterCommit,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import {
   photoGroupProposal,
   photoRunImage,
@@ -43,6 +48,8 @@ import {
 } from "~/server/domains/photo-import/repo/run/run-state";
 import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import { retryDoCall } from "~/server/lib/do-retry";
+import { getRunStub, hasRunActorBinding } from "~/server/machinery/client";
 
 /**
  * A description waiting for a capable device is not settled either; matches
@@ -511,6 +518,17 @@ export async function admitPhotoRunBatch(
               ),
             ),
           );
+        if (hasRunActorBinding()) {
+          await runAfterCommit(databaseForTransaction(tx), async () => {
+            const stub = getRunStub(run.id);
+            if (!stub) return;
+            await retryDoCall(() => stub.pause("batch_reopened"), {
+              maxAttempts: 2,
+            }).catch(() => {
+              // SILENT: Best-effort pause; clearing dispatchEventId already fences any live turn.
+            });
+          });
+        }
       },
     };
   });
@@ -635,7 +653,7 @@ export async function excludeFailedPhotoRunImages(
  * old (whatever its status, so a final end is retried), and an open photo
  * Run with an active alert registration, get one advance per sweep.
  */
-export async function advanceWaitingPhotoRuns(db: Database, limit = 50) {
+export async function advanceWaitingPhotoRuns(db: Database, limit = 10) {
   const rows = await getDb(db)
     .select({ shortcode: runTable.shortcode })
     .from(runTable)

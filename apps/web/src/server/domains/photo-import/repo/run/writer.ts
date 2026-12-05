@@ -28,8 +28,12 @@ import { and, count, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { getDb, databaseForTransaction } from "~/server/db/helpers/core";
-import { withHouseholdWrite } from "~/server/db/helpers/core";
+import {
+  getDb,
+  databaseForTransaction,
+  runAfterCommit,
+  withHouseholdWrite,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   run as runTable,
@@ -66,6 +70,8 @@ import {
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { jsonSnapshot, sha256CanonicalJson } from "~/server/lib/canonical-json";
+import { retryDoCall } from "~/server/lib/do-retry";
+import { getRunStub, hasRunActorBinding } from "~/server/machinery/client";
 
 /**
  * Bookkeeping recorded on `PhotoRunImage.commitReceipt` for an attached (or skipped)
@@ -675,7 +681,7 @@ async function completeRunIfDone(
   // drizzle's `.set()` overload inline, not through a separately typed
   // intermediate record.
   if (runCompletes) {
-    await getDb(txDb)
+    const [completed] = await getDb(txDb)
       .update(runTable)
       .set({
         imported: sql`${runTable.imported} + ${importedDelta}`,
@@ -684,7 +690,8 @@ async function completeRunIfDone(
         status: "completed",
         endedAt: now,
       })
-      .where(eq(runTable.id, scope.public.runId));
+      .where(eq(runTable.id, scope.public.runId))
+      .returning({ commitSeq: runTable.commitSeq });
     await (
       await import("~/server/kernel/api")
     ).emitWrites(txDb, {
@@ -693,6 +700,20 @@ async function completeRunIfDone(
       ids: [scope.public.runId],
       columns: ["status", "endedAt", "failureCode"],
     });
+    if (completed && completed.commitSeq !== null && hasRunActorBinding()) {
+      const targetRunId = scope.public.runId;
+      await runAfterCommit(txDb, async () => {
+        const stub = getRunStub(targetRunId);
+        if (!stub) return;
+        try {
+          await retryDoCall(() => stub.wake("neon_settled"), {
+            maxAttempts: 2,
+          });
+        } catch {
+          // SILENT: Best-effort wake; the RunDO settles on its next alarm if unreachable.
+        }
+      });
+    }
   } else {
     await getDb(txDb)
       .update(runTable)

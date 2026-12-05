@@ -389,7 +389,10 @@ export const runPassOwed = (runId: SQL): SQL<boolean> => sql<boolean>`(EXISTS (
   OR EXISTS (
   SELECT 1 FROM "Run" r WHERE r.id = (${runId})::uuid
     AND r."commitSeq" IS NOT NULL
-    AND r.status IN (${runStatus.enum.running}, ${runStatus.enum.paused})
+    AND (
+      r.status IN (${runStatus.enum.running}, ${runStatus.enum.paused})
+      OR (r.status = ${runStatus.enum.paused_auth} AND r."failureCode" = ${"execution_limit"})
+    )
     AND ${notDeleted("r")}
     AND r."retiredAt" IS NULL))`;
 

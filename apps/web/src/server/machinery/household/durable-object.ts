@@ -33,8 +33,17 @@ import { admissionClockOffset, quietHoursEnd } from "~/lib/household-date";
 import { SqlDurableObject } from "~/server/durable-sql-object";
 
 import { initializeHouseholdMachinery } from "./initialization";
-import type { HouseholdMachineryRpc, ScheduledPassEntry } from "./rpc";
-import { activeRuns, dirtySignal, scheduledPasses } from "./sql-schema";
+import type {
+  CoordinatorSlotResult,
+  HouseholdMachineryRpc,
+  ScheduledPassEntry,
+} from "./rpc";
+import {
+  activeRuns,
+  coordinatorSlots,
+  dirtySignal,
+  scheduledPasses,
+} from "./sql-schema";
 
 const log = createLogger("household-machinery.do");
 const HOT_FINISHED_RUN_LIMIT = 100;
@@ -351,6 +360,58 @@ export class HouseholdMachineryDurableObject
       cursor: row.cursorJson ? JSON.parse(row.cursorJson) : null,
       updatedAt: new Date(row.updatedAtMs).toISOString(),
     }));
+  }
+
+  async acquireCoordinatorSlot(
+    runId: string,
+    options?: { maxSlots?: number; leaseMs?: number; now?: number },
+  ): Promise<CoordinatorSlotResult> {
+    await this.ensureInitialized();
+    const now = options?.now ?? Date.now();
+    const maxSlots = Math.max(1, options?.maxSlots ?? 4);
+    const leaseMs = Math.max(15_000, options?.leaseMs ?? 180_000);
+    const expiresAtMs = now + leaseMs;
+
+    await this.db
+      .delete(coordinatorSlots)
+      .where(lte(coordinatorSlots.expiresAtMs, now));
+
+    const current = await this.db.select().from(coordinatorSlots);
+    const alreadyHeld = current.some((slot) => slot.runId === runId);
+    if (!alreadyHeld && current.length >= maxSlots) {
+      const earliestExpiry = current.reduce(
+        (earliest, slot) => Math.min(earliest, slot.expiresAtMs),
+        expiresAtMs,
+      );
+      return {
+        ok: false,
+        retryAtMs: Math.min(earliestExpiry, now + 15_000),
+        activeCount: current.length,
+      };
+    }
+
+    await this.db
+      .insert(coordinatorSlots)
+      .values({
+        runId,
+        expiresAtMs,
+        acquiredAtMs: now,
+      })
+      .onConflictDoUpdate({
+        target: coordinatorSlots.runId,
+        set: {
+          expiresAtMs,
+          acquiredAtMs: now,
+        },
+      });
+    return { ok: true, expiresAtMs };
+  }
+
+  async releaseCoordinatorSlot(runId: string): Promise<void> {
+    await this.ensureInitialized();
+    await this.db
+      .delete(coordinatorSlots)
+      .where(eq(coordinatorSlots.runId, runId));
   }
 
   async alarm(): Promise<void> {
