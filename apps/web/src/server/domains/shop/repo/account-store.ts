@@ -23,6 +23,8 @@ export type ShopAccount = {
   issue: string | null;
 };
 
+const MAX_RATE_LIMIT_BACKOFF_MS = 30 * 60_000;
+
 export class ShopAccountStore {
   constructor(private readonly storage: DurableObjectStorage) {}
   async read(): Promise<ShopAccount> {
@@ -62,13 +64,19 @@ export class ShopAccountStore {
       ),
     );
   }
-  async limit(ms: number, http429 = true) {
+  async limit(ms: number, upstream = true) {
     return this.storage.transaction(async (tx) => {
+      const streak = (await tx.get<number>("consecutiveLimits")) ?? 0;
+      const backedOffMs = Math.max(
+        ms,
+        Math.min(MAX_RATE_LIMIT_BACKOFF_MS, ms * 2 ** Math.min(streak, 6)),
+      );
       const until = Math.max(
         (await tx.get<number>("retryAt")) ?? 0,
-        Date.now() + ms,
+        Date.now() + backedOffMs,
       );
-      if (http429)
+      await tx.put("consecutiveLimits", streak + 1);
+      if (upstream)
         await tx.put(
           "upstream429Count",
           ((await tx.get<number>("upstream429Count")) ?? 0) + 1,
@@ -76,5 +84,9 @@ export class ShopAccountStore {
       await tx.put("retryAt", until);
       return until - Date.now();
     });
+  }
+  async clearLimitStreak() {
+    if ((await this.storage.get<number>("consecutiveLimits")) !== undefined)
+      await this.storage.delete("consecutiveLimits");
   }
 }

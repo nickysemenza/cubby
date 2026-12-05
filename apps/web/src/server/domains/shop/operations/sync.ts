@@ -44,10 +44,19 @@ const pageState = z.object({
   linkedIds: z.array(z.string()).optional(),
   recent: z.boolean().optional(),
   rejectedOnce: z.boolean().optional(),
+  lastRateLimit: z
+    .object({
+      at: z.string(),
+      source: z.string(),
+      retryAfterMs: z.number(),
+      detail: z.string().optional(),
+    })
+    .optional(),
   from: z.iso.date(),
   to: z.iso.date(),
   cursor: z.string().optional(),
 });
+const BACKFILL_RATE_LIMIT_YIELD_MS = 5_000;
 const MS_PER_DAY = 86_400_000;
 function midpointPlainDate(from: string, to: string): string {
   const start = Date.parse(`${from}T00:00:00Z`);
@@ -225,15 +234,40 @@ export async function advanceShopSync(
       );
       return { cursor, done: true };
     }
-    if (response.source === "http_429") counts.upstream429Count++;
+    if (response.source === "http_429" || response.source === "upstream_tool")
+      counts.upstream429Count++;
     if (response.source === "local_gate") counts.localDeferralCount++;
+    log.warn("shop_sync_rate_limited", {
+      runId: owner.id,
+      mode: input.mode,
+      from: page.from,
+      to: page.to,
+      source: response.source,
+      retryAfterMs: response.retryAfterMs,
+      detail: response.detail ?? null,
+    });
+    const yieldMs =
+      input.mode === "backfill" ? BACKFILL_RATE_LIMIT_YIELD_MS : 0;
     return {
-      cursor: { ...cursor, page: { ...page, counts } },
+      cursor: {
+        ...cursor,
+        page: {
+          ...page,
+          counts,
+          lastRateLimit: {
+            at: new Date().toISOString(),
+            source: response.source,
+            retryAfterMs: response.retryAfterMs,
+            ...(response.detail && { detail: response.detail }),
+          },
+        },
+      },
       done: false,
-      availableAt: new Date(Date.now() + response.retryAfterMs),
+      availableAt: new Date(Date.now() + response.retryAfterMs + yieldMs),
       waitCause: "rate_limited",
     };
   }
+  const { lastRateLimit: _clearedRateLimit, ...activePage } = page;
   counts.pagesFetched++;
   const result = response.data;
   const info = pagination.parse(result.pagination ?? { has_next_page: false });
@@ -272,7 +306,12 @@ export async function advanceShopSync(
       done: false,
       cursor: {
         ...cursor,
-        page: { ...page, counts, linkedIds: [...linkedIds], cursor: next },
+        page: {
+          ...activePage,
+          counts,
+          linkedIds: [...linkedIds],
+          cursor: next,
+        },
       },
     };
   if (input.mode === "incremental" && !page.recent)

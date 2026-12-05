@@ -1,11 +1,13 @@
 import { expect, it, vi } from "vitest";
 
+import { ShopAccountStore } from "../repo/account-store";
 import { ShopMcpClient } from "./mcp-client";
 
 const access = () => ({
   accessToken: vi.fn(async () => "example-token"),
   retryAfterMs: vi.fn(async () => 0),
   limit: vi.fn(async (ms: number) => ms),
+  recordSuccess: vi.fn(async () => {}),
 });
 type Call = {
   id: number;
@@ -104,7 +106,7 @@ it.each(["http", "tool"])(
       return kind === "http"
         ? new Response(null, { status: 429, headers: { "Retry-After": "17" } })
         : result(rpc.id, {
-            content: [],
+            content: [{ type: "text", text: "Rate limit exceeded" }],
             isError: true,
             _meta: {
               "com.shopify/error": { code: "rate_limited", retry_after: 17 },
@@ -115,8 +117,9 @@ it.each(["http", "tool"])(
     await expect(client.getAccount()).rejects.toMatchObject({
       code: "shop_rate_limited",
       retryAfterMs: 17000,
+      ...(kind === "tool" && { detail: "Rate limit exceeded" }),
     });
-    expect(account.limit).toHaveBeenCalledWith(17000, kind === "http");
+    expect(account.limit).toHaveBeenCalledWith(17000, true);
     account.retryAfterMs.mockResolvedValue(1234);
     upstream.mockClear();
     await expect(client.getProduct("item")).rejects.toMatchObject({
@@ -157,4 +160,47 @@ it("surfaces upstream_response_rejected with tool error detail", async () => {
     code: "upstream_response_rejected",
     detail: "Upstream payload failed validation",
   });
+});
+
+it("backs off exponentially on consecutive rate limits and resets after a successful call", async () => {
+  const map = new Map<string, unknown>();
+  const storage = {
+    get: async (key: string | string[]) => {
+      if (Array.isArray(key)) {
+        const out = new Map<string, unknown>();
+        for (const k of key) if (map.has(k)) out.set(k, map.get(k));
+        return out;
+      }
+      return map.get(key);
+    },
+    put: async (key: string, value: unknown) => {
+      map.set(key, value);
+    },
+    delete: async (key: string) => map.delete(key),
+    transaction: async <T>(fn: (tx: unknown) => Promise<T>) => fn(storage),
+  };
+  const store = new ShopAccountStore(storage as never);
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    expect(await store.limit(60_000, true)).toBe(60_000);
+    vi.advanceTimersByTime(60_000);
+    expect(await store.limit(60_000, true)).toBe(120_000);
+    vi.advanceTimersByTime(120_000);
+    expect(await store.limit(60_000, true)).toBe(240_000);
+    vi.advanceTimersByTime(240_000);
+    expect(await store.limit(60_000, true)).toBe(480_000);
+    vi.advanceTimersByTime(480_000);
+    expect(await store.limit(60_000, true)).toBe(960_000);
+    vi.advanceTimersByTime(960_000);
+    expect(await store.limit(60_000, true)).toBe(1_800_000);
+    vi.advanceTimersByTime(1_800_000);
+    expect(await store.limit(60_000, true)).toBe(1_800_000);
+    await store.clearLimitStreak();
+    vi.advanceTimersByTime(1_800_000);
+    expect(await store.limit(60_000, true)).toBe(60_000);
+    expect((await store.gate()).upstream429Count).toBe(8);
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -21,6 +21,7 @@ export type ShopRead<T> =
       code: "shop_rate_limited";
       source: z.infer<typeof shopRateLimitSource>;
       retryAfterMs: number;
+      detail?: string;
     }
   | {
       ok: false;
