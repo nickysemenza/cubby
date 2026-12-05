@@ -1196,4 +1196,287 @@ describe("financial repositories — critical invariants", () => {
       unlinkedState?.gaps.some((gap) => gap.holdKind === "duplicate"),
     ).toBe(true);
   });
+
+  it("serializes and auto-attaches same-source legacy/provider v1 pairs and 1-to-1 cross-source copies without collapsing repeated same-day charges", async () => {
+    const { drift, evidenceBinding, recordKey, scopeState } =
+      await import("~/server/db/kernel-schema");
+    const { financialTransaction, sourceOccurrence } =
+      await import("~/server/db/schema");
+    const { decide, reconcileNow } = await import("~/server/kernel/api");
+
+    const card = (
+      await createRepoEntity(
+        ctx,
+        "financialAccount",
+        account("Synthetic Dedup Card", [
+          {
+            source: "monarch",
+            alias: "Synthetic Card (...9876)",
+            externalAccountId: null,
+          },
+          {
+            source: "copilot",
+            alias: "Synthetic Copilot Card (...9876)",
+            externalAccountId: null,
+          },
+        ]),
+      )
+    ).output;
+
+    // 1. Earlier Monarch CSV without providerTransactionId creates a `legacy`
+    //    occurrence for the unique charge and two `positioned` occurrences for
+    //    a repeated same-day charge.
+    await recordSourceTransactionRecords(
+      ctx.db,
+      recordSourceTransactionRecordsInput.parse({
+        import: {
+          source: "monarch",
+          label: "synthetic-monarch-legacy.csv",
+          fingerprint: "synthetic-dedup-monarch-legacy",
+          dateKind: "posted",
+        },
+        rows: [
+          {
+            rowPosition: 1,
+            accountDescriptor: "Synthetic Card (...9876)",
+            statementDate: "2026-09-10",
+            providerAmount: -120.5,
+            merchant: "Synthetic Atelier",
+            rawDescription: "SYNTHETIC ATELIER",
+            providerStatus: "posted",
+            providerTransactionId: null,
+          },
+          {
+            rowPosition: 2,
+            accountDescriptor: "Synthetic Card (...9876)",
+            statementDate: "2026-09-11",
+            providerAmount: -2.9,
+            merchant: "Synthetic Transit",
+            rawDescription: "SYNTHETIC TRANSIT",
+            providerStatus: "posted",
+            providerTransactionId: null,
+          },
+          {
+            rowPosition: 3,
+            accountDescriptor: "Synthetic Card (...9876)",
+            statementDate: "2026-09-11",
+            providerAmount: -2.9,
+            merchant: "Synthetic Transit",
+            rawDescription: "SYNTHETIC TRANSIT",
+            providerStatus: "posted",
+            providerTransactionId: null,
+          },
+        ],
+      }),
+      ctx.actor,
+    );
+
+    // 2. Later Monarch CSV with providerTransactionId creates `provider`
+    //    occurrences sharing the exact `v1:` alias on the unique charge.
+    await recordSourceTransactionRecords(
+      ctx.db,
+      recordSourceTransactionRecordsInput.parse({
+        import: {
+          source: "monarch",
+          label: "synthetic-monarch-provider.csv",
+          fingerprint: "synthetic-dedup-monarch-provider",
+          dateKind: "posted",
+        },
+        rows: [
+          {
+            rowPosition: 1,
+            accountDescriptor: "Synthetic Card (...9876)",
+            statementDate: "2026-09-10",
+            providerAmount: -120.5,
+            merchant: "Synthetic Atelier",
+            rawDescription: "SYNTHETIC ATELIER",
+            providerStatus: "posted",
+            providerTransactionId: "syn-monarch-prov-1",
+          },
+          {
+            rowPosition: 2,
+            accountDescriptor: "Synthetic Card (...9876)",
+            statementDate: "2026-09-11",
+            providerAmount: -2.9,
+            merchant: "Synthetic Transit",
+            rawDescription: "SYNTHETIC TRANSIT",
+            providerStatus: "posted",
+            providerTransactionId: "syn-monarch-prov-2a",
+          },
+          {
+            rowPosition: 3,
+            accountDescriptor: "Synthetic Card (...9876)",
+            statementDate: "2026-09-11",
+            providerAmount: -2.9,
+            merchant: "Synthetic Transit",
+            rawDescription: "SYNTHETIC TRANSIT",
+            providerStatus: "posted",
+            providerTransactionId: "syn-monarch-prov-2b",
+          },
+        ],
+      }),
+      ctx.actor,
+    );
+
+    // 3. Cross-source Copilot CSV records a 1-to-1 copy of the unique charge.
+    await recordSourceTransactionRecords(
+      ctx.db,
+      recordSourceTransactionRecordsInput.parse({
+        import: {
+          source: "copilot",
+          label: "synthetic-copilot.csv",
+          fingerprint: "synthetic-dedup-copilot",
+          dateKind: "posted",
+        },
+        rows: [
+          {
+            rowPosition: 1,
+            accountDescriptor: "Synthetic Copilot Card (...9876)",
+            statementDate: "2026-09-10",
+            providerAmount: -120.5,
+            merchant: "Synthetic Atelier",
+            rawDescription: "SYNTHETIC ATELIER",
+            providerStatus: "posted",
+            providerTransactionId: null,
+          },
+        ],
+      }),
+      ctx.actor,
+    );
+
+    const db = getDb(ctx.db);
+    const allOccs = await db.select().from(sourceOccurrence);
+    const monarchNonProvider = allOccs.filter(
+      (row) => row.source === "monarch" && row.identityKind === "positioned",
+    );
+    expect(monarchNonProvider).toHaveLength(3);
+    const legacyOcc = requireTestValue(
+      monarchNonProvider.find((row) => row.physicalPosition === 1),
+      "expected unique non-provider monarch occurrence",
+    );
+    const providerOcc = requireTestValue(
+      allOccs.find((row) => row.providerIdentity === "syn-monarch-prov-1"),
+      "expected provider occurrence",
+    );
+    const copilotOcc = requireTestValue(
+      allOccs.find((row) => row.source === "copilot"),
+      "expected copilot occurrence",
+    );
+    const repeatedPositioned = monarchNonProvider.filter(
+      (row) => row.physicalPosition !== 1,
+    );
+    expect(repeatedPositioned).toHaveLength(2);
+
+    // Protect all occurrences with baseline:empty bindings like retained imports.
+    await db.insert(evidenceBinding).values(
+      allOccs.map((occ) => ({
+        scopeKind: "bankEvent",
+        scopeKey: occ.id,
+        factKind: "sourceOccurrence",
+        factId: occ.id,
+        eventKey: `baseline:empty:${occ.id}`,
+        basis: "baseline" as const,
+      })),
+    );
+    await decide(
+      ctx.db,
+      ctx.actor,
+      allOccs.map((occ) => ({
+        channel: "assignment" as const,
+        kind: "set" as const,
+        subject: `bank:${occ.id}`,
+        field: "kind",
+        value: "purchase",
+      })),
+    );
+
+    // Reconcile each scope individually (simulating separate single-scope passes).
+    await reconcileNow(ctx.db, [{ kind: "bankEvent", key: legacyOcc.id }]);
+    await reconcileNow(ctx.db, [{ kind: "bankEvent", key: copilotOcc.id }]);
+    await reconcileNow(ctx.db, [{ kind: "bankEvent", key: providerOcc.id }]);
+
+    const threeDrifts = await db.select().from(drift);
+    const threeDriftKeys = threeDrifts
+      .filter((row) =>
+        [legacyOcc.id, copilotOcc.id, providerOcc.id].includes(row.scopeKey),
+      )
+      .map((row) => row.scopeKey);
+    // Only the provider occurrence enters the drift queue; legacy and copilot wait.
+    expect(threeDriftKeys).toEqual([providerOcc.id]);
+
+    // Approve and book ONLY the provider occurrence.
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: `bank:${providerOcc.id}`,
+        field: "accept",
+        value: true,
+      },
+    ]);
+    await reconcileNow(ctx.db, [{ kind: "bankEvent", key: providerOcc.id }]);
+
+    const bookedAfterProvider = await db.select().from(financialTransaction);
+    expect(bookedAfterProvider).toHaveLength(1);
+    const bookedTxId = bookedAfterProvider[0]!.id;
+
+    // Now reconcile legacy and copilot (neither has an accept decision); both auto-attach!
+    await reconcileNow(ctx.db, [{ kind: "bankEvent", key: legacyOcc.id }]);
+    await reconcileNow(ctx.db, [{ kind: "bankEvent", key: copilotOcc.id }]);
+
+    expect(await db.select().from(financialTransaction)).toHaveLength(1);
+    for (const occ of [legacyOcc, copilotOcc, providerOcc]) {
+      const keys = await db
+        .select()
+        .from(recordKey)
+        .where(
+          and(
+            eq(recordKey.scopeKind, "bankEvent"),
+            eq(recordKey.scopeKey, occ.id),
+          ),
+        );
+      expect(keys).toHaveLength(1);
+      expect(keys[0]!.entityId).toBe(bookedTxId);
+      const [state] = await db
+        .select()
+        .from(scopeState)
+        .where(
+          and(
+            eq(scopeState.scopeKind, "bankEvent"),
+            eq(scopeState.scopeKey, occ.id),
+          ),
+        );
+      expect(state?.gaps).toEqual([]);
+    }
+
+    // Safety check: repeated same-day charges must NOT collapse or auto-attach.
+    const repeatProvider = requireTestValue(
+      allOccs.find((row) => row.providerIdentity === "syn-monarch-prov-2a"),
+      "expected repeat provider occurrence",
+    );
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: `bank:${repeatProvider.id}`,
+        field: "accept",
+        value: true,
+      },
+    ]);
+    await reconcileNow(ctx.db, [{ kind: "bankEvent", key: repeatProvider.id }]);
+    await reconcileNow(ctx.db, [
+      { kind: "bankEvent", key: repeatedPositioned[0]!.id },
+    ]);
+    const repeatKeys = await db
+      .select()
+      .from(recordKey)
+      .where(
+        and(
+          eq(recordKey.scopeKind, "bankEvent"),
+          eq(recordKey.scopeKey, repeatedPositioned[0]!.id),
+        ),
+      );
+    expect(repeatKeys).toEqual([]);
+    expect(card.id).toBeTruthy();
+  });
 });
