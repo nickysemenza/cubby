@@ -1,7 +1,7 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import {
   importExtractionOutcome,
-  type ImportWriterInput,
+  type RetainedImportWriterInput,
 } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/shared";
 import { and, eq, or, inArray, isNull, sql, type SQL } from "drizzle-orm";
@@ -245,8 +245,8 @@ export const retainedPaymentEvidence = defineEvidence({
 });
 
 type OrderEvidenceInput = {
-  input: Omit<ImportWriterInput, "runId"> & {
-    runId: ImportWriterInput["runId"] | null;
+  input: Omit<RetainedImportWriterInput, "runId"> & {
+    runId: RetainedImportWriterInput["runId"] | null;
   };
   orderKey: string;
   emailId?: string | null;

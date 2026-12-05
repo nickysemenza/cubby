@@ -416,6 +416,23 @@ describe("reviewed accepted source Product association", () => {
     };
   }
 
+  it("keeps historical browser_order observations editable when a member changes a Product", async () => {
+    const seeded = await world(false, false, false);
+    await seeded.db.update(importSourceClaim).set({ kind: "browser_order" });
+    await seeded.db
+      .update(sourceOrderObservation)
+      .set({ sourceKind: "browser_order" });
+    const committed = await seeded.commit();
+    expect(committed).toMatchObject({ alreadyApplied: false });
+    const updated = await seeded.db.query.expense.findFirst({
+      where: {
+        RAW: (table: PgTable) =>
+          relationalSql(table, eq(expense.id, seeded.item.id)),
+      },
+    });
+    expect(updated?.productId).toBe(seeded.photographed.entityId);
+  });
+
   it.each(["existing", "new"] as const)(
     "reviews a retained %s Product while a payment baseline disagreement remains held",
     async (kind) => {

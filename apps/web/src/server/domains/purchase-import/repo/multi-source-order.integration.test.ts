@@ -38,7 +38,7 @@ it.each([true, false])(
             kind: "order_status_token",
             value: detailed
               ? "sample-token"
-              : "/orders/sample-token?key=synthetic-secret",
+              : "https://shop.example/123456/orders/sample-token/authenticate?key=synthetic-secret",
           },
         ],
         orderedAt: "2026-09-01",

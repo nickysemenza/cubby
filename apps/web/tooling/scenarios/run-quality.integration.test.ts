@@ -2,6 +2,7 @@ import { dataQuality } from "@cubby/schemas/data-quality";
 import { entitySchema } from "@cubby/schemas/entity";
 import { costTypeSchema } from "@cubby/schemas/expense-fields";
 import { bindingBasis } from "@cubby/schemas/kernel/machinery";
+import { importSourceKind } from "@cubby/schemas/purchase-import";
 import { runPurpose, runStatus, runTrigger } from "@cubby/schemas/run-fields";
 import { SHORTCODE_PREFIX } from "@cubby/shared";
 import { sql, type SQL } from "drizzle-orm";
@@ -51,8 +52,8 @@ it("bounds a Runs quality page independently of unrelated Expense history", asyn
       FROM generate_series(1,20000) i JOIN ids ON ids.shortcode='EXP-' || ${code(sql`i`)}
       JOIN "Purchase" p ON p.shortcode='PUR-' || ${code(sql`(i-1)/4+1`)}`);
     await db.execute(sql`WITH observations AS (
-      INSERT INTO "SourceOrderObservation" ("orderKey", "runId", "vendorId", "ledgerPartyId", checksum, extraction, "productBindings", "contentFingerprint")
-      SELECT p.shortcode, r.id, ${vendor.id}, ${party.id}, repeat(md5(r.shortcode), 2), '{}'::jsonb,
+      INSERT INTO "SourceOrderObservation" ("orderKey", "sourceKind", "runId", "vendorId", "ledgerPartyId", checksum, extraction, "productBindings", "contentFingerprint")
+      SELECT p.shortcode, ${importSourceKind.enum.mail_message}, r.id, ${vendor.id}, ${party.id}, repeat(md5(r.shortcode), 2), '{}'::jsonb,
         jsonb_build_array(jsonb_build_object('lineIndex', 0, 'legacyExpenseId', e.id)), r.shortcode
       FROM "Run" r JOIN "Expense" e ON e.shortcode=replace(r.shortcode,'RUN-','EXP-')
       JOIN "Purchase" p ON p.id=e."purchaseId" RETURNING id, "orderKey"

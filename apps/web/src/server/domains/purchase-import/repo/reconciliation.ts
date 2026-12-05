@@ -14,10 +14,10 @@ import {
   commitAcceptedSourceOrderReconciliationInput,
   commitAcceptedSourceOrderReconciliationOut,
   historicalReconciliationDetails,
-  importWriterInput,
   prepareSourceOrderReconciliationInput,
   prepareSourceOrderReconciliationOut,
   proposedImportFix,
+  retainedImportWriterInput,
   sourceOrderReconciliationReview,
   storedImportFix,
   type CommitAcceptedSourceOrderReconciliationInput,
@@ -2629,7 +2629,7 @@ async function recordAcceptedProductReview(
         {
           orderKey: state.fact.orderKey,
           emailId: state.fact.emailId,
-          input: importWriterInput.parse({
+          input: retainedImportWriterInput.parse({
             ledgerPartyId: state.fact.ledgerPartyId,
             vendorId: state.fact.vendorId,
             vendorAccountId: state.target.vendorAccountId,

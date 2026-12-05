@@ -189,7 +189,7 @@ const orderAliasKind = z.enum([
   "order_status_token",
   "invoice_number",
 ]);
-export const orderAlias = z
+const orderAlias = z
   .object({
     source: externalIdSource,
     kind: orderAliasKind,
@@ -201,6 +201,7 @@ export const orderAlias = z
           ...alias,
           value: (alias.value.split(/[?#]/u, 1)[0] ?? "")
             .replace(/^.*\/orders\//u, "")
+            .replace(/\/authenticate\/?$/u, "")
             .replace(/\/$/u, ""),
         }
       : alias,
@@ -873,7 +874,13 @@ export const importWriterInput = z.object({
     )
     .optional(),
 });
+export const retainedImportWriterInput = importWriterInput.extend({
+  source: importSourceIdentity,
+});
 export type ImportWriterInput = z.infer<typeof importWriterInput>;
+export type RetainedImportWriterInput = z.infer<
+  typeof retainedImportWriterInput
+>;
 
 const preparedImportOrderInput = z
   .object({

@@ -29,7 +29,7 @@ const mailSource = {
   shipmentTrust: { requiresEmbeddedLink: true, allowsRunCapture: true },
 } as const;
 
-export const ORDER_SOURCE_DESCRIPTORS = {
+const ORDER_SOURCE_DESCRIPTORS = {
   browser_order: memberSource,
   receipt_photo: memberSource,
   vendor_export: memberSource,
