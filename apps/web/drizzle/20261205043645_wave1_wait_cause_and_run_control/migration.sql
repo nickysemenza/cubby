@@ -1,0 +1,9 @@
+ALTER TABLE "RunControlEvent" ALTER COLUMN "controllerEmail" DROP NOT NULL;--> statement-breakpoint
+ALTER TABLE "RunControlEvent" ALTER COLUMN "controllerLedgerPartyId" DROP NOT NULL;--> statement-breakpoint
+ALTER TABLE "RunControlEvent" ALTER COLUMN "controllerLedgerPartyShortcode" DROP NOT NULL;--> statement-breakpoint
+ALTER TABLE "RunControlEvent" ALTER COLUMN "controllerLedgerPartyName" DROP NOT NULL;--> statement-breakpoint
+ALTER TABLE "RunControlEvent" ALTER COLUMN "controllerLedgerPartyKind" DROP NOT NULL;--> statement-breakpoint
+ALTER TABLE "Ask" DROP CONSTRAINT "Ask_waitCause_check", ADD CONSTRAINT "Ask_waitCause_check" CHECK ("waitCause" IS NULL OR "waitCause" IN ('funding', 'provider_capacity', 'in_flight', 'configuration', 'rendition', 'sweep_turn', 'rate_limit', 'rate_limited', 'device', 'quiet_hours', 'gate_contention'));--> statement-breakpoint
+ALTER TABLE "Pass" DROP CONSTRAINT "Pass_waitCause_check", ADD CONSTRAINT "Pass_waitCause_check" CHECK ("waitCause" IS NULL OR "waitCause" IN ('funding', 'provider_capacity', 'in_flight', 'configuration', 'rendition', 'sweep_turn', 'rate_limit', 'rate_limited', 'device', 'quiet_hours', 'gate_contention'));--> statement-breakpoint
+ALTER TABLE "ScopeDirty" DROP CONSTRAINT "ScopeDirty_waitCause_check", ADD CONSTRAINT "ScopeDirty_waitCause_check" CHECK ("waitCause" IS NULL OR "waitCause" IN ('funding', 'provider_capacity', 'in_flight', 'configuration', 'rendition', 'sweep_turn', 'rate_limit', 'rate_limited', 'device', 'quiet_hours', 'gate_contention'));--> statement-breakpoint
+ALTER TABLE "RunControlEvent" DROP CONSTRAINT "RunControlEvent_action_check", ADD CONSTRAINT "RunControlEvent_action_check" CHECK ("action" IN ('prompt', 'abort', 'pause', 'resume', 'cancel', 'approve', 'reject', 'retry', 'retry_dispatch', 'wake_now', 'retry_failed_slice', 'watchdog_nudge', 'upload_evidence', 'no_evidence_available', 'escalate_sol'));
