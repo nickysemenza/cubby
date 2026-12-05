@@ -46,14 +46,23 @@ export function projectGraphMap(
   counts: ReadonlyMap<string, number>,
   pathEdges: ReadonlySet<string> = new Set(),
   showSiblings = false,
+  extraRoots: readonly EntityRef[] = [],
 ) {
   const allowed = new Set(pathEdges);
   const anchors = new Map<string, string>();
   const edgesByID = new Map(data.edges.map((edge) => [edge.id, edge]));
+  const seedKeys = [
+    graphRefKey(root),
+    ...extraRoots.map((ref) => graphRefKey(ref)),
+  ];
+  const seedSet = new Set(seedKeys);
   for (const branch of data.branches) {
+    const branchRootRef = seedSet.has(graphRefKey(branch.root))
+      ? branch.root
+      : root;
     const members = new Set(
       branch.items
-        .slice(0, graphBranchCount(branch, counts, root, showSiblings))
+        .slice(0, graphBranchCount(branch, counts, branchRootRef, showSiblings))
         .map(graphRefKey),
     );
     for (const id of branch.edgeIds) {
@@ -71,10 +80,14 @@ export function projectGraphMap(
     if (!allowed.has(edge.id)) continue;
     const source = graphRefKey(edge.source);
     const target = graphRefKey(edge.target);
-    adjacency.set(source, [...(adjacency.get(source) ?? []), target]);
-    adjacency.set(target, [...(adjacency.get(target) ?? []), source]);
+    const sourceNeighbors = adjacency.get(source);
+    if (sourceNeighbors) sourceNeighbors.push(target);
+    else adjacency.set(source, [target]);
+    const targetNeighbors = adjacency.get(target);
+    if (targetNeighbors) targetNeighbors.push(source);
+    else adjacency.set(target, [source]);
   }
-  const visible = new Set([graphRefKey(root)]);
+  const visible = new Set<string>(seedKeys);
   const queue = [...visible];
   for (const key of queue) {
     for (const next of adjacency.get(key) ?? []) {

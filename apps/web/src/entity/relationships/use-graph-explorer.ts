@@ -38,6 +38,7 @@ interface ExplorerSession {
   history: { trail: string[]; cursor: number };
   selected: string;
   showSiblings?: boolean;
+  extraRoots?: EntityRef[];
 }
 
 export function useGraphExplorer(
@@ -62,6 +63,9 @@ export function useGraphExplorer(
   const [pathEdges, setPathEdges] = useState(new Set<string>());
   const [showSiblings, setShowSiblings] = useState(
     restored?.showSiblings ?? false,
+  );
+  const [extraRoots, setExtraRoots] = useState<EntityRef[]>(
+    restored?.extraRoots ?? [],
   );
   const applyPath = useCallback((page?: EntityGraphOutput) => {
     if (page)
@@ -95,6 +99,7 @@ export function useGraphExplorer(
       history,
       selected,
       showSiblings,
+      extraRoots,
     };
     queryClient.setQueryData(["graph-workspace", rootKey], snapshot);
     return () => {
@@ -109,6 +114,7 @@ export function useGraphExplorer(
     history,
     selected,
     showSiblings,
+    extraRoots,
   ]);
   const data = useMemo(
     () =>
@@ -119,8 +125,9 @@ export function useGraphExplorer(
     [initial.data, cached],
   );
   const map = useMemo(
-    () => projectGraphMap(data, root, counts, pathEdges, showSiblings),
-    [data, root, counts, pathEdges, showSiblings],
+    () =>
+      projectGraphMap(data, root, counts, pathEdges, showSiblings, extraRoots),
+    [data, root, counts, pathEdges, showSiblings, extraRoots],
   );
   const atCapacity =
     data.nodes.length >= GRAPH_NODE_LIMIT ||
@@ -207,6 +214,51 @@ export function useGraphExplorer(
       });
     }
   };
+  const addRoot = async (ref: EntityRef) => {
+    const version = generation.current;
+    const key = graphRefKey(ref);
+    if (
+      key === rootKey ||
+      extraRoots.some((item) => graphRefKey(item) === key)
+    ) {
+      select(key);
+      return;
+    }
+    if (atCapacity) return;
+    const page = await request(`root:${key}`, () =>
+      queryClient.fetchQuery(
+        operations.explore.queryOptions({ root: ref, depth: 1 }),
+      ),
+    );
+    if (page && version === generation.current) {
+      setExtraRoots((old) =>
+        old.some((item) => graphRefKey(item) === key) ? old : [...old, ref],
+      );
+      setExpanded((old) => new Set(old).add(key));
+      setCounts((old) => {
+        const next = new Map(old);
+        for (const branch of page.branches)
+          if (graphRefKey(branch.root) === key && branch.totalCount === 1)
+            next.set(graphBranchKey(branch.root, branch.relationshipKey), 1);
+        return next;
+      });
+      select(key);
+    }
+  };
+  const removeRoot = (key: string) => {
+    const nextRoots = extraRoots.filter((item) => graphRefKey(item) !== key);
+    setExtraRoots(nextRoots);
+    const projection = projectGraphMap(
+      data,
+      root,
+      counts,
+      pathEdges,
+      showSiblings,
+      nextRoots,
+    );
+    if (!projection.nodes.some((node) => graphRefKey(node) === selected))
+      select(rootKey);
+  };
   const more = async (branch: EntityGraphBranch) => {
     const version = generation.current;
     const key = graphBranchKey(branch.root, branch.relationshipKey);
@@ -241,6 +293,7 @@ export function useGraphExplorer(
       next,
       pathEdges,
       showSiblings,
+      extraRoots,
     );
     if (!projection.nodes.some((node) => graphRefKey(node) === selected))
       setSelected(graphRefKey(branch.root));
@@ -248,6 +301,7 @@ export function useGraphExplorer(
   };
   const restart = () => {
     setShowSiblings(false);
+    setExtraRoots([]);
     generation.current++;
     pending.current.clear();
     setCached(undefined);
@@ -284,18 +338,28 @@ export function useGraphExplorer(
     setCounts(nextCounts);
     setShowSiblings(next);
     if (
-      !projectGraphMap(data, root, nextCounts, pathEdges, next).nodes.some(
-        (node) => graphRefKey(node) === selected,
-      )
+      !projectGraphMap(
+        data,
+        root,
+        nextCounts,
+        pathEdges,
+        next,
+        extraRoots,
+      ).nodes.some((node) => graphRefKey(node) === selected)
     )
       select(rootKey);
   };
   const clearPath = () => {
     setPathEdges(new Set());
     if (
-      !projectGraphMap(data, root, counts, new Set(), showSiblings).nodes.some(
-        (node) => graphRefKey(node) === selected,
-      )
+      !projectGraphMap(
+        data,
+        root,
+        counts,
+        new Set(),
+        showSiblings,
+        extraRoots,
+      ).nodes.some((node) => graphRefKey(node) === selected)
     )
       select(rootKey);
   };
@@ -313,6 +377,9 @@ export function useGraphExplorer(
     history,
     back,
     expanded,
+    extraRoots,
+    addRoot,
+    removeRoot,
     busy,
     errors,
     atCapacity,

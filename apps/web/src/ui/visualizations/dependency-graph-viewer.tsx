@@ -1,3 +1,4 @@
+import { countLabel } from "@cubby/shared/pluralize";
 import { type ComponentProps, useMemo } from "react";
 
 import { Disclosure } from "~/ui/layout/disclosure";
@@ -14,7 +15,6 @@ import {
 
 import type { DependencyGraphCanvas as DependencyGraphCanvasComponent } from "./dependency-graph-canvas";
 import {
-  layoutGraph,
   graphEdgeIdentity,
   neighborhoodGraph,
   type GraphData,
@@ -47,9 +47,9 @@ function graphNodeFacts(node: GraphNode, inCycle: boolean): Fact[] {
   ];
 }
 
-const LayoutLoading = () => <output>Loading graph layout…</output>;
+const LayoutLoading = () => <output>Loading graph…</output>;
 
-// Graphviz layout runs in a browser Web Worker; keep it out of Worker uploads.
+// React Flow runs in the browser; keep it out of Worker SSR bundles.
 const DependencyGraphCanvas = browserOnlyLazy<
   ComponentProps<typeof DependencyGraphCanvasComponent>
 >(
@@ -84,13 +84,6 @@ export function DependencyGraphViewer({
       ? neighborhoodGraph(prepared, neighborhoodRoot)
       : prepared;
   }, [data, filters, neighborhoodRoot]);
-  const images = useMemo(
-    () =>
-      graph.nodes.flatMap((node) =>
-        node.imageUrl ? [{ id: node.id, url: node.imageUrl }] : [],
-      ),
-    [graph],
-  );
   const kinds = useMemo(
     () => [
       ...new Map(
@@ -111,16 +104,6 @@ export function DependencyGraphViewer({
       })),
     [graph],
   );
-  const layout = useMemo(
-    () =>
-      layoutGraph(
-        graph,
-        filters.grouped,
-        filters.groupByLocation,
-        neighborhoodRoot,
-      ),
-    [graph, filters.grouped, filters.groupByLocation, neighborhoodRoot],
-  );
   const hasDashedNodeState = graph.nodes.some(
     (node) => node.completed || node.external,
   );
@@ -128,8 +111,9 @@ export function DependencyGraphViewer({
   return (
     <Stack gap="md">
       <p className="text-sm text-muted-foreground">
-        {graph.nodes.length} records · {graph.hiddenNodeCount} hidden by filters
-        · {graph.removedEdgeCount} redundant edges hidden
+        {countLabel(graph.nodes.length, "record")} · {graph.hiddenNodeCount}{" "}
+        hidden by filters ·{" "}
+        {countLabel(graph.removedEdgeCount, "redundant edge")} hidden
       </p>
       <Row wrap gap="md" className="text-sm" aria-label="Graph legend">
         {kinds.map(([kind, label]) => (
@@ -167,17 +151,22 @@ export function DependencyGraphViewer({
         <p>No records match these graph filters.</p>
       ) : (
         <DependencyGraphCanvas
-          dot={layout.dot}
-          componentDots={layout.componentDots}
-          images={images}
-          edges={graph.edges}
+          graph={graph}
+          grouped={filters.grouped}
+          groupByLocation={filters.groupByLocation}
           selectedEdgeId={selectedEdgeId}
-          onSelectEdge={(id) =>
-            onSelectEdge?.(
-              graph.edges.find((edge) => graphEdgeIdentity(edge) === id),
-            )
+          onSelectEdge={
+            onSelectEdge == null
+              ? undefined
+              : (id) =>
+                  onSelectEdge(
+                    id == null
+                      ? undefined
+                      : graph.edges.find(
+                          (edge) => graphEdgeIdentity(edge) === id,
+                        ),
+                  )
           }
-          hierarchyEdges={layout.hierarchyEdges}
           focus={neighborhoodRoot ?? filters.focus}
           onSelectNode={
             onSelectNode == null

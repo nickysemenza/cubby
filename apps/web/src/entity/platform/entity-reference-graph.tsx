@@ -1,18 +1,36 @@
 import type { Entity } from "@cubby/schemas/entity";
 import { useSuspenseQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import type { ComponentProps } from "react";
 
-import { entities, isBrowserRoutedEntity } from "~/entity/entities";
-import { NetworkChart } from "~/ui/charts/network-chart";
 import { QuerySection } from "~/ui/feedback/query-section";
+import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 
+import type { EntityReferenceFlowCanvas as EntityReferenceFlowCanvasComponent } from "./entity-reference-flow-canvas";
 import { schemaOverviewQueryOptions } from "./schema-presentation";
 
 /** Schema reference coloring or live referential-health findings. */
 export type EntityGraphLens = "logical" | "health";
 
-/** Keep the default stable so unchanged props reuse the settled network layout. */
+/** Keep the default stable so unchanged props reuse the settled graph layout. */
 const EMPTY_UNHEALTHY: ReadonlySet<Entity> = new Set();
+
+const SchemaGraphPlaceholder = () => (
+  <output className="flex h-[460px] w-full items-center justify-center rounded-lg border border-border bg-muted/25 text-xs text-muted-foreground">
+    Loading schema graph…
+  </output>
+);
+
+const EntityReferenceFlowCanvas = browserOnlyLazy<
+  ComponentProps<typeof EntityReferenceFlowCanvasComponent>
+>(
+  import.meta.env.SSR
+    ? null
+    : () =>
+        import("./entity-reference-flow-canvas").then((module) => ({
+          default: module.EntityReferenceFlowCanvas,
+        })),
+  SchemaGraphPlaceholder,
+);
 
 interface EntityReferenceGraphProps {
   /** Entity shown in a detail panel elsewhere on the page; drawn with a selection ring. */
@@ -34,46 +52,25 @@ function ReferenceGraph({
   const {
     data: { graph },
   } = useSuspenseQuery(schemaOverviewQueryOptions());
-  const data = useMemo(() => {
-    const links = graph.flatMap(({ entity: from, relationships }) =>
-      relationships
-        .filter(({ target }) => target !== from)
-        .map((relation) => ({ source: from, target: relation.target })),
-    );
-    return {
-      nodes: graph.map(({ entity: id }) => ({
-        id,
-        label: id,
-        size:
-          24 +
-          Math.min(links.filter((link) => link.target === id).length, 5) * 6,
-        color:
-          lens === "health"
-            ? unhealthyEntities.has(id)
-              ? "var(--destructive)"
-              : "var(--slate)"
-            : isBrowserRoutedEntity(id)
-              ? entities[id].color.accent
-              : "var(--slate)",
-        selected: selected === id,
-        onSelect: onSelect ? () => onSelect(id) : undefined,
-      })),
-      links,
-    };
-  }, [graph, selected, onSelect, lens, unhealthyEntities]);
+
+  const summary =
+    lens === "health"
+      ? "Entity references. Red nodes have live referential-integrity findings."
+      : "Entity references. Hover or select an entity to spotlight incoming and outgoing schema references.";
+
   const shown = selected
     ? graph.filter(({ entity }) => entity === selected)
     : graph;
+
   return (
     <div>
-      <NetworkChart
-        data={data}
-        height={420}
-        summary={
-          lens === "health"
-            ? "Entity references. Red nodes have live referential-integrity findings."
-            : "Entity references. Node size shows incoming references. Read reference direction and self-references in the list below."
-        }
+      <EntityReferenceFlowCanvas
+        graph={graph}
+        selected={selected}
+        onSelect={onSelect}
+        lens={lens}
+        unhealthyEntities={unhealthyEntities}
+        summary={summary}
       />
       <details className="border-t border-border p-2 text-xs">
         <summary className="cursor-pointer">
