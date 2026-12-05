@@ -128,8 +128,6 @@ export const memberAskRetryGaps = (memberPartyId: string | null) => sql`
     )
 `;
 
-export const askRetryScope = scopeKind;
-
 export const unknownAskScope = "unknownAsk";
 
 /** Called by settlement and expiry to retain the owed outcome until its retry state is published. */

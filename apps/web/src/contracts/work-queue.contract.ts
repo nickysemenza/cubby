@@ -106,6 +106,36 @@ export const workQueueContract = defineContract(
       output: workQueueOutSchema,
       cache: { tags: WORK_QUEUE_TAGS, profile: "live-status" },
     }),
+    workItemConsistency: query({
+      exposure: "internal",
+      description:
+        "Compare the maintained WorkItem projection against live ScopeState and report missing, extra, or mismatched rows.",
+      input: z.strictObject({}),
+      output: z.object({
+        consistent: z.boolean(),
+        storedCount: z.number().int().nonnegative(),
+        liveCount: z.number().int().nonnegative(),
+        missingCount: z.number().int().nonnegative(),
+        extraCount: z.number().int().nonnegative(),
+        mismatchedCount: z.number().int().nonnegative(),
+        sampleDriftingScopes: z.array(
+          z.object({
+            scopeKind: z.string(),
+            scopeKey: z.string(),
+            reason: z.enum(["missing", "extra", "mismatched"]),
+          }),
+        ),
+      }),
+      cache: { tags: [["workQueue"]], profile: "live-status" },
+    }),
+    rebuildWorkItems: mutation({
+      exposure: "internal",
+      description:
+        "Transactionally rebuild the WorkItem projection from live ScopeState.",
+      input: z.strictObject({}),
+      output: z.object({ rowCount: z.number().int().nonnegative() }),
+      invalidates: ["runOnly"],
+    }),
   },
   { exposure: "view", mcpToolGroup: "activity" },
 );

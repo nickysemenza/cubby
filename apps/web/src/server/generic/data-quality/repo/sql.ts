@@ -209,10 +209,6 @@ export function catalogResearchWaits() {
   return sql.join(checks, sql` UNION ALL `);
 }
 
-export const storedCatalogResearchWait = (kind: SQL, key: SQL, gap: SQL) =>
-  sql`(${kind} = 'quality' AND split_part(${key}, ':', 1) IN (${"product"}, ${"vendor"})
-    AND ${gap}->>'kind' = ${"evidence"})`;
-
 function liveWaiver(entity: ScoredEntity, check: DataCheck, t: ScoredTable) {
   if (!dataCheckExemptible[check]) return sql`false`;
   return sql`EXISTS (

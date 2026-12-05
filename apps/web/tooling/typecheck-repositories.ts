@@ -17,6 +17,7 @@ export const repositoryOwners = [
   "src/server/ai/policy/field-rules.ts",
   "src/server/generic/push/repo/admission.ts",
   "src/server/kernel/publication.ts",
+  "src/server/kernel/work-item-projection.ts",
   "src/server/kernel/work-errors.ts",
   "src/server/kernel/pass-timing.ts",
   "src/server/kernel/quiet-hours.ts",

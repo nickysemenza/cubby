@@ -3,14 +3,6 @@ import pg from "pg";
 
 import { databaseStatementForTrace } from "~/server/db/db-query-telemetry";
 import { interactiveStatementTimeoutMs } from "~/server/db/interactive-read-budget";
-import {
-  acquireWithinReadBudget,
-  remainingWorkReadMs,
-  hasWorkStatementBudget,
-  spendWorkStatement,
-  workStatementTimeoutMs,
-  WorkReadSliceExpired,
-} from "~/server/db/work-read-budget";
 import { createAppError } from "~/server/errors/app-error";
 import { observeDatabaseWriteStatement } from "~/server/errors/db-errors";
 
@@ -392,10 +384,7 @@ const budgetClientQuery = (
     if (isStreamQuery(args)) return query(...args);
     const statement = observableStatement(args[0]) ?? "";
     const interactive = interactiveStatementTimeoutMs();
-    const remaining = hasWorkStatementBudget()
-      ? remainingWorkReadMs()
-      : undefined;
-    const bounded = remaining !== undefined || interactive !== undefined;
+    const bounded = interactive !== undefined;
     if (/^\s*(?:begin|start transaction)\b/iu.test(statement)) {
       appliedMs = bounded ? Infinity : undefined;
       return query(...args);
@@ -412,16 +401,9 @@ const budgetClientQuery = (
     if (!bounded) return query(...args);
     const status = client.getTransactionStatus();
     if (status === "E") return query(...args);
-    if (remaining !== undefined && remaining < 1)
-      throw new WorkReadSliceExpired();
-    const work =
-      remaining === undefined ? undefined : workStatementTimeoutMs(remaining);
-    const timeoutMs = Math.min(work ?? Infinity, interactive ?? Infinity);
+    const timeoutMs = interactive;
     if (status === "T") {
-      const refreshBelowMs = Math.min(
-        work ?? Infinity,
-        (interactive ?? Infinity) + STATEMENT_TIMEOUT_REFRESH_MS,
-      );
+      const refreshBelowMs = interactive + STATEMENT_TIMEOUT_REFRESH_MS;
       if (appliedMs === undefined || appliedMs <= refreshBelowMs)
         return query(...args);
       return query(setLocalStatementTimeout(timeoutMs)).then(() => {
@@ -431,17 +413,11 @@ const budgetClientQuery = (
     }
     appliedMs = undefined;
     // Preserve Hyperdrive caching when the origin login already caps the read.
-    if (
-      work === undefined &&
-      originStatementTimeoutMs > 0 &&
-      originStatementTimeoutMs <= timeoutMs
-    )
+    if (originStatementTimeoutMs > 0 && originStatementTimeoutMs <= timeoutMs)
       return query(...args);
     return (async () => {
       try {
-        await query(
-          `${work === undefined ? "BEGIN" : "BEGIN READ ONLY"}; ${setLocalStatementTimeout(timeoutMs)}`,
-        );
+        await query(`BEGIN; ${setLocalStatementTimeout(timeoutMs)}`);
         const response = await query(...args);
         await query("COMMIT");
         return response;
@@ -522,24 +498,22 @@ export const tracePool = (
       const startedAt = performance.now();
       const finishAcquire = beginDatabaseAcquire(startedAt);
       try {
-        const client = await acquireWithinReadBudget(() => rawConnect()).catch(
-          (error: unknown) => {
-            if (
-              error instanceof Error &&
-              [
-                "timeout exceeded when trying to connect",
-                "Connection terminated due to connection timeout",
-              ].includes(error.message)
-            ) {
-              throw createAppError(
-                "DATABASE_CONNECTION_TIMEOUT",
-                "Timed out acquiring a database connection. Nothing was written by this checkout. Retry using the same operation ID.",
-                error,
-              );
-            }
-            throw error;
-          },
-        );
+        const client = await rawConnect().catch((error: unknown) => {
+          if (
+            error instanceof Error &&
+            [
+              "timeout exceeded when trying to connect",
+              "Connection terminated due to connection timeout",
+            ].includes(error.message)
+          ) {
+            throw createAppError(
+              "DATABASE_CONNECTION_TIMEOUT",
+              "Timed out acquiring a database connection. Nothing was written by this checkout. Retry using the same operation ID.",
+              error,
+            );
+          }
+          throw error;
+        });
         span.setAttribute("db.client.ordinal", databaseClientOrdinal(client));
         span.setAttribute(
           "db.acquire.client_reused",
@@ -569,7 +543,6 @@ export const tracePool = (
     observeDatabaseWriteStatement(observableStatement(args[0]));
     if (isCallbackQuery(args)) return rawQuery(...args);
     if (isStreamQuery(args)) return rawQuery(...args);
-    spendWorkStatement();
     return acquire(false).then(async (client) => {
       try {
         return await queryBridge(client.query.bind(client))(...args);

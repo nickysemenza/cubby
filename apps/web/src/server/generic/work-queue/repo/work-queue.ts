@@ -40,11 +40,6 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
-import {
-  remainingWorkReadMs,
-  withWorkCauseBudget,
-  workStatementsLeft,
-} from "~/server/db/work-read-budget";
 import { resolvePublicEntityDisplayImageLists } from "~/server/entity-kernel/repo/entity-display-image";
 import {
   loadDataQualities,
@@ -724,19 +719,8 @@ function countOneCause(prepared: PreparedCause, filters: CauseFilters) {
   )`;
 }
 
-const summaryCursor = jsonCursor(
-  z.object({
-    scope: z.string(),
-    source: z.string(),
-    after: z.string().optional(),
-  }),
-  { prefix: "summary.", invalid: "Invalid Work summary cursor." },
-);
-
 type CauseDescriptor = z.infer<typeof workCause>;
 type CauseCounts = z.infer<typeof causeStats>;
-// A single quality census can spend most of a warm slice checking publication.
-const separatelyCountedSources = new Set(["email:email", "research:product"]);
 
 // Order source families by the warm plans and the cost of their preparation.
 const summaryOrder = (source: WorkSource) => {
@@ -786,9 +770,7 @@ async function sourceCauses(
   read: CauseRead,
 ) {
   const identities = source.listCauses
-    ? await withWorkCauseBudget(1800, () =>
-        source.listCauses!(db, causeScope(input, read)),
-      )
+    ? await source.listCauses(db, causeScope(input, read))
     : [source.causeIdentity];
   return identities
     .flatMap((identity) =>
@@ -817,22 +799,20 @@ async function readCauseCount(
   read: CauseRead,
   filters: CauseFilters,
 ): Promise<CauseCounts | null> {
-  return withWorkCauseBudget(1250, async () => {
-    const scope = causeScope({ ...input, cause: descriptor.key }, read);
-    const prepared = await prepareCause(db, source, {
-      ...scope,
-      summarize: true,
-    });
-    if (!prepared) return null;
-    const result = await getDb(db).execute(
-      sql`WITH ${membersCte} SELECT ${countOneCause(prepared, {
-        ...filters,
-        filters: and(filters.filters, sql`${causeKey} = ${descriptor.key}`),
-      })} AS counts`,
-      "objects",
-    );
-    return z.object({ counts: causeStats }).parse(result[0]).counts;
+  const scope = causeScope({ ...input, cause: descriptor.key }, read);
+  const prepared = await prepareCause(db, source, {
+    ...scope,
+    summarize: true,
   });
+  if (!prepared) return null;
+  const result = await getDb(db).execute(
+    sql`WITH ${membersCte} SELECT ${countOneCause(prepared, {
+      ...filters,
+      filters: and(filters.filters, sql`${causeKey} = ${descriptor.key}`),
+    })} AS counts`,
+    "objects",
+  );
+  return z.object({ counts: causeStats }).parse(result[0]).counts;
 }
 
 type WorkCoverage = WorkCauseQueueOutput["coverage"];
@@ -841,13 +821,12 @@ type SummaryPage = Pick<
   "causes" | "coverage" | "nextCursor" | "partialReason" | "totalCount"
 >;
 type CountedCause = WorkCauseQueueOutput["causes"][number];
-const causeWorkAllowance = 350;
 
 function timeoutCause(
   source: WorkSource,
   descriptor: CauseDescriptor | undefined,
   input: CauseInput,
-  reason: "time_budget" | "statement_budget",
+  reason: "time_budget",
 ): CountedCause {
   // Discovery is an internal inventory. An unverified kernel result must not
   // disclose that a particular private reconciler has stored gaps.
@@ -914,12 +893,6 @@ async function acceptCause(
     });
 }
 
-const summarySliceFull = (attempted: number, exclusive: boolean) =>
-  attempted > 0 &&
-  (attempted >= (exclusive ? 1 : 4) ||
-    (workStatementsLeft() ?? 6) < 1 ||
-    (remainingWorkReadMs() ?? Infinity) < causeWorkAllowance);
-
 const readFingerprint = (input: CauseInput, read: CauseRead) => {
   const { cursor: _cursor, limit: _limit, ...filter } = input;
   return createHash("sha256")
@@ -945,47 +918,18 @@ async function readCauseSummary(
   const ordered = [...sources].sort(
     (a, b) => summaryOrder(a) - summaryOrder(b) || a.id.localeCompare(b.id),
   );
-  const scope = readFingerprint(input, read);
-  const cursor = input.cursor ? summaryCursor.decode(input.cursor) : undefined;
-  if (cursor && cursor.scope !== scope)
-    throw new Error("This cursor belongs to another Work summary.");
-  const start = cursor
-    ? ordered.findIndex((source) => source.id === cursor.source)
-    : 0;
-  if (start < 0) throw new Error("This Work summary changed. Start it again.");
   const causes: CountedCause[] = [];
   const incompleteSources: NonNullable<WorkCoverage["incompleteSources"]> = [];
-  let continuation: { source: string; after?: string } | undefined;
-  let attempted = 0;
-  let isolated = false;
-  // One source at a time. A source's own preparation can use both strong
-  // leases. Shared checkout, authority, and preparation count toward the cap.
-  for (const source of ordered.slice(start)) {
-    let after = source.id === cursor?.source ? cursor.after : undefined;
-    const exclusive = separatelyCountedSources.has(source.id);
-    if (summarySliceFull(attempted, isolated || exclusive)) {
-      continuation = { source: source.id, after };
-      break;
-    }
+  for (const source of ordered) {
     let descriptors: CauseDescriptor[];
     try {
       descriptors = await sourceCauses(db, source, input, read);
     } catch (error) {
       if (!(error instanceof Error) || !workReadFailure(error)) throw error;
-      if (attempted && (workStatementsLeft() ?? 6) < 1) {
-        continuation = { source: source.id, after };
-        break;
-      }
       causes.push(timeoutCause(source, undefined, input, "time_budget"));
-      attempted += 1;
       continue;
     }
     for (const descriptor of descriptors) {
-      if (after && descriptor.key.localeCompare(after) <= 0) continue;
-      if (summarySliceFull(attempted, exclusive)) {
-        continuation = { source: source.id, after };
-        break;
-      }
       try {
         const result = await readCauseCount(
           db,
@@ -1005,25 +949,11 @@ async function readCauseSummary(
         );
       } catch (error) {
         if (!(error instanceof Error) || !workReadFailure(error)) throw error;
-        const statements = workReadFailure(error) === "statement_budget";
-        if (attempted && statements) {
-          continuation = { source: source.id, after };
-          break;
-        }
-        const partial = timeoutCause(
-          source,
-          descriptor,
-          input,
-          statements ? "statement_budget" : "time_budget",
-        );
+        const partial = timeoutCause(source, descriptor, input, "time_budget");
         if (!causes.some((cause) => cause.key === partial.key))
           causes.push(partial);
       }
-      attempted += 1;
-      isolated ||= exclusive;
-      after = descriptor.key;
     }
-    if (continuation) break;
   }
   const incompleteProjectIds = await composition
     .incompleteProjectIds?.()
@@ -1045,11 +975,9 @@ async function readCauseSummary(
       incompleteProjectIds,
       incompleteDiagnosticSources,
     },
-    nextCursor: continuation
-      ? summaryCursor.encode({ scope, ...continuation })
-      : null,
+    nextCursor: null,
     ...(partial ? { partialReason: "incomplete_sources" as const } : {}),
-    ...(!partial && !continuation && !cursor
+    ...(!partial
       ? {
           totalCount: causes.reduce(
             (sum, cause) => sum + (cause.count ?? 0),

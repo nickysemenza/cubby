@@ -1,7 +1,6 @@
 import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
 import { useQuery } from "@tanstack/react-query";
 
-import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { formatCount } from "~/lib/number-format";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
@@ -22,28 +21,17 @@ import {
 function useWorkNavStatus() {
   const hydrated = useHydrated();
   const statusOptions = workQueue.status.queryOptions({});
-  const needsOptions = machinery.needsYou.queryOptions({ summary: true });
   const statusBehind = useBadgeMayBeStale(statusOptions.queryKey);
-  const needsBehind = useBadgeMayBeStale(needsOptions.queryKey);
   const status = useQuery({
     ...statusOptions,
-    refetchInterval: false,
-  });
-  // Home's Needs-you read: one cached query, one count.
-  const needsYou = useQuery({
-    ...needsOptions,
     refetchInterval: false,
   });
   // The count is the last good publication; Home and Work say how old.
   if (!hydrated) return { needsYou: undefined, stuck: false, behind: false };
   return {
-    needsYou: needsYou.data?.count,
+    needsYou: status.data?.needsYouCount,
     stuck: Boolean(status.data?.stuckCount),
-    behind:
-      needsYou.isError ||
-      status.isError ||
-      (needsYou.data !== undefined && needsBehind) ||
-      (status.data !== undefined && statusBehind),
+    behind: status.isError || (status.data !== undefined && statusBehind),
   };
 }
 
@@ -84,25 +72,29 @@ export function WorkBadgeLink(link: BadgeLinkProps) {
 }
 
 /**
- * One part of the same signal on a Work tab: Overview carries the needs-you
- * count, Background the stuck glyph. Same cached reads, no extra request.
+ * One part of the same signal on the Work Overview tab: needs-you count and
+ * stuck glyph from the single cached `workQueue.status` read.
  */
-export function WorkTabStatus({ part }: { part: "needsYou" | "stuck" }) {
+export function WorkTabStatus({ part }: { part: "overview" }) {
   const { needsYou, stuck } = useWorkNavStatus();
-  if (part === "needsYou") {
-    if (!needsYou) return null;
-    return (
-      <span className="font-mono text-xs font-normal text-muted-foreground tabular-nums">
-        <span aria-hidden="true">{formatCount(needsYou)}</span>
-        <span className="sr-only">, {formatCount(needsYou)} need you</span>
-      </span>
-    );
-  }
-  if (!stuck) return null;
+  if (part !== "overview" || (!needsYou && !stuck)) return null;
   return (
-    <>
-      <WarningIcon aria-hidden className="size-3.5 shrink-0 text-warning-ink" />
-      <span className="sr-only">, background work stuck</span>
-    </>
+    <span className="inline-flex items-center gap-1">
+      {stuck ? (
+        <>
+          <WarningIcon
+            aria-hidden
+            className="size-3.5 shrink-0 text-warning-ink"
+          />
+          <span className="sr-only">, background work stuck</span>
+        </>
+      ) : null}
+      {needsYou ? (
+        <span className="font-mono text-xs font-normal text-muted-foreground tabular-nums">
+          <span aria-hidden="true">{formatCount(needsYou)}</span>
+          <span className="sr-only">, {formatCount(needsYou)} need you</span>
+        </span>
+      ) : null}
+    </span>
   );
 }

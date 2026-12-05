@@ -11,11 +11,7 @@ function tabsFor(hub: Hub): RouteTab[] {
     label: tab.label,
     icon: tab.icon,
     adornment:
-      tab.to === "/work" ? (
-        <WorkTabStatus part="needsYou" />
-      ) : tab.to === "/work/background" ? (
-        <WorkTabStatus part="stuck" />
-      ) : undefined,
+      tab.to === "/work" ? <WorkTabStatus part="overview" /> : undefined,
   }));
 }
 

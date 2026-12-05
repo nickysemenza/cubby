@@ -1,6 +1,5 @@
 import { entitySchema } from "@cubby/schemas/entity";
 import { bindingBasis } from "@cubby/schemas/kernel/machinery";
-import { kernelGapKind } from "@cubby/schemas/kernel/stage";
 import { sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
@@ -35,16 +34,6 @@ export const purchaseHasOrderOwner = (id: SQL) => sql<boolean>`EXISTS (
         AND (b."eventKey" = owner."scopeKey" OR
           (b.basis = ${bindingBasis.enum.baseline} AND b."scopeKind" = 'purchaseEvent' AND b."scopeKey" = owner."scopeKey"))
     ))
-)`;
-export const livePurchasePaperworkWait = (
-  kind: SQL,
-  key: SQL,
-  gap: SQL,
-) => sql<boolean>`(
-  ${kind} = 'purchaseEvent' AND starts_with(${key}, 'work:purchase:')
-    AND (${gap})->>'kind' = ${kernelGapKind.enum.evidence} AND (${gap})->>'input' = ${missingPurchasePaperwork}
-    AND NOT ${purchaseHasOrderOwner(sql`CASE WHEN pg_input_is_valid(split_part(${key}, ':', 3), 'uuid')
-      THEN split_part(${key}, ':', 3)::uuid END`)}
 )`;
 
 export const settlementCohort = "purchaseFinancialSettlementMismatches";

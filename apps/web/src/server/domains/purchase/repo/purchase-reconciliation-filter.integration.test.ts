@@ -130,6 +130,11 @@ describe("purchase reconciliation=mismatch filter", () => {
       INSERT INTO "ScopeState" ("scopeKind", "scopeKey", version, rules, stage, "nextActor", "firstGap", gaps)
       VALUES ('purchaseEvent', 'order:synthetic-work', 1, 'synthetic', ${kernelStage.enum.waiting},
         ${orderWait.actor}, ${orderWait.input}, ${JSON.stringify([orderWait])}::jsonb)`);
+    const { syncWorkItemsForScopes } = await import("~/server/kernel/api");
+    await syncWorkItemsForScopes(ctx.db, [
+      { kind: "purchaseEvent", key: "order:synthetic-work" },
+      { kind: "purchaseEvent", key: `work:purchase:${purchase.id}` },
+    ]);
     expect(await waits()).toMatchObject([
       {
         shortcode: purchase.shortcode,

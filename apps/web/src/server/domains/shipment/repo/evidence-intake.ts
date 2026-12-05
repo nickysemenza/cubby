@@ -1556,11 +1556,23 @@ async function admitAndWriteShipment(
   });
   const scopePrefix = `work:shipment-packet:${await canonicalDigest({ sourceKey, packageKey })}:`;
   const scopeKind = "shipmentPacket";
-  const clearOtherScopes = (current: string | null) =>
-    database.execute(sql`DELETE FROM "ScopeState"
+  const clearOtherScopes = async (current: string | null) => {
+    const deleted = await database.execute<{
+      scopeKey: string;
+    }>(sql`DELETE FROM "ScopeState"
       WHERE "scopeKind" = ${scopeKind} AND rules = 'work-publication'
         AND starts_with("scopeKey", ${scopePrefix})
-        AND "scopeKey" IS DISTINCT FROM ${current}`);
+        AND "scopeKey" IS DISTINCT FROM ${current}
+      RETURNING "scopeKey"`);
+    if (deleted.rows.length) {
+      const { syncWorkItemsForScopes } =
+        await import("~/server/kernel/work-item-projection");
+      await syncWorkItemsForScopes(
+        database,
+        deleted.rows.map((row) => ({ kind: scopeKind, key: row.scopeKey })),
+      );
+    }
+  };
   if (ambiguity) {
     state.unresolvedPackages.push({
       sourceShipmentKey: packet.sourceShipmentKey,

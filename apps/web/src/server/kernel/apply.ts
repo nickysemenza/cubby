@@ -56,6 +56,11 @@ import { classifyWorkFailure } from "~/server/kernel/failure";
 import { int8, decodeRows } from "~/server/kernel/sql-scalars";
 import { isoText } from "~/server/kernel/sql-time";
 import { WorkTargetError } from "~/server/kernel/work-errors";
+import {
+  syncWorkItemsForScopes,
+  workItemConsumers,
+  type WorkItemConsumer,
+} from "~/server/kernel/work-item-projection";
 import { call, leased, runEffect } from "~/server/lib/effect-runtime";
 import { withTrace } from "~/server/observability/tracing";
 
@@ -1350,7 +1355,11 @@ async function queueChangedFollowups(
   return queued;
 }
 
-async function stampScopes(q: Q, visits: readonly PendingPublication[]) {
+async function stampScopes(
+  q: Q,
+  registry: KernelRegistry,
+  visits: readonly PendingPublication[],
+) {
   if (!visits.length) return [];
   const rows = await q.execute<ScopeRef & { gaps: KernelGap[] }>(sql`
     WITH wanted AS MATERIALIZED (
@@ -1436,6 +1445,11 @@ async function stampScopes(q: Q, visits: readonly PendingPublication[]) {
       FROM wanted w WHERE (d."scopeKind", d."scopeKey", d."claimToken") = (w.kind, w.key, w.token)
         AND d.seq <> w.seq
     ) SELECT * FROM stamped`);
+  await syncWorkItemsForScopes(
+    q,
+    rows.rows.map(({ kind, key }) => ({ kind, key })),
+    workItemConsumers(registry),
+  );
   return rows.rows.map(({ kind, key, gaps }) =>
     outcome({ kind, key }, gaps.length ? "waiting" : "applied", gaps),
   );
@@ -1503,6 +1517,7 @@ async function applyBatch(
     ...fenced.outcomes,
     ...(await stampScopes(
       q,
+      registry,
       fenced.active.filter(({ computed }) => computed.stampOnly),
     )),
   ];
@@ -1537,6 +1552,7 @@ async function applyBatch(
         item.computed.reconciler,
         item.claim,
         item.computed.error,
+        workItemConsumers(registry),
       );
       outcomes.push(
         outcome(item.computed.scope, "failed", [], item.computed.error),
@@ -1557,7 +1573,10 @@ async function applyBatch(
   }
   if (!plans.length) return outcomes;
   await withDatabaseOperationPhase("apply", () =>
-    recordDrifts(q, drifts, { memberSweep: options.sweep === true }),
+    recordDrifts(q, drifts, {
+      memberSweep: options.sweep === true,
+      deferWorkItemSync: true,
+    }),
   );
   if (drifts.some((entry) => entry.ruling === "rewrite")) {
     await startCubbyDriftDecisions(tx, registry);
@@ -2156,6 +2175,43 @@ async function applyBatch(
         ) SELECT count(*) AS states FROM written_state`);
       start = end;
     }
+    const workItemScopes = [
+      ...plans.map((plan) => plan.computed.scope),
+      ...drifts.map((entry) => entry.computed.scope),
+      ...recordKeys
+        .filter((row) => row.entity === "purchase")
+        .map((row) => ({
+          kind: "purchaseEvent",
+          key: `work:purchase:${row.entityId}`,
+        })),
+      ...combined.removals
+        .filter((entry) => recordEntity(entry.target) === "purchase")
+        .map((entry) => ({
+          kind: "purchaseEvent",
+          key: `work:purchase:${entry.id}`,
+        })),
+      ...combined.rejections
+        .filter((entry) => recordEntity(entry.target) === "purchase")
+        .map((entry) => ({
+          kind: "purchaseEvent",
+          key: `work:purchase:${entry.id}`,
+        })),
+      ...[...combined.bindingsAdd, ...combined.bindingsRemove]
+        .filter(
+          (binding) =>
+            binding.fact.kind === "orderObservation" &&
+            Boolean(binding.eventKey),
+        )
+        .map((binding) => ({
+          kind: "purchaseEvent",
+          key: binding.eventKey,
+        })),
+    ];
+    await syncWorkItemsForScopes(
+      q,
+      workItemScopes,
+      workItemConsumers(registry),
+    );
     if (entities.size)
       await recordChange(tx, { kind: "source", categories: [...entities] });
   });
@@ -2181,6 +2237,7 @@ async function recordScopeFailure(
   reconciler: Reconciler,
   claimed: ClaimedScope,
   error: UnparsedError,
+  consumers?: readonly WorkItemConsumer[],
 ): Promise<void> {
   const failure = await settleFailure(
     q,
@@ -2212,6 +2269,11 @@ async function recordScopeFailure(
         ...(revivalFailed && { stage: "stuck" as const }),
       },
     });
+  await syncWorkItemsForScopes(
+    q,
+    [{ kind: claimed.kind, key: claimed.key }],
+    consumers,
+  );
 }
 
 const outcome = (

@@ -23,7 +23,9 @@ import {
   decisionActorKind,
   decisionChannel,
   decisionKind,
+  gapWorkClass,
   type DecisionActorKind,
+  type GapWorkClass,
   kernelStage,
   type DecisionChannel,
   type DecisionKind,
@@ -590,5 +592,86 @@ export const drift = pgTable(
       name: "Drift_pkey",
       columns: [table.scopeKind, table.scopeKey],
     }),
+  ],
+);
+
+const needsYouWorkItemWhere = (
+  workClassCol: SQL,
+  actorCol: SQL,
+  holdKindCol: SQL,
+  hasActionsCol: SQL,
+) =>
+  sql`${workClassCol} = ${sqlEnumConstant(gapWorkClass, "member_hold")} AND ${actorCol} = 'you' AND ${holdKindCol} IS NOT NULL AND ${hasActionsCol}`;
+
+/**
+ * Maintained, indexed projection of open scope gaps resolved to their
+ * canonical public Entity, cluster key, stage, severity, and member scope.
+ * Written synchronously by the 4 choke points (ScopeState/Drift, standalone
+ * gap publishers, Entity merge/delete/RecordKey, and Email status) so Needs
+ * you, Work queue, and workQueue.status serve ordered/counted index reads
+ * without scanning all ScopeState rows (#4194).
+ */
+export const workItem = pgTable(
+  "WorkItem",
+  {
+    scopeKind: text("scopeKind").notNull(),
+    scopeKey: text("scopeKey").notNull(),
+    gapIndex: integer("gapIndex").notNull(),
+    entity: text("entity").notNull(),
+    entityId: uuid("entityId").notNull(),
+    shortcode: text("shortcode").notNull(),
+    stage: text("stage").$type<KernelStage>().notNull(),
+    severity: integer("severity").notNull(),
+    workClass: text("workClass").$type<GapWorkClass>().notNull(),
+    gapKind: text("gapKind").notNull(),
+    holdKind: text("holdKind"),
+    actor: text("actor"),
+    cluster: text("cluster").notNull(),
+    firstGap: text("firstGap").notNull(),
+    since: text("since").notNull(),
+    /** Private owner party when the item belongs to a single member; null when household-visible. */
+    memberPartyId: uuid("memberPartyId"),
+    /** True when the item is only visible to its owning member even in unscoped Work queue reads. */
+    memberScoped: boolean("memberScoped").notNull().default(false),
+    isPublishedQuality: boolean("isPublishedQuality").notNull().default(false),
+    isGroupAnswer: boolean("isGroupAnswer").notNull().default(false),
+    hasActions: boolean("hasActions").notNull().default(false),
+    isWorkKey: boolean("isWorkKey").notNull().default(false),
+    gap: jsonb("gap").$type<KernelGap>().notNull(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    primaryKey({
+      name: "WorkItem_pkey",
+      columns: [table.scopeKind, table.scopeKey, table.gapIndex],
+    }),
+    index("WorkItem_needs_you_idx")
+      .on(table.since, table.entity, table.shortcode, table.cluster)
+      .where(
+        needsYouWorkItemWhere(
+          sql`${table.workClass}`,
+          sql`${table.actor}`,
+          sql`${table.holdKind}`,
+          sql`${table.hasActions}`,
+        ),
+      ),
+    index("WorkItem_class_reconciler_idx").on(
+      table.workClass,
+      table.scopeKind,
+      table.gapKind,
+      table.since,
+    ),
+    index("WorkItem_entity_idx").on(table.entity, table.entityId),
+    index("WorkItem_cluster_idx").on(
+      table.cluster,
+      table.since,
+      table.entity,
+      table.shortcode,
+    ),
+    index("WorkItem_member_idx")
+      .on(table.memberPartyId, table.workClass)
+      .where(sql`${table.memberPartyId} IS NOT NULL`),
+    enumCheck("WorkItem_stage_check", table.stage, kernelStage),
+    enumCheck("WorkItem_workClass_check", table.workClass, gapWorkClass),
   ],
 );

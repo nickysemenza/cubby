@@ -15,6 +15,7 @@ import { sql } from "drizzle-orm";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import type { RepositoryQueryClient } from "~/server/db/repository-access.boundary";
 import { isResearchWaitReason } from "~/server/generic/data-quality/repo/exception-reasons";
+import { syncWorkItemsForScopes } from "~/server/kernel/work-item-projection";
 
 type WorkQualityKind = (typeof workQueueGapViews)[number]["entity"];
 
@@ -108,4 +109,8 @@ export async function publishDerivedWorkGaps(
     WHERE "ScopeState".rules = 'derived-work' AND "ScopeState"."mergedIntoKey" IS NULL
       AND "ScopeState".gaps IS DISTINCT FROM excluded.gaps
   `);
+  await syncWorkItemsForScopes(
+    db,
+    coveredKeys.map((key) => ({ kind: scopeKind, key })),
+  );
 }

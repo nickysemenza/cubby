@@ -128,9 +128,7 @@ export function WorkQueueSummary({
           message={
             current?.partialReason
               ? "Work counts are incomplete."
-              : current?.nextCursor
-                ? "Load more causes to continue."
-                : "No work matches these filters."
+              : "No work matches these filters."
           }
         >
           <IndexedSections

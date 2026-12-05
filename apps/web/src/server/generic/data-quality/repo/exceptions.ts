@@ -736,11 +736,22 @@ async function removeResearchDuplicates(
   match: ReturnType<typeof sql>,
 ) {
   const query = repositoryQueries(tx);
-  const owned = await query.execute<{ ids: string[] }>(sql`
+  const owned = await query.execute<{ scopeKey: string; ids: string[] }>(sql`
     DELETE FROM "ScopeState"
     WHERE "scopeKind" = ${RESEARCH_DUPLICATE_SCOPE} AND ${match} AND rules = 'work-publication'
-    RETURNING ARRAY[split_part(gaps #>> '{0,actions,0,subject}', ':', 2),
+    RETURNING "scopeKey", ARRAY[split_part(gaps #>> '{0,actions,0,subject}', ':', 2),
       split_part(gaps #>> '{0,actions,0,field}', ':', 2)] AS ids`);
+  if (owned.rows.length) {
+    const { syncWorkItemsForScopes } =
+      await import("~/server/kernel/work-item-projection");
+    await syncWorkItemsForScopes(
+      query,
+      owned.rows.map((row) => ({
+        kind: RESEARCH_DUPLICATE_SCOPE,
+        key: row.scopeKey,
+      })),
+    );
+  }
   const ids = [...new Set(owned.rows.flatMap((row) => row.ids))];
   if (ids.length) {
     await query.execute(sql`DELETE FROM "DataException" d

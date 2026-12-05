@@ -1,0 +1,820 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "1e7b2dfd-27c5-40de-84c2-7fd44b369506",
+  "prevIds": [
+    "00298047-1cd2-43ea-a0e5-6e8f687a1c8c"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "WorkItem"
+      ],
+      "writes": [
+        "s|tbl|public.WorkItem",
+        "n|tbl|public.WorkItem",
+        "e|tbl|public.WorkItem",
+        "n|rel|public.WorkItem",
+        "n|type|public.WorkItem",
+        "n|rel|public.WorkItem_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Image",
+        "photoEmbedFailedAt"
+      ],
+      "writes": [
+        "s|col|public.Image.photoEmbedFailedAt",
+        "n|col|public.Image.photoEmbedFailedAt",
+        "e|col|public.Image.photoEmbedFailedAt"
+      ],
+      "reads": [
+        "n|tbl|public.Image",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Image",
+        "photoEmbedAttempts"
+      ],
+      "writes": [
+        "s|col|public.Image.photoEmbedAttempts",
+        "n|col|public.Image.photoEmbedAttempts",
+        "e|col|public.Image.photoEmbedAttempts"
+      ],
+      "reads": [
+        "n|tbl|public.Image",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "WorkItem",
+        "WorkItem_needs_you_idx"
+      ],
+      "writes": [
+        "s|idx|public.WorkItem_needs_you_idx",
+        "n|idx|public.WorkItem_needs_you_idx",
+        "e|idx|public.WorkItem_needs_you_idx",
+        "n|rel|public.WorkItem_needs_you_idx"
+      ],
+      "reads": [
+        "n|tbl|public.WorkItem",
+        "n|sch|public",
+        "n|col|public.WorkItem.since",
+        "n|col|public.WorkItem.entity",
+        "n|col|public.WorkItem.shortcode",
+        "n|col|public.WorkItem.cluster"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "WorkItem",
+        "WorkItem_class_reconciler_idx"
+      ],
+      "writes": [
+        "s|idx|public.WorkItem_class_reconciler_idx",
+        "n|idx|public.WorkItem_class_reconciler_idx",
+        "e|idx|public.WorkItem_class_reconciler_idx",
+        "n|rel|public.WorkItem_class_reconciler_idx"
+      ],
+      "reads": [
+        "n|tbl|public.WorkItem",
+        "n|sch|public",
+        "n|col|public.WorkItem.workClass",
+        "n|col|public.WorkItem.scopeKind",
+        "n|col|public.WorkItem.gapKind",
+        "n|col|public.WorkItem.since"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "WorkItem",
+        "WorkItem_entity_idx"
+      ],
+      "writes": [
+        "s|idx|public.WorkItem_entity_idx",
+        "n|idx|public.WorkItem_entity_idx",
+        "e|idx|public.WorkItem_entity_idx",
+        "n|rel|public.WorkItem_entity_idx"
+      ],
+      "reads": [
+        "n|tbl|public.WorkItem",
+        "n|sch|public",
+        "n|col|public.WorkItem.entity",
+        "n|col|public.WorkItem.entityId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "WorkItem",
+        "WorkItem_cluster_idx"
+      ],
+      "writes": [
+        "s|idx|public.WorkItem_cluster_idx",
+        "n|idx|public.WorkItem_cluster_idx",
+        "e|idx|public.WorkItem_cluster_idx",
+        "n|rel|public.WorkItem_cluster_idx"
+      ],
+      "reads": [
+        "n|tbl|public.WorkItem",
+        "n|sch|public",
+        "n|col|public.WorkItem.cluster",
+        "n|col|public.WorkItem.since",
+        "n|col|public.WorkItem.entity",
+        "n|col|public.WorkItem.shortcode"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "WorkItem",
+        "WorkItem_member_idx"
+      ],
+      "writes": [
+        "s|idx|public.WorkItem_member_idx",
+        "n|idx|public.WorkItem_member_idx",
+        "e|idx|public.WorkItem_member_idx",
+        "n|rel|public.WorkItem_member_idx"
+      ],
+      "reads": [
+        "n|tbl|public.WorkItem",
+        "n|sch|public",
+        "n|col|public.WorkItem.memberPartyId",
+        "n|col|public.WorkItem.workClass"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "WorkItem",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Image",
+        "name": "photoEmbedFailedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Image",
+        "name": "photoEmbedAttempts",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WorkItem",
+        "name": "scopeKind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WorkItem",
+        "name": "scopeKey",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WorkItem",
+        "name": "gapIndex",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WorkItem",
+        "name": "entity",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WorkItem",
+        "name": "entityId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WorkItem",
+        "name": "shortcode",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WorkItem",
+        "name": "stage",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WorkItem",
+        "name": "severity",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WorkItem",
+        "name": "workClass",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WorkItem",
+        "name": "gapKind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WorkItem",
+        "name": "holdKind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WorkItem",
+        "name": "actor",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WorkItem",
+        "name": "cluster",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WorkItem",
+        "name": "firstGap",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WorkItem",
+        "name": "since",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WorkItem",
+        "name": "memberPartyId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WorkItem",
+        "name": "memberScoped",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WorkItem",
+        "name": "isPublishedQuality",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WorkItem",
+        "name": "isGroupAnswer",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WorkItem",
+        "name": "hasActions",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WorkItem",
+        "name": "isWorkKey",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WorkItem",
+        "name": "gap",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WorkItem",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WorkItem",
+        "name": "WorkItem_needs_you_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "since",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "entity",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "shortcode",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "cluster",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"workClass\" = 'member_hold' AND \"actor\" = 'you' AND \"holdKind\" IS NOT NULL AND \"hasActions\"",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WorkItem",
+        "name": "WorkItem_class_reconciler_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workClass",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "scopeKind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "gapKind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "since",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WorkItem",
+        "name": "WorkItem_entity_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "entity",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "entityId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WorkItem",
+        "name": "WorkItem_cluster_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "cluster",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "since",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "entity",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "shortcode",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WorkItem",
+        "name": "WorkItem_member_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "memberPartyId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "workClass",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"memberPartyId\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WorkItem",
+        "name": "WorkItem_pkey",
+        "columns": [
+          "scopeKind",
+          "scopeKey",
+          "gapIndex"
+        ],
+        "nameExplicit": true,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WorkItem",
+        "name": "WorkItem_stage_check",
+        "value": "\"stage\" IN ('ended', 'stuck', 'working', 'needs_you', 'waiting', 'done')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WorkItem",
+        "name": "WorkItem_workClass_check",
+        "value": "\"workClass\" IN ('member_hold', 'evidence_wait', 'agent_work')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

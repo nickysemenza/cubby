@@ -633,6 +633,10 @@ describe("Member sessions (lightweight batch provenance & direct MCP edits)", ()
           },
         ],
       });
+    const { syncWorkItemsForScopes } = await import("~/server/kernel/api");
+    await syncWorkItemsForScopes(ctx.db, [
+      { kind: "fields", key: `purchase:${fieldsOrder.entityId}` },
+    ]);
     expect(
       await memberRecordStillOwed(ctx.db, {
         actor: ctx.actor,

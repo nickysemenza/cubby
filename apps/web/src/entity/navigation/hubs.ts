@@ -1,8 +1,6 @@
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { BookOpenTextIcon } from "@phosphor-icons/react/dist/csr/BookOpenText";
 import { ChartLineIcon } from "@phosphor-icons/react/dist/csr/ChartLine";
-import { ClockCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ClockCounterClockwise";
-import { GearIcon } from "@phosphor-icons/react/dist/csr/Gear";
 import { LightbulbIcon } from "@phosphor-icons/react/dist/csr/Lightbulb";
 import { ListChecksIcon } from "@phosphor-icons/react/dist/csr/ListChecks";
 import { PlantIcon } from "@phosphor-icons/react/dist/csr/Plant";
@@ -66,34 +64,10 @@ export const HUBS: readonly Hub[] = [
     tabs: [
       { to: "/work", label: "Overview", name: "Work", icon: PulseIcon },
       {
-        to: "/work/background",
-        label: "Background",
-        name: "Background work",
-        icon: GearIcon,
-      },
-      {
         to: "/work/queue",
         label: "Queue",
         name: "Work queue",
         icon: ListChecksIcon,
-      },
-      {
-        to: "/work/suggestions",
-        label: "Changes by Cubby",
-        name: "Changes by Cubby",
-        icon: LightbulbIcon,
-      },
-      {
-        to: "/work/standing-rules",
-        label: "Standing rules",
-        name: "Standing rules",
-        icon: ListChecksIcon,
-      },
-      {
-        to: "/work/history",
-        label: "History",
-        name: "History",
-        icon: ClockCounterClockwiseIcon,
       },
     ],
   },

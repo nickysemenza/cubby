@@ -18,6 +18,7 @@ import {
   findPgError,
   type UnparsedDatabaseError,
 } from "~/server/errors/db-errors";
+import { syncWorkItemsForEntities } from "~/server/kernel/work-item-projection";
 
 export type EntityPayloadValues<T extends PgTable> = InferInsertModel<T> & {
   shortcode: string;
@@ -117,5 +118,10 @@ export async function tombstoneEntityIdentities(
       kind: entityIdentity.kind,
       shortcode: entityIdentity.shortcode,
     });
+  if (tombstoned.length)
+    await syncWorkItemsForEntities(
+      tx,
+      tombstoned.map((row) => row.id),
+    );
   return tombstoned;
 }

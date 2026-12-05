@@ -785,20 +785,6 @@ function WorkQueue({
             }}
             onDrill={drill}
           />
-          {list.infiniteScroll.hasNextPage && (
-            <div className="px-3.5 pb-4 md:px-4">
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={list.infiniteScroll.isFetchingNextPage}
-                onClick={list.infiniteScroll.fetchNextPage}
-              >
-                {list.infiniteScroll.isFetchingNextPage
-                  ? "Counting causes…"
-                  : "Load more causes"}
-              </Button>
-            </div>
-          )}
         </>
       ) : (
         // The desktop table fills the viewport from its top; the negative
