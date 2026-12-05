@@ -64,29 +64,29 @@ interface ClairicFieldBase {
   nullable?: boolean;
 }
 
-export interface ClairicTextField extends ClairicFieldBase {
+interface ClairicTextField extends ClairicFieldBase {
   type: "text";
 }
 
-export interface ClairicNumberField extends ClairicFieldBase {
+interface ClairicNumberField extends ClairicFieldBase {
   type: "number";
   decimals?: number;
   unit?: string;
 }
 
-export interface ClairicDateField extends ClairicFieldBase {
+interface ClairicDateField extends ClairicFieldBase {
   type: "date";
 }
 
-export interface ClairicTimeField extends ClairicFieldBase {
+interface ClairicTimeField extends ClairicFieldBase {
   type: "time";
 }
 
-export interface ClairicDateTimeField extends ClairicFieldBase {
+interface ClairicDateTimeField extends ClairicFieldBase {
   type: "datetime";
 }
 
-export interface ClairicDurationField extends ClairicFieldBase {
+interface ClairicDurationField extends ClairicFieldBase {
   type: "duration";
   unit?:
     | "seconds"
@@ -98,16 +98,16 @@ export interface ClairicDurationField extends ClairicFieldBase {
     | "years";
 }
 
-export type ClairicListItemType = "text" | "number" | "date";
+type ClairicListItemType = "text" | "number" | "date";
 
-export interface ClairicListField<
+interface ClairicListField<
   Item extends ClairicListItemType = ClairicListItemType,
 > extends ClairicFieldBase {
   type: "list";
   items: Item;
 }
 
-export type ClairicFieldSpec =
+type ClairicFieldSpec =
   | ClairicTextField
   | ClairicNumberField
   | ClairicDateField
@@ -118,7 +118,7 @@ export type ClairicFieldSpec =
 
 export type ClairicFieldsSchema = Record<string, ClairicFieldSpec>;
 
-export type ClairicFieldValue<F extends ClairicFieldSpec> =
+type ClairicFieldValue<F extends ClairicFieldSpec> =
   F extends ClairicNumberField
     ? number
     : F extends ClairicDurationField
@@ -131,7 +131,7 @@ export type ClairicFieldValue<F extends ClairicFieldSpec> =
             ? (string | number)[]
             : string;
 
-export interface ClairicAnswer<T> {
+interface ClairicAnswer<T> {
   value: T | null;
   confidence: number;
   pNull: number;
@@ -141,11 +141,11 @@ export interface ClairicAnswer<T> {
   complete?: boolean;
 }
 
-export type ClairicAnswers<Fields extends ClairicFieldsSchema> = {
+type ClairicAnswers<Fields extends ClairicFieldsSchema> = {
   [K in keyof Fields]: ClairicAnswer<ClairicFieldValue<Fields[K]>>;
 };
 
-export interface ClairicRequest {
+interface ClairicRequest {
   state: string;
   fields: ClairicFieldsSchema;
   images?: readonly (string | { content_type: string; base64: string })[];

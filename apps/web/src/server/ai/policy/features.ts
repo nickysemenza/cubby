@@ -65,6 +65,7 @@ import {
   type AiAnalysisFeature,
   type AiDecisionFeature,
   type AiEmbeddingFeature,
+  type AiExtractionFeature,
   type AiFeature,
   type AiRerankerFeature,
   type AiStructuredFeature,
@@ -647,8 +648,8 @@ export const IMAGE_DESCRIPTION_FEATURE = defineFeature({
   maxTokens: 2_500,
   effort: "low",
   cache: true,
-  promptVersion: "2",
-  schema: imageDescriptionResult.extend({
+  promptVersion: "3",
+  schema: imageDescriptionResult.omit({ nutritionFacts: true }).extend({
     claims: imageDescriptionClaim.omit({ imageId: true }).array().max(40),
   }),
   analysisSchema: imageDescriptionResult,
@@ -660,10 +661,17 @@ export const IMAGE_IDENTIFICATION_FEATURE = {
     feature: "image-identification",
     tier: "decision",
     cache: true,
-    promptVersion: "1",
+    promptVersion: "3",
   }),
   model: IMAGE_IDENTIFICATION_MODEL,
 } satisfies AiDecisionFeature;
+
+export const NUTRITION_FACTS_EXTRACTION_FEATURE = defineFeature({
+  feature: "nutrition-facts-extraction",
+  tier: "extraction",
+  cache: true,
+  promptVersion: "1",
+}) satisfies AiExtractionFeature;
 
 export const SEMANTIC_QUERY_FEATURE = defineFeature({
   feature: "semantic-query",
@@ -725,6 +733,7 @@ export const AI_FEATURES = [
   SELECTION_OVERFLOW_FEATURE,
   PRODUCT_IDENTIFICATION_FEATURE,
   IMAGE_IDENTIFICATION_FEATURE,
+  NUTRITION_FACTS_EXTRACTION_FEATURE,
   LOCATION_INVENTORY_DETECTION_FEATURE,
   PURCHASE_IMPORT_EXTRACTION_FEATURE,
   PURCHASE_IMPORT_RECEIPT_FEATURE,

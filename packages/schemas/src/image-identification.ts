@@ -2,8 +2,8 @@ import { z } from "zod";
 import { productShortcode } from "./identifier-fields";
 
 export const IMAGE_IDENTIFICATION_MODEL = "@cf/cloudflare/clef";
-export const IMAGE_IDENTIFICATION_PROMPT_REVISION = 2;
-export const IMAGE_IDENTIFICATION_RESULT_SCHEMA_REVISION = 2;
+export const IMAGE_IDENTIFICATION_PROMPT_REVISION = 3;
+export const IMAGE_IDENTIFICATION_RESULT_SCHEMA_REVISION = 3;
 
 export const imageIdentificationResult = z.object({
   subject: z.enum([
@@ -16,6 +16,8 @@ export const imageIdentificationResult = z.object({
   identityScope: z
     .enum(["single_identity", "multiple_identities", "unclear"])
     .default("unclear"),
+  hasLegibleNutritionFactsPanel: z.boolean().default(false),
+  isRecipePage: z.boolean().default(false),
   category: z.string().nullable(),
   outcome: z.enum([
     "suggestions",

@@ -313,9 +313,7 @@ export type SupportedDecisionModel = z.infer<
   typeof supportedDecisionModelSchema
 >;
 
-export const supportedExtractionModelSchema = z.enum(
-  idsWhere({ role: "extraction" }),
-);
+const supportedExtractionModelSchema = z.enum(idsWhere({ role: "extraction" }));
 export type SupportedExtractionModel = z.infer<
   typeof supportedExtractionModelSchema
 >;

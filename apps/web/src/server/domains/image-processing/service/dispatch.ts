@@ -120,9 +120,15 @@ export async function dispatchImageProcessingWakeup(
   const fence = {
     check: () => assertImageLeaseHeld(db, claimed),
     fence: (client: Database) => assertImageLeaseHeld(client, claimed),
-    beforeSend: async () => {
+    beforeSend: async (meta?: { provider?: string }) => {
       const owner = await requester();
-      if (owner.cancelled || meteredSent) throw new WorkSupersededError();
+      if (owner.cancelled) throw new WorkSupersededError();
+      const workersAi = meta?.provider === "workers-ai";
+      if (!workersAi && meteredSent) throw new WorkSupersededError();
+      if (claimed.kind === "describe_image" && workersAi) {
+        await assertImageLeaseHeld(db, claimed);
+        return;
+      }
       await markExternalAskSent(
         db,
         { id: claimed.id, token: claimed.attemptId },

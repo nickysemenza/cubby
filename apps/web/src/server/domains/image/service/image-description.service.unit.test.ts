@@ -88,3 +88,51 @@ it("keeps nutrients outside the significant-source footnote unknown", async () =
     inferenceEvidence: null,
   });
 });
+
+it("merges Clairic-extracted nutritionFacts and records its verbatim footnote as a label claim", async () => {
+  const { normalizeImageDescriptionResult } =
+    await import("./image-description.service");
+  const footnote = "Not a significant source of total fat, calcium, and iron.";
+  const result = normalizeImageDescriptionResult(
+    {
+      description: "Back panel of a synthetic cereal box",
+      cutoutEligibility: "ineligible",
+      claims: [{ text: "Nutrition Facts", evidenceKind: "label" }],
+    },
+    "IMG-2345",
+    {
+      nutritionFacts: {
+        servingGrams: 40,
+        nutrients: { kcal: 150, protein: 5 },
+        inferredZeroNutrients: ["fat", "calcium", "iron"],
+        inferenceEvidence: footnote,
+      },
+    },
+  );
+  expect(result.nutritionFacts).toEqual({
+    servingGrams: 40,
+    nutrients: { kcal: 150, protein: 5 },
+    inferredZeroNutrients: ["fat", "calcium", "iron"],
+    inferenceEvidence: footnote,
+  });
+  expect(result.claims).toContainEqual({
+    text: footnote,
+    evidenceKind: "label",
+    imageId: "IMG-2345",
+  });
+});
+
+it("keeps chat description prompts focused on visual description without Nutrition Facts extraction", async () => {
+  const { descriptionRequest } =
+    await import("~/server/ai/policy/prompts/vision");
+  const { AI_FEATURES, NUTRITION_FACTS_EXTRACTION_FEATURE } =
+    await import("~/server/ai/policy/features");
+  const req = descriptionRequest("https://example.com/synthetic.jpg");
+  expect(req.systemPrompts.join("\n")).not.toMatch(/Nutrition Facts/i);
+  expect(NUTRITION_FACTS_EXTRACTION_FEATURE).toMatchObject({
+    feature: "nutrition-facts-extraction",
+    tier: "extraction",
+    model: "@cf/cloudflare/clairic-flash",
+  });
+  expect(AI_FEATURES).toContain(NUTRITION_FACTS_EXTRACTION_FEATURE);
+});
