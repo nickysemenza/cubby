@@ -6,89 +6,137 @@ import { Suspense } from "react";
 import { entitySearchFacts } from "~/entity/display/entity-display";
 import { entities } from "~/entity/entities";
 import { useEntityMetadata } from "~/entity/metadata";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "~/ui/primitives/tooltip";
-import { DenseCellContext } from "~/ui/values/stacked-value";
+import { FactsDensityProvider } from "~/ui/records/facts";
 
-const denseSearchCell = { linksTo: null };
-
-function LoadedSearchFacts({ item }: { item: SearchDestination }) {
+function LoadedRowFacts({
+  item,
+  compact = false,
+}: {
+  item: SearchDestination;
+  compact?: boolean;
+}) {
   const queryClient = useQueryClient();
   useEntityMetadata(item.entityKind);
   const facts = entitySearchFacts(
     queryClient,
     item.entityKind,
     item.fieldFacts ?? {},
+  ).filter(
+    (fact) => fact.value !== null && (!compact || !fact.isNegativeBoolean),
   );
-  return facts.map((fact) => (
-    <div
-      key={fact.label}
-      className="min-w-0 truncate text-xs sm:text-right"
-      title={fact.label}
-    >
-      {fact.value !== null && (
-        <>
-          <span
-            className={cn(
-              "block text-muted-foreground",
-              !fact.showLabel && "sm:sr-only",
-            )}
-          >
-            {fact.label}:{" "}
-          </span>
-          {fact.value}
-        </>
-      )}
+  if (facts.length === 0) return null;
+
+  if (compact) {
+    // Show at most one crisp trailing metric on compact command palette rows;
+    // the preview pane displays every fact with its full label.
+    const primary = facts.at(-1);
+    if (!primary) return null;
+    return (
+      <span className="shrink-0 text-right text-xs text-muted-foreground tabular-nums">
+        {primary.showLabel ? `${primary.label}: ` : null}
+        <span className="text-foreground">{primary.value}</span>
+      </span>
+    );
+  }
+
+  return (
+    <div className="flex shrink-0 flex-wrap items-baseline justify-end gap-x-3 gap-y-0.5 text-xs tabular-nums">
+      {facts.map((fact) => (
+        <span
+          key={fact.key}
+          className="inline-flex max-w-44 items-baseline gap-1 truncate"
+          title={fact.label}
+        >
+          {fact.showLabel ? (
+            <span className="text-muted-foreground">{fact.label}:</span>
+          ) : null}
+          <span className="truncate text-foreground">{fact.value}</span>
+        </span>
+      ))}
     </div>
-  ));
+  );
 }
 
-/** The same fixed columns wrap beneath identity on narrow search surfaces. */
+/**
+ * Compact facts rendered beside a search row. Sizes to content without forcing
+ * a wide empty grid or inheriting table-cell flex stacking rules.
+ */
 export function SearchFacts({
   item,
-  mobile = false,
+  compact = false,
+  className,
 }: {
   item: SearchDestination;
-  mobile?: boolean;
+  compact?: boolean;
+  className?: string;
 }) {
+  if (!item.fieldFacts || Object.keys(item.fieldFacts).length === 0)
+    return null;
   return (
-    <div
-      className={cn(
-        "grid min-w-0 grid-cols-2 gap-x-4 gap-y-1",
-        mobile
-          ? "w-full"
-          : "order-last w-full pl-10 sm:order-none sm:w-56 sm:shrink-0 sm:pl-0",
-      )}
-    >
-      <DenseCellContext value={denseSearchCell}>
+    <div className={cn("min-w-0 shrink-0", className)}>
+      <FactsDensityProvider density="compact">
         <Suspense fallback={null}>
-          <LoadedSearchFacts item={item} />
+          <LoadedRowFacts item={item} compact={compact} />
         </Suspense>
-      </DenseCellContext>
+      </FactsDensityProvider>
     </div>
   );
 }
 
-export function SearchShortcode({ item }: { item: SearchDestination }) {
+function LoadedPreviewFacts({ item }: { item: SearchDestination }) {
+  const queryClient = useQueryClient();
+  useEntityMetadata(item.entityKind);
+  const facts = entitySearchFacts(
+    queryClient,
+    item.entityKind,
+    item.fieldFacts ?? {},
+  ).filter((fact) => fact.value !== null);
+  if (facts.length === 0) return null;
+
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <button
-            type="button"
-            className="w-20 shrink-0 text-right font-mono text-2xs text-muted-foreground tabular-nums"
-            aria-label={`${entities[item.entityKind].label} ${item.id}`}
-          />
-        }
-      >
-        {item.id}
-      </TooltipTrigger>
-      <TooltipContent>
-        {entities[item.entityKind].label} · {item.id}
-      </TooltipContent>
-    </Tooltip>
+    <dl className="grid grid-cols-[minmax(0,7.5rem)_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs">
+      {facts.map((fact) => (
+        <div key={fact.key} className="contents">
+          <dt className="truncate text-muted-foreground">{fact.label}</dt>
+          <dd className="min-w-0 font-medium text-foreground tabular-nums">
+            {fact.value}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+/** Full labeled key-value facts for the command palette live preview pane. */
+export function SearchPreviewFacts({ item }: { item: SearchDestination }) {
+  if (!item.fieldFacts || Object.keys(item.fieldFacts).length === 0)
+    return null;
+  return (
+    <FactsDensityProvider density="compact">
+      <Suspense fallback={null}>
+        <LoadedPreviewFacts item={item} />
+      </Suspense>
+    </FactsDensityProvider>
+  );
+}
+
+/** Non-interactive shortcode badge safe inside both `role="option"` and links. */
+export function SearchShortcode({
+  item,
+  className,
+}: {
+  item: SearchDestination;
+  className?: string;
+}) {
+  return (
+    <span
+      className={cn(
+        "shrink-0 font-mono text-2xs text-muted-foreground tabular-nums",
+        className,
+      )}
+      title={`${entities[item.entityKind].label} · ${item.id}`}
+    >
+      {item.id}
+    </span>
   );
 }

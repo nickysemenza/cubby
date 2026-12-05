@@ -1,5 +1,7 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import { productShortcode } from "@cubby/schemas/identifiers";
 import type {
+  SearchComponentPlacement,
   SearchDestination,
   SearchHit,
   SearchInventoryPlacement,
@@ -7,13 +9,14 @@ import type {
 } from "@cubby/schemas/search";
 import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import { MapPinIcon } from "@phosphor-icons/react/dist/csr/MapPin";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
 import { type ReactNode, useCallback, useState } from "react";
 
 import { enumFieldLabel } from "~/entity/display/enum-field-display";
 import { entities } from "~/entity/entities";
 import { useEntityMetadata } from "~/entity/metadata";
+import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
 import { FieldRecordValue } from "~/ui/derived/record-value";
 import { tryFormatAmount } from "~/ui/text/format-amount";
 import { NoneValue } from "~/ui/text/none-value";
@@ -25,16 +28,14 @@ import {
 
 /**
  * One Product family as both the full search page and the command menu show
- * it: the parent's summary and its typed child rows. Each surface keeps its
- * own outer element (`Link` or `CommandItem`), parent row, and limits; the
- * wording, destinations, and keys come only from here.
+ * it: the parent's summary and its typed child rows.
  */
 export type ProductSearchGroup = Extract<
   SearchResultGroup,
   { kind: "product" }
 >;
 
-interface ProductFamilyChild {
+export interface ProductFamilyChild {
   /** Stable and unique within the family; the menu prefixes it with the family's. */
   key: string;
   /** Inventory children open the placement record, kit contents included. */
@@ -48,7 +49,7 @@ interface ProductFamilyChild {
   match: SearchHit | null;
 }
 
-function PlacementDetail({
+export function PlacementDetail({
   placement,
 }: {
   placement: SearchInventoryPlacement;
@@ -72,21 +73,81 @@ function PlacementDetail({
   );
 }
 
+const productFamilyPlacementCount = (group: ProductSearchGroup) =>
+  Math.max(group.placements.length, group.placementCount ?? 0);
+
+const productFamilyComponentPlacementCount = (group: ProductSearchGroup) =>
+  Math.max(
+    group.componentPlacements.length,
+    group.componentPlacementCount ?? 0,
+  );
+
+export const productFamilyHasPlacements = (group: ProductSearchGroup) =>
+  productFamilyPlacementCount(group) > 0 ||
+  productFamilyComponentPlacementCount(group) > 0;
+
 export const productFamilyHasChildren = (group: ProductSearchGroup) =>
-  group.placements.length > 0 ||
-  group.componentPlacements.length > 0 ||
-  group.matchedActivity.length > 0;
+  productFamilyHasPlacements(group) || group.matchedActivity.length > 0;
 
 const productFamilyRegionLabel = (group: ProductSearchGroup) =>
   `${group.primary.title} placements and matching records`;
 
-/** Counts, kit presence, up to two distinct locations, and matched records. */
+/**
+ * Lazy-load full placements and kit component placements for one Product when
+ * expanded or previewed. Never fires when the Product has zero placements.
+ */
+export function useProductFamilyDetails(
+  group: ProductSearchGroup | null,
+  enabled: boolean,
+): {
+  placements: SearchInventoryPlacement[];
+  componentPlacements: SearchComponentPlacement[];
+  isLoading: boolean;
+} {
+  const parsedId = group ? productShortcode.safeParse(group.primary.id) : null;
+  const alreadyLoaded =
+    group !== null &&
+    (group.placements.length > 0 || group.componentPlacements.length > 0);
+  const needsFetch =
+    enabled &&
+    group !== null &&
+    parsedId?.success === true &&
+    !alreadyLoaded &&
+    productFamilyHasPlacements(group);
+
+  const query = useQuery({
+    ...search.productFamily.queryOptions({
+      productId: parsedId?.success ? parsedId.data : "PRD-2222",
+    }),
+    enabled: needsFetch,
+    staleTime: 60_000,
+  });
+
+  if (!group) {
+    return { placements: [], componentPlacements: [], isLoading: false };
+  }
+  return {
+    placements: alreadyLoaded
+      ? group.placements
+      : (query.data?.placements ?? []),
+    componentPlacements: alreadyLoaded
+      ? group.componentPlacements
+      : (query.data?.componentPlacements ?? []),
+    isLoading: needsFetch && query.isPending,
+  };
+}
+
+/**
+ * Concise summary of real signal only: omits "0 placements" clutter, names up
+ * to two distinct locations when placed, and summarizes matched activity.
+ */
 export function productFamilySummary(group: ProductSearchGroup) {
-  const placements = group.placements.length;
-  const componentPlacements = group.componentPlacements.length;
+  const placements = productFamilyPlacementCount(group);
+  const componentPlacements = productFamilyComponentPlacementCount(group);
   const activity = group.matchedActivity.length;
   const locationPaths = [
     ...new Set([
+      ...(group.locationPaths ?? []),
       ...group.placements.map((placement) => placement.locationPath),
       ...group.componentPlacements.map(
         ({ placement }) => placement.locationPath,
@@ -94,31 +155,51 @@ export function productFamilySummary(group: ProductSearchGroup) {
     ]),
   ].slice(0, 2);
   const parts: string[] = [];
-  if (placements > 0)
+  if (locationPaths.length > 0) {
+    parts.push(locationPaths.join("; "));
+  } else if (placements > 0) {
     parts.push(
       `${placements} ${componentPlacements > 0 ? "direct " : ""}${placements === 1 ? "placement" : "placements"}`,
     );
-  else if (componentPlacements === 0) parts.push("0 placements");
-  if (componentPlacements > 0) parts.push("Kit contents placed");
-  // Paths join with semicolons: they already contain "›", they are one fact
-  // among the "·"-separated facts, and a location name may contain a comma.
-  if (locationPaths.length > 0) parts.push(locationPaths.join("; "));
-  if (activity > 0)
-    parts.push(`${activity} matching ${activity === 1 ? "record" : "records"}`);
+  }
+  if (componentPlacements > 0 && locationPaths.length === 0) {
+    parts.push("Kit contents placed");
+  }
+  if (activity === 1) {
+    const first = group.matchedActivity[0];
+    parts.push(
+      first
+        ? `1 matching ${entities[first.entityKind].label.toLocaleLowerCase()}`
+        : "1 matching record",
+    );
+  } else if (activity > 1) {
+    parts.push(`${activity} matching records`);
+  }
   return parts.join(" · ");
 }
 
 /**
- * The family's children in display order. `limit` caps placements (direct
- * first, then kit contents) and matched records separately; `hiddenCount`
- * is what the cap left out. The full page passes no limit.
+ * The family's children in display order. Accepts optional lazy-loaded
+ * placements so expanded rows and the preview pane share one projection.
  */
 export function productFamilyChildren(
   group: ProductSearchGroup,
   limit = Number.POSITIVE_INFINITY,
+  loaded?: {
+    placements: readonly SearchInventoryPlacement[];
+    componentPlacements: readonly SearchComponentPlacement[];
+  },
 ) {
-  const placements = group.placements.slice(0, limit);
-  const componentPlacements = group.componentPlacements.slice(
+  const allPlacements =
+    loaded && loaded.placements.length > 0
+      ? loaded.placements
+      : group.placements;
+  const allComponentPlacements =
+    loaded && loaded.componentPlacements.length > 0
+      ? loaded.componentPlacements
+      : group.componentPlacements;
+  const placements = allPlacements.slice(0, limit);
+  const componentPlacements = allComponentPlacements.slice(
     0,
     Math.max(0, limit - placements.length),
   );
@@ -171,7 +252,7 @@ export function productFamilyChildren(
       destination: item,
       media: item,
       title: item.title,
-      detail: `${entities[item.entityKind].label} · ${item.id} · Linked to ${group.primary.title}`,
+      detail: `${entities[item.entityKind].label} · ${item.id}`,
       code: null,
       match: item,
     })),
@@ -179,13 +260,13 @@ export function productFamilyChildren(
   const shown =
     placements.length + componentPlacements.length + activity.length;
   const total =
-    group.placements.length +
-    group.componentPlacements.length +
+    allPlacements.length +
+    allComponentPlacements.length +
     group.matchedActivity.length;
-  return { children, hiddenCount: total - shown };
+  return { children, hiddenCount: Math.max(0, total - shown) };
 }
 
-/** A child row's interior; the surface supplies the interactive element. */
+/** A child row's interior; the caller supplies the interactive element. */
 export function ProductFamilyChildContent({
   child,
   showMatch = false,
@@ -199,7 +280,9 @@ export function ProductFamilyChildContent({
       {child.media ? (
         <SearchResultMedia item={child.media} />
       ) : (
-        <MapPinIcon className="size-4 shrink-0 text-muted-foreground" />
+        <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-sm bg-muted text-muted-foreground">
+          <MapPinIcon className="size-4 shrink-0" />
+        </span>
       )}
       <span className="min-w-0 flex-1">
         <span className="block truncate text-xs font-medium">
@@ -267,8 +350,6 @@ export function useExpandedFamilies() {
   };
 }
 
-export type ExpandedFamilies = ReturnType<typeof useExpandedFamilies>;
-
 /** The pointer disclosure beside a family's parent row. */
 export function ProductFamilyToggle({
   group,
@@ -291,13 +372,13 @@ export function ProductFamilyToggle({
       aria-controls={regionId}
       onClick={onToggle}
       className={cn(
-        "flex shrink-0 items-center justify-center text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary",
+        "flex shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary",
         className,
       )}
     >
       <CaretRightIcon
         className={cn(
-          "size-4 transition-transform motion-reduce:transition-none",
+          "size-4 transition-transform duration-150 motion-reduce:transition-none",
           expanded && "rotate-90",
         )}
       />
