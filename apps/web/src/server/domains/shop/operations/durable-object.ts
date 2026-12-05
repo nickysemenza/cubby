@@ -71,12 +71,6 @@ export class ShopAccountDurableObject
   status() {
     return this.oauth.status();
   }
-  startCimd(origin: string) {
-    return this.oauth.startCimd(origin);
-  }
-  finishCimd(state: string, code: string | null) {
-    return this.oauth.finishCimd(state, code);
-  }
   startDevice() {
     return this.oauth.startDevice();
   }

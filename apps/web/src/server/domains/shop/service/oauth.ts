@@ -2,7 +2,6 @@ import { z } from "zod";
 
 import type { ShopStatus } from "~/contracts/shop.contract";
 import {
-  createPkcePair,
   ExternalOAuthSession,
   oauthErrorCode,
 } from "~/server/lib/external-oauth-session";
@@ -10,7 +9,6 @@ import {
 import {
   DEVICE_CLIENT,
   retryAfterMs,
-  shopClientMetadata,
   SHOP_ISSUER,
   SHOP_RESOURCE,
   SHOP_SCOPE,
@@ -83,69 +81,6 @@ export class ShopOAuthSession {
       retryAfterMs,
       device,
     };
-  }
-
-  startCimd(origin: string) {
-    return this.oauth.serial(async () => {
-      const account = await this.store.read();
-      const { verifier, challenge } = await createPkcePair();
-      const state = crypto.randomUUID();
-      const metadata = shopClientMetadata(origin);
-      const url = new URL(`${SHOP_ISSUER}/oauth/authorize`);
-      url.search = new URLSearchParams({
-        client_id: metadata.client_id,
-        redirect_uri: metadata.redirect_uris[0]!,
-        response_type: "code",
-        scope: SHOP_SCOPE,
-        resource: SHOP_RESOURCE,
-        state,
-        code_challenge: challenge,
-        code_challenge_method: "S256",
-      }).toString();
-      await this.store.save({
-        ...account,
-        pending: {
-          kind: "cimd",
-          origin,
-          state,
-          verifier,
-          expiresAt: Date.now() + 600_000,
-        },
-      });
-      return url.toString();
-    });
-  }
-  finishCimd(state: string, code: string | null) {
-    return this.oauth.serial(async () => {
-      const account = await this.store.read();
-      const pending = account.pending;
-      if (
-        pending?.kind !== "cimd" ||
-        pending.state !== state ||
-        pending.expiresAt <= Date.now()
-      )
-        throw new Error("Shop sign-in expired. Start again.");
-      if (!code) {
-        await this.store.save({
-          ...account,
-          pending: null,
-          issue:
-            "Shop sign-in was declined. Try signing in with a device code.",
-        });
-        return this.status();
-      }
-      await this.store.save({ ...account, pending: null });
-      const metadata = shopClientMetadata(pending.origin);
-      const response = await this.post("token", {
-        grant_type: "authorization_code",
-        client_id: metadata.client_id,
-        code,
-        code_verifier: pending.verifier,
-        redirect_uri: metadata.redirect_uris[0]!,
-        resource: SHOP_RESOURCE,
-      });
-      return this.complete(account, response, "cimd", metadata.client_id);
-    });
   }
 
   startDevice() {
@@ -224,21 +159,16 @@ export class ShopOAuthSession {
         }
         return this.status();
       }
-      return this.complete(account, response, "device", DEVICE_CLIENT);
+      return this.complete(account, response);
     });
   }
 
-  private async complete(
-    account: ShopAccount,
-    response: Response,
-    authMode: "device" | "cimd",
-    clientId: string,
-  ) {
+  private async complete(account: ShopAccount, response: Response) {
     if (!response.ok) {
       await this.store.save({
         ...account,
         pending: null,
-        issue: `Shop authorization failed (HTTP ${response.status}). Try signing in with a device code.`,
+        issue: `Shop authorization failed (HTTP ${response.status}). Start again.`,
       });
       return this.status();
     }
@@ -250,8 +180,8 @@ export class ShopOAuthSession {
       accessToken: result.access_token,
       refreshToken: result.refresh_token ?? null,
       expiresAt: Date.now() + result.expires_in * 1000,
-      clientId,
-      authMode,
+      clientId: DEVICE_CLIENT,
+      authMode: "device" as const,
       scopes,
       accountEmail: result.email ?? null,
     };

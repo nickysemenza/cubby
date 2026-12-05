@@ -55,7 +55,7 @@ Keep Shop `source: "email"` records out of purchase booking, since they carry no
 
 Extract a shared external OAuth session helper from `apps/web/src/server/ai/chatgpt/session.ts` covering serialized token refresh, `invalid_client` disconnection, and retry backoff. Key both Shop and ChatGPT connections per member `ledgerPartyId` so either household member can connect their own account.
 
-Test blessed MCP CIMD first by hosting a client metadata document on `cubby.nickysemenza.com` and attempting OAuth authorization against `accounts.shop.app`. Fall back to Shopify's public CLI `client_id` via OAuth device flow only if Shopify blocks `personal_agent` on a valid live CIMD document.
+Live probing on `cubby.nickysemenza.com` confirmed that `accounts.shop.app/oauth/authorize` returns HTTP 403 `invalid_client` for non-allowlisted CIMD URLs requesting `scope=personal_agent`, while Shopify's public CLI `client_id` succeeds via OAuth device flow. Cubby therefore uses the OAuth device flow exclusively and removed the rejected browser CIMD routes.
 
 Keep OAuth credentials, pending device-login state, and a fail-fast HTTP 429 gate inside `ShopAccountDurableObject`. When Shop returns 429, record `retryAfter` and refuse callers immediately. Keep incremental sync watermarks, date-sliced backfill cursors (`filters.date`), and scheduling in Postgres `Pass` rows and `shop_sync` Runs so sync obeys quiet hours and appears in the Work queue per [ADR 0025](0025-radical-simplification-of-background-work.md), [ADR 0029](0029-evidence-facts-and-reconcilers.md), and [ADR 0030](0030-bounded-windows-for-routine-background-work.md).
 

@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-
 // The workerd suite reaches only these synthetic Shop endpoints.
 export function shopTestUpstream(
   url: string,
@@ -25,14 +23,6 @@ export function shopTestUpstream(
       interval: 1,
     });
   if (url === "https://accounts.shop.app/oauth/token") {
-    if (
-      fields.get("grant_type") === "authorization_code" &&
-      fields.get("code") ===
-        createHash("sha256")
-          .update(fields.get("code_verifier") ?? "")
-          .digest("base64url")
-    )
-      return tokens("pkce-access", "synthetic-refresh", 1);
     if (fields.get("device_code") === "synthetic-device")
       return tokens("device-access", "synthetic-refresh", 1);
     if (fields.get("refresh_token") === "synthetic-refresh")
@@ -65,9 +55,7 @@ export function shopTestUpstream(
     });
   if (
     params.name === "get_account" &&
-    ["Bearer pkce-access", "Bearer device-access"].includes(
-      headers.get("Authorization") ?? "",
-    )
+    headers.get("Authorization") === "Bearer device-access"
   )
     return result({
       content: [],

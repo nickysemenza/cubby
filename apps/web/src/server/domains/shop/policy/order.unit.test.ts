@@ -51,10 +51,13 @@ it.each([1000, 1200, 1500])(
     expect(status.row.financialChecksum).toBe(row.financialChecksum);
   },
 );
-it("keeps email and standalone shipments out of booking", async () => {
+it("keeps email, unknown-currency, and standalone shipments out of booking", async () => {
   const raw = shopOrderFixture();
   expect(
     (await mapShopOrder({ ...raw, source: "email" })).candidate,
+  ).toBeNull();
+  expect(
+    (await mapShopOrder({ ...raw, currency: "XXX" })).candidate,
   ).toBeNull();
   expect(await mapShopOrder({ id: "synthetic-shipment" }, true)).toMatchObject({
     candidate: null,
@@ -91,7 +94,7 @@ it("keeps each tracked package and dates an undated snapshot by receipt in Los A
         },
         {
           tracking_number: "EXAMPLE-TWO",
-          type: "carrier_picked_up",
+          status: "IN_TRANSIT",
           occurred_at: "2025-03-01",
         },
         { type: "unknown" },
@@ -113,7 +116,7 @@ it("keeps each tracked package and dates an undated snapshot by receipt in Los A
       timeBasis: "notification_received",
     },
     {
-      kind: "carrier_possession",
+      kind: "in_transit",
       trackingNumber: "EXAMPLE-TWO",
       time: { kind: "date", value: "2025-03-01" },
       timeBasis: "stated_event",

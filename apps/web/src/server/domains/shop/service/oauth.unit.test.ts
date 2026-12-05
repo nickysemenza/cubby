@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-
 import { fromPartial } from "@total-typescript/shoehorn";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -7,7 +5,6 @@ import { DEVICE_CLIENT, SHOP_RESOURCE } from "../policy/oauth";
 import type { ShopAccount, ShopAccountStore } from "../repo/account-store";
 import { ShopOAuthSession } from "./oauth";
 
-const origin = "https://member.example";
 const token = (overrides: Record<string, unknown> = {}) =>
   Response.json({
     access_token: "example-access",
@@ -34,42 +31,6 @@ function harness(upstream: typeof fetch) {
 }
 afterEach(() => vi.useRealTimers());
 
-it("binds the code exchange to a single-use challenge, state and redirect", async () => {
-  const upstream = vi.fn<typeof fetch>(async () => token());
-  const session = harness(upstream);
-  const url = new URL(await session.startCimd(origin));
-  const params = url.searchParams;
-  expect(url.origin + url.pathname).toBe(
-    "https://accounts.shop.app/oauth/authorize",
-  );
-  expect(Object.fromEntries(params)).toMatchObject({
-    resource: SHOP_RESOURCE,
-    scope: "personal_agent",
-    code_challenge_method: "S256",
-    client_id: origin + "/.well-known/shop-client.json",
-  });
-  await expect(session.finishCimd("wrong", "code")).rejects.toThrow("expired");
-  expect(upstream).not.toHaveBeenCalled();
-  const state = params.get("state")!;
-  expect(await session.finishCimd(state, "example-code")).toMatchObject({
-    connected: true,
-    authMode: "cimd",
-  });
-  const fields = new URLSearchParams(String(upstream.mock.calls[0]?.[1]?.body));
-  expect(Object.fromEntries(fields)).toMatchObject({
-    grant_type: "authorization_code",
-    client_id: params.get("client_id"),
-    redirect_uri: origin + "/api/shop/oauth/callback",
-    code: "example-code",
-  });
-  expect(
-    createHash("sha256")
-      .update(fields.get("code_verifier")!)
-      .digest("base64url"),
-  ).toBe(params.get("code_challenge"));
-  await expect(session.finishCimd(state, "code")).rejects.toThrow("expired");
-  expect(upstream).toHaveBeenCalledOnce();
-});
 it("honors device poll intervals and slow_down, rotates once, and disconnects a rejected registration", async () => {
   vi.useFakeTimers();
   const replies = [
@@ -136,19 +97,27 @@ it("backs off after a transient refresh without clearing the saved token", async
   vi.useFakeTimers();
   const upstream = vi
     .fn<typeof fetch>()
+    .mockResolvedValueOnce(
+      Response.json({
+        device_code: "secret-device",
+        user_code: "EFGH",
+        verification_uri: "https://shop.example/activate",
+        interval: 2,
+        expires_in: 900,
+      }),
+    )
     .mockResolvedValueOnce(token({ expires_in: 1 }))
     .mockResolvedValueOnce(new Response(null, { status: 503 }))
     .mockResolvedValueOnce(token());
   const session = harness(upstream);
-  const state = new URL(await session.startCimd(origin)).searchParams.get(
-    "state",
-  )!;
-  await session.finishCimd(state, "code");
+  await session.startDevice();
+  await vi.advanceTimersByTimeAsync(2000);
+  await session.pollDevice();
   await expect(session.accessToken()).rejects.toThrow("503");
   await expect(session.accessToken()).rejects.toThrow(
     "temporarily unavailable",
   );
-  expect(upstream).toHaveBeenCalledTimes(2);
+  expect(upstream).toHaveBeenCalledTimes(3);
   await vi.advanceTimersByTimeAsync(2000);
   expect(await session.accessToken()).toBe("example-access");
 });
