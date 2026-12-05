@@ -86,12 +86,21 @@ export function ShopConnection() {
           </Button>
         )}
         {status.data.connected && (
-          <Button
-            disabled={sync.isPending}
-            onClick={() => sync.mutate({ mode: "incremental" })}
-          >
-            Sync now
-          </Button>
+          <>
+            <Button
+              disabled={sync.isPending}
+              onClick={() => sync.mutate({ mode: "incremental" })}
+            >
+              Sync now
+            </Button>
+            <Button
+              variant="outline"
+              disabled={sync.isPending}
+              onClick={() => sync.mutate({ mode: "backfill" })}
+            >
+              Backfill history
+            </Button>
+          </>
         )}
         {sync.data && (
           <StatusText>Started Shop sync {sync.data.run}.</StatusText>

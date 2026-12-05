@@ -412,6 +412,9 @@ export const scopeDep = pgTable(
 export const openScopeWorkWhere = (gaps: SQL, mergedIntoKey: SQL) =>
   sql`${mergedIntoKey} IS NULL AND ${gaps} <> '[]'::jsonb`;
 
+export const cubbyDriftCheckWhere = (firstGap: SQL) =>
+  sql`${firstGap} = 'Cubby''s check that the change keeps recorded money'`;
+
 /** The last outcome per scope; `stage` and `nextActor` are list-projection caches. */
 export const scopeState = pgTable(
   "ScopeState",
@@ -455,6 +458,10 @@ export const scopeState = pgTable(
       .where(
         openScopeWorkWhere(sql`${table.gaps}`, sql`${table.mergedIntoKey}`),
       ),
+    // Drift admission and next-wake checks otherwise probe ScopeState for every Drift row.
+    index("ScopeState_cubby_drift_check_idx")
+      .on(table.scopeKind, table.scopeKey)
+      .where(cubbyDriftCheckWhere(sql`${table.firstGap}`)),
     index("ScopeState_reconciledAt_idx")
       .on(table.reconciledAt.desc())
       .where(sql`${table.reconciledAt} IS NOT NULL`),

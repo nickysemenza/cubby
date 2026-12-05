@@ -1,0 +1,3 @@
+CREATE INDEX "Run_completed_mail_import_sources_idx" ON "Run" USING gin (("input" -> 'sources') jsonb_path_ops) WHERE "deletedAt" IS NULL AND "purpose" = 'mail_import' AND "status" = 'completed' AND jsonb_typeof("input" -> 'sources') = 'array';--> statement-breakpoint
+CREATE INDEX "QualitySnapshot_research_gap_idx" ON "QualitySnapshot" ("kind","entityId","computedAt") WHERE "kind" IN ('product', 'vendor', 'purchase', 'expense') AND jsonb_path_exists("checks", '$.* ? (@ == "gap")');--> statement-breakpoint
+CREATE INDEX "ScopeState_cubby_drift_check_idx" ON "ScopeState" ("scopeKind","scopeKey") WHERE "firstGap" = 'Cubby''s check that the change keeps recorded money';

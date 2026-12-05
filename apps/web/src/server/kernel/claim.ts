@@ -24,6 +24,7 @@ import { describeErrorCauses } from "~/lib/error-diagnostics";
 import type { UnparsedError } from "~/lib/error-utils";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
+import { cubbyDriftCheckWhere } from "~/server/db/kernel-schema";
 import {
   repositoryQueries,
   repositoryTransactionDatabase,
@@ -46,7 +47,6 @@ import {
   databaseBudgetExpired,
   type WorkFailure,
 } from "~/server/kernel/failure";
-import { CUBBY_DRIFT_CHECK_INPUT } from "~/server/kernel/held-gap";
 import { contentionBackoff } from "~/server/kernel/pass-timing";
 import {
   PASS_TRANSIENT_FAILURES_PER_ATTEMPT,
@@ -1215,7 +1215,7 @@ export const nextWakeSql = async (
       ? sql`NULL::timestamp`
       : sql`(SELECT now()::timestamp FROM "Drift" p
           JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
-          WHERE s."firstGap" = ${CUBBY_DRIFT_CHECK_INPUT}
+          WHERE ${cubbyDriftCheckWhere(sql`s."firstGap"`)}
           LIMIT 1)`;
   if (options.only === "routine")
     return sql`(SELECT least(${scopes}, ${askTerm}, ${passTerm}, ${recoveryTerm})::timestamp)`;

@@ -8,6 +8,7 @@ import { workExpenseOwners } from "~/server/domains/expense/repo/work-owners";
 import { financialTransactionWorkOwners } from "~/server/domains/financial-transaction/repo/work-facts";
 import {
   allocationCohort,
+  duplicatePurchaseCohort,
   duplicateSpendCohort,
   settlementCohort,
 } from "~/server/domains/financial-transaction/repo/work-facts";
@@ -151,6 +152,12 @@ export const moneyProblemWorkSources = (): WorkSource[] => [
     entity: "expense",
     reconciler: "purchaseEvent",
     label: "Possible duplicate spend",
+  }),
+  moneyProblemSource({
+    id: duplicatePurchaseCohort,
+    entity: "purchase",
+    reconciler: "purchaseEvent",
+    label: "Possible duplicate purchase",
   }),
   moneyProblemSource({
     id: allocationCohort,

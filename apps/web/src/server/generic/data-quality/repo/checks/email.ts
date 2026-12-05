@@ -63,26 +63,26 @@ async function loadEmailQualityRecords(
   ids: readonly string[],
 ) {
   if (!ids.length) return [];
-  // Extract each completed Run's source keys once, preserving explicit JSON
-  // null while excluding absent keys and scalar sources. Membership is scoped
-  // to the same member; COALESCE keeps unknown tuple comparisons false.
+  // Probe completed mail_import Run sources through the partial GIN index for
+  // this page's IDs instead of materializing every Run row's TOAST payload.
+  // Explicit JSON null is preserved while absent keys and scalar sources do
+  // not match the object containment predicate.
   const scopedEmails = new Subquery(
     sql`
-    WITH completed_mail_imports AS MATERIALIZED (
-      SELECT DISTINCT import."ledgerPartyId", source.value->'orderMailId' AS "orderMailId"
+    SELECT original.*, EXISTS (
+      SELECT 1
       FROM "Run" import
-      CROSS JOIN LATERAL jsonb_array_elements(CASE
-        WHEN jsonb_typeof(import.input->'sources') = 'array' THEN import.input->'sources'
-        ELSE '[]'::jsonb END) source(value)
-      WHERE import.purpose = ${runPurpose.enum.mail_import}
+      WHERE ${notDeleted("import")}
+        AND import.purpose = ${runPurpose.enum.mail_import}
         AND import.status = ${runStatus.enum.completed}
-        AND ${notDeleted("import")}
-        AND source.value->'orderMailId' IS NOT NULL
-    )
-    SELECT original.*, coalesce(
-      (original."ledgerPartyId", coalesce(to_jsonb(original."orderMailId"::text), 'null'::jsonb))
-        IN (SELECT "ledgerPartyId", "orderMailId" FROM completed_mail_imports),
-      false
+        AND jsonb_typeof(import.input -> 'sources') = 'array'
+        AND import."ledgerPartyId" = original."ledgerPartyId"
+        AND (import.input -> 'sources') @> jsonb_build_array(
+          jsonb_build_object(
+            'orderMailId',
+            coalesce(to_jsonb(original."orderMailId"::text), 'null'::jsonb)
+          )
+        )
     ) AS "completedImport"
     FROM "Email" original
     WHERE ${notDeleted("original")} AND original.id = ANY(${uuidArrayParam(ids)})
