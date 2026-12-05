@@ -11,6 +11,7 @@ export const shipmentCaptureEvidence = defineEvidence({
     rowKey("ShipmentSourceCapture", row.id),
     `shipment:source:${row.sourceKey}`,
     ...(row.emailId ? [rowKey("Email", row.emailId)] : []),
+    ...(row.shopOrderId ? [rowKey("ShopOrder", row.shopOrderId)] : []),
   ],
   discovers: (row) =>
     row.emailId ? [{ kind: "emailState", key: row.emailId }] : [],

@@ -1,5 +1,6 @@
 import { getErrorMessage } from "@cubby/shared";
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { z } from "zod";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
@@ -18,6 +19,10 @@ import { Button } from "~/ui/primitives/button";
 import { StatusText } from "~/ui/text/status-text";
 
 const totalEntry = z.object({ type: z.string(), amount: z.number() });
+const lineItemRefSchema = z.object({
+  id: z.string(),
+  quantity: z.number().nullish(),
+});
 const lineItemSchema = z.object({
   id: z.string().nullish(),
   status: z.string().nullish(),
@@ -46,11 +51,13 @@ const fulfillmentEventSchema = z.object({
   tracking_url: z.string().nullish(),
   occurred_at: z.string().nullish(),
   description: z.string().nullish(),
+  line_items: z.array(lineItemRefSchema).nullish(),
 });
 const expectationSchema = z.object({
   id: z.string().nullish(),
   description: z.string().nullish(),
   estimated_fulfillment_time: z.string().nullish(),
+  line_items: z.array(lineItemRefSchema).nullish(),
 });
 const payloadViewSchema = z.object({
   currency: z.string().nullish(),
@@ -78,6 +85,9 @@ const safeExternalUrl = (value: string | null | undefined) => {
   return parsed.protocol === "https:" ? parsed.href : null;
 };
 
+const trackingKey = (value: string | null | undefined) =>
+  value ? value.replace(/\s+/gu, "").toUpperCase() : null;
+
 const formatShopMoney = (
   minor: number,
   currency: string | null | undefined,
@@ -96,6 +106,17 @@ const formatStamp = (value: string | null | undefined) => {
   return Number.isNaN(parsed.getTime()) ? value : formatTimestamp(parsed);
 };
 
+const fulfillmentHeading = (
+  event: z.infer<typeof fulfillmentEventSchema>,
+): string => {
+  if (event.carrier) return event.carrier;
+  if (event.tracking_number) return "Shipment";
+  const normalized = (event.status ?? event.type ?? "").toLowerCase();
+  if (normalized === "preparing" || normalized === "processing")
+    return "Unshipped";
+  return "Fulfillment";
+};
+
 export function ShopOrderPayload({
   record,
 }: {
@@ -109,13 +130,35 @@ export function ShopOrderPayload({
       <StatusText tone="destructive">{getErrorMessage(query.error)}</StatusText>
     );
 
-  const rawPayload = query.data.rawPayload;
+  const { rawPayload, shipments } = query.data;
   const parsed = payloadViewSchema.safeParse(rawPayload).data;
   const currency = parsed?.currency ?? record.currency;
   const lineItems = parsed?.line_items ?? [];
   const events = parsed?.fulfillment?.events ?? [];
   const expectations = parsed?.fulfillment?.expectations ?? [];
   const jsonText = JSON.stringify(rawPayload, null, 2);
+
+  const lineItemById = new Map(
+    lineItems.flatMap((entry, index) =>
+      entry.id
+        ? [[entry.id, entry.item?.title || `Item ${index + 1}`] as const]
+        : [],
+    ),
+  );
+  const shipmentByTracking = new Map(
+    shipments.flatMap((entry) => {
+      const key = trackingKey(entry.trackingNumber);
+      return key ? [[key, entry.id] as const] : [];
+    }),
+  );
+  const shipmentForItemId = new Map<string, string>();
+  for (const event of events) {
+    const key = trackingKey(event.tracking_number);
+    const code = key ? shipmentByTracking.get(key) : undefined;
+    if (!code) continue;
+    for (const ref of event.line_items ?? [])
+      shipmentForItemId.set(ref.id, code);
+  }
 
   return (
     <Stack gap="md">
@@ -138,6 +181,9 @@ export function ShopOrderPayload({
               const variantId = entry.item?.id?.startsWith("gid://")
                 ? entry.item.id
                 : null;
+              const shipmentCode = entry.id
+                ? shipmentForItemId.get(entry.id)
+                : undefined;
               return (
                 <div
                   key={entry.id ?? `${title}-${index}`}
@@ -167,6 +213,15 @@ export function ShopOrderPayload({
                         </span>
                       )}
                       {entry.status && <span>{entry.status}</span>}
+                      {shipmentCode && (
+                        <Link
+                          to="/shipments/$shortcode"
+                          params={{ shortcode: shipmentCode }}
+                          className="font-mono text-foreground underline"
+                        >
+                          {shipmentCode}
+                        </Link>
+                      )}
                       {variantId && (
                         <span className="font-mono text-[11px]">
                           {variantId}
@@ -195,20 +250,38 @@ export function ShopOrderPayload({
             {events.map((event, index) => {
               const link = safeExternalUrl(event.tracking_url);
               const when = formatStamp(event.occurred_at);
+              const key = trackingKey(event.tracking_number);
+              const shipmentCode = key
+                ? shipmentByTracking.get(key)
+                : undefined;
+              const eventItems = (event.line_items ?? []).map((ref) => ({
+                id: ref.id,
+                title: lineItemById.get(ref.id) ?? ref.id,
+                quantity: ref.quantity ?? null,
+              }));
               return (
                 <div
                   key={event.id ?? `event-${index}`}
-                  className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm"
+                  className="flex flex-wrap items-start justify-between gap-2 p-3 text-sm"
                 >
-                  <Stack gap="xs">
+                  <Stack gap="xs" className="min-w-0 flex-1">
                     <Row align="center" gap="sm" wrap>
                       <span className="font-medium">
-                        {event.carrier || "Shipment"}
+                        {fulfillmentHeading(event)}
                       </span>
                       {(event.type || event.status) && (
                         <span className="text-xs text-muted-foreground">
                           {event.type ?? event.status}
                         </span>
+                      )}
+                      {shipmentCode && (
+                        <Link
+                          to="/shipments/$shortcode"
+                          params={{ shortcode: shipmentCode }}
+                          className="font-mono text-xs underline"
+                        >
+                          {shipmentCode}
+                        </Link>
                       )}
                     </Row>
                     {event.tracking_number &&
@@ -217,7 +290,7 @@ export function ShopOrderPayload({
                           href={link}
                           target="_blank"
                           rel="noreferrer"
-                          className="font-mono text-xs underline"
+                          className="font-mono text-xs text-muted-foreground underline"
                         >
                           {event.tracking_number}
                         </a>
@@ -226,6 +299,18 @@ export function ShopOrderPayload({
                           {event.tracking_number}
                         </span>
                       ))}
+                    {eventItems.length > 0 && (
+                      <ul className="space-y-0.5 text-xs text-muted-foreground">
+                        {eventItems.map((item) => (
+                          <li key={item.id}>
+                            {item.title}
+                            {item.quantity !== null
+                              ? ` × ${item.quantity}`
+                              : ""}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                   </Stack>
                   {when && (
                     <span className="text-xs text-muted-foreground tabular-nums">

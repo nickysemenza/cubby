@@ -62,6 +62,26 @@ export const { definition, readSchemas } = defineEntityModel({
         },
       },
     }),
+    fkEdge({
+      column: "ShipmentSourceCapture.shopOrderId",
+      from: "row:ShipmentSourceCapture",
+      to: "shopOrder",
+      ownership: {
+        kind: "excluded",
+        reason:
+          "Workflow evidence about entities, not a relationship between them.",
+      },
+      toEnd: {
+        role: "history",
+        label: "shipment source captures",
+        description: "Retained reference to the original shipping Shop order.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason:
+            "Shipment provenance retains the Shop order identity after its removal.",
+        },
+      },
+    }),
   ],
   presentation: {
     titleField: "displayName",
