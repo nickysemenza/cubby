@@ -155,6 +155,7 @@ export const { definition, readSchemas } = defineEntityModel({
             "ledgerPartyId",
             "linkedPurchaseId",
             "vendorId",
+            "emails",
             "currency",
             "total",
             "lineSum",
@@ -183,7 +184,7 @@ export const { definition, readSchemas } = defineEntityModel({
       ...recordBaseFields(shortcodeSchema("shopOrder")),
       readField("ledgerPartyId", "identifier", shortcodeSchema("ledgerParty"), {
         reference: { entity: "ledgerParty" },
-        display: { listOrder: 10, columnLabel: "Member" },
+        display: { listOrder: 11, columnLabel: "Member" },
       }),
       readField(
         "linkedPurchaseId",
@@ -237,11 +238,25 @@ export const { definition, readSchemas } = defineEntityModel({
           },
         },
       ),
+      readField(
+        "emails",
+        "identifier",
+        z.array(z.object({ id: shortcodeSchema("email"), name: z.string() })),
+        {
+          reference: { entity: "email", multiple: true },
+          display: {
+            listOrder: 8,
+            columnLabel: "Emails",
+            width: "lg",
+            referencePreviewLimit: 2,
+          },
+        },
+      ),
       readField("shopOrderId", "text", z.string(), {
         display: { listHidden: true },
       }),
       readField("source", "text", sources, {
-        display: { listOrder: 8, columnLabel: "Source" },
+        display: { listOrder: 9, columnLabel: "Source" },
       }),
       readField("displayName", "text", z.string()),
       nullableText("sellerName", { listHidden: true, columnLabel: "Seller" }),
@@ -254,7 +269,7 @@ export const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         display: { listOrder: 1, columnLabel: "Placed", format: "timestamp" },
       }),
-      nullableText("status", { listOrder: 9, columnLabel: "Status" }),
+      nullableText("status", { listOrder: 10, columnLabel: "Status" }),
       nullableText("deliveryStatus", {
         listOrder: 5,
         columnLabel: "Delivery",

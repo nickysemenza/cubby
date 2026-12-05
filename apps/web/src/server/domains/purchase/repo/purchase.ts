@@ -183,6 +183,7 @@ import {
 } from "~/server/domains/purchase/repo/purchase-purchaser";
 import { resolveSplitPartClassification } from "~/server/domains/purchase/repo/purchase-split-draft";
 import { purchaseSearch } from "~/server/domains/purchase/repo/search-read-purchase";
+import { loadEmailsByPurchaseIds } from "~/server/domains/shop/repo/shop-order-emails";
 import { assertClassificationPolicies } from "~/server/domains/spending-category/repo/classification-field-policy";
 import {
   vendorLogoKeySql,
@@ -510,6 +511,9 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
       const shipments = bind.ids(({ db, ids }) =>
         loadShipmentsByPurchaseIds(db, purchaseIds(ids)),
       );
+      const emails = bind.ids(({ db, ids }) =>
+        loadEmailsByPurchaseIds(db, purchaseIds(ids)),
+      );
       const images = bind.ids(async ({ db, ids }) => {
         const byId = await Promise.all(
           purchaseIds(ids).map(
@@ -625,6 +629,9 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
             shipments: loaded.get(row.id) ?? [],
           }),
         ),
+        emails.fields(rawPurchaseOut.pick({ emails: true }), (row, loaded) => ({
+          emails: loaded.get(row.id) ?? [],
+        })),
         financials.fields(
           rawPurchaseOut.pick({
             reconciliation: true,
