@@ -1396,10 +1396,13 @@ describe("financial repositories — critical invariants", () => {
     await reconcileNow(ctx.db, [{ kind: "bankEvent", key: providerOcc.id }]);
 
     const threeDrifts = await db.select().from(drift);
+    const threeIds = new Set<string>([
+      legacyOcc.id,
+      copilotOcc.id,
+      providerOcc.id,
+    ]);
     const threeDriftKeys = threeDrifts
-      .filter((row) =>
-        [legacyOcc.id, copilotOcc.id, providerOcc.id].includes(row.scopeKey),
-      )
+      .filter((row) => threeIds.has(row.scopeKey))
       .map((row) => row.scopeKey);
     // Only the provider occurrence enters the drift queue; legacy and copilot wait.
     expect(threeDriftKeys).toEqual([providerOcc.id]);
