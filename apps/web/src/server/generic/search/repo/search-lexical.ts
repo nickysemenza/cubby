@@ -1,4 +1,6 @@
 import {
+  fuzzyExcludedEntityKinds,
+  searchableEntitySchema,
   searchMatchFieldSchema,
   type SearchableEntity,
 } from "@cubby/schemas/search";
@@ -6,11 +8,13 @@ import { type AnyColumn, sql, type SQL } from "drizzle-orm";
 
 import { normalizeSearchText } from "~/lib/search-normalization";
 import { notDeleted } from "~/server/db/helpers/predicates";
-export { fuzzyEntityKindSql } from "~/server/db/search-document-index";
-import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { sqlEnumConstant, sqlEnumList } from "~/server/db/sql-enum";
 import { textArrayMatchSql } from "~/server/lib/name-alias-match";
 
-export const isShortcodeCandidate = (normalized: string): boolean =>
+export const fuzzyEntityKindSql = (entityKind: SQL | AnyColumn): SQL =>
+  sql`${entityKind} NOT IN (${sqlEnumList(searchableEntitySchema, fuzzyExcludedEntityKinds)})`;
+
+const isShortcodeCandidate = (normalized: string): boolean =>
   /^[a-z]{2,5}-[a-z0-9]{3,}$/iu.test(normalized);
 
 export const exactCodeMatch = (normalized: string): SQL =>
@@ -35,7 +39,7 @@ export function buildLexicalTsQuerySql(query: string): SQL {
   return sql`CASE WHEN numnode(${english}) = 0 THEN ${prefix} ELSE ${prefix} || ${english} END`;
 }
 
-export const SEARCH_VECTOR_PART_CHARS = 24_000;
+const SEARCH_VECTOR_PART_CHARS = 24_000;
 
 export function dualSearchVector(value: SQL): SQL {
   const part = sql`left(${value}, ${SEARCH_VECTOR_PART_CHARS})`;

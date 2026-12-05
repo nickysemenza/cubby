@@ -18,7 +18,7 @@ const labels = {
   documents: "Docs",
 };
 export type SearchLaneId = keyof typeof labels;
-export type SearchLaneState =
+type SearchLaneState =
   | "idle"
   | "pending"
   | "ready"

@@ -31,6 +31,14 @@ import type { SearchableEntity } from "./entity-manifest";
 
 export const searchableEntitySchema = z.enum(searchableEntities);
 
+export const fuzzyExcludedEntityKinds = [
+  "sourceTransactionRecord",
+  "financialTransaction",
+  "expense",
+  "transactionImport",
+  "shipment",
+] as const satisfies readonly SearchableEntity[];
+
 export const embeddableEntitySchema = z.enum(embeddableEntities);
 export const isEmbeddableEntity = (
   entityKind: SearchableEntity,
@@ -125,7 +133,7 @@ export const searchMatchFieldSchema = z.enum([
 ]);
 export type SearchMatchField = z.infer<typeof searchMatchFieldSchema>;
 
-export const searchHitScoresSchema = z.object({
+const searchHitScoresSchema = z.object({
   tier: z.number().finite().optional(),
   textRank: z.number().finite().optional(),
   trigramSimilarity: z.number().finite().optional(),
@@ -133,13 +141,13 @@ export const searchHitScoresSchema = z.object({
   rerankScore: z.number().finite().optional(),
 });
 
-export const searchStageTimingSchema = z.object({
+const searchStageTimingSchema = z.object({
   name: z.string(),
   durationMs: z.number().nonnegative(),
   detail: z.string().optional(),
 });
 
-export const searchDiagnosticsSchema = z.object({
+const searchDiagnosticsSchema = z.object({
   totalMs: z.number().nonnegative(),
   readPolicy: z.enum(["cached", "strong"]),
   cacheStatus: z.enum(["memory", "edge", "ask", "provider", "none"]).optional(),
@@ -275,7 +283,7 @@ export const searchResultGroupSchema = z.discriminatedUnion("kind", [
 ]);
 export type SearchResultGroup = z.infer<typeof searchResultGroupSchema>;
 
-export const searchResultGroupsOut = z.array(searchResultGroupSchema);
+const searchResultGroupsOut = z.array(searchResultGroupSchema);
 
 export const groupedSearchOutSchema = z.object({
   groups: searchResultGroupsOut,

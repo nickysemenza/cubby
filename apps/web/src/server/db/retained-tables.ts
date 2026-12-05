@@ -51,9 +51,11 @@ import type {
 import type { LedgerSourceClaimNormalizedEvidence } from "@cubby/schemas/ledger-transfer";
 import type { PurchaseDocumentKind } from "@cubby/schemas/purchase";
 import { purchaseDocumentKindValues } from "@cubby/schemas/purchase-fields";
-import type {
-  SearchableEntity,
-  SearchPlacementSummary,
+import {
+  fuzzyExcludedEntityKinds,
+  searchableEntitySchema,
+  type SearchableEntity,
+  type SearchPlacementSummary,
 } from "@cubby/schemas/search";
 import {
   aiUsageTransportValues,
@@ -113,8 +115,7 @@ import {
   location,
   run,
 } from "./generated/entity-table-definitions.gen";
-import { fuzzyEntityKindSql } from "./search-document-index";
-import { sqlEnumConstant } from "./sql-enum";
+import { sqlEnumConstant, sqlEnumList } from "./sql-enum";
 
 export type { Amount };
 
@@ -265,7 +266,7 @@ export const searchDocument = pgTable(
     index("SearchDocument_normalized_gist_idx")
       .using("gist", sql`${table.normalizedText} gist_trgm_ops`)
       .where(
-        sql`${table.deletedAt} IS NULL AND ${fuzzyEntityKindSql(table.entityKind)}`,
+        sql`${table.deletedAt} IS NULL AND ${table.entityKind} NOT IN (${sqlEnumList(searchableEntitySchema, fuzzyExcludedEntityKinds)})`,
       ),
     index("SearchDocument_embedding_pending_idx")
       .on(table.updatedAt.desc())
