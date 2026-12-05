@@ -18,12 +18,12 @@ export interface GraphNodeHealth {
   label?: string;
 }
 
-export interface GraphSpotlightSpendPredicate {
+interface GraphSpotlightSpendPredicate {
   operator: ">" | ">=" | "<" | "<=";
   amount: number;
 }
 
-export type GraphSpotlightFlag =
+type GraphSpotlightFlag =
   | "overdue"
   | "warning"
   | "pinned"
@@ -31,7 +31,7 @@ export type GraphSpotlightFlag =
   | "root"
   | "spend";
 
-export interface ParsedGraphSpotlightQuery {
+interface ParsedGraphSpotlightQuery {
   raw: string;
   terms: string[];
   entityKinds: string[];
@@ -447,9 +447,7 @@ function parseNumericToken(value: string): number | undefined {
  * Parses a natural-language or structured spotlight query into spend
  * predicates, entity kind filters, boolean flags, and free-text terms.
  */
-export function parseGraphSpotlightQuery(
-  rawQuery: string,
-): ParsedGraphSpotlightQuery {
+function parseGraphSpotlightQuery(rawQuery: string): ParsedGraphSpotlightQuery {
   const raw = rawQuery.trim();
   const terms: string[] = [];
   const entityKinds: string[] = [];

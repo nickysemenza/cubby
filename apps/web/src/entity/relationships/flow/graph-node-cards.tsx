@@ -53,15 +53,9 @@ import type {
 
 type FlowData<T> = { [K in keyof T]: T[K] };
 
-export type GraphRecordFlowNode = Node<FlowData<GraphNodeViewModel>, "record">;
-export type GraphBranchFlowNode = Node<
-  FlowData<GraphBranchNodeViewModel>,
-  "branch"
->;
-export type GraphGroupFlowNode = Node<
-  FlowData<GraphGroupNodeViewModel>,
-  "group"
->;
+type GraphRecordFlowNode = Node<FlowData<GraphNodeViewModel>, "record">;
+type GraphBranchFlowNode = Node<FlowData<GraphBranchNodeViewModel>, "branch">;
+type GraphGroupFlowNode = Node<FlowData<GraphGroupNodeViewModel>, "group">;
 export type GraphCanvasFlowNode =
   | GraphRecordFlowNode
   | GraphBranchFlowNode
@@ -491,7 +485,7 @@ function MacroRecordCard({
   );
 }
 
-export const GraphRecordNode = memo(function GraphRecordNode({
+const GraphRecordNode = memo(function GraphRecordNode({
   data,
   selected,
 }: NodeProps<GraphRecordFlowNode>) {
@@ -666,7 +660,7 @@ export const GraphRecordNode = memo(function GraphRecordNode({
   );
 });
 
-export const GraphBranchNode = memo(function GraphBranchNode({
+const GraphBranchNode = memo(function GraphBranchNode({
   data,
   selected,
 }: NodeProps<GraphBranchFlowNode>) {
@@ -773,7 +767,7 @@ export const GraphBranchNode = memo(function GraphBranchNode({
   );
 });
 
-export const GraphGroupNode = memo(function GraphGroupNode({
+const GraphGroupNode = memo(function GraphGroupNode({
   data,
   selected,
 }: NodeProps<GraphGroupFlowNode>) {

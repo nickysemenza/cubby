@@ -29,7 +29,7 @@ export interface GraphCanvasInteractionState {
 
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 
-export const DEFAULT_GRAPH_INTERACTION_STATE: GraphCanvasInteractionState = {
+const DEFAULT_GRAPH_INTERACTION_STATE: GraphCanvasInteractionState = {
   lens: "domain",
   highlightedNodeIds: EMPTY_STRING_SET,
   highlightedEdgeIds: EMPTY_STRING_SET,
@@ -55,10 +55,10 @@ const NOOP_GRAPH_ACTIONS: GraphCanvasActions = {
   onReRoot: noop,
 };
 
-export const GraphCanvasActionsContext =
+const GraphCanvasActionsContext =
   createContext<GraphCanvasActions>(NOOP_GRAPH_ACTIONS);
 
-export const GraphCanvasInteractionContext =
+const GraphCanvasInteractionContext =
   createContext<GraphCanvasInteractionState>(DEFAULT_GRAPH_INTERACTION_STATE);
 
 /**
@@ -66,7 +66,7 @@ export const GraphCanvasInteractionContext =
  * so memoized React Flow nodes and edges are never invalidated when parent
  * callbacks change across renders.
  */
-export function GraphCanvasActionsProvider({
+function GraphCanvasActionsProvider({
   actions,
   children,
 }: {

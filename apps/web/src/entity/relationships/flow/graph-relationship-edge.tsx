@@ -166,7 +166,7 @@ function resolveStrokeStyle({
   };
 }
 
-export const GraphRelationshipEdge = memo(function GraphRelationshipEdge({
+const GraphRelationshipEdge = memo(function GraphRelationshipEdge({
   id,
   source,
   target,

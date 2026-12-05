@@ -63,7 +63,7 @@ export interface GraphInspectorBranchItem {
   error?: unknown;
 }
 
-export interface GraphInspectorPathSearchState {
+interface GraphInspectorPathSearchState {
   destination?: EntityRef;
   pathIndex: number;
   isFetching: boolean;

@@ -94,7 +94,7 @@ const LAYOUT_OPTIONS: ReadonlyArray<{
   { value: "radial", label: "Radial" },
 ];
 
-export interface SchemaGraphEntry {
+interface SchemaGraphEntry {
   entity: Entity;
   abbreviation: string;
   relationships: ReadonlyArray<{

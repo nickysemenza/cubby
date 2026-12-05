@@ -1,18 +1,14 @@
 import { z } from "zod";
 
 const pointSchema = z.object({ x: z.number(), y: z.number() });
-export const graphMapRectSchema = pointSchema.extend({
+const graphMapRectSchema = pointSchema.extend({
   width: z.number(),
   height: z.number(),
 });
 
-export const graphMapLayoutModeSchema = z.enum([
-  "layered",
-  "radial",
-  "cluster",
-]);
+const graphMapLayoutModeSchema = z.enum(["layered", "radial", "cluster"]);
 
-export const graphMapLayoutNodeSchema = z.object({
+const graphMapLayoutNodeSchema = z.object({
   id: z.string(),
   anchor: z.string().optional(),
   width: z.number().positive().optional(),
@@ -21,7 +17,7 @@ export const graphMapLayoutNodeSchema = z.object({
   entityKind: z.string().optional(),
 });
 
-export const graphMapLayoutEdgeSchema = z.object({
+const graphMapLayoutEdgeSchema = z.object({
   source: z.string(),
   target: z.string(),
 });
@@ -43,8 +39,8 @@ export const graphMapLayoutOutputSchema = z.object({
 
 export type GraphMapRect = z.infer<typeof graphMapRectSchema>;
 export type GraphMapLayoutMode = z.infer<typeof graphMapLayoutModeSchema>;
-export type GraphMapLayoutNode = z.infer<typeof graphMapLayoutNodeSchema>;
-export type GraphMapLayoutEdge = z.infer<typeof graphMapLayoutEdgeSchema>;
+type GraphMapLayoutNode = z.infer<typeof graphMapLayoutNodeSchema>;
+type GraphMapLayoutEdge = z.infer<typeof graphMapLayoutEdgeSchema>;
 export type GraphMapLayoutInput = z.infer<typeof graphMapLayoutInputSchema>;
 export type GraphMapLayoutOutput = z.infer<typeof graphMapLayoutOutputSchema>;
 
