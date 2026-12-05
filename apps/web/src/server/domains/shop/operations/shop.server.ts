@@ -12,9 +12,15 @@ import { startShopSync } from "./sync";
 
 async function liveResult(read: Promise<ShopRead<ShopOrders>>) {
   const result = await read;
-  return result.ok
-    ? { ok: true as const, data: scrubRecord(result.data) }
-    : result;
+  if (result.ok) return { ok: true as const, data: scrubRecord(result.data) };
+  if (result.code === "upstream_response_rejected") {
+    throw new Error(
+      result.detail
+        ? `Shop request rejected upstream: ${result.detail}`
+        : "Shop request rejected upstream.",
+    );
+  }
+  return result;
 }
 
 export const shopHandlers = implementOperationDomain(shopContract, {

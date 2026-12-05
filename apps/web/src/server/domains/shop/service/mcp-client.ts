@@ -18,6 +18,20 @@ export class ShopRateLimitedError extends Error {
   }
 }
 
+export class ShopUpstreamRejectedError extends Error {
+  readonly code = "upstream_response_rejected";
+  constructor(
+    readonly tool: string,
+    readonly detail?: string,
+  ) {
+    super(
+      detail
+        ? `Shop ${tool} failed (upstream_response_rejected): ${detail}`
+        : `Shop ${tool} failed (upstream_response_rejected).`,
+    );
+  }
+}
+
 type ShopAccess = {
   accessToken(): Promise<string>;
   retryAfterMs(): Promise<number>;
@@ -131,10 +145,19 @@ export class ShopMcpClient {
           await limit((refusal.retry_after ?? 60) * 1000, false),
           "upstream_tool",
         );
-      if (result.isError)
+      if (result.isError) {
+        const detail = textBlock
+          .safeParse(result.content[0])
+          .data?.text.trim()
+          .slice(0, 200);
+        if (refusal?.code === "upstream_response_rejected")
+          throw new ShopUpstreamRejectedError(name, detail || undefined);
         throw new Error(
-          `Shop ${name} failed (${refusal?.code ?? "tool_error"}).`,
+          detail
+            ? `Shop ${name} failed (${refusal?.code ?? "tool_error"}): ${detail}`
+            : `Shop ${name} failed (${refusal?.code ?? "tool_error"}).`,
         );
+      }
       if (result.structuredContent !== undefined)
         return record.parse(result.structuredContent);
       return record.parse(JSON.parse(textBlock.parse(result.content[0]).text));

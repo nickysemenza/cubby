@@ -52,10 +52,8 @@ export class ShopAccountDurableObject
   private async shopRead<T>(
     operation: (shop: ShopMcpClient) => Promise<T>,
   ): Promise<ShopRead<T>> {
-    const [{ ShopRateLimitedError }, shop] = await Promise.all([
-      this.loadMcp(),
-      this.getShop(),
-    ]);
+    const [{ ShopRateLimitedError, ShopUpstreamRejectedError }, shop] =
+      await Promise.all([this.loadMcp(), this.getShop()]);
     try {
       return { ok: true as const, data: await operation(shop) };
     } catch (error) {
@@ -66,6 +64,13 @@ export class ShopAccountDurableObject
           code: error.code,
           source: error.source,
           retryAfterMs: error.retryAfterMs,
+        };
+      }
+      if (error instanceof ShopUpstreamRejectedError) {
+        return {
+          ok: false as const,
+          code: error.code,
+          ...(error.detail && { detail: error.detail }),
         };
       }
       throw error;

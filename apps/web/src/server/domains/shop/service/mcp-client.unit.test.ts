@@ -126,3 +126,35 @@ it.each(["http", "tool"])(
     expect(upstream).not.toHaveBeenCalled();
   },
 );
+
+it("surfaces upstream_response_rejected with tool error detail", async () => {
+  const account = access();
+  const client = new ShopMcpClient(account, async (input) => {
+    const rpc: Call = await new Request(input).json();
+    if (rpc.method === "server/discover")
+      return result(rpc.id, {
+        supportedVersions: ["2026-07-28"],
+        capabilities: { tools: {} },
+        _meta: {
+          "io.modelcontextprotocol/serverInfo": {
+            name: "example-shop",
+            version: "1",
+          },
+        },
+      });
+    if (rpc.method === "tools/list") return result(rpc.id, { tools: [] });
+    return result(rpc.id, {
+      content: [{ type: "text", text: "Upstream payload failed validation" }],
+      isError: true,
+      _meta: {
+        "com.shopify/error": { code: "upstream_response_rejected" },
+      },
+    });
+  });
+  await expect(
+    client.searchOrders({ filters: { status: "all" } }),
+  ).rejects.toMatchObject({
+    code: "upstream_response_rejected",
+    detail: "Upstream payload failed validation",
+  });
+});
