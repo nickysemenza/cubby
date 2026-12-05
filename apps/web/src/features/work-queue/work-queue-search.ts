@@ -9,7 +9,7 @@ import { urlStringParam } from "~/lib/search-params";
 import { relationListSearch } from "~/ui/data-table/relation-list-search";
 
 /** Pipelines' panes: the pulse and schedule, open background work, and the live queue. */
-export const pipelinesPane = z.enum(["overview", "background", "queue"]);
+const pipelinesPane = z.enum(["overview", "background", "queue"]);
 export type PipelinesPane = z.infer<typeof pipelinesPane>;
 
 /** `/system/pipelines` URL state: the pane, and the queue's declared filters and layout. */

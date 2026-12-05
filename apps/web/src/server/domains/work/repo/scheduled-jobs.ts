@@ -66,7 +66,7 @@ const DAILY = "Daily 07:00 PT";
  * `runs/reconcile-pass.ts`, `retention-pass.ts` and `embedding/module.ts`,
  * whose import graphs a status read should not pull in.
  */
-export const SCHEDULED_JOBS = [
+const SCHEDULED_JOBS = [
   {
     key: "mailbox-discovery",
     label: "Gmail discovery",

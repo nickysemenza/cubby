@@ -9,7 +9,7 @@ export function runPollInterval(
 }
 
 /** A Run that is moving refreshes quickly. */
-export const PROGRESSING_POLL_MS = 3_000;
+const PROGRESSING_POLL_MS = 3_000;
 /** A waiting, held, stalled or needs-you Run changes on a timer or a member, not each second. */
 export const PARKED_POLL_MS = 30_000;
 

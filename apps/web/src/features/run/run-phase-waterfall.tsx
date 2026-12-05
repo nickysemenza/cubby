@@ -59,7 +59,7 @@ interface Lane {
  * shared clock. An open span carries the Run's verdict; a span with a wait
  * cause is a hold, never compute.
  */
-export function phaseLanes(health: RunHealth, now: number) {
+function phaseLanes(health: RunHealth, now: number) {
   const lanes = new Map<string, Lane>();
   let start = Number.POSITIVE_INFINITY;
   let end = Number.NEGATIVE_INFINITY;

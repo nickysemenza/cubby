@@ -89,7 +89,7 @@ export const clockTime = (at: string) => formatInstant(at, "clock");
  * The exact wait: its cause, the pass or ask holding it when that adds
  * anything, and the time it lifts with a live countdown.
  */
-export function waitLine(wait: RunWaitingOn, nowMs: number): string {
+function waitLine(wait: RunWaitingOn, nowMs: number): string {
   const label = waitCauseLabel(wait.cause);
   const detail =
     wait.detail && wait.detail.toLowerCase() !== label.toLowerCase()

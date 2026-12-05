@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 /** How a job is started: every daytime hourly tick, the twice-daily mail check, its once-a-day upkeep, or an event. */
-export const scheduledJobCadence = z.enum([
+const scheduledJobCadence = z.enum([
   "hourly",
   "twice_daily",
   "daily_upkeep",
@@ -10,18 +10,13 @@ export const scheduledJobCadence = z.enum([
 export type ScheduledJobCadence = z.infer<typeof scheduledJobCadence>;
 
 /** What carries the job: a kernel Pass row, a Run, an inline sweep in the tick, or a Durable Object. */
-export const scheduledJobCarrier = z.enum([
-  "pass",
-  "run",
-  "sweep",
-  "durable_object",
-]);
+const scheduledJobCarrier = z.enum(["pass", "run", "sweep", "durable_object"]);
 
 /**
  * The job's last observed outcome. `never` means no retained row; `unobserved`
  * means the carrier keeps no row Cubby can read (sweeps and Durable Objects).
  */
-export const scheduledJobOutcome = z.enum([
+const scheduledJobOutcome = z.enum([
   "done",
   "running",
   "waiting",
@@ -31,7 +26,7 @@ export const scheduledJobOutcome = z.enum([
 ]);
 export type ScheduledJobOutcome = z.infer<typeof scheduledJobOutcome>;
 
-export const scheduledJob = z.object({
+const scheduledJob = z.object({
   /** Stable registry key, e.g. `mailbox-discovery`. */
   key: z.string().min(1),
   label: z.string().min(1),

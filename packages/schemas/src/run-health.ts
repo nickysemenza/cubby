@@ -6,7 +6,7 @@ const timestamp = z.iso.datetime();
 const durationHistory = z.array(
   z.object({ at: timestamp, ms: z.number().nonnegative() }),
 );
-export { runWaitingOn, type RunWaitingOn } from "./run-work-progress";
+export type { RunWaitingOn } from "./run-work-progress";
 import { runWaitingOn } from "./run-work-progress";
 export const runHealth = z.object({
   verdict: z.enum([
