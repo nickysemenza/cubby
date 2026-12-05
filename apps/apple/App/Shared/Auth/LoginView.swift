@@ -54,9 +54,10 @@ struct LoginView: View {
                                         .focused($focused, equals: .password)
                                         .onSubmit { Task { await submit() } }
                                 }
-                                if let error = model.lastError {
+                                if let error = model.activeError {
                                     // The field values stay; signing in again is the retry.
-                                    ActionFailureNotice(title: "Couldn’t sign in", message: error)
+                                    ActionFailureNotice(
+                                        title: "Couldn’t sign in", diagnostic: error.diagnostic)
                                 }
                             }
                             .disabled(submitting)

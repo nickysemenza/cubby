@@ -68,8 +68,7 @@ struct RecordMachineryHeader: View {
                 Text(notice).font(.caption).accessibilityAddTraits(.updatesFrequently)
             }
             if let error = model.error {
-                MachineryRaw(label: "Raw error", value: error)
-                Button("Retry") { Task { await model.load(app, subject: subject) } }
+                InlineLoadFailure(diagnostic: error) { await model.load(app, subject: subject) }
             }
         }
         .fixedSize(horizontal: false, vertical: true)

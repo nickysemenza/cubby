@@ -352,7 +352,7 @@ struct SearchContent: View {
             dismissSearch()
             model.navigator.openInPlace(.entity(.product, id: found.product.id.rawValue))
         } catch {
-            model.handle(error) { await createProduct(code: code) }
+            model.handle(error, context: "search.createProduct") { await createProduct(code: code) }
         }
     }
 }

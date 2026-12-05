@@ -1,7 +1,20 @@
 import CubbyKit
 import Foundation
 import OSLog
+import Observation
 import Sentry
+
+@MainActor @Observable
+final class RecentErrorLog {
+    private(set) var entries: [ErrorDiagnostic] = []
+
+    func record(_ diagnostic: ErrorDiagnostic) {
+        entries.insert(diagnostic, at: 0)
+        if entries.count > 30 { entries.removeLast() }
+    }
+
+    func clear() { entries.removeAll() }
+}
 
 /// The app's Sentry surface: crash reporting, non-fatal capture, and URLSession tracing whose
 /// `sentry-trace`/`baggage` headers continue the trace inside the Cubby Workers.
@@ -11,8 +24,9 @@ import Sentry
 /// arrive here through the same catch sites that already show them to the user.
 ///
 /// `nonisolated` because `report` is called from actors (`SpotlightIndexer`) as well as MainActor
-/// models, and the SDK is thread-safe. Nothing here holds mutable state.
+/// models, and the SDK is thread-safe.
 nonisolated enum Diagnostics {
+    @MainActor static let log = RecentErrorLog()
     private static let logger = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "com.nickysemenza.cubby",
         category: "Diagnostics")
@@ -83,30 +97,100 @@ nonisolated enum Diagnostics {
         }
     }
 
-    /// The single non-fatal entry point. Keep the UI string assignment in the catch; add one
-    /// call to this beside it. `context` is a short dotted slug (`"garden.journal.save"`).
-    ///
-    /// Filtered out: cancellations (the user navigated away), a wrong password or a rate limit
-    /// (user-flow outcomes), and the two expected API failures — a 401 (the sign-out path,
-    /// already handled by `AppModel.handle`) and a 404 (a stale deep link or Spotlight hit) —
-    /// which become breadcrumbs so they still explain a later event without being one.
-    static func report(_ error: any Error, context: String) {
-        guard !isTestHost() else { return }
-        if error is CancellationError { return }
-        if let urlError = error as? URLError, urlError.code == .cancelled { return }
-        if let auth = error as? AuthError, auth == .invalidCredentials || auth == .rateLimited { return }
+    /// Capture unexpected failures and keep the same scrubbed snapshot for every presentation.
+    @discardableResult
+    static func report(_ error: any Error, context: String) -> ErrorDiagnostic? {
+        if error.isCancellation { return nil }
+        var diagnostic = ErrorDiagnostic(error: error, context: context)
+        defer {
+            let finalDiagnostic = diagnostic
+            Task { @MainActor in log.record(finalDiagnostic) }
+        }
+        guard !isTestHost() else { return diagnostic }
         logger.error(
-            "[\(context, privacy: .public)] \(String(reflecting: type(of: error)), privacy: .public): \(String(reflecting: error), privacy: .public)"
+            "[\(context, privacy: .public)] \(diagnostic.code ?? diagnostic.errorType ?? "Error", privacy: .public): \(diagnostic.summary, privacy: .public)"
         )
+        if let auth = error as? AuthError, auth == .invalidCredentials || auth == .rateLimited {
+            return diagnostic
+        }
         if let api = error as? CubbyAPIError, api.isUnauthorized || api.status == 404 {
             let crumb = Breadcrumb(level: .warning, category: context)
             crumb.message = "HTTP \(api.status) \(api.operationID)"
             SentrySDK.addBreadcrumb(crumb)
-            return
+            return diagnostic
         }
-        SentrySDK.capture(error: error) { scope in
+        let sentryId = SentrySDK.capture(error: sentryCapturableError(error)) { [diagnostic] scope in
             scope.setTag(value: context, key: "context")
+            for (key, value) in [
+                ("operation", diagnostic.operation),
+                ("http.status_code", diagnostic.httpStatus.map(String.init)),
+                ("error.code", diagnostic.code), ("request_id", diagnostic.requestId),
+                ("cf_ray_id", diagnostic.cfRayId), ("server_sentry_event_id", diagnostic.serverSentryEventId),
+            ] {
+                if let value { scope.setTag(value: value, key: key) }
+            }
+            if let url = diagnostic.failingURL { scope.setExtra(value: url, key: "failing_url") }
         }
+        let id = sentryId.sentryIdString
+        if sentryId != SentryId.empty, !id.isEmpty, !id.allSatisfy({ $0 == "0" }) {
+            diagnostic = diagnostic.attachingClientSentry(eventId: id)
+        }
+        return diagnostic
+    }
+
+    /// Scrub query secrets out of `NSError` URL metadata and nested underlying errors before Sentry serializes `userInfo`.
+    static func sentryCapturableError(_ error: any Error) -> any Error {
+        scrubbedNSError(error as NSError, depth: 0) ?? error
+    }
+
+    private static func scrubbedNSError(_ nsError: NSError, depth: Int) -> NSError? {
+        guard depth < 8 else { return nil }
+        var scrubbedInfo = nsError.userInfo
+        var changed = false
+        if let failingString = scrubbedInfo[NSURLErrorFailingURLStringErrorKey] as? String {
+            let clean = DiagnosticScrubber.scrubDiagnosticText(failingString)
+            if clean != failingString {
+                scrubbedInfo[NSURLErrorFailingURLStringErrorKey] = clean
+                changed = true
+            }
+        }
+        if let failingURL = scrubbedInfo[NSURLErrorFailingURLErrorKey] as? URL {
+            let original = failingURL.absoluteString
+            let clean = DiagnosticScrubber.scrubDiagnosticText(original)
+            if clean != original {
+                scrubbedInfo[NSURLErrorFailingURLErrorKey] = URL(string: clean) ?? clean
+                changed = true
+            }
+        }
+        if let description = scrubbedInfo[NSLocalizedDescriptionKey] as? String {
+            let clean = DiagnosticScrubber.scrubDiagnosticText(description)
+            if clean != description {
+                scrubbedInfo[NSLocalizedDescriptionKey] = clean
+                changed = true
+            }
+        }
+        if let underlying = scrubbedInfo[NSUnderlyingErrorKey] as? NSError,
+            let cleanUnderlying = scrubbedNSError(underlying, depth: depth + 1)
+        {
+            scrubbedInfo[NSUnderlyingErrorKey] = cleanUnderlying
+            changed = true
+        }
+        if let multiple = scrubbedInfo[NSMultipleUnderlyingErrorsKey] as? [NSError] {
+            var updated = multiple
+            var anyUpdated = false
+            for index in multiple.indices {
+                if let cleanUnderlying = scrubbedNSError(multiple[index], depth: depth + 1) {
+                    updated[index] = cleanUnderlying
+                    anyUpdated = true
+                }
+            }
+            if anyUpdated {
+                scrubbedInfo[NSMultipleUnderlyingErrorsKey] = updated
+                changed = true
+            }
+        }
+        guard changed else { return nil }
+        return NSError(domain: nsError.domain, code: nsError.code, userInfo: scrubbedInfo)
     }
 
     /// Follows a base URL change (Settings). The environment moves with it on the scope;

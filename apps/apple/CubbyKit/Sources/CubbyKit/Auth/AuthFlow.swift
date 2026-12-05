@@ -38,7 +38,7 @@ public actor AuthFlow {
             SignInBody(email: email, password: password, rememberMe: true)
         )
 
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await send(request)
         return try await completeSignIn(data: data, response: response, for: authentication)
     }
 
@@ -57,8 +57,7 @@ public actor AuthFlow {
             request.httpMethod = "GET"
             request.setValue("cubby-mobile://", forHTTPHeaderField: "Origin")
             request.setValue("application/json", forHTTPHeaderField: "Accept")
-            let (data, response) = try await session.data(
-                for: request, delegate: DevelopmentSignInRedirectGuard())
+            let (data, response) = try await send(request, delegate: DevelopmentSignInRedirectGuard())
             guard response.url == request.url else { throw AuthError.developmentServerRequired }
             return try await completeSignIn(data: data, response: response, for: authentication)
         }
@@ -107,7 +106,7 @@ public actor AuthFlow {
             )
         )
 
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await send(request)
         return try await completeSignIn(data: data, response: response, for: authentication)
     }
 
@@ -127,7 +126,7 @@ public actor AuthFlow {
         request.httpBody = try JSONEncoder().encode(JSONValue.object([:]))
 
         do {
-            let (data, response) = try await session.data(for: request)
+            let (data, response) = try await send(request)
             let http = response as? HTTPURLResponse
             let status = http?.statusCode ?? 0
             guard (200..<300).contains(status) else {
@@ -138,6 +137,14 @@ public actor AuthFlow {
         } catch {
             await credentials.invalidate(for: authentication)
             throw error
+        }
+    }
+
+    private func send(_ request: URLRequest, delegate: (any URLSessionTaskDelegate)? = nil) async throws -> (
+        Data, URLResponse
+    ) {
+        try await normalizingTransportCancellation {
+            try await session.data(for: request, delegate: delegate)
         }
     }
 

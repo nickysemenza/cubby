@@ -15,22 +15,27 @@ struct EntityHeroView<Actions: View>: View {
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(AppModel.self) private var app
-    @State private var machinery = MachineryModel()
+    let machinery: MachineryModel?
+    @State private var localMachinery = MachineryModel()
+    @State private var localSubject: EntityRef?
     @State private var showingPhoto = false
     @State private var showingImageChain = false
 
+    private var displayedMachinery: MachineryModel { machinery ?? localMachinery }
     private var presentation: EntityPresentation { descriptor.presentation }
     private var imageSubject: EntityRef { EntityRef(entity: descriptor.key, id: row.id) }
+    private var machinerySubject: EntityRef { .init(entity: descriptor.key, id: requestedID ?? row.id) }
     let showsTitle: Bool
     let showsNeeds: Bool
 
     init(
         descriptor: EntityDescriptor, row: EntityRow, showsTitle: Bool? = nil, showsNeeds: Bool = true,
-        requestedID: String? = nil, @ViewBuilder actions: () -> Actions
+        requestedID: String? = nil, machinery: MachineryModel? = nil, @ViewBuilder actions: () -> Actions
     ) {
         self.descriptor = descriptor
         self.row = row
         self.requestedID = requestedID
+        self.machinery = machinery
         self.showsTitle = showsTitle ?? true
         self.showsNeeds = showsNeeds
         self.actions = actions()
@@ -86,12 +91,17 @@ struct EntityHeroView<Actions: View>: View {
             }
             let facts = RecordHeaderFacts(descriptor: descriptor, row: row, showsNeeds: showsNeeds)
             if facts.hasContent { facts }
-            RecordMachineryHeader(model: machinery, subject: imageSubject)
+            RecordMachineryHeader(model: displayedMachinery, subject: imageSubject)
             actions
         }
-        .task(id: imageSubject) {
-            machinery = MachineryModel()
-            await machinery.load(app, subject: .init(entity: descriptor.key, id: requestedID ?? row.id))
+        .task(id: machinerySubject) {
+            guard machinery == nil else { return }
+            if localSubject != machinerySubject {
+                localMachinery = MachineryModel()
+                localSubject = machinerySubject
+            }
+            guard localMachinery.output == nil else { return }
+            await localMachinery.load(app, subject: machinerySubject)
         }
         .onChange(of: imageSubject) { _, _ in showingImageChain = false }
         .popover(isPresented: $showingImageChain) {
@@ -156,7 +166,7 @@ struct EntityHeroView<Actions: View>: View {
             if kind != nil || state != nil {
                 WrappingFactsLayout(spacing: FieldGuideTokens.Space.sm) {
                     if let kind { KindTag(option: kind) }
-                    if machinery.read == nil, let state { StateBadge(state: state, size: .header) }
+                    if displayedMachinery.read == nil, let state { StateBadge(state: state, size: .header) }
                 }
                 .padding(.vertical, 2)
             }
@@ -757,7 +767,7 @@ struct RelationSectionView: View {
 
     @Environment(AppModel.self) private var appModel
     @State private var context: [String: RelationFinancialEvidence] = [:]
-    @State private var contextError: String?
+    @State private var contextError: ErrorDiagnostic?
     @State private var contextRevision = 0
 
     private struct RelationFinancialEvidence {
@@ -857,11 +867,10 @@ struct RelationSectionView: View {
             try Task.checkCancellation()
             context = evidence
             contextError = nil
-        } catch is CancellationError {
+        } catch  where error.isCancellation {
         } catch {
             guard !Task.isCancelled else { return }
-            contextError = String(describing: error)
-            appModel.handle(error)
+            contextError = appModel.handleInlineError(error, context: "detail.relationFinancialContext")
         }
     }
 
@@ -932,7 +941,7 @@ struct RelationSectionView: View {
                 .recordListRowInsets(hasLeadingCommand: hasCommand)
             }
             if let error = contextError {
-                InlineLoadFailure(message: error) { await loadFinancialContext() }
+                InlineLoadFailure(diagnostic: error) { await loadFinancialContext() }
             }
             if let error = model.connectionError {
                 InlineLoadFailure(message: error) { await model.loadConnectionEvidence() }

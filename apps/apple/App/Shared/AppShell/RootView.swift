@@ -70,13 +70,13 @@ struct RootView: View {
                     RootSplitView()
                 #endif
             }
-            .alert("Request failed", isPresented: signedInFailure) {
-                if model.canRetryLastError {
-                    Button("Retry") { model.retryLastError() }
-                }
-                Button("Dismiss", role: .cancel) { model.dismissLastError() }
-            } message: {
-                Text(model.lastError ?? "")
+            .sheet(item: signedInFailure) { presented in
+                ErrorReportSheet(
+                    diagnostic: presented.diagnostic,
+                    onRetry: presented.retry != nil ? { _ = model.retryError(id: presented.id) } : nil,
+                    onDismiss: { model.dismissError(id: presented.id) }
+                )
+                .nativeSheet(.errorReport)
             }
             .id(ObjectIdentifier(model.client))
             .task(id: model.host) {
@@ -97,10 +97,11 @@ struct RootView: View {
         }
     }
 
-    private var signedInFailure: Binding<Bool> {
+    private var signedInFailure: Binding<PresentedError?> {
         Binding(
-            get: { model.phase == .signedIn && model.lastError != nil },
-            set: { presented in if !presented { model.dismissLastError() } })
+            get: { model.phase == .signedIn ? model.activeError : nil },
+            set: { presented in if presented == nil && model.phase == .signedIn { model.dismissLastError() } }
+        )
     }
 
     #if os(iOS)

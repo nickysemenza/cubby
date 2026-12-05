@@ -44,14 +44,14 @@ private struct IconSlot: ViewModifier {
 /// `InlineLoadFailure` instead.
 struct LoadFailureView: View {
     let title: String
-    let message: String
+    let diagnostic: ErrorDiagnostic
     let retry: @MainActor () async -> Void
 
     var body: some View {
         ContentUnavailableView {
             Label(title, systemImage: "exclamationmark.triangle")
         } description: {
-            DiagnosticMessage(message: message)
+            DiagnosticMessage(diagnostic: diagnostic)
         } actions: {
             Button("Retry") { Task { await retry() } }
                 .buttonStyle(.bordered)
@@ -59,10 +59,16 @@ struct LoadFailureView: View {
     }
 }
 
+extension LoadFailureView {
+    init(title: String, message: String, retry: @escaping @MainActor () async -> Void) {
+        self.init(title: title, diagnostic: .from(message: message), retry: retry)
+    }
+}
+
 /// A failed load inside a section or slot whose siblings stay visible. The warning tone is paired
 /// with the symbol, never color alone. `isRetrying` keeps the message up while a retry runs.
 struct InlineLoadFailure: View {
-    let message: String
+    let diagnostic: ErrorDiagnostic
     var isRetrying = false
     let retry: @MainActor () async -> Void
     @Environment(\.dynamicTypeSize) private var textSize
@@ -74,7 +80,7 @@ struct InlineLoadFailure: View {
             : AnyLayout(HStackLayout(alignment: .top, spacing: FieldGuideTokens.Space.sm))
         layout {
             Label {
-                DiagnosticMessage(message: message)
+                DiagnosticMessage(diagnostic: diagnostic)
             } icon: {
                 Image(systemName: "exclamationmark.triangle")
             }
@@ -112,13 +118,19 @@ struct InlineLoadFailure: View {
     }
 }
 
+extension InlineLoadFailure {
+    init(message: String, isRetrying: Bool = false, retry: @escaping @MainActor () async -> Void) {
+        self.init(diagnostic: .from(message: message), isRetrying: isRetrying, retry: retry)
+    }
+}
+
 /// A write the user asked for (a save, an accept) that the server refused. Not a failed load:
 /// the user's input stays where it is, and the raw message sits above it. Retry resends the same
 /// mutation, so the caller owns `canRetry` (still valid, nothing in flight); pass no `retry`
 /// where the failed action's own control is how the user tries again.
 struct ActionFailureNotice: View {
     var title = "Couldn't save"
-    let message: String
+    let diagnostic: ErrorDiagnostic
     var canRetry = true
     var retry: (() -> Void)?
 
@@ -127,7 +139,7 @@ struct ActionFailureNotice: View {
             Label {
                 VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
                     Text(title).font(.callout.weight(.semibold))
-                    DiagnosticMessage(message: message)
+                    DiagnosticMessage(diagnostic: diagnostic)
                         .font(.callout)
                         .foregroundStyle(FieldGuideTokens.graphite)
                         .textSelection(.enabled)
@@ -155,47 +167,63 @@ struct ActionFailureNotice: View {
     }
 }
 
-/// Keeps recovery beside the task while retaining the complete original diagnostic for inspection.
-struct DiagnosticMessage: View {
-    let message: String
-    private let summary: String?
-
-    init(message: String) {
-        self.message = message
-        let detail = try? JSONDecoder().decode(CubbyAPIError.ErrorDetail.self, from: Data(message.utf8))
-        summary = detail.map { "\($0.code): \($0.message)" }
+extension ActionFailureNotice {
+    init(title: String = "Couldn't save", message: String, canRetry: Bool = true, retry: (() -> Void)? = nil)
+    {
+        self.init(title: title, diagnostic: .from(message: message), canRetry: canRetry, retry: retry)
     }
+}
 
-    private var needsDisclosure: Bool {
-        summary != nil || message.count > 220 || message.split(separator: "\n").count > 3
+/// Summary and recovery stay in place while the full diagnostic opens in its own sheet.
+struct DiagnosticMessage: View {
+    let diagnostic: ErrorDiagnostic
+    @State private var showingDetails = false
+
+    init(diagnostic: ErrorDiagnostic) { self.diagnostic = diagnostic }
+    init(message: String) { self.init(diagnostic: .from(message: message)) }
+
+    private var references: String {
+        [
+            diagnostic.httpStatus.map { "HTTP \($0)" }, diagnostic.code,
+            diagnostic.serverSentryEventId.map { "Server Sentry \($0)" },
+            diagnostic.clientSentryEventId.map { "Client Sentry \($0)" },
+            diagnostic.cfRayId.map { "CF Ray \($0)" }, diagnostic.requestId.map { "Request \($0)" },
+        ].compactMap { $0 }.joined(separator: " · ")
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
-            Text(
-                summary
-                    ?? (needsDisclosure
-                        ? String(message.split(separator: "\n").first ?? Substring(message)) : message)
-            )
-            .lineLimit(needsDisclosure ? 3 : nil)
-            .fixedSize(horizontal: false, vertical: true)
-            if needsDisclosure {
-                DisclosureGroup("Technical details") {
-                    ScrollView {
-                        Text(message)
-                            .font(.fieldGuideCode)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(maxHeight: 180)
-                    Button("Copy diagnostic", systemImage: "document.on.document") {
-                        Clipboard.copy(message)
-                    }
-                    .buttonStyle(.borderless)
-                }
-                .font(.callout)
-                .foregroundStyle(.primary)
+            Text(diagnostic.summary)
+                .font(.footnote)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            if !references.isEmpty {
+                Text(references)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
             }
+            ViewThatFits(in: .horizontal) {
+                HStack { actions }
+                VStack(alignment: .leading) { actions }
+            }
+            .font(.caption)
+            .buttonStyle(.borderless)
+            .foregroundStyle(FieldGuideTokens.interaction)
+        }
+        .sheet(isPresented: $showingDetails) {
+            ErrorReportSheet(diagnostic: diagnostic).nativeSheet(.errorReport)
+        }
+    }
+
+    @ViewBuilder private var actions: some View {
+        if diagnostic.hasTechnicalDetails {
+            Button("Details") { showingDetails = true }
+        }
+        DiagnosticCopyButton(title: "Copy", text: diagnostic.copyableReport)
+        if let url = diagnostic.serverSentryURL ?? diagnostic.clientSentryURL {
+            Link(destination: url) { Label("Sentry", systemImage: "arrow.up.right.square") }
         }
     }
 }
@@ -304,7 +332,7 @@ private struct KeyboardDismissBar: ViewModifier {
 
 /// Presentation role is a property of a task, independent of how its fields are laid out.
 enum NativeSheetPurpose {
-    case adjustment, picker, editor, photo, photoImport, photoReview, preview
+    case adjustment, picker, editor, photo, photoImport, photoReview, preview, errorReport
 }
 
 extension View {
@@ -328,6 +356,9 @@ private struct NativeSheetPresentation: ViewModifier {
     func body(content: Content) -> some View {
         #if os(macOS)
             switch purpose {
+            case .errorReport:
+                content.presentationSizing(.form)
+                    .frame(minWidth: 420, idealWidth: 560, minHeight: 380, idealHeight: 580)
             case .adjustment:
                 content.presentationSizing(.form)
                     .frame(minWidth: 320, idealWidth: 380, minHeight: 220)
@@ -354,7 +385,7 @@ private struct NativeSheetPresentation: ViewModifier {
             }
         #else
             switch purpose {
-            case .adjustment:
+            case .adjustment, .errorReport:
                 content.presentationSizing(.form)
                     .presentationDetents(
                         textSize.isAccessibilitySize ? [.large] : [.medium, .large], selection: $detent

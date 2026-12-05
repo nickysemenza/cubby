@@ -12,6 +12,8 @@ struct EntityDetailView: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.developerOverlays) private var developerOverlays
     @Environment(\.dismiss) private var dismiss
+    @State private var machinery = MachineryModel()
+    @State private var machinerySubject: EntityRef?
     @State private var model: GenericEntityDetailModel?
     @State private var relationSections: [RelationSectionModel] = []
     @State private var connectedRecords: ConnectedRecordsPreviewModel?
@@ -68,10 +70,28 @@ struct EntityDetailView: View {
         sheets(on: lifecycle(on: titled, model: model))
     }
 
+    private struct MachineryTarget: Equatable {
+        let subject: EntityRef
+        let revision: Int
+    }
+
+    private var machineryTarget: MachineryTarget? {
+        guard model?.row != nil else { return nil }
+        return MachineryTarget(subject: .init(entity: key, id: id), revision: appModel.entityMutationRevision)
+    }
+
     /// Extracted so `body` stays under the project's 200ms type-check budget: the load/refresh
     /// `.task`s, pull-to-refresh, and the Handoff `.userActivity`.
     private func lifecycle<V: View>(on view: V, model: GenericEntityDetailModel?) -> some View {
         view
+            .task(id: machineryTarget) {
+                guard let target = machineryTarget else { return }
+                if machinerySubject != target.subject {
+                    machinery = MachineryModel()
+                    machinerySubject = target.subject
+                }
+                await machinery.load(appModel, subject: target.subject)
+            }
             .task(id: id) { await setup() }
             .task(id: appModel.entityMutationRevision) {
                 guard appModel.entityMutationRevision > 0,
@@ -308,7 +328,7 @@ struct EntityDetailView: View {
                         .padding(FieldGuideTokens.Space.md)
                 }
                 EntityDetailContent(
-                    descriptor: descriptor, row: row, requestedID: id,
+                    descriptor: descriptor, row: row, requestedID: id, machinery: machinery,
                     relationSections: relationSections,
                     connectedRecords: connectedRecords,
                     quality: quality,
@@ -472,6 +492,7 @@ struct EntityDetailContent: View {
     let descriptor: EntityDescriptor
     let row: EntityRow
     var requestedID: String? = nil
+    let machinery: MachineryModel
     var relationSections: [RelationSectionModel] = []
     var connectedRecords: ConnectedRecordsPreviewModel? = nil
     var quality: DetailQualityModel? = nil
@@ -609,7 +630,8 @@ struct EntityDetailContent: View {
         return List {
             Section {
                 EntityHeroView(
-                    descriptor: descriptor, row: row, showsNeeds: false, requestedID: requestedID
+                    descriptor: descriptor, row: row, showsNeeds: false, requestedID: requestedID,
+                    machinery: machinery
                 ) { EmptyView() }
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
@@ -918,6 +940,7 @@ struct EntityDetailContent: View {
         do {
             timeline = try await appModel.client.timeline(
                 descriptor, filters: EntityFilterState(["ids": [row.id]]))
+        } catch  where error.isCancellation {
         } catch {
             timelineError = error.userMessage
             Diagnostics.report(error, context: "detail.timeline")
@@ -938,6 +961,7 @@ struct EntityDetailContent: View {
             activityCursor = output.nextCursor
             activityLoaded = true
             activityError = nil
+        } catch  where error.isCancellation {
         } catch {
             activityError = error.userMessage
         }
@@ -954,6 +978,7 @@ struct EntityDetailContent: View {
                     limit: 30, cursor: cursor))
             activityEvents.append(contentsOf: output.items)
             activityCursor = output.nextCursor
+        } catch  where error.isCancellation {
         } catch {
             activityError = error.userMessage
         }

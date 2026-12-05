@@ -10,7 +10,7 @@ struct BinStraysSheet: View {
     @Environment(AppModel.self) private var model
     @State private var resolving = false
     @State private var summary: String?
-    @State private var failure: String?
+    @State private var failure: ErrorDiagnostic?
 
     var body: some View {
         NavigationStack {
@@ -115,7 +115,7 @@ struct BinStraysSheet: View {
     private var summaryRow: some View {
         if let failure {
             // The Move action stays in the toolbar, so the notice offers no second retry.
-            ActionFailureNotice(title: "Couldn't move", message: failure)
+            ActionFailureNotice(title: "Couldn't move", diagnostic: failure)
                 .listRowBackground(FieldGuideTokens.canvas)
                 .listRowSeparator(.hidden)
         }
@@ -137,14 +137,8 @@ struct BinStraysSheet: View {
                 let skipped = result.skipped.isEmpty ? "" : " · \(result.skipped.count) skipped"
                 summary = "Moved \(result.moved)\(skipped)."
             }
-        } catch let error as CubbyAPIError {
-            // A 401 here means the middleware already dropped the credential; tell the app so it
-            // follows the session out instead of leaving this sheet open on a dead login.
-            model.handle(error)
-            failure = error.userMessage
         } catch {
-            failure = error.userMessage
-            Diagnostics.report(error, context: "audit.resolveStrays")
+            failure = model.handleInlineError(error, context: "audit.resolveStrays")
         }
     }
 }

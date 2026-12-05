@@ -81,7 +81,7 @@ struct RunPhotoProgressSection: View {
                                         _ = try await appModel.client.retryImageProcessing(
                                             .init(id: image.id))
                                         await refresh()
-                                    } catch { appModel.handle(error) }
+                                    } catch { appModel.handle(error, context: "photos.retryImageProcessing") }
                                 }
                             }
                             .disabled(session.busy)
@@ -121,7 +121,7 @@ struct RunPhotoProgressSection: View {
                     _ = try await appModel.client.excludeFailedPhotoDescriptions(
                         .init(runId: runID, imageIds: ids))
                     await refresh()
-                } catch { appModel.handle(error) }
+                } catch { appModel.handle(error, context: "photos.excludeFailedDescriptions") }
             }
         }
         .disabled(session.busy || ids.isEmpty)

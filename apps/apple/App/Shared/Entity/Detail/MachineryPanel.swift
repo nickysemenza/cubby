@@ -5,7 +5,7 @@ import SwiftUI
 @MainActor @Observable
 final class MachineryModel {
     var output: MachineryReadOutput?
-    var error: String?
+    var error: ErrorDiagnostic?
     var pending = false
     var notice: String?
     var approvalPreview: MachineryPreviewDriftOutput?
@@ -23,10 +23,9 @@ final class MachineryModel {
                 .init(entity: subject.entity, id: subject.id, field: field))
             try Task.checkCancellation()
             self.output = output
-        } catch is CancellationError {
+        } catch  where error.isCancellation {
         } catch {
-            self.error = String(describing: error)
-            app.handle(error)
+            self.error = app.handleInlineError(error, context: "machinery.read")
         }
     }
 
@@ -45,9 +44,9 @@ final class MachineryModel {
             notice = result.notice ?? FieldEnvelopePresentation.decidedNote
             app.recordEntityMutation(keys: [subject.entity])
             await load(app, subject: subject, field: field)
+        } catch  where error.isCancellation {
         } catch {
-            self.error = String(describing: error)
-            app.handle(error)
+            self.error = app.handleInlineError(error, context: "machinery.decide")
         }
     }
 
@@ -59,9 +58,9 @@ final class MachineryModel {
             let json = try JSONValue(encoding: action)
             let decision = try json.decoded(MachineryDecideInputDecisionsItem.self)
             await decide(app, subject: subject, field: field, decision: decision)
+        } catch  where error.isCancellation {
         } catch {
-            self.error = String(describing: error)
-            app.handle(error)
+            self.error = app.handleInlineError(error, context: "machinery.act")
         }
     }
 
@@ -76,9 +75,9 @@ final class MachineryModel {
         do {
             approvalPreview = try await app.client.previewMachineryDrift(
                 .init(entity: subject.entity, id: subject.id, proposalHash: drift.proposalHash, scope: scope))
+        } catch  where error.isCancellation {
         } catch {
-            self.error = String(describing: error)
-            app.handle(error)
+            self.error = app.handleInlineError(error, context: "machinery.previewDrift")
         }
     }
 
@@ -101,9 +100,9 @@ final class MachineryModel {
             approvalPreview = nil
             if result.applied > 0 || result.kept > 0 { app.recordEntityMutation(keys: [subject.entity]) }
             await load(app, subject: subject, field: field)
+        } catch  where error.isCancellation {
         } catch {
-            self.error = String(describing: error)
-            app.handle(error)
+            self.error = app.handleInlineError(error, context: "machinery.approveDrift")
         }
     }
 
@@ -159,7 +158,7 @@ struct MachineryPanel: View {
                             Words.attemptsLabel(
                                 n: pass.attempts, max: pass.maxAttempts,
                                 nextAt: pass.availableAt.map(Words.instant)))
-                        if let error = pass.lastError { MachineryRaw(label: "Raw error", value: error) }
+                        if let error = pass.lastError { DiagnosticMessage(message: error) }
                     }
                 }
                 ForEach(Array(read.scopes.enumerated()), id: \.offset) { _, scope in
@@ -176,8 +175,7 @@ struct MachineryPanel: View {
             }
             if let notice = model.notice { Text(notice).accessibilityAddTraits(.updatesFrequently) }
             if let error = model.error {
-                MachineryRaw(label: "Raw error", value: error)
-                Button("Retry") { Task { await model.load(app, subject: subject, field: field) } }
+                InlineLoadFailure(diagnostic: error) { await model.load(app, subject: subject, field: field) }
             }
         }
         .font(.callout)
@@ -208,7 +206,9 @@ struct MachineryPanel: View {
                         } else if model.pending {
                             ProgressView("Reading proposed writes")
                         }
-                        if let error = model.error { MachineryRaw(label: "Raw error", value: error) }
+                        if let error = model.error {
+                            ActionFailureNotice(title: "Machinery error", diagnostic: error)
+                        }
                     }
                     .padding()
                 }
