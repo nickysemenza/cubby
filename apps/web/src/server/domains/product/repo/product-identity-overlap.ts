@@ -5,11 +5,10 @@
  * brand matches, two otherwise.
  */
 
-const NON_IDENTITY_WORDS = new Set([
+const STOPWORDS = new Set(["the", "and", "for", "size", "unconfirmed"]);
+
+const NON_IDENTITY_QUALIFIERS = new Set([
   // Connectors
-  "the",
-  "and",
-  "for",
   "with",
   "from",
   "into",
@@ -51,7 +50,6 @@ const NON_IDENTITY_WORDS = new Set([
   "refill",
   "replacement",
   // Generic sizes and units
-  "size",
   "sizes",
   "small",
   "medium",
@@ -112,7 +110,6 @@ const NON_IDENTITY_WORDS = new Set([
   "cool",
   "bright",
   // Generic marketing qualifiers
-  "unconfirmed",
   "new",
   "original",
   "classic",
@@ -154,7 +151,22 @@ export function productIdentityWords(value: string): Set<string> {
       .toLowerCase()
       .split(/[^a-z0-9]+/)
       .filter((word) => word.length > 2 && !/^[0-9]+$/.test(word))
-      .filter((word) => !NON_IDENTITY_WORDS.has(word)),
+      .filter((word) => !STOPWORDS.has(word)),
+  );
+}
+
+/** Distinctive identity words excluding brand tokens and generic qualifiers. */
+export function productDistinctiveWords(
+  value: string,
+  brandName?: string | null,
+): Set<string> {
+  const brandWords = brandName
+    ? productIdentityWords(brandName)
+    : new Set<string>();
+  return new Set(
+    [...productIdentityWords(value)].filter(
+      (word) => !brandWords.has(word) && !NON_IDENTITY_QUALIFIERS.has(word),
+    ),
   );
 }
 
@@ -174,13 +186,14 @@ export function productIdentityOverlap(
       .filter(Boolean)
       .join(" "),
   );
-  const brandWords = wanted.brandName
-    ? productIdentityWords(wanted.brandName)
-    : new Set<string>();
+  const distinctiveWanted = productDistinctiveWords(
+    wanted.name,
+    wanted.brandName,
+  );
   const shared = [...productIdentityWords(wanted.name)].filter((word) =>
     words.has(word),
   );
-  const sharedIdentity = shared.filter((word) => !brandWords.has(word));
+  const sharedIdentity = shared.filter((word) => distinctiveWanted.has(word));
   // Display-name equality retrieves candidates but cannot establish identity.
   const brandMatch =
     wanted.brandId != null && candidate.brandId === wanted.brandId;
