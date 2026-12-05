@@ -3,6 +3,7 @@ import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import type { QueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityMetadata } from "~/entity/metadata";
 import { getAppErrorDetails } from "~/lib/error-utils";
 import { DecisionLevels } from "~/ui/derived/decision-levels";
@@ -15,6 +16,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "~/ui/primitives/popover";
+import { RecordPillHost } from "~/ui/records/record-pill";
 import { Description } from "~/ui/text/description";
 import { DateDisplay } from "~/ui/values/date-display";
 
@@ -89,12 +91,9 @@ function ProvenanceCaption({ model, runId, at }: SuggestionProvenance) {
       {runId ? (
         <>
           {" · "}
-          <a
-            href={`/runs/${runId}`}
-            className="underline-offset-2 hover:underline"
-          >
-            {runId}
-          </a>
+          <RecordPillHost host="prose">
+            <EntityRefLink entity="run" id={runId} />
+          </RecordPillHost>
         </>
       ) : null}
       {" · "}

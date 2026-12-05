@@ -452,8 +452,17 @@
         "cubby/no-raw-value-control": "error",
         "cubby/no-native-number-date-input": "error",
         "cubby/no-placeholder-entity-ref-name": "error",
+        "cubby/no-raw-entity-shortcode": "error",
         "cubby/no-raw-details": "error"
       }
+    },
+    {
+      "files": [
+        "apps/web/src/features/command-menu/command-menu.tsx",
+        "apps/web/src/features/command-menu/entity-palette-actions.tsx",
+        "apps/web/src/features/labels/label-sheet.tsx"
+      ],
+      "rules": { "cubby/no-raw-entity-shortcode": "off" }
     },
     {
       "files": [

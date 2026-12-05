@@ -7,9 +7,10 @@ import {
 } from "@cubby/schemas/identifiers";
 import { EMAIL_RECLASSIFY_LIMIT } from "@cubby/schemas/mailbox-research";
 import { countLabel } from "@cubby/shared/pluralize";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { z } from "zod";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
 import {
   AlertDialog,
@@ -21,6 +22,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "~/ui/primitives/alert-dialog";
+import { RecordPillHost } from "~/ui/records/record-pill";
 
 import { useRelationScope } from "../entity-detail/relation-scope";
 import { useActionMutation } from "../hooks/use-action-mutation";
@@ -209,13 +211,27 @@ export function useLinkEmailToPurchaseAction(): EntityActionHandles {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              Link to {replacing.link.purchaseId} instead?
+              <RecordPillHost host="prose">
+                Link to{" "}
+                <EntityRefLink
+                  entity="purchase"
+                  id={replacing.link.purchaseId}
+                />{" "}
+                instead?
+              </RecordPillHost>
             </AlertDialogTitle>
             <AlertDialogDescription>
-              This Email is linked to{" "}
-              {replacing.link.replacesPurchaseIds.join(", ")} for the same order
-              event. Linking it here replaces that link; spending and inventory
-              do not change.
+              <RecordPillHost host="prose">
+                This Email is linked to{" "}
+                {replacing.link.replacesPurchaseIds.map((purchaseId, index) => (
+                  <Fragment key={purchaseId}>
+                    {index > 0 ? ", " : null}
+                    <EntityRefLink entity="purchase" id={purchaseId} />
+                  </Fragment>
+                ))}{" "}
+                for the same order event. Linking it here replaces that link;
+                spending and inventory do not change.
+              </RecordPillHost>
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

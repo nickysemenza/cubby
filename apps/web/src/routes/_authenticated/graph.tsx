@@ -7,11 +7,8 @@ import { cn } from "cn";
 import { useMemo } from "react";
 import { z } from "zod";
 
-import {
-  entities,
-  entityLabel,
-  isBrowserRoutedEntity,
-} from "~/entity/entities";
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { entities, isBrowserRoutedEntity } from "~/entity/entities";
 import { ConnectedRecordsTable } from "~/entity/entity-detail/connected-records-table";
 import { ensureEntityMetadata, entityMetadata } from "~/entity/metadata";
 import { Page } from "~/entity/page/page";
@@ -21,6 +18,7 @@ import { GraphExplorer } from "~/entity/relationships/graph-explorer";
 import { pageTitle } from "~/lib/page-title";
 import { Button } from "~/ui/primitives/button";
 import { Kbd } from "~/ui/primitives/kbd";
+import { RecordPillHost } from "~/ui/records/record-pill";
 import { Description } from "~/ui/text/description";
 
 // A partial or stale link still offers a starting-record picker.
@@ -101,8 +99,9 @@ function GraphPage() {
           {root ? (
             <span className="hidden items-center gap-1.5 text-xs text-muted-foreground sm:inline-flex">
               <span aria-hidden>/</span>
-              <span>{entityLabel(root.entityKind)}</span>
-              <span className="font-mono">{root.entityId}</span>
+              <RecordPillHost host="prose">
+                <EntityRefLink entity={root.entityKind} id={root.entityId} />
+              </RecordPillHost>
             </span>
           ) : null}
           <div className="ml-auto flex w-full max-w-xs items-center gap-2">

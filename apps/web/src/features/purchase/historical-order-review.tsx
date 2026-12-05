@@ -2,6 +2,7 @@ import type { SourceOrderReconciliationResolution } from "@cubby/schemas/purchas
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { Picker } from "~/entity/picker/picker";
 import {
   WorkActionDialogTrigger,
@@ -10,8 +11,10 @@ import {
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
 import { formatCurrency } from "~/lib/number-format";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
+import { Row } from "~/ui/layout/row";
 import { Overlay } from "~/ui/overlays/overlay";
 import { Button } from "~/ui/primitives/button";
+import { RecordPillHost } from "~/ui/records/record-pill";
 
 type ExpenseId = Extract<
   SourceOrderReconciliationResolution,
@@ -53,29 +56,38 @@ function OrderReview({ id, close }: { id: string; close: () => void }) {
           <fieldset disabled={pending}>
             <legend>Recorded Expenses to replace</legend>
             {data.expenses.map((row) => (
-              <label key={row.id} className="block">
-                <input
-                  type="checkbox"
-                  checked={selected.includes(row.id)}
-                  onChange={(e) => {
-                    preview.reset();
-                    setSelected(
-                      e.target.checked
-                        ? [...selected, row.id]
-                        : selected.filter((id) => id !== row.id),
-                    );
-                    if (!e.target.checked)
-                      setBindings(
-                        Object.fromEntries(
-                          Object.entries(bindings).filter(
-                            ([, id]) => id !== row.id,
-                          ),
-                        ),
+              <Row key={row.id} align="center" gap="sm" wrap>
+                <label className="inline-flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={selected.includes(row.id)}
+                    onChange={(e) => {
+                      preview.reset();
+                      setSelected(
+                        e.target.checked
+                          ? [...selected, row.id]
+                          : selected.filter((id) => id !== row.id),
                       );
-                  }}
-                />{" "}
-                {row.title} · {money(row.amount)} {row.productId}
-              </label>
+                      if (!e.target.checked)
+                        setBindings(
+                          Object.fromEntries(
+                            Object.entries(bindings).filter(
+                              ([, id]) => id !== row.id,
+                            ),
+                          ),
+                        );
+                    }}
+                  />
+                  <span>
+                    {row.title} · {money(row.amount)}
+                  </span>
+                </label>
+                {row.productId ? (
+                  <RecordPillHost host="prose">
+                    <EntityRefLink entity="product" id={row.productId} />
+                  </RecordPillHost>
+                ) : null}
+              </Row>
             ))}
           </fieldset>
           <fieldset disabled={pending}>
@@ -160,8 +172,24 @@ function OrderReview({ id, close }: { id: string; close: () => void }) {
               </p>
               {review.resolution.lines.map((binding) => (
                 <p key={binding.lineIndex}>
-                  {data.lines[binding.lineIndex]?.title} · {binding.expenseId} ·{" "}
-                  {binding.productId ?? "No Product"}
+                  <RecordPillHost host="prose">
+                    {data.lines[binding.lineIndex]?.title}
+                    {binding.expenseId ? (
+                      <>
+                        {" · "}
+                        <EntityRefLink
+                          entity="expense"
+                          id={binding.expenseId}
+                        />
+                      </>
+                    ) : null}
+                    {" · "}
+                    {binding.productId ? (
+                      <EntityRefLink entity="product" id={binding.productId} />
+                    ) : (
+                      "No Product"
+                    )}
+                  </RecordPillHost>
                 </p>
               ))}
               {review.classificationChanges?.map((change) => (
@@ -169,8 +197,17 @@ function OrderReview({ id, close }: { id: string; close: () => void }) {
               ))}
               {review.originalAttributions.map((share) => (
                 <p key={`${share.expenseId}-${share.role}-${share.partyId}`}>
-                  Recorded {share.expenseId} · {share.role} ·{" "}
-                  {share.partyId ?? "Unattributed"} · {money(share.amount)}
+                  <RecordPillHost host="prose">
+                    Recorded{" "}
+                    <EntityRefLink entity="expense" id={share.expenseId} /> ·{" "}
+                    {share.role} ·{" "}
+                    {share.partyId ? (
+                      <EntityRefLink entity="ledgerParty" id={share.partyId} />
+                    ) : (
+                      "Unattributed"
+                    )}{" "}
+                    · {money(share.amount)}
+                  </RecordPillHost>
                 </p>
               ))}
               {review.payments.map((payment, index) => (
@@ -187,8 +224,15 @@ function OrderReview({ id, close }: { id: string; close: () => void }) {
               ))}
               {review.attributions.map((share) => (
                 <p key={`${share.lineIndex}-${share.role}-${share.partyId}`}>
-                  Line {share.lineIndex + 1} · {share.role} ·{" "}
-                  {share.partyId ?? "Unattributed"} · {money(share.amount)}
+                  <RecordPillHost host="prose">
+                    Line {share.lineIndex + 1} · {share.role} ·{" "}
+                    {share.partyId ? (
+                      <EntityRefLink entity="ledgerParty" id={share.partyId} />
+                    ) : (
+                      "Unattributed"
+                    )}{" "}
+                    · {money(share.amount)}
+                  </RecordPillHost>
                 </p>
               ))}
               <p>Statement allocations {money(review.allocationTotal)}</p>
