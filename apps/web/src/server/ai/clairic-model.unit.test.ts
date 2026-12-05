@@ -86,8 +86,11 @@ describe("clairic-model", () => {
           usage: { input_tokens: 420, output_tokens: 0 },
         },
       },
-      transport: "gateway",
-      gateway: { gatewayLogId: "log-clairic-1", gatewayCacheStatus: "miss" },
+      transport: "gateway" as const,
+      gateway: {
+        gatewayLogId: "log-clairic-1",
+        gatewayCacheStatus: "miss" as const,
+      },
     }));
 
     const result = await runClairicExtraction({
@@ -474,10 +477,10 @@ describe("clairic-model", () => {
         },
         usage: { input_tokens: 310, output_tokens: 0 },
       },
-      transport: "gateway",
+      transport: "gateway" as const,
       gateway: {
         gatewayLogId: "log-clairic-cache",
-        gatewayCacheStatus: "miss",
+        gatewayCacheStatus: "miss" as const,
       },
     }));
 

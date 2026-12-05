@@ -16,9 +16,11 @@ function syntheticFood(
       data_type: dataType,
       description,
     },
+    nutritionInfo: { nutrientsPer100: {} },
+    portionInfoRaw: [],
     inferredUnitMappings: [],
     linkedProducts: [],
-  } as UsdaFoodListRow;
+  } as unknown as UsdaFoodListRow;
 }
 
 describe("buildUsdaShortlist", () => {
