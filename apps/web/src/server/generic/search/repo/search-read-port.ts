@@ -58,6 +58,7 @@ export function storedSearchRead({
   keywords,
   subtitle,
   typeHint,
+  maxTextChars,
 }: {
   entity: SearchableEntity;
   table: PgTable & {
@@ -70,7 +71,12 @@ export function storedSearchRead({
   keywords: readonly AnyColumn[];
   subtitle?: AnyColumn;
   typeHint?: AnyColumn;
+  maxTextChars?: number;
 }): SearchReadPort {
+  const boundedText = (value: SQL<string>) =>
+    maxTextChars === undefined
+      ? value
+      : sql<string>`left(${value}, ${maxTextChars})`;
   const text = sql<string>`concat_ws(' ', ${sql.join(
     [typeHint, title, subtitle, ...keywords]
       .filter((column) => column !== undefined)
@@ -82,7 +88,7 @@ export function storedSearchRead({
       SELECT ${entity}, ${table.id}::text, ${table.shortcode}, ${title},
         ${subtitle ?? sql`NULL::text`}, ${typeHint ?? sql`NULL::text`}, ARRAY[]::text[],
         ARRAY[${sql.join(
-          keywords.map((column) => sql`${column}::text`),
+          keywords.map((column) => boundedText(sql<string>`${column}::text`)),
           sql`, `,
         )}]::text[]
       FROM ${table} WHERE ${notDeleted(table)} AND ${entity} IN (${types})
@@ -91,7 +97,7 @@ export function storedSearchRead({
       const query = unwrapDb(db)
         .select({
           entityId: sql<string>`${table.id}::text`,
-          embeddingText: text,
+          embeddingText: boundedText(text),
         })
         .from(table)
         .where(

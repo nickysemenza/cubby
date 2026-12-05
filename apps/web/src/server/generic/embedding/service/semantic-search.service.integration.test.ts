@@ -22,7 +22,10 @@ import {
 } from "~/server/generic/embedding/service/photo-embedding-sync";
 import { findSimilarEntitiesWorkflow } from "~/server/generic/embedding/service/semantic-similarity";
 import { getSemanticEmbeddingConfig } from "~/server/generic/embedding/service/semantic/config";
-import { embedQuery } from "~/server/generic/embedding/service/semantic/embeddings";
+import {
+  embedQuery,
+  embedQueryWithMeta,
+} from "~/server/generic/embedding/service/semantic/embeddings";
 import {
   createInMemoryVectorizeIndex,
   entityVectorId,
@@ -270,7 +273,31 @@ describe("semantic search background tasks", () => {
       throw new Error(`Unexpected synthetic query transport: ${url}`);
     });
     const text = "synthetic query ledger proof";
-    expect(await embedQuery(text, { db: ctx.db })).toEqual(vector);
+    const edgeHit = vi.fn(
+      async (_url: string): Promise<Response | undefined> => undefined,
+    );
+    const edgePut = vi.fn(async (_url: string, _response: Response) => {});
+    vi.stubGlobal("caches", { default: { match: edgeHit, put: edgePut } });
+    const [first, concurrent] = await Promise.all([
+      embedQueryWithMeta(text, { db: ctx.db }),
+      embedQueryWithMeta(text.toUpperCase(), { db: ctx.db }),
+    ]);
+    expect(first).toEqual({ vector, cacheStatus: "provider" });
+    expect(concurrent).toEqual(first);
+    expect(await embedQueryWithMeta(text)).toEqual({
+      vector,
+      cacheStatus: "memory",
+    });
+    expect(edgeHit).toHaveBeenCalledTimes(1);
+    expect(edgePut).toHaveBeenCalledTimes(1);
+    const [key, stored] = edgePut.mock.calls[0]!;
+    expect(new URL(key).pathname).toMatch(/\/512\/[a-f0-9]{64}$/u);
+    expect(stored.headers.get("cache-control")).toBe("max-age=86400");
+    edgeHit.mockResolvedValueOnce(stored);
+    expect(await embedQueryWithMeta("synthetic edge hit")).toEqual({
+      vector,
+      cacheStatus: "edge",
+    });
     expect(
       await readAskAnswer(ctx.db, queryEmbeddingAsk, {
         text,
@@ -323,7 +350,7 @@ describe("semantic search background tasks", () => {
 
     await markEmbeddingFixture(ctx.db, [ref]);
     await advanceEmbeddingFixture(ctx.db, port);
-    // CAS saw title/semanticText changed, kept the pass open, and converged
+    // CAS saw title/body/imageText changed, kept the pass open, and converged
     // automatically on the next page to the latest revision.
     expect(embedCalls).toBe(2);
     const currentText = await getSearchDocumentEmbeddingText(
@@ -472,7 +499,16 @@ describe("semantic search background tasks", () => {
       { query: "burr calibration", limit: 8 },
       null,
     );
-    expect(unavailable).toEqual({ status: "unavailable", results: [] });
+    expect(unavailable).toMatchObject({
+      status: "unavailable",
+      results: [],
+      diagnostics: {
+        readPolicy: "cached",
+        candidateCount: 0,
+        returnedCount: 0,
+        stages: [],
+      },
+    });
 
     const out = await searchDocumentPdfs(
       ctx.db,
@@ -517,6 +553,12 @@ describe("semantic search background tasks", () => {
         id: owner.id,
         title: "Espresso Grinder Pro",
       },
+    });
+    expect(out.diagnostics).toMatchObject({
+      readPolicy: "cached",
+      candidateCount: 2,
+      returnedCount: 1,
+      stages: [{ name: "aiSearch" }, { name: "resolveDocuments" }],
     });
     expect(out.results[0]?.snippet).toContain("burr collar clockwise");
     // Ensure unused schema import warning is avoided while keeping table reference explicit.

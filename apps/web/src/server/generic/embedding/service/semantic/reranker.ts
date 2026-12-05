@@ -17,6 +17,7 @@ import {
 } from "~/server/ai/gateway";
 import { SEARCH_RERANK_FEATURE } from "~/server/ai/policy/features";
 import { recordFeatureUsage } from "~/server/ai/usage";
+import { afterResponse } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
@@ -26,7 +27,7 @@ const log = createLogger("search-rerank");
 // Bounding query + context in characters keeps every pair comfortably inside
 // the window without loading a tokenizer on interactive search paths.
 const MAX_QUERY_CHARS = 320;
-const MAX_CONTEXT_CHARS = 1200;
+const MAX_CONTEXT_CHARS = 500;
 
 const rerankEntrySchema = z.object({
   id: z.number().int().nonnegative(),
@@ -129,6 +130,35 @@ export async function rerankContexts(
       operation,
     };
 
+    const recordUsage = async (status: "succeeded" | "failed") => {
+      const db = opts?.db;
+      if (!db) return;
+      const durationMs = Math.round(performance.now() - startedAt);
+      const record = async () => {
+        try {
+          await recordFeatureUsage(
+            SEARCH_RERANK_FEATURE,
+            { db, runId: opts.runId, operation },
+            {
+              transport,
+              durationMs,
+              ...(status === "failed" ? { status } : {}),
+              cacheStatus: "none",
+              gatewayLogId: gateway?.gatewayLogId,
+              gatewayCacheStatus: gateway?.gatewayCacheStatus,
+              applicationCacheStatus: "none",
+            },
+          );
+        } catch (error) {
+          log.warn("Could not record reranker usage", {
+            message: getErrorMessage(error),
+          });
+        }
+      };
+      if (opts.interactive) await afterResponse(record);
+      else await record();
+    };
+
     try {
       const response = await ports.fetchFor(metadata, {
         onTransport: (selected) => {
@@ -154,57 +184,14 @@ export async function rerankContexts(
         await response.json(),
         clippedContexts.length,
       );
-      if (opts?.db) {
-        await recordFeatureUsage(
-          {
-            feature: SEARCH_RERANK_FEATURE.feature,
-            model: DEFAULT_RERANKER_MODEL,
-          },
-          {
-            db: opts.db,
-            runId: opts.runId,
-            operation,
-          },
-          {
-            transport,
-            durationMs: Math.round(performance.now() - startedAt),
-            cacheStatus: "none",
-            gatewayLogId: gateway?.gatewayLogId,
-            gatewayCacheStatus: gateway?.gatewayCacheStatus,
-            applicationCacheStatus: "none",
-          },
-        );
-      }
+      await recordUsage("succeeded");
       return hits;
     } catch (error) {
       log.warn("search rerank failed; falling back to ANN order", {
         operation,
         message: getErrorMessage(error),
       });
-      if (opts?.db) {
-        await recordFeatureUsage(
-          {
-            feature: SEARCH_RERANK_FEATURE.feature,
-            model: DEFAULT_RERANKER_MODEL,
-          },
-          {
-            db: opts.db,
-            runId: opts.runId,
-            operation,
-          },
-          {
-            transport,
-            durationMs: Math.round(performance.now() - startedAt),
-            status: "failed",
-            cacheStatus: "none",
-            gatewayLogId: gateway?.gatewayLogId,
-            gatewayCacheStatus: gateway?.gatewayCacheStatus,
-            applicationCacheStatus: "none",
-          },
-        ).catch(() => {
-          // SILENT: failed-usage telemetry must not mask the rerank fallback.
-        });
-      }
+      await recordUsage("failed");
       return null;
     }
   });

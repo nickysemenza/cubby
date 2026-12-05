@@ -18,6 +18,8 @@ import type { Database } from "~/server/db";
 import { resolveDocumentSearchKeys } from "~/server/generic/search/repo/document-search";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
+import { SearchTimings } from "./search-diagnostics";
+
 const log = createLogger("document-search");
 
 const MAX_SNIPPET_CHARS = 280;
@@ -50,30 +52,44 @@ export async function searchDocumentPdfs(
   input: DocumentSearchInput,
   port?: DocumentSearchPort | null,
 ): Promise<DocumentSearchOut> {
+  const timings = new SearchTimings();
+  const diagnostics = (candidateCount: number, returnedCount: number) =>
+    timings.diagnostics({
+      readPolicy: "cached",
+      candidateCount,
+      returnedCount,
+    });
   const query = input.query.trim();
   const limit = Math.min(Math.max(input.limit ?? 8, 1), 20);
-  if (!query) return { status: "ready", results: [] };
+  if (!query)
+    return { status: "ready", results: [], diagnostics: diagnostics(0, 0) };
 
   const resolvedPort =
     port === undefined ? productionDocumentSearchPort() : port;
   if (!resolvedPort) {
-    return { status: "unavailable", results: [] };
+    return {
+      status: "unavailable",
+      results: [],
+      diagnostics: diagnostics(0, 0),
+    };
   }
 
   return withTrace(TraceNames.service("search", "documents"), async (span) => {
     span.setAttributes({ "search.limit": limit });
     let response: AiSearchSearchResponse;
     try {
-      response = await resolvedPort.search({
-        query,
-        ai_search_options: {
-          retrieval: {
-            retrieval_type: "hybrid",
-            max_num_results: Math.min(limit * 3, 30),
+      response = await timings.measure("aiSearch", () =>
+        resolvedPort.search({
+          query,
+          ai_search_options: {
+            retrieval: {
+              retrieval_type: "hybrid",
+              max_num_results: Math.min(limit * 3, 30),
+            },
+            reranking: { enabled: true },
           },
-          reranking: { enabled: true },
-        },
-      });
+        }),
+      );
     } catch (error) {
       const detail = scrubErrorMessage(getErrorMessage(error));
       log.warn("Cloudflare AI Search document lookup failed", {
@@ -83,6 +99,7 @@ export async function searchDocumentPdfs(
         status: "unavailable",
         results: [],
         detail,
+        diagnostics: diagnostics(0, 0),
       };
     }
 
@@ -103,12 +120,12 @@ export async function searchDocumentPdfs(
     }
 
     if (bestChunkByKey.size === 0) {
-      return { status: "ready", results: [] };
+      return { status: "ready", results: [], diagnostics: diagnostics(0, 0) };
     }
 
-    const resolved = await resolveDocumentSearchKeys(db, [
-      ...bestChunkByKey.keys(),
-    ]);
+    const resolved = await timings.measure("resolveDocuments", () =>
+      resolveDocumentSearchKeys(db, [...bestChunkByKey.keys()]),
+    );
     const hits: DocumentSearchHit[] = [];
     for (const [key, match] of bestChunkByKey) {
       const record = resolved.get(key);
@@ -124,9 +141,11 @@ export async function searchDocumentPdfs(
     }
 
     hits.sort((left, right) => right.score - left.score);
+    const results = hits.slice(0, limit);
     return documentSearchOutSchema.parse({
       status: "ready",
-      results: hits.slice(0, limit),
+      results,
+      diagnostics: diagnostics(bestChunkByKey.size, results.length),
     });
   });
 }

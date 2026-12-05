@@ -261,7 +261,7 @@ describe("deterministic cache rebuild", () => {
       search: await getDb(ctx.db).execute(
         sql`
           SELECT "entityKind", "entityId"::text, title, body,
-            "semanticText", "normalizedText", "sourceHash"
+            "imageText", "normalizedText", "sourceHash"
           FROM "SearchDocument" WHERE "deletedAt" IS NULL
           ORDER BY "entityKind", "entityId"`,
         "objects",

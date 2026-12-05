@@ -27,7 +27,6 @@ const insertSearchDocumentRow = (
       entityId,
       title: "Reconcile fixture",
       body: "body",
-      semanticText: "semantic text",
       normalizedText: "semantic text",
       searchVector: "",
       sourceHash: `hash-${randomUUID()}`,

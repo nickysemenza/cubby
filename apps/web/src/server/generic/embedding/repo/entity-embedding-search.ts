@@ -13,6 +13,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { entityIdentity, searchDocument } from "~/server/db/schema";
 import {
   documentEmbeddingHash,
+  joinEmbeddingBody,
   entityVectorId,
   parseEntityVectorId,
 } from "~/server/generic/embedding/repo/semantic/hash";
@@ -26,18 +27,20 @@ export interface EntityEmbeddingCandidate extends SearchableEntityRef {
   similarity: number;
   title: string;
   subtitle: string | null;
-  semanticText: string;
+  body: string;
+  imageText: string;
 }
 
 export interface SearchDocumentContext extends SearchableEntityRef {
   title: string;
   subtitle: string | null;
-  semanticText: string;
+  body: string;
+  imageText: string;
 }
 
 const CANDIDATE_BUDGET = 100;
 
-/** Load live SearchDocument title/subtitle/semanticText for a batch of entity refs. */
+/** Load live SearchDocument title/subtitle/body for a batch of entity refs. */
 export async function readSearchDocumentContexts(
   db: Database,
   refs: readonly SearchableEntityRef[],
@@ -57,11 +60,12 @@ export async function readSearchDocumentContexts(
     entityId: string;
     title: string;
     subtitle: string | null;
-    semanticText: string;
+    body: string;
+    imageText: string;
   }>(sql`
     WITH refs("entityKind", "entityId") AS (VALUES ${values})
     SELECT sd."entityKind", sd."entityId"::text AS "entityId",
-      sd.title, sd.subtitle, sd."semanticText"
+      sd.title, sd.subtitle, sd.body, sd."imageText"
     FROM refs
     JOIN "SearchDocument" sd
       ON sd."entityKind" = refs."entityKind"
@@ -80,7 +84,8 @@ export async function readSearchDocumentContexts(
         entityId: row.entityId,
         title: row.title,
         subtitle: row.subtitle,
-        semanticText: row.semanticText,
+        body: row.body,
+        imageText: row.imageText,
       },
     ]),
   );
@@ -134,7 +139,8 @@ export async function getEntityEmbeddingReadiness(
   const [row] = await getDb(db)
     .select({
       title: searchDocument.title,
-      semanticText: searchDocument.semanticText,
+      body: searchDocument.body,
+      imageText: searchDocument.imageText,
       embeddingTextHash: searchDocument.embeddingTextHash,
       embeddedTextHash: searchDocument.embeddedTextHash,
     })
@@ -160,7 +166,7 @@ export async function getEntityEmbeddingReadiness(
     row.embeddingTextHash ??
     (await documentEmbeddingHash({
       title: row.title,
-      text: row.semanticText,
+      text: joinEmbeddingBody(row.body, row.imageText),
       model: config.model,
       dimensions: config.dimensions,
     }));

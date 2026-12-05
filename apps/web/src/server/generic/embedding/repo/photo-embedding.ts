@@ -264,12 +264,17 @@ export async function resolveVisualProductMatches(
 }
 
 /** Hydrate in Vectorize rank order, dropping stale slots and missing originals. */
-export async function readMatchedPhotos(db: Database, vectorIds: string[]) {
-  const ids = vectorIds.flatMap((slot) => {
-    const id = parsePhotoVectorId(slot);
-    return id ? [parseEntityId("image", id)] : [];
+export async function readMatchedPhotos(
+  db: Database,
+  matches: readonly { id: string; similarity: number }[],
+) {
+  const ranked = matches.flatMap((match) => {
+    const id = parsePhotoVectorId(match.id);
+    return id
+      ? [{ id: parseEntityId("image", id), similarity: match.similarity }]
+      : [];
   });
-  if (!ids.length) return [];
+  if (!ranked.length) return [];
   const rows = await unwrapDb(db)
     .select({
       id: image.id,
@@ -280,7 +285,10 @@ export async function readMatchedPhotos(db: Database, vectorIds: string[]) {
     .from(image)
     .where(
       and(
-        inArray(image.id, ids),
+        inArray(
+          image.id,
+          ranked.map((match) => match.id),
+        ),
         notDeleted(image),
         eq(image.status, "UPLOADED"),
         isNotNull(image.photoVectorHash),
@@ -289,12 +297,13 @@ export async function readMatchedPhotos(db: Database, vectorIds: string[]) {
       ),
     );
   const byId = new Map(rows.map((row) => [row.id, row]));
-  return ids.flatMap((id) => {
+  return ranked.flatMap(({ id, similarity }) => {
     const row = byId.get(id);
     return row
       ? [
           {
             id: row.shortcode,
+            similarity,
             title: row.filename,
             imageUrl: getR2PublicUrl(row.key),
           },

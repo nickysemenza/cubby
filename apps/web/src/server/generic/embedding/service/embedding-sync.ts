@@ -3,6 +3,7 @@ import type { Database } from "~/server/db";
 import {
   documentEmbeddingHash,
   formatDocumentEmbeddingText,
+  joinEmbeddingBody,
 } from "~/server/generic/embedding/repo/semantic/hash";
 import { entityVectorId } from "~/server/generic/embedding/service/semantic/vector-store";
 import {
@@ -25,7 +26,7 @@ const DELETE_BATCH_SIZE = 100;
  *
  * Because only one singleton pass claims and mutates Vectorize at a time,
  * deterministic `<entityKind>:<entityId>` vector slots never suffer from
- * out-of-order concurrent writers. Optimistic CAS on `(title, semanticText)`
+ * out-of-order concurrent writers. Optimistic CAS on `(title, body, imageText)`
  * ensures any concurrent edit stays stale and converges on the next page.
  */
 export async function syncEmbeddings(
@@ -41,16 +42,19 @@ export async function syncEmbeddings(
   let casMissed = false;
   if (pending.length > 0) {
     const prepared = await Promise.all(
-      pending.map(async (row) => ({
-        row,
-        prompt: formatDocumentEmbeddingText(row.title, row.semanticText),
-        embeddingTextHash: await documentEmbeddingHash({
-          title: row.title,
-          text: row.semanticText,
-          model: config.model,
-          dimensions: config.dimensions,
-        }),
-      })),
+      pending.map(async (row) => {
+        const text = joinEmbeddingBody(row.body, row.imageText);
+        return {
+          row,
+          prompt: formatDocumentEmbeddingText(row.title, text),
+          embeddingTextHash: await documentEmbeddingHash({
+            title: row.title,
+            text,
+            model: config.model,
+            dimensions: config.dimensions,
+          }),
+        };
+      }),
     );
     const vectors = await port.embed(
       prepared.map((item) => item.prompt),
@@ -74,7 +78,8 @@ export async function syncEmbeddings(
       prepared.map((item) => ({
         id: item.row.id,
         title: item.row.title,
-        semanticText: item.row.semanticText,
+        body: item.row.body,
+        imageText: item.row.imageText,
         embeddingTextHash: item.embeddingTextHash,
       })),
     );

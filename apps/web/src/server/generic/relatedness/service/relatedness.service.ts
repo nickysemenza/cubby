@@ -26,9 +26,12 @@ export type RelatednessDependencies = typeof productionDependencies;
 function formatContext(doc: {
   title: string;
   subtitle: string | null;
-  semanticText: string;
+  body: string;
+  imageText: string;
 }): string {
-  return [doc.title, doc.subtitle, doc.semanticText].filter(Boolean).join("\n");
+  return [doc.title, doc.subtitle, doc.body, doc.imageText]
+    .filter(Boolean)
+    .join("\n");
 }
 
 /** One same-entity rail, driven by declared signals and reranked with bge-reranker-base. */

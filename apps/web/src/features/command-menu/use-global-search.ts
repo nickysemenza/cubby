@@ -1,14 +1,19 @@
 import type {
   SearchableEntity,
+  SearchDiagnostics,
   SearchResultGroup,
 } from "@cubby/schemas/search";
 import { useDebouncedValue } from "@tanstack/react-pacer";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef } from "react";
+import { keepPreviousData } from "@tanstack/react-query";
+import { useMemo } from "react";
 
 import { useMediaSearch } from "~/features/search/use-media-search";
+import {
+  useSearchLaneTiming,
+  useSearchLaneQuery,
+  type SearchLaneMetrics,
+} from "~/features/search/use-search-lane-timing";
 import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
-import { recordCommandSearch } from "~/lib/perf/perf-store";
 
 import { type QuickAction, quickActions } from "./quick-actions";
 
@@ -18,6 +23,10 @@ const RELATED_FALLBACK_DEBOUNCE_MS = 350;
 const RELATED_FALLBACK_THRESHOLD = 4;
 
 interface UseGlobalSearchResult {
+  lexicalDiagnostics: SearchDiagnostics | null;
+  relatedDiagnostics: SearchDiagnostics | null;
+  laneMetrics: SearchLaneMetrics[];
+  countsByKind: Record<string, number> | undefined;
   media: ReturnType<typeof useMediaSearch>;
   results: SearchResultGroup[] | undefined;
   relatedResults: SearchResultGroup[];
@@ -66,8 +75,8 @@ function computeIsGlobalSearchEmpty(params: {
   isRelatedLoading: boolean;
   isFetching: boolean;
   hasError: boolean;
-  mediaScope: boolean;
-  mediaEnabled: boolean;
+  mediaExpected: boolean;
+  mediaDebouncing: boolean;
   mediaPending: boolean;
   photoCount: number;
   documentCount: number;
@@ -85,7 +94,7 @@ function computeIsGlobalSearchEmpty(params: {
   ) {
     return false;
   }
-  if (params.mediaScope && (!params.mediaEnabled || params.mediaPending)) {
+  if (params.mediaExpected && (params.mediaDebouncing || params.mediaPending)) {
     return false;
   }
   return (
@@ -97,23 +106,17 @@ function computeIsGlobalSearchEmpty(params: {
   );
 }
 
+function fallbackGate(query: string, enabled: boolean, skip: boolean) {
+  if (enabled) return "active";
+  return query && skip ? "skipped" : "idle";
+}
+
 /** Keep fast record matches independent of the slower media lookups. */
 export function useGlobalSearch(
   searchQuery: string,
   entityKind?: SearchableEntity,
 ): UseGlobalSearchResult {
-  const measurement = useRef({
-    query: searchQuery,
-    startedAt: performance.now(),
-    recorded: false,
-  });
-  if (measurement.current.query !== searchQuery) {
-    measurement.current = {
-      query: searchQuery,
-      startedAt: performance.now(),
-      recorded: false,
-    };
-  }
+  const timeline = useSearchLaneTiming(searchQuery, entityKind, true);
 
   const [query] = useDebouncedValue(searchQuery, {
     wait: LEXICAL_DEBOUNCE_MS,
@@ -123,76 +126,73 @@ export function useGlobalSearch(
   });
   const [mediaQuery] = useDebouncedValue(searchQuery, { wait: 450 });
   const mediaScope = !entityKind || entityKind === "image";
-  const mediaEnabled =
-    mediaScope && mediaQuery === searchQuery && mediaQuery.trim().length > 0;
-  const media = useMediaSearch(mediaQuery, mediaEnabled, 5);
   const trimmedSearch = searchQuery.trim();
   const shouldSearch = query.trim().length > 0;
   // Query options are constructed even while disabled, so their schema-derived
   // input must remain valid before the user has typed anything.
   const queryInput = shouldSearch ? query : "inactive-command-search";
-  const lexical = useQuery({
-    ...search.grouped.queryOptions({
-      query: queryInput,
-      entityKinds: entityKind ? [entityKind] : undefined,
-      limit: COMMAND_SEARCH_RESULT_LIMIT,
-    }),
-    enabled: shouldSearch,
-    placeholderData: keepPreviousData,
-    staleTime: 60_000,
-  });
-
   const current = searchQuery === query;
+  const { query: lexical, metrics: lexicalMetrics } = useSearchLaneQuery(
+    timeline,
+    "lexical",
+    shouldSearch && current ? "active" : "idle",
+    {
+      ...search.grouped.queryOptions({
+        query: queryInput,
+        entityKinds: entityKind ? [entityKind] : undefined,
+        limit: COMMAND_SEARCH_RESULT_LIMIT,
+      }),
+      enabled: shouldSearch,
+      placeholderData: keepPreviousData,
+      staleTime: 60_000,
+    },
+  );
+
   const isSettled = current && !lexical.isPlaceholderData;
-  const lexicalCount = lexical.data?.length ?? 0;
+  const currentLexical = isSettled ? lexical.data : undefined;
+  const lexicalCount = currentLexical?.groups.length ?? 0;
   // Run semantic AI search automatically in Cmd+K when lexical hits are sparse
   // or empty, so conceptual queries ("tart tropical drink", "garden shears")
   // still produce useful records without adding latency to exact lookups.
+  const lexicalReady = isSettled && lexical.isSuccess && !lexical.isFetching;
+  const sparseLexicalResults =
+    lexicalReady && lexicalCount < RELATED_FALLBACK_THRESHOLD;
+  const skipFallback =
+    (lexicalReady && !sparseLexicalResults) || trimmedSearch.length < 3;
+  const mediaExpected =
+    mediaScope &&
+    (entityKind === "image"
+      ? trimmedSearch.length > 0
+      : sparseLexicalResults && trimmedSearch.length >= 3);
+  const mediaDebouncing = mediaQuery !== searchQuery;
+  const media = useMediaSearch(
+    mediaQuery,
+    fallbackGate(
+      trimmedSearch,
+      mediaExpected && !mediaDebouncing,
+      !mediaScope || (entityKind !== "image" && skipFallback),
+    ),
+    5,
+    timeline,
+  );
   const shouldSearchRelated =
-    isSettled &&
-    !lexical.isFetching &&
-    !lexical.error &&
-    lexicalCount < RELATED_FALLBACK_THRESHOLD &&
+    sparseLexicalResults &&
     relatedQuery === searchQuery &&
     relatedQuery.trim().length >= 3;
-  const related = useQuery({
-    ...search.relatedGrouped.queryOptions({
-      query: shouldSearchRelated ? relatedQuery : "inactive-command-related",
-      entityKinds: entityKind ? [entityKind] : undefined,
-      limit: 6,
-    }),
-    enabled: shouldSearchRelated,
-    staleTime: 60_000,
-  });
-
-  useEffect(() => {
-    const current = measurement.current;
-    if (
-      !trimmedSearch ||
-      query !== searchQuery ||
-      lexical.isFetching ||
-      lexical.isPlaceholderData ||
-      current.recorded
-    ) {
-      return;
-    }
-    current.recorded = true;
-    recordCommandSearch({
-      phase: "lexical",
-      durationMs: performance.now() - current.startedAt,
-      resultCount: lexical.data?.length ?? 0,
-      scoped: Boolean(entityKind),
-      queryLength: trimmedSearch.length,
-    });
-  }, [
-    entityKind,
-    lexical.data,
-    lexical.isFetching,
-    lexical.isPlaceholderData,
-    query,
-    searchQuery,
-    trimmedSearch,
-  ]);
+  const { query: related, metrics: semanticMetrics } = useSearchLaneQuery(
+    timeline,
+    "semantic",
+    fallbackGate(trimmedSearch, shouldSearchRelated, skipFallback),
+    {
+      ...search.relatedGrouped.queryOptions({
+        query: shouldSearchRelated ? relatedQuery : "inactive-command-related",
+        entityKinds: entityKind ? [entityKind] : undefined,
+        limit: 6,
+      }),
+      enabled: shouldSearchRelated,
+      staleTime: 60_000,
+    },
+  );
 
   const filteredActions = useMemo(() => {
     if (entityKind) return [];
@@ -207,7 +207,8 @@ export function useGlobalSearch(
     );
   }, [entityKind, searchQuery]);
 
-  const rawResults = trimmedSearch.length > 0 ? lexical.data : undefined;
+  const rawResults =
+    trimmedSearch.length > 0 ? lexical.data?.groups : undefined;
 
   // When the user types another character, narrow the kept previous results
   // immediately instead of wiping the list to a blank spinner.
@@ -231,10 +232,7 @@ export function useGlobalSearch(
   }, [related.data, results, shouldSearchRelated]);
 
   const isRelatedPendingDebounce =
-    isSettled &&
-    !lexical.isFetching &&
-    !lexical.error &&
-    lexicalCount < RELATED_FALLBACK_THRESHOLD &&
+    sparseLexicalResults &&
     trimmedSearch.length >= 3 &&
     relatedQuery !== searchQuery;
   const isRelatedLoading =
@@ -252,6 +250,17 @@ export function useGlobalSearch(
 
   return {
     results,
+    lexicalDiagnostics: currentLexical?.diagnostics ?? null,
+    relatedDiagnostics: shouldSearchRelated
+      ? (related.data?.diagnostics ?? null)
+      : null,
+    laneMetrics: [
+      lexicalMetrics,
+      semanticMetrics,
+      media.photosMetrics,
+      media.documentsMetrics,
+    ],
+    countsByKind: currentLexical?.countsByKind,
     relatedResults,
     isRelatedLoading,
     media,
@@ -268,8 +277,8 @@ export function useGlobalSearch(
       isRelatedLoading,
       isFetching: lexical.isFetching,
       hasError: Boolean(lexical.error),
-      mediaScope,
-      mediaEnabled,
+      mediaExpected,
+      mediaDebouncing,
       mediaPending: media.pending,
       photoCount: media.photos.length,
       documentCount: media.documents.length,

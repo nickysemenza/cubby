@@ -97,7 +97,15 @@ interface NavigationRecord {
 }
 
 export interface CommandSearchRecord {
-  phase: "lexical" | "semantic" | "chunk-preload" | "chunk-open";
+  phase:
+    | "lexical"
+    | "semantic"
+    | "photos"
+    | "documents"
+    | "chunk-preload"
+    | "chunk-open";
+  serverMs?: number;
+  usedFuzzy?: boolean;
   durationMs: number;
   resultCount: number;
   scoped: boolean;

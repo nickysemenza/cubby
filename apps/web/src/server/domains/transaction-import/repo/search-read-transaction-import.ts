@@ -8,5 +8,6 @@ export const transactionImportSearch = storedSearchRead({
   title: transactionImport.label,
   subtitle: transactionImport.fingerprint,
   typeHint: transactionImport.source,
+  maxTextChars: 2_000,
   keywords: [transactionImport.notes],
 });

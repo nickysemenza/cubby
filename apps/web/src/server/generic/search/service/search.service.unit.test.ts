@@ -32,7 +32,7 @@ const unavailableVectorStore: VectorStorePort = {
 
 const unavailableRelatedSearch: RelatedSearchPort = {
   configured: () => false,
-  embed: async () => {
+  embedWithMeta: async () => {
     throw new Error("Unavailable embeddings do not create query vectors.");
   },
   vectorStore: unavailableVectorStore,
@@ -62,13 +62,22 @@ describe("related search availability", () => {
       {
         ...unavailableRelatedSearch,
         configured: () => true,
-        embed: async () => {
+        embedWithMeta: async () => {
           throw new Error("Synthetic upstream failure");
         },
       },
     );
     expect(relatedSearchOutSchema.parse(result)).toEqual({
       status: "unavailable",
+      diagnostics: {
+        totalMs: expect.any(Number),
+        readPolicy: "strong",
+        parsedTerms: ["related", "pantry", "item"],
+        cacheStatus: "none",
+        candidateCount: 0,
+        returnedCount: 0,
+        stages: [{ name: "embed", durationMs: expect.any(Number) }],
+      },
       reason: "upstream_error",
       detail: "Synthetic upstream failure",
       results: [],
@@ -81,6 +90,10 @@ describe("related search availability", () => {
         { query: "related pantry item", limit: 12 },
         unavailableRelatedSearch,
       ),
-    ).resolves.toEqual({ status: "unavailable", results: [] });
+    ).resolves.toMatchObject({
+      status: "unavailable",
+      results: [],
+      diagnostics: { stages: [], returnedCount: 0, candidateCount: 0 },
+    });
   });
 });

@@ -80,7 +80,12 @@ async function scanSemanticRefs(
     const reranked = await rerankContexts(
       query,
       scan.candidates.map((candidate) =>
-        [candidate.title, candidate.subtitle, candidate.semanticText]
+        [
+          candidate.title,
+          candidate.subtitle,
+          candidate.body,
+          candidate.imageText,
+        ]
           .filter(Boolean)
           .join("\n"),
       ),

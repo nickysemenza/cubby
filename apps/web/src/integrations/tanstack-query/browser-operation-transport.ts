@@ -371,6 +371,11 @@ function queryBatcherFor(headers: HeadersInit) {
   return batcher;
 }
 
+const UNBATCHED_QUERY_OPERATIONS = new Set<OperationId>([
+  "observability.householdPulse",
+  "search.grouped",
+]);
+
 /** Batch reads where possible; a mutation or a fallen-back read posts alone. */
 export async function dispatchBrowserOperation(
   operation: OperationId,
@@ -381,11 +386,7 @@ export async function dispatchBrowserOperation(
   if (operationDefinitionFor(operation)?.kind !== "query")
     return postOperation(item, transport.headers, transport.signal);
   const signal = transport.signal ?? new AbortController().signal;
-  // The pulse authenticates without PostgreSQL during quiet hours on its dedicated route.
-  if (
-    transport.batch !== false &&
-    operation !== "observability.householdPulse"
-  ) {
+  if (transport.batch !== false && !UNBATCHED_QUERY_OPERATIONS.has(operation)) {
     try {
       return await queryBatcherFor(transport.headers).load(
         { item, headers: transport.headers },

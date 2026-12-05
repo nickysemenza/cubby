@@ -1,10 +1,13 @@
 import type { OptionalAiUnavailable } from "@cubby/schemas/ai";
 import type { RunId } from "@cubby/schemas/identifiers";
 import type { AiUsageTransport } from "@cubby/schemas/telemetry";
+import { getErrorMessage } from "@cubby/shared";
 import {
   gatewayBaseURL,
   type GatewayResponseInfo,
 } from "@cubby/shared/ai/gateway-request";
+import { sha256Hex } from "@cubby/shared/sha256";
+import { createLogger } from "@cubby/worker-tracing";
 import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
 import { LRUCache } from "lru-cache";
 import { z } from "zod";
@@ -29,6 +32,7 @@ import {
   runEmbeddingFeature,
 } from "~/server/ai/run-feature";
 import { recordFeatureUsage } from "~/server/ai/usage";
+import { afterResponse } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import { findPgError } from "~/server/errors/db-errors";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
@@ -145,12 +149,21 @@ const productionEmbeddingPorts: EmbeddingPorts = {
   config: getSemanticEmbeddingConfig,
 };
 
+export type QueryEmbeddingResult = {
+  vector: number[];
+  cacheStatus: "memory" | "edge" | "ask" | "provider";
+};
+
+const log = createLogger("query-embedding");
 const queryEmbeddingCache = new LRUCache<string, number[]>({
   max: 500,
   ttl: 1000 * 60 * 60,
 });
 /** Concurrent callers of one query share its provider call, as cached ones do. */
-const pendingQueryEmbeddings = new Map<string, Promise<number[] | null>>();
+const pendingQueryEmbeddings = new Map<
+  string,
+  Promise<QueryEmbeddingResult | null>
+>();
 
 /**
  * The one gate every semantic consumer asks. An embedding is only useful if
@@ -238,10 +251,16 @@ export async function embedTexts(
   });
 }
 
-export async function embedQuery(
+type QueryEmbeddingOptions = {
+  db?: Database;
+  runId?: RunId;
+  interactive?: boolean;
+};
+
+export async function embedQueryWithMeta(
   query: string,
-  opts?: { db?: Database; runId?: RunId; interactive?: boolean },
-): Promise<number[] | null> {
+  opts?: QueryEmbeddingOptions,
+): Promise<QueryEmbeddingResult | null> {
   if (!query.trim()) return null;
   const { queryEmbeddingAsk } =
     await import("~/server/generic/embedding/module");
@@ -259,25 +278,78 @@ export async function embedQuery(
       return (await readAskAnswer(opts.db, queryEmbeddingAsk, input)) ?? null;
     });
     if (!vector) markPreparationIncomplete();
-    return vector;
+    return vector ? { vector, cacheStatus: "ask" } : null;
   }
   if (!semanticEmbeddingsConfigured()) return null;
-  const cached = queryEmbeddingCache.get(normalized);
-  if (cached) return cached;
-  if (!opts?.db) return null;
-  const pending = pendingQueryEmbeddings.get(normalized);
+  const { model, dimensions } = getSemanticEmbeddingConfig();
+  const key = JSON.stringify([model, dimensions, normalized]);
+  const cached = queryEmbeddingCache.get(key);
+  if (cached) return { vector: cached, cacheStatus: "memory" };
+  const pending = pendingQueryEmbeddings.get(key);
   if (pending) return pending;
-  const { withAsk } = await import("~/server/kernel/api");
-  const request = withAsk(opts.db, queryEmbeddingAsk, input, {
-    runId: opts.runId,
-  })
-    .then((embedding) => {
-      if (embedding) queryEmbeddingCache.set(normalized, embedding);
-      return embedding ?? null;
-    })
-    .finally(() => pendingQueryEmbeddings.delete(normalized));
-  pendingQueryEmbeddings.set(normalized, request);
+
+  async function load(): Promise<QueryEmbeddingResult | null> {
+    // SAFETY: Workers exposes its default Cache on CacheStorage. Browsers omit this property.
+    const edge =
+      typeof caches !== "undefined" && "default" in caches
+        ? (caches.default as Cache)
+        : undefined;
+    const url = edge
+      ? `https://query-embeddings.invalid/${encodeURIComponent(model)}/${dimensions}/${await sha256Hex(normalized)}`
+      : undefined;
+    if (edge && url) {
+      try {
+        const response = await edge.match(url);
+        if (response) {
+          const vector = queryEmbeddingAsk.output.parse(await response.json());
+          queryEmbeddingCache.set(key, vector);
+          return { vector, cacheStatus: "edge" };
+        }
+      } catch (error) {
+        log.warn("Query embedding edge cache read failed", {
+          message: getErrorMessage(error),
+        });
+      }
+    }
+    if (!opts?.db) return null;
+    const { withAsk } = await import("~/server/kernel/api");
+    let cacheStatus: QueryEmbeddingResult["cacheStatus"] = "provider";
+    const vector = await withAsk(opts.db, queryEmbeddingAsk, input, {
+      runId: opts.runId,
+      onStoredAnswer: () => {
+        cacheStatus = "ask";
+      },
+    });
+    queryEmbeddingCache.set(key, vector);
+    if (edge && url) {
+      await afterResponse(async () => {
+        try {
+          await edge.put(
+            url,
+            Response.json(vector, {
+              headers: { "Cache-Control": "max-age=86400" },
+            }),
+          );
+        } catch (error) {
+          log.warn("Query embedding edge cache write failed", {
+            message: getErrorMessage(error),
+          });
+        }
+      });
+    }
+    return { vector, cacheStatus };
+  }
+  if (!opts?.db) return load();
+  const request = load().finally(() => pendingQueryEmbeddings.delete(key));
+  pendingQueryEmbeddings.set(key, request);
   return request;
+}
+
+export async function embedQuery(
+  query: string,
+  opts?: QueryEmbeddingOptions,
+): Promise<number[] | null> {
+  return (await embedQueryWithMeta(query, opts))?.vector ?? null;
 }
 
 export interface MultimodalImageInput {

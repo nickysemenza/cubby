@@ -132,11 +132,11 @@ export async function requestEmbeddingRefreshWorkflow(
  */
 export const searchHandlers = implementOperationDomain(searchContract, {
   find: (context, input) => findSearchHits(context.db, input),
-  grouped: async (context, input) =>
-    withMissingSearchFacts(
-      context,
-      await findGroupedSearchHits(context.db, input),
-    ),
+  grouped: async (context, input) => {
+    const result = await findGroupedSearchHits(context.db, input);
+    const groups = await withMissingSearchFacts(context, result.groups);
+    return { ...result, groups };
+  },
   productFamily: async (context, input) =>
     loadSearchProductFamily(
       context.db,
