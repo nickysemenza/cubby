@@ -348,6 +348,10 @@ struct TodayView: View {
         if nutrition == nil || dayChanged {
             nutrition = MealNutritionModel(query: .day(currentDay), client: model.client)
         }
+        #if os(iOS)
+            // The Home Screen pulse and delivery Live Activities follow Today's refreshes.
+            HouseholdPulseCoordinator.shared.refresh(force: forceRefresh)
+        #endif
         guard dayChanged || forceRefresh, let today, let nutrition else { return }
         async let todayRefresh: Void = today.refresh()
         async let nutritionRefresh: Void = nutrition.refresh()

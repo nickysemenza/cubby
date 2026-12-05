@@ -36,12 +36,14 @@ import { DateDisplay } from "~/ui/values/date-display";
 import { DetailActivity } from "./detail-activity";
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
 import { recordStateOf } from "./record-header";
+import { RecordLensMarkers } from "./record-lens-markers";
 import {
   QualityTally,
   RecordQualityChecks,
   useQualityTally,
 } from "./record-quality";
 import { declaredNeedsOf } from "./record-signals";
+import { RecordTraceStrip } from "./record-trace-strip";
 
 type AuditEntry = AuditLogListOut["entries"][number];
 
@@ -243,8 +245,9 @@ function RecordProvenance<E extends GenericDetailEntity>({
 }
 
 /**
- * The machinery column: the record's state and what it waits on, its inputs,
- * asks, decisions and cost, every quality check, its provenance, its full
+ * The machinery column: the Machinery lens's markers when on, the record's
+ * state and what it waits on, its inputs, asks, decisions and cost, every
+ * quality check, its provenance, its evidence-to-catalog trace, its full
  * activity, then the machinery panel's inputs and decisions, top to bottom
  * with nothing folded.
  * Pinned beside the bands on a wide pane, where it scrolls on its own; after
@@ -273,6 +276,7 @@ export function RecordMachineryColumn<E extends GenericDetailEntity>({
         data-machinery-column
         className="grid min-w-0 divide-y divide-hairline-soft [&>*]:py-2.5 [&>*:first-child]:pt-0 [&>*:last-child]:pb-0"
       >
+        <RecordLensMarkers entity={entity} record={record} />
         <RecordMachinery
           entity={entity}
           id={record.id}
@@ -281,6 +285,7 @@ export function RecordMachineryColumn<E extends GenericDetailEntity>({
         />
         <RecordQualityChecks />
         <RecordProvenance entity={entity} record={record} />
+        <RecordTraceStrip entity={entity} id={record.id} />
         {timeline ? (
           // A reserved band anchor: links, native handoffs and the Changed row
           // open `#activity`, and the workspace's hash focus lands here.

@@ -169,6 +169,29 @@ function serve(overview: SourcesOverview) {
   restore = overrideOperationDispatch(async (operation) => {
     if (operation === "observability.sourcesOverview")
       return { ok: true, data: overview };
+    if (operation === "entity.list")
+      return {
+        ok: true,
+        data: {
+          selectedFields: ["displayName", "expenseTotal"],
+          items: [
+            {
+              id: "PUR-AAAA",
+              displayName: "Fixture Hardware · May 1",
+              fields: {},
+            },
+          ],
+          meta: {
+            hasNextPage: false,
+            pageIndex: 0,
+            pageSize: 1,
+            totalCount: 1,
+            sums: {},
+          },
+        },
+      };
+    if (operation === "entityMedia.displayImages")
+      return { ok: true, data: {} };
     throw new Error(`Unexpected operation: ${operation}`);
   });
 }
@@ -211,10 +234,9 @@ describe("SourcesObservability", () => {
     expect(
       screen.getByRole("table", { name: "Recent Shop sync windows" }),
     ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "PUR-AAAA" })).toHaveAttribute(
-      "href",
-      "/purchases/PUR-AAAA",
-    );
+    expect(
+      await screen.findByRole("link", { name: "Fixture Hardware · May 1" }),
+    ).toHaveAttribute("href", "/purchases/PUR-AAAA");
     expect(screen.getByText("✓ Email mirror")).toBeInTheDocument();
     expect(
       screen.getByRole("link", { name: "Review charges" }),

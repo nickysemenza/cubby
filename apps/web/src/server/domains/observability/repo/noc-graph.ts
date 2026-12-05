@@ -24,9 +24,21 @@ type Reading = {
   facts?: Record<string, string | number>;
   breakdown?: Node["breakdown"];
   scheduledJobs?: ScheduledJobs;
+  /** Operational signals, most urgent first; empty entries are skipped. */
+  signals?: readonly (string | null)[];
+  /** The selected vendor's name, on readings scoped to that vendor. */
+  slice?: string;
 };
 const fmt = (value: number | string) =>
   typeof value === "number" ? value.toLocaleString("en-US") : value;
+/** `6 unlinked`, or nothing when there is none. */
+const tally = (count: number, label: string) =>
+  count > 0 ? fmt(count) + " " + label : null;
+/** `29% disregarded`, or nothing when the share rounds to zero. */
+const share = (part: number, total: number, label: string) => {
+  const pct = total ? Math.round((100 * part) / total) : 0;
+  return pct > 0 ? pct + "% " + label : null;
+};
 const source = "/system/sources";
 const pipeline = "/system/pipelines";
 const quality = "/system/quality";
@@ -42,6 +54,9 @@ const stages: Stage[] = [
   { id: "projections", title: "Downstream Projections" },
 ];
 type Definition = [Node["stageId"], string, string, Node["domain"], string];
+// Rows run in bands so related flows stay horizontal: mail on top, then Shop,
+// bank and enrichment, then photos and household upkeep. This order has the
+// fewest edge crossings that keeps mail in the top row.
 const registry = {
   gmail: [
     "sources",
@@ -66,14 +81,14 @@ const registry = {
     source,
   ],
   cron: ["runtime", "Cron & Schedules", "Registered jobs", "system", pipeline],
+  ai: ["runtime", "AI Funding Ladder", "Observed AI calls", "system", infra],
   queue: [
     "runtime",
-    "Background Queue & Kernel Lanes",
+    "Queues & Kernel",
     "Queue and continuation wakes",
     "system",
     pipeline,
   ],
-  ai: ["runtime", "AI Funding Ladder", "Observed AI calls", "system", infra],
   mailImport: [
     "pipelines",
     "Mail Discovery & Import",
@@ -90,7 +105,7 @@ const registry = {
   ],
   enrichment: [
     "pipelines",
-    "Product Enrichment & Photos",
+    "Enrichment & Photos",
     "Ready photo vectors",
     "pantry",
     quality,
@@ -130,9 +145,23 @@ const registry = {
     "house",
     quality,
   ],
+  attention: [
+    "projections",
+    "Needs You & MCP",
+    "Actionable record holds",
+    "system",
+    work,
+  ],
+  spending: [
+    "projections",
+    "Spending & Cash Flow",
+    "Purchases with bank allocations",
+    "finance",
+    source,
+  ],
   search: [
     "projections",
-    "Search & Vectors / AVIF / PDF",
+    "Search, Vectors & PDF",
     "Current text vectors",
     "system",
     source,
@@ -143,20 +172,6 @@ const registry = {
     "Published reminders",
     "plan",
     infra,
-  ],
-  spending: [
-    "projections",
-    "Spending & Cash Flow",
-    "Purchases with bank allocations",
-    "finance",
-    source,
-  ],
-  attention: [
-    "projections",
-    "Needs You & MCP",
-    "Actionable record holds",
-    "system",
-    work,
   ],
 } as const satisfies Record<string, Definition>;
 type NodeId = keyof typeof registry;
@@ -189,15 +204,16 @@ function makeNode(id: NodeId, reading: Reading): Node {
       : q
         ? "No eligible records"
         : "Unassessed";
+  // Stalled is never inferred from counts: retained failures and parked items
+  // are history, so only a reading that sees a stuck Run or broken feed says so.
   const verdict =
     reading.verdict ??
-    (counts.err
-      ? "stalled"
-      : counts.warn
-        ? "waiting"
-        : counts.active
-          ? "progressing"
-          : "healthy");
+    (counts.err || counts.warn
+      ? "waiting"
+      : counts.active
+        ? "progressing"
+        : "healthy");
+  const signals = (reading.signals ?? []).filter((tag) => tag !== null);
   return {
     id,
     stageId,
@@ -211,7 +227,7 @@ function makeNode(id: NodeId, reading: Reading): Node {
     qualityMetric,
     completenessPct,
     meter,
-    tags: [domain, reading.scope],
+    tags: [...signals, ...(reading.slice ? [reading.slice] : [])].slice(0, 2),
     healthTags: [verdict],
     qualityTags: q ? [q.label] : [],
     facts: Object.entries(reading.facts ?? {}).map(([label, value]) => ({
@@ -253,10 +269,17 @@ export function buildNocGraph({
   const runtime = "Household · current";
   const day = "Household · 24h";
   const live = input.vendorId ? "Vendor · current" : runtime;
+  const slice = input.vendorId
+    ? (e.availableVendors.find((v) => v.id === input.vendorId)?.name ??
+      "Vendor slice")
+    : undefined;
+  const period =
+    input.window === "all" ? "all time" : "last " + (input.window ?? "7d");
   const current = (value: number, label: string) => ({
     value,
     scope,
     facts: { [label]: value },
+    ...(slice ? { slice } : {}),
   });
   const mailQuality = {
     done: mail.linked,
@@ -301,6 +324,15 @@ export function buildNocGraph({
     (j) => j.outcome === "running",
   ).length;
   const failures = schedule.jobs.filter((j) => j.outcome === "failed").length;
+  // A failed discovery job is a broken mailbox cursor; failed messages are not.
+  const discoveryFailed = schedule.jobs.some(
+    (j) => j.key === "mailbox-discovery" && j.outcome === "failed",
+  );
+  const shopRetry = shop.activeRetryAt
+    ? "429 until " + formatInstant(shop.activeRetryAt, "clock")
+    : tally(shop.totalUpstream429s, "429s");
+  const unlinkedOrders = e.orders - e.linkedOrders;
+  const contentions = metrics.laneContention.reduce((n, r) => n + r.count, 0);
   const next = schedule.jobs
     .filter((j) => j.nextRunAt !== null)
     .sort((a, b) => a.nextRunAt!.localeCompare(b.nextRunAt!))[0];
@@ -313,7 +345,16 @@ export function buildNocGraph({
   const readings: Record<NodeId, Reading> = {
     gmail: {
       ...current(mail.known, "Received"),
-      deltaLabel: fmt(mail.known) + " received / " + (input.window ?? "7d"),
+      deltaLabel: "received · " + period,
+      verdict: discoveryFailed
+        ? "stalled"
+        : mail.pending
+          ? "progressing"
+          : "healthy",
+      signals: [
+        tally(mail.pending, "pending"),
+        share(mail.disregarded, mail.known, "disregarded"),
+      ],
       counts: { done: mail.kept, err: mail.failed, drop: mail.dropped },
       quality: mailQuality,
       facts: {
@@ -326,7 +367,8 @@ export function buildNocGraph({
       ...current(e.orders, "Orders"),
       deltaLabel: fmt(e.linkedOrders) + " purchase-linked",
       quality: shopQuality,
-      counts: { done: e.linkedOrders, active: e.orders - e.linkedOrders },
+      counts: { done: e.linkedOrders, active: unlinkedOrders },
+      signals: [tally(unlinkedOrders, "unlinked"), shopRetry],
       facts: {
         "Household connected members": shop.connectedMembers,
         "Household upstream 429s": shop.totalUpstream429s,
@@ -341,6 +383,7 @@ export function buildNocGraph({
     media: {
       ...current(media.totalImages, "Uploaded"),
       counts: photoCounts,
+      signals: [tally(media.photoVectorsPending, "vectors pending")],
       facts: {
         PDFs: media.pdfTotal,
         "Ready photo vectors": media.photoVectorsReady,
@@ -351,6 +394,12 @@ export function buildNocGraph({
       scope: runtime,
       scheduledJobs: schedule,
       deltaLabel: fmt(unfinished) + " running",
+      verdict: failures ? "stalled" : undefined,
+      signals: [
+        tally(failures, "failed"),
+        tally(unfinished, "active"),
+        tally(quietHeldJobs, "quiet-held"),
+      ],
       counts: {
         done: schedule.jobs.filter((j) => j.outcome === "done").length,
         active: unfinished,
@@ -366,12 +415,8 @@ export function buildNocGraph({
       value: queueWakes,
       scope: day,
       counts: { active: queueWakes },
-      facts: {
-        "Lane contentions": metrics.laneContention.reduce(
-          (n, r) => n + r.count,
-          0,
-        ),
-      },
+      signals: [tally(contentions, "contentions")],
+      facts: { "Lane contentions": contentions },
       breakdown: metrics.laneContention.map((r) => ({
         label: r.lane,
         value: fmt(r.count),
@@ -387,6 +432,10 @@ export function buildNocGraph({
             ? "progressing"
             : "waiting",
       counts: { done: Math.max(0, calls - limited), warn: limited },
+      signals: [
+        tally(limited, "429s"),
+        tally(funding.runs + funding.work, "funding-paused"),
+      ],
       facts: {
         "Funding-paused runs": funding.runs,
         "Funding-paused work": funding.work,
@@ -400,6 +449,15 @@ export function buildNocGraph({
       ...current(mail.accepted, "Accepted"),
       quality: mailQuality,
       counts: { done: mail.kept, err: mail.failed, drop: mail.dropped },
+      verdict: mail.pending
+        ? "progressing"
+        : mail.failed
+          ? "waiting"
+          : "healthy",
+      signals: [
+        tally(mail.failed, "failed"),
+        tally(mail.previewSkipped, "preview-skipped"),
+      ],
       facts: {
         "Preview ready": mail.previewReady,
         "Preview skipped": mail.previewSkipped,
@@ -409,8 +467,12 @@ export function buildNocGraph({
     shopSync: {
       ...current(e.linkedOrders, "Linked"),
       quality: shopQuality,
-      counts: { done: e.linkedOrders, active: e.orders - e.linkedOrders },
+      counts: { done: e.linkedOrders, active: unlinkedOrders },
       verdict: shop.activeRetryAt ? "held" : undefined,
+      signals: [
+        tally(unlinkedOrders, "unlinked"),
+        shopRetry ?? tally(shop.totalLocalDeferrals, "deferred"),
+      ],
       facts: {
         "Household retry": shop.activeRetryAt ?? "None",
         "Household local deferrals": shop.totalLocalDeferrals,
@@ -424,11 +486,20 @@ export function buildNocGraph({
         label: "photo vectors ready",
       },
       counts: photoCounts,
+      signals: [
+        tally(media.photoVectorsParked, "parked"),
+        tally(media.photoVectorsBackingOff, "backing off"),
+      ],
     },
     maintenance: {
       value: e.activeRuns,
       scope: live,
       counts: { active: e.activeRuns - e.stalledRuns, err: e.stalledRuns },
+      verdict: e.stalledRuns ? "stalled" : undefined,
+      signals: [
+        tally(e.stalledRuns, "stalled"),
+        tally(e.activeRuns - e.stalledRuns, "active"),
+      ],
       facts: {
         "Stalled runs": e.stalledRuns,
         "Last household maintenance":
@@ -437,11 +508,12 @@ export function buildNocGraph({
     },
     messages: {
       ...current(mail.known + e.orders, "Source records"),
+      signals: [tally(mail.unsettled, "unsettled")],
       facts: { Emails: mail.known, "Shop orders": e.orders },
     },
     purchases: {
       ...current(e.purchases, "Recorded purchases"),
-      deltaLabel: fmt(e.purchases) + " recorded / " + (input.window ?? "7d"),
+      deltaLabel: "recorded · " + period,
       quality: bankQuality,
       facts: {
         Expenses: e.expenses,
@@ -451,6 +523,7 @@ export function buildNocGraph({
     products: {
       ...current(e.products, "Products"),
       quality: idQuality,
+      signals: [tally(e.products - e.identifiedProducts, "unidentified")],
       facts: {
         "External IDs": e.externalIds,
         "Identified products": e.identifiedProducts,
@@ -469,6 +542,10 @@ export function buildNocGraph({
         active: media.textVectorsMissing,
         warn: media.textVectorsStale,
       },
+      signals: [
+        tally(media.textVectorsStale, "stale"),
+        tally(media.textVectorsMissing, "missing"),
+      ],
       facts: {
         "Photo vectors": media.photoVectorsReady,
         "PDFs with Markdown": media.pdfMarkdownCached,
@@ -484,6 +561,14 @@ export function buildNocGraph({
           : !cal?.ready || calendar?.dirty
             ? "waiting"
             : "healthy",
+      signals: [
+        tally(cal?.uncertainWrites.length ?? 0, "uncertain writes"),
+        cal?.refreshFailedAt
+          ? "refresh failed"
+          : calendar?.dirty
+            ? "republish pending"
+            : null,
+      ],
       facts: cal
         ? {
             "Published tasks": cal.counts.tasks,
@@ -499,11 +584,13 @@ export function buildNocGraph({
         done: e.fundedPurchases,
         warn: e.purchases - e.fundedPurchases,
       },
+      signals: [tally(e.purchases - e.fundedPurchases, "unbacked")],
     },
     attention: {
       ...current(e.needsYouCount, "Actionable holds"),
       verdict: e.needsYouCount ? "needs_you" : "healthy",
       counts: { warn: e.needsYouCount },
+      signals: [tally(e.openQualityChecks, "open checks")],
       facts: { "Open quality checks": e.openQualityChecks },
     },
   };

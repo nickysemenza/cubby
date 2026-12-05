@@ -1,0 +1,211 @@
+import Foundation
+import Security
+import Synchronization
+
+// Foundation-only on purpose: the iOS widget extension compiles this file directly (project.yml)
+// instead of linking CubbyKit, whose Rust FFI, GRDB and manifests do not fit a widget's memory
+// budget. The `HouseholdPulse` mapping lives in HouseholdPulseRefresh.swift.
+
+/// The household pulse as the app last read it, kept for the Home Screen widget and the
+/// "Out for delivery" Live Activity.
+///
+/// The widget has no session, so it never calls the server: the app writes this snapshot after
+/// each `observability.householdPulse` read, and the widget draws the last one it finds. A
+/// quiet-hours 503 or a cold night snapshot (`data == nil`) keeps the previous snapshot, so the
+/// Home Screen never shows an error overnight.
+nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
+    /// The Home Screen widget's kind, which the app reloads after writing a new snapshot.
+    public static let widgetKind = "com.nickysemenza.cubby.household-pulse"
+
+    public enum Tone: String, Codable, Hashable, Sendable {
+        case ok
+        case warn
+        case quiet
+    }
+
+    /// One shipment the carrier reports as out for delivery, and which records already
+    /// confirm its order.
+    public struct Delivery: Codable, Hashable, Sendable, Identifiable {
+        public var shipmentShortcode: String
+        public var purchaseShortcode: String?
+        public var vendorName: String
+        public var carrier: String?
+        /// The carrier's expected household day (`yyyy-MM-dd`), when it gave one.
+        public var etaDate: String?
+        public var hasEmail: Bool
+        public var hasShop: Bool
+        public var hasCharge: Bool
+        public var delivered: Bool
+
+        public var id: String { shipmentShortcode }
+
+        public init(
+            shipmentShortcode: String, purchaseShortcode: String?, vendorName: String,
+            carrier: String?, etaDate: String?, hasEmail: Bool, hasShop: Bool, hasCharge: Bool,
+            delivered: Bool
+        ) {
+            self.shipmentShortcode = shipmentShortcode
+            self.purchaseShortcode = purchaseShortcode
+            self.vendorName = vendorName
+            self.carrier = carrier
+            self.etaDate = etaDate
+            self.hasEmail = hasEmail
+            self.hasShop = hasShop
+            self.hasCharge = hasCharge
+            self.delivered = delivered
+        }
+
+        /// `Email ✓ · Shop ✓ · Charge ✓`, naming only the records that already confirm the order.
+        public var convergenceLine: String? {
+            let ticks = [(hasEmail, "Email"), (hasShop, "Shop"), (hasCharge, "Charge")]
+                .filter(\.0).map { "\($0.1) ✓" }
+            return ticks.isEmpty ? nil : ticks.joined(separator: " · ")
+        }
+    }
+
+    /// The server's one-line summary ("Caught up · 2 packages arriving").
+    public var caughtUpSentence: String
+    public var statusTone: Tone
+    public var needsYouCount: Int
+    public var arrivingCount: Int
+    /// Only shipments with `outForDelivery == true`; the rest of `arriving` is a count.
+    public var outForDeliveryItems: [Delivery]
+    public var quietHoursActive: Bool
+    public var quietHoursUntil: Date?
+    /// When the server computed this pulse (or, without one, when the app read it).
+    public var updatedAt: Date
+
+    public init(
+        caughtUpSentence: String, statusTone: Tone, needsYouCount: Int, arrivingCount: Int,
+        outForDeliveryItems: [Delivery], quietHoursActive: Bool, quietHoursUntil: Date?,
+        updatedAt: Date
+    ) {
+        self.caughtUpSentence = caughtUpSentence
+        self.statusTone = statusTone
+        self.needsYouCount = needsYouCount
+        self.arrivingCount = arrivingCount
+        self.outForDeliveryItems = outForDeliveryItems
+        self.quietHoursActive = quietHoursActive
+        self.quietHoursUntil = quietHoursUntil
+        self.updatedAt = updatedAt
+    }
+
+    /// Quiet hours hold until the server's `quietHoursUntil`; without one, for as long as the
+    /// snapshot says so.
+    public func isQuiet(at now: Date) -> Bool {
+        quietHoursActive && (quietHoursUntil.map { now < $0 } ?? true)
+    }
+
+    /// The widget's sentence. During quiet hours it names when updates resume. A quiet snapshot
+    /// read after quiet hours ended is stale, and the widget cannot fetch on its own.
+    public func headline(at now: Date, timeZone: TimeZone = .current) -> String {
+        if isQuiet(at: now) {
+            guard let quietHoursUntil else { return "Quiet hours" }
+            var style = Date.FormatStyle(date: .omitted, time: .shortened)
+            style.timeZone = timeZone
+            return "Quiet hours · resumes \(quietHoursUntil.formatted(style))"
+        }
+        return quietHoursActive ? "Open Cubby to refresh" : caughtUpSentence
+    }
+
+    /// When the widget should next re-read the stored snapshot. Re-reading never touches the
+    /// network; during quiet hours it waits for the resume time so the sentence flips once.
+    public func nextReload(after now: Date) -> Date {
+        if isQuiet(at: now), let quietHoursUntil { return quietHoursUntil }
+        return now.addingTimeInterval(30 * 60)
+    }
+}
+
+/// Where the app leaves the latest `HouseholdPulseSnapshot` for the widget extension.
+///
+/// Backed by a Keychain item in the team-prefixed shared access group named by the
+/// `CubbySharedKeychainGroup` Info.plist key, which both the app and the widget extension are
+/// entitled to. App Store profiles already allow `<team>.*` Keychain groups, so this needs no new
+/// App ID capability or provisioning profile the way an App Group would.
+nonisolated public struct HouseholdPulseSnapshotStore: Sendable {
+    private let read: @Sendable () -> Data?
+    private let write: @Sendable (Data?) -> Void
+
+    public init(read: @escaping @Sendable () -> Data?, write: @escaping @Sendable (Data?) -> Void) {
+        self.read = read
+        self.write = write
+    }
+
+    public func load() -> HouseholdPulseSnapshot? {
+        guard let data = read() else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(HouseholdPulseSnapshot.self, from: data)
+    }
+
+    /// `nil` removes the snapshot (sign-out).
+    public func save(_ snapshot: HouseholdPulseSnapshot?) {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        write(snapshot.flatMap { try? encoder.encode($0) })
+    }
+
+    /// The shared Keychain store, or a store that keeps nothing when this bundle declares no
+    /// shared group (macOS, host tests).
+    public static let shared: HouseholdPulseSnapshotStore = {
+        guard
+            let group = Bundle.main.object(forInfoDictionaryKey: "CubbySharedKeychainGroup") as? String,
+            !group.isEmpty, !group.hasPrefix("$(")
+        else { return HouseholdPulseSnapshotStore(read: { nil }, write: { _ in }) }
+        return keychain(accessGroup: group)
+    }()
+
+    public static func inMemory(_ initial: HouseholdPulseSnapshot? = nil) -> HouseholdPulseSnapshotStore {
+        let box = InMemoryBox()
+        let store = HouseholdPulseSnapshotStore(
+            read: { box.data.withLock { $0 } }, write: { data in box.data.withLock { $0 = data } })
+        store.save(initial)
+        return store
+    }
+
+    static func keychain(accessGroup: String) -> HouseholdPulseSnapshotStore {
+        HouseholdPulseSnapshotStore(
+            read: {
+                var lookup = keychainQuery(accessGroup)
+                lookup[kSecReturnData as String] = true
+                lookup[kSecMatchLimit as String] = kSecMatchLimitOne
+                var result: AnyObject?
+                guard SecItemCopyMatching(lookup as CFDictionary, &result) == errSecSuccess else {
+                    return nil
+                }
+                return result as? Data
+            },
+            write: { data in
+                let base = keychainQuery(accessGroup)
+                guard let data else {
+                    SecItemDelete(base as CFDictionary)
+                    return
+                }
+                let update = [kSecValueData as String: data]
+                if SecItemUpdate(base as CFDictionary, update as CFDictionary) == errSecItemNotFound {
+                    var add = base
+                    add[kSecValueData as String] = data
+                    // The widget renders on the Lock Screen after first unlock; never in backups.
+                    add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+                    SecItemAdd(add as CFDictionary, nil)
+                }
+            })
+    }
+
+    private static func keychainQuery(_ accessGroup: String) -> [String: Any] {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.nickysemenza.cubby.household-pulse",
+            kSecAttrAccount as String: "snapshot",
+            kSecAttrAccessGroup as String: accessGroup,
+        ]
+        #if os(macOS)
+            query[kSecUseDataProtectionKeychain as String] = true
+        #endif
+        return query
+    }
+}
+
+nonisolated private final class InMemoryBox: Sendable {
+    let data = Mutex<Data?>(nil)
+}

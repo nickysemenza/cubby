@@ -229,6 +229,22 @@ export const { definition, readSchemas } = defineEntityModel({
           },
         },
       ),
+      readField(
+        "emails",
+        "identifier",
+        z.array(z.object({ id: shortcodeSchema("email"), name: z.string() })),
+        {
+          reference: { entity: "email", multiple: true },
+          display: {
+            detail: false,
+            columnGroup: "Tracking",
+            columnLabel: "Emails",
+            listHidden: true,
+            width: "lg",
+            referencePreviewLimit: 2,
+          },
+        },
+      ),
       {
         // The merchant order number its source named. While no Purchase
         // holds the Shipment, a Purchase gaining this order id links it.

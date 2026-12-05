@@ -16,8 +16,8 @@ import type {
  * still slides the session. Deleting the session or its user forgets it at
  * once through Better Auth's database hooks.
  *
- * Only doorbell upgrades read this cache. Ordinary requests keep Better
- * Auth's own cookie cache.
+ * Doorbell upgrades and dedicated quiet-hours household pulse reads use this
+ * cache. Other operations keep Better Auth's own cookie cache.
  */
 const DOORBELL_SESSION_CACHE_MS = 12 * 60 * 60_000;
 
@@ -33,10 +33,12 @@ const tokenHashPattern = /^[0-9a-f]{64}$/u;
  * The signed session token a doorbell upgrade presents, by the same
  * precedence `authenticate` reads credentials: an API key is never cached, a
  * bearer token wins over cookies, and a session-data cookie leaves the
- * request to Better Auth's cookie cache. Null when nothing is cacheable.
+ * request to Better Auth's cookie cache. The pulse may ignore session-data
+ * cookies because it primes entries only after verifying the stored session.
  */
 export function presentedSessionToken(
   headers: Headers,
+  options?: { ignoreSessionData: true },
 ): { credential: "bearer" | "cookie"; token: string } | null {
   if (headers.has("x-api-key")) return null;
   const cookies = (headers.get("cookie") ?? "")
@@ -52,7 +54,11 @@ export function presentedSessionToken(
             value: cookie.slice(separator + 1).trim(),
           };
     });
-  if (cookies.some(({ name }) => sessionDataCookie.test(name))) return null;
+  if (
+    !options?.ignoreSessionData &&
+    cookies.some(({ name }) => sessionDataCookie.test(name))
+  )
+    return null;
   const authorization = headers.get("authorization");
   let credential: "bearer" | "cookie";
   let value: string | undefined;

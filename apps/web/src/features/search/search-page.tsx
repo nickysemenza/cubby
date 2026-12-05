@@ -163,7 +163,11 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
   });
   const media = useMediaSearch(
     relatedDraft,
-    relatedShouldSearch && (type === "all" || type === "image"),
+    relatedShouldSearch &&
+      (type === "all" ||
+        type === "image" ||
+        mode === "photos" ||
+        mode === "documents"),
     12,
   );
 
@@ -297,7 +301,7 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
                 }
               }
             }}
-            className="min-h-11 pr-16 pl-9 text-base md:min-h-10 md:text-sm"
+            className="min-h-11 pr-16 pl-9 text-base md:min-h-10 md:text-sm [&::-webkit-search-cancel-button]:hidden [&::-webkit-search-decoration]:hidden"
             ref={inputRef}
           />
           <div className="absolute top-1/2 right-2.5 flex -translate-y-1/2 items-center gap-1.5">
@@ -345,8 +349,9 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
               relatedCount={relatedResults.length}
               relatedLoading={isRelatedLoading}
               photoCount={media.photos.length}
+              photosLoading={media.photosPending}
               documentCount={media.documents.length}
-              mediaLoading={media.pending}
+              documentsLoading={media.documentsPending}
             />
           ) : null}
         </div>
@@ -579,12 +584,32 @@ function SearchPageMainContent({
   if (mode === "photos") {
     return (
       <Stack gap="md" className="min-w-0">
-        {media.pending && media.photos.length === 0 ? (
+        {draft.trim().length < 3 ? (
+          <div className="rounded-md border border-border py-10 text-center text-sm text-muted-foreground">
+            Type at least 3 characters for photo search.
+          </div>
+        ) : media.photosPending && media.photos.length === 0 ? (
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
             {SKELETON_ROW_KEYS.map((key) => (
               <Skeleton key={key} className="aspect-square w-full" />
             ))}
           </div>
+        ) : media.photosError ? (
+          <ErrorDisplay
+            error={media.photosError}
+            title="Photo search"
+            onRetry={media.refetchPhotos}
+          />
+        ) : media.photosStatus === "unavailable" ? (
+          <SearchServiceNotice
+            visible
+            title="Photo search"
+            error={null}
+            status="unavailable"
+            reason={media.photosReason}
+            detail={media.photosDetail}
+            onRetry={media.refetchPhotos}
+          />
         ) : media.photos.length > 0 ? (
           <PhotoSearchSection
             photos={media.photos}
@@ -603,8 +628,30 @@ function SearchPageMainContent({
   if (mode === "documents") {
     return (
       <Stack gap="md" className="min-w-0">
-        {media.pending && media.documents.length === 0 ? (
-          <SearchResultsFeedback state="loading" onRetry={() => undefined} />
+        {draft.trim().length < 3 ? (
+          <div className="rounded-md border border-border py-10 text-center text-sm text-muted-foreground">
+            Type at least 3 characters for PDF document search.
+          </div>
+        ) : media.documentsPending && media.documents.length === 0 ? (
+          <SearchResultsFeedback
+            state="loading"
+            onRetry={media.refetchDocuments}
+          />
+        ) : media.documentsError ? (
+          <ErrorDisplay
+            error={media.documentsError}
+            title="PDF document search"
+            onRetry={media.refetchDocuments}
+          />
+        ) : media.documentsStatus === "unavailable" ? (
+          <SearchServiceNotice
+            visible
+            title="PDF document search"
+            error={null}
+            status="unavailable"
+            detail={media.documentsDetail}
+            onRetry={media.refetchDocuments}
+          />
         ) : media.documents.length > 0 ? (
           <DocumentSearchResults
             results={media.documents}
@@ -774,8 +821,9 @@ function SearchModeTabs({
   relatedCount,
   relatedLoading,
   photoCount,
+  photosLoading,
   documentCount,
-  mediaLoading,
+  documentsLoading,
 }: {
   mode: SearchMode;
   onChange: (mode: SearchMode) => void;
@@ -783,8 +831,9 @@ function SearchModeTabs({
   relatedCount: number;
   relatedLoading: boolean;
   photoCount: number;
+  photosLoading: boolean;
   documentCount: number;
-  mediaLoading: boolean;
+  documentsLoading: boolean;
 }) {
   const tabs: {
     id: SearchMode;
@@ -805,14 +854,14 @@ function SearchModeTabs({
       id: "photos",
       label: "Photos",
       count: photoCount,
-      loading: mediaLoading,
+      loading: photosLoading,
       icon: ImageIcon,
     },
     {
       id: "documents",
       label: "Docs",
       count: documentCount,
-      loading: mediaLoading,
+      loading: documentsLoading,
       icon: FilePdfIcon,
     },
   ];
@@ -914,6 +963,58 @@ function PhotoSearchSection({
   );
 }
 
+function SearchServiceNotice({
+  visible,
+  title,
+  error,
+  status,
+  reason,
+  detail,
+  onRetry,
+}: {
+  visible: boolean;
+  title: string;
+  error: unknown;
+  status?: "ready" | "unavailable";
+  reason?: string;
+  detail?: string;
+  onRetry: () => void;
+}) {
+  if (!visible) return null;
+  if (error) {
+    return <ErrorDisplay error={error} title={title} onRetry={onRetry} />;
+  }
+  if (status === "unavailable") {
+    return (
+      <div className="rounded-sm border border-border/80 bg-muted/20 px-3 py-2">
+        <Row align="center" justify="between" gap="sm">
+          <Description size="xs">
+            {title} is temporarily unavailable
+            {reason ? ` (${reason})` : ""}.
+          </Description>
+          <button
+            type="button"
+            onClick={onRetry}
+            className="shrink-0 text-xs font-medium text-primary hover:underline"
+          >
+            Retry
+          </button>
+        </Row>
+        {detail ? (
+          <Disclosure
+            trace
+            summary="Technical details"
+            className="text-xs text-muted-foreground"
+          >
+            <pre className="break-words whitespace-pre-wrap">{detail}</pre>
+          </Disclosure>
+        ) : null}
+      </div>
+    );
+  }
+  return null;
+}
+
 function RelatedStatusNotice({
   visible,
   error,
@@ -928,32 +1029,17 @@ function RelatedStatusNotice({
     | undefined;
   onRetry: () => void;
 }) {
-  if (!visible) return null;
-  if (error) {
-    return (
-      <ErrorDisplay error={error} title="Related matches" onRetry={onRetry} />
-    );
-  }
-  if (data?.status === "unavailable") {
-    return (
-      <div className="rounded-sm border border-border/80 bg-muted/20 px-3 py-2">
-        <Description size="xs">
-          Related matches are temporarily unavailable
-          {data.reason ? ` (${data.reason})` : ""}.
-        </Description>
-        {data.detail ? (
-          <Disclosure
-            trace
-            summary="Technical details"
-            className="text-xs text-muted-foreground"
-          >
-            <pre className="break-words whitespace-pre-wrap">{data.detail}</pre>
-          </Disclosure>
-        ) : null}
-      </div>
-    );
-  }
-  return null;
+  return (
+    <SearchServiceNotice
+      visible={visible}
+      title="Related matches"
+      error={error}
+      status={data?.status}
+      reason={data?.status === "unavailable" ? data.reason : undefined}
+      detail={data?.status === "unavailable" ? data.detail : undefined}
+      onRetry={onRetry}
+    />
+  );
 }
 
 function SearchResults({

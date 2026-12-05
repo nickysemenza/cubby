@@ -406,7 +406,7 @@ export async function findRelatedSearchCandidates(
     return { status: "unavailable", results: [] };
   if (!db) throw new Error("Configured related search requires a database.");
   try {
-    const embedding = await port.embed(input.query, { db });
+    const embedding = await port.embed(input.query, { db, interactive: true });
     if (!embedding) return { status: "unavailable", results: [] };
     const limit = Math.min(Math.max(input.limit ?? 5, 1), maxLimit);
     const entityKinds = scopes(input.entityKinds);

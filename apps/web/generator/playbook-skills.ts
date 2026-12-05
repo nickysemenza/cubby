@@ -12,6 +12,7 @@ export const PLAYBOOK_SKILLS = [
   "log-household-maintenance",
   "photo-inventory-import",
   "garden-plan-import",
+  "diagnose-silent-feed",
 ] as const;
 
 export const SKILLS_ROOT = ".agents/skills";

@@ -201,7 +201,7 @@ const VERDICT_TOKENS = new Set<string>([
 
 /**
  * Spotlight matching: `is:<verdict>` tokens must all hold, every other word
- * must appear in the title, subtitle or a tag. Null means no spotlight.
+ * must appear in the title, subtitle, domain or a tag. Null means no spotlight.
  */
 export function spotlightMatches(
   nodes: readonly NocNode[],
@@ -221,6 +221,7 @@ export function spotlightMatches(
         const haystack = [
           node.title,
           node.subtitle,
+          node.domain,
           ...node.tags,
           ...node.healthTags,
           ...node.qualityTags,

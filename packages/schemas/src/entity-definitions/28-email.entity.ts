@@ -728,6 +728,24 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         validation: readOnly(z.array(emailPurchaseLink).nullable()),
       },
+      readField(
+        "shopOrders",
+        "identifier",
+        z.array(
+          z.object({ id: shortcodeSchema("shopOrder"), name: z.string() }),
+        ),
+        {
+          reference: { entity: "shopOrder", multiple: true },
+          display: {
+            detail: false,
+            columnGroup: "Import",
+            columnLabel: "Shop orders",
+            listHidden: true,
+            width: "md",
+            referencePreviewLimit: 2,
+          },
+        },
+      ),
       hiddenField("ownedByViewer", "boolean", z.boolean(), {
         provenance: {
           kind: "derived",

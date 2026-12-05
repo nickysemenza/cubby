@@ -5,6 +5,7 @@ import type {
 } from "@cubby/schemas/search";
 import { type ParsedShortcode, parseShortcode } from "@cubby/shared";
 import { EqualsIcon } from "@phosphor-icons/react/dist/csr/Equals";
+import { EyeIcon } from "@phosphor-icons/react/dist/csr/Eye";
 import { GearIcon } from "@phosphor-icons/react/dist/csr/Gear";
 import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
 import { XIcon } from "@phosphor-icons/react/dist/csr/X";
@@ -32,6 +33,7 @@ import {
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { useDebug } from "~/ui/hooks/use-debug";
 import { useLocalStorage } from "~/ui/hooks/use-local-storage";
+import { useMachineryLens } from "~/ui/hooks/use-machinery-lens";
 import {
   CommandDialog,
   CommandGroup,
@@ -610,6 +612,11 @@ export function GlobalCommandMenu({
 
                 <MatchingPages pages={pages} onGoToPage={goToPage} />
 
+                <MachineryLensCommand
+                  search={search}
+                  onDone={() => setOpen(false)}
+                />
+
                 <DefaultCommandMenu
                   onFill={fillSearch}
                   recentPages={recentPages}
@@ -904,6 +911,41 @@ function UnifiedSearchRow({
       <SearchFacts item={item} compact />
       <SearchShortcode item={item} className="md:hidden" />
     </CommandItem>
+  );
+}
+
+const LENS_WORDS = ["machinery", "lens", "shortcodes", "perf", "developer"];
+
+/**
+ * The Machinery lens switch: with no search, or when the search starts one
+ * of its words. ⌘⇧. toggles the same switch.
+ */
+function MachineryLensCommand({
+  search,
+  onDone,
+}: {
+  search: string;
+  onDone: () => void;
+}) {
+  const { on, toggle } = useMachineryLens();
+  const query = search.trim().toLowerCase();
+  if (query && !LENS_WORDS.some((word) => word.startsWith(query))) return null;
+  return (
+    <CommandGroup heading="Developer">
+      <CommandItem
+        value="machinery lens"
+        onSelect={() => {
+          toggle();
+          onDone();
+        }}
+      >
+        <EyeIcon className="size-4" />
+        <span>{on ? "Turn off Machinery lens" : "Turn on Machinery lens"}</span>
+        <span className="ms-auto font-mono text-xs text-muted-foreground">
+          ⌘⇧.
+        </span>
+      </CommandItem>
+    </CommandGroup>
   );
 }
 

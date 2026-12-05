@@ -27,6 +27,7 @@ import { selectControlOptions } from "./select-control-options.js";
 import { plainDate } from "@cubby/schemas/base-entity";
 import { financialReconciliationSummary } from "@cubby/schemas/financial-reconciliation";
 import {
+  emailShortcode,
   ledgerPartyShortcode,
   imageShortcode,
   productShortcode,
@@ -1168,6 +1169,22 @@ export const { definition, readSchemas } = defineEntityModel({
             columnLabel: "Shipments",
             listHidden: true,
             width: "md",
+            referencePreviewLimit: 2,
+          },
+        },
+      ),
+      readField(
+        "emails",
+        "identifier",
+        z.array(z.object({ id: emailShortcode, name: z.string() })),
+        {
+          reference: { entity: "email", multiple: true },
+          display: {
+            detail: false,
+            columnGroup: "Evidence",
+            columnLabel: "Emails",
+            listHidden: true,
+            width: "lg",
             referencePreviewLimit: 2,
           },
         },

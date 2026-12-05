@@ -73,6 +73,22 @@ function liveHouseholdCard(
   );
 }
 
+/** Any authorized access covering the date, including either bound, defeats sole use. */
+export function soleCardAccess(
+  authorizedUsers: readonly {
+    validFrom?: string | null;
+    validTo?: string | null;
+  }[],
+  date: string | null,
+): boolean {
+  if (!date) return false;
+  return !authorizedUsers.some(
+    (membership) =>
+      (!membership.validFrom || membership.validFrom <= date) &&
+      (!membership.validTo || date <= membership.validTo),
+  );
+}
+
 /** Purchaser authority is independent of dated funding attribution. */
 export function financialAccountPurchaser(
   account: typeof financialAccount.$inferSelect & {

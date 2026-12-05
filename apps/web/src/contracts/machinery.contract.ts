@@ -19,6 +19,7 @@ import {
   runWork,
 } from "@cubby/schemas/kernel/work";
 import { workFlow } from "@cubby/schemas/kernel/work-flow";
+import { healthDigest } from "@cubby/schemas/observability";
 import { scheduledJobs } from "@cubby/schemas/scheduled-jobs";
 import { workCauseKey, workCauseOrder } from "@cubby/schemas/work-queue";
 import { z } from "zod";
@@ -75,6 +76,14 @@ const DECISION_INVALIDATES = [
 export const machineryContract = defineContract(
   "machinery",
   {
+    healthDigest: query({
+      exposure: "capability",
+      readPolicy: "strong",
+      input: z.strictObject({}),
+      output: healthDigest,
+      description:
+        "Read the compact household pulse and active or stalled run counts. During quiet hours this serves the retained snapshot.",
+    }),
     backgroundWork: query({
       exposure: "capability",
       description:

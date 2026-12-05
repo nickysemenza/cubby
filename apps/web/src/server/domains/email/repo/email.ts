@@ -70,6 +70,7 @@ import {
   loadEmailImportOutcomes,
 } from "~/server/domains/email/repo/import-outcome";
 import { vendorSearchTerms } from "~/server/domains/purchase-import/repo/gmail/vendor-identity";
+import { loadShopOrdersByEmailIds } from "~/server/domains/shop/repo/shop-order-emails";
 import { defineRepository } from "~/server/entity-kernel/repo/repository";
 import { listPrepare } from "~/server/generic/list/repo/field-compiler";
 import { listScaffold } from "~/server/generic/list/repo/list";
@@ -436,10 +437,19 @@ const emailRead: ListReadOptions<EmailRow> = {
         viewerParties: new Set<string>(owners.map((row) => row.id)),
       };
     });
+    const shopOrders = bind.ids(({ db, ids }) =>
+      loadShopOrdersByEmailIds(db, ids),
+    );
     return [
       bind(rawEmailOut.pick({ displayName: true }), (row) => ({
         displayName: row.subject?.trim() || row.sender?.trim() || row.shortcode,
       })),
+      shopOrders.fields(
+        rawEmailOut.pick({ shopOrders: true }),
+        (row, loaded) => ({
+          shopOrders: loaded.get(row.id) ?? [],
+        }),
+      ),
       facts.fields(
         rawEmailOut.pick({
           relevanceLabel: true,

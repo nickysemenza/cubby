@@ -4,6 +4,7 @@ import { CopyIcon } from "@phosphor-icons/react/dist/csr/Copy";
 import { useQuery } from "@tanstack/react-query";
 
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
+import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { calendar } from "~/integrations/tanstack-query/generated/domains/calendar.gen";
 import { copyTextWithToast } from "~/lib/clipboard";
 import {
@@ -90,9 +91,14 @@ function CalendarFeedInspectorCard() {
             <Stack key={`${write.collection}/${write.filename}`} gap="xs">
               <Description as="p" size="xs">
                 Uncertain write: {write.collection}/{write.filename}
-                {write.shortcode ? ` (${write.shortcode})` : ""}. Check this
-                record in Cubby before clearing. Clearing only unblocks calendar
-                edits; it never repeats or deletes a change.
+                {write.shortcode ? (
+                  <>
+                    {" "}
+                    (<ShortcodeProse>{write.shortcode}</ShortcodeProse>)
+                  </>
+                ) : null}
+                . Check this record in Cubby before clearing. Clearing only
+                unblocks calendar edits; it never repeats or deletes a change.
               </Description>
               <Button
                 variant="outline"

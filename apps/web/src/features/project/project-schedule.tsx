@@ -9,12 +9,10 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { useCallback, useMemo, useState } from "react";
 import { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { entityDetailParams, entities } from "~/entity/entities";
 import { compileEntityListInput } from "~/entity/entity-list";
 import type { ListSlotProps } from "~/entity/entity-list/list-slot-types";
 import {
@@ -34,7 +32,7 @@ import { entityReport } from "~/integrations/tanstack-query/generated/domains/en
 import { project } from "~/integrations/tanstack-query/generated/domains/project.gen";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { Panel } from "~/ui/layout/panel";
-import { Button, buttonVariants } from "~/ui/primitives/button";
+import { Button } from "~/ui/primitives/button";
 
 import {
   buildPortfolioScheduleRows,
@@ -85,19 +83,12 @@ function ProjectDependencyInspection({
         <span className="text-xs text-muted-foreground">None</span>
       ) : (
         ids.map((id) => (
-          <Link
+          <EntityRefLink
             key={id}
-            to={entities[entry.entity].routes.detail}
-            params={entityDetailParams(id)}
-            title={names.get(id) ?? id}
-            className={buttonVariants({
-              variant: "outline",
-              size: "xs",
-              className: "max-md:min-h-10",
-            })}
-          >
-            {names.get(id) ?? id}
-          </Link>
+            entity={entry.entity}
+            id={id}
+            name={names.get(id)}
+          />
         ))
       )}
     </div>

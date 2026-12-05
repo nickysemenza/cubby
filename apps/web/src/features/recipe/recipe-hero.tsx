@@ -7,15 +7,18 @@ import { GitForkIcon } from "@phosphor-icons/react/dist/csr/GitFork";
 import { TimerIcon } from "@phosphor-icons/react/dist/csr/Timer";
 import { UsersIcon } from "@phosphor-icons/react/dist/csr/Users";
 import { WrenchIcon } from "@phosphor-icons/react/dist/csr/Wrench";
-import { Link } from "@tanstack/react-router";
 import { sumBy } from "es-toolkit";
 
-import { EntityFilterLink } from "~/entity/components/entity-ref-link";
+import {
+  EntityFilterLink,
+  EntityRefLink,
+} from "~/entity/components/entity-ref-link";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
 import { Panel } from "~/ui/layout/panel";
 import { Row } from "~/ui/layout/row";
 import { Image } from "~/ui/media/image";
+import { RecordPillHost } from "~/ui/records/record-pill";
 
 import { RecipeSourceLink } from "../../entity/presentation/recipe-source";
 import { recipeTimeEntries } from "../../entity/presentation/recipe-utils";
@@ -68,13 +71,13 @@ function RecipeSourceBadges({ recipe }: { recipe: RecipeOut }) {
         <Row align="center" gap="sm">
           <GitForkIcon size={12} />
           <span>Forked from</span>
-          <Link
-            to="/recipes/$shortcode"
-            params={{ shortcode: recipe.forkedFromRecipeId }}
-            className="hover:underline"
-          >
-            {recipe.forkedFromRecipeName ?? recipe.forkedFromRecipeId}
-          </Link>
+          <RecordPillHost host="prose">
+            <EntityRefLink
+              entity="recipe"
+              id={recipe.forkedFromRecipeId}
+              name={recipe.forkedFromRecipeName}
+            />
+          </RecordPillHost>
         </Row>
       )}
     </>

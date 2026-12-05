@@ -1,6 +1,7 @@
 import type { SourcesOverview } from "@cubby/schemas/observability";
 import { Link } from "@tanstack/react-router";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCount } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-table/static-table";
 import { countedProgress, ProgressMeter } from "~/ui/feedback/progress-meter";
@@ -80,13 +81,7 @@ export function PurchaseConvergence({
               header: "Purchase",
               rowHeader: true,
               cell: (row) => (
-                <Link
-                  to="/purchases/$shortcode"
-                  params={{ shortcode: row.shortcode }}
-                  className={`${MONO} text-link hover:underline`}
-                >
-                  {row.shortcode}
-                </Link>
+                <EntityRefLink entity="purchase" id={row.shortcode} />
               ),
             },
             {

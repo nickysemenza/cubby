@@ -142,7 +142,11 @@ export class CalendarFeedDurableObject
       },
       tokenConfigured: Boolean(meta.token),
       snapshot: meta.generation
-        ? { revision: meta.generation, generatedAt: meta.generatedAt }
+        ? {
+            revision: meta.generation,
+            changeSeq: meta.changeSeq,
+            generatedAt: meta.generatedAt,
+          }
         : null,
       dirty: meta.dirtyReason
         ? { reason: meta.dirtyReason, sequence: meta.dirtySequence }
