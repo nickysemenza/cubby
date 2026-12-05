@@ -38,6 +38,8 @@ export interface ProviderGateOutcomeInput {
 
 export interface ProviderGateRpc {
   gateState(now?: number): Promise<ProviderGateState>;
+  /** Raw upstream rate-limit/funding deadline without quiet-hours stretching. */
+  enforcedRetryAt(now?: number): Promise<string | null>;
   configure(input: ProviderGateConfigureInput): Promise<ProviderGateState>;
   acquireOrPark(
     input: ProviderGateAcquireInput,

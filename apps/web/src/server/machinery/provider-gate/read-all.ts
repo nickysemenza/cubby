@@ -31,7 +31,6 @@ export function calendarInspectionToGate(
     };
   }
   const dirtyReason = inspection.dirty?.reason ?? null;
-  const blockedUntil = inspection.alarmAt;
   const status: ProviderGateState["status"] = !inspection.tokenConfigured
     ? "disconnected"
     : "open";
@@ -41,7 +40,7 @@ export function calendarInspectionToGate(
     label: "Calendar Feed",
     connected: inspection.tokenConfigured,
     status,
-    blockedUntil,
+    blockedUntil: null,
     streak: 0,
     upstream429Count: 0,
     localDeferralCount: 0,

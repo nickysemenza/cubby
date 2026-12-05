@@ -81,6 +81,7 @@ export class HouseholdMachineryDurableObject
 {
   private readonly db: DrizzleSqliteDODatabase;
   private initialized?: Promise<void>;
+  private enqueueFailures = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -128,28 +129,21 @@ export class HouseholdMachineryDurableObject
     }
   }
 
-  private async rearmAlarm(now = Date.now()) {
+  private async rearmAlarm(now = Date.now(), minDelayMs = 1_000) {
     await this.ensureInitialized();
-    const dirty = await this.ensureDirtyRow();
     const [earliestPass] = await this.db
       .select({ earliest: min(scheduledPasses.nextDueAtMs) })
       .from(scheduledPasses)
       .where(isNotNull(scheduledPasses.nextDueAtMs));
 
-    let nextAt: number | null = earliestPass?.earliest ?? null;
-    if (dirty.neonHasDirty !== 0) {
-      const quietEnd = quietHoursEndAt(now);
-      // 60s fallback prevents duplicate queue wakes while wakeKernel drains directly in Ship 1-3.
-      const dirtyWake = quietEnd ?? now + 60_000;
-      nextAt = nextAt === null ? dirtyWake : Math.min(nextAt, dirtyWake);
-    }
+    const nextAt = earliestPass?.earliest ?? null;
     if (nextAt === null) {
       await this.ctx.storage.deleteAlarm();
       return;
     }
     const quietEnd = quietHoursEndAt(Math.max(nextAt, now));
     const scheduled = quietEnd !== null ? Math.max(nextAt, quietEnd) : nextAt;
-    await this.ctx.storage.setAlarm(Math.max(scheduled, now + 1_000));
+    await this.ctx.storage.setAlarm(Math.max(scheduled, now + minDelayMs));
   }
 
   protected override onOperatorWrite() {
@@ -372,46 +366,51 @@ export class HouseholdMachineryDurableObject
       .select()
       .from(scheduledPasses)
       .where(lte(scheduledPasses.nextDueAtMs, now));
-    const dirty = await this.ensureDirtyRow();
 
-    if (
-      (duePasses.length > 0 || dirty.neonHasDirty !== 0) &&
-      this.env.BACKGROUND_QUEUE
-    ) {
-      const wakePasses = duePasses
-        .slice(0, 20)
-        .map((p) => ({ name: p.name, key: p.key }));
-      const message: BackgroundTaskMessageInput = {
-        version: BACKGROUND_TASK_MESSAGE_VERSION,
-        queueType: "background",
-        ...(wakePasses.length > 0 ? { wakePasses } : {}),
-      };
-      try {
-        await this.env.BACKGROUND_QUEUE.sendBatch([{ body: message }]);
-        if (dirty.neonHasDirty !== 0) {
-          await this.db
-            .update(dirtySignal)
-            .set({ neonHasDirty: 0, lastDrainedAtMs: now })
-            .where(eq(dirtySignal.id, DIRTY_ROW_ID));
+    let minDelayMs = 1_000;
+    if (duePasses.length > 0) {
+      const batch = duePasses.slice(0, 20);
+      if (!this.env.BACKGROUND_QUEUE) {
+        this.enqueueFailures++;
+        minDelayMs = Math.min(
+          300_000,
+          5_000 * 2 ** Math.min(this.enqueueFailures - 1, 6),
+        );
+      } else {
+        const message: BackgroundTaskMessageInput = {
+          version: BACKGROUND_TASK_MESSAGE_VERSION,
+          queueType: "background",
+          wakePasses: batch.map((p) => ({ name: p.name, key: p.key })),
+        };
+        try {
+          await this.env.BACKGROUND_QUEUE.sendBatch([{ body: message }]);
+          this.enqueueFailures = 0;
+          for (const p of batch) {
+            if (p.nextDueAtMs === null) continue;
+            await this.db
+              .update(scheduledPasses)
+              .set({ nextDueAtMs: null, updatedAtMs: now })
+              .where(
+                and(
+                  eq(scheduledPasses.name, p.name),
+                  eq(scheduledPasses.key, p.key),
+                  eq(scheduledPasses.nextDueAtMs, p.nextDueAtMs),
+                ),
+              );
+          }
+        } catch (error) {
+          this.enqueueFailures++;
+          minDelayMs = Math.min(
+            300_000,
+            5_000 * 2 ** Math.min(this.enqueueFailures - 1, 6),
+          );
+          log.warn("machinery_alarm_enqueue_failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
         }
-        for (const p of duePasses.slice(0, 20)) {
-          await this.db
-            .update(scheduledPasses)
-            .set({ nextDueAtMs: null, updatedAtMs: now })
-            .where(
-              and(
-                eq(scheduledPasses.name, p.name),
-                eq(scheduledPasses.key, p.key),
-              ),
-            );
-        }
-      } catch (error) {
-        log.warn("machinery_alarm_enqueue_failed", {
-          error: error instanceof Error ? error.message : String(error),
-        });
       }
     }
 
-    await this.rearmAlarm(Date.now());
+    await this.rearmAlarm(Date.now(), minDelayMs);
   }
 }

@@ -467,13 +467,18 @@ export async function loadRunDetail(
     const tier = usageModelTier(usage.model);
     byTier[tier] = (byTier[tier] ?? 0) + Number(usage.micros);
   }
+  const fundingPaused =
+    header.failureCode === "execution_limit" &&
+    ["paused_auth", "needs_review"].includes(header.status);
   const externalGate =
-    !header.endedAt && resolveExternalGate
+    (!header.endedAt || fundingPaused) && resolveExternalGate
       ? await resolveExternalGate({
           purpose: header.purpose,
           actorLedgerPartyShortcode: run.actorLedgerPartyShortcode,
           actorLedgerPartyName: run.actorLedgerPartyName,
-          waitCause: healthRows.waitingOn?.cause ?? null,
+          waitCause: fundingPaused
+            ? "funding"
+            : (healthRows.waitingOn?.cause ?? null),
         })
       : null;
   const health = buildRunHealth(healthRows, {

@@ -64,10 +64,15 @@ export async function gmailProviderForUser(
   const gateKey = `gmail:${userId}`;
   const guarded = async <T>(request: () => Promise<T>): Promise<T> => {
     const gate = getProviderGateStub(gateKey);
-    const gateState = gate ? await gate.gateState().catch(() => null) : null;
+    const [enforcedIso, gateState] = gate
+      ? await Promise.all([
+          gate.enforcedRetryAt().catch(() => null),
+          gate.gateState().catch(() => null),
+        ])
+      : [null, null];
     const gateUntil =
-      gateState?.blockedUntil && Date.parse(gateState.blockedUntil) > Date.now()
-        ? new Date(gateState.blockedUntil)
+      enforcedIso && Date.parse(enforcedIso) > Date.now()
+        ? new Date(enforcedIso)
         : null;
     const until = gateUntil ?? (await readGmailProviderRetryAt(db, identity));
     if (until) {
@@ -87,7 +92,13 @@ export async function gmailProviderForUser(
     }
     try {
       const response = await request();
-      if (gate && gateState && gateState.status !== "open") {
+      if (
+        gate &&
+        gateState &&
+        (gateState.status !== "open" ||
+          gateState.streak > 0 ||
+          gateState.lastErrorDetail !== null)
+      ) {
         await gate.reportOutcome({ outcome: "ok" }).catch(() => undefined);
       }
       return response;

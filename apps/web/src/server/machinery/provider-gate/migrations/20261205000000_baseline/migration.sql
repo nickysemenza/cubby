@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS `gate_waiters` (
 	`run_id` text PRIMARY KEY NOT NULL,
 	`priority` integer DEFAULT 0 NOT NULL,
 	`ready_at_ms` integer NOT NULL,
+	`respect_quiet_hours` integer DEFAULT 1 NOT NULL,
 	`registered_at_ms` integer NOT NULL
 );
 --> statement-breakpoint

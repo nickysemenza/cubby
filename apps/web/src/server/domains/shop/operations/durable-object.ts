@@ -108,9 +108,8 @@ export class ShopAccountDurableObject
   }
   private async publishGateChange() {
     try {
-      const name = this.ctx.id.name;
       await this.env.DB_FRESHNESS?.getByName("household").publishChanges({
-        providerGate: name ? [`shop:${name}`] : null,
+        providerGate: null,
         machinery: null,
       });
     } catch {

@@ -80,9 +80,10 @@ export const maintenanceContract = defineContract(
     }),
     doSqlWrite: mutation({
       description:
-        "Break-glass single INSERT, UPDATE, or DELETE statement against a named Durable Object's SQLite storage. Automatically rearms DO alarms on completion.",
+        "Break-glass single INSERT, UPDATE, or DELETE statement against a named machinery Durable Object's SQLite storage. Automatically rearms DO alarms on completion.",
       input: doSqlWriteInputSchema,
       output: doSqlOutSchema,
+      destructive: true,
       invalidates: ["maintenance", "runOnly", "machinery", "providerGate"],
     }),
   },

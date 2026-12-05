@@ -74,7 +74,7 @@ describe("HouseholdMachineryDurableObject in workerd", () => {
     expect(await machinery.getRun("run-done-0")).toBeNull();
     expect(await machinery.getRun("run-done-104")).not.toBeNull();
 
-    // Dirty signaling toggles cleanly and schedules alarm.
+    // Dirty signaling records state cleanly without duplicating wakeKernel queue dispatches in Ship 1.
     expect(await machinery.dirtyStatus()).toMatchObject({
       neonHasDirty: false,
     });
@@ -83,7 +83,7 @@ describe("HouseholdMachineryDurableObject in workerd", () => {
     const alarmAfterDirty = await runInDurableObject(machinery, (_i, state) =>
       state.storage.getAlarm(),
     );
-    expect(alarmAfterDirty).not.toBeNull();
+    expect(alarmAfterDirty).toBeNull();
 
     const drained = await machinery.markDirtyDrained(now + 1_000);
     expect(drained.neonHasDirty).toBe(false);

@@ -56,7 +56,7 @@ export const observabilityContract = defineContract(
       description:
         "Live architecture, evidence flows and runtime health for a window or vendor. Quiet hours serve the retained slice.",
       cache: {
-        tags: [["machinery"], ["providerGate"], ["run"]],
+        tags: [["machinery"], ["providerGate"]],
         profile: "live-status",
       },
     }),
@@ -67,7 +67,7 @@ export const observabilityContract = defineContract(
       description:
         "Household source coverage, intake and purchase reconciliation. Quiet hours serve the last retained snapshot.",
       cache: {
-        tags: [["machinery"], ["providerGate"], ["run"]],
+        tags: [["machinery"], ["providerGate"]],
         profile: "live-status",
       },
     }),

@@ -11,7 +11,7 @@ import {
   type BackgroundTaskMessageInput,
 } from "@cubby/schemas/queue-messages";
 import { createLogger } from "@cubby/worker-tracing";
-import { asc, desc, eq, min } from "drizzle-orm";
+import { and, asc, desc, eq, lte, min } from "drizzle-orm";
 import {
   drizzle,
   type DrizzleSqliteDODatabase,
@@ -59,6 +59,7 @@ export class ProviderGateDurableObject
 {
   private readonly db: DrizzleSqliteDODatabase;
   private initialized?: Promise<void>;
+  private enqueueFailures = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -163,21 +164,20 @@ export class ProviderGateDurableObject
     };
   }
 
-  private async publishGateChange(gateKey: string) {
+  private async publishGateChange() {
     try {
       await this.env.DB_FRESHNESS?.getByName("household").publishChanges({
-        providerGate: [gateKey],
+        providerGate: null,
         machinery: null,
       });
     } catch (error) {
       log.warn("provider_gate_doorbell_failed", {
-        gateKey,
         error: error instanceof Error ? error.message : String(error),
       });
     }
   }
 
-  private async rearmAlarm(now = Date.now()) {
+  private async rearmAlarm(now = Date.now(), minDelayMs = 1_000) {
     await this.ensureInitialized();
     const row = (
       await this.db
@@ -186,9 +186,14 @@ export class ProviderGateDurableObject
         .where(eq(gateState.id, SINGLETON_ROW_ID))
         .limit(1)
     )[0];
-    const [earliestWaiter] = await this.db
+    const [earliestQuietWaiter] = await this.db
       .select({ earliest: min(gateWaiters.readyAtMs) })
-      .from(gateWaiters);
+      .from(gateWaiters)
+      .where(eq(gateWaiters.respectQuietHours, 1));
+    const [earliestImmediateWaiter] = await this.db
+      .select({ earliest: min(gateWaiters.readyAtMs) })
+      .from(gateWaiters)
+      .where(eq(gateWaiters.respectQuietHours, 0));
 
     const activeBlock =
       row?.blockedUntilMs !== null &&
@@ -196,23 +201,33 @@ export class ProviderGateDurableObject
       row.blockedUntilMs > now
         ? row.blockedUntilMs
         : null;
-    const waiterReady = earliestWaiter?.earliest ?? null;
 
-    let nextAt: number | null = null;
-    if (waiterReady !== null) {
-      nextAt =
-        activeBlock !== null ? Math.max(waiterReady, activeBlock) : waiterReady;
-    } else if (activeBlock !== null) {
-      nextAt = activeBlock;
+    const candidates: number[] = [];
+    if (earliestImmediateWaiter?.earliest != null) {
+      const ready = earliestImmediateWaiter.earliest;
+      candidates.push(
+        activeBlock !== null ? Math.max(ready, activeBlock) : ready,
+      );
+    }
+    if (earliestQuietWaiter?.earliest != null) {
+      const ready = earliestQuietWaiter.earliest;
+      const base = activeBlock !== null ? Math.max(ready, activeBlock) : ready;
+      const quietEnd = quietHoursEndAt(Math.max(base, now));
+      candidates.push(quietEnd !== null ? Math.max(base, quietEnd) : base);
+    }
+    if (candidates.length === 0 && activeBlock !== null) {
+      const quietEnd = quietHoursEndAt(Math.max(activeBlock, now));
+      candidates.push(
+        quietEnd !== null ? Math.max(activeBlock, quietEnd) : activeBlock,
+      );
     }
 
-    if (nextAt === null) {
+    if (candidates.length === 0) {
       await this.ctx.storage.deleteAlarm();
       return;
     }
-    const quietEnd = quietHoursEndAt(Math.max(nextAt, now));
-    const scheduled = quietEnd !== null ? Math.max(nextAt, quietEnd) : nextAt;
-    await this.ctx.storage.setAlarm(Math.max(scheduled, now + 1_000));
+    const nextAt = Math.min(...candidates);
+    await this.ctx.storage.setAlarm(Math.max(nextAt, now + minDelayMs));
   }
 
   protected override onOperatorWrite() {
@@ -221,6 +236,13 @@ export class ProviderGateDurableObject
 
   async gateState(now = Date.now()): Promise<ProviderGateState> {
     return this.toPublicState(now);
+  }
+
+  async enforcedRetryAt(now = Date.now()): Promise<string | null> {
+    const row = await this.ensureRow(now);
+    return row.blockedUntilMs !== null && row.blockedUntilMs > now
+      ? new Date(row.blockedUntilMs).toISOString()
+      : null;
   }
 
   async configure(
@@ -270,12 +292,14 @@ export class ProviderGateDurableObject
         activeBlock ?? 0,
         quietEnd ?? 0,
       );
+      const respectQuiet = input.respectQuietHours !== false ? 1 : 0;
       await this.db
         .insert(gateWaiters)
         .values({
           runId: input.runId,
           priority: input.priority,
           readyAtMs: targetMs,
+          respectQuietHours: respectQuiet,
           registeredAtMs: now,
         })
         .onConflictDoUpdate({
@@ -283,6 +307,7 @@ export class ProviderGateDurableObject
           set: {
             priority: input.priority,
             readyAtMs: targetMs,
+            respectQuietHours: respectQuiet,
           },
         });
       if (activeBlock !== null) {
@@ -337,7 +362,7 @@ export class ProviderGateDurableObject
         })
         .where(eq(gateState.id, SINGLETON_ROW_ID));
       await this.rearmAlarm(now);
-      if (changed) await this.publishGateChange(row.gateKey);
+      if (changed) await this.publishGateChange();
       return { blockedUntil: null, state: await this.toPublicState(now) };
     }
 
@@ -365,7 +390,7 @@ export class ProviderGateDurableObject
       .where(eq(gateState.id, SINGLETON_ROW_ID));
 
     await this.rearmAlarm(now);
-    await this.publishGateChange(row.gateKey);
+    await this.publishGateChange();
     return {
       blockedUntil: new Date(blockedUntilMs).toISOString(),
       state: await this.toPublicState(now),
@@ -391,7 +416,7 @@ export class ProviderGateDurableObject
       })
       .where(eq(gateState.id, SINGLETON_ROW_ID));
     await this.rearmAlarm(now);
-    await this.publishGateChange(row.gateKey);
+    await this.publishGateChange();
     return this.toPublicState(now);
   }
 
@@ -399,16 +424,13 @@ export class ProviderGateDurableObject
     const now = Date.now();
     await this.ctx.storage.deleteAlarm();
     const row = await this.ensureRow(now);
-    if (quietHoursEndAt(now) !== null) {
-      await this.rearmAlarm(now);
-      return;
-    }
+    const isQuiet = quietHoursEndAt(now) !== null;
     if (row.blockedUntilMs !== null && row.blockedUntilMs > now) {
       await this.rearmAlarm(now);
       return;
     }
 
-    if (row.blockedUntilMs !== null || row.status !== "open") {
+    if (!isQuiet && (row.blockedUntilMs !== null || row.status !== "open")) {
       await this.db
         .update(gateState)
         .set({
@@ -417,24 +439,43 @@ export class ProviderGateDurableObject
           updatedAtMs: now,
         })
         .where(eq(gateState.id, SINGLETON_ROW_ID));
-      await this.publishGateChange(row.gateKey);
+      await this.publishGateChange();
     }
 
+    const dueFilter = isQuiet
+      ? and(
+          lte(gateWaiters.readyAtMs, now),
+          eq(gateWaiters.respectQuietHours, 0),
+        )
+      : lte(gateWaiters.readyAtMs, now);
     const [due] = await this.db
       .select()
       .from(gateWaiters)
+      .where(dueFilter)
       .orderBy(desc(gateWaiters.priority), asc(gateWaiters.readyAtMs))
       .limit(1);
 
-    if (due && due.readyAtMs <= now) {
-      await this.db.delete(gateWaiters).where(eq(gateWaiters.runId, due.runId));
-      await this.enqueueRunWake(due.runId);
+    let minDelayMs = 1_000;
+    if (due) {
+      const sent = await this.enqueueRunWake(due.runId);
+      if (sent) {
+        this.enqueueFailures = 0;
+        await this.db
+          .delete(gateWaiters)
+          .where(eq(gateWaiters.runId, due.runId));
+      } else {
+        this.enqueueFailures++;
+        minDelayMs = Math.min(
+          300_000,
+          5_000 * 2 ** Math.min(this.enqueueFailures - 1, 6),
+        );
+      }
     }
-    await this.rearmAlarm(Date.now());
+    await this.rearmAlarm(Date.now(), minDelayMs);
   }
 
-  private async enqueueRunWake(runId: string) {
-    if (!this.env.BACKGROUND_QUEUE) return;
+  private async enqueueRunWake(runId: string): Promise<boolean> {
+    if (!this.env.BACKGROUND_QUEUE) return false;
     const message: BackgroundTaskMessageInput = {
       version: BACKGROUND_TASK_MESSAGE_VERSION,
       queueType: "background",
@@ -442,11 +483,13 @@ export class ProviderGateDurableObject
     };
     try {
       await this.env.BACKGROUND_QUEUE.sendBatch([{ body: message }]);
+      return true;
     } catch (error) {
       log.warn("provider_gate_wake_enqueue_failed", {
         runId,
         error: error instanceof Error ? error.message : String(error),
       });
+      return false;
     }
   }
 }

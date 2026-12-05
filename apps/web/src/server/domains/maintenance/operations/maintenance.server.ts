@@ -68,11 +68,47 @@ export const maintenanceHandlers = implementOperationDomain(
 
 const doSqlLog = createLogger("maintenance.do-sql");
 
+function validateMcpDoName(
+  binding: DoSqlOut["binding"],
+  name: string,
+): string | null {
+  if (binding === "HOUSEHOLD_MACHINERY" && name !== "household") {
+    return 'HOUSEHOLD_MACHINERY expects name "household".';
+  }
+  if (
+    binding === "PROVIDER_GATE" &&
+    !/^(?:shop|gmail|ai|caldav):[A-Za-z0-9_-]{1,120}$/u.test(name)
+  ) {
+    return "PROVIDER_GATE expects name formatted as <provider>:<scopeKey>.";
+  }
+  if (
+    binding === "PURCHASE_IMPORT_RUN" &&
+    !/^import-run:[A-Za-z0-9_-]{1,120}$/u.test(name)
+  ) {
+    return "PURCHASE_IMPORT_RUN expects name formatted as import-run:<runId>.";
+  }
+  return null;
+}
+
 async function executeDoSql(
   binding: DoSqlOut["binding"],
   name: string,
   operation: DurableSqlOperation,
 ): Promise<DoSqlOut> {
+  const nameError = validateMcpDoName(binding, name);
+  if (nameError) {
+    return {
+      ok: false,
+      binding,
+      name,
+      columns: [],
+      rows: [],
+      rowsRead: 0,
+      rowsWritten: 0,
+      truncated: false,
+      error: nameError,
+    };
+  }
   const cfEnv = getCoordinatorHostEnv();
   const namespace = cfEnv?.[binding];
   if (!namespace) {

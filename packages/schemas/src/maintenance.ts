@@ -121,20 +121,15 @@ export type RepairImageDimensionsInput = z.infer<
   typeof repairImageDimensionsInputSchema
 >;
 
-export const durableSqlBindingSchema = z.enum([
-  "AI_GATEWAY_EGRESS",
-  "AI_RESPONSE_CACHE",
-  "CALENDAR_FEED",
-  "CHATGPT_PLAN",
-  "DB_FRESHNESS",
+export const mcpDurableSqlBindingSchema = z.enum([
   "HOUSEHOLD_MACHINERY",
-  "IMAGE_PROCESSING",
   "PROVIDER_GATE",
   "PURCHASE_IMPORT_RUN",
   "SHOP_ACCOUNT",
-  "USDA_RELEASE",
 ]);
-export type DurableSqlBindingName = z.infer<typeof durableSqlBindingSchema>;
+export type McpDurableSqlBindingName = z.infer<
+  typeof mcpDurableSqlBindingSchema
+>;
 
 const doSqlParam = z.union([z.string(), z.number(), z.null()]);
 const doSqlCell = z.union([
@@ -145,8 +140,8 @@ const doSqlCell = z.union([
 ]);
 
 export const doSqlReadInputSchema = z.strictObject({
-  binding: durableSqlBindingSchema,
-  /** Named DO key resolved via idFromName (e.g. "household", "gmail:<party>"). */
+  binding: mcpDurableSqlBindingSchema,
+  /** Named DO key resolved via idFromName (e.g. "household", "gmail:<userId>"). */
   name: z.string().min(1).max(200),
   /** Omit sql to inspect sqlite_schema tables; supply SELECT/WITH to query. */
   sql: z.string().min(1).max(100_000).optional(),
@@ -155,7 +150,7 @@ export const doSqlReadInputSchema = z.strictObject({
 export type DoSqlReadInput = z.infer<typeof doSqlReadInputSchema>;
 
 export const doSqlWriteInputSchema = z.strictObject({
-  binding: durableSqlBindingSchema,
+  binding: mcpDurableSqlBindingSchema,
   name: z.string().min(1).max(200),
   sql: z.string().min(1).max(100_000),
   params: z.array(doSqlParam).max(100).optional(),
@@ -164,7 +159,7 @@ export type DoSqlWriteInput = z.infer<typeof doSqlWriteInputSchema>;
 
 export const doSqlOutSchema = z.object({
   ok: z.boolean(),
-  binding: durableSqlBindingSchema,
+  binding: mcpDurableSqlBindingSchema,
   name: z.string(),
   columns: z.array(z.string()).default([]),
   rows: z.array(z.array(doSqlCell)).default([]),

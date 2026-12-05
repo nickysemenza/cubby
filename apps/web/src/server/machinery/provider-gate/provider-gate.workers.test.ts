@@ -92,13 +92,19 @@ describe("ProviderGateDurableObject in workerd", () => {
       ],
     });
 
-    // Quiet hours (01:00 PT) holds alarm until 07:00 PT without waking waiters.
+    // Quiet hours (01:00 PT) stretches display blockedUntil to 07:00 PT,
+    // while enforcedRetryAt keeps the raw short upstream retry window.
     await runInDurableObject(gate, async (instance, state) => {
       const clock = Symbol.for("cubby.test.admission-clock-offset");
       const holder = globalThis as { [clock]?: number };
-      holder[clock] =
-        householdDateTime(householdLocalDate(), 1 * 60).getTime() - Date.now();
+      const quietWall = householdDateTime(
+        householdLocalDate(),
+        1 * 60,
+      ).getTime();
+      holder[clock] = quietWall - Date.now();
       try {
+        const enforced = await instance.enforcedRetryAt(daytime);
+        expect(enforced).toBe(new Date(daytime + 120_000).toISOString());
         await instance.alarm();
         const quietAlarm = await state.storage.getAlarm();
         expect(quietAlarm).not.toBeNull();

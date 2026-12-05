@@ -4,8 +4,11 @@ import type {
   SqlStorageCursor,
   SqlStorageValue,
 } from "@cloudflare/workers-types";
+import { createLogger } from "@cubby/worker-tracing";
 import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
 import { DurableObject } from "cloudflare:workers";
+
+const sqlDoLog = createLogger("durable-sql-object");
 
 import {
   durableSqlOperation,
@@ -136,7 +139,18 @@ export abstract class SqlDurableObject extends DurableObject<Env> {
         );
       const result = isWrite ? this.ctx.storage.transactionSync(run) : run();
       if (isWrite && result.ok && this.onOperatorWrite) {
-        this.ctx.waitUntil(Promise.resolve(this.onOperatorWrite()));
+        const hook = this.onOperatorWrite.bind(this);
+        this.ctx.waitUntil(
+          Promise.resolve()
+            .then(() => hook())
+            .catch((error: unknown) => {
+              sqlDoLog.warn("operator_write_hook_failed", {
+                error: scrubErrorMessage(
+                  error instanceof Error ? error.message : String(error),
+                ),
+              });
+            }),
+        );
       }
       return result;
     } catch (error) {
