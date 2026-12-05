@@ -12,5 +12,6 @@ export const syntheticEndedRunHealth: RunHealth = {
   phases: [],
   stallReason: null,
   lastWatchdogNudgeAt: null,
+  externalGate: null,
   debug: { passes: [] },
 };

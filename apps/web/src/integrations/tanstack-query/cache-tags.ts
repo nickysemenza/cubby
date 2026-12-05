@@ -180,6 +180,8 @@ export const ripple = {
   search: exactRippleTags([["search"]]),
   /** A Maintenance Run or repair: the backlog counts, problems, and search all move. */
   maintenance: exactRippleTags([["maintenance"], ["problems"], ["search"]]),
+  machinery: exactRippleTags([["machinery"], ["providerGate"], ["run"]]),
+  providerGate: exactRippleTags([["providerGate"], ["machinery"], ["run"]]),
   problemsSearch: exactRippleTags([["problems"], ["search"]]),
   recommendations: exactRippleTags([["recommendations"]]),
   connections: exactRippleTags(

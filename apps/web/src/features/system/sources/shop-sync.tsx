@@ -50,7 +50,7 @@ export function ShopSyncTimeline({ timeline }: { timeline: Timeline }) {
       headingAs="h2"
       title="Shop sync"
       count={timeline.recentWindows.length}
-      caption="429s are Shop refusing a page; deferrals are Cubby pacing itself before Shop has to."
+      caption="Shop's detail for the gate above. 429s are Shop refusing a page; deferrals are Cubby pacing itself before Shop has to."
     >
       <Stack gap="md">
         <Facts

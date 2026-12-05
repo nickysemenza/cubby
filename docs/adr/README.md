@@ -35,7 +35,7 @@ live contract details in place.
 | [0022](0022-named-groupings-are-saved-views.md)               | Named groupings use saved views and Locations                                      |
 | [0023](0023-lists-are-declared-over-a-relation.md)            | Lists are declared over a relation                                                 |
 | [0024](0024-repository-read-declaration.md)                   | Every entity reads through one declared scaffold port                              |
-| [0025](0025-radical-simplification-of-background-work.md)     | Shrink Cubby's machinery in place on Workers and Neon                              |
+| [0025](0025-radical-simplification-of-background-work.md)     | Shrink Cubby's machinery in place on Workers and Neon (partly superseded by 0034)  |
 | [0026](0026-source-occurrence-and-accepted-evidence.md)       | Source occurrence owns accepted bank evidence                                      |
 | [0027](0027-tier-routed-models-on-a-funding-first-ladder.md)  | Tier-routed models on a funding-first ladder                                       |
 | [0028](0028-cubby-acts-first.md)                              | Cubby acts first; members correct                                                  |
@@ -44,3 +44,4 @@ live contract details in place.
 | [0031](0031-member-sessions-answer-record-gaps.md)            | Member sessions answer record gaps                                                 |
 | [0032](0032-accepted-history-stands.md)                       | Accepted history stands                                                            |
 | [0033](0033-multi-source-orders-and-shop-mcp.md)              | Multi-source order convergence and Shop MCP                                        |
+| [0034](0034-durable-object-run-actors-and-provider-gates.md)  | Run actors, provider gates and household machinery on Durable Objects              |

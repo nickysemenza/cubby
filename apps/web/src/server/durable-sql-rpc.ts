@@ -6,16 +6,24 @@ export const durableSqlBinding = z.enum([
   "CALENDAR_FEED",
   "CHATGPT_PLAN",
   "DB_FRESHNESS",
+  "HOUSEHOLD_MACHINERY",
   "IMAGE_PROCESSING",
+  "PROVIDER_GATE",
   "PURCHASE_IMPORT_RUN",
   "SHOP_ACCOUNT",
   "USDA_RELEASE",
 ]);
 
-export const durableSqlTarget = z.strictObject({
-  binding: durableSqlBinding,
-  id: z.string().regex(/^[0-9a-f]{64}$/u),
-});
+export const durableSqlTarget = z.union([
+  z.strictObject({
+    binding: durableSqlBinding,
+    id: z.string().regex(/^[0-9a-f]{64}$/u),
+  }),
+  z.strictObject({
+    binding: durableSqlBinding,
+    name: z.string().min(1).max(200),
+  }),
+]);
 
 export const durableSqlOperation = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("schema") }),

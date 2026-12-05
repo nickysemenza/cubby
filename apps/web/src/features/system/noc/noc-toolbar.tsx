@@ -4,6 +4,10 @@ import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGl
 import { cn } from "cn";
 import { type ReactNode, type Ref, useId } from "react";
 
+import {
+  formatCountdown,
+  useSecondClock,
+} from "~/features/run/run-health-model";
 import { formatCompactRelative, formatInstant } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import { Picker } from "~/ui/combobox/picker";
@@ -12,6 +16,11 @@ import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
 import { Kbd } from "~/ui/primitives/kbd";
 
+import {
+  earliestUnblockMs,
+  hasFutureUnblock,
+  isBlockedGate,
+} from "../sources/provider-gate-model";
 import {
   NOC_LENSES,
   NOC_WINDOWS,
@@ -72,6 +81,33 @@ function StatusPill({
     >
       {children}
     </span>
+  );
+}
+
+/** How many provider gates are closed and, live, when the first one lifts. */
+function BlockedGatesPill({
+  gates,
+}: {
+  gates: NonNullable<NocTopology["data"]>["providerGates"];
+}) {
+  const ticking = hasFutureUnblock(gates, Date.now());
+  const now = useSecondClock(ticking);
+  const blocked = gates.filter(isBlockedGate);
+  if (!blocked.length) return null;
+  const earliest = earliestUnblockMs(gates, now);
+  return (
+    <StatusPill
+      tone="warn"
+      title={`${blocked.map((gate) => gate.label).join(", ")}${
+        earliest === null
+          ? ""
+          : ` · first lifts ${formatInstant(new Date(earliest).toISOString(), "dateShortTime")}`
+      }`}
+    >
+      {formatCount(blocked.length)} {blocked.length === 1 ? "gate" : "gates"}{" "}
+      blocked
+      {earliest === null ? "" : ` · ${formatCountdown(earliest, now)}`}
+    </StatusPill>
   );
 }
 
@@ -210,6 +246,7 @@ export function NocToolbar({
                 {formatCount(summary.needsYouCount)} needs you
               </StatusPill>
             ) : null}
+            <BlockedGatesPill gates={data?.providerGates ?? []} />
             {summary.upstream429Count ? (
               <StatusPill tone="err">
                 {formatCount(summary.upstream429Count)}× 429

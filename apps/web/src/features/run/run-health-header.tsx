@@ -19,6 +19,7 @@ import { StateBadge } from "~/ui/records/state-badge";
 import { Pill } from "~/ui/text/pill";
 import { StatusText } from "~/ui/text/status-text";
 
+import { GATE_STATUS_LABEL } from "../system/sources/provider-gate-model";
 import {
   clockTime,
   failedPasses,
@@ -90,6 +91,7 @@ export function RunHealthHeader({
             AI funding
           </Link>
         ) : null}
+        <ExternalGatePill gate={health.externalGate} now={now} />
         {health.lastWatchdogNudgeAt ? (
           <Pill className="border-border text-muted-foreground">
             Cubby nudged this Run at {clockTime(health.lastWatchdogNudgeAt)}
@@ -104,6 +106,33 @@ export function RunHealthHeader({
       <RunCostStrip cost={health.cost} />
       <RunRecovery run={run} machinery={machinery} />
     </div>
+  );
+}
+
+/** The provider gate behind the wait, while it is closed: `External gate: Shop · Nicky · Rate limited · 3× 429`. */
+function ExternalGatePill({
+  gate,
+  now,
+}: {
+  gate: RunHealth["externalGate"];
+  now: number;
+}) {
+  if (!gate || gate.status === "open") return null;
+  const until = gate.blockedUntil ? Date.parse(gate.blockedUntil) : null;
+  return (
+    <Pill
+      className="border-warning/40 font-mono text-warning tabular-nums"
+      title={
+        until !== null && until > now
+          ? `${gate.gateKey} · lifts ${clockTime(gate.blockedUntil ?? "")} (${formatCountdown(until, now)})`
+          : gate.gateKey
+      }
+    >
+      External gate: {gate.label} · {GATE_STATUS_LABEL[gate.status]}
+      {gate.upstream429Count > 0
+        ? ` · ${formatCount(gate.upstream429Count)}× 429`
+        : ""}
+    </Pill>
   );
 }
 

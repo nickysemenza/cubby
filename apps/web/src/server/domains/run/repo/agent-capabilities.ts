@@ -43,6 +43,8 @@ const memberControls = new Set<string>([
   "nutrition.remove_food",
   "nutrition.remove_recipe",
   "maintenance.run",
+  "maintenance.do_sql_write",
+  "maintenance_read.do_sql_read",
   "image.create_file_upload",
   "image.retry",
   "imports.fetch_logo",

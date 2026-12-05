@@ -10,6 +10,7 @@ import {
 import { inWorkContext } from "~/server/kernel/context";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
 import { localGoogleProviderOrigin } from "~/server/lib/local-google-provider-origin";
+import { getProviderGateStub } from "~/server/machinery/client";
 
 import {
   createBetterAuthGmailAccountStore,
@@ -60,8 +61,20 @@ export async function gmailProviderForUser(
     ...localGmailEndpoints(),
   })(userId);
   const identity = { userId, mailboxId: expectedMailboxId };
+  const gateKey = `gmail:${userId}`;
   const guarded = async <T>(request: () => Promise<T>): Promise<T> => {
-    const until = await readGmailProviderRetryAt(db, identity);
+    const gate = getProviderGateStub(gateKey);
+    const [enforcedIso, gateState] = gate
+      ? await Promise.all([
+          gate.enforcedRetryAt().catch(() => null),
+          gate.gateState().catch(() => null),
+        ])
+      : [null, null];
+    const gateUntil =
+      enforcedIso && Date.parse(enforcedIso) > Date.now()
+        ? new Date(enforcedIso)
+        : null;
+    const until = gateUntil ?? (await readGmailProviderRetryAt(db, identity));
     if (until) {
       const error = new GmailApiError({
         status: 429,
@@ -78,13 +91,35 @@ export async function gmailProviderForUser(
       throw deferred;
     }
     try {
-      return await request();
+      const response = await request();
+      if (
+        gate &&
+        gateState &&
+        (gateState.status !== "open" ||
+          gateState.streak > 0 ||
+          gateState.lastErrorDetail !== null)
+      ) {
+        await gate.reportOutcome({ outcome: "ok" }).catch(() => undefined);
+      }
+      return response;
     } catch (error) {
       if (!(error instanceof GmailApiError) || error.retryAt === undefined)
         throw error;
       const next = new Date(error.retryAt);
-      if (!options.readOnly)
-        await recordGmailProviderRetryAt(db, { ...identity, until: next });
+      if (!options.readOnly) {
+        await Promise.all([
+          recordGmailProviderRetryAt(db, { ...identity, until: next }),
+          gate
+            ? gate
+                .reportOutcome({
+                  outcome: "rate_limited",
+                  retryAfterMs: Math.max(0, next.getTime() - Date.now()),
+                  detail: error.message,
+                })
+                .catch(() => undefined)
+            : Promise.resolve(),
+        ]);
+      }
       if (!inWorkContext()) throw error;
       const deferred = new WorkDeferredError(error.message, next, "rate_limit");
       deferred.cause = error;

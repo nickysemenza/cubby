@@ -8,6 +8,7 @@ import {
   agentImportRunPurpose,
   coordinatorModelFor,
 } from "@cubby/schemas/import-run-agent";
+import type { ProviderGateState } from "@cubby/schemas/provider-gate";
 import {
   extractedPurchaseLine,
   preparePurchaseImportOut,
@@ -320,10 +321,18 @@ export async function loadRunTimeline(
   }));
 }
 
+export type RunExternalGateResolver = (input: {
+  purpose: string;
+  actorLedgerPartyShortcode: string | null;
+  actorLedgerPartyName: string | null;
+  waitCause: string | null;
+}) => Promise<ProviderGateState | null>;
+
 export async function loadRunDetail(
   db: Database,
   shortcode: string,
   preparedHeader?: ReturnType<typeof getRunHeaderByShortcode>,
+  resolveExternalGate?: RunExternalGateResolver,
 ): Promise<RunDetail> {
   const publicId = runShortcode.parse(shortcode);
   const database = getDb(db);
@@ -458,6 +467,20 @@ export async function loadRunDetail(
     const tier = usageModelTier(usage.model);
     byTier[tier] = (byTier[tier] ?? 0) + Number(usage.micros);
   }
+  const fundingPaused =
+    header.failureCode === "execution_limit" &&
+    ["paused_auth", "needs_review"].includes(header.status);
+  const externalGate =
+    (!header.endedAt || fundingPaused) && resolveExternalGate
+      ? await resolveExternalGate({
+          purpose: header.purpose,
+          actorLedgerPartyShortcode: run.actorLedgerPartyShortcode,
+          actorLedgerPartyName: run.actorLedgerPartyName,
+          waitCause: fundingPaused
+            ? "funding"
+            : (healthRows.waitingOn?.cause ?? null),
+        })
+      : null;
   const health = buildRunHealth(healthRows, {
     now,
     status: header.status,
@@ -471,6 +494,7 @@ export async function loadRunDetail(
       controlHistory
         .findLast((e) => e.action === "watchdog_nudge")
         ?.createdAt.toISOString() ?? null,
+    externalGate,
   });
   const agentPurpose = agentImportRunPurpose.safeParse(header.purpose);
   return {

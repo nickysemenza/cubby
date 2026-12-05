@@ -1,7 +1,11 @@
 # ADR 0025: Shrink Cubby's machinery in place on Workers and Neon
 
-Status: Superseded in part by [reconciler ownership](0029-evidence-facts-and-reconcilers.md)
-and [quiet hours](0030-bounded-windows-for-routine-background-work.md).
+Status: Superseded in part by [reconciler ownership](0029-evidence-facts-and-reconcilers.md),
+[quiet hours](0030-bounded-windows-for-routine-background-work.md) and
+[Run actors and provider gates](0034-durable-object-run-actors-and-provider-gates.md).
+ADR 0034 replaces decisions 1, 2, 3 and 10 where they keep machinery state,
+Run execution and recurring Passes in Postgres, and allows operator SQL against
+machinery, gate and Run Durable Objects. Household data stays in Neon.
 
 ## Context
 

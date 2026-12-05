@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { kernelWaitCause } from "./kernel/machinery";
 import { kernelStage } from "./kernel/stage";
+import { providerGateState } from "./provider-gate";
 
 const timestamp = z.iso.datetime();
 const durationHistory = z.array(
@@ -56,6 +57,7 @@ export const runHealth = z.object({
   ),
   stallReason: z.string().nullable(),
   lastWatchdogNudgeAt: timestamp.nullable(),
+  externalGate: providerGateState.nullable().default(null),
   debug: z.object({
     passes: z.array(
       z.object({

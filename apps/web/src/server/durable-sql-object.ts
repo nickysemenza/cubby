@@ -4,8 +4,11 @@ import type {
   SqlStorageCursor,
   SqlStorageValue,
 } from "@cloudflare/workers-types";
+import { createLogger } from "@cubby/worker-tracing";
 import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
 import { DurableObject } from "cloudflare:workers";
+
+const sqlDoLog = createLogger("durable-sql-object");
 
 import {
   durableSqlOperation,
@@ -115,6 +118,9 @@ function readResult(
 }
 
 export abstract class SqlDurableObject extends DurableObject<Env> {
+  /** Override in alarm-driven DOs to rearm alarms after an operator `--write` SQL mutation. */
+  protected onOperatorWrite?(): void | Promise<void>;
+
   operatorSql(input: DurableSqlOperation): DurableSqlResult {
     const operation = durableSqlOperation.safeParse(input);
     if (!operation.success)
@@ -122,17 +128,31 @@ export abstract class SqlDurableObject extends DurableObject<Env> {
     try {
       const op = operation.data;
       const sql = op.kind === "schema" ? catalog : admitStatement(op);
+      const isWrite = op.kind === "query" && op.write;
       const run = () =>
         readResult(
           this.ctx.storage.sql.exec(
             sql,
             ...(op.kind === "query" ? op.params : []),
           ),
-          op.kind === "query" && op.write,
+          isWrite,
         );
-      return op.kind === "query" && op.write
-        ? this.ctx.storage.transactionSync(run)
-        : run();
+      const result = isWrite ? this.ctx.storage.transactionSync(run) : run();
+      if (isWrite && result.ok && this.onOperatorWrite) {
+        const hook = this.onOperatorWrite.bind(this);
+        this.ctx.waitUntil(
+          Promise.resolve()
+            .then(() => hook())
+            .catch((error: unknown) => {
+              sqlDoLog.warn("operator_write_hook_failed", {
+                error: scrubErrorMessage(
+                  error instanceof Error ? error.message : String(error),
+                ),
+              });
+            }),
+        );
+      }
+      return result;
     } catch (error) {
       return {
         ok: false,

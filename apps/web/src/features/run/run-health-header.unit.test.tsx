@@ -66,6 +66,20 @@ const heldHealth: RunHealth = {
     },
   ],
   lastWatchdogNudgeAt: at(-180),
+  externalGate: {
+    gateKey: "shop:LPY-2345",
+    provider: "shop",
+    label: "Shop · Fixture Member",
+    connected: true,
+    status: "rate_limited",
+    blockedUntil: at(38),
+    streak: 3,
+    upstream429Count: 3,
+    localDeferralCount: 2,
+    lastErrorDetail: "Synthetic 429: slow down",
+    waitingRunCount: 1,
+    updatedAt: at(-10),
+  },
   debug: {
     passes: [
       {
@@ -178,6 +192,9 @@ describe("Run health header", () => {
     expect(header.textContent).toMatch(
       /Held for quiet hours · shop_sync until .+ \(\+\d+ s\)/,
     );
+    expect(header).toHaveTextContent(
+      "External gate: Shop · Fixture Member · Rate limited · 3× 429",
+    );
     expect(header).toHaveTextContent("Cubby nudged this Run at");
     expect(header).toHaveTextContent("12 s ago");
     expect(header).toHaveTextContent("expired");
@@ -226,6 +243,9 @@ describe("Run health header", () => {
     expect(passes).toHaveTextContent("Shop 429");
     expect(passes).toHaveTextContent("5 / 5");
     expect(passes).toHaveTextContent('"page": 3');
+    const debug = document.getElementById("run-debug");
+    expect(debug).toHaveTextContent("shop:LPY-2345");
+    expect(debug).toHaveTextContent("Synthetic 429: slow down");
   });
 });
 

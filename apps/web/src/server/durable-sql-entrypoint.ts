@@ -22,15 +22,19 @@ export class DurableObjectSql extends WorkerEntrypoint<Env> {
     if (!parsedTarget.success || !parsedOperation.success)
       return { ok: false, error: "Invalid SQL target or operation." };
 
-    const { binding, id } = parsedTarget.data;
+    const { binding } = parsedTarget.data;
     const op = parsedOperation.data;
     const start = Date.now();
     let result: DurableSqlResult;
+    let resolvedId = "id" in parsedTarget.data ? parsedTarget.data.id : null;
     try {
       const namespace = this.env[binding];
-      using response = await namespace
-        .get(namespace.idFromString(id))
-        .operatorSql(op);
+      const objectId =
+        "id" in parsedTarget.data
+          ? namespace.idFromString(parsedTarget.data.id)
+          : namespace.idFromName(parsedTarget.data.name);
+      resolvedId = objectId.toString();
+      using response = await namespace.get(objectId).operatorSql(op);
       result = { ...response };
     } catch (error) {
       const cause = scrubErrorMessage(
@@ -43,7 +47,10 @@ export class DurableObjectSql extends WorkerEntrypoint<Env> {
     }
     log.info("execute", {
       binding,
-      objectId: id,
+      objectId: resolvedId,
+      ...("name" in parsedTarget.data
+        ? { objectName: parsedTarget.data.name }
+        : {}),
       operation: op.kind === "query" && op.write ? "write" : op.kind,
       outcome: result.ok ? "success" : "error",
       durationMs: Date.now() - start,

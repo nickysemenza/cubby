@@ -34,3 +34,5 @@ export { PurchaseImportRunAgent } from "~/server/domains/purchase-import/operati
 
 export { DurableObjectSql } from "~/server/durable-sql-entrypoint";
 export { ImageProcessingDurableObject } from "~/server/domains/image-processing/operations/durable-object";
+export { HouseholdMachineryDurableObject } from "~/server/machinery/household/durable-object";
+export { ProviderGateDurableObject } from "~/server/machinery/provider-gate/durable-object";

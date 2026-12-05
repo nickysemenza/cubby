@@ -5,6 +5,7 @@ import {
   type NocTopology,
   type NocTopologyInput,
 } from "@cubby/schemas/observability";
+import type { ProviderGateState } from "@cubby/schemas/provider-gate";
 import {
   HOUSEHOLD_TIMEZONE,
   QUIET_HOURS_END,
@@ -62,6 +63,7 @@ export async function readNocTopology(
     db: Database,
     now: Date,
   ) => Promise<{ runs: number; work: number }>,
+  readProviderGates?: (db: Database) => Promise<ProviderGateState[]>,
 ): Promise<NocTopology> {
   const { window = "7d" } = input;
   // One canonical code keys the snapshot however a caller spelled it.
@@ -90,15 +92,23 @@ export async function readNocTopology(
       const vendorId = vendorShortcode
         ? await resolveOrThrow(db, "vendor", vendorShortcode)
         : undefined;
-      const [evidence, shop, schedule, metrics, funding, calendar] =
-        await Promise.all([
-          readNocEvidence(db, since, vendorId),
-          shopTimeline(db, shopGate),
-          readScheduledJobs(db),
-          readExecutionMetrics(now),
-          readFunding(db, now),
-          inspectCalendar(),
-        ]);
+      const [
+        evidence,
+        shop,
+        schedule,
+        metrics,
+        funding,
+        calendar,
+        providerGates,
+      ] = await Promise.all([
+        readNocEvidence(db, since, vendorId),
+        shopTimeline(db, shopGate),
+        readScheduledJobs(db),
+        readExecutionMetrics(now),
+        readFunding(db, now),
+        inspectCalendar(),
+        readProviderGates ? readProviderGates(db) : Promise.resolve([]),
+      ]);
       return {
         ...buildNocGraph({
           evidence,
@@ -113,6 +123,7 @@ export async function readNocTopology(
         neonState: "awake" as const,
         neonTimeline: wakeTimeline(metrics.neonTimeline, now),
         neonTimelineObserved: metrics.neonTimeline.length > 0,
+        providerGates,
       };
     },
     input.forceRefresh,

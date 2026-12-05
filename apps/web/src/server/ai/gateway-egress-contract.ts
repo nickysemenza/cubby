@@ -1,4 +1,5 @@
 import type { FundingRefusalSource } from "@cubby/schemas/mail-import-settings";
+import type { ProviderGateState } from "@cubby/schemas/provider-gate";
 import { aiGatewayMetadataSchema } from "@cubby/shared/ai/gateway-metadata";
 import { gatewayProviderSchema } from "@cubby/shared/ai/models";
 import { z } from "zod";
@@ -106,4 +107,5 @@ export interface AiGatewayEgressRpc {
     eventId: string,
     tokens: number,
   ): Promise<{ priorTokens: number }>;
+  providerGateState(now?: number): Promise<ProviderGateState>;
 }

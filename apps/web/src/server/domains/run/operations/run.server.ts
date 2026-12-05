@@ -40,6 +40,7 @@ import { getRunWorkProgress } from "~/server/domains/run/repo/work-progress";
 import { appErrorFromUnknown, createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import type { AuthenticatedRequestContext } from "~/server/http/request-context";
+import { readExternalGateForRun } from "~/server/machinery/provider-gate/read-all";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 /** Import runs belong to a household member's ledger party. */
@@ -272,7 +273,9 @@ export const runHandlers = implementOperationDomain(runContract, {
   },
   work: async (context, input) => {
     await memberParty(context);
-    return loadRunDetail(context.db, input.runId);
+    return loadRunDetail(context.db, input.runId, undefined, (run) =>
+      readExternalGateForRun(context.db, run),
+    );
   },
   commitPrepared: async (context, { runId, operationId, ...input }) => {
     await memberParty(context);

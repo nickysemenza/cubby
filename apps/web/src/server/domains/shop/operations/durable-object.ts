@@ -1,4 +1,5 @@
 import type { DurableObjectState } from "@cloudflare/workers-types";
+import type { ProviderGateState } from "@cubby/schemas/provider-gate";
 import {
   BACKGROUND_TASK_MESSAGE_VERSION,
   type BackgroundTaskMessageInput,
@@ -85,6 +86,8 @@ export class ShopAccountDurableObject
     } catch (error) {
       if (error instanceof ShopRateLimitedError) {
         if (error.source === "local_gate") await this.store.recordDeferral();
+        if (error.detail) await this.store.recordErrorDetail(error.detail);
+        await this.publishGateChange();
         return {
           ok: false as const,
           code: error.code,
@@ -103,12 +106,66 @@ export class ShopAccountDurableObject
       throw error;
     }
   }
+  private async publishGateChange() {
+    try {
+      await this.env.DB_FRESHNESS?.getByName("household").publishChanges({
+        providerGate: null,
+        machinery: null,
+      });
+    } catch {
+      // SILENT: Best-effort UI refresh doorbell; clients resync on reconnect or next read.
+    }
+  }
+  protected override onOperatorWrite() {
+    return this.rearmAlarm();
+  }
   async gateState() {
     const [status, gate] = await Promise.all([
       this.oauth.status(),
       this.store.gate(),
     ]);
     return { connected: status.connected, ...gate };
+  }
+  async providerGateState(
+    gateKey: string,
+    label: string,
+  ): Promise<ProviderGateState> {
+    const now = Date.now();
+    const [status, details] = await Promise.all([
+      this.oauth.status(),
+      this.store.gateDetails(),
+    ]);
+    const quietEnd = quietHoursEndAt(now);
+    let gateStatus: ProviderGateState["status"];
+    let blockedUntil: string | null = null;
+    if (!status.connected) {
+      gateStatus = "disconnected";
+    } else if (details.retryAt) {
+      gateStatus = "rate_limited";
+      const retryMs = Date.parse(details.retryAt);
+      blockedUntil = new Date(
+        quietEnd !== null ? Math.max(retryMs, quietEnd) : retryMs,
+      ).toISOString();
+    } else if (quietEnd !== null && details.waitingRunCount > 0) {
+      gateStatus = "quiet_hours";
+      blockedUntil = new Date(quietEnd).toISOString();
+    } else {
+      gateStatus = "open";
+    }
+    return {
+      gateKey,
+      provider: "shop",
+      label,
+      connected: status.connected,
+      status: gateStatus,
+      blockedUntil,
+      streak: details.streak,
+      upstream429Count: details.upstream429Count,
+      localDeferralCount: details.localDeferralCount,
+      lastErrorDetail: details.lastErrorDetail,
+      waitingRunCount: details.waitingRunCount,
+      updatedAt: details.updatedAt,
+    };
   }
   status() {
     return this.oauth.status();

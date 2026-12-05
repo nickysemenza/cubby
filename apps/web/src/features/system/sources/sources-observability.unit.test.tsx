@@ -95,6 +95,36 @@ const populated: SourcesOverview = {
         },
       ],
     },
+    providerGates: [
+      {
+        gateKey: "shop:LPY-2345",
+        provider: "shop",
+        label: "Shop · Fixture Member",
+        connected: true,
+        status: "rate_limited",
+        blockedUntil: at(12),
+        streak: 3,
+        upstream429Count: 3,
+        localDeferralCount: 2,
+        lastErrorDetail: "Synthetic 429: slow down",
+        waitingRunCount: 1,
+        updatedAt: at(-1),
+      },
+      {
+        gateKey: "gmail:LPY-2345",
+        provider: "gmail",
+        label: "Gmail · Fixture Member",
+        connected: true,
+        status: "open",
+        blockedUntil: null,
+        streak: 0,
+        upstream429Count: 0,
+        localDeferralCount: 0,
+        lastErrorDetail: null,
+        waitingRunCount: 0,
+        updatedAt: null,
+      },
+    ],
     purchaseConvergence: {
       total: 10,
       threeWayMatched: 6,
@@ -231,6 +261,13 @@ describe("SourcesObservability", () => {
     expect(
       screen.getByText("Mar 2026 Mail: Searched, found orders, 14 emails"),
     ).toBeInTheDocument();
+    const gates = screen.getByRole("table", { name: "Provider gates" });
+    expect(gates).toHaveTextContent("Shop · Fixture Member");
+    expect(gates).toHaveTextContent("Rate limited");
+    expect(gates.textContent).toMatch(/\(\+1[12] min( \d+ s)?\)/);
+    expect(gates).toHaveTextContent("Synthetic 429: slow down");
+    expect(gates).toHaveTextContent("Gmail · Fixture Member");
+    expect(gates).toHaveTextContent("Open");
     expect(
       screen.getByRole("table", { name: "Recent Shop sync windows" }),
     ).toBeInTheDocument();

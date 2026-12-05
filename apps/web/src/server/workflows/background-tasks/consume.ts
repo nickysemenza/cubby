@@ -171,6 +171,11 @@ export async function handleBackgroundQueueBatch(
       ]).catch((error: unknown) => ports.captureException(error));
     }
     for (const message of batch.messages) message.ack();
+    if (!continuing && (!immediate || immediate.getTime() > now)) {
+      const { markHouseholdMachineryDirtyDrained } =
+        await import("~/server/machinery/client");
+      await markHouseholdMachineryDirtyDrained(now);
+    }
     if (result.ran) await ports.afterSuccess?.();
   } catch (error) {
     ports.captureException(error);

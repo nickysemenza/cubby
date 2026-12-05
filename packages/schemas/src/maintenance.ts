@@ -96,6 +96,8 @@ export const runtimeInfoSchema = z.object({
     telemetryQueue: z.boolean(),
     telemetry: z.boolean(),
     shopAccount: z.boolean(),
+    householdMachinery: z.boolean().default(false),
+    providerGate: z.boolean().default(false),
     usdaRelease: z.boolean(),
     mediaBucket: z.boolean(),
     images: z.boolean(),
@@ -118,6 +120,50 @@ export const repairImageDimensionsOutSchema = z.object({
 export type RepairImageDimensionsInput = z.infer<
   typeof repairImageDimensionsInputSchema
 >;
+
+const mcpDurableSqlBindingSchema = z.enum([
+  "HOUSEHOLD_MACHINERY",
+  "PROVIDER_GATE",
+  "PURCHASE_IMPORT_RUN",
+  "SHOP_ACCOUNT",
+]);
+
+const doSqlParam = z.union([z.string(), z.number(), z.null()]);
+const doSqlCell = z.union([
+  z.string(),
+  z.number(),
+  z.null(),
+  z.object({ base64: z.string() }),
+]);
+
+export const doSqlReadInputSchema = z.strictObject({
+  binding: mcpDurableSqlBindingSchema,
+  /** Named DO key resolved via idFromName (e.g. "household", "gmail:<userId>"). */
+  name: z.string().min(1).max(200),
+  /** Omit sql to inspect sqlite_schema tables; supply SELECT/WITH to query. */
+  sql: z.string().min(1).max(100_000).optional(),
+  params: z.array(doSqlParam).max(100).optional(),
+});
+
+export const doSqlWriteInputSchema = z.strictObject({
+  binding: mcpDurableSqlBindingSchema,
+  name: z.string().min(1).max(200),
+  sql: z.string().min(1).max(100_000),
+  params: z.array(doSqlParam).max(100).optional(),
+});
+
+export const doSqlOutSchema = z.object({
+  ok: z.boolean(),
+  binding: mcpDurableSqlBindingSchema,
+  name: z.string(),
+  columns: z.array(z.string()).default([]),
+  rows: z.array(z.array(doSqlCell)).default([]),
+  rowsRead: count.default(0),
+  rowsWritten: count.default(0),
+  truncated: z.boolean().default(false),
+  error: z.string().nullable().default(null),
+});
+export type DoSqlOut = z.infer<typeof doSqlOutSchema>;
 export type RepairImageDimensionsOut = z.infer<
   typeof repairImageDimensionsOutSchema
 >;

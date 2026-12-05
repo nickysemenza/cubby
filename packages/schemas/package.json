@@ -32,6 +32,7 @@
     "./mailbox-research": "./src/mailbox-research.ts",
     "./mail-coverage-control": "./src/mail-coverage-control.ts",
     "./shop-fields": "./src/shop-fields.ts",
+    "./provider-gate": "./src/provider-gate.ts",
     "./observability": "./src/observability.ts",
     "./mail-coverage": "./src/mail-coverage.ts",
     "./mail-import-outcome": "./src/mail-import-outcome.ts",

@@ -55,7 +55,10 @@ export const observabilityContract = defineContract(
       output: nocTopology,
       description:
         "Live architecture, evidence flows and runtime health for a window or vendor. Quiet hours serve the retained slice.",
-      cache: { tags: [], profile: "live-status" },
+      cache: {
+        tags: [["machinery"], ["providerGate"]],
+        profile: "live-status",
+      },
     }),
     sourcesOverview: query({
       readPolicy: "strong",
@@ -63,7 +66,10 @@ export const observabilityContract = defineContract(
       output: sourcesOverview,
       description:
         "Household source coverage, intake and purchase reconciliation. Quiet hours serve the last retained snapshot.",
-      cache: { tags: [], profile: "live-status" },
+      cache: {
+        tags: [["machinery"], ["providerGate"]],
+        profile: "live-status",
+      },
     }),
     qualityOverview: query({
       readPolicy: "strong",
