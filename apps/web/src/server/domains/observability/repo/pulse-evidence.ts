@@ -88,7 +88,12 @@ export function readVitals(db: Database, now: Date) {
 }
 
 const event = shipmentEventKind.enum;
-export function readArrivals(db: Database, member: LedgerPartyId | null) {
+export function readArrivals(
+  db: Database,
+  member: LedgerPartyId | null,
+  now: Date,
+) {
+  const today = sql`${householdLocalDate(now)}::date`;
   return reportRows(
     db,
     shape.arriving.element,
@@ -98,6 +103,7 @@ export function readArrivals(db: Database, member: LedgerPartyId | null) {
       WHEN o.event->'time'->>'kind'=${"date"} THEN (o.event->'time'->>'value')::date END AS day
     FROM "ShipmentObservation" o WHERE o."supersededById" IS NULL),
     tracking AS (SELECT "shipmentId",(array_agg(kind ORDER BY day DESC NULLS LAST,e."lastSeenAt" DESC,e.id) FILTER (WHERE forecast IS NOT TRUE))[1] AS status,
+      (array_agg(coalesce(day,(e."lastSeenAt" AT TIME ZONE 'UTC' AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date) ORDER BY day DESC NULLS LAST,e."lastSeenAt" DESC,e.id) FILTER (WHERE forecast IS NOT TRUE))[1] AS "statusDay",
       (array_agg(day ORDER BY e."lastSeenAt" DESC,e.id) FILTER (WHERE forecast AND kind=${event.delivered} AND day IS NOT NULL))[1] AS eta,
       bool_or(forecast IS NOT TRUE AND kind IN (${event.delivered},${event.cancelled},${event.returned})) AS terminal,
       bool_or(c."emailId" IS NOT NULL AND mail."ledgerPartyId"=${member}::uuid) AS mail,
@@ -105,14 +111,17 @@ export function readArrivals(db: Database, member: LedgerPartyId | null) {
       FROM events e LEFT JOIN "ShipmentSourceCapture" c ON c.id=e."sourceCaptureId" LEFT JOIN "Email" mail ON mail.id=c."emailId" AND ${notDeleted("mail")}
       LEFT JOIN "ShopOrder" so ON so.id=c."shopOrderId" AND ${notDeleted("so")} GROUP BY "shipmentId")
     SELECT s.shortcode AS "shipmentShortcode",p.shortcode AS "purchaseShortcode",coalesce(v.name,s.name,${"Unknown seller"}) AS "vendorName",
-      carrier.name AS carrier,coalesce(t.status,${event.unknown}) AS status,coalesce(t.status=${event.out_for_delivery},false) AS "outForDelivery",t.eta::text AS "etaDate",
+      carrier.name AS carrier,coalesce(t.status,${event.unknown}) AS status,coalesce(t.status=${event.out_for_delivery} AND t."statusDay">=${today}-2,false) AS "outForDelivery",t.eta::text AS "etaDate",
       jsonb_build_object('hasEmail',coalesce(t.mail,false) OR EXISTS(SELECT FROM (${purchaseAssociatedEmailsSql(sql`p.id`)}) m WHERE m."ledgerPartyId"=${member}::uuid),
         'hasShop',coalesce(t.shop,false) OR EXISTS(SELECT FROM "ShopOrder" so WHERE so."linkedPurchaseId"=p.id AND so."ledgerPartyId"=${member}::uuid AND so.source<>${shopOrderSource.enum.shipment} AND ${notDeleted("so")}),
         'hasCharge',EXISTS(SELECT FROM "FinancialTransactionAllocation" a JOIN "FinancialTransaction" f ON f.id=a."transactionId" AND ${notDeleted("f")} WHERE a."purchaseId"=p.id AND ${notDeleted("a")}), 'delivered',false) AS convergence
     FROM tracking t JOIN "Shipment" s ON s.id=t."shipmentId" AND ${notDeleted("s")} LEFT JOIN "Purchase" p ON p.id=s."purchaseId" AND ${notDeleted("p")}
     LEFT JOIN "Vendor" v ON v.id=p."vendorId" AND ${notDeleted("v")} LEFT JOIN "Vendor" carrier ON carrier.id=s."carrierId" AND ${notDeleted("carrier")}
-    WHERE NOT t.terminal AND s.purpose<>${shipmentPurpose.enum.outgoing} AND (t.status IN (${event.vendor_shipped},${event.carrier_possession},${event.in_transit},${event.out_for_delivery},${event.label_created},${event.delivery_attempt}) OR t.eta IS NOT NULL)
-    ORDER BY "outForDelivery" DESC,t.eta NULLS LAST,s.shortcode`,
+    WHERE NOT t.terminal AND s.purpose<>${shipmentPurpose.enum.outgoing}
+      AND ((t.status IN (${event.vendor_shipped},${event.carrier_possession},${event.in_transit},${event.out_for_delivery},${event.label_created},${event.delivery_attempt}) AND t."statusDay">=${today}-30)
+        OR (t.eta IS NOT NULL AND t.eta>=${today}-3))
+    ORDER BY "outForDelivery" DESC,t.eta NULLS LAST,t."statusDay" DESC NULLS LAST,s.shortcode
+    LIMIT 50`,
   );
 }
 const photoPhase = {

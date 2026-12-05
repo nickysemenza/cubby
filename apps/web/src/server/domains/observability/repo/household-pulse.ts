@@ -129,7 +129,7 @@ export async function readHouseholdPulse(
         await Promise.all([
           pulseFacts(db, member.id, now),
           readVitals(db, now),
-          readArrivals(db, member.id),
+          readArrivals(db, member.id, now),
           outcomeItems(db, start, member.since ?? start),
           countNeedsYou(db, member.id),
           inspect(),

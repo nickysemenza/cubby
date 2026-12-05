@@ -74,14 +74,18 @@ public enum HouseholdPulseRefresh {
     }
 }
 
-/// What the app does to its "Out for delivery" Live Activities after a fresh pulse: one Activity
-/// per shipment the carrier has out for delivery, ended once it is delivered or no longer out.
+/// What the app does to its "Out for delivery" Live Activities after a fresh pulse: up to
+/// `maxConcurrent` shipments the carrier has out for delivery, ended once delivered, gone, or
+/// beyond the cap so the app stays within iOS's per-app Live Activity limit.
 public struct DeliveryActivityPlan: Equatable, Sendable {
+    /// Leaves headroom in iOS's per-app Live Activity limit for device work, photo runs, cook and count.
+    public static let maxConcurrent = 3
+
     public var start: [HouseholdPulseSnapshot.Delivery] = []
     public var update: [HouseholdPulseSnapshot.Delivery] = []
     /// Delivered shipments: end showing the delivered state.
     public var delivered: [HouseholdPulseSnapshot.Delivery] = []
-    /// Shipment shortcodes no longer out for delivery: end without a final state.
+    /// Shipment shortcodes no longer out for delivery or beyond `limit`: end without a final state.
     public var end: [String] = []
 
     public init(
@@ -94,24 +98,34 @@ public struct DeliveryActivityPlan: Equatable, Sendable {
         self.end = end
     }
 
-    /// - Parameter tracked: the shipments that already have a running Activity. Every tracked
-    ///   shipment still out for delivery is listed in `update`; the caller skips unchanged state.
+    /// - Parameters:
+    ///   - tracked: the shipments that already have a running Activity.
+    ///   - limit: maximum concurrent delivery Activities to keep or start.
     public static func plan(
-        for snapshot: HouseholdPulseSnapshot, tracked: Set<String>
+        for snapshot: HouseholdPulseSnapshot, tracked: Set<String>, limit: Int = maxConcurrent
     ) -> DeliveryActivityPlan {
+        let cap = max(0, limit)
         var plan = DeliveryActivityPlan()
         var seen: Set<String> = []
+        var kept: Set<String> = []
         for item in snapshot.outForDeliveryItems where seen.insert(item.shipmentShortcode).inserted {
             let running = tracked.contains(item.shipmentShortcode)
             if item.delivered {
-                if running { plan.delivered.append(item) }
-            } else if running {
+                if running {
+                    plan.delivered.append(item)
+                    kept.insert(item.shipmentShortcode)
+                }
+                continue
+            }
+            guard plan.update.count + plan.start.count < cap else { continue }
+            kept.insert(item.shipmentShortcode)
+            if running {
                 plan.update.append(item)
             } else {
                 plan.start.append(item)
             }
         }
-        plan.end = tracked.subtracting(seen).sorted()
+        plan.end = tracked.subtracting(kept).sorted()
         return plan
     }
 }
