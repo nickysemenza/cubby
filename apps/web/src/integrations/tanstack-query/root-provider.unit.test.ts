@@ -1,8 +1,9 @@
 import { QueryObserver } from "@tanstack/react-query";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { seedEditorTestMetadata } from "#web/tests/editor-metadata.fixtures.ts";
+import * as errorDetails from "~/ui/feedback/error-details";
 
 import { entityRipple, ripple } from "./cache-tags";
 import { matchesTags } from "./operation-cache";
@@ -154,5 +155,61 @@ describe("root MutationCache invalidation", () => {
         [["shipment"], ["entity", "filterOptions"]],
       ),
     ).toEqual([["shipment"], ["entity", "filterOptions"]]);
+  });
+});
+
+describe("root QueryCache toast policy", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("suppresses error toasts for unobserved prefetches while toasting observed and imperative failures", async () => {
+    const toastSpy = vi
+      .spyOn(errorDetails, "showErrorToast")
+      .mockImplementation(() => undefined);
+    const { queryClient } = getContext();
+    const error = new Error("Synthetic pool timeout");
+
+    await queryClient.prefetchQuery({
+      queryKey: ["synthetic-hover-preload"],
+      queryFn: async () => {
+        throw error;
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(toastSpy).not.toHaveBeenCalled();
+
+    await queryClient
+      .fetchQuery({
+        queryKey: ["synthetic-imperative-read"],
+        queryFn: async () => {
+          throw error;
+        },
+      })
+      .catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(toastSpy).toHaveBeenCalledTimes(1);
+
+    toastSpy.mockClear();
+    const observedKey = ["synthetic-mounted-route"];
+    const observer = new QueryObserver(queryClient, {
+      queryKey: observedKey,
+      enabled: false,
+      queryFn: async () => {
+        throw error;
+      },
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    try {
+      await queryClient.prefetchQuery({
+        queryKey: observedKey,
+        queryFn: async () => {
+          throw error;
+        },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(toastSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe();
+      queryClient.clear();
+    }
   });
 });

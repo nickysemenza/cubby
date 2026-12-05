@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import { createDatabase } from "~/server/db/database-runtime";
 import { createAppError } from "~/server/errors/app-error";
+import { observeDatabaseWriteStatement } from "~/server/errors/db-errors";
 import { type Principal, systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import type { ObservedResult } from "~/server/observability/observed-request";
@@ -45,9 +46,11 @@ const markCalendarDirty =
 const recordDatabaseWrite = vi.fn(async () => undefined);
 const observedOperations: string[] = [];
 const inspections: ObservedResult[] = [];
+const sleep = vi.fn(async () => undefined);
 const runtime: OperationExecutorRuntime = {
   markCalendarDirty,
   recordDatabaseWrite,
+  sleep,
   observe: async (definition, observation, run) => {
     observedOperations.push(definition.id);
     const result = await run(span);
@@ -516,5 +519,122 @@ describe("executeOperation", () => {
         },
       }),
     ).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("retries transient pool-slot timeouts on read-only queries and stops once recovered or exhausted", async () => {
+    const poolSlotTimeout = () =>
+      Object.assign(
+        new Error("Failed query: SELECT 1", {
+          cause: Object.assign(
+            new Error("Timed out while waiting for an open slot in the pool."),
+            { code: "58000" },
+          ),
+        }),
+        { name: "DrizzleQueryError" },
+      );
+
+    let attempts = 0;
+    const recovered = await executeOperation({
+      operation: "entity.list",
+      type: "query",
+      input: { entity: "email" },
+      inputSchema: z.object({ entity: z.string() }),
+      outputSchema: z.object({ ok: z.boolean() }),
+      request: request(),
+      run: async () => {
+        attempts += 1;
+        if (attempts < 3) throw poolSlotTimeout();
+        return { ok: true };
+      },
+    });
+    expect(recovered).toEqual({ ok: true, data: { ok: true } });
+    expect(attempts).toBe(3);
+    expect(sleep).toHaveBeenNthCalledWith(1, 250, expect.any(AbortSignal));
+    expect(sleep).toHaveBeenNthCalledWith(2, 500, expect.any(AbortSignal));
+    expect(setAttribute).toHaveBeenCalledWith("cubby.db.read_retries", 2);
+    expect(inspections).toMatchObject([{ workload: "ui" }]);
+
+    sleep.mockClear();
+    let exhaustedAttempts = 0;
+    const exhausted = await executeOperation({
+      operation: "entity.list",
+      type: "query",
+      input: { entity: "email" },
+      inputSchema: z.object({ entity: z.string() }),
+      outputSchema: z.object({ ok: z.boolean() }),
+      request: request(),
+      run: async () => {
+        exhaustedAttempts += 1;
+        throw poolSlotTimeout();
+      },
+    });
+    expect(exhausted).toMatchObject({
+      ok: false,
+      error: {
+        code: "INTERNAL_SERVER_ERROR",
+        message: "Timed out while waiting for an open slot in the pool.",
+      },
+    });
+    expect(exhaustedAttempts).toBe(3);
+    expect(sleep).toHaveBeenCalledTimes(2);
+  });
+
+  it("never retries mutations, external/model-backed queries, or queries that observed write SQL", async () => {
+    const poolSlotTimeout = () =>
+      Object.assign(
+        new Error("Timed out while waiting for an open slot in the pool."),
+        { code: "58000" },
+      );
+
+    const mutationRun = vi.fn(async () => {
+      throw poolSlotTimeout();
+    });
+    await expect(
+      executeOperation({
+        operation: "entity.mutate",
+        type: "mutation",
+        input: {},
+        inputSchema: z.object({}),
+        outputSchema: z.object({ ok: z.boolean() }),
+        request: request(),
+        run: mutationRun,
+      }),
+    ).resolves.toMatchObject({ ok: false });
+    expect(mutationRun).toHaveBeenCalledOnce();
+
+    const externalQueryRun = vi.fn(async () => {
+      throw poolSlotTimeout();
+    });
+    await expect(
+      executeOperation({
+        operation: "entity.list",
+        type: "query",
+        input: {},
+        inputSchema: z.object({}),
+        outputSchema: z.object({ ok: z.boolean() }),
+        external: true,
+        request: request(),
+        run: externalQueryRun,
+      }),
+    ).resolves.toMatchObject({ ok: false });
+    expect(externalQueryRun).toHaveBeenCalledOnce();
+
+    const writeObservingQueryRun = vi.fn(async () => {
+      observeDatabaseWriteStatement('INSERT INTO "Email" (id) VALUES ($1)');
+      throw poolSlotTimeout();
+    });
+    await expect(
+      executeOperation({
+        operation: "entity.list",
+        type: "query",
+        input: {},
+        inputSchema: z.object({}),
+        outputSchema: z.object({ ok: z.boolean() }),
+        request: request(),
+        run: writeObservingQueryRun,
+      }),
+    ).resolves.toMatchObject({ ok: false });
+    expect(writeObservingQueryRun).toHaveBeenCalledOnce();
+    expect(sleep).not.toHaveBeenCalled();
   });
 });

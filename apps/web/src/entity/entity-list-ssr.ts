@@ -28,6 +28,7 @@ type EntityListLoaderArgs = {
   context: { queryClient: QueryClient };
   deps: ListSearch;
   abortController: AbortController;
+  preload?: boolean;
 };
 
 /** Bind the standard eager list loader while leaving route options literal. */
@@ -35,7 +36,12 @@ export function entityListLoader<E extends ListEntity>(
   entity: E,
   readProjection: ListReadProjection = declaredListReadProjection,
 ) {
-  return async ({ context, deps, abortController }: EntityListLoaderArgs) => {
+  return async ({
+    context,
+    deps,
+    abortController,
+    preload,
+  }: EntityListLoaderArgs) => {
     await ensureEntityMetadata(context.queryClient, entity);
     const { view } = resolveListView(context.queryClient, entity, deps);
     return ensureEntityListSsr({
@@ -53,6 +59,7 @@ export function entityListLoader<E extends ListEntity>(
         view === "table" &&
         listNested(context.queryClient, entity, deps),
       signal: abortController.signal,
+      preload,
     });
   };
 }
@@ -69,6 +76,7 @@ export async function ensureEntityListSsr<E extends ListEntity>(options: {
   defaultSort?: { orderBy: string; direction: "asc" | "desc" };
   nested?: boolean;
   signal?: AbortSignal;
+  preload?: boolean;
   readProjection?: ListReadProjection;
 }) {
   if (options.active === false) return;
@@ -114,7 +122,8 @@ export async function ensureEntityListSsr<E extends ListEntity>(options: {
             openingSearch,
           ),
         ];
-  const query = entityListFor(options.entity).browserInfiniteQueryOptions(
+  const speculative = options.preload === true;
+  const baseQuery = entityListFor(options.entity).browserInfiniteQueryOptions(
     compileEntityListInput(options.queryClient, options.entity, openingSearch, {
       defaultSort,
       fields,
@@ -125,9 +134,13 @@ export async function ensureEntityListSsr<E extends ListEntity>(options: {
           : undefined,
       groupBy,
     }),
-    // Initial rendering must not hold the primary read behind the batch timer.
-    { batch: false },
+    // Initial rendering must not hold the primary read behind the batch timer;
+    // hover preloads stay batched and mark themselves speculative.
+    speculative ? { speculative: true } : { batch: false },
   );
+  const query = speculative
+    ? { ...baseQuery, meta: { ...baseQuery.meta, speculative: true } }
+    : baseQuery;
   const cancelUnobserved = () => {
     const cached = options.queryClient
       .getQueryCache()
