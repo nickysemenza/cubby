@@ -289,7 +289,7 @@ async function retainedMailSources(
   return retained;
 }
 
-async function prepareProductCandidates(
+export async function prepareProductCandidates(
   db: Database,
   vendorId: VendorId,
   lines: readonly ExtractedPurchaseLine[],

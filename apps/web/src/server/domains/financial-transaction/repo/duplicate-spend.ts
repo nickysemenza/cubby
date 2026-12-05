@@ -9,9 +9,36 @@ import {
   purchase,
   vendor,
 } from "~/server/db/retained-tables";
+import { financialTransactionAllocation } from "~/server/db/schema";
 
 const DUPLICATE_SPEND_NAME_SIMILARITY = 0.15;
 export const DUPLICATE_SPEND_DAY_WINDOW = 7;
+const DUPLICATE_PURCHASE_SIMILAR_VENDOR_DAYS = 4;
+const DUPLICATE_PURCHASE_CROSS_VENDOR_LUMP_DAYS = 2;
+const DUPLICATE_PURCHASE_VENDOR_SIMILARITY = 0.4;
+const DUPLICATE_PURCHASE_LUMP_MIN_MINOR = 1000;
+const DUPLICATE_PURCHASE_ROUND_LUMP_MIN_MINOR = 5000;
+const DUPLICATE_PURCHASE_MAX_PEERS_PER_SCOPE = 5;
+
+export type DuplicatePurchaseMatchKind =
+  | "same_order_id"
+  | "same_vendor"
+  | "similar_vendor"
+  | "cross_vendor_lump";
+
+export type DuplicatePurchaseRow = {
+  purchaseEntityId: string;
+  purchaseId: string;
+  peerPurchaseEntityId: string;
+  peerPurchaseId: string;
+  vendorName: string | null;
+  peerVendorName: string | null;
+  amount: number;
+  purchaseDate: string | null;
+  peerDate: string | null;
+  dayDelta: number;
+  matchKind: DuplicatePurchaseMatchKind;
+};
 
 export type DuplicateSpendRow = {
   id: string;
@@ -122,3 +149,196 @@ export const duplicateSpendCandidatesSql = (expenseIds?: readonly string[]) => {
     SELECT * FROM ranked WHERE "rn" = 1 ORDER BY abs("cost") DESC
   `;
 };
+
+/**
+ * Candidate Purchase-vs-Purchase duplicates across same-order-id, same-vendor,
+ * similar-vendor, and cross-vendor bank-lump vs unsettled-order pairs.
+ * Anchors each pair on the canonical secondary Purchase so every pair surfaces
+ * once (while keeping up to 5 ranked peers so `distinct` decisions fall through).
+ */
+export const duplicatePurchaseCandidatesSql = (
+  purchaseIds?: readonly string[],
+) => sql`
+  WITH target_ids AS (
+    SELECT
+      p.id,
+      p.date,
+      lower(regexp_replace(COALESCE(p."orderId", ''), '[^a-zA-Z0-9]', '', 'g')) AS norm_oid
+    FROM ${purchase} p
+    WHERE ${notDeleted("p")}
+      AND p.date IS NOT NULL
+      ${purchaseIds ? sql`AND p.id = ANY(${columnArrayParam(purchaseIds)}::uuid[])` : sql``}
+  ),
+  scope_purchases AS (
+    SELECT
+      p.id,
+      p.shortcode,
+      p."vendorId",
+      v.name AS "vendorName",
+      p.date,
+      p."orderId",
+      lower(regexp_replace(COALESCE(p."orderId", ''), '[^a-zA-Z0-9]', '', 'g')) AS norm_oid,
+      p."createdAt",
+      COALESCE(
+        p."statedTotalMinor",
+        COALESCE(sum(e."costMinor"), 0)
+      )::bigint AS eff_total,
+      count(e.id)::int AS exp_cnt,
+      (
+        SELECT count(*)::int
+        FROM ${financialTransactionAllocation} a
+        WHERE a."purchaseId" = p.id AND ${notDeleted("a")}
+      ) AS tx_cnt,
+      (
+        SELECT array_agg(DISTINCT a."transactionId")
+        FROM ${financialTransactionAllocation} a
+        WHERE a."purchaseId" = p.id AND ${notDeleted("a")}
+      ) AS tx_ids
+    FROM ${purchase} p
+    LEFT JOIN ${vendor} v
+      ON v.id = p."vendorId" AND ${notDeleted("v")}
+    LEFT JOIN ${expense} e
+      ON e."purchaseId" = p.id AND ${notDeleted("e")}
+    WHERE ${notDeleted("p")}
+      AND p.date IS NOT NULL
+      AND (
+        EXISTS (
+          SELECT 1 FROM target_ids t
+          WHERE p.id = t.id
+            OR (p.date BETWEEN t.date - ${DUPLICATE_SPEND_DAY_WINDOW}::integer
+                           AND t.date + ${DUPLICATE_SPEND_DAY_WINDOW}::integer)
+            OR (
+              t.norm_oid <> ''
+              AND lower(regexp_replace(COALESCE(p."orderId", ''), '[^a-zA-Z0-9]', '', 'g')) = t.norm_oid
+            )
+        )
+      )
+    GROUP BY
+      p.id, p.shortcode, p."vendorId", v.name, p.date, p."orderId", p."createdAt", p."statedTotalMinor"
+  ),
+  pair AS (
+    SELECT
+      a.id AS "purchaseEntityId",
+      a.shortcode AS "purchaseId",
+      b.id AS "peerPurchaseEntityId",
+      b.shortcode AS "peerPurchaseId",
+      a."vendorName",
+      b."vendorName" AS "peerVendorName",
+      (a.eff_total::numeric / 100.0)::double precision AS "amount",
+      a.date::text AS "purchaseDate",
+      b.date::text AS "peerDate",
+      abs(a.date - b.date)::int AS "dayDelta",
+      CASE
+        WHEN a.norm_oid <> '' AND a.norm_oid = b.norm_oid THEN 'same_order_id'
+        WHEN a."vendorId" IS NOT NULL AND a."vendorId" = b."vendorId" THEN 'same_vendor'
+        WHEN COALESCE(a."vendorName", '') <> ''
+          AND COALESCE(b."vendorName", '') <> ''
+          AND greatest(
+            word_similarity(a."vendorName", b."vendorName"),
+            word_similarity(b."vendorName", a."vendorName")
+          ) >= ${DUPLICATE_PURCHASE_VENDOR_SIMILARITY}
+          THEN 'similar_vendor'
+        ELSE 'cross_vendor_lump'
+      END AS "matchKind",
+      CASE
+        WHEN a.norm_oid <> '' AND a.norm_oid = b.norm_oid THEN 0
+        WHEN a."vendorId" IS NOT NULL AND a."vendorId" = b."vendorId" THEN 1
+        WHEN COALESCE(a."vendorName", '') <> ''
+          AND COALESCE(b."vendorName", '') <> ''
+          AND greatest(
+            word_similarity(a."vendorName", b."vendorName"),
+            word_similarity(b."vendorName", a."vendorName")
+          ) >= ${DUPLICATE_PURCHASE_VENDOR_SIMILARITY}
+          THEN 2
+        ELSE 3
+      END AS match_rank
+    FROM scope_purchases a
+    JOIN scope_purchases b
+      ON a.id <> b.id
+     AND a.eff_total = b.eff_total
+     AND a.eff_total <> 0
+     ${purchaseIds ? sql`AND a.id = ANY(${columnArrayParam(purchaseIds)}::uuid[])` : sql``}
+     -- Strict canonical direction: b is the higher-priority keeper so each pair anchors once on a.
+     AND (
+       (b.norm_oid <> '') > (a.norm_oid <> '')
+       OR (
+         (b.norm_oid <> '') = (a.norm_oid <> '')
+         AND (
+           b.exp_cnt > a.exp_cnt
+           OR (
+             b.exp_cnt = a.exp_cnt
+             AND (
+               b.tx_cnt > a.tx_cnt
+               OR (
+                 b.tx_cnt = a.tx_cnt
+                 AND (
+                   b."createdAt" < a."createdAt"
+                   OR (b."createdAt" = a."createdAt" AND b.id < a.id)
+                 )
+               )
+             )
+           )
+         )
+       )
+     )
+     -- Two purchases settled by disjoint bank transactions are separate proven charges.
+     AND NOT (a.tx_cnt > 0 AND b.tx_cnt > 0 AND NOT (a.tx_ids && b.tx_ids))
+     -- Distinct printed order IDs prove separate orders.
+     AND NOT (a.norm_oid <> '' AND b.norm_oid <> '' AND a.norm_oid <> b.norm_oid)
+     AND (
+       (a.norm_oid <> '' AND a.norm_oid = b.norm_oid)
+       OR (
+         a."vendorId" IS NOT NULL
+         AND a."vendorId" = b."vendorId"
+         AND abs(a.date - b.date) <= ${DUPLICATE_SPEND_DAY_WINDOW}::integer
+       )
+       OR (
+         a."vendorId" IS DISTINCT FROM b."vendorId"
+         AND abs(a.date - b.date) <= ${DUPLICATE_PURCHASE_SIMILAR_VENDOR_DAYS}::integer
+         AND COALESCE(a."vendorName", '') <> ''
+         AND COALESCE(b."vendorName", '') <> ''
+         AND greatest(
+           word_similarity(a."vendorName", b."vendorName"),
+           word_similarity(b."vendorName", a."vendorName")
+         ) >= ${DUPLICATE_PURCHASE_VENDOR_SIMILARITY}
+       )
+       OR (
+         a."vendorId" IS DISTINCT FROM b."vendorId"
+         AND abs(a.date - b.date) <= ${DUPLICATE_PURCHASE_CROSS_VENDOR_LUMP_DAYS}::integer
+         AND abs(a.eff_total) >= ${DUPLICATE_PURCHASE_LUMP_MIN_MINOR}
+         AND (
+           abs(a.eff_total) % 100 NOT IN (0, 99)
+           OR (abs(a.eff_total) >= ${DUPLICATE_PURCHASE_ROUND_LUMP_MIN_MINOR} AND abs(a.date - b.date) <= 1)
+         )
+         AND (
+           (a.tx_cnt > 0 AND a.exp_cnt = 1 AND a."orderId" IS NULL AND b.tx_cnt = 0)
+           OR (b.tx_cnt > 0 AND b.exp_cnt = 1 AND b."orderId" IS NULL AND a.tx_cnt = 0)
+         )
+       )
+     )
+  ),
+  ranked AS (
+    SELECT
+      pair.*,
+      row_number() OVER (
+        PARTITION BY "purchaseEntityId"
+        ORDER BY match_rank ASC, "dayDelta" ASC, "peerPurchaseEntityId" ASC
+      ) AS rn
+    FROM pair
+  )
+  SELECT
+    "purchaseEntityId",
+    "purchaseId",
+    "peerPurchaseEntityId",
+    "peerPurchaseId",
+    "vendorName",
+    "peerVendorName",
+    "amount",
+    "purchaseDate",
+    "peerDate",
+    "dayDelta",
+    "matchKind"
+  FROM ranked
+  WHERE rn <= ${DUPLICATE_PURCHASE_MAX_PEERS_PER_SCOPE}
+  ORDER BY abs("amount") DESC, "purchaseEntityId" ASC, rn ASC
+`;

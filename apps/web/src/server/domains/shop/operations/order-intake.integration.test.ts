@@ -1,4 +1,8 @@
+import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
+import { statementDecisionInput } from "@cubby/schemas/statement-decision";
 import { and, eq } from "drizzle-orm";
+import { createEntity } from "tooling/factories/create";
+import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test-setup";
 import { expect, it, vi } from "vitest";
 
@@ -8,12 +12,15 @@ import {
   product,
   purchase,
   expense,
+  financialTransactionAllocation,
   shopOrder,
   sourceOrderObservation,
+  sourceTransactionRecord,
   entityExternalId,
   vendorAccount,
   purchasePaymentEvidence,
 } from "~/server/db/schema";
+import { deleteProducts } from "~/server/domains/product/repo/crud";
 import {
   memberImportWorld,
   memberImport,
@@ -23,6 +30,8 @@ import {
 import { normalizePaymentSet } from "~/server/domains/purchase-import/policy/retained-payments";
 import { readMailCoverage } from "~/server/domains/purchase-import/repo/gmail/mail-coverage";
 import { connectedOrderPurchaserProof } from "~/server/domains/purchase-import/repo/purchaser-evidence";
+import { recordSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
+import { decideStatement } from "~/server/domains/transaction-import/repo/statement-decisions";
 import { resolveVendorNames } from "~/server/domains/vendor/repo/vendor";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
@@ -389,4 +398,165 @@ it("looks up a Product's recorded Shopify variant through the public enrichment 
   } finally {
     upstream.mockRestore();
   }
+});
+
+it("targets an existing bank-lump Purchase instead of creating a duplicate", async () => {
+  const { party } = await memberImportWorld(ctx.db, ctx.actor);
+  const account = (
+    await createRepoEntity(ctx, "financialAccount", {
+      name: "Synthetic Shop Card",
+      kind: "credit",
+      ledgerPartyId: party.shortcode,
+    })
+  ).output;
+  await createEntity(
+    createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
+    "spendingCategory",
+    {
+      name: "Shopping",
+      kind: "expense",
+    },
+  );
+  await recordSourceTransactionRecords(
+    ctx.db,
+    recordSourceTransactionRecordsInput.parse({
+      import: {
+        source: "monarch",
+        label: "shop-lump-fixture.csv",
+        fingerprint: "shop-lump-fixture",
+        dateKind: "transaction",
+        rowCountDeclared: null,
+        notes: null,
+      },
+      rows: [
+        {
+          accountDescriptor: "Synthetic Shop Card",
+          statementDate: "2026-09-01",
+          providerAmount: -15,
+          merchant: "Synthetic service merchant",
+          rawDescription: "SYNTHETIC SERVICE MERCHANT",
+          sourceCategory: "Shopping",
+          providerTransactionId: "shop-lump-tx-1",
+          providerAccountId: "synthetic-shop-card",
+          providerData: {
+            id: "shop-lump-tx-1",
+            account_id: "synthetic-shop-card",
+          },
+          providerStatus: "posted",
+          providerNotes: null,
+          rowPosition: 1,
+        },
+      ],
+    }),
+    ctx.actor,
+  );
+  const q = getDb(ctx.db);
+  const [observation] = await q.select().from(sourceTransactionRecord);
+  const booked = await decideStatement(
+    ctx.db,
+    ctx.actor,
+    statementDecisionInput.parse({
+      observationId: observation!.shortcode,
+      accountId: account.id,
+      application: { action: "book", kindOverride: "purchase" },
+    }),
+  );
+  expect(booked.status).toBe("applied");
+  const [lumpPurchase] = await q
+    .select()
+    .from(purchase)
+    .where(notDeleted(purchase));
+  expect(lumpPurchase).toBeTruthy();
+
+  const run = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const mapped = await mapShopOrder(shopOrderFixture(1500));
+  const outcome = await intakeShopOrder(
+    ctx.db,
+    ctx.actor,
+    party.id,
+    run,
+    mapped,
+  );
+
+  expect(outcome.purchaseId).toBe(lumpPurchase!.id);
+  const livePurchases = await q
+    .select()
+    .from(purchase)
+    .where(notDeleted(purchase));
+  expect(livePurchases).toHaveLength(1);
+  const observations = await q
+    .select()
+    .from(sourceOrderObservation)
+    .where(notDeleted(sourceOrderObservation));
+  expect(observations).toHaveLength(1);
+  const allocations = await q
+    .select()
+    .from(financialTransactionAllocation)
+    .where(
+      and(
+        notDeleted(financialTransactionAllocation),
+        eq(financialTransactionAllocation.purchaseId, lumpPurchase!.id),
+      ),
+    );
+  expect(allocations).toHaveLength(1);
+});
+
+it("heals unlinked Shopify variant lines on re-sync when financialChecksum is unchanged", async () => {
+  const { party } = await memberImportWorld(ctx.db, ctx.actor);
+  // Seed an exact-name product so the first sync holds the line unresolved.
+  const blocker = await createEntity(
+    createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
+    "product",
+    { name: "Synthetic notebook" },
+  );
+  const run1 = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const raw = shopOrderFixture(1500);
+  const mapped = await mapShopOrder(raw);
+  const first = await intakeShopOrder(
+    ctx.db,
+    ctx.actor,
+    party.id,
+    run1,
+    mapped,
+  );
+  const q = getDb(ctx.db);
+  const [unlinkedBefore] = await q
+    .select({ productId: expense.productId })
+    .from(expense)
+    .where(
+      and(
+        notDeleted(expense),
+        eq(expense.purchaseId, first.purchaseId!),
+        eq(expense.lineKind, "principal"),
+      ),
+    );
+  expect(unlinkedBefore?.productId).toBeNull();
+
+  // Remove the ambiguity and re-sync with the exact same financialChecksum.
+  const [blockerRow] = await q
+    .select({ id: product.id })
+    .from(product)
+    .where(eq(product.shortcode, blocker.id));
+  await deleteProducts(ctx.db, [blockerRow!.id], ctx.actor);
+  const run2 = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const second = await intakeShopOrder(
+    ctx.db,
+    ctx.actor,
+    party.id,
+    run2,
+    mapped,
+  );
+  expect(second.purchaseId).toBe(first.purchaseId);
+  const healedLines = await q
+    .select()
+    .from(expense)
+    .where(
+      and(
+        notDeleted(expense),
+        eq(expense.purchaseId, first.purchaseId!),
+        eq(expense.lineKind, "principal"),
+      ),
+    );
+  expect(healedLines).toHaveLength(1);
+  expect(healedLines[0]?.productId).toBeTruthy();
 });

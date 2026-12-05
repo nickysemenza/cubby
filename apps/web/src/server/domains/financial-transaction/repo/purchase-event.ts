@@ -78,7 +78,10 @@ import { spendingCategoryForDiscovery } from "~/server/domains/financial-transac
 import { spendingBlocker } from "~/server/domains/financial-transaction/policy/spending-prerequisites";
 import {
   DUPLICATE_SPEND_DAY_WINDOW,
+  duplicatePurchaseCandidatesSql,
   duplicateSpendCandidatesSql,
+  type DuplicatePurchaseMatchKind,
+  type DuplicatePurchaseRow,
   type DuplicateSpendRow,
 } from "~/server/domains/financial-transaction/repo/duplicate-spend";
 import { manualTransactionEvidence } from "~/server/domains/financial-transaction/repo/manual-evidence";
@@ -186,6 +189,7 @@ import { loadOrderPurchaseInput } from "./order-purchase-input";
 import { provenOrderSettlement } from "./proven-order-settlement";
 import { purchaseMoneyFacts } from "./purchase-money-facts";
 import {
+  duplicatePurchaseCohort,
   duplicateSpendCohort,
   missingPurchasePaperwork,
   purchaseHasOrderOwner,
@@ -1148,17 +1152,60 @@ function discoverPurchaseProblems(keys: readonly string[]) {
 
   return sql`
     WITH affected AS MATERIALIZED (${sql.join(changedPurchases, sql` UNION `)}), candidate_totals AS MATERIALIZED (
-      SELECT p.date, p."statedTotalMinor", (
-        SELECT sum(line."costMinor") FROM "Expense" line
-        WHERE line."purchaseId" = p.id AND ${notDeleted("line")}
-      ) AS line_total
+      SELECT
+        p.id,
+        p.date,
+        p."statedTotalMinor",
+        lower(regexp_replace(COALESCE(p."orderId", ''), '[^a-zA-Z0-9]', '', 'g')) AS norm_oid,
+        (
+          SELECT sum(line."costMinor") FROM "Expense" line
+          WHERE line."purchaseId" = p.id AND ${notDeleted("line")}
+        ) AS line_total
       FROM affected JOIN "Purchase" p USING (id)
       WHERE ${notDeleted("p")} AND p.date IS NOT NULL
+    ),
+    candidate_effective AS MATERIALIZED (
+      SELECT
+        id,
+        date,
+        norm_oid,
+        COALESCE("statedTotalMinor", COALESCE(line_total, 0))::bigint AS eff_total
+      FROM candidate_totals
+      WHERE COALESCE("statedTotalMinor", COALESCE(line_total, 0)) <> 0
+    ),
+    peer_purchases AS MATERIALIZED (
+      SELECT DISTINCT
+        ce.id AS affected_id,
+        peer.id AS peer_id
+      FROM candidate_effective ce
+      JOIN "Purchase" peer
+        ON peer.id <> ce.id
+       AND ${notDeleted("peer")}
+       AND peer.date IS NOT NULL
+       AND (
+         (peer.date BETWEEN ce.date - ${DUPLICATE_SPEND_DAY_WINDOW}::integer
+                        AND ce.date + ${DUPLICATE_SPEND_DAY_WINDOW}::integer)
+         OR (
+           ce.norm_oid <> ''
+           AND lower(regexp_replace(COALESCE(peer."orderId", ''), '[^a-zA-Z0-9]', '', 'g')) = ce.norm_oid
+         )
+       )
+      WHERE COALESCE(
+        peer."statedTotalMinor",
+        COALESCE(
+          (
+            SELECT sum(line."costMinor") FROM "Expense" line
+            WHERE line."purchaseId" = peer.id AND ${notDeleted("line")}
+          ),
+          0
+        )
+      )::bigint = ce.eff_total
     )
     SELECT ${purchasePrefix} || affected.id::text AS key FROM affected
     LEFT JOIN "Purchase" p ON p.id = affected.id AND ${notDeleted("p")}
     WHERE EXISTS (SELECT 1 FROM "ScopeState" state WHERE state."scopeKind" = 'purchaseEvent'
         AND state."scopeKey" = ${purchasePrefix} || affected.id::text AND state.gaps <> '[]'::jsonb)
+      OR EXISTS (SELECT 1 FROM peer_purchases pp WHERE pp.affected_id = affected.id)
       OR (p.id IS NOT NULL AND (
         ${purchaseFinancialMismatch(sql`p.id`)}
         OR (p."statedTotalMinor" IS NOT NULL AND EXISTS (
@@ -1167,6 +1214,8 @@ function discoverPurchaseProblems(keys: readonly string[]) {
             AND abs(floor(vendor_lines.total * 100 + 0.5) - p."statedTotalMinor") > ${cents(RECONCILIATION_TOLERANCE)}
         ) AND NOT ${purchaseHasOrderOwner(sql`p.id`)})
       ))
+    UNION
+    SELECT ${purchasePrefix} || pp.peer_id::text FROM peer_purchases pp
     UNION
     SELECT ${expensePrefix} || e.id::text FROM "Expense" e
     WHERE (e."purchaseId" IS NULL AND ${notDeleted("e")} AND NOT e.future
@@ -1185,8 +1234,12 @@ function discoverPurchaseProblems(keys: readonly string[]) {
     UNION
     SELECT s."scopeKey" FROM affected
     JOIN "ScopeState" s ON s."scopeKind" = 'purchaseEvent'
-      AND s.gaps @> jsonb_build_array(jsonb_build_object('cohort', ${duplicateSpendCohort}::text,
-        'relatedSubjects', jsonb_build_array('purchase:' || affected.id::text)))`;
+      AND (
+        s.gaps @> jsonb_build_array(jsonb_build_object('cohort', ${duplicateSpendCohort}::text,
+          'relatedSubjects', jsonb_build_array('purchase:' || affected.id::text)))
+        OR s.gaps @> jsonb_build_array(jsonb_build_object('cohort', ${duplicatePurchaseCohort}::text,
+          'relatedSubjects', jsonb_build_array('purchase:' || affected.id::text)))
+      )`;
 }
 
 type PurchaseProblem = {
@@ -1195,6 +1248,17 @@ type PurchaseProblem = {
   settlement?: boolean;
   postingUntil?: string | null;
   duplicate?: DuplicateSpendRow;
+  duplicatePurchases?: DuplicatePurchaseRow[];
+};
+
+const DUPLICATE_PURCHASE_MATCH_LABEL: Record<
+  DuplicatePurchaseMatchKind,
+  string
+> = {
+  same_order_id: "matching order ID",
+  same_vendor: "same vendor",
+  similar_vendor: "similar vendor",
+  cross_vendor_lump: "bank charge vs unsettled order",
 };
 
 async function loadPurchaseProblemScopes(
@@ -1205,19 +1269,17 @@ async function loadPurchaseProblemScopes(
   const expenseKeys = keys.filter((key) => key.startsWith(expensePrefix));
   const purchases = purchaseKeys.map((key) => key.slice(purchasePrefix.length));
   const expenses = expenseKeys.map((key) => key.slice(expensePrefix.length));
-  const [grace, quality, duplicates] = await Promise.all([
+  const purchaseKeyMap = new Map(
+    purchaseKeys.map((key, i) => [key, [rowKey("Purchase", purchases[i]!)]]),
+  );
+  const [grace, quality, duplicates, duplicatePurchases] = await Promise.all([
     purchaseKeys.length
       ? reads.prepareEach<{
           key: string;
           postingUntil: string | null;
           orderOwned: boolean;
         }>(
-          new Map(
-            purchaseKeys.map((key, i) => [
-              key,
-              [rowKey("Purchase", purchases[i]!)],
-            ]),
-          ),
+          purchaseKeyMap,
           sql`SELECT ${purchasePrefix} || p.id::text AS key,
         ${purchaseHasOrderOwner(sql`p.id`)} AS "orderOwned",
         CASE WHEN deadline.until::timestamptz > statement_timestamp() THEN deadline.until END AS "postingUntil"
@@ -1244,6 +1306,12 @@ async function loadPurchaseProblemScopes(
           duplicateSpendCandidatesSql(expenses),
         )
       : [],
+    purchaseKeys.length
+      ? reads.prepareEach<DuplicatePurchaseRow>(
+          purchaseKeyMap,
+          duplicatePurchaseCandidatesSql(purchases),
+        )
+      : [],
   ]);
   const problems = new Map<string, PurchaseProblem>(
     keys.map((key) => [key, { moneyProblem: true }]),
@@ -1266,6 +1334,14 @@ async function loadPurchaseProblemScopes(
       moneyProblem: true,
       duplicate,
     });
+  for (const match of duplicatePurchases) {
+    const key = `${purchasePrefix}${match.purchaseEntityId}`;
+    const current = problems.get(key) ?? { moneyProblem: true };
+    problems.set(key, {
+      ...current,
+      duplicatePurchases: [...(current.duplicatePurchases ?? []), match],
+    });
+  }
   return problems;
 }
 
@@ -1307,6 +1383,38 @@ function declarePurchaseProblem(problem: PurchaseProblem, c: Pure) {
         relatedSubjects: [recordSubject("purchase", match.purchaseEntityId)],
       },
     );
+  }
+  if (problem.duplicatePurchases?.length) {
+    for (const match of problem.duplicatePurchases) {
+      const selfSubject = recordSubject("purchase", match.purchaseEntityId);
+      const peerSubject = recordSubject("purchase", match.peerPurchaseEntityId);
+      if (
+        c.decision("identity", selfSubject, peerSubject)?.kind === "distinct" ||
+        c.decision("identity", peerSubject, selfSubject)?.kind === "distinct"
+      )
+        continue;
+      const vendorNote = match.peerVendorName
+        ? ` (${match.peerVendorName})`
+        : "";
+      c.gap.agent(
+        `Possible duplicate of Purchase ${match.peerPurchaseId}${vendorNote}, ${match.dayDelta} days apart (${DUPLICATE_PURCHASE_MATCH_LABEL[match.matchKind]}).`,
+        {
+          cause: "purchaseEvent.possible-duplicate-purchase",
+          cohort: duplicatePurchaseCohort,
+          relatedSubjects: [peerSubject],
+          actions: [
+            {
+              channel: "identity",
+              kind: "distinct",
+              subject: selfSubject,
+              field: peerSubject,
+              label: `Distinct from ${match.peerPurchaseId}`,
+            },
+          ],
+        },
+      );
+      break;
+    }
   }
   return c.done();
 }

@@ -1,24 +1,52 @@
 import { actorInRun, type ActorContext } from "@cubby/schemas/context";
+import { productCreateInput } from "@cubby/schemas/entity-contracts/product";
+import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
+import {
+  expenseLineBasisSchema,
+  expenseLineKindSchema,
+} from "@cubby/schemas/expense-line-kind";
 import {
   parseShortcodeFor,
   type LedgerPartyId,
+  type PurchaseId,
   type VendorId,
   type RunId,
 } from "@cubby/schemas/identifiers";
-import { and, eq, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { moneyToMinor } from "@cubby/shared";
+import {
+  and,
+  between,
+  count,
+  eq,
+  exists,
+  isNotNull,
+  isNull,
+  notExists,
+  or,
+  sql,
+} from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 
-import { householdLocalDate } from "~/lib/household-date";
+import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   shopOrder,
   entityExternalId,
+  expense,
+  financialTransactionAllocation,
   purchase,
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
-import { bookConnectedOrder } from "~/server/domains/purchase-import/operations/import-orders";
+import { updateExpense } from "~/server/domains/expense/repo/crud";
+import { createProductRecord } from "~/server/domains/product/repo/crud";
+import {
+  bookConnectedOrder,
+  prepareProductCandidates,
+} from "~/server/domains/purchase-import/operations/import-orders";
+import { acceptedOrdersBoundTo } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { resolveImportVendor } from "~/server/domains/purchase-import/repo/import-vendor";
 import {
   purchaseForOrderAliases,
@@ -213,6 +241,222 @@ async function legacyMailOrderId(
   return matches.length === 1 ? matches[0]!.orderId : null;
 }
 
+const STATEMENT_LUMP_DAYS_BEFORE = 10;
+const STATEMENT_LUMP_DAYS_AFTER = 3;
+const statementLumpLine = alias(expense, "shop_lump_line");
+
+/**
+ * When a bank/card statement already created a bare 1-line unitemized Purchase
+ * for this Vendor, member, and exact total, target it so Shop itemizes in place
+ * instead of booking a duplicate Purchase.
+ */
+async function matchingStatementLumpPurchase(
+  db: Database,
+  row: MappedShopOrder["row"],
+  vendorId: VendorId,
+  member: LedgerPartyId,
+  aliases: NonNullable<MappedShopOrder["candidate"]>["orderAliases"],
+) {
+  if (!row.placedAt || row.total === null || row.currency !== "USD")
+    return null;
+  if (await purchaseForOrderAliases(db, aliases)) return null;
+  const q = getDb(db);
+  const day = householdLocalDate(row.placedAt);
+  const liveLines = and(
+    eq(statementLumpLine.purchaseId, purchase.id),
+    notDeleted(statementLumpLine),
+  );
+  const matches = await q
+    .select({ shortcode: purchase.shortcode })
+    .from(purchase)
+    .leftJoin(
+      vendorAccount,
+      and(
+        eq(vendorAccount.id, purchase.vendorAccountId),
+        notDeleted(vendorAccount),
+      ),
+    )
+    .where(
+      and(
+        notDeleted(purchase),
+        eq(purchase.vendorId, vendorId),
+        isNull(purchase.orderId),
+        or(isNull(vendorAccount.id), eq(vendorAccount.ledgerPartyId, member)),
+        between(
+          purchase.date,
+          shiftPlainDate(day, -STATEMENT_LUMP_DAYS_BEFORE),
+          shiftPlainDate(day, STATEMENT_LUMP_DAYS_AFTER),
+        ),
+        notExists(
+          q
+            .select({ id: sql`1` })
+            .from(acceptedOrdersBoundTo((id) => eq(id, purchase.id))),
+        ),
+        exists(
+          q
+            .select({ id: financialTransactionAllocation.id })
+            .from(financialTransactionAllocation)
+            .where(
+              and(
+                eq(financialTransactionAllocation.purchaseId, purchase.id),
+                notDeleted(financialTransactionAllocation),
+              ),
+            ),
+        ),
+        eq(
+          sql`(${q.select({ lines: count() }).from(statementLumpLine).where(liveLines)})`,
+          1,
+        ),
+        exists(
+          q
+            .select({ id: statementLumpLine.id })
+            .from(statementLumpLine)
+            .where(
+              and(
+                liveLines,
+                eq(
+                  statementLumpLine.lineKind,
+                  expenseLineKindSchema.enum.principal,
+                ),
+                eq(
+                  statementLumpLine.lineBasis,
+                  expenseLineBasisSchema.enum.allocation,
+                ),
+                isNull(statementLumpLine.productId),
+                eq(
+                  statementLumpLine.economicRole,
+                  expenseEconomicRoleSchema.enum.vendor,
+                ),
+                eq(statementLumpLine.future, false),
+                eq(statementLumpLine.cost, row.total),
+              ),
+            ),
+        ),
+      ),
+    )
+    .limit(2);
+  return matches.length === 1
+    ? parseShortcodeFor("purchase", matches[0]!.shortcode)
+    : null;
+}
+
+const normalizeLineTitle = (value: string) =>
+  value.trim().toLowerCase().replace(/\s+/gu, " ");
+
+/**
+ * For already-booked Shop Purchases whose checksum did not change, link or
+ * deterministically create Products for any principal lines left without a
+ * Product (for example, lines previously held by over-broad fuzzy matches).
+ */
+async function healUnlinkedShopLines(
+  tx: Database,
+  actor: ActorContext,
+  vendorId: VendorId,
+  purchaseId: PurchaseId,
+  candidate: NonNullable<MappedShopOrder["candidate"]>,
+) {
+  const q = getDb(tx);
+  const unlinked = await q
+    .select({
+      id: expense.id,
+      shortcode: expense.shortcode,
+      name: expense.name,
+      cost: expense.cost,
+    })
+    .from(expense)
+    .where(
+      and(
+        notDeleted(expense),
+        eq(expense.purchaseId, purchaseId),
+        eq(expense.lineKind, expenseLineKindSchema.enum.principal),
+        isNull(expense.productId),
+      ),
+    );
+  if (!unlinked.length) return;
+  const available = candidate.lines.filter(
+    (line) => line.lineKind === "principal" && Boolean(line.sku),
+  );
+  if (!available.length) return;
+
+  const used = new Set<number>();
+  const paired: Array<{
+    expenseRow: (typeof unlinked)[number];
+    line: (typeof available)[number];
+  }> = [];
+  for (const expenseRow of unlinked) {
+    const title = normalizeLineTitle(expenseRow.name);
+    const matchIndex = available.findIndex(
+      (line, index) =>
+        !used.has(index) &&
+        normalizeLineTitle(line.title) === title &&
+        (expenseRow.cost === null ||
+          line.amount === null ||
+          expenseRow.cost === moneyToMinor(line.amount)),
+    );
+    if (matchIndex < 0) continue;
+    used.add(matchIndex);
+    paired.push({ expenseRow, line: available[matchIndex]! });
+  }
+  if (!paired.length) return;
+
+  const candidatesByLine = await prepareProductCandidates(
+    tx,
+    vendorId,
+    paired.map(({ line }) => line),
+  );
+  let createdSource = false;
+  for (const { expenseRow, line } of paired) {
+    const candidates = candidatesByLine.get(line) ?? [];
+    const exact = candidates.filter((hit) => hit.exactIdentifierMatch);
+    const strong = candidates.filter(
+      (hit) => hit.exactNameMatch || Boolean(hit.matchReason),
+    );
+    let productCode =
+      exact.length === 1
+        ? parseShortcodeFor("product", exact[0]!.productId)
+        : null;
+    if (!productCode) {
+      if (exact.length > 1 || strong.length > 0 || !line.sku) continue;
+      const created = await createProductRecord(
+        tx,
+        {
+          ...productCreateInput.parse({
+            name: line.title,
+            ...(line.productUrl ? { url: line.productUrl } : {}),
+          }),
+          categoryId: null,
+          growsPlantId: null,
+          ingredientId: null,
+        },
+        actor,
+      );
+      if (!createdSource) {
+        await ensureExternalSources(tx, ["shopify"]);
+        createdSource = true;
+      }
+      await q
+        .insert(entityExternalId)
+        .values({
+          entityId: created.entityId,
+          entityKind: "product",
+          source: "shopify",
+          kind: "item_number",
+          externalId: line.sku,
+          url: line.productUrl ?? null,
+          isPrimary: true,
+        })
+        .onConflictDoNothing();
+      productCode = parseShortcodeFor("product", created.output.id);
+    }
+    await updateExpense(
+      tx,
+      parseShortcodeFor("expense", expenseRow.shortcode),
+      { productId: productCode },
+      actor,
+    );
+  }
+}
+
 export function intakeShopOrder(
   db: Database,
   actor: ActorContext,
@@ -268,6 +512,13 @@ export function intakeShopOrder(
           previous.linkedPurchaseId,
           candidate.orderAliases,
         );
+        await healUnlinkedShopLines(
+          tx,
+          actorInRun(actor, runId),
+          vendorId,
+          previous.linkedPurchaseId,
+          candidate,
+        );
       } else {
         const [seller] = await q
           .select({ shortcode: vendor.shortcode })
@@ -283,6 +534,15 @@ export function intakeShopOrder(
             ledgerPartyId,
             candidate.orderAliases,
           ));
+        const targetPurchaseId = matchedOrderId
+          ? null
+          : await matchingStatementLumpPurchase(
+              tx,
+              row,
+              vendorId,
+              ledgerPartyId,
+              candidate.orderAliases,
+            );
         const effectiveCandidate = matchedOrderId
           ? { ...candidate, orderId: matchedOrderId }
           : candidate;
@@ -291,6 +551,7 @@ export function intakeShopOrder(
           stableOrderId: id,
           itemOperationId: id + ":" + checksum,
           vendorId: parseShortcodeFor("vendor", seller.shortcode),
+          ...(targetPurchaseId ? { targetPurchaseId } : {}),
           source: {
             kind: "shop_order",
             externalKey: row.shopOrderId,
@@ -303,8 +564,13 @@ export function intakeShopOrder(
           primaryDocumentImageId: null,
           screenshotImageId: null,
         });
-        if (code) {
-          shipmentPurchaseId = await resolveOrThrow(tx, "purchase", code);
+        const resolvedCode = code ?? targetPurchaseId;
+        if (resolvedCode) {
+          shipmentPurchaseId = await resolveOrThrow(
+            tx,
+            "purchase",
+            resolvedCode,
+          );
           await q
             .update(shopOrder)
             .set({

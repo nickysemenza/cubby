@@ -25,7 +25,13 @@ import {
 import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { requireActor } from "~/server/http/request-context";
-import { raiseKeys, reconcileNow, rowKey } from "~/server/kernel/api";
+import {
+  decide,
+  raiseKeys,
+  reconcileNow,
+  recordSubject,
+  rowKey,
+} from "~/server/kernel/api";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 import {
@@ -281,6 +287,317 @@ describe("problems — duplicate spend candidates", () => {
       "objects",
     );
     expect(pending).toEqual([]);
+  });
+});
+
+describe("problems — duplicate purchase candidates", () => {
+  const ctx = withTestDb();
+  const vendors = new Map<string, string>();
+  beforeEach(() => vendors.clear());
+
+  const ensureVendor = async (name: string) => {
+    const existing = vendors.get(name);
+    if (existing) return existing;
+    const created = await unwrap(createRepoEntity(ctx, "vendor", { name }));
+    vendors.set(name, created.id);
+    return created.id;
+  };
+
+  const seedSeparatePurchase = async (
+    overrides: Partial<ExpenseCreateInput>,
+  ) => {
+    const vendorName = overrides.vendor ?? "Synthetic Vendor";
+    const vendorId = await ensureVendor(vendorName);
+    const createdPurchase = await unwrap(
+      createRepoEntity(ctx, "purchase", {
+        vendorId,
+        date: overrides.date ?? "2026-06-10",
+        ...(overrides.orderId ? { orderId: overrides.orderId } : {}),
+      }),
+    );
+    return unwrap(
+      createRepoEntity(
+        ctx,
+        "expense",
+        makeExpenseInput({
+          ...overrides,
+          vendor: vendorName,
+          purchaseId: createdPurchase.id,
+        }),
+      ),
+    );
+  };
+
+  const seedAccount = async (name: string) => {
+    const created = await createRepoEntity(ctx, "financialAccount", {
+      name,
+      kind: "credit",
+    });
+    return parseEntityId("financialAccount", created.entityId);
+  };
+
+  const duplicatePurchases = async () =>
+    await declaredProblems(ctx.db, "duplicatePurchaseCandidates");
+
+  it("flags same-vendor duplicate purchases, skips distinct orderIds and disjoint bank charges, and honors distinct decisions", async () => {
+    const itemized = await seedSeparatePurchase({
+      name: "Cast iron saucier",
+      cost: 84.5,
+      date: "2026-06-10",
+      vendor: "Hearth Goods",
+      orderId: "HG-1001",
+    });
+    const lump = await seedSeparatePurchase({
+      name: "Hearth Goods",
+      cost: 84.5,
+      date: "2026-06-10",
+      vendor: "Hearth Goods",
+    });
+    // Separate order with a distinct printed orderId should NOT be flagged against itemized.
+    const secondOrder = await seedSeparatePurchase({
+      name: "Second cast iron saucier",
+      cost: 84.5,
+      date: "2026-06-11",
+      vendor: "Hearth Goods",
+      orderId: "HG-1002",
+    });
+
+    const flagged = await duplicatePurchases();
+    expect(flagged).toHaveLength(1);
+    expect(flagged[0]).toMatchObject({
+      id: lump.purchaseId,
+      gap: {
+        input: expect.stringContaining(
+          `Possible duplicate of Purchase ${itemized.purchaseId}`,
+        ),
+      },
+    });
+
+    // Recording a distinct identity decision against itemized falls through to secondOrder,
+    // and marking distinct against both clears the warning completely.
+    const lumpUuid = parseEntityId(
+      "purchase",
+      (await resolveLiveShortcode(ctx.db, lump.purchaseId!, "purchase"))!,
+    );
+    const itemizedUuid = parseEntityId(
+      "purchase",
+      (await resolveLiveShortcode(ctx.db, itemized.purchaseId!, "purchase"))!,
+    );
+    const secondUuid = parseEntityId(
+      "purchase",
+      (await resolveLiveShortcode(
+        ctx.db,
+        secondOrder.purchaseId!,
+        "purchase",
+      ))!,
+    );
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "identity",
+        kind: "distinct",
+        subject: recordSubject("purchase", lumpUuid),
+        field: recordSubject("purchase", itemizedUuid),
+        reason: "Confirmed separate order",
+      },
+    ]);
+    expect(await duplicatePurchases()).toMatchObject([
+      {
+        id: lump.purchaseId,
+        gap: {
+          input: expect.stringContaining(
+            `Possible duplicate of Purchase ${secondOrder.purchaseId}`,
+          ),
+        },
+      },
+    ]);
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "identity",
+        kind: "distinct",
+        subject: recordSubject("purchase", lumpUuid),
+        field: recordSubject("purchase", secondUuid),
+        reason: "Confirmed separate order 2",
+      },
+    ]);
+    expect(await duplicatePurchases()).toEqual([]);
+
+    // Two purchases backed by disjoint bank transactions are proven separate charges.
+    const accountId = await seedAccount("Synthetic Card");
+    const chargeA = await seedSeparatePurchase({
+      name: "Coffee",
+      cost: 6.25,
+      date: "2026-06-12",
+      vendor: "Corner Cafe",
+    });
+    const chargeB = await seedSeparatePurchase({
+      name: "Coffee",
+      cost: 6.25,
+      date: "2026-06-13",
+      vendor: "Corner Cafe",
+    });
+    const purchaseAId = parseEntityId(
+      "purchase",
+      (await resolveLiveShortcode(ctx.db, chargeA.purchaseId!, "purchase"))!,
+    );
+    const purchaseBId = parseEntityId(
+      "purchase",
+      (await resolveLiveShortcode(ctx.db, chargeB.purchaseId!, "purchase"))!,
+    );
+    const txA = await insertSettlementTransaction(ctx.db, {
+      accountId,
+      purchaseId: purchaseAId,
+      kind: "purchase",
+      status: "posted",
+      amount: 6.25,
+      transactionDate: "2026-06-12",
+      postedDate: "2026-06-13",
+      merchant: "Corner Cafe",
+      rawDescription: null,
+      sourceCategory: null,
+      notes: null,
+    });
+    const txB = await insertSettlementTransaction(ctx.db, {
+      accountId,
+      purchaseId: purchaseBId,
+      kind: "purchase",
+      status: "posted",
+      amount: 6.25,
+      transactionDate: "2026-06-13",
+      postedDate: "2026-06-14",
+      merchant: "Corner Cafe",
+      rawDescription: null,
+      sourceCategory: null,
+      notes: null,
+    });
+    await raiseKeys(
+      ctx.db,
+      [
+        rowKey("FinancialTransaction", txA.id),
+        rowKey("FinancialTransaction", txB.id),
+      ],
+      "settled disjoint bank charges",
+    );
+    expect(await duplicatePurchases()).toEqual([]);
+  });
+
+  it("flags similar-vendor and cross-vendor bank-lump duplicates while skipping unrelated .99 subscriptions", async () => {
+    const accountId = await seedAccount("Synthetic Checking");
+    // Similar vendor names: "Acme" vs "Acme Store"
+    const acmeReceipt = await seedSeparatePurchase({
+      name: "Desk lamp",
+      cost: 42.15,
+      date: "2026-06-20",
+      vendor: "Acme",
+      orderId: "AC-9",
+    });
+    const acmeBank = await seedSeparatePurchase({
+      name: "Acme Store",
+      cost: 42.15,
+      date: "2026-06-21",
+      vendor: "Acme Store",
+    });
+    const acmeBankId = parseEntityId(
+      "purchase",
+      (await resolveLiveShortcode(ctx.db, acmeBank.purchaseId!, "purchase"))!,
+    );
+    await insertSettlementTransaction(ctx.db, {
+      accountId,
+      purchaseId: acmeBankId,
+      kind: "purchase",
+      status: "posted",
+      amount: 42.15,
+      transactionDate: "2026-06-21",
+      postedDate: "2026-06-22",
+      merchant: "Acme Store",
+      rawDescription: null,
+      sourceCategory: null,
+      notes: null,
+    });
+
+    // Cross-vendor bank lump vs unsettled order (exact non-round cents, same day)
+    const grocerOrder = await seedSeparatePurchase({
+      name: "Pantry order",
+      cost: 57.2,
+      date: "2026-06-22",
+      vendor: "Big Box Online",
+      orderId: "BB-77",
+    });
+    const grocerLump = await seedSeparatePurchase({
+      name: "Neighborhood Market",
+      cost: 57.2,
+      date: "2026-06-22",
+      vendor: "Neighborhood Market",
+    });
+    const grocerLumpId = parseEntityId(
+      "purchase",
+      (await resolveLiveShortcode(ctx.db, grocerLump.purchaseId!, "purchase"))!,
+    );
+    const grocerTx = await insertSettlementTransaction(ctx.db, {
+      accountId,
+      purchaseId: grocerLumpId,
+      kind: "purchase",
+      status: "posted",
+      amount: 57.2,
+      transactionDate: "2026-06-22",
+      postedDate: "2026-06-23",
+      merchant: "Neighborhood Market",
+      rawDescription: null,
+      sourceCategory: null,
+      notes: null,
+    });
+
+    // Unrelated .99 subscriptions across distinct vendors should NOT collide
+    await seedSeparatePurchase({
+      name: "Cloud storage plan",
+      cost: 19.99,
+      date: "2026-06-24",
+      vendor: "Fruit Co",
+      orderId: "FC-1",
+    });
+    const subLump = await seedSeparatePurchase({
+      name: "Doorbell Security",
+      cost: 19.99,
+      date: "2026-06-25",
+      vendor: "Doorbell Security",
+    });
+    const subLumpId = parseEntityId(
+      "purchase",
+      (await resolveLiveShortcode(ctx.db, subLump.purchaseId!, "purchase"))!,
+    );
+    const subTx = await insertSettlementTransaction(ctx.db, {
+      accountId,
+      purchaseId: subLumpId,
+      kind: "purchase",
+      status: "posted",
+      amount: 19.99,
+      transactionDate: "2026-06-25",
+      postedDate: "2026-06-26",
+      merchant: "Doorbell Security",
+      rawDescription: null,
+      sourceCategory: null,
+      notes: null,
+    });
+
+    await raiseKeys(
+      ctx.db,
+      [
+        rowKey("Purchase", acmeBankId),
+        rowKey("FinancialTransaction", grocerTx.id),
+        rowKey("FinancialTransaction", subTx.id),
+      ],
+      "seeded cross-vendor fixtures",
+    );
+
+    const flagged = await duplicatePurchases();
+    expect(flagged.map((row) => row.id).sort()).toEqual(
+      [acmeBank.purchaseId!, grocerLump.purchaseId!].sort(),
+    );
+    expect(
+      flagged.find((row) => row.id === acmeBank.purchaseId)?.gap.input,
+    ).toContain(`Purchase ${acmeReceipt.purchaseId}`);
+    expect(
+      flagged.find((row) => row.id === grocerLump.purchaseId)?.gap.input,
+    ).toContain(`Purchase ${grocerOrder.purchaseId}`);
   });
 });
 
