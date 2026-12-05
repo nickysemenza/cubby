@@ -13,11 +13,11 @@ import { aiUsage } from "~/server/db/schema";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-export const SETTLED_ASK_RETENTION_DAYS = 14;
-export const EPHEMERAL_ANSWER_RETENTION_DAYS = 30;
-export const AI_USAGE_RAW_RETENTION_DAYS = 30;
-export const MAIL_DISCOVERY_INPUT_RETENTION_DAYS = 14;
-export const FAILED_AI_REFRESH_INPUT_RETENTION_DAYS = 30;
+const SETTLED_ASK_RETENTION_DAYS = 14;
+const EPHEMERAL_ANSWER_RETENTION_DAYS = 30;
+const AI_USAGE_RAW_RETENTION_DAYS = 30;
+const MAIL_DISCOVERY_INPUT_RETENTION_DAYS = 14;
+const FAILED_AI_REFRESH_INPUT_RETENTION_DAYS = 30;
 
 const RETIRED_ASK_FEATURES = ["entity.embedding", "run-summary"] as const;
 
