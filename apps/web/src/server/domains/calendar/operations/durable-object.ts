@@ -2,7 +2,7 @@ import type { DurableObjectState } from "@cloudflare/workers-types";
 import { userId, type UserId } from "@cubby/schemas/identifiers";
 import { sha256Hex } from "@cubby/shared/sha256";
 
-import { quietHoursEnd } from "~/lib/household-date";
+import { householdLocalDate, quietHoursEnd } from "~/lib/household-date";
 import { httpRouteTemplate } from "~/lib/http-route-template";
 import { runWithExecutionCtx, withCfEnv } from "~/server/cf-env";
 import { recordDatabaseWrite } from "~/server/db/freshness/client";
@@ -351,18 +351,24 @@ export class CalendarFeedDurableObject
               recovered.push(marker);
             }
           }
-          await visitCalDavProjection(db, async (projections) => {
-            const resources = [];
-            for (const projection of projections)
-              resources.push(
-                ...(await renderCalDavResources(
-                  projection,
-                  (scope) => this.identityFor(scope, projection),
-                  origin,
-                )),
-              );
-            this.store.stageResources(generation, resources);
-          });
+          const today = householdLocalDate(new Date());
+          await visitCalDavProjection(
+            db,
+            async (projections) => {
+              const resources = [];
+              for (const projection of projections)
+                resources.push(
+                  ...(await renderCalDavResources(
+                    projection,
+                    (scope) => this.identityFor(scope, projection),
+                    origin,
+                    today,
+                  )),
+                );
+              this.store.stageResources(generation, resources);
+            },
+            today,
+          );
           const snapshot = await buildCalendarSnapshot(db, {
             origin,
             now: new Date(),
@@ -488,6 +494,7 @@ export class CalendarFeedDurableObject
             ? written
             : this.identityFor(placement, result.projection),
         origin,
+        householdLocalDate(new Date()),
       );
       this.store.publishWrite(
         { collection: request.collection, identity: written },

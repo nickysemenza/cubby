@@ -1,6 +1,6 @@
 import type { DurableObjectStorage } from "@cloudflare/workers-types";
 import type { UserId } from "@cubby/schemas/identifiers";
-import { and, count, eq, gt, lt, ne, sql } from "drizzle-orm";
+import { and, count, eq, gt, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { migrate } from "drizzle-orm/durable-sqlite/migrator";
 
@@ -20,6 +20,7 @@ import migration from "./migrations/20260907210455_bright_tyger_tiger/migration.
 import resetMigration from "./migrations/20260908023453_watery_tomas/migration.sql?raw";
 import receiptMigration from "./migrations/20261107171347_flashy_lester/migration.sql?raw";
 import remindersMigration from "./migrations/20261204234534_reminders_scopes/migration.sql?raw";
+import metadataRefreshMigration from "./migrations/20261205000000_caldav_metadata_refresh/migration.sql?raw";
 import {
   calendarMeta,
   calendarResources,
@@ -42,6 +43,7 @@ export class CalendarSqlStore {
         "20260908023453_watery_tomas": resetMigration,
         "20261107171347_flashy_lester": receiptMigration,
         "20261204234534_reminders_scopes": remindersMigration,
+        "20261205000000_caldav_metadata_refresh": metadataRefreshMigration,
       },
     });
     this.db.insert(calendarMeta).values({ id: 1 }).onConflictDoNothing().run();
@@ -238,14 +240,20 @@ export class CalendarSqlStore {
     return row ? decodeResource(row) : null;
   }
 
-  /** A personal collection shows only rows its authenticated user owns. */
+  /** Disjoint reminder visibility: mine sees assigned rows; others sees everyone else plus unassigned. */
   private visible(collection: CalDavCollection, actorId: UserId) {
+    const { visibility } = CALDAV_COLLECTION_SPEC[collection];
     return and(
       eq(calendarResources.generation, this.meta().generation),
       eq(calendarResources.collection, collection),
-      CALDAV_COLLECTION_SPEC[collection].perUser
+      visibility === "mine"
         ? eq(calendarResources.ownerUserId, actorId)
-        : undefined,
+        : visibility === "others"
+          ? or(
+              isNull(calendarResources.ownerUserId),
+              ne(calendarResources.ownerUserId, actorId),
+            )
+          : undefined,
     );
   }
 

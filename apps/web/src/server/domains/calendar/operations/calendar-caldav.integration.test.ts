@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
+import { buildNutrition } from "@cubby/schemas/nutrition";
 import { testShortcode } from "@cubby/schemas/testing";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { sql } from "drizzle-orm";
@@ -36,11 +37,16 @@ import {
 
 const loadCalDavProjection = async (
   db: Parameters<typeof visitCalDavProjection>[0],
+  today?: string,
 ) => {
   const projections: CalendarProjection[] = [];
-  await visitCalDavProjection(db, async (page) => {
-    projections.push(...page);
-  });
+  await visitCalDavProjection(
+    db,
+    async (page) => {
+      projections.push(...page);
+    },
+    today,
+  );
   return { projections };
 };
 
@@ -254,6 +260,133 @@ describe("CalDAV canonical mutation seam", () => {
         { completed: true },
       ),
     ).rejects.toMatchObject({ status: 412 });
+  });
+
+  it("hydrates task and meal metadata for CalDAV notes and filters old completed reminders", async () => {
+    const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic Member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const proj = await insertFieldsFixture(ctx.db, "project", {
+      name: "Synthetic Kitchen",
+      defaultTrade: "electrical",
+    });
+    const prod = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic Range Hood",
+    });
+    const parent = await insertFieldsFixture(ctx.db, "task", {
+      name: "Install hood",
+      status: "in_progress",
+      projectId: proj.id,
+      projectMode: "explicit",
+      assigneeId: member.id,
+      assigneeMode: "explicit",
+      subjectProductId: prod.id,
+      subjectProductMode: "explicit",
+      trade: null,
+    });
+    await insertFieldsFixture(ctx.db, "task", {
+      name: "Mount bracket",
+      status: "done",
+      parentTaskId: parent.id,
+      trade: "building",
+    });
+    await insertFieldsFixture(ctx.db, "task", {
+      name: "Wire switch",
+      status: "not_started",
+      parentTaskId: parent.id,
+      trade: "electrical",
+    });
+    const recentDone = await insertFieldsFixture(ctx.db, "task", {
+      name: "Recent done undated",
+      status: "done",
+      completedOn: "2026-08-20",
+      trade: "other",
+    });
+    const oldDone = await insertFieldsFixture(ctx.db, "task", {
+      name: "Old done undated",
+      status: "done",
+      completedOn: "2026-08-01",
+      trade: "other",
+    });
+    const macroValues: Record<string, number> = {
+      kcal: 1240,
+      protein: 68,
+      carbs: 110,
+      fat: 42,
+    };
+    const recipe = await insertFieldsFixture(ctx.db, "recipe", {
+      name: "Synthetic Carnitas",
+      totalsComputedAt: new Date("2026-09-01T00:00:00Z"),
+      totals: {
+        cost: {
+          status: "complete",
+          lower: 18.5,
+          upper: null,
+          coverage: { covered: 1, total: 1 },
+        },
+        nutrition: buildNutrition((key) =>
+          key in macroValues
+            ? {
+                status: "complete",
+                lower: macroValues[key]!,
+                upper: null,
+                coverage: { covered: 1, total: 1 },
+              }
+            : { status: "unavailable", reason: "no_data" },
+        ),
+      },
+    });
+    const { output: plannedMeal } = await createMealWithEntityId(
+      ctx.db,
+      {
+        date: "2026-09-15",
+        name: "Taco Night",
+        mealType: "dinner",
+        mealKind: "cooked",
+        recipes: [{ recipeId: recipe.shortcode, scale: 1 }],
+      },
+      ctx.actor,
+    );
+
+    const { projections } = await loadCalDavProjection(ctx.db, "2026-09-15");
+    expect(projections).toContainEqual(
+      expect.objectContaining({
+        entity: "task",
+        id: parent.shortcode,
+        projectName: "Synthetic Kitchen",
+        trade: "electrical",
+        assigneeUserId: ctx.actor.userId,
+        assigneeName: "Synthetic Member",
+        subjectProductName: "Synthetic Range Hood",
+        subtaskCount: 2,
+        doneSubtaskCount: 1,
+      }),
+    );
+    expect(projections).toContainEqual(
+      expect.objectContaining({
+        entity: "task",
+        id: recentDone.shortcode,
+      }),
+    );
+    expect(projections).not.toContainEqual(
+      expect.objectContaining({
+        entity: "task",
+        id: oldDone.shortcode,
+      }),
+    );
+    expect(projections).toContainEqual(
+      expect.objectContaining({
+        entity: "meal",
+        id: plannedMeal.id,
+        mealKind: "cooked",
+        recipeNames: ["Synthetic Carnitas"],
+        kcalLabel: expect.stringContaining("1,240"),
+        costLabel: expect.stringContaining("$18.50"),
+        macrosLabel: "P 68g · C 110g · F 42g",
+      }),
+    );
   });
 
   it("creates a Task through the canonical kernel and preserves CalDAV attribution", async () => {

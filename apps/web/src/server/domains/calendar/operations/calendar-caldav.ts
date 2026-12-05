@@ -2,22 +2,33 @@
 import { buildActorContext } from "@cubby/schemas/context";
 import {
   type LedgerPartyId,
+  type ProductId,
+  type ProjectId,
+  type TaskId,
   type UserId,
   mealShortcode,
   parseShortcodeFor,
   taskShortcode,
 } from "@cubby/schemas/identifiers";
 import { MEAL_TYPE_LABELS } from "@cubby/schemas/meal-classification";
+import { hasKnownEstimate } from "@cubby/schemas/nutrition";
 import { tradeSchema, type Trade } from "@cubby/schemas/task-fields";
 import { createLogger } from "@cubby/worker-tracing";
-import { and, asc, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNotNull, isNull, or } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 
-import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
+import {
+  householdDateTime,
+  householdLocalDate,
+  shiftPlainDate,
+} from "~/lib/household-date";
+import { compactEstimateText, formatEstimate } from "~/lib/nutrition-format";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import {
+  databaseForTransaction,
   getDb,
+  isTransaction,
   runBeforeCommitDatabase,
   unwrapDb,
   withTransaction,
@@ -25,22 +36,36 @@ import {
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { auditLog, ledgerParty, meal, task } from "~/server/db/schema";
+import { relations } from "~/server/db/helpers/relations";
+import {
+  auditLog,
+  ledgerParty,
+  meal,
+  product,
+  project,
+  task,
+} from "~/server/db/schema";
 import {
   CALDAV_COLLECTION_SPEC,
   CALDAV_UID_SUFFIX,
   CalDavError,
-  REMINDER_STATUSES,
+  REMINDER_COMPLETED_WINDOW_DAYS,
   taskDueDays,
   type CalDavEventInput,
   type CalDavTodoInput,
   type CalDavWrite,
   type CalendarEntity,
   type CalendarProjection,
+  type MealProjection,
   type TaskProjection,
 } from "~/server/domains/calendar/repo/caldav-types";
 import { UID_DOMAIN } from "~/server/domains/calendar/repo/contracts";
 import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
+import {
+  mealRecipeFields,
+  rollupMealTotals,
+} from "~/server/domains/meal/repo/helpers";
+import { taskSubtaskCounts } from "~/server/domains/task/repo/task-relations";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { withAuditReceipts } from "~/server/generic/audit-log/repo/audit-receipts";
@@ -124,22 +149,19 @@ export async function executeCalDavWrite(
       throw new Error("Calendar mutation did not produce its audit receipt");
     let projection: CalendarProjection;
     if (entity === "meal") {
-      const [row] = await getDb(transactionDb)
-        .select({
-          name: meal.name,
-          date: meal.date,
-          mealType: meal.mealType,
-          updatedAt: meal.updatedAt,
-        })
-        .from(meal)
-        .where(and(eq(meal.shortcode, result.shortcode), notDeleted(meal)));
+      const row = await unwrapDb(transactionDb).query.meal.findFirst({
+        where: {
+          RAW: (table: PgTable) =>
+            relationalSql(
+              table,
+              and(eq(meal.shortcode, result.shortcode), notDeleted(meal)),
+            ),
+        },
+        columns: mealProjectionColumns,
+        with: { recipes: relations.meal.full.with.recipes },
+      });
       if (!row) throw new Error("Written meal is unavailable");
-      projection = {
-        ...row,
-        entity,
-        id: parseShortcodeFor("meal", result.shortcode),
-        updatedAt: timestamp(row.updatedAt),
-      };
+      projection = mealProjection(row);
     } else {
       const rows = await selectTaskProjections(transactionDb).where(
         and(eq(task.shortcode, result.shortcode), notDeleted(task)),
@@ -207,11 +229,69 @@ const shiftDate = (value: string, days: number) => {
 };
 
 const timestamp = (value: Date) => value.toISOString();
+const readDatabase = (db: Database | DrizzleTransaction): Database =>
+  isTransaction(db) ? databaseForTransaction(db) : db;
+
+const mealProjectionColumns = {
+  shortcode: true,
+  name: true,
+  date: true,
+  mealType: true,
+  mealKind: true,
+  updatedAt: true,
+} as const;
+
+type MealProjectionRow = Parameters<typeof mealRecipeFields>[0] & {
+  name: string | null;
+  date: string;
+  mealType: MealProjection["mealType"];
+  mealKind: MealProjection["mealKind"];
+  updatedAt: Date;
+};
+
+function mealProjection(row: MealProjectionRow): MealProjection {
+  const { recipeNames } = mealRecipeFields(row);
+  const totals = rollupMealTotals(row.recipes);
+  const kcal = totals.nutrition.kcal;
+  const kcalLabel = hasKnownEstimate(kcal)
+    ? formatEstimate(kcal, "kcal", "kcal")
+    : kcal.status === "pending"
+      ? "nutrition pending"
+      : null;
+  const costLabel = hasKnownEstimate(totals.cost)
+    ? formatEstimate(totals.cost, "cost")
+    : null;
+  const macroParts = (
+    [
+      ["P", totals.nutrition.protein],
+      ["C", totals.nutrition.carbs],
+      ["F", totals.nutrition.fat],
+    ] as const
+  )
+    .filter(([, estimate]) => hasKnownEstimate(estimate))
+    .map(
+      ([tag, estimate]) => `${tag} ${compactEstimateText(estimate, "macro")}g`,
+    );
+  return {
+    entity: "meal",
+    id: parseShortcodeFor("meal", row.shortcode),
+    name: row.name,
+    date: row.date,
+    mealType: row.mealType,
+    mealKind: row.mealKind,
+    recipeNames,
+    kcalLabel,
+    costLabel,
+    macrosLabel: macroParts.length > 0 ? macroParts.join(" · ") : null,
+    updatedAt: timestamp(row.updatedAt),
+  };
+}
 
 /** The task fields every CalDAV placement renders or routes on. */
 const selectTaskProjections = (db: Database | DrizzleTransaction) =>
   unwrapDb(db)
     .select({
+      id: task.id,
       shortcode: task.shortcode,
       name: task.name,
       dueDate: task.dueDate,
@@ -224,6 +304,17 @@ const selectTaskProjections = (db: Database | DrizzleTransaction) =>
         "assigneeId",
         "Task",
       ),
+      projectId: effectiveFieldSql<ProjectId | null>(
+        "task",
+        "projectId",
+        "Task",
+      ),
+      subjectProductId: effectiveFieldSql<ProductId | null>(
+        "task",
+        "subjectProductId",
+        "Task",
+      ),
+      trade: effectiveFieldSql<Trade | null>("task", "trade", "Task"),
       updatedAt: task.updatedAt,
     })
     .from(task);
@@ -231,7 +322,7 @@ type TaskProjectionRow = Awaited<
   ReturnType<typeof selectTaskProjections>
 >[number];
 
-/** Resolves a page's effective assignees to logins in one batch. */
+/** Resolves a page's assignees, projects, products, parents, and subtask counts in batch. */
 async function taskProjections(
   db: Database | DrizzleTransaction,
   rows: TaskProjectionRow[],
@@ -239,27 +330,93 @@ async function taskProjections(
   const assignees = [
     ...new Set(rows.flatMap((row) => (row.assigneeId ? [row.assigneeId] : []))),
   ];
-  const members = assignees.length
-    ? await unwrapDb(db)
-        .select({ id: ledgerParty.id, userId: ledgerParty.userId })
-        .from(ledgerParty)
-        .where(and(inArray(ledgerParty.id, assignees), notDeleted(ledgerParty)))
-    : [];
-  const loginFor = new Map(members.map((row) => [row.id, row.userId]));
-  return rows.map((row) => ({
-    entity: "task",
-    id: parseShortcodeFor("task", row.shortcode),
-    name: row.name,
-    dueDate: row.dueDate,
-    dueEndDate: row.dueEndDate,
-    status: row.status,
-    completedOn: row.completedOn,
-    topLevel: row.parentTaskId === null,
-    assigneeUserId: row.assigneeId
-      ? (loginFor.get(row.assigneeId) ?? null)
-      : null,
-    updatedAt: timestamp(row.updatedAt),
-  }));
+  const projectIds = [
+    ...new Set(rows.flatMap((row) => (row.projectId ? [row.projectId] : []))),
+  ];
+  const productIds = [
+    ...new Set(
+      rows.flatMap((row) =>
+        row.subjectProductId ? [row.subjectProductId] : [],
+      ),
+    ),
+  ];
+  const parentIds = [
+    ...new Set(
+      rows.flatMap((row) => (row.parentTaskId ? [row.parentTaskId] : [])),
+    ),
+  ];
+  const topLevelIds: TaskId[] = rows
+    .filter((row) => row.parentTaskId === null)
+    .map((row) => row.id);
+  const rawDb = unwrapDb(db);
+  const [members, projects, products, parents, subtasks] = await Promise.all([
+    assignees.length
+      ? rawDb
+          .select({
+            id: ledgerParty.id,
+            userId: ledgerParty.userId,
+            name: ledgerParty.name,
+          })
+          .from(ledgerParty)
+          .where(
+            and(inArray(ledgerParty.id, assignees), notDeleted(ledgerParty)),
+          )
+      : [],
+    projectIds.length
+      ? rawDb
+          .select({ id: project.id, name: project.name })
+          .from(project)
+          .where(and(inArray(project.id, projectIds), notDeleted(project)))
+      : [],
+    productIds.length
+      ? rawDb
+          .select({ id: product.id, name: product.name })
+          .from(product)
+          .where(and(inArray(product.id, productIds), notDeleted(product)))
+      : [],
+    parentIds.length
+      ? rawDb
+          .select({ id: task.id, name: task.name })
+          .from(task)
+          .where(and(inArray(task.id, parentIds), notDeleted(task)))
+      : [],
+    topLevelIds.length
+      ? taskSubtaskCounts(readDatabase(db), topLevelIds)
+      : new Map<TaskId, { count: number; doneCount: number }>(),
+  ]);
+  const memberFor = new Map(members.map((row) => [row.id, row]));
+  const projectFor = new Map(projects.map((row) => [row.id, row.name]));
+  const productFor = new Map(products.map((row) => [row.id, row.name]));
+  const parentFor = new Map(parents.map((row) => [row.id, row.name]));
+  return rows.map((row) => {
+    const member = row.assigneeId ? memberFor.get(row.assigneeId) : undefined;
+    const counts = subtasks.get(row.id);
+    return {
+      entity: "task",
+      id: parseShortcodeFor("task", row.shortcode),
+      name: row.name,
+      dueDate: row.dueDate,
+      dueEndDate: row.dueEndDate,
+      status: row.status,
+      completedOn: row.completedOn,
+      topLevel: row.parentTaskId === null,
+      assigneeUserId: member?.userId ?? null,
+      assigneeName: member?.name ?? null,
+      projectName: row.projectId
+        ? (projectFor.get(row.projectId) ?? null)
+        : null,
+      trade: row.trade,
+      subjectProductName: row.subjectProductId
+        ? (productFor.get(row.subjectProductId) ?? null)
+        : null,
+      parentTaskName: row.parentTaskId
+        ? (parentFor.get(row.parentTaskId) ?? null)
+        : null,
+      subtaskCount: counts?.count ?? 0,
+      doneSubtaskCount: counts?.doneCount ?? 0,
+      updatedAt: timestamp(row.updatedAt),
+    };
+  });
 }
 
 /**
@@ -270,7 +427,13 @@ async function taskProjections(
 export async function visitCalDavProjection(
   db: Database,
   visit: (projections: CalendarProjection[]) => Promise<void>,
+  today = householdLocalDate(new Date()),
 ): Promise<void> {
+  const completedCutoff = shiftPlainDate(
+    today,
+    -REMINDER_COMPLETED_WINDOW_DAYS,
+  );
+  const completedCutoffAt = householdDateTime(completedCutoff);
   await withTransaction(
     db,
     async (tx) => {
@@ -279,31 +442,17 @@ export async function visitCalDavProjection(
           where: {
             RAW: (table: PgTable) => relationalSql(table, notDeleted(meal)),
           },
-          columns: {
-            shortcode: true,
-            name: true,
-            date: true,
-            mealType: true,
-            updatedAt: true,
-          },
+          columns: mealProjectionColumns,
+          with: { recipes: relations.meal.full.with.recipes },
           orderBy: (row, { asc }) => [asc(row.createdAt), asc(row.id)],
           limit: PAGE_SIZE,
           offset,
         });
-        await visit(
-          page.map((row) => ({
-            entity: "meal",
-            id: parseShortcodeFor("meal", row.shortcode),
-            name: row.name,
-            date: row.date,
-            mealType: row.mealType,
-            updatedAt: timestamp(row.updatedAt),
-          })),
-        );
+        await visit(page.map(mealProjection));
         if (page.length < PAGE_SIZE) break;
       }
       for (let offset = 0; ; offset += PAGE_SIZE) {
-        // Dated tasks are events; open and done top-level tasks are reminders.
+        // Dated tasks are events; open and recently done top-level tasks are reminders.
         const page = await selectTaskProjections(tx)
           .where(
             and(
@@ -313,7 +462,19 @@ export async function visitCalDavProjection(
                 isNotNull(task.dueEndDate),
                 and(
                   isNull(task.parentTaskId),
-                  inArray(task.status, [...REMINDER_STATUSES]),
+                  or(
+                    inArray(task.status, ["not_started", "in_progress"]),
+                    and(
+                      eq(task.status, "done"),
+                      or(
+                        gte(task.completedOn, completedCutoff),
+                        and(
+                          isNull(task.completedOn),
+                          gte(task.updatedAt, completedCutoffAt),
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -477,9 +638,10 @@ async function mutateCalDavWrite(
         "Task creation requires a valid X-CUBBY-TRADE classification. Create the task in Cubby first if your calendar cannot provide it.",
       );
     }
-    const assignment = CALDAV_COLLECTION_SPEC[write.collection].perUser
-      ? await memberAssignment(db, write.actorId)
-      : {};
+    const assignment =
+      CALDAV_COLLECTION_SPEC[write.collection].visibility === "mine"
+        ? await memberAssignment(db, write.actorId)
+        : {};
     const schedule =
       input.kind === "vtodo"
         ? {
