@@ -1,11 +1,15 @@
 export { requestedRows as searchRequestedRows } from "~/server/db/helpers/requested";
 import { entityRefKey, entitySchema } from "@cubby/schemas/entity";
+import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import { entityMembership } from "@cubby/schemas/entity-manifest";
+import { entitySummary } from "@cubby/schemas/entity-summary";
 import {
   embeddableEntities,
   isEmbeddableEntity,
+  searchDestinationSchema,
   type SearchableEntity,
   type SearchableEntityRef,
+  type SearchPlacementSummary,
   searchableEntities,
   searchableEntitySchema,
   searchMatchKindSchema,
@@ -21,21 +25,35 @@ import { sha256Hex } from "@cubby/shared/sha256";
 import { isNull, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { listEntities } from "~/entity/model/list-contracts";
+import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { normalizeSearchText } from "~/lib/search-normalization";
-import type { Database, DrizzleTransaction } from "~/server/db";
 import {
+  extractKeyFromUrl,
+  getR2PublicUrl,
+} from "~/server/clients/r2-public-url";
+import { Database, type DrizzleTransaction } from "~/server/db";
+import {
+  databaseForTransaction,
   unwrapDb,
   isTransaction,
   withTransactionOn,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam, columnArrayParam } from "~/server/db/helpers/query";
-import { requested as requestedRecords } from "~/server/db/helpers/requested";
+import {
+  requested as requestedRecords,
+  requestedRows as searchRequestedRowsLocal,
+} from "~/server/db/helpers/requested";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { loadSelectedDescriptions } from "~/server/domains/image/repo/image-description-selection";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { documentEmbeddingHash } from "~/server/generic/embedding/repo/semantic/hash";
-import type { SearchableEntityText } from "~/server/generic/search/repo/search-read-port";
+import type {
+  SearchFactLoader,
+  SearchHitRef,
+  SearchableEntityText,
+} from "~/server/generic/search/repo/search-read-port";
 import { liveAliasSql } from "~/server/lib/live-row";
 
 export type { SearchableEntityText } from "~/server/generic/search/repo/search-read-port";
@@ -82,6 +100,353 @@ interface SearchDocumentSource {
   typeHint: string | null;
   aliases: string[];
   keywords: string[];
+}
+
+export interface SearchDocumentProjection {
+  groupProductId: string | null;
+  groupRole: "anchor" | "activity" | null;
+  emoji: string | null;
+  coverImageKey: string | null;
+  facts: string[];
+  fieldFacts: Record<string, unknown>;
+  placementSummary: SearchPlacementSummary | null;
+}
+
+const EMPTY_PROJECTION: SearchDocumentProjection = {
+  groupProductId: null,
+  groupRole: null,
+  emoji: null,
+  coverImageKey: null,
+  facts: [],
+  fieldFacts: {},
+  placementSummary: null,
+};
+
+/** Resolve a stored cover key or absolute URL into a public image URL. */
+export function resolveSearchCoverUrl(
+  coverImageKey: string | null | undefined,
+): string | null {
+  if (!coverImageKey) return null;
+  if (/^https?:\/\//iu.test(coverImageKey)) return coverImageKey;
+  return getR2PublicUrl(coverImageKey);
+}
+
+const asDatabase = (db: Database | DrizzleTransaction): Database =>
+  db instanceof Database ? db : databaseForTransaction(db);
+
+const groupRelationRowSchema = z.object({
+  entityKind: searchableEntitySchema,
+  entityId: z.uuid(),
+  productId: z.uuid().nullable(),
+});
+
+const placementSummaryRowSchema = z.object({
+  productId: z.uuid(),
+  placementCount: z.number().int().nonnegative(),
+  componentPlacementCount: z.number().int().nonnegative(),
+  locationPaths: z.array(z.string()),
+});
+
+async function loadProductPlacementSummaries(
+  db: Database | DrizzleTransaction,
+  productIds: readonly string[],
+): Promise<Map<string, SearchPlacementSummary>> {
+  if (productIds.length === 0) return new Map();
+  const requested = searchRequestedRowsLocal(
+    productIds.map((productId) => ({ productId })),
+    { productId: "uuid" },
+    "requested_products",
+  );
+  const rows = await executeSearchDocumentSql(
+    db,
+    placementSummaryRowSchema,
+    sql`
+      WITH RECURSIVE requested AS (SELECT * FROM ${requested.from}),
+      direct_placements AS (
+        SELECT ie.id, ie."productId", ie."locationId"
+        FROM "InventoryEntry" ie
+        JOIN requested r ON r."productId" = ie."productId"
+        JOIN "Location" l ON l.id = ie."locationId" AND ${liveAliasSql("l")}
+        WHERE ${liveAliasSql("ie")}
+      ),
+      component_placements AS (
+        SELECT ie.id, pc."fromEntityId" AS "productId", ie."locationId"
+        FROM "EntityLink" pc
+        JOIN requested r ON r."productId" = pc."fromEntityId"
+        JOIN "Product" component ON component.id = pc."toEntityId" AND ${liveAliasSql("component")}
+        JOIN "InventoryEntry" ie ON ie."productId" = component.id AND ${liveAliasSql("ie")}
+        JOIN "Location" l ON l.id = ie."locationId" AND ${liveAliasSql("l")}
+        WHERE ${liveAliasSql("pc")} AND pc."kind" = 'productComponent'
+      ),
+      all_locations AS (
+        SELECT DISTINCT "locationId" FROM direct_placements
+        UNION
+        SELECT DISTINCT "locationId" FROM component_placements
+      ),
+      location_tree AS (
+        SELECT l.id AS "leafId", l.id, l."parentId", l.name, 0 AS depth
+        FROM all_locations al
+        JOIN "Location" l ON l.id = al."locationId" AND ${liveAliasSql("l")}
+        UNION ALL
+        SELECT child."leafId", parent.id, parent."parentId", parent.name, child.depth + 1
+        FROM "Location" parent
+        JOIN location_tree child ON child."parentId" = parent.id
+        WHERE ${liveAliasSql("parent")}
+      ),
+      location_paths AS (
+        SELECT "leafId" AS "locationId",
+          string_agg(name, ' › ' ORDER BY depth DESC) AS path
+        FROM location_tree
+        GROUP BY "leafId"
+      ),
+      direct_counts AS (
+        SELECT "productId", count(*)::int AS cnt FROM direct_placements GROUP BY "productId"
+      ),
+      component_counts AS (
+        SELECT "productId", count(*)::int AS cnt FROM component_placements GROUP BY "productId"
+      ),
+      ranked_paths AS (
+        SELECT combined."productId", lp.path,
+          row_number() OVER (PARTITION BY combined."productId" ORDER BY min(combined.priority), lp.path) AS rn
+        FROM (
+          SELECT "productId", "locationId", 0 AS priority FROM direct_placements
+          UNION ALL
+          SELECT "productId", "locationId", 1 AS priority FROM component_placements
+        ) combined
+        JOIN location_paths lp ON lp."locationId" = combined."locationId"
+        GROUP BY combined."productId", lp.path
+      )
+      SELECT r."productId"::text AS "productId",
+        COALESCE(dc.cnt, 0)::int AS "placementCount",
+        COALESCE(cc.cnt, 0)::int AS "componentPlacementCount",
+        COALESCE(
+          (SELECT array_agg(rp.path ORDER BY rp.rn) FROM ranked_paths rp WHERE rp."productId" = r."productId" AND rp.rn <= 2),
+          ARRAY[]::text[]
+        ) AS "locationPaths"
+      FROM requested r
+      LEFT JOIN direct_counts dc ON dc."productId" = r."productId"
+      LEFT JOIN component_counts cc ON cc."productId" = r."productId"
+    `,
+  );
+  return new Map(
+    rows.map((row) => [
+      row.productId,
+      {
+        placementCount: row.placementCount,
+        componentPlacementCount: row.componentPlacementCount,
+        locationPaths: row.locationPaths,
+      },
+    ]),
+  );
+}
+
+async function loadSearchDocumentProjections(
+  db: Database | DrizzleTransaction,
+  sources: readonly SearchDocumentSource[],
+): Promise<Map<string, SearchDocumentProjection>> {
+  if (sources.length === 0) return new Map();
+  const database = asDatabase(db);
+  const [
+    { kernelScaffold },
+    { loadEntityReadBinding },
+    { resolveEntityDisplayImages },
+    { loadRecordEmojiReferences },
+    { publicFieldEnvelopeRows, selectedFieldEnvelopeSchema },
+    { validateListReadRows },
+  ] = await Promise.all([
+    import("~/server/entity-kernel/scaffolds"),
+    import("~/server/entity-kernel/read-binding"),
+    import("~/server/entity-kernel/repo/entity-display-image"),
+    import("~/server/entity-kernel/repo/entity-emoji"),
+    import("~/server/generic/derived/repo/public-read"),
+    import("~/server/generic/list/repo/list-read-schema"),
+  ]);
+
+  const refs = sources.map((source) => ({
+    entityKind: source.entityKind,
+    entityId: source.entityId,
+  }));
+
+  // 1. Product-family grouping links (non-product entities that declare productGrouping)
+  const groupedSources = sources.filter((source) => {
+    const rule = kernelScaffold(source.entityKind)?.search?.productGrouping;
+    return rule !== undefined && source.entityKind !== "product";
+  });
+  const loadRelations = async () => {
+    if (groupedSources.length === 0) return new Map<string, string | null>();
+    const requested = searchRequestedRowsLocal(
+      groupedSources.map((source) => ({
+        entityKind: source.entityKind,
+        entityId: source.entityId,
+      })),
+      { entityKind: "text", entityId: "uuid" },
+      "refs",
+    );
+    const arms = [
+      ...new Set(groupedSources.map((source) => source.entityKind)),
+    ].flatMap((entity) => {
+      const rule = kernelScaffold(entity)?.search?.productGrouping;
+      return rule
+        ? [
+            sql`WHEN ${searchEntitySql(entity)} THEN ${rule.productId(sql`refs."entityId"`)}`,
+          ]
+        : [];
+    });
+    if (!arms.length) return new Map<string, string | null>();
+    const rows = await executeSearchDocumentSql(
+      db,
+      groupRelationRowSchema,
+      sql`
+        WITH refs AS (SELECT * FROM ${requested.from})
+        SELECT refs."entityKind", refs."entityId"::text AS "entityId",
+          (CASE refs."entityKind" ${sql.join(arms, sql` `)} ELSE NULL END)::text AS "productId"
+        FROM refs
+      `,
+    );
+    return new Map(
+      rows.map((row) => [
+        entityRefKey(row.entityKind, row.entityId),
+        row.productId,
+      ]),
+    );
+  };
+
+  // 2. Short facts (product primary placement, location path, inventory path)
+  const loadFacts = async () => {
+    const batches = new Map<SearchFactLoader, SearchHitRef[]>();
+    for (const ref of refs) {
+      const load = kernelScaffold(ref.entityKind)?.search?.facts;
+      if (!load) continue;
+      const batch = batches.get(load) ?? [];
+      batch.push(ref);
+      batches.set(load, batch);
+    }
+    const results = await mapConcurrently(
+      Array.from(batches),
+      2,
+      ([load, batch]) => load(database, batch),
+    );
+    return new Map(results.flatMap((result) => [...result]));
+  };
+
+  // 3. Entity summary searchFacts via canonical list scaffold
+  const loadFieldFacts = async () => {
+    const byKind = new Map<string, SearchDocumentSource[]>();
+    for (const source of sources) {
+      const group = byKind.get(source.entityKind) ?? [];
+      group.push(source);
+      byKind.set(source.entityKind, group);
+    }
+    const batches = listEntities.flatMap((entity) => {
+      const group = byKind.get(entity);
+      return group && entitySummary[entity].searchFacts.length > 0
+        ? [{ entity, sources: group }]
+        : [];
+    });
+    const out = new Map<string, Record<string, unknown>>();
+    await mapConcurrently(batches, 2, async ({ entity, sources: group }) => {
+      const fields = entityFieldModels[entity].fields;
+      const binding = await loadEntityReadBinding(entity);
+      const allowed = new Set(
+        Object.keys(binding.repository.scaffold.readSchema.schema.shape),
+      );
+      const keys = [
+        ...new Set(
+          entitySummary[entity].searchFacts.flatMap((key) => {
+            const field = fields.find((item) => item.key === key);
+            return field
+              ? [
+                  ...(field.readKey ? [field.readKey] : []),
+                  ...(field.display.readPath
+                    ? [field.display.readPath.split(/[.[]/u)[0]]
+                    : []),
+                ]
+              : [];
+          }),
+        ),
+      ].filter((key): key is string => key !== undefined && allowed.has(key));
+      if (!keys.length) return;
+      const shortcodes = group.map((source) => source.shortcode);
+      const read = await binding.repository.scaffold.get(db, shortcodes, keys);
+      if (read.data.length === 0) return;
+      const selected = validateListReadRows(
+        binding.repository.scaffold.readSchema,
+        read.data,
+        keys,
+      );
+      const selectedSchema = selectedFieldEnvelopeSchema(
+        binding.schemas.list,
+        keys,
+      );
+      const enveloped = await publicFieldEnvelopeRows({
+        db: database,
+        entity,
+        schema: selectedSchema,
+        rows: selected,
+        contexts: read.fieldReads,
+      });
+      const rowsByShortcode = new Map(
+        enveloped.map((row) => [String(row.id), row]),
+      );
+      for (const source of group) {
+        const row = rowsByShortcode.get(source.shortcode);
+        if (!row) continue;
+        const parsed = searchDestinationSchema.shape.fieldFacts.parse(
+          JSON.parse(JSON.stringify(row)),
+        );
+        if (parsed) {
+          out.set(entityRefKey(source.entityKind, source.entityId), parsed);
+        }
+      }
+    });
+    return out;
+  };
+
+  // 4. Product placement counts and top location paths
+  const productIds = sources
+    .filter((source) => source.entityKind === "product")
+    .map((source) => source.entityId);
+
+  const [relations, emojis, images, facts, fieldFacts, placementSummaries] =
+    await Promise.all([
+      loadRelations(),
+      loadRecordEmojiReferences(database, refs),
+      resolveEntityDisplayImages(database, refs),
+      loadFacts(),
+      loadFieldFacts(),
+      loadProductPlacementSummaries(db, productIds),
+    ]);
+
+  const result = new Map<string, SearchDocumentProjection>();
+  for (const source of sources) {
+    const key = entityRefKey(source.entityKind, source.entityId);
+    const rule = kernelScaffold(source.entityKind)?.search?.productGrouping;
+    const groupProductId =
+      source.entityKind === "product"
+        ? source.entityId
+        : (relations.get(key) ?? null);
+    const imageUrl = images.get(key)?.url ?? null;
+    const coverImageKey = imageUrl
+      ? (extractKeyFromUrl(imageUrl) ?? imageUrl)
+      : null;
+    result.set(key, {
+      groupProductId,
+      groupRole: rule?.role ?? null,
+      emoji: emojis.get(key) ?? null,
+      coverImageKey,
+      facts: [...(facts.get(source.entityId) ?? [])].slice(0, 3),
+      fieldFacts: fieldFacts.get(key) ?? {},
+      placementSummary:
+        source.entityKind === "product"
+          ? (placementSummaries.get(source.entityId) ?? {
+              placementCount: 0,
+              componentPlacementCount: 0,
+              locationPaths: [],
+            })
+          : null,
+    });
+  }
+  return result;
 }
 
 export interface SearchDocumentRefreshResult {
@@ -422,9 +787,11 @@ export async function getSearchDocumentSourceRepairPage(
       entityKind: SearchableEntity;
       entityId: string;
       sourceHash: string;
+      hasFieldFacts: boolean;
     }>(
       sql`
-      SELECT "entityKind", "entityId"::text AS "entityId", "sourceHash"
+      SELECT "entityKind", "entityId"::text AS "entityId", "sourceHash",
+        "fieldFacts" IS NOT NULL AS "hasFieldFacts"
       FROM "SearchDocument"
       WHERE ${notDeleted("SearchDocument")}
         AND "entityId" = ANY(${uuidArrayParam(sources.map((source) => source.entityId))})
@@ -456,6 +823,7 @@ export async function getSearchDocumentSourceRepairPage(
     const document = documentByRef.get(key);
     if (
       !document ||
+      !document.hasFieldFacts ||
       document.sourceHash !==
         (await searchDocumentSourceHash(
           source,
@@ -595,14 +963,18 @@ const SEARCH_VECTOR_PART_CHARS = 100_000;
 // The partial-index inference predicate stays unqualified to match PostgreSQL index syntax.
 async function upsertSearchDocumentBatch(
   db: Database | DrizzleTransaction,
-  entries: ReadonlyArray<{ source: SearchDocumentSource; body: string }>,
+  entries: ReadonlyArray<{
+    source: SearchDocumentSource;
+    body: string;
+    projection?: SearchDocumentProjection;
+  }>,
   missing: readonly SearchableEntityRef[] = [],
 ): Promise<SearchDocumentRefreshResult[]> {
   if (entries.length === 0 && missing.length === 0) return [];
   const embeddingModel = DEFAULT_EMBEDDING_MODEL;
   const { dimensions } = getEmbeddingModelConfig(embeddingModel);
   const rows = await Promise.all(
-    entries.map(async ({ source, body }) => {
+    entries.map(async ({ source, body, projection = EMPTY_PROJECTION }) => {
       const normalizedText = normalizeSearchText(source.title);
       const sourceHash = await searchDocumentSourceHash(source, body);
       const embeddingTextHash = isEmbeddableEntity(source.entityKind)
@@ -617,6 +989,13 @@ async function upsertSearchDocumentBatch(
         ...source,
         body,
         normalizedText,
+        groupProductId: projection.groupProductId,
+        groupRole: projection.groupRole,
+        emoji: projection.emoji,
+        coverImageKey: projection.coverImageKey,
+        facts: projection.facts,
+        fieldFacts: projection.fieldFacts,
+        placementSummary: projection.placementSummary,
         sourceHash,
         embeddingTextHash,
       };
@@ -628,8 +1007,10 @@ async function upsertSearchDocumentBatch(
     sql`
     WITH retired AS MATERIALIZED (
       SELECT d."entityKind", d."entityId", d.title, d.subtitle, d."typeHint",
-        d.aliases, d.keywords, d.body, d."normalizedText", d."sourceHash",
-        d."embeddingTextHash", d."semanticText", d."searchVector"
+        d.aliases, d.keywords, d.body, d."normalizedText",
+        d."groupProductId", d."groupRole", d.emoji, d."coverImageKey",
+        d.facts, d."fieldFacts", d."placementSummary",
+        d."sourceHash", d."embeddingTextHash", d."semanticText", d."searchVector"
       FROM "SearchDocument" d
       JOIN jsonb_to_recordset(${JSON.stringify(missing)}::jsonb)
         AS wanted("entityKind" text, "entityId" uuid)
@@ -639,11 +1020,15 @@ async function upsertSearchDocumentBatch(
     INSERT INTO "SearchDocument" (
       "entityKind", "entityId", title, subtitle, "typeHint",
       aliases, keywords, body, "semanticText", "normalizedText",
+      "groupProductId", "groupRole", emoji, "coverImageKey",
+      facts, "fieldFacts", "placementSummary",
       "searchVector", "sourceHash", "embeddingTextHash"
     )
     SELECT input."entityKind", input."entityId", input.title,
       input.subtitle, input."typeHint", input.aliases, input.keywords,
       input.body, CASE WHEN input.missing THEN input."semanticText" ELSE input.body END, input."normalizedText",
+      input."groupProductId", input."groupRole", input.emoji, input."coverImageKey",
+      coalesce(input.facts, ARRAY[]::text[]), input."fieldFacts", input."placementSummary",
       coalesce(input."searchVector", setweight(to_tsvector('simple', left(input.title, ${SEARCH_VECTOR_PART_CHARS})), 'A') ||
       setweight(to_tsvector('simple', left(concat_ws(' ', input.subtitle, array_to_string(input.aliases, ' '), array_to_string(input.keywords, ' ')), ${SEARCH_VECTOR_PART_CHARS})), 'B') ||
       setweight(to_tsvector('simple', left(input.body, ${SEARCH_VECTOR_PART_CHARS})), 'D')), input."sourceHash",
@@ -653,7 +1038,9 @@ async function upsertSearchDocumentBatch(
       SELECT i.*, NULL::text AS "semanticText", NULL::tsvector AS "searchVector", false AS missing
       FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS i("entityKind" text, "entityId" uuid,
         title text, subtitle text, "typeHint" text, aliases text[], keywords text[], body text,
-        "normalizedText" text, "sourceHash" text, "embeddingTextHash" text)
+        "normalizedText" text, "groupProductId" uuid, "groupRole" text, emoji text, "coverImageKey" text,
+        facts text[], "fieldFacts" jsonb, "placementSummary" jsonb,
+        "sourceHash" text, "embeddingTextHash" text)
       UNION ALL
       SELECT retired.*, true FROM retired
       ORDER BY "entityKind", "entityId" OFFSET 0
@@ -667,6 +1054,13 @@ async function upsertSearchDocumentBatch(
         AND current_document.body = input.body
         AND current_document."semanticText" = input.body
         AND current_document.title = input.title
+        AND current_document."groupProductId" IS NOT DISTINCT FROM input."groupProductId"
+        AND current_document."groupRole" IS NOT DISTINCT FROM input."groupRole"
+        AND current_document.emoji IS NOT DISTINCT FROM input.emoji
+        AND current_document."coverImageKey" IS NOT DISTINCT FROM input."coverImageKey"
+        AND current_document.facts IS NOT DISTINCT FROM coalesce(input.facts, ARRAY[]::text[])
+        AND current_document."fieldFacts" IS NOT DISTINCT FROM input."fieldFacts"
+        AND current_document."placementSummary" IS NOT DISTINCT FROM input."placementSummary"
         AND current_document."embeddingTextHash" IS NOT DISTINCT FROM input."embeddingTextHash"
       FOR NO KEY UPDATE
     )
@@ -676,6 +1070,13 @@ async function upsertSearchDocumentBatch(
       aliases = EXCLUDED.aliases, keywords = EXCLUDED.keywords,
       body = EXCLUDED.body, "semanticText" = EXCLUDED."semanticText",
       "normalizedText" = EXCLUDED."normalizedText",
+      "groupProductId" = EXCLUDED."groupProductId",
+      "groupRole" = EXCLUDED."groupRole",
+      emoji = EXCLUDED.emoji,
+      "coverImageKey" = EXCLUDED."coverImageKey",
+      facts = EXCLUDED.facts,
+      "fieldFacts" = EXCLUDED."fieldFacts",
+      "placementSummary" = EXCLUDED."placementSummary",
       "searchVector" = EXCLUDED."searchVector",
       "sourceHash" = EXCLUDED."sourceHash",
       "embeddingTextHash" = EXCLUDED."embeddingTextHash",
@@ -686,6 +1087,13 @@ async function upsertSearchDocumentBatch(
       OR "SearchDocument".body IS DISTINCT FROM EXCLUDED.body
       OR "SearchDocument"."semanticText" IS DISTINCT FROM EXCLUDED."semanticText"
       OR "SearchDocument".title IS DISTINCT FROM EXCLUDED.title
+      OR "SearchDocument"."groupProductId" IS DISTINCT FROM EXCLUDED."groupProductId"
+      OR "SearchDocument"."groupRole" IS DISTINCT FROM EXCLUDED."groupRole"
+      OR "SearchDocument".emoji IS DISTINCT FROM EXCLUDED.emoji
+      OR "SearchDocument"."coverImageKey" IS DISTINCT FROM EXCLUDED."coverImageKey"
+      OR "SearchDocument".facts IS DISTINCT FROM EXCLUDED.facts
+      OR "SearchDocument"."fieldFacts" IS DISTINCT FROM EXCLUDED."fieldFacts"
+      OR "SearchDocument"."placementSummary" IS DISTINCT FROM EXCLUDED."placementSummary"
       OR "SearchDocument"."embeddingTextHash" IS DISTINCT FROM EXCLUDED."embeddingTextHash")
     RETURNING "entityKind", "entityId"
     ) SELECT coalesce((SELECT jsonb_agg(jsonb_build_object('entityKind', "entityKind", 'entityId', "entityId")) FROM written), '[]'::jsonb) AS changed,
@@ -731,10 +1139,32 @@ export async function prepareSearchDocuments(
   db: Database | DrizzleTransaction,
   refs: readonly SearchableEntityRef[],
 ): Promise<{
-  entries: Array<{ source: SearchDocumentSource; body: string }>;
+  entries: Array<{
+    source: SearchDocumentSource;
+    body: string;
+    projection: SearchDocumentProjection;
+  }>;
   missing: SearchableEntityRef[];
 }> {
-  return prepareSearchDocumentContent(db, refs, getSearchDocumentSources);
+  const prepared = await prepareSearchDocumentContent(
+    db,
+    refs,
+    getSearchDocumentSources,
+  );
+  const projections = await loadSearchDocumentProjections(
+    db,
+    prepared.entries.map((entry) => entry.source),
+  );
+  return {
+    entries: prepared.entries.map((entry) => ({
+      ...entry,
+      projection:
+        projections.get(
+          entityRefKey(entry.source.entityKind, entry.source.entityId),
+        ) ?? EMPTY_PROJECTION,
+    })),
+    missing: prepared.missing,
+  };
 }
 
 export async function prepareSearchDocumentBodies(

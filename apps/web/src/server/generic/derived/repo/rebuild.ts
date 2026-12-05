@@ -132,12 +132,16 @@ export async function enumerateEditedResearch(
     if (!declaration) return [];
     return [
       sql`SELECT p.id, p."updatedAt"::text AS revision, ${declaration.target}::text AS target
-      FROM "QualitySnapshot" q
+      FROM (
+        SELECT q."entityId", q."computedAt", q.checks
+        FROM "QualitySnapshot" q
+        WHERE q.kind = ${view.entity}
+          AND ${researchQualityGapWhere(sql`q.kind`, sql`q.checks`)}
+        OFFSET 0
+      ) q
       JOIN ${sql.identifier(declaration.table)} p ON p.id = q."entityId"
       JOIN "Entity" identity ON identity.id = p.id AND identity.kind = ${view.entity}
-      WHERE q.kind = ${view.entity}
-        AND ${researchQualityGapWhere(sql`q.kind`, sql`q.checks`)}
-        AND p."updatedAt" > q."computedAt"
+      WHERE p."updatedAt" > q."computedAt"
         AND ${notDeleted("identity")} AND identity."mergedIntoId" IS NULL
         AND EXISTS (SELECT FROM unnest(${textArrayParam(workQueueGapChecks(view))}) AS field
           WHERE q.checks->>field = ${"gap"})`,

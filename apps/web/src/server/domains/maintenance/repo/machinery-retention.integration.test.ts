@@ -1,0 +1,509 @@
+import { generateShortcode } from "@cubby/shared";
+import { sql } from "drizzle-orm";
+import { withTestDb } from "tooling/test-setup";
+import { describe, expect, it } from "vitest";
+
+import {
+  listAiUsageFilterOptions,
+  summarizeAiUsage,
+} from "~/server/ai/repo/ai-usage";
+import { getDb } from "~/server/db/helpers/core";
+import {
+  aiUsage,
+  aiUsageDailyRollup,
+  answer,
+  ask,
+  askScope,
+  email,
+  emailClassificationObservation,
+  ledgerParty,
+  run,
+} from "~/server/db/schema";
+import { insertEntityFixtures } from "~/server/testing/repo.fixtures";
+
+import {
+  pruneRetiredAndEphemeralAnswers,
+  pruneRetiredAndSettledAsks,
+  rollupOldAiUsage,
+  runMachineryRetentionPage,
+  stripOldRunInputs,
+} from "./machinery-retention";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+describe("machinery retention", () => {
+  const ctx = withTestDb();
+  const now = new Date("2026-12-05T12:00:00.000Z");
+  const daysAgo = (days: number) => new Date(now.getTime() - days * DAY_MS);
+  const makeParty = async () => {
+    const shortcode = generateShortcode("ledgerParty");
+    const [party] = await insertEntityFixtures(
+      ctx.db,
+      ledgerParty,
+      "ledgerParty",
+      [
+        {
+          shortcode,
+          name: "Synthetic member",
+          kind: "member",
+        },
+      ],
+    );
+    return { id: party!.id, shortcode };
+  };
+
+  it("prunes retired and settled non-image Asks while keeping live or revision-bearing Asks", async () => {
+    const db = getDb(ctx.db);
+    const party = await makeParty();
+    const [activeRun, endedRun] = await insertEntityFixtures(
+      ctx.db,
+      run,
+      "run",
+      [
+        {
+          shortcode: generateShortcode("run"),
+          ledgerPartyId: party.id,
+          actorLedgerPartyShortcode: party.shortcode,
+          actorName: "Synthetic",
+          actorUserId: ctx.actor.userId,
+          actorEmail: "synthetic@example.test",
+          purpose: "mail_import",
+          status: "running",
+          trigger: "manual",
+          input: null,
+        },
+        {
+          shortcode: generateShortcode("run"),
+          ledgerPartyId: party.id,
+          actorLedgerPartyShortcode: party.shortcode,
+          actorName: "Synthetic",
+          actorUserId: ctx.actor.userId,
+          actorEmail: "synthetic@example.test",
+          purpose: "mail_import",
+          status: "completed",
+          trigger: "manual",
+          input: null,
+        },
+      ],
+    );
+
+    const inserted = await db
+      .insert(ask)
+      .values([
+        {
+          feature: "purchase.agent-turn",
+          producer: "model",
+          promptVersion: "1",
+          inputHash: "syn-ask-retired-ended",
+          input: { turn: 1 },
+          state: "queued",
+          createdAt: daysAgo(1),
+        },
+        {
+          feature: "purchase.agent-turn",
+          producer: "model",
+          promptVersion: "1",
+          inputHash: "syn-ask-retired-active",
+          input: { turn: 2 },
+          state: "queued",
+          createdAt: daysAgo(1),
+        },
+        {
+          feature: "entity.embedding",
+          producer: "model",
+          promptVersion: "1",
+          inputHash: "syn-ask-embedding",
+          input: { text: "old" },
+          state: "answered",
+          createdAt: daysAgo(2),
+        },
+        {
+          feature: "mailbox-triage",
+          producer: "model",
+          promptVersion: "1",
+          inputHash: "syn-ask-settled-old",
+          input: { body: "old" },
+          state: "answered",
+          createdAt: daysAgo(20),
+        },
+        {
+          feature: "mailbox-triage",
+          producer: "model",
+          promptVersion: "1",
+          inputHash: "syn-ask-settled-rev",
+          input: { outputRevision: 1 },
+          state: "answered",
+          createdAt: daysAgo(20),
+        },
+        {
+          feature: "mailbox-triage",
+          producer: "model",
+          promptVersion: "1",
+          inputHash: "syn-ask-recent",
+          input: { body: "new" },
+          state: "answered",
+          createdAt: daysAgo(3),
+        },
+        {
+          feature: "image.cloud",
+          producer: "model",
+          promptVersion: "1",
+          inputHash: "syn-ask-image",
+          input: { receiptId: "syn-1" },
+          state: "answered",
+          createdAt: daysAgo(30),
+        },
+      ])
+      .returning({ id: ask.id, inputHash: ask.inputHash });
+
+    const byHash = new Map(inserted.map((row) => [row.inputHash, row.id]));
+    await db.insert(askScope).values([
+      {
+        askId: byHash.get("syn-ask-retired-ended")!,
+        scopeKind: "purchaseEvent",
+        scopeKey: "syn-ended",
+        runId: endedRun!.id,
+      },
+      {
+        askId: byHash.get("syn-ask-retired-active")!,
+        scopeKind: "purchaseEvent",
+        scopeKey: "syn-active",
+        runId: activeRun!.id,
+      },
+    ]);
+
+    const outcome = await pruneRetiredAndSettledAsks(ctx.db, { now });
+    expect(outcome).toEqual({ affected: 3, more: false });
+
+    const remaining = (
+      await db.select({ inputHash: ask.inputHash }).from(ask)
+    ).map((r) => r.inputHash);
+    expect(remaining.sort()).toEqual([
+      "syn-ask-image",
+      "syn-ask-recent",
+      "syn-ask-retired-active",
+      "syn-ask-settled-rev",
+    ]);
+  });
+
+  it("prunes retired and expired semantic-query Answers while keeping live cache rows", async () => {
+    const db = getDb(ctx.db);
+    await db.insert(answer).values([
+      {
+        inputHash: "syn-ans-turn",
+        feature: "purchase.agent-turn",
+        producer: "model",
+        model: "synthetic",
+        promptVersion: "1",
+        output: { ok: true },
+        createdAt: daysAgo(2),
+      },
+      {
+        inputHash: "syn-ans-legacy",
+        feature: "legacy:field-suggestion",
+        producer: "model",
+        model: "synthetic",
+        promptVersion: "1",
+        output: { ok: true },
+        createdAt: daysAgo(2),
+      },
+      {
+        inputHash: "syn-ans-semantic-old",
+        feature: "semantic-query",
+        producer: "model",
+        model: "synthetic",
+        promptVersion: "1",
+        output: { ok: true },
+        createdAt: daysAgo(45),
+      },
+      {
+        inputHash: "syn-ans-semantic-fresh",
+        feature: "semantic-query",
+        producer: "model",
+        model: "synthetic",
+        promptVersion: "1",
+        output: { ok: true },
+        createdAt: daysAgo(5),
+      },
+      {
+        inputHash: "syn-ans-live",
+        feature: "mailbox-triage",
+        producer: "model",
+        model: "synthetic",
+        promptVersion: "1",
+        output: { ok: true },
+        createdAt: daysAgo(60),
+      },
+    ]);
+
+    const outcome = await pruneRetiredAndEphemeralAnswers(ctx.db, { now });
+    expect(outcome).toEqual({ affected: 3, more: false });
+
+    const remaining = (
+      await db.select({ inputHash: answer.inputHash }).from(answer)
+    ).map((r) => r.inputHash);
+    expect(remaining.sort()).toEqual([
+      "syn-ans-live",
+      "syn-ans-semantic-fresh",
+    ]);
+  });
+
+  it("rolls up old AiUsage losslessly into AiUsageDailyRollup and clears observation FK", async () => {
+    const db = getDb(ctx.db);
+    const party = await makeParty();
+    const [mail] = await insertEntityFixtures(ctx.db, email, "email", [
+      {
+        shortcode: generateShortcode("email"),
+        ledgerPartyId: party.id,
+        provider: "gmail",
+        mailboxId: "syn-mailbox",
+        messageId: "syn-msg-1",
+        sender: "shop@example.test",
+        subject: "Synthetic receipt",
+        checksum: "a".repeat(64),
+        status: "completed",
+      },
+    ]);
+
+    const oldDate = new Date(Date.now() - 45 * DAY_MS);
+    const freshDate = new Date(Date.now() - 2 * DAY_MS);
+    const [oldOne, oldTwo] = await db
+      .insert(aiUsage)
+      .values([
+        {
+          feature: "field-suggestion",
+          provider: "openai",
+          model: "gpt-synthetic",
+          operation: "generate",
+          inputTokens: 1000,
+          outputTokens: 200,
+          standardCost: 0.05,
+          chargedCost: 0.02,
+          costEvidence: {
+            billingReason: "plan",
+            standard: {
+              source: "estimate",
+              pricingSnapshot: {
+                provider: "openai",
+                model: "gpt-synthetic",
+                capturedAt: "2026-10-01T00:00:00Z",
+                rates: {
+                  input: 20,
+                  output: 150,
+                  cache_read: 2,
+                  cache_write: 25,
+                },
+              },
+            },
+            charged: null,
+          },
+          durationMs: 400,
+          transport: "gateway",
+          createdAt: oldDate,
+        },
+        {
+          feature: "field-suggestion",
+          provider: "openai",
+          model: "gpt-synthetic",
+          operation: "generate",
+          inputTokens: 500,
+          outputTokens: 100,
+          standardCost: 0.025,
+          chargedCost: 0.01,
+          costEvidence: {
+            billingReason: "cache",
+            standard: {
+              source: "estimate",
+              pricingSnapshot: {
+                provider: "openai",
+                model: "gpt-synthetic",
+                capturedAt: "2026-10-01T00:00:00Z",
+                rates: {
+                  input: 20,
+                  output: 150,
+                  cache_read: 2,
+                  cache_write: 25,
+                },
+              },
+            },
+            charged: null,
+          },
+          durationMs: 250,
+          transport: "gateway",
+          createdAt: oldDate,
+        },
+        {
+          feature: "mailbox-triage",
+          provider: "openai",
+          model: "gpt-synthetic-fresh",
+          operation: "generate",
+          inputTokens: 300,
+          outputTokens: 50,
+          standardCost: 0.01,
+          chargedCost: 0.01,
+          durationMs: 120,
+          transport: "gateway",
+          createdAt: freshDate,
+        },
+      ])
+      .returning({ id: aiUsage.id });
+
+    await db.insert(emailClassificationObservation).values({
+      emailId: mail!.id,
+      classification: "related",
+      stage: "model",
+      usageId: oldOne!.id,
+    });
+
+    const beforeSummary = await summarizeAiUsage(ctx.db, 90);
+
+    // Roll up 1 row per batch to prove repeated ON CONFLICT merges match live sums.
+    const first = await rollupOldAiUsage(ctx.db, {
+      retentionDays: 30,
+      batchSize: 1,
+    });
+    expect(first).toEqual({ affected: 1, more: true });
+    const second = await rollupOldAiUsage(ctx.db, {
+      retentionDays: 30,
+      batchSize: 1,
+    });
+    expect(second).toEqual({ affected: 1, more: true });
+    const third = await rollupOldAiUsage(ctx.db, {
+      retentionDays: 30,
+      batchSize: 1,
+    });
+    expect(third).toEqual({ affected: 0, more: false });
+
+    expect(oldTwo).toBeDefined();
+    const afterSummary = await summarizeAiUsage(ctx.db, 90);
+    expect(afterSummary).toEqual(beforeSummary);
+
+    const remainingRaw = await db.select({ id: aiUsage.id }).from(aiUsage);
+    expect(remainingRaw).toHaveLength(1);
+    const rolledRows = await db.select().from(aiUsageDailyRollup);
+    expect(rolledRows).toHaveLength(1);
+    expect(rolledRows[0]?.callCount).toBe(2);
+
+    const [obs] = await db
+      .select({ usageId: emailClassificationObservation.usageId })
+      .from(emailClassificationObservation);
+    expect(obs?.usageId).toBeNull();
+
+    const options = await listAiUsageFilterOptions(ctx.db);
+    expect(options.feature).toEqual(["field-suggestion", "mailbox-triage"]);
+    expect(options.model).toEqual(["gpt-synthetic", "gpt-synthetic-fresh"]);
+  });
+
+  it("strips input from old mail_discovery and failed ai_refresh Runs while keeping mail_import", async () => {
+    const db = getDb(ctx.db);
+    const party = await makeParty();
+    const syntheticChecksum = "a".repeat(64);
+    const freshDiscoveryInput = {
+      kind: "mail_research" as const,
+      sources: [
+        {
+          orderMailId: "00000000-0000-4000-8000-000000000002",
+          checksum: syntheticChecksum,
+        },
+      ],
+    };
+    const oldImportInput = {
+      kind: "mail_research" as const,
+      sources: [
+        {
+          orderMailId: "00000000-0000-4000-8000-000000000004",
+          checksum: syntheticChecksum,
+        },
+      ],
+    };
+    const [oldDiscovery, freshDiscovery, oldFailedRefresh, oldImport] =
+      await insertEntityFixtures(ctx.db, run, "run", [
+        {
+          shortcode: generateShortcode("run"),
+          ledgerPartyId: party.id,
+          actorLedgerPartyShortcode: party.shortcode,
+          actorName: "Synthetic",
+          actorUserId: ctx.actor.userId,
+          actorEmail: "synthetic@example.test",
+          purpose: "mail_discovery",
+          status: "completed",
+          trigger: "scheduled",
+          input: {
+            kind: "mail_research",
+            sources: [
+              {
+                orderMailId: "00000000-0000-4000-8000-000000000001",
+                checksum: syntheticChecksum,
+              },
+            ],
+          },
+          endedAt: daysAgo(20),
+        },
+        {
+          shortcode: generateShortcode("run"),
+          ledgerPartyId: party.id,
+          actorLedgerPartyShortcode: party.shortcode,
+          actorName: "Synthetic",
+          actorUserId: ctx.actor.userId,
+          actorEmail: "synthetic@example.test",
+          purpose: "mail_discovery",
+          status: "completed",
+          trigger: "scheduled",
+          input: freshDiscoveryInput,
+          endedAt: daysAgo(3),
+        },
+        {
+          shortcode: generateShortcode("run"),
+          ledgerPartyId: party.id,
+          actorLedgerPartyShortcode: party.shortcode,
+          actorName: "Synthetic",
+          actorUserId: ctx.actor.userId,
+          actorEmail: "synthetic@example.test",
+          purpose: "ai_refresh",
+          status: "failed",
+          trigger: "manual",
+          input: {
+            kind: "mail_research",
+            sources: [
+              {
+                orderMailId: "00000000-0000-4000-8000-000000000003",
+                checksum: syntheticChecksum,
+              },
+            ],
+          },
+          endedAt: daysAgo(40),
+        },
+        {
+          shortcode: generateShortcode("run"),
+          ledgerPartyId: party.id,
+          actorLedgerPartyShortcode: party.shortcode,
+          actorName: "Synthetic",
+          actorUserId: ctx.actor.userId,
+          actorEmail: "synthetic@example.test",
+          purpose: "mail_import",
+          status: "completed",
+          trigger: "manual",
+          input: oldImportInput,
+          endedAt: daysAgo(60),
+        },
+      ]);
+
+    const outcome = await stripOldRunInputs(ctx.db, { now });
+    expect(outcome).toEqual({ affected: 2, more: false });
+
+    const inputs = new Map(
+      (
+        await db.execute<{ id: string; input: unknown }>(
+          sql`SELECT id, input FROM "Run"`,
+        )
+      ).rows.map((r) => [r.id, r.input]),
+    );
+    expect(inputs.get(oldDiscovery!.id)).toBeNull();
+    expect(inputs.get(oldFailedRefresh!.id)).toBeNull();
+    expect(inputs.get(freshDiscovery!.id)).toEqual(freshDiscoveryInput);
+    expect(inputs.get(oldImport!.id)).toEqual(oldImportInput);
+
+    const page = await runMachineryRetentionPage(ctx.db, { now });
+    expect(page.more).toBe(false);
+  });
+});

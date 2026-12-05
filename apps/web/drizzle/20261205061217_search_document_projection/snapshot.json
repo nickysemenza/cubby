@@ -1,0 +1,295 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "70b0b3f8-d437-44fd-beab-ba4e44045fd6",
+  "prevIds": [
+    "7ddbfc73-222d-489c-be87-3051ff618c6c"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SearchDocument",
+        "groupProductId"
+      ],
+      "writes": [
+        "s|col|public.SearchDocument.groupProductId",
+        "n|col|public.SearchDocument.groupProductId",
+        "e|col|public.SearchDocument.groupProductId"
+      ],
+      "reads": [
+        "n|tbl|public.SearchDocument",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SearchDocument",
+        "groupRole"
+      ],
+      "writes": [
+        "s|col|public.SearchDocument.groupRole",
+        "n|col|public.SearchDocument.groupRole",
+        "e|col|public.SearchDocument.groupRole"
+      ],
+      "reads": [
+        "n|tbl|public.SearchDocument",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SearchDocument",
+        "emoji"
+      ],
+      "writes": [
+        "s|col|public.SearchDocument.emoji",
+        "n|col|public.SearchDocument.emoji",
+        "e|col|public.SearchDocument.emoji"
+      ],
+      "reads": [
+        "n|tbl|public.SearchDocument",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SearchDocument",
+        "coverImageKey"
+      ],
+      "writes": [
+        "s|col|public.SearchDocument.coverImageKey",
+        "n|col|public.SearchDocument.coverImageKey",
+        "e|col|public.SearchDocument.coverImageKey"
+      ],
+      "reads": [
+        "n|tbl|public.SearchDocument",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SearchDocument",
+        "facts"
+      ],
+      "writes": [
+        "s|col|public.SearchDocument.facts",
+        "n|col|public.SearchDocument.facts",
+        "e|col|public.SearchDocument.facts"
+      ],
+      "reads": [
+        "n|tbl|public.SearchDocument",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SearchDocument",
+        "fieldFacts"
+      ],
+      "writes": [
+        "s|col|public.SearchDocument.fieldFacts",
+        "n|col|public.SearchDocument.fieldFacts",
+        "e|col|public.SearchDocument.fieldFacts"
+      ],
+      "reads": [
+        "n|tbl|public.SearchDocument",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SearchDocument",
+        "placementSummary"
+      ],
+      "writes": [
+        "s|col|public.SearchDocument.placementSummary",
+        "n|col|public.SearchDocument.placementSummary",
+        "e|col|public.SearchDocument.placementSummary"
+      ],
+      "reads": [
+        "n|tbl|public.SearchDocument",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "SearchDocument",
+        "SearchDocument_group_product_idx"
+      ],
+      "writes": [
+        "s|idx|public.SearchDocument_group_product_idx",
+        "n|idx|public.SearchDocument_group_product_idx",
+        "e|idx|public.SearchDocument_group_product_idx",
+        "n|rel|public.SearchDocument_group_product_idx"
+      ],
+      "reads": [
+        "n|tbl|public.SearchDocument",
+        "n|sch|public",
+        "n|col|public.SearchDocument.groupProductId"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SearchDocument",
+        "name": "groupProductId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SearchDocument",
+        "name": "groupRole",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SearchDocument",
+        "name": "emoji",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SearchDocument",
+        "name": "coverImageKey",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SearchDocument",
+        "name": "facts",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 1,
+        "default": "ARRAY[]",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SearchDocument",
+        "name": "fieldFacts",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SearchDocument",
+        "name": "placementSummary",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SearchDocument",
+        "name": "SearchDocument_group_product_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "groupProductId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"deletedAt\" IS NULL AND \"groupProductId\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

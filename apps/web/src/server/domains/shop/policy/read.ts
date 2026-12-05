@@ -21,4 +21,9 @@ export type ShopRead<T> =
       code: "shop_rate_limited";
       source: z.infer<typeof shopRateLimitSource>;
       retryAfterMs: number;
+    }
+  | {
+      ok: false;
+      code: "upstream_response_rejected";
+      detail?: string;
     };

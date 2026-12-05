@@ -174,6 +174,10 @@ import {
   loadPurchaseFinancialAggregates,
 } from "~/server/domains/purchase/repo/purchase-financial-aggregates";
 import {
+  loadProductsByPurchaseIds,
+  loadShipmentsByPurchaseIds,
+} from "~/server/domains/purchase/repo/purchase-product-pills";
+import {
   purchasePurchaserSetSql,
   purchasePurchaserSql,
 } from "~/server/domains/purchase/repo/purchase-purchaser";
@@ -500,6 +504,12 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
       const categories = bind.ids(({ db, ids }) =>
         loadPurchaseSpendingCategorySummaries(db, purchaseIds(ids)),
       );
+      const products = bind.ids(({ db, ids }) =>
+        loadProductsByPurchaseIds(db, purchaseIds(ids)),
+      );
+      const shipments = bind.ids(({ db, ids }) =>
+        loadShipmentsByPurchaseIds(db, purchaseIds(ids)),
+      );
       const images = bind.ids(async ({ db, ids }) => {
         const byId = await Promise.all(
           purchaseIds(ids).map(
@@ -601,6 +611,18 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
           (row, loaded) => ({
             spendingCategorySummary:
               loaded.get(row.id) ?? emptySpendingCategorySummary(),
+          }),
+        ),
+        products.fields(
+          rawPurchaseOut.pick({ products: true }),
+          (row, loaded) => ({
+            products: loaded.get(row.id) ?? [],
+          }),
+        ),
+        shipments.fields(
+          rawPurchaseOut.pick({ shipments: true }),
+          (row, loaded) => ({
+            shipments: loaded.get(row.id) ?? [],
           }),
         ),
         financials.fields(

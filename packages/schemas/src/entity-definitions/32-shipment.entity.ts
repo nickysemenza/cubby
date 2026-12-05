@@ -177,6 +177,7 @@ export const { definition, readSchemas } = defineEntityModel({
             "id",
             "name",
             "purchaseId",
+            "products",
             "orderId",
             "vendorId",
             "carrierId",
@@ -214,6 +215,20 @@ export const { definition, readSchemas } = defineEntityModel({
         display: { columnGroup: "Purchase", labelPath: "purchaseName" },
         validation: readOnly(shortcodeSchema("purchase").nullable()),
       },
+      readField(
+        "products",
+        "identifier",
+        z.array(z.object({ id: shortcodeSchema("product"), name: z.string() })),
+        {
+          reference: { entity: "product", multiple: true },
+          display: {
+            columnGroup: "Purchase",
+            columnLabel: "Products",
+            width: "lg",
+            referencePreviewLimit: 3,
+          },
+        },
+      ),
       {
         // The merchant order number its source named. While no Purchase
         // holds the Shipment, a Purchase gaining this order id links it.

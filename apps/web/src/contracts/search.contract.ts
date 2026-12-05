@@ -14,6 +14,8 @@ import {
   requestEmbeddingRefreshOutSchema,
   searchDebugOutSchema,
   searchHitsOut,
+  searchProductFamilyInputSchema,
+  searchProductFamilyOutSchema,
   searchQueryInputSchema,
   searchResultGroupsOut,
 } from "@cubby/schemas/search";
@@ -40,6 +42,11 @@ export const searchContract = defineContract(
       exposure: "view",
       input: searchQueryInputSchema,
       output: searchResultGroupsOut,
+    }),
+    productFamily: query({
+      exposure: "view",
+      input: searchProductFamilyInputSchema,
+      output: searchProductFamilyOutSchema,
     }),
     related: query({
       exposure: "view",

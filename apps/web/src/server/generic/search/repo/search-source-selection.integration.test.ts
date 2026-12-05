@@ -2,19 +2,25 @@ import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryTransactionDatabase } from "~/server/db/repository-access.boundary";
 import { isDerivedSink } from "~/server/generic/derived/repo/compute";
 import { EMBEDDING_SYNC_PASS } from "~/server/generic/embedding/module";
 import { buildPrefixTsQuery } from "~/server/generic/search/repo/search-lexical";
+import {
+  findGroupedSearchHits,
+  loadSearchProductFamily,
+} from "~/server/generic/search/service/search-grouping.service";
 import { findLexicalSearchCandidates } from "~/server/generic/search/service/search.service";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import {
-  createProductIdentityFixture,
-  makeProductInput,
+  createInventoryFixture,
   createLocationFixture,
+  createProductIdentityFixture,
   makeLocationInput,
+  makeProductInput,
 } from "~/server/testing/repo.fixtures";
 import { productionEmbeddingRefreshPort } from "~/server/workflows/background-tasks/embedding";
 import { derivedComputes } from "~/server/workflows/derived-computes";
@@ -337,5 +343,59 @@ describe("search source selection", () => {
       { kind: "location", title: "Synthetic source bay" },
     ]);
     expect(prepared.missing).toEqual([]);
+  });
+
+  it("serves projected grouped search in one SQL query and lazy-loads placements", async () => {
+    const bay = await createLocationFixture(
+      ctx.db,
+      makeLocationInput({ name: "Synthetic Pantry Shelf" }),
+      ctx.actor,
+    );
+    const product = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Synthetic Passiflora Syrup",
+        notes: "Contains distinctive botanical maracuja extract for mocktails.",
+      }),
+      ctx.actor,
+    );
+    await createInventoryFixture(
+      ctx.db,
+      {
+        productId: product.id,
+        locationId: bay.id,
+        placement: "stock",
+        amount: { value: 2, unit: "each" },
+      },
+      ctx.actor,
+    );
+    await refreshSearchDocument(ctx.db, "location", bay.entityId);
+    await refreshSearchDocument(ctx.db, "product", product.entityId);
+
+    const grouped = await withDatabaseOperationMetrics(async (metrics) => {
+      const result = await findGroupedSearchHits(ctx.db, {
+        query: "maracuja",
+        limit: 12,
+      });
+      return { result, statements: metrics.queryCount };
+    });
+
+    expect(grouped.statements).toBe(1);
+    expect(grouped.result).toHaveLength(1);
+    const first = grouped.result[0];
+    expect(first?.kind).toBe("product");
+    if (first?.kind !== "product") throw new Error("Expected product group");
+    expect(first.primary.id).toBe(product.id);
+    expect(first.placementCount).toBe(1);
+    expect(first.locationPaths).toEqual(["Home › Synthetic Pantry Shelf"]);
+    expect(first.placements).toEqual([]);
+    expect(first.bestMatch.matchField).toBe("body");
+    expect(first.bestMatch.matchSnippet).toContain("<<maracuja>>");
+
+    const family = await loadSearchProductFamily(ctx.db, product.id);
+    expect(family.placements).toHaveLength(1);
+    expect(family.placements[0]?.locationPath).toBe(
+      "Home › Synthetic Pantry Shelf",
+    );
   });
 });

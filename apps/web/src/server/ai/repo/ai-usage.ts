@@ -26,11 +26,12 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 
+import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
 import { householdDaySql, uuidArrayParam } from "~/server/db/helpers/query";
-import { aiUsage } from "~/server/db/schema";
+import { aiUsage, aiUsageDailyRollup } from "~/server/db/schema";
 import { imageExecutionReceipts } from "~/server/domains/image-processing/repo/execution-receipts";
 import { jsonCursor } from "~/server/lib/json-cursor";
 
@@ -95,7 +96,14 @@ export async function listAiUsageFilterOptions(db: Database) {
   const database = getDb(db);
   const sorted = (values: readonly string[]) =>
     [...new Set(values)].sort((a, b) => a.localeCompare(b));
-  const [features, models, providers] = await Promise.all([
+  const [
+    features,
+    models,
+    providers,
+    rollupFeatures,
+    rollupModels,
+    rollupProviders,
+  ] = await Promise.all([
     database.selectDistinct({ feature: aiUsage.feature }).from(aiUsage),
     database.selectDistinct({ model: aiUsage.model }).from(aiUsage),
     // Newest provider per model, then the distinct set. (model, createdAt) is indexed.
@@ -106,11 +114,29 @@ export async function listAiUsageFilterOptions(db: Database) {
         ORDER BY ${aiUsage.model}, ${aiUsage.createdAt} DESC
       ) model_provider
     `),
+    database
+      .selectDistinct({ feature: aiUsageDailyRollup.feature })
+      .from(aiUsageDailyRollup),
+    database
+      .selectDistinct({ model: aiUsageDailyRollup.model })
+      .from(aiUsageDailyRollup),
+    database
+      .selectDistinct({ provider: aiUsageDailyRollup.provider })
+      .from(aiUsageDailyRollup),
   ]);
   return {
-    provider: sorted(providers.rows.map((row) => row.provider)),
-    model: sorted(models.map((row) => row.model)),
-    feature: sorted(features.map((row) => row.feature)),
+    provider: sorted([
+      ...providers.rows.map((row) => row.provider),
+      ...rollupProviders.map((row) => row.provider),
+    ]),
+    model: sorted([
+      ...models.map((row) => row.model),
+      ...rollupModels.map((row) => row.model),
+    ]),
+    feature: sorted([
+      ...features.map((row) => row.feature),
+      ...rollupFeatures.map((row) => row.feature),
+    ]),
   };
 }
 
@@ -208,11 +234,12 @@ export async function summarizeAiUsage(
   groupBy: "by_feature" | "by_job" = "by_feature",
 ) {
   const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  const sinceDay = householdLocalDate(since);
   // One row per job multiplies a long window's rows by its job count.
   const byJob = groupBy === "by_job";
   const day = householdDaySql(aiUsage.createdAt);
   const jobId = byJob ? aiUsage.jobId : sql`NULL::text`;
-  const result = await getDb(db).execute<z.input<typeof summaryRow>>(sql`
+  const liveSelect = sql`
     SELECT
       to_char(${day}, 'YYYY-MM-DD') AS "day",
       ${aiUsage.feature} AS "feature",
@@ -258,8 +285,96 @@ export async function summarizeAiUsage(
     GROUP BY ${day}, ${aiUsage.feature}, ${aiUsage.provider}, ${aiUsage.model},
       ${aiUsage.operation}, ${aiUsage.jobKind}, ${jobId}, ${aiUsage.cacheStatus},
       ${aiUsage.applicationCacheStatus}, ${aiUsage.transport}
-    ORDER BY ${day} DESC, ${aiUsage.feature}, ${aiUsage.model}
-  `);
+  `;
+  const result = await getDb(db).execute<z.input<typeof summaryRow>>(
+    byJob
+      ? sql`${liveSelect} ORDER BY "day" DESC, "feature", "model"`
+      : sql`
+        WITH combined AS (
+          ${liveSelect}
+          UNION ALL
+          SELECT
+            ${aiUsageDailyRollup.day} AS "day",
+            ${aiUsageDailyRollup.feature} AS "feature",
+            ${aiUsageDailyRollup.provider} AS "provider",
+            ${aiUsageDailyRollup.model} AS "model",
+            ${aiUsageDailyRollup.operation} AS "operation",
+            nullif(${aiUsageDailyRollup.jobKind}, '') AS "jobKind",
+            NULL::text AS "jobId",
+            nullif(${aiUsageDailyRollup.cacheStatus}, '') AS "cacheStatus",
+            nullif(${aiUsageDailyRollup.applicationCacheStatus}, '') AS "applicationCacheStatus",
+            ${aiUsageDailyRollup.transport} AS "transport",
+            ${aiUsageDailyRollup.inputTokens}::bigint AS "inputTokens",
+            ${aiUsageDailyRollup.outputTokens}::bigint AS "outputTokens",
+            ${aiUsageDailyRollup.cacheReadTokens}::bigint AS "cacheReadTokens",
+            ${aiUsageDailyRollup.cacheWriteTokens}::bigint AS "cacheWriteTokens",
+            ${aiUsageDailyRollup.standardCost}::float8 AS "standardCost",
+            ${aiUsageDailyRollup.chargedCost}::float8 AS "chargedCost",
+            ${aiUsageDailyRollup.standardUnpricedCount}::bigint AS "standardUnpricedCount",
+            ${aiUsageDailyRollup.chargedUnpricedCount}::bigint AS "chargedUnpricedCount",
+            ${aiUsageDailyRollup.savings}::float8 AS "savings",
+            ${aiUsageDailyRollup.comparedCalls}::bigint AS "comparedCalls",
+            ${aiUsageDailyRollup.callCount}::bigint AS "count",
+            ${aiUsageDailyRollup.failedWithoutUsageCount}::bigint AS "failedWithoutUsageCount",
+            ARRAY[${sql.join(
+              BILLING_REASONS.map(
+                (reason) =>
+                  sql`${aiUsageDailyRollup.billingReasons} ? ${reason}`,
+              ),
+              sql`, `,
+            )}] AS "reasons",
+            ${aiUsageDailyRollup.splitInput}::float8 AS "splitInput",
+            ${aiUsageDailyRollup.splitCacheWrite}::float8 AS "splitCacheWrite",
+            ${aiUsageDailyRollup.splitCacheRead}::float8 AS "splitCacheRead",
+            ${aiUsageDailyRollup.splitOutput}::float8 AS "splitOutput",
+            ${aiUsageDailyRollup.unsplitCost}::float8 AS "unsplitCost",
+            ${aiUsageDailyRollup.unsplitCount}::bigint AS "unsplitCount",
+            ${aiUsageDailyRollup.savedPlan}::float8 AS "savedPlan",
+            ${aiUsageDailyRollup.savedSubscriberCredit}::float8 AS "savedSubscriberCredit",
+            ${aiUsageDailyRollup.savedCache}::float8 AS "savedCache",
+            ${aiUsageDailyRollup.savedDiscount}::float8 AS "savedDiscount",
+            ${aiUsageDailyRollup.durationMs}::bigint AS "durationMs"
+          FROM ${aiUsageDailyRollup}
+          WHERE ${aiUsageDailyRollup.day} >= ${sinceDay}
+        )
+        SELECT
+          "day", "feature", "provider", "model", "operation", "jobKind", "jobId",
+          "cacheStatus", "applicationCacheStatus", "transport",
+          sum("inputTokens")::bigint AS "inputTokens",
+          sum("outputTokens")::bigint AS "outputTokens",
+          sum("cacheReadTokens")::bigint AS "cacheReadTokens",
+          sum("cacheWriteTokens")::bigint AS "cacheWriteTokens",
+          sum("standardCost")::float8 AS "standardCost",
+          sum("chargedCost")::float8 AS "chargedCost",
+          sum("standardUnpricedCount")::bigint AS "standardUnpricedCount",
+          sum("chargedUnpricedCount")::bigint AS "chargedUnpricedCount",
+          sum("savings")::float8 AS "savings",
+          sum("comparedCalls")::bigint AS "comparedCalls",
+          sum("count")::bigint AS "count",
+          sum("failedWithoutUsageCount")::bigint AS "failedWithoutUsageCount",
+          ARRAY[${sql.join(
+            BILLING_REASONS.map(
+              (_, index) => sql`bool_or("reasons"[${index + 1}])`,
+            ),
+            sql`, `,
+          )}] AS "reasons",
+          sum("splitInput")::float8 AS "splitInput",
+          sum("splitCacheWrite")::float8 AS "splitCacheWrite",
+          sum("splitCacheRead")::float8 AS "splitCacheRead",
+          sum("splitOutput")::float8 AS "splitOutput",
+          sum("unsplitCost")::float8 AS "unsplitCost",
+          sum("unsplitCount")::bigint AS "unsplitCount",
+          sum("savedPlan")::float8 AS "savedPlan",
+          sum("savedSubscriberCredit")::float8 AS "savedSubscriberCredit",
+          sum("savedCache")::float8 AS "savedCache",
+          sum("savedDiscount")::float8 AS "savedDiscount",
+          sum("durationMs")::bigint AS "durationMs"
+        FROM combined
+        GROUP BY "day", "feature", "provider", "model", "operation", "jobKind",
+          "jobId", "cacheStatus", "applicationCacheStatus", "transport"
+        ORDER BY "day" DESC, "feature", "model"
+      `,
+  );
   return z
     .array(summaryRow)
     .parse(result.rows)

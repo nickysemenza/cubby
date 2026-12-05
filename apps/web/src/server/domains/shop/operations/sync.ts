@@ -1,6 +1,7 @@
 import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
 import { shopSyncInput } from "@cubby/schemas/run-fields";
+import { createLogger } from "@cubby/worker-tracing";
 import { and, eq, desc, isNotNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -27,6 +28,8 @@ import { mapShopOrder } from "../policy/order";
 import { intakeShopOrder } from "./order-intake";
 import type { ShopAccountRpc } from "./rpc";
 
+const log = createLogger("shop.sync");
+
 const windowCounts = z.object({
   nativeOrders: z.int().default(0),
   emailOrders: z.int().default(0),
@@ -40,10 +43,18 @@ const pageState = z.object({
   counts: windowCounts.optional(),
   linkedIds: z.array(z.string()).optional(),
   recent: z.boolean().optional(),
+  rejectedOnce: z.boolean().optional(),
   from: z.iso.date(),
   to: z.iso.date(),
   cursor: z.string().optional(),
 });
+const MS_PER_DAY = 86_400_000;
+function midpointPlainDate(from: string, to: string): string {
+  const start = Date.parse(`${from}T00:00:00Z`);
+  const end = Date.parse(`${to}T00:00:00Z`);
+  const days = Math.floor((end - start) / MS_PER_DAY);
+  return shiftPlainDate(from, Math.floor(days / 2));
+}
 const pagination = z.object({
   has_next_page: z.boolean(),
   cursor: z.string().nullish(),
@@ -164,6 +175,56 @@ export async function advanceShopSync(
     pagination: { limit: 10, ...(page.cursor && { cursor: page.cursor }) },
   });
   if (!response.ok) {
+    if (response.code === "upstream_response_rejected") {
+      if (!bounded) {
+        return {
+          done: false,
+          cursor: {
+            ...cursor,
+            page: { from: page.from, to: page.to, recent: true },
+          },
+        };
+      }
+      if (page.from < page.to) {
+        const mid = midpointPlainDate(page.from, page.to);
+        return {
+          done: false,
+          cursor: {
+            ...cursor,
+            page: { from: page.from, to: mid },
+          },
+        };
+      }
+      if (!page.rejectedOnce) {
+        return {
+          done: false,
+          cursor: {
+            ...cursor,
+            page: { from: page.from, to: page.to, rejectedOnce: true },
+          },
+          availableAt: new Date(Date.now() + 10_000),
+        };
+      }
+      log.warn("skipping_day_after_upstream_response_rejected", {
+        runId: owner.id,
+        day: page.from,
+        detail: response.detail ?? null,
+      });
+      if (page.to < input.to) {
+        const from = shiftPlainDate(page.to, 1);
+        return {
+          done: false,
+          cursor: { ...cursor, page: { from, to: until(from) } },
+        };
+      }
+      await claim.fenced((tx) =>
+        writeRunningAttemptProgress(tx, owner.id, cursor.generation, {
+          status: "completed",
+          endedAt: new Date(),
+        }),
+      );
+      return { cursor, done: true };
+    }
     if (response.source === "http_429") counts.upstream429Count++;
     if (response.source === "local_gate") counts.localDeferralCount++;
     return {

@@ -285,11 +285,22 @@ export function maintenanceStepDrivers(
       return { done: retired?.retired ?? 0 };
     }),
     runs: onceStep(async ({ db }) => {
-      const { maintainRunHistory } =
-        await import("~/server/workflows/catch-up");
+      const [{ maintainRunHistory }, { runMachineryRetentionPage }] =
+        await Promise.all([
+          import("~/server/workflows/catch-up"),
+          import("~/server/domains/maintenance/repo/machinery-retention"),
+        ]);
       const history = await maintainRunHistory(db);
+      const retention = await runMachineryRetentionPage(db);
       return {
-        done: history.expired + history.reconciled,
+        done:
+          history.expired +
+          history.reconciled +
+          retention.asksPruned +
+          retention.answersPruned +
+          retention.aiUsageRolledUp +
+          retention.runInputsStripped,
+        more: retention.more,
         errors: history.failures.map((entry) =>
           failure(
             `Stale Run could not be moved to review: ${entry.error}`,
@@ -299,6 +310,10 @@ export function maintenanceStepDrivers(
         meta: detail({
           expired: history.expired,
           reconciled: history.reconciled,
+          asksPruned: retention.asksPruned,
+          answersPruned: retention.answersPruned,
+          aiUsageRolledUp: retention.aiUsageRolledUp,
+          runInputsStripped: retention.runInputsStripped,
         }),
       };
     }),

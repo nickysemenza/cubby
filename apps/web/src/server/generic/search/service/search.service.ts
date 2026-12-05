@@ -5,6 +5,7 @@ import {
   type SearchHit,
   type SearchQueryInput,
   searchHitSchema,
+  searchPlacementSummarySchema,
   searchableEntities,
 } from "@cubby/schemas/search";
 import { getErrorMessage } from "@cubby/shared";
@@ -34,6 +35,7 @@ import {
 } from "~/server/generic/embedding/service/semantic/vector-store";
 import {
   executeSearchDocumentSql,
+  resolveSearchCoverUrl,
   searchDocumentKindsSql,
   searchMatchFieldSql,
   searchMatchKindSql,
@@ -55,15 +57,55 @@ import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 const log = createLogger("search");
 
-const candidateSchema = searchHitSchema.omit({ imageUrl: true }).extend({
-  entityId: z.uuid(),
-});
-export type InternalSearchCandidate = z.output<typeof candidateSchema>;
-export type InternalSearchHit = SearchHit & { entityId: string };
+const projectedCandidateRowSchema = searchHitSchema
+  .omit({ imageUrl: true, fieldFacts: true })
+  .extend({
+    entityId: z.uuid(),
+    groupProductId: z.uuid().nullable().optional(),
+    groupRole: z.enum(["anchor", "activity"]).nullable().optional(),
+    coverImageKey: z.string().nullable().optional(),
+    fieldFacts: z.record(z.string(), z.json()).nullable().optional(),
+    placementSummary: searchPlacementSummarySchema.nullable().optional(),
+  });
+
+export type InternalSearchCandidate = Omit<
+  z.output<typeof projectedCandidateRowSchema>,
+  "coverImageKey" | "fieldFacts"
+> & {
+  imageUrl?: string | null;
+  /** `undefined` when not yet projected on SearchDocument; object when projected. */
+  fieldFacts?: Record<string, z.infer<ReturnType<typeof z.json>>>;
+  /** True when the SearchDocument row already carries its display projection. */
+  projected?: boolean;
+};
+export type InternalSearchHit = SearchHit & {
+  entityId: string;
+  projected?: boolean;
+};
 type ServiceSearchQueryInput = Omit<SearchQueryInput, "limit"> & {
   limit?: number;
   offset?: number;
 };
+
+const toInternalCandidate = (
+  row: z.output<typeof projectedCandidateRowSchema>,
+): InternalSearchCandidate => {
+  const { coverImageKey, fieldFacts, ...rest } = row;
+  const projected = fieldFacts !== null && fieldFacts !== undefined;
+  return {
+    ...rest,
+    imageUrl: resolveSearchCoverUrl(coverImageKey),
+    ...(projected ? { fieldFacts } : {}),
+    projected,
+  };
+};
+
+/** Clean ts_headline fragment into a concise single-line preview with <<match>> markers. */
+function cleanSnippet(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const compact = raw.replace(/\s+/gu, " ").trim();
+  return compact.length > 0 ? compact : null;
+}
 
 export interface RelatedSearchPort {
   readonly configured: () => boolean;
@@ -140,16 +182,39 @@ const hydrateHits = async (
   db: Database,
   candidates: InternalSearchCandidate[],
 ): Promise<InternalSearchHit[]> => {
-  const [emojis, images] = await Promise.all([
-    loadRecordEmojiReferences(db, candidates),
-    hydrateThumbnails(db, candidates),
-  ]);
-  const facts = await loadSearchFacts(db, candidates);
-  return candidates.map((candidate) => {
-    const key = entityRefKey(candidate.entityKind, candidate.entityId);
-    return {
+  const unprojected = candidates.filter((candidate) => !candidate.projected);
+  if (unprojected.length === 0) {
+    return candidates.map((candidate) => ({
       ...candidate,
-      facts: [...(facts.get(candidate.entityId) ?? [])],
+      emoji: candidate.emoji ?? null,
+      imageUrl: candidate.imageUrl ?? null,
+      facts: [...candidate.facts],
+    }));
+  }
+  const [emojis, images, facts] = await Promise.all([
+    loadRecordEmojiReferences(db, unprojected),
+    hydrateThumbnails(db, unprojected),
+    loadSearchFacts(db, unprojected),
+  ]);
+  return candidates.map((candidate) => {
+    const {
+      groupProductId: _groupProductId,
+      groupRole: _groupRole,
+      placementSummary: _placementSummary,
+      ...base
+    } = candidate;
+    if (base.projected) {
+      return {
+        ...base,
+        emoji: base.emoji ?? null,
+        imageUrl: base.imageUrl ?? null,
+        facts: [...base.facts],
+      };
+    }
+    const key = entityRefKey(base.entityKind, base.entityId);
+    return {
+      ...base,
+      facts: [...(facts.get(base.entityId) ?? [])],
       emoji: emojis.get(key) ?? null,
       imageUrl: images.get(key) ?? null,
     };
@@ -157,7 +222,7 @@ const hydrateHits = async (
 };
 
 const publicHits = (hits: InternalSearchHit[]): SearchHit[] =>
-  hits.map(({ entityId: _entityId, ...hit }) => hit);
+  hits.map(({ entityId: _entityId, projected: _projected, ...hit }) => hit);
 
 /** One indexed lexical candidate query; rank before applying the caller limit. */
 export async function findLexicalSearchCandidates(
@@ -171,32 +236,19 @@ export async function findLexicalSearchCandidates(
   const limit = Math.min(Math.max(input.limit ?? 5, 1), maxLimit);
   const entityKinds = scopes(input.entityKinds);
   const matchTerms = textArray(searchTerms(input.query));
-  // A mixed OR with array-element membership made PostgreSQL scan the corpus.
-  // Its own UNION arm lets both the lexical and array indexes admit candidates.
+  const fuzzyThreshold = input.offset === undefined ? limit : 0;
+  // Direct index arms run first; GiST trigram fuzzy matching runs only when
+  // direct matches do not fill the requested limit (or on paged reads), so
+  // common prefix queries never pull GiST pages into Neon's LFC.
   const rows = await withTrace(
     TraceNames.service("search", "lexicalCandidates"),
     async (span) => {
       const candidates = await executeSearchDocumentSql(
         db,
-        candidateSchema,
+        projectedCandidateRowSchema,
         sql`
     WITH q AS (SELECT to_tsquery('simple', ${tsQuery}) AS query),
-    fuzzy AS (
-      SELECT sd.id
-      FROM "SearchDocument" sd
-      WHERE ${liveAliasSql("sd")}
-        AND ${searchDocumentKindsSql("sd", entityKinds)}
-        AND ${typoMatch(normalized)}
-      ORDER BY sd."normalizedText" <-> ${normalized}
-      ${
-        // Paged discovery must rank the complete fuzzy population on every
-        // page; a per-page candidate limit would hide later matches.
-        input.offset === undefined
-          ? sql`LIMIT ${Math.min(limit * 4, 200)}`
-          : sql``
-      }
-    ),
-    candidates AS (
+    direct AS MATERIALIZED (
       SELECT sd.id
       FROM "SearchDocument" sd CROSS JOIN q
       WHERE ${liveAliasSql("sd")}
@@ -212,57 +264,108 @@ export async function findLexicalSearchCandidates(
       WHERE ${liveAliasSql("sd")}
         AND ${searchDocumentKindsSql("sd", entityKinds)}
         AND ${indexedSearchArrayMatch(sql`sd.aliases || sd.keywords`, normalized)}
+    ),
+    fuzzy AS (
+      SELECT sd.id
+      FROM "SearchDocument" sd
+      WHERE ${
+        input.offset === undefined
+          ? sql`(SELECT count(*) FROM direct) < ${fuzzyThreshold}`
+          : sql`TRUE`
+      }
+        AND ${liveAliasSql("sd")}
+        AND ${searchDocumentKindsSql("sd", entityKinds)}
+        AND ${typoMatch(normalized)}
+      ORDER BY sd."normalizedText" <-> ${normalized}
+      ${
+        // Paged discovery must rank the complete fuzzy population on every
+        // page; a per-page candidate limit would hide later matches.
+        input.offset === undefined
+          ? sql`LIMIT ${Math.min(limit * 4, 200)}`
+          : sql``
+      }
+    ),
+    candidates AS (
+      SELECT id FROM direct
       UNION
       SELECT id FROM fuzzy
+    ),
+    ranked AS (
+      SELECT sd.id, sd."entityId", e."shortcode",
+        CASE
+          WHEN ${exactCodeMatch(normalized)} THEN 0
+          WHEN lower(sd.title) = ${normalized} THEN 1
+          WHEN ${textArrayMatchSql({ values: sql`sd.aliases || sd.keywords`, query: normalized, match: "exact" })} THEN 2
+          WHEN lower(sd.title) LIKE ${`${normalized}%`}
+            OR ${textArrayMatchSql({ values: sql`sd.aliases || sd.keywords`, query: normalized, match: "prefix" })} THEN 3
+          WHEN sd."searchVector" @@ q.query THEN 4
+          ELSE 5
+        END AS tier,
+        ts_rank_cd(sd."searchVector", q.query) AS text_rank,
+        similarity(sd."normalizedText", ${normalized}) AS sim_rank,
+        sd."updatedAt"
+      FROM candidates
+      JOIN "SearchDocument" sd ON sd.id = candidates.id
+      JOIN "Entity" e ON e."id" = sd."entityId"
+      CROSS JOIN q
+      ORDER BY tier, text_rank DESC, sim_rank DESC, sd."updatedAt" DESC, e."shortcode" ASC
+      LIMIT ${limit} OFFSET ${input.offset ?? 0}
+    ),
+    classified AS (
+      SELECT sd."entityId"::text AS "entityId", r."shortcode" AS id, sd."entityKind",
+        sd.title, sd.subtitle, sd."typeHint",
+        sd.emoji, sd."coverImageKey", sd.facts, sd."fieldFacts",
+        sd."groupProductId"::text AS "groupProductId", sd."groupRole", sd."placementSummary",
+        sd.body,
+        CASE
+          WHEN r.tier <= 2 THEN ${searchMatchKindSql("exact")}
+          WHEN r.tier = 3 THEN ${searchMatchKindSql("prefix")}
+          WHEN r.tier = 4 THEN ${searchMatchKindSql("text")}
+          ELSE ${searchMatchKindSql("fuzzy")}
+        END AS "matchKind",
+        CASE
+          WHEN r.tier = 0 THEN ${searchMatchFieldSql("shortcode")}
+          WHEN lower(sd.title) = ${normalized} OR lower(sd.title) LIKE ${`${normalized}%`} THEN ${searchMatchFieldSql("title")}
+          WHEN ${textArrayMatchSql({ values: sql`sd.aliases`, query: normalized, match: "exact-or-prefix" })} THEN ${searchMatchFieldSql("alias")}
+          WHEN ${textArrayMatchSql({ values: sql`sd.keywords`, query: normalized, match: "exact-or-prefix" })} THEN ${searchMatchFieldSql("keyword")}
+          WHEN to_tsvector('simple', sd.title) @@ q.query THEN ${searchMatchFieldSql("title")}
+          WHEN to_tsvector('simple', array_to_string(sd.aliases, ' ')) @@ q.query THEN ${searchMatchFieldSql("alias")}
+          WHEN to_tsvector('simple', array_to_string(sd.keywords, ' ')) @@ q.query THEN ${searchMatchFieldSql("keyword")}
+          WHEN sd."searchVector" @@ q.query THEN ${searchMatchFieldSql("body")}
+          ELSE ${searchMatchFieldSql("title")}
+        END AS "matchField",
+        CASE
+          WHEN r.tier = 0 THEN 'Exact shortcode match'
+          WHEN r.tier = 1 THEN 'Exact title match'
+          WHEN ${textArrayMatchSql({ values: sql`sd.aliases`, query: normalized, match: "exact" })} THEN 'Exact alias match'
+          WHEN ${textArrayMatchSql({ values: sql`sd.keywords`, query: normalized, match: "exact" })} THEN 'Exact identifier match'
+          WHEN lower(sd.title) LIKE ${`${normalized}%`} THEN 'Title prefix match'
+          WHEN ${textArrayMatchSql({ values: sql`sd.aliases`, query: normalized, match: "prefix" })} THEN 'Alias prefix match'
+          WHEN ${textArrayMatchSql({ values: sql`sd.keywords`, query: normalized, match: "prefix" })} THEN 'Identifier prefix match'
+          WHEN to_tsvector('simple', sd.title) @@ q.query THEN 'Title text match'
+          WHEN to_tsvector('simple', array_to_string(sd.aliases, ' ')) @@ q.query THEN 'Alias text match'
+          WHEN to_tsvector('simple', array_to_string(sd.keywords, ' ')) @@ q.query THEN 'Identifier text match'
+          WHEN sd."searchVector" @@ q.query THEN 'Body text match'
+          ELSE 'Title typo match'
+        END AS "matchReason",
+        r.tier, r.text_rank, r.sim_rank, r."updatedAt", r."shortcode"
+      FROM ranked r
+      JOIN "SearchDocument" sd ON sd.id = r.id
+      CROSS JOIN q
     )
-    SELECT sd."entityId"::text AS "entityId", e."shortcode" AS id, sd."entityKind", sd.title, sd.subtitle, sd."typeHint",
+    SELECT c."entityId", c.id, c."entityKind", c.title, c.subtitle, c."typeHint",
+      c.emoji, c."coverImageKey", c.facts, c."fieldFacts",
+      c."groupProductId", c."groupRole", c."placementSummary",
+      c."matchKind", c."matchField", c."matchReason",
+      ${matchTerms} AS "matchTerms",
       CASE
-        WHEN ${exactCodeMatch(normalized)} OR lower(sd.title) = ${normalized}
-          OR ${textArrayMatchSql({ values: sql`sd.aliases || sd.keywords`, query: normalized, match: "exact" })} THEN ${searchMatchKindSql("exact")}
-        WHEN lower(sd.title) LIKE ${`${normalized}%`} OR ${textArrayMatchSql({ values: sql`sd.aliases || sd.keywords`, query: normalized, match: "prefix" })} THEN ${searchMatchKindSql("prefix")}
-        WHEN sd."searchVector" @@ q.query THEN ${searchMatchKindSql("text")}
-        ELSE ${searchMatchKindSql("fuzzy")}
-      END AS "matchKind",
-      CASE
-        WHEN ${exactCodeMatch(normalized)} THEN ${searchMatchFieldSql("shortcode")}
-        WHEN lower(sd.title) = ${normalized} OR lower(sd.title) LIKE ${`${normalized}%`} THEN ${searchMatchFieldSql("title")}
-        WHEN ${textArrayMatchSql({ values: sql`sd.aliases`, query: normalized, match: "exact-or-prefix" })} THEN ${searchMatchFieldSql("alias")}
-        WHEN ${textArrayMatchSql({ values: sql`sd.keywords`, query: normalized, match: "exact-or-prefix" })} THEN ${searchMatchFieldSql("keyword")}
-        WHEN to_tsvector('simple', sd.title) @@ q.query THEN ${searchMatchFieldSql("title")}
-        WHEN to_tsvector('simple', array_to_string(sd.aliases, ' ')) @@ q.query THEN ${searchMatchFieldSql("alias")}
-        WHEN to_tsvector('simple', array_to_string(sd.keywords, ' ')) @@ q.query THEN ${searchMatchFieldSql("keyword")}
-        WHEN sd."searchVector" @@ q.query THEN ${searchMatchFieldSql("body")}
-        ELSE ${searchMatchFieldSql("title")}
-      END AS "matchField",
-      CASE
-        WHEN ${exactCodeMatch(normalized)} THEN 'Exact shortcode match'
-        WHEN lower(sd.title) = ${normalized} THEN 'Exact title match'
-        WHEN ${textArrayMatchSql({ values: sql`sd.aliases`, query: normalized, match: "exact" })} THEN 'Exact alias match'
-        WHEN ${textArrayMatchSql({ values: sql`sd.keywords`, query: normalized, match: "exact" })} THEN 'Exact identifier match'
-        WHEN lower(sd.title) LIKE ${`${normalized}%`} THEN 'Title prefix match'
-        WHEN ${textArrayMatchSql({ values: sql`sd.aliases`, query: normalized, match: "prefix" })} THEN 'Alias prefix match'
-        WHEN ${textArrayMatchSql({ values: sql`sd.keywords`, query: normalized, match: "prefix" })} THEN 'Identifier prefix match'
-        WHEN to_tsvector('simple', sd.title) @@ q.query THEN 'Title text match'
-        WHEN to_tsvector('simple', array_to_string(sd.aliases, ' ')) @@ q.query THEN 'Alias text match'
-        WHEN to_tsvector('simple', array_to_string(sd.keywords, ' ')) @@ q.query THEN 'Identifier text match'
-        WHEN sd."searchVector" @@ q.query THEN 'Body text match'
-        ELSE 'Title typo match'
-      END AS "matchReason",
-      ${matchTerms} AS "matchTerms"
-    FROM candidates
-    JOIN "SearchDocument" sd ON sd.id = candidates.id
-    JOIN "Entity" e ON e."id" = sd."entityId"
+        WHEN c."matchField" = ${searchMatchFieldSql("body")} THEN
+          ts_headline('simple', left(c.body, 8000), q.query, 'MaxWords=16, MinWords=6, MaxFragments=1, StartSel=<<, StopSel=>>')
+        ELSE NULL
+      END AS "matchSnippet"
+    FROM classified c
     CROSS JOIN q
-    ORDER BY
-      CASE WHEN ${exactCodeMatch(normalized)} THEN 0
-           WHEN lower(sd.title) = ${normalized} THEN 1
-           WHEN ${textArrayMatchSql({ values: sql`sd.aliases || sd.keywords`, query: normalized, match: "exact" })} THEN 2
-           WHEN lower(sd.title) LIKE ${`${normalized}%`} OR ${textArrayMatchSql({ values: sql`sd.aliases || sd.keywords`, query: normalized, match: "prefix" })} THEN 3
-           WHEN sd."searchVector" @@ q.query THEN 4 ELSE 5 END,
-      ts_rank_cd(sd."searchVector", q.query) DESC,
-      similarity(sd."normalizedText", ${normalized}) DESC,
-      sd."updatedAt" DESC, e."shortcode" ASC
-    LIMIT ${limit} OFFSET ${input.offset ?? 0}
+    ORDER BY c.tier, c.text_rank DESC, c.sim_rank DESC, c."updatedAt" DESC, c."shortcode" ASC
   `,
       );
       span.setAttributes({
@@ -271,7 +374,10 @@ export async function findLexicalSearchCandidates(
         "search.limit": limit,
         "search.candidate_count": candidates.length,
       });
-      return candidates;
+      return candidates.map((row) => ({
+        ...toInternalCandidate(row),
+        matchSnippet: cleanSnippet(row.matchSnippet),
+      }));
     },
   );
   return rows;
@@ -333,14 +439,16 @@ export async function findRelatedSearchCandidates(
       }
     }
     const refs = orderedCandidates.slice(0, limit);
-    const hits = await hydrateSearchHitRefs(db, refs);
-    const hitByRef = new Map(
-      hits.map((hit) => [`${hit.entityKind}:${hit.entityId}`, hit] as const),
+    const candidates = await readSearchHitRefs(db, refs);
+    const candidateByRef = new Map(
+      candidates.map(
+        (candidate) =>
+          [`${candidate.entityKind}:${candidate.entityId}`, candidate] as const,
+      ),
     );
     const results: InternalSearchCandidate[] = refs.flatMap((ref) => {
-      const hit = hitByRef.get(`${ref.entityKind}:${ref.entityId}`);
-      if (!hit) return [];
-      const { imageUrl: _imageUrl, ...candidate } = hit;
+      const candidate = candidateByRef.get(`${ref.entityKind}:${ref.entityId}`);
+      if (!candidate) return [];
       return [
         {
           ...candidate,
@@ -400,15 +508,18 @@ export async function readSearchHitRefs(
     ),
     sql`, `,
   );
-  return executeSearchDocumentSql(
+  const rows = await executeSearchDocumentSql(
     db,
-    candidateSchema,
+    projectedCandidateRowSchema,
     sql`
       WITH refs("entityKind", "entityId", ordinal) AS (VALUES ${values})
       SELECT sd."entityId"::text AS "entityId", e."shortcode" AS id,
         sd."entityKind", sd.title, sd.subtitle, sd."typeHint",
+        sd.emoji, sd."coverImageKey", sd.facts, sd."fieldFacts",
+        sd."groupProductId"::text AS "groupProductId", sd."groupRole", sd."placementSummary",
         ${searchMatchKindSql("semantic")} AS "matchKind", ${searchMatchFieldSql("embedding")} AS "matchField",
-        'Related meaning match' AS "matchReason", ARRAY[]::text[] AS "matchTerms"
+        'Related meaning match' AS "matchReason", ARRAY[]::text[] AS "matchTerms",
+        NULL::text AS "matchSnippet"
       FROM refs
       JOIN "SearchDocument" sd
         ON sd."entityKind" = refs."entityKind"
@@ -418,6 +529,7 @@ export async function readSearchHitRefs(
       ORDER BY refs.ordinal
     `,
   );
+  return rows.map(toInternalCandidate);
 }
 
 /**

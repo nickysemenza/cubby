@@ -11,7 +11,11 @@ import {
   embeddableEntities,
   searchableEntities,
 } from "./generated/entity-roster.gen";
-import { anyShortcodeSchema, nonEmptyTuple } from "./identifiers";
+import {
+  anyShortcodeSchema,
+  nonEmptyTuple,
+  productShortcode,
+} from "./identifiers";
 import {
   activeRelatednessPairKeys,
   embeddingReadinessSchema,
@@ -146,6 +150,7 @@ export const searchHitSchema = z.object({
   matchField: searchMatchFieldSchema,
   matchReason: z.string(),
   matchTerms: z.array(z.string()),
+  matchSnippet: z.string().nullable().optional(),
 });
 export type SearchHit = z.infer<typeof searchHitSchema>;
 
@@ -193,11 +198,35 @@ const searchEntityGroupSchema = z.object({
   linkedProduct: searchDestinationSchema.nullable(),
 });
 
+export const searchPlacementSummarySchema = z.object({
+  placementCount: z.number().int().nonnegative(),
+  componentPlacementCount: z.number().int().nonnegative(),
+  locationPaths: z.array(z.string()),
+});
+export type SearchPlacementSummary = z.infer<
+  typeof searchPlacementSummarySchema
+>;
+
+export const searchProductFamilyInputSchema = z.object({
+  productId: productShortcode,
+});
+
+export const searchProductFamilyOutSchema = z.object({
+  placements: z.array(searchInventoryPlacementSchema),
+  componentPlacements: z.array(searchComponentPlacementSchema),
+});
+export type SearchProductFamilyOut = z.infer<
+  typeof searchProductFamilyOutSchema
+>;
+
 const searchProductGroupSchema = z.object({
   kind: z.literal("product"),
   key: z.string(),
   primary: searchDestinationSchema,
   bestMatch: searchHitSchema,
+  placementCount: z.number().int().nonnegative().default(0),
+  componentPlacementCount: z.number().int().nonnegative().default(0),
+  locationPaths: z.array(z.string()).default([]),
   placements: z.array(searchInventoryPlacementSchema),
   componentPlacements: z.array(searchComponentPlacementSchema),
   matchedActivity: z.array(searchHitSchema),

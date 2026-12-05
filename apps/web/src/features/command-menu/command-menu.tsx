@@ -11,7 +11,7 @@ import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGl
 import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useCommandState } from "cmdk";
+import { cn } from "cn";
 import * as React from "react";
 import { z } from "zod";
 
@@ -42,29 +42,28 @@ import {
   CommandList,
   CommandSeparator,
 } from "~/ui/primitives/command";
+import { Kbd } from "~/ui/primitives/kbd";
 import { Spinner } from "~/ui/primitives/spinner";
 import { Badge } from "~/ui/reui/badge";
 
 import { completeNavLeaves } from "../../entity/navigation/nav-items";
 import type { NavItem } from "../../entity/navigation/nav-items";
 import {
+  formatSearchContextText,
   getSearchMatchText,
   getSearchResultRoute,
+  HighlightMatch,
+  MatchSnippet,
   SearchResultMedia,
   searchHitContext,
 } from "../../entity/presentation/search-utils";
 import { installFeatures } from "../registry";
+import { productFamilySummary } from "../search/product-family";
 import {
-  type ExpandedFamilies,
-  ProductFamilyChildContent,
-  productFamilyChildren,
-  productFamilyHasChildren,
-  ProductFamilyRegion,
-  type ProductSearchGroup,
-  productFamilySummary,
-  ProductFamilyToggle,
-  useExpandedFamilies,
-} from "../search/product-family";
+  buildVisibleSearchScopes,
+  countSearchResultKinds,
+  SearchScopeStrip,
+} from "../search/search-scope-strip";
 import { recordCommandMenuOpened } from "./command-menu-loader";
 import {
   EntityPaletteActionGroup,
@@ -76,6 +75,10 @@ import { quickActions } from "./quick-actions";
 import type { QuickAction } from "./quick-actions";
 import { parseQuickAdd } from "./quick-add";
 import { QuickAddDraftGroup, QuickAddExamples } from "./quick-add-draft";
+import {
+  CommandSearchPreviewPane,
+  searchGroupItemValue,
+} from "./search-preview-pane";
 import { parseCommandSearchScope } from "./search-scope";
 import { useConversionAnswer } from "./use-conversion-answer";
 import { useGlobalSearch } from "./use-global-search";
@@ -84,12 +87,6 @@ import { useGlobalSearch } from "./use-global-search";
 // that otherwise installs the feature registry; its entity actions read it.
 installFeatures();
 
-/**
- * "Go to" destinations — every authed navbar leaf, so the palette covers the
- * whole navbar and stays in sync with it. Drops leaves already surfaced by
- * Quick Actions (Scan UPC, Labels, Problems) or the dedicated Settings group,
- * so nothing appears twice in the browse state.
- */
 const quickActionPaths = new Set(quickActions.map((action) => action.path));
 type RoutedNavItem = NavItem & { to: string };
 const hasRoutedPath = (leaf: NavItem): leaf is RoutedNavItem =>
@@ -110,13 +107,7 @@ interface GlobalCommandMenuProps {
 }
 
 type GoToPage = (path: string, searchParams?: { create: true }) => void;
-type CommandMenuNavigate = ReturnType<typeof useNavigate>;
 
-/**
- * The preview is deliberately limited to the legacy shortcode routes. A
- * scoped query is literal search text, while an exact pasted shortcode still
- * takes the direct navigation path below.
- */
 function useShortcodePreview(
   search: string,
   searchScope: SearchableEntity | null,
@@ -163,8 +154,6 @@ export function GlobalCommandMenu({
   onOpenChange: externalOnOpenChange,
 }: GlobalCommandMenuProps = {}) {
   const [internalOpen, setInternalOpen] = React.useState(false);
-
-  // Use external control if provided, otherwise use internal state
   const open = externalOpen ?? internalOpen;
   const setOpen = externalOnOpenChange ?? setInternalOpen;
   const [search, setSearch] = React.useState("");
@@ -172,8 +161,6 @@ export function GlobalCommandMenu({
     null,
   );
   const searchInputRef = React.useRef<HTMLInputElement>(null);
-  // A quick-add draft's editor outlives the palette: the palette closes and
-  // the member confirms (or cancels) the seeded draft there.
   const [draftEditor, setDraftEditor] =
     React.useState<EntityEditDialogRequest | null>(null);
   const navigate = useNavigate();
@@ -183,28 +170,19 @@ export function GlobalCommandMenu({
     if (open) recordCommandMenuOpened();
   }, [open]);
 
-  const { results, media, filteredActions, isLoading, isEmpty, error, retry } =
-    useGlobalSearch(search, searchScope ?? undefined);
-  const families = useExpandedFamilies();
-  const { collapseAll } = families;
-  React.useEffect(() => collapseAll(), [collapseAll, search]);
-
-  // cmdk keeps focus in the input, so a family's arrow-key disclosure is read
-  // from the input against the selected item; an item's own key handler
-  // never fires.
-  const discloseSelectedFamily = (selectedValue: string, expand: boolean) => {
-    const group = results?.find(
-      (candidate): candidate is ProductSearchGroup =>
-        candidate.kind === "product" &&
-        familyItemValue(candidate) === selectedValue &&
-        productFamilyHasChildren(candidate),
-    );
-    if (!group || families.isExpanded(group.key) === expand) return false;
-    families.toggle(group.key, expand);
-    return true;
-  };
+  const {
+    results,
+    relatedResults,
+    isRelatedLoading,
+    media,
+    filteredActions,
+    isLoading,
+    isRefreshing,
+    isEmpty,
+    error,
+    retry,
+  } = useGlobalSearch(search, searchScope ?? undefined);
   const conversion = useConversionAnswer(searchScope ? "" : search);
-
   const { parsedShortcode, shortcodeName } = useShortcodePreview(
     search,
     searchScope,
@@ -223,10 +201,6 @@ export function GlobalCommandMenu({
     if (!parsedShortcode) return;
     navigateToShortcode(parsedShortcode);
   };
-
-  // The ⌘K hotkey is owned by the app shell (__root.tsx) so the shortcut works
-  // before this (lazily loaded) menu has mounted. Don't register it here too,
-  // or it would double-toggle once mounted.
 
   React.useEffect(() => {
     if (!open) {
@@ -251,9 +225,6 @@ export function GlobalCommandMenu({
     setOpen(false);
   };
 
-  // `search` carries an action's deep-link params (e.g. the tracker quick
-  // captures' `{ create: true }`) — a query string on `path` would be treated
-  // as part of the pathname.
   const [recentPages, setRecentPages] = useLocalStorage(
     "command-menu:recent-pages",
     recentPagesSchema,
@@ -273,12 +244,63 @@ export function GlobalCommandMenu({
     setOpen(false);
   };
 
-  // Determine what to show based on search state
-  const hasSearch = search.length > 0;
+  const trimmedSearch = search.trim();
+  const hasSearch = trimmedSearch.length > 0;
   const quickAdd = searchScope ? null : parseQuickAdd(search);
   const pages = searchScope || quickAdd ? [] : matchingPages(search);
   const hasResults = (results?.length ?? 0) > 0;
+  const hasRelatedResults = relatedResults.length > 0;
   const scopeLabel = searchScope ? entities[searchScope].pluralLabel : null;
+  const showSplitView = hasSearch && !quickAdd && !parsedShortcode;
+
+  // Keep unscoped per-type counts visible for the current query while a filter
+  // chip is active so clicking between types never drops the chip strip.
+  const unscopedCountsRef = React.useRef<{
+    query: string;
+    counts: Map<SearchableEntity, number>;
+  } | null>(null);
+  const scopeCounts = React.useMemo(() => {
+    if (!trimmedSearch) {
+      unscopedCountsRef.current = null;
+      return null;
+    }
+    if (searchScope === null && results) {
+      const counts = countSearchResultKinds(results);
+      unscopedCountsRef.current = { query: trimmedSearch, counts };
+      return counts;
+    }
+    if (unscopedCountsRef.current?.query === trimmedSearch) {
+      return unscopedCountsRef.current.counts;
+    }
+    return null;
+  }, [results, searchScope, trimmedSearch]);
+
+  const visibleScopes = React.useMemo(
+    () =>
+      buildVisibleSearchScopes({
+        active: searchScope,
+        counts: scopeCounts,
+        maxVisible: 7,
+      }).visible,
+    [scopeCounts, searchScope],
+  );
+
+  const cycleScope = (direction: 1 | -1) => {
+    const currentIndex = visibleScopes.indexOf(searchScope);
+    const nextIndex =
+      (currentIndex + direction + visibleScopes.length) % visibleScopes.length;
+    setSearchScope(visibleScopes[nextIndex] ?? null);
+    searchInputRef.current?.focus();
+  };
+
+  const seeAll = () => {
+    if (!hasSearch) return;
+    navigate({
+      to: "/search",
+      search: { q: trimmedSearch, type: searchScope ?? undefined },
+    });
+    setOpen(false);
+  };
 
   const handleSearchChange = (value: string) => {
     if (!searchScope) {
@@ -340,20 +362,104 @@ export function GlobalCommandMenu({
             open={open}
             onOpenChange={setOpen}
             shouldFilter={false}
-            className="sm:max-w-2xl"
+            className={cn(showSplitView ? "sm:max-w-4xl" : "sm:max-w-2xl")}
           >
-            <CommandMenuInput
-              clearSearchScope={clearSearchScope}
-              onDisclose={discloseSelectedFamily}
+            <CommandInput
+              ref={searchInputRef}
+              placeholder={
+                scopeLabel ? `Search ${scopeLabel}…` : "Search, go, or add…"
+              }
+              value={search}
+              onValueChange={handleSearchChange}
               onPaste={handleSearchPaste}
-              onSearchChange={handleSearchChange}
-              search={search}
-              searchInputRef={searchInputRef}
-              searchScope={searchScope}
-              scopeLabel={scopeLabel}
+              onKeyDown={(event) => {
+                if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                  if (hasSearch) {
+                    event.preventDefault();
+                    seeAll();
+                  }
+                  return;
+                }
+                if (event.key === "Tab" && (hasSearch || searchScope)) {
+                  event.preventDefault();
+                  cycleScope(event.shiftKey ? -1 : 1);
+                  return;
+                }
+                if (
+                  event.key === "Backspace" &&
+                  search.length === 0 &&
+                  searchScope
+                ) {
+                  event.preventDefault();
+                  clearSearchScope();
+                }
+              }}
+              startAdornment={
+                searchScope && scopeLabel ? (
+                  <Badge
+                    variant="secondary"
+                    render={
+                      <button
+                        type="button"
+                        aria-label={`Clear ${scopeLabel} scope`}
+                        onClick={clearSearchScope}
+                      />
+                    }
+                  >
+                    {scopeLabel}
+                    <XIcon data-icon="inline-end" />
+                  </Badge>
+                ) : undefined
+              }
+              endAdornment={
+                isRefreshing || hasSearch ? (
+                  <div className="flex items-center gap-1.5">
+                    {isRefreshing ? (
+                      <Spinner
+                        aria-label="Updating search results"
+                        className="size-3.5 text-muted-foreground"
+                      />
+                    ) : null}
+                    {hasSearch ? (
+                      <button
+                        type="button"
+                        aria-label="Clear search"
+                        onClick={() => {
+                          setSearch("");
+                          searchInputRef.current?.focus();
+                        }}
+                        className="inline-flex size-6 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground"
+                      >
+                        <XIcon className="size-3.5" />
+                      </button>
+                    ) : null}
+                  </div>
+                ) : undefined
+              }
             />
-            <CommandList className="max-h-96">
-              <>
+
+            {hasSearch || searchScope ? (
+              <SearchScopeStrip
+                active={searchScope}
+                counts={scopeCounts}
+                maxVisible={7}
+                onSelect={(next) => {
+                  setSearchScope(next);
+                  searchInputRef.current?.focus();
+                }}
+                className="border-b border-border"
+              />
+            ) : null}
+
+            <div
+              className={cn(
+                showSplitView &&
+                  "grid grid-cols-1 md:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]",
+              )}
+            >
+              <CommandList
+                className={cn(showSplitView ? "max-h-[26rem]" : "max-h-96")}
+              >
                 {quickAdd && (
                   <QuickAddDraftGroup
                     draft={quickAdd}
@@ -362,7 +468,6 @@ export function GlobalCommandMenu({
                   />
                 )}
 
-                {/* Inline unit conversion — "250 g flour in cups" */}
                 {conversion && (
                   <CommandGroup heading="Conversion">
                     <CommandItem
@@ -387,20 +492,30 @@ export function GlobalCommandMenu({
                 )}
 
                 {isLoading && (
-                  <output className="flex items-center justify-center gap-2 py-6 text-xs text-muted-foreground">
+                  <output className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
                     <Spinner /> Searching…
                   </output>
                 )}
 
-                {/* Empty state */}
                 {isEmpty &&
                   pages.length === 0 &&
                   !isLoading &&
                   !parsedShortcode && (
-                    <output className="block py-6 text-center text-xs/relaxed text-muted-foreground">
-                      {scopeLabel
-                        ? `No ${scopeLabel.toLocaleLowerCase()} matched “${search}”.`
-                        : "Nothing matched — try another word."}
+                    <output className="block space-y-2 py-8 text-center text-xs text-muted-foreground">
+                      <p>
+                        {scopeLabel
+                          ? `No ${scopeLabel.toLocaleLowerCase()} matched "${trimmedSearch}".`
+                          : `No matches for "${trimmedSearch}".`}
+                      </p>
+                      {searchScope ? (
+                        <button
+                          type="button"
+                          onClick={clearSearchScope}
+                          className="text-primary underline underline-offset-3 hover:text-primary/80"
+                        >
+                          Search all types
+                        </button>
+                      ) : null}
                     </output>
                   )}
 
@@ -418,21 +533,35 @@ export function GlobalCommandMenu({
                   parsedShortcode={parsedShortcode}
                 />
 
-                <SearchResults
+                <SearchResultsList
                   error={error}
-                  families={families}
                   hasResults={hasResults}
                   isDevtoolsVisible={isDevtoolsVisible}
                   isLoading={isLoading}
-                  navigate={navigate}
-                  onClose={() => setOpen(false)}
                   onSelectResult={goToSearchResult}
                   results={results}
                   retry={retry}
-                  search={search}
-                  searchScope={searchScope}
                   scopeLabel={scopeLabel}
                 />
+
+                {hasRelatedResults ? (
+                  <CommandGroup
+                    heading={`Related by meaning (${relatedResults.length})`}
+                  >
+                    {relatedResults.map((group) => (
+                      <UnifiedSearchRow
+                        key={`related-${group.key}`}
+                        group={group}
+                        isDevtoolsVisible={isDevtoolsVisible}
+                        onSelect={goToSearchResult}
+                      />
+                    ))}
+                  </CommandGroup>
+                ) : isRelatedLoading && !isLoading && !hasResults ? (
+                  <output className="flex items-center justify-center gap-2 py-6 text-xs text-muted-foreground">
+                    <Spinner /> Checking related matches…
+                  </output>
+                ) : null}
 
                 {media.photos.length > 0 && (
                   <CommandGroup heading="Photos">
@@ -443,11 +572,15 @@ export function GlobalCommandMenu({
                         onSelect={() => goToSearchResult(photo)}
                       >
                         <SearchResultMedia item={photo} />
-                        <span className="truncate">{photo.title}</span>
+                        <span className="min-w-0 flex-1 truncate">
+                          {photo.title}
+                        </span>
+                        <SearchShortcode item={photo} />
                       </CommandItem>
                     ))}
                   </CommandGroup>
                 )}
+
                 {media.documents.length > 0 && (
                   <CommandGroup heading="Documents">
                     {media.documents.map((doc) => (
@@ -456,8 +589,10 @@ export function GlobalCommandMenu({
                         value={`pdf-${doc.id}`}
                         onSelect={() => goToEntity("image", doc.id)}
                       >
-                        <div className="min-w-0">
-                          <div className="truncate">{doc.filename}</div>
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-medium">
+                            {doc.filename}
+                          </div>
                           <p className="truncate text-xs text-muted-foreground">
                             {doc.snippet}
                           </p>
@@ -493,8 +628,54 @@ export function GlobalCommandMenu({
                   onGoToPage={goToPage}
                   searchScope={searchScope}
                 />
-              </>
-            </CommandList>
+              </CommandList>
+
+              {showSplitView ? (
+                <CommandSearchPreviewPane
+                  results={results}
+                  relatedResults={relatedResults}
+                  onSelect={goToSearchResult}
+                />
+              ) : null}
+            </div>
+
+            <div className="flex items-center justify-between gap-3 border-t border-border bg-muted/20 px-3 py-1.5 text-2xs text-muted-foreground">
+              {hasSearch ? (
+                <button
+                  type="button"
+                  onClick={seeAll}
+                  className="inline-flex min-w-0 items-center gap-1.5 truncate font-medium text-foreground hover:text-primary"
+                >
+                  <MagnifyingGlassIcon className="size-3.5 shrink-0" />
+                  <span className="truncate">
+                    See all results for &ldquo;{trimmedSearch}&rdquo;
+                  </span>
+                  <Kbd className="border border-border bg-card font-mono">
+                    ⌘↵
+                  </Kbd>
+                </button>
+              ) : (
+                <span>
+                  Paste a shortcode (PRD-, LOC-, RCP-…) to jump directly
+                </span>
+              )}
+              <div className="hidden shrink-0 items-center gap-3 sm:flex">
+                <span className="inline-flex items-center gap-1">
+                  <Kbd className="h-4 min-w-4 font-mono">↑↓</Kbd> Move
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <Kbd className="h-4 min-w-4 font-mono">↵</Kbd> Open
+                </span>
+                {hasSearch || searchScope ? (
+                  <span className="inline-flex items-center gap-1">
+                    <Kbd className="h-4 min-w-4 font-mono">Tab</Kbd> Scope
+                  </span>
+                ) : null}
+                <span className="inline-flex items-center gap-1">
+                  <Kbd className="h-4 min-w-4 font-mono">Esc</Kbd> Close
+                </span>
+              </div>
+            </div>
           </CommandDialog>
         )}
       </EntityPaletteActionsHost>
@@ -508,85 +689,6 @@ export function GlobalCommandMenu({
         />
       ) : null}
     </>
-  );
-}
-
-function CommandMenuInput({
-  clearSearchScope,
-  onDisclose,
-  onPaste,
-  onSearchChange,
-  search,
-  searchInputRef,
-  searchScope,
-  scopeLabel,
-}: {
-  clearSearchScope: () => void;
-  /** Expand or collapse the selected family; false leaves the key to the caret. */
-  onDisclose: (selectedValue: string, expand: boolean) => boolean;
-  onPaste: (event: React.ClipboardEvent<HTMLInputElement>) => void;
-  onSearchChange: (value: string) => void;
-  search: string;
-  searchInputRef: React.RefObject<HTMLInputElement | null>;
-  searchScope: SearchableEntity | null;
-  scopeLabel: string | null;
-}) {
-  const hasScope = searchScope !== null && scopeLabel !== null;
-  const selectedValue = useCommandState((state) => state.value);
-
-  return (
-    <CommandInput
-      ref={searchInputRef}
-      placeholder={scopeLabel ? `Search ${scopeLabel}…` : "Search, go, or add…"}
-      value={search}
-      onValueChange={onSearchChange}
-      onPaste={onPaste}
-      onKeyDown={(event) => {
-        const input = event.currentTarget;
-        // Disclosure owns the arrows only where they would not edit text: an
-        // unmodified key, no IME composition (cmdk's own composition guard
-        // runs after this handler), and a collapsed caret at the end.
-        const atEnd =
-          input.selectionStart === input.value.length &&
-          input.selectionEnd === input.value.length;
-        const modified =
-          event.shiftKey || event.altKey || event.metaKey || event.ctrlKey;
-        const composing =
-          event.nativeEvent.isComposing || event.keyCode === 229;
-        if (
-          (event.key === "ArrowLeft" || event.key === "ArrowRight") &&
-          atEnd &&
-          !modified &&
-          !composing &&
-          onDisclose(selectedValue, event.key === "ArrowRight")
-        ) {
-          event.preventDefault();
-          return;
-        }
-        if (event.key !== "Backspace" || search.length > 0 || !searchScope) {
-          return;
-        }
-        event.preventDefault();
-        clearSearchScope();
-      }}
-      startAdornment={
-        hasScope ? (
-          <Badge
-            variant="secondary"
-            render={
-              <button
-                type="button"
-                aria-label={`Clear ${scopeLabel} scope`}
-                onClick={clearSearchScope}
-              />
-            }
-          >
-            {scopeLabel}
-            <XIcon data-icon="inline-end" />
-          </Badge>
-        ) : undefined
-      }
-    />
   );
 }
 
@@ -654,7 +756,6 @@ function MatchingQuickActions({
   );
 }
 
-/** Pages by name while typing, so hub tabs the sidebar folds stay one search away. */
 function matchingPages(search: string): RoutedNavItem[] {
   const needle = search.trim().toLocaleLowerCase();
   if (!needle) return [];
@@ -692,33 +793,23 @@ function MatchingPages({
   );
 }
 
-function SearchResults({
+function SearchResultsList({
   error,
-  families,
   hasResults,
   isDevtoolsVisible,
   isLoading,
-  navigate,
-  onClose,
   onSelectResult,
   results,
   retry,
-  search,
-  searchScope,
   scopeLabel,
 }: {
   error: unknown;
-  families: ExpandedFamilies;
   hasResults: boolean;
   isDevtoolsVisible: boolean;
   isLoading: boolean;
-  navigate: CommandMenuNavigate;
-  onClose: () => void;
   onSelectResult: (item: SearchDestination) => void;
   results: SearchResultGroup[] | undefined;
   retry: () => void;
-  search: string;
-  searchScope: SearchableEntity | null;
   scopeLabel: string | null;
 }) {
   if (error && !isLoading) {
@@ -732,194 +823,93 @@ function SearchResults({
   }
   if (!hasResults || isLoading || !results) return null;
 
-  const seeAll = () => {
-    navigate({
-      to: "/search",
-      search: { q: search, type: searchScope ?? undefined },
-    });
-    onClose();
-  };
-
   return (
-    <div>
-      <CommandGroup
-        heading={scopeLabel ? `${scopeLabel} matches` : "Best matches"}
-      >
-        {results.map((group) => (
-          <SearchGroupItem
-            key={group.key}
-            expanded={families.isExpanded(group.key)}
-            group={group}
-            isDevtoolsVisible={isDevtoolsVisible}
-            onSeeAll={seeAll}
-            onSelect={onSelectResult}
-            onToggle={() => families.toggle(group.key)}
-          />
-        ))}
-      </CommandGroup>
-      <CommandGroup>
-        <CommandItem
-          onSelect={seeAll}
-          className="justify-center text-muted-foreground"
-        >
-          <MagnifyingGlassIcon className="mr-2 size-4" />
-          See all results for "{search}"
-        </CommandItem>
-      </CommandGroup>
-    </div>
+    <CommandGroup
+      heading={
+        scopeLabel
+          ? `${scopeLabel} (${results.length})`
+          : `Best matches (${results.length})`
+      }
+    >
+      {results.map((group) => (
+        <UnifiedSearchRow
+          key={group.key}
+          group={group}
+          isDevtoolsVisible={isDevtoolsVisible}
+          onSelect={onSelectResult}
+        />
+      ))}
+    </CommandGroup>
   );
 }
 
-/** The menu shows two placements and two matched records per family. */
-const COMMAND_FAMILY_CHILD_LIMIT = 2;
-
-const familyItemValue = (group: ProductSearchGroup) =>
-  `product-${group.primary.id}`;
-
-function SearchGroupItem({
-  expanded,
+/**
+ * Every search result shares one leading edge (32 px media), two-line
+ * scannable hierarchy with match highlighting, and a single trailing metric.
+ */
+function UnifiedSearchRow({
   group,
   isDevtoolsVisible,
-  onSeeAll,
   onSelect,
-  onToggle,
 }: {
-  expanded: boolean;
   group: SearchResultGroup;
-  isDevtoolsVisible: boolean;
-  onSeeAll: () => void;
-  onSelect: (item: SearchDestination) => void;
-  onToggle: () => void;
-}) {
-  if (group.kind === "entity") {
-    return (
-      <SearchEntityResultItem
-        group={group}
-        isDevtoolsVisible={isDevtoolsVisible}
-        onSelect={onSelect}
-      />
-    );
-  }
-
-  const matchText = getSearchMatchText(group.bestMatch);
-  const hasChildren = productFamilyHasChildren(group);
-  const { children, hiddenCount } = productFamilyChildren(
-    group,
-    COMMAND_FAMILY_CHILD_LIMIT,
-  );
-  const regionId = `command-search-${group.primary.id}`;
-
-  return (
-    <>
-      <div className="flex items-stretch">
-        <CommandItem
-          value={familyItemValue(group)}
-          onSelect={() => onSelect(group.primary)}
-          aria-expanded={hasChildren ? expanded : undefined}
-          aria-controls={hasChildren ? regionId : undefined}
-          className="min-w-0 flex-1 flex-wrap items-center gap-2 sm:flex-nowrap"
-        >
-          <SearchResultMedia item={group.primary} />
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-sm">{group.primary.title}</div>
-            <div className="truncate text-xs text-muted-foreground">
-              {[group.primary.facts.join(" · "), productFamilySummary(group)]
-                .filter(Boolean)
-                .join(" · ")}
-            </div>
-            {isDevtoolsVisible && matchText && (
-              <div
-                className="truncate text-2xs text-muted-foreground"
-                title={group.bestMatch.matchReason}
-              >
-                {matchText}
-              </div>
-            )}
-          </div>
-          <SearchFacts item={group.primary} />
-          <SearchShortcode item={group.primary} />
-        </CommandItem>
-        {hasChildren && (
-          <ProductFamilyToggle
-            group={group}
-            expanded={expanded}
-            regionId={regionId}
-            onToggle={onToggle}
-            className="order-first size-11 hover:bg-muted focus-visible:outline-offset-[-2px] sm:size-9"
-          />
-        )}
-      </div>
-      {expanded && hasChildren && (
-        <ProductFamilyRegion id={regionId} group={group} className="border-y">
-          {children.map((child) => (
-            <CommandItem
-              key={child.key}
-              // Two open families can share a kit component's placement.
-              value={`${familyItemValue(group)}:${child.key}`}
-              onSelect={() => onSelect(child.destination)}
-              className="min-h-11 gap-2 pl-8 sm:min-h-9"
-            >
-              <ProductFamilyChildContent child={child} />
-            </CommandItem>
-          ))}
-          {hiddenCount > 0 && (
-            <CommandItem
-              value={`more-${group.primary.id}`}
-              onSelect={onSeeAll}
-              className="min-h-11 justify-center text-xs text-muted-foreground sm:min-h-9"
-            >
-              <MagnifyingGlassIcon className="mr-2 size-4" />
-              See {hiddenCount} more in full search
-            </CommandItem>
-          )}
-        </ProductFamilyRegion>
-      )}
-    </>
-  );
-}
-
-function SearchEntityResultItem({
-  group,
-  isDevtoolsVisible,
-  onSelect,
-}: {
-  group: Extract<SearchResultGroup, { kind: "entity" }>;
   isDevtoolsVisible: boolean;
   onSelect: (item: SearchDestination) => void;
 }) {
   const item = group.primary;
-  const matchText = getSearchMatchText(item);
+  const matchHit = group.kind === "product" ? group.bestMatch : group.primary;
+  const entityLabel = entities[item.entityKind].label;
+  const rawContext =
+    group.kind === "product"
+      ? [item.facts.join(" · "), productFamilySummary(group)]
+          .filter(Boolean)
+          .join(" · ")
+      : [
+          searchHitContext(item),
+          group.linkedProduct ? `For ${group.linkedProduct.title}` : null,
+        ]
+          .filter(Boolean)
+          .join(" · ");
+  const contextText = rawContext ? formatSearchContextText(rawContext) : null;
+  const showSnippet =
+    Boolean(matchHit.matchSnippet) && matchHit.matchField === "body";
 
   return (
     <CommandItem
-      value={`${item.entityKind}-${item.id}`}
+      value={searchGroupItemValue(group)}
       onSelect={() => onSelect(item)}
-      className="flex flex-wrap items-center gap-2 sm:flex-nowrap"
+      className="items-center gap-2.5 py-2"
     >
       <SearchResultMedia item={item} />
       <div className="min-w-0 flex-1">
-        <div className="truncate text-sm">{item.title}</div>
-        {searchHitContext(item) && (
-          <div className="truncate text-xs text-muted-foreground">
-            {searchHitContext(item)}
-          </div>
-        )}
-        {group.linkedProduct && (
-          <div className="truncate text-2xs text-muted-foreground">
-            Linked to {group.linkedProduct.title}
-          </div>
-        )}
-        {isDevtoolsVisible && matchText && (
+        <div className="truncate text-sm font-medium text-foreground">
+          <HighlightMatch text={item.title} terms={matchHit.matchTerms} />
+        </div>
+        <div className="truncate text-xs text-muted-foreground">
+          <span>{entityLabel}</span>
+          {showSnippet && matchHit.matchSnippet ? (
+            <>
+              {" · "}
+              <MatchSnippet snippet={matchHit.matchSnippet} />
+            </>
+          ) : contextText ? (
+            <>
+              {" · "}
+              <HighlightMatch text={contextText} terms={matchHit.matchTerms} />
+            </>
+          ) : null}
+        </div>
+        {isDevtoolsVisible ? (
           <div
             className="truncate text-2xs text-muted-foreground"
-            title={item.matchReason}
+            title={matchHit.matchReason}
           >
-            {matchText}
+            {getSearchMatchText(matchHit)}
           </div>
-        )}
+        ) : null}
       </div>
-      <SearchFacts item={item} />
-      <SearchShortcode item={item} />
+      <SearchFacts item={item} compact />
+      <SearchShortcode item={item} className="md:hidden" />
     </CommandItem>
   );
 }
@@ -973,7 +963,7 @@ function DefaultCommandMenu({
   filteredActions: QuickAction[];
   hasSearch: boolean;
   isLoading: boolean;
-  navigate: CommandMenuNavigate;
+  navigate: ReturnType<typeof useNavigate>;
   onClose: () => void;
   onFill: (text: string) => void;
   onGoToPage: GoToPage;
@@ -1029,9 +1019,6 @@ function DefaultCommandMenu({
           <span>Settings</span>
         </CommandItem>
       </CommandGroup>
-      <div className="px-2 pt-2 pb-1 text-xs text-muted-foreground">
-        Tip: paste a shortcode (PRD-, LOC-, RCP-…) to jump instantly.
-      </div>
     </>
   );
 }

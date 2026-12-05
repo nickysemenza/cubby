@@ -5,14 +5,20 @@ import {
   type SearchDestination,
   type SearchHit,
   type SearchInventoryPlacement,
+  type SearchPlacementSummary,
+  type SearchProductFamilyOut,
   type SearchQueryInput,
   type SearchResultGroup,
   searchableEntitySchema,
+  searchHitSchema,
   searchInventoryPlacementSchema,
+  searchPlacementSummarySchema,
 } from "@cubby/schemas/search";
+import { searchableEntities } from "@cubby/schemas/search";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { normalizeSearchText } from "~/lib/search-normalization";
 import type { Database } from "~/server/db";
 import { inventoryScaffold } from "~/server/domains/inventory/repo/crud";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
@@ -20,17 +26,30 @@ import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
 import {
   executeSearchDocumentSql,
+  resolveSearchCoverUrl,
+  searchDocumentKindsSql,
   searchEntitySql,
+  searchMatchFieldSql,
+  searchMatchKindSql,
   searchRequestedRows,
 } from "~/server/generic/search/repo/search-document";
 import {
-  findLexicalSearchCandidates,
+  buildPrefixTsQuery,
+  exactCodeMatch,
+  indexedSearchArrayMatch,
+  searchTerms,
+  typoMatch,
+} from "~/server/generic/search/repo/search-lexical";
+import {
   findRelatedSearchCandidates,
   hydrateSearchHitRefs,
   type InternalSearchCandidate,
   type InternalSearchHit,
 } from "~/server/generic/search/service/search.service";
+import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { liveAliasSql } from "~/server/lib/live-row";
+import { textArrayMatchSql } from "~/server/lib/name-alias-match";
+import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 const MAX_GROUP_CANDIDATES = 200;
 const grouping = (entity: InternalSearchCandidate["entityKind"]) =>
@@ -67,11 +86,333 @@ const destinationFromHit = (hit: SearchHit): SearchDestination => ({
   typeHint: hit.typeHint,
   imageUrl: hit.imageUrl,
   facts: hit.facts,
+  ...(hit.fieldFacts !== undefined ? { fieldFacts: hit.fieldFacts } : {}),
 });
 
 const destinationFromInternalHit = (
   hit: InternalSearchHit,
 ): SearchDestination => destinationFromHit(hit);
+
+const publicHitFromCandidate = (
+  candidate: InternalSearchCandidate,
+): SearchHit => ({
+  id: candidate.id,
+  entityKind: candidate.entityKind,
+  title: candidate.title,
+  subtitle: candidate.subtitle,
+  emoji: candidate.emoji ?? null,
+  typeHint: candidate.typeHint,
+  imageUrl: candidate.imageUrl ?? null,
+  facts: [...candidate.facts],
+  ...(candidate.fieldFacts !== undefined
+    ? { fieldFacts: candidate.fieldFacts }
+    : {}),
+  matchKind: candidate.matchKind,
+  matchField: candidate.matchField,
+  matchReason: candidate.matchReason,
+  matchTerms: candidate.matchTerms,
+  ...(candidate.matchSnippet !== undefined
+    ? { matchSnippet: candidate.matchSnippet }
+    : {}),
+});
+
+interface PreloadedProductProjection {
+  destination: SearchDestination;
+  placementSummary: SearchPlacementSummary | null;
+}
+
+const groupedLexicalRowSchema = searchHitSchema
+  .omit({ imageUrl: true, fieldFacts: true })
+  .extend({
+    entityId: z.uuid(),
+    groupProductId: z.uuid().nullable(),
+    groupRole: z.enum(["anchor", "activity"]).nullable(),
+    coverImageKey: z.string().nullable(),
+    fieldFacts: z.record(z.string(), z.json()).nullable(),
+    placementSummary: searchPlacementSummarySchema.nullable(),
+    prodShortcode: z.string().nullable(),
+    prodTitle: z.string().nullable(),
+    prodSubtitle: z.string().nullable(),
+    prodTypeHint: z.string().nullable(),
+    prodEmoji: z.string().nullable(),
+    prodCoverImageKey: z.string().nullable(),
+    prodFacts: z.array(z.string()).nullable(),
+    prodFieldFacts: z.record(z.string(), z.json()).nullable(),
+    prodPlacementSummary: searchPlacementSummarySchema.nullable(),
+  });
+
+const textArray = (values: string[]) =>
+  values.length === 0
+    ? sql`ARRAY[]::text[]`
+    : sql`ARRAY[${sql.join(
+        values.map((value) => sql`${value}`),
+        sql`, `,
+      )}]::text[]`;
+
+function cleanSnippet(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const compact = raw.replace(/\s+/gu, " ").trim();
+  return compact.length > 0 ? compact : null;
+}
+
+/**
+ * Single-query grouped lexical retrieval: collapses duplicate product anchors
+ * inside SQL, gates GiST trigram fuzzy matching behind direct hit counts, and
+ * joins linked Product projections in the same round trip.
+ */
+async function findGroupedLexicalCandidates(
+  db: Database,
+  input: SearchQueryInput,
+): Promise<{
+  candidates: InternalSearchCandidate[];
+  preloadedProducts: Map<string, PreloadedProductProjection>;
+}> {
+  const normalized = normalizeSearchText(input.query);
+  const tsQuery = buildPrefixTsQuery(input.query);
+  if (!normalized || !tsQuery)
+    return { candidates: [], preloadedProducts: new Map() };
+  const entityKinds = input.entityKinds?.length
+    ? input.entityKinds
+    : [...searchableEntities];
+  const groupingEnabled = !input.entityKinds?.length;
+  const candidateLimit = groupingEnabled
+    ? Math.min(Math.max(input.limit * 4, 32), MAX_GROUP_CANDIDATES)
+    : input.limit;
+  const matchTerms = textArray(searchTerms(input.query));
+  const anchorRole = "anchor";
+  const activityRole = "activity";
+  const productEntitySql = searchEntitySql("product");
+
+  const rows = await withTrace(
+    TraceNames.service("search", "groupedLexical"),
+    async (span) => {
+      const result = await executeSearchDocumentSql(
+        db,
+        groupedLexicalRowSchema,
+        sql`
+    WITH q AS (SELECT to_tsquery('simple', ${tsQuery}) AS query),
+    direct AS MATERIALIZED (
+      SELECT sd.id
+      FROM "SearchDocument" sd CROSS JOIN q
+      WHERE ${liveAliasSql("sd")}
+        AND ${searchDocumentKindsSql("sd", entityKinds)}
+        AND (
+          ${exactCodeMatch(normalized)}
+          OR lower(sd.title) = ${normalized}
+          OR lower(sd.title) LIKE ${`${normalized}%`}
+          OR sd."searchVector" @@ q.query
+        )
+      UNION
+      SELECT sd.id FROM "SearchDocument" sd
+      WHERE ${liveAliasSql("sd")}
+        AND ${searchDocumentKindsSql("sd", entityKinds)}
+        AND ${indexedSearchArrayMatch(sql`sd.aliases || sd.keywords`, normalized)}
+    ),
+    fuzzy AS (
+      SELECT sd.id
+      FROM "SearchDocument" sd
+      WHERE (SELECT count(*) FROM direct) < ${candidateLimit}
+        AND ${liveAliasSql("sd")}
+        AND ${searchDocumentKindsSql("sd", entityKinds)}
+        AND ${typoMatch(normalized)}
+      ORDER BY sd."normalizedText" <-> ${normalized}
+      LIMIT ${Math.min(candidateLimit * 2, MAX_GROUP_CANDIDATES)}
+    ),
+    candidates AS (
+      SELECT id FROM direct
+      UNION
+      SELECT id FROM fuzzy
+    ),
+    scored AS (
+      SELECT sd.id, sd."entityId", sd."entityKind", e."shortcode",
+        sd."groupProductId", sd."groupRole",
+        CASE
+          WHEN ${exactCodeMatch(normalized)} THEN 0
+          WHEN lower(sd.title) = ${normalized} THEN 1
+          WHEN ${textArrayMatchSql({ values: sql`sd.aliases || sd.keywords`, query: normalized, match: "exact" })} THEN 2
+          WHEN lower(sd.title) LIKE ${`${normalized}%`}
+            OR ${textArrayMatchSql({ values: sql`sd.aliases || sd.keywords`, query: normalized, match: "prefix" })} THEN 3
+          WHEN sd."searchVector" @@ q.query THEN 4
+          ELSE 5
+        END AS tier,
+        ts_rank_cd(sd."searchVector", q.query) AS text_rank,
+        similarity(sd."normalizedText", ${normalized}) AS sim_rank,
+        sd."updatedAt"
+      FROM candidates
+      JOIN "SearchDocument" sd ON sd.id = candidates.id
+      JOIN "Entity" e ON e."id" = sd."entityId"
+      CROSS JOIN q
+    ),
+    deduped AS (
+      SELECT s.*,
+        ${
+          groupingEnabled
+            ? sql`row_number() OVER (
+                PARTITION BY
+                  CASE
+                    WHEN s."groupRole" = ${anchorRole} AND s."groupProductId" IS NOT NULL
+                      THEN 'anchor:' || s."groupProductId"::text
+                    WHEN s."groupRole" = ${activityRole} AND s."groupProductId" IS NOT NULL
+                      THEN 'activity:' || s."groupProductId"::text
+                    ELSE s.id::text
+                  END
+                ORDER BY s.tier, s.text_rank DESC, s.sim_rank DESC, s."updatedAt" DESC, s."shortcode" ASC
+              )`
+            : sql`1`
+        } AS family_rn
+      FROM scored s
+    ),
+    ranked AS (
+      SELECT *
+      FROM deduped
+      WHERE (
+        ${
+          groupingEnabled
+            ? sql`("groupRole" = ${anchorRole} AND family_rn = 1)
+                OR ("groupRole" = ${activityRole} AND family_rn <= 3)
+                OR ("groupRole" IS NULL)`
+            : sql`TRUE`
+        }
+      )
+      ORDER BY tier, text_rank DESC, sim_rank DESC, "updatedAt" DESC, "shortcode" ASC
+      LIMIT ${candidateLimit}
+    ),
+    classified AS (
+      SELECT sd."entityId"::text AS "entityId", r."shortcode" AS id, sd."entityKind",
+        sd.title, sd.subtitle, sd."typeHint",
+        sd.emoji, sd."coverImageKey", sd.facts, sd."fieldFacts",
+        sd."groupProductId"::text AS "groupProductId", sd."groupRole", sd."placementSummary",
+        sd.body,
+        prod_e."shortcode" AS "prodShortcode",
+        prod_sd.title AS "prodTitle",
+        prod_sd.subtitle AS "prodSubtitle",
+        prod_sd."typeHint" AS "prodTypeHint",
+        prod_sd.emoji AS "prodEmoji",
+        prod_sd."coverImageKey" AS "prodCoverImageKey",
+        prod_sd.facts AS "prodFacts",
+        prod_sd."fieldFacts" AS "prodFieldFacts",
+        prod_sd."placementSummary" AS "prodPlacementSummary",
+        CASE
+          WHEN r.tier <= 2 THEN ${searchMatchKindSql("exact")}
+          WHEN r.tier = 3 THEN ${searchMatchKindSql("prefix")}
+          WHEN r.tier = 4 THEN ${searchMatchKindSql("text")}
+          ELSE ${searchMatchKindSql("fuzzy")}
+        END AS "matchKind",
+        CASE
+          WHEN r.tier = 0 THEN ${searchMatchFieldSql("shortcode")}
+          WHEN lower(sd.title) = ${normalized} OR lower(sd.title) LIKE ${`${normalized}%`} THEN ${searchMatchFieldSql("title")}
+          WHEN ${textArrayMatchSql({ values: sql`sd.aliases`, query: normalized, match: "exact-or-prefix" })} THEN ${searchMatchFieldSql("alias")}
+          WHEN ${textArrayMatchSql({ values: sql`sd.keywords`, query: normalized, match: "exact-or-prefix" })} THEN ${searchMatchFieldSql("keyword")}
+          WHEN to_tsvector('simple', sd.title) @@ q.query THEN ${searchMatchFieldSql("title")}
+          WHEN to_tsvector('simple', array_to_string(sd.aliases, ' ')) @@ q.query THEN ${searchMatchFieldSql("alias")}
+          WHEN to_tsvector('simple', array_to_string(sd.keywords, ' ')) @@ q.query THEN ${searchMatchFieldSql("keyword")}
+          WHEN sd."searchVector" @@ q.query THEN ${searchMatchFieldSql("body")}
+          ELSE ${searchMatchFieldSql("title")}
+        END AS "matchField",
+        CASE
+          WHEN r.tier = 0 THEN 'Exact shortcode match'
+          WHEN r.tier = 1 THEN 'Exact title match'
+          WHEN ${textArrayMatchSql({ values: sql`sd.aliases`, query: normalized, match: "exact" })} THEN 'Exact alias match'
+          WHEN ${textArrayMatchSql({ values: sql`sd.keywords`, query: normalized, match: "exact" })} THEN 'Exact identifier match'
+          WHEN lower(sd.title) LIKE ${`${normalized}%`} THEN 'Title prefix match'
+          WHEN ${textArrayMatchSql({ values: sql`sd.aliases`, query: normalized, match: "prefix" })} THEN 'Alias prefix match'
+          WHEN ${textArrayMatchSql({ values: sql`sd.keywords`, query: normalized, match: "prefix" })} THEN 'Identifier prefix match'
+          WHEN to_tsvector('simple', sd.title) @@ q.query THEN 'Title text match'
+          WHEN to_tsvector('simple', array_to_string(sd.aliases, ' ')) @@ q.query THEN 'Alias text match'
+          WHEN to_tsvector('simple', array_to_string(sd.keywords, ' ')) @@ q.query THEN 'Identifier text match'
+          WHEN sd."searchVector" @@ q.query THEN 'Body text match'
+          ELSE 'Title typo match'
+        END AS "matchReason",
+        r.tier, r.text_rank, r.sim_rank, r."updatedAt", r."shortcode"
+      FROM ranked r
+      JOIN "SearchDocument" sd ON sd.id = r.id
+      LEFT JOIN "SearchDocument" prod_sd
+        ON prod_sd."entityKind" = ${productEntitySql}
+        AND prod_sd."entityId" = sd."groupProductId"
+        AND ${liveAliasSql("prod_sd")}
+      LEFT JOIN "Entity" prod_e ON prod_e.id = prod_sd."entityId"
+      CROSS JOIN q
+    )
+    SELECT c."entityId", c.id, c."entityKind", c.title, c.subtitle, c."typeHint",
+      c.emoji, c."coverImageKey", c.facts, c."fieldFacts",
+      c."groupProductId", c."groupRole", c."placementSummary",
+      c."prodShortcode", c."prodTitle", c."prodSubtitle", c."prodTypeHint",
+      c."prodEmoji", c."prodCoverImageKey", c."prodFacts", c."prodFieldFacts",
+      c."prodPlacementSummary",
+      c."matchKind", c."matchField", c."matchReason",
+      ${matchTerms} AS "matchTerms",
+      CASE
+        WHEN c."matchField" = ${searchMatchFieldSql("body")} THEN
+          ts_headline('simple', left(c.body, 8000), q.query, 'MaxWords=16, MinWords=6, MaxFragments=1, StartSel=<<, StopSel=>>')
+        ELSE NULL
+      END AS "matchSnippet"
+    FROM classified c
+    CROSS JOIN q
+    ORDER BY c.tier, c.text_rank DESC, c.sim_rank DESC, c."updatedAt" DESC, c."shortcode" ASC
+  `,
+      );
+      span.setAttributes({
+        "search.query_length": normalized.length,
+        "search.scope_count": entityKinds.length,
+        "search.limit": input.limit,
+        "search.candidate_count": result.length,
+      });
+      return result;
+    },
+  );
+
+  const preloadedProducts = new Map<string, PreloadedProductProjection>();
+  const candidates: InternalSearchCandidate[] = [];
+  for (const row of rows) {
+    const projected = row.fieldFacts !== null;
+    candidates.push({
+      entityId: row.entityId,
+      id: row.id,
+      entityKind: row.entityKind,
+      title: row.title,
+      subtitle: row.subtitle,
+      emoji: row.emoji,
+      typeHint: row.typeHint,
+      imageUrl: resolveSearchCoverUrl(row.coverImageKey),
+      facts: row.facts,
+      ...(projected ? { fieldFacts: row.fieldFacts ?? undefined } : {}),
+      groupProductId: row.groupProductId,
+      groupRole: row.groupRole,
+      placementSummary: row.placementSummary,
+      matchKind: row.matchKind,
+      matchField: row.matchField,
+      matchReason: row.matchReason,
+      matchTerms: row.matchTerms,
+      matchSnippet: cleanSnippet(row.matchSnippet),
+      projected,
+    });
+    if (
+      row.groupProductId &&
+      row.prodShortcode &&
+      row.prodTitle &&
+      !preloadedProducts.has(row.groupProductId)
+    ) {
+      const prodProjected = row.prodFieldFacts !== null;
+      preloadedProducts.set(row.groupProductId, {
+        destination: {
+          id: row.prodShortcode,
+          entityKind: "product",
+          title: row.prodTitle,
+          subtitle: row.prodSubtitle,
+          emoji: row.prodEmoji,
+          typeHint: row.prodTypeHint,
+          imageUrl: resolveSearchCoverUrl(row.prodCoverImageKey),
+          facts: row.prodFacts ?? [],
+          ...(prodProjected
+            ? { fieldFacts: row.prodFieldFacts ?? undefined }
+            : {}),
+        },
+        placementSummary: row.prodPlacementSummary,
+      });
+    }
+  }
+  return { candidates, preloadedProducts };
+}
 
 async function loadCandidateRelations(
   db: Database,
@@ -429,16 +770,26 @@ async function selectSearchGroups(
   );
   const sourceCandidates = exactShortcode ? [exactShortcode] : candidates;
   const groupingEnabled = !input.entityKinds?.length && !exactShortcode;
-  const relations = await loadCandidateRelations(
-    db,
-    sourceCandidates.filter((candidate) => {
-      const rule = grouping(candidate.entityKind);
-      return rule && (groupingEnabled || rule.role === "activity");
-    }),
-  );
-  const relationByCandidate = new Map(
-    relations.map((relation) => [candidateKey(relation), relation.productId]),
-  );
+  const relationByCandidate = new Map<string, string | null>();
+  const unprojectedForRelations: InternalSearchCandidate[] = [];
+  for (const candidate of sourceCandidates) {
+    const rule = grouping(candidate.entityKind);
+    if (!rule || (!groupingEnabled && rule.role !== "activity")) continue;
+    if (candidate.projected) {
+      relationByCandidate.set(
+        candidateKey(candidate),
+        candidate.groupProductId ?? null,
+      );
+    } else {
+      unprojectedForRelations.push(candidate);
+    }
+  }
+  if (unprojectedForRelations.length > 0) {
+    const relations = await loadCandidateRelations(db, unprojectedForRelations);
+    for (const relation of relations) {
+      relationByCandidate.set(candidateKey(relation), relation.productId);
+    }
+  }
   return groupSearchCandidates(
     sourceCandidates,
     relationByCandidate,
@@ -449,6 +800,10 @@ async function selectSearchGroups(
 async function hydrateSearchGroups(
   db: Database,
   selectedGroups: MutableGroup[],
+  preloadedProducts: ReadonlyMap<
+    string,
+    PreloadedProductProjection
+  > = new Map(),
 ): Promise<SearchResultGroup[]> {
   if (!selectedGroups.length) return [];
   const selectedProductIds = selectedGroups.flatMap((group) =>
@@ -464,30 +819,51 @@ async function hydrateSearchGroups(
       ),
     ]),
   ];
-  const [
-    productHits,
-    placementsByProduct,
-    componentPlacementsByProduct,
-    hitByCandidate,
-  ] = await Promise.all([
-    hydrateSearchHitRefs(
-      db,
-      productRefs.map((entityId) => ({ entityKind: "product", entityId })),
-    ),
-    loadProductPlacements(db, selectedProductIds),
-    loadComponentPlacements(db, selectedProductIds),
-    addCandidateImages(
-      db,
-      selectedGroups.flatMap((group) =>
-        group.kind === "entity"
-          ? [group.candidate]
-          : [group.bestCandidate, ...group.activityCandidates],
-      ),
-    ),
-  ]);
-  const productById = new Map(
-    productHits.map((hit) => [hit.entityId, destinationFromInternalHit(hit)]),
+  const allCandidates = selectedGroups.flatMap((group) =>
+    group.kind === "entity"
+      ? [group.candidate]
+      : [group.bestCandidate, ...group.activityCandidates],
   );
+  const missingProductRefs = productRefs.filter(
+    (productId) => !preloadedProducts.has(productId),
+  );
+  const unprojectedCandidates = allCandidates.filter(
+    (candidate) => !candidate.projected,
+  );
+  const [missingProductHits, fallbackHitByCandidate] = await Promise.all([
+    missingProductRefs.length > 0
+      ? hydrateSearchHitRefs(
+          db,
+          missingProductRefs.map((entityId) => ({
+            entityKind: "product" as const,
+            entityId,
+          })),
+        )
+      : Promise.resolve([]),
+    unprojectedCandidates.length > 0
+      ? addCandidateImages(db, unprojectedCandidates)
+      : Promise.resolve(new Map<string, SearchHit>()),
+  ]);
+
+  const productById = new Map<string, SearchDestination>();
+  const summaryByProduct = new Map<string, SearchPlacementSummary | null>();
+  for (const [productId, preloaded] of preloadedProducts) {
+    productById.set(productId, preloaded.destination);
+    summaryByProduct.set(productId, preloaded.placementSummary);
+  }
+  for (const hit of missingProductHits) {
+    productById.set(hit.entityId, destinationFromInternalHit(hit));
+  }
+  const hitByCandidate = new Map<string, SearchHit>(fallbackHitByCandidate);
+  for (const candidate of allCandidates) {
+    if (candidate.projected) {
+      hitByCandidate.set(
+        candidateKey(candidate),
+        publicHitFromCandidate(candidate),
+      );
+    }
+  }
+
   const result: SearchResultGroup[] = [];
   for (const group of selectedGroups) {
     if (group.kind === "entity") {
@@ -515,14 +891,17 @@ async function hydrateSearchGroups(
         });
       continue;
     }
+    const summary = summaryByProduct.get(group.productId);
     result.push({
       kind: "product",
       key: group.key,
       primary,
       bestMatch,
-      placements: placementsByProduct.get(group.productId) ?? [],
-      componentPlacements:
-        componentPlacementsByProduct.get(group.productId) ?? [],
+      placementCount: summary?.placementCount ?? 0,
+      componentPlacementCount: summary?.componentPlacementCount ?? 0,
+      locationPaths: summary?.locationPaths ?? [],
+      placements: [],
+      componentPlacements: [],
       matchedActivity: group.activityCandidates.flatMap((candidate) => {
         const hit = hitByCandidate.get(candidateKey(candidate));
         return hit ? [hit] : [];
@@ -536,24 +915,38 @@ export async function findGroupedSearchHits(
   db: Database,
   input: SearchQueryInput,
 ): Promise<SearchResultGroup[]> {
-  let rawLimit = input.entityKinds?.length
-    ? input.limit
-    : Math.min(Math.max(input.limit * 4, 32), MAX_GROUP_CANDIDATES);
-  while (true) {
-    const candidates = await findLexicalSearchCandidates(
-      db,
-      { ...input, limit: rawLimit },
-      MAX_GROUP_CANDIDATES,
-    );
-    const groups = await selectSearchGroups(db, candidates, input);
-    if (
-      groups.length >= input.limit ||
-      candidates.length < rawLimit ||
-      rawLimit === MAX_GROUP_CANDIDATES
-    )
-      return hydrateSearchGroups(db, groups);
-    rawLimit = Math.min(rawLimit * 2, MAX_GROUP_CANDIDATES);
+  const { candidates, preloadedProducts } = await findGroupedLexicalCandidates(
+    db,
+    input,
+  );
+  const groups = await selectSearchGroups(db, candidates, input);
+  return hydrateSearchGroups(db, groups, preloadedProducts);
+}
+
+/** Lazy-load full placement and kit-content rows for one Product family. */
+export async function loadSearchProductFamily(
+  db: Database,
+  productCode: string,
+): Promise<SearchProductFamilyOut> {
+  const productEntityId = await resolveLiveShortcode(
+    db,
+    productCode,
+    "product",
+  );
+  if (!productEntityId) {
+    return { placements: [], componentPlacements: [] };
   }
+  const [placementsByProduct, componentPlacementsByProduct] = await Promise.all(
+    [
+      loadProductPlacements(db, [productEntityId]),
+      loadComponentPlacements(db, [productEntityId]),
+    ],
+  );
+  return {
+    placements: placementsByProduct.get(productEntityId) ?? [],
+    componentPlacements:
+      componentPlacementsByProduct.get(productEntityId) ?? [],
+  };
 }
 
 export async function findRelatedSearchGroups(

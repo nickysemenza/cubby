@@ -23,6 +23,7 @@ import { searchPhotos } from "~/server/generic/search/service/photo-search";
 import {
   findGroupedSearchHits,
   findRelatedSearchGroups,
+  loadSearchProductFamily,
 } from "~/server/generic/search/service/search-grouping.service";
 import { repairSearchIndex } from "~/server/generic/search/service/search-index-repair.service";
 import {
@@ -34,17 +35,22 @@ import { implementOperationDomain } from "~/server/operation-runtime/operation-d
 import { implementSubscriptionDomain } from "~/server/operation-runtime/subscription-domain.server";
 import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
 
-/** Hydrate only returned groups, once per kind, through the canonical list projection. */
-async function withSearchFacts(
+/**
+ * Fallback hydration for unprojected SearchDocument rows (before backfill).
+ * Projected rows carry `fieldFacts` on `SearchDocument` and skip this entirely.
+ */
+async function withMissingSearchFacts(
   context: EntityKernelContext,
   groups: SearchResultGroup[],
 ): Promise<SearchResultGroup[]> {
   const hitsByKind = new Map<string, SearchResultGroup["primary"][]>();
   for (const { primary } of groups) {
+    if (primary.fieldFacts !== undefined) continue;
     const hits = hitsByKind.get(primary.entityKind) ?? [];
     hits.push(primary);
     hitsByKind.set(primary.entityKind, hits);
   }
+  if (hitsByKind.size === 0) return groups;
   const batches = listEntities.flatMap((entity) => {
     const hits = hitsByKind.get(entity);
     return hits && entitySummary[entity].searchFacts.length
@@ -125,11 +131,22 @@ export async function requestEmbeddingRefreshWorkflow(
 export const searchHandlers = implementOperationDomain(searchContract, {
   find: (context, input) => findSearchHits(context.db, input),
   grouped: async (context, input) =>
-    withSearchFacts(context, await findGroupedSearchHits(context.db, input)),
+    withMissingSearchFacts(
+      context,
+      await findGroupedSearchHits(context.db, input),
+    ),
+  productFamily: async (context, input) =>
+    loadSearchProductFamily(
+      context.db,
+      await resolveOrThrow(context.db, "product", input.productId),
+    ),
   related: (context, input) => findRelatedSearchHits(context.db, input),
   relatedGrouped: async (context, input) => {
     const result = await findRelatedSearchGroups(context.db, input);
-    return { ...result, groups: await withSearchFacts(context, result.groups) };
+    return {
+      ...result,
+      groups: await withMissingSearchFacts(context, result.groups),
+    };
   },
   debug: async (context, input) => {
     const [lexical, related] = await Promise.all([

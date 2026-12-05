@@ -7,10 +7,22 @@ import { presenceOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
 
 import { shopOrderSource as sources } from "../shop-fields";
-const nullableText = <const K extends string>(key: K) =>
-  readField(key, "text", z.string().nullable(), { nullable: true });
-const amount = <const K extends string>(key: K) =>
-  readField(key, "number", z.number().nullable(), { nullable: true });
+const nullableText = <const K extends string>(
+  key: K,
+  display?: Record<string, unknown>,
+) =>
+  readField(key, "text", z.string().nullable(), {
+    nullable: true,
+    ...(display ? { display } : {}),
+  });
+const amount = <const K extends string>(
+  key: K,
+  display?: Record<string, unknown>,
+) =>
+  readField(key, "number", z.number().nullable(), {
+    nullable: true,
+    ...(display ? { display } : {}),
+  });
 
 /** @public Parsed by the entity generator. */
 export const { definition, readSchemas } = defineEntityModel({
@@ -171,42 +183,100 @@ export const { definition, readSchemas } = defineEntityModel({
       ...recordBaseFields(shortcodeSchema("shopOrder")),
       readField("ledgerPartyId", "identifier", shortcodeSchema("ledgerParty"), {
         reference: { entity: "ledgerParty" },
+        display: { listOrder: 10, columnLabel: "Member" },
       }),
       readField(
         "linkedPurchaseId",
         "identifier",
         shortcodeSchema("purchase").nullable(),
-        { nullable: true, reference: { entity: "purchase" } },
+        {
+          nullable: true,
+          reference: { entity: "purchase" },
+          display: { listOrder: 6, columnLabel: "Purchase" },
+        },
       ),
       readField(
         "vendorId",
         "identifier",
         shortcodeSchema("vendor").nullable(),
-        { nullable: true, reference: { entity: "vendor" } },
+        {
+          nullable: true,
+          reference: { entity: "vendor" },
+          display: { listOrder: 2, columnLabel: "Vendor" },
+        },
       ),
-      readField("shopOrderId", "text", z.string()),
-      readField("source", "text", sources),
+      readField(
+        "products",
+        "identifier",
+        z.array(z.object({ id: shortcodeSchema("product"), name: z.string() })),
+        {
+          reference: { entity: "product", multiple: true },
+          display: {
+            detail: false,
+            listOrder: 3,
+            columnLabel: "Products",
+            width: "lg",
+            referencePreviewLimit: 3,
+          },
+        },
+      ),
+      readField(
+        "shipments",
+        "identifier",
+        z.array(
+          z.object({ id: shortcodeSchema("shipment"), name: z.string() }),
+        ),
+        {
+          reference: { entity: "shipment", multiple: true },
+          display: {
+            detail: false,
+            listOrder: 7,
+            columnLabel: "Shipments",
+            width: "md",
+            referencePreviewLimit: 2,
+          },
+        },
+      ),
+      readField("shopOrderId", "text", z.string(), {
+        display: { listHidden: true },
+      }),
+      readField("source", "text", sources, {
+        display: { listOrder: 8, columnLabel: "Source" },
+      }),
       readField("displayName", "text", z.string()),
-      nullableText("sellerName"),
-      nullableText("sellerDomain"),
-      nullableText("myshopifyDomain"),
-      nullableText("shopifyShopId"),
-      nullableText("shopifyOrderId"),
-      nullableText("orderStatusToken"),
+      nullableText("sellerName", { listHidden: true, columnLabel: "Seller" }),
+      nullableText("sellerDomain", { listHidden: true }),
+      nullableText("myshopifyDomain", { listHidden: true }),
+      nullableText("shopifyShopId", { listHidden: true }),
+      nullableText("shopifyOrderId", { listHidden: true }),
+      nullableText("orderStatusToken", { listHidden: true }),
       readField("placedAt", "timestamp", dateTime.nullable(), {
         nullable: true,
+        display: { listOrder: 1, columnLabel: "Placed", format: "timestamp" },
       }),
-      nullableText("status"),
-      nullableText("deliveryStatus"),
-      nullableText("paymentStatus"),
-      nullableText("currency"),
-      amount("total"),
-      amount("lineSum"),
-      amount("unitemizedDelta"),
-      nullableText("financialChecksum"),
+      nullableText("status", { listOrder: 9, columnLabel: "Status" }),
+      nullableText("deliveryStatus", {
+        listOrder: 5,
+        columnLabel: "Delivery",
+      }),
+      nullableText("paymentStatus", { listHidden: true }),
+      nullableText("currency", { listHidden: true }),
+      amount("total", {
+        listOrder: 4,
+        columnLabel: "Total",
+        format: "currency",
+        width: "sm",
+      }),
+      amount("lineSum", { listHidden: true, format: "currency" }),
+      amount("unitemizedDelta", { listHidden: true, format: "currency" }),
+      nullableText("financialChecksum", { listHidden: true }),
       readField("rawPayload", "json", z.json(), { output: false }),
-      readField("firstSeenAt", "timestamp", dateTime),
-      readField("lastSyncedAt", "timestamp", dateTime),
+      readField("firstSeenAt", "timestamp", dateTime, {
+        display: { listHidden: true, format: "timestamp" },
+      }),
+      readField("lastSyncedAt", "timestamp", dateTime, {
+        display: { listHidden: true, format: "timestamp" },
+      }),
     ],
     storage: [
       { key: "id", specialized: "primary-key:ShopOrderId" },
@@ -259,7 +329,14 @@ export const { definition, readSchemas } = defineEntityModel({
     ],
   },
   capabilities: {
-    images: { storage: false },
+    images: {
+      storage: false,
+      displaySourceOverrides: [
+        { relationPath: ["purchase"] },
+        { relationPath: ["purchase", "products"] },
+        { relationPath: ["vendor"] },
+      ],
+    },
     delete: null,
     merge: false,
     lifecycle: "readOnly",

@@ -8,6 +8,7 @@ import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { withCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
+import { kernelPass } from "~/server/db/kernel-schema";
 import {
   purchase,
   shopOrder,
@@ -330,4 +331,69 @@ it("requires retained Shop evidence even for a running sync owned by the member"
     /must match/,
   );
   expect(await q.select().from(shipmentSourceCapture)).toHaveLength(1);
+});
+
+it("bisects backfill slices on upstream_response_rejected and skips only an unrecoverable day", async () => {
+  const { party } = await memberImportWorld(ctx.db, ctx.actor);
+  const to = householdLocalDate();
+  const d0 = shiftPlainDate(to, -3);
+  const poisonedDay = shiftPlainDate(to, -2);
+  const id = await startShopSync(
+    ctx.db,
+    ctx.actor,
+    party.id,
+    "backfill",
+    false,
+    d0,
+  );
+  searchOrders.mockReset().mockImplementation(async (request) => {
+    const range = request.filters?.date;
+    if (
+      range?.from &&
+      range.to &&
+      range.from <= poisonedDay &&
+      range.to >= poisonedDay
+    ) {
+      return {
+        ok: false,
+        code: "upstream_response_rejected",
+        detail: "synthetic malformed order",
+      };
+    }
+    return {
+      ok: true,
+      data: {
+        orders: [],
+        shipments: [],
+        pagination: { has_next_page: false },
+      },
+    };
+  });
+
+  const q = getDb(ctx.db);
+  for (let step = 0; step < 12; step++) {
+    const [owner] = await q.select().from(run).where(eq(run.id, id));
+    if (owner?.status === "completed") break;
+    if (!(await nextPage())) {
+      await q
+        .update(kernelPass)
+        .set({ availableAt: new Date(0) })
+        .where(eq(kernelPass.runId, id));
+    }
+  }
+
+  const [completed] = await q.select().from(run).where(eq(run.id, id));
+  expect(completed?.status).toBe("completed");
+  const receipts = await q
+    .select()
+    .from(shopSyncWindowReceipt)
+    .where(eq(shopSyncWindowReceipt.runId, id));
+  expect(receipts).toHaveLength(2);
+  expect(
+    searchOrders.mock.calls.filter(
+      ([req]) =>
+        req.filters?.date?.from === poisonedDay &&
+        req.filters?.date?.to === poisonedDay,
+    ),
+  ).toHaveLength(2);
 });

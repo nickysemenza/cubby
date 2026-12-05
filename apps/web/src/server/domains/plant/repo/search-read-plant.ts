@@ -65,7 +65,7 @@ async function loadEmbeddingText(
 export const plantSearch = {
   document: ({ types, requested, bounded }) => sql`
       SELECT 'plant', p."id"::text, p."shortcode", p."name",
-        concat_ws(' · ', p."gardenGuideKey", p."verdict"), p."verdict",
+        concat_ws(' · ', initcap(replace(p."gardenGuideKey", '-', ' ')), p."verdict"), p."verdict",
         ARRAY[]::text[], ARRAY[p."gardenGuideKey", p."latinName"]::text[]
       FROM "Plant" p
       WHERE ${notDeleted(alias(searchTableplant, "p"))} AND 'plant' IN (${types}) AND ${requested?.match({ entity: "plant", id: sql`p."id"` }) ?? sql`TRUE`} AND ${bounded(sql`p."createdAt"`)}`,

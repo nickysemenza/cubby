@@ -2,17 +2,27 @@ import type { ActorContext } from "@cubby/schemas/context";
 import { type ShipmentUpdateData } from "@cubby/schemas/entities/shipment";
 import { shipmentRawOut as rawShipmentOut } from "@cubby/schemas/entity-contracts/shipment";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
-import type { ShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  type PurchaseId,
+  type ShipmentId,
+  type ShortcodeFor,
+} from "@cubby/schemas/identifiers";
+import { inArray } from "drizzle-orm";
 
 import {
   shipmentRepositoryReadSchema,
   shipmentSchemaBindings,
 } from "~/entity/generated/entity-schema-bindings.shipment.gen";
-import type { Database } from "~/server/db";
+import type { Database, DrizzleTransaction } from "~/server/db";
 import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
-import { withTransactionDatabase } from "~/server/db/helpers/core";
+import { unwrapDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { shipment } from "~/server/db/schema";
+import {
+  loadProductsByPurchaseIds,
+  type ProductPill,
+} from "~/server/domains/purchase/repo/purchase-product-pills";
 import { editShipmentReferences } from "~/server/domains/shipment/repo/evidence";
 import { shipmentSearch } from "~/server/domains/shipment/repo/search-read-shipment";
 import {
@@ -25,6 +35,32 @@ import {
 import { createAppError } from "~/server/errors/app-error";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+
+const loadShipmentProducts = async (
+  db: Database | DrizzleTransaction,
+  ids: readonly string[],
+): Promise<Map<ShipmentId, ProductPill[]>> => {
+  const shipmentIds = ids.map((id) => parseEntityId("shipment", id));
+  const out = new Map<ShipmentId, ProductPill[]>();
+  if (shipmentIds.length === 0) return out;
+
+  const rows = await unwrapDb(db)
+    .select({ id: shipment.id, purchaseId: shipment.purchaseId })
+    .from(shipment)
+    .where(inArray(shipment.id, shipmentIds));
+
+  const purchaseIds = rows.flatMap((row): PurchaseId[] =>
+    row.purchaseId ? [row.purchaseId] : [],
+  );
+  const byPurchase = await loadProductsByPurchaseIds(db, purchaseIds);
+  for (const row of rows) {
+    out.set(
+      row.id,
+      row.purchaseId ? (byPurchase.get(row.purchaseId) ?? []) : [],
+    );
+  }
+  return out;
+};
 
 export const shipmentScaffold = listScaffold("shipment", shipment, {
   readSchema: shipmentRepositoryReadSchema,
@@ -42,6 +78,17 @@ export const shipmentScaffold = listScaffold("shipment", shipment, {
         missing: "null",
         includeDeleted: true,
       },
+    },
+    bindings: (bind) => {
+      const products = bind.ids(({ db, ids }) => loadShipmentProducts(db, ids));
+      return [
+        products.fields(
+          rawShipmentOut.pick({ products: true }),
+          (row, loaded) => ({
+            products: loaded.get(row.id) ?? [],
+          }),
+        ),
+      ];
     },
   },
 });

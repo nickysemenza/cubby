@@ -57,6 +57,7 @@ import {
   type PickerOption,
 } from "~/entity/table/editable-cell";
 import { EditableEntityCell } from "~/entity/table/editable-entity-cell";
+import { formatInstant } from "~/lib/date-format";
 import { formatCurrency } from "~/lib/number-format";
 import { isReferencePickerEntity } from "~/ui/combobox/reference-picker-entities";
 import {
@@ -1128,26 +1129,63 @@ export function entitySearchFacts<TRecord extends object>(
   queryClient: QueryClient,
   entity: Entity,
   record: TRecord,
-): { label: string; value: ReactNode; showLabel: boolean }[] {
+): {
+  key: string;
+  label: string;
+  value: ReactNode;
+  showLabel: boolean;
+  /** True when a boolean fact is false (suppressed on compact rows, shown in preview). */
+  isNegativeBoolean: boolean;
+}[] {
   const metadata = entityMetadata(queryClient, entity);
   return metadata.summary.searchFacts.map((key) => {
     const field = metadata.fields.fields.find(
       (candidate) => candidate.key === key,
     );
+    const scalar = field
+      ? readScalarField(queryClient, entity, record, field)
+      : null;
+    const rawCopy = field
+      ? copyScalarField(queryClient, entity, record, field)
+      : null;
+    const isNegativeBoolean = scalar?.kind === "boolean" && !scalar.raw;
+    const value: ReactNode =
+      !field ||
+      !scalar ||
+      rawCopy === null ||
+      rawCopy === "" ? null : scalar.kind === "boolean" ? (
+        scalar.raw ? (
+          "Yes"
+        ) : (
+          "No"
+        )
+      ) : scalar.kind === "date" ? (
+        <DateDisplay start={scalar.raw} due={scalar.due} stacked={false} />
+      ) : scalar.kind === "timestamp" ? (
+        (() => {
+          const date = new Date(scalar.raw);
+          return Number.isNaN(date.getTime()) ? null : (
+            <time dateTime={date.toISOString()} className="tabular-nums">
+              {formatInstant(date, "dateShort")}
+            </time>
+          );
+        })()
+      ) : (
+        renderCompactFieldValue(queryClient, entity, record, field, {
+          singleLine: true,
+        })
+      );
+    const isBareNumber =
+      typeof rawCopy === "string" && /^\d+(?:\.\d+)?$/u.test(rawCopy.trim());
     return {
+      key,
       label: field?.label ?? key,
       showLabel:
         field?.kind === "boolean" ||
-        (field?.kind === "number" && field.display.format === null),
-      value:
-        field &&
-        ![null, ""].includes(
-          copyScalarField(queryClient, entity, record, field),
-        )
-          ? renderCompactFieldValue(queryClient, entity, record, field, {
-              singleLine: true,
-            })
-          : null,
+        (field?.kind === "number" && field.display.format === null) ||
+        (field?.kind === "text" && isBareNumber),
+      isNegativeBoolean,
+      value,
     };
   });
 }
