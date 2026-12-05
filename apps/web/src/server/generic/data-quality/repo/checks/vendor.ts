@@ -3,6 +3,7 @@ import {
   type EntityQualityCheckState,
 } from "@cubby/schemas/data-quality-shape";
 import { imageAssociationRole } from "@cubby/schemas/image-processing";
+import { itemizationExpectation } from "@cubby/schemas/purchase-evidence-policy";
 import { vendorOrderEvidence } from "@cubby/schemas/vendor-import-fields";
 import { and, sql } from "drizzle-orm";
 
@@ -23,18 +24,20 @@ const logoRole = sqlEnumConstant(
   imageAssociationRole,
   imageAssociationRole.enum.logo,
 );
+const notExpectedOrderEvidence = sqlEnumConstant(
+  vendorOrderEvidence,
+  vendorOrderEvidence.enum.not_expected,
+);
+const requiredItemization = sqlEnumConstant(
+  itemizationExpectation,
+  itemizationExpectation.enum.required,
+);
 const availableOrderEvidence = sqlEnumList(vendorOrderEvidence, [
   vendorOrderEvidence.enum.online_account,
   vendorOrderEvidence.enum.receipt_only,
 ]);
 
 const VENDOR_QUALITY_RULES_VERSION = 2;
-
-type VendorQualityRecord = Awaited<
-  ReturnType<typeof loadVendorQualityRecords>
->[number];
-const observed = qualityCheck.observed<VendorQualityRecord>;
-const when = qualityCheck.when<VendorQualityRecord>;
 
 const livePurchases = (t: typeof vendor) => sql`
   SELECT 1 FROM "Purchase" dq_vendor_purchase
@@ -66,6 +69,13 @@ const hasDisplayableLogo = (t: typeof vendor) => sql`EXISTS (
       )`;
 
 const liveChecks = (t: typeof vendor) => ({
+  vendor_order_evidence: sql<
+    Exclude<EntityQualityCheckState, "waived">
+  >`CASE WHEN NOT EXISTS (${livePurchases(t)}) THEN ${entityQualityCheckState.enum.not_applicable}::text
+    WHEN ${t.orderEvidence} IS NOT NULL THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
+  vendor_order_evidence_conflict: sql<
+    Exclude<EntityQualityCheckState, "waived">
+  >`CASE WHEN ${t.orderEvidence} = ${notExpectedOrderEvidence} AND ${t.itemizationExpectation} = ${requiredItemization} THEN ${entityQualityCheckState.enum.gap}::text ELSE ${entityQualityCheckState.enum.pass}::text END`,
   vendor_logo: sql<
     Exclude<EntityQualityCheckState, "waived">
   >`CASE WHEN (${catalogResearchApplies(t)}) IS NOT TRUE THEN ${entityQualityCheckState.enum.not_applicable}::text
@@ -84,17 +94,8 @@ export const vendorChecks = defineStoredEntityChecks({
   liveChecks,
   checks: {
     vendor_display_image: qualityCheck.hasImage,
-    vendor_order_evidence: when(
-      (record) => record.hasLivePurchase,
-      observed((record) => record.orderEvidence !== null),
-    ),
-    vendor_order_evidence_conflict: observed(
-      (record) =>
-        !(
-          record.orderEvidence === "not_expected" &&
-          record.itemizationExpectation === "required"
-        ),
-    ),
+    vendor_order_evidence: (r) => r.vendor_order_evidence,
+    vendor_order_evidence_conflict: (r) => r.vendor_order_evidence_conflict,
     vendor_logo: (r) => r.vendor_logo,
     vendor_website: (r) => r.vendor_website,
   },
@@ -109,9 +110,6 @@ async function loadVendorQualityRecords(
     .select({
       id: vendor.id,
       shortcode: vendor.shortcode,
-      orderEvidence: vendor.orderEvidence,
-      itemizationExpectation: vendor.itemizationExpectation,
-      hasLivePurchase: sql<boolean>`EXISTS (${livePurchases(vendor)})`,
       ...liveChecks(vendor),
       hasDisplayImage: sql<boolean>`${entityDisplayImagePresenceSql(
         "vendor",

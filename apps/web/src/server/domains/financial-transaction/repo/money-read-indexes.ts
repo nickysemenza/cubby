@@ -36,11 +36,18 @@ export const accountAliases = defineReadIndex(financialAccount, {
   values: (account) =>
     account.deletedAt
       ? []
-      : account.sourceAliases.map((alias) =>
-          alias.externalAccountId
-            ? externalAlias(alias.source, alias.externalAccountId)
-            : descriptionAlias(alias.source, alias.alias),
-        ),
+      : [
+          ...new Set(
+            account.sourceAliases.flatMap((alias) => [
+              ...(alias.externalAccountId
+                ? [externalAlias(alias.source, alias.externalAccountId)]
+                : []),
+              ...(alias.alias.trim()
+                ? [descriptionAlias(alias.source, alias.alias)]
+                : []),
+            ]),
+          ),
+        ],
   project: () => null,
   where: () => notDeleted(financialAccount),
 });
