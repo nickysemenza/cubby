@@ -233,6 +233,8 @@ type AskRow = {
 };
 
 export type AskWaiters = {
+  /** Observe reuse without a second Answer lookup. */
+  onStoredAnswer?: () => void;
   /** An inline host may keep its current item until its uncertain send settles. */
   waitForUnknown?: boolean;
   /** A new producer owner may make one attempt after a terminal, unsent Ask. */
@@ -1479,7 +1481,10 @@ export async function withAsk<I, O>(
       throw error;
     }
   });
-  if (prepared.kind === "answered") return prepared.value;
+  if (prepared.kind === "answered") {
+    options.onStoredAnswer?.();
+    return prepared.value;
+  }
   const { row, claimed } = prepared;
   const [result] = await executeClaimed(
     writableDb,

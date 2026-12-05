@@ -48,7 +48,11 @@ import {
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { loadSelectedDescriptions } from "~/server/domains/image/repo/image-description-selection";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { documentEmbeddingHash } from "~/server/generic/embedding/repo/semantic/hash";
+import {
+  documentEmbeddingHash,
+  joinEmbeddingBody,
+} from "~/server/generic/embedding/repo/semantic/hash";
+import { dualSearchVector } from "~/server/generic/search/repo/search-lexical";
 import type {
   SearchFactLoader,
   SearchHitRef,
@@ -574,8 +578,9 @@ export async function executeSearchDocumentSql<Schema extends z.ZodType>(
 async function searchDocumentSourceHash(
   source: SearchDocumentSource,
   body: string,
+  imageText: string,
 ): Promise<string> {
-  return sha256Hex(JSON.stringify({ ...source, body }));
+  return sha256Hex(JSON.stringify({ ...source, body, imageText }));
 }
 
 const textList = (values: Array<string | null | undefined>): string[] =>
@@ -827,9 +832,8 @@ export async function getSearchDocumentSourceRepairPage(
       document.sourceHash !==
         (await searchDocumentSourceHash(
           source,
-          [text.embeddingText, imageTexts.get(key)]
-            .filter((value): value is string => Boolean(value))
-            .join("\n"),
+          text.embeddingText,
+          imageTexts.get(key) ?? "",
         ))
     ) {
       refs.push({ entityKind: source.entityKind, entityId: source.entityId });
@@ -952,13 +956,9 @@ async function markSearchDocumentsMissing(
     });
 }
 
-/**
- * PostgreSQL rejects a tsvector over 1 MB, which a record carrying a large
- * encoded payload (an import's coverage digest, in its keywords or body) can
- * exceed; the full-text index reads a bounded prefix of each weighted part
- * (three parts stay under the limit together) while stored text stays complete.
- */
-const SEARCH_VECTOR_PART_CHARS = 100_000;
+function weightedSearchVector(value: SQL, weight: "A" | "B" | "C" | "D"): SQL {
+  return sql`setweight(${dualSearchVector(value)}, ${weight}::"char")`;
+}
 
 // The partial-index inference predicate stays unqualified to match PostgreSQL index syntax.
 async function upsertSearchDocumentBatch(
@@ -966,6 +966,7 @@ async function upsertSearchDocumentBatch(
   entries: ReadonlyArray<{
     source: SearchDocumentSource;
     body: string;
+    imageText: string;
     projection?: SearchDocumentProjection;
   }>,
   missing: readonly SearchableEntityRef[] = [],
@@ -974,32 +975,39 @@ async function upsertSearchDocumentBatch(
   const embeddingModel = DEFAULT_EMBEDDING_MODEL;
   const { dimensions } = getEmbeddingModelConfig(embeddingModel);
   const rows = await Promise.all(
-    entries.map(async ({ source, body, projection = EMPTY_PROJECTION }) => {
-      const normalizedText = normalizeSearchText(source.title);
-      const sourceHash = await searchDocumentSourceHash(source, body);
-      const embeddingTextHash = isEmbeddableEntity(source.entityKind)
-        ? await documentEmbeddingHash({
-            title: source.title,
-            text: body,
-            model: embeddingModel,
-            dimensions,
-          })
-        : null;
-      return {
-        ...source,
-        body,
-        normalizedText,
-        groupProductId: projection.groupProductId,
-        groupRole: projection.groupRole,
-        emoji: projection.emoji,
-        coverImageKey: projection.coverImageKey,
-        facts: projection.facts,
-        fieldFacts: projection.fieldFacts,
-        placementSummary: projection.placementSummary,
-        sourceHash,
-        embeddingTextHash,
-      };
-    }),
+    entries.map(
+      async ({ source, body, imageText, projection = EMPTY_PROJECTION }) => {
+        const normalizedText = normalizeSearchText(source.title);
+        const sourceHash = await searchDocumentSourceHash(
+          source,
+          body,
+          imageText,
+        );
+        const embeddingTextHash = isEmbeddableEntity(source.entityKind)
+          ? await documentEmbeddingHash({
+              title: source.title,
+              text: joinEmbeddingBody(body, imageText),
+              model: embeddingModel,
+              dimensions,
+            })
+          : null;
+        return {
+          ...source,
+          body,
+          imageText,
+          normalizedText,
+          groupProductId: projection.groupProductId,
+          groupRole: projection.groupRole,
+          emoji: projection.emoji,
+          coverImageKey: projection.coverImageKey,
+          facts: projection.facts,
+          fieldFacts: projection.fieldFacts,
+          placementSummary: projection.placementSummary,
+          sourceHash,
+          embeddingTextHash,
+        };
+      },
+    ),
   );
   // Lock unchanged rows before skipping them so a concurrent edit or
   // retirement can still send the input through the conflict path.
@@ -1007,10 +1015,10 @@ async function upsertSearchDocumentBatch(
     sql`
     WITH retired AS MATERIALIZED (
       SELECT d."entityKind", d."entityId", d.title, d.subtitle, d."typeHint",
-        d.aliases, d.keywords, d.body, d."normalizedText",
+        d.aliases, d.keywords, d.body, d."imageText", d."normalizedText",
         d."groupProductId", d."groupRole", d.emoji, d."coverImageKey",
         d.facts, d."fieldFacts", d."placementSummary",
-        d."sourceHash", d."embeddingTextHash", d."semanticText", d."searchVector"
+        d."sourceHash", d."embeddingTextHash", d."searchVector"
       FROM "SearchDocument" d
       JOIN jsonb_to_recordset(${JSON.stringify(missing)}::jsonb)
         AS wanted("entityKind" text, "entityId" uuid)
@@ -1019,25 +1027,27 @@ async function upsertSearchDocumentBatch(
     ), written AS (
     INSERT INTO "SearchDocument" (
       "entityKind", "entityId", title, subtitle, "typeHint",
-      aliases, keywords, body, "semanticText", "normalizedText",
+      aliases, keywords, body, "imageText", "normalizedText",
       "groupProductId", "groupRole", emoji, "coverImageKey",
       facts, "fieldFacts", "placementSummary",
       "searchVector", "sourceHash", "embeddingTextHash"
     )
     SELECT input."entityKind", input."entityId", input.title,
       input.subtitle, input."typeHint", input.aliases, input.keywords,
-      input.body, CASE WHEN input.missing THEN input."semanticText" ELSE input.body END, input."normalizedText",
+      input.body, input."imageText", input."normalizedText",
       input."groupProductId", input."groupRole", input.emoji, input."coverImageKey",
       coalesce(input.facts, ARRAY[]::text[]), input."fieldFacts", input."placementSummary",
-      coalesce(input."searchVector", setweight(to_tsvector('simple', left(input.title, ${SEARCH_VECTOR_PART_CHARS})), 'A') ||
-      setweight(to_tsvector('simple', left(concat_ws(' ', input.subtitle, array_to_string(input.aliases, ' '), array_to_string(input.keywords, ' ')), ${SEARCH_VECTOR_PART_CHARS})), 'B') ||
-      setweight(to_tsvector('simple', left(input.body, ${SEARCH_VECTOR_PART_CHARS})), 'D')), input."sourceHash",
+      coalesce(input."searchVector",
+        ${weightedSearchVector(sql`input.title`, "A")} ||
+        ${weightedSearchVector(sql`concat_ws(' ', input.subtitle, array_to_string(input.aliases, ' '), array_to_string(input.keywords, ' '))`, "B")} ||
+        ${weightedSearchVector(sql`input.body`, "C")} ||
+        ${weightedSearchVector(sql`input."imageText"`, "D")}), input."sourceHash",
       input."embeddingTextHash"
     -- Stream the live-row check and each conflict in the same lock order.
     FROM (
-      SELECT i.*, NULL::text AS "semanticText", NULL::tsvector AS "searchVector", false AS missing
+      SELECT i.*, NULL::tsvector AS "searchVector", false AS missing
       FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS i("entityKind" text, "entityId" uuid,
-        title text, subtitle text, "typeHint" text, aliases text[], keywords text[], body text,
+        title text, subtitle text, "typeHint" text, aliases text[], keywords text[], body text, "imageText" text,
         "normalizedText" text, "groupProductId" uuid, "groupRole" text, emoji text, "coverImageKey" text,
         facts text[], "fieldFacts" jsonb, "placementSummary" jsonb,
         "sourceHash" text, "embeddingTextHash" text)
@@ -1052,7 +1062,7 @@ async function upsertSearchDocumentBatch(
         AND ${notDeleted("current_document")}
         AND current_document."sourceHash" = input."sourceHash"
         AND current_document.body = input.body
-        AND current_document."semanticText" = input.body
+        AND current_document."imageText" = input."imageText"
         AND current_document.title = input.title
         AND current_document."groupProductId" IS NOT DISTINCT FROM input."groupProductId"
         AND current_document."groupRole" IS NOT DISTINCT FROM input."groupRole"
@@ -1068,7 +1078,7 @@ async function upsertSearchDocumentBatch(
       title = EXCLUDED.title,
       subtitle = EXCLUDED.subtitle, "typeHint" = EXCLUDED."typeHint",
       aliases = EXCLUDED.aliases, keywords = EXCLUDED.keywords,
-      body = EXCLUDED.body, "semanticText" = EXCLUDED."semanticText",
+      body = EXCLUDED.body, "imageText" = EXCLUDED."imageText",
       "normalizedText" = EXCLUDED."normalizedText",
       "groupProductId" = EXCLUDED."groupProductId",
       "groupRole" = EXCLUDED."groupRole",
@@ -1085,7 +1095,7 @@ async function upsertSearchDocumentBatch(
     WHERE NOT EXISTS (SELECT 1 FROM retired WHERE retired."entityKind" = EXCLUDED."entityKind" AND retired."entityId" = EXCLUDED."entityId")
       AND ("SearchDocument"."sourceHash" IS DISTINCT FROM EXCLUDED."sourceHash"
       OR "SearchDocument".body IS DISTINCT FROM EXCLUDED.body
-      OR "SearchDocument"."semanticText" IS DISTINCT FROM EXCLUDED."semanticText"
+      OR "SearchDocument"."imageText" IS DISTINCT FROM EXCLUDED."imageText"
       OR "SearchDocument".title IS DISTINCT FROM EXCLUDED.title
       OR "SearchDocument"."groupProductId" IS DISTINCT FROM EXCLUDED."groupProductId"
       OR "SearchDocument"."groupRole" IS DISTINCT FROM EXCLUDED."groupRole"
@@ -1142,6 +1152,7 @@ export async function prepareSearchDocuments(
   entries: Array<{
     source: SearchDocumentSource;
     body: string;
+    imageText: string;
     projection: SearchDocumentProjection;
   }>;
   missing: SearchableEntityRef[];
@@ -1170,7 +1181,9 @@ export async function prepareSearchDocuments(
 export async function prepareSearchDocumentBodies(
   db: Database | DrizzleTransaction,
   refs: readonly SearchableEntityRef[],
-): Promise<Array<{ source: SearchableEntityRef; body: string }>> {
+): Promise<
+  Array<{ source: SearchableEntityRef; body: string; imageText: string }>
+> {
   const prepared = await prepareSearchDocumentContent(
     db,
     refs,
@@ -1222,16 +1235,16 @@ async function prepareSearchDocumentContent<Source extends SearchableEntityRef>(
   );
 
   const missing: SearchableEntityRef[] = [];
-  const entries: Array<{ source: Source; body: string }> = [];
+  const entries: Array<{ source: Source; body: string; imageText: string }> =
+    [];
   for (const [key, ref] of uniqueRefs) {
     const source = sourceByRef.get(key);
     const text = textByRef.get(key);
     if (source && text) {
       entries.push({
         source,
-        body: [text.embeddingText, imageTexts.get(key)]
-          .filter((value): value is string => Boolean(value))
-          .join("\n"),
+        body: text.embeddingText,
+        imageText: imageTexts.get(key) ?? "",
       });
       continue;
     }
@@ -1293,7 +1306,7 @@ export async function getSearchDocumentEmbeddingText(
     embeddingText: string;
   }>(sql`
     SELECT "entityKind", "entityId"::text AS "entityId",
-      "semanticText" AS "embeddingText"
+      concat_ws(E'\\n', nullif(body, ''), nullif("imageText", '')) AS "embeddingText"
     FROM "SearchDocument"
     WHERE "entityKind" = ${entityKind}
       AND "entityId" = ${entityId}::uuid
@@ -1331,7 +1344,7 @@ export async function getSearchDocumentEmbeddingTexts(
   }>(sql`
     WITH refs("entityKind", "entityId", ordinal) AS (VALUES ${values})
     SELECT sd."entityKind", sd."entityId"::text AS "entityId",
-      sd."semanticText" AS "embeddingText"
+      concat_ws(E'\\n', nullif(sd.body, ''), nullif(sd."imageText", '')) AS "embeddingText"
     FROM refs
     JOIN "SearchDocument" sd
       ON sd."entityKind" = refs."entityKind"
@@ -1421,7 +1434,8 @@ export interface PendingEmbeddingRow {
   entityKind: SearchableEntity;
   entityId: string;
   title: string;
-  semanticText: string;
+  body: string;
+  imageText: string;
 }
 
 /**
@@ -1435,7 +1449,7 @@ export async function selectPendingEmbeddingBatch(
 ): Promise<PendingEmbeddingRow[]> {
   const result = await unwrapDb(db).execute<PendingEmbeddingRow>(sql`
     SELECT sd.id::text AS id, sd."entityKind", sd."entityId"::text AS "entityId",
-      sd.title, sd."semanticText"
+      sd.title, sd.body, sd."imageText"
     ${unembeddedDocumentsSql()}
     ORDER BY sd."updatedAt" DESC, sd.id ASC
     LIMIT ${limit}
@@ -1445,7 +1459,7 @@ export async function selectPendingEmbeddingBatch(
 
 /**
  * Optimistic compare-and-set after upserting vectors to Vectorize: only marks
- * rows whose title and semanticText still match what was embedded, so a
+ * rows whose title, body and imageText still match what was embedded, so a
  * concurrent edit stays stale and re-embeds on the next `embedding.sync` page.
  */
 export async function markSearchDocumentsEmbedded(
@@ -1453,7 +1467,8 @@ export async function markSearchDocumentsEmbedded(
   entries: ReadonlyArray<{
     id: string;
     title: string;
-    semanticText: string;
+    body: string;
+    imageText: string;
     embeddingTextHash: string;
   }>,
 ): Promise<number> {
@@ -1464,10 +1479,10 @@ export async function markSearchDocumentsEmbedded(
         "embeddedTextHash" = input."embeddingTextHash",
         "embeddedAt" = now()
     FROM jsonb_to_recordset(${JSON.stringify(entries)}::jsonb)
-      AS input(id uuid, title text, "semanticText" text, "embeddingTextHash" text)
+      AS input(id uuid, title text, body text, "imageText" text, "embeddingTextHash" text)
     WHERE sd.id = input.id
       AND sd.title = input.title
-      AND sd."semanticText" = input."semanticText"
+      AND sd.body = input.body AND sd."imageText" = input."imageText"
       AND ${notDeleted("sd")}
     RETURNING sd.id::text AS id
   `);
@@ -1530,9 +1545,10 @@ export async function seedSearchDocumentEmbedding(
   const rows = await unwrapDb(db).execute<{
     id: string;
     title: string;
-    semanticText: string;
+    body: string;
+    imageText: string;
   }>(sql`
-    SELECT id::text AS id, title, "semanticText"
+    SELECT id::text AS id, title, body, "imageText"
     FROM "SearchDocument"
     WHERE "entityKind" = ${ref.entityKind}
       AND "entityId" = ${ref.entityId}::uuid
@@ -1546,7 +1562,7 @@ export async function seedSearchDocumentEmbedding(
     );
   const hash = await documentEmbeddingHash({
     title: doc.title,
-    text: doc.semanticText,
+    text: joinEmbeddingBody(doc.body, doc.imageText),
     model,
     dimensions,
   });
@@ -1554,7 +1570,8 @@ export async function seedSearchDocumentEmbedding(
     {
       id: doc.id,
       title: doc.title,
-      semanticText: doc.semanticText,
+      body: doc.body,
+      imageText: doc.imageText,
       embeddingTextHash: hash,
     },
   ]);

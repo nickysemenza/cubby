@@ -193,20 +193,20 @@ flowchart LR
 
 Neon PostgreSQL remains the source of truth for every record, attachment, and ownership edge. Vectorize (`cubby-embeddinggemma-2-512`) and AI Search (`cubby-documents`) act as rebuildable retrieval indexes: every candidate they return is verified against live PostgreSQL rows before it is rendered or ranked.
 
-- **Text & semantic search (`embedding.sync`):** Singleton Pass (`key: default`, batch 64, quiet-hours aware) embeds `SearchDocument` rows via `@cf/google/embeddinggemma-2` (512d) into deterministic `<entityKind>:<entityId>` vectors with compare-and-set on `(title, semanticText)` and tombstone cleanup. Interactive search, combobox fallback, and relatedness rails (`search.similar`) rerank candidates with `@cf/baai/bge-reranker-base` (falling back to cosine order when unavailable).
+- **Text & semantic search (`embedding.sync`):** Singleton Pass (`key: default`, batch 64, quiet-hours aware) embeds `SearchDocument` rows via `@cf/google/embeddinggemma-2` (512d) into deterministic `<entityKind>:<entityId>` vectors with compare-and-set on `(title, body, imageText)` and tombstone cleanup. Interactive search, combobox fallback, and relatedness rails (`search.similar`) rerank candidates with `@cf/baai/bge-reranker-base` (falling back to cosine order when unavailable).
 - **Multimodal photo vectors (`photo-embedding.sync`):** Singleton Pass (`key: default`, batch 16, quiet-hours aware) embeds uploaded non-PDF `Image` renditions, including AVIF normalized through the Images binding, into distinct `photo:<imageId>` vectors (`{ entityType: "photo" }`) with compare-and-set on `(id, sha256)` and tombstone cleanup. Image identification queries `photo:<imageId>` first to jump directly to side-by-side verification, and `photo_inventory` adds a bounded visual similarity signal that cannot override exact external identifiers or explicit variant conflicts.
 - **PDF document search (`DOCS_SEARCH`) & `env.AI.toMarkdown()`:** `search.documents` queries Cloudflare AI Search (`cubby-documents`, hybrid retrieval + reranking + OCR over `cubby/documents/**`), enforces the `{R2_KEY_PREFIX}/documents/` prefix, and resolves live `Image` and owning entity shortcodes from PostgreSQL. Purchase-import Gmail relevance and `mail.read` convert PDF attachments to Markdown with `env.AI.toMarkdown()`, falling back to inline PDFs when Workers AI is unavailable.
 
 ```mermaid
 flowchart TB
   subgraph Storage["Source of truth (Neon PostgreSQL & R2)"]
-    SD[("SearchDocument<br/>title, semanticText, tsvector,<br/>embeddingTextHash, embeddedAt")]
+    SD[("SearchDocument<br/>title, body, imageText, tsvector,<br/>embeddingTextHash, embeddedAt")]
     IMG[("Image + EntityAttachment<br/>sha256, photoVectorHash,<br/>photoEmbeddedAt")]
     R2[("R2 MEDIA_BUCKET<br/>cubby/documents/** PDFs")]
   end
 
   subgraph Sync["Background sync & extraction (quiet-hours aware)"]
-    ES["embedding.sync Pass (key: default)<br/>batch 64 · CAS (title, semanticText)<br/>+ tombstone delete"]
+    ES["embedding.sync Pass (key: default)<br/>batch 64 · CAS (title, body, imageText)<br/>+ tombstone delete"]
     PS["photo-embedding.sync Pass (key: default)<br/>batch 16 · 512px JPEG · CAS (id, sha256)<br/>+ tombstone delete"]
     MD["env.AI.toMarkdown()<br/>purchase-import relevance & mail.read<br/>(inline PDF fallback)"]
   end

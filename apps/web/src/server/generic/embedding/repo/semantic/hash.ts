@@ -62,6 +62,9 @@ export function formatQueryEmbeddingText(query: string): string {
   return `task: search result | query: ${query.trim()}`;
 }
 
+export const joinEmbeddingBody = (body: string, imageText: string): string =>
+  [body, imageText].filter(Boolean).join("\n");
+
 /** EmbeddingGemma 2 asymmetric prompt for indexed entity documents. */
 export function formatDocumentEmbeddingText(
   title: string,

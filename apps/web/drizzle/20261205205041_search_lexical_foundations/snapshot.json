@@ -1,0 +1,97 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "dd16e6a4-d253-48a7-b7f7-e9339d01ddab",
+  "prevIds": [
+    "c2777912-9b6a-4518-b0b4-4cf69e5d9cd0"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SearchDocument",
+        "imageText"
+      ],
+      "writes": [
+        "s|col|public.SearchDocument.imageText",
+        "n|col|public.SearchDocument.imageText",
+        "e|col|public.SearchDocument.imageText"
+      ],
+      "reads": [
+        "n|tbl|public.SearchDocument",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SearchDocument",
+        "semanticText"
+      ],
+      "writes": [
+        "s|col|public.SearchDocument.semanticText",
+        "n|col|public.SearchDocument.semanticText",
+        "e|col|public.SearchDocument.semanticText"
+      ],
+      "reads": [
+        "n|tbl|public.SearchDocument",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "SearchDocument",
+        "SearchDocument_normalized_gist_idx"
+      ],
+      "writes": [
+        "s|idx|public.SearchDocument_normalized_gist_idx",
+        "n|idx|public.SearchDocument_normalized_gist_idx",
+        "e|idx|public.SearchDocument_normalized_gist_idx",
+        "n|rel|public.SearchDocument_normalized_gist_idx"
+      ],
+      "reads": [
+        "n|tbl|public.SearchDocument",
+        "n|sch|public"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "4119e210ea8d3660"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SearchDocument",
+        "name": "imageText",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "''",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SearchDocument\",\"semanticText\"]"
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"SearchDocument_normalized_gist_idx\"]",
+      "set": {
+        "where": "\"deletedAt\" IS NULL AND \"entityKind\" NOT IN ('sourceTransactionRecord', 'financialTransaction', 'expense', 'transactionImport', 'shipment')"
+      }
+    }
+  ]
+}

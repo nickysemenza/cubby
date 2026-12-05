@@ -113,6 +113,7 @@ import {
   location,
   run,
 } from "./generated/entity-table-definitions.gen";
+import { fuzzyEntityKindSql } from "./search-document-index";
 import { sqlEnumConstant } from "./sql-enum";
 
 export type { Amount };
@@ -219,7 +220,7 @@ export const searchDocument = pgTable(
       .notNull()
       .default(sql`ARRAY[]::text[]`),
     body: text("body").notNull(),
-    semanticText: text("semanticText").notNull(),
+    imageText: text("imageText").notNull().default(""),
     normalizedText: text("normalizedText").notNull(),
     searchVector: pgTsVector("searchVector").notNull(),
     /** Owning Product id for product-family grouping, projected at write time. */
@@ -240,7 +241,7 @@ export const searchDocument = pgTable(
     /** Pre-projected Product placement summary (counts and top location paths). */
     placementSummary: jsonb("placementSummary").$type<SearchPlacementSummary>(),
     sourceHash: text("sourceHash").notNull(),
-    /** Hash of the current document's embedding prompt (model + dims + title/semanticText). */
+    /** Hash of the current document's embedding prompt (model + dims + title/body/imageText). */
     embeddingTextHash: text("embeddingTextHash"),
     /** Hash of the vector last upserted to Vectorize for this document. */
     embeddedTextHash: text("embeddedTextHash"),
@@ -263,7 +264,9 @@ export const searchDocument = pgTable(
       .where(sql`${table.deletedAt} IS NULL`),
     index("SearchDocument_normalized_gist_idx")
       .using("gist", sql`${table.normalizedText} gist_trgm_ops`)
-      .where(sql`${table.deletedAt} IS NULL`),
+      .where(
+        sql`${table.deletedAt} IS NULL AND ${fuzzyEntityKindSql(table.entityKind)}`,
+      ),
     index("SearchDocument_embedding_pending_idx")
       .on(table.updatedAt.desc())
       .where(

@@ -120,7 +120,7 @@ function kernelSeeder(db: Database) {
   };
 }
 
-const semanticText = async (
+const embeddingText = async (
   db: Database,
   entityKind: SearchableEntity,
   entityId: string,
@@ -182,10 +182,10 @@ describe("mutation side effects integration", () => {
       ports,
     );
 
-    expect(await semanticText(ctx.db, "task", taskId)).toContain(
+    expect(await embeddingText(ctx.db, "task", taskId)).toContain(
       "Manifest Tracker Project Renamed",
     );
-    expect(await semanticText(ctx.db, "expense", expenseId)).toContain(
+    expect(await embeddingText(ctx.db, "expense", expenseId)).toContain(
       "Manifest Tracker Project Renamed",
     );
   });
@@ -230,11 +230,11 @@ describe("mutation side effects integration", () => {
       ports,
     );
 
-    expect(await semanticText(ctx.db, "product", kit.id)).toContain(
+    expect(await embeddingText(ctx.db, "product", kit.id)).toContain(
       "Fanout kit",
     );
     await drain(ctx.db);
-    expect(await semanticText(ctx.db, "product", kit.id)).toContain(
+    expect(await embeddingText(ctx.db, "product", kit.id)).toContain(
       "Fanout bundle",
     );
   });

@@ -66,8 +66,8 @@ function computeIsGlobalSearchEmpty(params: {
   isRelatedLoading: boolean;
   isFetching: boolean;
   hasError: boolean;
-  mediaScope: boolean;
-  mediaEnabled: boolean;
+  mediaExpected: boolean;
+  mediaDebouncing: boolean;
   mediaPending: boolean;
   photoCount: number;
   documentCount: number;
@@ -85,7 +85,7 @@ function computeIsGlobalSearchEmpty(params: {
   ) {
     return false;
   }
-  if (params.mediaScope && (!params.mediaEnabled || params.mediaPending)) {
+  if (params.mediaExpected && (params.mediaDebouncing || params.mediaPending)) {
     return false;
   }
   return (
@@ -123,9 +123,6 @@ export function useGlobalSearch(
   });
   const [mediaQuery] = useDebouncedValue(searchQuery, { wait: 450 });
   const mediaScope = !entityKind || entityKind === "image";
-  const mediaEnabled =
-    mediaScope && mediaQuery === searchQuery && mediaQuery.trim().length > 0;
-  const media = useMediaSearch(mediaQuery, mediaEnabled, 5);
   const trimmedSearch = searchQuery.trim();
   const shouldSearch = query.trim().length > 0;
   // Query options are constructed even while disabled, so their schema-derived
@@ -148,11 +145,24 @@ export function useGlobalSearch(
   // Run semantic AI search automatically in Cmd+K when lexical hits are sparse
   // or empty, so conceptual queries ("tart tropical drink", "garden shears")
   // still produce useful records without adding latency to exact lookups.
-  const shouldSearchRelated =
+  const sparseLexicalResults =
     isSettled &&
     !lexical.isFetching &&
     !lexical.error &&
-    lexicalCount < RELATED_FALLBACK_THRESHOLD &&
+    lexicalCount < RELATED_FALLBACK_THRESHOLD;
+  const mediaExpected =
+    mediaScope &&
+    (entityKind === "image"
+      ? trimmedSearch.length > 0
+      : sparseLexicalResults && trimmedSearch.length >= 3);
+  const mediaDebouncing = mediaQuery !== searchQuery;
+  const media = useMediaSearch(
+    mediaQuery,
+    mediaExpected && !mediaDebouncing,
+    5,
+  );
+  const shouldSearchRelated =
+    sparseLexicalResults &&
     relatedQuery === searchQuery &&
     relatedQuery.trim().length >= 3;
   const related = useQuery({
@@ -231,10 +241,7 @@ export function useGlobalSearch(
   }, [related.data, results, shouldSearchRelated]);
 
   const isRelatedPendingDebounce =
-    isSettled &&
-    !lexical.isFetching &&
-    !lexical.error &&
-    lexicalCount < RELATED_FALLBACK_THRESHOLD &&
+    sparseLexicalResults &&
     trimmedSearch.length >= 3 &&
     relatedQuery !== searchQuery;
   const isRelatedLoading =
@@ -268,8 +275,8 @@ export function useGlobalSearch(
       isRelatedLoading,
       isFetching: lexical.isFetching,
       hasError: Boolean(lexical.error),
-      mediaScope,
-      mediaEnabled,
+      mediaExpected,
+      mediaDebouncing,
       mediaPending: media.pending,
       photoCount: media.photos.length,
       documentCount: media.documents.length,

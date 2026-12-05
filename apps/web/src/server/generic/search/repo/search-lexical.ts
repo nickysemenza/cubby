@@ -1,18 +1,22 @@
-import type { SearchableEntity } from "@cubby/schemas/search";
+import {
+  searchMatchFieldSchema,
+  type SearchableEntity,
+} from "@cubby/schemas/search";
 import { type AnyColumn, sql, type SQL } from "drizzle-orm";
 
 import { normalizeSearchText } from "~/lib/search-normalization";
 import { notDeleted } from "~/server/db/helpers/predicates";
+export { fuzzyEntityKindSql } from "~/server/db/search-document-index";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { textArrayMatchSql } from "~/server/lib/name-alias-match";
 
-/**
- * `SearchDocument` does not store the public code: an exact code hit is the
- * document whose entity holds it, read from the unique upper-case
- * `Entity.shortcode`. The scalar subquery is null for a non-code, so the arm
- * is false rather than an error.
- */
+export const isShortcodeCandidate = (normalized: string): boolean =>
+  /^[a-z]{2,5}-[a-z0-9]{3,}$/iu.test(normalized);
+
 export const exactCodeMatch = (normalized: string): SQL =>
-  sql`sd."entityId" = (SELECT e."id" FROM "Entity" e WHERE e."shortcode" = ${normalized.toUpperCase()})`;
+  isShortcodeCandidate(normalized)
+    ? sql`sd."entityId" = (SELECT e."id" FROM "Entity" e WHERE e."shortcode" = ${normalized.toUpperCase()})`
+    : sql`false`;
 
 /** Terms and prefix query are shared by command search and scoped list search. */
 export const searchTerms = (query: string): string[] =>
@@ -24,6 +28,57 @@ export const buildPrefixTsQuery = (query: string): string =>
   searchTerms(query)
     .map((term) => `${term.replace(/[':&|!()]/g, "")} :*`.replace(" ", ""))
     .join(" & ");
+
+export function buildLexicalTsQuerySql(query: string): SQL {
+  const prefix = sql`to_tsquery('simple', ${buildPrefixTsQuery(query)})`;
+  const english = sql`plainto_tsquery('english', ${normalizeSearchText(query)})`;
+  return sql`CASE WHEN numnode(${english}) = 0 THEN ${prefix} ELSE ${prefix} || ${english} END`;
+}
+
+export const SEARCH_VECTOR_PART_CHARS = 24_000;
+
+export function dualSearchVector(value: SQL): SQL {
+  const part = sql`left(${value}, ${SEARCH_VECTOR_PART_CHARS})`;
+  return sql`(to_tsvector('simple', ${part}) || to_tsvector('english', ${part}))`;
+}
+
+// Keep fuzzy at 5. Within text hits prefer entity content, then literal prefixes.
+export const lexicalTierSql = (normalized: string): SQL => sql`CASE
+  WHEN ${exactCodeMatch(normalized)} THEN 0
+  WHEN lower(sd.title) = ${normalized} THEN 1
+  WHEN ${textArrayMatchSql({ values: sql`sd.aliases || sd.keywords`, query: normalized, match: "exact" })} THEN 2
+  WHEN lower(sd.title) LIKE ${`${normalized}%`}
+    OR ${textArrayMatchSql({ values: sql`sd.aliases || sd.keywords`, query: normalized, match: "prefix" })} THEN 3
+  WHEN sd."searchVector" @@ q.query THEN
+    4 + CASE WHEN ${photoCaptionOnlySql} THEN 0.2 ELSE 0 END
+      + CASE WHEN sd."searchVector" @@ q.prefix AND
+          to_tsvector('simple', concat_ws(' ', left(sd.title, ${SEARCH_VECTOR_PART_CHARS}),
+            left(concat_ws(' ', sd.subtitle, array_to_string(sd.aliases, ' '), array_to_string(sd.keywords, ' ')), ${SEARCH_VECTOR_PART_CHARS}),
+            left(sd.body, ${SEARCH_VECTOR_PART_CHARS}), left(sd."imageText", ${SEARCH_VECTOR_PART_CHARS}))) @@ q.prefix
+          THEN 0 ELSE 0.1 END
+  ELSE 5 END`;
+
+export const photoCaptionOnlySql = sql`(sd."imageText" <> ''
+  AND ts_filter(sd."searchVector", '{D}') @@ q.query
+  AND NOT (ts_filter(sd."searchVector", '{A,B,C}') @@ q.query))`;
+
+export function cleanSnippet(raw: string | null | undefined): string | null {
+  return (
+    raw
+      ?.replace(/\s+/gu, " ")
+      .trim()
+      .replace(/^(?:(?:category|brand|notes):\s*)+/iu, "") || null
+  );
+}
+
+export const matchSnippetSql = sql`CASE WHEN c."matchField" = ${sqlEnumConstant(searchMatchFieldSchema, "body")} THEN
+  ts_headline(CASE WHEN to_tsvector('simple', snippet.text) @@ q.prefix THEN 'simple'::regconfig ELSE 'english'::regconfig END,
+    snippet.text, q.query, 'MaxWords=16, MinWords=6, MaxFragments=1, StartSel=<<, StopSel=>>')
+  ELSE NULL END`;
+
+export const snippetTextSql = sql`CROSS JOIN LATERAL (SELECT left(
+  CASE WHEN c."matchReason" = 'Photo caption match' THEN c."imageText" ELSE c.body END,
+  ${SEARCH_VECTOR_PART_CHARS}) AS text) snippet`;
 
 /**
  * Any-token prefix query. `buildPrefixTsQuery` ANDs every token, so a longer
@@ -88,7 +143,7 @@ export const lexicalEligibility = (
         OR ${textArrayMatchSql({ values: sql`sd.aliases || sd.keywords`, query: normalized, match: "exact" })}
         OR lower(sd.title) LIKE ${`${normalized}%`}
         OR ${textArrayMatchSql({ values: sql`sd.aliases || sd.keywords`, query: normalized, match: "prefix" })}
-        OR sd."searchVector" @@ to_tsquery('simple', ${tsQuery})
+        OR sd."searchVector" @@ (${buildLexicalTsQuerySql(normalized)})
         OR ${typoMatch(normalized)}
       )
   )`;
@@ -104,15 +159,11 @@ export const lexicalRelevance = (
   const tsQuery = buildPrefixTsQuery(query);
   return sql`(
     SELECT
-      CASE WHEN ${exactCodeMatch(normalized)} THEN 0
-           WHEN lower(sd.title) = ${normalized} THEN 1
-           WHEN ${textArrayMatchSql({ values: sql`sd.aliases || sd.keywords`, query: normalized, match: "exact" })} THEN 2
-           WHEN lower(sd.title) LIKE ${`${normalized}%`} OR ${textArrayMatchSql({ values: sql`sd.aliases || sd.keywords`, query: normalized, match: "prefix" })} THEN 3
-           WHEN sd."searchVector" @@ to_tsquery('simple', ${tsQuery}) THEN 4
-           ELSE 5 END * 1000000
-      - ts_rank_cd(sd."searchVector", to_tsquery('simple', ${tsQuery})) * 1000
+      ${lexicalTierSql(normalized)} * 1000000
+      - ts_rank_cd(sd."searchVector", q.query) * 1000
       - similarity(sd."normalizedText", ${normalized})
     FROM "SearchDocument" sd
+    CROSS JOIN (SELECT ${buildLexicalTsQuerySql(normalized)} AS query, to_tsquery('simple', ${tsQuery}) AS prefix) q
     WHERE ${notDeleted("sd")}
       AND sd."entityKind" = ${entity}
       AND sd."entityId" = ${entityId}

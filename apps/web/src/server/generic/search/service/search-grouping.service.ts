@@ -35,6 +35,14 @@ import {
 } from "~/server/generic/search/repo/search-document";
 import {
   buildPrefixTsQuery,
+  buildLexicalTsQuerySql,
+  cleanSnippet,
+  dualSearchVector,
+  fuzzyEntityKindSql,
+  lexicalTierSql,
+  matchSnippetSql,
+  photoCaptionOnlySql,
+  snippetTextSql,
   exactCodeMatch,
   indexedSearchArrayMatch,
   searchTerms,
@@ -149,12 +157,6 @@ const textArray = (values: string[]) =>
         sql`, `,
       )}]::text[]`;
 
-function cleanSnippet(raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  const compact = raw.replace(/\s+/gu, " ").trim();
-  return compact.length > 0 ? compact : null;
-}
-
 /**
  * Single-query grouped lexical retrieval: collapses duplicate product anchors
  * inside SQL, gates GiST trigram fuzzy matching behind direct hit counts, and
@@ -196,7 +198,7 @@ async function findGroupedLexicalCandidates(
         db,
         groupedLexicalRowSchema,
         sql`
-    WITH q AS (SELECT to_tsquery('simple', ${tsQuery}) AS query),
+    WITH q AS (SELECT ${buildLexicalTsQuerySql(input.query)} AS query, to_tsquery('simple', ${tsQuery}) AS prefix),
     direct AS MATERIALIZED (
       SELECT sd.id
       FROM "SearchDocument" sd CROSS JOIN q
@@ -217,12 +219,13 @@ async function findGroupedLexicalCandidates(
     fuzzy AS (
       SELECT sd.id
       FROM "SearchDocument" sd
-      WHERE (SELECT count(*) FROM direct) < ${candidateLimit}
+      WHERE (SELECT count(*) FROM direct) < ${Math.min(input.limit, 12)}
         AND ${liveAliasSql("sd")}
         AND ${searchDocumentKindsSql("sd", entityKinds)}
+        AND ${fuzzyEntityKindSql(sql`sd."entityKind"`)}
         AND ${typoMatch(normalized)}
       ORDER BY sd."normalizedText" <-> ${normalized}
-      LIMIT ${Math.min(candidateLimit * 2, MAX_GROUP_CANDIDATES)}
+      LIMIT ${Math.min(Math.max(input.limit * 2, 24), 60)}
     ),
     candidates AS (
       SELECT id FROM direct
@@ -232,27 +235,20 @@ async function findGroupedLexicalCandidates(
     scored AS (
       SELECT sd.id, sd."entityId", sd."entityKind", e."shortcode",
         sd."groupProductId", sd."groupRole",
-        CASE
-          WHEN ${exactCodeMatch(normalized)} THEN 0
-          WHEN lower(sd.title) = ${normalized} THEN 1
-          WHEN ${textArrayMatchSql({ values: sql`sd.aliases || sd.keywords`, query: normalized, match: "exact" })} THEN 2
-          WHEN lower(sd.title) LIKE ${`${normalized}%`}
-            OR ${textArrayMatchSql({ values: sql`sd.aliases || sd.keywords`, query: normalized, match: "prefix" })} THEN 3
-          WHEN sd."searchVector" @@ q.query THEN 4
-          ELSE 5
-        END AS tier,
+        score.tier,
         CASE
           WHEN ${groupingEnabled ? sql`sd."entityKind" = ${sourceTxEntitySql}` : sql`FALSE`} THEN 2
           WHEN ${groupingEnabled ? sql`sd."entityKind" = ${financialTxEntitySql}` : sql`FALSE`} THEN 1
           ELSE 0
         END AS kind_priority,
         ts_rank_cd(sd."searchVector", q.query) AS text_rank,
-        similarity(sd."normalizedText", ${normalized}) AS sim_rank,
+        CASE WHEN score.tier = 5 THEN similarity(sd."normalizedText", ${normalized}) ELSE 0::real END AS sim_rank,
         sd."updatedAt"
       FROM candidates
       JOIN "SearchDocument" sd ON sd.id = candidates.id
       JOIN "Entity" e ON e."id" = sd."entityId"
       CROSS JOIN q
+      CROSS JOIN LATERAL (SELECT ${lexicalTierSql(normalized)} AS tier) score
     ),
     deduped AS (
       SELECT s.*,
@@ -310,7 +306,7 @@ async function findGroupedLexicalCandidates(
         sd.title, sd.subtitle, sd."typeHint",
         sd.emoji, sd."coverImageKey", sd.facts, sd."fieldFacts",
         sd."groupProductId"::text AS "groupProductId", sd."groupRole", sd."placementSummary",
-        sd.body,
+        sd.body, sd."imageText",
         prod_e."shortcode" AS "prodShortcode",
         prod_sd.title AS "prodTitle",
         prod_sd.subtitle AS "prodSubtitle",
@@ -323,7 +319,7 @@ async function findGroupedLexicalCandidates(
         CASE
           WHEN r.tier <= 2 THEN ${searchMatchKindSql("exact")}
           WHEN r.tier = 3 THEN ${searchMatchKindSql("prefix")}
-          WHEN r.tier = 4 THEN ${searchMatchKindSql("text")}
+          WHEN r.tier < 5 THEN ${searchMatchKindSql("text")}
           ELSE ${searchMatchKindSql("fuzzy")}
         END AS "matchKind",
         CASE
@@ -331,9 +327,9 @@ async function findGroupedLexicalCandidates(
           WHEN lower(sd.title) = ${normalized} OR lower(sd.title) LIKE ${`${normalized}%`} THEN ${searchMatchFieldSql("title")}
           WHEN ${textArrayMatchSql({ values: sql`sd.aliases`, query: normalized, match: "exact-or-prefix" })} THEN ${searchMatchFieldSql("alias")}
           WHEN ${textArrayMatchSql({ values: sql`sd.keywords`, query: normalized, match: "exact-or-prefix" })} THEN ${searchMatchFieldSql("keyword")}
-          WHEN to_tsvector('simple', sd.title) @@ q.query THEN ${searchMatchFieldSql("title")}
-          WHEN to_tsvector('simple', array_to_string(sd.aliases, ' ')) @@ q.query THEN ${searchMatchFieldSql("alias")}
-          WHEN to_tsvector('simple', array_to_string(sd.keywords, ' ')) @@ q.query THEN ${searchMatchFieldSql("keyword")}
+          WHEN ${dualSearchVector(sql`sd.title`)} @@ q.query THEN ${searchMatchFieldSql("title")}
+          WHEN ${dualSearchVector(sql`array_to_string(sd.aliases, ' ')`)} @@ q.query THEN ${searchMatchFieldSql("alias")}
+          WHEN ${dualSearchVector(sql`array_to_string(sd.keywords, ' ')`)} @@ q.query THEN ${searchMatchFieldSql("keyword")}
           WHEN sd."searchVector" @@ q.query THEN ${searchMatchFieldSql("body")}
           ELSE ${searchMatchFieldSql("title")}
         END AS "matchField",
@@ -345,9 +341,10 @@ async function findGroupedLexicalCandidates(
           WHEN lower(sd.title) LIKE ${`${normalized}%`} THEN 'Title prefix match'
           WHEN ${textArrayMatchSql({ values: sql`sd.aliases`, query: normalized, match: "prefix" })} THEN 'Alias prefix match'
           WHEN ${textArrayMatchSql({ values: sql`sd.keywords`, query: normalized, match: "prefix" })} THEN 'Identifier prefix match'
-          WHEN to_tsvector('simple', sd.title) @@ q.query THEN 'Title text match'
-          WHEN to_tsvector('simple', array_to_string(sd.aliases, ' ')) @@ q.query THEN 'Alias text match'
-          WHEN to_tsvector('simple', array_to_string(sd.keywords, ' ')) @@ q.query THEN 'Identifier text match'
+          WHEN ${dualSearchVector(sql`sd.title`)} @@ q.query THEN 'Title text match'
+          WHEN ${dualSearchVector(sql`array_to_string(sd.aliases, ' ')`)} @@ q.query THEN 'Alias text match'
+          WHEN ${dualSearchVector(sql`array_to_string(sd.keywords, ' ')`)} @@ q.query THEN 'Identifier text match'
+          WHEN ${photoCaptionOnlySql} THEN 'Photo caption match'
           WHEN sd."searchVector" @@ q.query THEN 'Body text match'
           ELSE 'Title typo match'
         END AS "matchReason",
@@ -369,13 +366,10 @@ async function findGroupedLexicalCandidates(
       c."prodPlacementSummary",
       c."matchKind", c."matchField", c."matchReason",
       ${matchTerms} AS "matchTerms",
-      CASE
-        WHEN c."matchField" = ${searchMatchFieldSql("body")} THEN
-          ts_headline('simple', left(c.body, 8000), q.query, 'MaxWords=16, MinWords=6, MaxFragments=1, StartSel=<<, StopSel=>>')
-        ELSE NULL
-      END AS "matchSnippet"
+      ${matchSnippetSql} AS "matchSnippet"
     FROM classified c
     CROSS JOIN q
+    ${snippetTextSql}
     ORDER BY c.tier, c.kind_priority, c.text_rank DESC, c.sim_rank DESC, c."updatedAt" DESC, c."shortcode" ASC
   `,
       );
