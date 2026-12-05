@@ -74,6 +74,46 @@ export const addWithDependencies = (
 };
 
 /**
+ * Group the selected recipe ids into topological dependency levels so every
+ * dependency sits in an earlier level than any recipe that uses it, while
+ * independent recipes in the same level can safely import concurrently.
+ * Cyclic members fall back to single-item levels in book order.
+ */
+export const topoLevels = (
+  extraction: CookbookExtraction,
+  selected: readonly string[],
+): string[][] => {
+  const bookOrder = new Map(
+    flattenRecipes(extraction).map((f, i) => [f.recipe.id, i] as const),
+  );
+  const wanted = [...new Set(selected)].sort(
+    (a, b) => (bookOrder.get(a) ?? Infinity) - (bookOrder.get(b) ?? Infinity),
+  );
+  const wantedSet = new Set(wanted);
+  const deps = dependencyMap(extraction);
+  const levels: string[][] = [];
+  const placed = new Set<string>();
+  while (placed.size < wanted.length) {
+    const level: string[] = [];
+    for (const id of wanted) {
+      if (placed.has(id)) continue;
+      const ready = [...(deps.get(id) ?? [])].every(
+        (dep) => !wantedSet.has(dep) || placed.has(dep),
+      );
+      if (ready) level.push(id);
+    }
+    if (level.length === 0) break;
+    levels.push(level);
+    for (const id of level) placed.add(id);
+  }
+  // Remaining items are in a dependency cycle; run each sequentially in book order.
+  for (const id of wanted) {
+    if (!placed.has(id)) levels.push([id]);
+  }
+  return levels;
+};
+
+/**
  * Order the selected recipe ids so a dependency imports BEFORE the recipe
  * that uses it: the sub-recipe link resolves on the first insert, with no
  * plain-ingredient placeholder and no second pass. A cycle (two recipes each
@@ -83,32 +123,4 @@ export const addWithDependencies = (
 export const topoOrder = (
   extraction: CookbookExtraction,
   selected: readonly string[],
-): string[] => {
-  const bookOrder = new Map(
-    flattenRecipes(extraction).map((f, i) => [f.recipe.id, i] as const),
-  );
-  const wanted = [...new Set(selected)].sort(
-    (a, b) => (bookOrder.get(a) ?? Infinity) - (bookOrder.get(b) ?? Infinity),
-  );
-  const wantedSet = new Set(wanted);
-  const deps = dependencyMap(extraction);
-  const ordered: string[] = [];
-  const placed = new Set<string>();
-  let progress = true;
-  while (ordered.length < wanted.length && progress) {
-    progress = false;
-    for (const id of wanted) {
-      if (placed.has(id)) continue;
-      const ready = [...(deps.get(id) ?? [])].every(
-        (dep) => !wantedSet.has(dep) || placed.has(dep),
-      );
-      if (ready) {
-        ordered.push(id);
-        placed.add(id);
-        progress = true;
-      }
-    }
-  }
-  for (const id of wanted) if (!placed.has(id)) ordered.push(id);
-  return ordered;
-};
+): string[] => topoLevels(extraction, selected).flat();

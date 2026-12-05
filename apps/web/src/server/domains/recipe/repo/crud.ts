@@ -75,7 +75,7 @@ import {
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { syncEntityImages } from "~/server/domains/image/repo/entity-image-sync";
-import { recipeHasImages } from "~/server/domains/image/repo/image";
+import { recipeIdsWithImages as getRecipeIdsWithImages } from "~/server/domains/image/repo/image";
 import {
   mapRecipeSections,
   dbRecipeToAPIGraph,
@@ -250,12 +250,9 @@ export const getCookbookRecipesForDiff = async (
     rows.map((r) => r.id),
   );
   const byId = new Map(recipes.map((r) => [r.id, r]));
-  const hasImageById = new Map(
-    await Promise.all(
-      rows.map(
-        async (row) => [row.id, await recipeHasImages(db, row.id)] as const,
-      ),
-    ),
+  const withImages = await getRecipeIdsWithImages(
+    db,
+    rows.map((r) => r.id),
   );
   return rows.flatMap((r) => {
     const full = byId.get(parseShortcodeFor("recipe", r.shortcode));
@@ -266,7 +263,7 @@ export const getCookbookRecipesForDiff = async (
             id: parseShortcodeFor("recipe", r.shortcode),
             entityId: r.id,
             sig: recipeOutSignature(full),
-            hasImage: hasImageById.get(r.id) ?? false,
+            hasImage: withImages.has(r.id),
           },
         ]
       : [];

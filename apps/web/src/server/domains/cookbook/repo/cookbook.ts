@@ -528,34 +528,41 @@ export const cookbookRecipesById = (
 /**
  * Resolve a source recipe's photo only when it still belongs to the requested
  * live recipe (matched by the item's unique `name`, which the import stamps
- * as the recipe name). Returns the first photo's archive reference.
+ * as the recipe name). When `photoPath` is provided, resolves that exact photo
+ * in `source.recipe.photos`; otherwise defaults to the hero photo (`photos[0]`).
  */
 export const getCookbookRecipePhotoSource = async (
   db: Database,
   cookbookId: CookbookId,
   recipeId: RecipeId,
   sourceRecipeId: string,
+  photoPath?: string,
 ) => {
   const cb = await getCookbookById(db, cookbookId);
   if (!cb) {
     throw createAppError("COOKBOOK_NOT_FOUND", "Cookbook not found");
   }
-  const source = cookbookRecipesById(
-    parseStoredExtraction(cookbookId, cb.rawJson),
-  ).get(sourceRecipeId);
+  const parsed = parseStoredExtraction(cookbookId, cb.rawJson);
+  const source = cookbookRecipesById(parsed).get(sourceRecipeId);
   if (!source) {
     throw createAppError(
       "CONSTRAINT_VIOLATION",
       `Recipe ${sourceRecipeId} is not in this cookbook's extraction`,
     );
   }
-  const photo = source.recipe.photos[0];
+  const heroPhoto = source.recipe.photos[0];
+  const photo = photoPath
+    ? source.recipe.photos.find((candidate) => candidate.path === photoPath)
+    : heroPhoto;
   if (!photo) {
     throw createAppError(
       "CONSTRAINT_VIOLATION",
-      "The selected cookbook recipe has no photo in the EPUB",
+      photoPath
+        ? `Photo ${photoPath} is not in the selected cookbook recipe`
+        : "The selected cookbook recipe has no photo in the EPUB",
     );
   }
+  const isHero = photo === heroPhoto;
 
   const target = await getDb(db).query.recipe.findFirst({
     where: {
@@ -579,7 +586,6 @@ export const getCookbookRecipePhotoSource = async (
     );
   }
 
-  const parsed = cookbookExtractionSchema.parse(cb.rawJson);
   if (parsed.bundleManifest !== undefined) {
     const manifest = cookbookBundleManifestSchema.parse(parsed.bundleManifest);
     const asset = manifest.images.find(
@@ -597,11 +603,12 @@ export const getCookbookRecipePhotoSource = async (
     return {
       path: photo.path,
       mime: photo.mime,
+      isHero,
       expectedSha256: asset.sha256,
       expectedBytes: asset.bytes,
     };
   }
-  return { path: photo.path, mime: photo.mime };
+  return { path: photo.path, mime: photo.mime, isHero };
 };
 
 /**

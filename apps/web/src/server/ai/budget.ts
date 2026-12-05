@@ -18,9 +18,9 @@ import { aiBudgetWindow, fundingResumeAt } from "./budget-window";
  * diagnostics: no source has a household spend limit. Work runs the funding
  * ladder until every source refuses; only provider refusals make it wait.
  */
-/** Chat models and cookbook's pinned frontier models, which spend the same credit. */
+/** Chat models, which spend household credit under ADR 0027. */
 const FRONTIER_MODELS: readonly string[] = Object.entries(AI_MODELS)
-  .filter(([, model]) => model.role === "chat" || model.role === "cookbook")
+  .filter(([, model]) => model.role === "chat")
   .map(([id]) => id);
 const aiBudgetCovers = (model: string) => FRONTIER_MODELS.includes(model);
 

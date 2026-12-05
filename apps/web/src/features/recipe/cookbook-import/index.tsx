@@ -1,11 +1,13 @@
-import type { Book as WasmBook, Progress } from "@cubby/recipebridge/cookbook";
+import type { Extraction, Progress } from "@cubby/recipebridge/cookbook";
 import {
   cookbookExtractionSchema,
   cookbookRunReportSchema,
+  type ArchiveImageRef,
 } from "@cubby/schemas/cookbook";
 import {
   cookbookShortcode,
   type ImageShortcode,
+  type RunShortcode,
 } from "@cubby/schemas/identifiers";
 import {
   ALLOWED_IMAGE_TYPES,
@@ -54,9 +56,13 @@ import { Description } from "~/ui/text/description";
 import { BookGroupCard } from "./book-group-card";
 import type { CookbookBundleWorker } from "./bundle-worker";
 import { CookbookDropzone } from "./cookbook-dropzone";
-import { loadCookbookWasm, type LoadCookbookWasm } from "./cookbook-wasm";
+import type {
+  CookbookExtractCallbacks,
+  CookbookExtractionWorker,
+  OpenedBookInfo,
+  WorkerImageData,
+} from "./cookbook-worker";
 import { asStoredExtraction, toBookEstimate } from "./extraction-result";
-import { createGatewaySend } from "./gateway-transport";
 import { deriveBookName } from "./import-helpers";
 import { extractOptions } from "./options";
 import {
@@ -64,11 +70,30 @@ import {
   resetReextractedBook,
   shouldPreparePhoto,
 } from "./photo-lifecycle";
-import { heroPhoto, selectedPhotoItemIds } from "./photos";
+import { heroPhoto, recipePhotos, selectedPhotoItemIds } from "./photos";
 import type { Book, ExtractPhase, ImportResult, PhotoResult } from "./types";
 
 const isAllowedImageType = (value: string): value is AllowedImageType =>
   ALLOWED_IMAGE_TYPES.some((type) => type === value);
+
+const cookbookFileKind = (filename: string): "epub" | "pdf" | null => {
+  if (/\.epub$/i.test(filename)) return "epub";
+  if (/\.pdf$/i.test(filename)) return "pdf";
+  return null;
+};
+
+/** Lazily instantiates a Dedicated Web Worker for opening/extracting an EPUB or PDF. */
+export type CreateExtractionWorker = () => Promise<CookbookExtractionWorker>;
+
+async function createDefaultExtractionWorker(): Promise<CookbookExtractionWorker> {
+  // A static import puts `new Worker(new URL(...))` and `pdfjs-dist` in the
+  // SSR graph, which emits browser-only bundles into the Cloudflare Worker.
+  if (import.meta.env.SSR) {
+    throw new Error("Cookbook extraction runs only in the browser");
+  }
+  const { CookbookExtractionWorker } = await import("./cookbook-worker");
+  return new CookbookExtractionWorker();
+}
 
 /**
  * A cookbook JSON file, in either shape that produces one.
@@ -91,16 +116,23 @@ const cookbookJsonFile = z.union([
 
 export function CookbookImport({
   loadCookbookId,
-  loadEpubModule = loadCookbookWasm,
+  createExtractionWorker = createDefaultExtractionWorker,
 }: {
   /** When set, re-open this cookbook's stored extraction for selective re-import. */
   loadCookbookId?: string;
-  /** The lazily loaded EPUB package. */
-  loadEpubModule?: LoadCookbookWasm;
+  /** Factory for the Dedicated Web Worker that parses and extracts `.epub`/`.pdf` files. */
+  createExtractionWorker?: CreateExtractionWorker;
 }) {
   const upsertCookbook = useMutation(recipe.upsertCookbook.mutationOptions());
-  const forwardGateway = useMutation(
-    recipe.forwardGatewayRequest.mutationOptions(),
+  const startCookbookExtractionRun = useMutation(
+    recipe.startCookbookExtractionRun.mutationOptions(),
+  );
+  const finishCookbookExtractionRun = useMutation(
+    recipe.finishCookbookExtractionRun.mutationOptions(),
+  );
+  const cookbookDecide = useMutation(recipe.cookbookDecide.mutationOptions());
+  const cookbookExtractStructured = useMutation(
+    recipe.cookbookExtractStructured.mutationOptions(),
   );
   const attachCookbookRecipePhoto = useMutation(
     recipe.attachCookbookRecipePhoto.mutationOptions(),
@@ -116,26 +148,33 @@ export function CookbookImport({
   const uploadImageMut = useMutation(imageUpload.uploadImage.mutationOptions());
 
   const [books, setBooks] = useState<Book[]>([]);
-  // The open `Book` handles, one per source. These own the decompressed EPUB
-  // inside wasm memory, which is why they are freed explicitly rather than left
-  // to the GC, and why they live in a ref: they never drive a render.
-  const bookHandlesRef = useRef<Map<string, WasmBook>>(new Map());
-  // Raw EPUB bytes by source, cached so a book can be re-opened (retry after a
-  // failed run, or after a cancel, which the crate will not let the same handle
-  // survive). JSON / from-source books have no entry.
-  const epubBytesRef = useRef<Map<string, Uint8Array>>(new Map());
-  // A recipe image path only has meaning inside its EPUB. Cache by path within
-  // each loaded book so shared archive art is read once but never crosses books.
-  const archiveImageBytesRef = useRef<Map<string, Map<string, Uint8Array>>>(
+  const booksRef = useRef<Book[]>(books);
+  booksRef.current = books;
+  // One Dedicated Web Worker per opened EPUB or PDF cookbook. The worker owns
+  // the decompressed archive / PDF pages and WASM handle off the main thread,
+  // and is terminated explicitly on removal, re-open, or unmount.
+  const extractionWorkersRef = useRef<Map<string, CookbookExtractionWorker>>(
     new Map(),
   );
+  // Original File handles by source so cancelled/failed runs can re-open a
+  // fresh worker handle without copying 300 MB into main-thread Uint8Array RAM.
+  const sourceFilesRef = useRef<
+    Map<string, { file: File; kind: "epub" | "pdf" }>
+  >(new Map());
+  // A recipe image path only has meaning inside its book archive. Cache by path
+  // within each loaded book so shared archive art is read once off the worker
+  // but never crosses books.
+  const archiveImageBytesRef = useRef<
+    Map<string, Map<string, WorkerImageData>>
+  >(new Map());
+  const preparingPhotosRef = useRef<Set<string>>(new Set());
   const previewUrlsRef = useRef<Map<string, Map<string, string>>>(new Map());
   const coverUrlsRef = useRef<Map<string, string>>(new Map());
   const bundleWorkersRef = useRef(new Map<string, CookbookBundleWorker>());
   const bundleUploadsRef = useRef(new Map<string, AbortController>());
-  // Opening waits on the lazily loaded EPUB module. Each open takes a fresh
+  // Opening waits on the lazily loaded worker. Each open takes a fresh
   // generation; removal, unmount, or a newer open of the same source retires
-  // it, so a late continuation creates no handle nobody would free.
+  // it, so a late continuation leaves no live worker behind.
   const openGenerationRef = useRef(0);
   const currentOpensRef = useRef(new Map<string, number>());
   const beginOpen = useCallback((source: string) => {
@@ -178,9 +217,12 @@ export function CookbookImport({
     bundleUploadsRef.current.delete(source);
     bundleWorkersRef.current.get(source)?.close();
     bundleWorkersRef.current.delete(source);
-    bookHandlesRef.current.get(source)?.free();
-    bookHandlesRef.current.delete(source);
-    epubBytesRef.current.delete(source);
+    extractionWorkersRef.current.get(source)?.close();
+    extractionWorkersRef.current.delete(source);
+    sourceFilesRef.current.delete(source);
+    for (const key of preparingPhotosRef.current) {
+      if (key.startsWith(`${source}\0`)) preparingPhotosRef.current.delete(key);
+    }
     const cover = coverUrlsRef.current.get(source);
     if (cover) URL.revokeObjectURL(cover);
     coverUrlsRef.current.delete(source);
@@ -192,16 +234,19 @@ export function CookbookImport({
     );
   }, []);
 
-  // Free every wasm handle and object URL when the page goes away. The handles
-  // hold whole decompressed EPUBs; leaving them to the GC would keep tens of
-  // megabytes of wasm memory alive for the rest of the session.
+  // Terminate every worker and revoke every object URL when the page goes away.
   useEffect(
     () => () => {
       currentOpensRef.current.clear();
       for (const abort of bundleUploadsRef.current.values()) abort.abort();
       for (const worker of bundleWorkersRef.current.values()) worker.close();
-      for (const handle of bookHandlesRef.current.values()) handle.free();
-      bookHandlesRef.current.clear();
+      bundleWorkersRef.current.clear();
+      for (const worker of extractionWorkersRef.current.values()) {
+        worker.close();
+      }
+      extractionWorkersRef.current.clear();
+      sourceFilesRef.current.clear();
+      preparingPhotosRef.current.clear();
       for (const previews of previewUrlsRef.current.values()) {
         previews.forEach((url) => URL.revokeObjectURL(url));
       }
@@ -259,12 +304,6 @@ export function CookbookImport({
   });
   const sourceData = source.data;
   const [seeded, setSeeded] = useState(false);
-  // Opening an EPUB waits on this module; warming it on mount keeps a click
-  // right after choosing a file (e.g. Retry photo) from racing the bind.
-  useEffect(() => {
-    // SILENT: opening a book loads it again and reports the failure there.
-    loadEpubModule().catch(() => undefined);
-  }, [loadEpubModule]);
   useEffect(() => {
     if (!sourceData || seeded) return;
     const { id, name, cookbook, report } = sourceData;
@@ -276,6 +315,7 @@ export function CookbookImport({
             {
               source: name,
               name,
+              sourceSha256: cookbook.source.sha256,
               cookbookId: id,
               extraction: cookbook,
               report,
@@ -346,25 +386,53 @@ export function CookbookImport({
   );
 
   /**
-   * Open (or re-open) one EPUB: outline, cover, and a cost estimate — all of it
-   * local, none of it billable. The book then waits in `opened` until the user
-   * asks for an extraction.
+   * Open (or re-open) one EPUB or PDF inside its Dedicated Web Worker: outline,
+   * cover, and a cost estimate — all of it local and off the main thread. The
+   * book then waits in `opened` until the user clicks Extract.
    *
    * Re-opening is also how a cancelled or failed run is retried: the crate will
-   * not extract a cancelled book twice, so the handle is replaced rather than
-   * reused, which is why the raw bytes are kept around.
+   * not extract a cancelled book twice, so a fresh worker opens the kept `File`
+   * handle without buffering raw bytes on the main thread.
    */
   const openBook = useCallback(
-    async (source: string, bytes: Uint8Array): Promise<WasmBook | null> => {
+    async (
+      source: string,
+      file: File,
+      kind: "epub" | "pdf",
+    ): Promise<{
+      worker: CookbookExtractionWorker;
+      opened: OpenedBookInfo;
+    } | null> => {
       const isCurrent = beginOpen(source);
-      let handle: WasmBook;
+      sourceFilesRef.current.set(source, { file, kind });
+      let worker: CookbookExtractionWorker | undefined;
+      let opened: OpenedBookInfo;
       try {
-        const cookbookWasm = await loadEpubModule();
-        if (!isCurrent()) return null;
-        bookHandlesRef.current.get(source)?.free();
-        bookHandlesRef.current.delete(source);
-        handle = cookbookWasm.open_book(bytes, source);
+        worker = await createExtractionWorker();
+        if (!isCurrent()) {
+          worker.close();
+          return null;
+        }
+        extractionWorkersRef.current.get(source)?.close();
+        extractionWorkersRef.current.set(source, worker);
+
+        const opts = extractOptions(source);
+        opened =
+          kind === "pdf"
+            ? await worker.openPdf(file, source, opts)
+            : await worker.openEpub(file, source, opts);
+        if (!isCurrent()) {
+          worker.close();
+          if (extractionWorkersRef.current.get(source) === worker) {
+            extractionWorkersRef.current.delete(source);
+          }
+          return null;
+        }
       } catch (error) {
+        worker?.close();
+        if (extractionWorkersRef.current.get(source) === worker) {
+          extractionWorkersRef.current.delete(source);
+        }
         if (!isCurrent()) return null;
         setExtract(source, {
           status: "error",
@@ -372,42 +440,35 @@ export function CookbookImport({
         });
         return null;
       }
-      bookHandlesRef.current.set(source, handle);
-      epubBytesRef.current.set(source, bytes);
 
-      const outline = handle.outline();
-      const coverRef = handle.cover();
+      const {
+        outline,
+        estimate: rawEstimate,
+        sha256,
+        cover: rawCover,
+      } = opened;
       let cover: Book["cover"];
       let coverPreviewUrl: string | undefined;
-      if (coverRef) {
-        const data = handle.read_image(coverRef.path);
-        if (data) {
-          // Copy out of the wasm-owned buffer into a stable Uint8Array.
-          const copy = new Uint8Array(data);
-          cover = { bytes: copy, mime: coverRef.mime };
-          const previousUrl = coverUrlsRef.current.get(source);
-          if (previousUrl) URL.revokeObjectURL(previousUrl);
-          const buffer = new ArrayBuffer(copy.byteLength);
-          new Uint8Array(buffer).set(copy);
-          coverPreviewUrl = URL.createObjectURL(
-            new Blob([buffer], { type: coverRef.mime }),
-          );
-          coverUrlsRef.current.set(source, coverPreviewUrl);
-        }
+      if (rawCover) {
+        const copy = new Uint8Array(rawCover.bytes);
+        cover = { bytes: copy, mime: rawCover.mime };
+        const previousUrl = coverUrlsRef.current.get(source);
+        if (previousUrl) URL.revokeObjectURL(previousUrl);
+        const buffer = new ArrayBuffer(copy.byteLength);
+        new Uint8Array(buffer).set(copy);
+        coverPreviewUrl = URL.createObjectURL(
+          new Blob([buffer], { type: rawCover.mime }),
+        );
+        coverUrlsRef.current.set(source, coverPreviewUrl);
       }
 
-      let estimate: Book["estimate"];
-      try {
-        estimate = toBookEstimate(handle.estimate(extractOptions(source)));
-      } catch (error) {
-        // SILENT: an estimate is advisory; a book that cannot be priced can
-        // still be extracted, and the run report will say what it actually cost.
-        console.warn("cookbook estimate failed", error);
-      }
+      const estimate = rawEstimate ? toBookEstimate(rawEstimate) : undefined;
 
       updateBook(source, (b) => ({
         ...b,
         name: outline.source.title.trim() || b.name,
+        sourceSha256: sha256,
+        sourceKind: kind,
         outline: {
           title: outline.source.title,
           authors: [...outline.source.authors],
@@ -429,107 +490,231 @@ export function CookbookImport({
         hasArchiveBytes: true,
         extract: { status: "opened" },
       }));
-      return handle;
+      return { worker, opened };
     },
-    [beginOpen, loadEpubModule, setExtract, updateBook],
+    [beginOpen, createExtractionWorker, setExtract, updateBook],
   );
 
   /**
-   * Run one book end to end. The whole per-chunk loop — concurrency, retries,
-   * the model ladder, the second opinion, whole-book escalation, cross-check
-   * and assembly — runs in Rust, shared with the CLI. The browser supplies
-   * transport and rendering, nothing else.
+   * Run one book end to end in its Dedicated Web Worker. Opens a standard
+   * `file_import` Run up front, bridges structured extraction and decision RPCs
+   * to the server, and closes the Run in `finally`.
    */
   const extractBook = useCallback(
-    async (source: string) => {
-      const handle = bookHandlesRef.current.get(source);
-      if (!handle) {
-        toast.error("Open the .epub again to extract it.");
+    async (source: string, openedOverride?: OpenedBookInfo) => {
+      const worker = extractionWorkersRef.current.get(source);
+      const currentBook = booksRef.current.find((b) => b.source === source);
+      const sha256 = openedOverride?.sha256 ?? currentBook?.sourceSha256;
+      const title =
+        openedOverride?.outline.source.title.trim() ||
+        currentBook?.outline?.title ||
+        currentBook?.name ||
+        deriveBookName(source);
+      if (!worker || !sha256) {
+        toast.error("Open the .epub or .pdf again to extract it.");
         return;
       }
       setExtract(source, { status: "extracting", progress: null });
 
-      // TRANSPORT: the Rust driver builds each gateway request and decides when
-      // to send it; the browser only signs and forwards. See `gateway-transport`.
-      const send = createGatewaySend((input) =>
-        forwardGateway.mutateAsync(input),
-      );
-
-      const onProgress = (progress: Progress) => {
-        // Copy out of the wasm-owned object before it lands in React state.
-        setExtract(source, {
-          status: "extracting",
-          progress: {
-            ...progress,
-            eta: { ...progress.eta },
-            active_models: [...progress.active_models],
-          },
+      let runId: RunShortcode;
+      try {
+        const started = await startCookbookExtractionRun.mutateAsync({
+          sourceLabel: source,
+          title,
+          sha256,
         });
+        runId = started.runId;
+      } catch (error) {
+        setExtract(source, {
+          status: "error",
+          message: getErrorMessage(error),
+        });
+        return;
+      }
+
+      const callbacks: CookbookExtractCallbacks = {
+        callStructured: async (req) => {
+          const response = await cookbookExtractStructured.mutateAsync({
+            runId,
+            model: req.model,
+            system: req.system,
+            user: req.user,
+            toolName: req.tool_name,
+            maxTokens: req.max_tokens,
+            reasoning: req.reasoning,
+          });
+          return {
+            input: response.input,
+            usage: response.usage
+              ? {
+                  input_tokens: response.usage.input_tokens,
+                  output_tokens: response.usage.output_tokens,
+                  cache_read_input_tokens: response.usage.cache_read_tokens,
+                  cache_creation_input_tokens:
+                    response.usage.cache_write_tokens,
+                }
+              : undefined,
+            truncated: response.truncated,
+            actual_model: response.actual_model,
+          };
+        },
+        decide: async (req, image) => {
+          if (req.kind === "triage_section") {
+            return cookbookDecide.mutateAsync({
+              kind: "triage_section",
+              runId,
+              doc_index: req.doc_index,
+              doc_path: req.doc_path,
+              first_line: req.first_line,
+              line_count: req.line_count,
+              char_count: req.char_count,
+              quantity_lines: req.quantity_lines,
+              has_yield: req.has_yield,
+              headings: req.headings,
+              preview: req.preview,
+            });
+          }
+          if (req.kind === "triage_image") {
+            return cookbookDecide.mutateAsync({
+              kind: "triage_image",
+              runId,
+              path: req.path,
+              mime: req.mime,
+              alt: req.alt,
+              caption: req.caption,
+              item_title: req.item_title,
+              ...(image && image.bytes.byteLength > 0
+                ? {
+                    imageBase64: encodeBase64(image.bytes),
+                    imageMime: image.mime,
+                  }
+                : {}),
+            });
+          }
+          return cookbookDecide.mutateAsync({
+            kind: "qa_chunk",
+            runId,
+            chunk_id: req.chunk_id,
+            chunk_index: req.chunk_index,
+            lines: req.lines,
+            chars: req.chars,
+            recipes: req.recipes,
+            items: req.items,
+            ingredient_lines: req.ingredient_lines,
+            step_lines: req.step_lines,
+            ignored_quantity_lines: req.ignored_quantity_lines,
+            flags: req.flags,
+            titles: req.titles,
+          });
+        },
+        onProgress: (progress: Progress) => {
+          setExtract(source, {
+            status: "extracting",
+            progress: {
+              ...progress,
+              eta: { ...progress.eta },
+              active_models: [...progress.active_models],
+            },
+          });
+        },
       };
 
-      let result;
+      let runStatus: "completed" | "failed" = "failed";
+      let runSummary: string | undefined;
       try {
-        result = await handle.extract(extractOptions(source), send, onProgress);
+        const result: Extraction = await worker.extract(
+          extractOptions(source),
+          callbacks,
+        );
+        const { cookbook, report } = asStoredExtraction(result);
+        const recipes = flattenRecipes(cookbook);
+        runStatus = "completed";
+        runSummary = `Extracted ${recipes.length} recipes from ${title}`;
+
+        discardBookPhotoResources(
+          archiveImageBytesRef.current,
+          previewUrlsRef.current,
+          source,
+          URL.revokeObjectURL,
+        );
+        for (const key of preparingPhotosRef.current) {
+          if (key.startsWith(`${source}\0`)) {
+            preparingPhotosRef.current.delete(key);
+          }
+        }
+        updateBook(source, (b) => ({
+          ...b,
+          extraction: cookbook,
+          report,
+          selected: new Set(recipes.map((entry) => entry.recipe.id)),
+          // Per-recipe import and photo state belongs to the tree it was produced
+          // against; a re-extraction produces a different one.
+          ...resetReextractedBook(!!b.cookbookId),
+          extract: { status: "ready" },
+        }));
+        if (recipes.length === 0) {
+          toast.warning(`No recipes found in ${deriveBookName(source)}`);
+        }
       } catch (error) {
         const message = getErrorMessage(error);
+        runStatus = "failed";
+        runSummary = message;
         if (message === "cancelled") {
           // Nothing went wrong, and the crate refuses to extract a cancelled
-          // book a second time — so hand back a fresh handle on the same bytes,
+          // book a second time — so re-open a fresh handle from the kept File,
           // returning the card to its estimate with an Extract button.
-          const bytes = epubBytesRef.current.get(source);
-          if (bytes) await openBook(source, bytes);
+          const saved = sourceFilesRef.current.get(source);
+          if (saved) await openBook(source, saved.file, saved.kind);
           else setExtract(source, { status: "error", message: "Cancelled" });
           toast.message(`Cancelled ${deriveBookName(source)}`);
           return;
         }
         setExtract(source, { status: "error", message });
         return;
-      }
-
-      const { cookbook, report } = asStoredExtraction(result);
-      discardBookPhotoResources(
-        archiveImageBytesRef.current,
-        previewUrlsRef.current,
-        source,
-        URL.revokeObjectURL,
-      );
-      const recipes = flattenRecipes(cookbook);
-      updateBook(source, (b) => ({
-        ...b,
-        extraction: cookbook,
-        report,
-        selected: new Set(recipes.map((entry) => entry.recipe.id)),
-        // Per-recipe import and photo state belongs to the tree it was produced
-        // against; a re-extraction produces a different one.
-        ...resetReextractedBook(!!b.cookbookId),
-        extract: { status: "ready" },
-      }));
-      if (recipes.length === 0) {
-        toast.warning(`No recipes found in ${deriveBookName(source)}`);
+      } finally {
+        try {
+          await finishCookbookExtractionRun.mutateAsync({
+            runId,
+            status: runStatus,
+            summary: runSummary,
+          });
+        } catch {
+          // SILENT: never mask a primary extraction error or cancellation with a finish error.
+        }
       }
     },
-    [forwardGateway, openBook, setExtract, updateBook],
+    [
+      cookbookDecide,
+      cookbookExtractStructured,
+      finishCookbookExtractionRun,
+      openBook,
+      setExtract,
+      startCookbookExtractionRun,
+      updateBook,
+    ],
   );
 
-  // Add dropped/picked .epub files as books and open each. Extraction is NOT
-  // started here: it costs money, so it waits for an explicit Extract click.
-  const addEpubFiles = useCallback(
+  // Add dropped/picked .epub or .pdf files as books and open each in its worker.
+  // Extraction is NOT started here: it costs money, so it waits for Extract.
+  const addCookbookFiles = useCallback(
     async (files: File[]) => {
-      const epubs = files.filter((f) => /\.epub$/i.test(f.name));
-      if (epubs.length === 0) {
-        toast.error("Drop one or more .epub files");
+      const entries = files.flatMap((file) => {
+        const kind = cookbookFileKind(file.name);
+        return kind ? [{ file, kind }] : [];
+      });
+      if (entries.length === 0) {
+        toast.error("Drop one or more .epub or .pdf files");
         return;
       }
+      const existingSources = new Set(booksRef.current.map((b) => b.source));
       const newBooks: Book[] = [];
-      const toOpen: string[] = [];
-      const bytesBySource = new Map<string, Uint8Array>();
-      for (const file of epubs) {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        bytesBySource.set(file.name, bytes);
-        if (!books.some((book) => book.source === file.name)) {
+      for (const { file, kind } of entries) {
+        if (!existingSources.has(file.name)) {
+          existingSources.add(file.name);
           newBooks.push({
             source: file.name,
             name: deriveBookName(file.name),
+            sourceKind: kind,
             selected: new Set<string>(),
             results: new Map<string, ImportResult>(),
             photos: new Map<string, PhotoResult>(),
@@ -538,36 +723,40 @@ export function CookbookImport({
             expanded: true,
           });
         }
-        toOpen.push(file.name);
       }
       if (newBooks.length) setBooks((prev) => [...prev, ...newBooks]);
-      for (const name of toOpen) {
-        const bytes = bytesBySource.get(name);
-        if (bytes) await openBook(name, bytes);
+      for (const { file, kind } of entries) {
+        await openBook(file.name, file, kind);
       }
     },
-    [books, openBook],
+    [openBook],
   );
 
-  // Re-open the book from its kept EPUB bytes and extract again — the retry path
-  // for failed or flagged chunks. Re-extracting the whole book is idempotent
-  // downstream (import upserts by (cookbook, name)), so a retry that now reads
-  // the previously-failed chunks simply adds the recovered recipes.
+  // Re-open the book from its kept File handle and extract again — the retry
+  // path for failed or flagged chunks. Re-extracting the whole book is
+  // idempotent downstream (import upserts by (cookbook, name)), so a retry that
+  // now reads the previously-failed chunks simply adds the recovered recipes.
   const retryExtraction = useCallback(
     async (source: string) => {
-      const bytes = epubBytesRef.current.get(source);
-      if (!bytes) {
-        toast.error("Original file unavailable — re-drop the .epub to retry.");
+      const saved = sourceFilesRef.current.get(source);
+      if (!saved) {
+        toast.error(
+          "Original file unavailable — re-drop the .epub or .pdf to retry.",
+        );
         return;
       }
-      if (await openBook(source, bytes)) await extractBook(source);
+      const reopened = await openBook(source, saved.file, saved.kind);
+      if (reopened) await extractBook(source, reopened.opened);
     },
     [extractBook, openBook],
   );
 
   const cancelExtraction = useCallback(
     (source: string) => {
-      bookHandlesRef.current.get(source)?.cancel();
+      void extractionWorkersRef.current
+        .get(source)
+        ?.cancel()
+        .catch(() => undefined);
       bundleUploadsRef.current.get(source)?.abort();
       bundleWorkersRef.current.get(source)?.close();
       bundleWorkersRef.current.delete(source);
@@ -676,6 +865,7 @@ export function CookbookImport({
             {
               source,
               name: cookbook.source.title || deriveBookName(source),
+              sourceSha256: cookbook.source.sha256,
               extraction: cookbook,
               report: report ?? null,
               meta: {
@@ -702,80 +892,89 @@ export function CookbookImport({
     return new Map(entries.map((entry) => [entry.recipe.id, entry.recipe]));
   }, []);
 
-  const getArchivePhotoBytes = useCallback(
-    (book: Book, id: string): Uint8Array | null => {
-      if (book.bundleManifest) return null;
-      const photo = heroPhoto(recipesOf(book).get(id));
-      if (!photo) return null;
-      const handle = bookHandlesRef.current.get(book.source);
-      if (!handle) {
-        setPhotoResult(book.source, id, {
-          status: "missing-bytes",
-          message: "Choose the original EPUB to add this photo.",
-        });
-        return null;
-      }
-      let byPath = archiveImageBytesRef.current.get(book.source);
+  const readArchiveImage = useCallback(
+    async (source: string, path: string): Promise<WorkerImageData | null> => {
+      let byPath = archiveImageBytesRef.current.get(source);
+      const cached = byPath?.get(path);
+      if (cached) return cached;
+      const worker = extractionWorkersRef.current.get(source);
+      if (!worker) return null;
+      const extracted = await worker.readImage(path);
+      if (!extracted) return null;
+      // Verify the worker wasn't replaced or removed while awaiting.
+      if (extractionWorkersRef.current.get(source) !== worker) return null;
       if (!byPath) {
         byPath = new Map();
-        archiveImageBytesRef.current.set(book.source, byPath);
+        archiveImageBytesRef.current.set(source, byPath);
       }
-      let bytes = byPath.get(photo.path);
-      if (!bytes) {
+      byPath.set(path, extracted);
+      return extracted;
+    },
+    [],
+  );
+
+  const prepareSelectedPhotos = useCallback(
+    async (book: Book, ids: readonly string[]) => {
+      if (book.bundleManifest) return;
+      const byId = recipesOf(book);
+      const targetIds = selectedPhotoItemIds(byId, ids);
+      if (targetIds.length === 0) return;
+
+      const worker = extractionWorkersRef.current.get(book.source);
+      if (!worker) {
+        for (const id of targetIds) {
+          setPhotoResult(book.source, id, {
+            status: "missing-bytes",
+            message: "Choose the original EPUB or PDF to add this photo.",
+          });
+        }
+        return;
+      }
+
+      const queued = targetIds.filter((id) => {
+        const key = `${book.source}\0${id}`;
+        if (preparingPhotosRef.current.has(key)) return false;
+        preparingPhotosRef.current.add(key);
+        return true;
+      });
+      if (queued.length === 0) return;
+
+      await mapConcurrently(queued, 4, async (id) => {
+        const key = `${book.source}\0${id}`;
         try {
-          const extracted = handle.read_image(photo.path);
-          if (!extracted) {
+          const photo = heroPhoto(byId.get(id));
+          if (!photo) return;
+          const data = await readArchiveImage(book.source, photo.path);
+          if (extractionWorkersRef.current.get(book.source) !== worker) return;
+          if (!data) {
             setPhotoResult(book.source, id, {
               status: "error",
-              message: `The EPUB does not contain ${photo.path}.`,
+              message: `The archive does not contain ${photo.path}.`,
             });
-            return null;
+            return;
           }
-          bytes = new Uint8Array(extracted);
-          byPath.set(photo.path, bytes);
+          const mime = isAllowedImageType(data.mime) ? data.mime : photo.mime;
+          setPhotoPreview(book.source, id, data.bytes, mime);
+          // Reconnecting an archive must preserve a prior failure's Retry
+          // action, and an attached result stays terminal even if selection changes.
+          const latest = booksRef.current.find(
+            (candidate) => candidate.source === book.source,
+          );
+          if (shouldPreparePhoto(latest?.photos.get(id))) {
+            setPhotoResult(book.source, id, { status: "ready" });
+          }
         } catch (error) {
+          if (extractionWorkersRef.current.get(book.source) !== worker) return;
           setPhotoResult(book.source, id, {
             status: "error",
             message: getErrorMessage(error),
           });
-          return null;
+        } finally {
+          preparingPhotosRef.current.delete(key);
         }
-      }
-      return bytes;
+      });
     },
-    [recipesOf, setPhotoResult],
-  );
-
-  const photoMime = useCallback(
-    (book: Book, id: string): string => {
-      const photo = heroPhoto(recipesOf(book).get(id));
-      if (!photo) return "application/octet-stream";
-      const handle = bookHandlesRef.current.get(book.source);
-      return handle?.image_mime(photo.path) ?? photo.mime;
-    },
-    [recipesOf],
-  );
-
-  const prepareSelectedPhotos = useCallback(
-    (book: Book, ids: readonly string[]) => {
-      for (const id of selectedPhotoItemIds(recipesOf(book), ids)) {
-        const bytes = getArchivePhotoBytes(book, id);
-        if (!bytes) continue;
-        setPhotoPreview(book.source, id, bytes, photoMime(book, id));
-        // Reconnecting an EPUB must preserve a prior failure's Retry action,
-        // and an attached result stays terminal even if selection changes.
-        if (shouldPreparePhoto(book.photos.get(id))) {
-          setPhotoResult(book.source, id, { status: "ready" });
-        }
-      }
-    },
-    [
-      getArchivePhotoBytes,
-      photoMime,
-      recipesOf,
-      setPhotoPreview,
-      setPhotoResult,
-    ],
+    [readArchiveImage, recipesOf, setPhotoPreview, setPhotoResult],
   );
 
   useEffect(() => {
@@ -784,34 +983,71 @@ export function CookbookImport({
       const unprepared = selectedPhotoItemIds(recipesOf(book), [
         ...book.selected,
       ]).filter((id) => shouldPreparePhoto(book.photos.get(id)));
-      if (unprepared.length) prepareSelectedPhotos(book, unprepared);
+      if (unprepared.length) void prepareSelectedPhotos(book, unprepared);
     }
   }, [books, prepareSelectedPhotos, recipesOf]);
 
-  // Re-attach the original EPUB to a book that was loaded from stored source or
-  // JSON: the tree carries archive PATHS, and only the file has the bytes.
+  // Re-attach the original EPUB, PDF, or .cookbook bundle to a book that was
+  // loaded from stored source or JSON: the tree carries archive PATHS, and only
+  // the original file has the bytes.
   const bindOriginalEpub = useCallback(
     async (source: string, file: File) => {
       if (/\.cookbook$/i.test(file.name)) {
         await loadBundle(file, source);
         return;
       }
-      if (!/\.epub$/i.test(file.name)) {
-        toast.error("Choose the original .epub file");
+      const kind = cookbookFileKind(file.name);
+      if (!kind) {
+        toast.error("Choose the original .epub, .pdf, or .cookbook file");
         return;
       }
-      const bytes = new Uint8Array(await file.arrayBuffer());
       const isCurrent = beginOpen(source);
-      let cookbookWasm: Awaited<ReturnType<LoadCookbookWasm>>;
+      let worker: CookbookExtractionWorker | undefined;
+      let opened: OpenedBookInfo;
       try {
-        cookbookWasm = await loadEpubModule();
+        worker = await createExtractionWorker();
+        if (!isCurrent()) {
+          worker.close();
+          return;
+        }
+        const opts = extractOptions(source);
+        opened =
+          kind === "pdf"
+            ? await worker.openPdf(file, source, opts)
+            : await worker.openEpub(file, source, opts);
+        if (!isCurrent()) {
+          worker.close();
+          return;
+        }
       } catch (error) {
-        if (isCurrent()) showErrorToast(error, "Could not read that EPUB");
+        worker?.close();
+        if (isCurrent()) {
+          showErrorToast(error, `Could not read that ${kind.toUpperCase()}`);
+        }
         return;
       }
-      if (!isCurrent()) return;
-      bookHandlesRef.current.get(source)?.free();
-      bookHandlesRef.current.delete(source);
+
+      const existingBook = booksRef.current.find(
+        (candidate) => candidate.source === source,
+      );
+      const expectedSha256 =
+        existingBook?.extraction?.source.sha256 ?? existingBook?.sourceSha256;
+      if (expectedSha256 && opened.sha256 !== expectedSha256) {
+        worker.close();
+        toast.error(
+          "This file belongs to a different cookbook; choose the matching original .epub or .pdf.",
+        );
+        return;
+      }
+
+      extractionWorkersRef.current.get(source)?.close();
+      extractionWorkersRef.current.set(source, worker);
+      sourceFilesRef.current.set(source, { file, kind });
+      for (const key of preparingPhotosRef.current) {
+        if (key.startsWith(`${source}\0`)) {
+          preparingPhotosRef.current.delete(key);
+        }
+      }
       discardBookPhotoResources(
         archiveImageBytesRef.current,
         previewUrlsRef.current,
@@ -819,114 +1055,155 @@ export function CookbookImport({
         URL.revokeObjectURL,
       );
       clearBookPhotoPreviews(source);
-      let handle: WasmBook;
-      try {
-        handle = cookbookWasm.open_book(bytes, source);
-      } catch (error) {
-        showErrorToast(error, "Could not read that EPUB");
-        return;
+      updateBook(source, (book) => ({
+        ...book,
+        sourceSha256: opened.sha256,
+        sourceKind: kind,
+        hasArchiveBytes: true,
+      }));
+      if (existingBook) {
+        void prepareSelectedPhotos(existingBook, [...existingBook.selected]);
       }
-      bookHandlesRef.current.set(source, handle);
-      epubBytesRef.current.set(source, bytes);
-      updateBook(source, (book) => ({ ...book, hasArchiveBytes: true }));
-      const book = books.find((candidate) => candidate.source === source);
-      if (book) prepareSelectedPhotos(book, [...book.selected]);
-      toast.message(`Original EPUB ready for ${file.name}`);
+      toast.message(`Original ${kind.toUpperCase()} ready for ${file.name}`);
     },
     [
       beginOpen,
-      books,
       clearBookPhotoPreviews,
-      loadEpubModule,
+      createExtractionWorker,
+      loadBundle,
       prepareSelectedPhotos,
       updateBook,
-      loadBundle,
     ],
   );
 
   const attachPhoto = useCallback(
     async (book: Book, cookbookId: string, id: string, recipeId: string) => {
-      if (book.bundleManifest) {
-        const worker = bundleWorkersRef.current.get(book.source);
-        const photo = heroPhoto(recipesOf(book).get(id));
-        if (!worker || !photo) {
-          setPhotoResult(book.source, id, {
-            status: "missing-bytes",
-            message: "Choose the original .cookbook file to add this photo.",
-          });
-          return;
-        }
-        setPhotoResult(book.source, id, { status: "pending" });
-        const signal = bundleUploadsRef.current.get(book.source)?.signal;
-        try {
-          signal?.throwIfAborted();
-          const bytes = await worker.readImage(photo.path);
-          if (!isAllowedImageType(photo.mime))
+      const photos = recipePhotos(recipesOf(book).get(id));
+      if (photos.length === 0) return;
+
+      const bundleWorker = book.bundleManifest
+        ? bundleWorkersRef.current.get(book.source)
+        : undefined;
+      const extractionWorker = book.bundleManifest
+        ? undefined
+        : extractionWorkersRef.current.get(book.source);
+
+      if (book.bundleManifest && !bundleWorker) {
+        setPhotoResult(book.source, id, {
+          status: "missing-bytes",
+          message: "Choose the original .cookbook file to add this photo.",
+        });
+        return;
+      }
+      if (!book.bundleManifest && !extractionWorker) {
+        setPhotoResult(book.source, id, {
+          status: "missing-bytes",
+          message: "Choose the original EPUB or PDF to add this photo.",
+        });
+        return;
+      }
+
+      setPhotoResult(book.source, id, { status: "pending" });
+      const signal = bundleUploadsRef.current.get(book.source)?.signal;
+
+      const uploadAndAttachOne = async (
+        photo: ArchiveImageRef,
+        isHero: boolean,
+      ) => {
+        signal?.throwIfAborted();
+        let bytes: Uint8Array;
+        let mime: AllowedImageType;
+        let filename: string;
+
+        if (book.bundleManifest && bundleWorker) {
+          bytes = await bundleWorker.readImage(photo.path);
+          if (!isAllowedImageType(photo.mime)) {
             throw new Error(`Unsupported bundle image type: ${photo.mime}`);
-          const uploadId = await uploadImageBytes(
-            bytes,
-            photo.mime,
+          }
+          mime = photo.mime;
+          filename =
             book.bundleManifest.images
               .find((asset) => asset.source_path === photo.path)
               ?.path.split("/")
-              .at(-1) ?? "recipe-photo",
-            signal,
-          );
-          signal?.throwIfAborted();
-          const result = await attachCookbookRecipePhoto.mutateAsync({
-            cookbookId,
-            recipeId,
-            sourceRecipeId: id,
-            uploadId,
-          });
-          const photoUrl = result.photoUrl;
-          if (photoUrl)
-            updateBook(book.source, (current) => ({
-              ...current,
-              photoPreviewUrls: new Map(current.photoPreviewUrls).set(
-                id,
-                photoUrl,
-              ),
-            }));
-          setPhotoResult(book.source, id, result);
-        } catch (error) {
-          setPhotoResult(book.source, id, {
-            status: "error",
-            message: signal?.aborted
-              ? "Photo upload cancelled"
-              : getErrorMessage(error),
-          });
+              .at(-1) ??
+            photo.path.split("/").at(-1) ??
+            "recipe-photo";
+        } else {
+          const extracted = await readArchiveImage(book.source, photo.path);
+          if (!extracted) {
+            throw new Error(`The archive does not contain ${photo.path}.`);
+          }
+          bytes = extracted.bytes;
+          const resolvedMime = isAllowedImageType(extracted.mime)
+            ? extracted.mime
+            : photo.mime;
+          if (!isAllowedImageType(resolvedMime)) {
+            throw new Error(`Unsupported image type: ${resolvedMime}`);
+          }
+          mime = resolvedMime;
+          if (isHero) setPhotoPreview(book.source, id, bytes, mime);
+          filename = photo.path.split("/").at(-1) || "recipe-photo";
         }
-        return;
-      }
-      const bytes = getArchivePhotoBytes(book, id);
-      if (!bytes) return;
-      setPhotoPreview(book.source, id, bytes, photoMime(book, id));
-      setPhotoResult(book.source, id, { status: "pending" });
-      try {
-        const result = await attachCookbookRecipePhoto.mutateAsync({
+
+        const uploadId = await uploadImageBytes(bytes, mime, filename, signal);
+        signal?.throwIfAborted();
+        return attachCookbookRecipePhoto.mutateAsync({
           cookbookId,
           recipeId,
           sourceRecipeId: id,
-          data: encodeBase64(bytes),
+          photoPath: photo.path,
+          uploadId,
         });
-        setPhotoResult(book.source, id, result);
+      };
+
+      try {
+        const [hero, ...rest] = photos;
+        if (!hero) return;
+        // Attach the hero dish photo first so it becomes the primary display
+        // image, then upload and attach any additional dish/step photos in parallel.
+        const heroResult = await uploadAndAttachOne(hero, true);
+        if (heroResult.photoUrl) {
+          const heroUrl = heroResult.photoUrl;
+          updateBook(book.source, (current) => ({
+            ...current,
+            photoPreviewUrls: new Map(current.photoPreviewUrls).set(
+              id,
+              heroUrl,
+            ),
+          }));
+        }
+        let cleanupWarning = heroResult.cleanupWarning;
+        if (rest.length > 0) {
+          const extraResults = await mapConcurrently(rest, 3, (photo) =>
+            uploadAndAttachOne(photo, false),
+          );
+          for (const extra of extraResults) {
+            if (!cleanupWarning && extra.cleanupWarning) {
+              cleanupWarning = extra.cleanupWarning;
+            }
+          }
+        }
+        setPhotoResult(book.source, id, {
+          status: heroResult.status,
+          ...(cleanupWarning ? { cleanupWarning } : {}),
+        });
       } catch (error) {
         setPhotoResult(book.source, id, {
           status: "error",
-          message: getErrorMessage(error),
+          message: signal?.aborted
+            ? "Photo upload cancelled"
+            : getErrorMessage(error),
         });
       }
     },
     [
       attachCookbookRecipePhoto,
-      getArchivePhotoBytes,
-      photoMime,
+      readArchiveImage,
+      recipesOf,
       setPhotoPreview,
       setPhotoResult,
-      recipesOf,
-      uploadImageBytes,
       updateBook,
+      uploadImageBytes,
     ],
   );
 
@@ -955,9 +1232,8 @@ export function CookbookImport({
           photoProgress: { done, total: ids.length },
         }));
       };
-      // Bound read/decompress/PUT/attach together, not only network requests.
-      if (book.bundleManifest) await mapConcurrently(ids, 2, process);
-      else for (const id of ids) await process(id);
+      // Bound worker reads, presigned R2 PUTs, and attach mutations together.
+      await mapConcurrently(ids, 4, process);
       updateBook(book.source, (current) => ({
         ...current,
         photoProgress: undefined,
@@ -1126,8 +1402,8 @@ export function CookbookImport({
 
         // Read selected archive images only after the cookbook identity is known,
         // but before recipe persistence so the review shows the exact photo queued
-        // for each selected recipe. This is in-memory extraction, never an upload.
-        prepareSelectedPhotos(book, orderedIds);
+        // for each selected recipe. This is off-thread extraction, never an upload.
+        void prepareSelectedPhotos(book, orderedIds);
 
         const setResult = (id: string, result: ImportResult) =>
           updateBook(source, (b) => ({
@@ -1229,7 +1505,9 @@ export function CookbookImport({
         // Selecting cascades to the recipes this one uses as ingredients or is a
         // variation of, transitively, so their sub-recipe links resolve on import.
         addWithDependencies(book.extraction, selected, id);
-        if (book.hasArchiveBytes) prepareSelectedPhotos(book, [...selected]);
+        if (book.hasArchiveBytes) {
+          void prepareSelectedPhotos(book, [...selected]);
+        }
       }
       updateBook(source, (current) => ({ ...current, selected }));
     },
@@ -1246,7 +1524,7 @@ export function CookbookImport({
       const selectingAll = book.selected.size !== all.length;
       const selected = selectingAll ? new Set(all) : new Set<string>();
       if (selectingAll && book.hasArchiveBytes) {
-        prepareSelectedPhotos(book, [...selected]);
+        void prepareSelectedPhotos(book, [...selected]);
       }
       if (!selectingAll) {
         for (const id of book.photoPreviewUrls.keys()) {
@@ -1287,6 +1565,7 @@ export function CookbookImport({
     <Stack>
       <Description className="max-w-prose">
         Drag <code className="rounded bg-muted px-1 py-1 text-xs">.epub</code>{" "}
+        or <code className="rounded bg-muted px-1 py-1 text-xs">.pdf</code>{" "}
         cookbooks here to extract, or choose a .cookbook bundle that is already
         extracted. Review the recipes, then import.
       </Description>
@@ -1315,7 +1594,7 @@ export function CookbookImport({
       )}
 
       <CookbookDropzone
-        onEpubFiles={(files) => void addEpubFiles(files)}
+        onCookbookFiles={(files) => void addCookbookFiles(files)}
         onJsonFile={(file) => void loadJson(file)}
         onBundleFile={(file) => void loadBundle(file)}
       />

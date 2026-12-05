@@ -9,16 +9,20 @@ import {
 import {
   attachCookbookRecipePhotoInput,
   attachCookbookRecipePhotoOut,
+  cookbookDecideInput,
+  cookbookDecideOut,
   cookbookDiffInput,
   cookbookDiffOut,
+  cookbookExtractStructuredInput,
+  cookbookExtractStructuredOut,
   cookbookIdInput,
   cookbookIdOut,
   cookbookImportEventSchema,
   cookbookReprocessEventSchema,
   cookbookSourceOut,
   deleteCookbookOut,
-  gatewayForwardInput,
-  gatewayForwardOut,
+  finishCookbookExtractionRunInput,
+  finishCookbookExtractionRunOut,
   cookbookImportChunkInput,
   cookbookReprocessChunkInput,
   importCookbookStreamInput,
@@ -29,6 +33,8 @@ import {
   recipeLineCoverageOut,
   scrapeRecipeInput,
   setCookbookProductInput,
+  startCookbookExtractionRunInput,
+  startCookbookExtractionRunOut,
   upsertCookbookInput,
 } from "@cubby/schemas/import-recipe";
 import { ingredientCooccurrenceSchema } from "@cubby/schemas/ingredient-cooccurrence";
@@ -442,13 +448,32 @@ export const recipeContract = defineContract(
       output: deleteCookbookOut,
       invalidates: ["recipeCookbook"],
     }),
-    // One gateway call of an in-browser cookbook extraction: the Rust driver
-    // builds the request, the server signs and forwards it.
-    forwardGatewayRequest: mutation({
+    startCookbookExtractionRun: mutation({
       exposure: "internal",
       note: "In-browser cookbook extraction driver",
-      input: gatewayForwardInput,
-      output: gatewayForwardOut,
+      input: startCookbookExtractionRunInput,
+      output: startCookbookExtractionRunOut,
+      invalidates: [],
+    }),
+    finishCookbookExtractionRun: mutation({
+      exposure: "internal",
+      note: "In-browser cookbook extraction driver",
+      input: finishCookbookExtractionRunInput,
+      output: finishCookbookExtractionRunOut,
+      invalidates: [],
+    }),
+    cookbookDecide: mutation({
+      exposure: "internal",
+      note: "In-browser cookbook extraction driver",
+      input: cookbookDecideInput,
+      output: cookbookDecideOut,
+      invalidates: [],
+    }),
+    cookbookExtractStructured: mutation({
+      exposure: "internal",
+      note: "In-browser cookbook extraction driver",
+      input: cookbookExtractStructuredInput,
+      output: cookbookExtractStructuredOut,
       invalidates: [],
     }),
     attachCookbookRecipePhoto: mutation({

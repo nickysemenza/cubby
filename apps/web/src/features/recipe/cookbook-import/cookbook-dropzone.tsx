@@ -7,15 +7,16 @@ import { Label } from "~/ui/primitives/label";
 
 /**
  * The drag-and-drop / file-picker surface for {@link CookbookImport}: accepts
- * `.epub` cookbooks (extracted with AI) and a power-user JSON export path. All
- * file handling lives in the parent; this is the relocated dropzone chrome.
+ * `.epub` / `.pdf` cookbooks (extracted with AI), `.cookbook` bundles, and a
+ * power-user JSON export path. All file handling lives in the parent; this is
+ * the relocated dropzone chrome.
  */
 export function CookbookDropzone({
-  onEpubFiles,
+  onCookbookFiles,
   onJsonFile,
   onBundleFile,
 }: {
-  onEpubFiles: (files: File[]) => void;
+  onCookbookFiles: (files: File[]) => void;
   onJsonFile: (file: File) => void;
   onBundleFile: (file: File) => void;
 }) {
@@ -24,8 +25,8 @@ export function CookbookDropzone({
   return (
     <div>
       <FileDropField
-        accept=".epub,.cookbook,application/epub+zip"
-        label="Drop .epub or .cookbook files here"
+        accept=".epub,.pdf,.cookbook,application/epub+zip,application/pdf"
+        label="Drop .epub, .pdf, or .cookbook files here"
         description="or choose files"
         multiple
         onFilesAdded={(files) => {
@@ -33,8 +34,10 @@ export function CookbookDropzone({
             /\.cookbook$/i.test(file.name),
           ))
             onBundleFile(file);
-          const epubs = files.filter((file) => /\.epub$/i.test(file.name));
-          if (epubs.length) onEpubFiles(epubs);
+          const cookbooks = files.filter((file) =>
+            /\.(epub|pdf)$/i.test(file.name),
+          );
+          if (cookbooks.length) onCookbookFiles(cookbooks);
         }}
       />
       <Row align="center" justify="center" wrap gap="sm">

@@ -547,7 +547,7 @@ it("refuses a swap the Responses protocol cannot carry", async () => {
   // would be sent upstream on the wrong protocol.
   await expect(
     send(
-      { ...agentEnv, RESPONSES_MODEL: "claude-haiku-4-5" },
+      { ...agentEnv, RESPONSES_MODEL: "claude-haiku-5-5" },
       "/openai/responses",
       JSON.stringify(responsesBody),
     ),

@@ -1,6 +1,8 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import {
+  parseShortcodeFor,
   type RunId,
+  type RunShortcode,
   type UserId,
   runEntityId,
 } from "@cubby/schemas/identifiers";
@@ -25,6 +27,7 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { run as runTable, ledgerParty, user } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import {
   findOrCreateWithShortcode,
@@ -304,6 +307,119 @@ export const cookbookRunInput = (cookbookName: string): EnsureRunInput => ({
   status: "completed",
   clientKey: `epub:${cookbookName}`,
 });
+
+/**
+ * Start a `file_import` Run up front for an in-browser cookbook extraction,
+ * without touching any Durable Object. Every subsequent AI decision and
+ * structured chunk extraction call attributes its `AiUsage` rows to this Run.
+ */
+export async function startCookbookExtractionRunRecord(
+  db: Database,
+  actor: ActorContext,
+  input: { sourceLabel: string; title?: string; sha256: string },
+): Promise<{ id: RunId; runId: RunShortcode }> {
+  const notes = input.title?.trim()
+    ? `${input.title.trim()} (${input.sourceLabel})`
+    : input.sourceLabel;
+  const id = await ensureRun(db, actor, {
+    purpose: "file_import",
+    trigger: "manual",
+    status: "running",
+    execution: false,
+    clientKey: `cookbook-extract:${input.sha256}:${crypto.randomUUID()}`,
+    notes,
+  });
+  const [created] = await getDb(db)
+    .select({ shortcode: runTable.shortcode })
+    .from(runTable)
+    .where(and(eq(runTable.id, id), notDeleted(runTable)))
+    .limit(1);
+  if (!created) {
+    throw createAppError(
+      "RUN_NOT_FOUND",
+      "Cookbook extraction Run could not be read back after creation",
+    );
+  }
+  return { id, runId: parseShortcodeFor("run", created.shortcode) };
+}
+
+/**
+ * Resolve and validate a `file_import` cookbook extraction Run shortcode for
+ * attributing in-flight AI decision / extraction calls to that Run.
+ */
+export async function resolveCookbookExtractionRunId(
+  db: Database,
+  actor: ActorContext,
+  runCode: RunShortcode,
+): Promise<RunId> {
+  const [row] = await getDb(db)
+    .select({
+      id: runTable.id,
+      purpose: runTable.purpose,
+      actorUserId: runTable.actorUserId,
+    })
+    .from(runTable)
+    .where(and(eq(runTable.shortcode, runCode), notDeleted(runTable)))
+    .limit(1);
+  if (!row) {
+    throw createAppError("RUN_NOT_FOUND", `Run ${runCode} not found`);
+  }
+  if (row.purpose !== "file_import" && row.actorUserId !== actor.userId) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      `Run ${runCode} is not a cookbook extraction Run owned by this member`,
+    );
+  }
+  return row.id;
+}
+
+/**
+ * Mark a cookbook extraction `file_import` Run completed or failed.
+ */
+export async function finishCookbookExtractionRunRecord(
+  db: Database,
+  actor: ActorContext,
+  input: {
+    runId: RunShortcode;
+    status: "completed" | "failed";
+    summary?: string;
+  },
+): Promise<{ ok: true }> {
+  return withTransactionDatabase(db, async (tx) => {
+    const database = getDb(tx);
+    const [row] = await database
+      .select({
+        id: runTable.id,
+        purpose: runTable.purpose,
+        actorUserId: runTable.actorUserId,
+      })
+      .from(runTable)
+      .where(and(eq(runTable.shortcode, input.runId), notDeleted(runTable)))
+      .limit(1);
+    if (!row) {
+      throw createAppError("RUN_NOT_FOUND", `Run ${input.runId} not found`);
+    }
+    if (row.purpose !== "file_import" && row.actorUserId !== actor.userId) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `Run ${input.runId} cannot be finished by this member`,
+      );
+    }
+    await database
+      .update(runTable)
+      .set({
+        status:
+          input.status === "completed"
+            ? runStatus.enum.completed
+            : runStatus.enum.failed,
+        endedAt: new Date(),
+        ...(input.summary !== undefined ? { notes: input.summary } : {}),
+      })
+      .where(and(eq(runTable.id, row.id), notDeleted(runTable)));
+    await recordChange(tx, { kind: "source", categories: ["run"] });
+    return { ok: true as const };
+  });
+}
 
 // The actor's member party; the system user (and a member not yet linked to
 // a party) has none.
