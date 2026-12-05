@@ -858,10 +858,13 @@ export async function bookConnectedOrder(
     if (order.extraction.candidate?.lines[index]?.lineKind !== "principal")
       return [];
     const exact = line.candidates.filter((hit) => hit.exactIdentifierMatch);
+    const strong = line.candidates.filter(
+      (hit) => hit.exactNameMatch || Boolean(hit.matchReason),
+    );
     const resolution =
       exact.length === 1
         ? { kind: "existing" as const, productId: exact[0]!.productId }
-        : line.candidates.length || !line.identifiers.sku
+        : exact.length > 1 || strong.length > 0 || !line.identifiers.sku
           ? {
               kind: "unresolved" as const,
               reason: "Shop did not establish a unique catalog match.",

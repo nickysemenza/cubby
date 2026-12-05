@@ -10,6 +10,7 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty, run } from "~/server/db/schema";
+import { attachShopOrderLineThumbnails } from "~/server/domains/purchase-import/operations/line-thumbnails";
 import {
   type RunRow,
   writeRunningAttemptProgress,
@@ -114,6 +115,7 @@ export async function advanceShopSync(
   cursor: RunPassCursor,
   owner: RunRow,
   account: Pick<ShopAccountRpc, "searchOrders">,
+  db?: Database,
 ): Promise<PassResult> {
   const party = owner.ledgerPartyId;
   if (
@@ -162,10 +164,20 @@ export async function advanceShopSync(
     ...(result.orders ?? []).map((record) => mapShopOrder(record)),
     ...(result.shipments ?? []).map((record) => mapShopOrder(record, true)),
   ]);
-  for (const record of records)
-    await claim.fenced((tx) =>
+  for (const record of records) {
+    const outcome = await claim.fenced((tx) =>
       intakeShopOrder(tx, actor, party, owner.id, record),
     );
+    if (
+      db &&
+      outcome.purchaseId &&
+      record.candidate?.lines.some((line) => line.imageUrl)
+    )
+      await attachShopOrderLineThumbnails(db, {
+        purchaseId: outcome.purchaseId,
+        lines: record.candidate.lines,
+      });
+  }
   if (info.has_next_page && next)
     return {
       done: false,
