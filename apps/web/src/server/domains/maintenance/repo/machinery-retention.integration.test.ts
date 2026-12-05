@@ -70,7 +70,7 @@ describe("machinery retention", () => {
           purpose: "mail_import",
           status: "running",
           trigger: "manual",
-          input: { marker: "active" },
+          input: null,
         },
         {
           shortcode: generateShortcode("run"),
@@ -82,7 +82,7 @@ describe("machinery retention", () => {
           purpose: "mail_import",
           status: "completed",
           trigger: "manual",
-          input: { marker: "ended" },
+          input: null,
         },
       ],
     );
@@ -282,8 +282,11 @@ describe("machinery retention", () => {
           costEvidence: {
             billingReason: "plan",
             standard: {
-              basis: "catalog",
+              source: "estimate",
               pricingSnapshot: {
+                provider: "openai",
+                model: "gpt-synthetic",
+                capturedAt: "2026-10-01T00:00:00Z",
                 rates: {
                   input: 20,
                   output: 150,
@@ -292,6 +295,7 @@ describe("machinery retention", () => {
                 },
               },
             },
+            charged: null,
           },
           durationMs: 400,
           transport: "gateway",
@@ -309,8 +313,11 @@ describe("machinery retention", () => {
           costEvidence: {
             billingReason: "cache",
             standard: {
-              basis: "catalog",
+              source: "estimate",
               pricingSnapshot: {
+                provider: "openai",
+                model: "gpt-synthetic",
+                capturedAt: "2026-10-01T00:00:00Z",
                 rates: {
                   input: 20,
                   output: 150,
@@ -319,6 +326,7 @@ describe("machinery retention", () => {
                 },
               },
             },
+            charged: null,
           },
           durationMs: 250,
           transport: "gateway",
@@ -389,6 +397,25 @@ describe("machinery retention", () => {
   it("strips input from old mail_discovery and failed ai_refresh Runs while keeping mail_import", async () => {
     const db = getDb(ctx.db);
     const party = await makeParty();
+    const syntheticChecksum = "a".repeat(64);
+    const freshDiscoveryInput = {
+      kind: "mail_research" as const,
+      sources: [
+        {
+          orderMailId: "00000000-0000-4000-8000-000000000002",
+          checksum: syntheticChecksum,
+        },
+      ],
+    };
+    const oldImportInput = {
+      kind: "mail_research" as const,
+      sources: [
+        {
+          orderMailId: "00000000-0000-4000-8000-000000000004",
+          checksum: syntheticChecksum,
+        },
+      ],
+    };
     const [oldDiscovery, freshDiscovery, oldFailedRefresh, oldImport] =
       await insertEntityFixtures(ctx.db, run, "run", [
         {
@@ -401,7 +428,15 @@ describe("machinery retention", () => {
           purpose: "mail_discovery",
           status: "completed",
           trigger: "scheduled",
-          input: { query: "old-discovery" },
+          input: {
+            kind: "mail_research",
+            sources: [
+              {
+                orderMailId: "00000000-0000-4000-8000-000000000001",
+                checksum: syntheticChecksum,
+              },
+            ],
+          },
           endedAt: daysAgo(20),
         },
         {
@@ -414,7 +449,7 @@ describe("machinery retention", () => {
           purpose: "mail_discovery",
           status: "completed",
           trigger: "scheduled",
-          input: { query: "fresh-discovery" },
+          input: freshDiscoveryInput,
           endedAt: daysAgo(3),
         },
         {
@@ -427,7 +462,15 @@ describe("machinery retention", () => {
           purpose: "ai_refresh",
           status: "failed",
           trigger: "manual",
-          input: { targets: ["a"] },
+          input: {
+            kind: "mail_research",
+            sources: [
+              {
+                orderMailId: "00000000-0000-4000-8000-000000000003",
+                checksum: syntheticChecksum,
+              },
+            ],
+          },
           endedAt: daysAgo(40),
         },
         {
@@ -440,7 +483,7 @@ describe("machinery retention", () => {
           purpose: "mail_import",
           status: "completed",
           trigger: "manual",
-          input: { sources: [{ orderMailId: "syn-1" }] },
+          input: oldImportInput,
           endedAt: daysAgo(60),
         },
       ]);
@@ -457,12 +500,8 @@ describe("machinery retention", () => {
     );
     expect(inputs.get(oldDiscovery!.id)).toBeNull();
     expect(inputs.get(oldFailedRefresh!.id)).toBeNull();
-    expect(inputs.get(freshDiscovery!.id)).toEqual({
-      query: "fresh-discovery",
-    });
-    expect(inputs.get(oldImport!.id)).toEqual({
-      sources: [{ orderMailId: "syn-1" }],
-    });
+    expect(inputs.get(freshDiscovery!.id)).toEqual(freshDiscoveryInput);
+    expect(inputs.get(oldImport!.id)).toEqual(oldImportInput);
 
     const page = await runMachineryRetentionPage(ctx.db, { now });
     expect(page.more).toBe(false);
