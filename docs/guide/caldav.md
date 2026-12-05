@@ -13,9 +13,11 @@ Tasks creates a completed Task. Task events created in Calendar need an
 `X-CUBBY-TRADE` property, which Calendar.app cannot set; create Tasks in
 Reminders instead. Meal times snap to the nearest household-local slot, with
 ties choosing the earlier slot. All-day Meals are unslotted. Tasks become
-all-day ranges; Calendar notes, locations, and alarms are discarded.
-Recurrence, invitations, sharing, calendar creation, and cross-calendar moves
-are unsupported.
+all-day ranges. Event notes (`DESCRIPTION`) carry read-only Cubby metadata
+(project, trade, status, assignee, parent task, product, and subtask counts on
+Tasks; meal slot, kind, recipes, calories, cost, and macros on Meals). Client
+edits to notes, locations, and alarms are discarded. Recurrence, invitations,
+sharing, calendar creation, and cross-calendar moves are unsupported.
 
 The secondary **Read-only subscriptions** section provides Everything, Meals,
 and Tasks feeds. Their URL tokens are independent of the app password. These
@@ -24,13 +26,21 @@ Tasks. Everything does not include the in-app calendar's expenses/project spans.
 
 ## Reminders
 
-Turn on Reminders for the same CalDAV account to add two VTODO lists:
+Turn on Reminders for the same CalDAV account to add two disjoint VTODO lists
+so Tasks are never double-counted in Reminders' Today, Scheduled, or All smart
+lists:
 
-- **Cubby Reminders** shows every top-level Task that is Not started, In
-  progress, or Done, dated or undated. Subtasks and Later or Blocked Tasks stay
-  out.
-- **My Cubby Reminders** shows the same Tasks narrowed to the ones assigned to
-  the signed-in user's household member. Each login sees only its own list.
+- **My Cubby Reminders** shows top-level Tasks assigned to the signed-in user's
+  household member that are Not started, In progress, or completed in the last
+  30 days, dated or undated. Each login sees only its own list.
+- **Cubby Reminders** shows unassigned top-level Tasks and top-level Tasks
+  assigned to other household members under the same open + 30-day completed
+  filter. Subtasks and Later or Blocked Tasks stay out.
+
+Reminder notes (`DESCRIPTION`) render compact read-only metadata (project,
+trade, In progress status, assignee on Cubby Reminders, subject product, and
+subtask progress) and are searchable in Reminders. Each collection advertises an
+Apple `calendar-color` so the lists stay visually distinct.
 
 Create, rename, reschedule, check off, and reopen reminders in Reminders.
 Deleting is Cubby-only. Cubby picks a new reminder's trade automatically from
@@ -41,7 +51,8 @@ Otherwise the create is refused.
 
 A due date becomes the Task's due day. A start date before the due date becomes
 a due range. Times are reduced to household-local days. Repeating reminders
-are refused; notes, alarms, priorities, and subtask links are discarded.
+are refused; edits to notes, alarms, priorities, and subtask links are
+discarded.
 Checking off a reminder completes the Task on the reminder's completion day,
 and unchecking a Done Task reopens it as Not started. Re-saving an open
 reminder leaves an In progress Task In progress and keeps its dates unchanged.

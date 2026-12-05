@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   defaultCalDavIdentity,
+  type MealProjection,
   type TaskProjection,
 } from "../repo/caldav-types";
 import {
@@ -284,16 +285,24 @@ describe("parseCalDavEvent", () => {
   });
 });
 
+const meal = (fields: Partial<MealProjection> = {}): MealProjection => ({
+  entity: "meal",
+  id: testShortcode("meal", "MEL-4K7M"),
+  name: "Taco night",
+  date: "2026-08-15",
+  mealType: "dinner",
+  mealKind: "cooked",
+  recipeNames: [],
+  kcalLabel: null,
+  costLabel: null,
+  macrosLabel: null,
+  updatedAt: "2026-08-14T12:34:56.000Z",
+  ...fields,
+});
+
 describe("renderCalDavResource", () => {
   it("returns deterministic, strong ETags and canonical dinner slot bytes", async () => {
-    const input = {
-      entity: "meal" as const,
-      id: testShortcode("meal", "MEL-4K7M"),
-      name: "Taco night",
-      date: "2026-08-15",
-      mealType: "dinner" as const,
-      updatedAt: "2026-08-14T12:34:56.000Z",
-    };
+    const input = meal();
     const identity = {
       scope: "vevent" as const,
       entity: "meal" as const,
@@ -319,18 +328,7 @@ describe("renderCalDavResource", () => {
 
   it("indexes all-day task bounds at household midnight rather than UTC midnight", async () => {
     const resource = await renderCalDavResource(
-      {
-        entity: "task",
-        id: testShortcode("task", "TSK-9H64"),
-        name: "Paint",
-        dueDate: "2026-08-15",
-        dueEndDate: "2026-08-15",
-        status: "not_started",
-        completedOn: null,
-        topLevel: true,
-        assigneeUserId: null,
-        updatedAt: "2026-08-14T00:00:00.000Z",
-      },
+      task({ name: "Paint" }),
       {
         scope: "vevent",
         entity: "task",
@@ -377,14 +375,11 @@ describe("renderCalDavResource", () => {
 
   it("round-trips Unicode resource identities through canonical folded ICS", async () => {
     const resource = await renderCalDavResource(
-      {
-        entity: "meal",
-        id: testShortcode("meal", "MEL-4K7M"),
+      meal({
         name: "🍜 très, très long dîner ".repeat(8),
-        date: "2026-08-15",
         mealType: null,
         updatedAt: "2026-08-14T00:00:00.000Z",
-      },
+      }),
       {
         scope: "vevent",
         entity: "meal",
@@ -402,15 +397,8 @@ describe("renderCalDavResource", () => {
   });
 
   it("uses the generated slot title for an unnamed meal and a single task date when dueEnd is null", async () => {
-    const meal = await renderCalDavResource(
-      {
-        entity: "meal",
-        id: testShortcode("meal", "MEL-4K7M"),
-        name: null,
-        date: "2026-08-15",
-        mealType: "dinner",
-        updatedAt: "2026-08-14T00:00:00.000Z",
-      },
+    const renderedMeal = await renderCalDavResource(
+      meal({ name: null, updatedAt: "2026-08-14T00:00:00.000Z" }),
       {
         scope: "vevent",
         entity: "meal",
@@ -420,20 +408,10 @@ describe("renderCalDavResource", () => {
       },
       "https://cubby.example.com",
     );
-    expect(meal.body).toContain("SUMMARY:Dinner");
-    const task = await renderCalDavResource(
-      {
-        entity: "task",
-        id: testShortcode("task", "TSK-9H64"),
-        name: "Paint",
-        dueDate: "2026-08-15",
-        dueEndDate: null,
-        status: "not_started",
-        completedOn: null,
-        topLevel: true,
-        assigneeUserId: null,
-        updatedAt: "2026-08-14T00:00:00.000Z",
-      },
+    expect(renderedMeal.body).toContain("SUMMARY:Dinner");
+    expect(renderedMeal.body).not.toContain("DESCRIPTION:");
+    const renderedTask = await renderCalDavResource(
+      task({ name: "Paint", dueEndDate: null }),
       {
         scope: "vevent",
         entity: "task",
@@ -443,7 +421,79 @@ describe("renderCalDavResource", () => {
       },
       "https://cubby.example.com",
     );
-    expect(task.body).toContain("DTEND;VALUE=DATE:20260816");
+    expect(renderedTask.body).toContain("DTEND;VALUE=DATE:20260816");
+  });
+
+  it("renders rich read-only metadata into DESCRIPTION on meals, task events, and reminders", async () => {
+    const richMeal = await renderCalDavResource(
+      meal({
+        name: "Taco Night",
+        mealType: "dinner",
+        mealKind: "takeout",
+        recipeNames: ["Carnitas", "Salsa Verde"],
+        kcalLabel: "1,240 kcal",
+        costLabel: "$18.50",
+        macrosLabel: "P 68g · C 110g · F 42g",
+      }),
+      {
+        scope: "vevent",
+        entity: "meal",
+        shortcode: "MEL-4K7M",
+        filename: "meal.ics",
+        uid: "meal@cubby",
+      },
+      "https://cubby.example.com",
+    );
+    const unfold = (ics: string) => ics.replace(/\r\n[ \t]/g, "");
+    expect(unfold(richMeal.body)).toContain(
+      "DESCRIPTION:Dinner · Takeout / delivery\\nRecipes: Carnitas\\, Salsa Verde\\n1\\,240 kcal · $18.50\\nMacros: P 68g · C 110g · F 42g",
+    );
+
+    const richTask = task({
+      status: "in_progress",
+      assigneeUserId: userId.parse("synthetic-member"),
+      assigneeName: "Alex",
+      projectName: "Kitchen Remodel",
+      trade: "electrical",
+      subjectProductName: "Range Hood",
+      parentTaskName: "Install Appliances",
+      subtaskCount: 5,
+      doneSubtaskCount: 2,
+    });
+    const eventResource = await renderCalDavResource(
+      richTask,
+      defaultCalDavIdentity("vevent", richTask),
+      "https://cubby.example.com",
+    );
+    expect(unfold(eventResource.body)).toContain(
+      "DESCRIPTION:Project: Kitchen Remodel\\nTrade: Electrical & Lighting\\nStatus: In progress\\nAssignee: Alex\\nParent: Install Appliances\\nProduct: Range Hood\\nSubtasks: 2/5 done",
+    );
+
+    const sharedReminder = await renderCalDavResource(
+      richTask,
+      defaultCalDavIdentity("reminders", richTask),
+      "https://cubby.example.com",
+    );
+    expect(unfold(sharedReminder.body)).toContain(
+      "DESCRIPTION:Kitchen Remodel · Electrical & Lighting · In progress · Assigned: Alex · Product: Range Hood · 2/5 subtasks",
+    );
+
+    const personalReminder = await renderCalDavResource(
+      richTask,
+      defaultCalDavIdentity("my-reminders", richTask),
+      "https://cubby.example.com",
+    );
+    expect(unfold(personalReminder.body)).toContain(
+      "DESCRIPTION:Kitchen Remodel · Electrical & Lighting · In progress · Product: Range Hood · 2/5 subtasks",
+    );
+    expect(unfold(personalReminder.body)).not.toContain("Assigned:");
+
+    const bareReminder = await renderCalDavResource(
+      task(),
+      defaultCalDavIdentity("reminders", task()),
+      "https://cubby.example.com",
+    );
+    expect(bareReminder.body).not.toContain("DESCRIPTION:");
   });
 });
 
@@ -469,6 +519,13 @@ const task = (fields: Partial<TaskProjection> = {}): TaskProjection => ({
   completedOn: null,
   topLevel: true,
   assigneeUserId: null,
+  assigneeName: null,
+  projectName: null,
+  trade: null,
+  subjectProductName: null,
+  parentTaskName: null,
+  subtaskCount: 0,
+  doneSubtaskCount: 0,
   updatedAt: "2026-08-14T00:00:00.000Z",
   ...fields,
 });
@@ -642,6 +699,50 @@ describe("renderCalDavResources", () => {
     expect(resources.map((resource) => resource.collection)).toEqual(
       collections,
     );
+  });
+
+  it("keeps tasks completed more than 30 days ago out of Reminders while retaining them in Calendar", async () => {
+    const today = "2026-09-15";
+    const recent = task({
+      status: "done",
+      completedOn: "2026-08-16",
+      dueDate: "2026-08-15",
+      dueEndDate: "2026-08-15",
+    });
+    const agedOut = task({
+      status: "done",
+      completedOn: "2026-08-15",
+      dueDate: "2026-08-14",
+      dueEndDate: "2026-08-14",
+    });
+    const undatedFallback = task({
+      status: "done",
+      completedOn: null,
+      dueDate: null,
+      dueEndDate: null,
+      updatedAt: "2026-08-16T18:00:00.000Z",
+    });
+    const undatedOldFallback = task({
+      status: "done",
+      completedOn: null,
+      dueDate: null,
+      dueEndDate: null,
+      updatedAt: "2026-08-15T18:00:00.000Z",
+    });
+    const collections = async (projection: TaskProjection) =>
+      (
+        await renderCalDavResources(
+          projection,
+          identityFor(projection),
+          origin,
+          today,
+        )
+      ).map((resource) => resource.collection);
+
+    expect(await collections(recent)).toEqual(["completed-tasks", "reminders"]);
+    expect(await collections(agedOut)).toEqual(["completed-tasks"]);
+    expect(await collections(undatedFallback)).toEqual(["reminders"]);
+    expect(await collections(undatedOldFallback)).toEqual([]);
   });
 
   it("round-trips a completed range and renders an undated reminder without bounds", async () => {

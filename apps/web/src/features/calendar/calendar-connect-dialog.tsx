@@ -139,14 +139,18 @@ function SetupNotes() {
       </Description>
       <Description size="xs">
         Rename and reschedule Tasks, and create, rename, and reschedule Meals in
-        Calendar. Timed meals snap to Cubby meal slots; notes, locations,
-        alerts, and other Calendar-only fields are discarded.
+        Calendar. Timed meals snap to Cubby meal slots; Calendar notes show
+        read-only Cubby metadata (project, trade, recipes, calories, cost,
+        macros). Edits to notes, locations, alerts, and other Calendar-only
+        fields are discarded.
       </Description>
       <Description size="xs">
-        Turn on Reminders for the same account to add Cubby Reminders, with
-        every open and done top-level Task, and My Cubby Reminders, with Tasks
-        assigned to you. Create, rename, reschedule, check off, and reopen them
-        in Reminders. Cubby picks a trade for each new reminder.
+        Turn on Reminders for the same account to add My Cubby Reminders (Tasks
+        assigned to you) and Cubby Reminders (unassigned and other household
+        Tasks, plus the last 30 days of completed Tasks). Reminder notes show
+        project, trade, status, and subtask counts. Create, rename, reschedule,
+        check off, and reopen them in Reminders; Cubby picks a trade for each
+        new reminder.
       </Description>
       <Description size="xs">Delete Tasks and Meals in Cubby.</Description>
     </Stack>

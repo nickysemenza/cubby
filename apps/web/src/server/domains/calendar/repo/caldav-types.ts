@@ -5,15 +5,20 @@ import {
   taskShortcode,
   userId,
 } from "@cubby/schemas/identifiers";
-import type { MealType } from "@cubby/schemas/meal-classification";
-import { mealTypeSchema } from "@cubby/schemas/meal-classification";
+import {
+  mealKindSchema,
+  mealTypeSchema,
+  type MealType,
+} from "@cubby/schemas/meal-classification";
 import {
   taskStatusSchema,
+  tradeSchema,
   type TaskStatus,
   type Trade,
 } from "@cubby/schemas/task-fields";
 import { z } from "zod";
 
+import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { effectiveTaskDueDate } from "~/lib/task-dates";
 
 import type {
@@ -30,13 +35,17 @@ type CalDavCountKey = keyof NonNullable<
   CalendarFeedInspection["caldav"]
 >["counts"];
 
+type CalDavCollectionVisibility = "all" | "mine" | "others";
+
 interface CalDavCollectionSpec {
   displayName: string;
   component: CalDavComponent;
   entity: CalendarEntity;
   scope: CalDavIdentityScope;
-  /** Each authenticated user sees only rows assigned to their household member. */
-  perUser: boolean;
+  /** Who sees rows: every member, only the assignee, or everyone else plus unassigned. */
+  visibility: CalDavCollectionVisibility;
+  /** Apple CalDAV calendar-color (#RRGGBBFF). */
+  color: string;
   countKey: CalDavCountKey;
 }
 
@@ -47,7 +56,8 @@ export const CALDAV_COLLECTION_SPEC = {
     component: "vevent",
     entity: "task",
     scope: "vevent",
-    perUser: false,
+    visibility: "all",
+    color: "#0A84FFFF",
     countKey: "tasks",
   },
   "completed-tasks": {
@@ -55,7 +65,8 @@ export const CALDAV_COLLECTION_SPEC = {
     component: "vevent",
     entity: "task",
     scope: "vevent",
-    perUser: false,
+    visibility: "all",
+    color: "#8E8E93FF",
     countKey: "completedTasks",
   },
   meals: {
@@ -63,7 +74,8 @@ export const CALDAV_COLLECTION_SPEC = {
     component: "vevent",
     entity: "meal",
     scope: "vevent",
-    perUser: false,
+    visibility: "all",
+    color: "#34C759FF",
     countKey: "meals",
   },
   reminders: {
@@ -71,7 +83,8 @@ export const CALDAV_COLLECTION_SPEC = {
     component: "vtodo",
     entity: "task",
     scope: "reminders",
-    perUser: false,
+    visibility: "others",
+    color: "#FF9F0AFF",
     countKey: "reminders",
   },
   "my-reminders": {
@@ -79,7 +92,8 @@ export const CALDAV_COLLECTION_SPEC = {
     component: "vtodo",
     entity: "task",
     scope: "my-reminders",
-    perUser: true,
+    visibility: "mine",
+    color: "#0A84FFFF",
     countKey: "myReminders",
   },
 } as const satisfies Record<CalDavCollection, CalDavCollectionSpec>;
@@ -109,6 +123,13 @@ export const calendarProjectionSchema = z.discriminatedUnion("entity", [
     completedOn: z.string().nullable(),
     topLevel: z.boolean(),
     assigneeUserId: userId.nullable(),
+    assigneeName: z.string().nullable().default(null),
+    projectName: z.string().nullable().default(null),
+    trade: tradeSchema.nullable().default(null),
+    subjectProductName: z.string().nullable().default(null),
+    parentTaskName: z.string().nullable().default(null),
+    subtaskCount: z.number().int().nonnegative().default(0),
+    doneSubtaskCount: z.number().int().nonnegative().default(0),
     updatedAt: z.string(),
   }),
   z.object({
@@ -117,11 +138,17 @@ export const calendarProjectionSchema = z.discriminatedUnion("entity", [
     name: z.string().nullable(),
     date: z.string(),
     mealType: mealTypeSchema.nullable(),
+    mealKind: mealKindSchema.default("cooked"),
+    recipeNames: z.array(z.string()).default([]),
+    kcalLabel: z.string().nullable().default(null),
+    costLabel: z.string().nullable().default(null),
+    macrosLabel: z.string().nullable().default(null),
     updatedAt: z.string(),
   }),
 ]);
 export type CalendarProjection = z.infer<typeof calendarProjectionSchema>;
 export type TaskProjection = Extract<CalendarProjection, { entity: "task" }>;
+export type MealProjection = Extract<CalendarProjection, { entity: "meal" }>;
 
 /** The first and last household day a task occupies; both null when undated. */
 export function taskDueDays(projection: TaskProjection): {
@@ -136,24 +163,41 @@ export function taskDueDays(projection: TaskProjection): {
   };
 }
 
-/** Reminders carry open and done top-level work so a check-off can round-trip. */
-export const REMINDER_STATUSES: ReadonlySet<TaskStatus> = new Set([
+/** Reminders carry open and recently done top-level work so check-offs round-trip without syncing years of history. */
+const REMINDER_STATUSES: ReadonlySet<TaskStatus> = new Set([
   "not_started",
   "in_progress",
   "done",
 ]);
-function remindersEligible(projection: TaskProjection): boolean {
-  return projection.topLevel && REMINDER_STATUSES.has(projection.status);
+export const REMINDER_COMPLETED_WINDOW_DAYS = 30;
+
+function reminderCompletedDate(projection: TaskProjection): string | null {
+  if (projection.status !== "done") return null;
+  if (projection.completedOn) return projection.completedOn;
+  const updated = new Date(projection.updatedAt);
+  return Number.isNaN(updated.getTime()) ? null : householdLocalDate(updated);
+}
+
+function remindersEligible(projection: TaskProjection, today: string): boolean {
+  if (!projection.topLevel || !REMINDER_STATUSES.has(projection.status))
+    return false;
+  if (projection.status !== "done") return true;
+  const completedDate = reminderCompletedDate(projection);
+  return (
+    completedDate !== null &&
+    completedDate >= shiftPlainDate(today, -REMINDER_COMPLETED_WINDOW_DAYS)
+  );
 }
 
 /** Every identity scope a canonical record currently appears in. */
 export function calDavScopes(
   projection: CalendarProjection,
+  today = householdLocalDate(new Date()),
 ): CalDavIdentityScope[] {
   if (projection.entity === "meal") return ["vevent"];
   const scopes: CalDavIdentityScope[] = [];
   if (taskDueDays(projection).last) scopes.push("vevent");
-  if (remindersEligible(projection)) {
+  if (remindersEligible(projection, today)) {
     scopes.push("reminders");
     if (projection.assigneeUserId) scopes.push("my-reminders");
   }
@@ -170,12 +214,12 @@ export function calDavCollectionIn(
   return projection.status === "done" ? "completed-tasks" : "tasks";
 }
 
-/** The member whose personal collection holds this resource, if any. */
+/** The member whose assignee scoping applies to this resource, if any. */
 export function calDavResourceOwner(
   collection: CalDavCollection,
   projection: CalendarProjection,
 ): UserId | null {
-  return CALDAV_COLLECTION_SPEC[collection].perUser &&
+  return CALDAV_COLLECTION_SPEC[collection].visibility !== "all" &&
     projection.entity === "task"
     ? projection.assigneeUserId
     : null;

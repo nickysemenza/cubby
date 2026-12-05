@@ -38,6 +38,7 @@ const log = createLogger("caldav");
 const DAV = "DAV:";
 const CALDAV = "urn:ietf:params:xml:ns:caldav";
 const CS = "http://calendarserver.org/ns/";
+const APPLE_ICAL = "http://apple.com/ns/ical/";
 const XML_HEADERS = {
   "Content-Type": "application/xml; charset=utf-8",
   "Cache-Control": "no-store",
@@ -188,6 +189,12 @@ function collectionProps(collection: CalDavCollection, ctag: string): Props {
         DAV,
         "D:displayname",
         CALDAV_COLLECTION_SPEC[collection].displayName,
+      ),
+      element(
+        document,
+        APPLE_ICAL,
+        "A:calendar-color",
+        CALDAV_COLLECTION_SPEC[collection].color,
       ),
       element(document, CS, "CS:getctag", ctag),
       append(

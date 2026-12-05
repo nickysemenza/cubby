@@ -49,6 +49,13 @@ const resource = {
     completedOn: null,
     topLevel: true,
     assigneeUserId: null,
+    assigneeName: null,
+    projectName: null,
+    trade: null,
+    subjectProductName: null,
+    parentTaskName: null,
+    subtaskCount: 0,
+    doneSubtaskCount: 0,
     updatedAt: "2026-09-07T00:00:00.000Z",
   },
 } satisfies CalDavResource;
@@ -71,6 +78,7 @@ async function rendered(...projections: TaskProjection[]) {
         projection,
         (scope) => defaultCalDavIdentity(scope, projection),
         ORIGIN,
+        "2026-09-07",
       )),
     );
   return resources;
@@ -330,11 +338,19 @@ describe("CalendarFeedDurableObject in workerd", () => {
     expect(objects[0]?.data).toContain("Check the filter");
   });
 
-  it("serves Reminders beside events and scopes My Cubby Reminders to the signed-in member", async () => {
-    const open = task("Call the plumber", {
+  it("serves disjoint Reminders lists per member beside events", async () => {
+    const mine = task("Call the plumber", {
       dueDate: "2026-09-07",
       dueEndDate: null,
       assigneeUserId: OWNER,
+      assigneeName: "Nicky",
+      projectName: "Kitchen",
+      trade: "plumbing",
+    });
+    const unassigned = task("Buy furnace filters", {
+      dueDate: "2026-09-07",
+      dueEndDate: null,
+      assigneeUserId: null,
     });
     const done = task("Clean the gutters", {
       dueDate: null,
@@ -342,8 +358,12 @@ describe("CalendarFeedDurableObject in workerd", () => {
       status: "done",
       completedOn: "2026-09-06",
       assigneeUserId: HOUSEMATE,
+      assigneeName: "Alex",
     });
-    const stub = await seededStub([resource, ...(await rendered(open, done))]);
+    const stub = await seededStub([
+      resource,
+      ...(await rendered(mine, unassigned, done)),
+    ]);
     const credential = await seedCredential(stub);
     const authorization = basic(credential.username, credential.password);
     const send = async (path: string, init: RequestInit = {}) => {
@@ -361,7 +381,7 @@ describe("CalendarFeedDurableObject in workerd", () => {
     const listed = async (collection: string, body: string) => {
       const response = await query(collection, body);
       expect(response.status).toBe(207);
-      return [open, done].filter((projection) =>
+      return [mine, unassigned, done].filter((projection) =>
         response.body.includes(href(collection, projection)),
       );
     };
@@ -373,8 +393,14 @@ describe("CalendarFeedDurableObject in workerd", () => {
     expect(home.body).toContain("My Cubby Reminders");
     expect(home.body).toMatch(/name="VTODO"/);
     expect(home.body).toMatch(/getctag[^>]*>1-1</);
+    expect(home.body).toContain("#FF9F0AFF");
+    expect(home.body).toContain("#0A84FFFF");
 
-    expect(await listed("reminders", reminderQuery())).toEqual([open, done]);
+    // OWNER's own task appears only in my-reminders; reminders holds unassigned and housemate work.
+    expect(await listed("reminders", reminderQuery())).toEqual([
+      unassigned,
+      done,
+    ]);
     expect(
       await listed(
         "reminders",
@@ -382,7 +408,7 @@ describe("CalendarFeedDurableObject in workerd", () => {
           '<C:prop-filter name="COMPLETED"><C:is-not-defined/></C:prop-filter>',
         ),
       ),
-    ).toEqual([open]);
+    ).toEqual([unassigned]);
     expect(
       await listed(
         "reminders",
@@ -390,7 +416,7 @@ describe("CalendarFeedDurableObject in workerd", () => {
           '<C:prop-filter name="STATUS"><C:text-match negate-condition="yes">completed</C:text-match></C:prop-filter>',
         ),
       ),
-    ).toEqual([open]);
+    ).toEqual([unassigned]);
     expect(
       await listed(
         "reminders",
@@ -406,7 +432,7 @@ describe("CalendarFeedDurableObject in workerd", () => {
           '<C:time-range start="20260907T000000Z" end="20260908T000000Z"/>',
         ),
       ),
-    ).toEqual([open]);
+    ).toEqual([unassigned]);
     // RFC 4791: a filter for the other component matches nothing, not an error.
     const events = await query(
       "reminders",
@@ -416,16 +442,19 @@ describe("CalendarFeedDurableObject in workerd", () => {
     expect(events.body).not.toContain(".ics");
     expect((await query("tasks", reminderQuery())).body).not.toContain(".ics");
 
-    const mine = await send("/api/caldav/calendars/me/my-reminders/", {
+    const personal = await send("/api/caldav/calendars/me/my-reminders/", {
       method: "PROPFIND",
       headers: { depth: "1" },
     });
-    expect(mine.body).toContain(href("my-reminders", open));
-    expect(mine.body).not.toContain(href("my-reminders", done));
-    const reminder = await send(href("my-reminders", open));
+    expect(personal.body).toContain(href("my-reminders", mine));
+    expect(personal.body).not.toContain(href("my-reminders", unassigned));
+    expect(personal.body).not.toContain(href("my-reminders", done));
+    const reminder = await send(href("my-reminders", mine));
     expect(reminder.status).toBe(200);
     expect(reminder.body).toContain("BEGIN:VTODO");
     expect(reminder.body).toContain("SUMMARY:Call the plumber");
+    expect(reminder.body).toContain("DESCRIPTION:Kitchen · Plumbing");
+    expect((await send(href("reminders", mine))).status).toBe(404);
     expect((await send(href("my-reminders", done))).status).toBe(404);
     const multiGet = await query(
       "my-reminders",
@@ -433,10 +462,10 @@ describe("CalendarFeedDurableObject in workerd", () => {
     );
     expect(multiGet.body).toContain("404 Not Found");
     expect((await stub.inspect(ORIGIN)).caldav?.counts).toEqual({
-      tasks: 2,
+      tasks: 3,
       completedTasks: 0,
       meals: 0,
-      reminders: 2,
+      reminders: 3,
       myReminders: 2,
     });
   });
@@ -565,10 +594,10 @@ describe("CalendarFeedDurableObject in workerd", () => {
         startedAt: "2026-09-07T00:00:00.000Z",
       },
     ]);
-    // The next alarm republishes the snapshot with the Reminders collections.
+    // The next alarm republishes the snapshot with the Reminders collections and metadata.
     expect(inspected.dirty).toEqual({
-      reason: "caldav-reminders",
-      sequence: 5,
+      reason: "caldav-metadata",
+      sequence: 6,
     });
     await runInDurableObject(stub, async (_instance, state) => {
       const store = new CalendarSqlStore(state.storage);
@@ -584,6 +613,13 @@ describe("CalendarFeedDurableObject in workerd", () => {
         completedOn: null,
         topLevel: true,
         assigneeUserId: null,
+        assigneeName: null,
+        projectName: null,
+        trade: null,
+        subjectProductName: null,
+        parentTaskName: null,
+        subtaskCount: 0,
+        doneSubtaskCount: 0,
       });
       expect(store.ctag()).toBe("1-0");
       await state.storage.deleteAlarm();

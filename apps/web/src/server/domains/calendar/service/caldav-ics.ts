@@ -1,11 +1,16 @@
 import {
+  MEAL_KIND_LABELS,
   MEAL_SLOT_DURATION_MINUTES,
   MEAL_TYPE_LABELS,
   MEAL_TYPE_START_MINUTES,
   mealTypeValues,
   type MealType,
 } from "@cubby/schemas/meal-classification";
-import { tradeSchema } from "@cubby/schemas/task-fields";
+import {
+  TASK_STATUS_LABELS,
+  TRADE_LABELS,
+  tradeSchema,
+} from "@cubby/schemas/task-fields";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { TZDate } from "@date-fns/tz";
 import ICAL from "ical.js";
@@ -436,6 +441,60 @@ function setTodoStatus(todo: ICAL.Component, projection: TaskProjection) {
   );
 }
 
+function renderCalDavDescription(
+  projection: CalendarProjection,
+  collection: CalDavCollection,
+): string | null {
+  if (projection.entity === "meal") {
+    const lines: string[] = [];
+    const header: string[] = [];
+    if (projection.mealType && projection.name)
+      header.push(MEAL_TYPE_LABELS[projection.mealType]);
+    if (projection.mealKind !== "cooked")
+      header.push(MEAL_KIND_LABELS[projection.mealKind]);
+    if (header.length > 0) lines.push(header.join(" · "));
+    if (projection.recipeNames.length > 0)
+      lines.push(`Recipes: ${projection.recipeNames.join(", ")}`);
+    const stats = [projection.kcalLabel, projection.costLabel].filter(
+      (value): value is string => Boolean(value),
+    );
+    if (stats.length > 0) lines.push(stats.join(" · "));
+    if (projection.macrosLabel) lines.push(`Macros: ${projection.macrosLabel}`);
+    return lines.length > 0 ? lines.join("\n") : null;
+  }
+  if (CALDAV_COLLECTION_SPEC[collection].component === "vtodo") {
+    const parts: string[] = [];
+    if (projection.projectName) parts.push(projection.projectName);
+    if (projection.trade) parts.push(TRADE_LABELS[projection.trade]);
+    if (projection.status === "in_progress")
+      parts.push(TASK_STATUS_LABELS.in_progress);
+    if (collection === "reminders" && projection.assigneeName)
+      parts.push(`Assigned: ${projection.assigneeName}`);
+    if (projection.subjectProductName)
+      parts.push(`Product: ${projection.subjectProductName}`);
+    if (projection.subtaskCount > 0)
+      parts.push(
+        `${projection.doneSubtaskCount}/${projection.subtaskCount} subtasks`,
+      );
+    return parts.length > 0 ? parts.join(" · ") : null;
+  }
+  const lines: string[] = [];
+  if (projection.projectName) lines.push(`Project: ${projection.projectName}`);
+  if (projection.trade) lines.push(`Trade: ${TRADE_LABELS[projection.trade]}`);
+  lines.push(`Status: ${TASK_STATUS_LABELS[projection.status]}`);
+  if (projection.assigneeName)
+    lines.push(`Assignee: ${projection.assigneeName}`);
+  if (projection.parentTaskName)
+    lines.push(`Parent: ${projection.parentTaskName}`);
+  if (projection.subjectProductName)
+    lines.push(`Product: ${projection.subjectProductName}`);
+  if (projection.subtaskCount > 0)
+    lines.push(
+      `Subtasks: ${projection.doneSubtaskCount}/${projection.subtaskCount} done`,
+    );
+  return lines.join("\n");
+}
+
 /** Deterministic bytes: unrelated entity changes must not churn strong ETags. */
 export async function renderCalDavResource(
   projection: CalendarProjection,
@@ -477,6 +536,8 @@ export async function renderCalDavResource(
     );
     item.addPropertyWithValue("transp", "TRANSPARENT");
   }
+  const description = renderCalDavDescription(projection, collection);
+  if (description) item.addPropertyWithValue("description", description);
   calendar.addSubcomponent(item);
   const body = serializeCalendarComponent(calendar);
   const etag = `"${await sha256Hex(body)}"`;
@@ -497,9 +558,10 @@ export async function renderCalDavResources(
   projection: CalendarProjection,
   identityFor: (scope: CalDavIdentityScope) => CalendarIdentity,
   origin: string,
+  today?: string,
 ): Promise<CalDavResource[]> {
   return Promise.all(
-    calDavScopes(projection).map((scope) =>
+    calDavScopes(projection, today).map((scope) =>
       renderCalDavResource(projection, identityFor(scope), origin),
     ),
   );
