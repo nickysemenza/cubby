@@ -193,13 +193,19 @@ it("backs off exponentially on consecutive rate limits and resets after a succes
     vi.advanceTimersByTime(480_000);
     expect(await store.limit(60_000, true)).toBe(960_000);
     vi.advanceTimersByTime(960_000);
-    expect(await store.limit(60_000, true)).toBe(1_800_000);
-    vi.advanceTimersByTime(1_800_000);
-    expect(await store.limit(60_000, true)).toBe(1_800_000);
+    expect(await store.limit(60_000, true)).toBe(1_920_000);
+    vi.advanceTimersByTime(1_920_000);
+    expect(await store.limit(60_000, true)).toBe(3_840_000);
+    vi.advanceTimersByTime(3_840_000);
+    expect(await store.limit(60_000, true)).toBe(7_680_000);
+    vi.advanceTimersByTime(7_680_000);
+    expect(await store.limit(60_000, true)).toBe(14_400_000);
+    vi.advanceTimersByTime(14_400_000);
+    expect(await store.limit(60_000, true)).toBe(14_400_000);
     await store.clearLimitStreak();
-    vi.advanceTimersByTime(1_800_000);
+    vi.advanceTimersByTime(14_400_000);
     expect(await store.limit(60_000, true)).toBe(60_000);
-    expect((await store.gate()).upstream429Count).toBe(8);
+    expect((await store.gate()).upstream429Count).toBe(11);
   } finally {
     vi.useRealTimers();
   }

@@ -163,7 +163,19 @@ it("slices backfill by inclusive placement date and retains the next slice on a 
       source: "local_gate",
       retryAfterMs: 50000,
     });
+  const beforeFirst = Date.now();
   await nextPage();
+  const [paced] = await readPasses(ctx.db, {
+    name: runExecutePass.name,
+    runId: id,
+  });
+  expect(paced?.availableAt?.getTime()).toBeGreaterThanOrEqual(
+    beforeFirst + 60_000,
+  );
+  await getDb(ctx.db)
+    .update(kernelPass)
+    .set({ availableAt: new Date(0) })
+    .where(eq(kernelPass.runId, id));
   await nextPage();
   expect(searchOrders.mock.calls.map(([request]) => request.filters)).toEqual([
     { status: "all", date: { from, to: shiftPlainDate(to, -2) } },
@@ -371,7 +383,7 @@ it("bisects backfill slices on upstream_response_rejected and skips only an unre
   });
 
   const q = getDb(ctx.db);
-  for (let step = 0; step < 12; step++) {
+  for (let step = 0; step < 20; step++) {
     const [owner] = await q.select().from(run).where(eq(run.id, id));
     if (owner?.status === "completed") break;
     if (!(await nextPage())) {
