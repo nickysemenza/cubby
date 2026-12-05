@@ -1,7 +1,4 @@
 import { fieldSuggestionsInput } from "@cubby/schemas/ai";
-import { entityFieldEnvelopeFields } from "@cubby/schemas/entity-field-envelopes";
-import { fieldEnvelopeFor, fieldValueOf } from "@cubby/schemas/field-envelope";
-import { basisValueOf } from "@cubby/schemas/field-suggestion";
 import type { RunId } from "@cubby/schemas/identifiers";
 import { sweepFieldTargets } from "@cubby/schemas/run-fields";
 import {
@@ -21,10 +18,7 @@ import { entityCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { resolveLiveShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
-import {
-  suggestionValueSchema,
-  type SuggestionValue,
-} from "../repo/suggestion-sweep-state";
+const SUGGESTION_SWEEP_PAGE_SIZE = 100;
 
 export type SuggestionSweepPorts = {
   /** Entity operations need the authenticated request's kernel services. */
@@ -35,14 +29,7 @@ export type SuggestionSweepPorts = {
   /** Test seam that pauses after a persisted number of processed targets. */
   pauseAfter?: number;
 };
-type SweepTarget = {
-  id: string;
-  currentValue: SuggestionValue;
-  entityId: string;
-  basis: Record<string, string | null>;
-  field: string;
-};
-const sweepListRowSchema = z.object({ id: z.string() }).passthrough();
+const sweepListRowSchema = z.object({ id: z.string() });
 const sweepRunInputSchema = sweepFieldTargets.element.extend({
   entity: fieldSuggestionsInput.shape.entity,
   model: supportedDecisionModelSchema.optional(),
@@ -62,87 +49,66 @@ export async function suggestionSweepInput(
   });
 }
 
+export type RosterSuggestionTargetsPageResult = {
+  queued: number;
+  rowsSeen: number;
+  totalCount: number;
+  hasMore: boolean;
+};
+
 /**
- * Reconciles each listed record and links the field Asks to the owning Sweep.
+ * Reconciles one bounded page of listed records and links the field Asks to the
+ * owning Sweep.
  */
-export async function rosterSuggestionTargets(
+export async function rosterSuggestionTargetsPage(
   db: Database,
   runId: RunId,
   storedInput: unknown,
   ports: SuggestionSweepPorts,
-) {
+  pageIndex: number,
+  pageSize = SUGGESTION_SWEEP_PAGE_SIZE,
+): Promise<RosterSuggestionTargetsPageResult> {
   const input = sweepRunInputSchema.parse(storedInput);
-  let pageIndex = 0;
-  let rowsSeen = 0;
-  let totalCount = 0;
-  const targets: SweepTarget[] = [];
-  do {
-    const command = entityCommandSchema.parse({
-      action: "list",
-      entity: input.entity,
-      filters: input.filters,
-      pagination: { pageIndex, pageSize: 500 },
-    });
-    const listed = await executeEntity(ports.context, command);
-    if (listed.action !== "list")
-      throw new Error(
-        "Suggestion sweep target read returned a non-list result",
-      );
-    const items = z.array(sweepListRowSchema).parse(listed.items);
-    rowsSeen += items.length;
-    totalCount = z.number().parse(listed.meta.totalCount);
-    const recordIds = await resolveLiveShortcodes(
-      db,
-      items.map((row) => row.id),
-      input.entity,
-    );
-    for (const row of items) {
-      const recordId = recordIds.get(row.id);
-      if (!recordId) continue;
-      const governedFields = entityFieldEnvelopeFields[input.entity];
-      const valueOf = (key: string) => {
-        if (!Object.hasOwn(governedFields, key)) return row[key];
-        const envelope = fieldEnvelopeFor(row, key);
-        return envelope ? fieldValueOf(envelope) : null;
-      };
-      const basis = Object.fromEntries(
-        [
-          ...new Set([
-            ...Object.keys(row).filter((key) => key !== "fields"),
-            ...Object.keys(governedFields),
-          ]),
-        ].map((key) => [key, basisValueOf(valueOf(key))]),
-      );
-      for (const field of input.fields) {
-        const currentValue = suggestionValueSchema.parse(
-          valueOf(field) ?? null,
-        );
-        targets.push({
-          id: row.id,
-          entityId: recordId,
-          currentValue,
-          basis,
-          field,
-        });
-      }
-    }
-    pageIndex++;
-  } while (rowsSeen < totalCount);
-  const { reconcileNow } = await import("~/server/kernel/api");
-  await reconcileNow(
+  const command = entityCommandSchema.parse({
+    action: "list",
+    entity: input.entity,
+    filters: input.filters,
+    pagination: { pageIndex, pageSize },
+  });
+  const listed = await executeEntity(ports.context, command);
+  if (listed.action !== "list")
+    throw new Error("Suggestion sweep target read returned a non-list result");
+  const items = z.array(sweepListRowSchema).parse(listed.items);
+  const totalCount = z.number().parse(listed.meta.totalCount);
+  const rowsSeen = pageIndex * pageSize + items.length;
+  const recordIds = await resolveLiveShortcodes(
     db,
-    [
-      ...new Map(
-        targets.map((target) => [
-          target.entityId,
-          {
-            kind: "fields",
-            key: `${input.entity}:${target.entityId}`,
-          },
-        ]),
-      ).values(),
-    ],
-    { runId },
+    items.map((row) => row.id),
+    input.entity,
   );
-  return targets.length;
+  const uniqueEntityIds = new Set<string>();
+  let queued = 0;
+  for (const row of items) {
+    const recordId = recordIds.get(row.id);
+    if (!recordId) continue;
+    queued += input.fields.length;
+    uniqueEntityIds.add(recordId);
+  }
+  if (uniqueEntityIds.size > 0) {
+    const { reconcileNow } = await import("~/server/kernel/api");
+    await reconcileNow(
+      db,
+      [...uniqueEntityIds].map((entityId) => ({
+        kind: "fields",
+        key: `${input.entity}:${entityId}`,
+      })),
+      { runId },
+    );
+  }
+  return {
+    queued,
+    rowsSeen,
+    totalCount,
+    hasMore: items.length > 0 && rowsSeen < totalCount,
+  };
 }

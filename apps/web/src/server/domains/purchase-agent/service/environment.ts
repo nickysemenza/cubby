@@ -50,12 +50,18 @@ export type DispatchInput = {
   signal: AgentSignal;
 };
 
-/** The dispatch Pass lease and the class under which the kernel admitted it. */
+/** The dispatch lease and the class under which the host admitted it. */
 export type PurchaseCoordinatorClaim = {
   token: string;
   sendBefore: number;
   workClass: WorkClass;
   drainAdmitted?: true;
+  /** Present when RunDurableObject drives this coordinator turn instead of a run.execute Pass. */
+  mode?: "pass" | "run_actor";
+  /** Active Run.dispatchEventId generation for RunDO-hosted coordinator fencing. */
+  generation?: string;
+  /** Owning Run id for RunDO-hosted coordinator fencing. */
+  runId?: string;
 };
 
 export type CoordinatorPage =

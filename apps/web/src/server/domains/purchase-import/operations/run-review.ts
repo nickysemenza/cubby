@@ -12,6 +12,7 @@ import {
 import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
 import {
   and,
+  asc,
   eq,
   inArray,
   isNotNull,
@@ -355,19 +356,24 @@ async function staleRunStillEligible(
   return Boolean(current);
 }
 
+export const EXPIRE_STALE_RUNS_LIMIT = 25;
+
 /**
- * Activity is the newest of the Run row, its operations and progress reports.
- * Agent settlement retains its Mail/photo review behavior; other abandoned
- * Runs fail without requiring an agent session or removing committed writes.
+ * Bounded page of stale-Run expiry. Activity is the newest of the Run row, its
+ * operations and progress reports. Agent settlement retains its Mail/photo
+ * review behavior; other abandoned Runs fail without requiring an agent session
+ * or removing committed writes.
  */
-export async function expireStaleRuns(
+export async function expireStaleRunsPage(
   db: Database,
   now = new Date(),
   {
     exempt = [],
+    limit = EXPIRE_STALE_RUNS_LIMIT,
   }: {
     /** Runs holding or queued for a coordinator turn: alive however long. */
     exempt?: readonly string[];
+    limit?: number;
   } = {},
 ) {
   const cutoff = new Date(now.getTime() - STALE_RUN_MS);
@@ -389,7 +395,9 @@ export async function expireStaleRuns(
             )
           : undefined,
       ),
-    );
+    )
+    .orderBy(asc(runTable.updatedAt), asc(runTable.id))
+    .limit(limit);
   let expired = 0;
   const failures: Array<{ runId: RunId; error: string }> = [];
   for (const run of stale) {
@@ -440,6 +448,24 @@ export async function expireStaleRuns(
       });
     }
   }
+  return { expired, failures, more: stale.length >= limit && expired > 0 };
+}
+
+/**
+ * Activity is the newest of the Run row, its operations and progress reports.
+ * Agent settlement retains its Mail/photo review behavior; other abandoned
+ * Runs fail without requiring an agent session or removing committed writes.
+ */
+export async function expireStaleRuns(
+  db: Database,
+  now = new Date(),
+  options: {
+    /** Runs holding or queued for a coordinator turn: alive however long. */
+    exempt?: readonly string[];
+    limit?: number;
+  } = {},
+) {
+  const { expired, failures } = await expireStaleRunsPage(db, now, options);
   return { expired, failures };
 }
 

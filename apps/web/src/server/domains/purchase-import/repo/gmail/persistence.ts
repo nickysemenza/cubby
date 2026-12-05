@@ -16,6 +16,7 @@ import {
   asc,
   desc,
   eq,
+  gt,
   inArray,
   isNotNull,
   isNull,
@@ -644,10 +645,19 @@ async function deleteRetiredAttachmentKey(
     .where(eq(orderMailAttachment.id, retired.id));
 }
 
+const ORIGINAL_DISPOSAL_PAGE_SIZE = 50;
+
+export type OriginalDisposalPageResult = {
+  cleared: number;
+  more: boolean;
+  nextAfterId: string | null;
+};
+
 /** A correction can restore readable bytes while unrelated retired uploads still need disposal. */
 async function retryRetiredAttachmentKeys(
   db: Database,
   storage: OrderMailAttachmentStorage,
+  limit = ORIGINAL_DISPOSAL_PAGE_SIZE,
 ) {
   const pending = await getDb(db)
     .select({
@@ -656,7 +666,8 @@ async function retryRetiredAttachmentKeys(
     })
     .from(orderMailAttachment)
     .where(sql`cardinality(${orderMailAttachment.pendingDeleteKeys}) > 0`)
-    .orderBy(asc(orderMailAttachment.createdAt), asc(orderMailAttachment.id));
+    .orderBy(asc(orderMailAttachment.createdAt), asc(orderMailAttachment.id))
+    .limit(limit);
   const failures: unknown[] = [];
   for (const row of pending)
     for (const key of row.keys) {
@@ -666,26 +677,37 @@ async function retryRetiredAttachmentKeys(
         failures.push(error);
       }
     }
-  return failures;
+  return { failures, more: pending.length >= limit };
 }
 
 /**
- * Durable retry for disposal: an unrelated Email whose original
- * survived (disposal failed after its disposition committed) is disposed of
- * again; a protected original is kept, as at resolve time.
+ * Durable paged retry for disposal: clears up to `limit` unrelated Emails whose
+ * original survived (disposal failed after its disposition committed); a
+ * protected original is kept, as at resolve time.
  */
-export async function disposeUnrelatedOriginals(
+export async function disposeUnrelatedOriginalsPage(
   db: Database,
   storage: OrderMailAttachmentStorage,
-) {
-  const failures = await retryRetiredAttachmentKeys(db, storage);
-  try {
-    await cleanupAbandonedMailAttachmentUploads(db, storage);
-  } catch (error) {
-    failures.push(error);
+  {
+    limit = ORIGINAL_DISPOSAL_PAGE_SIZE,
+    afterId = null,
+  }: { limit?: number; afterId?: string | null } = {},
+): Promise<OriginalDisposalPageResult> {
+  const failures: unknown[] = [];
+  let moreRetiredKeys = false;
+  if (!afterId) {
+    const retried = await retryRetiredAttachmentKeys(db, storage, limit);
+    failures.push(...retried.failures);
+    moreRetiredKeys = retried.more && retried.failures.length === 0;
+    try {
+      await cleanupAbandonedMailAttachmentUploads(db, storage);
+    } catch (error) {
+      failures.push(error);
+    }
   }
   const retained = await getDb(db)
     .select({
+      id: emailTable.id,
       ledgerPartyId: emailTable.ledgerPartyId,
       mailboxId: emailTable.mailboxId,
       messageId: emailTable.messageId,
@@ -697,11 +719,22 @@ export async function disposeUnrelatedOriginals(
         eq(emailTable.classification, "unrelated"),
         isNotNull(emailTable.orderMailId),
         isNull(emailTable.contentClearedAt),
+        afterId
+          ? gt(emailTable.id, parseEntityId("email", afterId))
+          : undefined,
       ),
-    );
+    )
+    .orderBy(asc(emailTable.id))
+    .limit(limit);
+  let cleared = 0;
   for (const message of retained) {
     try {
-      await clearUnrelatedOriginal(db, message, storage);
+      const protectedOriginal = await clearUnrelatedOriginal(
+        db,
+        message,
+        storage,
+      );
+      if (!protectedOriginal) cleared += 1;
     } catch (error) {
       failures.push(error);
     }
@@ -715,15 +748,37 @@ export async function disposeUnrelatedOriginals(
         )
         .join("\n"),
     );
-  return retained.length;
+  const moreEmails = retained.length >= limit;
+  return {
+    cleared,
+    more: moreEmails || moreRetiredKeys,
+    nextAfterId: moreEmails ? (retained.at(-1)?.id ?? null) : null,
+  };
 }
 
-/** Expiry disposes abandoned member-search caches; assigned import evidence stays frozen. */
-export async function disposeExpiredSearchOriginals(
+/**
+ * Durable retry for disposal: an unrelated Email whose original
+ * survived (disposal failed after its disposition committed) is disposed of
+ * again; a protected original is kept, as at resolve time.
+ */
+export async function disposeUnrelatedOriginals(
+  db: Database,
+  storage: OrderMailAttachmentStorage,
+  limit = ORIGINAL_DISPOSAL_PAGE_SIZE,
+) {
+  return (await disposeUnrelatedOriginalsPage(db, storage, { limit })).cleared;
+}
+
+/** Paged expiry disposal for abandoned member-search caches; assigned import evidence stays frozen. */
+export async function disposeExpiredSearchOriginalsPage(
   db: Database,
   storage: OrderMailAttachmentStorage,
   now = new Date(),
-) {
+  {
+    limit = ORIGINAL_DISPOSAL_PAGE_SIZE,
+    afterId = null,
+  }: { limit?: number; afterId?: string | null } = {},
+): Promise<OriginalDisposalPageResult> {
   const expired = await getDb(db)
     .select({ id: emailTable.id, runId: emailTable.runId })
     .from(emailTable)
@@ -732,8 +787,13 @@ export async function disposeExpiredSearchOriginals(
         eq(emailTable.searchOrigin, "member_search"),
         lte(emailTable.searchExpiresAt, now),
         isNull(emailTable.contentClearedAt),
+        afterId
+          ? gt(emailTable.id, parseEntityId("email", afterId))
+          : undefined,
       ),
-    );
+    )
+    .orderBy(asc(emailTable.id))
+    .limit(limit);
   let cleared = 0;
   const failures: unknown[] = [];
   for (const candidate of expired) {
@@ -795,7 +855,23 @@ export async function disposeExpiredSearchOriginals(
         )
         .join("\n"),
     );
-  return cleared;
+  const more = expired.length >= limit;
+  return {
+    cleared,
+    more,
+    nextAfterId: more ? (expired.at(-1)?.id ?? null) : null,
+  };
+}
+
+/** Expiry disposes abandoned member-search caches; assigned import evidence stays frozen. */
+export async function disposeExpiredSearchOriginals(
+  db: Database,
+  storage: OrderMailAttachmentStorage,
+  now = new Date(),
+  limit = ORIGINAL_DISPOSAL_PAGE_SIZE,
+) {
+  return (await disposeExpiredSearchOriginalsPage(db, storage, now, { limit }))
+    .cleared;
 }
 
 class GmailPersistenceError extends Error {

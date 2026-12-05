@@ -133,11 +133,13 @@ function searchArtifactCleanupStep(): StepDriver {
 }
 
 const imageRef = (id: string) => `image:${id}`;
+const EXIF_DEFAULT_PAGE_SIZE = 8;
+const EXIF_PAGE_TIME_BUDGET_MS = 8_000;
 
 function exifStep(
   ports: MaintenancePorts,
 ): StepDriversFor<"maintenance">["exif"] {
-  const pageSize = ports.pageSize?.exif ?? 50;
+  const pageSize = ports.pageSize?.exif ?? EXIF_DEFAULT_PAGE_SIZE;
   return {
     count: async ({ db }) => {
       // The keyset cursor walks the backlog once under this cutoff; rows
@@ -160,7 +162,7 @@ function exifStep(
         const counts = await extractImages(db, readmitted, ports);
         // A ref someone else already re-admitted or fixed is not retried.
         counts.delta.skipped += refs.length - readmitted.length;
-        return counts;
+        return { delta: counts.delta, errors: counts.errors };
       });
       if (retried) return retried;
       const cursor = z
@@ -177,13 +179,19 @@ function exifStep(
         db,
         rows.map((row) => row.id),
         ports,
+        { deadline: performance.now() + EXIF_PAGE_TIME_BUDGET_MS },
       );
+      const stoppedEarly = counts.processed < rows.length;
+      const nextCursor =
+        counts.processed > 0
+          ? (rows[counts.processed - 1]?.cursor ?? cursor)
+          : cursor;
       return {
         kind: "progress",
         delta: counts.delta,
         errors: counts.errors,
-        cursor: rows.at(-1)?.cursor ?? cursor,
-        done: rows.length < pageSize,
+        cursor: nextCursor,
+        done: !stoppedEarly && rows.length < pageSize,
       };
     },
   };
@@ -198,10 +206,18 @@ async function extractImages(
   db: Database,
   ids: readonly ImageId[],
   ports: MaintenancePorts,
+  options?: { deadline?: number },
 ) {
   const delta = { done: 0, failed: 0, skipped: 0 };
   const errors: RunStepError[] = [];
+  let processed = 0;
   for (const id of ids) {
+    if (
+      processed > 0 &&
+      options?.deadline !== undefined &&
+      performance.now() >= options.deadline
+    )
+      break;
     try {
       const outcome = await extractAndStoreImageMetadata(
         db,
@@ -220,8 +236,223 @@ async function extractImages(
       delta.failed += 1;
       errors.push(failure(message, imageRef(id)));
     }
+    processed += 1;
   }
-  return { delta, errors };
+  return { delta, errors, processed };
+}
+
+// Mirrors EXPIRE_STALE_RUNS_LIMIT in purchase-import/operations/run-review.ts
+// (maintenance/service cannot import an operations module directly).
+const EXPIRE_STALE_RUNS_PAGE_SIZE = 25;
+
+const runsStepCursor = z
+  .object({
+    phase: z.enum(["expire", "reconcile", "retention"]),
+    expired: z.number().int().nonnegative().default(0),
+    reconciled: z.number().int().nonnegative().default(0),
+    asksPruned: z.number().int().nonnegative().default(0),
+    answersPruned: z.number().int().nonnegative().default(0),
+    aiUsageRolledUp: z.number().int().nonnegative().default(0),
+    runInputsStripped: z.number().int().nonnegative().default(0),
+  })
+  .nullable();
+
+function runsStep(): StepDriver {
+  return {
+    page: async ({ db, step }) => {
+      const state = runsStepCursor.parse(step.cursor ?? null) ?? {
+        phase: "expire" as const,
+        expired: 0,
+        reconciled: 0,
+        asksPruned: 0,
+        answersPruned: 0,
+        aiUsageRolledUp: 0,
+        runInputsStripped: 0,
+      };
+      try {
+        if (state.phase === "expire") {
+          const { maintainRunHistory } =
+            await import("~/server/workflows/catch-up");
+          const history = await maintainRunHistory(db);
+          const expired = state.expired + history.expired;
+          const reconciled = state.reconciled + history.reconciled;
+          const errors = history.failures.map((entry) =>
+            failure(
+              `Stale Run could not be moved to review: ${entry.error}`,
+              `run:${entry.runId}`,
+            ),
+          );
+          const moreToExpire = history.expired >= EXPIRE_STALE_RUNS_PAGE_SIZE;
+          const nextState = {
+            ...state,
+            phase: moreToExpire ? ("expire" as const) : ("retention" as const),
+            expired,
+            reconciled,
+          };
+          return {
+            kind: "progress",
+            delta: {
+              done: history.expired + history.reconciled,
+              failed: errors.length,
+            },
+            ...(errors.length && { errors }),
+            cursor: nextState,
+            meta: detail({
+              expired: nextState.expired,
+              reconciled: nextState.reconciled,
+              asksPruned: nextState.asksPruned,
+              answersPruned: nextState.answersPruned,
+              aiUsageRolledUp: nextState.aiUsageRolledUp,
+              runInputsStripped: nextState.runInputsStripped,
+            }),
+            done: false,
+          };
+        }
+        if (state.phase === "reconcile") {
+          const { reconcileRunPasses } =
+            await import("~/server/workflows/runs/reconcile-pass");
+          const count = await reconcileRunPasses(db);
+          const nextState = {
+            ...state,
+            phase: "retention" as const,
+            reconciled: state.reconciled + count,
+          };
+          return {
+            kind: "progress",
+            delta: { done: count },
+            cursor: nextState,
+            meta: detail({
+              expired: nextState.expired,
+              reconciled: nextState.reconciled,
+              asksPruned: nextState.asksPruned,
+              answersPruned: nextState.answersPruned,
+              aiUsageRolledUp: nextState.aiUsageRolledUp,
+              runInputsStripped: nextState.runInputsStripped,
+            }),
+            done: false,
+          };
+        }
+        const { runMachineryRetentionPage } =
+          await import("~/server/domains/maintenance/repo/machinery-retention");
+        const retention = await runMachineryRetentionPage(db);
+        const nextState = {
+          ...state,
+          phase: "retention" as const,
+          asksPruned: state.asksPruned + retention.asksPruned,
+          answersPruned: state.answersPruned + retention.answersPruned,
+          aiUsageRolledUp: state.aiUsageRolledUp + retention.aiUsageRolledUp,
+          runInputsStripped:
+            state.runInputsStripped + retention.runInputsStripped,
+        };
+        return {
+          kind: "progress",
+          delta: {
+            done:
+              retention.asksPruned +
+              retention.answersPruned +
+              retention.aiUsageRolledUp +
+              retention.runInputsStripped,
+          },
+          cursor: retention.more ? nextState : null,
+          meta: detail({
+            expired: nextState.expired,
+            reconciled: nextState.reconciled,
+            asksPruned: nextState.asksPruned,
+            answersPruned: nextState.answersPruned,
+            aiUsageRolledUp: nextState.aiUsageRolledUp,
+            runInputsStripped: nextState.runInputsStripped,
+          }),
+          done: !retention.more,
+        };
+      } catch (error) {
+        const errors = failuresOf(error);
+        return {
+          kind: "progress",
+          delta: { failed: errors.length },
+          errors,
+          done: true,
+        };
+      }
+    },
+  };
+}
+
+const originalDisposalCursor = z
+  .object({
+    unrelatedAfter: z.uuid().nullable().default(null),
+    unrelatedDone: z.boolean().default(false),
+    expiredAfter: z.uuid().nullable().default(null),
+    expiredDone: z.boolean().default(false),
+  })
+  .nullable();
+
+function originalDisposalStep(): StepDriver {
+  return {
+    page: async ({ db, step }) => {
+      const state = originalDisposalCursor.parse(step.cursor ?? null) ?? {
+        unrelatedAfter: null,
+        unrelatedDone: false,
+        expiredAfter: null,
+        expiredDone: false,
+      };
+      const [
+        { disposeUnrelatedOriginalsPage, disposeExpiredSearchOriginalsPage },
+        { productionOrderMailAttachmentStorage },
+      ] = await Promise.all([
+        import("~/server/domains/purchase-import/repo/gmail/persistence"),
+        import("~/server/domains/purchase-import/repo/gmail/attachment-storage"),
+      ]);
+      const [unrelatedResult, expiredResult] = await Promise.allSettled([
+        state.unrelatedDone
+          ? Promise.resolve({ cleared: 0, more: false, nextAfterId: null })
+          : disposeUnrelatedOriginalsPage(
+              db,
+              productionOrderMailAttachmentStorage,
+              { afterId: state.unrelatedAfter },
+            ),
+        state.expiredDone
+          ? Promise.resolve({ cleared: 0, more: false, nextAfterId: null })
+          : disposeExpiredSearchOriginalsPage(
+              db,
+              productionOrderMailAttachmentStorage,
+              new Date(),
+              { afterId: state.expiredAfter },
+            ),
+      ]);
+      const results = [unrelatedResult, expiredResult];
+      const errors = results.flatMap((result) =>
+        result.status === "rejected" ? failuresOf(result.reason) : [],
+      );
+      const doneCount = results.reduce(
+        (total, result) =>
+          total + (result.status === "fulfilled" ? result.value.cleared : 0),
+        0,
+      );
+      const unrelatedMore =
+        unrelatedResult.status === "fulfilled" && unrelatedResult.value.more;
+      const expiredMore =
+        expiredResult.status === "fulfilled" && expiredResult.value.more;
+      const more = unrelatedMore || expiredMore;
+      return {
+        kind: "progress",
+        delta: { done: doneCount, failed: errors.length },
+        ...(errors.length && { errors }),
+        cursor: more
+          ? {
+              unrelatedAfter: unrelatedMore
+                ? unrelatedResult.value.nextAfterId
+                : null,
+              unrelatedDone: !unrelatedMore,
+              expiredAfter: expiredMore
+                ? expiredResult.value.nextAfterId
+                : null,
+              expiredDone: !expiredMore,
+            }
+          : null,
+        done: !more,
+      };
+    },
+  };
 }
 
 /** One driver per declared maintenance step; the manifest owns their order. */
@@ -284,62 +515,8 @@ export function maintenanceStepDrivers(
       );
       return { done: retired?.retired ?? 0 };
     }),
-    runs: onceStep(async ({ db }) => {
-      const [{ maintainRunHistory }, { runMachineryRetentionPage }] =
-        await Promise.all([
-          import("~/server/workflows/catch-up"),
-          import("~/server/domains/maintenance/repo/machinery-retention"),
-        ]);
-      const history = await maintainRunHistory(db);
-      const retention = await runMachineryRetentionPage(db);
-      return {
-        done:
-          history.expired +
-          history.reconciled +
-          retention.asksPruned +
-          retention.answersPruned +
-          retention.aiUsageRolledUp +
-          retention.runInputsStripped,
-        more: retention.more,
-        errors: history.failures.map((entry) =>
-          failure(
-            `Stale Run could not be moved to review: ${entry.error}`,
-            `run:${entry.runId}`,
-          ),
-        ),
-        meta: detail({
-          expired: history.expired,
-          reconciled: history.reconciled,
-          asksPruned: retention.asksPruned,
-          answersPruned: retention.answersPruned,
-          aiUsageRolledUp: retention.aiUsageRolledUp,
-          runInputsStripped: retention.runInputsStripped,
-        }),
-      };
-    }),
-    "original-disposal": onceStep(async ({ db }) => {
-      const [
-        { disposeUnrelatedOriginals, disposeExpiredSearchOriginals },
-        { productionOrderMailAttachmentStorage },
-      ] = await Promise.all([
-        import("~/server/domains/purchase-import/repo/gmail/persistence"),
-        import("~/server/domains/purchase-import/repo/gmail/attachment-storage"),
-      ]);
-      const results = await Promise.allSettled([
-        disposeUnrelatedOriginals(db, productionOrderMailAttachmentStorage),
-        disposeExpiredSearchOriginals(db, productionOrderMailAttachmentStorage),
-      ]);
-      return {
-        done: results.reduce(
-          (total, result) =>
-            total + (result.status === "fulfilled" ? result.value : 0),
-          0,
-        ),
-        errors: results.flatMap((result) =>
-          result.status === "rejected" ? failuresOf(result.reason) : [],
-        ),
-      };
-    }),
+    runs: runsStep(),
+    "original-disposal": originalDisposalStep(),
     // Derived values rebuild through their own hourly pass (ADR 0025);
     // this step owns the search artifacts no mark reaches: documents of
     // records removed before their triggers existed, and retired vectors.

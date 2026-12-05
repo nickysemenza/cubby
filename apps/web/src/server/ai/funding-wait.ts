@@ -1,5 +1,6 @@
 import type { RunId } from "@cubby/schemas/identifiers";
 import { askState, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
+import { runStatus } from "@cubby/schemas/run-fields";
 import { sql } from "drizzle-orm";
 
 import {
@@ -8,7 +9,10 @@ import {
   readAiBudget,
 } from "~/server/ai/budget";
 import type { Database } from "~/server/db";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { retryDoCall } from "~/server/lib/do-retry";
+import { getProviderGateStub } from "~/server/machinery/client";
 
 /** Preserve the raw refusal and fence a stale Run report when given its generation. */
 export async function stopForFunding(
@@ -22,10 +26,22 @@ export async function stopForFunding(
     status,
     paidFundingStopMessage(raw, status),
   );
-  if (runId)
+  if (runId) {
     await (
       await import("~/server/domains/run/repo/execution-context")
     ).pauseForFunding(db, runId, stop, generation);
+    // Stamp frozen funding deadline for RunDO-hosted Runs (commitSeq IS NOT NULL)
+    // so fundingWaitUntilSql and pendingFundingResumeAt observe it without a Pass row.
+    await repositoryQueries(db).execute(sql`
+      UPDATE "Run" r
+      SET progress = coalesce(r.progress, '{}'::jsonb) || jsonb_build_object('fundingWaitUntil', ${stop.until.toISOString()}::text)
+      WHERE r.id = ${runId}::uuid
+        AND r."commitSeq" IS NOT NULL
+        AND r.status = ${runStatus.enum.paused_auth}
+        AND r."failureCode" = ${"execution_limit"}
+        AND ${notDeleted("r")}
+        AND r."retiredAt" IS NULL`);
+  }
   return stop;
 }
 
@@ -117,8 +133,17 @@ export async function resumeFundingPausedRuns(db: Database, now = new Date()) {
     failed = false;
   } finally {
     // A failing waiter may follow another's committed release.
-    if (woken || failed)
+    if (woken || failed) {
       await (await import("~/server/kernel/wake")).wakeAfterCommit(db);
+      const aiGate = getProviderGateStub("ai:gateway");
+      if (aiGate) {
+        await retryDoCall(() => aiGate.clearGate(now.getTime()), {
+          maxAttempts: 2,
+        }).catch(() => {
+          // SILENT: Best-effort ProviderGate clear; RunDOs also have their own retry alarms.
+        });
+      }
+    }
   }
   return woken;
 }

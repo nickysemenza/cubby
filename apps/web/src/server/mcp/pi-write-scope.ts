@@ -111,12 +111,6 @@ export async function assertPiWriteScope(
   if (script) throw notAssigned();
   const q = getDb(db);
   const id = runEntityId.parse(delegation.runId);
-  if (!delegation.passToken) throw notAssigned();
-  await fenceClaim(
-    repositoryQueries(db),
-    { table: "Pass", name: "run.execute", key: id },
-    delegation.passToken,
-  );
   const [owner] = await q
     .select({
       userId: run.actorUserId,
@@ -124,6 +118,7 @@ export async function assertPiWriteScope(
       party: run.ledgerPartyId,
       generation: run.dispatchEventId,
       purpose: run.purpose,
+      commitSeq: run.commitSeq,
     })
     .from(run)
     .where(
@@ -142,6 +137,14 @@ export async function assertPiWriteScope(
     owner.generation !== delegation.generation
   )
     throw notAssigned();
+  if (owner.commitSeq === null) {
+    if (!delegation.passToken) throw notAssigned();
+    await fenceClaim(
+      repositoryQueries(db),
+      { table: "Pass", name: "run.execute", key: id },
+      delegation.passToken,
+    );
+  }
   if (
     !owner.userId ||
     !(await findActivePurchaseAgentGrant(db, owner.userId, delegation.grantId))

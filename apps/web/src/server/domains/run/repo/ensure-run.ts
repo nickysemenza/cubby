@@ -108,6 +108,7 @@ export async function ensureRun(
   const useRunActor =
     !completed &&
     input.execution !== false &&
+    isExecutedRunPurpose(input.purpose) &&
     hasRunActorBinding() &&
     isRunActorHostedPurpose(input.purpose);
   const cause =
@@ -123,19 +124,32 @@ export async function ensureRun(
       ledgerPartyId: snapshot.ledgerPartyId,
     });
   }
-  const stampedProgress: Record<string, unknown> | null =
-    useRunActor && memberRequested
-      ? {
-          ...(input.progress &&
-          typeof input.progress === "object" &&
-          !Array.isArray(input.progress)
-            ? input.progress
-            : {}),
-          [PASS_MEMBER_KEY]: now.toISOString(),
-        }
+  const existingProgress =
+    input.progress &&
+    typeof input.progress === "object" &&
+    !Array.isArray(input.progress)
+      ? input.progress
       : null;
-  // SAFETY: `Run.progress` is stored as JSONB; stamping `memberRequestedAt` onto
-  // an existing progress object (or fresh object) preserves all typed fields.
+  const existingAttempt =
+    existingProgress &&
+    "attempt" in existingProgress &&
+    typeof existingProgress.attempt === "number" &&
+    existingProgress.attempt > 0
+      ? existingProgress.attempt
+      : 1;
+  // Stamp `attempt: 1` for RunDO-hosted runs so fence generation matches from turn 1.
+  // Never add extra keys to `mail_reclassify` progress (`mailReclassificationCheckpoint` is strict).
+  const stampedProgress: Record<string, unknown> | null = useRunActor
+    ? {
+        ...existingProgress,
+        attempt: existingAttempt,
+        ...(memberRequested && input.purpose !== "mail_reclassify"
+          ? { [PASS_MEMBER_KEY]: now.toISOString() }
+          : {}),
+      }
+    : null;
+  // SAFETY: `Run.progress` is stored as JSONB; stamping `attempt` (and `memberRequestedAt`
+  // for non-strict purposes) onto an existing or fresh progress object preserves typed fields.
   const initialProgress: RunProgress | null = stampedProgress
     ? (stampedProgress as RunProgress)
     : (input.progress ?? null);
@@ -189,23 +203,30 @@ export async function ensureRun(
       isExecutedRunPurpose(input.purpose)
     ) {
       if (useRunActor && isRunActorHostedPurpose(input.purpose)) {
-        const actorPurpose = input.purpose;
-        const { buildRunActorInput, startOrResumeRunActor, toRunActorTrigger } =
-          await import("~/server/workflows/runs/lifecycle");
-        const actorInput = buildRunActorInput(row);
-        const actorTrigger = toRunActorTrigger(trigger);
-        await runAfterCommit(tx, async () => {
-          await startOrResumeRunActor({
-            runId: row.id,
-            purpose: actorPurpose,
-            generation: 1,
-            trigger: actorTrigger,
-            memberRequested,
-            actorInput,
-            preferStart: true,
-            reason: "ensure_run",
+        if (row.status === runStatus.enum.running) {
+          const actorPurpose = input.purpose;
+          const {
+            buildRunActorInput,
+            startOrResumeRunActor,
+            toRunActorTrigger,
+          } = await import("~/server/workflows/runs/lifecycle");
+          const actorInput = buildRunActorInput(row);
+          const actorTrigger = toRunActorTrigger(trigger);
+          const commitSeqBase = row.commitSeq ?? 0;
+          await runAfterCommit(tx, async () => {
+            await startOrResumeRunActor({
+              runId: row.id,
+              purpose: actorPurpose,
+              generation: existingAttempt,
+              trigger: actorTrigger,
+              memberRequested,
+              commitSeqBase,
+              actorInput,
+              preferStart: true,
+              reason: "ensure_run",
+            });
           });
-        });
+        }
       } else {
         const { startRunPass } =
           await import("~/server/workflows/runs/run-pass");

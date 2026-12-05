@@ -29,6 +29,7 @@ import type {
   RunActorState,
   RunActorStatus,
   RunCancelInput,
+  RunEnqueueEventOptions,
   RunResumeInput,
   RunStartInput,
 } from "./rpc";
@@ -50,7 +51,15 @@ const MACHINERY_LOCATION_HINT = "wnam" as const;
 
 type RunDb = DrizzleSqliteDODatabase;
 
-const hostedRunPurposeSchema = z.enum(["shop_sync", "mail_discovery"]);
+const hostedRunPurposeSchema = z.enum([
+  "shop_sync",
+  "mail_discovery",
+  "mail_import",
+  "photo_inventory",
+  "sweep",
+  "maintenance",
+  "mail_reclassify",
+]);
 const runActorStatusSchema = z.enum([
   "starting",
   "confirmed",
@@ -263,27 +272,32 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
       locationHint: MACHINERY_LOCATION_HINT,
     });
     const isTerminal = isTerminalStatus(status);
+    const waitCause = isTerminal ? null : parseWaitCause(row.waitCause);
+    const summaryStatus =
+      status === "parked"
+        ? waitCause !== null
+          ? "waiting"
+          : "paused"
+        : status;
+    const summary = {
+      runId: row.runId,
+      shortcode: null,
+      purpose: row.purpose,
+      status: summaryStatus,
+      waitingCause: waitCause,
+      waitingGateKey: isTerminal ? null : row.gateKey,
+      waitingDetail: isTerminal ? null : row.lastError,
+      retryAt:
+        !isTerminal && row.retryAtMs !== null
+          ? new Date(row.retryAtMs).toISOString()
+          : null,
+      yieldedToDaylight: !isTerminal && waitCause === "quiet_hours",
+      updatedAt: new Date(row.updatedAtMs).toISOString(),
+      finishedAt: isTerminal ? new Date(row.updatedAtMs).toISOString() : null,
+    } as const;
     try {
       await retryDoCall(
-        () =>
-          stub.upsertRun({
-            runId: row.runId,
-            purpose: row.purpose,
-            status,
-            trigger: row.trigger,
-            waitCause: isTerminal ? null : parseWaitCause(row.waitCause),
-            gateKey: isTerminal ? null : row.gateKey,
-            retryAt:
-              !isTerminal && row.retryAtMs !== null
-                ? new Date(row.retryAtMs).toISOString()
-                : null,
-            startedAt: new Date(row.createdAtMs).toISOString(),
-            updatedAt: new Date(row.updatedAtMs).toISOString(),
-            endedAt: isTerminal
-              ? new Date(row.updatedAtMs).toISOString()
-              : null,
-            lastError: row.lastError,
-          }),
+        () => (isTerminal ? stub.finishRun(summary) : stub.upsertRun(summary)),
         { maxAttempts: 2 },
       );
     } catch (error) {
@@ -791,6 +805,103 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
 
     const updated = this.readMetaRow()!;
     await this.armAlarm(now + IMMEDIATE_ALARM_DELAY_MS);
+    await this.syncMachinery(updated, "running");
+    return this.toPublicState(updated);
+  }
+
+  async enqueueEvent(
+    event: Record<string, unknown>,
+    options?: RunEnqueueEventOptions,
+  ): Promise<RunActorState> {
+    const row = this.readMetaRow();
+    if (!row || isTerminalStatus(row.status)) return this.toPublicState(row);
+    if (
+      options?.generation !== undefined &&
+      options.generation < row.generation
+    ) {
+      return this.toPublicState(row);
+    }
+
+    const now = Date.now();
+    const nextGeneration = Math.max(
+      row.generation,
+      options?.generation ?? row.generation,
+    );
+    const targetMs = options?.runAfterMs ?? null;
+
+    this.ctx.storage.transactionSync(() => {
+      const [existing] = this.db
+        .select()
+        .from(cursorState)
+        .where(eq(cursorState.stepKey, "events"))
+        .all();
+      const parsed = existing ? parseJsonUnknown(existing.cursorJson) : [];
+      const queue = Array.isArray(parsed) ? [...parsed, event] : [event];
+      this.db
+        .insert(cursorState)
+        .values({
+          stepKey: "events",
+          cursorJson: JSON.stringify(queue),
+          updatedAtMs: now,
+        })
+        .onConflictDoUpdate({
+          target: cursorState.stepKey,
+          set: {
+            cursorJson: JSON.stringify(queue),
+            updatedAtMs: now,
+          },
+        })
+        .run();
+
+      if (options?.drainAdmitted) {
+        const [mainRow] = this.db
+          .select()
+          .from(cursorState)
+          .where(eq(cursorState.stepKey, "main"))
+          .all();
+        const mainObj = mainRow ? parseJsonObject(mainRow.cursorJson) : {};
+        this.db
+          .insert(cursorState)
+          .values({
+            stepKey: "main",
+            cursorJson: JSON.stringify({ ...mainObj, drainAdmitted: true }),
+            updatedAtMs: now,
+          })
+          .onConflictDoUpdate({
+            target: cursorState.stepKey,
+            set: {
+              cursorJson: JSON.stringify({ ...mainObj, drainAdmitted: true }),
+              updatedAtMs: now,
+            },
+          })
+          .run();
+      }
+
+      this.db
+        .update(runMeta)
+        .set({
+          generation: nextGeneration,
+          memberRequested: options?.memberRequested ? 1 : row.memberRequested,
+          status: "running",
+          waitCause: null,
+          retryAtMs: targetMs,
+          cancelRequestedAtMs: null,
+          terminalStatus: null,
+          controlVersion: row.controlVersion + 1,
+          updatedAtMs: now,
+        })
+        .where(eq(runMeta.id, SINGLETON_ROW_ID))
+        .run();
+      this.appendStepLogRow(
+        "enqueue_event",
+        "running",
+        { queued: queue.length, generation: nextGeneration },
+        now,
+      );
+    });
+
+    const updated = this.readMetaRow()!;
+    await this.armAlarm(targetMs ?? now + IMMEDIATE_ALARM_DELAY_MS);
     await this.syncMachinery(updated, "running");
     return this.toPublicState(updated);
   }
@@ -1466,6 +1577,21 @@ export class RunDurableObject extends SqlDurableObject implements RunActorRpc {
         const { executeMailDiscoveryTurn } =
           await import("./mail-discovery-runner");
         return executeMailDiscoveryTurn(host);
+      }
+      case "mail_import":
+      case "photo_inventory": {
+        const { executeCoordinatorTurn } = await import("./coordinator-runner");
+        return executeCoordinatorTurn(host);
+      }
+      case "sweep":
+      case "maintenance": {
+        const { executeStepRunTurn } = await import("./step-run-runner");
+        return executeStepRunTurn(host);
+      }
+      case "mail_reclassify": {
+        const { executeMailReclassifyTurn } =
+          await import("./mail-reclassify-runner");
+        return executeMailReclassifyTurn(host);
       }
     }
   }

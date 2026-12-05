@@ -77,9 +77,9 @@ async function readRunWorkflow(
     const actorMissingWhileRunning =
       actorState?.status === "empty" && owner.status === "running";
     const state =
-      owner.status === "completed"
+      owner.status === "completed" || owner.status === "needs_review"
         ? "done"
-        : owner.status === "failed"
+        : owner.status === "failed" || owner.status === "dispatch_failed"
           ? "cancelled"
           : owner.status === "paused" || owner.status === "paused_auth"
             ? "waiting"

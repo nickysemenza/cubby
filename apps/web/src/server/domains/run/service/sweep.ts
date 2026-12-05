@@ -140,6 +140,25 @@ function fieldTargets(
   }));
 }
 
+const fieldRosterCursorSchema = z.union([
+  z
+    .number()
+    .int()
+    .nonnegative()
+    .transform((targetIndex) => ({ targetIndex, pageIndex: 0 })),
+  z.object({
+    targetIndex: z.number().int().nonnegative(),
+    pageIndex: z.number().int().nonnegative(),
+  }),
+]);
+
+const fieldEvaluateCursorSchema = z
+  .object({
+    field: z.string(),
+    recordId: z.string(),
+  })
+  .nullable();
+
 const fieldRoster: StepDriversFor<"sweep">["field_roster"] = {
   count: async ({ db, run }) => ({
     total: await familyInputCount.field(db, scopeOf(run, "field")),
@@ -147,14 +166,12 @@ const fieldRoster: StepDriversFor<"sweep">["field_roster"] = {
   }),
   page: async ({ db, run, step }) => {
     const targets = fieldTargets(scopeOf(run, "field").targets);
-    const index = z
-      .number()
-      .int()
-      .nonnegative()
-      .parse(step.cursor ?? 0);
-    const target = targets[index];
+    const { targetIndex, pageIndex } = fieldRosterCursorSchema.parse(
+      step.cursor ?? 0,
+    );
+    const target = targets[targetIndex];
     if (!target) return { kind: "progress", done: true };
-    const { rosterSuggestionTargets, suggestionSweepInput } =
+    const { rosterSuggestionTargetsPage, suggestionSweepInput } =
       await import("./suggestion-sweep");
     const context = {
       ...buildCrudServices(db),
@@ -169,15 +186,22 @@ const fieldRoster: StepDriversFor<"sweep">["field_roster"] = {
       fields: target.fields,
       filters: z.record(z.string(), z.json()).parse(target.filters),
     });
-    const queued = await rosterSuggestionTargets(db, run.id, input, {
-      context,
-    });
+    const page = await rosterSuggestionTargetsPage(
+      db,
+      run.id,
+      input,
+      { context },
+      pageIndex,
+    );
+    const nextCursor = page.hasMore
+      ? { targetIndex, pageIndex: pageIndex + 1 }
+      : { targetIndex: targetIndex + 1, pageIndex: 0 };
     return {
       kind: "progress",
-      delta: { done: 1 },
-      tallies: { asks: queued },
-      cursor: index + 1,
-      done: index + 1 >= targets.length,
+      delta: { done: page.hasMore ? 0 : 1 },
+      tallies: { asks: page.queued },
+      cursor: nextCursor,
+      done: !page.hasMore && targetIndex + 1 >= targets.length,
     };
   },
 };
@@ -201,14 +225,25 @@ const fieldEvaluate: StepDriversFor<"sweep">["field_evaluate"] = {
       db,
       run.id,
     );
-    if (pending === 0)
-      await (
+    let effects:
+      | Awaited<
+          ReturnType<
+            typeof import("~/server/ai/fields/repo/answer-effects").settleFieldAnswerEffects
+          >
+        >
+      | undefined;
+    if (pending === 0) {
+      const cursor = fieldEvaluateCursorSchema.parse(step.cursor ?? null);
+      effects = await (
         await import("~/server/ai/fields/repo/answer-effects")
       ).settleFieldAnswerEffects(
         db,
         run.id,
         buildActorContext(run.actorUserId, run.channel, { runId: run.id }),
+        { cursor },
       );
+    }
+    const settlingMore = Boolean(effects?.more);
     return {
       kind: "progress",
       absolute: true,
@@ -218,13 +253,16 @@ const fieldEvaluate: StepDriversFor<"sweep">["field_evaluate"] = {
         skipped: skipped - step.skipped,
       },
       tallies: { answers: completed, pending },
+      cursor: settlingMore ? effects?.cursor : null,
       ...(pending
         ? {
             action: `Waiting for ${pending} answers`,
             waitSeconds: PASS_ANSWER_WAKE_FLOOR_MS / 1000,
           }
-        : {}),
-      done: pending === 0,
+        : settlingMore
+          ? { action: "Applying field answer effects" }
+          : {}),
+      done: pending === 0 && !settlingMore,
     };
   },
 };

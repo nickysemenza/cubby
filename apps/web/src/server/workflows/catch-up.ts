@@ -1,6 +1,9 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import type { KernelJson } from "@cubby/schemas/kernel/machinery";
+import type { ActiveRunSummary } from "@cubby/schemas/provider-gate";
+import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { createLogger } from "@cubby/worker-tracing";
+import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -8,11 +11,15 @@ import {
   isCloudflareRuntime,
 } from "~/server/cf-env";
 import type { Database } from "~/server/db";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   PassPageBudgetError,
   type Claim,
   type PassResult,
 } from "~/server/kernel/api";
+import { retryDoCall } from "~/server/lib/do-retry";
+import { getHouseholdMachineryStub } from "~/server/machinery/client";
 
 const log = createLogger("catch-up");
 
@@ -20,6 +27,53 @@ const log = createLogger("catch-up");
 export async function recoverMissedWork(db: Database) {
   const { scheduleRunsReconcile } = await import("./runs/reconcile-pass");
   await scheduleRunsReconcile(db);
+}
+
+/**
+ * Load coordinator dispatch and host environment functions through the sanctioned
+ * `workflows/` entry point so `machinery/run/coordinator-runner.ts` respects
+ * `cubby/domain-layers`.
+ */
+export async function loadCoordinatorRuntime() {
+  const [{ deliverPurchaseDispatch }, { coordinatorEnvironment }] =
+    await Promise.all([
+      import("~/server/domains/purchase-agent/service/dispatch"),
+      import("~/server/domains/purchase-import/operations/agent-services"),
+    ]);
+  return { deliverPurchaseDispatch, coordinatorEnvironment };
+}
+
+async function liveHostedCoordinatorRunIds(db: Database): Promise<string[]> {
+  const machinery = getHouseholdMachineryStub();
+  if (machinery) {
+    try {
+      const active: ActiveRunSummary[] = await retryDoCall(
+        async (): Promise<ActiveRunSummary[]> =>
+          machinery.listRuns({ includeFinished: false, limit: 200 }),
+        { maxAttempts: 2 },
+      );
+      return active
+        .filter(
+          (entry) =>
+            (entry.purpose === "mail_import" ||
+              entry.purpose === "photo_inventory") &&
+            entry.status !== "completed" &&
+            entry.status !== "failed" &&
+            entry.status !== "cancelled",
+        )
+        .map((entry) => entry.runId);
+    } catch {
+      // SILENT: Fall back to Neon check if HouseholdMachineryDO is temporarily unreachable.
+    }
+  }
+  const { rows } = await repositoryQueries(db).execute<{ id: string }>(sql`
+    SELECT r.id::text AS id FROM "Run" r
+    WHERE r."commitSeq" IS NOT NULL
+      AND r.purpose IN (${runPurpose.enum.mail_import}, ${runPurpose.enum.photo_inventory})
+      AND r.status = ${runStatus.enum.running}
+      AND ${notDeleted("r")}
+      AND r."retiredAt" IS NULL`);
+  return rows.map((row) => row.id);
 }
 
 /** Expires stale import Runs and projects terminal Pass outcomes; every Run is kept. */
@@ -30,8 +84,12 @@ export async function maintainRunHistory(db: Database) {
       import("~/server/workflows/runs/reconcile-pass"),
       import("~/server/workflows/runs/run-pass"),
     ]);
+  const [passLive, hostedLive] = await Promise.all([
+    liveCoordinatorRuns(db),
+    liveHostedCoordinatorRunIds(db),
+  ]);
   const stale = await expireStaleRuns(db, new Date(), {
-    exempt: await liveCoordinatorRuns(db),
+    exempt: [...new Set([...passLive, ...hostedLive])],
   });
   const reconciled = await reconcileRunPasses(db);
   return { ...stale, reconciled };

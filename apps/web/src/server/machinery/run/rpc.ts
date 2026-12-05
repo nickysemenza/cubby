@@ -1,6 +1,13 @@
 import type { KernelWaitCause } from "@cubby/schemas/kernel/machinery";
 
-export type HostedRunPurpose = "shop_sync" | "mail_discovery";
+export type HostedRunPurpose =
+  | "shop_sync"
+  | "mail_discovery"
+  | "mail_import"
+  | "photo_inventory"
+  | "sweep"
+  | "maintenance"
+  | "mail_reclassify";
 
 export type RunActorStatus =
   | "starting"
@@ -65,6 +72,13 @@ export interface RunActorState {
   updatedAt: string | null;
 }
 
+export interface RunEnqueueEventOptions {
+  generation?: number;
+  memberRequested?: boolean;
+  drainAdmitted?: boolean;
+  runAfterMs?: number;
+}
+
 export interface RunActorRpc {
   start(input: RunStartInput): Promise<RunActorState>;
   confirm(generation?: number): Promise<RunActorState>;
@@ -74,5 +88,9 @@ export interface RunActorRpc {
   cancel(input?: RunCancelInput): Promise<RunActorState>;
   promote(generation?: number): Promise<RunActorState>;
   retrySlice(generation?: number): Promise<RunActorState>;
+  enqueueEvent(
+    event: Record<string, unknown>,
+    options?: RunEnqueueEventOptions,
+  ): Promise<RunActorState>;
   state(): Promise<RunActorState>;
 }

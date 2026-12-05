@@ -129,6 +129,7 @@ import {
   actorSnapshot,
   assertRunParent,
 } from "~/server/domains/run/repo/ensure-run";
+import { scheduleCoordinatorExecution } from "~/server/domains/run/repo/run-control";
 import { hasLiveRunPassClaim } from "~/server/domains/run/repo/run-execution";
 import { insertOperation } from "~/server/domains/run/repo/run-operation";
 import { createAppError } from "~/server/errors/app-error";
@@ -146,6 +147,7 @@ import {
 } from "~/server/kernel/api";
 import { passPageLimit } from "~/server/kernel/context";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
+import { hasRunActorBinding } from "~/server/machinery/client";
 
 import { mailReadContent } from "./gmail/read-content";
 import {
@@ -1248,6 +1250,7 @@ export async function admitMailImport(
           clientKey,
           startedAt,
           dispatchEventId: crypto.randomUUID(),
+          commitSeq: hasRunActorBinding() ? 0 : null,
           agentSessionId: importRunAgentIdentity(id, "mail_import"),
         });
         if (transferFrom) {
@@ -1333,12 +1336,13 @@ export async function admitMailImport(
           );
         }
         await recordChange(tx, { kind: "source", categories: ["email"] });
-        const { startRunPass } =
-          await import("~/server/workflows/runs/run-pass");
-        await startRunPass(databaseForTransaction(tx), {
+        await scheduleCoordinatorExecution(databaseForTransaction(tx), {
           runId: row.id,
-          coordinator: { eventId: row.dispatchEventId!, purpose: row.purpose },
+          purpose: row.purpose,
+          eventId: row.dispatchEventId!,
+          trigger: row.trigger,
           memberRequested: input.memberRequested,
+          isNewRun: true,
         });
         return [{ created: true, row }];
       };

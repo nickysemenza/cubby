@@ -22,6 +22,8 @@ import {
   withWorkflowExecution,
 } from "~/server/workflows/runs/execution";
 
+import type { HostedRunPurpose } from "./rpc";
+
 export type RunCommitFenceResult =
   | { outcome: "advanced"; commitSeq: number }
   | { outcome: "already_landed"; commitSeq: number }
@@ -153,7 +155,7 @@ export async function flushHostedRunTerminalToNeon(
   db: Database,
   input: {
     runId: string;
-    purpose: "shop_sync" | "mail_discovery";
+    purpose: HostedRunPurpose;
     generation: number;
     status: "completed" | "failed" | "cancelled";
     detail: string | null;

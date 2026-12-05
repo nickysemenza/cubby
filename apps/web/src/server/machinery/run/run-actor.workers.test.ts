@@ -171,6 +171,54 @@ describe("RunDurableObject in workerd", () => {
     expect(schema).toMatchObject({ ok: true, rows: [] });
   });
 
+  it("queues coordinator events via enqueueEvent and syncs waitingCause to HouseholdMachineryDO", async () => {
+    const runId = crypto.randomUUID();
+    const runStub = env.RUN.getByName(runId);
+    const operator: DurableSqlEntrypointRpc =
+      createExecutionContext().exports.DurableObjectSql;
+
+    await runStub.start({
+      runId,
+      purpose: "mail_import",
+      generation: 1,
+      trigger: "event",
+      memberRequested: false,
+      neonRowConfirmed: true,
+      runAfterMs: Date.now() + 300_000,
+      input: { kind: "mail_import" },
+    });
+
+    const queued = await runStub.enqueueEvent(
+      { kind: "start", eventId: "evt-1" },
+      {
+        generation: 1,
+        memberRequested: true,
+        drainAdmitted: true,
+        runAfterMs: Date.now() + 300_000,
+      },
+    );
+    expect(queued).toMatchObject({
+      purpose: "mail_import",
+      memberRequested: true,
+      status: "running",
+    });
+
+    const eventsRow = await operator.execute(
+      { binding: "RUN", name: runId },
+      {
+        kind: "query",
+        sql: "SELECT cursor_json FROM cursor_state WHERE step_key = 'events'",
+        params: [],
+        write: false,
+      },
+    );
+    expect(eventsRow.ok).toBe(true);
+    if (!eventsRow.ok) throw new Error(eventsRow.error);
+    expect(JSON.parse(String(eventsRow.rows[0]?.[0]))).toEqual([
+      { kind: "start", eventId: "evt-1" },
+    ]);
+  });
+
   it("wakes a RunDO waiter directly from ProviderGateDurableObject when host is run", async () => {
     const runId = crypto.randomUUID();
     const gateKey = `gmail:test-${crypto.randomUUID()}`;

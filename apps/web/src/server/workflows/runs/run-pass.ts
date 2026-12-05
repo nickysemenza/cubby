@@ -27,6 +27,7 @@ import {
   readRunPass,
   RUN_EXECUTE_PASS,
   runPassCursor,
+  runWorkClass,
   type PassRunPurpose,
   type RunPassCursor,
 } from "~/server/domains/run/repo/run-execution";
@@ -224,6 +225,25 @@ export async function continueHostedMailDiscovery(
   return continueMailDiscovery(db, params);
 }
 
+export async function advanceHostedStepRun(
+  db: Database,
+  params: { runId: RunId; attempt: number },
+  liveOwner?: Awaited<ReturnType<typeof readRun>>,
+) {
+  const { advanceStepRun } =
+    await import("~/server/domains/run/service/step-run");
+  return advanceStepRun(db, params, undefined, liveOwner);
+}
+
+export async function advanceHostedReclassificationRun(
+  db: Database,
+  params: { runId: RunId; attempt: number },
+) {
+  const { advanceReclassificationRun } =
+    await import("~/server/domains/purchase-import/service/gmail/reclassification-run");
+  return advanceReclassificationRun(db, params);
+}
+
 export function computeBroadMailDelayMs(dirtyScopes: number): number {
   if (dirtyScopes >= 512) return 60_000;
   if (dirtyScopes >= 128) return 15_000;
@@ -269,8 +289,7 @@ async function advance(
             (before.status === "running" ||
               before.status === "paused" ||
               before.status === "paused_auth") &&
-            (before.purpose === "shop_sync" ||
-              before.purpose === "mail_discovery")
+            isRunActorHostedPurpose(before.purpose)
           ) {
             const {
               buildRunActorInput,
@@ -281,15 +300,17 @@ async function advance(
               typeof before.progress === "object" &&
               before.progress !== null &&
               "attempt" in before.progress &&
-              typeof before.progress.attempt === "number"
+              typeof before.progress.attempt === "number" &&
+              before.progress.attempt > 0
                 ? before.progress.attempt
                 : Math.max(1, cursor.generation);
             const memberRequested =
-              typeof before.progress === "object" &&
-              before.progress !== null &&
-              "memberRequestedAt" in before.progress &&
-              before.progress.memberRequestedAt !== null &&
-              before.progress.memberRequestedAt !== undefined;
+              (typeof before.progress === "object" &&
+                before.progress !== null &&
+                "memberRequestedAt" in before.progress &&
+                before.progress.memberRequestedAt !== null &&
+                before.progress.memberRequestedAt !== undefined) ||
+              runWorkClass(before) === "immediate";
             await startOrResumeRunActor({
               runId: before.id,
               purpose: before.purpose,
@@ -841,7 +862,11 @@ export async function cancelRunPass(
         });
       }
     }
-    if (owner.purpose === "mail_discovery" && owner.actorUserId) {
+    if (
+      (owner.purpose === "mail_discovery" ||
+        owner.purpose === "mail_reclassify") &&
+      owner.actorUserId
+    ) {
       const gate = getProviderGateStub(`gmail:${owner.actorUserId}`);
       if (gate) {
         await gate.cancelWaiter(runId).catch(() => {
