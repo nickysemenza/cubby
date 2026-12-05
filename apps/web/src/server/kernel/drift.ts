@@ -1014,12 +1014,20 @@ export async function approveByCubby(
   return held.rows.length ? "held" : outcome;
 }
 
+const CARRIED_AGGREGATE_FIELDS = new Set([
+  "spendingCategoryId",
+  "projectId",
+  "trade",
+  "costType",
+  "notes",
+]);
+
 /**
  * The money read-back of a Cubby approval. Before the writes it refuses a
  * rewrite that removes or changes a record a member's current Decision holds,
  * and reads the reconciler's money facts for every row the scope owns or
- * would write; after them the same read must be equal, or the approval rolls
- * back.
+ * would write; after them the same read must pass conservation, or the approval
+ * rolls back.
  */
 const conservationGuard: ApplyGuard = async (tx, computed, diff) => {
   const conserved = computed.reconciler.drift?.conserved;
@@ -1027,24 +1035,72 @@ const conservationGuard: ApplyGuard = async (tx, computed, diff) => {
     throw new KernelRefusal(
       `${computed.scope.kind} declares no money read-back`,
     );
+  const conserves = computed.reconciler.drift?.conserves;
+  const removals = diff.removals.filter((entry) => !entry.target.projection);
+  const updates = diff.updates.filter((entry) => !entry.target.projection);
   const subjects = [
-    ...diff.removals.map((entry) => ({ target: entry.target, id: entry.id })),
-    ...diff.updates.map((entry) => ({ target: entry.target, id: entry.id })),
-  ]
-    .filter((entry) => !entry.target.projection)
-    .map((entry) => recordSubject(recordEntity(entry.target), entry.id));
+    ...removals.map((entry) =>
+      recordSubject(recordEntity(entry.target), entry.id),
+    ),
+    ...updates.map((entry) =>
+      recordSubject(recordEntity(entry.target), entry.id),
+    ),
+  ];
   if (subjects.length) {
-    const held = await repositoryQueries(tx).execute<{ found: number }>(sql`
-      SELECT 1 AS found FROM (
-        SELECT DISTINCT ON (subject, channel, slot) kind, "actorKind"
+    const ownedBySubject = new Map(
+      computed.owned.map((record) => [
+        recordSubject(recordEntity(record.target), record.entityId),
+        record,
+      ]),
+    );
+    const updateFieldsBySubject = new Map<string, Set<string>>();
+    for (const entry of updates) {
+      const subject = recordSubject(recordEntity(entry.target), entry.id);
+      const fields = updateFieldsBySubject.get(subject) ?? new Set<string>();
+      for (const field of Object.keys(entry.set)) fields.add(field);
+      updateFieldsBySubject.set(subject, fields);
+    }
+    const removedSubjects = new Set(
+      removals.map((entry) =>
+        recordSubject(recordEntity(entry.target), entry.id),
+      ),
+    );
+    const held = await repositoryQueries(tx).execute<{
+      subject: string;
+      channel: string;
+      field: string | null;
+    }>(sql`
+      SELECT subject, channel, field FROM (
+        SELECT DISTINCT ON (subject, channel, slot) subject, channel, field, kind, "actorKind"
         FROM "Decision" WHERE subject = ANY(${textArrayParam([...new Set(subjects)])})
         ORDER BY subject, channel, slot, at DESC, id DESC
-      ) current WHERE current.kind <> ${"release"} AND current."actorKind" = ${"member"}
-      LIMIT 1`);
-    if (held.rows.length)
-      throw new KernelRefusal(
-        "A member decision holds a record this change rewrites",
-      );
+      ) current WHERE current.kind <> ${"release"} AND current."actorKind" = ${"member"}`);
+    for (const decision of held.rows) {
+      if (removedSubjects.has(decision.subject)) {
+        const stored = ownedBySubject.get(decision.subject)?.stored;
+        const carriedAggregate =
+          Boolean(conserves) &&
+          decision.subject.startsWith("expense:") &&
+          stored?.lineBasis === "allocation" &&
+          decision.channel === "assignment" &&
+          decision.field !== null &&
+          CARRIED_AGGREGATE_FIELDS.has(decision.field);
+        if (!carriedAggregate)
+          throw new KernelRefusal(
+            "A member decision holds a record this change rewrites",
+          );
+      }
+      const changed = updateFieldsBySubject.get(decision.subject);
+      if (
+        changed &&
+        (decision.channel !== "assignment" ||
+          decision.field === null ||
+          changed.has(decision.field))
+      )
+        throw new KernelRefusal(
+          "A member decision holds a record this change rewrites",
+        );
+    }
   }
   const rows = [
     ...computed.owned.flatMap((record) =>
@@ -1069,10 +1125,14 @@ const conservationGuard: ApplyGuard = async (tx, computed, diff) => {
       values: entry.row,
     })),
   ];
-  const before = canonicalJson(await conserved(tx, rows));
+  const before = await conserved(tx, rows);
+  const beforeJson = canonicalJson(before);
   return async () => {
-    const after = canonicalJson(await conserved(tx, rows));
-    if (after !== before)
+    const after = await conserved(tx, rows);
+    const ok = conserves
+      ? conserves(before, after)
+      : canonicalJson(after) === beforeJson;
+    if (!ok)
       throw new KernelRefusal(
         `${computed.scope.kind} ${computed.scope.key}: money read back changed`,
       );

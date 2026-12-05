@@ -319,9 +319,14 @@ export function driftProof(
   diff: Difference,
 ): DriftProof | null {
   const policy = computed.reconciler.drift;
-  if (policy?.conserved) return { kind: "conserved" };
   const insert = policy?.provesInsert ? isolatedInsert(computed, diff) : null;
   if (insert) return { kind: "insert", insert };
+  const declaredCorrections = policy?.provesCorrections
+    ? proofCorrections(computed, diff)
+    : null;
+  if (declaredCorrections)
+    return { kind: "corrections", corrections: declaredCorrections };
+  if (policy?.conserved) return { kind: "conserved" };
   const corrections = proofCorrections(computed, diff);
   return corrections ? { kind: "corrections", corrections } : null;
 }
