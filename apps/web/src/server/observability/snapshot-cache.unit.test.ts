@@ -1,3 +1,4 @@
+import { fromPartial } from "@total-typescript/shoehorn";
 import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 
@@ -12,7 +13,7 @@ afterEach(() => {
 it("serves cold and dirty nights without computing, and refreshes expired or forced daytime reads", async () => {
   vi.useFakeTimers();
   const owner = new DatabaseFreshnessFake();
-  setCfEnv({ DB_FRESHNESS: owner.namespace });
+  setCfEnv(fromPartial<Env>({ DB_FRESHNESS: owner.namespace }));
   const schema = z.object({ count: z.int() });
   const compute = vi.fn(async () => ({ count: 1, cursor: "synthetic-secret" }));
   const read = (force = false) =>

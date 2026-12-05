@@ -34,6 +34,7 @@ describe("MCP response policies", () => {
       .mockResolvedValue({
         ok: false,
         code: "shop_rate_limited",
+        source: "http_429",
         retryAfterMs: 42_000,
       });
     const getByName = vi.fn(() => fromPartial({ getOrder, searchOrders }));
