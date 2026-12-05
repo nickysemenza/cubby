@@ -84,7 +84,7 @@ export const { definition, readSchemas } = defineEntityModel({
           id: "unlinked",
           label: "Unlinked",
           description: "Records without a linked purchase",
-          filters: [{ id: "linkedPurchasePresence", value: ["none"] }],
+          filters: [{ id: "linkedPurchasePresence", value: "none" }],
         },
         {
           id: "in-progress",
