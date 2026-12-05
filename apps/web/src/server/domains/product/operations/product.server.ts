@@ -57,7 +57,10 @@ import {
   listKitMembership,
   listProductComponents,
 } from "~/server/domains/product/repo/product-components";
-import { fetchProductPageMarkdownForProduct } from "~/server/domains/product/repo/public-urls";
+import {
+  fetchProductPageMarkdownForProduct,
+  productShopIdentifiers,
+} from "~/server/domains/product/repo/public-urls";
 import { loadProductQuantitySummaries } from "~/server/domains/product/repo/quantity-ledger";
 import { resolveProductNames } from "~/server/domains/product/repo/resolve-names";
 import {
@@ -75,6 +78,7 @@ import {
   getProductWithFood,
 } from "~/server/domains/product/repo/write/product-writes";
 import { listProductProjectUses } from "~/server/domains/project/repo/tools";
+import { lookupShopifyVariants } from "~/server/domains/shop/service/catalog";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
 import {
   readPublicEntityRow,
@@ -499,6 +503,19 @@ export const productHandlers = implementOperationDomain(productContract, {
       await productShortcodes.one(context.db, input.productId),
       input,
     ),
+  lookupShopifyVariant: async (context, input) => {
+    const ids = [input.variantId, input.gtin, input.url].filter(
+      (value): value is string => value !== undefined,
+    );
+    if (input.productId)
+      ids.push(
+        ...(await productShopIdentifiers(
+          context.db,
+          await productShortcodes.one(context.db, input.productId),
+        )),
+      );
+    return lookupShopifyVariants(ids);
+  },
   lookupUpc: async (context, input) => {
     const result = await lookupUPC(
       context.db,

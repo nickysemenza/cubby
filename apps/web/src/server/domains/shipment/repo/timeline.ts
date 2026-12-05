@@ -211,6 +211,10 @@ export function shipmentMilestones(
 
 function publicTimelineSource(source: ShipmentEvidenceSource) {
   if (source.kind === "email") return source;
+  if (source.kind === "shop_order") {
+    const { content: _content, ...summary } = source;
+    return summary;
+  }
   if (source.kind === "tracking_page")
     return {
       kind: source.kind,

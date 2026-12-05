@@ -68,6 +68,10 @@ const usdaFood = (output: {
 
 /** MCP-only metadata: kernel verbs, tool descriptions, and schema/output shaping. */
 export const MCP_TOOL_DESCRIPTIONS = {
+  shop_read: {
+    description:
+      "Read live orders and shipments from the calling member’s connected Shop account.",
+  },
   machinery_read: {
     description:
       "Read the household work schedule, grouped backlog and next eligible targets, or inspect a record’s gaps, Answers, Decisions and owed Asks.",

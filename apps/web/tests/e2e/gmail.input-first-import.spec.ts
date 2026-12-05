@@ -246,7 +246,7 @@ test("connects Google and retains Gmail MIME evidence without economic writes", 
   await coverageLink.click({ trial: true });
   await coverageLink.click();
   await expect(
-    page.getByRole("heading", { name: "Mail coverage", exact: true }),
+    page.getByRole("heading", { name: "Order coverage", exact: true }),
   ).toBeVisible();
   const coverage = page.getByRole("table", {
     name: "Mail coverage by Vendor and mailbox",

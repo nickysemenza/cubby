@@ -599,6 +599,9 @@ describe("MCP catalog schemas", () => {
       "run.propose_groups.groups[].review.fieldSuggestions[].id",
       "run.save_groups.groups[].review.fieldSuggestions[].id",
       "run.reject_candidate.operationId",
+      // These identify records in the upstream Shop account/catalog.
+      "shop_read.get_live_order.id",
+      "product_enrichment_read.lookup_shopify_variant.variantId",
       "image.retry.operationId",
       "image.confirm_description.operationId",
       "image.confirm_description.expectedEffectId",

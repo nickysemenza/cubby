@@ -1,11 +1,94 @@
+import { parseEntityId } from "@cubby/schemas/identifiers";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+
+import { withCfEnv } from "~/server/cf-env";
+import type { ShopAccountRpc } from "~/server/domains/shop/operations/rpc";
+import type { CurrentParty } from "~/server/http/request-context";
 
 import { callMcpTool } from "../testing/mcp-test-utils";
 import { createMcpServer } from "./server";
 
 describe("MCP response policies", () => {
+  it("routes live reads to the calling member, scrubs nested secrets and returns the rate gate without retrying", async () => {
+    const party = parseEntityId(
+      "ledgerParty",
+      "00000000-0000-4000-8000-000000000001",
+    );
+    const getOrder = vi.fn<ShopAccountRpc["getOrder"]>().mockResolvedValue({
+      ok: true,
+      data: {
+        orders: [
+          {
+            id: "synthetic-order",
+            details: [
+              { url: "/orders/example?key=synthetic-secret&view=tracking" },
+            ],
+          },
+        ],
+      },
+    });
+    const searchOrders = vi
+      .fn<ShopAccountRpc["searchOrders"]>()
+      .mockResolvedValue({
+        ok: false,
+        code: "shop_rate_limited",
+        retryAfterMs: 42_000,
+      });
+    const getByName = vi.fn(() => fromPartial({ getOrder, searchOrders }));
+    const member = {
+      currentParty: async () => fromPartial<CurrentParty>({ id: party }),
+    };
+    await withCfEnv(
+      fromPartial<Env>({ SHOP_ACCOUNT: { getByName } }),
+      async () => {
+        const get = () =>
+          callMcpTool(
+            createMcpServer(),
+            "shop_read",
+            { action: "get_live_order", input: { id: "synthetic-order" } },
+            member,
+          );
+        const result = await get();
+        expect(result.structuredContent).toMatchObject({
+          ok: true,
+          data: {
+            orders: [{ details: [{ url: "/orders/example?view=tracking" }] }],
+          },
+        });
+        expect(JSON.stringify(result)).not.toMatch(
+          /synthetic-secret|[?&]key=/u,
+        );
+        expect(getByName).toHaveBeenCalledExactlyOnceWith(party);
+        expect(getOrder).toHaveBeenCalledExactlyOnceWith("synthetic-order");
+        const search = (limit: number) =>
+          callMcpTool(
+            createMcpServer(),
+            "shop_read",
+            { action: "search_live_orders", input: { pageSize: limit } },
+            member,
+          );
+        expect((await search(10)).structuredContent).toEqual({
+          ok: false,
+          code: "shop_rate_limited",
+          retryAfterMs: 42_000,
+        });
+        expect((await search(11)).isError).toBe(true);
+        expect(searchOrders).toHaveBeenCalledTimes(1);
+        getOrder.mockRejectedValueOnce(new Error("Connect Shop in Settings."));
+        expect((await get()).isError).toBe(true);
+        const refused = await callMcpTool(
+          createMcpServer(),
+          "shop_read",
+          { action: "get_live_order", input: { id: "synthetic-order" } },
+          { currentParty: async () => null },
+        );
+        expect(refused.isError).toBe(true);
+        expect(getOrder).toHaveBeenCalledTimes(2);
+      },
+    );
+  });
   it("names the failing paths of a malformed import and points at describe instead of leaving the agent to guess", async () => {
     const result = await callMcpTool(createMcpServer(), "purchase_import", {
       action: "prepare",

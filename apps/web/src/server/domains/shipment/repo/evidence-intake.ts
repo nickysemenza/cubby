@@ -6,6 +6,7 @@ import {
   type PurchaseId,
   type ShortcodeFor,
 } from "@cubby/schemas/identifiers";
+import { importSourceKind } from "@cubby/schemas/purchase-import";
 import {
   recordShipmentEvidenceInput,
   retainedShipmentEvidence,
@@ -33,11 +34,13 @@ import {
   email,
   ledgerParty,
   purchase,
+  run,
   shipment,
   shipmentObservation,
   shipmentObservationCapture,
   shipmentSourceCapture,
   shipmentSourcePackage,
+  shopOrder,
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
@@ -45,6 +48,7 @@ import {
   readRetainedMail,
   type RetainedMail,
 } from "~/server/domains/mail/repo/retained-mail";
+import { ORDER_SOURCE_DESCRIPTORS } from "~/server/domains/purchase-import/policy/order-source-descriptors";
 import { gmailExecutionPolicy } from "~/server/domains/purchase-import/repo/gmail/execution-policy";
 import { loadImportScope } from "~/server/domains/purchase-import/repo/import-scope";
 import { assertMailRunMembership } from "~/server/domains/purchase-import/repo/mail-run-membership";
@@ -67,6 +71,7 @@ import {
   vendorPackageLink,
 } from "~/server/domains/shipment/repo/carrier-recognition";
 import { appendShipmentHeader } from "~/server/domains/shipment/repo/shipment-mutations";
+import { shopShipmentCaptures } from "~/server/domains/shop/policy/shipments";
 import { resolveProductBrand } from "~/server/domains/vendor/repo/product-brand";
 import { resolveEntityIdentity } from "~/server/entity-kernel/repo/entity-identity";
 import {
@@ -263,17 +268,29 @@ export async function assertPurchaseSourceOwner(
 
 async function shipmentSourceOwners(db: Database, shipmentId: string) {
   const sources = await getDb(db)
-    .select({ ownerId: email.ledgerPartyId })
+    .select({
+      ownerId: sql<
+        string | null
+      >`coalesce(${email.ledgerPartyId}, ${shopOrder.ledgerPartyId})`,
+    })
     .from(shipmentObservation)
     .innerJoin(
       shipmentSourceCapture,
       eq(shipmentSourceCapture.id, shipmentObservation.sourceCaptureId),
     )
-    .innerJoin(email, eq(email.id, shipmentSourceCapture.emailId))
+    .leftJoin(email, eq(email.id, shipmentSourceCapture.emailId))
+    .leftJoin(
+      shopOrder,
+      sql`${shipmentSourceCapture.source}->>'kind' = ${importSourceKind.enum.shop_order} AND ${shopOrder.shortcode} = ${shipmentSourceCapture.source}->>'shopOrderId'`,
+    )
     .where(
       eq(shipmentObservation.shipmentId, parseEntityId("shipment", shipmentId)),
     );
-  return [...new Set(sources.map((source) => source.ownerId))];
+  return [
+    ...new Set(
+      sources.flatMap((source) => (source.ownerId ? [source.ownerId] : [])),
+    ),
+  ];
 }
 
 export async function assertShipmentAssociation(
@@ -368,6 +385,65 @@ export async function retainSourceCapture(
       : null;
     sourceKey = `email:${emailId}`;
     checksum = source.checksum;
+  } else if (source.kind === "shop_order") {
+    if (
+      !actor.runId ||
+      !ORDER_SOURCE_DESCRIPTORS.shop_order.shipmentTrust.allowsRunCapture
+    )
+      return constraintViolation(
+        "Shop shipment evidence requires its active Shop sync Run.",
+      );
+    const [row] = await getDb(db)
+      .select({
+        owner: shopOrder.ledgerPartyId,
+        payload: shopOrder.rawPayload,
+        capturedAt: shopOrder.lastSyncedAt,
+        purchaseCode: purchase.shortcode,
+      })
+      .from(shopOrder)
+      .innerJoin(
+        run,
+        and(
+          eq(run.id, actor.runId),
+          eq(run.actorUserId, actor.userId),
+          eq(run.ledgerPartyId, shopOrder.ledgerPartyId),
+          eq(run.purpose, "shop_sync"),
+          eq(run.status, "running"),
+          notDeleted(run),
+          isNull(run.retiredAt),
+        ),
+      )
+      .leftJoin(purchase, eq(shopOrder.linkedPurchaseId, purchase.id))
+      .where(
+        and(eq(shopOrder.shortcode, source.shopOrderId), notDeleted(shopOrder)),
+      )
+      .for("share", { of: [shopOrder, run] });
+    if (!row)
+      return constraintViolation(
+        "This Shop sync Run does not own the order or is no longer running.",
+      );
+    const payload = z.record(z.string(), z.json()).parse(row.payload);
+    const expected = shopShipmentCaptures(
+      payload,
+      row.capturedAt,
+      source.shopOrderId,
+    );
+    const submitted = canonical({ source, shipments: input.shipments });
+    if (
+      input.purchaseId !== row.purchaseCode ||
+      !expected.some((packet) => canonical(packet) === submitted)
+    )
+      return constraintViolation(
+        "Shop shipment evidence must match the retained Shop order snapshot.",
+      );
+    assertNotFuture("capturedAt", source.capturedAt);
+    ownerId = row.owner;
+    sourceKey = `shop_order:${source.shopOrderId}`;
+    checksum = await canonicalDigest({
+      number: source.trackingNumber,
+      carrier: source.carrierName,
+      content: source.content,
+    });
   } else {
     if (actor.runId)
       return constraintViolation(
@@ -427,6 +503,14 @@ export async function retainSourceCapture(
       ),
     );
   if (!capture) throw new Error("Shipment source capture was not retained.");
+  if (capture.source.kind === "shop_order") {
+    // A replay of an undated snapshot retains the day Cubby first received it.
+    notificationDate = householdLocalDate(new Date(capture.source.capturedAt));
+    for (const packet of input.shipments)
+      for (const observation of packet.observations)
+        if (observation.timeBasis === "notification_received")
+          observation.time = { kind: "date", value: notificationDate };
+  }
   for (const packet of input.shipments)
     for (const observation of packet.observations)
       if (

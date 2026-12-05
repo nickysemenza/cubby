@@ -672,6 +672,44 @@ export const productExternalIdCollisionInput = z.object({
     .max(100),
 });
 
+export const shopifyVariantId = z
+  .string()
+  .regex(/^gid:\/\/shopify\/ProductVariant\/\d+$/u);
+export const shopifyVariantLookupInput = z
+  .strictObject({
+    productId: productShortcode.optional(),
+    variantId: shopifyVariantId.optional(),
+    gtin: z
+      .string()
+      .regex(/^(?:\d{8}|\d{12,14})$/u)
+      .optional(),
+    url: z.httpUrl().optional(),
+  })
+  .refine(
+    (value) =>
+      Boolean(value.productId || value.variantId || value.gtin || value.url),
+    "Provide a Product, Shopify variant GID, GTIN or public product URL.",
+  );
+
+export const shopifyVariantLookupOut = z.object({
+  variants: z.array(
+    z.object({
+      variantId: z.string(),
+      title: z.string(),
+      vendor: z.string().nullable(),
+      variantTitle: z.string().nullable(),
+      sku: z.string().nullable(),
+      gtin: z.string().nullable(),
+      price: z.int().nullable().describe("Original currency minor units"),
+      currency: z.string().nullable(),
+      imageUrls: z.array(z.httpUrl()),
+      productUrl: z.httpUrl().nullable(),
+      inputs: z.array(
+        z.object({ id: z.string(), match: z.enum(["exact", "featured"]) }),
+      ),
+    }),
+  ),
+});
 export const productFetchPageMarkdownInput = z
   .object({
     url: z.url().optional(),

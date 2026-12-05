@@ -54,6 +54,11 @@ const sourceLines = (
         text: source.emailId,
         ref: { entity: "email", id: source.emailId },
       });
+    else if (source.kind === "shop_order")
+      lines.set(source.shopOrderId, {
+        text: "Shop order",
+        ref: { entity: "shopOrder", id: source.shopOrderId },
+      });
     else if (source.kind === "tracking_page")
       lines.set(source.url, { text: "Carrier tracking", url: source.url });
     else

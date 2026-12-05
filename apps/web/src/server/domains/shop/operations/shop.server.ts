@@ -4,10 +4,28 @@ import { shopContract } from "~/contracts/shop.contract";
 import { readRun } from "~/server/domains/run/repo/ai-work-state";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
+import type { ShopRead, ShopOrders } from "../policy/read";
+import { scrubRecord } from "../policy/scrub";
 import { memberShopAccount } from "./member-account";
 import { startShopSync } from "./sync";
 
+async function liveResult(read: Promise<ShopRead<ShopOrders>>) {
+  const result = await read;
+  return result.ok
+    ? { ok: true as const, data: scrubRecord(result.data) }
+    : result;
+}
+
 export const shopHandlers = implementOperationDomain(shopContract, {
+  searchLiveOrders: async (context, { pageSize, cursor, ...search }) =>
+    liveResult(
+      (await memberShopAccount(context)).searchOrders({
+        ...search,
+        pagination: { limit: pageSize, cursor },
+      }),
+    ),
+  getLiveOrder: async (context, { id }) =>
+    liveResult((await memberShopAccount(context)).getOrder(id)),
   syncNow: async (context, input) => {
     const account = await memberShopAccount(context);
     if (!(await account.status()).connected)

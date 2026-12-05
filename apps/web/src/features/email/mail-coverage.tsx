@@ -22,7 +22,7 @@ import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import RTable from "~/entity/table/table";
 import { SenderAttributionDetails } from "~/features/email/sender-attribution";
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
-import { householdLocalDate } from "~/lib/household-date";
+import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { formatExactCurrency } from "~/lib/number-format";
 import {
   createCubbyColumnCollection,
@@ -43,6 +43,7 @@ import { Button } from "~/ui/primitives/button";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "~/ui/primitives/tabs";
 import { Facts } from "~/ui/records/facts";
+import { RecordList, RecordRow } from "~/ui/records/record-list";
 import { Badge } from "~/ui/reui/badge";
 import { Description } from "~/ui/text/description";
 import { StatusText } from "~/ui/text/status-text";
@@ -1451,6 +1452,17 @@ function CoverageTable({
     search,
     rowContentVersion: rows,
   });
+  const leads = coverage.orderCoverageLeads.filter(
+    (lead) =>
+      (!vendorId || vendorId === lead.vendorId) &&
+      (!mailboxId ||
+        mailboxes.some((mailbox) => mailbox.memberId === lead.memberId)) &&
+      (!accountId ||
+        contextRows.some(
+          (row) =>
+            row.vendorId === lead.vendorId && row.memberId === lead.memberId,
+        )),
+  );
   const close = () => setSelection(null);
   const selectedRow =
     selection?.kind === "row"
@@ -1495,6 +1507,72 @@ function CoverageTable({
           onOpen={open}
           onView={onViewChange}
         />
+      ) : null}
+      {view === "all" && leads.length > 0 ? (
+        <section aria-label="Unlinked Shop email orders" className="space-y-2">
+          <h2 className="font-medium">Shop email orders without a Purchase</h2>
+          <RecordList>
+            {leads.map((lead) => {
+              const matches = contextRows.filter(
+                (row) =>
+                  row.vendorId === lead.vendorId &&
+                  row.memberId === lead.memberId,
+              );
+              const member = coverage.mailboxes.find(
+                (mailbox) => mailbox.memberId === lead.memberId,
+              );
+              return (
+                <RecordRow
+                  key={lead.shopOrderId}
+                  primary={
+                    <EntityRefLink
+                      entity="shopOrder"
+                      id={lead.shopOrderId}
+                      name={lead.orderRef}
+                    />
+                  }
+                  secondary={
+                    <span>
+                      {[
+                        lead.vendorName,
+                        lead.vendorDomain,
+                        lead.placedDate,
+                        member?.memberName ?? lead.memberId,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </span>
+                  }
+                  actions={matches
+                    .filter(
+                      (row, i) =>
+                        matches.findIndex(
+                          (other) => other.mailboxId === row.mailboxId,
+                        ) === i,
+                    )
+                    .map((row) => (
+                      <Button
+                        key={row.key}
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          open({ kind: "row", key: row.key });
+                          if (lead.placedDate)
+                            setDraft({
+                              ...initialControlledMailDraft(),
+                              from: shiftPlainDate(lead.placedDate, -2),
+                              to: shiftPlainDate(lead.placedDate, 2),
+                            });
+                        }}
+                      >
+                        Search {mailboxName(row.mailboxId)}
+                      </Button>
+                    ))}
+                />
+              );
+            })}
+          </RecordList>
+        </section>
       ) : null}
       {onViewChange ? (
         <TabsList className="h-auto flex-wrap" aria-label="Mail coverage views">
@@ -1586,7 +1664,7 @@ type MailCoveragePageProps = {
 
 export function MailCoveragePage(props: MailCoveragePageProps) {
   return (
-    <QuerySection title="Mail coverage" fallback={<MailCoveragePlaceholder />}>
+    <QuerySection title="Order coverage" fallback={<MailCoveragePlaceholder />}>
       <MailCoverageContent {...props} />
     </QuerySection>
   );

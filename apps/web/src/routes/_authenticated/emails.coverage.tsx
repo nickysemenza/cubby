@@ -21,9 +21,16 @@ export const Route = createFileRoute("/_authenticated/emails/coverage")({
   beforeLoad: async ({ context }) => {
     // Disclosed Email rows and receipt evidence must work without a prior entity-page visit.
     await Promise.all(
-      (["email", "vendor", "vendorAccount", "purchase", "run"] as const).map(
-        (entity) => ensureEntityMetadata(context.queryClient, entity),
-      ),
+      (
+        [
+          "email",
+          "vendor",
+          "vendorAccount",
+          "purchase",
+          "run",
+          "shopOrder",
+        ] as const
+      ).map((entity) => ensureEntityMetadata(context.queryClient, entity)),
     );
   },
   loader: ({ context }) => {
@@ -31,7 +38,7 @@ export const Route = createFileRoute("/_authenticated/emails/coverage")({
       purchaseImport.mailCoverage.queryOptions({}),
     );
   },
-  head: () => ({ meta: [{ title: pageTitle("Mail coverage") }] }),
+  head: () => ({ meta: [{ title: pageTitle("Order coverage") }] }),
   component: CoverageRoute,
 });
 
@@ -39,7 +46,7 @@ function CoverageRoute() {
   const navigate = Route.useNavigate();
   const { vendor, mailbox, account, view } = Route.useSearch();
   return (
-    <Page variant="list" title="Mail coverage" layout="full">
+    <Page variant="list" title="Order coverage" layout="full">
       <MailCoveragePage
         vendorId={vendor}
         mailboxId={mailbox}

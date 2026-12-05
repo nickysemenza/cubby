@@ -1,7 +1,9 @@
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { expect, it } from "vitest";
 
 import { mapShopOrder } from "./order";
 import { shopOrderFixture } from "./order.fixtures";
+import { shopShipmentCaptures } from "./shipments";
 
 it.each([1000, 1200, 1500])(
   "balances the original item quantities against %i minor units",
@@ -74,3 +76,48 @@ it.each([
     expect(row.total).toBe(1500n);
   },
 );
+
+it("keeps each tracked package and dates an undated snapshot by receipt in Los Angeles", async () => {
+  const { row } = await mapShopOrder({
+    id: "example-order",
+    source: "email",
+    fulfillment: {
+      events: [
+        {
+          tracking_number: "EXAMPLE-ONE",
+          carrier: "Synthetic carrier",
+          type: "label_created",
+          description: "/track?ref=1&amp;key=example-secret",
+        },
+        {
+          tracking_number: "EXAMPLE-TWO",
+          type: "carrier_picked_up",
+          occurred_at: "2025-03-01",
+        },
+        { type: "unknown" },
+      ],
+    },
+  });
+  const captures = shopShipmentCaptures(
+    row.rawPayload,
+    new Date("2025-03-03T04:00:00Z"),
+    parseShortcodeFor("shopOrder", "SHO-2ABC"),
+  );
+  expect(
+    captures.map((capture) => capture.shipments[0]?.observations[0]),
+  ).toMatchObject([
+    {
+      kind: "label_created",
+      trackingNumber: "EXAMPLE-ONE",
+      time: { kind: "date", value: "2025-03-02" },
+      timeBasis: "notification_received",
+    },
+    {
+      kind: "carrier_possession",
+      trackingNumber: "EXAMPLE-TWO",
+      time: { kind: "date", value: "2025-03-01" },
+      timeBasis: "stated_event",
+    },
+  ]);
+  expect(JSON.stringify(captures)).not.toContain("example-secret");
+});

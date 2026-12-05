@@ -51,7 +51,7 @@ const orders = z
  * Only account and order calls attach the member's credential. */
 export class ShopMcpClient {
   constructor(
-    private readonly account: ShopAccess,
+    private readonly account: ShopAccess | null,
     private readonly upstream: typeof fetch = (input, init) =>
       fetch(input, init),
   ) {}
@@ -65,13 +65,15 @@ export class ShopMcpClient {
       | "get_product",
     args: Record<string, unknown>,
   ) {
-    const remaining = await this.account.retryAfterMs();
+    const remaining = (await this.account?.retryAfterMs()) ?? 0;
     if (remaining > 0) throw new ShopRateLimitedError(remaining);
     const authorized =
       name === "search_orders" ||
       name === "get_order" ||
       name === "get_account";
-    const token = authorized ? await this.account.accessToken() : null;
+    if (authorized && !this.account) throw new Error("Shop account required.");
+    const token = authorized ? await this.account?.accessToken() : null;
+    const limit = (ms: number) => this.account?.limit(ms) ?? ms;
     let limited: ShopRateLimitedError | undefined;
     const transport = new StreamableHTTPClientTransport(
       new URL(SHOP_RESOURCE),
@@ -80,7 +82,7 @@ export class ShopMcpClient {
           // A discovery/list failure can be swallowed by the SDK cache.
           // Check the gate for every outbound request as well as on admission.
           if (limited) throw limited;
-          const wait = await this.account.retryAfterMs();
+          const wait = (await this.account?.retryAfterMs()) ?? 0;
           if (wait > 0) {
             limited = new ShopRateLimitedError(wait);
             throw limited;
@@ -96,7 +98,7 @@ export class ShopMcpClient {
               response.headers.get("Retry-After"),
               Date.now(),
             );
-            limited = new ShopRateLimitedError(await this.account.limit(delay));
+            limited = new ShopRateLimitedError(await limit(delay));
             await response.body?.cancel();
             throw limited;
           }
@@ -118,7 +120,7 @@ export class ShopMcpClient {
       ).data;
       if (refusal?.code === "rate_limited")
         throw new ShopRateLimitedError(
-          await this.account.limit((refusal.retry_after ?? 60) * 1000),
+          await limit((refusal.retry_after ?? 60) * 1000),
         );
       if (result.isError)
         throw new Error(

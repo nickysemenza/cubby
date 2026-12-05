@@ -6,6 +6,8 @@ import {
   productFetchPageMarkdownInput,
   productFetchPageMarkdownOut,
   productLookupUpcOut,
+  shopifyVariantLookupInput,
+  shopifyVariantLookupOut,
 } from "@cubby/schemas/product";
 import {
   productCreateWithInventoryInput,
@@ -169,6 +171,15 @@ export const productContract = defineContract(
     }),
     // Agent-facing (MCP `product_enrichment`, `product_enrichment_read`).
     /** What a barcode names in every source at once, creating nothing. */
+    lookupShopifyVariant: query({
+      exposure: "capability",
+      description:
+        "Look up Shopify variant metadata by exact identifier or public product URL, including identifiers recorded on a Cubby Product. Prices are in minor units. A featured variant is a representative selection.",
+      openWorld: true,
+      input: shopifyVariantLookupInput,
+      output: shopifyVariantLookupOut,
+      cache: { tags: [] },
+    }),
     lookupUpc: query({
       exposure: "capability",
       description:

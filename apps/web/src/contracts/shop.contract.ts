@@ -20,10 +20,56 @@ const shopStatus = z.object({
 });
 export type ShopStatus = z.infer<typeof shopStatus>;
 
+const liveRead = {
+  exposure: "capability",
+  openWorld: true,
+  cache: { tags: [] },
+  output: z.union([
+    z.object({ ok: z.literal(true), data: z.record(z.string(), z.json()) }),
+    z.object({
+      ok: z.literal(false),
+      code: z.literal("shop_rate_limited"),
+      retryAfterMs: z.int().nonnegative(),
+    }),
+  ]),
+} as const;
 const change = () => mutation({ input: z.undefined(), output: shopStatus });
 export const shopContract = defineContract(
   "shop",
   {
+    searchLiveOrders: query({
+      ...liveRead,
+      description:
+        "Read a page of the calling member's live Shop orders and standalone shipments.",
+      input: z.strictObject({
+        query: z.string().max(200).optional(),
+        filters: z
+          .object({
+            status: z.enum(["in_progress", "all"]).optional(),
+            date: z
+              .object({
+                from: z.iso.date().optional(),
+                to: z.iso.date().optional(),
+              })
+              .optional(),
+          })
+          .optional(),
+        pageSize: z.int().min(1).max(10).default(5),
+        cursor: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            "Pass Shop's opaque pagination cursor unchanged with the same query and filters.",
+          ),
+      }),
+    }),
+    getLiveOrder: query({
+      ...liveRead,
+      description:
+        "Read one live Shop order or shipment by the external ID returned by search_live_orders for this member.",
+      input: z.object({ id: z.string().min(1).max(128) }),
+    }),
     status: query({
       input: z.undefined(),
       output: shopStatus,
@@ -40,5 +86,5 @@ export const shopContract = defineContract(
     pollDevice: change(),
     disconnect: change(),
   },
-  { exposure: "view" },
+  { exposure: "view", mcpToolGroup: "shop_read" },
 );

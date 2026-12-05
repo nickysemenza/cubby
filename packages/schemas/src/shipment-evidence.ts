@@ -181,6 +181,15 @@ const smsExportSource = z.strictObject({
     ),
 });
 
+const shopShipmentSource = z.strictObject({
+  kind: z.literal("shop_order"),
+  shopOrderId: shortcodeSchema("shopOrder"),
+  capturedAt: z.iso.datetime({ offset: true }),
+  trackingNumber: text.max(300),
+  carrierName: text.max(300).nullable(),
+  content: text.max(200000),
+});
+
 const shipmentEvidenceSource = z.union([
   z.strictObject({
     kind: z.literal("email"),
@@ -204,6 +213,7 @@ const shipmentEvidenceSource = z.union([
       ),
   }),
   smsExportSource,
+  shopShipmentSource,
 ]);
 export const recordShipmentEvidenceInput = z
   .strictObject({
@@ -308,6 +318,7 @@ export const shipmentTimelineInput = z.strictObject({
 const shipmentTimelineSource = z.union([
   shipmentEvidenceSource.options[0],
   shipmentEvidenceSource.options[1].omit({ content: true }),
+  shopShipmentSource.omit({ content: true }),
   smsExportSource.omit({ content: true }),
 ]);
 const shipmentTimelineObservation = shipmentObservationInput.extend({
