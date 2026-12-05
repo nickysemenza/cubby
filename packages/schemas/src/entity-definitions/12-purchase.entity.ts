@@ -8,6 +8,7 @@ import {
   hiddenField,
   idField,
   optionalVal,
+  readField,
   readOnly,
   requiredVal,
   timestampField,
@@ -28,8 +29,10 @@ import { financialReconciliationSummary } from "@cubby/schemas/financial-reconci
 import {
   ledgerPartyShortcode,
   imageShortcode,
+  productShortcode,
   purchaseShortcode,
   projectShortcode,
+  shipmentShortcode,
   vendorShortcode,
   vendorAccountShortcode,
 } from "../identifier-fields.js";
@@ -810,7 +813,7 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         display: {
           columnGroup: "Evidence",
-          columnLabel: "Products",
+          columnLabel: "Product links",
           optionRole: "status",
           optionColor: "neutral-status",
         },
@@ -1137,6 +1140,38 @@ export const { definition, readSchemas } = defineEntityModel({
           .optional(),
       }),
       idField(purchaseShortcode),
+      readField(
+        "products",
+        "identifier",
+        z.array(z.object({ id: productShortcode, name: z.string() })),
+        {
+          reference: { entity: "product", multiple: true },
+          display: {
+            detail: false,
+            columnGroup: "Booking",
+            columnLabel: "Products",
+            listOrder: 4,
+            width: "lg",
+            referencePreviewLimit: 3,
+          },
+        },
+      ),
+      readField(
+        "shipments",
+        "identifier",
+        z.array(z.object({ id: shipmentShortcode, name: z.string() })),
+        {
+          reference: { entity: "shipment", multiple: true },
+          display: {
+            detail: false,
+            columnGroup: "Order",
+            columnLabel: "Shipments",
+            listHidden: true,
+            width: "md",
+            referencePreviewLimit: 2,
+          },
+        },
+      ),
       {
         display: {},
         // Resolved through the join; null only if the vendor was soft-deleted.
