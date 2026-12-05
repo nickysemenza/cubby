@@ -3,23 +3,47 @@ import {
   type LedgerPartyId,
 } from "@cubby/schemas/identifiers";
 import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
+import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
+import { statementDecisionInput } from "@cubby/schemas/statement-decision";
 import { and, eq } from "drizzle-orm";
+import { createEntity } from "tooling/factories/create";
+import { createRepoEntity } from "tooling/factories/repo";
+import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { scopeDirty } from "~/server/db/kernel-schema";
+import {
+  evidenceBinding,
+  factKey,
+  manualEntry,
+  recordKey,
+  scopeDirty,
+  scopeState,
+} from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   expense,
+  expenseAttribution,
+  financialTransaction,
+  financialTransactionAllocation,
   purchase,
   sourceOrderObservation,
+  sourceTransactionRecord,
   vendor,
 } from "~/server/db/schema";
 import { ingestRetailerCapture } from "~/server/domains/purchase-import/operations/ingest-retailer-capture";
+import { memberImportWorld } from "~/server/domains/purchase-import/operations/order-import.fixtures";
+import { orderEventKey } from "~/server/domains/purchase-import/repo/order-evidence";
+import { recordSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
+import { decideStatement } from "~/server/domains/transaction-import/repo/statement-decisions";
 import { readRetailerShortlist } from "~/server/domains/work/repo/retailer-shortlist";
-import { runProductionKernel } from "~/server/kernel/api";
+import { decide, runProductionKernel } from "~/server/kernel/api";
+import {
+  createProductIdentityFixture,
+  makeProductInput,
+} from "~/server/testing/repo.fixtures";
 
 describe("retailer shortlist and durable retailer capture intake", () => {
   const ctx = withTestDb();
@@ -393,5 +417,1016 @@ describe("retailer shortlist and durable retailer capture intake", () => {
     expect(
       (await q.select().from(vendor).where(eq(vendor.id, retailer.id))).length,
     ).toBe(1);
+  });
+
+  async function seedStatementBackedPurchase(opts: {
+    amount: number;
+    merchant: string;
+    date: string;
+    cardLastFour?: string;
+    householdAccount?: boolean;
+    jointAuthorizedUser?: boolean;
+    withBaseline?: boolean;
+  }) {
+    const kernel = buildKernelContext(ctx.db, ctx.actor.userId);
+    const { party: member, vendor: seller } = await memberImportWorld(
+      ctx.db,
+      ctx.actor,
+      { vendor: { name: opts.merchant, orderEvidence: "online_account" } },
+    );
+    const q = repositoryQueries(ctx.db);
+    const householdEntity = opts.householdAccount
+      ? await createEntity(kernel, "ledgerParty", {
+          name: "Synthetic Household",
+          kind: "household",
+        })
+      : null;
+    const secondMember = opts.jointAuthorizedUser
+      ? await createEntity(kernel, "ledgerParty", {
+          name: "Synthetic Partner",
+          kind: "member",
+        })
+      : null;
+    const vendorAccount = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: seller.id,
+      ledgerPartyId: member.id,
+    });
+    const account = (
+      await createRepoEntity(ctx, "financialAccount", {
+        name: "Synthetic Card",
+        ledgerPartyId: parseShortcodeFor(
+          "ledgerParty",
+          householdEntity?.id ?? member.shortcode,
+        ),
+        ...(opts.householdAccount
+          ? {
+              primaryCardholderId: parseShortcodeFor(
+                "ledgerParty",
+                member.shortcode,
+              ),
+              ...(secondMember
+                ? {
+                    authorizedUsers: [
+                      {
+                        ledgerPartyId: parseShortcodeFor(
+                          "ledgerParty",
+                          secondMember.id,
+                        ),
+                        validFrom: null,
+                        validTo: null,
+                      },
+                    ],
+                  }
+                : {}),
+            }
+          : {}),
+        ...(opts.cardLastFour
+          ? {
+              identity: {
+                kind: "credit_card" as const,
+                network: "visa" as const,
+              },
+              cardNumbers: [
+                {
+                  last4: opts.cardLastFour,
+                  kind: "primary" as const,
+                  validFrom: null,
+                  validTo: null,
+                  note: null,
+                },
+              ],
+            }
+          : {}),
+      })
+    ).output;
+    await createEntity(kernel, "spendingCategory", { name: "Shopping" });
+    const providerTxId = `syn-tx-${crypto.randomUUID()}`;
+    await recordSourceTransactionRecords(
+      ctx.db,
+      recordSourceTransactionRecordsInput.parse({
+        import: {
+          source: "monarch",
+          label: "synthetic-statement.csv",
+          fingerprint: `syn-fp-${crypto.randomUUID()}`,
+          dateKind: "transaction",
+          rowCountDeclared: null,
+          notes: null,
+        },
+        rows: [
+          {
+            accountDescriptor: "Synthetic Card",
+            statementDate: opts.date,
+            providerAmount: -opts.amount,
+            merchant: opts.merchant,
+            rawDescription: opts.merchant.toUpperCase(),
+            sourceCategory: "Shopping",
+            providerTransactionId: providerTxId,
+            providerAccountId: "synthetic-card",
+            providerData: { id: providerTxId, account_id: "synthetic-card" },
+            providerStatus: "posted",
+            providerNotes: null,
+            rowPosition: 1,
+          },
+        ],
+      }),
+      ctx.actor,
+    );
+    const [obs] = await q.select().from(sourceTransactionRecord);
+    const booked = await decideStatement(
+      ctx.db,
+      ctx.actor,
+      statementDecisionInput.parse({
+        observationId: obs!.shortcode,
+        accountId: account.id,
+        application: {
+          action: "book",
+          kindOverride: "purchase",
+        },
+      }),
+    );
+    expect(booked.status).toBe("applied");
+
+    const [p] = await q.select().from(purchase).where(notDeleted(purchase));
+    const [tx] = await q
+      .select()
+      .from(financialTransaction)
+      .where(notDeleted(financialTransaction));
+    const [lump] = await q.select().from(expense).where(notDeleted(expense));
+    const [alloc] = await q
+      .select()
+      .from(financialTransactionAllocation)
+      .where(notDeleted(financialTransactionAllocation));
+
+    if (opts.withBaseline && p && tx && lump) {
+      const [owner] = await q
+        .select({ naturalKey: recordKey.naturalKey })
+        .from(recordKey)
+        .where(
+          and(
+            eq(recordKey.scopeKind, "purchaseEvent"),
+            eq(recordKey.scopeKey, tx.id),
+            eq(recordKey.entityId, lump.id),
+          ),
+        );
+      const [snapshot] = await q
+        .insert(manualEntry)
+        .values({
+          entity: "expense",
+          userId: ctx.actor.userId,
+          payload: {
+            purchaseEvent: tx.id,
+            acceptedScope: { kind: "purchaseEvent", key: tx.id },
+            table: "Expense",
+            naturalKey: owner!.naturalKey,
+            values: {
+              purchaseId: p.id,
+              lineBasis: "allocation",
+              cost: String(lump.cost),
+            },
+          },
+        })
+        .returning({ id: manualEntry.id });
+      await q.insert(factKey).values({
+        key: `purchaseEvent:${tx.id}`,
+        factKind: "manualEntry",
+        factId: snapshot!.id,
+      });
+      await q.insert(evidenceBinding).values({
+        scopeKind: "purchaseEvent",
+        scopeKey: tx.id,
+        factKind: "manualEntry",
+        factId: snapshot!.id,
+        eventKey: lump.id,
+        basis: "baseline",
+      });
+    }
+
+    const productFixture = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic Widget" }),
+      ctx.actor,
+    );
+
+    return {
+      member: member!,
+      vendor: seller!,
+      vendorAccount,
+      p: p!,
+      tx: tx!,
+      lump: lump!,
+      alloc: alloc!,
+      product: productFixture,
+    };
+  }
+
+  it("itemizes an existing statement-backed Purchase with explicit productResolutions, preserves charge/allocations/attributions, and replays without duplicates", async () => {
+    const {
+      member,
+      vendor: seller,
+      vendorAccount,
+      p,
+      tx,
+      alloc,
+      product,
+    } = await seedStatementBackedPurchase({
+      amount: 64.5,
+      merchant: "Synthetic Gear Supply",
+      date: "2026-10-14",
+      cardLastFour: "4242",
+    });
+    const q = repositoryQueries(ctx.db);
+
+    const payload = ingestRetailerCaptureInput.parse({
+      orders: [
+        {
+          vendorId: parseShortcodeFor("vendor", seller.shortcode),
+          vendorAccountId: parseShortcodeFor(
+            "vendorAccount",
+            vendorAccount.shortcode,
+          ),
+          targetPurchaseId: parseShortcodeFor("purchase", p.shortcode),
+          source: { externalKey: "gear:ORD-ITEM-1" },
+          orderId: "ORD-ITEM-1",
+          orderedAt: "2026-10-14",
+          currency: "USD",
+          printedGrandTotal: 64.5,
+          lines: [
+            {
+              title: "Synthetic Widget",
+              amount: 49.5,
+              lineKind: "principal",
+              costType: "tools",
+            },
+            {
+              title: "Synthetic Shipping",
+              amount: 15,
+              lineKind: "shipping",
+              costType: "services",
+            },
+          ],
+          payments: [
+            {
+              amount: 64.5,
+              chargedAt: "2026-10-14T12:00:00Z",
+              tender: "card",
+              cardLastFour: "4242",
+            },
+          ],
+          productResolutions: [
+            { kind: "existing", lineIndex: 0, productId: product.id },
+          ],
+        },
+      ],
+    });
+
+    const first = await ingestRetailerCapture(
+      ctx.db,
+      ctx.actor,
+      member.id as LedgerPartyId,
+      payload,
+    );
+    expect(first.ingestedCount).toBe(1);
+    expect(first.replayedCount).toBe(0);
+
+    await runProductionKernel(ctx.db, { budgetMs: 15_000 });
+
+    const livePurchases = await q
+      .select()
+      .from(purchase)
+      .where(notDeleted(purchase));
+    expect(livePurchases).toHaveLength(1);
+    expect(livePurchases[0]).toMatchObject({
+      id: p.id,
+      orderId: "ORD-ITEM-1",
+      statedTotal: 6450n,
+      vendorAccountId: vendorAccount.id,
+    });
+
+    const liveExpenses = await q
+      .select()
+      .from(expense)
+      .where(and(eq(expense.purchaseId, p.id), notDeleted(expense)));
+    expect(liveExpenses).toHaveLength(2);
+    expect(liveExpenses).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "Synthetic Widget",
+          cost: 4950n,
+          lineKind: "principal",
+          lineBasis: "item_line",
+          productId: product.entityId,
+        }),
+        expect.objectContaining({
+          name: "Synthetic Shipping",
+          cost: 1500n,
+          lineKind: "shipping",
+          lineBasis: "item_line",
+          productId: null,
+        }),
+      ]),
+    );
+    expect(liveExpenses.reduce((sum, row) => sum + (row.cost ?? 0n), 0n)).toBe(
+      6450n,
+    );
+
+    const liveAllocations = await q
+      .select()
+      .from(financialTransactionAllocation)
+      .where(notDeleted(financialTransactionAllocation));
+    expect(liveAllocations).toHaveLength(1);
+    expect(liveAllocations[0]).toMatchObject({
+      id: alloc.id,
+      purchaseId: p.id,
+      transactionId: tx.id,
+      amountMinor: 6450n,
+    });
+
+    const liveAttributions = await q
+      .select()
+      .from(expenseAttribution)
+      .where(notDeleted(expenseAttribution));
+    expect(liveAttributions).toHaveLength(2);
+    expect(
+      liveAttributions.every(
+        (row) => row.role === "beneficiary" && row.ledgerPartyId === member.id,
+      ),
+    ).toBe(true);
+
+    const openPurchaseEventGaps = (
+      await q
+        .select()
+        .from(scopeState)
+        .where(eq(scopeState.scopeKind, "purchaseEvent"))
+    ).filter((s) => s.gaps.length > 0);
+    expect(openPurchaseEventGaps).toEqual([]);
+
+    // Replaying the same capture does not create duplicate observations, lines, purchases, or allocations.
+    const replay = await ingestRetailerCapture(
+      ctx.db,
+      ctx.actor,
+      member.id as LedgerPartyId,
+      payload,
+    );
+    expect(replay.ingestedCount).toBe(0);
+    expect(replay.replayedCount).toBe(1);
+
+    await runProductionKernel(ctx.db, { budgetMs: 15_000 });
+
+    expect(await q.select().from(sourceOrderObservation)).toHaveLength(1);
+    expect(
+      await q.select().from(purchase).where(notDeleted(purchase)),
+    ).toHaveLength(1);
+    expect(
+      await q.select().from(expense).where(notDeleted(expense)),
+    ).toHaveLength(2);
+    expect(
+      await q
+        .select()
+        .from(financialTransactionAllocation)
+        .where(notDeleted(financialTransactionAllocation)),
+    ).toHaveLength(1);
+  });
+
+  it("supersedes a prior kind=new line decision and createProduct observation when a capture supplies an explicit existing Product resolution", async () => {
+    const {
+      member,
+      vendor: seller,
+      vendorAccount,
+      p,
+      tx,
+      alloc,
+      product,
+    } = await seedStatementBackedPurchase({
+      amount: 50,
+      merchant: "Synthetic Gear Supply",
+      date: "2026-10-14",
+      cardLastFour: "4242",
+    });
+    const q = repositoryQueries(ctx.db);
+
+    const baseOrder = {
+      vendorId: parseShortcodeFor("vendor", seller.shortcode),
+      vendorAccountId: parseShortcodeFor(
+        "vendorAccount",
+        vendorAccount.shortcode,
+      ),
+      targetPurchaseId: parseShortcodeFor("purchase", p.shortcode),
+      source: { externalKey: "gear:ORD-SUP-1" },
+      orderId: "ORD-SUP-1",
+      orderedAt: "2026-10-14",
+      currency: "USD",
+      printedGrandTotal: 50,
+      lines: [
+        {
+          title: "Synthetic Widget",
+          amount: 50,
+          lineKind: "principal" as const,
+          costType: "tools" as const,
+        },
+      ],
+      payments: [
+        {
+          amount: 50,
+          chargedAt: "2026-10-14T12:00:00Z",
+          tender: "card" as const,
+          cardLastFour: "4242",
+        },
+      ],
+    };
+
+    // Initial capture asks for a new Product and leaves a stale line:<stableLineId> = { kind: "new" } decision.
+    await ingestRetailerCapture(
+      ctx.db,
+      ctx.actor,
+      member.id as LedgerPartyId,
+      ingestRetailerCaptureInput.parse({
+        orders: [
+          {
+            ...baseOrder,
+            productResolutions: [{ kind: "new", lineIndex: 0 }],
+          },
+        ],
+      }),
+    );
+    const [firstObs] = await q.select().from(sourceOrderObservation);
+    const stableLineId = firstObs!.productBindings[0]!.stableLineId!;
+    const event = orderEventKey(firstObs!);
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: `purchaseEvent:${event}`,
+        field: `line:${stableLineId}`,
+        value: { kind: "new" },
+        scopes: [
+          { kind: "purchaseEvent", key: event },
+          { kind: "purchaseEvent", key: tx.id },
+        ],
+      },
+    ]);
+    await runProductionKernel(ctx.db, { budgetMs: 15_000 });
+
+    const [blockedState] = await q
+      .select()
+      .from(scopeState)
+      .where(
+        and(
+          eq(scopeState.scopeKind, "purchaseEvent"),
+          eq(scopeState.scopeKey, tx.id),
+        ),
+      );
+    expect(blockedState?.gaps.map((g) => g.cause)).toContain(
+      "purchaseEvent.order.reviewed-product-identity-accepted-item",
+    );
+
+    // Follow-up capture supplies an explicit existing Product resolution (even without repeating payments).
+    await ingestRetailerCapture(
+      ctx.db,
+      ctx.actor,
+      member.id as LedgerPartyId,
+      ingestRetailerCaptureInput.parse({
+        orders: [
+          {
+            ...baseOrder,
+            source: { externalKey: "gear:ORD-SUP-1-resolved" },
+            payments: [],
+            productResolutions: [
+              { kind: "existing", lineIndex: 0, productId: product.id },
+            ],
+          },
+        ],
+      }),
+    );
+    await runProductionKernel(ctx.db, { budgetMs: 15_000 });
+
+    const liveExpenses = await q
+      .select()
+      .from(expense)
+      .where(and(eq(expense.purchaseId, p.id), notDeleted(expense)));
+    expect(liveExpenses).toHaveLength(1);
+    expect(liveExpenses[0]).toMatchObject({
+      name: "Synthetic Widget",
+      cost: 5000n,
+      lineBasis: "item_line",
+      productId: product.entityId,
+    });
+
+    const liveAllocations = await q
+      .select()
+      .from(financialTransactionAllocation)
+      .where(notDeleted(financialTransactionAllocation));
+    expect(liveAllocations).toHaveLength(1);
+    expect(liveAllocations[0]?.id).toBe(alloc.id);
+
+    const [resolvedState] = await q
+      .select()
+      .from(scopeState)
+      .where(
+        and(
+          eq(scopeState.scopeKind, "purchaseEvent"),
+          eq(scopeState.scopeKey, tx.id),
+        ),
+      );
+    expect(resolvedState?.gaps).toEqual([]);
+  });
+
+  it("itemizes a statement-backed Purchase from a payment-free targeted capture without creating a duplicate Purchase or asking for bank-charge evidence", async () => {
+    const {
+      member,
+      vendor: seller,
+      vendorAccount,
+      p,
+      tx,
+      alloc,
+      product,
+    } = await seedStatementBackedPurchase({
+      amount: 50,
+      merchant: "Synthetic Gear Supply",
+      date: "2026-10-14",
+      cardLastFour: "4242",
+    });
+    const q = repositoryQueries(ctx.db);
+
+    await ingestRetailerCapture(
+      ctx.db,
+      ctx.actor,
+      member.id as LedgerPartyId,
+      ingestRetailerCaptureInput.parse({
+        orders: [
+          {
+            vendorId: parseShortcodeFor("vendor", seller.shortcode),
+            vendorAccountId: parseShortcodeFor(
+              "vendorAccount",
+              vendorAccount.shortcode,
+            ),
+            targetPurchaseId: parseShortcodeFor("purchase", p.shortcode),
+            source: { externalKey: "gear:ORD-NOPAY-1" },
+            orderId: "ORD-NOPAY-1",
+            orderedAt: "2026-10-14",
+            currency: "USD",
+            printedGrandTotal: 50,
+            lines: [
+              {
+                title: "Synthetic Widget",
+                amount: 50,
+                lineKind: "principal",
+                costType: "tools",
+              },
+            ],
+            payments: [],
+            productResolutions: [
+              { kind: "existing", lineIndex: 0, productId: product.id },
+            ],
+          },
+        ],
+      }),
+    );
+
+    await runProductionKernel(ctx.db, { budgetMs: 15_000 });
+
+    const livePurchases = await q
+      .select()
+      .from(purchase)
+      .where(notDeleted(purchase));
+    expect(livePurchases).toHaveLength(1);
+    expect(livePurchases[0]).toMatchObject({
+      id: p.id,
+      orderId: "ORD-NOPAY-1",
+      statedTotal: 5000n,
+    });
+
+    const liveExpenses = await q
+      .select()
+      .from(expense)
+      .where(and(eq(expense.purchaseId, p.id), notDeleted(expense)));
+    expect(liveExpenses).toHaveLength(1);
+    expect(liveExpenses[0]).toMatchObject({
+      name: "Synthetic Widget",
+      cost: 5000n,
+      lineBasis: "item_line",
+      productId: product.entityId,
+    });
+
+    const liveAllocations = await q
+      .select()
+      .from(financialTransactionAllocation)
+      .where(notDeleted(financialTransactionAllocation));
+    expect(liveAllocations).toHaveLength(1);
+    expect(liveAllocations[0]).toMatchObject({
+      id: alloc.id,
+      purchaseId: p.id,
+      transactionId: tx.id,
+      amountMinor: 5000n,
+    });
+
+    const openPurchaseEventGaps = (
+      await q
+        .select()
+        .from(scopeState)
+        .where(eq(scopeState.scopeKind, "purchaseEvent"))
+    ).filter((s) => s.gaps.length > 0);
+    expect(openPurchaseEventGaps).toEqual([]);
+  });
+
+  it("matches and itemizes a statement-backed Purchase paid on a sole-access household credit card", async () => {
+    const {
+      member,
+      vendor: seller,
+      vendorAccount,
+      p,
+      tx,
+      alloc,
+      product,
+    } = await seedStatementBackedPurchase({
+      amount: 50,
+      merchant: "Synthetic Gear Supply",
+      date: "2026-10-14",
+      cardLastFour: "4242",
+      householdAccount: true,
+    });
+    const q = repositoryQueries(ctx.db);
+
+    await ingestRetailerCapture(
+      ctx.db,
+      ctx.actor,
+      member.id as LedgerPartyId,
+      ingestRetailerCaptureInput.parse({
+        orders: [
+          {
+            vendorId: parseShortcodeFor("vendor", seller.shortcode),
+            vendorAccountId: parseShortcodeFor(
+              "vendorAccount",
+              vendorAccount.shortcode,
+            ),
+            targetPurchaseId: parseShortcodeFor("purchase", p.shortcode),
+            source: { externalKey: "gear:ORD-HH-1" },
+            orderId: "ORD-HH-1",
+            orderedAt: "2026-10-14",
+            currency: "USD",
+            printedGrandTotal: 50,
+            lines: [
+              {
+                title: "Synthetic Widget",
+                amount: 50,
+                lineKind: "principal",
+                costType: "tools",
+              },
+            ],
+            payments: [
+              {
+                amount: 50,
+                chargedAt: "2026-10-14T12:00:00Z",
+                tender: "card",
+                cardLastFour: "4242",
+              },
+            ],
+            productResolutions: [
+              { kind: "existing", lineIndex: 0, productId: product.id },
+            ],
+          },
+        ],
+      }),
+    );
+
+    await runProductionKernel(ctx.db, { budgetMs: 15_000 });
+
+    const liveExpenses = await q
+      .select()
+      .from(expense)
+      .where(and(eq(expense.purchaseId, p.id), notDeleted(expense)));
+    expect(liveExpenses).toHaveLength(1);
+    expect(liveExpenses[0]).toMatchObject({
+      name: "Synthetic Widget",
+      cost: 5000n,
+      lineBasis: "item_line",
+      productId: product.entityId,
+    });
+
+    const liveAllocations = await q
+      .select()
+      .from(financialTransactionAllocation)
+      .where(notDeleted(financialTransactionAllocation));
+    expect(liveAllocations).toHaveLength(1);
+    expect(liveAllocations[0]).toMatchObject({
+      id: alloc.id,
+      purchaseId: p.id,
+      transactionId: tx.id,
+      amountMinor: 5000n,
+    });
+
+    const [txState] = await q
+      .select()
+      .from(scopeState)
+      .where(
+        and(
+          eq(scopeState.scopeKind, "purchaseEvent"),
+          eq(scopeState.scopeKey, tx.id),
+        ),
+      );
+    expect(txState?.gaps).toEqual([]);
+  });
+
+  it("refuses to auto-itemize on cross-member authority conflicts, joint household cards, amount mismatches, and preserves genuine baseline holds", async () => {
+    // 1. Cross-member authority conflict: another member targets the card owner's Purchase with payments: [].
+    const crossMember = await seedStatementBackedPurchase({
+      amount: 50,
+      merchant: "Synthetic Gear Supply",
+      date: "2026-10-14",
+      cardLastFour: "4242",
+    });
+    const otherMember = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic Other Member",
+      kind: "member",
+    });
+    const q = repositoryQueries(ctx.db);
+
+    await ingestRetailerCapture(
+      ctx.db,
+      ctx.actor,
+      otherMember.id as LedgerPartyId,
+      ingestRetailerCaptureInput.parse({
+        orders: [
+          {
+            vendorId: parseShortcodeFor("vendor", crossMember.vendor.shortcode),
+            targetPurchaseId: parseShortcodeFor(
+              "purchase",
+              crossMember.p.shortcode,
+            ),
+            source: { externalKey: "gear:ORD-CROSS-1" },
+            orderId: "ORD-CROSS-1",
+            orderedAt: "2026-10-14",
+            currency: "USD",
+            printedGrandTotal: 50,
+            lines: [
+              {
+                title: "Synthetic Widget",
+                amount: 50,
+                lineKind: "principal",
+                costType: "tools",
+              },
+            ],
+            payments: [],
+            productResolutions: [
+              {
+                kind: "existing",
+                lineIndex: 0,
+                productId: crossMember.product.id,
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    await runProductionKernel(ctx.db, { budgetMs: 15_000 });
+
+    const crossExpenses = await q
+      .select()
+      .from(expense)
+      .where(
+        and(eq(expense.purchaseId, crossMember.p.id), notDeleted(expense)),
+      );
+    expect(crossExpenses).toHaveLength(1);
+    expect(crossExpenses[0]?.lineBasis).toBe("allocation");
+
+    const [crossState] = await q
+      .select()
+      .from(scopeState)
+      .where(
+        and(
+          eq(scopeState.scopeKind, "purchaseEvent"),
+          eq(scopeState.scopeKey, crossMember.tx.id),
+        ),
+      );
+    expect(crossState?.gaps.length).toBeGreaterThan(0);
+  });
+
+  it("refuses to auto-itemize when payment-free capture total mismatches the posted bank charge", async () => {
+    const {
+      member,
+      vendor: seller,
+      vendorAccount,
+      p,
+      tx,
+      product,
+    } = await seedStatementBackedPurchase({
+      amount: 50,
+      merchant: "Synthetic Gear Supply",
+      date: "2026-10-14",
+      cardLastFour: "4242",
+    });
+    const q = repositoryQueries(ctx.db);
+
+    await ingestRetailerCapture(
+      ctx.db,
+      ctx.actor,
+      member.id as LedgerPartyId,
+      ingestRetailerCaptureInput.parse({
+        orders: [
+          {
+            vendorId: parseShortcodeFor("vendor", seller.shortcode),
+            vendorAccountId: parseShortcodeFor(
+              "vendorAccount",
+              vendorAccount.shortcode,
+            ),
+            targetPurchaseId: parseShortcodeFor("purchase", p.shortcode),
+            source: { externalKey: "gear:ORD-MISMATCH-1" },
+            orderId: "ORD-MISMATCH-1",
+            orderedAt: "2026-10-14",
+            currency: "USD",
+            printedGrandTotal: 60,
+            lines: [
+              {
+                title: "Synthetic Widget",
+                amount: 60,
+                lineKind: "principal",
+                costType: "tools",
+              },
+            ],
+            payments: [],
+            productResolutions: [
+              { kind: "existing", lineIndex: 0, productId: product.id },
+            ],
+          },
+        ],
+      }),
+    );
+    await runProductionKernel(ctx.db, { budgetMs: 15_000 });
+
+    const liveExpenses = await q
+      .select()
+      .from(expense)
+      .where(and(eq(expense.purchaseId, p.id), notDeleted(expense)));
+    expect(liveExpenses).toHaveLength(1);
+    expect(liveExpenses[0]?.lineBasis).toBe("allocation");
+
+    const [txState] = await q
+      .select()
+      .from(scopeState)
+      .where(
+        and(
+          eq(scopeState.scopeKind, "purchaseEvent"),
+          eq(scopeState.scopeKey, tx.id),
+        ),
+      );
+    expect(txState?.gaps.length).toBeGreaterThan(0);
+  });
+
+  it("preserves genuine member baseline holds and joint household card authority boundaries", async () => {
+    const {
+      member,
+      vendor: seller,
+      vendorAccount,
+      p,
+      tx,
+      product,
+    } = await seedStatementBackedPurchase({
+      amount: 50,
+      merchant: "Synthetic Gear Supply",
+      date: "2026-10-14",
+      cardLastFour: "4242",
+      withBaseline: true,
+    });
+    const q = repositoryQueries(ctx.db);
+
+    await ingestRetailerCapture(
+      ctx.db,
+      ctx.actor,
+      member.id as LedgerPartyId,
+      ingestRetailerCaptureInput.parse({
+        orders: [
+          {
+            vendorId: parseShortcodeFor("vendor", seller.shortcode),
+            vendorAccountId: parseShortcodeFor(
+              "vendorAccount",
+              vendorAccount.shortcode,
+            ),
+            targetPurchaseId: parseShortcodeFor("purchase", p.shortcode),
+            source: { externalKey: "gear:ORD-BASE-1" },
+            orderId: "ORD-BASE-1",
+            orderedAt: "2026-10-14",
+            currency: "USD",
+            printedGrandTotal: 50,
+            lines: [
+              {
+                title: "Synthetic Widget",
+                amount: 50,
+                lineKind: "principal",
+                costType: "tools",
+              },
+            ],
+            payments: [
+              {
+                amount: 50,
+                chargedAt: "2026-10-14T12:00:00Z",
+                tender: "card",
+                cardLastFour: "4242",
+              },
+            ],
+            productResolutions: [
+              { kind: "existing", lineIndex: 0, productId: product.id },
+            ],
+          },
+        ],
+      }),
+    );
+    await runProductionKernel(ctx.db, { budgetMs: 15_000 });
+
+    const liveExpenses = await q
+      .select()
+      .from(expense)
+      .where(and(eq(expense.purchaseId, p.id), notDeleted(expense)));
+    expect(liveExpenses).toHaveLength(1);
+    expect(liveExpenses[0]?.lineBasis).toBe("allocation");
+
+    const [txState] = await q
+      .select()
+      .from(scopeState)
+      .where(
+        and(
+          eq(scopeState.scopeKind, "purchaseEvent"),
+          eq(scopeState.scopeKey, tx.id),
+        ),
+      );
+    expect(txState?.gaps.map((g) => g.cause)).toContain("kernel.held-baseline");
+  });
+
+  it("does not auto-match a joint household credit card with an active authorized user", async () => {
+    const {
+      member,
+      vendor: seller,
+      vendorAccount,
+      p,
+      tx,
+      product,
+    } = await seedStatementBackedPurchase({
+      amount: 50,
+      merchant: "Synthetic Gear Supply",
+      date: "2026-10-14",
+      cardLastFour: "4242",
+      householdAccount: true,
+      jointAuthorizedUser: true,
+    });
+    const q = repositoryQueries(ctx.db);
+
+    await ingestRetailerCapture(
+      ctx.db,
+      ctx.actor,
+      member.id as LedgerPartyId,
+      ingestRetailerCaptureInput.parse({
+        orders: [
+          {
+            vendorId: parseShortcodeFor("vendor", seller.shortcode),
+            vendorAccountId: parseShortcodeFor(
+              "vendorAccount",
+              vendorAccount.shortcode,
+            ),
+            targetPurchaseId: parseShortcodeFor("purchase", p.shortcode),
+            source: { externalKey: "gear:ORD-JOINT-1" },
+            orderId: "ORD-JOINT-1",
+            orderedAt: "2026-10-14",
+            currency: "USD",
+            printedGrandTotal: 50,
+            lines: [
+              {
+                title: "Synthetic Widget",
+                amount: 50,
+                lineKind: "principal",
+                costType: "tools",
+              },
+            ],
+            payments: [
+              {
+                amount: 50,
+                chargedAt: "2026-10-14T12:00:00Z",
+                tender: "card",
+                cardLastFour: "4242",
+              },
+            ],
+            productResolutions: [
+              { kind: "existing", lineIndex: 0, productId: product.id },
+            ],
+          },
+        ],
+      }),
+    );
+    await runProductionKernel(ctx.db, { budgetMs: 15_000 });
+
+    const liveExpenses = await q
+      .select()
+      .from(expense)
+      .where(and(eq(expense.purchaseId, p.id), notDeleted(expense)));
+    expect(liveExpenses).toHaveLength(1);
+    expect(liveExpenses[0]?.lineBasis).toBe("allocation");
+
+    const [txState] = await q
+      .select()
+      .from(scopeState)
+      .where(
+        and(
+          eq(scopeState.scopeKind, "purchaseEvent"),
+          eq(scopeState.scopeKey, tx.id),
+        ),
+      );
+    expect(txState?.gaps.length).toBeGreaterThan(0);
   });
 });
