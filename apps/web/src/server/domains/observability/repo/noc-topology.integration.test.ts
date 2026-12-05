@@ -115,7 +115,7 @@ it("builds the ordered graph, isolates window and vendor evidence, and serves ea
       stages.indexOf(nodes.get(edge.source)!.stageId),
     );
   }
-  const selected = await read({ window: "24h", vendorId: vendor.id });
+  const selected = await read({ window: "24h", vendorId: vendor.shortcode });
   expect(
     selected.data?.nodes.find((n) => n.id === "purchases")?.primaryMetric,
   ).toBe("1");
@@ -131,12 +131,12 @@ it("builds the ordered graph, isolates window and vendor evidence, and serves ea
   expect(selected.data?.availableVendors).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
-        id: vendor.id,
+        shortcode: vendor.shortcode,
         emailCount: 1,
         purchaseCount: 1,
       }),
       expect.objectContaining({
-        id: other.id,
+        shortcode: other.shortcode,
         emailCount: 1,
         purchaseCount: 1,
       }),
@@ -144,22 +144,28 @@ it("builds the ordered graph, isolates window and vendor evidence, and serves ea
   );
   expect(await owner.readObservabilitySnapshot("noc:7d")).toBeDefined();
   expect(
-    await owner.readObservabilitySnapshot("noc:24h:" + vendor.id),
+    await owner.readObservabilitySnapshot("noc:24h:" + vendor.shortcode),
   ).toBeDefined();
   await owner.markObservabilitySnapshotDirty();
   vi.setSystemTime(new Date("2026-12-05T08:00:00Z"));
   expect(
-    await read({ window: "24h", vendorId: vendor.id, forceRefresh: true }),
+    await read({
+      window: "24h",
+      vendorId: vendor.shortcode,
+      forceRefresh: true,
+    }),
   ).toMatchObject({
     meta: {
       nightMode: true,
       fromCache: true,
       computedAt: daytime.toISOString(),
-      vendorId: vendor.id,
+      vendorId: vendor.shortcode,
     },
     data: { neonState: "sleeping", edges: selected.data!.edges },
   });
-  expect((await read({ window: "30d", vendorId: other.id })).data).toBeNull();
+  expect(
+    (await read({ window: "30d", vendorId: other.shortcode })).data,
+  ).toBeNull();
   expect(database).toHaveBeenCalledTimes(2);
   expect(shop).toHaveBeenCalledTimes(2);
   expect(calendar).toHaveBeenCalledTimes(2);

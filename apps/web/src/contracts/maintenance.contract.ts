@@ -3,6 +3,7 @@ import {
   maintenanceStatusSchema,
   repairImageDimensionsInputSchema,
   repairImageDimensionsOutSchema,
+  runtimeInfoSchema,
   classifyImageProvenanceInputSchema,
   classifyImageProvenanceOutSchema,
   backfillImageSearchInputSchema,
@@ -40,6 +41,12 @@ export const maintenanceContract = defineContract(
         "Read the status and latest result of a maintenance operation. This does not start or retry it.",
       input: z.undefined(),
       output: maintenanceStatusSchema,
+    }),
+    runtime: query({
+      description:
+        "Read the live Worker's deployed release, version, clock and binding presence from the in-memory environment without reading database rows.",
+      input: z.strictObject({}),
+      output: runtimeInfoSchema,
     }),
     repairImageDimensions: mutation({
       description:

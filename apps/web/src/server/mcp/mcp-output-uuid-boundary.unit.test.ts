@@ -43,6 +43,8 @@ const DECLARED_UUID_OUTPUT_PATHS = new Set([
   "nutrition.recipes[].id",
   "nutrition.mealRecipeId",
   "nutrition_read.preparations[].mealRecipeId",
+  // An Ask row has no public shortcode; activity.retry takes this exact handle.
+  "activity_read.failures[].target.id",
   // Import findings and accepted source orders use opaque review handles.
   "purchase_import.id",
   "purchase_import.findingId",

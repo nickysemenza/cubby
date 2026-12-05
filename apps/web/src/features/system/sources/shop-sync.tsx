@@ -80,7 +80,16 @@ export function ShopSyncTimeline({ timeline }: { timeline: Timeline }) {
         />
         <StaticTable
           rows={timeline.recentWindows}
-          rowKey={(row) => row.id}
+          // Receipts expose no id; a Member's window completes once per Run.
+          rowKey={(row) =>
+            [
+              row.ledgerPartyId,
+              row.runId,
+              row.windowFrom,
+              row.windowTo,
+              row.completedAt,
+            ].join(":")
+          }
           aria-label="Recent Shop sync windows"
           className="min-w-3xl"
           emptyMessage="No Shop sync window has finished yet."

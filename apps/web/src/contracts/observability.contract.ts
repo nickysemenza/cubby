@@ -35,5 +35,5 @@ export const observabilityContract = defineContract(
       cache: { tags: [], profile: "live-status" },
     }),
   },
-  { exposure: "internal" },
+  { exposure: "capability", mcpToolGroup: "observability_read" },
 );

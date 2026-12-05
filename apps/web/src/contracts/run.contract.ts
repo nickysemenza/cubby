@@ -288,7 +288,9 @@ export const runContract = defineContract(
       invalidates: ["runOnly"],
     }),
     sweepEstimate: query({
-      exposure: "view",
+      exposure: "capability",
+      description:
+        "Estimate a sweep before starting it: per family (reconciliation or field), the records it would cover. Reads only; it starts no Run.",
       input: sweepStartInput,
       output: sweepEstimateOut,
     }),
@@ -403,7 +405,9 @@ export const runContract = defineContract(
       cache: { tags: [] },
     }),
     history: query({
-      exposure: "view",
+      exposure: "capability",
+      description:
+        "Read the Run history linked to one Purchase (purchaseId) or one Product (productId); pass exactly one.",
       input: z
         .object({
           purchaseId: purchaseShortcode.optional(),
@@ -497,7 +501,9 @@ export const runContract = defineContract(
       invalidates: ["runOnly"],
     }),
     aiUsage: query({
-      exposure: "view",
+      exposure: "capability",
+      description:
+        "Read one Run's AI calls, newest first, with cost totals over every priced call and token totals by feature and model. Page records with limit and cursor (follow nextCursor).",
       input: aiRunUsageInput,
       output: aiRunUsageOut,
       cache: { tags: [["ai", "usage"]] },
@@ -509,6 +515,7 @@ export const runContract = defineContract(
      */
     reportDeviceWork: mutation({
       exposure: "view",
+      note: "Native device work-progress callback; Apple app only",
       input: z.object({
         run: runShortcode,
         image: imageShortcode,

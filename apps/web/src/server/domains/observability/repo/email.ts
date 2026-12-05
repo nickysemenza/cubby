@@ -66,9 +66,9 @@ export async function readEmailFunnels(db: Database) {
     approximateInboxNote: true,
   });
   const rowSchema = globalSchema.extend({
-    vendorId: z.string().nullable(),
     vendorName: z.string().nullable(),
-    vendorShortcode: z.string().nullable(),
+    vendorShortcode:
+      shape.vendorFunnels.element.shape.vendorShortcode.nullable(),
     unattributedCount: z.int(),
     ...extra.shape,
   });
@@ -79,7 +79,7 @@ export async function readEmailFunnels(db: Database) {
     SELECT v.id,v.shortcode,v.name,f.id AS email_id FROM "Vendor" v LEFT JOIN attribution a ON a."vendorId"=v.id
     LEFT JOIN f ON f.id=a.id WHERE ${notDeleted("v")} AND v."systemKey" IS NULL
     UNION ALL SELECT NULL,NULL,NULL,f.id FROM (SELECT 1) seed LEFT JOIN f ON true
-  ) SELECT g.id AS "vendorId",g.shortcode AS "vendorShortcode",g.name AS "vendorName", ${emailFunnelCounts},
+  ) SELECT g.shortcode AS "vendorShortcode",g.name AS "vendorName", ${emailFunnelCounts},
     count(f.id) FILTER (WHERE f."vendorId" IS NULL)::int AS "unattributedCount",
     count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '30 days')::int AS recent,
     count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '90 days' AND f."receivedAt"<now()-interval '30 days')::int AS baseline,
@@ -90,8 +90,8 @@ export async function readEmailFunnels(db: Database) {
        JOIN "FinancialTransaction" t ON t.id=a."transactionId" AND ${notDeleted("t")} WHERE p."vendorId"=g.id AND ${notDeleted("p")} AND t."transactionDate">=current_date-30) independent)::int AS independent
     FROM grain g LEFT JOIN f ON f.id=g.email_id GROUP BY g.id,g.shortcode,g.name ORDER BY g.name,g.id`,
   );
-  const global = rows.find((row) => row.vendorId === null)!;
-  const vendors = rows.filter((row) => row.vendorId !== null);
+  const global = rows.find((row) => row.vendorShortcode === null)!;
+  const vendors = rows.filter((row) => row.vendorShortcode !== null);
   return {
     globalEmailFunnel: {
       ...globalSchema.parse(global),
@@ -108,7 +108,7 @@ export async function readEmailFunnels(db: Database) {
       return recentSkipRate - baselineSkipRate >= 0.25
         ? [
             {
-              vendorId: row.vendorId!,
+              vendorShortcode: row.vendorShortcode!,
               vendorName: row.vendorName!,
               recentSkipRate,
               baselineSkipRate,

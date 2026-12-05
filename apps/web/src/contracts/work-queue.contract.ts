@@ -79,6 +79,7 @@ export const workQueueContract = defineContract(
       cache: { tags: [["run"], ["workQueue"]] },
     }),
     diagnostics: query({
+      exposure: "capability",
       description:
         "Stuck work by producer and cause, raw failures, current household write-gate contention, and the latest Agent admission reason. Use machinery.backgroundWork for active, ready and waiting work.",
       input: z.strictObject({}),
@@ -86,6 +87,7 @@ export const workQueueContract = defineContract(
       cache: { tags: [["workQueue"]], profile: "live-status" },
     }),
     retry: mutation({
+      exposure: "capability",
       description:
         "Retry one Stuck Ask or Pass, clearing its attempts and making it available. Retrying an unknown call requires a member and may charge again.",
       input: workRetryTarget,

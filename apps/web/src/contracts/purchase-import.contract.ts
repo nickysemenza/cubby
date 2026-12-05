@@ -150,6 +150,7 @@ export const purchaseImportContract = defineContract(
     }),
     prepareReconciliation: mutation({
       exposure: "view",
+      note: "Reconciliation review form; agents persist proposed imports through purchase_import.prepare",
       description:
         "Persist a reviewed source-order preview with line bindings, Expenses, party cents, payments, allocations and spend delta. Changes no ledger or stock. Historical preparation previews read the original and ledger without publishing an observation. Apply those findings with reviewedReplacement and reviewedFingerprint. Keep recorded lines by dismissing with the evidence fingerprint. Retained observation history preserves the recorded ledger and accepted financial sources. Changed state refuses. Members can also preview a Product-only attachment by sourceOrderId.",
       input: prepareSourceOrderReconciliationInput,

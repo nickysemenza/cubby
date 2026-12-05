@@ -40,7 +40,23 @@ interface OperationObservability {
  */
 export type QueryReadPolicy = "strong" | "financialEntity";
 
-/** Which clients may invoke a query or mutation. Contracts own this decision. */
+/**
+ * Which clients may invoke a query or mutation. Contracts own this decision,
+ * and every operation lands in exactly one of three tiers:
+ *
+ * - `capability`: exposed over MCP, browser, native, and CLI. Use it for
+ *   member-usable domain reads, operational triggers, and diagnostics that
+ *   `entity_read`/`entity` do not already cover, respecting the shortcode/UUID
+ *   and cursor-pagination boundaries, with no interactive auth or credential
+ *   flows. Requires an agent-facing `description`.
+ * - `view`: exposed over browser, native, and CLI, not MCP. Use it for UI
+ *   projections, charts, form prefills, entity-kernel shortcuts, native
+ *   device/upload plumbing, and interactive OAuth device/connect flows. Every
+ *   `view` mutation requires a `note` stating why it stays off MCP; the
+ *   operation generator rejects one without it.
+ * - `internal`: browser and system only. Use it for credentials, OAuth grant
+ *   management, login-to-party bindings, and browser-only extraction drivers.
+ */
 type OperationExposure = "capability" | "view" | "internal";
 
 export interface OperationContractDefaults {

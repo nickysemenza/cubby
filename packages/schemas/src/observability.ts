@@ -1,5 +1,10 @@
 import { z } from "zod";
 import { WAYFINDING_DOMAINS } from "./entity-definitions/definition";
+import {
+  ledgerPartyShortcode,
+  runShortcode,
+  vendorShortcode,
+} from "./identifier-fields";
 import { scheduledJobs } from "./scheduled-jobs";
 const count = z.int().nonnegative();
 const meta = z.object({
@@ -22,8 +27,7 @@ const funnel = z.object({
   failed: count,
 });
 const vendor = {
-  vendorId: z.string(),
-  vendorShortcode: z.string(),
+  vendorShortcode,
   vendorName: z.string(),
 };
 const coverageState = z.enum([
@@ -32,10 +36,10 @@ const coverageState = z.enum([
   "observed_only",
   "unknown",
 ]);
+/** One completed Shop sync window; the receipt row's own id stays storage-only. */
 const window = z.object({
-  id: z.guid(),
-  runId: z.guid().nullable(),
-  ledgerPartyId: z.guid(),
+  runId: runShortcode.nullable(),
+  ledgerPartyId: ledgerPartyShortcode,
   mode: z.enum(["incremental", "backfill"]),
   windowFrom: z.iso.datetime(),
   windowTo: z.iso.datetime(),
@@ -62,7 +66,7 @@ export const sourcesOverviewData = z.object({
   vendorOverlapNote: z.string(),
   templateDriftAlerts: z.array(
     z.object({
-      vendorId: z.string(),
+      vendorShortcode,
       vendorName: z.string(),
       recentSkipRate: z.number(),
       baselineSkipRate: z.number(),
@@ -266,7 +270,7 @@ export type QualityOverview = z.infer<typeof qualityOverview>;
 const nocWindow = z.enum(["24h", "7d", "30d", "all"]);
 export const nocTopologyInput = z.strictObject({
   window: nocWindow.default("7d"),
-  vendorId: z.string().min(1).optional(),
+  vendorId: vendorShortcode.optional(),
   forceRefresh: z.boolean().optional(),
 });
 const stageId = z.enum([
@@ -312,8 +316,7 @@ export const nocTopologyData = z.object({
   availableVendors: z
     .array(
       z.object({
-        id: z.string(),
-        shortcode: z.string(),
+        shortcode: vendorShortcode,
         name: z.string(),
         emailCount: count,
         purchaseCount: count,
@@ -362,7 +365,10 @@ export const nocTopologyData = z.object({
   }),
 });
 export const nocTopology = z.object({
-  meta: meta.extend({ window: nocWindow, vendorId: z.string().nullable() }),
+  meta: meta.extend({
+    window: nocWindow,
+    vendorId: vendorShortcode.nullable(),
+  }),
   data: nocTopologyData.nullable(),
 });
 export type NocTopology = z.infer<typeof nocTopology>;

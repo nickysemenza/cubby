@@ -60,6 +60,49 @@ export const maintenanceStatusSchema = z.object({
 });
 export type MaintenanceStatus = z.infer<typeof maintenanceStatusSchema>;
 
+/**
+ * The live Worker's deployment and runtime metadata, read from its in-memory
+ * environment without touching the database. Bindings report presence only.
+ */
+export const runtimeInfoSchema = z.object({
+  release: z.object({
+    commit: z.string(),
+    fullCommit: z.string().nullable(),
+    branch: z.string(),
+    commitDate: z.iso.datetime().nullable(),
+    sentryRelease: z.string(),
+  }),
+  worker: z.object({
+    runtime: z.enum(["cloudflare", "node"]),
+    environment: z.string(),
+    /** Cloudflare's Worker version id, not a Cubby record id. */
+    versionId: z.string().nullable(),
+    deployedAt: z.string().nullable(),
+    appOrigin: z.string().nullable(),
+    usdaActiveRelease: z.string().nullable(),
+  }),
+  clock: z.object({
+    serverTime: z.iso.datetime(),
+    timezone: z.string(),
+    quietHoursActive: z.boolean(),
+    quietHoursUntil: z.iso.datetime().nullable(),
+  }),
+  bindings: z.object({
+    ai: z.boolean(),
+    vectorize: z.boolean(),
+    docsSearch: z.boolean(),
+    browser: z.boolean(),
+    backgroundQueue: z.boolean(),
+    telemetryQueue: z.boolean(),
+    telemetry: z.boolean(),
+    shopAccount: z.boolean(),
+    usdaRelease: z.boolean(),
+    mediaBucket: z.boolean(),
+    images: z.boolean(),
+  }),
+});
+export type RuntimeInfo = z.infer<typeof runtimeInfoSchema>;
+
 export const repairImageDimensionsInputSchema = z.object({
   batchSize: z.number().int().positive().max(100).default(25),
   maxBatches: z.number().int().positive().max(100).default(20),

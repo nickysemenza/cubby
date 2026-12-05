@@ -157,6 +157,7 @@ export const mealContract = defineContract(
     }),
     addRecipe: mutation({
       exposure: "view",
+      note: "Meal form shortcut; agents plan recipes through nutrition.plan_recipe",
       command: {
         label: "Add recipe",
         confirmation: null,

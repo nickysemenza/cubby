@@ -16,6 +16,7 @@ export const chatgptContract = defineContract(
       cache: { profile: "live-status" },
     }),
     connect: mutation({
+      note: "Interactive ChatGPT OAuth connect; browser only",
       input: chatGptAuthorization,
       output: chatGptStatus,
     }),

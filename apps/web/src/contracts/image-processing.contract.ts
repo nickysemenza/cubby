@@ -35,22 +35,26 @@ export const imageProcessingContract = defineContract(
   {
     pull: mutation({
       exposure: "view",
+      note: "Native companion job lease plumbing",
       input: pullCompanionImageProcessingInput,
       output: pullCompanionImageProcessingOutput,
     }),
     complete: mutation({
       exposure: "view",
+      note: "Native companion job result upload",
       input: completeCompanionImageProcessingInput,
       output: completeCompanionImageProcessingOutput,
       invalidates: ["image", "product"],
     }),
     release: mutation({
       exposure: "view",
+      note: "Native companion job lease release",
       input: releaseCompanionImageProcessingInput,
       output: releaseCompanionImageProcessingOutput,
     }),
     renew: mutation({
       exposure: "view",
+      note: "Native companion job lease renewal",
       input: renewCompanionImageProcessingInput,
       output: renewCompanionImageProcessingOutput,
     }),

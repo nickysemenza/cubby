@@ -1,4 +1,5 @@
 import { maintenanceContract } from "~/contracts/maintenance.contract";
+import { getRuntimeInfo } from "~/server/cf-env";
 import { repairImageDimensions } from "~/server/domains/image/service/image-dimension-repair.service";
 import { classifyImageProvenance } from "~/server/domains/image/service/image-provenance-classify.service";
 import { backfillImageSearchDocuments } from "~/server/domains/image/service/image-search-backfill.service";
@@ -16,6 +17,7 @@ export const maintenanceHandlers = implementOperationDomain(
     run: (context) =>
       launchMaintenanceRun(context.db, context.actorContext, "manual"),
     status: (context) => readMaintenanceStatus(context.db),
+    runtime: async () => getRuntimeInfo(),
     rebuildDerived: async (context) => {
       const receipt = await requestDerivedRebuild(context.db);
       await wakeAfterCommit(context.db);
