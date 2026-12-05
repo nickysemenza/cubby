@@ -24,6 +24,7 @@ import {
   and,
   desc,
   eq,
+  gt,
   gte,
   inArray,
   lt,
@@ -171,6 +172,8 @@ export async function getAuditLog(
     runId?: RunId;
     // Both ISO date strings — inclusive bounds on `createdAt`.
     createdAtFrom?: string;
+    /** Exclusive member activity watermark. */
+    createdAfter?: string;
     createdAtTo?: string;
     limit: number;
     cursor?: string; // Opaque composite cursor from `encodeAuditCursor`
@@ -219,6 +222,8 @@ export async function getAuditLog(
   if (params.deviceId) conditions.push(eq(auditLog.deviceId, params.deviceId));
   if (params.runId) conditions.push(eq(auditLog.runId, params.runId));
 
+  if (params.createdAfter)
+    conditions.push(gt(auditLog.createdAt, new Date(params.createdAfter)));
   if (params.createdAtFrom) {
     conditions.push(gte(auditLog.createdAt, new Date(params.createdAtFrom)));
   }

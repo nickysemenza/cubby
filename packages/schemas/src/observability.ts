@@ -368,3 +368,184 @@ export const nocTopology = z.object({
 export type NocTopology = z.infer<typeof nocTopology>;
 export type NocTopologyData = z.infer<typeof nocTopologyData>;
 export type NocTopologyInput = z.input<typeof nocTopologyInput>;
+
+const stamp = z.iso.datetime().nullable();
+const textOrNull = z.string().nullable();
+const outcomeItem = z.object({
+  key: z.string(),
+  verbLabel: z.string(),
+  count,
+  sinceLastSeenCount: count,
+  domain: z.string(),
+  link: z.string(),
+});
+export const activitySinceInput = z.strictObject({
+  since: z.iso.datetime().optional(),
+});
+export const activitySince = z.object({
+  sinceAt: z.iso.datetime(),
+  items: z.array(outcomeItem),
+  entries: z.array(
+    z.object({
+      entity: z.string(),
+      shortcode: z.string().nullable(),
+      action: z.string(),
+      at: z.iso.datetime(),
+    }),
+  ),
+  moreEntries: z.boolean(),
+});
+export const activitySeen = z.object({ activitySeenAt: z.iso.datetime() });
+const heartbeat = z.object({
+  key: z.enum(["gmail", "inbound", "shop", "bank", "caldav"]),
+  label: z.string(),
+  expectedCadence: z.string(),
+  lastSeenAt: stamp,
+  status: z.enum(["healthy", "quiet", "never"]),
+  detail: z.string(),
+});
+const vitals = z.object({
+  pantryRecountAgeDays: count.nullable(),
+  recipesMissingNutritionCount: count,
+  gardenLogAgeDays: count.nullable(),
+  overdueMaintenanceTasksCount: count,
+  moneyImportedThroughDate: z.iso.date().nullable(),
+});
+const pulseSummary = z.object({
+  caughtUpSentence: z.string(),
+  needsYouCount: count,
+  retryingCount: count,
+  sourceHeartbeats: z.array(heartbeat),
+  vitals,
+  paidAiWeekCents: count,
+});
+export const healthDigestData = pulseSummary.extend({
+  activeRuns: count,
+  stalledRuns: count,
+});
+export const healthDigest = z.object({
+  meta,
+  data: healthDigestData.nullable(),
+});
+export const householdPulseData = pulseSummary.extend({
+  statusTone: z.enum(["ok", "warn", "quiet"]),
+  handledDigest: z.object({
+    sinceAt: stamp,
+    windowDays: count,
+    items: z.array(outcomeItem),
+  }),
+  arriving: z.array(
+    z.object({
+      shipmentShortcode: z.string(),
+      purchaseShortcode: textOrNull,
+      vendorName: z.string(),
+      carrier: textOrNull,
+      status: z.string(),
+      outForDelivery: z.boolean(),
+      etaDate: z.iso.date().nullable(),
+      convergence: z.object({
+        hasEmail: z.boolean(),
+        hasShop: z.boolean(),
+        hasCharge: z.boolean(),
+        delivered: z.boolean(),
+      }),
+    }),
+  ),
+  whereIsMyUpdate: z.object({
+    photoRun: z
+      .object({
+        shortcode: z.string(),
+        label: z.string(),
+        stateSummary: z.string(),
+        updatedAt: z.iso.datetime(),
+        nextActor: z.string(),
+      })
+      .nullable(),
+    calendarFeed: z.object({
+      publishedAt: stamp,
+      changeSeq: count.nullable(),
+      statusLabel: z.string(),
+    }),
+  }),
+});
+export const householdPulse = z.object({
+  meta,
+  data: householdPulseData.nullable(),
+});
+export const financeAnomalies = z.object({
+  missingRecurringBills: z.array(
+    z.object({
+      vendorShortcode: z.string(),
+      vendorName: z.string(),
+      cadenceDays: count,
+      daysSinceLast: count,
+      typicalCents: z.int(),
+    }),
+  ),
+  categorySpikes: z.array(
+    z.object({
+      categoryShortcode: z.string(),
+      categoryName: z.string(),
+      current30dCents: z.int(),
+      trailingAvgCents: z.int(),
+      deltaPct: z.number(),
+    }),
+  ),
+  unsettledPurchases: z.array(
+    z.object({
+      purchaseShortcode: z.string(),
+      vendorName: z.string(),
+      purchasedAt: z.iso.date(),
+      totalCents: z.int(),
+      daysOpen: count,
+    }),
+  ),
+  unmatchedSettlements: z.array(
+    z.object({
+      transactionShortcode: z.string(),
+      description: z.string(),
+      postedAt: z.iso.date(),
+      amountCents: z.int(),
+      daysOpen: count,
+    }),
+  ),
+});
+export const traceInput = z.strictObject({
+  id: z
+    .string()
+    .trim()
+    .min(1)
+    .max(512)
+    .describe(
+      "A Cubby shortcode, record UUID, or a retained email message ID belonging to this member.",
+    ),
+});
+const traceRecord = z.object({
+  entity: z.string(),
+  shortcode: z.string(),
+  label: z.string(),
+});
+export const recordTrace = z.object({
+  root: traceRecord,
+  steps: z.array(
+    traceRecord.extend({
+      stage: z.enum([
+        "import",
+        "evidence",
+        "run",
+        "booking",
+        "settlement",
+        "fulfillment",
+        "catalog",
+      ]),
+      at: stamp,
+      relation: z.string(),
+      isRoot: z.boolean(),
+    }),
+  ),
+});
+
+export type HouseholdPulse = z.infer<typeof householdPulse>;
+export type FinanceAnomalies = z.infer<typeof financeAnomalies>;
+export type RecordTrace = z.infer<typeof recordTrace>;
+export type ActivitySeen = z.infer<typeof activitySeen>;

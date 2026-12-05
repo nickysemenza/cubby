@@ -381,7 +381,11 @@ export async function dispatchBrowserOperation(
   if (operationDefinitionFor(operation)?.kind !== "query")
     return postOperation(item, transport.headers, transport.signal);
   const signal = transport.signal ?? new AbortController().signal;
-  if (transport.batch !== false) {
+  // The pulse authenticates without PostgreSQL during quiet hours on its dedicated route.
+  if (
+    transport.batch !== false &&
+    operation !== "observability.householdPulse"
+  ) {
     try {
       return await queryBatcherFor(transport.headers).load(
         { item, headers: transport.headers },

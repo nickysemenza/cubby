@@ -24,6 +24,7 @@ import {
   entityGraphInputSchema,
   entityGraphOutputSchema,
 } from "@cubby/schemas/entity-graph";
+import { recordTrace, traceInput } from "@cubby/schemas/observability";
 
 import { ENTITY_ROOT_TAGS } from "~/contracts/cache-policy";
 import { defineContract, query } from "~/contracts/define";
@@ -40,6 +41,14 @@ import {
 export const entityGraphContract = defineContract(
   "entity",
   {
+    trace: query({
+      exposure: "capability",
+      readPolicy: "strong",
+      input: traceInput,
+      output: recordTrace,
+      description:
+        "Trace a record by shortcode through imports, source evidence, bookings, settlements and deliveries.",
+    }),
     monthlyExpenseSpend: query({
       input: monthlyExpenseSpendInputSchema,
       output: monthlyExpenseSpendOutputSchema,

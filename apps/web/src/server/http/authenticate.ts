@@ -2,12 +2,19 @@ import type { AuditChannel } from "@cubby/schemas/context";
 import { runEntityId, userId } from "@cubby/schemas/identifiers";
 
 import { DOORBELL_PATH } from "~/lib/doorbell";
+import { quietHoursEnd } from "~/lib/household-date";
 import { DECISION_DEADLINE_MS } from "~/server/ai/policy/decision-deadline";
 import { AppError } from "~/server/errors/app-error";
 import { appleClientUpdateRequired } from "~/server/http/apple-client-gate";
 // Static on purpose, like request-context: a lazy auth import inside a Worker
 // request left the purchase agent's MCP tool calls unanswered (#2536).
 import { getAuth } from "~/server/http/auth";
+import {
+  presentedSessionToken,
+  readDoorbellSession,
+  rememberDoorbellSession,
+  sessionTokenHash,
+} from "~/server/http/doorbell-session-cache";
 import {
   authenticateHttpSession,
   type HttpSessionReader,
@@ -46,6 +53,8 @@ export type AuthPolicy = {
   readonly credentials: readonly Credential[];
   /** A credential exchange reads the stored session and leaves its expiry alone. */
   readonly freshSession?: true;
+  /** Only for a dedicated household pulse read, with its path checked against the body. */
+  readonly householdPulse?: true;
 };
 
 export const BROWSER_AUTH = {
@@ -385,6 +394,65 @@ async function verifyCredential(
   };
 }
 
+/** A dedicated read can use a previously verified, revocable session at night. A
+ * cache miss must never turn a scheduled widget refresh into a database wake. */
+async function verifyPulseSession(
+  ports: AuthPorts,
+  request: Request,
+  credential: Credential,
+  policy: AuthPolicy,
+  night: boolean,
+): Promise<Verified | null> {
+  const presented = presentedSessionToken(request.headers, {
+    ignoreSessionData: true,
+  });
+  const hash =
+    presented?.credential === credential
+      ? await sessionTokenHash(presented.token)
+      : null;
+  if (night) {
+    if (!hash && credential === "cookie" && !request.headers.has("cookie"))
+      return null;
+    const session = hash && (await readDoorbellSession(hash));
+    if (!session)
+      throw new AppError({
+        code: "SERVICE_UNAVAILABLE",
+        reason: "QUIET_HOURS_SESSION_UNAVAILABLE",
+        message: "Household pulse resumes at 7:00 AM Pacific for this session.",
+      });
+    return {
+      actor: {
+        userId: userId.parse(session.userId),
+        sessionId: session.sessionId,
+        channel: AUDIT_CHANNEL[policy.surface],
+      },
+      session: {
+        id: session.sessionId,
+        expiresAt:
+          session.expiresAtMs === null ? null : new Date(session.expiresAtMs),
+      },
+      delegation: null,
+      responseHeaders: new Headers(),
+    };
+  }
+  // Only a token verified against storage may prime an overnight read. Signed
+  // session-data cookies alone cannot bind the hash to this particular token.
+  const result = await verifyCredential(
+    ports,
+    request,
+    credential,
+    hash ? { ...policy, freshSession: true } : policy,
+  );
+  if (hash && result?.session)
+    await rememberDoorbellSession({
+      tokenHash: hash,
+      userId: result.actor.userId,
+      sessionId: result.session.id,
+      expiresAtMs: result.session.expiresAt?.getTime() ?? null,
+    });
+  return result;
+}
+
 export function createAuthenticator(ports: AuthPorts) {
   return async function authenticate(
     request: Request,
@@ -401,9 +469,19 @@ export function createAuthenticator(ports: AuthPorts) {
       crossSiteCookieRequest(request)
     )
       return FOREIGN_ORIGIN;
+    const pulseNight =
+      policy.householdPulse && quietHoursEnd(new Date()) !== null;
     const verified = await withTrace("auth.verify", async (span) => {
       span.setAttribute("cubby.auth.method", credential);
-      const result = await verifyCredential(ports, request, credential, policy);
+      const result = policy.householdPulse
+        ? await verifyPulseSession(
+            ports,
+            request,
+            credential,
+            policy,
+            Boolean(pulseNight),
+          )
+        : await verifyCredential(ports, request, credential, policy);
       span.setAttribute("cubby.auth.authenticated", result !== null);
       return result;
     });
@@ -414,6 +492,8 @@ export function createAuthenticator(ports: AuthPorts) {
     const requestUrl = new URL(request.url);
     const headers = new Headers(request.headers);
     headers.set("origin", requestUrl.origin);
+    // Read-only snapshots have no device-attributed writes. Resolving an install can reach PostgreSQL.
+    if (pulseNight) headers.delete("x-cubby-device");
     const preferDoorbellDeviceCache =
       requestUrl.pathname === DOORBELL_PATH ||
       requestUrl.pathname === "/api/operations/imageProcessing.pull";

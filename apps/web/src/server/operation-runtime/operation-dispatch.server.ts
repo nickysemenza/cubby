@@ -256,11 +256,18 @@ export function createOperationDispatch(
     try {
       // Authenticate exactly once, before reading the request body; the
       // cookie same-origin rule applies under either policy.
-      const principal = await ports.authenticate(
-        request,
+      const authPolicy =
         request.headers.get(SURFACE_HEADER) === "browser"
           ? BROWSER_AUTH
-          : API_AUTH,
+          : API_AUTH;
+      const pathname = new URL(request.url).pathname;
+      const pulse = "observability.householdPulse";
+      const dedicatedPulse =
+        pathname === browserOperationPath(pulse) ||
+        pathname === browserOperationPath([pulse]);
+      const principal = await ports.authenticate(
+        request,
+        dedicatedPulse ? { ...authPolicy, householdPulse: true } : authPolicy,
       );
       if (isChallenge(principal))
         return refusal(challengeError(principal), "context", principal.status);
@@ -269,7 +276,6 @@ export function createOperationDispatch(
       const call = { headers: request.headers, signal: request.signal };
       stage = "input";
       const body: unknown = await request.json();
-      const pathname = new URL(request.url).pathname;
 
       if (isBatchBody(body)) {
         const { batch } = batchBodySchema.parse(body);

@@ -544,6 +544,8 @@ describe("MCP catalog schemas", () => {
       // delete/bulkUpdate take one kind's ids; the kernel checks each against
       // that kind's shortcode, since one flat `ids` serves every kind.
       "entity.ids",
+      // Trace also accepts a member-owned provider message ID or an entity UUID.
+      "entity_graph_read.trace.id",
       "entity.data.externalIds[].id",
       "entity.data.sections[].id",
       "entity.data.sections[].ingredients[].id",

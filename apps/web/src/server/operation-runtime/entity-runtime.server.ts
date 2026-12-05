@@ -8,6 +8,7 @@ import {
   entityTimelineInputSchema,
   getEntityTimelineOutputSchema,
 } from "~/entity/generated/entity-timelines.gen";
+import { readRecordTrace } from "~/server/domains/observability/repo/record-trace";
 import {
   entityBrowserMutationCommandSchema,
   entityBrowserMutationResultSchema,
@@ -65,6 +66,8 @@ export const entityFilterOptionsHandlers = implementOperationDomain(
 export const entityGraphHandlers = implementOperationDomain(
   entityGraphContract,
   {
+    trace: async (ctx, input) =>
+      readRecordTrace(ctx.db, input.id, (await ctx.currentParty())?.id ?? null),
     monthlyExpenseSpend: (context, input) =>
       getMonthlyExpenseSpend(context.db, input),
     detailActivity: (context, input) => getDetailActivity(context.db, input),
