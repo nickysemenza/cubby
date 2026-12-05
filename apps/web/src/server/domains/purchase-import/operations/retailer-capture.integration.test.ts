@@ -40,7 +40,7 @@ import { orderEventKey } from "~/server/domains/purchase-import/repo/order-evide
 import { recordSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
 import { decideStatement } from "~/server/domains/transaction-import/repo/statement-decisions";
 import { readRetailerShortlist } from "~/server/domains/work/repo/retailer-shortlist";
-import { decide, runProductionKernel } from "~/server/kernel/api";
+import { decide, reconcileNow, runProductionKernel } from "~/server/kernel/api";
 import {
   createProductIdentityFixture,
   makeProductInput,
@@ -581,8 +581,14 @@ describe("retailer shortlist and durable retailer capture intake", () => {
             naturalKey: owner!.naturalKey,
             values: {
               purchaseId: p.id,
+              name: lump.name,
+              date: lump.date,
+              lineKind: lump.lineKind,
               lineBasis: "allocation",
+              economicRole: lump.economicRole,
+              costType: lump.costType,
               cost: String(lump.cost),
+              future: false,
             },
           },
         })
@@ -1532,6 +1538,40 @@ describe("retailer shortlist and durable retailer capture intake", () => {
         ),
       );
     expect(txState?.gaps).toEqual([]);
+
+    // Reconciling again after an item edit must not resurrect the superseded
+    // baseline allocation seed beside the itemized lines.
+    const principalLine = liveExpenses.find(
+      (row) => row.lineKind === "principal",
+    )!;
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: `expense:${principalLine.id}`,
+        field: "productQuantity",
+        value: 2,
+      },
+    ]);
+    await reconcileNow(ctx.db, [{ kind: "purchaseEvent", key: tx.id }]);
+    const afterReconcile = await q
+      .select()
+      .from(expense)
+      .where(and(eq(expense.purchaseId, p.id), notDeleted(expense)));
+    expect(afterReconcile).toHaveLength(2);
+    expect(afterReconcile.every((row) => row.lineBasis === "item_line")).toBe(
+      true,
+    );
+    const [afterState] = await q
+      .select()
+      .from(scopeState)
+      .where(
+        and(
+          eq(scopeState.scopeKind, "purchaseEvent"),
+          eq(scopeState.scopeKey, tx.id),
+        ),
+      );
+    expect(afterState?.gaps).toEqual([]);
   });
 
   it("does not auto-match a joint household credit card with an active authorized user", async () => {
