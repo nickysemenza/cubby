@@ -35,7 +35,7 @@ type CalDavCountKey = keyof NonNullable<
   CalendarFeedInspection["caldav"]
 >["counts"];
 
-export type CalDavCollectionVisibility = "all" | "mine" | "others";
+type CalDavCollectionVisibility = "all" | "mine" | "others";
 
 interface CalDavCollectionSpec {
   displayName: string;
@@ -164,7 +164,7 @@ export function taskDueDays(projection: TaskProjection): {
 }
 
 /** Reminders carry open and recently done top-level work so check-offs round-trip without syncing years of history. */
-export const REMINDER_STATUSES: ReadonlySet<TaskStatus> = new Set([
+const REMINDER_STATUSES: ReadonlySet<TaskStatus> = new Set([
   "not_started",
   "in_progress",
   "done",
