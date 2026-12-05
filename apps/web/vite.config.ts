@@ -430,6 +430,12 @@ export default defineConfig(async ({ command }) => {
     },
     // Compression reports are opt-in (CUBBY_BUNDLE_REPORT=1).
     build: { reportCompressedSize: process.env.CUBBY_BUNDLE_REPORT === "1" },
+    // Browser Dedicated Workers (cookbook.worker.ts, bundle.worker.ts) run as
+    // `{ type: "module" }` and import WASM via `vite-plugin-wasm` (top-level await).
+    worker: {
+      format: "es",
+      plugins: () => [wasm()],
+    },
     // CF Workers build-time flag for dead code elimination in db.ts
     define: {
       "import.meta.env.CUBBY_LOCAL_RUNTIME": JSON.stringify(local),
