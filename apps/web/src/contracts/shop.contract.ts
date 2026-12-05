@@ -70,6 +70,11 @@ export const shopContract = defineContract(
         "Read one live Shop order or shipment by the external ID returned by search_live_orders for this member.",
       input: z.object({ id: z.string().min(1).max(128) }),
     }),
+    orderPayload: query({
+      input: z.object({ id: shortcodeSchema("shopOrder") }),
+      output: z.object({ rawPayload: z.record(z.string(), z.json()) }),
+      cache: { tags: [["shopOrder"]] },
+    }),
     status: query({
       input: z.undefined(),
       output: shopStatus,
