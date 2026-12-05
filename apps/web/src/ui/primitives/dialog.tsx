@@ -23,13 +23,16 @@ function DialogPortal({ ...props }: DialogPrimitive.Portal.Props) {
 
 function DialogOverlay({
   className,
+  instant = false,
   ...props
-}: DialogPrimitive.Backdrop.Props) {
+}: DialogPrimitive.Backdrop.Props & { instant?: boolean }) {
   return (
     <DialogPrimitive.Backdrop
       data-slot="dialog-overlay"
       className={cn(
-        "data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 bg-foreground/25 fixed inset-0 isolate z-50 duration-(--brand-motion-fast) ease-cozy data-closed:duration-(--brand-motion-exit)",
+        "bg-foreground/25 fixed inset-0 isolate z-50",
+        !instant &&
+          "data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 duration-(--brand-motion-fast) ease-cozy data-closed:duration-(--brand-motion-exit)",
         className,
       )}
       {...props}
@@ -55,11 +58,14 @@ function DialogContent({
   children,
   showCloseButton = true,
   closeDisabled = false,
+  instant = false,
   size = "sm",
   ...props
 }: DialogPrimitive.Popup.Props & {
   showCloseButton?: boolean;
   closeDisabled?: boolean;
+  /** Skip open/close animation for high-frequency keyboard overlays (e.g. Cmd+K). */
+  instant?: boolean;
   size?: DialogSize;
 }) {
   return (
@@ -67,12 +73,14 @@ function DialogContent({
     <CellSurfaceProvider value="inline">
     <Unfolded value={false}>
     <DialogPortal>
-      <DialogOverlay />
+      <DialogOverlay instant={instant} />
       <DialogPrimitive.Popup
         data-slot="dialog-content"
         className={cn(
           popoverElevationClassName,
-          "data-open:zoom-in-[0.98] data-closed:zoom-out-[0.98] duration-(--brand-motion-slow) ease-cozy data-closed:duration-(--brand-motion-exit) bg-popover data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 border-[var(--border)] fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] max-h-[90vh] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto rounded-lg border p-4 text-sm/relaxed outline-none",
+          !instant &&
+            "data-open:zoom-in-[0.98] data-closed:zoom-out-[0.98] duration-(--brand-motion-slow) ease-cozy data-closed:duration-(--brand-motion-exit) data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0",
+          "bg-popover border-[var(--border)] fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] max-h-[90vh] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto rounded-lg border p-4 text-sm/relaxed outline-none",
           dialogSizes[size],
           className,
         )}

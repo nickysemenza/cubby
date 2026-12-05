@@ -51,7 +51,10 @@ import type {
 import type { LedgerSourceClaimNormalizedEvidence } from "@cubby/schemas/ledger-transfer";
 import type { PurchaseDocumentKind } from "@cubby/schemas/purchase";
 import { purchaseDocumentKindValues } from "@cubby/schemas/purchase-fields";
-import type { SearchableEntity } from "@cubby/schemas/search";
+import type {
+  SearchableEntity,
+  SearchPlacementSummary,
+} from "@cubby/schemas/search";
 import {
   aiUsageTransportValues,
   type AiUsageTransport,
@@ -218,6 +221,23 @@ export const searchDocument = pgTable(
     semanticText: text("semanticText").notNull(),
     normalizedText: text("normalizedText").notNull(),
     searchVector: pgTsVector("searchVector").notNull(),
+    /** Owning Product id for product-family grouping, projected at write time. */
+    groupProductId: uuid("groupProductId"),
+    /** Product-family role ("anchor" or "activity"), projected at write time. */
+    groupRole: text("groupRole"),
+    /** Record emoji mark cached at projection time. */
+    emoji: text("emoji"),
+    /** Preferred display-image R2 object key or URL cached at projection time. */
+    coverImageKey: text("coverImageKey"),
+    /** Short human context strings (placement path, on-hand count, location path). */
+    facts: text("facts")
+      .array()
+      .notNull()
+      .default(sql`ARRAY[]::text[]`),
+    /** Pre-projected entity summary searchFacts (NULL until projected). */
+    fieldFacts: jsonb("fieldFacts").$type<Record<string, unknown>>(),
+    /** Pre-projected Product placement summary (counts and top location paths). */
+    placementSummary: jsonb("placementSummary").$type<SearchPlacementSummary>(),
     sourceHash: text("sourceHash").notNull(),
     /** Hash of the current document's embedding prompt (model + dims + title/semanticText). */
     embeddingTextHash: text("embeddingTextHash"),
@@ -252,6 +272,11 @@ export const searchDocument = pgTable(
       .on(table.id)
       .where(
         sql`${table.deletedAt} IS NOT NULL AND ${table.embeddedAt} IS NOT NULL`,
+      ),
+    index("SearchDocument_group_product_idx")
+      .on(table.groupProductId)
+      .where(
+        sql`${table.deletedAt} IS NULL AND ${table.groupProductId} IS NOT NULL`,
       ),
   ],
 );

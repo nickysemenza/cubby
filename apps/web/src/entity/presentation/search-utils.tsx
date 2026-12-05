@@ -116,6 +116,7 @@ export function SearchResultMedia({
         entity={entity}
         alt=""
         size={media.size}
+        className="rounded-sm outline-1 -outline-offset-1 outline-border/60"
       />
     );
   return (
@@ -149,4 +150,95 @@ export function getSearchMatchText(item: SearchHit): string {
     item.matchReason ||
     `${matchKindLabel[item.matchKind]} in ${item.matchField}`
   );
+}
+
+const REGEX_ESCAPE = /[.*+?^${}()|[\]\\]/gu;
+
+/** Highlight query tokens inline without using raw HTML. */
+export function HighlightMatch({
+  text,
+  terms,
+}: {
+  text: string;
+  terms?: readonly string[];
+}) {
+  const uniqueTerms = [
+    ...new Set(
+      (terms ?? [])
+        .map((term) => term.trim())
+        .filter((term) => term.length >= 2),
+    ),
+  ].sort((left, right) => right.length - left.length);
+  if (uniqueTerms.length === 0) return <>{text}</>;
+  const pattern = new RegExp(
+    `(${uniqueTerms.map((term) => term.replace(REGEX_ESCAPE, "\\$&")).join("|")})`,
+    "giu",
+  );
+  const parts = text.split(pattern);
+  if (parts.length <= 1) return <>{text}</>;
+  let offset = 0;
+  const segments = parts.map((part, index) => {
+    const start = offset;
+    offset += part.length;
+    return { key: `${start}:${part}`, part, match: index % 2 === 1 };
+  });
+  return (
+    <>
+      {segments.map((segment) =>
+        segment.match ? (
+          <mark
+            key={segment.key}
+            className="rounded-[2px] bg-primary/15 px-0.5 text-foreground"
+          >
+            {segment.part}
+          </mark>
+        ) : (
+          segment.part
+        ),
+      )}
+    </>
+  );
+}
+
+/** Render a ts_headline snippet using `<<...>>` delimiters safely as React nodes. */
+export function MatchSnippet({ snippet }: { snippet: string }) {
+  const parts = snippet.split(/<<([^>]+)>>/gu);
+  let offset = 0;
+  const segments = parts.map((part, index) => {
+    const start = offset;
+    offset += part.length;
+    return { key: `${start}:${part}`, part, match: index % 2 === 1 };
+  });
+  return (
+    <>
+      {segments.map((segment) =>
+        segment.match ? (
+          <mark
+            key={segment.key}
+            className="rounded-[2px] bg-primary/15 px-0.5 text-foreground"
+          >
+            {segment.part}
+          </mark>
+        ) : (
+          segment.part
+        ),
+      )}
+    </>
+  );
+}
+
+/** Humanize kebab-case plant/category slugs when reading unbackfilled subtitles. */
+export function formatSearchContextText(text: string): string {
+  return text
+    .split(" · ")
+    .map((segment) =>
+      /^[a-z0-9]+(?:-[a-z0-9]+)+$/u.test(segment.trim())
+        ? segment
+            .trim()
+            .split("-")
+            .map((word) => word.charAt(0).toLocaleUpperCase() + word.slice(1))
+            .join(" ")
+        : segment,
+    )
+    .join(" · ");
 }

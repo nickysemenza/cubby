@@ -114,7 +114,7 @@ describe("semantic search background tasks", () => {
     vi.unstubAllGlobals();
   });
 
-  it("keeps roster text and live-reference ordering while skipping visual hydration", async () => {
+  it("keeps roster text and live-reference ordering in one query", async () => {
     const first = await createProduct(
       ctx.db,
       makeProductInput({ name: "Synthetic roster kettle" }),
@@ -144,7 +144,7 @@ describe("semantic search background tasks", () => {
     expect(project(text.result)).toEqual(project(visual.result));
     expect(text.result.map(({ id }) => id)).toEqual([second.id, first.id]);
     expect(text.statements).toBe(1);
-    expect(visual.statements).toBeGreaterThan(text.statements);
+    expect(visual.statements).toBe(1);
     await getDb(ctx.db).execute(
       sql`UPDATE "SearchDocument" SET "deletedAt" = now() WHERE "entityId" = ${second.entityId}::uuid`,
     );
