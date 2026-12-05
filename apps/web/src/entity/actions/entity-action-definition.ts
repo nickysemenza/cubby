@@ -1,4 +1,5 @@
 import type { Entity } from "@cubby/schemas/entity";
+import { use } from "react";
 
 import type { ActionSurface } from "./action-items";
 import type { ActionVerbId } from "./action-verbs";
@@ -101,4 +102,41 @@ export function defineEntityAction(
   },
 ): EntityActionDefinition {
   return { ...definition, [entityActionDefinitionBrand]: true };
+}
+
+/**
+ * Code-split an entity action module while keeping `React.use` unconditional.
+ *
+ * React 19's `replaySuspendedUnitOfWork` replays a suspended mount under the
+ * rerender dispatcher until `use()` runs again and switches it back to mount
+ * for hooks after the suspension point. Skipping `use()` once a side-channel
+ * module variable is set leaves the dispatcher in rerender mode, throwing
+ * "Update hook called on initial render" on the first hook inside the loaded
+ * action. Instrumenting the cached promise with React's `status`/`value`
+ * fields keeps `use()` synchronous once `preload()` has settled while calling
+ * `use()` unconditionally on every render.
+ */
+export function lazyEntityActionModule<M>(load: () => Promise<M>) {
+  let pending: Promise<M> | undefined;
+  const preload = (): Promise<M> => {
+    if (!pending) {
+      const promise: Promise<M> = load().then(
+        (loaded) => {
+          Object.assign(promise, { status: "fulfilled", value: loaded });
+          return loaded;
+        },
+        (error: unknown) => {
+          Object.assign(promise, { status: "rejected", reason: error });
+          throw error;
+        },
+      );
+      Object.assign(promise, { status: "pending" });
+      pending = promise;
+    }
+    return pending;
+  };
+  return (hook: (module: M) => () => EntityActionHandles) => ({
+    preload,
+    use: () => hook(use(preload()))(),
+  });
 }
