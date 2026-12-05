@@ -1,9 +1,31 @@
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+
 import { shopContract } from "~/contracts/shop.contract";
+import { readRun } from "~/server/domains/run/repo/ai-work-state";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 import { memberShopAccount } from "./member-account";
+import { startShopSync } from "./sync";
 
 export const shopHandlers = implementOperationDomain(shopContract, {
+  syncNow: async (context, input) => {
+    const account = await memberShopAccount(context);
+    if (!(await account.status()).connected)
+      throw new Error("Connect Shop before starting a sync.");
+    const party = await context.currentParty();
+    if (!party) throw new Error("Shop sync requires a household member.");
+    const id = await startShopSync(
+      context.db,
+      context.actorContext,
+      party.id,
+      input.mode,
+      false,
+      input.from,
+    );
+    const owner = await readRun(context.db, id);
+    if (!owner) throw new Error("Shop sync could not start.");
+    return { run: parseShortcodeFor("run", owner.shortcode) };
+  },
   status: async (context) => (await memberShopAccount(context)).status(),
   startDevice: async (context) =>
     (await memberShopAccount(context)).startDevice(),

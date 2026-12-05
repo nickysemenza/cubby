@@ -190,6 +190,11 @@ export const SIDEBAR_SECTIONS = [
         entity: "purchase",
       },
       {
+        label: "Shop orders",
+        route: "/shop-orders",
+        entity: "shopOrder",
+      },
+      {
         label: "Shipments",
         route: "/shipments",
         entity: "shipment",

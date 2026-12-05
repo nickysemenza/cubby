@@ -1,5 +1,6 @@
 import { agentTurnAsk } from "~/server/domains/purchase-import/operations/agent-turn-ask";
 import { mailAdmissionReleasePass } from "~/server/domains/purchase-import/repo/gmail/mail-admission-release";
+import { shopSyncPass } from "~/server/domains/shop/operations/sync";
 import { defineModule, type Pass } from "~/server/kernel/api";
 import { recheckCausePass } from "~/server/kernel/recheck-cause";
 
@@ -23,6 +24,7 @@ import { runsReconcilePass } from "./runs/reconcile-pass";
 import { runExecutePass } from "./runs/run-pass";
 
 const WORKFLOW_PASSES: readonly Pass[] = [
+  shopSyncPass,
   fieldsReconcilePass,
   locationInventoryPass,
   derivedSnapshotPass,

@@ -13,11 +13,14 @@ import { manufacturerPartRequests } from "~/server/domains/purchase-import/repo/
 const PURCHASE_EXTERNAL_ID_KIND = "retailer_sku" as const;
 
 export const lineIdentifiers = (
-  line: Pick<ExtractedPurchaseLine, "productUrl" | "sku">,
+  line: Pick<ExtractedPurchaseLine, "productUrl" | "sku" | "itemNumber">,
 ) => {
   const asin = amazonAsin(line.productUrl);
   return [
-    ...(line.sku
+    ...(line.itemNumber
+      ? [{ kind: "item_number" as const, externalId: line.itemNumber }]
+      : []),
+    ...(line.sku && line.sku !== line.itemNumber
       ? [{ kind: PURCHASE_EXTERNAL_ID_KIND, externalId: line.sku }]
       : []),
     ...(asin ? [{ kind: "asin" as const, externalId: asin }] : []),
@@ -27,7 +30,10 @@ export const lineIdentifiers = (
 /** Every exact identifier a line can share with a Product; prepare flags and commit refuses the same set. */
 export const lineIdentifierRequests = (
   source: string,
-  line: Pick<ExtractedPurchaseLine, "title" | "productUrl" | "sku">,
+  line: Pick<
+    ExtractedPurchaseLine,
+    "title" | "productUrl" | "sku" | "itemNumber"
+  >,
 ): ExternalIdPair[] => {
   const ids = [
     ...new Set(
@@ -37,6 +43,9 @@ export const lineIdentifierRequests = (
     ),
   ];
   return [
+    ...(line.itemNumber
+      ? [{ source, kind: "item_number" as const, externalId: line.itemNumber }]
+      : []),
     ...ids.flatMap((externalId) => [
       { source, externalId, kind: "retailer_sku" as const },
       { source, externalId, kind: "asin" as const },
@@ -53,7 +62,7 @@ export const lineIdentifierRequests = (
 
 /** The same vendor SKU in one order must resolve to one Product decision. */
 export const lineExternalIdentity = (
-  line: Pick<ExtractedPurchaseLine, "productUrl" | "sku">,
+  line: Pick<ExtractedPurchaseLine, "productUrl" | "sku" | "itemNumber">,
   source: string,
 ): string | null => {
   const [first] = lineIdentifiers(line);

@@ -2,6 +2,7 @@ import { capitalize } from "@cubby/shared/text-case";
 import { readdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parseSync, type Expression, type ObjectExpression } from "oxc-parser";
+import { format } from "oxfmt";
 import { z } from "zod";
 import { type EntityArtifacts, tsModule, tsReference } from "../artifacts.ts";
 import { EntityDeclarationError, SPEC_DIRECTORY } from "./source.ts";
@@ -159,19 +160,26 @@ export const renderShortcodeRegistryArtifacts = async (): Promise<
     },
     {
       relativePath: "packages/shared/src/generated/shortcode-registry.gen.ts",
-      source: tsModule({
-        imports: [{ from: "../record", typeOnly: true, names: ["RecordKey"] }],
-        consts: [
-          { name: "ENTITY_KEYS", value: entityKeys },
-          { name: "SHORTCODE_PREFIX", value: prefixes },
-        ],
-        types: [
-          {
-            name: "ShortcodeType",
-            target: "RecordKey<typeof SHORTCODE_PREFIX>",
-          },
-        ],
-      }),
+      source: (
+        await format(
+          "shortcode-registry.gen.ts",
+          tsModule({
+            imports: [
+              { from: "../record", typeOnly: true, names: ["RecordKey"] },
+            ],
+            consts: [
+              { name: "ENTITY_KEYS", value: entityKeys },
+              { name: "SHORTCODE_PREFIX", value: prefixes },
+            ],
+            types: [
+              {
+                name: "ShortcodeType",
+                target: "RecordKey<typeof SHORTCODE_PREFIX>",
+              },
+            ],
+          }),
+        )
+      ).code,
     },
     {
       relativePath:

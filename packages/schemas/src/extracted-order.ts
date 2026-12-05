@@ -17,6 +17,7 @@ const extractedMailSource = mailMessageRef.extend({
 const extractedOrder = z.object({
   source: z.discriminatedUnion("kind", [
     extractedMailSource,
+    orderFields.source.extend({ kind: z.literal("shop_order") }),
     orderFields.source.extend({ kind: z.literal("vendor_export") }),
     orderFields.source.extend({ kind: z.literal("receipt_photo") }),
   ]),

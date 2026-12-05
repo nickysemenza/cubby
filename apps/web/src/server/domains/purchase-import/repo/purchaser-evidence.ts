@@ -1,10 +1,3 @@
-/**
- * The writer's purchaser check: inside the writer transaction, after the
- * household gate, before any Vendor Account upsert or link-derived binding.
- * Owner evidence (Gmail profile addresses) is read before the transaction;
- * here only the member decision, the purchaser party and the target
- * account's effective owner are re-read, with no provider call.
- */
 import {
   type EmailId,
   type LedgerPartyId,
@@ -35,6 +28,14 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { decision } from "~/server/db/kernel-schema";
+/**
+ * The writer's purchaser check: inside the writer transaction, after the
+ * household gate, before any Vendor Account upsert or link-derived binding.
+ * Owner evidence (Gmail profile addresses) is read before the transaction;
+ * here only the member decision, the purchaser party and the target
+ * account's effective owner are re-read, with no provider call.
+ */
+import { shopOrder } from "~/server/db/schema";
 import {
   email,
   ledgerParty,
@@ -121,6 +122,34 @@ const purchaserEvidenceRequired = (
  * The proof for one source, with P1 read under this transaction. Callers
  * pass everything else as read before the transaction.
  */
+export async function connectedOrderPurchaserProof(
+  db: Database,
+  input: {
+    member: LedgerPartyId;
+    externalKey: string;
+    checksum: string;
+    vendorId: VendorId;
+  },
+): Promise<PurchaserProof> {
+  const [source] = await getDb(db)
+    .select({ partyId: shopOrder.ledgerPartyId })
+    .from(shopOrder)
+    .where(
+      and(
+        notDeleted(shopOrder),
+        eq(shopOrder.ledgerPartyId, input.member),
+        eq(shopOrder.shopOrderId, input.externalKey),
+        eq(shopOrder.source, "shopify"),
+        eq(shopOrder.vendorId, input.vendorId),
+        eq(shopOrder.financialChecksum, input.checksum),
+      ),
+    )
+    .limit(1);
+  return source
+    ? { partyId: source.partyId, basis: "authenticated_aggregator_account" }
+    : { absent: "ambiguous" };
+}
+
 export async function readPurchaserProof(
   tx: Database,
   input: Omit<PurchaserEvidenceInput, "decision" | "session"> & {

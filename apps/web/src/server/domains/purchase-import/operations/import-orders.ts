@@ -163,6 +163,7 @@ import {
 } from "../repo/order-evidence";
 import { normalizeOrderKey } from "../repo/order-identity";
 import {
+  connectedOrderPurchaserProof,
   assertPurchaserBinding,
   assertTargetOwnedBy,
   readPurchaserProof,
@@ -758,6 +759,8 @@ export async function preparePurchaseImport(
       "Purchase import preparation must start outside the database write transaction",
     );
   const parsed = preparePurchaseImportInput.parse(rawInput);
+  if (parsed.orders.some((order) => order.source.kind === "shop_order"))
+    throw new Error("Shop evidence must come from a connected account sync.");
   const execution = parsed._runExecution;
   if (execution.runId || execution.run)
     return prepareInRun(
@@ -820,6 +823,72 @@ export async function preparePurchaseImport(
   });
 }
 
+/** The sync holds the money gate and has already stored the authenticated source.
+ * All line roles are deterministic and this entry point does no provider I/O. */
+export async function bookConnectedOrder(
+  db: Database,
+  actor: ActorContext,
+  runId: RunId,
+  order: PreparePurchaseImportInput["orders"][number],
+) {
+  const scope = await loadImportScope(db, runId, actor);
+  if (
+    scope.purpose !== "shop_sync" ||
+    order.source.kind !== "shop_order" ||
+    !order.extraction.candidate ||
+    order.extraction.candidate.lines.some(
+      (line) => line.lineKind === "unclassified",
+    )
+  )
+    throw new Error("Expected an itemized Shop sync order");
+  const prepareOperationId = "prepare:" + order.itemOperationId;
+  const prepared = await prepareInRun(
+    db,
+    preparePurchaseImportInput.parse({
+      _runExecution: { runId, operationId: prepareOperationId },
+      orders: [order],
+    }),
+    scope,
+    actor,
+    undefined,
+    new Map(),
+  );
+  const lines = prepared.orders[0]!.lines;
+  const resolutions = lines.flatMap((line, index) => {
+    if (order.extraction.candidate?.lines[index]?.lineKind !== "principal")
+      return [];
+    const exact = line.candidates.filter((hit) => hit.exactIdentifierMatch);
+    const resolution =
+      exact.length === 1
+        ? { kind: "existing" as const, productId: exact[0]!.productId }
+        : line.candidates.length || !line.identifiers.sku
+          ? {
+              kind: "unresolved" as const,
+              reason: "Shop did not establish a unique catalog match.",
+            }
+          : { kind: "new" as const };
+    return [
+      {
+        stableOrderId: order.stableOrderId,
+        stableLineId: line.stableLineId,
+        resolution,
+      },
+    ];
+  });
+  const result = await commitInRun(
+    db,
+    commitPurchaseImportInput.parse({
+      _runExecution: { runId, operationId: "commit:" + order.itemOperationId },
+      prepareOperationId,
+      resolutions,
+    }),
+    scope,
+    actor,
+  );
+  const item = result.items[0];
+  return item && item.outcome !== "conflict" ? item.purchaseId : null;
+}
+
 async function prepareInRun(
   db: Database,
   parsed: z.output<typeof preparePurchaseImportInput>,
@@ -829,6 +898,11 @@ async function prepareInRun(
   inferred?: ReadonlyMap<string, ExpenseLineKind>,
 ) {
   assertRunCapability(scope.purpose, "prepare");
+  if (
+    scope.purpose === "shop_sync" &&
+    parsed.orders.some((order) => order.source.kind !== "shop_order")
+  )
+    throw new Error("Shop sync accepts only its connected account orders.");
   if (actor.runId && parsed.orders.some((order) => order.purchaser))
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
@@ -1428,6 +1502,21 @@ export async function commitPurchaseImport(
     );
   const input = commitPurchaseImportInput.parse(rawInput);
   const scope = await importRunScope(db, actor, input._runExecution);
+  if (scope.purpose === "shop_sync")
+    throw new Error("Only the connected Shop sync commits this preparation.");
+  return commitInRun(db, input, scope, actor, _decisionPort, hooks);
+}
+
+async function commitInRun(
+  db: Database,
+  input: CommitPurchaseImportInput,
+  scope: ImportScope,
+  actor: ActorContext,
+  _decisionPort?: DecisionPort,
+  hooks?: {
+    onProductsCreated?: (ids: ProductId[], runId: RunId) => Promise<void>;
+  },
+) {
   assertRunCapability(scope.purpose, "commit_purchase_import");
   const transactionResult = await executeAtomicOperation<CommittedImport>(
     db,
@@ -1758,7 +1847,14 @@ export async function commitPurchaseImport(
                       checksum: mail.rawChecksum,
                     },
                   })
-                : null;
+                : source.kind === "shop_order" && scope.purpose === "shop_sync"
+                  ? await connectedOrderPurchaserProof(database, {
+                      member: scope.ledgerPartyId,
+                      externalKey: source.externalKey,
+                      checksum: source.checksum,
+                      vendorId,
+                    })
+                  : null;
             const binding = proof
               ? await assertPurchaserBinding(database, {
                   vendorId,
@@ -2548,6 +2644,7 @@ export async function commitPurchaseImport(
             { source: "mail-import-evidence" },
           );
         const requiresReview =
+          scope.purpose !== "shop_sync" &&
           scope.purpose !== "mail_import" &&
           items.some(
             (item) => item.outcome === "conflict" || item.findingCount > 0,
