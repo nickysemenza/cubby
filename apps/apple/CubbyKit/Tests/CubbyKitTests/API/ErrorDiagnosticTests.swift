@@ -196,4 +196,31 @@ struct ErrorDiagnosticTests {
         #expect(simple.summary == "Try again.")
         #expect(!simple.hasTechnicalDetails)
     }
+
+    @Test func redactsAuthSecretsAndRejectsUntrustedObservabilityLinks() {
+        let auth = AuthError.http(
+            status: 400,
+            body:
+                #"{"error":"invalid_grant","clientSecret":"synthetic-secret","code_verifier":"synthetic-verifier"}"#
+        )
+        let authDiagnostic = ErrorDiagnostic(error: auth, context: "auth.googleSignIn")
+        #expect(!authDiagnostic.copyableReport.contains("synthetic-secret"))
+        #expect(!authDiagnostic.copyableReport.contains("synthetic-verifier"))
+
+        let untrusted = """
+            {"code":"INTERNAL_SERVER_ERROR","message":"Failed","diagnostics":{
+              "origin":"server","operation":"synthetic.read","stage":"run","causes":[],
+              "sentryEventId":"\(serverID)","sentryUrl":"custom://evil.invalid/steal",
+              "cfRayId":"ray-1","cloudflareUrl":"https://evil.invalid/phish"
+            }}
+            """
+        let api = CubbyAPIError.decode(status: 500, operationID: "synthetic.read", body: Data(untrusted.utf8))
+        let diagnostic = ErrorDiagnostic(error: api)
+        #expect(diagnostic.serverSentryURL == CubbyObservability.sentryEventURL(for: serverID))
+        #expect(diagnostic.cloudflareURL == CubbyObservability.cloudflareObservabilityURL)
+        #expect(api.resolvedSentryURL == CubbyObservability.sentryEventURL(for: serverID))
+        #expect(api.resolvedCloudflareURL == CubbyObservability.cloudflareObservabilityURL)
+        #expect(CubbyObservability.validatedSentryURL("javascript:alert(1)") == nil)
+        #expect(CubbyObservability.validatedCloudflareURL("https://evil.invalid/") == nil)
+    }
 }

@@ -119,7 +119,7 @@ nonisolated enum Diagnostics {
             SentrySDK.addBreadcrumb(crumb)
             return diagnostic
         }
-        let sentryId = SentrySDK.capture(error: error) { [diagnostic] scope in
+        let sentryId = SentrySDK.capture(error: sentryCapturableError(error)) { [diagnostic] scope in
             scope.setTag(value: context, key: "context")
             for (key, value) in [
                 ("operation", diagnostic.operation),
@@ -136,6 +136,25 @@ nonisolated enum Diagnostics {
             diagnostic = diagnostic.attachingClientSentry(eventId: id)
         }
         return diagnostic
+    }
+
+    /// Scrub query secrets out of `NSError` URL metadata before Sentry serializes `userInfo`.
+    static func sentryCapturableError(_ error: any Error) -> any Error {
+        guard error is URLError else { return error }
+        let nsError = error as NSError
+        var scrubbedInfo = nsError.userInfo
+        if let failingString = scrubbedInfo[NSURLErrorFailingURLStringErrorKey] as? String {
+            scrubbedInfo[NSURLErrorFailingURLStringErrorKey] = DiagnosticScrubber.scrubDiagnosticText(
+                failingString)
+        }
+        if let failingURL = scrubbedInfo[NSURLErrorFailingURLErrorKey] as? URL {
+            let clean = DiagnosticScrubber.scrubDiagnosticText(failingURL.absoluteString)
+            scrubbedInfo[NSURLErrorFailingURLErrorKey] = URL(string: clean) ?? clean
+        }
+        if let description = scrubbedInfo[NSLocalizedDescriptionKey] as? String {
+            scrubbedInfo[NSLocalizedDescriptionKey] = DiagnosticScrubber.scrubDiagnosticText(description)
+        }
+        return NSError(domain: nsError.domain, code: nsError.code, userInfo: scrubbedInfo)
     }
 
     /// Follows a base URL change (Settings). The environment moves with it on the scope;

@@ -21,9 +21,10 @@ public enum DiagnosticScrubber {
                 let key = entry.key.lowercased().replacingOccurrences(of: "_", with: "")
                     .replacingOccurrences(of: "-", with: "")
                 if [
-                    "password", "passwd", "secret", "apikey", "token", "accesstoken", "refreshtoken",
-                    "authorization", "cookie", "setcookie", "setauthtoken", "credential", "credentials",
-                    "requestbody", "requestpayload", "jsonbody",
+                    "password", "passwd", "secret", "clientsecret", "codeverifier", "apikey", "token",
+                    "accesstoken", "refreshtoken", "idtoken", "sessiontoken", "authorization", "cookie",
+                    "setcookie", "setauthtoken", "credential", "credentials", "requestbody", "requestpayload",
+                    "jsonbody",
                 ].contains(key)
                     || (!preservingResponseFields
                         && ["input", "payload", "xapikey", "proxyauthorization"].contains(key))
@@ -121,7 +122,7 @@ public enum DiagnosticScrubber {
                 (#"(?i)(\bBearer\s+)[^\s,;"'<>]+"#, "$1[REDACTED]"),
                 (#"(?im)(\b(?:x[-_])?api[-_]?key\s*[:=]\s*)[^\s,;}&"'<>]+"#, "$1[REDACTED]"),
                 (
-                    #"(?im)(\b(?:access[-_]?token|refresh[-_]?token|client[-_]?secret|set-auth-token)\s*[:=]\s*)[^\s,;}&"'<>]+"#,
+                    #"(?im)(\b(?:access[-_]?token|refresh[-_]?token|id[-_]?token|session[-_]?token|client[-_]?secret|code[-_]?verifier|set-auth-token)\s*[:=]\s*)[^\s,;}&"'<>]+"#,
                     "$1[REDACTED]"
                 ),
             ]

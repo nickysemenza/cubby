@@ -17,6 +17,27 @@ public enum CubbyObservability {
     public static func extractedSentryEventId(from text: String) -> String? {
         text.firstMatch(of: /(?:^|\n)Sentry event: ([a-f0-9]{32})(?:\n|$)/.ignoresCase()).map { String($0.1) }
     }
+
+    public static func validatedSentryURL(_ raw: String?) -> URL? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+            raw.hasPrefix("https://nicky-semenza.sentry.io/issues/?query="),
+            let url = URL(string: raw),
+            let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+            components.scheme == "https",
+            components.host == "nicky-semenza.sentry.io",
+            components.path == "/issues/",
+            let query = components.queryItems?.first(where: { $0.name == "query" })?.value,
+            !query.isEmpty
+        else { return nil }
+        return url
+    }
+
+    public static func validatedCloudflareURL(_ raw: String?) -> URL? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+            raw == cloudflareObservabilityURL.absoluteString
+        else { return nil }
+        return cloudflareObservabilityURL
+    }
 }
 
 /// A scrubbed snapshot suitable for presentation, clipboard export, and subsequent event attribution.
@@ -227,13 +248,13 @@ extension ErrorDiagnostic {
             Self.clean(diagnostics?.sentryEventId)
             ?? (detail?.message ?? message).flatMap(CubbyObservability.extractedSentryEventId(from:))
         serverSentryURL =
-            Self.clean(diagnostics?.sentryUrl).flatMap(URL.init(string:))
+            CubbyObservability.validatedSentryURL(diagnostics?.sentryUrl)
             ?? serverSentryEventId.flatMap(CubbyObservability.sentryEventURL(for:))
         clientSentryEventId = Self.clean(clientEvent)
         clientSentryURL = clientSentryEventId.flatMap(CubbyObservability.sentryEventURL(for:))
         cfRayId = Self.clean(api?.resolvedCFRayId ?? diagnostics?.cfRayId)
         cloudflareURL =
-            Self.clean(diagnostics?.cloudflareUrl).flatMap(URL.init(string:))
+            CubbyObservability.validatedCloudflareURL(diagnostics?.cloudflareUrl)
             ?? cfRayId.map { _ in CubbyObservability.cloudflareObservabilityURL }
         validationIssues = (detail?.validationIssues ?? []).map {
             .init(code: Self.scrub($0.code), path: $0.path.map(Self.scrub), message: Self.scrub($0.message))

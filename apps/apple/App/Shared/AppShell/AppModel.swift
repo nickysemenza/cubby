@@ -199,11 +199,22 @@ final class AppModel {
 
     func dismissLastError() { activeError = nil }
 
+    func dismissError(id: UUID) {
+        guard activeError?.id == id else { return }
+        activeError = nil
+    }
+
     /// Consume before scheduling so alert dismissal cannot discard the requested retry.
     @discardableResult
     func retryLastError() -> Task<Void, Never>? {
-        guard let retry = activeError?.retry else { return nil }
-        dismissLastError()
+        guard let id = activeError?.id else { return nil }
+        return retryError(id: id)
+    }
+
+    @discardableResult
+    func retryError(id: UUID) -> Task<Void, Never>? {
+        guard let active = activeError, active.id == id, let retry = active.retry else { return nil }
+        activeError = nil
         return Task { await retry() }
     }
     /// Bumped by every write the app makes to an entity; a list or detail showing one of

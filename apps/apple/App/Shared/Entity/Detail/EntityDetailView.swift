@@ -940,6 +940,7 @@ struct EntityDetailContent: View {
         do {
             timeline = try await appModel.client.timeline(
                 descriptor, filters: EntityFilterState(["ids": [row.id]]))
+        } catch  where error.isCancellation {
         } catch {
             timelineError = error.userMessage
             Diagnostics.report(error, context: "detail.timeline")
@@ -960,6 +961,7 @@ struct EntityDetailContent: View {
             activityCursor = output.nextCursor
             activityLoaded = true
             activityError = nil
+        } catch  where error.isCancellation {
         } catch {
             activityError = error.userMessage
         }
@@ -976,6 +978,7 @@ struct EntityDetailContent: View {
                     limit: 30, cursor: cursor))
             activityEvents.append(contentsOf: output.items)
             activityCursor = output.nextCursor
+        } catch  where error.isCancellation {
         } catch {
             activityError = error.userMessage
         }

@@ -73,8 +73,8 @@ struct RootView: View {
             .sheet(item: signedInFailure) { presented in
                 ErrorReportSheet(
                     diagnostic: presented.diagnostic,
-                    onRetry: presented.retry != nil ? { _ = model.retryLastError() } : nil,
-                    onDismiss: { model.dismissLastError() }
+                    onRetry: presented.retry != nil ? { _ = model.retryError(id: presented.id) } : nil,
+                    onDismiss: { model.dismissError(id: presented.id) }
                 )
                 .nativeSheet(.errorReport)
             }

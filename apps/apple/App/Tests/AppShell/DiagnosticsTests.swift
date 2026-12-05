@@ -92,6 +92,44 @@ struct DiagnosticsTests {
         #expect(app.activeError == nil)
     }
 
+    @Test @MainActor func idBoundDismissAndRetryIgnoreStaleErrors() async throws {
+        let model = AppModel.preview(signedIn: true)
+        var firstRetries = 0
+        var secondRetries = 0
+        model.handle(URLError(.timedOut), context: "test.first") { firstRetries += 1 }
+        let firstID = try #require(model.activeError?.id)
+        model.handle(URLError(.notConnectedToInternet), context: "test.second") { secondRetries += 1 }
+        let secondID = try #require(model.activeError?.id)
+        #expect(firstID != secondID)
+
+        model.dismissError(id: firstID)
+        #expect(model.activeError?.id == secondID)
+        await model.retryError(id: firstID)?.value
+        #expect(firstRetries == 0)
+        #expect(secondRetries == 0)
+        #expect(model.activeError?.id == secondID)
+
+        await model.retryError(id: secondID)?.value
+        #expect(secondRetries == 1)
+        #expect(model.activeError == nil)
+    }
+
+    @Test func sentryCapturableErrorScrubsPresignedURLMetadata() throws {
+        let url = try #require(
+            URL(string: "https://example.invalid/upload?sig=synthetic-sig&key=synthetic-key"))
+        let original = URLError(
+            .timedOut,
+            userInfo: [
+                NSURLErrorFailingURLErrorKey: url,
+                NSURLErrorFailingURLStringErrorKey: url.absoluteString,
+            ])
+        let scrubbed = Diagnostics.sentryCapturableError(original) as NSError
+        let failingString = scrubbed.userInfo[NSURLErrorFailingURLStringErrorKey] as? String ?? ""
+        #expect(!failingString.contains("synthetic-sig"))
+        #expect(!failingString.contains("synthetic-key"))
+        #expect(failingString.contains("example.invalid/upload"))
+    }
+
     @Test func recognizesTestLaunchMarkers() {
         for key in ["XCTestConfigurationFilePath", "XCTestBundlePath", "XCTestSessionIdentifier"] {
             #expect(Diagnostics.isTestHost([key: "test"]))

@@ -64,12 +64,12 @@ public struct CubbyAPIError: Error, LocalizedError, Sendable {
     public var resolvedSentryEventId: String? { detail?.diagnostics?.sentryEventId }
 
     public var resolvedCloudflareURL: URL? {
-        detail?.diagnostics?.cloudflareUrl.flatMap(URL.init(string:))
+        CubbyObservability.validatedCloudflareURL(detail?.diagnostics?.cloudflareUrl)
             ?? resolvedCFRayId.map { _ in CubbyObservability.cloudflareObservabilityURL }
     }
 
     public var resolvedSentryURL: URL? {
-        detail?.diagnostics?.sentryUrl.flatMap(URL.init(string:))
+        CubbyObservability.validatedSentryURL(detail?.diagnostics?.sentryUrl)
             ?? resolvedSentryEventId.flatMap(CubbyObservability.sentryEventURL(for:))
     }
 
