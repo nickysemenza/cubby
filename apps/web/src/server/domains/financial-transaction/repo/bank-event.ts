@@ -60,6 +60,10 @@ import {
   transactionRefScope,
 } from "~/server/domains/financial-transaction/repo/financial-source-evidence";
 import {
+  historicalAttachmentRule,
+  keyedHistoricalAttachment,
+} from "~/server/domains/financial-transaction/repo/keyed-historical-attachment";
+import {
   declareBankPaymentNotice,
   loadBankPaymentNotice,
   noticeAccountsByIssuer,
@@ -427,6 +431,7 @@ type BankInput = {
   acceptedCandidates: Set<string>;
   sameSourceTargets: Set<string>;
   independentSourceTargets: Set<string>;
+  historicalTargets: Set<string>;
   pendingAcceptances: ReadonlySet<string>;
   peers: {
     inBatch: boolean;
@@ -926,6 +931,7 @@ export function createBankEvent({
           ),
         authority: ({ key }) => ({ subject: `bank:${key}`, field: "accept" }),
       },
+      keyedMatch: keyedHistoricalAttachment,
     },
     reads: [
       source.evidence(occurrenceEvidence),
@@ -1336,6 +1342,7 @@ export function createBankEvent({
                   .filter((row) => !row.deletedAt)
                   .map((row) => String(row.acceptedTransactionId)),
               ),
+              historicalTargets: new Set<string>(),
               peers,
             },
           ] as const;
@@ -1495,6 +1502,66 @@ export function createBankEvent({
                 bookedByScope[owner.id]?.[0]?.entityId ??
                 null,
             });
+        }
+      }
+      const unbookedWithCandidates = unbooked.filter(
+        ({ input }) =>
+          input.candidates.length > 0 &&
+          input.occurrence?.reviewState === "ready",
+      );
+      if (unbookedWithCandidates.length) {
+        const scopeIds = unbookedWithCandidates.map(({ key }) => key);
+        const historicalRows = await reads.prepareEach<{
+          occurrenceId: string;
+          transactionId: string;
+        }>(
+          new Map(
+            unbookedWithCandidates.map(({ key, input }) => [
+              key,
+              [
+                rowKey("SourceOccurrence", key),
+                ...input.candidates.map((row) =>
+                  rowKey("FinancialTransaction", row.id),
+                ),
+              ],
+            ]),
+          ),
+          sql`
+            WITH scope_obs AS (
+              SELECT r."occurrenceId", r.id AS "observationId"
+              FROM "SourceTransactionRecord" r
+              WHERE r."occurrenceId" = ANY(${uuidArrayParam(scopeIds)})
+                AND ${notDeleted("r")}
+            ),
+            evidence AS (
+              SELECT COALESCE(a."occurrenceId", s."occurrenceId") AS "occurrenceId",
+                a.source, a.value
+              FROM "FinancialEvidenceAlias" a
+              LEFT JOIN scope_obs s ON s."observationId" = a."observationId"
+              WHERE ${notDeleted("a")}
+                AND (a."occurrenceId" = ANY(${uuidArrayParam(scopeIds)}) OR s."observationId" IS NOT NULL)
+            )
+            SELECT DISTINCT e."occurrenceId"::text AS "occurrenceId",
+              b."historicalTransactionId"::text AS "transactionId"
+            FROM evidence e
+            JOIN "FinancialEvidenceAlias" b
+              ON b.source = e.source
+             AND b.value = e.value
+             AND b.kind = ${"transaction_ref"}
+             AND b."historicalTransactionId" IS NOT NULL
+             AND ${notDeleted("b")}
+            JOIN "FinancialTransaction" ft
+              ON ft.id = b."historicalTransactionId"
+             AND ${notDeleted("ft")}`,
+        );
+        const targetsByOccurrence = groupBy(
+          historicalRows,
+          (row) => row.occurrenceId,
+        );
+        for (const { key, input } of unbookedWithCandidates) {
+          const targets = targetsByOccurrence[key] ?? [];
+          if (targets.length === 1)
+            input.historicalTargets.add(targets[0]!.transactionId);
         }
       }
       return new Map<string, BankInput | BankProblem>([...loaded, ...problems]);
@@ -1937,20 +2004,37 @@ export function createBankEvent({
                   )
                 ? { state: "open" }
                 : { state: "excluded", basis: "accepted-elsewhere" },
-          prove: (open) =>
-            open.length === 1 && isCopy(open[0]!)
-              ? { row: open[0]!, proof: "one-to-one-copy" }
-              : null,
+          prove: (open) => {
+            if (open.length === 1 && isCopy(open[0]!))
+              return { row: open[0]!, proof: "one-to-one-copy" };
+            const [historicalTargetId] = input.historicalTargets;
+            if (
+              input.historicalTargets.size === 1 &&
+              historicalTargetId &&
+              owner.reviewState === "ready" &&
+              !input.sameSourceTargets.has(historicalTargetId)
+            ) {
+              const historical = open.find(
+                (row) => row.id === historicalTargetId,
+              );
+              if (historical)
+                return { row: historical, proof: historicalAttachmentRule };
+            }
+            return null;
+          },
         });
         if (pairs.kind === "same" || pairs.kind === "proven") {
+          const attachDecision =
+            pairs.kind === "same"
+              ? pairs.decision.id
+              : pairs.proof === "one-to-one-copy"
+                ? acceptance!.id
+                : undefined;
           c.attach(
             bankTransactionWrites,
             `accepted:${pairs.row.id}`,
             pairs.row.id,
-            {
-              decision:
-                pairs.kind === "same" ? pairs.decision.id : acceptance!.id,
-            },
+            attachDecision ? { decision: attachDecision } : undefined,
           );
           c.emit({ kind: "purchaseEvent", key: pairs.row.id });
           return c.done();

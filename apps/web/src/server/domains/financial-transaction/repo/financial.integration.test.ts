@@ -2,7 +2,7 @@ import { type FinancialAccountSourceAlias } from "@cubby/schemas/financial-accou
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { testShortcode } from "@cubby/schemas/testing";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { buildEntity } from "tooling/factories/build";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test-setup";
@@ -934,5 +934,266 @@ describe("financial repositories — critical invariants", () => {
     await deleteThroughKernel(ctx.db, ctx.actor, "financialAccount", [a.id]);
     await expect(storedValue("Credit A new", memberA)).resolves.toBeDefined();
     expect(shared.ledgerPartyId).toBeNull();
+  });
+
+  it("auto-attaches a bankEvent occurrence when FinancialEvidenceAlias holds a unique historicalTransactionId, and holds on conflicts or unlinked matches", async () => {
+    const { evidenceBinding, recordKey, scopeState } =
+      await import("~/server/db/kernel-schema");
+    const { financialEvidenceAlias, financialTransaction, sourceOccurrence } =
+      await import("~/server/db/schema");
+    const { decide, reconcileNow } = await import("~/server/kernel/api");
+
+    const card = (
+      await createRepoEntity(
+        ctx,
+        "financialAccount",
+        account("Synthetic Historical Alias Card", [
+          {
+            source: "monarch",
+            alias: "Synthetic Card (...1234)",
+            externalAccountId: null,
+          },
+        ]),
+      )
+    ).output;
+
+    await recordSourceTransactionRecords(
+      ctx.db,
+      recordSourceTransactionRecordsInput.parse({
+        import: {
+          source: "monarch",
+          label: "synthetic-historical-alias.csv",
+          fingerprint: "synthetic-historical-alias-fingerprint-1",
+          dateKind: "posted",
+        },
+        rows: [
+          {
+            rowPosition: 1,
+            accountDescriptor: "Synthetic Card (...1234)",
+            statementDate: "2026-08-23",
+            providerAmount: -62.49,
+            merchant: "Synthetic Bistro",
+            rawDescription: "SYNTHETIC BISTRO",
+            providerStatus: "posted",
+            providerTransactionId: "syn-monarch-1",
+          },
+          {
+            rowPosition: 2,
+            accountDescriptor: "Synthetic Card (...1234)",
+            statementDate: "2026-08-24",
+            providerAmount: -18.2,
+            merchant: "Synthetic Cafe",
+            rawDescription: "SYNTHETIC CAFE",
+            providerStatus: "posted",
+            providerTransactionId: "syn-monarch-2",
+          },
+          {
+            rowPosition: 3,
+            accountDescriptor: "Synthetic Card (...1234)",
+            statementDate: "2026-08-25",
+            providerAmount: -45.0,
+            merchant: "Synthetic Market",
+            rawDescription: "SYNTHETIC MARKET",
+            providerStatus: "posted",
+            providerTransactionId: "syn-monarch-3",
+          },
+        ],
+      }),
+      ctx.actor,
+    );
+
+    const listed = (await listSourceTransactionRecords(ctx.db, {})).data;
+    expect(listed).toHaveLength(3);
+    const obsAuto = requireTestValue(
+      listed.find((row) => row.rawDescription === "SYNTHETIC BISTRO"),
+      "expected obsAuto",
+    );
+    const obsConflict = requireTestValue(
+      listed.find((row) => row.rawDescription === "SYNTHETIC CAFE"),
+      "expected obsConflict",
+    );
+
+    const db = getDb(ctx.db);
+    const occRows = await db.select().from(sourceOccurrence);
+    const occByProviderId = new Map(
+      occRows.map((row) => [row.providerIdentity, row]),
+    );
+    const occAuto = requireTestValue(
+      occByProviderId.get("syn-monarch-1"),
+      "expected occAuto",
+    );
+    const occConflict = requireTestValue(
+      occByProviderId.get("syn-monarch-2"),
+      "expected occConflict",
+    );
+    const occUnlinked = requireTestValue(
+      occByProviderId.get("syn-monarch-3"),
+      "expected occUnlinked",
+    );
+
+    // Protect all three occurrences with baseline:empty bindings like retained imports.
+    await db.insert(evidenceBinding).values(
+      [occAuto, occConflict, occUnlinked].map((occ) => ({
+        scopeKind: "bankEvent",
+        scopeKey: occ.id,
+        factKind: "sourceOccurrence",
+        factId: occ.id,
+        eventKey: `baseline:empty:${occ.id}`,
+        basis: "baseline" as const,
+      })),
+    );
+
+    const txAuto = await createRepoEntity(ctx, "financialTransaction", {
+      accountId: card.id,
+      kind: "purchase",
+      status: "posted",
+      postedDate: "2026-08-23",
+      amount: 62.49,
+      rawDescription: "SYNTHETIC BISTRO",
+      sourceRefs: [],
+    });
+    const txConflictA = await createRepoEntity(ctx, "financialTransaction", {
+      accountId: card.id,
+      kind: "purchase",
+      status: "posted",
+      postedDate: "2026-08-24",
+      amount: 18.2,
+      rawDescription: "SYNTHETIC CAFE",
+      sourceRefs: [],
+    });
+    const txConflictB = await createRepoEntity(ctx, "financialTransaction", {
+      accountId: card.id,
+      kind: "purchase",
+      status: "posted",
+      postedDate: "2026-08-24",
+      amount: 18.2,
+      rawDescription: "SYNTHETIC CAFE",
+      sourceRefs: [],
+    });
+    await db.insert(financialEvidenceAlias).values([
+      {
+        source: "monarch",
+        kind: "transaction_ref",
+        value: obsAuto.externalId,
+        historicalTransactionId: txAuto.entityId,
+        provenanceKey: `synthetic-auto:${txAuto.entityId}`,
+        provenance: { kind: "retained_legacy_binding" },
+        scopeEvidence: {},
+      },
+      {
+        source: "monarch",
+        kind: "transaction_ref",
+        value: obsConflict.externalId,
+        historicalTransactionId: txConflictA.entityId,
+        provenanceKey: `synthetic-conflict-a:${txConflictA.entityId}`,
+        provenance: { kind: "retained_legacy_binding" },
+        scopeEvidence: {},
+      },
+      {
+        source: "monarch",
+        kind: "transaction_ref",
+        value: obsConflict.externalId,
+        historicalTransactionId: txConflictB.entityId,
+        provenanceKey: `synthetic-conflict-b:${txConflictB.entityId}`,
+        provenance: { kind: "retained_legacy_binding" },
+        scopeEvidence: {},
+      },
+    ]);
+    await createRepoEntity(ctx, "financialTransaction", {
+      accountId: card.id,
+      kind: "purchase",
+      status: "posted",
+      postedDate: "2026-08-25",
+      amount: 45.0,
+      rawDescription: "SYNTHETIC MARKET",
+      sourceRefs: [],
+    });
+
+    await decide(
+      ctx.db,
+      ctx.actor,
+      [occAuto, occConflict, occUnlinked].map((occ) => ({
+        channel: "assignment" as const,
+        kind: "set" as const,
+        subject: `bank:${occ.id}`,
+        field: "kind",
+        value: "purchase",
+      })),
+    );
+
+    await reconcileNow(ctx.db, [
+      { kind: "bankEvent", key: occAuto.id },
+      { kind: "bankEvent", key: occConflict.id },
+      { kind: "bankEvent", key: occUnlinked.id },
+    ]);
+
+    // 1. Unique historical alias auto-attaches cleanly without creating new money.
+    const autoKeys = await db
+      .select()
+      .from(recordKey)
+      .where(
+        and(
+          eq(recordKey.scopeKind, "bankEvent"),
+          eq(recordKey.scopeKey, occAuto.id),
+        ),
+      );
+    expect(autoKeys).toHaveLength(1);
+    expect(autoKeys[0]).toMatchObject({
+      entity: "financialTransaction",
+      entityId: txAuto.entityId,
+      naturalKey: `accepted:${txAuto.entityId}`,
+    });
+    const [autoState] = await db
+      .select()
+      .from(scopeState)
+      .where(
+        and(
+          eq(scopeState.scopeKind, "bankEvent"),
+          eq(scopeState.scopeKey, occAuto.id),
+        ),
+      );
+    expect(autoState?.gaps).toEqual([]);
+
+    // Reconciling a second time is idempotent.
+    await reconcileNow(ctx.db, [{ kind: "bankEvent", key: occAuto.id }]);
+    const liveTransactions = await db.select().from(financialTransaction);
+    expect(liveTransactions).toHaveLength(4);
+
+    // 2. Competing historicalTransactionIds do NOT auto-attach.
+    const conflictKeys = await db
+      .select()
+      .from(recordKey)
+      .where(
+        and(
+          eq(recordKey.scopeKind, "bankEvent"),
+          eq(recordKey.scopeKey, occConflict.id),
+        ),
+      );
+    expect(conflictKeys).toEqual([]);
+    expect(txConflictA.entityId).not.toBe(txConflictB.entityId);
+
+    // 3. Unlinked matching transaction still holds as a manual duplicate decision.
+    const unlinkedKeys = await db
+      .select()
+      .from(recordKey)
+      .where(
+        and(
+          eq(recordKey.scopeKind, "bankEvent"),
+          eq(recordKey.scopeKey, occUnlinked.id),
+        ),
+      );
+    expect(unlinkedKeys).toEqual([]);
+    const [unlinkedState] = await db
+      .select()
+      .from(scopeState)
+      .where(
+        and(
+          eq(scopeState.scopeKind, "bankEvent"),
+          eq(scopeState.scopeKey, occUnlinked.id),
+        ),
+      );
+    expect(
+      unlinkedState?.gaps.some((gap) => gap.holdKind === "duplicate"),
+    ).toBe(true);
   });
 });
