@@ -1,5 +1,6 @@
 import { emailLinkEvidenceKind } from "@cubby/schemas/email-fields";
 import { financialTransactionKind } from "@cubby/schemas/financial-transaction-fields";
+import { bindingBasis } from "@cubby/schemas/kernel/machinery";
 import {
   mailCoverage,
   mailCoverageRow,
@@ -18,6 +19,7 @@ import {
   mailboxDiscoveryProgress,
 } from "@cubby/schemas/mailbox-research";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
+import { feedbackAuthority } from "@cubby/schemas/suggestion";
 import { minorToMoney } from "@cubby/shared";
 import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
 import {
@@ -41,6 +43,7 @@ import {
 import { vendorAccountLabelSql } from "~/server/db/computed/vendor-account-label";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
 import {
   email,
@@ -53,8 +56,9 @@ import {
   vendor,
   vendorAccount,
 } from "~/server/db/retained-tables";
-import { emailLinkedPurchaseEvidenceSql } from "~/server/domains/email/repo/email-purchase-links";
-import { emailAcceptedEvidenceSql } from "~/server/domains/email/repo/email-sql";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { emailLinkDecisionsSql } from "~/server/domains/email/repo/email-decision-sql";
+import { acceptedOrderPurchasesSql } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { completedControlledSearches } from "~/server/domains/purchase-import/repo/controlled-mail-import";
 import { readMailImportSettings } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { readSenderAttributions } from "~/server/domains/purchase-import/repo/sender-attribution-read";
@@ -70,10 +74,84 @@ import { vendorSearchGap, vendorSearchTerms } from "./vendor-identity";
 import { vendorMailQueries } from "./vendor-mail-scope";
 
 const activeRunStatuses = new Set<string>(ACTIVE_RUN_STATUSES);
-const hasPurchase = sql`EXISTS (SELECT 1 FROM (${emailLinkedPurchaseEvidenceSql()}) evidence WHERE evidence.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked}))`;
-const hasImport = sql`EXISTS (${emailAcceptedEvidenceSql(false)})`;
-// A retained, relevant original without seller proof or accepted Purchase evidence.
-const sellerUnresolved = sql`${email.classification} = ${mailboxClassification.enum.related} AND ${orderMail.id} IS NOT NULL AND ${email.contentClearedAt} IS NULL AND ${orderMail.vendorId} IS NULL AND NOT ${hasPurchase}`;
+
+/**
+ * Load all accepted and linked `(emailId, purchaseId)` pairs in one set-based
+ * pass so coverage queries never run correlated `"Decision"` scans per Email.
+ */
+async function loadEmailPurchaseEvidence(db: Database) {
+  const { rows } = await getDb(db).execute<{
+    emailId: string;
+    purchaseId: string;
+    isAccepted: boolean;
+  }>(sql`
+    WITH link_decisions AS MATERIALIZED (
+      SELECT * FROM ${emailLinkDecisionsSql}
+    ), evidence AS (
+      SELECT e.id AS "emailId", p.id AS "purchaseId", true AS "isAccepted"
+      FROM ${acceptedOrderPurchasesSql} accepted
+      JOIN "Email" e ON e.id = accepted."emailId"
+        AND e."ledgerPartyId" = accepted."ledgerPartyId"
+        AND ${notDeleted("e")}
+      JOIN "Purchase" p ON p.id = accepted."boundPurchaseId"
+        AND ${notDeleted("p")}
+      LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId"
+        AND ${notDeleted("account")}
+      WHERE accepted."emailId" IS NOT NULL
+        AND (account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = e."ledgerPartyId")
+      UNION ALL
+      SELECT e.id AS "emailId", p.id AS "purchaseId",
+        (decision.decision = ${emailLinkEvidenceKind.enum.accepted}) AS "isAccepted"
+      FROM link_decisions decision
+      JOIN "OrderMailEvent" event ON event.id = decision."eventId"
+      JOIN "OrderMail" original ON original.id = event."orderMailId"
+      JOIN "Email" e ON e."orderMailId" = original.id
+        AND e."ledgerPartyId" = original."ledgerPartyId"
+        AND ${notDeleted("e")}
+      JOIN "Purchase" p ON p.id = decision."purchaseId"
+        AND ${notDeleted("p")}
+      LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId"
+        AND ${notDeleted("account")}
+      WHERE decision.active
+        AND decision.decision IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
+        AND (event."supersededAt" IS NULL OR decision.authority = ${feedbackAuthority.enum.member})
+        AND (account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = e."ledgerPartyId")
+      UNION ALL
+      SELECT e.id AS "emailId", p.id AS "purchaseId", false AS "isAccepted"
+      FROM "EvidenceBinding" binding
+      JOIN "OrderMailEvent" event ON event.id::text = binding."factId"
+        AND event."supersededAt" IS NULL
+      JOIN "Email" e ON e.id::text = binding."scopeKey"
+        AND e."orderMailId" = event."orderMailId"
+        AND e.checksum = split_part(binding."eventKey", ':', 2)
+        AND ${notDeleted("e")}
+      JOIN "Entity" target ON target.id::text = split_part(binding."eventKey", ':', 1)
+      JOIN "Purchase" p ON p.id = coalesce(target."mergedIntoId", target.id)
+        AND ${notDeleted("p")}
+      LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId"
+        AND ${notDeleted("account")}
+      WHERE binding."scopeKind" = 'emailState'
+        AND binding."factKind" = 'email.order-event'
+        AND binding.basis = ${sqlEnumConstant(bindingBasis, bindingBasis.enum.proven)}
+        AND (account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = e."ledgerPartyId")
+        AND NOT EXISTS (
+          SELECT 1 FROM link_decisions choice
+          WHERE choice."originalId" = event."orderMailId"
+            AND choice.active
+            AND (
+              (choice."eventId" = event.id AND choice.decision = ${emailLinkEvidenceKind.enum.linked})
+              OR ((choice."eventId" IS NULL OR choice."eventId" = event.id)
+                AND choice."purchaseId" = p.id)
+            )
+        )
+    )
+    SELECT "emailId"::text AS "emailId", "purchaseId"::text AS "purchaseId",
+      bool_or("isAccepted") AS "isAccepted"
+    FROM evidence
+    GROUP BY "emailId", "purchaseId"
+  `);
+  return rows;
+}
 
 /** Queue activity and import admission are distinct from historical search coverage. */
 function summarizeQueue({
@@ -285,6 +363,20 @@ async function loadMailCoverage(
     .from(vendorAccount)
     .where(notDeleted(vendorAccount));
   const settings = await readMailImportSettings(db);
+  const evidencePairs = await loadEmailPurchaseEvidence(db);
+  const linkedEmailIds = [...new Set(evidencePairs.map((row) => row.emailId))];
+  const importedEmailIds = [
+    ...new Set(
+      evidencePairs.filter((row) => row.isAccepted).map((row) => row.emailId),
+    ),
+  ];
+  const hasPurchase = linkedEmailIds.length
+    ? sql`${email.id} = ANY(${uuidArrayParam(linkedEmailIds)})`
+    : sql`false`;
+  const hasImport = importedEmailIds.length
+    ? sql`${email.id} = ANY(${uuidArrayParam(importedEmailIds)})`
+    : sql`false`;
+  const sellerUnresolved = sql`${email.classification} = ${mailboxClassification.enum.related} AND ${orderMail.id} IS NOT NULL AND ${email.contentClearedAt} IS NULL AND ${orderMail.vendorId} IS NULL AND NOT (${hasPurchase})`;
   const observed = await getDb(db)
     .select({
       mailboxId: email.mailboxId,
@@ -338,48 +430,54 @@ async function loadMailCoverage(
       email.sender,
       orderMail.vendorId,
     );
-  const linked = await getDb(db)
-    .select({
-      mailboxId: email.mailboxId,
-      memberId: email.ledgerPartyId,
-      vendorId: purchase.vendorId,
-      sender: email.sender,
-      attributedVendorId: orderMail.vendorId,
-      classified:
-        sql<number>`count(DISTINCT ${email.id}) FILTER (WHERE ${email.classification} IS NOT NULL)`.mapWith(
-          Number,
-        ),
-      retained:
-        sql<number>`count(DISTINCT ${email.id}) FILTER (WHERE ${orderMail.id} IS NOT NULL AND ${email.contentClearedAt} IS NULL)`.mapWith(
-          Number,
-        ),
-      emails: sql<number>`count(DISTINCT ${email.id})`.mapWith(Number),
-      purchaseIds: sql<string[]>`array_agg(DISTINCT ${purchase.shortcode})`,
-    })
-    .from(email)
-    .leftJoin(
-      orderMail,
-      and(
-        eq(orderMail.id, email.orderMailId),
-        eq(orderMail.ledgerPartyId, email.ledgerPartyId),
-      ),
-    )
-    .innerJoin(
-      sql`LATERAL (${emailLinkedPurchaseEvidenceSql()}) evidence`,
-      sql`evidence.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})`,
-    )
-    .innerJoin(
-      purchase,
-      and(sql`${purchase.id} = evidence."purchaseId"`, notDeleted(purchase)),
-    )
-    .where(notDeleted(email))
-    .groupBy(
-      email.mailboxId,
-      email.ledgerPartyId,
-      purchase.vendorId,
-      email.sender,
-      orderMail.vendorId,
-    );
+  const linked = evidencePairs.length
+    ? await getDb(db)
+        .select({
+          mailboxId: email.mailboxId,
+          memberId: email.ledgerPartyId,
+          vendorId: purchase.vendorId,
+          sender: email.sender,
+          attributedVendorId: orderMail.vendorId,
+          classified:
+            sql<number>`count(DISTINCT ${email.id}) FILTER (WHERE ${email.classification} IS NOT NULL)`.mapWith(
+              Number,
+            ),
+          retained:
+            sql<number>`count(DISTINCT ${email.id}) FILTER (WHERE ${orderMail.id} IS NOT NULL AND ${email.contentClearedAt} IS NULL)`.mapWith(
+              Number,
+            ),
+          emails: sql<number>`count(DISTINCT ${email.id})`.mapWith(Number),
+          purchaseIds: sql<string[]>`array_agg(DISTINCT ${purchase.shortcode})`,
+        })
+        .from(
+          sql`unnest(${uuidArrayParam(evidencePairs.map((row) => row.emailId))}, ${uuidArrayParam(evidencePairs.map((row) => row.purchaseId))}) AS evidence("emailId", "purchaseId")`,
+        )
+        .innerJoin(
+          email,
+          and(sql`${email.id} = evidence."emailId"`, notDeleted(email)),
+        )
+        .leftJoin(
+          orderMail,
+          and(
+            eq(orderMail.id, email.orderMailId),
+            eq(orderMail.ledgerPartyId, email.ledgerPartyId),
+          ),
+        )
+        .innerJoin(
+          purchase,
+          and(
+            sql`${purchase.id} = evidence."purchaseId"`,
+            notDeleted(purchase),
+          ),
+        )
+        .groupBy(
+          email.mailboxId,
+          email.ledgerPartyId,
+          purchase.vendorId,
+          email.sender,
+          orderMail.vendorId,
+        )
+    : [];
   const controls = await getDb(db)
     .select({
       id: run.shortcode,
