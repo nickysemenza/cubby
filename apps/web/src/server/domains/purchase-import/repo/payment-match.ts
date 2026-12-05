@@ -30,6 +30,7 @@ import {
   financialAccount,
   financialTransaction,
   financialTransactionAllocation,
+  ledgerParty,
   purchasePaymentEvidence,
   orderMailEvent,
   sourceOrderObservation,
@@ -37,6 +38,10 @@ import {
   vendorAccount,
 } from "~/server/db/schema";
 import { originalEvents } from "~/server/domains/email/repo/email-read-indexes";
+import {
+  financialAccountPurchaser,
+  soleCardAccess,
+} from "~/server/domains/financial-account/policy/purchaser";
 import { soleCardAccessSql } from "~/server/domains/financial-account/repo/purchaser";
 import { allocationSetViolation } from "~/server/domains/financial-transaction/policy/allocation-set";
 import {
@@ -118,6 +123,7 @@ export type PaymentMatchInput = {
   payments: Payment[];
   transactions: Movement[];
   accounts: (typeof financialAccount.$inferSelect)[];
+  parties: (typeof ledgerParty.$inferSelect)[];
   vendors: (typeof vendor.$inferSelect)[];
   manuals: (typeof manualEntry.$inferSelect)[];
   recordDecisions: (typeof decision.$inferSelect)[];
@@ -440,6 +446,7 @@ function paymentChoices(
   paymentsFor: PaymentsFor,
 ) {
   const accounts = new Map(input.accounts.map((row) => [row.id, row]));
+  const parties = new Map(input.parties.map((row) => [row.id, row]));
   const bindings = new Map<string, Binding[]>();
   for (const binding of input.bindings) {
     if (binding.fact.kind !== "retainedPayment") continue;
@@ -462,11 +469,24 @@ function paymentChoices(
         : transaction.amount <= 0n)
     )
       return [];
+    const ownerParty = account.ledgerPartyId
+      ? (parties.get(account.ledgerPartyId) ?? null)
+      : null;
+    const primaryCardholder = account.primaryCardholderId
+      ? (parties.get(account.primaryCardholderId) ?? null)
+      : null;
+    const resolvedPurchaser = financialAccountPurchaser(
+      { ...account, ledgerParty: ownerParty },
+      {
+        soleAccess: soleCardAccess(account.authorizedUsers, date),
+        primaryCardholder,
+      },
+    );
     return [
       {
         transaction,
         position,
-        party: account.ledgerPartyId,
+        party: resolvedPurchaser?.id ?? account.ledgerPartyId,
         subject: recordSubject("financialTransaction", transaction.id),
         vendors:
           input.vendorsByMerchant.get(
@@ -1039,10 +1059,13 @@ export const paymentMatching: Pick<
     ),
     source.table(financialAccount, [
       "ledgerPartyId",
+      "primaryCardholderId",
+      "authorizedUsers",
       "identity",
       "cardNumbers",
       "deletedAt",
     ]),
+    source.table(ledgerParty, ["kind", "deletedAt"]),
     source.table(vendor, ["name", "aliases", "deletedAt"], [vendorMerchants]),
     source.table(
       financialTransactionAllocation,
@@ -1544,6 +1567,19 @@ export const paymentMatching: Pick<
         ]);
       }),
     );
+    const partiesByClosure = await Promise.all(
+      closures.map((closure, index) => {
+        const accounts = scopedReads[index]![0];
+        return closure.scoped.rows(
+          ledgerParty,
+          [...accounts.values()].flatMap((row) =>
+            [row.ledgerPartyId, row.primaryCardholderId].filter(
+              (id): id is NonNullable<typeof id> => Boolean(id),
+            ),
+          ),
+        );
+      }),
+    );
     const ownerScopesOf = closures.map(
       (closure, index) =>
         new Set([
@@ -1658,6 +1694,7 @@ export const paymentMatching: Pick<
             payments,
             transactions,
             accounts: [...accounts.values()],
+            parties: [...partiesByClosure[index]!.values()],
             vendors,
             manuals,
             recordDecisions: recorded,

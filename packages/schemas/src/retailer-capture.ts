@@ -162,6 +162,7 @@ const ingestRetailerCaptureItemOut = z.object({
   vendorId: vendorShortcode,
   targetPurchaseId: purchaseShortcode.nullable(),
   status: z.enum(["ingested", "replayed"]),
+  recordedDecisionCount: z.number().int().nonnegative(),
   queuedScopeCount: z.number().int().nonnegative(),
 });
 export type IngestRetailerCaptureItemOut = z.infer<
@@ -171,7 +172,10 @@ export type IngestRetailerCaptureItemOut = z.infer<
 export const ingestRetailerCaptureOut = z.object({
   ingestedCount: z.number().int().nonnegative(),
   replayedCount: z.number().int().nonnegative(),
+  recordedDecisionCount: z.number().int().nonnegative(),
   queuedScopes: z.number().int().nonnegative(),
+  reconciledScopes: z.number().int().nonnegative(),
+  ledgerChangesApplied: z.boolean(),
   items: z.array(ingestRetailerCaptureItemOut),
 });
 export type IngestRetailerCaptureOut = z.infer<typeof ingestRetailerCaptureOut>;

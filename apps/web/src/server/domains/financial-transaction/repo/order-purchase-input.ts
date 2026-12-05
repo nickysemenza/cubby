@@ -30,7 +30,10 @@ import type {
   PurchaseEventBankInput,
 } from "~/server/domains/financial-transaction/repo/purchase-event-input";
 import { orderBookingInput } from "~/server/domains/purchase-import/policy/order-booking";
-import { orderEventKey } from "~/server/domains/purchase-import/policy/payment-keys";
+import {
+  orderEventKey,
+  sameOrderOriginal,
+} from "~/server/domains/purchase-import/policy/payment-keys";
 import { recordedAttributionMargins } from "~/server/domains/purchase-import/policy/replacement-attributions";
 import { acceptedOrdersBoundTo } from "~/server/domains/purchase-import/repo/accepted-order-read";
 import { parseMailSourceKey } from "~/server/domains/purchase-import/repo/import-scope";
@@ -284,7 +287,11 @@ export async function loadOrderPurchaseInput(
       reads,
       [...related.values()]
         .flat()
-        .filter((row) => row.extraction.candidate?.sourceEvent === "cancelled"),
+        .filter(
+          (row) =>
+            row.extraction.candidate?.sourceEvent === "cancelled" ||
+            captures.some((capture) => sameOrderOriginal(row, capture)),
+        ),
     )),
   ]);
   const unreadAccepted = await unreadAcceptedBindings(
