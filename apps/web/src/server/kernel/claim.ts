@@ -170,6 +170,15 @@ const WAIT_CAUSE = {
   rate_limit: "rate_limit",
 } satisfies Record<ExecutionWaitReason, KernelWaitCause>;
 
+function gateContention(error: UnparsedError) {
+  const cause = databaseWriteFailure(error)?.failureClass;
+  return (
+    cause === "QueuedHouseholdGateBusyError" ||
+    cause === "HouseholdWriteBusyError" ||
+    cause === "55P03"
+  );
+}
+
 /** Store driver causes before large wrappers can consume the 16 KB raw-error cap. */
 export function rawError(error: UnparsedError): string {
   const details = describeErrorCauses(error);
@@ -318,18 +327,14 @@ export async function settleFailure(
         WHERE ${owned}`);
     }
     case "transient": {
+      const contention = gateContention(error);
       if (target.table === "Pass") {
-        const cause = databaseWriteFailure(error)?.failureClass;
-        if (
-          cause === "QueuedHouseholdGateBusyError" ||
-          cause === "HouseholdWriteBusyError" ||
-          cause === "55P03"
-        ) {
+        if (contention) {
           await q.execute(sql`
             UPDATE "Pass" SET "claimToken" = NULL, "claimDeadline" = NULL,
               attempts = CASE WHEN ${retrying} THEN "maxAttempts" + 1 ELSE attempts END,
               "availableAt" = ${retryAt(sql`attempts`, sql`now() + ${contentionBackoff(sql`"Pass"`)}`)}, "updatedAt" = now(),
-              "waitCause" = NULL, "lastError" = ${raw}
+              "waitCause" = ${kernelWaitCause.enum.gate_contention}, "lastError" = NULL
             WHERE ${owned}`);
           return failure;
         }
@@ -356,7 +361,7 @@ export async function settleFailure(
         UPDATE ${tableOf(target)} SET "claimToken" = NULL, "claimDeadline" = NULL,
           attempts = ${next},
           "availableAt" = ${retryAt(next, sql`now() + ${leaseInterval(backoffMs(attempts + 1))}`)},
-          "waitCause" = NULL, "lastError" = ${raw}
+          "waitCause" = ${contention ? kernelWaitCause.enum.gate_contention : null}, "lastError" = ${contention ? null : raw}
         WHERE ${owned}`);
     }
     case "isolated":
@@ -377,8 +382,10 @@ export async function settleTransientScopes(
   scopes: readonly ClaimedScope[],
   version: number,
   rules: string,
-  error: string,
+  cause: UnparsedError,
 ): Promise<void> {
+  const error = rawError(cause);
+  const contention = gateContention(cause);
   const packed = scopes.map(({ kind, key, token, attempts }) => ({
     kind,
     key,
@@ -400,7 +407,7 @@ export async function settleTransientScopes(
       SET "claimToken" = NULL, "claimDeadline" = NULL,
         attempts = ${scopeRetry.attempts(sql`dirty.attempts + (dirty.attempts >= ${MAX_SCOPE_ATTEMPTS})::int`)},
         "availableAt" = ${scopeRetry.at(sql`dirty.attempts`, sql`now() + make_interval(secs => owned.delay)`)},
-        "waitCause" = NULL, "lastError" = ${error}
+        "waitCause" = ${contention ? kernelWaitCause.enum.gate_contention : null}, "lastError" = ${contention ? null : error}
       FROM owned
       WHERE dirty."scopeKind" = owned.kind AND dirty."scopeKey" = owned.key
         AND dirty."claimToken" = owned.token
@@ -606,7 +613,7 @@ export async function claimScopeBatch(
     UPDATE "ScopeDirty" d SET
       attempts = CASE WHEN picked.lapsed THEN ${scopeRetry.attempts(sql`d.attempts + 1`)} ELSE d.attempts END,
       "availableAt" = CASE WHEN ${release} THEN ${scopeRetry.at(sql`d.attempts + 1`, sql`now() + ${backoffInterval(sql`d.attempts`)}`)} ELSE d."availableAt" END,
-      "waitCause" = CASE WHEN NOT picked.lapsed THEN d."waitCause" END,
+      "waitCause" = CASE WHEN NOT picked.lapsed THEN nullif(d."waitCause", ${kernelWaitCause.enum.quiet_hours}) END,
       "lastError" = CASE WHEN picked.lapsed THEN ${rawError(new ClaimLapsedError())} ELSE d."lastError" END,
       "claimToken" = CASE WHEN NOT (${release}) THEN ${token}::uuid END,
       "admittedAt" = CASE WHEN ${drainAdmitsOvernight()} THEN d."admittedAt"
@@ -920,7 +927,7 @@ async function claimAskGroup(
       ORDER BY "availableAt", "createdAt" LIMIT ${limit}
       FOR UPDATE SKIP LOCKED
     )
-    UPDATE "Ask" a SET "admittedAt" = CASE WHEN ${drainAdmitsOvernight()} THEN a."admittedAt"
+    UPDATE "Ask" a SET "waitCause" = CASE WHEN a."waitCause" NOT IN (${kernelWaitCause.enum.quiet_hours},${kernelWaitCause.enum.gate_contention}) THEN a."waitCause" END, "admittedAt" = CASE WHEN ${drainAdmitsOvernight()} THEN a."admittedAt"
       ELSE coalesce(a."admittedAt", now()) END, "claimToken" = gen_random_uuid(), "claimPartition" = ${partition?.partition ?? null},
       "claimDeadline" = now() + ${leaseInterval(CLAIM_LEASE_MS)}
     FROM picked WHERE a.id = picked.id
@@ -1093,7 +1100,7 @@ async function claimPassGroup(
       ORDER BY ${passOrder()} LIMIT 1
       FOR UPDATE SKIP LOCKED
     )
-    UPDATE "Pass" p SET attempts = picked.spent,
+    UPDATE "Pass" p SET attempts = picked.spent, "waitCause" = CASE WHEN p."waitCause" NOT IN (${kernelWaitCause.enum.quiet_hours},${kernelWaitCause.enum.gate_contention}) THEN p."waitCause" END,
       "transientFailures" = CASE WHEN picked.lapsed OR picked.reviving THEN 0 ELSE p."transientFailures" END,
       "availableAt" = CASE WHEN ${pass.retryExhausted === true} AND NOT picked.reviving
         THEN ${exhaustionRetry(sql`picked."maxAttempts"`).at(sql`picked.spent`, sql`p."availableAt"`)} ELSE p."availableAt" END,

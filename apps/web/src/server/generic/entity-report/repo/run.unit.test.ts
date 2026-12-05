@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 
 import type { RunDetail } from "~/contracts/run.contract";
 import { importReportBlocks } from "~/server/domains/run/repo/report-run";
+import { syntheticEndedRunHealth } from "~/server/testing/run-health.fixtures";
 
 const RUN_ID = shortcode("RUN-4K7M");
 const FINDING_ID = "8f0d4c2a-6b1e-4c7a-9a52-0d3f1e5b7c91";
@@ -39,6 +40,7 @@ const baseRun: RunDetail = {
   source: { kind: "vendor export", vendorName: "Fixture vendor" },
   actor: { name: "Fixture member", ledgerParty: null },
   controllingMembers: [],
+  health: syntheticEndedRunHealth,
   controlHistory: [],
   vendorAccount: { id: "account-1", label: "Fixture vendor" },
   affectedPurchases: [],

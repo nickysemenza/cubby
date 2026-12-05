@@ -117,7 +117,9 @@ import {
   type WriteMode,
 } from "./gate";
 import { answerKey } from "./keys";
+import { askRoutineSql } from "./pass-timing";
 import { rejectsContent, runProduce } from "./produce-ledger";
+import { quietHoursWaitCause } from "./quiet-hours";
 import { KernelContractError } from "./reads";
 import type { KernelRegistry } from "./registry";
 import {
@@ -298,6 +300,23 @@ async function ensureAsk(
     row = reopened[0] ?? row;
   }
   await recordWaiters(q, kind, row.id, waiters);
+  if (
+    row.state === askState.enum.queued &&
+    !kind.hosted &&
+    (!row.waitCause || row.waitCause === "quiet_hours")
+  ) {
+    const hold = quietHoursWaitCause(
+      sql`a."availableAt"`,
+      askRoutineSql(sql`a`),
+    );
+    const updated = await q.execute<{
+      waitCause: "quiet_hours" | null;
+    }>(sql`UPDATE "Ask" a SET "waitCause" = ${hold}
+      WHERE a.id=${row.id}::uuid AND a.state=${askState.enum.queued} AND a."claimToken" IS NULL
+      AND (a."waitCause" IS NULL OR a."waitCause"=${kernelWaitCause.enum.quiet_hours}) AND a."waitCause" IS DISTINCT FROM ${hold}
+      RETURNING a."waitCause"`);
+    if (updated.rows[0]) row = { ...row, waitCause: updated.rows[0].waitCause };
+  }
   await recordAnswerReceipts(q, row.id, inputHash);
   return row;
 }

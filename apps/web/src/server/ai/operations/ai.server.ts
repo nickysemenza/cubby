@@ -80,6 +80,16 @@ export const inferFieldSuggestions = async (
 };
 
 export const aiHandlers = implementOperationDomain(aiContract, {
+  executionMetrics: async (context) => {
+    const { readExecutionMetrics } =
+      await import("~/server/observability/execution-metrics");
+    const { readFundingWaits } = await import("~/server/ai/funding-wait");
+    const [metrics, funding] = await Promise.all([
+      readExecutionMetrics(),
+      readFundingWaits(context.db),
+    ]);
+    return { ...metrics, fundingPausedRuns: funding.runs };
+  },
   dbMetrics: () => readDbMetrics(),
   describeLocation: async (context, input) => {
     return describeLocation(

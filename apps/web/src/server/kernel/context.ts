@@ -60,6 +60,7 @@ export const withScopeWorkClass = <T>(
 // and batch size still belong to the Pass which started the transaction.
 export type PassSizing = { canShrink: boolean; writeBudget: "atomic" | "page" };
 const passPage = new AsyncLocalStorage<{
+  startedAt: number;
   routine: boolean;
   failures: number;
   sizing?: PassSizing;
@@ -70,12 +71,13 @@ export const withPassPage = <T>(
   work: () => Promise<T>,
   sizing?: PassSizing,
 ) =>
-  passPage.run({ routine, failures, sizing }, () =>
+  passPage.run({ startedAt: Date.now(), routine, failures, sizing }, () =>
     withScopeWorkClass(routine && inExplicitDrain() && !!quietHoursEnd(), work),
   );
 export const routineGate = () =>
   isRoutineScopeWork() || passPage.getStore()?.routine === true;
 export const inPassPage = () => passPage.getStore() !== undefined;
+export const passPageStartedAt = () => passPage.getStore()?.startedAt;
 export const passWriteBudget = () => passPage.getStore()?.sizing?.writeBudget;
 export const passPageLimit = (limit: number) => {
   const page = passPage.getStore();

@@ -1,17 +1,113 @@
+import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+
+import { withCfEnv } from "~/server/cf-env";
 
 import {
   parseAnalyticsTimestamp,
   queryAnalyticsEngineSql,
   recordDbOperationMetric,
   recordMcpToolCall,
+  recordPassPageMetric,
+  recordAskCallMetric,
+  recordWakeMetric,
+  recordGateContentionMetric,
   sqlDateTimeLiteral,
   sqlStringLiteral,
   TELEMETRY_EVENT_INDEX,
 } from "./analytics-engine";
+import { readExecutionMetrics } from "./execution-metrics";
 
 describe("Analytics Engine telemetry", () => {
+  it("writes one payload-free point per execution and isolates writer failures", () => {
+    const writer = { writeDataPoint: vi.fn() };
+    recordPassPageMetric(
+      { name: "fixture.pass", outcome: "error", durationMs: 442 },
+      writer,
+    );
+    recordAskCallMetric(
+      {
+        feature: "fixture.ask",
+        tier: "fast",
+        rung: "subscription",
+        rateLimited: true,
+      },
+      writer,
+    );
+    recordWakeMetric({ source: "cron", cronFallback: true }, writer);
+    recordGateContentionMetric("mail", writer);
+    expect(writer.writeDataPoint.mock.calls.map(([point]) => point)).toEqual([
+      {
+        indexes: ["pass_page"],
+        blobs: ["fixture.pass", "error"],
+        doubles: [442],
+      },
+      {
+        indexes: ["ask_call"],
+        blobs: ["fixture.ask", "fast", "subscription"],
+        doubles: [1],
+      },
+      { indexes: ["wake"], blobs: ["cron"], doubles: [1] },
+      { indexes: ["gate_contention"], blobs: ["mail"], doubles: [] },
+    ]);
+    writer.writeDataPoint.mockImplementation(() => {
+      throw new Error("Synthetic writer failure");
+    });
+    expect(() =>
+      recordWakeMetric({ source: "queue", cronFallback: false }, writer),
+    ).not.toThrow();
+  });
+  it("leaves missing Analytics Engine data empty and buckets repeated Pacific hours independently", async () => {
+    const requests = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (_url, init) => {
+        const sql = String(init?.body);
+        return Response.json({
+          data: sql.includes("AS wakeCount")
+            ? [
+                {
+                  hour: "2026-11-01 08:00:00",
+                  wakeCount: "3",
+                  maxAcquireMs: "420",
+                  routine: "2",
+                },
+                {
+                  hour: "2026-11-01 09:00:00",
+                  wakeCount: "1",
+                  maxAcquireMs: "40",
+                  routine: "1",
+                },
+              ]
+            : [],
+        });
+      });
+    try {
+      expect(
+        (await withCfEnv(fromPartial<Env>({}), () => readExecutionMetrics()))
+          .neonTimeline,
+      ).toEqual([]);
+      expect(requests).not.toHaveBeenCalled();
+      const rows = await withCfEnv(
+        fromPartial<Env>({
+          TELEMETRY: { writeDataPoint: vi.fn() },
+          AI_GATEWAY_API_KEY: "synthetic-token",
+        }),
+        () => readExecutionMetrics(new Date("2026-11-01T20:00:00Z")),
+      );
+      expect(requests).toHaveBeenCalledTimes(5);
+      expect(rows.neonTimeline).toHaveLength(24);
+      expect(
+        rows.neonTimeline.filter((row) => row.pacificHour === 1),
+      ).toMatchObject([
+        { wakeCount: 3, quietRoutineWakes: 2, maxAcquireMs: 420 },
+        { wakeCount: 1, quietRoutineWakes: 1, maxAcquireMs: 40 },
+      ]);
+    } finally {
+      requests.mockRestore();
+    }
+  });
+
   it("writes mcp_tool_call data points synchronously with documented blobs and doubles", () => {
     const writeDataPoint = vi.fn();
     const eventId = "9d4f70aa-5c8f-4f24-b7f8-d67d28111d86";

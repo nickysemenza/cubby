@@ -1,0 +1,88 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "f0473040-dfb5-4692-b86d-8f7991dbd393",
+  "prevIds": [
+    "19e964e3-51c2-44af-869e-d4fa29049203"
+  ],
+  "footprints": [
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Ask"
+      ],
+      "writes": [
+        "s|ck|public.Ask.Ask_waitCause_check"
+      ],
+      "reads": [
+        "n|tbl|public.Ask",
+        "n|sch|public",
+        "n|col|public.Ask.waitCause",
+        "e|col|public.Ask.waitCause"
+      ],
+      "sqlHash": "d7298d55b51b76de"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Pass"
+      ],
+      "writes": [
+        "s|ck|public.Pass.Pass_waitCause_check"
+      ],
+      "reads": [
+        "n|tbl|public.Pass",
+        "n|sch|public",
+        "n|col|public.Pass.waitCause",
+        "e|col|public.Pass.waitCause"
+      ],
+      "sqlHash": "8a28f9364bfe6616"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "ScopeDirty"
+      ],
+      "writes": [
+        "s|ck|public.ScopeDirty.ScopeDirty_waitCause_check"
+      ],
+      "reads": [
+        "n|tbl|public.ScopeDirty",
+        "n|sch|public",
+        "n|col|public.ScopeDirty.waitCause",
+        "e|col|public.ScopeDirty.waitCause"
+      ],
+      "sqlHash": "82e0df7e951fc099"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"Ask\",\"Ask_waitCause_check\"]",
+      "set": {
+        "value": "\"waitCause\" IS NULL OR \"waitCause\" IN ('funding', 'provider_capacity', 'in_flight', 'configuration', 'rendition', 'sweep_turn', 'rate_limit', 'rate_limited', 'device', 'quiet_hours', 'gate_contention')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"Pass\",\"Pass_waitCause_check\"]",
+      "set": {
+        "value": "\"waitCause\" IS NULL OR \"waitCause\" IN ('funding', 'provider_capacity', 'in_flight', 'configuration', 'rendition', 'sweep_turn', 'rate_limit', 'rate_limited', 'device', 'quiet_hours', 'gate_contention')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"ScopeDirty\",\"ScopeDirty_waitCause_check\"]",
+      "set": {
+        "value": "\"waitCause\" IS NULL OR \"waitCause\" IN ('funding', 'provider_capacity', 'in_flight', 'configuration', 'rendition', 'sweep_turn', 'rate_limit', 'rate_limited', 'device', 'quiet_hours', 'gate_contention')"
+      }
+    }
+  ]
+}

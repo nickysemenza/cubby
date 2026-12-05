@@ -20,8 +20,10 @@ import {
   purchaseValidationResearchRunInput,
   mailReclassifyRunInput,
 } from "@cubby/schemas/run-fields";
+import type { RunWaitingOn } from "@cubby/schemas/run-health";
 import {
   runWorkSamples,
+  activeWorkIntervals,
   readRunWorkPhase,
   runStatusEnded,
   type RunWorkItems,
@@ -38,7 +40,9 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
 import { run } from "~/server/db/schema";
 import type { readRunProgressTargets } from "~/server/domains/run/repo/run-detail";
+import { passPageStartedAt } from "~/server/kernel/context";
 
+import { runWaitSql } from "./run-health";
 import { listRunSteps, isTerminalStep, type RunStepRow } from "./run-step";
 
 /** First-phase samples can start after a deployment; the older ledger remains authoritative. */
@@ -86,6 +90,7 @@ export function sampleRunWork(
     finished: boolean;
     reset?: boolean;
     baselineProcessed?: number;
+    activeMs?: number;
   },
 ): RunWorkSamples {
   const compatible = (sample: RunWorkSample) =>
@@ -103,16 +108,24 @@ export function sampleRunWork(
   const intervals = [
     ...(!input.reset && baseline ? (baseline.intervals ?? []) : []),
     ...(processed > 0 && elapsed > 0
-      ? [{ processed, elapsedMs: elapsed }]
+      ? [
+          {
+            processed,
+            elapsedMs: elapsed,
+            ...(input.activeMs !== undefined
+              ? { holdMs: Math.max(0, elapsed - input.activeMs) }
+              : {}),
+          },
+        ]
       : []),
   ].slice(-12);
   // Throughput is an observation, not an ETA. The estimate separately requires
   // three intervals before extrapolating remaining work.
+  const active = activeWorkIntervals({ intervals });
   const ratePerSecond =
-    intervals.length > 0
-      ? (intervals.reduce((sum, interval) => sum + interval.processed, 0) *
-          1000) /
-        intervals.reduce((sum, interval) => sum + interval.elapsedMs, 0)
+    active.length > 0
+      ? (active.reduce((sum, interval) => sum + interval.processed, 0) * 1000) /
+        active.reduce((sum, interval) => sum + interval.elapsedMs, 0)
       : null;
   const sampledAt =
     same && processed === 0 && !input.reset
@@ -270,6 +283,7 @@ export function readRunStepWorkProgress(
   status: string,
   startedAt: Date,
   now = new Date(),
+  hold: RunWaitingOn | null = null,
 ): RunWorkProgress | null {
   const currentStep =
     steps.find((step) => !isTerminalStep(step.state)) ?? steps.at(-1);
@@ -316,7 +330,15 @@ export function readRunStepWorkProgress(
         },
         currentStep.state === "failed" ? "failed" : status,
         now,
-        currentStep.state === "waiting",
+        hold ??
+          (currentStep.meta?.capacityUntil &&
+          Date.parse(currentStep.meta.capacityUntil) > now.getTime()
+            ? {
+                cause: "provider_capacity",
+                until: currentStep.meta.capacityUntil,
+                detail: currentStep.label,
+              }
+            : currentStep.state === "waiting"),
       ),
       completed: [...completed, ...samples.completed].map((sample) =>
         readRunWorkPhase({ ...sample, finished: true }, "completed", now),
@@ -347,6 +369,8 @@ export async function getRunWorkProgress(
       endedAt: run.endedAt,
       updatedAt: run.updatedAt,
       heartbeatAt: run.heartbeatAt,
+      failureCode: run.failureCode,
+      waitingOn: sql<RunWaitingOn | null>`(SELECT row_to_json(w) FROM (${runWaitSql(runOwnerId)}) w)`,
       ordersSeen: run.ordersSeen,
       imported: run.imported,
       updated: run.updated,
@@ -364,6 +388,12 @@ export async function getRunWorkProgress(
   if (!owner) return null;
   const status = runStatus.parse(owner.status);
   const purpose = runPurpose.parse(owner.purpose);
+  const hold =
+    owner.waitingOn ??
+    (owner.failureCode === "execution_limit" &&
+    ["paused_auth", "needs_review"].includes(status)
+      ? { cause: "funding", until: null, detail: "Waiting for AI funding" }
+      : null);
   const previous = runWorkSamples.safeParse(owner.work).data;
   const steps =
     countSourceOf(purpose) === "steps" ? await listRunSteps(db, owner.id) : [];
@@ -372,6 +402,7 @@ export async function getRunWorkProgress(
     status,
     owner.startedAt,
     now,
+    hold,
   );
   if (stepProgress) return stepProgress;
   const photos = photoCounts.parse(owner.photos);
@@ -437,7 +468,12 @@ export async function getRunWorkProgress(
           `${counts.at.endsWith("Z") || /[+-]\d\d:\d\d$/u.test(counts.at) ? counts.at : `${counts.at}Z`}`,
         )
       : (owner.endedAt ?? owner.updatedAt);
+  const pageStart = passPageStartedAt();
   const samples = sampleRunWork(previous, items, {
+    activeMs:
+      pageStart !== undefined && sampledAt.getTime() >= pageStart
+        ? Math.max(1, sampledAt.getTime() - pageStart)
+        : undefined,
     startedAt:
       (previous &&
         (previous.current.phase !== items.phase ||
@@ -446,10 +482,10 @@ export async function getRunWorkProgress(
         ? sampledAt
         : owner.startedAt,
     sampledAt,
-    finished: runStatusEnded(status),
+    finished: runStatusEnded(status) && !hold,
   });
   return {
-    current: readRunWorkPhase(samples.current, status, now),
+    current: readRunWorkPhase(samples.current, status, now, hold),
     completed: samples.completed.map((sample) =>
       readRunWorkPhase(sample, "completed", now),
     ),

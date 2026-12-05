@@ -32,6 +32,8 @@ import {
   insideProduce,
   recordProducedCost,
 } from "~/server/kernel/produce-ledger";
+import { recordAskCallMetric } from "~/server/observability/analytics-engine";
+import { usageModelTier } from "~/server/observability/execution-tier";
 import { emitTelemetry } from "~/server/observability/telemetry";
 
 import { snapshotAiUsagePrice } from "./pricing";
@@ -202,11 +204,29 @@ export interface FeatureUsageOutcome {
  * directly; each call is still recorded by exactly one of them.
  */
 export async function recordFeatureUsage(
-  spec: Pick<AiFeature, "feature" | "model">,
+  spec: Pick<AiFeature, "feature" | "model"> & { tier?: string },
   ctx: UsageCallContext,
   outcome: FeatureUsageOutcome,
 ): Promise<void> {
   if (!ctx.db) return;
+  if (outcome.transport !== "cache")
+    recordAskCallMetric({
+      feature: spec.feature,
+      tier: spec.tier ?? usageModelTier(spec.model),
+      rung:
+        ctx.funding ??
+        (outcome.costEvidence?.billingReason === "subscriber_credit"
+          ? providerFor(spec.model) === "openai"
+            ? "openai_credit"
+            : "subscriber_credit"
+          : outcome.transport === "chatgpt"
+            ? "subscription"
+            : outcome.transport === "gateway"
+              ? "paid"
+              : "unknown"),
+      rateLimited:
+        outcome.status === "failed" && /\b429\b/u.test(outcome.failure ?? ""),
+    });
   await recordAiUsage(
     ctx.db,
     {

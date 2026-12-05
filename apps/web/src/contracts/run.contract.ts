@@ -33,6 +33,7 @@ import {
   runRetirementReason,
   runStatus,
 } from "@cubby/schemas/run-fields";
+import { runHealth } from "@cubby/schemas/run-health";
 import { runStepErrors } from "@cubby/schemas/run-step";
 import { runWorkProgress } from "@cubby/schemas/run-work-progress";
 import { sweepEstimateOut, sweepStartInput } from "@cubby/schemas/sweep";
@@ -81,9 +82,10 @@ const restartInputs = z.object({
   ),
 });
 
-/** The run work view. Private UUIDs and operation payloads never cross it. */
+/** Run work, including its kernel execution diagnostics. */
 const runDetail = z
   .object({
+    health: runHealth,
     publicId: runShortcode,
     purpose: runPurpose,
     status: z.string().min(1),

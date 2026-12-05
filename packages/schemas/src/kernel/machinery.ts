@@ -49,6 +49,8 @@ export const kernelWaitCause = z.enum([
   "rate_limit",
   "rate_limited",
   "device",
+  "quiet_hours",
+  "gate_contention",
 ]);
 export type KernelWaitCause = z.infer<typeof kernelWaitCause>;
 

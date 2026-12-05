@@ -24,6 +24,7 @@ import {
   transactionGateAdmissions,
 } from "~/server/errors/db-errors";
 import { WorkRetryableError } from "~/server/kernel/work-errors";
+import { recordGateContentionMetric } from "~/server/observability/analytics-engine";
 
 import {
   inPassPage,
@@ -314,6 +315,8 @@ async function enterGate(
       findPgError(error)?.code === "55P03"
         ? new HouseholdWriteBusyError(error)
         : error;
+    if (refusal instanceof HouseholdWriteBusyError)
+      recordGateContentionMetric(lane);
     const waitedMs = performance.now() - started;
     transactionGateAdmissions.set(q, {
       lane: mode,

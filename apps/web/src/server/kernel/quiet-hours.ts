@@ -1,3 +1,4 @@
+import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import {
   HOUSEHOLD_TIMEZONE,
   QUIET_HOURS_END,
@@ -11,6 +12,10 @@ import { inExplicitDrain } from "~/server/kernel/context";
 /** Only a claimed explicit drain may admit fresh routine work at night. */
 export const workAdmissionQuietHoursEnd = () =>
   inExplicitDrain() ? null : quietHoursEnd();
+
+/** Persist a first-start hold without moving the underlying deadline or spending a claim. */
+export const quietHoursWaitCause = (free: SQL, routine: SQL) =>
+  sql`CASE WHEN ${firstStartAtSql(free, routine)} > ${free} THEN ${kernelWaitCause.enum.quiet_hours}::text END`;
 
 /** Overnight claims within a drain must not promote retries into standing work. */
 export const drainAdmitsOvernight = () =>

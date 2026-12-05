@@ -9,7 +9,7 @@ import { recordDbOperationMetric } from "~/server/observability/analytics-engine
  */
 export async function withInvocationDbOperationMetric<T>(
   env: Env,
-  labels: { route: string; workload: string },
+  labels: { route: string; workload: string; routine?: boolean },
   work: () => Promise<T>,
 ): Promise<T> {
   const startedAt = performance.now();

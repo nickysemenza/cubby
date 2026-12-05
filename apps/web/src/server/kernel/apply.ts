@@ -2340,7 +2340,7 @@ async function settleTransientBatch(
     claimed,
     reconciler.version,
     reconciler.rules,
-    error,
+    cause,
   );
   return claimed.map(({ kind, key }) => ({
     ...outcome({ kind, key }, "failed"),

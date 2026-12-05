@@ -18,6 +18,7 @@ import {
   fieldSuggestionsOut,
   decisionCatalogOut,
   dbMetricsRowSchema,
+  executionMetrics,
   locationDescriptionSchema,
   productIdentificationInput,
   productIdentificationSchema,
@@ -116,6 +117,10 @@ export const aiContract = defineContract(
       output: fieldSuggestionsOut,
     }),
 
+    executionMetrics: query({
+      input: zod.undefined(),
+      output: executionMetrics,
+    }),
     dbMetrics: query({
       input: zod.undefined(),
       output: zod.object({ rows: zod.array(dbMetricsRowSchema).nullable() }),
@@ -179,6 +184,13 @@ export const aiFundingContract = defineContract(
       output: aiFundingStatus,
       // Spend and refusals move with model calls; Run writes refresh it.
       cache: { tags: [["run"]], profile: "live-status" },
+    }),
+    redispatchFundingPausedImports: mutation({
+      description:
+        "Resume eligible funding-paused import Runs when an AI funding source is available. Returns the number resumed.",
+      input: zod.strictObject({}),
+      output: zod.object({ resumed: zod.number().int().nonnegative() }),
+      invalidates: ["runOnly"],
     }),
     resetFundingRefusal: mutation({
       description:

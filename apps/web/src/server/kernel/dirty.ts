@@ -1,18 +1,3 @@
-/**
- * Dirtying (ADR 0029 section 5). Every input mutation, in its own
- * transaction, raises `KeyRev` for each of its keys before it reads
- * `ScopeDep`, then raises `ScopeDirty.seq` for every scope that read one of
- * those keys or that the row discovers. An apply admits the household write
- * gate (section 6), then reads the same keys' revisions in a later statement
- * before registering dependencies, so a load's dependency registration and a
- * concurrent mutation serialize through the gate: either the apply sees the
- * mutation and conflicts, or the mutation sees the committed `ScopeDep` and
- * dirties. Only a raise writes `KeyRev`; an absent key reads 0.
- *
- * Each mutation here that raises `KeyRev` or locks `ScopeDirty` first takes
- * the gate, so transactions that mutate kernel inputs never interleave their
- * kernel locks.
- */
 import { FIELDS_SCOPE } from "@cubby/schemas/kernel/capability";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
@@ -34,6 +19,22 @@ import {
   holdsGate,
   type GateLane,
 } from "./gate";
+/**
+ * Dirtying (ADR 0029 section 5). Every input mutation, in its own
+ * transaction, raises `KeyRev` for each of its keys before it reads
+ * `ScopeDep`, then raises `ScopeDirty.seq` for every scope that read one of
+ * those keys or that the row discovers. An apply admits the household write
+ * gate (section 6), then reads the same keys' revisions in a later statement
+ * before registering dependencies, so a load's dependency registration and a
+ * concurrent mutation serialize through the gate: either the apply sees the
+ * mutation and conflicts, or the mutation sees the committed `ScopeDep` and
+ * dirties. Only a raise writes `KeyRev`; an absent key reads 0.
+ *
+ * Each mutation here that raises `KeyRev` or locks `ScopeDirty` first takes
+ * the gate, so transactions that mutate kernel inputs never interleave their
+ * kernel locks.
+ */
+import { quietHoursWaitCause } from "./quiet-hours";
 import type { KernelRegistry } from "./registry";
 import { int8, int8Map, decodeRows } from "./sql-scalars";
 
@@ -189,8 +190,8 @@ export async function markDirty(
       SELECT found.kind, found.key FROM jsonb_to_recordset(${discovered}::jsonb) AS found(kind text, key text)
       ${sql.join(fromOutputs, sql` `)}
     ), upserted AS (
-      INSERT INTO "ScopeDirty" ("scopeKind", "scopeKey", lane, seq, reason, "availableAt", "admittedAt")
-      SELECT targets.kind, targets.key, lanes.lane, 1, ${input.reason}, now(), CASE WHEN ${routine} THEN NULL ELSE now() END
+      INSERT INTO "ScopeDirty" ("scopeKind", "scopeKey", lane, seq, reason, "availableAt", "admittedAt", "waitCause")
+      SELECT targets.kind, targets.key, lanes.lane, 1, ${input.reason}, now(), CASE WHEN ${routine} THEN NULL ELSE now() END, ${quietHoursWaitCause(sql`now()::timestamp`, sql`${routine}::boolean`)}
       FROM targets JOIN lanes ON lanes.kind = targets.kind
       WHERE NOT EXISTS (
         SELECT 1 FROM jsonb_to_recordset(${JSON.stringify([...(input.excludes ?? []), ...(input.exclude ? [input.exclude] : []), ...kernelApplyScopes()])}::jsonb) AS excluded(kind text, key text)
@@ -225,7 +226,7 @@ export async function markDirty(
           AND "ScopeDirty"."claimDeadline" IS NULL THEN "ScopeDirty"."availableAt"
           ELSE LEAST("ScopeDirty"."availableAt", now()) END,
         "waitCause" = CASE WHEN "ScopeDirty".attempts >= ${MAX_SCOPE_ATTEMPTS} AND NOT ${!!input.revive}
-          AND isfinite("ScopeDirty"."availableAt") THEN "ScopeDirty"."waitCause" END,
+          AND isfinite("ScopeDirty"."availableAt") THEN "ScopeDirty"."waitCause" WHEN "ScopeDirty"."admittedAt" IS NULL THEN excluded."waitCause" END,
         "updatedAt" = now()
       RETURNING "admittedAt" IS NULL AS routine
     )

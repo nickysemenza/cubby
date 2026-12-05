@@ -312,7 +312,7 @@ export async function readRunPasses(
           AND history."endedAt">=now()-make_interval(mins=>${MAIL_SEARCH_PACE_MINUTES})
       ) totals
     )
-    SELECT name, key AS "runId", cursor, ${iso("eligibleAt")} AS "availableAt", CASE WHEN "eligibleAt" > "freeAt" THEN ${"quiet_hours"} ELSE "waitCause" END AS "waitCause",
+    SELECT name, key AS "runId", cursor, ${iso("eligibleAt")} AS "availableAt", CASE WHEN "eligibleAt" > "freeAt" THEN ${"quiet_hours"} ELSE nullif("waitCause", ${kernelWaitCause.enum.quiet_hours}) END AS "waitCause",
       attempts, "maxAttempts", "transientFailures", "lastError",
       CASE WHEN "doneAt" IS NULL AND "cancelledAt" IS NULL AND owner."runKey" IS NULL THEN "medianPageMs" END AS "medianPageMs",
       CASE WHEN "claimDeadline" IS NULL THEN NULL ELSE ${iso("claimDeadline")} END AS "claimDeadline",
@@ -398,13 +398,8 @@ export const runPassWorking = (
   );
 
 /** Due and unclaimed for the grace period in which the Pass was eligible to run. */
-export const runPassStalled = (
-  runId: SQL,
-  now: Date,
-  stallMs: number,
-  population = false,
-): SQL<boolean> => {
-  const cutoff = new Date(now.getTime() - stallMs);
+export const runPassStalled = (runId: SQL, now: Date, population = false) => {
+  const cutoff = new Date(now.getTime() - 15 * 60_000);
   const p = sql`p`;
   const morning = householdDateTime(
     householdLocalDate(now),
@@ -412,12 +407,18 @@ export const runPassStalled = (
   );
   const automaticHadTime = !quietHoursEnd(now) && cutoff >= morning;
   const canStall = passFreeAt(p);
-  return runPassMatches(
+  const matches = runPassMatches(
     runId,
     sql`p.attempts < p."maxAttempts"
       AND (${automaticHadTime} OR NOT ${passRoutineSql(p)}) AND ${canStall} <= ${cutoff.toISOString()}::timestamp`,
     population,
   );
+  return {
+    matches,
+    reason: sql<
+      string | null
+    >`CASE WHEN ${matches} THEN 'Pass remained eligible beyond the 15-minute claim grace period' END`,
+  };
 };
 
 const PASS_GROUP_REASON = {
@@ -431,6 +432,7 @@ const PASS_GROUP_REASON = {
   rate_limit: "rate_limit",
   rate_limited: "rate_limit",
   device: "device",
+  gate_contention: "gate_contention",
 } as const satisfies Record<string, RunWaitGroup["reason"]>;
 
 /** The first cause name of a stored raw error (`describeErrorCauses` JSON). */

@@ -34,7 +34,6 @@ import {
   historicalRoutineRunPredicate,
   settledAiRunPredicate,
 } from "./work-attention";
-const STALL_MS = 15 * 60_000;
 export function runStalledSql({
   now = new Date(Math.floor(Date.now() / 60_000) * 60_000),
   population = false,
@@ -54,7 +53,7 @@ export function runStalledSql({
     )`
     : sql`EXISTS (SELECT 1 ${stuck} AND s."runId" = ${id})`;
   return sql<boolean>`(${run.purpose} <> ${runPurpose.enum.agent_work} AND NOT ${parkedMailDiscoveryPredicate({ purpose: outer(run.purpose), status: outer(run.status), failureCode: outer(run.failureCode) })} AND NOT ${runPassWorking(id, population, sql`${now.toISOString()}::timestamp`)} AND (
-    ${runPassStalled(id, now, STALL_MS, population)} OR ${hasStuckAsk}))`;
+    ${runPassStalled(id, now, population).matches} OR ${hasStuckAsk}))`;
 }
 export type RunRollup = {
   runId: string;

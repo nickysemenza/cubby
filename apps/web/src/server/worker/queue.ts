@@ -202,6 +202,14 @@ async function runQueueInvocation(
           {
             route: `queue:${batch.queue}`,
             workload: placed ? "queue.placed" : "queue",
+            routine:
+              activePermits.length > 0 &&
+              !partitioned.r2Events.length &&
+              activePermits.every(
+                (message) =>
+                  backgroundTaskMessageSchema.safeParse(message.body).data
+                    ?.routine === true,
+              ),
           },
           () =>
             withInvocationDb(

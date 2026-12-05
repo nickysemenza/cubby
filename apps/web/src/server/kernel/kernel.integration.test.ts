@@ -3186,7 +3186,8 @@ describe("evidence-facts kernel", () => {
           done: boolean;
           shortRetry: boolean;
           lastError: string | null;
-        }>(sql`SELECT cursor, attempts, "transientFailures", "lastError",
+          waitCause: string | null;
+        }>(sql`SELECT cursor, attempts, "transientFailures", "lastError", "waitCause",
         "claimToken" IS NULL AS released, "doneAt" IS NOT NULL AS done,
         "availableAt" BETWEEN now() AND now() + interval '18 seconds' AS "shortRetry"
         FROM "Pass" WHERE name = ${name}`)
@@ -3206,9 +3207,8 @@ describe("evidence-facts kernel", () => {
       released: true,
       done: false,
       shortRetry: true,
-      lastError: expect.stringContaining(
-        '"failureClass":"HouseholdWriteBusyError"',
-      ),
+      lastError: null,
+      waitCause: kernelWaitCause.enum.gate_contention,
     });
     await q.execute(
       sql`UPDATE "Pass" SET "availableAt" = now() WHERE name = ${name}`,

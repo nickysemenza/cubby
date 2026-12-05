@@ -17,9 +17,14 @@ import {
   repositoryAfterCommit,
   repositoryTransactionDatabase,
 } from "~/server/db/repository-access.boundary";
+import { recordWakeMetric } from "~/server/observability/analytics-engine";
 
 import type { BackgroundQueueProducer } from "../background-queue-types";
 
+const cronWakes = new AsyncLocalStorage<boolean>();
+export function withCronWakes<T>(work: () => Promise<T>) {
+  return cronWakes.run(true, work);
+}
 const logger = createLogger("jobs");
 
 /** The earliest future wake requested while a delivery runs. */
@@ -72,6 +77,18 @@ async function sendWake(
       delayFor: (outcome, attempt) =>
         outcome.ok ? null : (WAKE_RETRY_DELAYS_MS[attempt] ?? null),
     });
+    const fallback = log.source === "kernel.cron-watchdog";
+    const source =
+      cronWakes.getStore() || fallback
+        ? "cron"
+        : [
+              "kernel.continuation",
+              "kernel.next",
+              "kernel.due-unclaimed",
+            ].includes(log.source)
+          ? "continuation"
+          : "queue";
+    recordWakeMetric({ source, cronFallback: fallback });
   } catch (error) {
     logger.error(log.exhausted, { source: log.source, error });
     await onExhausted?.().catch((reset: unknown) =>

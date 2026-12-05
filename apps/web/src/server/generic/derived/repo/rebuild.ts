@@ -26,10 +26,12 @@ import {
   DERIVED_SNAPSHOT_KEY,
   DERIVED_SNAPSHOT_PASS,
 } from "~/server/generic/derived/repo/snapshot-state";
+import { memberRunIdSql } from "~/server/kernel/pass-timing";
 import {
   PASS_MEMBER_KEY,
   promotedPassCursorSql,
 } from "~/server/kernel/pass-timing";
+import { quietHoursWaitCause } from "~/server/kernel/quiet-hours";
 
 const HISTORY_KEY = "history";
 const RESTART_KEY = "restartCursor";
@@ -314,8 +316,8 @@ async function enqueueRebuild(
     force ? promotedPassCursorSql(cursor) : cursor;
   const changed = await getDb(db).execute<{
     key: string;
-  }>(sql`INSERT INTO "Pass" (name, key, "runId", cursor)
-    VALUES (${DERIVED_SNAPSHOT_PASS}, ${DERIVED_SNAPSHOT_KEY}, ${options.runId ?? null}::uuid, ${promote(sql`'{}'::jsonb`)})
+  }>(sql`INSERT INTO "Pass" (name, key, "runId", cursor,"waitCause")
+    VALUES (${DERIVED_SNAPSHOT_PASS}, ${DERIVED_SNAPSHOT_KEY}, ${options.runId ?? null}::uuid, ${promote(sql`'{}'::jsonb`)},${quietHoursWaitCause(sql`now()::timestamp`, sql`NOT ${force} AND NOT ${memberRunIdSql(sql`${options.runId ?? null}::uuid`)}`)})
     ON CONFLICT (name, key) DO UPDATE SET
       "admittedAt" = CASE WHEN ${force} THEN now() WHEN "Pass"."doneAt" IS NULL AND "Pass"."cancelledAt" IS NULL THEN "Pass"."admittedAt" END,
       cursor = ${promote(sql`(CASE
@@ -327,6 +329,7 @@ async function enqueueRebuild(
       "runId" = coalesce(excluded."runId", "Pass"."runId"), "doneAt" = NULL, "cancelledAt" = NULL,
       attempts = CASE WHEN ${keepsRetry} THEN "Pass".attempts ELSE 0 END,
       "transientFailures" = CASE WHEN ${keepsRetry} THEN "Pass"."transientFailures" ELSE 0 END,
+      "waitCause" = CASE WHEN ${keepsRetry} THEN "Pass"."waitCause" WHEN "Pass"."admittedAt" IS NULL OR "Pass"."doneAt" IS NOT NULL OR "Pass"."cancelledAt" IS NOT NULL THEN excluded."waitCause" END,
       "lastError" = CASE WHEN ${keepsRetry} THEN "Pass"."lastError" END,
       "availableAt" = CASE WHEN ${keepsRetry} THEN "Pass"."availableAt"
         WHEN "Pass"."doneAt" IS NULL AND "Pass"."cancelledAt" IS NULL THEN least("Pass"."availableAt", now())

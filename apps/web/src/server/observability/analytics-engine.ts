@@ -59,6 +59,10 @@ export const TELEMETRY_DATASET = "cubby_telemetry";
 export const TELEMETRY_EVENT_INDEX = {
   mcpToolCall: "mcp_tool_call",
   dbOp: "db_op",
+  passPage: "pass_page",
+  askCall: "ask_call",
+  wake: "wake",
+  gateContention: "gate_contention",
 } as const;
 
 export interface AnalyticsEngineWriter {
@@ -115,11 +119,74 @@ export function recordMcpToolCall(
   }
 }
 
+type ExecutionEvent = "passPage" | "askCall" | "wake" | "gateContention";
+function writeExecutionMetric(
+  kind: ExecutionEvent,
+  blobs: string[],
+  doubles: number[],
+  dataset: AnalyticsEngineWriter | undefined,
+) {
+  try {
+    dataset?.writeDataPoint({
+      indexes: [TELEMETRY_EVENT_INDEX[kind]],
+      blobs: blobs.map((value) => value.slice(0, 120)),
+      doubles: doubles.map(finiteNonNegative),
+    });
+  } catch (error) {
+    log.error("failed to write execution metric", { kind, error });
+  }
+}
+
+export function recordPassPageMetric(
+  input: {
+    name: string;
+    outcome: "ok" | "error" | "waiting";
+    durationMs: number;
+  },
+  dataset: AnalyticsEngineWriter | undefined = getTelemetryDataset(),
+) {
+  writeExecutionMetric(
+    "passPage",
+    [input.name, input.outcome],
+    [input.durationMs],
+    dataset,
+  );
+}
+export function recordAskCallMetric(
+  input: { feature: string; tier: string; rung: string; rateLimited: boolean },
+  dataset: AnalyticsEngineWriter | undefined = getTelemetryDataset(),
+) {
+  writeExecutionMetric(
+    "askCall",
+    [input.feature, input.tier, input.rung],
+    [Number(input.rateLimited)],
+    dataset,
+  );
+}
+export function recordWakeMetric(
+  input: { source: "queue" | "continuation" | "cron"; cronFallback: boolean },
+  dataset: AnalyticsEngineWriter | undefined = getTelemetryDataset(),
+) {
+  writeExecutionMetric(
+    "wake",
+    [input.source],
+    [Number(input.cronFallback)],
+    dataset,
+  );
+}
+export function recordGateContentionMetric(
+  lane: "money" | "mail" | "catalog",
+  dataset: AnalyticsEngineWriter | undefined = getTelemetryDataset(),
+) {
+  writeExecutionMetric("gateContention", [lane], [], dataset);
+}
+
 export interface DbOpMetricInput {
   route: string;
   workload: string;
   status: string;
   statusCode?: number;
+  routine?: boolean;
   operations?: string;
   release: string;
   durationMs: number;
@@ -154,6 +221,7 @@ export function recordDbOperationMetric(
         input.status.slice(0, 32),
         (input.operations ?? "").slice(0, 256),
         input.release.slice(0, 64),
+        ...(input.routine ? ["routine"] : []),
       ],
       doubles: [
         finiteNonNegative(Math.round(input.durationMs)),

@@ -1,4 +1,4 @@
-import type { ActorContext } from "@cubby/schemas/context";
+import { systemActor, type ActorContext } from "@cubby/schemas/context";
 import {
   parseEntityId,
   parseShortcodeFor,
@@ -24,7 +24,11 @@ import {
   runPurpose,
   runScope,
 } from "@cubby/schemas/purchase-import";
-import { isMemberStartedRun } from "@cubby/schemas/run-fields";
+import {
+  runControlAction as memberAction,
+  isExecutedRunPurpose,
+  isMemberStartedRun,
+} from "@cubby/schemas/run-fields";
 import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
 import {
   and,
@@ -78,6 +82,7 @@ import { runControlRefusal } from "~/server/domains/run/run-control-rules";
 import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { admitRunSlices } from "~/server/kernel/requesters";
 import { runPurposeLifecycle } from "~/server/workflows/runs/run-purposes";
 
 /**
@@ -543,33 +548,10 @@ export async function markRunFailed(
 
 const runControlInput = z.object({
   runPublicId: runShortcode,
-  action: z.enum([
-    "pause",
-    "resume",
-    "cancel",
-    "abort",
-    "retry",
-    "restart",
-    "retry_dispatch",
-    "upload_evidence",
-    "no_evidence_available",
-    "escalate_sol",
-  ]),
+  action: memberAction,
 });
 
-const runControlAction = z.enum([
-  "prompt",
-  "abort",
-  "pause",
-  "resume",
-  "cancel",
-  "retry",
-  "restart",
-  "retry_dispatch",
-  "upload_evidence",
-  "no_evidence_available",
-  "escalate_sol",
-]);
+const runControlAction = z.enum(["prompt", ...memberAction.options]);
 
 export async function recordRunControlEvent(
   db: Database,
@@ -624,6 +606,7 @@ export async function controlRun(
     );
   const policy = runPurposePolicy(runPurpose.parse(scope.purpose));
   if (
+    !isExecutedRunPurpose(scope.purpose) &&
     policy.control === "owner" &&
     scope.ledgerPartyId !== controller.ledgerPartyId
   )
@@ -665,6 +648,7 @@ export async function controlRun(
         dispatchEventId: runTable.dispatchEventId,
         coordinatorStartedAt: runTable.coordinatorStartedAt,
         decisionRevision: runTable.decisionRevision,
+        retiredAt: runTable.retiredAt,
       })
       .from(runTable)
       .where(eq(runTable.id, scope.runId))
@@ -758,6 +742,29 @@ export async function controlRun(
       controllerLedgerPartyKind: controller.ledgerPartyKind,
     });
     await recordChange(tx, { kind: "source", categories: ["run"] });
+    if (input.action === "wake_now" || input.action === "retry_failed_slice") {
+      if (
+        isExecutedRunPurpose(locked.purpose) &&
+        locked.actorUserId !== systemActor().userId &&
+        locked.actorUserId !== actor.userId &&
+        locked.ledgerPartyId !== controller.ledgerPartyId
+      )
+        throw createAppError(
+          "RUN_CONTROL_REFUSED",
+          "Only the member this Run belongs to can control it",
+        );
+      if (locked.status !== "running" || locked.retiredAt)
+        throw createAppError(
+          "RUN_CONTROL_REFUSED",
+          "This Run is no longer active",
+        );
+      await admitRunSlices(
+        databaseForTransaction(tx),
+        scope.runId,
+        input.action,
+      );
+      return { publicId: input.runPublicId, status: locked.status };
+    }
     if (input.action === "retry_dispatch") {
       if (
         !new Set(["running", "dispatch_failed"]).has(locked.status) ||

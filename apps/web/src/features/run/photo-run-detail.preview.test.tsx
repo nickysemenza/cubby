@@ -29,6 +29,7 @@ import { run as runOperations } from "~/integrations/tanstack-query/generated/do
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import type { OperationWireValue } from "~/lib/operation-result";
 import { mock } from "~/lib/test/mock-schema";
+import { syntheticEndedRunHealth } from "~/server/testing/run-health.fixtures";
 
 import { PhotoImportRunView } from "./photo-run-detail";
 
@@ -78,6 +79,7 @@ const run: RunDetail = {
     ledgerParty: { id: "LPY-4K7M", name: "Fixture household member" },
   },
   controllingMembers: [],
+  health: syntheticEndedRunHealth,
   controlHistory: [],
   vendorAccount: null,
   dispatch: {

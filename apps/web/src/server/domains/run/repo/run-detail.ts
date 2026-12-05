@@ -49,9 +49,11 @@ import {
 import type { RunTargetRow } from "~/server/domains/run/repo/purpose-lifecycle";
 import { getRunHeaderByShortcode } from "~/server/domains/run/repo/run";
 import { DEBUG_EVENT_KIND } from "~/server/domains/run/repo/run-operation";
+import { usageModelTier } from "~/server/observability/execution-tier";
 import { runPurposeLifecycle } from "~/server/workflows/runs/run-purposes";
 
 import { loadRunReportedWork } from "./import-review-gaps";
+import { buildRunHealth, readRunHealthRows } from "./run-health";
 import { listRunTargetOutcomes, readMailRunGapCategories } from "./run-target";
 
 /**
@@ -331,6 +333,7 @@ export async function loadRunDetail(
         retirementReason: runTable.retirementReason,
         purpose: runTable.purpose,
         progressHistory: runTable.progressHistory,
+        heartbeatAt: runTable.heartbeatAt,
         actorLedgerPartyShortcode: runTable.actorLedgerPartyShortcode,
         actorLedgerPartyName: runTable.actorLedgerPartyName,
         input: runTable.input,
@@ -341,7 +344,9 @@ export async function loadRunDetail(
   ]);
   if (!header || !run) throw new Error("Import run was not found");
 
+  const now = new Date();
   const [
+    healthRows,
     successor,
     operations,
     preparedOrders,
@@ -353,6 +358,7 @@ export async function loadRunDetail(
     agentModelUsage,
     gapCategories,
   ] = await Promise.all([
+    readRunHealthRows(db, run.id, now),
     database
       .select({ publicId: runTable.shortcode })
       .from(runTable)
@@ -399,15 +405,15 @@ export async function loadRunDetail(
     runTargets(database, run),
     database
       .select({
-        durationMs: sql<number>`coalesce(sum(${aiUsage.durationMs}), 0)`,
+        model: aiUsage.model,
+        agentMs: sql<number>`coalesce(sum(${aiUsage.durationMs}) FILTER (WHERE ${aiUsage.feature}='purchase_import_agent'),0)`,
+        micros: sql<number>`round(coalesce(sum(${aiUsage.chargedCost}),0)::numeric * 1000000)`,
+        tokensIn: sql<number>`coalesce(sum(${aiUsage.inputTokens}),0)`,
+        tokensOut: sql<number>`coalesce(sum(${aiUsage.outputTokens}),0)`,
       })
       .from(aiUsage)
-      .where(
-        and(
-          eq(aiUsage.runId, run.id),
-          eq(aiUsage.feature, "purchase_import_agent"),
-        ),
-      ),
+      .where(eq(aiUsage.runId, run.id))
+      .groupBy(aiUsage.model),
     run.purpose === "mail_import"
       ? readMailRunGapCategories(database, run.id)
       : Promise.resolve(new Map<string, never>()),
@@ -428,7 +434,9 @@ export async function loadRunDetail(
   };
   const controller = (event: (typeof controlHistory)[number]) => ({
     name: event.name,
-    ledgerParty: { id: event.ledgerPartyId, name: event.ledgerPartyName },
+    ledgerParty: event.ledgerPartyId
+      ? { id: event.ledgerPartyId, name: event.ledgerPartyName }
+      : null,
   });
   const browserProgress = progress.map((event) => ({
     eventId: event.eventId,
@@ -438,9 +446,33 @@ export async function loadRunDetail(
     detail: event.detail,
     createdAt: event.createdAt,
   }));
+  const byTier: Record<string, number> = {};
+  const cost = { micros: 0, tokensIn: 0, tokensOut: 0, byTier };
+  for (const usage of agentModelUsage) {
+    cost.micros += Number(usage.micros);
+    cost.tokensIn += Number(usage.tokensIn);
+    cost.tokensOut += Number(usage.tokensOut);
+    const tier = usageModelTier(usage.model);
+    byTier[tier] = (byTier[tier] ?? 0) + Number(usage.micros);
+  }
+  const health = buildRunHealth(healthRows, {
+    now,
+    status: header.status,
+    failureCode: header.failureCode,
+    heartbeat: run.heartbeatAt,
+    endedAt: header.endedAt,
+    progress,
+    lastTool: operations.at(-1),
+    cost,
+    lastWatchdogNudgeAt:
+      controlHistory
+        .findLast((e) => e.action === "watchdog_nudge")
+        ?.createdAt.toISOString() ?? null,
+  });
   const agentPurpose = agentImportRunPurpose.safeParse(header.purpose);
   return {
     publicId,
+    health,
     status: header.status,
     purpose: header.purpose,
     trigger: header.trigger,
@@ -520,7 +552,10 @@ export async function loadRunDetail(
     coordinatorModel: header.coordinatorModel,
     skillRevision: header.skillRevision,
     runtimeRevision: header.runtimeRevision,
-    agentModelMs: Number(agentModelUsage[0]?.durationMs ?? 0),
+    agentModelMs: agentModelUsage.reduce(
+      (sum, row) => sum + Number(row.agentMs),
+      0,
+    ),
     operations: operations.map(({ result: _result, ...operation }) => ({
       ...operation,
       startedAt: operation.startedAt.toISOString(),
@@ -559,7 +594,9 @@ export async function loadRunDetail(
     reportedWork,
     controllingMembers: [
       ...new Map(
-        controlHistory.map((event) => [event.userId, controller(event)]),
+        controlHistory
+          .filter((event) => event.ledgerPartyId !== null)
+          .map((event) => [event.userId, controller(event)]),
       ).values(),
     ],
     controlHistory: controlHistory.map((event) => ({

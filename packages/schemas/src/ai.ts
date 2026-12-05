@@ -755,6 +755,49 @@ export type AiAnalysisRuntime = Record<
   z.infer<ReturnType<typeof z.json>>
 >;
 
+/** Observed database invocations with an acquisition are a proxy for Neon wakes. */
+export const executionMetrics = z.object({
+  passes: z.array(
+    z.object({
+      name: z.string(),
+      pages: z.number(),
+      durationMsP50: z.number(),
+      durationMsP95: z.number(),
+      errors: z.number(),
+    }),
+  ),
+  wakes: z.array(
+    z.object({
+      source: z.enum(["queue", "continuation", "cron"]),
+      count: z.number(),
+      cronFallbackCount: z.number(),
+    }),
+  ),
+  neonTimeline: z.array(
+    z.object({
+      hour: z.iso.datetime(),
+      pacificHour: z.number(),
+      wakeCount: z.number(),
+      maxAcquireMs: z.number(),
+      quietRoutineWakes: z.number(),
+    }),
+  ),
+  laneContention: z.array(
+    z.object({ lane: z.enum(["money", "catalog", "mail"]), count: z.number() }),
+  ),
+  asks: z.array(
+    z.object({
+      feature: z.string(),
+      tier: z.string(),
+      rung: z.string(),
+      calls: z.number(),
+      rateLimited: z.number(),
+    }),
+  ),
+  fundingPausedRuns: z.number().int().nonnegative(),
+});
+export type ExecutionMetrics = z.infer<typeof executionMetrics>;
+
 export const dbMetricsRowSchema = z.object({
   route: z.string(),
   workload: z.string(),

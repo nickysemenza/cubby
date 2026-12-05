@@ -1,0 +1,163 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "80e15707-e36c-44af-8240-e3485eb8ea7f",
+  "prevIds": [
+    "f0473040-dfb5-4692-b86d-8f7991dbd393"
+  ],
+  "footprints": [
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "RunControlEvent",
+        "controllerEmail"
+      ],
+      "writes": [
+        "s|colprop|public.RunControlEvent.controllerEmail.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.RunControlEvent",
+        "n|sch|public",
+        "n|col|public.RunControlEvent.controllerEmail"
+      ],
+      "sqlHash": "dabfde056ef7ef28"
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "RunControlEvent",
+        "controllerLedgerPartyId"
+      ],
+      "writes": [
+        "s|colprop|public.RunControlEvent.controllerLedgerPartyId.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.RunControlEvent",
+        "n|sch|public",
+        "n|col|public.RunControlEvent.controllerLedgerPartyId"
+      ],
+      "sqlHash": "3e18302788c71af7"
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "RunControlEvent",
+        "controllerLedgerPartyShortcode"
+      ],
+      "writes": [
+        "s|colprop|public.RunControlEvent.controllerLedgerPartyShortcode.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.RunControlEvent",
+        "n|sch|public",
+        "n|col|public.RunControlEvent.controllerLedgerPartyShortcode"
+      ],
+      "sqlHash": "091628b294def6a4"
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "RunControlEvent",
+        "controllerLedgerPartyName"
+      ],
+      "writes": [
+        "s|colprop|public.RunControlEvent.controllerLedgerPartyName.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.RunControlEvent",
+        "n|sch|public",
+        "n|col|public.RunControlEvent.controllerLedgerPartyName"
+      ],
+      "sqlHash": "2a2fb8250c00655d"
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "RunControlEvent",
+        "controllerLedgerPartyKind"
+      ],
+      "writes": [
+        "s|colprop|public.RunControlEvent.controllerLedgerPartyKind.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.RunControlEvent",
+        "n|sch|public",
+        "n|col|public.RunControlEvent.controllerLedgerPartyKind"
+      ],
+      "sqlHash": "778a8c00e10f2235"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "RunControlEvent"
+      ],
+      "writes": [
+        "s|ck|public.RunControlEvent.RunControlEvent_action_check"
+      ],
+      "reads": [
+        "n|tbl|public.RunControlEvent",
+        "n|sch|public",
+        "n|col|public.RunControlEvent.action",
+        "e|col|public.RunControlEvent.action"
+      ],
+      "sqlHash": "42dc0b1fa544ea95"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"RunControlEvent\",\"controllerEmail\"]",
+      "set": {
+        "notNull": false
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"RunControlEvent\",\"controllerLedgerPartyId\"]",
+      "set": {
+        "notNull": false
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"RunControlEvent\",\"controllerLedgerPartyShortcode\"]",
+      "set": {
+        "notNull": false
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"RunControlEvent\",\"controllerLedgerPartyName\"]",
+      "set": {
+        "notNull": false
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"RunControlEvent\",\"controllerLedgerPartyKind\"]",
+      "set": {
+        "notNull": false
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"RunControlEvent\",\"RunControlEvent_action_check\"]",
+      "set": {
+        "value": "\"action\" IN ('prompt', 'abort', 'pause', 'resume', 'cancel', 'approve', 'reject', 'retry', 'retry_dispatch', 'wake_now', 'retry_failed_slice', 'watchdog_nudge', 'upload_evidence', 'no_evidence_available', 'escalate_sol')"
+      }
+    }
+  ]
+}
