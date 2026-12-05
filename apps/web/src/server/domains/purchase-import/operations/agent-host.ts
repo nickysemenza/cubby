@@ -176,7 +176,9 @@ function purchaseAgentEnvironment(
     mcpTools: purchaseAgentMcpTools,
     ...((testModel
       ? readCode === "1"
-      : importRunAgentManifest.mail_import.readCode) && {
+      : Object.values(importRunAgentManifest).some(
+          (entry) => entry.readCode,
+        )) && {
       readCodeSandbox: async () => {
         const { createDynamicWorkerCodemodeSandbox } =
           await import("./dynamic-worker-sandbox");

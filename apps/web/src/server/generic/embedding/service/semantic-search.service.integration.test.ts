@@ -523,7 +523,7 @@ describe("semantic search background tasks", () => {
     expect(image.key.name).toBe("key");
   });
 
-  it("syncPhotoEmbeddings embeds uploaded photos into photo:<id>, skips PDFs/AVIFs, resolves live Products, and cleans up tombstones", async () => {
+  it("syncPhotoEmbeddings embeds uploaded photos including AVIF into photo:<id>, skips PDFs, backs off failed renditions, resolves live Products, and cleans up tombstones", async () => {
     const { entityAttachment, image } = await import("~/server/db/schema");
     const { eq } = await import("drizzle-orm");
     const { insertWithShortcode } =
@@ -559,12 +559,20 @@ describe("semantic search background tasks", () => {
       sha256: "3".repeat(64),
     });
     const avifPhoto = await insertWithShortcode(ctx.db, "image", {
-      key: "cubby/images/skip-me.avif",
-      filename: "skip-me.avif",
+      key: "cubby/images/embed-me.avif",
+      filename: "embed-me.avif",
       contentType: "image/avif",
       size: 4096,
       status: "UPLOADED",
       sha256: "4".repeat(64),
+    });
+    const brokenPhoto = await insertWithShortcode(ctx.db, "image", {
+      key: "cubby/images/broken.jpg",
+      filename: "broken.jpg",
+      contentType: "image/jpeg",
+      size: 4096,
+      status: "UPLOADED",
+      sha256: "5".repeat(64),
     });
     await getDb(ctx.db).insert(entityAttachment).values({
       entityKind: "product",
@@ -592,10 +600,15 @@ describe("semantic search background tasks", () => {
       vectorStore: productionVectorStore,
       embedImages: async (items: readonly unknown[]) =>
         items.map(() => sharedVector),
-      fetchRendition: async () => ({
-        base64: Buffer.from("jpeg").toString("base64"),
-        mimeType: "image/jpeg",
-      }),
+      fetchRendition: async (key: string) => {
+        if (key === brokenPhoto.key) {
+          throw new Error("corrupt source bytes");
+        }
+        return {
+          base64: Buffer.from("jpeg").toString("base64"),
+          mimeType: "image/jpeg",
+        };
+      },
     };
 
     const firstPass = await syncPhotoEmbeddings(ctx.db, null, undefined, port);
@@ -606,10 +619,34 @@ describe("semantic search background tasks", () => {
       photoVectorId(subjectPhoto.id),
       photoVectorId(pdfDoc.id),
       photoVectorId(avifPhoto.id),
+      photoVectorId(brokenPhoto.id),
     ]);
     expect(storedVectors.map((v) => v.id).sort()).toEqual(
-      [photoVectorId(photo.id), photoVectorId(subjectPhoto.id)].sort(),
+      [
+        photoVectorId(photo.id),
+        photoVectorId(subjectPhoto.id),
+        photoVectorId(avifPhoto.id),
+      ].sort(),
     );
+
+    const [failedRow] = await getDb(ctx.db)
+      .select({
+        attempts: image.photoEmbedAttempts,
+        failedAt: image.photoEmbedFailedAt,
+      })
+      .from(image)
+      .where(eq(image.id, brokenPhoto.id));
+    expect(failedRow?.attempts).toBe(1);
+    expect(failedRow?.failedAt).toBeInstanceOf(Date);
+
+    // Durable backoff prevents immediate re-selection on the next pass.
+    const secondPass = await syncPhotoEmbeddings(ctx.db, null, undefined, port);
+    expect(secondPass.done).toBe(true);
+    const [failedRowAfterSecond] = await getDb(ctx.db)
+      .select({ attempts: image.photoEmbedAttempts })
+      .from(image)
+      .where(eq(image.id, brokenPhoto.id));
+    expect(failedRowAfterSecond?.attempts).toBe(1);
 
     const visualHits = await findVisualProductMatches(
       ctx.db,
