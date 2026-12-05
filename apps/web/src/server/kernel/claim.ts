@@ -75,6 +75,10 @@ import {
   WorkRetainedOriginalPendingError,
   WorkSupersededError,
 } from "~/server/kernel/work-errors";
+import {
+  syncWorkItemsForScopes,
+  workItemConsumers,
+} from "~/server/kernel/work-item-projection";
 
 import { inExplicitDrain, touchDrainWork, touchedDrainWork } from "./context";
 import type { AskKind, ClaimLimit, Pass, Reconciler } from "./define";
@@ -380,7 +384,7 @@ export async function settleTransientScopes(
     token,
     delay: backoffMs(attempts + 1) / 1000,
   }));
-  await q.execute(sql`
+  const { rows: updated } = await q.execute<{ kind: string; key: string }>(sql`
     WITH wanted AS (
       SELECT * FROM jsonb_to_recordset(${JSON.stringify(packed)}::jsonb)
         AS claim(kind text, key text, token uuid, delay double precision)
@@ -408,7 +412,9 @@ export async function settleTransientScopes(
     FROM settled
     ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE
     SET "errorClass" = excluded."errorClass", error = excluded.error,
-      stage = CASE WHEN excluded.stage = ${kernelStage.enum.stuck} THEN excluded.stage ELSE "ScopeState".stage END`);
+      stage = CASE WHEN excluded.stage = ${kernelStage.enum.stuck} THEN excluded.stage ELSE "ScopeState".stage END
+    RETURNING "scopeKind" AS kind, "scopeKey" AS key`);
+  if (updated.length) await syncWorkItemsForScopes(q, updated);
 }
 
 export type ClaimedScope = {
@@ -1224,7 +1230,10 @@ export async function stopUnregisteredWork(
   // Its predicates cannot use an index, so each isolate checks on an interval.
   const checked = lastUnregisteredCheck.get(registry) ?? 0;
   if (Date.now() - checked < UNREGISTERED_CHECK_MS) return;
-  await repositoryQueries(db).execute(sql`
+  const unregistered = await repositoryQueries(db).execute<{
+    kind: string;
+    key: string;
+  }>(sql`
     WITH scopes AS (
       UPDATE "ScopeDirty" SET "claimToken" = NULL, "claimDeadline" = NULL,
         "lastError" = ${UNREGISTERED_RECONCILER} || "scopeKind"
@@ -1243,7 +1252,14 @@ export async function stopUnregisteredWork(
         AND "doneAt" IS NULL AND "cancelledAt" IS NULL AND ("claimToken" IS NULL OR "claimDeadline" <= now())
     ) INSERT INTO "ScopeState" ("scopeKind", "scopeKey", version, rules, stage, "errorClass", error)
       SELECT "scopeKind", "scopeKey", 0, 'unregistered', ${"stuck"}, ${"failed"}, "lastError" FROM scopes
-      ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET stage = ${"stuck"}, "errorClass" = ${"failed"}, error = excluded.error`);
+      ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET stage = ${"stuck"}, "errorClass" = ${"failed"}, error = excluded.error
+      RETURNING "scopeKind" AS kind, "scopeKey" AS key`);
+  if (unregistered.rows.length)
+    await syncWorkItemsForScopes(
+      repositoryQueries(db),
+      unregistered.rows,
+      workItemConsumers(registry),
+    );
   lastUnregisteredCheck.set(registry, Date.now());
 }
 

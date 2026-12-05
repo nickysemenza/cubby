@@ -25,7 +25,6 @@ import { z } from "zod";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
-import { hasWorkStatementBudget } from "~/server/db/work-read-budget";
 import {
   exceptionReasonsFor,
   isResearchWaitReason,
@@ -198,11 +197,7 @@ export const loadDataQualities = async <E extends ScoredEntity>(
   if (!uniqueIds.length) return new Map();
   const hydrate = (reader: Database | DrizzleTransaction) =>
     hydrateQualityRows(reader, entity, uniqueIds, source);
-  if (
-    source === "stored" ||
-    !storedEntryFor(entity).related ||
-    hasWorkStatementBudget()
-  )
+  if (source === "stored" || !storedEntryFor(entity).related)
     return hydrate(db);
   const client = unwrapDb(db);
   return client.transaction(async (tx) => {

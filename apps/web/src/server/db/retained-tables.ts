@@ -14,6 +14,7 @@ export {
   scopeDep,
   scopeDirty,
   scopeState,
+  workItem,
 } from "./kernel-schema";
 import { type AiAnalysisRuntime } from "@cubby/schemas/ai";
 import {

@@ -12,24 +12,16 @@ import { sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
-import { visibleFieldGapSql } from "~/server/ai/policy/field-rules";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { openScopeWorkWhere } from "~/server/db/kernel-schema";
 import {
   repositoryQueries,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
-import { livePurchasePaperworkWait } from "~/server/domains/financial-transaction/repo/work-facts";
-import { storedCatalogResearchWait } from "~/server/generic/data-quality/repo/sql";
 
 import type { AskWaiters } from "./ask";
 export { retireObsoleteAsks, withAskDbLimiter } from "./ask";
-import {
-  askRetryScope,
-  memberAskRetryGaps,
-  unknownAskScope,
-} from "./ask-retry-publication";
+import { memberAskRetryGaps } from "./ask-retry-publication";
 import { MAX_SCOPE_ATTEMPTS, cancelClaimable } from "./claim";
 import { computeBatch } from "./compute";
 import type { DecisionWriters } from "./decide";
@@ -55,10 +47,18 @@ import type { OwnedReferenceRepoint } from "./repoint";
 import type { KernelRun } from "./runner";
 import { wakeAfterCommit } from "./wake";
 import {
+  countNeedsYou as countNeedsYouOnRegistry,
   readRunAskSummary,
   type NeedsYouOptions,
   type RunAskSummary,
 } from "./work";
+export {
+  checkWorkItemConsistency,
+  rebuildWorkItems,
+  syncWorkItemsForScopes,
+  workItemConsumers,
+  type WorkItemConsistencyReport,
+} from "~/server/kernel/work-item-projection";
 
 export {
   defineAsk,
@@ -185,8 +185,7 @@ export async function scopeGapRecords(
   });
 }
 
-/** Discover non-member kernel causes. Financial work scopes have declared sources;
- * reference holds go through the separately fenced Needs you read. */
+/** Discover non-member kernel causes from the maintained `WorkItem` index. */
 export async function listWorkCauseKeys(
   db: Database,
   memberPartyId: string | null,
@@ -195,19 +194,11 @@ export async function listWorkCauseKeys(
     reconciler: string;
     gapKind: string;
   }>(sql`
-    SELECT DISTINCT s."scopeKind" AS reconciler, idea->>'kind' AS "gapKind"
-    FROM "ScopeState" s CROSS JOIN LATERAL jsonb_array_elements(s.gaps) idea
-    WHERE s."scopeKind" NOT IN (${askRetryScope}, ${unknownAskScope}, 'importReview') AND ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
-      AND ${visibleFieldGapSql(sql`s."scopeKind"`, sql`idea`)}
-      AND NOT ${storedCatalogResearchWait(sql`s."scopeKind"`, sql`s."scopeKey"`, sql`idea`)}
-      AND NOT (s."scopeKind" = 'quality' AND s.rules IS NOT DISTINCT FROM 'derived-work'
-        AND idea->>'cohort' IS NOT NULL)
-      AND (NOT (s."scopeKind" IN ('bankEvent', 'purchaseEvent') AND starts_with(s."scopeKey", 'work:'))
-        OR (s."scopeKind" = 'bankEvent' AND starts_with(s."scopeKey", 'work:payment-notice:') AND EXISTS (
-          SELECT 1 FROM "Email" e WHERE s."scopeKey" = 'work:payment-notice:' || e.id::text
-            AND ${notDeleted("e")} AND e."ledgerPartyId" = ${memberPartyId}::uuid
-        ))
-        OR ${livePurchasePaperworkWait(sql`s."scopeKind"`, sql`s."scopeKey"`, sql`idea`)})
+    SELECT DISTINCT w."scopeKind" AS reconciler, w."gapKind"
+    FROM "WorkItem" w
+    WHERE NOT w."isPublishedQuality"
+      AND NOT w."isWorkKey"
+      AND (NOT w."memberScoped" OR w."memberPartyId" = ${memberPartyId}::uuid)
     UNION
     SELECT 'quality', ${kernelGapKind.enum.evidence}::text
     UNION
@@ -499,6 +490,23 @@ export async function machineryCapability(
   entity: string,
 ): Promise<MachineryCapability | null> {
   return (await productionKernel()).machineryCapability(entity);
+}
+
+/** Fast Needs-you count for the authenticated member (used by `workQueue.status`). */
+export async function countNeedsYou(
+  db: Database,
+  memberPartyId: string | null = null,
+): Promise<number> {
+  const { registry } = await productionKernel();
+  if (!memberPartyId)
+    return countNeedsYouOnRegistry(db, registry, { memberPartyId });
+  const { retainedOrderIdentityOffers } =
+    await import("~/server/domains/purchase-import/repo/reconciliation-publication");
+  const offers = await retainedOrderIdentityOffers(db, memberPartyId);
+  return countNeedsYouOnRegistry(db, registry, {
+    memberPartyId,
+    additional: offers,
+  });
 }
 
 /** Public records awaiting a member's input, oldest first. */

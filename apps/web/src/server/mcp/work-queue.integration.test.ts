@@ -29,6 +29,7 @@ import {
 } from "~/server/ai/fields/research-record";
 import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
+import { withOperationReadBudget } from "~/server/db/interactive-read-budget";
 import {
   ask,
   askScope,
@@ -47,7 +48,6 @@ import {
   run,
   sourceOrderObservation,
 } from "~/server/db/schema";
-import { withWorkCauseBudget } from "~/server/db/work-read-budget";
 import { createExpense } from "~/server/domains/expense/repo/crud";
 import { attachExistingImageToEntity } from "~/server/domains/image/repo/image";
 import {
@@ -603,6 +603,14 @@ describe("machinery.needsYou MCP read", () => {
           set: { gaps: [gap], stage: index < 2 ? "needs_you" : "waiting" },
         });
     }
+    const { syncWorkItemsForScopes } = await import("~/server/kernel/api");
+    await syncWorkItemsForScopes(
+      ctx.db,
+      products.map((product) => ({
+        kind: "fields",
+        key: `product:${product.entityId}`,
+      })),
+    );
     const read = async (cursor?: string) => {
       const response = await callMcpTool(
         createMcpServer(),
@@ -898,6 +906,11 @@ describe("Agent work authority", () => {
           ],
         })),
       );
+    const { syncWorkItemsForScopes } = await import("~/server/kernel/api");
+    await syncWorkItemsForScopes(
+      ctx.db,
+      scopes.map(({ key }) => ({ kind: "fields", key })),
+    );
 
     const web = await loadOperationHandler("workQueue.queue");
     const causes = "kernel-gap/fields/decision/agent_work";
@@ -1244,7 +1257,7 @@ describe("machinery.backgroundWork MCP read", () => {
     });
     try {
       await Promise.race([locked.promise, locker]);
-      const response = await withWorkCauseBudget(100, () => mcp());
+      const response = await withOperationReadBudget(true, 1100, () => mcp());
       expect(response.isError).not.toBe(true);
       const partial = pageSchema.parse(response.structuredContent);
       expect(partial).toMatchObject({

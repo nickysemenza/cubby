@@ -19,6 +19,11 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { isoInstant, int8, decodeRows } from "~/server/kernel/sql-scalars";
 import { isoText } from "~/server/kernel/sql-time";
+import {
+  syncWorkItemsForScopes,
+  workItemConsumers,
+  type WorkItemConsumer,
+} from "~/server/kernel/work-item-projection";
 
 import {
   applyComputed,
@@ -391,6 +396,8 @@ export async function recordDrifts(
   options: {
     hold?: boolean;
     memberSweep?: boolean;
+    deferWorkItemSync?: boolean;
+    consumers?: readonly WorkItemConsumer[];
   } = {},
 ): Promise<string[]> {
   if (!proposals.length) return [];
@@ -483,6 +490,12 @@ export async function recordDrifts(
         ELSE excluded.difference - 'memberSweep' END,
       "askCount" = excluded."askCount", "estimatedCostMicros" = excluded."estimatedCostMicros",
       "updatedAt" = now()`);
+  if (!options.deferWorkItemSync)
+    await syncWorkItemsForScopes(
+      q,
+      rows.map((row) => ({ kind: row.scopeKind, key: row.scopeKey })),
+      options.consumers,
+    );
   return rows.map((row) => row.proposalHash);
 }
 
@@ -499,11 +512,14 @@ async function refreshProposal(
   const q = repositoryQueries(tx);
   const plan = await currentDriftPlan(tx, preview);
   if (plan.ruling !== "clean" && plan.ruling !== "fill") {
-    const [current] = await recordDrifts(q, [plan], { hold: true });
+    const [current] = await recordDrifts(q, [plan], {
+      hold: true,
+      consumers: workItemConsumers(registry),
+    });
     if (plan.ruling === "rewrite") await startCubbyDriftDecisions(tx, registry);
     return current ?? null;
   }
-  await retireProposal(q, scope);
+  await retireProposal(q, scope, undefined, workItemConsumers(registry));
   return null;
 }
 
@@ -511,6 +527,7 @@ async function retireProposal(
   q: Q,
   scope: ScopeRef,
   basis?: ReturnType<typeof acceptanceBasis>,
+  consumers?: readonly WorkItemConsumer[],
 ) {
   await q.execute(sql`
     WITH retired AS (
@@ -529,6 +546,7 @@ async function retireProposal(
         WHEN jsonb_array_length(kept.gaps) > 0 THEN ${kernelStage.enum.waiting} ELSE ${kernelStage.enum.done} END,
       "nextActor" = kept.gaps->0->>'actor', "firstGap" = kept.gaps->0->>'input'
     FROM kept WHERE (s."scopeKind", s."scopeKey") = (kept."scopeKind", kept."scopeKey")`);
+  await syncWorkItemsForScopes(q, [scope], consumers);
 }
 
 /** The approval claim always sets a lease, so its deadline is never null. */
@@ -775,7 +793,12 @@ async function approveOne(
             proposalHash,
           },
         ]);
-        await retireProposal(writes, scope, acceptanceBasis(pair.visible));
+        await retireProposal(
+          writes,
+          scope,
+          acceptanceBasis(pair.visible),
+          workItemConsumers(registry),
+        );
         return { ...of, status: "kept" };
       }
       if (
@@ -797,7 +820,7 @@ async function approveOne(
               ruling: "hold",
             },
           ],
-          { hold: true },
+          { hold: true, consumers: workItemConsumers(registry) },
         );
         return {
           ...of,
@@ -987,7 +1010,7 @@ export async function approveByCubby(
     ).rows;
     if (!stored) return { rows: [] };
     const gaps = [heldBaselineGap(scope, proposalHash, stored.difference)];
-    return repositoryQueries(tx).execute<{ found: number }>(sql`
+    const updated = await repositoryQueries(tx).execute<{ found: number }>(sql`
     UPDATE "ScopeState" s SET gaps = ${JSON.stringify(gaps)}::jsonb || ${otherGaps(sql`s.gaps`)},
       stage = ${resolveStage({ ended: false, stuck: false, working: false, gaps })},
       "nextActor" = ${nextActor(gaps)}, "firstGap" = ${gaps[0]!.input}
@@ -996,6 +1019,9 @@ export async function approveByCubby(
       AND EXISTS (SELECT 1 FROM "Drift" p WHERE p."scopeKind" = s."scopeKind"
         AND p."scopeKey" = s."scopeKey" AND p."proposalHash" = ${proposalHash})
     RETURNING 1 AS found`);
+    if (updated.rows.length)
+      await syncWorkItemsForScopes(tx, [scope], workItemConsumers(registry));
+    return updated;
   });
   return held.rows.length ? "held" : outcome;
 }

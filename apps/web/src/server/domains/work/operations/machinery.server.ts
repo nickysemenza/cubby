@@ -25,10 +25,6 @@ import { z } from "zod";
 import { machineryContract } from "~/contracts/machinery.contract";
 import type { Database } from "~/server/db/database";
 import {
-  withWorkCauseBudget,
-  withWorkStatementLimit,
-} from "~/server/db/work-read-budget";
-import {
   hydrateEmailImportHolds,
   readEmailImportHold,
 } from "~/server/domains/email/service/import-hold";
@@ -861,50 +857,38 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
       ]);
       const { registry } = await productionKernel();
       const features = runnerAskKinds(registry).map((kind) => kind.feature);
-      return withWorkCauseBudget(1_000, () =>
-        readWorkFlow(db, input.days, features),
-      );
+      return readWorkFlow(db, input.days, features);
     }),
   backgroundWork: (context, input) =>
-    workRead(
-      context.db,
-      (db) =>
-        withWorkStatementLimit(6, async () => {
-          const drain =
-            !input.groupKey && !context.actorContext.agentId?.startsWith("pi:")
-              ? await (
-                  await import("~/server/workflows/drain-pass")
-                ).readDrainProgress(db)
-              : undefined;
-          try {
-            const snapshot = await readBackgroundWork(
-              db,
-              context.actorContext,
-              {
-                ...input,
-                summary: !input.groupKey && !input.itemId,
-              },
-            );
-            return drain === undefined ? snapshot : { ...snapshot, drain };
-          } catch (error) {
-            const partialReason =
-              error instanceof Error ? workReadFailure(error) : null;
-            if (!partialReason) throw error;
-            return {
-              observedAt: new Date().toISOString(),
-              ...(drain === undefined ? {} : { drain }),
-              items: [],
-              groups: [],
-              nextRelevantAt: null,
-              nextCursor: null,
-              groupKey: input.groupKey,
-              partialReason,
-            };
-          }
-        }),
-      undefined,
-      true,
-    ),
+    workRead(context.db, async (db) => {
+      const drain =
+        !input.groupKey && !context.actorContext.agentId?.startsWith("pi:")
+          ? await (
+              await import("~/server/workflows/drain-pass")
+            ).readDrainProgress(db)
+          : undefined;
+      try {
+        const snapshot = await readBackgroundWork(db, context.actorContext, {
+          ...input,
+          summary: !input.groupKey && !input.itemId,
+        });
+        return drain === undefined ? snapshot : { ...snapshot, drain };
+      } catch (error) {
+        const partialReason =
+          error instanceof Error ? workReadFailure(error) : null;
+        if (!partialReason) throw error;
+        return {
+          observedAt: new Date().toISOString(),
+          ...(drain === undefined ? {} : { drain }),
+          items: [],
+          groups: [],
+          nextRelevantAt: null,
+          nextCursor: null,
+          groupKey: input.groupKey,
+          partialReason,
+        };
+      }
+    }),
   drainNow: async (context) => {
     requireMemberControl(context.actorContext);
     const { requestDrainNow } = await import("~/server/workflows/drain-pass");
@@ -925,29 +909,26 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
     return input.summary ? read() : workRead(context.db, read);
   },
   gaps: (context, input) =>
-    withWorkStatementLimit(6, () =>
-      workRead<Awaited<ReturnType<typeof readRecordGaps>>>(
-        context.db,
-        async (db) =>
-          readRecordGaps(db, (await context.currentParty())?.id ?? null, input),
-        () => ({
-          causes: [],
-          nextCursor: null,
-          items: [],
-          coverage: {
-            incompleteSources: [
-              {
-                source: input.cause ?? "work-read",
-                label: "Work",
-                count: null,
-                message: "The Work read timed out. Retry this read.",
-              },
-            ],
-          },
-          partialReason: "time_budget" as const,
-        }),
-        !input.cause,
-      ),
+    workRead<Awaited<ReturnType<typeof readRecordGaps>>>(
+      context.db,
+      async (db) =>
+        readRecordGaps(db, (await context.currentParty())?.id ?? null, input),
+      () => ({
+        causes: [],
+        nextCursor: null,
+        items: [],
+        coverage: {
+          incompleteSources: [
+            {
+              source: input.cause ?? "work-read",
+              label: "Work",
+              count: null,
+              message: "The Work read timed out. Retry this read.",
+            },
+          ],
+        },
+        partialReason: "time_budget" as const,
+      }),
     ),
   runWork: async (context, input) => {
     const record = await recordOf(context.db, "run", input.runId);

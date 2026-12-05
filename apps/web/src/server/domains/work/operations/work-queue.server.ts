@@ -2,7 +2,6 @@ import type { WorkCauseQueueOutput } from "@cubby/schemas/work-queue";
 
 import { workQueueContract } from "~/contracts/work-queue.contract";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
-import { withWorkStatementLimit } from "~/server/db/work-read-budget";
 import {
   readKernelDiagnostics,
   retryKernelWork,
@@ -19,7 +18,11 @@ import { readWorkStatus } from "~/server/domains/work/service/work-status";
 import { createAppError } from "~/server/errors/app-error";
 import { emptyCauseRead } from "~/server/generic/work-queue/repo/work-queue";
 import { workRead } from "~/server/generic/work-queue/repo/work-read";
-import { startPass } from "~/server/kernel/api";
+import {
+  checkWorkItemConsistency,
+  rebuildWorkItems,
+  startPass,
+} from "~/server/kernel/api";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 import {
   mailboxDiscoveryPass,
@@ -69,36 +72,38 @@ export const workQueueHandlers = implementOperationDomain(workQueueContract, {
       return result;
     });
   },
-  status: async (context) => readWorkStatus(context.db, new Date()),
+  status: async (context) =>
+    readWorkStatus(
+      context.db,
+      new Date(),
+      (await context.currentParty())?.id ?? null,
+    ),
   queue: (context, input) =>
-    withWorkStatementLimit(6, () =>
-      workRead<WorkCauseQueueOutput>(
-        context.db,
-        async (db) => {
-          const read = {
-            input,
-            memberPartyId: (await context.currentParty())?.id ?? null,
-            memberOnly: false,
-            excludeUnlinkedAgentWork: true,
-          };
-          return readWorkCauses(db, read);
+    workRead<WorkCauseQueueOutput>(
+      context.db,
+      async (db) => {
+        const read = {
+          input,
+          memberPartyId: (await context.currentParty())?.id ?? null,
+          memberOnly: false,
+          excludeUnlinkedAgentWork: true,
+        };
+        return readWorkCauses(db, read);
+      },
+      () => ({
+        ...emptyCauseRead(),
+        partialReason: "time_budget" as const,
+        coverage: {
+          incompleteSources: [
+            {
+              source: input.cause ?? "work-read",
+              label: "Work",
+              count: null,
+              message: "The Work read timed out. Retry this read.",
+            },
+          ],
         },
-        () => ({
-          ...emptyCauseRead(),
-          partialReason: "time_budget" as const,
-          coverage: {
-            incompleteSources: [
-              {
-                source: input.cause ?? "work-read",
-                label: "Work",
-                count: null,
-                message: "The Work read timed out. Retry this read.",
-              },
-            ],
-          },
-        }),
-        !input.cause,
-      ),
+      }),
     ),
   forRecord: async (context, input) =>
     readRecordWorkQueue(context.db, {
@@ -106,4 +111,6 @@ export const workQueueHandlers = implementOperationDomain(workQueueContract, {
       memberPartyId: (await context.currentParty())?.id ?? null,
       memberOnly: false,
     }),
+  workItemConsistency: (context) => checkWorkItemConsistency(context.db),
+  rebuildWorkItems: (context) => rebuildWorkItems(context.db),
 });

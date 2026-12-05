@@ -1,11 +1,7 @@
 import { entitySchema } from "@cubby/schemas/entity";
 /** Batched reads for Needs you and the work carrying a Run. */
 import { PREPARED_IMPORT_SCOPE } from "@cubby/schemas/kernel/background-work";
-import {
-  bindingBasis,
-  passWork,
-  type PassWork,
-} from "@cubby/schemas/kernel/machinery";
+import { passWork, type PassWork } from "@cubby/schemas/kernel/machinery";
 import {
   GROUP_ANSWER_FIELD,
   gapWorkClass,
@@ -23,53 +19,28 @@ import { getTableColumns, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 
-import { visibleFieldGapSql } from "~/server/ai/policy/field-rules";
 import type { Database } from "~/server/db/database";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { openScopeWorkWhere } from "~/server/db/kernel-schema";
 import {
   repositoryQueries,
   repositoryTransactionDatabase,
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import {
-  financialClaimGroupVisible,
-  livePurchasePaperworkWait,
-  pricedOrderLinesWait,
-} from "~/server/domains/financial-transaction/repo/work-facts";
-import { workScopeStateSql } from "~/server/domains/run/repo/run-execution";
-import {
-  catalogResearchWaits,
-  storedCatalogResearchWait,
-} from "~/server/generic/data-quality/repo/sql";
+import { financialClaimGroupVisible } from "~/server/domains/financial-transaction/repo/work-facts";
+import { preparedImportScopeSql } from "~/server/domains/run/repo/run-execution";
+import { catalogResearchWaits } from "~/server/generic/data-quality/repo/sql";
 import { askRejectedSql } from "~/server/kernel/ask-rejection";
 import { isoText } from "~/server/kernel/sql-time";
+import { clusterKeySql } from "~/server/kernel/work-item-projection";
 
-import { askRetryScope, memberAskRetryGaps } from "./ask-retry-publication";
+import { memberAskRetryGaps } from "./ask-retry-publication";
 import { MAX_SCOPE_ATTEMPTS, passOrder } from "./claim";
 import { machineryErrorText } from "./error-presentation";
-import { gapSinceSql } from "./held-gap";
 import type { KernelRegistry } from "./registry";
 import { ASK, STAGE } from "./vocab";
-import { livePublishedPair } from "./work-publication";
-
-/** The cluster key of a member gap; Needs you groups and filters on it. */
-const clusterKeySql = (entity: SQL, scopeKind: SQL, gap: SQL) => sql`coalesce(
-  (SELECT action->'value'->>'groupKey' FROM jsonb_array_elements(coalesce((${gap})->'actions', '[]'::jsonb)) action
-    WHERE action->>'field' = ${GROUP_ANSWER_FIELD} LIMIT 1),
-  CASE WHEN (${gap})->>'cohort' IS NOT NULL THEN md5(jsonb_build_array(
-    ${entity}::text, ${scopeKind}::text, (${gap})->>'kind', (${gap})->>'holdKind', (${gap})->>'cohort'
-  )::text) END,
-  md5((
-  jsonb_build_array(${entity}::text, ${scopeKind}::text, (${gap})->>'kind', (${gap})->>${"input"},
-    (SELECT coalesce(jsonb_agg(jsonb_build_array(a->>'channel', a->>'kind', a->>${"field"}, a->>${"label"})
-        ORDER BY a->>'channel', a->>'kind', a->>${"field"}, a->>${"label"}), '[]'::jsonb)
-      FROM jsonb_array_elements(coalesce((${gap})->'actions', '[]'::jsonb)) a))
-  || CASE WHEN (${gap})->'actions' @> '[{"field":"approval"}]'::jsonb
-    THEN jsonb_build_array((${gap})->>'holdKind') ELSE '[]'::jsonb END)::text))`;
 
 const publicEntity = alias(entityIdentity, "e");
 
@@ -169,229 +140,219 @@ function includeCatalogWaits(
   );
 }
 
-export function scopeGapRecordsSql(
-  registry: KernelRegistry,
-  options: {
-    workClass?: z.output<typeof gapWorkClass>;
-    excludeDirty?: boolean;
-    excludePublishedQuality?: boolean;
-    selectedCause?: {
-      reconciler?: string;
-      gapKind?: string;
-      workClass?: string;
-    };
-    retryMemberPartyId?: string | null;
-    entities?: readonly string[];
-    record?: { entity: string; shortcode: string };
-    memberPartyId?: string | null;
-  } = {},
+type ScopeGapRecordOptions = {
+  workClass?: z.output<typeof gapWorkClass>;
+  excludeDirty?: boolean;
+  excludePublishedQuality?: boolean;
+  selectedCause?: {
+    reconciler?: string;
+    gapKind?: string;
+    workClass?: string;
+  };
+  retryMemberPartyId?: string | null;
+  entities?: readonly string[];
+  record?: { entity: string; shortcode: string };
+  memberPartyId?: string | null;
+};
+
+function preparedImportBranchSql(
+  options: ScopeGapRecordOptions,
+  viewerPartyId: string | null,
 ): SQL {
-  const subjectTokens = (gap: SQL) => sql`ARRAY(
-    SELECT DISTINCT ref.token
-    FROM jsonb_array_elements(coalesce((${gap})->'actions', '[]'::jsonb)) action
-    CROSS JOIN LATERAL (VALUES (action->>'subject'), (action->>${"field"})) ref(token)
-    WHERE ref.token IS NOT NULL
-    UNION
-    SELECT ref.token
-    FROM jsonb_array_elements_text(coalesce(nullif((${gap})->'relatedSubjects', 'null'::jsonb), '[]'::jsonb)) ref(token)
-    WHERE (${gap})->>'workClass' <> ${"member_hold"}
-      AND jsonb_array_length(coalesce((${gap})->'actions', '[]'::jsonb)) = 0
-  )`;
-  const canonicalSubjects = (scopes: SQL) => sql`
-    SELECT DISTINCT ON (ref."scopeKind", ref."scopeKey", ref."preferPurchase")
-      ref."scopeKind", ref."scopeKey", ref."preferPurchase", e.id, e.kind AS entity, e.shortcode, e."createdAt"
-    FROM (
-      SELECT m."scopeKind", m."scopeKey", m."preferPurchase", k."entityId" AS id, k.entity AS kind, false AS related
-      FROM ${scopes} m JOIN "RecordKey" k USING ("scopeKind", "scopeKey")
-      WHERE k."mergedAt" IS NULL AND k."rejectedAt" IS NULL
-      UNION ALL
-      SELECT m."scopeKind", m."scopeKey", m."preferPurchase", parsed.id, split_part(m."scopeKey", ':', 1), false
-      FROM ${scopes} m
-      CROSS JOIN LATERAL (
-        SELECT CASE WHEN pg_input_is_valid(split_part(m."scopeKey", ':', 2), ${"uuid"})
-                    THEN split_part(m."scopeKey", ':', 2)::uuid END AS id
-      ) parsed
-      WHERE m."scopeKind" IN ('fields', 'quality')
-        AND m."scopeKey" = split_part(m."scopeKey", ':', 1) || ':' || parsed.id::text
-      UNION ALL
-      SELECT m."scopeKind", m."scopeKey", m."preferPurchase", parsed.id, consumer.entity, false
-      FROM ${scopes} m JOIN consumers consumer ON consumer.kind = m."scopeKind"
-      CROSS JOIN LATERAL (
-        SELECT CASE WHEN pg_input_is_valid(m."scopeKey", ${"uuid"}) THEN m."scopeKey"::uuid END AS id
-      ) parsed
-      WHERE m."scopeKey" = parsed.id::text
-      UNION ALL
-      SELECT m."scopeKind", m."scopeKey", m."preferPurchase", split_part(m."scopeKey", ':', 3)::uuid, ${entitySchema.enum.email}, false
-      FROM ${scopes} m
-      WHERE m."scopeKind" = 'bankEvent' AND starts_with(m."scopeKey", 'work:payment-notice:')
-      UNION ALL
-      SELECT m."scopeKind", m."scopeKey", m."preferPurchase", split_part(m."scopeKey", ':', 6)::uuid,
-        split_part(m."scopeKey", ':', 5), false
-      FROM ${scopes} m
-      WHERE m."scopeKind" = 'shipmentPacket' AND starts_with(m."scopeKey", 'work:shipment-packet:')
-        AND split_part(m."scopeKey", ':', 4) = ${options.memberPartyId ?? options.retryMemberPartyId ?? null}::text
-      UNION ALL
-      SELECT m."scopeKind", m."scopeKey", m."preferPurchase", parsed.id, split_part(ref.token, ':', 1),
-        jsonb_array_length(coalesce(m.gap->'actions', '[]'::jsonb)) = 0
-      FROM ${scopes} m
-      CROSS JOIN LATERAL unnest(m.subject_tokens) ref(token)
-      CROSS JOIN LATERAL (
-        SELECT CASE WHEN pg_input_is_valid(split_part(ref.token, ':', 2), ${"uuid"})
-                    THEN split_part(ref.token, ':', 2)::uuid END AS id
-        OFFSET 0
-      ) parsed
-      WHERE ref.token = split_part(ref.token, ':', 1) || ':' || parsed.id::text
-    ) ref
-    JOIN "Entity" e ON e.id = ref.id AND e.kind = ref.kind
-      AND ${notDeleted(publicEntity)} AND e."mergedIntoId" IS NULL
-    ORDER BY ref."scopeKind", ref."scopeKey", ref."preferPurchase", ref.related, (ref."preferPurchase" AND e.kind = ${entitySchema.enum.purchase}) DESC, (e.kind = 'sourceOccurrence'), e.kind, e.shortcode`;
+  const eligible =
+    (!options.selectedCause?.reconciler ||
+      options.selectedCause.reconciler === PREPARED_IMPORT_SCOPE) &&
+    viewerPartyId !== null &&
+    (!options.entities || options.entities.includes(entitySchema.enum.run)) &&
+    (!options.record || options.record.entity === entitySchema.enum.run);
+  if (!eligible) return sql``;
   return sql`
-    WITH consumers AS MATERIALIZED (
-      SELECT * FROM jsonb_to_recordset(${JSON.stringify(machineryConsumers(registry))}::jsonb) c(entity text, kind text)
-      ${registry.reconcilers.has("emailState") ? sql`UNION SELECT ${entitySchema.enum.email}::text, 'emailState'` : sql``}
-      UNION SELECT ${entitySchema.enum.run}::text, ${PREPARED_IMPORT_SCOPE}::text
-    ), member_scopes AS MATERIALIZED (
-      SELECT s."scopeKind", s."scopeKey", s.stage, detail.gap,
-        ${gapSinceSql(sql`detail.gap`, sql`p."createdAt"`, sql`coalesce(s."inputsChangedAt", s."reconciledAt")`)} AS since,
-        ${subjectTokens(sql`detail.gap`)} AS subject_tokens
-      FROM ${workScopeStateSql()} s
-      LEFT JOIN "Drift" p USING ("scopeKind", "scopeKey")
-      CROSS JOIN LATERAL jsonb_array_elements(s.gaps) stored(gap)
-      CROSS JOIN LATERAL (SELECT stored.gap WHERE ${visibleFieldGapSql(sql`s."scopeKind"`, sql`stored.gap`)} OFFSET 0) detail
-      WHERE s."scopeKind" NOT IN (${askRetryScope}, 'importReview') AND ${openScopeWorkWhere(sql`s.gaps`, sql`s."mergedIntoKey"`)}
-        AND NOT ${storedCatalogResearchWait(sql`s."scopeKind"`, sql`s."scopeKey"`, sql`stored.gap`)}
-        AND ${livePublishedPair(sql`s."scopeKind"`, sql`s."scopeKey"`)}
-        ${options.memberPartyId === undefined ? sql`` : sql`AND ${financialClaimGroupVisible(sql`detail.gap`, sql`${options.memberPartyId}::uuid`)}`}
-        ${options.selectedCause?.reconciler ? sql`AND s."scopeKind" = ${options.selectedCause.reconciler}` : sql``}
-        ${options.selectedCause?.gapKind ? sql`AND detail.gap->>'kind' = ${options.selectedCause.gapKind}` : sql``}
-        ${options.selectedCause?.workClass ? sql`AND detail.gap->>'workClass' = ${options.selectedCause.workClass}` : sql``}
-        ${
-          options.excludePublishedQuality
-            ? sql`AND NOT (s."scopeKind" = 'quality' AND s.rules IS NOT DISTINCT FROM 'derived-work'
-          AND detail.gap->>'cohort' IS NOT NULL)`
-            : sql``
-        }
-        ${
-          options.workClass === "member_hold"
-            ? sql``
-            : sql`AND (NOT (s."scopeKind" IN ('bankEvent', 'purchaseEvent') AND starts_with(s."scopeKey", 'work:'))
-          OR (s."scopeKind" = 'bankEvent' AND starts_with(s."scopeKey", 'work:payment-notice:'))
-          OR ${livePurchasePaperworkWait(sql`s."scopeKind"`, sql`s."scopeKey"`, sql`detail.gap`)})`
-        }
-        AND ${
-          options.workClass
-            ? sql`detail.gap->>'workClass' = ${options.workClass}`
-            : sql`detail.gap->>'workClass' <> ${gapWorkClass.enum.member_hold}`
-        }
-        AND detail.gap->>'askState' IS DISTINCT FROM ${kernelGap.shape.askState.unwrap().unwrap().enum.abandoned}
-        AND detail.gap->>${"inputHash"} IS NULL
-        ${
-          options.workClass === "member_hold"
-            ? sql`AND s.gaps @> '[{"actor":"you"}]'::jsonb
-              AND detail.gap->>'actor' = 'you'
-              AND detail.gap->>'holdKind' IS NOT NULL
-              AND (jsonb_array_length(coalesce(detail.gap->'actions', '[]'::jsonb)) > 0
-                OR (s."scopeKind" = ${PREPARED_IMPORT_SCOPE} AND detail.gap->>'holdKind' = ${"identity_ambiguity"}))`
-            : sql``
-        }
+    UNION ALL
+    SELECT
+      e.kind AS entity,
+      e.shortcode,
+      e.id,
+      s."scopeKind",
+      s."scopeKey",
+      coalesce(stored.gap->>'since', ${isoText(sql`e."createdAt"`)}) AS since,
+      CASE WHEN s.stage IN (${STAGE.ended}, ${STAGE.stuck}, ${STAGE.working})
+        THEN ${severity}
+        ELSE CASE WHEN stored.gap->>'workClass' = ${gapWorkClass.enum.member_hold} THEN 3 ELSE 4 END
+      END AS severity,
+      ${clusterKeySql(sql`e.kind`, sql`s."scopeKind"`, sql`stored.gap`)} AS cluster,
+      stored.gap->>${"input"} AS "firstGap",
+      stored.gap AS gap
+    FROM (${preparedImportScopeSql()}) s
+    CROSS JOIN LATERAL jsonb_array_elements(s.gaps) stored(gap)
+    JOIN "Entity" e ON e.id = s."scopeKey"::uuid AND e.kind = ${entitySchema.enum.run}
+      AND ${notDeleted(publicEntity)} AND e."mergedIntoId" IS NULL AND e.shortcode IS NOT NULL
+    JOIN "Run" r ON r.id = e.id AND ${notDeleted("r")}
+      AND r."ledgerPartyId" = ${viewerPartyId}::uuid
+      AND r."retiredAt" IS NULL AND r.status = ${"running"} AND r.purpose = ${"file_import"}
+    JOIN "LedgerParty" member ON member.id = r."ledgerPartyId"
+      AND member."userId" = r."actorUserId" AND ${notDeleted("member")}
+    WHERE ${
+      options.workClass
+        ? sql`stored.gap->>'workClass' = ${options.workClass}`
+        : sql`stored.gap->>'workClass' <> ${gapWorkClass.enum.member_hold}`
+    }
       ${
-        includeCatalogWaits(options)
-          ? sql`
-        UNION ALL
-        SELECT 'quality', "scopeKey", ${STAGE.waiting},
-          jsonb_build_object('kind', ${"evidence"}::text, 'workClass', ${"evidence_wait"}::text,
-            'holdKind', NULL, 'cause', ${"quality.catalog-research-wait"}::text, 'roster', ${"stable"}::text, 'input', reason,
-            'actor', ${RESEARCH_EVIDENCE_ACTOR}::text, 'actions', '[]'::jsonb),
-          ${isoText(sql`live.at`)}, ARRAY[]::text[]
-        FROM (${catalogResearchWaits()}) live`
+        options.workClass === "member_hold"
+          ? sql`AND stored.gap->>'actor' = 'you' AND stored.gap->>'holdKind' IS NOT NULL
+            AND (jsonb_array_length(coalesce(stored.gap->'actions', '[]'::jsonb)) > 0
+              OR stored.gap->>'holdKind' = ${"identity_ambiguity"})`
           : sql``
       }
+      ${options.selectedCause?.gapKind ? sql`AND stored.gap->>'kind' = ${options.selectedCause.gapKind}` : sql``}
+      ${options.selectedCause?.workClass ? sql`AND stored.gap->>'workClass' = ${options.selectedCause.workClass}` : sql``}
       ${
-        (!options.workClass || options.workClass === "agent_work") &&
-        (!options.selectedCause?.workClass ||
-          options.selectedCause.workClass === "agent_work") &&
-        (!options.selectedCause?.gapKind ||
-          options.selectedCause.gapKind === "decision")
-          ? sql`
-      UNION ALL
-      SELECT d."scopeKind", d."scopeKey", ${STAGE.stuck},
-        jsonb_build_object('kind', ${kernelGap.shape.kind.enum.decision}::text, 'workClass', ${gapWorkClass.enum.agent_work}::text,
-          'holdKind', NULL, 'cause', ${"kernel.isolated-failure"}::text, 'roster', ${"stable"}::text, 'input', 'Investigate the isolated reconciliation failure', 'actions', '[]'::jsonb),
-        ${isoText(sql`d."updatedAt"`)}, ARRAY[]::text[]
+        options.excludeDirty
+          ? sql`AND NOT EXISTS (SELECT 1 FROM "ScopeDirty" d WHERE d."scopeKind" = s."scopeKind" AND d."scopeKey" = s."scopeKey")`
+          : sql``
+      }
+      ${options.record ? sql`AND e.shortcode = ${options.record.shortcode}` : sql``}
+  `;
+}
+
+function catalogWaitsBranchSql(options: ScopeGapRecordOptions): SQL {
+  const eligible =
+    includeCatalogWaits(options) &&
+    (!options.entities ||
+      options.entities.some((e) => e === "product" || e === "vendor")) &&
+    (!options.record ||
+      options.record.entity === "product" ||
+      options.record.entity === "vendor");
+  if (!eligible) return sql``;
+  return sql`
+    UNION ALL
+    SELECT
+      e.kind AS entity,
+      e.shortcode,
+      e.id,
+      'quality'::text AS "scopeKind",
+      live."scopeKey",
+      coalesce(${isoText(sql`live.at`)}, ${isoText(sql`e."createdAt"`)}) AS since,
+      4 AS severity,
+      ${clusterKeySql(sql`e.kind`, sql`'quality'::text`, sql`detail.gap`)} AS cluster,
+      live.reason AS "firstGap",
+      detail.gap
+    FROM (${catalogResearchWaits()}) live
+    CROSS JOIN LATERAL (
+      SELECT jsonb_build_object(
+        'kind', ${"evidence"}::text,
+        'workClass', ${"evidence_wait"}::text,
+        'holdKind', NULL,
+        'cause', ${"quality.catalog-research-wait"}::text,
+        'roster', ${"stable"}::text,
+        'input', live.reason,
+        'actor', ${RESEARCH_EVIDENCE_ACTOR}::text,
+        'actions', '[]'::jsonb
+      ) AS gap
+    ) detail
+    JOIN "Entity" e
+      ON e.kind = split_part(live."scopeKey", ':', 1)
+      AND e.id = CASE WHEN pg_input_is_valid(split_part(live."scopeKey", ':', 2), ${"uuid"})
+                      THEN split_part(live."scopeKey", ':', 2)::uuid END
+      AND ${notDeleted(publicEntity)} AND e."mergedIntoId" IS NULL AND e.shortcode IS NOT NULL
+    WHERE ${
+      options.excludeDirty
+        ? sql`NOT EXISTS (SELECT 1 FROM "ScopeDirty" d WHERE d."scopeKind" = 'quality' AND d."scopeKey" = live."scopeKey")`
+        : sql`true`
+    }
+      ${options.entities ? sql`AND e.kind = ANY(${textArrayParam(options.entities)})` : sql``}
+      ${options.record ? sql`AND e.kind = ${options.record.entity} AND e.shortcode = ${options.record.shortcode}` : sql``}
+  `;
+}
+
+function isolatedFailuresBranchSql(
+  registry: KernelRegistry,
+  options: ScopeGapRecordOptions,
+  viewerPartyId: string | null,
+): SQL {
+  const eligible =
+    !options.excludeDirty &&
+    (!options.workClass || options.workClass === "agent_work") &&
+    (!options.selectedCause?.workClass ||
+      options.selectedCause.workClass === "agent_work") &&
+    (!options.selectedCause?.gapKind ||
+      options.selectedCause.gapKind === "decision");
+  if (!eligible) return sql``;
+  return sql`
+    UNION ALL
+    SELECT subject.entity, subject.shortcode, subject.id, m."scopeKind", m."scopeKey",
+      coalesce(m.since, ${isoText(sql`subject."createdAt"`)}) AS since,
+      1 AS severity,
+      ${clusterKeySql(sql`subject.entity`, sql`m."scopeKind"`, sql`m.gap`)} AS cluster,
+      m.gap->>${"input"} AS "firstGap", m.gap
+    FROM (
+      SELECT d."scopeKind", d."scopeKey",
+        jsonb_build_object(
+          'kind', ${kernelGap.shape.kind.enum.decision}::text,
+          'workClass', ${gapWorkClass.enum.agent_work}::text,
+          'holdKind', NULL,
+          'cause', ${"kernel.isolated-failure"}::text,
+          'roster', ${"stable"}::text,
+          'input', 'Investigate the isolated reconciliation failure',
+          'actions', '[]'::jsonb
+        ) AS gap,
+        ${isoText(sql`d."updatedAt"`)} AS since
       FROM "ScopeDirty" d JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
       WHERE d.attempts > ${MAX_SCOPE_ATTEMPTS} AND s."errorClass" = 'isolated' AND s."mergedIntoKey" IS NULL
         AND (NOT starts_with(d."scopeKey", 'work:')
           OR (d."scopeKind" = 'bankEvent' AND starts_with(d."scopeKey", 'work:payment-notice:')))
         ${options.selectedCause?.reconciler ? sql`AND d."scopeKind" = ${options.selectedCause.reconciler}` : sql``}
-      `
-          : sql``
-      }
-    ), actionable AS MATERIALIZED (
-      SELECT m.*, coalesce(m."scopeKind" = 'purchaseEvent' AND (
-        (m.gap->>'workClass' = ${gapWorkClass.enum.agent_work} AND (
-          starts_with(m."scopeKey", 'order:')
-          OR (m.gap->>'kind' = ${kernelGap.shape.kind.enum.decision}
-            AND jsonb_array_length(coalesce(m.gap->'actions', '[]'::jsonb)) = 0
-            AND EXISTS (
-              -- Accepted orders can settle on the bank transaction scope.
-              SELECT 1 FROM "EvidenceBinding" binding
-              WHERE binding."scopeKind" = 'purchaseEvent'
-                AND binding."factKind" = 'orderObservation'
-                AND ((binding.basis = ${bindingBasis.enum.baseline} AND binding."scopeKey" = m."scopeKey")
-                  OR (binding.basis <> ${bindingBasis.enum.baseline} AND binding."eventKey" = m."scopeKey"))
-            )
-          )
-        ))
-        OR (m.gap->>'kind' = ${kernelGap.shape.kind.enum.evidence} AND m.gap->>'input' = ${pricedOrderLinesWait})
-      ), false) AS "preferPurchase"
-      FROM member_scopes m WHERE NOT EXISTS (
-        SELECT 1 FROM "ScopeDirty" d
-        WHERE d."scopeKind" = m."scopeKind" AND d."scopeKey" = m."scopeKey"
-          AND (${!!options.excludeDirty} OR m.gap->'actions' @> ${JSON.stringify([{ field: GROUP_ANSWER_FIELD }])}::jsonb)
-      )
-    ), scope_records AS (
-      SELECT DISTINCT ON (entity, shortcode, cluster) entity, shortcode, id, "scopeKind", "scopeKey",
-        since, severity, cluster, "firstGap", gap
+    ) m
+    JOIN LATERAL (
+      SELECT e.id, e.kind AS entity, e.shortcode, e."createdAt"
       FROM (
-        SELECT subject.*, coalesce(m.since, ${isoText(sql`subject."createdAt"`)}) AS since,
-          m.gap->>${"input"} AS "firstGap", m.gap,
-          ${clusterKeySql(sql`subject.entity`, sql`m."scopeKind"`, sql`m.gap`)} AS cluster,
-          CASE WHEN stage IN (${STAGE.ended}, ${STAGE.stuck}, ${STAGE.working})
-            THEN ${severity} ELSE CASE WHEN m.gap->>'workClass' = ${gapWorkClass.enum.member_hold} THEN 3 ELSE 4 END END AS severity
-        FROM (${canonicalSubjects(sql`actionable`)}) subject
-        JOIN actionable m USING ("scopeKind", "scopeKey", "preferPurchase")
-        WHERE subject.shortcode IS NOT NULL
-          AND (
-            subject.entity <> ${entitySchema.enum.email}
-            OR EXISTS (
-              SELECT FROM "Email" source WHERE source.id = subject.id AND ${notDeleted("source")}
-                ${options.memberPartyId === undefined ? sql`` : sql`AND source."ledgerPartyId" = ${options.memberPartyId}::uuid`}
-                AND (m."scopeKind" <> 'bankEvent'
-                  OR NOT starts_with(m."scopeKey", 'work:payment-notice:')
-                  OR source."ledgerPartyId" = ${options.memberPartyId ?? options.retryMemberPartyId ?? null}::uuid)
-                AND (
-                  m."scopeKind" <> 'emailState'
-                  OR (m.gap->>'cohort' IS DISTINCT FROM 'email:import-gap' AND m.gap->>'workClass' <> ${gapWorkClass.enum.member_hold})
-                  OR source.status = ${sqlEnumConstant(emailStatus, "unsettled")}
-                )
-            )
-          )
-          AND (m."scopeKind" <> ${PREPARED_IMPORT_SCOPE} OR EXISTS (
-            SELECT FROM "Run" r JOIN "LedgerParty" member ON member.id = r."ledgerPartyId"
-              AND member."userId" = r."actorUserId" AND ${notDeleted("member")}
-            WHERE r.id = subject.id AND ${notDeleted("r")}
-              AND r."ledgerPartyId" = ${options.retryMemberPartyId ?? options.memberPartyId ?? null}::uuid
-              AND r."retiredAt" IS NULL AND r.status = ${"running"} AND r.purpose = ${"file_import"}
-          ))
-          ${options.entities ? sql`AND subject.entity IN (SELECT jsonb_array_elements_text(${JSON.stringify(options.entities)}::jsonb))` : sql``}
-          ${options.record ? sql`AND subject.entity = ${options.record.entity} AND subject.shortcode = ${options.record.shortcode}` : sql``}
-      ) ranked
-      ORDER BY entity, shortcode, cluster, since, "scopeKind", "scopeKey"
+        SELECT k."entityId" AS id, k.entity AS kind
+        FROM "RecordKey" k
+        WHERE k."scopeKind" = m."scopeKind" AND k."scopeKey" = m."scopeKey"
+          AND k."mergedAt" IS NULL AND k."rejectedAt" IS NULL
+        UNION ALL
+        SELECT CASE WHEN pg_input_is_valid(split_part(m."scopeKey", ':', 2), ${"uuid"})
+                    THEN split_part(m."scopeKey", ':', 2)::uuid END,
+          split_part(m."scopeKey", ':', 1)
+        WHERE m."scopeKind" IN ('fields', 'quality')
+          AND pg_input_is_valid(split_part(m."scopeKey", ':', 2), ${"uuid"})
+          AND m."scopeKey" = split_part(m."scopeKey", ':', 1) || ':' || split_part(m."scopeKey", ':', 2)
+        UNION ALL
+        SELECT CASE WHEN pg_input_is_valid(m."scopeKey", ${"uuid"}) THEN m."scopeKey"::uuid END,
+          consumer.entity
+        FROM (
+          SELECT * FROM jsonb_to_recordset(${JSON.stringify(machineryConsumers(registry))}::jsonb) c(entity text, kind text)
+          ${registry.reconcilers.has("emailState") ? sql`UNION SELECT ${entitySchema.enum.email}::text, 'emailState'` : sql``}
+        ) consumer
+        WHERE consumer.kind = m."scopeKind" AND pg_input_is_valid(m."scopeKey", ${"uuid"})
+        UNION ALL
+        SELECT CASE WHEN pg_input_is_valid(split_part(m."scopeKey", ':', 3), ${"uuid"})
+                    THEN split_part(m."scopeKey", ':', 3)::uuid END,
+          ${entitySchema.enum.email}
+        WHERE m."scopeKind" = 'bankEvent' AND starts_with(m."scopeKey", 'work:payment-notice:')
+      ) ref
+      JOIN "Entity" e ON e.id = ref.id AND e.kind = ref.kind
+        AND ${notDeleted(publicEntity)} AND e."mergedIntoId" IS NULL AND e.shortcode IS NOT NULL
+      ORDER BY (e.kind = 'sourceOccurrence'), e.kind, e.shortcode
+      LIMIT 1
+    ) subject ON true
+    WHERE (
+      subject.entity <> ${entitySchema.enum.email}
+      OR EXISTS (
+        SELECT 1 FROM "Email" source WHERE source.id = subject.id AND ${notDeleted("source")}
+          ${options.memberPartyId === undefined ? sql`` : sql`AND source."ledgerPartyId" = ${options.memberPartyId}::uuid`}
+          AND (m."scopeKind" <> 'bankEvent'
+            OR NOT starts_with(m."scopeKey", 'work:payment-notice:')
+            OR source."ledgerPartyId" = ${viewerPartyId}::uuid)
+      )
     )
-    SELECT * FROM scope_records
-    ${
-      options.retryMemberPartyId !== undefined
-        ? sql`
+    ${options.entities ? sql`AND subject.entity = ANY(${textArrayParam(options.entities)})` : sql``}
+    ${options.record ? sql`AND subject.entity = ${options.record.entity} AND subject.shortcode = ${options.record.shortcode}` : sql``}
+  `;
+}
+
+function askRetryBranchSql(options: ScopeGapRecordOptions): SQL {
+  if (options.retryMemberPartyId === undefined) return sql``;
+  return sql`
     UNION ALL
     SELECT candidate.entity, candidate.shortcode, candidate.id, candidate.gap->>'feature', NULL::text, candidate.gap->>'since',
       CASE WHEN candidate.gap->>'workClass' = ${gapWorkClass.enum.member_hold} THEN 3 ELSE 4 END,
@@ -403,10 +364,129 @@ export function scopeGapRecordsSql(
       ${options.selectedCause?.gapKind ? sql`AND candidate.gap->>'kind' = ${options.selectedCause.gapKind}` : sql``}
       ${options.selectedCause?.workClass ? sql`AND candidate.gap->>'workClass' = ${options.selectedCause.workClass}` : sql``}
       ${options.entities ? sql`AND candidate.entity = ANY(${textArrayParam(options.entities)})` : sql``}
-    `
-        : sql``
-    }
+  `;
+}
+
+export function scopeGapRecordsSql(
+  registry: KernelRegistry,
+  options: ScopeGapRecordOptions = {},
+): SQL {
+  const viewerPartyId =
+    options.memberPartyId ?? options.retryMemberPartyId ?? null;
+  return sql`
+    WITH scope_records AS (
+      SELECT DISTINCT ON (entity, shortcode, cluster) entity, shortcode, id, "scopeKind", "scopeKey",
+        since, severity, cluster, "firstGap", gap
+      FROM (
+        SELECT
+          w.entity,
+          w.shortcode,
+          w."entityId" AS id,
+          w."scopeKind",
+          w."scopeKey",
+          w.since,
+          w.severity,
+          w.cluster,
+          w."firstGap",
+          w.gap
+        FROM "WorkItem" w
+        WHERE ${
+          options.workClass
+            ? sql`w."workClass" = ${options.workClass}`
+            : sql`w."workClass" <> ${gapWorkClass.enum.member_hold}`
+        }
+          ${
+            options.workClass === "member_hold"
+              ? sql`AND w.actor = 'you' AND w."holdKind" IS NOT NULL AND w."hasActions"`
+              : sql`AND NOT w."isWorkKey"`
+          }
+          ${options.selectedCause?.reconciler ? sql`AND w."scopeKind" = ${options.selectedCause.reconciler}` : sql``}
+          ${options.selectedCause?.gapKind ? sql`AND w."gapKind" = ${options.selectedCause.gapKind}` : sql``}
+          ${options.selectedCause?.workClass ? sql`AND w."workClass" = ${options.selectedCause.workClass}` : sql``}
+          ${options.excludePublishedQuality ? sql`AND NOT w."isPublishedQuality"` : sql``}
+          ${
+            options.memberPartyId === undefined
+              ? sql``
+              : sql`AND ${financialClaimGroupVisible(sql`w.gap`, sql`${options.memberPartyId}::uuid`)}
+                AND (w.entity <> ${entitySchema.enum.email} OR w."memberPartyId" = ${options.memberPartyId}::uuid)`
+          }
+          AND (NOT w."memberScoped" OR w."memberPartyId" = ${viewerPartyId}::uuid)
+          AND (
+            w.entity <> ${entitySchema.enum.email}
+            OR w."scopeKind" <> 'emailState'
+            OR (w.gap->>'cohort' IS DISTINCT FROM 'email:import-gap' AND w."workClass" <> ${gapWorkClass.enum.member_hold})
+            OR EXISTS (
+              SELECT 1 FROM "Email" source
+              WHERE source.id = w."entityId" AND ${notDeleted("source")}
+                AND source.status = ${sqlEnumConstant(emailStatus, "unsettled")}
+            )
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM "ScopeDirty" d
+            WHERE d."scopeKind" = w."scopeKind" AND d."scopeKey" = w."scopeKey"
+              AND (${!!options.excludeDirty} OR w."isGroupAnswer")
+          )
+          ${options.entities ? sql`AND w.entity = ANY(${textArrayParam(options.entities)})` : sql``}
+          ${options.record ? sql`AND w.entity = ${options.record.entity} AND w.shortcode = ${options.record.shortcode}` : sql``}
+        ${preparedImportBranchSql(options, viewerPartyId)}
+        ${catalogWaitsBranchSql(options)}
+        ${isolatedFailuresBranchSql(registry, options, viewerPartyId)}
+      ) ranked
+      ORDER BY entity, shortcode, cluster, since, "scopeKind", "scopeKey"
+    )
+    SELECT * FROM scope_records
+    ${askRetryBranchSql(options)}
 `;
+}
+
+/** Fast Needs-you total count for the sidebar / `workQueue.status` badge. */
+export async function countNeedsYou(
+  db: Database,
+  registry: KernelRegistry,
+  options: Pick<
+    NeedsYouOptions,
+    "additional" | "entities" | "memberPartyId"
+  > = {},
+): Promise<number> {
+  const additional = (options.additional ?? []).filter(
+    (row) =>
+      row.workClass === "member_hold" &&
+      (!options.entities || options.entities.includes(row.entity)),
+  );
+  const {
+    rows: [row],
+  } = await repositoryQueries(db).execute<{ count: number }>(sql`
+    WITH eligible AS (
+      ${scopeGapRecordsSql(registry, {
+        workClass: "member_hold",
+        entities: options.entities,
+        memberPartyId: options.memberPartyId,
+        retryMemberPartyId: options.memberPartyId,
+      })}
+    ), candidates AS (
+      SELECT entity, shortcode, cluster FROM eligible
+      ${
+        additional.length
+          ? sql`
+      UNION ALL
+      SELECT extra.item->>'entity', extra.item->>${"shortcode"},
+        ${clusterKeySql(sql`extra.item->>'entity'`, sql`extra.item->>'reconciler'`, sql`detail.gap`)}
+      FROM jsonb_array_elements(${JSON.stringify(additional)}::jsonb) extra(item)
+      CROSS JOIN LATERAL (SELECT jsonb_build_object(
+        'input', extra.item->>'firstGap', 'kind', extra.item->>'gapKind',
+        'cohort', extra.item->>'cohort',
+        'workClass', extra.item->>'workClass', 'holdKind', extra.item->>'holdKind',
+        'actions', coalesce(extra.item->'actions', '[]'::jsonb)
+      ) AS gap) detail
+      `
+          : sql``
+      }
+    )
+    SELECT count(*)::int AS count FROM (
+      SELECT DISTINCT entity, shortcode, cluster FROM candidates
+    ) deduped
+  `);
+  return row?.count ?? 0;
 }
 
 /**

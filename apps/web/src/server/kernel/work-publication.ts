@@ -5,6 +5,7 @@ import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import type { ScopeRef } from "~/server/kernel/define";
+import { syncWorkItemsForScopes } from "~/server/kernel/work-item-projection";
 export const RESEARCH_DUPLICATE_SCOPE = "researchDuplicate";
 
 export const researchDuplicateScope = (subject: string, other: string) => ({
@@ -32,6 +33,7 @@ export async function publishWorkGap(
     await q.execute(sql`DELETE FROM "ScopeState"
       WHERE "scopeKind" = ${scope.kind} AND "scopeKey" = ${scope.key}
         AND rules = 'work-publication'`);
+    await syncWorkItemsForScopes(q, [scope]);
     return;
   }
   await q.execute(sql`
@@ -49,4 +51,5 @@ export async function publishWorkGap(
       "reconciledAt" = excluded."reconciledAt"
     WHERE "ScopeState".rules = 'work-publication' AND "ScopeState"."mergedIntoKey" IS NULL
   `);
+  await syncWorkItemsForScopes(q, [scope]);
 }

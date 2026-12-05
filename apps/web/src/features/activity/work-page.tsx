@@ -5,6 +5,7 @@ import {
   useMutation,
   useSuspenseQuery,
 } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -358,14 +359,7 @@ function StuckLine({
 
 function WorkDiagnostics({ now }: { now: number }) {
   const diagnostics = useDiagnostics();
-  return (
-    <>
-      <StuckWork read={diagnostics} now={now} />
-      {diagnostics.data ? (
-        <WriteGate gate={diagnostics.data.writeGate} />
-      ) : null}
-    </>
-  );
+  return <StuckWork read={diagnostics} now={now} />;
 }
 
 /** Stuck work by kind; each line opens to its items, their diagnostics and per-item retry. */
@@ -398,25 +392,14 @@ function StuckWork({ read, now }: { read: DiagnosticsRead; now: number }) {
   );
 }
 
-function WriteGate({ gate }: { gate: Diagnostics["writeGate"] }) {
-  const duration = (ms: number | null) =>
-    ms === null ? "unknown" : `${formatCount(ms)} ms`;
-  return (
-    <Disclosure summary="Household write gate">
-      <p className="text-sm text-muted-foreground">
-        {formatCount(gate.waiting)} database waiters · longest current wait{" "}
-        {duration(gate.longestCurrentWaitMs)} · holder transaction age{" "}
-        {duration(gate.holderTransactionAgeMs)}
-      </p>
-      <p className="text-sm text-muted-foreground">
-        {formatCount(gate.retainedRefusalCount)} open items retain a gate
-        refusal. Historical refusal totals are unknown.
-      </p>
-    </Disclosure>
-  );
-}
+const SECONDARY_WORK_LINKS = [
+  { to: "/work/background", label: "Background" },
+  { to: "/work/suggestions", label: "Changes by Cubby" },
+  { to: "/work/standing-rules", label: "Standing rules" },
+  { to: "/work/history", label: "History" },
+] as const;
 
-/** Kernel health, member gaps and stuck work; the Work tabs reach the queue, research and history. */
+/** Kernel health, member gaps and stuck work; the Work tabs reach the queue, while secondary routes stay one click away. */
 export function WorkPage({
   fromRetiredJobs,
   renderedAt,
@@ -448,6 +431,20 @@ export function WorkPage({
       >
         <WorkDiagnostics now={now} />
       </QuerySection>
+      <nav
+        aria-label="More work views"
+        className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-border pt-4 text-sm text-muted-foreground"
+      >
+        {SECONDARY_WORK_LINKS.map((item) => (
+          <Link
+            key={item.to}
+            to={item.to}
+            className="hover:text-foreground hover:underline"
+          >
+            {item.label}
+          </Link>
+        ))}
+      </nav>
     </Stack>
   );
 }

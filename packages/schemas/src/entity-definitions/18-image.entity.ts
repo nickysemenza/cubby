@@ -902,6 +902,17 @@ export const { definition, readSchemas } = defineEntityModel(
           kind: "timestamp",
           nullable: true,
         },
+        {
+          output: false,
+          key: "photoEmbedFailedAt",
+          kind: "timestamp",
+          nullable: true,
+        },
+        {
+          output: false,
+          key: "photoEmbedAttempts",
+          kind: "number",
+        },
         // Server-composed text for the evidence above (`display.detailLabelPath`).
         labelField("provenanceEvidenceLabel", "Image provenance evidence"),
       ],
@@ -998,6 +1009,8 @@ export const { definition, readSchemas } = defineEntityModel(
         "metadataError",
         "photoVectorHash",
         "photoEmbeddedAt",
+        "photoEmbedFailedAt",
+        { key: "photoEmbedAttempts", defaultValue: 0 },
         { key: "createdAt" },
         { key: "updatedAt", specialized: "updated-at" },
         "deletedAt",

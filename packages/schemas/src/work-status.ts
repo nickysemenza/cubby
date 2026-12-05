@@ -21,6 +21,8 @@ export const workStatus = z.object({
   behind: z.boolean(),
   stuckGroups: z.array(stuckGroup).default([]),
   stuckCount: z.number().int().nonnegative().default(0),
+  /** Actionable Needs-you holds visible to the signed-in member. */
+  needsYouCount: z.number().int().nonnegative().default(0),
 });
 export type WorkStatus = z.infer<typeof workStatus>;
 

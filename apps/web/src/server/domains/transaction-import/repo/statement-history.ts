@@ -34,6 +34,7 @@ import {
   type DecisionInput,
 } from "~/server/kernel/api";
 import { withScopeWorkClass } from "~/server/kernel/context";
+import { syncWorkItemsForScopes } from "~/server/kernel/work-item-projection";
 
 const PAGE_SIZE = 32;
 export const CLASSIFY_HISTORY = STATEMENT_HISTORY_PASS;
@@ -358,11 +359,17 @@ export async function acceptPage(
     };
   }
   await withScopeWorkClass(true, () => decide(tx, actor, decisions));
-  if (heads.length)
+  if (heads.length) {
+    const keys = heads.map((head) => head.occurrenceId);
     await q.execute(sql`DELETE FROM "ScopeState"
       WHERE "scopeKind" = ${STATEMENT_HISTORY_FAILURE_SCOPE}
-        AND "scopeKey" = ANY(${textArrayParam(heads.map((head) => head.occurrenceId))})
+        AND "scopeKey" = ANY(${textArrayParam(keys)})
         AND rules = 'work-publication'`);
+    await syncWorkItemsForScopes(
+      q,
+      keys.map((key) => ({ kind: STATEMENT_HISTORY_FAILURE_SCOPE, key })),
+    );
+  }
   return {
     accepted: request.totals.accepted + heads.length,
     alreadyBooked,
@@ -508,7 +515,8 @@ export async function historyBooking(db: Database, occurrenceId: string) {
 
 /** Restore the open failures from the selection cursor without revisiting a bank record. */
 export async function publishHistoryFailures(db: Database, cursor: Scan) {
-  await repositoryQueries(db).execute(sql`
+  const q = repositoryQueries(db);
+  const inserted = await q.execute<{ scopeKey: string }>(sql`
     WITH selections AS (
       SELECT ${cursor.selection}::text AS key, ${JSON.stringify(cursor)}::jsonb AS cursor, now() AS at
     ), owed AS (
@@ -541,7 +549,16 @@ export async function publishHistoryFailures(db: Database, cursor: Scan) {
       )), at
     FROM owed
     ON CONFLICT ("scopeKind", "scopeKey") DO NOTHING
+    RETURNING "scopeKey"
   `);
+  if (inserted.rows.length)
+    await syncWorkItemsForScopes(
+      q,
+      inserted.rows.map((row) => ({
+        kind: STATEMENT_HISTORY_FAILURE_SCOPE,
+        key: row.scopeKey,
+      })),
+    );
 }
 
 /** A completed selection can retain open failures even though it will not run again. */
@@ -566,7 +583,8 @@ export async function recoverHistoryPublications(db: Database) {
 /** Return an interrupted selection to the exact retained occurrence. Its
  * earlier forward cursor and unrelated failure receipts remain in force. */
 export async function resumeInterruptedHistory(db: Database) {
-  await repositoryQueries(db).execute(sql`
+  const q = repositoryQueries(db);
+  const deleted = await q.execute<{ scopeKey: string }>(sql`
     WITH interrupted AS (
       SELECT p.key, candidate.id, candidate.error
       FROM "Pass" p CROSS JOIN LATERAL (
@@ -599,5 +617,14 @@ export async function resumeInterruptedHistory(db: Database) {
     )
     DELETE FROM "ScopeState" s USING resumed
     WHERE s."scopeKind" = ${STATEMENT_HISTORY_FAILURE_SCOPE} AND s."scopeKey" = resumed.id
-      AND s.rules = 'work-publication'`);
+      AND s.rules = 'work-publication'
+    RETURNING s."scopeKey"`);
+  if (deleted.rows.length)
+    await syncWorkItemsForScopes(
+      q,
+      deleted.rows.map((row) => ({
+        kind: STATEMENT_HISTORY_FAILURE_SCOPE,
+        key: row.scopeKey,
+      })),
+    );
 }

@@ -147,6 +147,18 @@ export const preparedImportWorkSql = () => sql`
     AND ${preparedImportWaitingSql({ id: sql`r.id`, purpose: sql`r.purpose`, status: sql`r.status` })}`;
 
 /**
+ * Derived `preparedImport` scope rows for waiting prepared-import Runs.
+ */
+export const preparedImportScopeSql = () => sql`
+  SELECT ${PREPARED_IMPORT_SCOPE}::text AS "scopeKind", w."runId"::text AS "scopeKey",
+    CASE WHEN w.ready THEN ${preparedImportStage.ready} ELSE ${preparedImportStage.held} END AS stage,
+    jsonb_build_array(CASE WHEN w.ready THEN ${JSON.stringify(preparedImportReadyGap)}::jsonb
+      ELSE ${JSON.stringify(preparedImportHeldGap)}::jsonb || jsonb_build_object('cohort', w."runId"::text) END
+      || jsonb_build_object('since', ${isoText(sql`w.at`)})) AS gaps,
+    NULL::text AS "mergedIntoKey", ${"derived"}::text AS rules, NULL::timestamp AS "inputsChangedAt", w.at AS "reconciledAt"
+  FROM (${preparedImportWorkSql()}) w`;
+
+/**
  * `ScopeState` for Work readers: stored scopes plus each waiting prepared
  * import as a derived `preparedImport` scope with one gap since its receipt.
  */
@@ -154,13 +166,7 @@ export const workScopeStateSql = () => sql`(
   SELECT "scopeKind", "scopeKey", stage, gaps, "mergedIntoKey", rules, "inputsChangedAt", "reconciledAt"
   FROM "ScopeState" WHERE "scopeKind" <> ${PREPARED_IMPORT_SCOPE}
   UNION ALL
-  SELECT ${PREPARED_IMPORT_SCOPE}::text, w."runId"::text,
-    CASE WHEN w.ready THEN ${preparedImportStage.ready} ELSE ${preparedImportStage.held} END,
-    jsonb_build_array(CASE WHEN w.ready THEN ${JSON.stringify(preparedImportReadyGap)}::jsonb
-      ELSE ${JSON.stringify(preparedImportHeldGap)}::jsonb || jsonb_build_object('cohort', w."runId"::text) END
-      || jsonb_build_object('since', ${isoText(sql`w.at`)})),
-    NULL::text, ${"derived"}::text, NULL::timestamp, w.at
-  FROM (${preparedImportWorkSql()}) w
+  ${preparedImportScopeSql()}
 )`;
 
 export const RUN_EXECUTE_PASS = "run.execute";

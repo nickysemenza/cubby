@@ -26,7 +26,6 @@ import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb } from "~/server/db/helpers/core";
 import { ask } from "~/server/db/kernel-schema";
 import { project, financialAccount } from "~/server/db/schema";
-import { WorkReadSliceExpired } from "~/server/db/work-read-budget";
 import { writeProductConversionCoverageProjection } from "~/server/domains/product/repo/conversion-coverage";
 import {
   readKernelDiagnostics,
@@ -38,6 +37,7 @@ import {
   computeWorkDiagnosticFacts,
 } from "~/server/domains/work/service/work-diagnostics";
 import { resolveFilterTokens } from "~/server/entity-kernel/filter-tokens";
+import { createAppError } from "~/server/errors/app-error";
 import { needsYou } from "~/server/kernel/api";
 import { askBlockedGap } from "~/server/kernel/ask-gap";
 import { drainStoredDerived } from "~/server/testing/background-queue";
@@ -321,7 +321,10 @@ describe("composed Work queue engine", () => {
     const slow = {
       ...fakeSource("slow", [], { executor: "agent" }),
       candidates: async () => {
-        throw new WorkReadSliceExpired();
+        throw createAppError(
+          "DATABASE_CONNECTION_TIMEOUT",
+          "Work read timed out",
+        );
       },
     };
     const composition = {
@@ -917,6 +920,11 @@ describe("composed Work queue engine", () => {
       UPDATE "ScopeState" SET gaps = gaps || ${JSON.stringify([retryGap])}::jsonb
       WHERE "scopeKind" = 'fields' AND "scopeKey" = ${pendingProjectScope}
     `);
+    const { syncWorkItemsForScopes } = await import("~/server/kernel/api");
+    await syncWorkItemsForScopes(ctx.db, [
+      { kind: "fields", key: retryProjectScope },
+      { kind: "fields", key: pendingProjectScope },
+    ]);
     const memberWork = await needsYou(ctx.db, {
       selected: [{ entity: "project", shortcode: retryProject.output.id }],
     });

@@ -40,6 +40,11 @@ import { finalizeMerge } from "~/server/generic/merge/repo/core";
 import type { RemovableEntity } from "~/server/generic/removal/repo/core";
 import type { DeleteHooks } from "~/server/generic/removal/repo/dispositions";
 import { applyMergePolicy } from "~/server/generic/removal/repo/dispositions";
+import {
+  syncWorkItemsForEntities,
+  syncWorkItemsForScopes,
+  workItemConsumers,
+} from "~/server/kernel/work-item-projection";
 
 import type {
   ColumnRef,
@@ -553,6 +558,21 @@ export async function mergeRecords(
     for (const fact of moved.rows)
       keys.push(bindingFactKey({ kind: fact.factKind, id: fact.factId }));
   }
+  const consumers = workItemConsumers(registry);
+  await syncWorkItemsForScopes(
+    q,
+    [
+      ...scopes.values(),
+      ...(entity === "purchase"
+        ? [
+            { kind: "purchaseEvent", key: `work:purchase:${keepId}` },
+            { kind: "purchaseEvent", key: `work:purchase:${loserId}` },
+          ]
+        : []),
+    ],
+    consumers,
+  );
+  await syncWorkItemsForEntities(q, [keepId, loserId], consumers);
   return { merged: true, keepId, loserId, keys, scopes: [...scopes.values()] };
 }
 
@@ -572,6 +592,12 @@ export async function markRejected(
     SELECT ${recordKey.scopeKind} AS kind, ${recordKey.scopeKey} AS key
     FROM ${recordKey}
     WHERE ${recordKey.entity} = ${entity} AND ${recordKey.entityId} = ${entityId}::uuid`);
+  await syncWorkItemsForScopes(q, [
+    ...result.rows,
+    ...(entity === "purchase"
+      ? [{ kind: "purchaseEvent", key: `work:purchase:${entityId}` }]
+      : []),
+  ]);
   return result.rows;
 }
 
@@ -589,5 +615,15 @@ export async function clearRejected(
       scopeKind: recordKey.scopeKind,
       scopeKey: recordKey.scopeKey,
     });
-  return rows.map((row) => ({ kind: row.scopeKind, key: row.scopeKey }));
+  const scopes = rows.map((row) => ({
+    kind: row.scopeKind,
+    key: row.scopeKey,
+  }));
+  await syncWorkItemsForScopes(q, [
+    ...scopes,
+    ...(entity === "purchase"
+      ? [{ kind: "purchaseEvent", key: `work:purchase:${entityId}` }]
+      : []),
+  ]);
+  return scopes;
 }

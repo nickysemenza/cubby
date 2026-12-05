@@ -1,10 +1,12 @@
 # One view of the work
 
-Work (`/work`) shows Kernel health and Needs you grouped by cause. The sidebar
-uses the accessible total. Today on web and Apple shows the first five groups
-from the same digest. A group opens its records, evidence and current answer
-actions in Work Overview. A stuck model request shows its own retry and give-up
-actions.
+Work (`/work`) shows Kernel health and Needs you grouped by cause, with two
+top-level tabs: **Overview** (`/work`) and **Queue** (`/work/queue`). The
+sidebar badge and Work tab status read `needsYouCount` and `stuckCount` from
+`workQueue.status` in one query. Today on web and Apple shows the first five
+groups from the same Needs you digest. A group opens its records, evidence and
+current answer actions in Work Overview. A stuck model request shows its own
+retry and give-up actions.
 See [open work](#open-work) for routing.
 
 An exact approval previews the writes and Ask costs for one proposal or the
@@ -13,15 +15,42 @@ previewed proposals. The server skips any whose inputs or effects changed.
 From eligible record machinery, **Reconcile in a Sweep** opens a Run for
 review under the accepted-history rule.
 
-| Surface                                | Purpose                                                                                    |
-| -------------------------------------- | ------------------------------------------------------------------------------------------ |
-| Background (`/work/background`)        | Runnable work, deadlines, stops and failures.                                              |
-| Queue (`/work/queue`)                  | Live sources with Type, Owner, Family, Executor and Reason filters.                        |
-| Changes by Cubby (`/work/suggestions`) | Applied Suggestions and receipts. A record, family or Run scope opens pending Suggestions. |
-| History (`/work/history`)              | Retained Runs and changes.                                                                 |
-| Settings → Maintenance                 | Upkeep and one-off repairs.                                                                |
+Secondary work routes stay reachable by direct URL and from the links at the
+bottom of Work Overview:
+
+| Surface                                 | Purpose                                                                                    |
+| --------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Overview (`/work`)                      | Kernel health, Needs you, stuck work and links to secondary work views.                    |
+| Queue (`/work/queue`)                   | Live sources with Type, Owner, Family, Executor and Reason filters.                        |
+| Background (`/work/background`)         | Runnable work, deadlines, stops and failures.                                              |
+| Changes by Cubby (`/work/suggestions`)  | Applied Suggestions and receipts. A record, family or Run scope opens pending Suggestions. |
+| Standing rules (`/work/standing-rules`) | Standing account identities, Vendor aliases and mail purchasers.                           |
+| History (`/work/history`)               | Retained Runs and changes.                                                                 |
+| Settings → Maintenance                  | Upkeep and one-off repairs.                                                                |
 
 Work shows the next eligible time or the prerequisite it needs.
+
+## WorkItem projection, consistency check and rebuild
+
+Kernel gap reads (`machinery.needsYou`, `workQueue.status`, `workQueue.queue`,
+and `machinery.gaps`) read from the maintained `"WorkItem"` projection table
+instead of scanning and expanding `"ScopeState".gaps` JSONB on every request.
+Writers update `"WorkItem"` transactionally at four choke points:
+
+1. Kernel reconciliation and drift publication (`apply.ts`, `drift.ts`).
+2. Standalone `ScopeState` work publishers (`work-publication.ts`, `claim.ts`,
+   data-quality derived gaps, shipment packet holds, and statement-history failures).
+3. Entity identity tombstones, merges, and `RecordKey` rejection/merge repoints.
+4. Derived live overlays (`preparedImport` runs, catalog research waits, isolated
+   failures, and `askRetry` gaps) joined directly at read time.
+
+To audit or repair the projection after manual SQL intervention or migration:
+
+- **`workQueue.workItemConsistency`** compares `"WorkItem"` against the live
+  `ScopeState` projection and reports `consistent`, `storedCount`, `liveCount`,
+  `missingCount`, `extraCount`, `mismatchedCount`, and up to 25 drifting scopes.
+- **`workQueue.rebuildWorkItems`** transactionally deletes and repopulates
+  `"WorkItem"` from live `ScopeState` and returns the rebuilt `rowCount`.
 
 ## Standing rules
 

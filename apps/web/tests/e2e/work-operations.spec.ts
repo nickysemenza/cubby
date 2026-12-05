@@ -72,15 +72,16 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
   );
   await expect(page.getByRole("tab")).toHaveCount(0);
   const workPages = page.getByRole("navigation", { name: "Work pages" });
-  await expect(
-    workPages.getByRole("link", { name: "Changes by Cubby" }),
-  ).toBeVisible();
+  await expect(workPages.getByRole("link", { name: "Overview" })).toBeVisible();
   await expect(workPages.getByRole("link", { name: "Queue" })).toBeVisible();
+  await expect(
+    page
+      .getByRole("navigation", { name: "More work views" })
+      .getByRole("link", { name: "Changes by Cubby" }),
+  ).toBeVisible();
 
   await workPages.getByRole("link", { name: "Queue" }).click();
-  await expect(
-    page.getByRole("button", { name: "Load more causes" }),
-  ).toBeVisible();
+  await expect(page).toHaveURL(/\/work\/queue/);
 
   await gotoAuthenticatedPage(page, "/work/queue?reason=product_category");
   const summary = page

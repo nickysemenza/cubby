@@ -23,6 +23,7 @@ import { type Database } from "~/server/db/database";
 import { type RepositoryQueryTransaction as DrizzleTransaction } from "~/server/db/repository-access.boundary";
 import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
 import { entityIdentity } from "~/server/db/retained-tables";
+import { syncWorkItemsForEntities } from "~/server/kernel/work-item-projection";
 
 export type EntityIdentityResolution =
   | { state: "live"; kind: ShortcodeEntity; id: string; shortcode: string }
@@ -227,5 +228,10 @@ export async function recordMergeRedirects(
       kind: entityIdentity.kind,
       shortcode: entityIdentity.shortcode,
     });
+  if (redirected.length)
+    await syncWorkItemsForEntities(tx, [
+      keepId,
+      ...redirected.map((row) => row.id),
+    ]);
   return redirected;
 }
