@@ -27,6 +27,7 @@ export const observabilityContract = defineContract(
     }),
     markActivitySeen: mutation({
       exposure: "view",
+      note: "Browser and native Today page seen-marker; UI read state only",
       input: z.strictObject({}),
       output: activitySeen,
       invalidates: ["ledgerParty"],

@@ -104,7 +104,7 @@ export async function readNocTopology(
           metrics,
           funding,
           calendar,
-          input: { ...input, window },
+          input: { ...input, window, vendorId: vendorShortcode },
         }),
         availableVendors: evidence.availableVendors,
         neonState: "awake" as const,
