@@ -130,6 +130,32 @@ describe("MCP protocol smoke", () => {
           "product_enrichment",
         ]),
       );
+      const entityRead = tools.find((tool) => tool.name === "entity_read");
+      expect(entityRead?.description).toContain("{action, ...fields}");
+      expect(entityRead?.description).not.toContain("input.actions");
+      const fields = entityRead?.inputSchema.properties;
+      expect(fields).toHaveProperty("entity");
+      expect(fields).not.toHaveProperty("input");
+      expect(fields).toHaveProperty(
+        "action.enum",
+        expect.arrayContaining(["list"]),
+      );
+      expect(fields).toHaveProperty(
+        "action.enum",
+        expect.not.arrayContaining(["describe"]),
+      );
+
+      const staleCall = await client.callTool({
+        name: "entity_read",
+        arguments: { action: "describe", input: { actions: ["list"] } },
+      });
+      expect(staleCall.isError).toBe(true);
+      expect(staleCall._meta?.["cubby/error"]).toMatchObject({
+        code: "BAD_REQUEST",
+        reason: "INVALID_INPUT",
+        issues: [expect.objectContaining({ path: ["action"] })],
+      });
+
       // Unsupported problem types return before any database read.
       const result = await client.callTool({
         name: "activity_read",
