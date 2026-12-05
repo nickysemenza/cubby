@@ -2,6 +2,7 @@ export { suggestionContract } from "./suggestion.contract";
 export { shipmentContract } from "./shipment.contract";
 export { chatgptContract } from "./chatgpt.contract";
 export { workQueueContract } from "./work-queue.contract";
+export { observabilityContract } from "./observability.contract";
 export { workContract } from "./work.contract";
 export { importsContract } from "./imports.contract";
 /**

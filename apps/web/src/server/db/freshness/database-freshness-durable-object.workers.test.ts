@@ -269,3 +269,36 @@ describe("database notification Durable Object", () => {
     });
   });
 });
+
+it("retains snapshots through eviction, dirty marking and out-of-order writers", async () => {
+  const port = env.DB_FRESHNESS.getByName(crypto.randomUUID());
+  expect(await port.readObservabilitySnapshot("sources")).toBeNull();
+  const now = "2026-12-03T18:00:00.000Z";
+  await port.writeObservabilitySnapshot("sources", 1, "{}", now);
+  await port.writeObservabilitySnapshot("quality", 1, "{}", now);
+  await evictDurableObject(port);
+  await port.markObservabilitySnapshotDirty(["sources"]);
+  expect(await port.readObservabilitySnapshot("sources")).toEqual({
+    version: 1,
+    computedAt: now,
+    payload: "{}",
+    dirty: 1,
+  });
+  expect((await port.readObservabilitySnapshot("quality"))?.dirty).toBe(0);
+  await port.writeObservabilitySnapshot(
+    "sources",
+    1,
+    "older",
+    "2026-12-02T12:00:00.000Z",
+  );
+  expect((await port.readObservabilitySnapshot("sources"))?.payload).toBe("{}");
+  await port.markObservabilitySnapshotDirty();
+  expect((await port.readObservabilitySnapshot("quality"))?.dirty).toBe(1);
+  await port.writeObservabilitySnapshot(
+    "quality",
+    1,
+    "{}",
+    new Date(Date.now() - 2000).toISOString(),
+  );
+  expect((await port.readObservabilitySnapshot("quality"))?.dirty).toBe(1);
+});

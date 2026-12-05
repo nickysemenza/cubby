@@ -1,0 +1,234 @@
+import type { QualityOverview } from "@cubby/schemas/observability";
+import { render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
+import { createBrowserTestHarness } from "~/lib/test/browser-harness";
+
+import { QualityPage } from "./quality-page";
+
+const META: QualityOverview["meta"] = {
+  computedAt: "2026-12-04T18:00:00.000Z",
+  fromCache: false,
+  nightMode: false,
+  quietHoursActive: false,
+  quietHoursUntil: null,
+};
+
+const DATA: NonNullable<QualityOverview["data"]> = {
+  entityScorecard: [
+    {
+      entityType: "product",
+      label: "Product",
+      totalRecords: 120,
+      satisfied: 300,
+      open: 40,
+      excepted: 5,
+      unassessed: 15,
+      completenessPct: 88.2,
+      blockers: {
+        autoEnrichable: 12,
+        needsYou: 7,
+        waitingEvidence: 3,
+        terminalExempt: 2,
+      },
+    },
+    {
+      entityType: "recipe",
+      label: "Recipe",
+      totalRecords: 30,
+      satisfied: 60,
+      open: 0,
+      excepted: 0,
+      unassessed: 0,
+      completenessPct: 100,
+      blockers: {
+        autoEnrichable: 0,
+        needsYou: 0,
+        waitingEvidence: 0,
+        terminalExempt: 0,
+      },
+    },
+  ],
+  cohortTrend: [
+    {
+      cohortDate: "2026-11-05",
+      totalOpen: 90,
+      totalSatisfied: 250,
+      totalExcepted: 4,
+    },
+    {
+      cohortDate: "2026-12-04",
+      totalOpen: 40,
+      totalSatisfied: 360,
+      totalExcepted: 5,
+    },
+  ],
+  externalIdMatrix: [
+    {
+      entityType: "product",
+      kind: "gtin",
+      source: "barcode",
+      issuerVendorName: null,
+      coveredEntities: 80,
+      eligibleEntities: 120,
+      liveClaims: 95,
+      historicalClaims: 4,
+      missingPrimaryCount: 6,
+      softDeletedParentClaims: 1,
+      coveragePct: 66.7,
+    },
+    {
+      entityType: "recipe",
+      kind: "vendor_sku",
+      source: "vendor",
+      issuerVendorName: "Test Grocer",
+      coveredEntities: 10,
+      eligibleEntities: 30,
+      liveClaims: 10,
+      historicalClaims: 0,
+      missingPrimaryCount: 0,
+      softDeletedParentClaims: 0,
+      coveragePct: 33.3,
+    },
+  ],
+  typedEvidence: [
+    {
+      kind: "usda_fdc",
+      entityType: "product",
+      coveredEntities: 50,
+      eligibleEntities: 120,
+    },
+  ],
+  identityDisagreements: [
+    {
+      kind: "issuer_drift",
+      entityType: "product",
+      summary: "Synthetic issuer changed between claims",
+      count: 3,
+      sampleShortcode: null,
+    },
+  ],
+  provenanceMix: [
+    {
+      entityType: "product",
+      own: 400,
+      inherited: 120,
+      defaulted: 30,
+      allocated: 0,
+      computed: 60,
+      missing: 25,
+      ambiguous: 4,
+    },
+  ],
+  standingAnswerImpact: [
+    { label: "Synthetic pantry rule", affectedCount: 17, shortcode: "ZZZ-1" },
+  ],
+  recipeWaterfall: {
+    totalLines: 200,
+    linkedIngredient: 180,
+    linkedProduct: 120,
+    hasNutrition: 100,
+    hasUnitConversion: 90,
+    hasUsablePrice: 60,
+  },
+  leverageRanking: [
+    {
+      entityType: "product",
+      shortcode: "ZZZ-2",
+      label: "Synthetic oat milk",
+      gapKind: "nutrition",
+      affectedCount: 14,
+      impactSummary: "Unblocks 14 recipe lines",
+    },
+  ],
+};
+
+let harness: ReturnType<typeof createBrowserTestHarness>;
+let restoreDispatch: () => void;
+let answer: QualityOverview;
+
+beforeEach(() => {
+  harness = createBrowserTestHarness();
+  restoreDispatch = overrideOperationDispatch(async (operation) =>
+    operation === "observability.qualityOverview"
+      ? { ok: true, data: answer }
+      : Promise.reject(new Error(`unexpected ${operation}`)),
+  );
+});
+
+afterEach(() => {
+  restoreDispatch();
+  harness.dispose();
+});
+
+const renderView = (view: "scorecard" | "external-ids" | "lineage") =>
+  render(<QualityPage view={view} onViewChange={vi.fn()} />, {
+    wrapper: harness.wrapper,
+  });
+
+describe("/system/quality console", () => {
+  it("renders the scorecard, burn-down and leverage ranking", async () => {
+    answer = { meta: META, data: DATA };
+    renderView("scorecard");
+
+    expect(await screen.findByText("Entity scorecard")).toBeVisible();
+    const product = screen
+      .getByRole("rowheader", { name: "Product" })
+      .closest("tr") as HTMLElement;
+    expect(within(product).getByText("88.2%")).toBeVisible();
+    expect(screen.getByText("2 of 2 entities")).toBeVisible();
+    expect(screen.getByText("Open-check burn-down")).toBeVisible();
+    expect(screen.getByText("Fix once, show impact")).toBeVisible();
+    expect(screen.getByText("Unblocks 14 recipe lines")).toBeVisible();
+    expect(screen.getByRole("button", { name: /Refresh/ })).toBeEnabled();
+  });
+
+  it("renders the external ID matrix, evidence adapters and disagreements", async () => {
+    answer = { meta: META, data: DATA };
+    renderView("external-ids");
+
+    expect(await screen.findByText("External ID coverage")).toBeVisible();
+    expect(screen.getByText("gtin")).toBeVisible();
+    expect(screen.getByText("Test Grocer")).toBeVisible();
+    expect(screen.getByText("USDA FDC")).toBeVisible();
+    expect(screen.getByText("Issuer drift")).toBeVisible();
+    expect(
+      screen.getByText("Synthetic issuer changed between claims"),
+    ).toBeVisible();
+  });
+
+  it("renders provenance, standing answers and the recipe waterfall", async () => {
+    answer = { meta: META, data: DATA };
+    renderView("lineage");
+
+    expect(await screen.findByText("Provenance mix")).toBeVisible();
+    expect(screen.getByText("Synthetic pantry rule")).toBeVisible();
+    const waterfall = screen
+      .getByText("Has usable price")
+      .closest("tr") as HTMLElement;
+    expect(within(waterfall).getByText("30%")).toBeVisible();
+    expect(within(waterfall).getByText("30")).toBeVisible();
+  });
+
+  it("shows the cold-night state with refresh held during quiet hours", async () => {
+    answer = {
+      meta: {
+        computedAt: null,
+        fromCache: true,
+        nightMode: true,
+        quietHoursActive: true,
+        quietHoursUntil: "2026-12-05T15:00:00.000Z",
+      },
+      data: null,
+    };
+    renderView("scorecard");
+
+    expect(
+      await screen.findByText("No quality snapshot was retained for tonight."),
+    ).toBeVisible();
+    expect(screen.getByText(/Night cache · Neon sleeping until/)).toBeVisible();
+    expect(screen.getByRole("button", { name: /Refresh/ })).toBeDisabled();
+    expect(screen.queryByText("Entity scorecard")).toBeNull();
+  });
+});

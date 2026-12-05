@@ -1,15 +1,33 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { z } from "zod";
 
 import { Page } from "~/entity/page/page";
-import { EntityIntegrityTab } from "~/entity/platform/entity-integrity-tab";
+import {
+  QualityPage,
+  qualityView,
+} from "~/features/system/quality/quality-page";
+import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { pageTitle } from "~/lib/page-title";
 
+const searchSchema = z.object({
+  // An unknown view shows the scorecard rather than a route error.
+  view: qualityView.optional().catch(undefined),
+});
+
 export const Route = createFileRoute("/_authenticated/system/quality")({
+  validateSearch: searchSchema,
+  loader: ({ context }) => {
+    void context.queryClient.prefetchQuery(
+      observability.qualityOverview.queryOptions({}),
+    );
+  },
   component: QualityRoute,
   head: () => ({ meta: [{ title: pageTitle("Data quality") }] }),
 });
 
 function QualityRoute() {
+  const navigate = Route.useNavigate();
+  const { view } = Route.useSearch();
   return (
     <Page
       variant="list"
@@ -17,7 +35,18 @@ function QualityRoute() {
       layout="full"
       bodyGutter="standard"
     >
-      <EntityIntegrityTab />
+      <QualityPage
+        view={view}
+        onViewChange={(next) =>
+          void navigate({
+            search: (previous) => ({
+              ...previous,
+              view: next === "scorecard" ? undefined : next,
+            }),
+            replace: true,
+          })
+        }
+      />
     </Page>
   );
 }

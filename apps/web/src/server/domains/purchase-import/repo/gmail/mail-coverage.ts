@@ -60,7 +60,7 @@ import { readSenderAttributions } from "~/server/domains/purchase-import/repo/se
 
 import {
   chargeSearchKey,
-  listMemberMailboxes,
+  listCoverageMailboxes,
   listGmailSyncTargets,
   listUnallocatedCharges,
   type UnallocatedCharge,
@@ -275,7 +275,7 @@ async function loadMailCoverage(
     discoveryRuns,
     targets,
   ] = await Promise.all([
-    listMemberMailboxes(db),
+    listCoverageMailboxes(db),
     getDb(db)
       .select({
         id: vendor.id,
@@ -726,9 +726,12 @@ function projectMailCoverage(
     memberId: member.memberShortcode,
     memberName: member.name,
     // The provider's numeric account ID is not a readable mailbox name.
-    label:
-      members.filter((other) => other.ledgerPartyId === member.ledgerPartyId)
-        .length > 1
+    label: member.inbound
+      ? `${member.name} · inbox@`
+      : members.filter(
+            (other) =>
+              !other.inbound && other.ledgerPartyId === member.ledgerPartyId,
+          ).length > 1
         ? `${member.name} · Gmail ${members.slice(0, index + 1).filter((other) => other.ledgerPartyId === member.ledgerPartyId).length}`
         : `${member.name} · Gmail`,
     enabled: settings.enabledMailboxes.includes(member.mailboxId),
@@ -736,7 +739,7 @@ function projectMailCoverage(
       settings.controlledPauses.find(
         (pause) => pause.mailboxId === member.mailboxId,
       )?.enabledBefore ?? null,
-    canControl: member.userId === viewerUserId,
+    canControl: !member.inbound && member.userId === viewerUserId,
   }));
   const isFirstMailbox = (member: (typeof members)[number]) =>
     members.find((other) => other.ledgerPartyId === member.ledgerPartyId)
@@ -784,7 +787,7 @@ function projectMailCoverage(
     const firstMailbox = isFirstMailbox(member);
     return vendors.map((row) => {
       const searchTerms = terms.get(row.id) ?? [];
-      const queries = vendorQueries.get(row.id) ?? [];
+      const queries = member.inbound ? [] : (vendorQueries.get(row.id) ?? []);
       const searched = queries.map((query) =>
         currentScopedPosition(
           coverage,
@@ -849,7 +852,9 @@ function projectMailCoverage(
         ? vendorCharges.get(`${row.shortcode}/${member.ledgerPartyId}`)
         : undefined;
       return {
-        key: `${row.shortcode}/${member.mailboxId}`,
+        key: member.inbound
+          ? `${row.shortcode}/${member.memberShortcode}/${member.mailboxId}`
+          : `${row.shortcode}/${member.mailboxId}`,
         vendorId: row.shortcode,
         vendorName: row.name,
         vendorAccountId:

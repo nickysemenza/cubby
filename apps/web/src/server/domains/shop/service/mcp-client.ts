@@ -1,3 +1,4 @@
+import type { shopRateLimitSource } from "@cubby/schemas/shop-fields";
 import {
   Client,
   StreamableHTTPClientTransport,
@@ -9,7 +10,10 @@ import type { ShopOrderSearch } from "../policy/read";
 
 export class ShopRateLimitedError extends Error {
   readonly code = "shop_rate_limited";
-  constructor(readonly retryAfterMs: number) {
+  constructor(
+    readonly retryAfterMs: number,
+    readonly source: z.infer<typeof shopRateLimitSource> = "local_gate",
+  ) {
     super(`shop_rate_limited: Retry after ${retryAfterMs} ms.`);
   }
 }
@@ -17,7 +21,7 @@ export class ShopRateLimitedError extends Error {
 type ShopAccess = {
   accessToken(): Promise<string>;
   retryAfterMs(): Promise<number>;
-  limit(ms: number): Promise<number>;
+  limit(ms: number, http429?: boolean): Promise<number>;
 };
 
 const shopError = z.object({
@@ -73,7 +77,8 @@ export class ShopMcpClient {
       name === "get_account";
     if (authorized && !this.account) throw new Error("Shop account required.");
     const token = authorized ? await this.account?.accessToken() : null;
-    const limit = (ms: number) => this.account?.limit(ms) ?? ms;
+    const limit = (ms: number, http429: boolean) =>
+      this.account?.limit(ms, http429) ?? ms;
     let limited: ShopRateLimitedError | undefined;
     const transport = new StreamableHTTPClientTransport(
       new URL(SHOP_RESOURCE),
@@ -98,7 +103,10 @@ export class ShopMcpClient {
               response.headers.get("Retry-After"),
               Date.now(),
             );
-            limited = new ShopRateLimitedError(await limit(delay));
+            limited = new ShopRateLimitedError(
+              await limit(delay, true),
+              "http_429",
+            );
             await response.body?.cancel();
             throw limited;
           }
@@ -120,7 +128,8 @@ export class ShopMcpClient {
       ).data;
       if (refusal?.code === "rate_limited")
         throw new ShopRateLimitedError(
-          await limit((refusal.retry_after ?? 60) * 1000),
+          await limit((refusal.retry_after ?? 60) * 1000, false),
+          "upstream_tool",
         );
       if (result.isError)
         throw new Error(

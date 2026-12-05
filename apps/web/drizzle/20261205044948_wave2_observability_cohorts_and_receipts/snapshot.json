@@ -1,0 +1,602 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "024662e3-021e-4c66-b420-34efe6bc19b2",
+  "prevIds": [
+    "02fa98b0-93a1-40da-8d60-3287185809e1"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "QualitySnapshotCohort"
+      ],
+      "writes": [
+        "s|tbl|public.QualitySnapshotCohort",
+        "n|tbl|public.QualitySnapshotCohort",
+        "e|tbl|public.QualitySnapshotCohort",
+        "n|rel|public.QualitySnapshotCohort",
+        "n|type|public.QualitySnapshotCohort",
+        "n|rel|public.QualitySnapshotCohort_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "ShopSyncWindowReceipt"
+      ],
+      "writes": [
+        "s|tbl|public.ShopSyncWindowReceipt",
+        "n|tbl|public.ShopSyncWindowReceipt",
+        "e|tbl|public.ShopSyncWindowReceipt",
+        "n|rel|public.ShopSyncWindowReceipt",
+        "n|type|public.ShopSyncWindowReceipt",
+        "n|rel|public.ShopSyncWindowReceipt_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "LedgerParty",
+        "activitySeenAt"
+      ],
+      "writes": [
+        "s|col|public.LedgerParty.activitySeenAt",
+        "n|col|public.LedgerParty.activitySeenAt",
+        "e|col|public.LedgerParty.activitySeenAt"
+      ],
+      "reads": [
+        "n|tbl|public.LedgerParty",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ShopSyncWindowReceipt",
+        "ShopSyncWindowReceipt_run_window_key"
+      ],
+      "writes": [
+        "s|idx|public.ShopSyncWindowReceipt_run_window_key",
+        "n|idx|public.ShopSyncWindowReceipt_run_window_key",
+        "e|idx|public.ShopSyncWindowReceipt_run_window_key",
+        "n|rel|public.ShopSyncWindowReceipt_run_window_key"
+      ],
+      "reads": [
+        "n|tbl|public.ShopSyncWindowReceipt",
+        "n|sch|public",
+        "n|col|public.ShopSyncWindowReceipt.runId",
+        "n|col|public.ShopSyncWindowReceipt.windowFrom",
+        "n|col|public.ShopSyncWindowReceipt.windowTo"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "ShopSyncWindowReceipt"
+      ],
+      "writes": [
+        "s|fk|public.ShopSyncWindowReceipt.ShopSyncWindowReceipt_runId_Run_id_fkey",
+        "n|fk|public.ShopSyncWindowReceipt.ShopSyncWindowReceipt_runId_Run_id_fkey",
+        "e|fk|public.ShopSyncWindowReceipt.ShopSyncWindowReceipt_runId_Run_id_fkey",
+        "n|con|public.ShopSyncWindowReceipt.ShopSyncWindowReceipt_runId_Run_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.ShopSyncWindowReceipt",
+        "n|sch|public",
+        "n|tbl|public.Run",
+        "n|sch|public",
+        "n|col|public.ShopSyncWindowReceipt.runId",
+        "n|col|public.Run.id",
+        "e|uniqueness|public.Run.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "QualitySnapshotCohort",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "ShopSyncWindowReceipt",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "LedgerParty",
+        "name": "activitySeenAt",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "QualitySnapshotCohort",
+        "name": "cohortDate",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "QualitySnapshotCohort",
+        "name": "entityType",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "QualitySnapshotCohort",
+        "name": "checkKey",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "QualitySnapshotCohort",
+        "name": "satisfiedCount",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "QualitySnapshotCohort",
+        "name": "openCount",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "QualitySnapshotCohort",
+        "name": "exceptedCount",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "QualitySnapshotCohort",
+        "name": "unassessedCount",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "QualitySnapshotCohort",
+        "name": "ruleVersion",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "QualitySnapshotCohort",
+        "name": "updatedAt",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopSyncWindowReceipt",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopSyncWindowReceipt",
+        "name": "runId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopSyncWindowReceipt",
+        "name": "ledgerPartyId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopSyncWindowReceipt",
+        "name": "mode",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopSyncWindowReceipt",
+        "name": "windowFrom",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopSyncWindowReceipt",
+        "name": "windowTo",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopSyncWindowReceipt",
+        "name": "nativeOrders",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopSyncWindowReceipt",
+        "name": "emailOrders",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopSyncWindowReceipt",
+        "name": "standaloneShipments",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopSyncWindowReceipt",
+        "name": "linkedPurchases",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopSyncWindowReceipt",
+        "name": "pagesFetched",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopSyncWindowReceipt",
+        "name": "upstream429Count",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopSyncWindowReceipt",
+        "name": "localDeferralCount",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopSyncWindowReceipt",
+        "name": "completedAt",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopSyncWindowReceipt",
+        "name": "ShopSyncWindowReceipt_run_window_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "runId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "windowFrom",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "windowTo",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopSyncWindowReceipt",
+        "name": "ShopSyncWindowReceipt_runId_Run_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "runId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Run",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "QualitySnapshotCohort",
+        "name": "QualitySnapshotCohort_pkey",
+        "columns": [
+          "cohortDate",
+          "entityType",
+          "checkKey"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopSyncWindowReceipt",
+        "name": "ShopSyncWindowReceipt_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

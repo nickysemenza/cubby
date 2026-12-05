@@ -11,11 +11,13 @@ import { getDb } from "~/server/db/helpers/core";
 import {
   purchase,
   shopOrder,
+  shopSyncWindowReceipt,
   shipment,
   shipmentObservation,
   shipmentSourceCapture,
   run,
 } from "~/server/db/schema";
+import { readConvergence } from "~/server/domains/observability/repo/purchases";
 import { memberImportWorld } from "~/server/domains/purchase-import/operations/order-import.fixtures";
 import { readRun } from "~/server/domains/run/repo/ai-work-state";
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
@@ -50,6 +52,7 @@ it("parks a limited page with its cursor and keeps the Run running", async () =>
   searchOrders.mockReset().mockResolvedValue({
     ok: false,
     code: "shop_rate_limited",
+    source: "http_429",
     retryAfterMs: 60_000,
   });
   const before = Date.now();
@@ -90,9 +93,13 @@ it("follows pagination and books through the claimed run", async () => {
         pagination: { has_next_page: true, cursor: "synthetic-page" },
       },
     })
-    .mockResolvedValue({
+    .mockResolvedValueOnce({
       ok: true,
       data: { orders: [], pagination: { has_next_page: false } },
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      data: { orders: [shopOrderFixture()] },
     });
   await nextPage();
   await nextPage();
@@ -109,6 +116,19 @@ it("follows pagination and books through the claimed run", async () => {
     status: "completed",
     imported: 1,
   });
+  expect(
+    await getDb(ctx.db).select().from(shopSyncWindowReceipt),
+  ).toMatchObject([
+    {
+      runId: id,
+      ledgerPartyId: party.id,
+      pagesFetched: 1,
+      nativeOrders: 1,
+      linkedPurchases: 1,
+      upstream429Count: 0,
+      localDeferralCount: 0,
+    },
+  ]);
   expect(await getDb(ctx.db).select().from(purchase)).toMatchObject([
     { statedTotal: 1500n },
   ]);
@@ -139,6 +159,7 @@ it("slices backfill by inclusive placement date and retains the next slice on a 
     .mockResolvedValueOnce({
       ok: false,
       code: "shop_rate_limited",
+      source: "local_gate",
       retryAfterMs: 50000,
     });
   await nextPage();
@@ -153,7 +174,13 @@ it("slices backfill by inclusive placement date and retains the next slice on a 
   });
   expect(stored).toMatchObject({
     waitCause: "rate_limited",
-    cursor: { page: { from: shiftPlainDate(to, -1), to } },
+    cursor: {
+      page: {
+        from: shiftPlainDate(to, -1),
+        to,
+        counts: { localDeferralCount: 1, upstream429Count: 0 },
+      },
+    },
   });
   expect(await getDb(ctx.db).select().from(shopOrder)).toMatchObject([
     { source: "shipment", linkedPurchaseId: null },
@@ -216,6 +243,18 @@ it("converges Shop order, email order and standalone tracking snapshots onto the
       purchaseId: booked!.id,
     },
   ]);
+  expect(await readConvergence(ctx.db)).toMatchObject({
+    total: 1,
+    singleSource: 1,
+    recent: [
+      {
+        hasShop: true,
+        shopOriginIndependent: true,
+        hasShipment: true,
+        hasBank: false,
+      },
+    ],
+  });
   const captures = await q.select().from(shipmentSourceCapture);
   expect(captures).toHaveLength(3);
   const observations = await q.select().from(shipmentObservation);

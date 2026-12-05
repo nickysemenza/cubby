@@ -131,6 +131,10 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
     classification: "metadata",
     reason: "retains the requesting Run's exact mail handling receipt",
   },
+  "ShopSyncWindowReceipt.runId": {
+    classification: "metadata",
+    reason: "retains the requesting Run's Shop sync window receipt",
+  },
   "MailHandlingReceipt.emailId": {
     classification: "metadata",
     reason: "retains the original Email addressed by a mail handling receipt",

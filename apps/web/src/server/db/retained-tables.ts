@@ -1,3 +1,7 @@
+export {
+  shopSyncWindowReceipt,
+  qualitySnapshotCohort,
+} from "./observability-schema";
 export { qualitySnapshot } from "./quality-snapshot-schema";
 export {
   answer,

@@ -4,12 +4,16 @@ import { shopSyncInput } from "@cubby/schemas/run-fields";
 import { and, eq, desc, isNotNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
+import {
+  householdDateTime,
+  householdLocalDate,
+  shiftPlainDate,
+} from "~/lib/household-date";
 import { getShopAccountNamespace } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { ledgerParty, run } from "~/server/db/schema";
+import { ledgerParty, run, shopSyncWindowReceipt } from "~/server/db/schema";
 import { attachShopOrderLineThumbnails } from "~/server/domains/purchase-import/operations/line-thumbnails";
 import {
   type RunRow,
@@ -23,7 +27,18 @@ import { mapShopOrder } from "../policy/order";
 import { intakeShopOrder } from "./order-intake";
 import type { ShopAccountRpc } from "./rpc";
 
+const windowCounts = z.object({
+  nativeOrders: z.int().default(0),
+  emailOrders: z.int().default(0),
+  standaloneShipments: z.int().default(0),
+  linkedPurchases: z.int().default(0),
+  pagesFetched: z.int().default(0),
+  upstream429Count: z.int().default(0),
+  localDeferralCount: z.int().default(0),
+});
 const pageState = z.object({
+  counts: windowCounts.optional(),
+  linkedIds: z.array(z.string()).optional(),
   recent: z.boolean().optional(),
   from: z.iso.date(),
   to: z.iso.date(),
@@ -132,26 +147,33 @@ export async function advanceShopSync(
     input.mode === "incremental"
       ? input.to
       : [shiftPlainDate(from, 13), input.to].sort()[0]!;
-  const page = cursor.page
-    ? pageState.parse(cursor.page)
-    : { from: input.from, to: until(input.from), cursor: undefined };
+  const page = pageState.parse(
+    cursor.page ?? { from: input.from, to: until(input.from) },
+  );
+  const bounded = input.mode === "backfill" || page.recent;
+  const linkedIds = new Set(page.linkedIds);
+  const counts = windowCounts.parse(page.counts ?? {});
   const response = await account.searchOrders({
     filters: {
       status:
         input.mode === "incremental" && !page.recent ? "in_progress" : "all",
-      ...((input.mode === "backfill" || page.recent) && {
+      ...(bounded && {
         date: { from: page.from, to: page.to },
       }),
     },
     pagination: { limit: 10, ...(page.cursor && { cursor: page.cursor }) },
   });
-  if (!response.ok)
+  if (!response.ok) {
+    if (response.source === "http_429") counts.upstream429Count++;
+    if (response.source === "local_gate") counts.localDeferralCount++;
     return {
-      cursor,
+      cursor: { ...cursor, page: { ...page, counts } },
       done: false,
       availableAt: new Date(Date.now() + response.retryAfterMs),
       waitCause: "rate_limited",
     };
+  }
+  counts.pagesFetched++;
   const result = response.data;
   const info = pagination.parse(result.pagination ?? { has_next_page: false });
   const next = info.next_cursor ?? info.cursor ?? info.end_cursor;
@@ -177,11 +199,20 @@ export async function advanceShopSync(
         purchaseId: outcome.purchaseId,
         lines: record.candidate.lines,
       });
+    if (!bounded) continue;
+    if (outcome.purchaseId) linkedIds.add(outcome.purchaseId);
+    counts.linkedPurchases = linkedIds.size;
+    if (record.row.source === "shipment") counts.standaloneShipments++;
+    else if (record.row.source === "email") counts.emailOrders++;
+    else counts.nativeOrders++;
   }
   if (info.has_next_page && next)
     return {
       done: false,
-      cursor: { ...cursor, page: { ...page, cursor: next } },
+      cursor: {
+        ...cursor,
+        page: { ...page, counts, linkedIds: [...linkedIds], cursor: next },
+      },
     };
   if (input.mode === "incremental" && !page.recent)
     return {
@@ -191,6 +222,19 @@ export async function advanceShopSync(
         page: { from: page.from, to: page.to, recent: true },
       },
     };
+  await claim.fenced((tx) =>
+    getDb(tx)
+      .insert(shopSyncWindowReceipt)
+      .values({
+        ...counts,
+        runId: owner.id,
+        ledgerPartyId: party,
+        mode: input.mode,
+        windowFrom: householdDateTime(page.from),
+        windowTo: householdDateTime(shiftPlainDate(page.to, 1)),
+      })
+      .onConflictDoNothing(),
+  );
   if (page.to < input.to) {
     const from = shiftPlainDate(page.to, 1);
     return {

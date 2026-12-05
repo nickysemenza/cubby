@@ -28,6 +28,7 @@ import { kernelWakeOfferWins, type KernelWakeMarker } from "./kernel-wake";
 import type {
   CachedDoorbellSession,
   DatabaseFreshnessRpc,
+  ObservabilitySnapshot,
   DoorbellSessionEntry,
 } from "./rpc";
 
@@ -60,6 +61,63 @@ export class DatabaseFreshnessDurableObject
   extends SqlDurableObject
   implements DatabaseFreshnessRpc
 {
+  private snapshotsInitialized = false;
+  private get snapshots() {
+    const sql = this.ctx.storage.sql;
+    if (!this.snapshotsInitialized) {
+      sql.exec(
+        "CREATE TABLE IF NOT EXISTS observability_snapshots (key TEXT PRIMARY KEY, version INTEGER NOT NULL, computed_at TEXT NOT NULL, dirty INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL)",
+      );
+      this.snapshotsInitialized = true;
+    }
+    return sql;
+  }
+  async readObservabilitySnapshot(key: string) {
+    const stored = this.snapshots
+      .exec<ObservabilitySnapshot>(
+        "SELECT version, computed_at AS computedAt, dirty <> 0 AS dirty, payload FROM observability_snapshots WHERE key = ?",
+        key,
+      )
+      .toArray()[0];
+    // Register a cold key so invalidations during its first compute survive publication.
+    if (!stored)
+      this.snapshots.exec(
+        "INSERT INTO observability_snapshots (key,version,computed_at,payload) VALUES (?,0,'','')",
+        key,
+      );
+    return stored?.version ? stored : null;
+  }
+  async writeObservabilitySnapshot(
+    key: string,
+    version: number,
+    payload: string,
+    computedAt: string,
+  ) {
+    this.snapshots.exec(
+      "INSERT INTO observability_snapshots (key, version, computed_at, payload) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET version=excluded.version, computed_at=excluded.computed_at, payload=excluded.payload, dirty=CASE WHEN dirty > ? THEN dirty ELSE 0 END WHERE excluded.computed_at >= computed_at",
+      key,
+      version,
+      computedAt,
+      payload,
+      Date.parse(computedAt),
+    );
+  }
+  async markObservabilitySnapshotDirty(keys?: string[]) {
+    const at = Date.now();
+    if (!keys)
+      this.snapshots.exec(
+        "UPDATE observability_snapshots SET dirty=max(dirty,?)",
+        at,
+      );
+    else
+      for (const key of keys)
+        this.snapshots.exec(
+          "UPDATE observability_snapshots SET dirty=max(dirty,?) WHERE key=?",
+          at,
+          key,
+        );
+  }
+
   async lastMailCheck(): Promise<string | undefined> {
     return this.ctx.storage.get<string>("mail-check");
   }
@@ -70,6 +128,7 @@ export class DatabaseFreshnessDurableObject
       if (!previous || previous < key) await storage.put("mail-check", key);
       await storage.delete("work-schedule");
     });
+    await this.markObservabilitySnapshotDirty(["sources"]);
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -86,6 +145,7 @@ export class DatabaseFreshnessDurableObject
       changes,
       origin,
     });
+    await this.markObservabilitySnapshotDirty();
     ringDoorbell(this.ctx, ring);
   }
 
