@@ -17,6 +17,7 @@ import {
 } from "@cubby/schemas/kernel/stage";
 import { sourceActor } from "@cubby/schemas/kernel/stage";
 import { mailOutcomeSnapshot } from "@cubby/schemas/mail-import-outcome";
+import { emailStatus } from "@cubby/schemas/mailbox-research";
 import { runStatusEnded } from "@cubby/schemas/run-work-progress";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
 import { sql } from "drizzle-orm";
@@ -611,6 +612,31 @@ function publishImportQuestion(
   }
 }
 
+function findAcceptedPurchaseOwner(
+  owners: Input["owners"],
+  binding: Binding | undefined,
+) {
+  if (!binding) return undefined;
+  const scopeKey =
+    binding.scope.kind === "purchaseEvent" && binding.basis === "baseline"
+      ? binding.scope.key
+      : binding.eventKey;
+  const matches = (value: Input["owners"][number], allowMerged: boolean) =>
+    value.entity === "purchase" &&
+    (allowMerged || !value.mergedAt) &&
+    !value.rejectedAt &&
+    value.scopeKind === "purchaseEvent" &&
+    value.scopeKey === scopeKey;
+  // Align with accepted-order-read.ts: a merged baseline remains owned by its
+  // original scope when no active RecordKey exists for that scopeKey.
+  return (
+    owners.find((value) => matches(value, false)) ??
+    (binding.basis === "baseline"
+      ? owners.find((value) => matches(value, true))
+      : undefined)
+  );
+}
+
 function publishOrderLinks(
   input: Input,
   row: NonNullable<Input["row"]>,
@@ -663,21 +689,7 @@ function publishOrderLinks(
     const binding = effectiveBindings(input.bindings).find(
       (value) => value.fact.id === observation.id,
     );
-    const owner =
-      binding &&
-      input.owners.find(
-        (value) =>
-          value.entity === "purchase" &&
-          !value.mergedAt &&
-          !value.rejectedAt &&
-          value.scopeKind === "purchaseEvent" &&
-          value.scopeKey ===
-            (binding.scope.kind === "purchaseEvent" &&
-            binding.basis === "baseline"
-              ? binding.scope.key
-              : binding.eventKey),
-      );
-    const id = owner?.entityId;
+    const id = findAcceptedPurchaseOwner(input.owners, binding)?.entityId;
     if (id) add(id, "accepted", null, observation.checksum);
   }
   const activeLinks = input.links.filter((link) => link.active);
@@ -830,7 +842,10 @@ function publishOrderLinks(
   for (const eventId of occupied) {
     if (eventId) linkOptions.delete(eventId);
   }
-  if (!facts.some((fact) => fact.kind === "accepted")) {
+  if (
+    row.status !== emailStatus.enum.excluded &&
+    !facts.some((fact) => fact.kind === "accepted")
+  ) {
     const actions = [...linkOptions.values()].flat();
     const [first, ...rest] = actions;
     if (first) {
@@ -885,7 +900,7 @@ async function scopedPurchaserQuestionActions(
 export const emailState = defineReconciler<Input>({
   scope: "emailState",
   lane: "money",
-  version: 6,
+  version: 7,
   after: ["purchaseEvent"],
   reads: [
     source.evidence(emailEvidence),
