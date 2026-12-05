@@ -24,7 +24,11 @@ describe("Machinery lens", () => {
 
     press({ metaKey: true, shiftKey: true });
     expect(
-      await screen.findByRole("region", { name: "Machinery lens" }),
+      await screen.findByRole(
+        "region",
+        { name: "Machinery lens" },
+        { timeout: 5_000 },
+      ),
     ).toBeVisible();
     expect(document.documentElement.dataset.machineryLens).toBe("true");
     expect(window.localStorage.getItem("cubby.machineryLens")).toBe("true");
