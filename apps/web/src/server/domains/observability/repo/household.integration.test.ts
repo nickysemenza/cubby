@@ -279,13 +279,42 @@ it("traces an import receipt through the retained statement row to its occurrenc
 });
 
 it("excludes stale historical non-terminal shipments from arriving and keeps outForDelivery recent", async () => {
-  await memberImportWorld(ctx.db, ctx.actor);
+  const { vendor } = await memberImportWorld(ctx.db, ctx.actor);
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date("2026-08-12T20:00:00Z"));
+  const productA = await insertFieldsFixture(ctx.db, "product", {
+    name: "Synthetic Air Filter",
+  });
+  const productB = await insertFieldsFixture(ctx.db, "product", {
+    name: "Synthetic Seal Kit",
+  });
+  const order = await insertFieldsFixture(ctx.db, "purchase", {
+    vendorId: vendor.id,
+    date: "2026-08-10",
+  });
+  await insertFieldsFixture(ctx.db, "expense", {
+    name: "Filter line",
+    date: "2026-08-10",
+    purchaseId: order.id,
+    productId: productA.id,
+    cost: 4500n,
+    lineKind: "principal",
+    costType: "materials",
+  });
+  await insertFieldsFixture(ctx.db, "expense", {
+    name: "Seal line",
+    date: "2026-08-10",
+    purchaseId: order.id,
+    productId: productB.id,
+    cost: 1200n,
+    lineKind: "principal",
+    costType: "materials",
+  });
   const record = async (
     key: string,
     kind: "out_for_delivery" | "in_transit",
     at: string,
+    purchaseId: typeof order.shortcode | null = null,
   ) => {
     const res = await recordShipmentEvidence(
       ctx.db,
@@ -297,7 +326,7 @@ it("excludes stale historical non-terminal shipments from arriving and keeps out
           capturedAt: "2026-08-12T19:00:00Z",
           content: `Synthetic tracking ${key}`,
         },
-        purchaseId: null,
+        purchaseId,
         shipments: [
           {
             shipmentId: null,
@@ -338,6 +367,7 @@ it("excludes stale historical non-terminal shipments from arriving and keeps out
     "TODAY-OUT-1",
     "out_for_delivery",
     "2026-08-12T15:00:00Z",
+    order.shortcode,
   );
   const inTransit = await record(
     "RECENT-TRANSIT-1",
@@ -355,10 +385,27 @@ it("excludes stale historical non-terminal shipments from arriving and keeps out
     arriving.map((a) => ({
       shortcode: a.shipmentShortcode,
       outForDelivery: a.outForDelivery,
+      itemSummary: a.itemSummary,
+      itemCount: a.itemCount,
     })),
   ).toEqual([
-    { shortcode: todayOut, outForDelivery: true },
-    { shortcode: inTransit, outForDelivery: false },
-    { shortcode: agedOut, outForDelivery: false },
+    {
+      shortcode: todayOut,
+      outForDelivery: true,
+      itemSummary: "Synthetic Air Filter + 1 more",
+      itemCount: 2,
+    },
+    {
+      shortcode: inTransit,
+      outForDelivery: false,
+      itemSummary: null,
+      itemCount: 0,
+    },
+    {
+      shortcode: agedOut,
+      outForDelivery: false,
+      itemSummary: null,
+      itemCount: 0,
+    },
   ]);
 });

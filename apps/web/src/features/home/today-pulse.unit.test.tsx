@@ -75,6 +75,9 @@ const pulseData = (overrides: Partial<PulseData> = {}): PulseData => ({
       status: "out_for_delivery",
       outForDelivery: true,
       etaDate: "2026-12-01",
+      itemSummary: "Organic potting mix + 1 more",
+      itemCount: 2,
+      imageUrl: null,
       convergence: {
         hasEmail: true,
         hasShop: true,

@@ -140,41 +140,57 @@ struct DeviceWorkLiveActivitySelectionTests {
     }
 
     #if os(iOS)
-        @Test func deliveryLiveActivityStartRunsOffMainAndStopsOnQuotaOrVisibilityError() async {
-            let items = (1...5).map { index in
+        @Test func deliveryLiveActivityStartsConsolidatedOffMainAndSyncsThumbnails() async throws {
+            let items = (1...3).map { index in
                 HouseholdPulseSnapshot.Delivery(
-                    shipmentShortcode: "SHIP-000\(index)", purchaseShortcode: "PUR-0001",
-                    vendorName: "Synthetic Vendor", carrier: "Carrier", etaDate: nil,
-                    hasEmail: true, hasShop: false, hasCharge: false, delivered: false)
+                    shipmentShortcode: "SHIP-000\(index)", purchaseShortcode: "PUR-000\(index)",
+                    vendorName: "Synthetic Vendor \(index)", carrier: "Carrier", etaDate: nil,
+                    itemSummary: "Synthetic Item \(index)", itemCount: 1,
+                    imageURL: "https://media.example.invalid/item-\(index).jpg",
+                    hasEmail: true, hasShop: false, hasCharge: true, delivered: false)
             }
+            let thumbStore = HouseholdPulseThumbnailStore.inMemory([
+                "SHIP-0001": Data([9, 9]), "STALE": Data([1]),
+            ])
+            let fetched = Mutex<[String]>([])
+            let synced = await HouseholdPulseCoordinator.syncThumbnails(for: items, store: thumbStore) {
+                url in
+                fetched.withLock { $0.append(url.lastPathComponent) }
+                return Data([7, 8])
+            }
+            #expect(synced.changed)
+            #expect(synced.keys == ["SHIP-0001", "SHIP-0002", "SHIP-0003"])
+            #expect(fetched.withLock { $0 } == ["item-2.jpg", "item-3.jpg"])
+            #expect(thumbStore.load()["STALE"] == nil)
+
+            let summary = DeliveryActivityPlan.Summary(items: items, totalCount: 5, allDelivered: false)
+            let state = DeliveryActivityAttributes.ContentState(
+                summary, thumbnailKeys: synced.keys, now: .now)
+            #expect(state.items.map(\.title) == ["Synthetic Item 1", "Synthetic Item 2", "Synthetic Item 3"])
+            #expect(state.items.map(\.hasThumbnail) == [true, true, true])
+            #expect(state.overflowCount == 2)
+            let encoded = try JSONEncoder().encode(state)
+            #expect(encoded.count < 2_048)
+
             let seenMainThread = Mutex(false)
-            let attempts = Mutex<[String]>([])
-            let quotaError = await HouseholdPulseCoordinator.startActivities(
-                items, now: .now, areEnabled: { true }
-            ) { item, _ in
+            let quotaError = await HouseholdPulseCoordinator.startActivity(
+                state: state, now: .now, areEnabled: { true }
+            ) { _, _ in
                 if Thread.isMainThread { seenMainThread.withLock { $0 = true } }
-                let count = attempts.withLock { list -> Int in
-                    list.append(item.shipmentShortcode)
-                    return list.count
-                }
-                if count == 2 { throw ActivityAuthorizationError.targetMaximumExceeded }
+                throw ActivityAuthorizationError.targetMaximumExceeded
             }
             #expect(quotaError == nil)
             #expect(seenMainThread.withLock { $0 } == false)
-            #expect(attempts.withLock { $0 } == ["SHIP-0001", "SHIP-0002"])
 
-            let visibilityAttempts = Mutex(0)
-            let visibilityError = await HouseholdPulseCoordinator.startActivities(
-                items, now: .now, areEnabled: { true }
+            let visibilityError = await HouseholdPulseCoordinator.startActivity(
+                state: state, now: .now, areEnabled: { true }
             ) { _, _ in
-                visibilityAttempts.withLock { $0 += 1 }
                 throw ActivityAuthorizationError.visibility
             }
             #expect(visibilityError == nil)
-            #expect(visibilityAttempts.withLock { $0 } == 1)
 
-            let unexpected = await HouseholdPulseCoordinator.startActivities(
-                items, now: .now, areEnabled: { true }
+            let unexpected = await HouseholdPulseCoordinator.startActivity(
+                state: state, now: .now, areEnabled: { true }
             ) { _, _ in
                 throw ActivityAuthorizationError.attributesTooLarge
             }

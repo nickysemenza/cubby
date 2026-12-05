@@ -84,7 +84,7 @@ struct CubbyLiveActivityBundle: WidgetBundle {
         DeviceWorkWidget<PhotoRunActivityAttributes>()
         DeviceWorkWidget<CookActivityAttributes>()
         DeviceWorkWidget<CountActivityAttributes>()
-        DeviceWorkWidget<DeliveryActivityAttributes>()
+        DeliveryLiveActivityWidget()
         HouseholdPulseWidget()
         CaptureControl()
     }
