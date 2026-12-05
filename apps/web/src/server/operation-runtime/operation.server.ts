@@ -1,3 +1,4 @@
+import { retryWithBackoff } from "@cubby/shared/retry";
 import { createLogger } from "@cubby/worker-tracing";
 import { z } from "zod";
 
@@ -44,6 +45,7 @@ import {
   toPublicErrorPayload,
 } from "~/server/errors/app-error";
 import {
+  canRetryTransientDatabaseRead,
   translateDatabaseError,
   databaseWriteFailure,
   translateDatabaseWriteFailure,
@@ -590,7 +592,12 @@ export interface OperationExecutorRuntime {
   markCalendarDirty(reason: string, headers: Headers): void;
   /** Best-effort post-write notification; failures never alter the response. */
   recordDatabaseWrite?(operation: string): Promise<void>;
+  /** Injected by tests that must not really wait between transient read retries. */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
+
+const READ_TRANSIENT_ATTEMPTS = 3;
+const READ_TRANSIENT_BASE_DELAY_MS = 250;
 
 type OutputSchemaResolver<
   InputSchema extends z.ZodType,
@@ -770,6 +777,37 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
         const outputSchema = isOutputSchemaResolver(options.outputSchema)
           ? options.outputSchema(input)
           : options.outputSchema;
+        const retryableRead =
+          options.type === "query" &&
+          !options.external &&
+          !options.request.modelBacked;
+        const runQuery = () =>
+          retryableRead
+            ? retryWithBackoff(
+                async (attempt) => {
+                  throwIfOperationAborted(options.request.signal);
+                  throwIfOperationAborted(signal);
+                  if (attempt > 0)
+                    span.setAttribute("cubby.db.read_retries", attempt);
+                  return await run(context);
+                },
+                {
+                  signal,
+                  sleep: runtime.sleep,
+                  delayFor: (outcome, attempt) => {
+                    if (
+                      outcome.ok ||
+                      attempt + 1 >= READ_TRANSIENT_ATTEMPTS ||
+                      signal.aborted ||
+                      options.request.signal.aborted ||
+                      !canRetryTransientDatabaseRead(outcome.error)
+                    )
+                      return null;
+                    return READ_TRANSIENT_BASE_DELAY_MS * 2 ** attempt;
+                  },
+                },
+              )
+            : run(context);
         const rawOutput = isSessionWrite
           ? await (async () => {
               const { recordSessionOperation } =
@@ -807,7 +845,7 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
                 },
               );
             })()
-          : await run(context);
+          : await runQuery();
         throwIfOperationAborted(options.request.signal);
 
         state.stage = "output";

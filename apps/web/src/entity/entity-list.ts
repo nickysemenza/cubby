@@ -228,7 +228,7 @@ export function entityListFor<E extends ListEntity>(
     },
     browserInfiniteQueryOptions: (
       input: EntityListParams<E>,
-      initialRead?: Pick<OperationCallOptions, "batch">,
+      initialRead?: Pick<OperationCallOptions, "batch" | "speculative">,
     ) => {
       const firstPage = firstPageOf(input);
       const parsed = parseEntityListInput(entity, wireInputFor(firstPage));
