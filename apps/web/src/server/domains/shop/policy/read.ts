@@ -1,0 +1,18 @@
+import type { z } from "zod";
+
+export type ShopOrderSearch = {
+  query?: string;
+  filters?: {
+    status?: "all" | "in_progress";
+    date?: { from?: string; to?: string };
+  };
+  pagination?: { cursor?: string; limit?: number };
+};
+export type ShopRecord = Record<string, z.JSONType>;
+export type ShopOrders = ShopRecord & {
+  orders?: ShopRecord[];
+  shipments?: ShopRecord[];
+};
+export type ShopRead<T> =
+  | { ok: true; data: T }
+  | { ok: false; code: "shop_rate_limited"; retryAfterMs: number };

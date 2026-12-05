@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import { MCP_RESOURCE } from "~/lib/auth-constants";
+import { createPkcePair } from "~/server/lib/external-oauth-session";
 
 import {
-  createPkcePair,
   createPurchaseAgentOAuthState,
   issuePurchaseAgentDelegation,
   purchaseAgentAuthorizeURL,

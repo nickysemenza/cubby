@@ -6,6 +6,7 @@ import type { DatabaseFreshnessRpc } from "./db/freshness/rpc";
 import type { CalendarFeedDurableObjectRpc } from "./domains/calendar/operations/rpc";
 import type { ImageProcessingCompanionRpc } from "./domains/image-processing/operations/rpc";
 import type { PurchaseImportRunAgentRpc } from "./domains/purchase-agent/service/environment";
+import type { ShopAccountRpc } from "./domains/shop/operations/rpc";
 import type { UsdaReleaseRpc } from "./domains/usda-release/operations/rpc";
 // Type-only RPC contracts keep global Worker environment inference isolated from
 // runtime implementations. ConfiguredWorkerRpc checks live config declarations;
@@ -46,6 +47,9 @@ export interface WorkerRpc {
   ) => DurableSqlEntrypointRpc & Rpc.WorkerEntrypointBranded;
   AiGatewayEgressDurableObject: AiGatewayEgressDurableObject;
   AiResponseCacheDurableObject: AiResponseCacheDurableObject;
+  ShopAccountDurableObject: ShopAccountRpc &
+    DurableSqlRpc &
+    Rpc.DurableObjectBranded;
   ChatGptPlanDurableObject: ChatGptPlanDurableObject;
   CalendarFeedDurableObject: CalendarFeedDurableObject;
   DatabaseFreshnessDurableObject: DatabaseFreshnessDurableObject;

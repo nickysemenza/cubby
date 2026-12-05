@@ -32,6 +32,7 @@ import type {
 import { assertNotInMaintenance } from "~/server/http/maintenance";
 import { retryWriteAdmission } from "~/server/kernel/gate";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
+import { withExternalOAuthMember } from "~/server/lib/external-oauth-member";
 
 /** The MCP endpoint the delegation bearer's audience names. */
 const MCP_URL = "https://cubby.internal/api/mcp";
@@ -186,8 +187,10 @@ export function agentModelTurn(
     if (scope.public.dispatchEventId !== input.generation)
       throw new WorkSupersededError();
     const { runAgentTurn } = await import("./agent-turn-ask");
-    return runAgentTurn(db, { runId: rawRunId, ...input }, send, () =>
-      fence(db),
+    return withExternalOAuthMember(
+      async () => scope.ledgerPartyId,
+      () =>
+        runAgentTurn(db, { runId: rawRunId, ...input }, send, () => fence(db)),
     );
   });
 }
@@ -479,7 +482,7 @@ export function runServicesFor(
       const { source, ...event } = agentUsageEvent.parse(input);
       if (claimToken && !claimToken())
         return Promise.reject(new Error("Coordinator has no Pass claim"));
-      return withHostDatabase(env, ctx, async (db) => {
+      return withHostDatabase(env, ctx, async (db, service) => {
         const { recordAiUsage } = await import("~/server/ai/usage");
         let emailId: EmailId | null = null;
         if (source) {
@@ -498,14 +501,23 @@ export function runServicesFor(
             }
           }
         }
-        await recordAiUsage(db, {
-          ...event,
-          entity: emailId ? { entityKind: "email", entityId: emailId } : null,
-          eventId: await sha256Uuid(`purchase-agent:${runId}:${event.eventId}`),
-          runId,
-          // Prompt-cache traffic is token evidence, not a caller cache.
-          cacheStatus: "none",
-        });
+        const eventId = await sha256Uuid(
+          `purchase-agent:${runId}:${event.eventId}`,
+        );
+        await withExternalOAuthMember(
+          async () => (await service.loadRunScope(db, runId)).ledgerPartyId,
+          () =>
+            recordAiUsage(db, {
+              ...event,
+              entity: emailId
+                ? { entityKind: "email", entityId: emailId }
+                : null,
+              eventId,
+              runId,
+              // Prompt-cache traffic is token evidence, not a caller cache.
+              cacheStatus: "none",
+            }),
+        );
       });
     },
 

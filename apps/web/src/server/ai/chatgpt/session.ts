@@ -15,6 +15,10 @@ import { createRemoteJWKSet, jwtVerify } from "jose";
 import { z } from "zod";
 
 import { AI_BUDGET_WINDOW_MS, aiBudgetWindow } from "~/server/ai/budget-window";
+import {
+  ExternalOAuthSession,
+  oauthErrorCode,
+} from "~/server/lib/external-oauth-session";
 
 import { chatGptPlanOutcome, type ChatGptPlanOutcome } from "./rpc";
 import { chatGptRequest } from "./transport";
@@ -120,22 +124,6 @@ function permission(scope: string | undefined) {
   }
 }
 
-function refreshFailureCode(body: string): string | null {
-  try {
-    return z
-      .object({
-        error: z.union([
-          z.string().transform((code) => ({ code })),
-          z.object({ code: z.string() }),
-        ]),
-      })
-      .parse(JSON.parse(body)).error.code;
-  } catch {
-    // SILENT: unrecognized upstream errors retain credentials and surface the raw body.
-    return null;
-  }
-}
-
 const planError = z.object({
   error: z.looseObject({
     type: z.string().optional(),
@@ -171,7 +159,7 @@ function isBreakpointRefusal(status: number, body: string): boolean {
 
 /** One deployment's shared plan. Only this owner ever reads renewable tokens. */
 export class ChatGptSession {
-  private pending: Promise<unknown> = Promise.resolve();
+  private readonly oauth = new ExternalOAuthSession();
   private cacheBreakpoints = true;
 
   constructor(
@@ -180,13 +168,6 @@ export class ChatGptSession {
     private readonly upstream: typeof fetch = (input, init) =>
       fetch(input, init),
   ) {}
-
-  /** Serialize mutations across HTTP awaits; rotating refresh tokens are single-use. */
-  private serial<T>(operation: () => Promise<T>): Promise<T> {
-    const result = this.pending.then(operation);
-    this.pending = result.catch(() => undefined);
-    return result;
-  }
 
   private async read(): Promise<Connection | null> {
     const saved = await this.store.get("connection");
@@ -215,7 +196,7 @@ export class ChatGptSession {
 
   /** Keeps the newest outcome; a late-arriving older one never replaces it. */
   noteOutcome(raw: ChatGptPlanOutcome): Promise<void> {
-    return this.serial(async () => {
+    return this.oauth.serial(async () => {
       const outcome = chatGptPlanOutcome.parse(raw);
       const latest = await this.latestOutcome();
       if (!latest || outcome.occurredAtMs >= latest.occurredAtMs)
@@ -247,7 +228,7 @@ export class ChatGptSession {
   }
 
   dismissWelcome(): Promise<ChatGptStatus> {
-    return this.serial(async () => {
+    return this.oauth.serial(async () => {
       const saved = await this.read();
       if (saved)
         await this.store.put("connection", {
@@ -260,7 +241,7 @@ export class ChatGptSession {
   }
 
   authorizationHost(): Promise<ChatGptAuthorizationHost> {
-    return this.serial(async () => {
+    return this.oauth.serial(async () => {
       const previous = await this.store.get("hostId");
       const hostId = previous
         ? z.string().parse(previous)
@@ -279,7 +260,7 @@ export class ChatGptSession {
   }
 
   async connect(raw: ChatGptAuthorization): Promise<ChatGptStatus> {
-    const saved = await this.serial(async () => {
+    const saved = await this.oauth.serial(async () => {
       const input = chatGptAuthorization.parse(raw);
       const response = await this.upstream(TOKEN, {
         method: "POST",
@@ -295,7 +276,7 @@ export class ChatGptSession {
       });
       if (!response.ok) {
         const body = await response.text();
-        if (refreshFailureCode(body) === "invalid_client") {
+        if (oauthErrorCode(body) === "invalid_client") {
           const previous = await this.read();
           if (previous?.clientId === input.clientId)
             await this.store.put("connection", {
@@ -352,6 +333,7 @@ export class ChatGptSession {
         );
       }
       await this.store.put("connection", saved);
+      this.oauth.resetBackoff();
       return activeConnection.parse(saved);
     });
     await this.catalog(saved.accessToken);
@@ -359,7 +341,7 @@ export class ChatGptSession {
   }
 
   private active(): Promise<z.infer<typeof activeConnection>> {
-    return this.serial(async () => {
+    return this.oauth.serial(async () => {
       const saved = await this.read();
       if (!saved?.connected)
         throw new Error("Connect a ChatGPT account in Settings first");
@@ -368,31 +350,19 @@ export class ChatGptSession {
         throw new Error("Reconnect ChatGPT in Settings to renew plan access");
       if (saved.expiresAt > Date.now() + 60_000)
         return activeConnection.parse(saved);
-      const response = await this.upstream(TOKEN, {
-        method: "POST",
-        body: new URLSearchParams({
-          grant_type: "refresh_token",
-          client_id: saved.clientId,
-          refresh_token: saved.refreshToken,
-          resource: API,
-        }),
-        signal: AbortSignal.timeout(30_000),
-      });
-      if (!response.ok) {
-        const body = await response.text();
-        const code = refreshFailureCode(body);
-        if (
-          code &&
-          [
-            "invalid_client",
-            "invalid_grant",
-            "invalid_refresh_token",
-            "token_expired",
-            "refresh_token_expired",
-            "refresh_token_invalidated",
-            "refresh_token_reused",
-          ].includes(code)
-        ) {
+      const response = await this.oauth.refresh(
+        () =>
+          this.upstream(TOKEN, {
+            method: "POST",
+            body: new URLSearchParams({
+              grant_type: "refresh_token",
+              client_id: saved.clientId ?? "",
+              refresh_token: saved.refreshToken ?? "",
+              resource: API,
+            }),
+            signal: AbortSignal.timeout(30_000),
+          }),
+        async (code) => {
           await this.store.put("connection", {
             ...saved,
             clientId: code === "invalid_client" ? null : saved.clientId,
@@ -404,9 +374,9 @@ export class ChatGptSession {
             refreshToken: null,
             expiresAt: 0,
           });
-        }
-        throw new Error(`OpenAI HTTP ${response.status}: ${body}`);
-      }
+        },
+        "OpenAI",
+      );
       const refreshed = tokens.parse(await response.json());
       // Older stored connections already passed the direct-scope check at sign-in.
       const scopes =
@@ -436,12 +406,12 @@ export class ChatGptSession {
     failure: string,
     accessToken: string,
   ) {
-    const code = refreshFailureCode(failure);
+    const code = oauthErrorCode(failure);
     if (
       (status === 403 && code === "subscription_sharing_user_not_eligible") ||
       (status === 401 && code === "subscription_sharing_invalid_user")
     ) {
-      await this.serial(async () => {
+      await this.oauth.serial(async () => {
         const current = await this.read();
         // An old in-flight refusal cannot disable a newer authorization.
         if (current?.accessToken === accessToken)
@@ -476,7 +446,7 @@ export class ChatGptSession {
   }
 
   disconnect(): Promise<void> {
-    return this.serial(async () => {
+    return this.oauth.serial(async () => {
       const saved = await this.read();
       if (!saved) return;
       let issue: string | null = null;

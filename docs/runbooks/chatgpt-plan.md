@@ -50,8 +50,7 @@ registration.
 No ChatGPT token is returned to the browser or saved by the CLI.
 The Mac can close after setup; Workers owns refreshes.
 
-The shared household connection lives in the `CHATGPT_PLAN` SQLite Durable
-Object named `household`. Its RPC surface returns account status, plan
+Linked members connect to a `CHATGPT_PLAN` SQLite Durable Object keyed by their ledger party ID. Requests and purchase-agent turns use the member’s saved connection. Members who have never connected, and jobs without a member, continue to use the original `household` object. A member’s explicit disconnect or expired authorization stays local to that member. The RPC surface returns account status, plan
 availability, models and inference responses, never access or refresh tokens.
 Usage accounting reports each plan call's outcome to it; availability pauses
 the plan after a quota refusal recorded within the last window. The HTTP `chatgpt.connect`
@@ -69,8 +68,8 @@ disables plan usage until reconnect. A connection stored without a scope
 record retains its original direct grant.
 
 After the first successful connection, Settings shows a dismissible note:
-“Background AI work in Cubby uses your ChatGPT plan. Manage usage in ChatGPT
-settings.” Got it persists on the shared connection, including across reconnects.
+“Cubby can use this plan for your AI work. Manage usage in ChatGPT
+settings.” Got it persists on the connection, including across reconnects.
 While connected with usable authorization, the card says that when the plan
 usage limit is reached, work continues on paid billing until the limit resets.
 Cubby sets no plan or paid cap of its own. A plan quota refusal without an OpenAI reset hint says that the
@@ -189,7 +188,7 @@ couldn't confirm OpenAI revoked them; disconnect Cubby in ChatGPT settings to be
 sure.” The persisted warning includes the raw failure diagnostic with only
 credential-shaped values scrubbed. Discovery parse errors, unexpected endpoint
 origins, and 4xx refusals fail immediately.
-Dismiss warning clears it on the shared connection, and the next successful
+Dismiss warning clears it on the connection, and the next successful
 connect also clears it. An explicitly disconnected deployment resumes its
 existing paid AI Gateway route.
 

@@ -5,6 +5,7 @@ import type { z } from "zod";
 import { scrubErrorMessage } from "~/lib/error-diagnostics";
 import type { HttpRouteHandlers } from "~/lib/http/route-handler";
 import { requireChatGptPlan } from "~/server/ai/chatgpt/client";
+import type { ChatGptPlanRpc } from "~/server/ai/chatgpt/rpc";
 import {
   API_AUTH,
   authenticate,
@@ -13,7 +14,9 @@ import {
 
 async function handle(
   request: Request,
-  action: () => Promise<
+  action: (
+    plan: ChatGptPlanRpc,
+  ) => Promise<
     | z.infer<typeof chatGptStatus>
     | z.infer<typeof chatGptModel>[]
     | { disconnected: boolean }
@@ -28,7 +31,14 @@ async function handle(
       );
     const headers = new Headers(authenticated.responseHeaders);
     headers.set("Cache-Control", "private, no-store");
-    return Response.json(await action(), { headers });
+    return Response.json(
+      await action(
+        await requireChatGptPlan(
+          (await authenticated.context.currentParty())?.id,
+        ),
+      ),
+      { headers },
+    );
   } catch (error) {
     return Response.json(
       { error: scrubErrorMessage(getErrorMessage(error)) },
@@ -42,16 +52,14 @@ export const handlers: HttpRouteHandlers<
   "GET" | "DELETE" | "PATCH"
 > = {
   GET: ({ request }) =>
-    handle(request, () => {
+    handle(request, (plan) => {
       const params = new URL(request.url).searchParams;
-      const plan = requireChatGptPlan();
       return params.has("models") ? plan.models() : plan.status();
     }),
-  PATCH: ({ request }) =>
-    handle(request, () => requireChatGptPlan().dismissWelcome()),
+  PATCH: ({ request }) => handle(request, (plan) => plan.dismissWelcome()),
   DELETE: ({ request }) =>
-    handle(request, async () => {
-      await requireChatGptPlan().disconnect();
+    handle(request, async (plan) => {
+      await plan.disconnect();
       return { disconnected: true };
     }),
 };

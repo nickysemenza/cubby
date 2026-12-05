@@ -160,6 +160,7 @@ export class ChatGptInferenceRequests {
 }
 
 export interface ChatGptPlanRpc {
+  hasConnection(): Promise<boolean>;
   status(): Promise<ChatGptStatus>;
   authorizationHost(): Promise<ChatGptAuthorizationHost>;
   dismissWelcome(): Promise<ChatGptStatus>;

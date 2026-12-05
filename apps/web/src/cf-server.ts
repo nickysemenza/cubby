@@ -11,6 +11,7 @@ export { DurableObjectSql } from "./server/durable-sql-entrypoint";
 // These named exports are persistent Cloudflare resource identities.
 export { AiResponseCacheDurableObject } from "./server/ai/response-cache-durable-object";
 export { ChatGptPlanDurableObject } from "./server/ai/chatgpt/durable-object";
+export { ShopAccountDurableObject } from "./server/domains/shop/operations/durable-object";
 export { CalendarFeedDurableObject } from "./server/domains/calendar/operations/durable-object";
 export { DatabaseFreshnessDurableObject } from "./server/db/freshness/database-freshness-durable-object";
 export { ImageProcessingDurableObject } from "./server/domains/image-processing/operations/durable-object";

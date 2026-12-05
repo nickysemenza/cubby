@@ -1,3 +1,4 @@
+import { shopTestUpstream } from "./tooling/shop-test-upstream.ts";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
@@ -107,6 +108,17 @@ function workersTestPluginOptions(): Parameters<typeof cloudflareTest>[0] {
       // The beta pool renames its runner without retargeting native self bindings.
       durableObjects,
       outboundService: async (request) => {
+        if (
+          ["https://accounts.shop.app", "https://mcp.shop.com"].includes(
+            new URL(request.url).origin,
+          )
+        ) {
+          return shopTestUpstream(
+            request.url,
+            await request.text(),
+            new Headers([...request.headers]),
+          );
+        }
         if (
           request.url === "https://auth.openai.com/api/accounts/oauth/token"
         ) {

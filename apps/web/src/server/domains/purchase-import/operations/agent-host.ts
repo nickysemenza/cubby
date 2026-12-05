@@ -26,7 +26,10 @@ import { createLogger } from "@cubby/worker-tracing";
 import * as Sentry from "@sentry/cloudflare";
 
 import { quietHoursEnd } from "~/lib/household-date";
-import { connectedChatGptInference } from "~/server/ai/chatgpt/client";
+import {
+  connectedChatGptInference,
+  resolveChatGptPlan,
+} from "~/server/ai/chatgpt/client";
 import { gatewayEnvironment } from "~/server/ai/gateway";
 import {
   coordinatedGatewayRequest,
@@ -55,6 +58,7 @@ import { HostedAnswerPublicationWait } from "~/server/kernel/ask";
 import { withScopeWorkClass } from "~/server/kernel/context";
 import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
+import { externalOAuthMember } from "~/server/lib/external-oauth-member";
 import { withInvocationTrace } from "~/server/observability/tracing";
 import { workerSentryOptions } from "~/server/observability/worker-sentry";
 import { testDurationOverrideMs } from "~/server/testing/test-duration-override";
@@ -141,9 +145,12 @@ function purchaseAgentEnvironment(
     // model turn's produce ledger, so a refusal proves the turn unsent.
     chatGptInference: (body, options) =>
       recordedPlanInference(
-        (planOptions) =>
+        async (planOptions) =>
           connectedChatGptInference(
-            env.CHATGPT_PLAN.getByName("household"),
+            await resolveChatGptPlan(
+              env.CHATGPT_PLAN,
+              await externalOAuthMember(),
+            ),
             body,
             planOptions,
           ),
