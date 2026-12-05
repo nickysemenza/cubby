@@ -57,6 +57,11 @@ import {
 } from "../../entity/presentation/search-utils";
 import { installFeatures } from "../registry";
 import { productFamilySummary } from "../search/product-family";
+import {
+  buildVisibleSearchScopes,
+  countSearchResultKinds,
+  SearchScopeStrip,
+} from "../search/search-scope-strip";
 import { recordCommandMenuOpened } from "./command-menu-loader";
 import {
   EntityPaletteActionGroup,
@@ -93,16 +98,6 @@ const goToLeaves = completeNavLeaves.filter(
     leaf.to !== "/settings" &&
     !quickActionPaths.has(leaf.to),
 );
-
-const PRIMARY_SCOPE_CHIPS: readonly SearchableEntity[] = [
-  "product",
-  "recipe",
-  "ingredient",
-  "plant",
-  "purchase",
-  "location",
-  "task",
-];
 
 interface GlobalCommandMenuProps {
   open?: boolean;
@@ -175,6 +170,8 @@ export function GlobalCommandMenu({
 
   const {
     results,
+    relatedResults,
+    isRelatedLoading,
     media,
     filteredActions,
     isLoading,
@@ -250,15 +247,40 @@ export function GlobalCommandMenu({
   const quickAdd = searchScope ? null : parseQuickAdd(search);
   const pages = searchScope || quickAdd ? [] : matchingPages(search);
   const hasResults = (results?.length ?? 0) > 0;
+  const hasRelatedResults = relatedResults.length > 0;
   const scopeLabel = searchScope ? entities[searchScope].pluralLabel : null;
   const showSplitView = hasSearch && !quickAdd && !parsedShortcode;
 
-  const visibleScopes = React.useMemo<readonly (SearchableEntity | null)[]>(
+  // Keep unscoped per-type counts visible for the current query while a filter
+  // chip is active so clicking between types never drops the chip strip.
+  const unscopedCountsRef = React.useRef<{
+    query: string;
+    counts: Map<SearchableEntity, number>;
+  } | null>(null);
+  const scopeCounts = React.useMemo(() => {
+    if (!trimmedSearch) {
+      unscopedCountsRef.current = null;
+      return null;
+    }
+    if (searchScope === null && results) {
+      const counts = countSearchResultKinds(results);
+      unscopedCountsRef.current = { query: trimmedSearch, counts };
+      return counts;
+    }
+    if (unscopedCountsRef.current?.query === trimmedSearch) {
+      return unscopedCountsRef.current.counts;
+    }
+    return null;
+  }, [results, searchScope, trimmedSearch]);
+
+  const visibleScopes = React.useMemo(
     () =>
-      searchScope && !PRIMARY_SCOPE_CHIPS.includes(searchScope)
-        ? [null, ...PRIMARY_SCOPE_CHIPS, searchScope]
-        : [null, ...PRIMARY_SCOPE_CHIPS],
-    [searchScope],
+      buildVisibleSearchScopes({
+        active: searchScope,
+        counts: scopeCounts,
+        maxVisible: 7,
+      }).visible,
+    [scopeCounts, searchScope],
   );
 
   const cycleScope = (direction: 1 | -1) => {
@@ -323,16 +345,6 @@ export function GlobalCommandMenu({
     setSearchScope(null);
     searchInputRef.current?.focus();
   };
-
-  const scopeCounts = React.useMemo(() => {
-    if (searchScope !== null || !results) return null;
-    const counts = new Map<SearchableEntity, number>();
-    for (const group of results) {
-      const kind = group.primary.entityKind;
-      counts.set(kind, (counts.get(kind) ?? 0) + 1);
-    }
-    return counts;
-  }, [results, searchScope]);
 
   return (
     <>
@@ -425,14 +437,15 @@ export function GlobalCommandMenu({
             />
 
             {hasSearch || searchScope ? (
-              <ScopeFilterStrip
-                scopes={visibleScopes}
+              <SearchScopeStrip
                 active={searchScope}
                 counts={scopeCounts}
+                maxVisible={7}
                 onSelect={(next) => {
                   setSearchScope(next);
                   searchInputRef.current?.focus();
                 }}
+                className="border-b border-border"
               />
             ) : null}
 
@@ -529,6 +542,25 @@ export function GlobalCommandMenu({
                   scopeLabel={scopeLabel}
                 />
 
+                {hasRelatedResults ? (
+                  <CommandGroup
+                    heading={`Related by meaning (${relatedResults.length})`}
+                  >
+                    {relatedResults.map((group) => (
+                      <UnifiedSearchRow
+                        key={`related-${group.key}`}
+                        group={group}
+                        isDevtoolsVisible={isDevtoolsVisible}
+                        onSelect={goToSearchResult}
+                      />
+                    ))}
+                  </CommandGroup>
+                ) : isRelatedLoading && !isLoading && !hasResults ? (
+                  <output className="flex items-center justify-center gap-2 py-6 text-xs text-muted-foreground">
+                    <Spinner /> Checking related matches…
+                  </output>
+                ) : null}
+
                 {media.photos.length > 0 && (
                   <CommandGroup heading="Photos">
                     {media.photos.map((photo) => (
@@ -594,6 +626,7 @@ export function GlobalCommandMenu({
               {showSplitView ? (
                 <CommandSearchPreviewPane
                   results={results}
+                  relatedResults={relatedResults}
                   onSelect={goToSearchResult}
                 />
               ) : null}
@@ -649,62 +682,6 @@ export function GlobalCommandMenu({
         />
       ) : null}
     </>
-  );
-}
-
-function ScopeFilterStrip({
-  scopes,
-  active,
-  counts,
-  onSelect,
-}: {
-  scopes: readonly (SearchableEntity | null)[];
-  active: SearchableEntity | null;
-  counts: ReadonlyMap<SearchableEntity, number> | null;
-  onSelect: (scope: SearchableEntity | null) => void;
-}) {
-  return (
-    <fieldset
-      aria-label="Filter search by type"
-      className="flex items-center gap-1 overflow-x-auto border-b border-border px-2 py-1.5"
-    >
-      {scopes.map((scope) => {
-        const isSelected = active === scope;
-        const label = scope === null ? "All" : entities[scope].pluralLabel;
-        const count = scope === null ? null : (counts?.get(scope) ?? null);
-        return (
-          <button
-            key={scope ?? "all"}
-            type="button"
-            aria-pressed={isSelected}
-            onClick={() => onSelect(scope)}
-            className={cn(
-              "inline-flex shrink-0 items-center gap-1 rounded-sm px-2 py-1 text-xs font-medium transition-colors duration-100",
-              isSelected
-                ? "bg-primary text-primary-foreground"
-                : "text-muted-foreground hover:bg-muted hover:text-foreground",
-            )}
-          >
-            {scope !== null ? (
-              <EntityIcon entity={scope} className="size-3 shrink-0" />
-            ) : null}
-            <span>{label}</span>
-            {count !== null && count > 0 ? (
-              <span
-                className={cn(
-                  "font-mono text-2xs tabular-nums",
-                  isSelected
-                    ? "text-primary-foreground/80"
-                    : "text-muted-foreground",
-                )}
-              >
-                {count}
-              </span>
-            ) : null}
-          </button>
-        );
-      })}
-    </fieldset>
   );
 }
 

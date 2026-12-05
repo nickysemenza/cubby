@@ -14,10 +14,14 @@ import { type QuickAction, quickActions } from "./quick-actions";
 
 const COMMAND_SEARCH_RESULT_LIMIT = 12;
 const LEXICAL_DEBOUNCE_MS = 120;
+const RELATED_FALLBACK_DEBOUNCE_MS = 350;
+const RELATED_FALLBACK_THRESHOLD = 4;
 
 interface UseGlobalSearchResult {
   media: ReturnType<typeof useMediaSearch>;
   results: SearchResultGroup[] | undefined;
+  relatedResults: SearchResultGroup[];
+  isRelatedLoading: boolean;
   filteredActions: QuickAction[];
   /** True only before any results exist for the current non-empty search. */
   isLoading: boolean;
@@ -55,6 +59,44 @@ function groupMatchesPrefix(
   return terms.every((term) => haystack.includes(term));
 }
 
+function computeIsGlobalSearchEmpty(params: {
+  isSettled: boolean;
+  shouldSearch: boolean;
+  isLoading: boolean;
+  isRelatedLoading: boolean;
+  isFetching: boolean;
+  hasError: boolean;
+  mediaScope: boolean;
+  mediaEnabled: boolean;
+  mediaPending: boolean;
+  photoCount: number;
+  documentCount: number;
+  resultCount: number;
+  relatedCount: number;
+  actionCount: number;
+}): boolean {
+  if (
+    !params.isSettled ||
+    !params.shouldSearch ||
+    params.isLoading ||
+    params.isRelatedLoading ||
+    params.isFetching ||
+    params.hasError
+  ) {
+    return false;
+  }
+  if (params.mediaScope && (!params.mediaEnabled || params.mediaPending)) {
+    return false;
+  }
+  return (
+    params.photoCount === 0 &&
+    params.documentCount === 0 &&
+    params.resultCount === 0 &&
+    params.relatedCount === 0 &&
+    params.actionCount === 0
+  );
+}
+
 /** Keep fast record matches independent of the slower media lookups. */
 export function useGlobalSearch(
   searchQuery: string,
@@ -76,6 +118,9 @@ export function useGlobalSearch(
   const [query] = useDebouncedValue(searchQuery, {
     wait: LEXICAL_DEBOUNCE_MS,
   });
+  const [relatedQuery] = useDebouncedValue(searchQuery, {
+    wait: RELATED_FALLBACK_DEBOUNCE_MS,
+  });
   const [mediaQuery] = useDebouncedValue(searchQuery, { wait: 450 });
   const mediaScope = !entityKind || entityKind === "image";
   const mediaEnabled =
@@ -94,6 +139,29 @@ export function useGlobalSearch(
     }),
     enabled: shouldSearch,
     placeholderData: keepPreviousData,
+    staleTime: 60_000,
+  });
+
+  const current = searchQuery === query;
+  const isSettled = current && !lexical.isPlaceholderData;
+  const lexicalCount = lexical.data?.length ?? 0;
+  // Run semantic AI search automatically in Cmd+K when lexical hits are sparse
+  // or empty, so conceptual queries ("tart tropical drink", "garden shears")
+  // still produce useful records without adding latency to exact lookups.
+  const shouldSearchRelated =
+    isSettled &&
+    !lexical.isFetching &&
+    !lexical.error &&
+    lexicalCount < RELATED_FALLBACK_THRESHOLD &&
+    relatedQuery === searchQuery &&
+    relatedQuery.trim().length >= 3;
+  const related = useQuery({
+    ...search.relatedGrouped.queryOptions({
+      query: shouldSearchRelated ? relatedQuery : "inactive-command-related",
+      entityKinds: entityKind ? [entityKind] : undefined,
+      limit: 6,
+    }),
+    enabled: shouldSearchRelated,
     staleTime: 60_000,
   });
 
@@ -139,8 +207,6 @@ export function useGlobalSearch(
     );
   }, [entityKind, searchQuery]);
 
-  const current = searchQuery === query;
-  const isSettled = current && !lexical.isPlaceholderData;
   const rawResults = trimmedSearch.length > 0 ? lexical.data : undefined;
 
   // When the user types another character, narrow the kept previous results
@@ -158,7 +224,24 @@ export function useGlobalSearch(
     return narrowed.length > 0 ? narrowed : rawResults;
   }, [isSettled, rawResults, trimmedSearch]);
 
-  const hasVisibleResults = (results?.length ?? 0) > 0;
+  const relatedResults = useMemo(() => {
+    if (!shouldSearchRelated || related.data?.status !== "ready") return [];
+    const primaryKeys = new Set((results ?? []).map((group) => group.key));
+    return related.data.groups.filter((group) => !primaryKeys.has(group.key));
+  }, [related.data, results, shouldSearchRelated]);
+
+  const isRelatedPendingDebounce =
+    isSettled &&
+    !lexical.isFetching &&
+    !lexical.error &&
+    lexicalCount < RELATED_FALLBACK_THRESHOLD &&
+    trimmedSearch.length >= 3 &&
+    relatedQuery !== searchQuery;
+  const isRelatedLoading =
+    isRelatedPendingDebounce || (shouldSearchRelated && related.isFetching);
+
+  const hasVisibleResults =
+    (results?.length ?? 0) > 0 || relatedResults.length > 0;
   const isRefreshing =
     trimmedSearch.length > 0 &&
     (!current || lexical.isFetching || lexical.isPlaceholderData);
@@ -169,6 +252,8 @@ export function useGlobalSearch(
 
   return {
     results,
+    relatedResults,
+    isRelatedLoading,
     media,
     filteredActions,
     isLoading,
@@ -176,17 +261,21 @@ export function useGlobalSearch(
     isFetching: lexical.isFetching,
     error: isSettled ? lexical.error : null,
     retry: () => void lexical.refetch(),
-    isEmpty:
-      isSettled &&
-      shouldSearch &&
-      !isLoading &&
-      !lexical.isFetching &&
-      !lexical.error &&
-      (!mediaScope || mediaEnabled) &&
-      !media.pending &&
-      !media.photos.length &&
-      !media.documents.length &&
-      (results?.length ?? 0) === 0 &&
-      filteredActions.length === 0,
+    isEmpty: computeIsGlobalSearchEmpty({
+      isSettled,
+      shouldSearch,
+      isLoading,
+      isRelatedLoading,
+      isFetching: lexical.isFetching,
+      hasError: Boolean(lexical.error),
+      mediaScope,
+      mediaEnabled,
+      mediaPending: media.pending,
+      photoCount: media.photos.length,
+      documentCount: media.documents.length,
+      resultCount: results?.length ?? 0,
+      relatedCount: relatedResults.length,
+      actionCount: filteredActions.length,
+    }),
   };
 }

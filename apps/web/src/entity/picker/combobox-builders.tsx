@@ -47,7 +47,11 @@ import { categoryText } from "~/entity/presentation/category-text";
 import { locationToSegments } from "~/entity/presentation/location-breadcrumb";
 import { LocationIcon } from "~/entity/presentation/location-icons";
 import { resolveLocationPrimaryVisual } from "~/entity/presentation/location-visual-resolver";
-import { matchKindLabel } from "~/entity/presentation/search-utils";
+import {
+  formatSearchContextText,
+  matchKindLabel,
+  stripMatchMarkers,
+} from "~/entity/presentation/search-utils";
 import { readPathValue } from "~/entity/read-path";
 import { formatCount } from "~/lib/number-format";
 import type {
@@ -190,10 +194,16 @@ export function buildSearchHitComboboxItem<E extends SearchableEntity>(
 ): ComboboxItem<ShortcodeFor<E>> {
   const shortcode = parseShortcodeFor(entity, hit.id);
   // A non-title match says why the row is here; a title match is self-evident.
+  // When a body snippet exists, show the actual matched excerpt instead of a
+  // generic label.
   const matchReason =
     hit.matchField === "title" || hit.matchField === "shortcode"
       ? undefined
-      : hit.matchReason;
+      : hit.matchField === "body" && hit.matchSnippet
+        ? stripMatchMarkers(hit.matchSnippet)
+        : hit.matchReason;
+  const rawSecondary =
+    hit.facts.join(" · ") || hit.subtitle || hit.typeHint || undefined;
   // The embedding fallback is the one match kind a picker cannot justify by
   // looking at it: a lexical hit shows you the letters it matched, an
   // embedding hit shows a row whose name shares nothing with what you typed.
@@ -211,8 +221,7 @@ export function buildSearchHitComboboxItem<E extends SearchableEntity>(
     shortcode,
     name: hit.title,
     thumb: searchHitThumb(hit, entity),
-    secondary:
-      hit.facts.join(" · ") || hit.subtitle || hit.typeHint || undefined,
+    secondary: rawSecondary ? formatSearchContextText(rawSecondary) : undefined,
     ...(matchReason && { detail: matchReason }),
     ...(group && { presentation: { group } }),
   };

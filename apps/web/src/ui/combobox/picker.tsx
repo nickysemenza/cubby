@@ -17,6 +17,7 @@ import { Kbd } from "~/ui/primitives/kbd";
 import { Spinner } from "~/ui/primitives/spinner";
 import { ToggleGroup, ToggleGroupItem } from "~/ui/primitives/toggle-group";
 import { EnumPill } from "~/ui/text/enum-pill";
+import { HighlightMatch, splitHighlightTerms } from "~/ui/text/highlight-match";
 
 import type { ComboboxItem, PickerChip, PickerTone } from "./combobox-types";
 import { type PickerOption, pickerOptionItem } from "./picker-option";
@@ -584,10 +585,12 @@ function PickerRowContent<TId extends string>({
   item,
   renderItem,
   layout,
+  highlightTerms,
 }: {
   item: ComboboxItem<TId>;
   renderItem?: (item: ComboboxItem<TId>) => React.ReactNode;
   layout: PickerRowLayout;
+  highlightTerms?: readonly string[];
 }) {
   const presentation = item.presentation;
   const style: React.CSSProperties & { "--picker-columns": string } = {
@@ -595,6 +598,7 @@ function PickerRowContent<TId extends string>({
   };
   if (renderItem)
     return <span className="min-w-0 flex-1">{renderItem(item)}</span>;
+  const label = presentation?.rowLabel ?? item.name;
   return (
     <span
       className="grid min-w-0 flex-1 items-center gap-x-2 gap-y-0.5 sm:grid-cols-(--picker-columns)"
@@ -605,11 +609,11 @@ function PickerRowContent<TId extends string>({
           data-picker-name=""
           className="min-w-0 break-words whitespace-normal"
         >
-          {presentation?.rowLabel ?? item.name}
+          <HighlightMatch text={label} terms={highlightTerms} />
         </span>
         {item.detail ? (
           <span className="text-xs break-words whitespace-normal text-muted-foreground">
-            {item.detail}
+            <HighlightMatch text={item.detail} terms={highlightTerms} />
           </span>
         ) : null}
         {presentation?.disabledReason ? (
@@ -626,9 +630,9 @@ function PickerRowContent<TId extends string>({
                 <EnumPill optionRole="status" color={presentation.status.color}>
                   {presentation.status.text}
                 </EnumPill>
-              ) : (
-                item.secondary
-              )}
+              ) : item.secondary ? (
+                <HighlightMatch text={item.secondary} terms={highlightTerms} />
+              ) : null}
             </span>
           ) : null}
           {Array.from({ length: layout.trailing }, (_, index) => {
@@ -1065,6 +1069,7 @@ function SearchPickerPopup<TId extends string>({
                     item={item}
                     renderItem={renderItem}
                     layout={layout}
+                    highlightTerms={splitHighlightTerms(query)}
                   />
                   <span className="flex w-3.5 shrink-0 items-center justify-center">
                     <ComboboxPrimitive.ItemIndicator>
@@ -1637,6 +1642,7 @@ function InlinePicker<TId extends string>({
                 item={item}
                 renderItem={renderItem}
                 layout={layout}
+                highlightTerms={splitHighlightTerms(query)}
               />
               {!checklist && (
                 <span className="flex w-3.5 shrink-0 items-center justify-center">
