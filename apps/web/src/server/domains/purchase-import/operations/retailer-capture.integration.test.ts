@@ -428,6 +428,7 @@ describe("retailer shortlist and durable retailer capture intake", () => {
     householdAccount?: boolean;
     jointAuthorizedUser?: boolean;
     withBaseline?: boolean;
+    spendingCategoryName?: string;
   }) {
     const kernel = buildKernelContext(ctx.db, ctx.actor.userId);
     const { party: member, vendor: seller } = await memberImportWorld(
@@ -500,7 +501,9 @@ describe("retailer shortlist and durable retailer capture intake", () => {
           : {}),
       })
     ).output;
-    await createEntity(kernel, "spendingCategory", { name: "Shopping" });
+    const createdCategory = await createEntity(kernel, "spendingCategory", {
+      name: opts.spendingCategoryName ?? "Shopping",
+    });
     const providerTxId = `syn-tx-${crypto.randomUUID()}`;
     await recordSourceTransactionRecords(
       ctx.db,
@@ -552,6 +555,18 @@ describe("retailer shortlist and durable retailer capture intake", () => {
       .select()
       .from(financialTransaction)
       .where(notDeleted(financialTransaction));
+    if (opts.spendingCategoryName && tx) {
+      await decide(ctx.db, ctx.actor, [
+        {
+          channel: "assignment",
+          kind: "set",
+          subject: `purchaseEvent:${tx.id}`,
+          field: "spendingCategoryId",
+          value: createdCategory.id,
+        },
+      ]);
+      await reconcileNow(ctx.db, [{ kind: "purchaseEvent", key: tx.id }]);
+    }
     const [lump] = await q.select().from(expense).where(notDeleted(expense));
     const [alloc] = await q
       .select()
@@ -588,6 +603,7 @@ describe("retailer shortlist and durable retailer capture intake", () => {
               economicRole: lump.economicRole,
               costType: lump.costType,
               cost: String(lump.cost),
+              spendingCategoryId: lump.spendingCategoryId,
               future: false,
             },
           },
@@ -1350,6 +1366,25 @@ describe("retailer shortlist and durable retailer capture intake", () => {
       withBaseline: true,
     });
     const q = repositoryQueries(ctx.db);
+    const [shopping] = await q
+      .select({ id: spendingCategory.id })
+      .from(spendingCategory)
+      .where(
+        and(
+          eq(spendingCategory.name, "Shopping"),
+          notDeleted(spendingCategory),
+        ),
+      );
+    // `food_retail` supplies a vendor default only to unlinked aggregates
+    // (`productId IS NULL`); linking an uncategorized Product drops the
+    // effective spending category, so Cubby must hold the split for review.
+    await q
+      .update(vendor)
+      .set({
+        spendingProfile: "food_retail",
+        defaultSpendingCategoryId: shopping!.id,
+      })
+      .where(eq(vendor.id, seller.id));
 
     await ingestRetailerCapture(
       ctx.db,
@@ -1572,6 +1607,174 @@ describe("retailer shortlist and durable retailer capture intake", () => {
         ),
       );
     expect(afterState?.gaps).toEqual([]);
+  });
+
+  it("auto-itemizes balanced baseline-protected aggregate splits when both before and after are uncategorized", async () => {
+    const {
+      member,
+      vendor: seller,
+      vendorAccount,
+      p,
+      tx,
+    } = await seedStatementBackedPurchase({
+      amount: 12.84,
+      merchant: "Synthetic Marketplace",
+      date: "2026-10-14",
+      cardLastFour: "4242",
+      withBaseline: true,
+    });
+    const q = repositoryQueries(ctx.db);
+
+    await ingestRetailerCapture(
+      ctx.db,
+      ctx.actor,
+      member.id as LedgerPartyId,
+      ingestRetailerCaptureInput.parse({
+        orders: [
+          {
+            vendorId: parseShortcodeFor("vendor", seller.shortcode),
+            vendorAccountId: parseShortcodeFor(
+              "vendorAccount",
+              vendorAccount.shortcode,
+            ),
+            targetPurchaseId: parseShortcodeFor("purchase", p.shortcode),
+            source: { externalKey: "mkt:ORD-UNCAT-1" },
+            orderId: "ORD-UNCAT-1",
+            orderedAt: "2026-10-14",
+            currency: "USD",
+            printedGrandTotal: 12.84,
+            lines: [
+              {
+                title: "Synthetic seller fee",
+                amount: 12.84,
+                lineKind: "principal",
+                costType: "services",
+              },
+            ],
+            payments: [
+              {
+                amount: 12.84,
+                chargedAt: "2026-10-14T12:00:00Z",
+                tender: "card",
+                cardLastFour: "4242",
+              },
+            ],
+            productResolutions: [],
+          },
+        ],
+      }),
+    );
+    await runProductionKernel(ctx.db, { budgetMs: 15_000 });
+
+    const liveExpenses = await q
+      .select()
+      .from(expense)
+      .where(and(eq(expense.purchaseId, p.id), notDeleted(expense)));
+    expect(liveExpenses).toHaveLength(1);
+    expect(liveExpenses[0]).toMatchObject({
+      name: "Synthetic seller fee",
+      cost: 1284n,
+      lineBasis: "item_line",
+      spendingCategoryId: null,
+    });
+    const [txState] = await q
+      .select()
+      .from(scopeState)
+      .where(
+        and(
+          eq(scopeState.scopeKind, "purchaseEvent"),
+          eq(scopeState.scopeKey, tx.id),
+        ),
+      );
+    expect(txState?.gaps).toEqual([]);
+  });
+
+  it("carries aggregate spendingCategoryId onto product-less expense_only item lines and auto-itemizes", async () => {
+    const {
+      member,
+      vendor: seller,
+      vendorAccount,
+      p,
+      tx,
+    } = await seedStatementBackedPurchase({
+      amount: 40.54,
+      merchant: "Synthetic Delivery Co",
+      date: "2026-10-14",
+      cardLastFour: "4242",
+      withBaseline: true,
+      spendingCategoryName: "Dining",
+    });
+    const q = repositoryQueries(ctx.db);
+    const [dining] = await q
+      .select({ id: spendingCategory.id })
+      .from(spendingCategory)
+      .where(
+        and(eq(spendingCategory.name, "Dining"), notDeleted(spendingCategory)),
+      );
+
+    await ingestRetailerCapture(
+      ctx.db,
+      ctx.actor,
+      member.id as LedgerPartyId,
+      ingestRetailerCaptureInput.parse({
+        orders: [
+          {
+            vendorId: parseShortcodeFor("vendor", seller.shortcode),
+            vendorAccountId: parseShortcodeFor(
+              "vendorAccount",
+              vendorAccount.shortcode,
+            ),
+            targetPurchaseId: parseShortcodeFor("purchase", p.shortcode),
+            source: { externalKey: "deliv:ORD-MEAL-1" },
+            orderId: "ORD-MEAL-1",
+            orderedAt: "2026-10-14",
+            currency: "USD",
+            printedGrandTotal: 40.54,
+            lines: [
+              {
+                title: "Prepared restaurant meal — Synthetic Bistro",
+                amount: 40.54,
+                lineKind: "principal",
+                costType: "services",
+              },
+            ],
+            payments: [
+              {
+                amount: 40.54,
+                chargedAt: "2026-10-14T12:00:00Z",
+                tender: "card",
+                cardLastFour: "4242",
+              },
+            ],
+            productResolutions: [],
+          },
+        ],
+      }),
+    );
+    await runProductionKernel(ctx.db, { budgetMs: 15_000 });
+
+    const liveExpenses = await q
+      .select()
+      .from(expense)
+      .where(and(eq(expense.purchaseId, p.id), notDeleted(expense)));
+    expect(liveExpenses).toHaveLength(1);
+    expect(liveExpenses[0]).toMatchObject({
+      name: "Prepared restaurant meal — Synthetic Bistro",
+      cost: 4054n,
+      lineBasis: "item_line",
+      productId: null,
+      spendingCategoryId: dining!.id,
+    });
+    const [txState] = await q
+      .select()
+      .from(scopeState)
+      .where(
+        and(
+          eq(scopeState.scopeKind, "purchaseEvent"),
+          eq(scopeState.scopeKey, tx.id),
+        ),
+      );
+    expect(txState?.gaps).toEqual([]);
   });
 
   it("does not auto-match a joint household credit card with an active authorized user", async () => {

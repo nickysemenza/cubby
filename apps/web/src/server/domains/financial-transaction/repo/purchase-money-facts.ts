@@ -281,17 +281,24 @@ export const purchaseConservationFacts = async (
       id: string;
       purchaseId: string;
       lineBasis: string | null;
+      lineKind: string | null;
       cost: string | null;
       productId: string | null;
     }>(sql`
       SELECT ${expense.id}::text AS id, ${expense.purchaseId}::text AS "purchaseId",
-        ${expense.lineBasis}::text AS "lineBasis", ${expense.cost}::text AS cost,
-        ${expense.productId}::text AS "productId"
+        ${expense.lineBasis}::text AS "lineBasis", ${expense.lineKind}::text AS "lineKind",
+        ${expense.cost}::text AS cost, ${expense.productId}::text AS "productId"
       FROM ${expense}
       WHERE ${expense.purchaseId}::text = ANY(${textArrayParam(purchaseIds)})
         AND ${notDeleted(expense)}
       ORDER BY 1`)
   ).rows;
+
+  const structurallyIncompletePurchases = new Set(
+    expenseRows
+      .filter((row) => row.cost === null || row.lineKind === "unclassified")
+      .map((row) => row.purchaseId),
+  );
 
   const expenseIds = expenseRows.map((row) => parseEntityId("expense", row.id));
   const categoryRows = expenseIds.length
@@ -310,10 +317,22 @@ export const purchaseConservationFacts = async (
   );
   const categoryTotalsByPurchase = new Map<string, Map<string, bigint>>();
   const categoryIncompleteByPurchase = new Map<string, boolean>();
+  for (const purchaseId of structurallyIncompletePurchases) {
+    categoryIncompleteByPurchase.set(purchaseId, true);
+  }
   for (const row of categoryRows) {
     const purchaseId = expensePurchaseById.get(row.expenseId);
     if (!purchaseId) continue;
-    if (row.incomplete || row.amount === null) {
+    // `expenseSpendingAllocationSql` sets `incomplete = true` whenever
+    // `spendingCategoryId IS NULL` as well as for unpriced/unclassified lines.
+    // A priced, classified uncategorized share belongs in the `""` bucket so
+    // uncategorized->uncategorized and uncategorized->categorized splits can
+    // be evaluated by `conservesPurchaseSplit` instead of always failing.
+    if (
+      row.amount === null ||
+      structurallyIncompletePurchases.has(purchaseId) ||
+      (row.incomplete && row.spendingCategoryId !== null)
+    ) {
       categoryIncompleteByPurchase.set(purchaseId, true);
       continue;
     }
