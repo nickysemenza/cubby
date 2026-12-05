@@ -1,4 +1,8 @@
-import { CalDavError, type CalDavCollection } from "./caldav-types";
+import {
+  CalDavError,
+  isCalDavCollection,
+  type CalDavCollection,
+} from "./caldav-types";
 
 export const CALDAV_BASE = "/api/caldav";
 // Calendar.app omits DELETE preconditions. Deletion remains in Cubby.
@@ -25,18 +29,9 @@ export function calDavTarget(url: URL): CalDavTarget | null {
   if (suffix === "/principals/me") return { root: "principal" };
   if (suffix === "/calendars/me") return { root: "home" };
   if (suffix === null) return null;
-  const match =
-    /^\/calendars\/me\/(tasks|completed-tasks|meals)(?:\/([^/]+))?$/.exec(
-      suffix,
-    );
-  if (!match) return null;
-  const collection = match[1];
-  if (
-    collection !== "tasks" &&
-    collection !== "completed-tasks" &&
-    collection !== "meals"
-  )
-    return null;
+  const match = /^\/calendars\/me\/([^/]+)(?:\/([^/]+))?$/.exec(suffix);
+  const collection = match?.[1];
+  if (!match || !collection || !isCalDavCollection(collection)) return null;
   if (!match[2]) return { root: "collection", collection };
   let filename: string;
   try {

@@ -22,19 +22,22 @@ import {
   type CalDavTarget,
 } from "../repo/caldav-protocol";
 import {
-  CALDAV_COLLECTIONS,
+  CALDAV_COLLECTION_NAMES,
+  CALDAV_COLLECTION_SPEC,
   CalDavError,
   type CalDavBackend,
   type CalDavCollection,
+  type CalDavComponent,
   type CalDavResource,
 } from "../repo/caldav-types";
 import { etagMatches } from "../repo/contracts";
-import { parseCalDavEvent } from "./caldav-ics";
+import { parseCalDavInput, todoCompletedAt } from "./caldav-ics";
 
 const log = createLogger("caldav");
 
 const DAV = "DAV:";
 const CALDAV = "urn:ietf:params:xml:ns:caldav";
+const CS = "http://calendarserver.org/ns/";
 const XML_HEADERS = {
   "Content-Type": "application/xml; charset=utf-8",
   "Cache-Control": "no-store",
@@ -81,6 +84,7 @@ function davError(status: number, tag: string, description: string): Response {
   const document = dom.createDocument(DAV, "D:error", null);
   const namespace = [
     "supported-filter",
+    "supported-collation",
     "valid-filter",
     "valid-calendar-data",
     "no-uid-conflict",
@@ -158,10 +162,13 @@ function propResponse(
   }
   return root;
 }
-function collectionProps(collection: CalDavCollection): Props {
+function collectionProps(collection: CalDavCollection, ctag: string): Props {
   return (document) => {
     const component = element(document, CALDAV, "C:comp");
-    component.setAttribute("name", "VEVENT");
+    component.setAttribute(
+      "name",
+      CALDAV_COLLECTION_SPEC[collection].component.toUpperCase(),
+    );
     const privilege = (name: string) =>
       append(
         element(document, DAV, "D:privilege"),
@@ -176,7 +183,13 @@ function collectionProps(collection: CalDavCollection): Props {
         ),
       );
     return [
-      element(document, DAV, "D:displayname", CALDAV_COLLECTIONS[collection]),
+      element(
+        document,
+        DAV,
+        "D:displayname",
+        CALDAV_COLLECTION_SPEC[collection].displayName,
+      ),
+      element(document, CS, "CS:getctag", ctag),
       append(
         element(document, DAV, "D:resourcetype"),
         element(document, DAV, "D:collection"),
@@ -342,37 +355,127 @@ function filterAttributes(node: Element, supported: string[]): void {
       );
   }
 }
-function componentFilter(parent: Element, name: string): Element {
+function unsupportedFilter(message: string): never {
+  throw new CalDavError(403, message, "supported-filter");
+}
+function componentFilter(parent: Element, names: string[]): Element {
   const node = onlyElement(children(parent));
   filterAttributes(node, ["name"]);
-  if (!is(node, CALDAV, "comp-filter") || node.getAttribute("name") !== name)
-    throw new CalDavError(403, `Expected ${name} filter`, "supported-filter");
+  if (
+    !is(node, CALDAV, "comp-filter") ||
+    !names.includes(node.getAttribute("name") ?? "")
+  )
+    unsupportedFilter(`Expected ${names.join(" or ")} filter`);
   return node;
 }
-function queryRange(
+type TimeRange = { start?: string; end?: string };
+function timeRange(node: Element): TimeRange {
+  if (!is(node, CALDAV, "time-range") || children(node).length)
+    unsupportedFilter("Only time ranges are supported");
+  filterAttributes(node, ["start", "end"]);
+  const start = parseDate(node.getAttribute("start"));
+  const end = parseDate(node.getAttribute("end"));
+  if ((!start && !end) || (start && end && start >= end))
+    throw new CalDavError(400, "Invalid time range", "valid-filter");
+  return { start, end };
+}
+/** Sibling reminder filters must all hold (RFC 4791 §9.7.1). */
+type TodoFilter =
+  | { kind: "time-range"; range: TimeRange }
+  | { kind: "completed-undefined" }
+  | { kind: "completed-range"; range: TimeRange }
+  | { kind: "status"; text: string; negate: boolean; exact: boolean };
+type CalendarQuery =
+  | { component: "vevent"; range?: TimeRange }
+  | { component: "vtodo"; filters: TodoFilter[] };
+function todoPropFilter(node: Element): TodoFilter {
+  filterAttributes(node, ["name"]);
+  const name = node.getAttribute("name")?.toUpperCase();
+  const kids = children(node);
+  if (name === "COMPLETED") {
+    if (!kids.length) return { kind: "completed-range", range: {} };
+    const test = onlyElement(kids);
+    if (is(test, CALDAV, "is-not-defined") && !children(test).length) {
+      filterAttributes(test, []);
+      return { kind: "completed-undefined" };
+    }
+    return { kind: "completed-range", range: timeRange(test) };
+  }
+  const test = onlyElement(kids);
+  if (name !== "STATUS" || !is(test, CALDAV, "text-match"))
+    unsupportedFilter(
+      "Only COMPLETED and STATUS reminder filters are supported",
+    );
+  filterAttributes(test, ["negate-condition", "collation"]);
+  const collation = test.getAttribute("collation") || "i;ascii-casemap";
+  if (collation !== "i;ascii-casemap" && collation !== "i;octet")
+    throw new CalDavError(403, "Unsupported collation", "supported-collation");
+  return {
+    kind: "status",
+    text: test.textContent ?? "",
+    negate: test.getAttribute("negate-condition") === "yes",
+    exact: collation === "i;octet",
+  };
+}
+/** Null when the query names the other component: it matches nothing here. */
+function calendarQuery(
   root: Element,
-): { start?: string; end?: string } | undefined {
+  component: CalDavComponent,
+): CalendarQuery | null {
   const filter = onlyElement(
     children(root).filter((node) => is(node, CALDAV, "filter")),
   );
   filterAttributes(filter, []);
-  const calendar = componentFilter(filter, "VCALENDAR");
-  const event = componentFilter(calendar, "VEVENT");
-  const ranges = children(event);
-  if (!ranges.length) return undefined;
-  const range = onlyElement(ranges);
-  if (!is(range, CALDAV, "time-range") || children(range).length)
-    throw new CalDavError(
-      403,
-      "Only event time ranges are supported",
-      "supported-filter",
-    );
-  filterAttributes(range, ["start", "end"]);
-  const start = parseDate(range.getAttribute("start"));
-  const end = parseDate(range.getAttribute("end"));
-  if ((!start && !end) || (start && end && start >= end))
-    throw new CalDavError(400, "Invalid time range", "valid-filter");
-  return { start, end };
+  const calendar = componentFilter(filter, ["VCALENDAR"]);
+  const item = componentFilter(calendar, ["VEVENT", "VTODO"]);
+  if (item.getAttribute("name") !== component.toUpperCase()) return null;
+  const tests = children(item);
+  if (component === "vevent")
+    return {
+      component,
+      range: tests.length ? timeRange(onlyElement(tests)) : undefined,
+    };
+  return {
+    component,
+    filters: tests.map((node) =>
+      is(node, CALDAV, "prop-filter")
+        ? todoPropFilter(node)
+        : { kind: "time-range", range: timeRange(node) },
+    ),
+  };
+}
+function instantIn(instant: string, range: TimeRange): boolean {
+  return (
+    (!range.start || range.start <= instant) &&
+    (!range.end || instant < range.end)
+  );
+}
+/** Evaluated over the same facts the VTODO renders, including undated reminders. */
+function todoMatches(resource: CalDavResource, filters: TodoFilter[]) {
+  if (resource.projection.entity !== "task") return false;
+  const completed = todoCompletedAt(resource.projection)?.toISOString() ?? null;
+  return filters.every((filter) => {
+    switch (filter.kind) {
+      case "time-range":
+        if (resource.start === null || resource.end === null)
+          return completed === null || instantIn(completed, filter.range);
+        return (
+          (!filter.range.start || resource.end > filter.range.start) &&
+          (!filter.range.end || resource.start < filter.range.end)
+        );
+      case "completed-undefined":
+        return completed === null;
+      case "completed-range":
+        return completed !== null && instantIn(completed, filter.range);
+      case "status": {
+        const status = completed ? "COMPLETED" : "NEEDS-ACTION";
+        const matched = filter.exact
+          ? status.includes(filter.text)
+          : status.includes(filter.text.toUpperCase());
+        return matched !== filter.negate;
+      }
+    }
+  });
 }
 async function requestBody(request: Request): Promise<string> {
   if (Number(request.headers.get("content-length") ?? 0) > 1_000_000)
@@ -406,6 +509,7 @@ async function propfind(
   request: Request,
   target: CalDavTarget,
   backend: CalDavBackend,
+  actorId: UserId,
 ): Promise<Response> {
   const depth = request.headers.get("depth") ?? "infinity";
   if (depth !== "0" && depth !== "1")
@@ -460,22 +564,24 @@ async function propfind(
           ),
         ]),
         ...(depth === "1"
-          ? Object.keys(CALDAV_COLLECTIONS).flatMap((collection) =>
-              collection === "tasks" ||
-              collection === "completed-tasks" ||
-              collection === "meals"
-                ? [entry(hrefFor(collection), collectionProps(collection))]
-                : [],
+          ? CALDAV_COLLECTION_NAMES.map((collection) =>
+              entry(
+                hrefFor(collection),
+                collectionProps(collection, backend.ctag()),
+              ),
             )
           : []),
       ]);
     case "collection":
       return multistatus([
-        entry(hrefFor(target.collection), collectionProps(target.collection)),
+        entry(
+          hrefFor(target.collection),
+          collectionProps(target.collection, backend.ctag()),
+        ),
         ...(depth === "1"
           ? (
               await withTrace("caldav.lookup", async () =>
-                backend.list(target.collection),
+                backend.list(target.collection, actorId),
               )
             ).map((resource) =>
               entry(
@@ -487,7 +593,7 @@ async function propfind(
       ]);
     case "resource": {
       const resource = await withTrace("caldav.lookup", async () =>
-        backend.get(target.collection, target.filename),
+        backend.get(target.collection, target.filename, actorId),
       );
       if (!resource) throw new CalDavError(404, "Resource does not exist");
       return multistatus([
@@ -503,6 +609,7 @@ async function report(
   request: Request,
   target: CalDavTarget,
   backend: CalDavBackend,
+  actorId: UserId,
 ): Promise<Response> {
   if (target.root !== "collection")
     throw new CalDavError(
@@ -530,14 +637,21 @@ async function report(
       resourceProps(resource, true),
       selection,
     );
-  if (query)
-    return multistatus(
-      (
-        await withTrace("caldav.lookup", async () =>
-          backend.list(target.collection, queryRange(root)),
-        )
-      ).map(entry),
+  if (query) {
+    const filter = calendarQuery(
+      root,
+      CALDAV_COLLECTION_SPEC[target.collection].component,
     );
+    if (!filter) return multistatus([]);
+    const resources = await withTrace("caldav.lookup", async () =>
+      filter.component === "vevent"
+        ? backend.list(target.collection, actorId, filter.range)
+        : backend
+            .list(target.collection, actorId)
+            .filter((resource) => todoMatches(resource, filter.filters)),
+    );
+    return multistatus(resources.map(entry));
+  }
   const hrefs = children(root).filter((node) => is(node, DAV, "href"));
   if (!hrefs.length)
     throw new CalDavError(400, "Multiget requires resource hrefs");
@@ -562,7 +676,11 @@ async function report(
           candidate.collection !== target.collection
         )
           return statusResponse(href);
-        const resource = backend.get(candidate.collection, candidate.filename);
+        const resource = backend.get(
+          candidate.collection,
+          candidate.filename,
+          actorId,
+        );
         return resource ? entry(resource) : statusResponse(href);
       }),
     ),
@@ -572,10 +690,11 @@ async function read(
   request: Request,
   target: CalDavTarget,
   backend: CalDavBackend,
+  actorId: UserId,
 ): Promise<Response> {
   if (target.root !== "resource") throw new CalDavError(404, "Not found");
   const resource = await withTrace("caldav.lookup", async () =>
-    backend.get(target.collection, target.filename),
+    backend.get(target.collection, target.filename, actorId),
   );
   if (!resource) throw new CalDavError(404, "Not found");
   const headers = {
@@ -598,9 +717,9 @@ async function write(
   if (target.root !== "resource" || !target.filename.endsWith(".ics"))
     throw new CalDavError(409, "Write requires an .ics resource path");
   const body = await requestBody(request);
-  let event;
+  let input;
   try {
-    event = parseCalDavEvent(body, target.collection);
+    input = parseCalDavInput(body, target.collection);
   } catch (error) {
     throw new CalDavError(
       400,
@@ -612,7 +731,7 @@ async function write(
     actorId,
     collection: target.collection,
     filename: target.filename,
-    event,
+    input,
     ifMatch: request.headers.get("if-match"),
     ifNoneMatch: request.headers.get("if-none-match"),
     body,
@@ -661,16 +780,17 @@ export function createCalDavHandler(
           status: 503,
           headers: { "Retry-After": "30" },
         });
+      const actor = userId.parse(actorId);
       switch (request.method) {
         case "PROPFIND":
-          return await propfind(request, target, backend);
+          return await propfind(request, target, backend, actor);
         case "REPORT":
-          return await report(request, target, backend);
+          return await report(request, target, backend, actor);
         case "GET":
         case "HEAD":
-          return await read(request, target, backend);
+          return await read(request, target, backend, actor);
         case "PUT":
-          return await write(request, target, backend, userId.parse(actorId));
+          return await write(request, target, backend, actor);
         default:
           return new Response("Method not allowed", {
             status: 405,

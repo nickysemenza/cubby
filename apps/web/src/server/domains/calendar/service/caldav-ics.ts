@@ -17,14 +17,22 @@ import {
   householdLocalDate,
   shiftPlainDate,
 } from "~/lib/household-date";
-import { effectiveTaskDueDate } from "~/lib/task-dates";
 
-import type {
-  CalDavCollection,
-  CalDavEventInput,
-  CalDavResource,
-  CalendarIdentity,
-  CalendarProjection,
+import {
+  CALDAV_COLLECTION_SPEC,
+  calDavCollectionIn,
+  calDavScopes,
+  taskDueDays,
+  type CalDavCollection,
+  type CalDavComponent,
+  type CalDavEventInput,
+  type CalDavIdentityScope,
+  type CalDavParsedInput,
+  type CalDavResource,
+  type CalDavTodoInput,
+  type CalendarIdentity,
+  type CalendarProjection,
+  type TaskProjection,
 } from "../repo/caldav-types";
 import { serializeCalendarComponent } from "./ics";
 
@@ -44,7 +52,7 @@ function plainDate(time: ICAL.Time): string {
 }
 function validateRawDates(body: string): void {
   for (const line of body.replace(/\r?\n[ \t]/g, "").split(/\r?\n/)) {
-    if (!/^(DTSTART|DTEND)[;:]/i.test(line)) continue;
+    if (!/^(DTSTART|DTEND|DUE|COMPLETED)[;:]/i.test(line)) continue;
     const value = line.slice(line.indexOf(":") + 1);
     const match = /^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})(Z)?)?$/.exec(
       value,
@@ -55,7 +63,11 @@ function validateRawDates(body: string): void {
       invalid("invalid time");
   }
 }
-function parseEvent(body: string): ICAL.Component {
+/** The single editable component of one calendar object resource. */
+function parseComponent(
+  body: string,
+  component: CalDavComponent,
+): ICAL.Component {
   if (body.length > 1_000_000) invalid("request body is too large");
   validateRawDates(body);
   let calendar: ICAL.Component;
@@ -73,18 +85,20 @@ function parseEvent(body: string): ICAL.Component {
   if (
     components.length > 33 ||
     components.some(
-      (node) => node.name !== "vevent" && node.name !== "vtimezone",
+      (node) => node.name !== component && node.name !== "vtimezone",
     )
   )
     invalid("unsupported calendar component");
-  const events = calendar.getAllSubcomponents("vevent");
-  if (events.length !== 1) invalid("exactly one VEVENT is required");
-  const event = events[0]!;
-  if (event.getAllSubcomponents().some((node) => node.name !== "valarm"))
-    invalid("unsupported event component");
-  return event;
+  const items = calendar.getAllSubcomponents(component);
+  if (items.length !== 1)
+    invalid(`exactly one ${component.toUpperCase()} is required`);
+  const item = items[0]!;
+  if (item.getAllSubcomponents().some((node) => node.name !== "valarm"))
+    invalid(`unsupported ${component.toUpperCase()} component`);
+  return item;
 }
-function validateProperties(event: ICAL.Component): void {
+/** Cubby stores one non-recurring, unscheduled record per resource. */
+function rejectUnsupported(component: ICAL.Component): void {
   for (const property of [
     "rrule",
     "exrule",
@@ -95,19 +109,56 @@ function validateProperties(event: ICAL.Component): void {
     "recurrence-id",
     "request-status",
   ]) {
-    if (event.hasProperty(property))
+    if (component.hasProperty(property))
       invalid(`${property.toUpperCase()} is unsupported`);
   }
-  for (const name of ["uid", "summary", "dtstart"]) {
-    if (event.getAllProperties(name).length !== 1)
+}
+function propertyCounts(
+  component: ICAL.Component,
+  counts: { exactlyOne: string[]; atMostOne: string[] },
+): void {
+  for (const name of counts.exactlyOne) {
+    if (component.getAllProperties(name).length !== 1)
       invalid(`exactly one ${name.toUpperCase()} is required`);
   }
-  for (const name of ["dtend", "duration"]) {
-    if (event.getAllProperties(name).length > 1)
+  for (const name of counts.atMostOne) {
+    if (component.getAllProperties(name).length > 1)
       invalid(`at most one ${name.toUpperCase()} is allowed`);
   }
+}
+function validateProperties(event: ICAL.Component): void {
+  rejectUnsupported(event);
+  propertyCounts(event, {
+    exactlyOne: ["uid", "summary", "dtstart"],
+    atMostOne: ["dtend", "duration"],
+  });
   if (event.hasProperty("dtend") && event.hasProperty("duration"))
     invalid("DTEND and DURATION cannot both be present");
+}
+function identityProperties(component: ICAL.Component): {
+  uid: string;
+  summary: string;
+  trade: CalDavEventInput["trade"];
+} {
+  const identity = z
+    .object({
+      uid: z.string().min(1).max(1024),
+      summary: z.string().trim().min(1),
+    })
+    .safeParse({
+      uid: component.getFirstPropertyValue("uid"),
+      summary: component.getFirstPropertyValue("summary"),
+    });
+  if (!identity.success) invalid("UID and SUMMARY are required");
+  const rawTrade = component.getFirstPropertyValue("x-cubby-trade");
+  const classification =
+    rawTrade == null ? undefined : tradeSchema.safeParse(rawTrade);
+  if (classification && !classification.success)
+    invalid("X-CUBBY-TRADE must be a valid Cubby trade");
+  return {
+    ...identity.data,
+    trade: classification?.success ? classification.data : undefined,
+  };
 }
 function timeProperty(event: ICAL.Component, name: string): ICAL.Time | null {
   const value = event.getFirstPropertyValue(name);
@@ -210,30 +261,24 @@ function nearestSlot(start: Date): MealType {
       : best,
   );
 }
+/** Parses the collection's component into the fields canonical Cubby mutations represent. */
+export function parseCalDavInput(
+  body: string,
+  collection: CalDavCollection,
+): CalDavParsedInput {
+  return CALDAV_COLLECTION_SPEC[collection].component === "vtodo"
+    ? parseCalDavTodo(body)
+    : parseCalDavEvent(body, collection);
+}
+
 /** Parses only the event fields represented by canonical Cubby mutations. */
 export function parseCalDavEvent(
   body: string,
   collection: CalDavCollection,
 ): CalDavEventInput {
-  const event = parseEvent(body);
+  const event = parseComponent(body, "vevent");
   validateProperties(event);
-  const identity = z
-    .object({
-      uid: z.string().min(1).max(1024),
-      summary: z.string().trim().min(1),
-    })
-    .safeParse({
-      uid: event.getFirstPropertyValue("uid"),
-      summary: event.getFirstPropertyValue("summary"),
-    });
-  if (!identity.success) invalid("UID and SUMMARY are required");
-  const { uid, summary } = identity.data;
-  const rawTrade = event.getFirstPropertyValue("x-cubby-trade");
-  const classification =
-    rawTrade == null ? undefined : tradeSchema.safeParse(rawTrade);
-  if (classification && !classification.success)
-    invalid("X-CUBBY-TRADE must be a valid Cubby trade");
-  const trade = classification?.success ? classification.data : undefined;
+  const { uid, summary, trade } = identityProperties(event);
   const start = timeProperty(event, "dtstart");
   if (!start) invalid("DTSTART is required");
   if (start.isDate) {
@@ -246,9 +291,10 @@ export function parseCalDavEvent(
     )
       invalid("an all-day meal must be one day");
     return {
+      kind: "vevent",
       uid,
       trade,
-      summary: summary.trim(),
+      summary,
       startDate,
       endDateExclusive,
       mealType: null,
@@ -266,29 +312,67 @@ export function parseCalDavEvent(
     1,
   );
   return {
+    kind: "vevent",
     uid,
     trade,
-    summary: summary.trim(),
+    summary,
     startDate,
     endDateExclusive,
     mealType: collection === "meals" ? nearestSlot(begins) : null,
   };
 }
-function collectionFor(projection: CalendarProjection): CalDavCollection {
-  return projection.entity === "meal"
-    ? "meals"
-    : projection.status === "done"
-      ? "completed-tasks"
-      : "tasks";
+
+/** A reminder's household day: a timed value counts on its local date. */
+function todoDay(todo: ICAL.Component, name: string): string | null {
+  const time = timeProperty(todo, name);
+  if (!time) return null;
+  return time.isDate
+    ? plainDate(time)
+    : householdLocalDate(instant(time, todo, name));
 }
-interface EventBounds {
-  start: Date;
-  end: Date;
+
+/** Parses the reminder fields represented by canonical Cubby mutations. */
+export function parseCalDavTodo(body: string): CalDavTodoInput {
+  const todo = parseComponent(body, "vtodo");
+  rejectUnsupported(todo);
+  propertyCounts(todo, {
+    exactlyOne: ["uid", "summary"],
+    atMostOne: ["dtstart", "due", "completed", "status", "percent-complete"],
+  });
+  const { uid, summary, trade } = identityProperties(todo);
+  const start = todoDay(todo, "dtstart");
+  const due = todoDay(todo, "due");
+  if (start && due && due < start) invalid("DUE cannot precede DTSTART");
+  const first = start ?? due;
+  const last = due ?? start;
+  const status = todo.getFirstPropertyValue("status");
+  const completedOn = todoDay(todo, "completed");
+  // RFC 5545 STATUS decides; without it, a completion stamp or 100% does.
+  const completed =
+    typeof status === "string"
+      ? status.toUpperCase() === "COMPLETED"
+      : completedOn !== null ||
+        Number(todo.getFirstPropertyValue("percent-complete")) === 100;
+  return {
+    kind: "vtodo",
+    uid,
+    trade,
+    summary,
+    dueStart: first,
+    dueEnd: first && last && first < last ? last : null,
+    completed,
+    completedOn: completed ? completedOn : null,
+  };
+}
+
+interface ResourceBounds {
+  start: Date | null;
+  end: Date | null;
 }
 function setDates(
   event: ICAL.Component,
   projection: CalendarProjection,
-): EventBounds {
+): ResourceBounds {
   if (projection.entity === "meal" && projection.mealType) {
     const start = householdDateTime(
       projection.date,
@@ -299,16 +383,10 @@ function setDates(
     event.addPropertyWithValue("dtend", ICAL.Time.fromJSDate(end, true));
     return { start, end };
   }
-  const begin =
+  const { begin, last } =
     projection.entity === "meal"
-      ? projection.date
-      : (projection.dueDate ?? projection.dueEndDate);
-  const last =
-    projection.entity === "meal"
-      ? projection.date
-      : effectiveTaskDueDate({
-          due: { start: projection.dueDate, end: projection.dueEndDate },
-        });
+      ? { begin: projection.date, last: projection.date }
+      : taskDueDays(projection);
   if (!begin || !last || last < begin)
     throw new Error("Calendar projection lacks valid event dates");
   const exclusive = shiftPlainDate(last, 1);
@@ -316,46 +394,113 @@ function setDates(
   event.addPropertyWithValue("dtend", ICAL.Time.fromDateString(exclusive));
   return { start: householdDateTime(begin), end: householdDateTime(exclusive) };
 }
+
+/**
+ * When a reminder renders as completed, or null while open. A done task without
+ * a completion date reports the epoch so its bytes stay deterministic.
+ */
+export function todoCompletedAt(projection: TaskProjection): Date | null {
+  if (projection.status !== "done") return null;
+  return projection.completedOn
+    ? householdDateTime(projection.completedOn)
+    : new Date(0);
+}
+
+/** Reminders show one due day, or a start and due day for a range. */
+function setTodoDates(
+  todo: ICAL.Component,
+  projection: TaskProjection,
+): ResourceBounds {
+  const { begin, last } = taskDueDays(projection);
+  const ranged = begin !== null && last !== null && begin < last;
+  const first = ranged ? begin : last;
+  if (ranged)
+    todo.addPropertyWithValue("dtstart", ICAL.Time.fromDateString(begin));
+  if (last) todo.addPropertyWithValue("due", ICAL.Time.fromDateString(last));
+  return {
+    start: first ? householdDateTime(first) : null,
+    end: last ? householdDateTime(shiftPlainDate(last, 1)) : null,
+  };
+}
+function setTodoStatus(todo: ICAL.Component, projection: TaskProjection) {
+  const completedAt = todoCompletedAt(projection);
+  if (!completedAt) {
+    todo.addPropertyWithValue("status", "NEEDS-ACTION");
+    return;
+  }
+  todo.addPropertyWithValue("status", "COMPLETED");
+  todo.addPropertyWithValue("percent-complete", 100);
+  todo.addPropertyWithValue(
+    "completed",
+    ICAL.Time.fromJSDate(completedAt, true),
+  );
+}
+
 /** Deterministic bytes: unrelated entity changes must not churn strong ETags. */
 export async function renderCalDavResource(
   projection: CalendarProjection,
   identity: CalendarIdentity,
   origin: string,
 ): Promise<CalDavResource> {
+  const collection = calDavCollectionIn(identity.scope, projection);
+  const component = CALDAV_COLLECTION_SPEC[collection].component;
   const calendar = new ICAL.Component("vcalendar");
   calendar.addPropertyWithValue("version", "2.0");
   calendar.addPropertyWithValue("prodid", "-//Cubby//CalDAV//EN");
   calendar.addPropertyWithValue("calscale", "GREGORIAN");
-  const event = new ICAL.Component("vevent");
+  const item = new ICAL.Component(component);
   const uid = identity.uid;
-  event.addPropertyWithValue("uid", uid);
+  item.addPropertyWithValue("uid", uid);
   // Stable baseline; resource ETags, rather than unrelated updatedAt, drive DAV changes.
-  event.addPropertyWithValue(
+  item.addPropertyWithValue(
     "dtstamp",
     ICAL.Time.fromDateTimeString("1970-01-01T00:00:00Z"),
   );
-  const { start, end } = setDates(event, projection);
-  const generatedName =
-    projection.entity === "meal" && projection.mealType
-      ? MEAL_TYPE_LABELS[projection.mealType]
-      : "Meal";
-  event.addPropertyWithValue("summary", projection.name ?? generatedName);
-  event.addPropertyWithValue(
-    "url",
-    `${origin}/${projection.entity === "meal" ? "meals" : "tasks"}/${identity.shortcode}`,
-  );
-  event.addPropertyWithValue("transp", "TRANSPARENT");
-  calendar.addSubcomponent(event);
+  let bounds: ResourceBounds;
+  if (component === "vtodo") {
+    if (projection.entity !== "task")
+      throw new Error("Only tasks render as reminders");
+    bounds = setTodoDates(item, projection);
+    item.addPropertyWithValue("summary", projection.name);
+    item.addPropertyWithValue("url", `${origin}/tasks/${identity.shortcode}`);
+    setTodoStatus(item, projection);
+  } else {
+    bounds = setDates(item, projection);
+    const generatedName =
+      projection.entity === "meal" && projection.mealType
+        ? MEAL_TYPE_LABELS[projection.mealType]
+        : "Meal";
+    item.addPropertyWithValue("summary", projection.name ?? generatedName);
+    item.addPropertyWithValue(
+      "url",
+      `${origin}/${projection.entity === "meal" ? "meals" : "tasks"}/${identity.shortcode}`,
+    );
+    item.addPropertyWithValue("transp", "TRANSPARENT");
+  }
+  calendar.addSubcomponent(item);
   const body = serializeCalendarComponent(calendar);
   const etag = `"${await sha256Hex(body)}"`;
   return {
-    collection: collectionFor(projection),
+    collection,
     filename: identity.filename,
     uid,
     body,
     etag,
-    start: start.toISOString(),
-    end: end.toISOString(),
+    start: bounds.start?.toISOString() ?? null,
+    end: bounds.end?.toISOString() ?? null,
     projection,
   };
+}
+
+/** Every resource a record publishes: its event, reminder, and personal reminder. */
+export async function renderCalDavResources(
+  projection: CalendarProjection,
+  identityFor: (scope: CalDavIdentityScope) => CalendarIdentity,
+  origin: string,
+): Promise<CalDavResource[]> {
+  return Promise.all(
+    calDavScopes(projection).map((scope) =>
+      renderCalDavResource(projection, identityFor(scope), origin),
+    ),
+  );
 }

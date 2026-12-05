@@ -11,15 +11,20 @@ import { withInvocationTrace } from "~/server/observability/tracing";
 import { withTrace } from "~/server/observability/tracing";
 
 import {
+  CALDAV_COLLECTION_SPEC,
   CalDavError,
+  defaultCalDavIdentity,
   type CalDavBackend,
+  type CalDavCollection,
+  type CalDavIdentityScope,
   type CalDavWrite,
+  type CalendarIdentity,
+  type CalendarProjection,
 } from "../repo/caldav-types";
 import {
   createCalendarFeedToken,
   etagMatches,
   inspectCalendarDocument,
-  UID_DOMAIN,
   type CalendarFeedReadResult,
   type CalendarFeedDurableObjectRpc,
 } from "../repo/contracts";
@@ -74,8 +79,11 @@ export class CalendarFeedDurableObject
             return actor;
           }),
         ready: () => this.store.meta().generation > 0,
-        list: (collection, range) => this.store.list(collection, range),
-        get: (collection, filename) => this.store.get(collection, filename),
+        ctag: () => this.store.ctag(),
+        list: (collection, actorId, range) =>
+          this.store.list(collection, actorId, range),
+        get: (collection, filename, actorId) =>
+          this.store.get(collection, filename, actorId),
         write: (input) =>
           this.serializePublication(() => this.write(input, origin)),
       };
@@ -151,8 +159,13 @@ export class CalendarFeedDurableObject
         uncertainWrites: this.store
           .uncertainWrites()
           .map(
-            ({ entity: _entity, uid: _uid, auditId: _auditId, ...marker }) =>
-              marker,
+            ({
+              scope: _scope,
+              entity: _entity,
+              uid: _uid,
+              auditId: _auditId,
+              ...marker
+            }) => marker,
           ),
         refreshFailedAt: meta.refreshFailedAt,
       },
@@ -257,7 +270,7 @@ export class CalendarFeedDurableObject
     }
   }
   async verifyUncertainWrite(
-    collection: import("../repo/caldav-types").CalDavCollection,
+    collection: CalDavCollection,
     filename: string,
     shortcode: string,
     startedAt: string,
@@ -297,10 +310,7 @@ export class CalendarFeedDurableObject
       return !current();
     });
   }
-  async clearUncertainWrite(
-    collection: import("../repo/caldav-types").CalDavCollection,
-    filename: string,
-  ) {
+  async clearUncertainWrite(collection: CalDavCollection, filename: string) {
     return this.serializePublication(async () => {
       this.store.clearUncertainWrite(collection, filename);
     });
@@ -315,7 +325,7 @@ export class CalendarFeedDurableObject
           const [
             { visitCalDavProjection, hasCalDavCommitReceipt },
             { buildCalendarSnapshot },
-            { renderCalDavResource },
+            { renderCalDavResources },
           ] = await Promise.all([
             import("~/server/domains/calendar/operations/calendar-caldav"),
             import("../service/snapshot"),
@@ -343,19 +353,14 @@ export class CalendarFeedDurableObject
           }
           await visitCalDavProjection(db, async (projections) => {
             const resources = [];
-            for (const projection of projections) {
-              const resource = await renderCalDavResource(
-                projection,
-                this.store.identityFor(projection.id) ?? {
-                  entity: projection.entity,
-                  shortcode: projection.id,
-                  filename: `${projection.id}.ics`,
-                  uid: `${projection.id}@${UID_DOMAIN}`,
-                },
-                origin,
+            for (const projection of projections)
+              resources.push(
+                ...(await renderCalDavResources(
+                  projection,
+                  (scope) => this.identityFor(scope, projection),
+                  origin,
+                )),
               );
-              resources.push(resource);
-            }
             this.store.stageResources(generation, resources);
           });
           const snapshot = await buildCalendarSnapshot(db, {
@@ -382,40 +387,60 @@ export class CalendarFeedDurableObject
       { "cubby.calendar.refresh_reason": reason },
     );
   }
+  /** A remembered client identity, else Cubby's deterministic one for the scope. */
+  private identityFor(
+    scope: CalDavIdentityScope,
+    projection: CalendarProjection,
+  ): CalendarIdentity {
+    return (
+      this.store.identityFor(scope, projection.id) ??
+      defaultCalDavIdentity(scope, projection)
+    );
+  }
   private async execute(write: CalDavWrite, origin: string) {
     return this.withDatabase(async (db) => {
       const { executeCalDavWrite } =
         await import("~/server/domains/calendar/operations/calendar-caldav");
-      return executeCalDavWrite(db, write, async (receipt) => {
-        this.store.prepareWriteReceipt(
-          write.collection,
-          write.filename,
-          receipt,
-        );
+      return executeCalDavWrite(db, write, {
+        prepareReceipt: async (receipt) => {
+          this.store.prepareWriteReceipt(
+            write.collection,
+            write.filename,
+            receipt,
+          );
+        },
       });
     }, origin);
   }
   private async write(
-    input: Parameters<CalDavBackend["write"]>[0],
+    request: Parameters<CalDavBackend["write"]>[0],
     origin: string,
   ) {
-    const entity = input.collection === "meals" ? "meal" : "task";
+    const { entity, scope } = CALDAV_COLLECTION_SPEC[request.collection];
+    const expected = this.store.get(
+      request.collection,
+      request.filename,
+      request.actorId,
+    );
     if (
       this.store
         .uncertainWrites()
         .some(
           (marker) =>
-            (marker.entity === entity && marker.filename === input.filename) ||
-            marker.uid === input.event.uid,
+            (marker.scope === scope &&
+              marker.entity === entity &&
+              marker.filename === request.filename) ||
+            marker.uid === request.input.uid ||
+            (marker.shortcode !== null &&
+              marker.shortcode === expected?.projection.id),
         )
     )
       throw new CalDavError(
         503,
         "This event has an uncertain write. Check the record in Cubby, then clear the marker in Calendar state.",
       );
-    const expected = this.store.get(input.collection, input.filename);
-    this.checkWriteConditions(input, expected);
-    if (!expected && this.store.identityAt(entity, input.filename))
+    this.checkWriteConditions(request, expected);
+    if (!expected && this.store.identityAt(scope, entity, request.filename))
       throw new CalDavError(
         403,
         "Calendar resource identity is reserved",
@@ -429,36 +454,45 @@ export class CalendarFeedDurableObject
       );
     await this.markDirty("caldav-write", origin);
     this.store.startWrite({
+      scope,
       entity,
-      collection: input.collection,
-      filename: input.filename,
-      uid: input.event.uid,
+      collection: request.collection,
+      filename: request.filename,
+      uid: request.input.uid,
       shortcode: expected?.projection.id ?? null,
       startedAt: new Date().toISOString(),
     });
     const write: CalDavWrite = {
-      actorId: input.actorId,
-      collection: input.collection,
-      filename: input.filename,
+      actorId: request.actorId,
+      collection: request.collection,
+      filename: request.filename,
       expected,
-      event: input.event,
+      input: request.input,
     };
     try {
       const result = await this.execute(write, origin).finally(() =>
         recordDatabaseWrite("caldav.write"),
       );
-      const { renderCalDavResource } = await import("../service/caldav-ics");
-      const resource = await renderCalDavResource(
+      const { renderCalDavResources } = await import("../service/caldav-ics");
+      const written: CalendarIdentity = {
+        scope,
+        entity,
+        shortcode: result.shortcode,
+        filename: request.filename,
+        uid: request.input.uid,
+      };
+      const resources = await renderCalDavResources(
         result.projection,
-        {
-          entity,
-          shortcode: result.shortcode,
-          filename: input.filename,
-          uid: input.event.uid,
-        },
+        (placement) =>
+          placement === scope
+            ? written
+            : this.identityFor(placement, result.projection),
         origin,
       );
-      this.store.publishWrite(resource);
+      this.store.publishWrite(
+        { collection: request.collection, identity: written },
+        resources,
+      );
     } catch (error) {
       // New semantic writes cannot commit before their exact receipt is durable.
       // An audit-free task PUT is a verified no-op, so it needs no commit proof.
@@ -467,40 +501,45 @@ export class CalendarFeedDurableObject
           .uncertainWrites()
           .some(
             (marker) =>
+              marker.scope === scope &&
               marker.entity === entity &&
-              marker.filename === input.filename &&
+              marker.filename === request.filename &&
               marker.auditId,
           )
       )
-        this.store.clearUncertainWrite(input.collection, input.filename);
+        this.store.clearUncertainWrite(request.collection, request.filename);
       throw error;
     }
-    const resource = this.store.get(input.collection, input.filename);
+    const resource = this.store.get(
+      request.collection,
+      request.filename,
+      request.actorId,
+    );
     const result: WriteResponse = { status: expected ? 204 : 201 };
-    if (resource && resource.body === input.body) result.etag = resource.etag;
+    if (resource && resource.body === request.body) result.etag = resource.etag;
     return result;
   }
   private checkWriteConditions(
-    input: Parameters<CalDavBackend["write"]>[0],
+    request: Parameters<CalDavBackend["write"]>[0],
     expected: ReturnType<CalendarSqlStore["get"]>,
   ) {
     if (expected) {
-      if (input.ifNoneMatch === "*")
+      if (request.ifNoneMatch === "*")
         throw new CalDavError(412, "Calendar event already exists");
-      if (!input.ifMatch) throw new CalDavError(428, "If-Match is required");
-      const tags = input.ifMatch.split(",").map((value) => value.trim());
+      if (!request.ifMatch) throw new CalDavError(428, "If-Match is required");
+      const tags = request.ifMatch.split(",").map((value) => value.trim());
       // RFC 7232 §3.1: "*" matches any current representation, not just a
       // literal etag — same rule etagMatches already applies to If-None-Match.
       if (!tags.includes("*") && !tags.includes(expected.etag))
         throw new CalDavError(412, "Calendar event has changed");
-      if (input.event.uid !== expected.uid)
+      if (request.input.uid !== expected.uid)
         throw new CalDavError(403, "UID cannot change", "no-uid-conflict");
     } else {
-      if (input.ifMatch)
+      if (request.ifMatch)
         throw new CalDavError(412, "Calendar event no longer exists");
-      if (input.ifNoneMatch !== "*")
+      if (request.ifNoneMatch !== "*")
         throw new CalDavError(428, "If-None-Match: * is required");
-      if (this.store.byUid(input.event.uid))
+      if (this.store.byUid(request.input.uid))
         throw new CalDavError(403, "UID already exists", "no-uid-conflict");
     }
   }

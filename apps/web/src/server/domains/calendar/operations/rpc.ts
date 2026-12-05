@@ -7,8 +7,17 @@ import type { UserId } from "@cubby/schemas/identifiers";
 
 export type IcsFeed = "meals" | "tasks" | "all" | "garden";
 
-/** `CALDAV_COLLECTIONS` in `caldav-types.ts` is keyed by exactly these. */
-export type CalDavCollection = "tasks" | "completed-tasks" | "meals";
+/** `CALDAV_COLLECTION_SPEC` in `caldav-types.ts` is keyed by exactly these. */
+export type CalDavCollection =
+  | "tasks"
+  | "completed-tasks"
+  | "meals"
+  | "reminders"
+  | "my-reminders";
+/** The iCalendar component a collection stores. */
+export type CalDavComponent = "vevent" | "vtodo";
+/** Durable DAV identities are unique per scope: one record can have one per scope. */
+export type CalDavIdentityScope = "vevent" | "reminders" | "my-reminders";
 
 export interface StoredCalendarDocument {
   body: string;

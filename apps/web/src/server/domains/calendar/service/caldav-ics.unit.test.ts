@@ -1,7 +1,18 @@
+import { userId } from "@cubby/schemas/identifiers";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vitest";
 
-import { parseCalDavEvent, renderCalDavResource } from "./caldav-ics";
+import {
+  defaultCalDavIdentity,
+  type TaskProjection,
+} from "../repo/caldav-types";
+import {
+  parseCalDavEvent,
+  parseCalDavInput,
+  parseCalDavTodo,
+  renderCalDavResource,
+  renderCalDavResources,
+} from "./caldav-ics";
 
 const event = (lines: string[]) =>
   [
@@ -284,6 +295,7 @@ describe("renderCalDavResource", () => {
       updatedAt: "2026-08-14T12:34:56.000Z",
     };
     const identity = {
+      scope: "vevent" as const,
       entity: "meal" as const,
       shortcode: "MEL-4K7M",
       filename: "MEL-4K7M.ics",
@@ -314,9 +326,13 @@ describe("renderCalDavResource", () => {
         dueDate: "2026-08-15",
         dueEndDate: "2026-08-15",
         status: "not_started",
+        completedOn: null,
+        topLevel: true,
+        assigneeUserId: null,
         updatedAt: "2026-08-14T00:00:00.000Z",
       },
       {
+        scope: "vevent",
         entity: "task",
         shortcode: "TSK-9H64",
         filename: "TSK-9H64.ics",
@@ -370,6 +386,7 @@ describe("renderCalDavResource", () => {
         updatedAt: "2026-08-14T00:00:00.000Z",
       },
       {
+        scope: "vevent",
         entity: "meal",
         shortcode: "MEL-4K7M",
         filename: "🍜.ics",
@@ -395,6 +412,7 @@ describe("renderCalDavResource", () => {
         updatedAt: "2026-08-14T00:00:00.000Z",
       },
       {
+        scope: "vevent",
         entity: "meal",
         shortcode: "MEL-4K7M",
         filename: "meal.ics",
@@ -411,9 +429,13 @@ describe("renderCalDavResource", () => {
         dueDate: "2026-08-15",
         dueEndDate: null,
         status: "not_started",
+        completedOn: null,
+        topLevel: true,
+        assigneeUserId: null,
         updatedAt: "2026-08-14T00:00:00.000Z",
       },
       {
+        scope: "vevent",
         entity: "task",
         shortcode: "TSK-9H64",
         filename: "task.ics",
@@ -422,5 +444,244 @@ describe("renderCalDavResource", () => {
       "https://cubby.example.com",
     );
     expect(task.body).toContain("DTEND;VALUE=DATE:20260816");
+  });
+});
+
+const todo = (lines: string[]) =>
+  [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//Apple Inc.//iOS 27.0//EN",
+    "BEGIN:VTODO",
+    ...lines,
+    "END:VTODO",
+    "END:VCALENDAR",
+    "",
+  ].join("\r\n");
+
+const task = (fields: Partial<TaskProjection> = {}): TaskProjection => ({
+  entity: "task",
+  id: testShortcode("task", "TSK-9H64"),
+  name: "Replace furnace filter",
+  dueDate: "2026-08-15",
+  dueEndDate: "2026-08-15",
+  status: "not_started",
+  completedOn: null,
+  topLevel: true,
+  assigneeUserId: null,
+  updatedAt: "2026-08-14T00:00:00.000Z",
+  ...fields,
+});
+
+describe("parseCalDavTodo", () => {
+  it("reads an Apple reminder's timed due date as its household day and ignores client-only fields", () => {
+    expect(
+      parseCalDavTodo(
+        todo([
+          "UID:apple-reminder",
+          "CREATED:20261204T180000Z",
+          "LAST-MODIFIED:20261204T180000Z",
+          "DTSTAMP:20261204T180000Z",
+          "SEQUENCE:0",
+          "SUMMARY:Call the plumber ",
+          "PRIORITY:1",
+          "DESCRIPTION:Ask about the water heater",
+          "X-APPLE-SORT-ORDER:12",
+          "DTSTART;TZID=America/Los_Angeles:20261205T090000",
+          // 05:00 UTC on the 6th is still the 5th in the household.
+          "DUE:20261206T050000Z",
+          "STATUS:NEEDS-ACTION",
+          "BEGIN:VALARM",
+          "ACTION:DISPLAY",
+          "TRIGGER;VALUE=DATE-TIME:20261205T170000Z",
+          "END:VALARM",
+        ]),
+      ),
+    ).toEqual({
+      kind: "vtodo",
+      uid: "apple-reminder",
+      summary: "Call the plumber",
+      trade: undefined,
+      dueStart: "2026-12-05",
+      dueEnd: null,
+      completed: false,
+      completedOn: null,
+    });
+  });
+
+  it("keeps undated reminders undated and multi-day spans as ranges", () => {
+    expect(
+      parseCalDavTodo(todo(["UID:undated", "SUMMARY:Someday"])),
+    ).toMatchObject({ dueStart: null, dueEnd: null });
+    expect(
+      parseCalDavTodo(
+        todo([
+          "UID:range",
+          "SUMMARY:Paint",
+          "DTSTART;VALUE=DATE:20261205",
+          "DUE;VALUE=DATE:20261207",
+        ]),
+      ),
+    ).toMatchObject({ dueStart: "2026-12-05", dueEnd: "2026-12-07" });
+    expect(() =>
+      parseCalDavTodo(
+        todo([
+          "UID:backwards",
+          "SUMMARY:Paint",
+          "DTSTART;VALUE=DATE:20261207",
+          "DUE;VALUE=DATE:20261205",
+        ]),
+      ),
+    ).toThrow("DUE cannot precede DTSTART");
+  });
+
+  it("lets STATUS decide completion and dates it on the household day", () => {
+    expect(
+      parseCalDavTodo(
+        todo([
+          "UID:done",
+          "SUMMARY:Done",
+          "STATUS:completed",
+          // 06:00 UTC on the 5th is the evening of the 4th in the household.
+          "COMPLETED:20261205T060000Z",
+        ]),
+      ),
+    ).toMatchObject({ completed: true, completedOn: "2026-12-04" });
+    expect(
+      parseCalDavTodo(
+        todo([
+          "UID:reopened",
+          "SUMMARY:Reopened",
+          "STATUS:NEEDS-ACTION",
+          "COMPLETED:20261205T060000Z",
+        ]),
+      ),
+    ).toMatchObject({ completed: false, completedOn: null });
+    expect(
+      parseCalDavTodo(
+        todo(["UID:percent", "SUMMARY:Percent", "PERCENT-COMPLETE:100"]),
+      ),
+    ).toMatchObject({ completed: true, completedOn: null });
+  });
+
+  it("refuses recurrence, invalid stamps, and the other collection's component", () => {
+    expect(() =>
+      parseCalDavTodo(
+        todo(["UID:repeat", "SUMMARY:Water plants", "RRULE:FREQ=WEEKLY"]),
+      ),
+    ).toThrow("RRULE is unsupported");
+    expect(() =>
+      parseCalDavTodo(
+        todo(["UID:stamp", "SUMMARY:x", "COMPLETED:20261340T000000Z"]),
+      ),
+    ).toThrow("invalid date");
+    expect(() =>
+      parseCalDavInput(
+        event(["UID:event", "SUMMARY:x", "DTSTART;VALUE=DATE:20261205"]),
+        "reminders",
+      ),
+    ).toThrow("unsupported calendar component");
+    expect(() =>
+      parseCalDavInput(todo(["UID:todo", "SUMMARY:x"]), "tasks"),
+    ).toThrow("unsupported calendar component");
+  });
+});
+
+describe("renderCalDavResources", () => {
+  const origin = "https://cubby.example.com";
+  const identityFor =
+    (projection: TaskProjection) =>
+    (scope: "vevent" | "reminders" | "my-reminders") =>
+      defaultCalDavIdentity(scope, projection);
+
+  it("publishes a dated, assigned task as an event, a shared reminder, and a personal reminder", async () => {
+    const projection = task({
+      assigneeUserId: userId.parse("synthetic-member"),
+    });
+    const resources = await renderCalDavResources(
+      projection,
+      identityFor(projection),
+      origin,
+    );
+    expect(
+      resources.map(({ collection, uid }) => ({ collection, uid })),
+    ).toEqual([
+      { collection: "tasks", uid: "TSK-9H64@cubby.nickysemenza.com" },
+      { collection: "reminders", uid: "TSK-9H64-todo@cubby.nickysemenza.com" },
+      {
+        collection: "my-reminders",
+        uid: "TSK-9H64-my-todo@cubby.nickysemenza.com",
+      },
+    ]);
+    const reminder = resources[1]!;
+    expect(reminder.body).toContain("BEGIN:VTODO");
+    expect(reminder.body).toContain("DUE;VALUE=DATE:20260815");
+    expect(reminder.body).not.toContain("DTSTART;VALUE=DATE");
+    expect(reminder.body).toContain("STATUS:NEEDS-ACTION");
+    expect(reminder.body).toContain(`URL:${origin}/tasks/TSK-9H64`);
+    expect(reminder).toMatchObject({
+      start: "2026-08-15T07:00:00.000Z",
+      end: "2026-08-16T07:00:00.000Z",
+    });
+  });
+
+  it.each([
+    ["a dated subtask", task({ topLevel: false }), ["tasks"]],
+    ["dated later work", task({ status: "later" }), ["tasks"]],
+    [
+      "undated blocked work",
+      task({ status: "blocked", dueDate: null, dueEndDate: null }),
+      [],
+    ],
+  ])("keeps %s out of Reminders", async (_name, projection, collections) => {
+    const resources = await renderCalDavResources(
+      projection,
+      identityFor(projection),
+      origin,
+    );
+    expect(resources.map((resource) => resource.collection)).toEqual(
+      collections,
+    );
+  });
+
+  it("round-trips a completed range and renders an undated reminder without bounds", async () => {
+    const done = task({
+      dueDate: "2026-08-15",
+      dueEndDate: "2026-08-17",
+      status: "done",
+      completedOn: "2026-08-16",
+    });
+    const reminder = await renderCalDavResource(
+      done,
+      defaultCalDavIdentity("reminders", done),
+      origin,
+    );
+    expect(reminder.body).toContain("PERCENT-COMPLETE:100");
+    expect(parseCalDavTodo(reminder.body)).toMatchObject({
+      dueStart: "2026-08-15",
+      dueEnd: "2026-08-17",
+      completed: true,
+      completedOn: "2026-08-16",
+    });
+    const again = await renderCalDavResource(
+      done,
+      defaultCalDavIdentity("reminders", done),
+      origin,
+    );
+    expect(again.etag).toBe(reminder.etag);
+
+    const undated = task({
+      dueDate: null,
+      dueEndDate: null,
+      status: "done",
+    });
+    const someday = await renderCalDavResource(
+      undated,
+      defaultCalDavIdentity("reminders", undated),
+      origin,
+    );
+    expect(someday).toMatchObject({ start: null, end: null });
+    expect(someday.body).not.toContain("DUE");
+    expect(someday.body).toContain("COMPLETED:19700101T000000Z");
   });
 });

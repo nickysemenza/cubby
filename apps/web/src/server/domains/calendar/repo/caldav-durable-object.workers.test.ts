@@ -7,14 +7,25 @@ import {
   runDurableObjectAlarm,
 } from "cloudflare:test";
 import { env } from "cloudflare:workers";
+import { drizzle } from "drizzle-orm/durable-sqlite";
+import { migrate } from "drizzle-orm/durable-sqlite/migrator";
 import { createDAVClient } from "tsdav";
 import { describe, expect, it } from "vitest";
 
-import type { CalDavResource } from "./caldav-types";
+import { renderCalDavResources } from "../service/caldav-ics";
+import {
+  defaultCalDavIdentity,
+  type CalDavResource,
+  type TaskProjection,
+} from "./caldav-types";
+import migration from "./migrations/20260907210455_bright_tyger_tiger/migration.sql?raw";
+import resetMigration from "./migrations/20260908023453_watery_tomas/migration.sql?raw";
+import receiptMigration from "./migrations/20261107171347_flashy_lester/migration.sql?raw";
 import { CalendarSqlStore } from "./sql-store";
 
 const ORIGIN = "https://calendar-test.example";
 const OWNER = userId.parse("calendar-test-user");
+const HOUSEMATE = userId.parse("calendar-housemate");
 const subscriptionToken = "subscription-token";
 const CALENDAR_PASSWORD = "calendar-test-password";
 const CALENDAR_PASSWORD_DIGEST =
@@ -35,9 +46,38 @@ const resource = {
     dueDate: "2026-09-07",
     dueEndDate: "2026-09-08",
     status: "not_started",
+    completedOn: null,
+    topLevel: true,
+    assigneeUserId: null,
     updatedAt: "2026-09-07T00:00:00.000Z",
   },
 } satisfies CalDavResource;
+
+function task(seed: string, fields: Partial<TaskProjection>): TaskProjection {
+  return {
+    ...resource.projection,
+    id: testShortcode("task", seed),
+    name: seed,
+    ...fields,
+  };
+}
+
+/** Every placement the refresh would publish for these synthetic tasks. */
+async function rendered(...projections: TaskProjection[]) {
+  const resources = [];
+  for (const projection of projections)
+    resources.push(
+      ...(await renderCalDavResources(
+        projection,
+        (scope) => defaultCalDavIdentity(scope, projection),
+        ORIGIN,
+      )),
+    );
+  return resources;
+}
+
+const reminderQuery = (tests = "") =>
+  `<C:calendar-query xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VTODO">${tests}</C:comp-filter></C:comp-filter></C:filter></C:calendar-query>`;
 
 function publish(store: CalendarSqlStore, resources: CalDavResource[]) {
   const generation = store.beginPublication();
@@ -290,6 +330,266 @@ describe("CalendarFeedDurableObject in workerd", () => {
     expect(objects[0]?.data).toContain("Check the filter");
   });
 
+  it("serves Reminders beside events and scopes My Cubby Reminders to the signed-in member", async () => {
+    const open = task("Call the plumber", {
+      dueDate: "2026-09-07",
+      dueEndDate: null,
+      assigneeUserId: OWNER,
+    });
+    const done = task("Clean the gutters", {
+      dueDate: null,
+      dueEndDate: null,
+      status: "done",
+      completedOn: "2026-09-06",
+      assigneeUserId: HOUSEMATE,
+    });
+    const stub = await seededStub([resource, ...(await rendered(open, done))]);
+    const credential = await seedCredential(stub);
+    const authorization = basic(credential.username, credential.password);
+    const send = async (path: string, init: RequestInit = {}) => {
+      const response = await stub.fetch(request(path, init, authorization));
+      return { status: response.status, body: await response.text() };
+    };
+    const query = (collection: string, body: string) =>
+      send(`/api/caldav/calendars/me/${collection}/`, {
+        method: "REPORT",
+        headers: { depth: "1", "content-type": "application/xml" },
+        body,
+      });
+    const href = (collection: string, projection: TaskProjection) =>
+      `/api/caldav/calendars/me/${collection}/${projection.id}.ics`;
+    const listed = async (collection: string, body: string) => {
+      const response = await query(collection, body);
+      expect(response.status).toBe(207);
+      return [open, done].filter((projection) =>
+        response.body.includes(href(collection, projection)),
+      );
+    };
+
+    const home = await send("/api/caldav/calendars/me/", {
+      method: "PROPFIND",
+      headers: { depth: "1" },
+    });
+    expect(home.body).toContain("My Cubby Reminders");
+    expect(home.body).toMatch(/name="VTODO"/);
+    expect(home.body).toMatch(/getctag[^>]*>1-1</);
+
+    expect(await listed("reminders", reminderQuery())).toEqual([open, done]);
+    expect(
+      await listed(
+        "reminders",
+        reminderQuery(
+          '<C:prop-filter name="COMPLETED"><C:is-not-defined/></C:prop-filter>',
+        ),
+      ),
+    ).toEqual([open]);
+    expect(
+      await listed(
+        "reminders",
+        reminderQuery(
+          '<C:prop-filter name="STATUS"><C:text-match negate-condition="yes">completed</C:text-match></C:prop-filter>',
+        ),
+      ),
+    ).toEqual([open]);
+    expect(
+      await listed(
+        "reminders",
+        reminderQuery(
+          '<C:prop-filter name="COMPLETED"><C:time-range start="20260901T000000Z"/></C:prop-filter>',
+        ),
+      ),
+    ).toEqual([done]);
+    expect(
+      await listed(
+        "reminders",
+        reminderQuery(
+          '<C:time-range start="20260907T000000Z" end="20260908T000000Z"/>',
+        ),
+      ),
+    ).toEqual([open]);
+    // RFC 4791: a filter for the other component matches nothing, not an error.
+    const events = await query(
+      "reminders",
+      `<C:calendar-query xmlns:C="urn:ietf:params:xml:ns:caldav"><C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT"/></C:comp-filter></C:filter></C:calendar-query>`,
+    );
+    expect(events.status).toBe(207);
+    expect(events.body).not.toContain(".ics");
+    expect((await query("tasks", reminderQuery())).body).not.toContain(".ics");
+
+    const mine = await send("/api/caldav/calendars/me/my-reminders/", {
+      method: "PROPFIND",
+      headers: { depth: "1" },
+    });
+    expect(mine.body).toContain(href("my-reminders", open));
+    expect(mine.body).not.toContain(href("my-reminders", done));
+    const reminder = await send(href("my-reminders", open));
+    expect(reminder.status).toBe(200);
+    expect(reminder.body).toContain("BEGIN:VTODO");
+    expect(reminder.body).toContain("SUMMARY:Call the plumber");
+    expect((await send(href("my-reminders", done))).status).toBe(404);
+    const multiGet = await query(
+      "my-reminders",
+      `<C:calendar-multiget xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:"><D:href>${href("my-reminders", done)}</D:href></C:calendar-multiget>`,
+    );
+    expect(multiGet.body).toContain("404 Not Found");
+    expect((await stub.inspect(ORIGIN)).caldav?.counts).toEqual({
+      tasks: 2,
+      completedTasks: 0,
+      meals: 0,
+      reminders: 2,
+      myReminders: 2,
+    });
+  });
+
+  it("exposes Reminders as a VTODO calendar to an independent tsdav client", async () => {
+    const open = task("Call the plumber", { dueDate: null, dueEndDate: null });
+    const stub = await seededStub([resource, ...(await rendered(open))]);
+    const credential = await seedCredential(stub);
+    const client = await createDAVClient({
+      serverUrl: `${ORIGIN}/api/caldav/`,
+      credentials: {
+        username: credential.username,
+        password: credential.password,
+      },
+      authMethod: "Basic",
+      defaultAccountType: "caldav",
+      fetch: async (input, init) => await stub.fetch(new Request(input, init)),
+    });
+    const reminders = (await client.fetchCalendars()).find(
+      (calendar) => calendar.displayName === "Cubby Reminders",
+    );
+    if (!reminders) throw new Error("Expected the Cubby Reminders calendar");
+    expect(reminders).toMatchObject({ components: ["VTODO"], ctag: "1-1" });
+    // tsdav's default query asks for events, which a reminders list never holds.
+    expect(await client.fetchCalendarObjects({ calendar: reminders })).toEqual(
+      [],
+    );
+    const todos = await client.fetchCalendarObjects({
+      calendar: reminders,
+      filters: [
+        {
+          "comp-filter": {
+            _attributes: { name: "VCALENDAR" },
+            "comp-filter": { _attributes: { name: "VTODO" } },
+          },
+        },
+      ],
+    });
+    expect(todos.map((object) => object.data)).toEqual([
+      expect.stringContaining("SUMMARY:Call the plumber"),
+    ]);
+  });
+
+  it("migrates populated pre-Reminders storage without losing credentials, identities, or uncertain writes", async () => {
+    const stub = env.CALENDAR_FEED.getByName(
+      `calendar-${crypto.randomUUID()}.example`,
+    );
+    const legacyProjection = {
+      entity: "task",
+      id: resource.projection.id,
+      name: resource.projection.name,
+      dueDate: resource.projection.dueDate,
+      dueEndDate: resource.projection.dueEndDate,
+      status: resource.projection.status,
+      updatedAt: resource.projection.updatedAt,
+    };
+    await runInDurableObject(stub, async (_instance, state) => {
+      const sql = state.storage.sql;
+      // Rebuild the last pre-Reminders schema from its own migrations.
+      for (const table of [
+        "__drizzle_migrations",
+        "calendar_meta",
+        "calendar_resources",
+        "calendar_documents",
+        "calendar_credentials",
+        "calendar_identities",
+        "calendar_uncertain_writes",
+      ])
+        sql.exec(`DROP TABLE ${table}`);
+      await migrate(drizzle(state.storage), {
+        migrations: {
+          "20260907210455_bright_tyger_tiger": migration,
+          "20260908023453_watery_tomas": resetMigration,
+          "20261107171347_flashy_lester": receiptMigration,
+        },
+      });
+      sql.exec(
+        "INSERT INTO calendar_meta (id, generation, origin, dirty_sequence) VALUES (1, 1, ?, 4)",
+        ORIGIN,
+      );
+      sql.exec(
+        "INSERT INTO calendar_credentials VALUES (?, 'calendar-test-user', ?, '2026-09-07T00:00:00.000Z')",
+        OWNER,
+        CALENDAR_PASSWORD_DIGEST,
+      );
+      sql.exec(
+        "INSERT INTO calendar_resources VALUES (1, 'tasks', ?, ?, ?, ?, ?, ?, ?, ?)",
+        resource.filename,
+        resource.uid,
+        resource.projection.id,
+        resource.body,
+        resource.etag,
+        resource.start,
+        resource.end,
+        JSON.stringify(legacyProjection),
+      );
+      sql.exec(
+        "INSERT INTO calendar_identities VALUES (?, 'task', ?, ?)",
+        resource.projection.id,
+        resource.filename,
+        resource.uid,
+      );
+      sql.exec(
+        "INSERT INTO calendar_uncertain_writes VALUES ('task', 'tasks', 'client.ics', 'client@example.test', NULL, '2026-09-07T00:00:00.000Z', NULL)",
+      );
+    });
+    await evictDurableObject(stub);
+
+    const authorization = basic("calendar-test-user", CALENDAR_PASSWORD);
+    const get = await stub.fetch(
+      request(
+        `/api/caldav/calendars/me/tasks/${resource.filename}`,
+        {},
+        authorization,
+      ),
+    );
+    expect(get.status).toBe(200);
+    expect(get.headers.get("etag")).toBe(resource.etag);
+    await get.arrayBuffer();
+    const inspected = await stub.inspect(ORIGIN);
+    expect(inspected.caldav?.uncertainWrites).toEqual([
+      {
+        collection: "tasks",
+        filename: "client.ics",
+        shortcode: null,
+        startedAt: "2026-09-07T00:00:00.000Z",
+      },
+    ]);
+    // The next alarm republishes the snapshot with the Reminders collections.
+    expect(inspected.dirty).toEqual({
+      reason: "caldav-reminders",
+      sequence: 5,
+    });
+    await runInDurableObject(stub, async (_instance, state) => {
+      const store = new CalendarSqlStore(state.storage);
+      expect(store.identityFor("vevent", resource.projection.id)).toEqual({
+        scope: "vevent",
+        entity: "task",
+        shortcode: resource.projection.id,
+        filename: resource.filename,
+        uid: resource.uid,
+      });
+      expect(store.list("tasks", OWNER)[0]?.projection).toEqual({
+        ...legacyProjection,
+        completedOn: null,
+        topLevel: true,
+        assigneeUserId: null,
+      });
+      expect(store.ctag()).toBe("1-0");
+      await state.storage.deleteAlarm();
+    });
+  });
+
   it("answers Calendar.app's account-root principal and home discovery request", async () => {
     const stub = await seededStub();
     const credential = await seedCredential(stub);
@@ -388,6 +688,7 @@ describe("CalendarFeedDurableObject in workerd", () => {
     await runInDurableObject(stub, async (_instance, state) => {
       const store = new CalendarSqlStore(state.storage);
       store.startWrite({
+        scope: "vevent",
         entity: "task",
         collection: "tasks",
         filename: resource.filename,
@@ -422,7 +723,8 @@ describe("CalendarFeedDurableObject in workerd", () => {
       const store = new CalendarSqlStore(state.storage);
       publish(store, [resource]);
       expect(store.uncertainWrites()).toHaveLength(1);
-      expect(store.identityFor(resource.projection.id)).toEqual({
+      expect(store.identityFor("vevent", resource.projection.id)).toEqual({
+        scope: "vevent",
         entity: "task",
         shortcode: resource.projection.id,
         filename: resource.filename,
@@ -491,10 +793,14 @@ describe("CalendarFeedDurableObject in workerd", () => {
       await state.storage.deleteAlarm();
       const generation = store.beginPublication();
       store.stageResources(generation, [replacement]);
-      expect(store.get("tasks", replacement.filename)).toBeNull();
-      expect(store.get("tasks", resource.filename)?.etag).toBe(resource.etag);
+      expect(store.get("tasks", replacement.filename, OWNER)).toBeNull();
+      expect(store.get("tasks", resource.filename, OWNER)?.etag).toBe(
+        resource.etag,
+      );
       expect(store.document("all")?.revision).toBe(1);
-      expect(store.identityFor(replacement.projection.id)).toBeUndefined();
+      expect(
+        store.identityFor("vevent", replacement.projection.id),
+      ).toBeUndefined();
     });
     await evictDurableObject(stub);
     await runInDurableObject(stub, async (_instance, state) => {
@@ -510,11 +816,13 @@ describe("CalendarFeedDurableObject in workerd", () => {
       store.publish(generation, documents(), ORIGIN);
       store.clearDirty(dirty);
       expect(store.meta().dirtyReason).toBe("test.newer-write");
-      expect(store.list("tasks")).toHaveLength(1);
-      expect(store.list("tasks")[0]).toMatchObject(replacement);
+      expect(store.list("tasks", OWNER)).toHaveLength(1);
+      expect(store.list("tasks", OWNER)[0]).toMatchObject(replacement);
       expect(store.document("all")?.revision).toBe(generation);
-      expect(store.identityFor(resource.projection.id)?.uid).toBe(resource.uid);
-      expect(store.identityFor(replacement.projection.id)?.uid).toBe(
+      expect(store.identityFor("vevent", resource.projection.id)?.uid).toBe(
+        resource.uid,
+      );
+      expect(store.identityFor("vevent", replacement.projection.id)?.uid).toBe(
         replacement.uid,
       );
       store.clearDirty(store.meta().dirtySequence);
@@ -540,30 +848,36 @@ describe("CalendarFeedDurableObject in workerd", () => {
           }),
         );
         expect(store.meta().generation).toBe(1);
-        expect(store.list("tasks")).toHaveLength(1);
+        expect(store.list("tasks", OWNER)).toHaveLength(1);
         await store.migrate();
-        expect(store.list("tasks")).toHaveLength(1);
+        expect(store.list("tasks", OWNER)).toHaveLength(1);
         publish(store, []);
-        expect(store.identityFor(resource.projection.id)).toEqual({
-          entity: "task",
+        const identity = {
+          scope: "vevent" as const,
+          entity: "task" as const,
           shortcode: resource.projection.id,
           filename: resource.filename,
           uid: resource.uid,
-        });
+        };
+        expect(store.identityFor("vevent", resource.projection.id)).toEqual(
+          identity,
+        );
+        // Checking off the reminder moves the event too: every placement is replaced.
+        const done: TaskProjection = {
+          ...resource.projection,
+          status: "done",
+          completedOn: "2026-09-08",
+        };
         const completed: CalDavResource = {
           ...resource,
           collection: "completed-tasks" as const,
-          projection: {
-            entity: "task",
-            id: resource.projection.id,
-            name: resource.projection.name,
-            dueDate: resource.projection.dueDate,
-            dueEndDate: resource.projection.dueEndDate,
-            status: "done",
-            updatedAt: resource.projection.updatedAt,
-          },
+          projection: done,
         };
+        const [, reminder] = await rendered(done);
+        if (!reminder) throw new Error("Expected the done task's reminder");
+        const ctag = store.ctag();
         store.startWrite({
+          scope: "vevent",
           entity: "task",
           collection: "tasks",
           filename: resource.filename,
@@ -575,13 +889,20 @@ describe("CalendarFeedDurableObject in workerd", () => {
           auditId: "synthetic-audit",
           shortcode: resource.projection.id,
         });
-        store.publishWrite(completed);
+        store.publishWrite({ collection: "tasks", identity }, [
+          completed,
+          reminder,
+        ]);
         expect(store.meta().generation).toBe(2);
         expect(store.document("all")?.revision).toBe(2);
+        expect(store.ctag()).not.toBe(ctag);
         expect(store.uncertainWrites()).toEqual([]);
-        expect(store.list("tasks")).toEqual([]);
-        expect(store.list("completed-tasks")).toHaveLength(1);
-        expect(store.identityFor(resource.projection.id)?.uid).toBe(
+        expect(store.list("tasks", OWNER)).toEqual([]);
+        expect(store.list("completed-tasks", OWNER)).toHaveLength(1);
+        expect(store.list("reminders", OWNER)).toMatchObject([
+          { uid: reminder.uid, projection: { status: "done" } },
+        ]);
+        expect(store.identityFor("vevent", resource.projection.id)?.uid).toBe(
           resource.uid,
         );
         const indexes = state.storage.sql

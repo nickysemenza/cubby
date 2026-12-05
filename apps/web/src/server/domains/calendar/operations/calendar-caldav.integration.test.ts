@@ -7,6 +7,7 @@ import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { runWithExecutionCtx, setCfEnv } from "~/server/cf-env";
 import { withInvocationDb } from "~/server/db";
 import {
@@ -16,7 +17,9 @@ import {
 } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import type {
+  CalDavCollection,
   CalDavResource,
+  CalDavTodoInput,
   CalendarProjection,
 } from "~/server/domains/calendar/repo/caldav-types";
 import { readMealById } from "~/server/domains/meal/repo/crud";
@@ -43,7 +46,7 @@ const loadCalDavProjection = async (
 
 const expectedResource = (
   projection: CalendarProjection,
-  collection: "tasks" | "completed-tasks" | "meals",
+  collection: CalDavCollection,
 ) =>
   ({
     collection,
@@ -56,8 +59,202 @@ const expectedResource = (
     projection,
   }) satisfies CalDavResource;
 
+const reminder = (fields: Partial<CalDavTodoInput> = {}): CalDavTodoInput => ({
+  kind: "vtodo",
+  uid: "faucet@example.test",
+  summary: "Fix the leaky faucet",
+  dueStart: null,
+  dueEnd: null,
+  completed: false,
+  completedOn: null,
+  ...fields,
+});
+
 describe("CalDAV canonical mutation seam", () => {
   const ctx = withTestDb();
+  const storedTask = async (shortcode: string) =>
+    getDb(ctx.db).query.task.findFirst({
+      where: {
+        RAW: (row, { eq }) => relationalSql(row, eq(row.shortcode, shortcode)),
+      },
+    });
+  const createReminder = (
+    input: CalDavTodoInput,
+    classifyTrade: () => Promise<"plumbing" | null> = async () => "plumbing",
+    collection: CalDavCollection = "reminders",
+  ) =>
+    executeCalDavWrite(
+      ctx.db,
+      {
+        actorId: ctx.actor.userId,
+        collection,
+        filename: `${input.uid}.ics`,
+        expected: null,
+        input,
+      },
+      { classifyTrade },
+    );
+
+  it("classifies a new reminder's trade from its title and saves it as other when classification is unavailable", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {
+      // SILENT: assertion target only, not the code under test.
+    });
+    const classified = await createReminder(reminder());
+    expect(classified.projection).toMatchObject({
+      name: "Fix the leaky faucet",
+      dueDate: null,
+      dueEndDate: null,
+      status: "not_started",
+      topLevel: true,
+    });
+    expect((await storedTask(classified.shortcode))?.trade).toBe("plumbing");
+
+    for (const [uid, classifyTrade] of [
+      [
+        "outage@example.test",
+        async () => {
+          throw new Error("synthetic AI outage");
+        },
+      ],
+      ["unsure@example.test", async () => null],
+    ] as const) {
+      const created = await createReminder(reminder({ uid }), classifyTrade);
+      expect((await storedTask(created.shortcode))?.trade).toBe("other");
+    }
+    expect(warn).toHaveBeenCalledTimes(2);
+    warn.mockRestore();
+
+    const classify = vi.fn(async () => "plumbing" as const);
+    const explicit = await createReminder(
+      reminder({ uid: "explicit@example.test", trade: "finishes" }),
+      classify,
+    );
+    expect(classify).not.toHaveBeenCalled();
+    expect((await storedTask(explicit.shortcode))?.trade).toBe("finishes");
+  });
+
+  it("assigns My Cubby Reminders creates to the signed-in member and refuses an unlinked login", async () => {
+    await expect(
+      createReminder(reminder(), undefined, "my-reminders"),
+    ).rejects.toMatchObject({
+      status: 422,
+      message: expect.stringContaining("household member"),
+    });
+    expect(await getDb(ctx.db).query.task.findMany()).toHaveLength(0);
+    await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic reminders member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const created = await createReminder(
+      reminder({ dueStart: "2026-09-07" }),
+      undefined,
+      "my-reminders",
+    );
+    expect(created.projection).toMatchObject({
+      dueDate: "2026-09-07",
+      dueEndDate: null,
+      assigneeUserId: ctx.actor.userId,
+    });
+    expect((await loadCalDavProjection(ctx.db)).projections).toContainEqual(
+      created.projection,
+    );
+  });
+
+  it("checks off and reopens a reminder without churning its dates or in-progress status", async () => {
+    const event = await executeCalDavWrite(ctx.db, {
+      actorId: ctx.actor.userId,
+      collection: "tasks",
+      filename: "gutters.ics",
+      expected: null,
+      input: {
+        kind: "vevent",
+        uid: "gutters@example.test",
+        summary: "Clean the gutters",
+        trade: "landscaping",
+        startDate: "2026-09-07",
+        endDateExclusive: "2026-09-08",
+        mealType: null,
+      },
+    });
+    const put = async (
+      projection: CalendarProjection,
+      fields: Partial<CalDavTodoInput>,
+    ) => {
+      const written = await executeCalDavWrite(ctx.db, {
+        actorId: ctx.actor.userId,
+        collection: "reminders",
+        filename: `${projection.id}.ics`,
+        expected: expectedResource(projection, "reminders"),
+        input: reminder({
+          uid: `${projection.id}-todo@cubby.nickysemenza.com`,
+          summary: "Clean the gutters",
+          dueStart: "2026-09-07",
+          ...fields,
+        }),
+      });
+      if (written.projection.entity !== "task")
+        throw new Error("Expected a task projection");
+      return written.projection;
+    };
+    const audits = async () =>
+      (
+        await getDb(ctx.db).query.auditLog.findMany({
+          where: {
+            RAW: (row, { eq }) => relationalSql(row, eq(row.channel, "caldav")),
+          },
+        })
+      ).length;
+
+    const done = await put(event.projection, {
+      completed: true,
+      completedOn: "2026-09-08",
+    });
+    expect(done).toMatchObject({
+      status: "done",
+      completedOn: "2026-09-08",
+      dueDate: "2026-09-07",
+      dueEndDate: "2026-09-07",
+    });
+    // Reminders echoes the check-off; nothing it renders changed.
+    const before = await audits();
+    const { updatedAt: _touched, ...rendered } = done;
+    expect(
+      await put(done, { completed: true, completedOn: "2026-09-09" }),
+    ).toMatchObject(rendered);
+    expect(await audits()).toBe(before);
+
+    const reopened = await put(done, { completed: false });
+    expect(reopened).toMatchObject({
+      status: "not_started",
+      completedOn: null,
+    });
+    await updateTask(ctx.db, reopened.id, { status: "in_progress" }, ctx.actor);
+    const started = { ...reopened, status: "in_progress" as const };
+    expect(
+      await put(started, { summary: "Clean the gutters and downspouts" }),
+    ).toMatchObject({
+      name: "Clean the gutters and downspouts",
+      status: "in_progress",
+    });
+
+    await updateTask(
+      ctx.db,
+      reopened.id,
+      { status: "done", completedOn: "2026-09-10" },
+      ctx.actor,
+    );
+    await expect(
+      put(
+        {
+          ...started,
+          name: "Clean the gutters and downspouts",
+          status: "done",
+        },
+        { completed: true },
+      ),
+    ).rejects.toMatchObject({ status: 412 });
+  });
 
   it("creates a Task through the canonical kernel and preserves CalDAV attribution", async () => {
     let receipt: CalDavCommitReceipt | undefined;
@@ -68,7 +265,8 @@ describe("CalDAV canonical mutation seam", () => {
         collection: "tasks",
         filename: "client-event.ics",
         expected: null,
-        event: {
+        input: {
+          kind: "vevent",
           uid: "client-event@example.test",
           summary: "CalDAV task",
           trade: "planning",
@@ -77,8 +275,10 @@ describe("CalDAV canonical mutation seam", () => {
           mealType: null,
         },
       },
-      async (prepared) => {
-        receipt = prepared;
+      {
+        prepareReceipt: async (prepared) => {
+          receipt = prepared;
+        },
       },
     );
     expect(receipt).toBeDefined();
@@ -115,7 +315,8 @@ describe("CalDAV canonical mutation seam", () => {
       collection: "tasks",
       filename: "client-event.ics",
       expected: expectedResource(result.projection, "tasks"),
-      event: {
+      input: {
+        kind: "vevent",
         uid: "client-event@example.test",
         summary: "CalDAV task",
         startDate: "2026-09-07",
@@ -149,7 +350,8 @@ describe("CalDAV canonical mutation seam", () => {
             collection: "tasks",
             filename: "client-event.ics",
             expected: expectedResource(result.projection, "tasks"),
-            event: {
+            input: {
+              kind: "vevent",
               uid: "client-event@example.test",
               summary: "Saved despite effect failure",
               startDate: "2026-09-08",
@@ -157,8 +359,10 @@ describe("CalDAV canonical mutation seam", () => {
               mealType: null,
             },
           },
-          async (prepared) => {
-            committed = prepared;
+          {
+            prepareReceipt: async (prepared) => {
+              committed = prepared;
+            },
           },
         );
       }),
@@ -185,7 +389,8 @@ describe("CalDAV canonical mutation seam", () => {
         collection: "tasks",
         filename: "unclassified.ics",
         expected: null,
-        event: {
+        input: {
+          kind: "vevent",
           uid: "unclassified@example.test",
           summary: "Needs a trade",
           startDate: "2026-09-07",
@@ -203,7 +408,8 @@ describe("CalDAV canonical mutation seam", () => {
           collection: "tasks",
           filename: "abandoned.ics",
           expected: null,
-          event: {
+          input: {
+            kind: "vevent",
             uid: "abandoned@example.test",
             summary: "Rolled back task",
             trade: "planning",
@@ -212,9 +418,11 @@ describe("CalDAV canonical mutation seam", () => {
             mealType: null,
           },
         },
-        async (receipt) => {
-          abandoned = receipt;
-          throw new Error("synthetic interruption before commit");
+        {
+          prepareReceipt: async (receipt) => {
+            abandoned = receipt;
+            throw new Error("synthetic interruption before commit");
+          },
         },
       ),
     ).rejects.toThrow("synthetic interruption before commit");
@@ -242,7 +450,8 @@ describe("CalDAV canonical mutation seam", () => {
       collection: "meals",
       filename: `${meal.id}.ics`,
       expected: expectedResource(before, "meals"),
-      event: {
+      input: {
+        kind: "vevent",
         uid: `${meal.id}@cubby.nickysemenza.com`,
         summary: "Breakfast",
         startDate: "2026-09-07",
@@ -268,7 +477,8 @@ describe("CalDAV canonical mutation seam", () => {
       collection: "meals",
       filename: `${meal.id}.ics`,
       expected: expectedResource(echoed, "meals"),
-      event: {
+      input: {
+        kind: "vevent",
         uid: `${meal.id}@cubby.nickysemenza.com`,
         summary: "Brunch out",
         startDate: "2026-09-08",
@@ -293,7 +503,8 @@ describe("CalDAV canonical mutation seam", () => {
       collection: "completed-tasks" as const,
       filename: "completed.ics",
       expected: null,
-      event: {
+      input: {
+        kind: "vevent" as const,
         uid: "completed@example.test",
         summary: "Done task",
         trade: "planning" as const,
@@ -319,7 +530,7 @@ describe("CalDAV canonical mutation seam", () => {
       executeCalDavWrite(ctx.db, {
         ...create,
         expected: expectedResource(projection, "completed-tasks"),
-        event: { ...create.event, summary: "Stale overwrite" },
+        input: { ...create.input, summary: "Stale overwrite" },
       }),
     ).rejects.toMatchObject({ status: 412 });
   });
