@@ -57,6 +57,16 @@ const pageState = z.object({
   cursor: z.string().optional(),
 });
 const BACKFILL_RATE_LIMIT_YIELD_MS = 5_000;
+const BACKFILL_PAGE_PACE_MS = 60_000;
+function nextAvailableAt(
+  mode: "incremental" | "backfill",
+  fallbackMs?: number,
+) {
+  const delayMs = mode === "backfill" ? BACKFILL_PAGE_PACE_MS : fallbackMs;
+  return delayMs !== undefined
+    ? { availableAt: new Date(Date.now() + delayMs) }
+    : {};
+}
 const MS_PER_DAY = 86_400_000;
 function midpointPlainDate(from: string, to: string): string {
   const start = Date.parse(`${from}T00:00:00Z`);
@@ -202,6 +212,7 @@ export async function advanceShopSync(
             ...cursor,
             page: { from: page.from, to: mid },
           },
+          ...nextAvailableAt(input.mode),
         };
       }
       if (!page.rejectedOnce) {
@@ -211,7 +222,7 @@ export async function advanceShopSync(
             ...cursor,
             page: { from: page.from, to: page.to, rejectedOnce: true },
           },
-          availableAt: new Date(Date.now() + 10_000),
+          ...nextAvailableAt(input.mode, 10_000),
         };
       }
       log.warn("skipping_day_after_upstream_response_rejected", {
@@ -224,6 +235,7 @@ export async function advanceShopSync(
         return {
           done: false,
           cursor: { ...cursor, page: { from, to: until(from) } },
+          ...nextAvailableAt(input.mode),
         };
       }
       await claim.fenced((tx) =>
@@ -313,6 +325,7 @@ export async function advanceShopSync(
           cursor: next,
         },
       },
+      ...nextAvailableAt(input.mode),
     };
   if (input.mode === "incremental" && !page.recent)
     return {
@@ -340,6 +353,7 @@ export async function advanceShopSync(
     return {
       done: false,
       cursor: { ...cursor, page: { from, to: until(from) } },
+      ...nextAvailableAt(input.mode),
     };
   }
   await claim.fenced((tx) =>

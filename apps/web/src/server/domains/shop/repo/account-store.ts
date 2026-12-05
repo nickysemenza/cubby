@@ -23,7 +23,7 @@ export type ShopAccount = {
   issue: string | null;
 };
 
-const MAX_RATE_LIMIT_BACKOFF_MS = 30 * 60_000;
+const MAX_RATE_LIMIT_BACKOFF_MS = 4 * 60 * 60_000;
 
 export class ShopAccountStore {
   constructor(private readonly storage: DurableObjectStorage) {}
@@ -69,7 +69,7 @@ export class ShopAccountStore {
       const streak = (await tx.get<number>("consecutiveLimits")) ?? 0;
       const backedOffMs = Math.max(
         ms,
-        Math.min(MAX_RATE_LIMIT_BACKOFF_MS, ms * 2 ** Math.min(streak, 6)),
+        Math.min(MAX_RATE_LIMIT_BACKOFF_MS, ms * 2 ** Math.min(streak, 8)),
       );
       const until = Math.max(
         (await tx.get<number>("retryAt")) ?? 0,
