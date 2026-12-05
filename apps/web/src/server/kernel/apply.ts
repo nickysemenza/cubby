@@ -1532,6 +1532,7 @@ function createBatchChangeTracker(
   };
   const invalidatedBySibling = (id: string, keys: readonly Key[]) =>
     keys.some((key) => {
+      if (!key.startsWith("binding:")) return false;
       const changers = keyChangers.get(key);
       return (
         changers !== undefined && [...changers].some((owner) => owner !== id)
