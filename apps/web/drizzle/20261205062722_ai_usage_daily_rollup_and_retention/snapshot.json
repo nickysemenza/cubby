@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "a8df6260-ab62-45b3-af6d-f4a099e4e919",
+  "id": "54824136-8849-4e3e-9bce-0e2bf30796f3",
   "prevIds": [
     "70b0b3f8-d437-44fd-beab-ba4e44045fd6"
   ],
@@ -44,6 +44,26 @@
         "n|tbl|public.AiUsageDailyRollup",
         "n|sch|public",
         "n|col|public.AiUsageDailyRollup.day"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "EmailClassificationObservation",
+        "EmailClassificationObservation_usageId_idx"
+      ],
+      "writes": [
+        "s|idx|public.EmailClassificationObservation_usageId_idx",
+        "n|idx|public.EmailClassificationObservation_usageId_idx",
+        "e|idx|public.EmailClassificationObservation_usageId_idx",
+        "n|rel|public.EmailClassificationObservation_usageId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.EmailClassificationObservation",
+        "n|sch|public",
+        "n|col|public.EmailClassificationObservation.usageId"
       ]
     },
     {
@@ -627,6 +647,30 @@
         ],
         "isUnique": false,
         "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EmailClassificationObservation",
+        "name": "EmailClassificationObservation_usageId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "usageId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"usageId\" IS NOT NULL",
         "with": "",
         "method": "btree",
         "concurrently": false,

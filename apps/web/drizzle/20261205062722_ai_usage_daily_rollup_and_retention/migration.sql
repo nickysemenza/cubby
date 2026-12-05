@@ -37,4 +37,5 @@ CREATE TABLE "AiUsageDailyRollup" (
 );
 --> statement-breakpoint
 CREATE INDEX "AiUsageDailyRollup_day_idx" ON "AiUsageDailyRollup" ("day" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "EmailClassificationObservation_usageId_idx" ON "EmailClassificationObservation" ("usageId") WHERE "usageId" IS NOT NULL;--> statement-breakpoint
 ALTER TABLE "EmailClassificationObservation" DROP CONSTRAINT "EmailClassificationObservation_usageId_AiUsage_id_fk", ADD CONSTRAINT "EmailClassificationObservation_usageId_AiUsage_id_fk" FOREIGN KEY ("usageId") REFERENCES "AiUsage"("id") ON DELETE SET NULL;
