@@ -4,6 +4,7 @@ import {
   and,
   eq,
   inArray,
+  isNull,
   type InferInsertModel,
   type InferSelectModel,
   type SQL,
@@ -102,6 +103,8 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
             .from(recordKey)
             .where(
               and(
+                eq(recordKey.scopeKind, "purchaseEvent"),
+                isNull(recordKey.mergedAt),
                 inArray(recordKey.entity, ["purchase", "expense"]),
                 inArray(recordKey.entityId, parentIds),
               ),
@@ -194,6 +197,7 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
         .where(
           and(
             eq(recordKey.scopeKind, "purchaseEvent"),
+            isNull(recordKey.mergedAt),
             inArray(
               recordKey.scopeKey,
               entries.map((entry) => entry.key),
@@ -280,6 +284,7 @@ export async function updatePurchaseEventRecords<K extends PurchaseEventTable>(
       .from(recordKey)
       .where(
         and(
+          isNull(recordKey.mergedAt),
           eq(recordKey.entity, target.entity ?? target.name),
           inArray(
             recordKey.entityId,
