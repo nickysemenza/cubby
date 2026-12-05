@@ -73,6 +73,7 @@ describe("MCP response policies", () => {
         expect((await search(10)).structuredContent).toEqual({
           ok: false,
           code: "shop_rate_limited",
+          source: "http_429",
           retryAfterMs: 42_000,
         });
         expect((await search(11)).isError).toBe(true);
