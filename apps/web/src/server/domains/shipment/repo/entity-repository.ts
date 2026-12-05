@@ -25,6 +25,7 @@ import {
 } from "~/server/domains/purchase/repo/purchase-product-pills";
 import { editShipmentReferences } from "~/server/domains/shipment/repo/evidence";
 import { shipmentSearch } from "~/server/domains/shipment/repo/search-read-shipment";
+import { loadEmailsByShipmentIds } from "~/server/domains/shop/repo/shop-order-emails";
 import {
   createEntityCrud,
   defineRepository,
@@ -81,6 +82,12 @@ export const shipmentScaffold = listScaffold("shipment", shipment, {
     },
     bindings: (bind) => {
       const products = bind.ids(({ db, ids }) => loadShipmentProducts(db, ids));
+      const emails = bind.ids(({ db, ids }) =>
+        loadEmailsByShipmentIds(
+          db,
+          ids.map((id) => parseEntityId("shipment", id)),
+        ),
+      );
       return [
         products.fields(
           rawShipmentOut.pick({ products: true }),
@@ -88,6 +95,9 @@ export const shipmentScaffold = listScaffold("shipment", shipment, {
             products: loaded.get(row.id) ?? [],
           }),
         ),
+        emails.fields(rawShipmentOut.pick({ emails: true }), (row, loaded) => ({
+          emails: loaded.get(row.id) ?? [],
+        })),
       ];
     },
   },

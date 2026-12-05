@@ -37,6 +37,7 @@ import { listScaffold } from "~/server/generic/list/repo/list";
 
 import { shopAmount } from "../policy/amount";
 import { scrubRecord } from "../policy/scrub";
+import { loadEmailsByShopOrderIds } from "./shop-order-emails";
 
 const storedAmount = z.tuple([z.string().nullable(), z.string().nullable()]);
 const amountColumn = (
@@ -226,6 +227,9 @@ const shopOrderScaffold = listScaffold("shopOrder", shopOrder, {
       const shipments = bind.ids(({ db, ids }) =>
         loadShopOrderShipments(db, ids),
       );
+      const emails = bind.ids(({ db, ids }) =>
+        loadEmailsByShopOrderIds(db, ids),
+      );
       return [
         products.fields(
           shopOrderRawOut.pick({ products: true }),
@@ -237,6 +241,12 @@ const shopOrderScaffold = listScaffold("shopOrder", shopOrder, {
           shopOrderRawOut.pick({ shipments: true }),
           (row, loaded) => ({
             shipments: loaded.get(row.id) ?? [],
+          }),
+        ),
+        emails.fields(
+          shopOrderRawOut.pick({ emails: true }),
+          (row, loaded) => ({
+            emails: loaded.get(row.id) ?? [],
           }),
         ),
       ];

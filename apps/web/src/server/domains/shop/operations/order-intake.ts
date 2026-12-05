@@ -62,6 +62,7 @@ import { householdWrite } from "~/server/kernel/api";
 
 import type { MappedShopOrder } from "../policy/order";
 import { shopShipmentCaptures } from "../policy/shipments";
+import { findPurchaseForShopOrderViaEmails } from "../repo/shop-order-emails";
 
 async function orderVendor(
   db: Database,
@@ -201,7 +202,7 @@ async function emailPurchase(
   return matches.length === 1 ? matches[0]!.id : null;
 }
 
-async function legacyMailOrderId(
+async function legacyMailPurchase(
   db: Database,
   row: MappedShopOrder["row"],
   vendorId: VendorId,
@@ -238,7 +239,8 @@ async function legacyMailOrderId(
       ),
     )
     .limit(2);
-  return matches.length === 1 ? matches[0]!.orderId : null;
+  if (matches.length !== 1 || !matches[0]!.orderId) return null;
+  return { id: matches[0]!.id, orderId: matches[0]!.orderId };
 }
 
 const STATEMENT_LUMP_DAYS_BEFORE = 10;
@@ -482,7 +484,19 @@ export function intakeShopOrder(
     const vendorId = await orderVendor(tx, row, actor);
     const linkedPurchaseId =
       row.source === "email"
-        ? await emailPurchase(tx, row, vendorId, ledgerPartyId)
+        ? ((await emailPurchase(tx, row, vendorId, ledgerPartyId)) ??
+          (await findPurchaseForShopOrderViaEmails(tx, {
+            ledgerPartyId,
+            vendorId,
+            source: row.source,
+            displayName: row.displayName,
+            sellerName: row.sellerName,
+            sellerDomain: row.sellerDomain,
+            placedAt: row.placedAt,
+            rawPayload: row.rawPayload,
+          })) ??
+          previous?.linkedPurchaseId ??
+          null)
         : (previous?.linkedPurchaseId ?? null);
     const values = {
       ...row,
@@ -525,15 +539,17 @@ export function intakeShopOrder(
           .from(vendor)
           .where(and(notDeleted(vendor), eq(vendor.id, vendorId)));
         if (!seller) throw new Error("Shop seller is no longer available.");
+        const legacyMatch = candidate.orderId
+          ? null
+          : await legacyMailPurchase(
+              tx,
+              row,
+              vendorId,
+              ledgerPartyId,
+              candidate.orderAliases,
+            );
         const matchedOrderId =
-          candidate.orderId ??
-          (await legacyMailOrderId(
-            tx,
-            row,
-            vendorId,
-            ledgerPartyId,
-            candidate.orderAliases,
-          ));
+          candidate.orderId ?? legacyMatch?.orderId ?? null;
         const targetPurchaseId = matchedOrderId
           ? null
           : await matchingStatementLumpPurchase(
@@ -575,6 +591,15 @@ export function intakeShopOrder(
             .update(shopOrder)
             .set({
               linkedPurchaseId: shipmentPurchaseId,
+            })
+            .where(eq(shopOrder.id, saved.id));
+        } else if (legacyMatch) {
+          shipmentPurchaseId = legacyMatch.id;
+          await retainOrderAliases(tx, legacyMatch.id, candidate.orderAliases);
+          await q
+            .update(shopOrder)
+            .set({
+              linkedPurchaseId: legacyMatch.id,
             })
             .where(eq(shopOrder.id, saved.id));
         }

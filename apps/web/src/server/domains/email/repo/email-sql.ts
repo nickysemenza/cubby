@@ -97,7 +97,7 @@ export const emailPurchaseAssociationsSql = (
  UNION ${emailLinkedDecisionPurchasesSql(includeDeleted, accountOwnerScope)}
 `;
 /** Current accepted sources and active lifecycle links for requested Purchases. */
-const purchaseEmailSourcesSql = (purchaseIds: SQL): SQL => sql`
+export const purchaseEmailSourcesSql = (purchaseIds: SQL): SQL => sql`
  WITH requested_purchases AS MATERIALIZED (${purchaseIds})
  SELECT accepted."boundPurchaseId" AS "purchaseId", e.id AS "emailId"
  FROM ${acceptedOrdersBoundToSql((id) => sql`${id} IN (SELECT id FROM requested_purchases)`)} accepted
