@@ -148,15 +148,14 @@ struct MealCalendarListView: View {
                             let item = meals[index]
                             if let id = item["id"]?.stringValue {
                                 NavigationLink(value: Route.entityDetail(.meal, id: id)) {
-                                    HStack {
-                                        VStack(alignment: .leading) {
-                                            Text(item["title"]?.stringValue ?? "Meal")
-                                            EntityQualityFact(key: .meal, id: id, raw: item)
-                                        }
-                                        Spacer()
-                                        Image(systemName: "chevron.right")
+                                    RecordListRow(
+                                        title: item["title"]?.stringValue ?? "Meal",
+                                        symbol: EntityCatalog[.meal].sfSymbol
+                                    ) {
+                                        EntityQualityFact(key: .meal, id: id, raw: item)
                                     }
                                 }
+                                .buttonStyle(.plain)
                             }
                         }
                     }
@@ -276,12 +275,12 @@ struct LocationGalleryListView: View {
                 }
                 ForEach(locations.filter { type == "all" || locationType($0) == type }, id: \.id) { node in
                     NavigationLink(value: Route.entityDetail(.location, id: node.id.rawValue)) {
-                        HStack {
-                            Thumb(
-                                url: node.coverImageURL, size: 48,
-                                symbol: EntityCatalog[.location].sfSymbol)
-                            VStack(alignment: .leading) {
-                                Text(node.name)
+                        RecordListRow(
+                            title: node.name,
+                            imageURL: node.coverImageURL,
+                            symbol: EntityCatalog[.location].sfSymbol
+                        ) {
+                            HStack(spacing: FieldGuideTokens.Space.xs) {
                                 // The fact reads only `dataQuality`; encoding the whole node would re-encode its
                                 // subtree and inventory once per row.
                                 EntityQualityFact(
@@ -290,12 +289,14 @@ struct LocationGalleryListView: View {
                                         "fields": .object(["dataQuality": wire(node.fields.dataQuality)])
                                     ]))
                                 Text("\(node.totalItems) items · \(node.childNodes.count) sublocations")
-                                    .font(.caption).foregroundStyle(.secondary)
                             }
                         }
                     }
+                    .navigationLinkIndicatorVisibility(.hidden)
+                    .recordListRowInsets()
                 }
             }
+            .recordListStyle()
         }
     }
 }

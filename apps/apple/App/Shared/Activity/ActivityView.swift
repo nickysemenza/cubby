@@ -110,6 +110,8 @@ struct ActivityView: View {
                     activityDestination(.entityDetail(.run, id: row.id)) {
                         EntityRowView(key: .run, row: row)
                     }
+                    .navigationLinkIndicatorVisibility(.hidden)
+                    .recordListRowInsets()
                     .accessibilityIdentifier("activity.run.\(row.id)")
                 }
                 listState(model)

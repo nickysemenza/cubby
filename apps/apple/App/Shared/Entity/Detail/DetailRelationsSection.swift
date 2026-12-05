@@ -60,7 +60,7 @@ struct ConnectedRecordRow: View {
     let item: ConnectedRecord
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
             NavigationLink(value: Route.entityDetail(item.target.entityKind, id: item.target.entityId)) {
                 RecordListRow(
                     title: item.target.label,
@@ -71,13 +71,12 @@ struct ConnectedRecordRow: View {
                 } rail: {
                     // A direct record needs no hop count; only an indirect one says how far.
                     if item.shortestHops > 1 { Text(ConnectedPathPresentation.hopLabel(item.shortestHops)) }
-                } supplement: {
-                    EmptyView()
                 }
             }
+            .navigationLinkIndicatorVisibility(.hidden)
             RecordPathView(paths: item.paths)
         }
-        .padding(.vertical, 2)
+        .recordListRowInsets()
     }
 }
 
@@ -218,10 +217,10 @@ struct SimilarRecordsGroup: View {
                             if proposal.score > 0 {
                                 Text("\(Int((proposal.score * 100).rounded()))% similar")
                             }
-                        } supplement: {
-                            EmptyView()
                         }
                     }
+                    .navigationLinkIndicatorVisibility(.hidden)
+                    .recordListRowInsets()
                 }
                 if group.items.count > visibleCount {
                     Button("Show \(min(12, group.items.count - visibleCount)) more records") {
@@ -298,6 +297,7 @@ struct ConnectedRecordsListView: View {
                 ContentUnavailableView("Unknown connected view", systemImage: "link")
             }
         }
+        .recordListStyle()
         .navigationTitle(spec?.title ?? "Relations")
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

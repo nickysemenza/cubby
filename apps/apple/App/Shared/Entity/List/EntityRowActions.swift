@@ -132,7 +132,7 @@ struct EntityRowContextMenu: View {
 
 /// A row command's glyph: the verb in ink when it can run, the filled check once the record
 /// already carries its write (a done task), and the same verb dimmed while unavailable, so an
-/// unavailable command never reads as done. Every state keeps the 44-point slot.
+/// unavailable command never reads as done. Every state keeps its fixed slot so rows stay aligned.
 struct RowCommandGlyph: View {
     let action: PlacedAction
 
@@ -146,8 +146,13 @@ struct RowCommandGlyph: View {
                     .opacity(action.enabled ? 1 : 0.4)
             }
         }
-        .font(.title3)
-        .frame(width: FieldGuideTokens.touchTarget, height: FieldGuideTokens.touchTarget)
+        #if os(iOS)
+            .font(.title3)
+            .frame(width: FieldGuideTokens.touchTarget, height: FieldGuideTokens.touchTarget)
+        #else
+            .font(.body)
+            .frame(width: 28, height: 28)
+        #endif
         .contentShape(Rectangle())
     }
 

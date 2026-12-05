@@ -83,11 +83,18 @@ struct MachineryListLine: View {
         guard let value = raw["machinery"], value != .null,
             let read = try? value.decoded(MachineryListFields.self)
         else { return nil }
+        // A finished record with no active gap or actor is machinery's quiet state.
+        if read.stage == .done && read.firstGap == nil && read.nextActor == nil {
+            return nil
+        }
         return FieldEnvelopePresentation.listLine(read)
     }
     var body: some View {
         if let line = Self.text(raw) {
-            Text(line).font(.caption).fixedSize(horizontal: false, vertical: true)
+            Text(line)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

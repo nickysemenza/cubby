@@ -92,12 +92,18 @@ struct DetailActivitySection: View {
     @ViewBuilder
     private func activityRow(_ event: DetailActivityEvent) -> some View {
         let isRecord = event.kind == .record
-        if isRecord, let shortcode = event.shortcode {
-            NavigationLink(value: Route.entityDetail(event.entity, id: shortcode)) { activityContent(event) }
+        Group {
+            if isRecord, let shortcode = event.shortcode {
+                NavigationLink(value: Route.entityDetail(event.entity, id: shortcode)) {
+                    activityContent(event)
+                }
                 .buttonStyle(.plain)
-        } else {
-            activityContent(event)
+                .navigationLinkIndicatorVisibility(.hidden)
+            } else {
+                activityContent(event)
+            }
         }
+        .recordListRowInsets()
     }
 
     private func activityContent(_ event: DetailActivityEvent) -> some View {

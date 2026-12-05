@@ -54,26 +54,15 @@ struct CodeModePanel: View {
                 detail: code, symbol: "barcode")
             Panel(padding: 0, spacing: 0) {
                 ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                    if index > 0 { PanelDivider() }
+                    if index > 0 {
+                        PanelDivider(inset: FieldGuideTokens.Space.md + RecordRowMetrics.thumbnail)
+                    }
                     Button {
                         open(.entity(.product, id: row.id))
                     } label: {
-                        CoverIdentityRow(
-                            title: row.title, imageURL: row.imageURL,
-                            symbol: EntityCatalog[.product].sfSymbol
-                        ) {
-                            if let subtitle = row.subtitle, !subtitle.isEmpty {
-                                Text(subtitle)
-                                    .font(.fieldGuideLabel)
-                                    .foregroundStyle(FieldGuideTokens.graphiteSecondary)
-                                    .lineLimit(1)
-                            }
-                        } trailing: {
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(FieldGuideTokens.graphiteSecondary)
-                        }
-                        .padding(.horizontal, FieldGuideTokens.Space.md)
+                        EntityRowView(key: .product, row: row)
+                            .padding(.horizontal, FieldGuideTokens.Space.md)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
