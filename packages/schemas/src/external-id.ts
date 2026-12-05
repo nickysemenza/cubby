@@ -440,6 +440,10 @@ export const EXTERNAL_ID_KINDS = {
   catalog_number: { entities: ["product"], primarySlot: true },
   manufacturer_part: { entities: ["product"], primarySlot: true },
   gtin_14: { entities: ["product"], primarySlot: true },
+  platform_order_id: { entities: ["purchase"], primarySlot: false },
+  order_status_token: { entities: ["purchase"], primarySlot: false },
+  invoice_number: { entities: ["purchase"], primarySlot: false },
+  platform_shop_id: { entities: ["vendor"], primarySlot: false },
   folder: { entities: ["project"], primarySlot: true },
 } as const satisfies Record<
   string,

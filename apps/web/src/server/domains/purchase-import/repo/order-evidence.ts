@@ -1,13 +1,14 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import {
   importExtractionOutcome,
-  type ImportWriterInput,
+  type RetainedImportWriterInput,
 } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/shared";
 import { and, eq, or, inArray, isNull, sql, type SQL } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
+import { withHouseholdWriteDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -22,7 +23,9 @@ import {
   orderPaymentKeys,
   paymentAmountKey,
   sameOrderOriginal,
+  orderIdentityTokens,
 } from "~/server/domains/purchase-import/policy/payment-keys";
+import { resolveOrderScopeKeys } from "~/server/domains/purchase-import/repo/order-aliases";
 import { sourceObservationIdentitySql } from "~/server/domains/purchase-import/repo/reconciliation-observations";
 import {
   append,
@@ -192,6 +195,9 @@ export const orderEvidence = defineEvidence({
   keys: (row) => [
     rowKey("SourceOrderObservation", row.id),
     orderEventKey(row),
+    ...orderIdentityTokens(row.extraction.candidate)
+      .filter((token) => token !== row.orderScopeKey)
+      .map((token) => `order-identity:${row.vendorId}:${token}`),
     ...(row.sourceClaimId && row.purchaseId
       ? [orderClaimPurchaseKey(row.sourceClaimId, row.purchaseId)]
       : []),
@@ -238,26 +244,46 @@ export const retainedPaymentEvidence = defineEvidence({
   ],
 });
 
-/** Appends accepted Email, export, browser and receipt-photo facts before booking. */
+type OrderEvidenceInput = {
+  input: Omit<RetainedImportWriterInput, "runId"> & {
+    runId: RetainedImportWriterInput["runId"] | null;
+  };
+  orderKey: string;
+  emailId?: string | null;
+  answerHash?: string | null;
+  retainedSubject?: {
+    sourceClaimId: string;
+    purchaseId: import("@cubby/schemas/identifiers").PurchaseId;
+  };
+};
+
+/** Append accepted Email, export and receipt-photo facts before booking. */
 export async function appendOrderEvidence(
   db: Database,
-  inputs: readonly {
-    input: Omit<ImportWriterInput, "runId"> & {
-      runId: ImportWriterInput["runId"] | null;
-    };
-    orderKey: string;
-    emailId?: string | null;
-    answerHash?: string | null;
-    retainedSubject?: {
-      sourceClaimId: string;
-      purchaseId: import("@cubby/schemas/identifiers").PurchaseId;
-    };
-  }[],
+  inputs: readonly OrderEvidenceInput[],
 ) {
+  if (!inputs.length) return [];
+  return withHouseholdWriteDatabase(db, (tx) =>
+    appendOrderEvidenceInTransaction(tx, inputs),
+  );
+}
+
+async function appendOrderEvidenceInTransaction(
+  db: Database,
+  inputs: readonly OrderEvidenceInput[],
+) {
+  const orders = inputs.map(({ input }) => ({
+    vendorId: input.vendorId,
+    extraction: importExtractionOutcome.parse(input.extraction),
+  }));
+  const scopeKeys = await resolveOrderScopeKeys(db, orders);
   const rows = await Promise.all(
     inputs.map(
-      async ({ input, orderKey, emailId, answerHash, retainedSubject }) => {
-        const extraction = importExtractionOutcome.parse(input.extraction);
+      async (
+        { input, orderKey, emailId, answerHash, retainedSubject },
+        index,
+      ) => {
+        const { extraction } = orders[index]!;
         // Preparation handles belong to one request. Source line identities must
         // survive a replay with different handles and preserve duplicate lines.
         const lineHashes = await Promise.all(
@@ -296,6 +322,7 @@ export async function appendOrderEvidence(
           ledgerPartyId: parseEntityId("ledgerParty", input.ledgerPartyId),
           vendorId: parseEntityId("vendor", input.vendorId),
           orderKey,
+          orderScopeKey: scopeKeys[index],
           sourceKind: input.source.kind,
           sourceExternalKey: input.source.externalKey,
           emailId: emailId ? parseEntityId("email", emailId) : null,
@@ -312,7 +339,6 @@ export async function appendOrderEvidence(
       },
     ),
   );
-  if (!inputs.length) return [];
   const readCandidates = () =>
     repositoryQueries(db)
       .select()

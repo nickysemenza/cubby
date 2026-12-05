@@ -38,6 +38,28 @@ export const { definition, readSchemas } = defineEntityModel({
   key: "vendor",
   edges: [
     fkEdge({
+      column: "EntityExternalId.entityId",
+      from: "row:EntityExternalId",
+      to: "vendor",
+      partitioned: true,
+      toEnd: {
+        role: "metadata",
+        label: "external ids",
+        description: "Identifiers assigned by an external source.",
+      },
+      order: 12,
+      onDelete: {
+        code: "soft-delete-metadata",
+        effect: "soft-delete",
+        description: "Release external identifiers when the vendor is deleted.",
+      },
+      onMerge: {
+        code: "repoint-external-identifiers",
+        effect: "repoint",
+        description: "Move external identifiers to the surviving vendor.",
+      },
+    }),
+    fkEdge({
       column: "Product.brandId",
       from: "product",
       to: "vendor",

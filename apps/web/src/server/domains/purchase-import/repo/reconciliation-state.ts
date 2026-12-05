@@ -210,6 +210,7 @@ async function loadReconciliationSource(
           id: historical.order.id,
           sourceClaimId: historical.association.sourceClaimId,
           orderKey: historical.association.orderKey,
+          orderScopeKey: null,
           ledgerPartyId: ownerId,
           emailId: null,
           sourceKind: historical.source.kind,

@@ -12,7 +12,6 @@ import type {
 } from "@cubby/schemas/identifiers";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { runStatus } from "@cubby/schemas/run-fields";
-import { vendorAccountCursor } from "@cubby/schemas/vendor-account-fields";
 import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
 import { and, count, eq, inArray, max, sql } from "drizzle-orm";
 
@@ -53,23 +52,9 @@ import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-u
 const completedRun = sqlEnumConstant(runStatus, runStatus.enum.completed);
 
 /**
- * Folding a duplicate member account into the surviving one. Source claims
- * stay unique by member, kind and key; the account only scopes them, so a
- * repoint cannot collide.
- */
-
-const newestOrderAt = (cursor: unknown) =>
-  vendorAccountCursor.safeParse(cursor).data?.newestOrderAt ?? "";
-
-const laterCursor = (
-  a: typeof vendorAccount.$inferSelect.cursor,
-  b: typeof vendorAccount.$inferSelect.cursor,
-) => (newestOrderAt(b) > newestOrderAt(a) ? b : a);
-
-/**
  * A Vendor merge's `fold-member-accounts`: each loser account moves to the
  * keeper, or, when the keeper already has an account for that member, folds
- * into it (references re-pointed, later sync cursor kept, duplicate retired).
+ * into it (references re-pointed, duplicate retired).
  */
 export async function foldVendorAccountsInto(
   tx: DrizzleTransaction,
@@ -152,7 +137,6 @@ export async function foldVendorAccountsInto(
       loserIds: [parseEntityId("vendorAccount", account.id)],
       liveOnly: false,
     });
-    const cursor = laterCursor(survivor.cursor, account.cursor);
     const inventoryOwnerDefaultEnabled =
       survivor.inventoryOwnerDefaultEnabled ||
       account.inventoryOwnerDefaultEnabled;
@@ -168,9 +152,6 @@ export async function foldVendorAccountsInto(
           }
         : {}),
       mergedFrom: { from: null, to: [account.id] },
-      ...(cursor !== survivor.cursor
-        ? { cursor: { from: survivor.cursor, to: cursor } }
-        : {}),
       ...(inventoryOwnerDefaultEnabled !== survivor.inventoryOwnerDefaultEnabled
         ? {
             inventoryOwnerDefaultEnabled: {
@@ -182,11 +163,10 @@ export async function foldVendorAccountsInto(
     };
     await tx
       .update(vendorAccount)
-      .set({ cursor, inventoryOwnerDefaultEnabled, standingMailPurchaser })
+      .set({ inventoryOwnerDefaultEnabled, standingMailPurchaser })
       .where(eq(vendorAccount.id, survivor.id));
     survivors.set(account.ledgerPartyId, {
       ...survivor,
-      cursor,
       inventoryOwnerDefaultEnabled,
       standingMailPurchaser,
     });

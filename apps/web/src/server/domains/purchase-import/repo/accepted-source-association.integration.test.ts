@@ -89,12 +89,7 @@ describe("reviewed accepted source Product association", () => {
       ledgerPartyId: world.party.id,
     });
     const inputs = (
-      [
-        "mail_message",
-        "vendor_export",
-        "receipt_photo",
-        "browser_order",
-      ] as const
+      ["mail_message", "vendor_export", "receipt_photo"] as const
     ).map((kind) => ({
       orderKey: `${world.vendor.id}/SYNTHETIC-FIRST`,
       input: importWriterInput.parse({
@@ -126,7 +121,7 @@ describe("reviewed accepted source Product association", () => {
       }),
     }));
     const before = await appendOrderEvidence(ctx.db, inputs);
-    expect(before).toHaveLength(4);
+    expect(before).toHaveLength(3);
     expect(
       before.every(
         (row) => row.purchaseId === null && row.sourceClaimId === null,
@@ -147,14 +142,7 @@ describe("reviewed accepted source Product association", () => {
   const worldKey = (multi: boolean, unboundSecond: boolean) =>
     `world:${multi}:${unboundSecond}`;
   const seedWorld =
-    (
-      multi: boolean,
-      unboundSecond: boolean,
-      sourceKind:
-        | "receipt_photo"
-        | "browser_order"
-        | "vendor_export" = "receipt_photo",
-    ) =>
+    (multi: boolean, unboundSecond: boolean) =>
     async (db: Database, actor: ActorContext) => {
       const { party, vendor } = await memberImportWorld(db, actor, {
         vendor: { name: "Synthetic photo retailer" },
@@ -180,8 +168,7 @@ describe("reviewed accepted source Product association", () => {
                 : undefined,
             vendorId: vendor.shortcode,
             source: {
-              kind:
-                sourceKind === "browser_order" ? "vendor_export" : sourceKind,
+              kind: "receipt_photo",
               externalKey: "synthetic:photo-association",
               checksum: "a".repeat(64),
             },
@@ -228,11 +215,6 @@ describe("reviewed accepted source Product association", () => {
           },
         ],
       });
-      // Browser capture is retired as an input kind, but retained orders remain editable.
-      if (sourceKind === "browser_order") {
-        await getDb(db).update(importSourceClaim).set({ kind: sourceKind });
-        await getDb(db).update(importPreparedOrder).set({ sourceKind });
-      }
       const photographed = await createProductIdentityFixture(
         db,
         makeProductInput({ name: "Synthetic photographed household item" }),
@@ -433,6 +415,23 @@ describe("reviewed accepted source Product association", () => {
       snapshot,
     };
   }
+
+  it("keeps historical browser_order observations editable when a member changes a Product", async () => {
+    const seeded = await world(false, false, false);
+    await seeded.db.update(importSourceClaim).set({ kind: "browser_order" });
+    await seeded.db
+      .update(sourceOrderObservation)
+      .set({ sourceKind: "browser_order" });
+    const committed = await seeded.commit();
+    expect(committed).toMatchObject({ alreadyApplied: false });
+    const updated = await seeded.db.query.expense.findFirst({
+      where: {
+        RAW: (table: PgTable) =>
+          relationalSql(table, eq(expense.id, seeded.item.id)),
+      },
+    });
+    expect(updated?.productId).toBe(seeded.photographed.entityId);
+  });
 
   it.each(["existing", "new"] as const)(
     "reviews a retained %s Product while a payment baseline disagreement remains held",
@@ -936,16 +935,9 @@ describe("reviewed accepted source Product association", () => {
       vendorId: keeper.id,
       ledgerPartyId: w.party.id,
     });
-    const newerCursor = {
-      newestOrderAt: "2026-09-02T00:00:00.000Z",
-      orderIdsOnNewestDate: ["SYNTHETIC-PHOTO-ITEM"],
-      backfillBeforeOrderAt: null,
-      earliestAvailableOrderAt: null,
-    };
     const loserAccount = await insertWithShortcode(ctx.db, "vendorAccount", {
       vendorId: w.vendor.id,
       ledgerPartyId: w.party.id,
-      cursor: newerCursor,
     });
     const claim = await w.db.query.importSourceClaim.findFirst();
     if (!claim || !w.association.originalOrder)
@@ -993,9 +985,6 @@ describe("reviewed accepted source Product association", () => {
     expect(
       accounts.filter((row) => row.deletedAt === null).map((row) => row.id),
     ).toEqual([keeperAccount.id]);
-    expect(accounts.find((row) => row.id === keeperAccount.id)?.cursor).toEqual(
-      newerCursor,
-    );
     const [movedPurchase] = await w.db
       .select({ vendorAccountId: purchase.vendorAccountId })
       .from(purchase)

@@ -1,3 +1,4 @@
+import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/shared";
 import { z } from "zod";
 
@@ -5,16 +6,28 @@ import type {
   purchasePaymentEvidence,
   sourceOrderObservation,
 } from "~/server/db/retained-tables";
-import {
-  normalizeOrderKey,
-  vendorOrderScopeKey,
-} from "~/server/domains/purchase-import/policy/order-identity";
+import { normalizeOrderKey } from "~/server/domains/purchase-import/policy/order-identity";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
 /** Every payer uses the same exact USD movement key, before either side exists. */
 export const paymentAmountKey = (amount: bigint) =>
   `payment:amount:USD:${amount}`;
 export const reviewedOrderPurchaseField = "reviewedPurchaseId";
+type IdentityCandidate = Partial<
+  Pick<ExtractedOrderCandidate, "orderId" | "orderAliases">
+>;
+/** Printed identifiers are uppercased. The lowercase alias prefix reserves a separate namespace. */
+export function orderIdentityTokens(
+  candidate: IdentityCandidate | null | undefined,
+) {
+  const printed = normalizeOrderKey(candidate?.orderId ?? "");
+  const aliases = (candidate?.orderAliases ?? [])
+    .filter((alias) => alias.kind !== "invoice_number")
+    .map((alias) => `alias:${alias.source}:${alias.kind}:${alias.value}`)
+    .sort();
+  return [...new Set([...(printed ? [printed] : []), ...aliases])];
+}
+
 export const orderEventKey = (
   row: Pick<
     typeof sourceOrderObservation.$inferSelect,
@@ -25,15 +38,17 @@ export const orderEventKey = (
     | "sourceExternalKey"
     | "sourceClaimId"
   > & {
-    extraction: { candidate?: { orderId?: string | null } | null };
+    extraction: { candidate?: IdentityCandidate | null };
+    orderScopeKey?: string | null;
     orderVendorId?: string;
   },
-) =>
-  vendorOrderScopeKey(
-    row.orderVendorId ?? row.vendorId,
-    row.extraction.candidate?.orderId ?? null,
-  ) ??
-  `order:source:${row.ledgerPartyId}:${row.orderKey}/source/${row.sourceKind}:${row.sourceExternalKey || row.sourceClaimId}`;
+) => {
+  const vendorId = row.orderVendorId ?? row.vendorId;
+  if (row.orderScopeKey) return `order:vendor:${vendorId}:${row.orderScopeKey}`;
+  const first = orderIdentityTokens(row.extraction.candidate)[0];
+  if (first) return `order:vendor:${vendorId}:${first}`;
+  return `order:source:${row.ledgerPartyId}:${row.orderKey}/source/${row.sourceKind}:${row.sourceExternalKey || row.sourceClaimId}`;
+};
 
 export const orderPurchaseNaturalKey = (scopeKey: string) =>
   scopeKey.startsWith("order:vendor:") ? scopeKey : "purchase";
@@ -50,7 +65,7 @@ export const orderPaymentKeys = (
     | "sourceKind"
     | "sourceExternalKey"
     | "sourceClaimId"
-  > & { orderVendorId?: string },
+  > & { orderVendorId?: string; orderScopeKey?: string | null },
 ): string[] => {
   const candidate = row.extraction.candidate;
   if (!candidate) return [];

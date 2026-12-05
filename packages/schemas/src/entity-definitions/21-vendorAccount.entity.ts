@@ -3,7 +3,6 @@ import { fkEdge } from "./edges";
 import {
   defaultVal,
   entitySelect,
-  hiddenField,
   readField,
   readOnly,
   recordBaseFields,
@@ -16,7 +15,6 @@ import {
   vendorAccountShortcode,
   vendorShortcode,
 } from "../identifier-fields.js";
-import { vendorAccountCursor } from "../vendor-account-fields.js";
 import { defineEntity, defineEntityModel } from "./definition.js";
 
 /** @public The shortcode registry generator parses this module's `definition` and `readSchemas`. */
@@ -251,7 +249,6 @@ export const { definition, readSchemas } = defineEntityModel({
         display: { list: false },
         validation: defaultVal(z.boolean(), false),
       },
-      hiddenField("cursor", "json", vendorAccountCursor),
       {
         key: "lastRunAt",
         kind: "timestamp",
@@ -311,12 +308,6 @@ export const { definition, readSchemas } = defineEntityModel({
         defaultValue: false,
       },
       { key: "standingMailPurchaser", defaultValue: false },
-      {
-        key: "cursor",
-        defaultValue:
-          '\'{"newestOrderAt":null,"orderIdsOnNewestDate":[],"backfillBeforeOrderAt":null,"earliestAvailableOrderAt":null}\'::jsonb',
-        specialized: "json:cursor",
-      },
       { key: "createdAt" },
       { key: "updatedAt", specialized: "updated-at" },
       "deletedAt",

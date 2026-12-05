@@ -62,6 +62,24 @@ describe("retained payment legs", () => {
     },
   );
 
+  it("refines one unknown total into the printed split without assigning the aggregate to either leg", () => {
+    const total = {
+      ...fact(0, null, "summary"),
+      tender: "unknown" as const,
+      amountMinor: 4_000n,
+    };
+    const split = [fact(1, "1111"), fact(2, "2222")];
+    for (const rows of [
+      [total, ...split],
+      [...split, total],
+    ]) {
+      expect(normalizePaymentSet(rows)).toEqual(normalizePaymentSet(split));
+    }
+    expect(
+      normalizePaymentSet([{ ...total, amountMinor: 3_999n }, ...split]),
+    ).toBe("conflicting_sources");
+  });
+
   it("retains corroborating fact IDs across sources with different leg indices", () => {
     const payments = normalizePaymentSet([
       fact(5, "1111"),

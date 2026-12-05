@@ -4,6 +4,7 @@ import {
   acceptedSourceOrder,
   importExtractionOutcome,
   importSourceKind,
+  type importSourceIdentity,
   sourceOrderObservationBindings,
   type ImportWriterInput,
 } from "@cubby/schemas/purchase-import";
@@ -40,6 +41,7 @@ import {
   sourceOrderObservation,
 } from "~/server/db/schema";
 import { orderEventKey } from "~/server/domains/purchase-import/policy/payment-keys";
+import { resolveOrderScopeKeys } from "~/server/domains/purchase-import/repo/order-aliases";
 import {
   type LiveSourceOrder,
   readImportSourceClaimFamily,
@@ -116,12 +118,14 @@ export async function recordSourceOrderObservation(
   input: Pick<
     ImportWriterInput,
     | "vendorId"
-    | "source"
     | "extraction"
     | "primaryDocumentImageId"
     | "screenshotImageId"
     | "productResolutions"
-  > & { runId: typeof sourceOrderObservation.$inferSelect.runId },
+  > & {
+    source: z.infer<typeof importSourceIdentity>;
+    runId: typeof sourceOrderObservation.$inferSelect.runId;
+  },
   bindings = sourceOrderObservationBindings.parse(
     (input.extraction.candidate?.lines ?? []).map((_, lineIndex) => {
       const resolution = input.productResolutions?.find(
@@ -207,12 +211,14 @@ export async function recordSourceOrderObservation(
     throw new Error(
       "Source observation identity changed; review its ownership.",
     );
+  const db = databaseForTransaction(tx);
+  const [orderScopeKey] = await resolveOrderScopeKeys(db, [values]);
   const observationId = crypto.randomUUID();
-  await append(databaseForTransaction(tx), [
+  await append(db, [
     evidenceRow(
       (await import("~/server/domains/purchase-import/repo/order-evidence"))
         .orderEvidence,
-      { ...values, id: observationId, createdAt: new Date() },
+      { ...values, orderScopeKey, id: observationId, createdAt: new Date() },
     ),
   ]);
   const [created] = await tx

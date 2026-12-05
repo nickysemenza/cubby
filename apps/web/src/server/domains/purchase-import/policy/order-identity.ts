@@ -40,7 +40,7 @@ export const normalizeOrderKey = (value: string) =>
   withoutHash(canonicalOrderId(value) ?? "").toUpperCase();
 
 /** The fixed-width Vendor UUID keeps the following printed token opaque. */
-export function vendorOrderScopeKey(vendorId: string, orderId: string | null) {
+function vendorOrderScopeKey(vendorId: string, orderId: string | null) {
   const key = orderId === null ? "" : normalizeOrderKey(orderId);
   return key ? `order:vendor:${vendorId}:${key}` : null;
 }
