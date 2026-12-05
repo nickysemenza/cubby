@@ -71,7 +71,7 @@ struct RecordRowView: View {
         let links = RecordRowLinks(row)
         let leading = leadingCommand
         VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
-            HStack(alignment: .center, spacing: FieldGuideTokens.Space.xs) {
+            HStack(alignment: .center, spacing: 0) {
                 if let leading, let model {
                     LeadingReportCommand(
                         command: leading.command, symbol: leading.symbol, title: row.title, model: model)
@@ -80,6 +80,7 @@ struct RecordRowView: View {
                     NavigationLink(value: destination) { content(linked: true) }
                         // Several rows share one list cell: each link takes only its own tap.
                         .buttonStyle(.plain)
+                        .navigationLinkIndicatorVisibility(.hidden)
                         .contextMenu { menu(links, leading: leading) }
                 } else {
                     content(linked: false)
@@ -134,7 +135,7 @@ struct RecordRowView: View {
             title: row.title,
             imageURL: row.imageURL,
             symbol: row.entity.map { EntityCatalog[$0].sfSymbol } ?? "square.dashed",
-            thumbnailSize: large ? 112 : 36,
+            thumbnailSize: large ? 112 : RecordRowMetrics.thumbnail,
             // The leading command already supplies the row's glyph; real images still show.
             showsFallbackImage: leadingCommand == nil
         ) {
@@ -559,7 +560,10 @@ struct RecordsBlockView: View {
     }
 
     private var content: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+        VStack(
+            alignment: .leading,
+            spacing: records.timeline ? FieldGuideTokens.Space.sm : FieldGuideTokens.Space.xs
+        ) {
             if let title = records.title {
                 HStack {
                     Eyebrow(title).foregroundStyle(records.rows.isEmpty ? .secondary : .primary)

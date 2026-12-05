@@ -15,16 +15,86 @@ struct RecordListRowRenderingTests {
         } rail: {
             Text("Completed")
             DateDisplay("2026-10-13T12:00:00Z")
-        } supplement: {
-            EmptyView()
         }
         .frame(width: width)
         .environment(\.dynamicTypeSize, .large)
 
         let renderer = ImageRenderer(content: row)
         let image = try #require(renderer.cgImage)
-        #expect(image.height >= Int(FieldGuideTokens.touchTarget))
-        #expect(image.height < 120)
+        #expect(image.height >= Int(RecordRowMetrics.minHeight))
+        #expect(image.height < 80)
+    }
+
+    /// Narrow relation rows (inside grouped detail cards) keep compact trailing rails side-by-side
+    /// without stacking below the title.
+    @Test func narrowContainerKeepsCompactRailInline() throws {
+        let row = RecordListRow(title: "Replace furnace air filter", symbol: "checkmark.circle") {
+            Text("HVAC")
+        } rail: {
+            RecordRailColumns(cells: [
+                RecordRailCell(id: "due", label: "Due", value: "Oct 15", sub: nil)
+            ])
+        }
+        .frame(width: 240)
+        .environment(\.dynamicTypeSize, .large)
+
+        let image = try #require(ImageRenderer(content: row).cgImage)
+        #expect(image.height >= Int(RecordRowMetrics.minHeight))
+        #expect(image.height < 70)
+    }
+
+    /// Empty rail cells must collapse completely rather than reserving dead width or stacking "—"
+    /// below the title in narrow detail containers.
+    @Test func emptyRailCellsReserveNoSpaceOrHeight() throws {
+        let emptyRail = RecordListRow(title: "Replace furnace air filter", symbol: "checkmark.circle") {
+            Text("Done")
+        } rail: {
+            RecordRailColumns(cells: [
+                RecordRailCell(id: "due", label: "Due", value: nil, sub: nil)
+            ])
+        }
+        .frame(width: 240)
+        .environment(\.dynamicTypeSize, .large)
+
+        let noRail = RecordListRow(title: "Replace furnace air filter", symbol: "checkmark.circle") {
+            Text("Done")
+        }
+        .frame(width: 240)
+        .environment(\.dynamicTypeSize, .large)
+
+        let emptyHeight = try #require(ImageRenderer(content: emptyRail).cgImage).height
+        let plainHeight = try #require(ImageRenderer(content: noRail).cgImage).height
+        #expect(emptyHeight == plainHeight)
+        #expect(emptyHeight < 70)
+    }
+
+    /// A single populated trailing cell beside an empty first cell stays on one band without
+    /// reserving width for the missing column.
+    @Test func sparseTwoColumnRailOmitsMissingColumn() throws {
+        let sparse = RecordListRow(title: "Silicone Roasting Racks - 2 Pack - Black", symbol: "shippingbox") {
+            Text("Needs data · Cookware & bakeware")
+        } rail: {
+            RecordRailColumns(cells: [
+                RecordRailCell(id: "onHandUnits", label: "On hand", value: nil, sub: nil),
+                RecordRailCell(id: "expenseTotal", label: "Spent", value: "$25.50", sub: "Nov 29"),
+            ])
+        }
+        .frame(width: 340)
+        .environment(\.dynamicTypeSize, .large)
+
+        let single = RecordListRow(title: "Silicone Roasting Racks - 2 Pack - Black", symbol: "shippingbox") {
+            Text("Needs data · Cookware & bakeware")
+        } rail: {
+            RecordRailColumns(cells: [
+                RecordRailCell(id: "expenseTotal", label: "Spent", value: "$25.50", sub: "Nov 29")
+            ])
+        }
+        .frame(width: 340)
+        .environment(\.dynamicTypeSize, .large)
+
+        let sparseImage = try #require(ImageRenderer(content: sparse).cgImage)
+        let singleImage = try #require(ImageRenderer(content: single).cgImage)
+        #expect(sparseImage.height == singleImage.height)
     }
 
     @Test func accessibilitySizeShowsWrappedContext() throws {
@@ -35,8 +105,6 @@ struct RecordListRowRenderingTests {
                 )
             } rail: {
                 Text("Available")
-            } supplement: {
-                EmptyView()
             }
             .frame(width: width)
             .environment(\.dynamicTypeSize, .accessibility3)

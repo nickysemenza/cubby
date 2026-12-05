@@ -134,6 +134,7 @@ struct PhotoRelatedDestinationChooser: View {
                     }
                 }
                 .buttonStyle(.plain)
+                .recordListRowInsets()
                 .accessibilityIdentifier("photos.destination.related.\(row.id)")
             }
             // This sheet has no refresh gesture, so `refreshError` can't arise; a failed next page
@@ -155,6 +156,7 @@ struct PhotoRelatedDestinationChooser: View {
                 .disabled(model.activity != .idle)
             }
         }
+        .recordListStyle()
     }
 
     /// Page 1 is the auto-resolve's preloaded page when there is one. A route with a declared

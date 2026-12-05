@@ -344,7 +344,7 @@ struct EntityRowPresentation: Sendable, Hashable {
                 id: field.key, label: field.columnHeader,
                 value: shown.flatMap { isVisibleListFactValue($0) ? $0 : nil },
                 sub: sub.flatMap { isVisibleListFactValue($0) ? $0 : nil },
-                width: railWidth(field), tone: railTone(field, value: value, day: day, closed: closed))
+                tone: railTone(field, value: value, day: day, closed: closed))
         }
     }
 
@@ -364,18 +364,6 @@ struct EntityRowPresentation: Sendable, Hashable {
             return nil
         }
         return range["end"]?.stringValue ?? range["start"]?.stringValue
-    }
-
-    /// The rail's fixed width: the declared bucket, else a width for the field's kind (a count
-    /// is narrow, money and dates take the default).
-    static func railWidth(_ field: FieldDescriptor) -> CGFloat {
-        if let bucket = field.width { return RecordRowMetrics.railWidth(bucket: bucket) }
-        let money = field.format == "currency" || field.format == "signedCurrency"
-        if field.kind == .number, !money { return RecordRowMetrics.railWidth(bucket: "xs") }
-        if field.kind == .date || field.kind == .timestamp || field.kind == .dateRange {
-            return RecordRowMetrics.railWidth(bucket: "sm")
-        }
-        return RecordRowMetrics.railWidth(bucket: nil)
     }
 
     /// A rail date reads as its compact calendar day; other values print as the list worded them.
@@ -414,7 +402,7 @@ struct EntityRowPresentation: Sendable, Hashable {
                 column.total == "sum"
                 ? sums[field.key].flatMap { EntityFieldValue.text(.number($0), field: field) } : nil
             return RecordRailCell(
-                id: field.key, label: field.columnHeader, value: total, sub: nil, width: railWidth(field))
+                id: field.key, label: field.columnHeader, value: total, sub: nil)
         }
     }
 
@@ -431,7 +419,7 @@ struct EntityRowPresentation: Sendable, Hashable {
             return RecordRailCell(
                 id: field.key, label: field.columnHeader,
                 value: total.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 },
-                sub: nil, width: railWidth(field))
+                sub: nil)
         }
     }
 

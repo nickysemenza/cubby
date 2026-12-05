@@ -300,6 +300,7 @@ struct PhotoEntityChooser: View {
                 Text("Recently edited")
             }
         }
+        .recordListStyle()
     }
 
     @ViewBuilder
@@ -332,6 +333,7 @@ struct PhotoEntityChooser: View {
                         .disabled(search.phase != .loaded)
                     }
                 }
+                .recordListStyle()
             }
         } else {
             ContentUnavailableView("Search unavailable", systemImage: "magnifyingglass")
@@ -351,6 +353,7 @@ struct PhotoEntityChooser: View {
             }
         }
         .buttonStyle(.plain)
+        .recordListRowInsets()
         .accessibilityIdentifier("photos.destination.row.\(row.id)")
     }
 

@@ -60,6 +60,23 @@ public final class RelationSectionModel: Identifiable {
         return [seed.field: value]
     }
 
+    /// Target fields already supplied by the enclosing parent record, so embedded relation rows
+    /// do not repeat the parent record's name on every row.
+    public var suppliedContextFields: Set<String> {
+        var keys: Set<String> = [spec.plan.filterKey]
+        if let seed = spec.plan.seed { keys.insert(seed.field) }
+        for filter in target.filters
+        where filter.columnId == spec.plan.filterKey || filter.urlKey == spec.plan.filterKey
+            || filter.wire.names.contains(spec.plan.filterKey)
+        {
+            keys.insert(filter.columnId)
+            for field in target.fields where field.columnId == filter.columnId {
+                keys.insert(field.key)
+            }
+        }
+        return keys
+    }
+
     public func loadConnectionEvidence() async {
         let ids = list.rows.map(\.id)
         guard !ids.isEmpty else { return }

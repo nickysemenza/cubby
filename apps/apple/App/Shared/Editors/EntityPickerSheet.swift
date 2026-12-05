@@ -133,7 +133,7 @@ struct EntityPickerSheet: View {
                     if phase == .tracking || phase == .interacting { revealPending = false }
                 }
                 .simultaneousGesture(DragGesture(minimumDistance: 2).onChanged { _ in revealPending = false })
-                .listStyle(.plain)
+                .recordListStyle()
                 .fieldGuideScreen()
                 .searchable(text: $term, prompt: "Search \(descriptor.plural)")
                 .searchFocused($searchFocused)
@@ -296,6 +296,11 @@ struct EntityPickerSheet: View {
 
     private func pickRow(_ row: EntityRow) -> some View {
         let isSelected = selected.contains { $0.id == row.id }
+        let status = EntityRowPresentation.status(descriptor: descriptor, row: row)
+        let detailParts: [String] =
+            [row.subtitle.flatMap { $0 != row.id && !$0.isEmpty ? $0 : nil }].compactMap { $0 }
+            + EntityRowPresentation.rail(descriptor: descriptor, row: row)
+            .compactMap { cell in cell.value.map { "\(cell.label) \($0)" } }
         return Button {
             choose(row)
         } label: {
@@ -306,26 +311,32 @@ struct EntityPickerSheet: View {
                 imageURL: row.imageURL, symbol: descriptor.recordSymbol(in: row),
                 emoji: descriptor.recordEmoji(in: row), titleLineLimit: 2
             ) {
-                VStack(alignment: .leading, spacing: 2) {
-                    if let status = EntityRowPresentation.status(descriptor: descriptor, row: row) {
-                        Label(status.text, systemImage: status.option?.glyph?.sfSymbol ?? "circle.fill")
-                            .foregroundStyle(
-                                FieldGuideMetrics.optionColor(status.option?.color) ?? .secondary)
+                HStack(spacing: FieldGuideTokens.Space.xs) {
+                    if let status {
+                        HStack(spacing: 2) {
+                            Image(systemName: status.option?.glyph?.sfSymbol ?? "circle.fill")
+                                .imageScale(.small)
+                            Text(status.text)
+                        }
+                        .foregroundStyle(
+                            FieldGuideMetrics.optionColor(status.option?.color) ?? .secondary
+                        )
+                        .fixedSize()
                     }
-                    if let subtitle = row.subtitle, subtitle != row.id { Text(subtitle) }
-                    let values = EntityRowPresentation.rail(descriptor: descriptor, row: row)
-                        .compactMap { cell in cell.value.map { "\(cell.label): \($0)" } }
-                    if !values.isEmpty { Text(values.joined(separator: " · ")) }
+                    if !detailParts.isEmpty {
+                        Text(detailParts.prefix(2).joined(separator: " · "))
+                    }
                 }
             } rail: {
                 if isSelected {
-                    Image(systemName: "checkmark").foregroundStyle(FieldGuideTokens.interaction)
+                    Image(systemName: "checkmark")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(FieldGuideTokens.interaction)
                 }
-            } supplement: {
-                EmptyView()
             }
         }
         .buttonStyle(.plain)
+        .recordListRowInsets()
         .id(row.entityPickerResultIdentity)
         .focused($focusedResult, equals: row.id)
         .accessibilityIdentifier("picker.option.\(row.id)")

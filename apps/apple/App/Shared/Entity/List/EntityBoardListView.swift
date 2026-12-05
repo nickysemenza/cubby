@@ -72,12 +72,15 @@ struct EntityBoardListView: View {
                     current.id != EntityListSection.noValueKey || choice?.filter?.noValue == true
                 Section("\(current.label) · \(current.count)") {
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+                        HStack(spacing: FieldGuideTokens.Space.xs) {
                             NavigationLink(value: Route.entityDetail(descriptor.key, id: row.id)) {
-                                EntityRowView(key: descriptor.key, row: row, columns: spec.cardFields)
+                                EntityRowView(
+                                    key: descriptor.key, row: row, columns: spec.cardFields,
+                                    contextFields: [groupBy])
                             }
+                            .navigationLinkIndicatorVisibility(.hidden)
                             if spec.reorder != nil {
-                                Menu("Move", systemImage: "arrow.up.arrow.down") {
+                                Menu {
                                     ForEach(
                                         groups.filter {
                                             $0.id != current.id
@@ -95,12 +98,19 @@ struct EntityBoardListView: View {
                                         Button("Move later") { Task { await reorder(index, offset: 1) } }
                                             .disabled(index == rows.count - 1)
                                     }
+                                } label: {
+                                    Image(systemName: "arrow.up.arrow.down")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 32, height: RecordRowMetrics.minHeight)
+                                        .contentShape(Rectangle())
                                 }
                                 .accessibilityLabel("Move \(row.title)")
                                 .disabled(writing)
                                 .buttonStyle(.borderless)
                             }
                         }
+                        .recordListRowInsets()
                     }
                     let size = EntityBoardPlan.pageSize(spec, groupBy: groupBy, key: current.id)
                     if capped {
@@ -116,6 +126,7 @@ struct EntityBoardListView: View {
                 }
             }
         }
+        .recordListStyle()
         .task(id: request) { await load() }
     }
 

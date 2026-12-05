@@ -23,29 +23,27 @@ struct LocationPickerSheet: View {
                     capture.select(option)
                     dismiss()
                 } label: {
-                    CoverIdentityRow(
+                    RecordListRow(
                         title: option.name, imageURL: option.imageURL,
                         symbol: EntityCatalog[.location].sfSymbol
                     ) {
                         if let path = option.path, !path.isEmpty {
                             Text(path)
-                                .font(.fieldGuideLabel)
-                                .foregroundStyle(FieldGuideTokens.graphiteSecondary)
-                                .fixedSize(horizontal: false, vertical: true)
                         }
-                    } trailing: {
+                    } rail: {
                         if option.id == capture.session.location {
                             Image(systemName: "checkmark")
-                                .font(.caption.weight(.semibold))
+                                .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(FieldGuideTokens.interaction)
                         }
                     }
                 }
                 .buttonStyle(.plain)
+                .recordListRowInsets()
                 .accessibilityAddTraits(option.id == capture.session.location ? .isSelected : [])
                 .accessibilityIdentifier("capture.location.\(option.id.rawValue)")
             }
-            .listStyle(.plain)
+            .recordListStyle()
             .fieldGuideScreen()
             .overlay {
                 if capture.locations.isEmpty, capture.loadingLocations {

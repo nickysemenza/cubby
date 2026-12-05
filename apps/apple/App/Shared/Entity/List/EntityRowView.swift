@@ -51,9 +51,13 @@ struct EntityRowView: View {
         let trailingValue: EntityRowPresentation.Fact?
         let date: EntityRowPresentation.Fact?
         let needsData: Bool
+        /// Active machinery line, or nil when machinery is absent or in its quiet Done state.
+        let machineryText: String?
         /// The declared `presentation.state` and `progress`, drawn on their own line.
         let state: RecordState?
         let progress: ProgressValue?
+        /// Only facts that actually carry inherited or default provenance, avoiding empty supplement rows.
+        let provenanceFields: [FieldDescriptor]
     }
 
     private var layout: Layout {
@@ -62,8 +66,9 @@ struct EntityRowView: View {
             descriptor: descriptor, row: row, columns: columns, photoMode: photoMode)
         let status = EntityRowPresentation.status(descriptor: descriptor, row: row)
         let statusKey = EntityRowPresentation.statusField(descriptor: descriptor)?.key
-        let rail = EntityRowPresentation.rail(descriptor: descriptor, row: row)
+        let declaredRail = EntityRowPresentation.rail(descriptor: descriptor, row: row)
             .filter { !contextFields.contains($0.id) }
+        let rail = declaredRail.filter(\.hasContent)
         let railKeys = Set(
             (descriptor.presentation.listRail ?? []).prefix(2).flatMap {
                 [$0.field] + [$0.sub].compactMap { $0 }
@@ -103,7 +108,7 @@ struct EntityRowView: View {
         // the free trailing slot. The status field already reads on line 2.
         var trailingValue: EntityRowPresentation.Fact?
         var date: EntityRowPresentation.Fact?
-        if rail.isEmpty {
+        if declaredRail.isEmpty {
             date = presentation.facts.first {
                 $0.isDate && $0.id != "dataQuality" && !contextFields.contains($0.id)
             }
@@ -120,6 +125,15 @@ struct EntityRowView: View {
             ["dataQuality", statusKey, subtitle?.id, trailingValue?.id, date?.id].compactMap { $0 }
         ).union(railKeys).union(contextFields).union(stateKeys).union(secondary.map(\.id))
         let facts = presentation.facts.filter { !omitted.contains($0.id) && addsToTitle($0) }
+        let provenanceFields = presentation.facts.compactMap { fact -> FieldDescriptor? in
+            guard !contextFields.contains(fact.id), let field = descriptor.field(fact.id),
+                let provenance = FieldEnvelope.of(row.raw, field: field)?.decision?.provenance
+            else { return nil }
+            switch provenance {
+            case .inherited, .default: return field
+            default: return nil
+            }
+        }
         return Layout(
             presentation: presentation, title: titleParts.title, status: status, facts: facts,
             subtitleText: subtitleText.flatMap {
@@ -127,7 +141,9 @@ struct EntityRowView: View {
             },
             rail: rail, trailingValue: trailingValue, date: date,
             needsData: EntityRowPresentation.needsData(in: row),
-            state: descriptor.recordState(in: row.raw), progress: descriptor.recordProgress(in: row.raw))
+            machineryText: MachineryListLine.text(row.raw),
+            state: descriptor.recordState(in: row.raw), progress: descriptor.recordProgress(in: row.raw),
+            provenanceFields: provenanceFields)
     }
 
     var body: some View {
@@ -172,8 +188,11 @@ struct EntityRowView: View {
                 }
             }
         } supplement: {
-            if MachineryListLine.text(row.raw) != nil {
-                MachineryListLine(raw: row.raw)
+            if let machineryText = layout.machineryText {
+                Text(machineryText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             } else if layout.state != nil || layout.progress != nil {
                 WrappingFactsLayout(spacing: FieldGuideTokens.Space.sm) {
                     if let state = layout.state { StateBadge(state: state) }
@@ -182,15 +201,15 @@ struct EntityRowView: View {
                     }
                 }
             }
-            ForEach(presentation.facts) { fact in
-                if let field = EntityCatalog[key].field(fact.id) {
+            if !layout.provenanceFields.isEmpty {
+                ForEach(layout.provenanceFields, id: \.key) { field in
                     FieldProvenanceCaption(raw: row.raw, field: field)
                 }
             }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
-            accessibilityText(for: layout) + (MachineryListLine.text(row.raw).map { ", " + $0 } ?? "")
+            accessibilityText(for: layout) + (layout.machineryText.map { ", " + $0 } ?? "")
                 + (FieldValueStatus.isUpdating(in: row.raw)
                     ? ", " + FieldEnvelopePresentation.staleLabel : ""))
     }

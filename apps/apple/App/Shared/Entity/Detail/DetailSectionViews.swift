@@ -907,16 +907,21 @@ struct RelationSectionView: View {
                 Text(model.spec.empty ?? "No \(model.target.plural.lowercased())").foregroundStyle(.secondary)
                     .preference(key: DetailSectionEmpty.self, value: true)
             }
+            let contextFields = model.suppliedContextFields
             ForEach(grouped ? Array(list.rows.prefix(Self.previewRows)) : list.rows) { row in
-                VStack(alignment: .leading, spacing: 5) {
+                let hasCommand = ActionPlacement(entity: model.target, row: row).rowCommand != nil
+                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
                     // The related record's row command (a subtask's Done) sits outside its link.
-                    HStack(spacing: FieldGuideTokens.Space.xs) {
+                    HStack(spacing: 0) {
                         RelationRowCommand(entity: model.target.key, row: row) {
                             Task { await list.refresh() }
                         }
                         NavigationLink(value: Route.entityDetail(model.target.key, id: row.id)) {
-                            EntityRowView(key: model.target.key, row: row, columns: model.spec.columns)
+                            EntityRowView(
+                                key: model.target.key, row: row, columns: model.spec.columns,
+                                contextFields: contextFields, showsFallbackImage: !hasCommand)
                         }
+                        .navigationLinkIndicatorVisibility(.hidden)
                         .accessibilityIdentifier("relation.row.\(model.target.key.rawValue).\(row.id)")
                     }
                     if let evidence = context[row.id] { financialBadges(evidence, rowID: row.id) }
@@ -924,6 +929,7 @@ struct RelationSectionView: View {
                         RecordPathView(paths: evidence.paths)
                     }
                 }
+                .recordListRowInsets(hasLeadingCommand: hasCommand)
             }
             if let error = contextError {
                 InlineLoadFailure(message: error) { await loadFinancialContext() }
@@ -978,13 +984,17 @@ struct EntityJournalSectionView: View {
         case .unavailable(let message), .failed(let message):
             InlineLoadFailure(message: message) { await list.loadInitial() }
         case .loaded:
+            let contextFields = model.suppliedContextFields
             ForEach(list.rows) { row in
-                VStack(alignment: .leading, spacing: 5) {
-                    EntityJournalEntryRow(descriptor: model.target, row: row, columns: model.spec.columns)
+                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+                    EntityJournalEntryRow(
+                        descriptor: model.target, row: row, columns: model.spec.columns,
+                        contextFields: contextFields)
                     if let evidence = model.connectionEvidence[row.id] {
                         RecordPathView(paths: evidence.paths)
                     }
                 }
+                .recordListRowInsets()
             }
             if list.hasMore {
                 Button("Load more") {
@@ -1005,6 +1015,7 @@ struct EntityJournalEntryRow: View {
     let descriptor: EntityDescriptor
     let row: EntityRow
     var columns: [String]? = nil
+    var contextFields: Set<String> = []
 
     private var images: [URL] {
         row.raw.recordValue("displayImages")?.arrayValue?.compactMap { image in
@@ -1018,8 +1029,10 @@ struct EntityJournalEntryRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
             NavigationLink(value: Route.entityDetail(descriptor.key, id: row.id)) {
-                EntityRowView(key: descriptor.key, row: row, columns: columns)
+                EntityRowView(
+                    key: descriptor.key, row: row, columns: columns, contextFields: contextFields)
             }
+            .navigationLinkIndicatorVisibility(.hidden)
 
             if let note = row.raw["notes"]?.stringValue, !note.isEmpty {
                 Text(note).font(.fieldGuideBody).fixedSize(horizontal: false, vertical: true)

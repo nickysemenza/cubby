@@ -5,8 +5,8 @@ import SwiftUI
 /// command sits beside that link, outside it. The row owns thumbnail fallback, identity/context,
 /// the trailing rail, and wrapping geometry.
 ///
-/// iPhone rows are about 56 points with a 40-point thumbnail; Mac rows keep 44 points and a
-/// 32-point thumbnail for denser comparison beside native selection.
+/// iPhone rows stay compact at 44 points minimum with a 36-point thumbnail; Mac rows keep 38
+/// points and a 28-point thumbnail for denser comparison beside native selection.
 struct RecordListRow<Context: View, Rail: View, Supplement: View>: View {
     let title: String
     var imageURL: URL? = nil
@@ -20,10 +20,13 @@ struct RecordListRow<Context: View, Rail: View, Supplement: View>: View {
     @ViewBuilder var rail: () -> Rail
     @ViewBuilder var supplement: () -> Supplement
     @Environment(\.dynamicTypeSize) private var textSize
-    @ScaledMetric(relativeTo: .subheadline) private var identityWidth: CGFloat = 160
+    @ScaledMetric(relativeTo: .subheadline) private var identityWidth: CGFloat = 120
 
     var body: some View {
-        HStack(alignment: .top, spacing: FieldGuideTokens.Space.sm) {
+        HStack(
+            alignment: textSize.isAccessibilitySize ? .top : .center,
+            spacing: RecordRowMetrics.columnSpacing
+        ) {
             if imageURL != nil || emoji != nil || showsFallbackImage {
                 Thumb(url: imageURL, size: thumbnailSize, symbol: symbol, emoji: emoji)
             }
@@ -35,30 +38,38 @@ struct RecordListRow<Context: View, Rail: View, Supplement: View>: View {
                     ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
                     : AnyLayout(
                         RecordRowColumns(
-                            spacing: FieldGuideTokens.Space.sm, minimumIdentityWidth: identityWidth))
+                            spacing: RecordRowMetrics.columnSpacing, minimumIdentityWidth: identityWidth))
                 layout {
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 1) {
                         Text(title)
                             .font(RecordRowMetrics.titleFont)
+                            .foregroundStyle(FieldGuideTokens.graphite)
                             .lineLimit(textSize.isAccessibilitySize ? nil : titleLineLimit)
                             .truncationMode(.tail)
                             .accessibilityIdentifier(titleIdentifier)
                             .fixedSize(horizontal: false, vertical: true)
-                        context().font(RecordRowMetrics.contextFont).foregroundStyle(.secondary)
-                            .lineLimit(textSize.isAccessibilitySize ? nil : 1)
-                            .truncationMode(.tail)
-                            .fixedSize(horizontal: false, vertical: true)
+                        if Context.self != EmptyView.self {
+                            context()
+                                .font(RecordRowMetrics.contextFont)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(textSize.isAccessibilitySize ? nil : 1)
+                                .truncationMode(.tail)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    VStack(alignment: textSize.isAccessibilitySize ? .leading : .trailing, spacing: 2) {
-                        rail()
+                    VStack(alignment: textSize.isAccessibilitySize ? .leading : .trailing, spacing: 1) {
+                        if Rail.self != EmptyView.self { rail() }
                     }
-                    .font(.caption2).foregroundStyle(.secondary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                     .multilineTextAlignment(textSize.isAccessibilitySize ? .leading : .trailing)
                     .fixedSize(horizontal: false, vertical: true)
                 }
-                supplement().font(.caption)
-                    .fixedSize(horizontal: false, vertical: true)
+                if Supplement.self != EmptyView.self {
+                    supplement()
+                        .font(.caption)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -69,34 +80,92 @@ struct RecordListRow<Context: View, Rail: View, Supplement: View>: View {
     }
 }
 
+extension RecordListRow where Supplement == EmptyView {
+    init(
+        title: String,
+        imageURL: URL? = nil,
+        symbol: String = "square.dashed",
+        emoji: String? = nil,
+        thumbnailSize: CGFloat = RecordRowMetrics.thumbnail,
+        titleIdentifier: String = "",
+        titleLineLimit: Int? = RecordRowMetrics.titleLineLimit,
+        showsFallbackImage: Bool = true,
+        @ViewBuilder context: @escaping () -> Context,
+        @ViewBuilder rail: @escaping () -> Rail
+    ) {
+        self.init(
+            title: title, imageURL: imageURL, symbol: symbol, emoji: emoji, thumbnailSize: thumbnailSize,
+            titleIdentifier: titleIdentifier, titleLineLimit: titleLineLimit,
+            showsFallbackImage: showsFallbackImage, context: context, rail: rail,
+            supplement: { EmptyView() })
+    }
+}
+
+extension RecordListRow where Rail == EmptyView, Supplement == EmptyView {
+    init(
+        title: String,
+        imageURL: URL? = nil,
+        symbol: String = "square.dashed",
+        emoji: String? = nil,
+        thumbnailSize: CGFloat = RecordRowMetrics.thumbnail,
+        titleIdentifier: String = "",
+        titleLineLimit: Int? = RecordRowMetrics.titleLineLimit,
+        showsFallbackImage: Bool = true,
+        @ViewBuilder context: @escaping () -> Context
+    ) {
+        self.init(
+            title: title, imageURL: imageURL, symbol: symbol, emoji: emoji, thumbnailSize: thumbnailSize,
+            titleIdentifier: titleIdentifier, titleLineLimit: titleLineLimit,
+            showsFallbackImage: showsFallbackImage, context: context, rail: { EmptyView() },
+            supplement: { EmptyView() })
+    }
+}
+
+extension View {
+    /// Shared plain, dense list chrome for standalone record lists (Browse, Search, Pickers, Board,
+    /// Connected, Audit, Specialists).
+    func recordListStyle() -> some View {
+        self
+            .listStyle(.plain)
+            #if os(iOS)
+                .environment(\.defaultMinListRowHeight, RecordRowMetrics.minHeight)
+            #endif
+    }
+
+    /// Shared compact insets for every `RecordListRow` / `EntityRowView` inside a `List`.
+    func recordListRowInsets(hasLeadingCommand: Bool = false) -> some View {
+        listRowInsets(RecordRowMetrics.rowInsets(hasLeadingCommand: hasLeadingCommand))
+    }
+}
+
 /// Shared record row geometry, also read by group headers and selection marks that align with it.
 enum RecordRowMetrics {
+    static let horizontalInset: CGFloat = FieldGuideTokens.Space.md
+    static let commandLeadingInset: CGFloat = 2
+    static let columnSpacing: CGFloat = FieldGuideTokens.Space.sm
+
     #if os(iOS)
-        static let thumbnail: CGFloat = 40
-        static let minHeight: CGFloat = 56
-        static let verticalPadding: CGFloat = 7
-        static let titleFont = Font.subheadline.weight(.semibold)
-        static let contextFont = Font.footnote
-        static let titleLineLimit = 2
-    #else
-        static let thumbnail: CGFloat = 32
+        static let thumbnail: CGFloat = 36
         static let minHeight: CGFloat = FieldGuideTokens.touchTarget
         static let verticalPadding: CGFloat = 5
+        static let titleFont = Font.subheadline.weight(.semibold)
+        static let contextFont = Font.caption
+        static let titleLineLimit = 2
+    #else
+        static let thumbnail: CGFloat = 28
+        static let minHeight: CGFloat = 38
+        static let verticalPadding: CGFloat = 4
         static let titleFont = Font.subheadline.weight(.medium)
         static let contextFont = Font.caption
         static let titleLineLimit = 1
     #endif
 
-    /// A rail column's width for a field's declared `display.width` bucket, so a column keeps one
-    /// width down the list and in its group header. Undeclared fields take a width for their kind.
-    static func railWidth(bucket: String?) -> CGFloat {
-        switch bucket {
-        case "xs": 44
-        case "sm": 72
-        case "lg": 96
-        case "xl": 112
-        default: 80
-        }
+    static func rowInsets(hasLeadingCommand: Bool = false) -> EdgeInsets {
+        EdgeInsets(
+            top: 0,
+            leading: hasLeadingCommand ? commandLeadingInset : horizontalInset,
+            bottom: 0,
+            trailing: horizontalInset)
     }
 }
 
@@ -109,30 +178,37 @@ struct RecordRailCell: Identifiable, Hashable {
     let label: String
     let value: String?
     let sub: String?
-    let width: CGFloat
     var tone: Tone = .plain
+
+    var hasContent: Bool { value != nil || sub != nil }
 }
 
-/// Up to two fixed-width rail columns. At accessibility sizes each column becomes one labeled,
-/// wrapping line under the title ("Due Sep 8 · 2 mo ago") that keeps its condition tone; the
-/// switch reads the type size, never the row's measured width.
+/// Up to two compact trailing rail columns. Empty cells are omitted rather than reserving width
+/// for "—" placeholders, so rows keep full horizontal room for titles and context. At accessibility
+/// sizes each populated column becomes one labeled wrapping line under the title.
 struct RecordRailColumns: View {
     let cells: [RecordRailCell]
     @Environment(\.dynamicTypeSize) private var textSize
     @ScaledMetric(relativeTo: .subheadline) private var scale: CGFloat = 1
 
+    private var visible: [RecordRailCell] { cells.filter(\.hasContent) }
+
     var body: some View {
-        if textSize.isAccessibilitySize {
+        if visible.isEmpty {
+            EmptyView()
+        } else if textSize.isAccessibilitySize {
             VStack(alignment: .leading, spacing: 2) {
-                ForEach(cells.filter { $0.value != nil }) { cell in
+                ForEach(visible) { cell in
                     // Concrete colors: the row's rail already sits in a secondary style, and a
                     // nested hierarchical `.secondary` would fade the line to tertiary.
-                    Text(
-                        (["\(cell.label) \(cell.value ?? "")"] + [cell.sub].compactMap { $0 })
-                            .joined(separator: " · ")
-                    )
-                    .foregroundStyle(
-                        cell.tone == .destructive ? FieldGuideTokens.destructive : Color.secondary)
+                    let headline = cell.value.map { "\(cell.label) \($0)" }
+                    let parts = [headline, cell.sub].compactMap { $0 }
+                    let line =
+                        headline == nil && !parts.isEmpty
+                        ? "\(cell.label) \(parts[0])" : parts.joined(separator: " · ")
+                    Text(line)
+                        .foregroundStyle(
+                            cell.tone == .destructive ? FieldGuideTokens.destructive : Color.secondary)
                 }
             }
             .font(.footnote)
@@ -140,19 +216,25 @@ struct RecordRailColumns: View {
             .fixedSize(horizontal: false, vertical: true)
         } else {
             HStack(alignment: .firstTextBaseline, spacing: FieldGuideTokens.Space.sm) {
-                ForEach(cells) { cell in
+                ForEach(Array(visible.enumerated()), id: \.element.id) { index, cell in
                     VStack(alignment: .trailing, spacing: 1) {
-                        Text(cell.value ?? "—")
-                            .font(.subheadline)
-                            .foregroundStyle(color(cell))
+                        if let value = cell.value {
+                            Text(value)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(color(cell))
+                        }
                         if let sub = cell.sub {
-                            Text(sub).font(.caption).foregroundStyle(.secondary)
+                            Text(sub)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                     }
                     .monospacedDigit()
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .frame(width: cell.width * scale, alignment: .trailing)
+                    .minimumScaleFactor(0.85)
+                    .frame(
+                        minWidth: visible.count > 1 && index == visible.count - 1 ? 52 * scale : nil,
+                        alignment: .trailing)
                 }
             }
         }
@@ -176,21 +258,22 @@ private struct RecordRowColumns: Layout {
         identity: CGFloat, rail: CGFloat, stacked: Bool
     ) {
         let railIdeal = subviews[1].sizeThatFits(.unspecified).width
-        let ideal = subviews[0].sizeThatFits(.unspecified).width + spacing + railIdeal
+        let ideal = subviews[0].sizeThatFits(.unspecified).width + (railIdeal > 0 ? spacing : 0) + railIdeal
         let width = max(0, proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? ideal)
-        let gap = railIdeal > 0 ? spacing : 0
-        // Move facts below identity before fixed comparison columns squeeze names or overflow.
-        let stacked = railIdeal > 0 && width - gap - railIdeal < minimumIdentityWidth
-        let rail = min(railIdeal, stacked ? width : width * 0.5)
-        return (stacked ? width : max(0, width - gap - rail), rail, stacked)
+        guard railIdeal > 0 else { return (width, 0, false) }
+        // Move facts below identity only when keeping them beside the title would crush names.
+        let stacked = width - spacing - railIdeal < minimumIdentityWidth
+        let rail = min(railIdeal, stacked ? width : width * 0.42)
+        return (stacked ? width : max(0, width - spacing - rail), rail, stacked)
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let (identityWidth, railWidth, stacked) = widths(proposal: proposal, subviews: subviews)
         let identity = subviews[0].sizeThatFits(.init(width: identityWidth, height: nil))
+        guard railWidth > 0 else { return CGSize(width: identityWidth, height: identity.height) }
         let rail = subviews[1].sizeThatFits(.init(width: railWidth, height: nil))
         return CGSize(
-            width: stacked ? identityWidth : identityWidth + (railWidth > 0 ? spacing : 0) + railWidth,
+            width: stacked ? identityWidth : identityWidth + spacing + railWidth,
             height: stacked ? identity.height + 2 + rail.height : max(identity.height, rail.height))
     }
 
@@ -202,6 +285,10 @@ private struct RecordRowColumns: Layout {
         subviews[0].place(
             at: bounds.origin, anchor: .topLeading,
             proposal: .init(width: identityWidth, height: nil))
+        guard railWidth > 0 else {
+            subviews[1].place(at: bounds.origin, anchor: .topLeading, proposal: .zero)
+            return
+        }
         if stacked {
             let identity = subviews[0].sizeThatFits(.init(width: identityWidth, height: nil))
             subviews[1].place(

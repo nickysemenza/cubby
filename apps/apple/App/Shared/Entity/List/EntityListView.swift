@@ -1001,7 +1001,7 @@ struct EntityListView: View {
                 LoadingIndicator(label: "Loading timeline")
             }
         }
-        .listStyle(.plain)
+        .recordListStyle()
     }
 
     private func hasBanner(_ model: GenericEntityListModel) -> Bool {
@@ -1101,7 +1101,7 @@ struct EntityListView: View {
         #if os(iOS)
             // Multi-selection: Select from Controls or a row's menu, or a two-finger swipe.
             List(selection: $selection.selectedIDs) { rows(model) }
-                .listStyle(.plain)
+                .recordListStyle()
                 .navigationDestination(item: $openedRecord) { record in
                     RouteDestinationView(route: .entityDetail(record.key, id: record.id))
                 }
@@ -1114,7 +1114,7 @@ struct EntityListView: View {
         @ViewBuilder
         private func macRowList(_ model: GenericEntityListModel) -> some View {
             List(selection: browseSelection) { rows(model) }
-                .listStyle(.plain)
+                .recordListStyle()
                 .copyable(
                     copyItems(
                         browseSelection?.wrappedValue.flatMap { $0.key == key ? $0.id : nil },
@@ -1769,44 +1769,47 @@ struct EntityListView: View {
     private func sectionRows(
         _ model: GenericEntityListModel, roots: [EntityRow], batches: [ListBatch]
     ) -> some View {
+        let contextFields = activeContextFields(model)
         if model.nests {
             let columns = EntityRowPresentation.defaultColumns(descriptor: descriptor)
             ForEach(model.treeNodes(roots: roots, batches: batches)) { node in
                 switch node.content {
                 case .record(let row):
-                    listRow(row, columns: columns, node: node, model: model)
+                    listRow(row, columns: columns, contextFields: contextFields, node: node, model: model)
                 case .batch(let batch):
                     EntityBatchRow(
                         descriptor: descriptor, batch: batch, depth: node.depth, expanded: node.expanded
                     ) {
                         Task { await model.toggle(node: node.id) }
                     }
-                    .listRowInsets(
-                        EdgeInsets(
-                            top: 0, leading: FieldGuideTokens.Space.md, bottom: 0,
-                            trailing: FieldGuideTokens.Space.md)
-                    )
+                    .recordListRowInsets()
                     .selectionDisabled()
                 case .more, .loading, .failed:
                     TreeBranchStatusRow(node: node, model: model).selectionDisabled()
                 }
             }
         } else {
-            listRows(roots)
+            listRows(roots, contextFields: contextFields)
         }
     }
 
-    private func listRows(_ rows: [EntityRow]) -> some View {
+    private func activeContextFields(_ model: GenericEntityListModel) -> Set<String> {
+        guard model.sections != nil else { return [] }
+        return Set(model.groupDimensions.map(\.key))
+    }
+
+    private func listRows(_ rows: [EntityRow], contextFields: Set<String> = []) -> some View {
         let columns = EntityRowPresentation.defaultColumns(descriptor: descriptor)
-        return ForEach(rows) { row in listRow(row, columns: columns) }
+        return ForEach(rows) { row in listRow(row, columns: columns, contextFields: contextFields) }
     }
 
     @ViewBuilder
     private func listRow(
-        _ row: EntityRow, columns: [String], node: EntityTreeNode? = nil, model: GenericEntityListModel? = nil
+        _ row: EntityRow, columns: [String], contextFields: Set<String> = [],
+        node: EntityTreeNode? = nil, model: GenericEntityListModel? = nil
     ) -> some View {
         let placement = ActionPlacement(entity: descriptor, row: row)
-        rowContent(row, columns: columns, placement: placement, node: node) {
+        rowContent(row, columns: columns, contextFields: contextFields, placement: placement, node: node) {
             if let model, let node { Task { await model.toggle(node: node.id) } }
         }
         #if os(iOS)
@@ -1876,7 +1879,8 @@ struct EntityListView: View {
     /// One row: the optional row command, then the row's one link. While selecting, the row is
     /// plain so a tap toggles its selection mark.
     @ViewBuilder private func rowContent(
-        _ row: EntityRow, columns: [String], placement: ActionPlacement, node: EntityTreeNode? = nil,
+        _ row: EntityRow, columns: [String], contextFields: Set<String> = [],
+        placement: ActionPlacement, node: EntityTreeNode? = nil,
         toggle: @escaping () -> Void = {}
     ) -> some View {
         let command = selection.isSelecting ? nil : placement.rowCommand
@@ -1893,17 +1897,22 @@ struct EntityListView: View {
                 #if os(macOS)
                     if usesBrowseSelection {
                         EntityRowView(
-                            key: key, row: row, columns: columns, showsFallbackImage: command == nil
+                            key: key, row: row, columns: columns, contextFields: contextFields,
+                            showsFallbackImage: command == nil
                         )
                         .tag(RecordSelection(key: key, id: row.id))
                     } else {
-                        rowLink(row, columns: columns, showsFallbackImage: command == nil)
+                        rowLink(
+                            row, columns: columns, contextFields: contextFields,
+                            showsFallbackImage: command == nil)
                     }
                 #else
                     if selection.isSelecting {
-                        EntityRowView(key: key, row: row, columns: columns)
+                        EntityRowView(key: key, row: row, columns: columns, contextFields: contextFields)
                     } else {
-                        rowLink(row, columns: columns, showsFallbackImage: command == nil)
+                        rowLink(
+                            row, columns: columns, contextFields: contextFields,
+                            showsFallbackImage: command == nil)
                     }
                 #endif
             }
@@ -1918,17 +1927,19 @@ struct EntityListView: View {
                 }
             }
         }
-        .listRowInsets(
-            EdgeInsets(
-                top: 0, leading: command == nil ? FieldGuideTokens.Space.md : FieldGuideTokens.Space.xs,
-                bottom: 0, trailing: FieldGuideTokens.Space.md))
+        .recordListRowInsets(hasLeadingCommand: command != nil)
     }
 
-    private func rowLink(_ row: EntityRow, columns: [String], showsFallbackImage: Bool = true) -> some View {
+    private func rowLink(
+        _ row: EntityRow, columns: [String], contextFields: Set<String> = [],
+        showsFallbackImage: Bool = true
+    ) -> some View {
         Button {
             open(RecordSelection(key: key, id: row.id))
         } label: {
-            EntityRowView(key: key, row: row, columns: columns, showsFallbackImage: showsFallbackImage)
+            EntityRowView(
+                key: key, row: row, columns: columns, contextFields: contextFields,
+                showsFallbackImage: showsFallbackImage)
         }
         .buttonStyle(.plain)
     }

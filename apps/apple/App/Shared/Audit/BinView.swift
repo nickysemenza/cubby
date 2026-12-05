@@ -26,7 +26,7 @@ struct BinView: View {
             errorRow
             footerRows
         }
-        .listStyle(.plain)
+        .recordListStyle()
         .fieldGuideScreen()
         .refreshControl { await session.reload() }
         .sheet(isPresented: $showingStrays) {

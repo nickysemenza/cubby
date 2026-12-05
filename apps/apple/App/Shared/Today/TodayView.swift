@@ -76,11 +76,7 @@ struct AuditHistoryView: View {
                     .disabled(history.loading)
             }
         }
-        .listRowInsets(
-            EdgeInsets(
-                top: 0, leading: FieldGuideTokens.Space.md,
-                bottom: 0, trailing: FieldGuideTokens.Space.md)
-        )
+        .recordListStyle()
         .navigationTitle("Changes")
         .task(id: appModel.host) { await history.load(client: appModel.client, reset: true) }
         .refreshable { await history.load(client: appModel.client, reset: true) }
@@ -132,11 +128,7 @@ struct AuditEntryRow: View {
                 .font(.caption)
             }
         }
-        .listRowInsets(
-            EdgeInsets(
-                top: 0, leading: FieldGuideTokens.Space.md,
-                bottom: 0, trailing: FieldGuideTokens.Space.md)
-        )
+        .recordListRowInsets()
     }
 
     private var content: some View {
@@ -496,7 +488,9 @@ struct TodayContent: View {
             }
             ForEach(rows) { meal in
                 NavigationLink(value: Route.entityDetail(.meal, id: meal.id)) { mealRow(meal) }
+                    .navigationLinkIndicatorVisibility(.hidden)
                     .todayRowStyle()
+                    .recordListRowInsets()
             }
         }
         if let mealsError {

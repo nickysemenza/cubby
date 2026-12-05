@@ -23,6 +23,7 @@ struct BinRowView: View {
             rowContent
         }
         .buttonStyle(.plain)
+        .recordListRowInsets()
         .accessibilityHint("Shows every count decision for this item")
         .accessibilityAction(named: "Adjust count") { showingAdjust = true }
         .accessibilityAction(named: "Move to…") { showingMoveTo = true }
@@ -60,27 +61,24 @@ struct BinRowView: View {
     }
 
     private var rowContent: some View {
-        HStack(alignment: .top, spacing: FieldGuideTokens.Space.md) {
-            Thumb(url: row.product.coverImageURL, size: 48, symbol: "shippingbox")
-            VStack(alignment: .leading, spacing: 2) {
-                Text(row.product.name)
-                    .font(.fieldGuideTitle)
-                    .foregroundStyle(FieldGuideTokens.graphite)
-                    .lineLimit(2)
-                if let identityLine {
-                    Text(identityLine)
-                        .font(.fieldGuideLabel)
-                        .foregroundStyle(FieldGuideTokens.graphiteSecondary)
-                        .lineLimit(2)
+        RecordListRow(
+            title: row.product.name,
+            imageURL: row.product.coverImageURL,
+            symbol: "shippingbox"
+        ) {
+            if let identityLine { Text(identityLine) }
+        } rail: {
+            Text(quantityText).font(.subheadline.weight(.medium)).monospacedDigit()
+        } supplement: {
+            if let pending {
+                HStack(spacing: FieldGuideTokens.Space.xs) {
+                    Image(systemName: pending.symbol)
+                    Text(pending.label)
                 }
-                quantityLine
+                .font(.caption.weight(.medium))
+                .foregroundStyle(pending.tone.color)
             }
-            Spacer(minLength: 0)
         }
-        .padding(.horizontal, FieldGuideTokens.Space.md)
-        .padding(.vertical, FieldGuideTokens.Space.sm)
-        .frame(minHeight: FieldGuideTokens.touchTarget)
-        .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
 
@@ -90,17 +88,6 @@ struct BinRowView: View {
         let parts = [row.product.brandName, isDuplicate ? "One of a kind, stocked in several places" : nil]
             .compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-
-    /// One quantity statement: the stored amount, the staged change and that it is pending. An
-    /// untouched row prints only its stored amount, since Done verifies it.
-    /// One wrapping `Text`, so a long move target flows onto a second line instead of truncating.
-    private var quantityLine: Text {
-        let stored = Text(quantityText).foregroundStyle(FieldGuideTokens.graphiteSecondary)
-        guard let pending else { return stored.font(.fieldGuideData) }
-        let symbol = Text(Image(systemName: pending.symbol)).foregroundStyle(pending.tone.color)
-        let status = Text("· \(pending.label)").foregroundStyle(pending.tone.color)
-        return Text("\(symbol) \(stored) \(status)").font(.fieldGuideData)
     }
 
     private var quantityText: String {
@@ -154,24 +141,21 @@ private struct BinMoveToSheet: View {
                     session.stage(.relocate(entry.node.id, name: entry.node.name), for: id)
                     dismiss()
                 } label: {
-                    CoverIdentityRow(
+                    RecordListRow(
                         title: entry.node.name, imageURL: entry.node.coverImageURL,
                         symbol: EntityCatalog[.location].sfSymbol
                     ) {
                         // A filtered list loses the tree around a match, so say where it is.
                         if let path = parentPath(of: entry.node.id), !path.isEmpty {
                             Text(path)
-                                .font(.fieldGuideLabel)
-                                .foregroundStyle(FieldGuideTokens.graphiteSecondary)
                         }
-                    } trailing: {
-                        EmptyView()
                     }
                     .padding(.leading, CGFloat(entry.depth) * 14)
                 }
                 .buttonStyle(.plain)
+                .recordListRowInsets()
             }
-            .listStyle(.plain)
+            .recordListStyle()
             .fieldGuideScreen()
             .searchable(text: $query, prompt: "Filter locations")
             .navigationTitle("Move to")

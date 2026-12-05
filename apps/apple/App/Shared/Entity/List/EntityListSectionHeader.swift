@@ -127,33 +127,34 @@ struct EntityListSectionHeader: View {
     }
 }
 
-/// Rail totals at the rail's own column widths, so each sits over the values it sums; a column
-/// without a total keeps its width blank. At accessibility sizes the totals read as one labeled
-/// line instead.
+/// Rail totals flush at the trailing edge over the values they sum; columns without totals
+/// take no horizontal width. At accessibility sizes totals read as one labeled line instead.
 struct RecordRailTotals: View {
     let cells: [RecordRailCell]
     @Environment(\.dynamicTypeSize) private var textSize
-    @ScaledMetric(relativeTo: .subheadline) private var railScale: CGFloat = 1
+
+    private var visible: [RecordRailCell] { cells.filter { $0.value != nil } }
 
     var body: some View {
-        if cells.contains(where: { $0.value != nil }) {
+        if !visible.isEmpty {
             if textSize.isAccessibilitySize {
                 Text(
-                    cells.compactMap { cell in cell.value.map { "\(cell.label) \($0)" } }
+                    visible.compactMap { cell in cell.value.map { "\(cell.label) \($0)" } }
                         .joined(separator: " · ")
                 )
                 .font(.caption.weight(.semibold))
                 .monospacedDigit()
             } else {
                 HStack(spacing: FieldGuideTokens.Space.sm) {
-                    ForEach(cells) { cell in
-                        Text(cell.value ?? "")
-                            .font(.caption.weight(.semibold))
-                            .monospacedDigit()
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                            .frame(width: cell.width * railScale, alignment: .trailing)
-                            .accessibilityLabel(cell.value.map { "\(cell.label) total \($0)" } ?? "")
+                    ForEach(visible) { cell in
+                        if let value = cell.value {
+                            Text(value)
+                                .font(.caption.weight(.semibold))
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                                .accessibilityLabel("\(cell.label) total \(value)")
+                        }
                     }
                 }
             }

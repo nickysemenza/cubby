@@ -25,15 +25,9 @@ struct ProductMatchesPanel: View {
                     Button {
                         onSelect(row)
                     } label: {
-                        HStack(spacing: FieldGuideTokens.Space.sm) {
-                            EntityRowView(key: .product, row: row)
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(FieldGuideTokens.graphiteSecondary)
-                                .accessibilityHidden(true)
-                        }
-                        .padding(.horizontal, FieldGuideTokens.Space.md)
-                        .contentShape(Rectangle())
+                        EntityRowView(key: .product, row: row)
+                            .padding(.horizontal, FieldGuideTokens.Space.md)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("code.match.\(row.id)")

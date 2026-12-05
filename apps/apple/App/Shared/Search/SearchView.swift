@@ -242,6 +242,7 @@ struct SearchContent: View {
                         #if os(macOS)
                             SearchHitRow(hit: hit)
                                 .tag(RecordSelection(key: group.key, id: hit.id))
+                                .recordListRowInsets()
                                 .accessibilityIdentifier("search.result.\(hit.id)")
                         #else
                             Button {
@@ -250,13 +251,14 @@ struct SearchContent: View {
                                 SearchHitRow(hit: hit)
                             }
                             .buttonStyle(.plain)
+                            .recordListRowInsets()
                             .accessibilityIdentifier("search.result.\(hit.id)")
                         #endif
                     }
                 }
             }
         }
-        .listStyle(.plain)
+        .recordListStyle()
         #if os(macOS)
             .copyable(copyItems(groups))
         #endif
@@ -366,10 +368,6 @@ private struct SearchHitRow: View {
             emoji: hit.emoji.valueIfPresent.flatMap { $0 }
         ) {
             if let context = hit.context { Text(context) }
-        } rail: {
-            EmptyView()
-        } supplement: {
-            EmptyView()
         }
     }
 }
