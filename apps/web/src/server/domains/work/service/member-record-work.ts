@@ -17,31 +17,10 @@ type MemberRecord = {
   memberPartyId: LedgerPartyId;
 };
 
-/** Whether a member can still act on this record: unclassified owned mail or member work. */
-export async function memberRecordHasWork(
-  db: Database,
-  { actor, id, memberPartyId }: MemberRecord,
-): Promise<boolean> {
-  if (await hasMailClassificationWork(db, actor, id, memberPartyId))
-    return true;
-  const work = await readRecordWorkQueue(db, {
-    id,
-    memberPartyId,
-    memberOnly: true,
-    memberWorkOnly: true,
-  });
-  return work.items.some(memberCanWork);
-}
-
-/**
- * Whether a Member session assignment still owes work before it completes.
- * Missing research completes only with a same-Run research receipt and no
- * research check still failing on that catalog record.
- */
+/** Whether a record still has unresolved work before completing in a Member session Run. */
 export async function memberRecordStillOwed(
   db: Database,
   { actor, id, memberPartyId }: MemberRecord,
-  researchReceipt: boolean,
 ): Promise<boolean> {
   if (await hasMailClassificationWork(db, actor, id, memberPartyId))
     return true;
@@ -59,7 +38,6 @@ export async function memberRecordStillOwed(
     return true;
   const missing = work.meta.incompleteSources ?? [];
   if (!missing.length) return false;
-  if (!researchReceipt) return true;
   const catalog = missing.every(({ source }) => source === "research:product")
     ? "product"
     : missing.every(({ source }) => source === "research:vendor")

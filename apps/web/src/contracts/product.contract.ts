@@ -185,11 +185,11 @@ export const productContract = defineContract(
       input: productExternalIdCollisionInput,
       output: productExternalIdCollisionsOut,
     }),
-    /** Fetch a public product page URL as readable Markdown, with Browser Run fallback. */
+    /** Fetch a public product page URL (or a Product's recorded public URLs) as readable Markdown, with Browser Run fallback. */
     fetchPageMarkdown: query({
       exposure: "capability",
       description:
-        "Fetch a public product page URL and return its readable Markdown WITHOUT modifying any record. Uses a fast direct HTTP fetch first and falls back to Cloudflare Browser Run when the origin blocks plain HTTP or serves a JavaScript-only shell. Pass `useBrowserFallback: false` to disable headless rendering.",
+        "Fetch a public product page URL (or resolve and fetch a Product's recorded public product URLs by `productId`, including external ID URLs, Amazon ASIN pages, and order-line links) and return readable Markdown WITHOUT modifying any record. Try this before escalating to signed-in Chrome work. Uses a fast direct HTTP fetch first and falls back to Cloudflare Browser Run when the origin blocks plain HTTP or serves a JavaScript-only shell. Pass `useBrowserFallback: false` to disable headless rendering.",
       openWorld: true,
       input: productFetchPageMarkdownInput,
       output: productFetchPageMarkdownOut,

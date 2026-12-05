@@ -3,10 +3,7 @@
  */
 import { runEntityId, type RunId } from "@cubby/schemas/identifiers";
 import type { AgentFailureCode } from "@cubby/schemas/purchase-agent-services";
-import {
-  importOperationStatusOut,
-  runPurpose,
-} from "@cubby/schemas/purchase-import";
+import { runPurpose } from "@cubby/schemas/purchase-import";
 import {
   runProgressEvent,
   runProgressStamp,
@@ -45,7 +42,6 @@ import {
 } from "~/server/db/schema";
 import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/mail-run-kernel";
 import { releaseUnsettledMailRunSources } from "~/server/domains/purchase-import/repo/mail-run-membership";
-import { liveRecordAssignment } from "~/server/domains/run/repo/member-session-lease";
 import {
   loadRunScope,
   STALE_RUN_MS,
@@ -329,21 +325,11 @@ async function reconcileSettledRunOnce(
 
 /** The existing two-hour backstop excludes Workflow sleeps and undispatched native uploads. */
 function staleRunWhere(cutoff: Date) {
-  const sessionObservedAt = new Date(cutoff.getTime() + STALE_RUN_MS);
   return and(
     eq(runTable.status, "running"),
-    or(
-      and(
-        eq(runTable.purpose, runPurpose.enum.member_session),
-        sql`NOT EXISTS (SELECT 1 FROM ${runOperation} WHERE ${runOperation.runId} = ${runTable.id} AND ${runOperation.kind} = 'member_session_assignment' AND ${eq(runOperation.state, importOperationStatusOut.shape.state.enum.started)} AND ${liveRecordAssignment(sessionObservedAt)})`,
-      ),
-      and(
-        ne(runTable.purpose, runPurpose.enum.member_session),
-        lt(runTable.updatedAt, cutoff),
-        sql`NOT EXISTS (SELECT 1 FROM ${runOperation} WHERE ${runOperation.runId} = ${runTable.id} AND ${runOperation.startedAt} >= ${cutoff.toISOString()}::timestamp)`,
-        or(isNull(runTable.heartbeatAt), lt(runTable.heartbeatAt, cutoff)),
-      ),
-    ),
+    lt(runTable.updatedAt, cutoff),
+    sql`NOT EXISTS (SELECT 1 FROM ${runOperation} WHERE ${runOperation.runId} = ${runTable.id} AND ${runOperation.startedAt} >= ${cutoff.toISOString()}::timestamp)`,
+    or(isNull(runTable.heartbeatAt), lt(runTable.heartbeatAt, cutoff)),
     // A prepared file import waits for its caller's resolutions. A gate refusal
     // leaves no commit row, so age alone cannot distinguish it from review.
     sql`NOT ${preparedImportWaitingSql({ id: outer(runTable.id), purpose: sql`${runTable.purpose}`, status: sql`${runTable.status}` })}`,
@@ -436,10 +422,7 @@ export async function expireStaleRuns(
               cutoff,
             );
             if (!eligible) return false;
-            const detail =
-              run.purpose === "member_session"
-                ? "Member session assignments expired"
-                : "No Run activity for two hours";
+            const detail = "No Run activity for two hours";
             const { failed } = await markRunFailed(transactionDb, {
               runId: run.id,
               failureCode: "agent_failed",

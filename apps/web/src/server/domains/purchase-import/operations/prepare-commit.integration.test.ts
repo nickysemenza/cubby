@@ -85,10 +85,7 @@ import {
   makeProductInput,
   dollarExpenseColumns,
 } from "~/server/testing/repo.fixtures";
-import {
-  patchRunFindingData,
-  runFinding,
-} from "~/server/testing/run-finding.fixtures";
+import { runFinding } from "~/server/testing/run-finding.fixtures";
 
 import { reviewImportEvidence } from "../repo/findings";
 import { prepareSourceOrderReconciliation } from "../repo/reconciliation";
@@ -3546,8 +3543,8 @@ describe("shared purchase-import prepare and commit", () => {
     [false, true, false],
     [false, false, true],
   ])(
-    "keeps an exact aggregate until its unchanged replacement preview is approved (edited: %s, orderless: %s, proposal changed: %s)",
-    async (editAfterPreview, targetOrderless, editProposal) => {
+    "keeps an exact aggregate until replacement lines are submitted and guards against spend changes (spend edited: %s, orderless: %s, notes edited: %s)",
+    async (editSpendAfterPreview, targetOrderless, editNotesAfterPreview) => {
       const {
         manualPurchase,
         manualExpense,
@@ -3577,7 +3574,7 @@ describe("shared purchase-import prepare and commit", () => {
           { id: finding.id, action: "apply" },
           ctx.actor,
         ),
-      ).rejects.toThrow(/review/i);
+      ).rejects.toThrow(/replacement lines/i);
       const review = await prepareSourceOrderReconciliation(
         ctx.db,
         {
@@ -3600,41 +3597,20 @@ describe("shared purchase-import prepare and commit", () => {
       expect(
         await getDb(ctx.db).select(dollarExpenseColumns()).from(expense),
       ).toEqual(before);
-      if (editAfterPreview)
+      if (editSpendAfterPreview)
+        await updatePurchaseEventWhere(
+          ctx.db,
+          "expense",
+          { cost: 49_00n },
+          eq(expense.id, manualExpense.id),
+        );
+      if (editNotesAfterPreview)
         await updatePurchaseEventWhere(
           ctx.db,
           "expense",
           { notes: "Changed after preview" },
           eq(expense.id, manualExpense.id),
         );
-      if (editProposal) {
-        const [stored] = await getDb(ctx.db)
-          .select()
-          .from(runFinding)
-          .where(eq(runFinding.id, finding.id));
-        const fix = proposedImportFix.parse(stored!.proposedFix);
-        if (
-          fix.kind !== "reconcile_source_order" ||
-          !fix.proposedExtraction.candidate
-        )
-          throw new Error("Expected reconciliation proposal");
-        await patchRunFindingData(ctx.db, finding.id, {
-          proposedFix: {
-            ...fix,
-            proposedExtraction: {
-              ...fix.proposedExtraction,
-              candidate: {
-                ...fix.proposedExtraction.candidate,
-                lines: fix.proposedExtraction.candidate.lines.map((line) => ({
-                  ...line,
-                  title: "Different unreviewed item",
-                })),
-              },
-            },
-          },
-        });
-      }
-      const changed = editAfterPreview || editProposal;
       const input = {
         id: finding.id,
         action: "apply" as const,
@@ -3645,7 +3621,7 @@ describe("shared purchase-import prepare and commit", () => {
         (error) => (error instanceof Error ? error.message : String(error)),
       );
       expect(outcome).toMatch(
-        changed ? /changed|preview|stale|again/i : /^applied$/,
+        editSpendAfterPreview ? /spend changed|again/i : /^applied$/,
       );
       expect(await getDb(ctx.db).select().from(inventoryEntry)).toEqual(stock);
       expect(
@@ -3658,10 +3634,10 @@ describe("shared purchase-import prepare and commit", () => {
       expect(live).toHaveLength(1);
       expect(live[0]).toMatchObject({
         id: manualExpense.id,
-        cost: 45,
-        productId: changed ? null : existingProduct.entityId,
+        cost: editSpendAfterPreview ? 49 : 45,
+        productId: editSpendAfterPreview ? null : existingProduct.entityId,
       });
-      if (changed) return;
+      if (editSpendAfterPreview) return;
       expect(
         await reviewImportEvidence(ctx.db, input, ctx.actor),
       ).toMatchObject({

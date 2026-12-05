@@ -70,7 +70,7 @@ export const mailClassificationQueueOut = z.object({
 });
 export const sessionMailClassificationInput = z.strictObject({
   id: emailShortcode,
-  run: runShortcode,
+  run: runShortcode.optional(),
   checksum: z.string().regex(/^[a-f0-9]{64}$/u),
   classification: mailboxClassification.exclude(["uncertain"]),
   reason: z.string().trim().min(1).max(600),

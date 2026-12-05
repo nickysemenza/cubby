@@ -449,7 +449,7 @@ export const runFindingEntity = z.enum([
   "email",
 ]);
 
-export const replacementLineIdentity = z.object({
+const replacementLineIdentity = z.object({
   productId: entityIdSchema("product").nullable(),
   promote: z.boolean(),
   /** An explicit expense-only decision: the line is not a stocked item. */
@@ -1094,8 +1094,7 @@ export const importOperationStatusOut = z.object({
 });
 
 export const reviewImportEvidenceInput = z.object({
-  reviewedReplacement:
-    sourceOrderReconciliationResolution.options[1].optional(),
+  reviewedReplacement: sourceOrderReconciliationResolution.optional(),
   reviewedFingerprint: z.string().optional(),
   id: z.uuid(),
   action: z.enum(["apply", "dismiss"]),

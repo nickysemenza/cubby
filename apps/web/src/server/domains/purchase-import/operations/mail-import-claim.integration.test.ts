@@ -1021,7 +1021,7 @@ describe("Mail import claim", () => {
         memberPartyId: party.id,
         memberOnly: true,
       });
-    expect((await agentWork()).items.map((item) => item.id)).not.toContain(
+    expect((await agentWork()).items.map((item) => item.id)).toContain(
       row.shortcode,
     );
     expect((await emailOf(source)).orderMailId).toBe(source.id);
@@ -1041,7 +1041,7 @@ describe("Mail import claim", () => {
     expect(
       (await loadEmailImportOutcomes(ctx.db, [row])).get(row.id),
     ).toMatchObject({ outcome: "failed", category: null, reason: null });
-    expect((await agentWork()).items.map((item) => item.id)).not.toContain(
+    expect((await agentWork()).items.map((item) => item.id)).toContain(
       row.shortcode,
     );
   });

@@ -9,11 +9,6 @@ import { Button } from "~/ui/primitives/button";
 export function MemberSessionPanel({ code }: { code: string }) {
   const runId = runShortcode.parse(code);
   const read = useQuery(run.memberSessionRead.queryOptions({ run: runId }));
-  const heartbeat = useMutation(
-    run.memberSessionHeartbeat.mutationOptions({
-      onSuccess: () => void read.refetch(),
-    }),
-  );
   const stop = useMutation(
     run.lifecycle.mutationOptions({ onSuccess: () => void read.refetch() }),
   );
@@ -24,9 +19,9 @@ export function MemberSessionPanel({ code }: { code: string }) {
   );
   const records =
     read.data?.assignments
-      .filter((item) => item.state === "claimed")
+      .filter((item) => item.state === "active")
       .map((item) => item.record) ?? [];
-  const prompt = `Use the record-work skill for Cubby Run ${code}. Research only its assigned records: ${records.join(", ")}. Call run.member_session_heartbeat before the 30-minute lease expires. Supply this Run to supported evidence writers and call run.member_session_complete for each record after its assigned gap is settled. Preserve member decisions.`;
+  const prompt = `Use the record-work skill for Cubby Run ${code}. Records in this batch: ${records.join(", ")}. Supply this Run for optional batch provenance and call run.member_session_complete for each record once its gap is settled. Preserve member decisions.`;
   return (
     <div className="flex flex-wrap items-center gap-2">
       <Button
@@ -37,17 +32,7 @@ export function MemberSessionPanel({ code }: { code: string }) {
       >
         Copy session prompt
       </Button>
-      <Button
-        variant="outline"
-        size="sm"
-        disabled={heartbeat.isPending || !records.length}
-        onClick={() => heartbeat.mutate({ run: runId })}
-      >
-        Renew assignments
-      </Button>
-      {read.data?.assignments.some(
-        (item) => item.state === "claimed" || item.state === "expired",
-      ) ? (
+      {read.data?.assignments.some((item) => item.state === "active") ? (
         <Button
           variant="outline"
           size="sm"
@@ -64,7 +49,7 @@ export function MemberSessionPanel({ code }: { code: string }) {
               <span>
                 <ShortcodeProse>{item.record}</ShortcodeProse>: {item.state}
               </span>
-              {item.state === "claimed" ? (
+              {item.state === "active" ? (
                 <Button
                   size="xs"
                   variant="ghost"
@@ -88,11 +73,6 @@ export function MemberSessionPanel({ code }: { code: string }) {
           Reading assignments…
         </span>
       )}
-      {heartbeat.error ? (
-        <span role="alert" className="text-xs text-destructive">
-          {heartbeat.error.message}
-        </span>
-      ) : null}
       {stop.error ? (
         <span role="alert" className="text-xs text-destructive">
           {stop.error.message}

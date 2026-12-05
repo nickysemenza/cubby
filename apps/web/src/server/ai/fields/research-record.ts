@@ -28,7 +28,7 @@ import { getDb } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
-import { assertMemberSessionAssignment } from "~/server/domains/run/repo/member-session";
+import { verifyMemberSessionRun } from "~/server/domains/run/repo/member-session";
 import { insertOperation } from "~/server/domains/run/repo/run-operation";
 import { entityCommandSchema } from "~/server/entity-kernel/contracts";
 import { createAppError } from "~/server/errors/app-error";
@@ -223,13 +223,7 @@ export async function recordFieldResearch(
       sessionId &&
       !(actor.agentId?.startsWith("pi:") && actor.runId === sessionId)
     )
-      await assertMemberSessionAssignment(
-        tx,
-        actor,
-        sessionId,
-        plan.entity,
-        recordId,
-      );
+      await verifyMemberSessionRun(tx, actor, sessionId);
     if (await inheritsValue(tx, plan, field, recordId))
       throw refused(
         `${research.id}'s ${field.key} is inherited from another record; research would override it.`,

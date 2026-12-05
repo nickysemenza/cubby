@@ -57,7 +57,6 @@ import {
   inventoryEntry,
   runOperation,
 } from "~/server/db/schema";
-import { decideEmailFinancialAssociation } from "~/server/domains/email/repo/email-financial-decisions";
 import { publishEmailLinkDecision } from "~/server/domains/email/repo/email-link-write";
 import {
   assertMemberDistinctForImport,
@@ -447,12 +446,20 @@ describe("public mail tool", () => {
       agentId: "member-session:synthetic-refund",
       oauthClientId: "synthetic-refund",
     };
+    // System and delegated Pi actors remain refused for refund account mappings.
     await expect(
-      resolveRefund(reviewedFirst, [first], true, session),
+      resolveRefund(reviewedFirst, [first], true, {
+        ...session,
+        agentId: "pi:synthetic-refund",
+      }),
     ).rejects.toMatchObject({
       reason: "MAIL_REQUEST_REFUSED",
       message: expect.stringContaining("member's review"),
     });
+    // Mismatched allocations remain refused even for an authenticated member MCP session.
+    await expect(
+      resolveRefund(reviewedFirst, [second], true, session),
+    ).rejects.toThrow("explain exactly the reviewed Purchases");
     const refundHistory = () =>
       getDb(ctx.db)
         .select()
@@ -467,28 +474,21 @@ describe("public mail tool", () => {
           ),
         );
     expect(await refundHistory()).toEqual([]);
-    await decideEmailFinancialAssociation(ctx.db, session, {
-      emailId: reviewedFirst.emailId,
-      evidenceChecksum: reviewedFirst.rawChecksum,
-      transactionId: refund.id,
-      reviewedAccountId: refundAccount.id,
-      sourceAccountLabel: "Synthetic unverified label",
-      reviewReason: "Retained legacy session decision",
+    // Authenticated member MCP session succeeds on provenance-only refund mapping when posted legs & allocations match.
+    await expect(
+      resolveRefund(reviewedFirst, [first], true, session),
+    ).resolves.toMatchObject({
+      status: "completed",
+      purchaseIds: [first],
     });
-    const [legacy] = await refundHistory();
-    expect(legacy).toMatchObject({ actorKind: "agent" });
-    await resolveRefund(reviewedFirst, [first], true);
-    expect(await refundHistory()).toEqual(
-      expect.arrayContaining([
-        legacy,
-        expect.objectContaining({
-          actorKind: "member",
-          value: expect.objectContaining({
-            sourceAccountLabel: "Account ending 11111",
-          }),
+    expect(await refundHistory()).toEqual([
+      expect.objectContaining({
+        actorKind: "agent",
+        value: expect.objectContaining({
+          sourceAccountLabel: "Account ending 11111",
         }),
-      ]),
-    );
+      }),
+    ]);
     await expect(resolveRefund(reviewedFirst, [second], false)).rejects.toThrow(
       "explain exactly the reviewed Purchases",
     );
@@ -1386,12 +1386,9 @@ describe("public mail tool", () => {
       );
       const question = await readMail(ctx.db, ref, ctx.actor);
       if (!question.state) throw new Error("Synthetic Email question missing");
-      const memberSession = await startMemberSession(
-        ctx.db,
-        ctx.actor,
-        [identity.shortcode],
-        async () => true,
-      );
+      const memberSession = await startMemberSession(ctx.db, ctx.actor, [
+        identity.shortcode,
+      ]);
       const sessionRead = await readMail(ctx.db, ref, ctx.actor);
       if (!sessionRead.state)
         throw new Error("Member session Email state missing");
@@ -1727,7 +1724,7 @@ describe("public mail tool", () => {
             memberOnly: true,
           })
         ).items,
-      ).not.toContainEqual(expect.objectContaining({ id: identity.shortcode }));
+      ).toContainEqual(expect.objectContaining({ id: identity.shortcode }));
       const changeActions = await purchaseLinkQuestionActions(ctx.db, [
         identity.shortcode,
       ]);
@@ -1807,12 +1804,9 @@ describe("public mail tool", () => {
         .where(eq(entityIdentity.id, source.emailId))
         .limit(1);
       if (!identity?.shortcode) throw new Error("Synthetic Email code missing");
-      const session = await startMemberSession(
-        ctx.db,
-        ctx.actor,
-        [identity.shortcode],
-        async () => true,
-      );
+      const session = await startMemberSession(ctx.db, ctx.actor, [
+        identity.shortcode,
+      ]);
       const waiting = await readMail(ctx.db, ref, ctx.actor);
       await resolveMail(
         ctx.db,

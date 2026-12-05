@@ -58,12 +58,10 @@ retailer or unavailable browser host distinct from a missing original.
    exact variant identifier. Compare brand, size, color, pack and bundle;
    a model family or similar title can suggest candidates but cannot select
    a different variant. Preserve an unknown identity when the source lacks it.
-5. Commit the retained preparation revision with its required resolutions.
-   A prepared file Run whose saved resolutions are complete accepts
-   `run.commit_prepared` with its prepare operation ID and empty resolutions.
-   For an interrupted write read the original operation status. Correct a
-   stale basis by reading the current preparation and rechecking its evidence.
-   Inspect every result, including conflicts on a partial batch.
+5. Commit the retained preparation with its resolutions (no leased Member session required).
+   A prepared file Run with complete resolutions accepts `run.commit_prepared` with its prepare operation ID and empty resolutions.
+   Balanced receipts matching spend, funder, beneficiary, and allocations to the cent auto-itemize; MCP provenance-only refund mappings are allowed when posted legs match.
+   Check `operation_status` on interrupted writes, refresh stale preparations, and inspect partial-batch conflicts.
 6. Read the Purchase, Vendor Account, Expenses, linked evidence, quantities
    and payment associations back. Verify conservation and the absence of a
    second order, line or charge. Use the [post-commit audit](references/audit.md).

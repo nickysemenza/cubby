@@ -26,23 +26,16 @@ branch by what Chrome shows:
 
 ## Evidence order
 
-1. Start with first-party order records: the retailer's exact order history and
-   order detail in signed-in Chrome, supported by retained order Email and its
-   order-line links.
-2. Use the retailer's own search and product listings (and the manufacturer's
-   official page when applicable) to prove the exact selected variant,
-   identifiers, and representative image.
-3. Use general public web search only as fallback after the first-party route
-   has been checked and cannot establish the missing fact, or when the member
-   explicitly changes scope. General search and aggregators can locate a primary
-   page but cannot establish what was purchased or overwrite a populated fact.
+1. For public product pages (a Product's recorded `externalIds[].url`, Amazon ASIN, manufacturer page, or order-line `productUrl`), call `product_enrichment_read.fetch_page_markdown` (`{productId}` or `{url}`) first before escalating to signed-in Chrome.
+2. When evidence requires a signed-in account (order history, order detail, purchaser proof, or account-gated variants), use the retailer's exact order history and order detail in signed-in Chrome, supported by retained order Email and its order-line links.
+3. Use the retailer's own search and product listings (and the manufacturer's official page when applicable) to prove the exact selected variant, identifiers, and representative image.
+4. Use general public web search only as fallback after the first-party route has been checked and cannot establish the missing fact, or when the member explicitly changes scope. General search and aggregators can locate a primary page but cannot establish what was purchased or overwrite a populated fact.
 
 ## Session and evidence guardrails
 
 - Follow [session authority](../../../../docs/guide/work-queue.md#session-authority)
   and the [open work rules](../../../../docs/guide/work-queue.md#open-work).
-  Renew the Member session lease with `run.member_session_heartbeat` if waiting
-  for the member to sign in approaches the 30-minute window.
+  Direct member MCP edits do not require a leased Member session.
 - Carry the member's source and tool restrictions into every worker brief.
 - Confirm the seller, order ID, purchaser, and exact selected variant before
   writing; keep retained order keys, originals, checksums, URLs, shortcodes,

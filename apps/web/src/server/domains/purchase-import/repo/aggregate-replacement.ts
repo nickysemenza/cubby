@@ -1,8 +1,6 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import {
   aggregateReplacementSnapshot,
-  extractedPurchaseLine,
-  replacementLineIdentity,
   replacementLineAttribution,
   type ExtractedPurchaseLine,
 } from "@cubby/schemas/purchase-import";
@@ -105,28 +103,62 @@ function lineAttributions(rows: ReturnType<typeof replacementAttributions>) {
   );
 }
 
-export async function aggregateReplacementApprovalFingerprint(
-  originalFingerprint: string,
-  lines: readonly ExtractedPurchaseLine[],
-  identities: readonly z.infer<typeof replacementLineIdentity>[],
-  attributions: readonly z.infer<typeof replacementLineAttribution>[],
-) {
-  // JSONB reorders keys; parse each shape before hashing on both sides.
-  return sha256Hex(
-    JSON.stringify({
-      originalFingerprint,
-      lines: z.array(extractedPurchaseLine).parse(lines),
-      // `expenseOnly: false` hashes as absent, so an approval prepared before
-      // the field existed keeps its fingerprint.
-      identities: z
-        .array(replacementLineIdentity)
-        .parse(identities)
-        .map(({ expenseOnly, ...identity }) =>
-          expenseOnly ? { ...identity, expenseOnly } : identity,
-        ),
-      attributions: z.array(replacementLineAttribution).parse(attributions),
-    }),
-  );
+/**
+ * Verify directly inside an atomic commit that redistributed per-line
+ * attributions conserve every party's beneficiary and funder cents and the
+ * expected total to the exact cent.
+ */
+export function assertAllocationInvariance(input: {
+  original: readonly {
+    role: "beneficiary" | "funder";
+    partyKey: string;
+    cents: bigint;
+  }[];
+  redistributed: readonly {
+    role: "beneficiary" | "funder";
+    partyKey: string;
+    cents: bigint;
+  }[];
+  expectedTotalCents: bigint;
+}) {
+  const sumByRoleParty = (
+    rows: readonly {
+      role: "beneficiary" | "funder";
+      partyKey: string;
+      cents: bigint;
+    }[],
+  ) => {
+    const totals = new Map<string, bigint>();
+    for (const row of rows) {
+      const key = `${row.role}:${row.partyKey}`;
+      totals.set(key, (totals.get(key) ?? 0n) + row.cents);
+    }
+    return totals;
+  };
+  const before = sumByRoleParty(input.original);
+  const after = sumByRoleParty(input.redistributed);
+  for (const role of ["beneficiary", "funder"] as const) {
+    const beforeRole = input.original
+      .filter((row) => row.role === role)
+      .reduce((sum, row) => sum + row.cents, 0n);
+    const afterRole = input.redistributed
+      .filter((row) => row.role === role)
+      .reduce((sum, row) => sum + row.cents, 0n);
+    if (
+      beforeRole !== input.expectedTotalCents ||
+      afterRole !== input.expectedTotalCents
+    )
+      throw new Error(
+        `Replacement ${role} attributions do not conserve the replaced total to the cent.`,
+      );
+  }
+  const keys = new Set([...before.keys(), ...after.keys()]);
+  for (const key of keys) {
+    if ((before.get(key) ?? 0n) !== (after.get(key) ?? 0n))
+      throw new Error(
+        "Replacement attributions do not preserve each party's beneficiary and funder cents.",
+      );
+  }
 }
 
 export async function loadAggregateReplacementSnapshot(

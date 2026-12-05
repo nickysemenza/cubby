@@ -539,13 +539,13 @@ describe("machinery.needsYou MCP read", () => {
     );
     expect(await memberWaits()).toEqual([]);
     await park();
-    await getDb(ctx.db).execute(sql`UPDATE "RunOperation"
-      SET "updatedAt" = now() - interval '31 minutes'
-      WHERE "runId" = ${assignmentRun} AND kind = 'member_session_assignment'`);
+    await getDb(ctx.db).execute(sql`UPDATE "Run"
+      SET "endedAt" = now() - interval '1 second', status = ${"completed"}
+      WHERE id = ${assignmentRun}`);
     await updateProduct(
       ctx.db,
       candidate.entityId,
-      { notes: "Later notes from the same credential." },
+      { notes: "Later notes after the batch Run ended." },
       memberActor,
     );
     expect(await memberWaits()).toEqual([]);
@@ -995,6 +995,7 @@ describe("Agent work authority", () => {
         ...shared.map((row) => row.id),
         ...common,
         ownerless.shortcode,
+        firstPurchase.shortcode,
       ]);
       await expectVisible(otherUserId, via, causes, [
         shared[0]!.id,

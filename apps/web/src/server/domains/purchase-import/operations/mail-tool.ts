@@ -118,7 +118,6 @@ import {
 import { learnAcceptedSender } from "~/server/domains/purchase-import/repo/sender-attribution";
 import { readSenderAttributions } from "~/server/domains/purchase-import/repo/sender-attribution-read";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import { assertMemberSessionAssignment } from "~/server/domains/run/repo/member-session";
 import {
   insertOperation,
   readOperation,
@@ -2036,7 +2035,8 @@ export async function resolveMail(
   if (
     disposition.kind === "financial" &&
     disposition.review &&
-    (actor.runId || actor.agentId)
+    actor.runId &&
+    !memberSession
   )
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
@@ -2420,16 +2420,6 @@ export async function resolveMail(
         true,
       );
       if (recorded) return { recorded, replayed: true as const };
-    }
-    if (receipt?.purpose === "member_session") {
-      const { mail } = await ownedMail(tdb, input, actor, "share", "read");
-      await assertMemberSessionAssignment(
-        tdb,
-        actor,
-        receipt.id,
-        "email",
-        parseEntityId("email", mail.emailId),
-      );
     }
     const written = await writeResolution(tdb, receipt);
     const recorded =

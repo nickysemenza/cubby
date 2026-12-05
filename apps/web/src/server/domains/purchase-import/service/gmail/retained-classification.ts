@@ -8,7 +8,6 @@ import type { Database } from "~/server/db";
 import type { OwnedEmail } from "~/server/domains/purchase-import/repo/gmail/reclassify-state";
 import { readRetainedClassificationQuestion } from "~/server/domains/purchase-import/repo/gmail/retained-classification-admission";
 import type { RunRow } from "~/server/domains/run/repo/ai-work-state";
-import { hasLiveMemberSessionAssignment } from "~/server/domains/run/repo/member-session";
 import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
 import {
   AskAbandonedError,
@@ -44,11 +43,7 @@ export async function classifyRetainedEmail(
       conflict: false,
       error: null,
     });
-  if (
-    owner.trigger !== "scheduled" ||
-    (await hasLiveMemberSessionAssignment(db, email.shortcode))
-  )
-    return result("frozen");
+  if (owner.trigger !== "scheduled") return result("frozen");
   const question = {
     owner: { ledgerPartyId: email.ledgerPartyId, mailboxId: email.mailboxId },
     message: { messageId: email.messageId, checksum: email.checksum },
@@ -89,11 +84,7 @@ export async function classifyRetainedEmail(
       recordHandlingReceipt: false,
     },
     async (tx, current, publication) => {
-      if (
-        !current ||
-        (await hasLiveMemberSessionAssignment(tx, current.shortcode))
-      )
-        return result("frozen");
+      if (!current) return result("frozen");
       const live = await readRetainedClassificationQuestion(
         tx,
         current,

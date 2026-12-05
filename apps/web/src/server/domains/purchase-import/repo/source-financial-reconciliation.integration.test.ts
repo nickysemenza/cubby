@@ -2202,4 +2202,279 @@ describe("accepted source financial reconciliation", () => {
       inventoryBefore,
     );
   });
+
+  it("auto-itemizes balanced receipts with product bindings, late email, and tax lines on a categorized aggregate", async () => {
+    const { party, vendor, account, run, database } = await (async () => {
+      const party = await insertWithShortcode(ctx.db, "ledgerParty", {
+        kind: "member",
+        name: "Synthetic balanced auto member",
+        userId: ctx.actor.userId,
+      });
+      const vendor = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic balanced vendor",
+      });
+      const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+        vendorId: vendor.id,
+        ledgerPartyId: party.id,
+      });
+      const run = await startImportRunFixture(ctx.db, {
+        vendorAccountId: account.id,
+        ledgerPartyId: party.id,
+      });
+      return { party, vendor, account, run, database: getDb(ctx.db) };
+    })();
+
+    const project = await insertWithShortcode(ctx.db, "project", {
+      name: "Synthetic balanced project",
+    });
+    const category = await insertWithShortcode(ctx.db, "spendingCategory", {
+      name: "Synthetic balanced category",
+    });
+    const boundProduct = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic bound item" }),
+      ctx.actor,
+    );
+
+    const recorded = await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+      orderId: "SYN-BALANCED-TAX-1",
+      purchaserOverrideId: party.id,
+      date: "2026-09-02",
+    });
+    const aggregate = await createPurchaseEventRecord(ctx.db, "expense", {
+      purchaseId: recorded.id,
+      name: "Synthetic categorized charge",
+      cost: 4000n,
+      costType: "materials",
+      date: "2026-09-02",
+      lineBasis: "allocation",
+      lineKind: "principal",
+      projectId: project.id,
+      spendingCategoryId: category.id,
+    });
+    await insertPurchaseEventRows(ctx.db, "ExpenseAttribution", [
+      {
+        expenseId: aggregate.id,
+        role: "beneficiary",
+        ledgerPartyId: party.id,
+        weight: 1,
+      },
+      {
+        expenseId: aggregate.id,
+        role: "funder",
+        ledgerPartyId: party.id,
+        weight: 1,
+      },
+    ]);
+    const card = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Synthetic balanced card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: party.id,
+    });
+    const charge = await seedBankTransaction(ctx.db, {
+      accountId: card.id,
+      kind: "purchase",
+      status: "posted",
+      amount: 4000n,
+      postedDate: "2026-09-02",
+    });
+    await insertPurchaseEventRows(ctx.db, "FinancialTransactionAllocation", [
+      {
+        transactionId: charge.id,
+        purchaseId: recorded.id,
+        amountMinor: 4000n,
+      },
+    ]);
+
+    // Email received AFTER purchase.createdAt (late receipt).
+    const checksum = "d".repeat(64);
+    const mail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      mailboxId: "synthetic-balanced-mailbox",
+      messageId: "synthetic-balanced-message",
+      receivedAt: new Date(Date.now() + 86_400_000),
+      checksum,
+    });
+    const [original] = await database
+      .select()
+      .from(email)
+      .where(eq(email.orderMailId, mail.id));
+    const source = {
+      kind: "mail_message" as const,
+      externalKey:
+        "gmail:synthetic-balanced-mailbox:synthetic-balanced-message",
+      checksum,
+    };
+    const [claim] = await database
+      .insert(importSourceClaim)
+      .values({
+        ...source,
+        ledgerPartyId: party.id,
+        vendorAccountId: account.id,
+        firstRunId: run.id,
+        lastRunId: run.id,
+      })
+      .returning();
+
+    const observation = await withTransaction(ctx.db, (tx) =>
+      recordSourceOrderObservation(
+        tx,
+        {
+          sourceClaimId: claim!.id,
+          orderKey: "SYN-BALANCED-TAX-1",
+          purchaseId: recorded.id,
+        },
+        {
+          vendorId: vendor.id,
+          runId: run.id,
+          source,
+          extraction: {
+            status: "ready",
+            candidate: {
+              ...candidate,
+              orderId: "SYN-BALANCED-TAX-1",
+              printedGrandTotal: 40,
+              lines: [
+                {
+                  title: "Sales tax",
+                  amount: 4,
+                  lineKind: "tax",
+                },
+                {
+                  ...candidate.lines[0]!,
+                  title: "Synthetic bound item",
+                  amount: 36,
+                  lineKind: "principal",
+                },
+              ],
+              payments: [{ ...candidate.payments[0]!, amount: 40 }],
+            },
+          },
+          primaryDocumentImageId: null,
+          screenshotImageId: null,
+        },
+      ),
+    );
+    await database
+      .update(sourceOrderObservation)
+      .set({
+        emailId: original!.id,
+        productBindings: [
+          {
+            lineIndex: 1,
+            productId: boundProduct.entityId,
+            stableLineId: "line-1",
+            createProduct: false,
+          },
+        ],
+      })
+      .where(eq(sourceOrderObservation.id, observation.id));
+
+    const { publishSourceOrderReconciliation, keepRecordedOrderReviewPage } =
+      await import("./reconciliation-publication");
+    await publishSourceOrderReconciliation(
+      ctx.db,
+      {
+        observationId: observation.id,
+        purchaseId: recorded.id,
+        runId: run.id,
+      },
+      ctx.actor,
+    );
+    await keepRecordedOrderReviewPage(ctx.db);
+
+    const live = await database
+      .select()
+      .from(expense)
+      .where(
+        and(
+          eq(expense.purchaseId, recorded.id),
+          sql`${expense.deletedAt} IS NULL`,
+        ),
+      );
+    expect(live).toHaveLength(2);
+    const principal = live.find((row) => row.lineKind === "principal");
+    const tax = live.find((row) => row.lineKind === "tax");
+    expect(principal).toMatchObject({
+      cost: 3600n,
+      productId: boundProduct.entityId,
+      projectId: project.id,
+      spendingCategoryId: category.id,
+    });
+    expect(tax).toMatchObject({
+      cost: 400n,
+      productId: null,
+      projectId: null,
+      spendingCategoryId: null,
+    });
+  });
+
+  it("commits a zero-delta source-order reconciliation atomically over member MCP without prior preview", async () => {
+    const { propose, initial, accepted, database } =
+      await retainedReviewWorld();
+    await propose("direct-mcp-apply", "a".repeat(63) + "1", {
+      ...candidate,
+      lines: [
+        { ...candidate.lines[0]!, title: "Direct atomic split A", amount: 15 },
+        { ...candidate.lines[0]!, title: "Direct atomic split B", amount: 25 },
+      ],
+    });
+    const [finding] = await database
+      .select()
+      .from(runFinding)
+      .where(eq(runFinding.entityId, accepted.id));
+    const expenseCode = parseShortcodeFor(
+      "expense",
+      initial.expenses[0]!.shortcode,
+    );
+    const replacement = {
+      kind: "replace_lines" as const,
+      expenseIds: [expenseCode],
+      lines: [
+        { lineIndex: 0, expenseId: expenseCode, productId: null },
+        { lineIndex: 1, expenseId: expenseCode, productId: null },
+      ],
+    };
+    // Pi remains refused.
+    await expect(
+      reviewImportEvidence(
+        ctx.db,
+        {
+          id: finding!.id,
+          action: "apply",
+          reviewedReplacement: replacement,
+        },
+        { ...ctx.actor, channel: "mcp", agentId: "pi:synthetic" },
+      ),
+    ).rejects.toThrow("requires a household member");
+
+    // Authenticated member MCP actor commits directly in a single atomic call without calling prepare first.
+    const applied = await reviewImportEvidence(
+      ctx.db,
+      {
+        id: finding!.id,
+        action: "apply",
+        reviewedReplacement: replacement,
+      },
+      {
+        ...ctx.actor,
+        channel: "mcp",
+        agentId: "member-session:synthetic-mcp",
+        oauthClientId: "synthetic-mcp",
+      },
+    );
+    expect(applied).toMatchObject({ id: finding!.id, status: "applied" });
+    const live = await database
+      .select()
+      .from(expense)
+      .where(
+        and(
+          eq(expense.purchaseId, accepted.id),
+          sql`${expense.deletedAt} IS NULL`,
+        ),
+      );
+    expect(live.map((row) => row.cost).sort()).toEqual([1500n, 2500n]);
+  });
 });

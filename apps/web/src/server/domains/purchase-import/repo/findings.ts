@@ -31,7 +31,6 @@ import {
   sql,
   type SQL,
 } from "drizzle-orm";
-import { isEqual } from "es-toolkit";
 
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
@@ -67,7 +66,7 @@ import { cascadeRemoval } from "~/server/generic/removal/repo/core";
 import { enterWriteTransaction } from "~/server/kernel/gate";
 
 import {
-  aggregateReplacementApprovalFingerprint,
+  assertAllocationInvariance,
   loadAggregateReplacementSnapshot,
   redistributeReplacementAttributions,
 } from "./aggregate-replacement";
@@ -357,51 +356,68 @@ async function applyAggregateReplacement(
   const purchaseId = targetPurchase.id;
   if (fix.lines.length === 0)
     throw new Error("The proposed replacement has no lines.");
-  if (
-    !fix.reviewSnapshot ||
-    !fix.reviewedLineIdentities ||
-    !fix.reviewedLineAttributions
-  )
-    throw new Error(
-      "This replacement needs a fresh receipt preview before approval.",
-    );
   const current = await existingExpenses(tx, purchaseId);
   const decision = decideLineWrite(current, fix.lines);
   if (decision.kind !== "review_aggregate")
     throw new Error(
-      "The Purchase changed after this preview; prepare the receipt again.",
+      "The Purchase no longer has a single matching aggregate Expense to replace.",
     );
   const preview = await loadAggregateReplacementSnapshot(
     tx,
     purchaseId,
     decision.aggregate.id,
   );
-  if (preview.snapshot.expenseCode !== fix.reviewSnapshot.expenseCode)
-    throw new Error(
-      "The Purchase changed after this preview; prepare the receipt again.",
-    );
   const allocations = await redistributeReplacementAttributions(
     preview.allocations,
     fix.lines,
   );
+  if (preview.row.cost === null)
+    throw new Error("The replaced aggregate Expense has no recorded cost.");
+  const expectedTotalCents = wholeCentToMinor(preview.row.cost);
+  const linesTotalCents = fix.lines.reduce(
+    (sum, line) => sum + (nullableWholeCentToMinor(line.amount) ?? 0n),
+    0n,
+  );
+  if (linesTotalCents !== expectedTotalCents)
+    throw new Error(
+      "The replacement lines do not equal the replaced aggregate Expense to the cent.",
+    );
+  assertAllocationInvariance({
+    original: preview.allocations.map((row) => ({
+      role: row.role,
+      partyKey: row.ledgerPartyId ?? "~unattributed",
+      cents: row.cents,
+    })),
+    redistributed: allocations.map((row) => ({
+      role: row.role,
+      partyKey: row.partyId ?? "~unattributed",
+      cents: wholeCentToMinor(row.amount),
+    })),
+    expectedTotalCents,
+  });
+  const aggregate = preview.row;
+  const audit = [];
   if (
-    (await aggregateReplacementApprovalFingerprint(
-      preview.snapshot.fingerprint,
-      fix.lines,
-      fix.reviewedLineIdentities,
-      allocations,
-    )) !== fix.reviewSnapshot.fingerprint ||
-    !isEqual(allocations, fix.reviewedLineAttributions) ||
+    fix.reviewedLineIdentities &&
     fix.reviewedLineIdentities.length !== fix.lines.length
   )
     throw new Error(
-      "The booking or its attribution changed after this preview; prepare the receipt again.",
+      "The reviewed line identities do not match the replacement lines.",
     );
-  const aggregate = preview.row;
-  const audit = [];
-  const { reviewedLineIdentities } = fix;
   const entries = fix.lines.map((line, lineIndex) => {
-    const identity = reviewedLineIdentities[lineIndex]!;
+    const identity = fix.reviewedLineIdentities?.[lineIndex] ?? {
+      lineKind: line.lineKind,
+      productId: null,
+      promote: false,
+      newProduct: null,
+      reversalKind: null,
+      expenseOnly: false,
+      variantDoubt: false,
+      unresolvedReason: null,
+      probability: 1,
+      kitKind: "single" as const,
+      distinctFrom: [],
+    };
     const decision = identity.productId
       ? { ...identity, reviewedExisting: { retainedMatch: false } }
       : identity;
@@ -571,7 +587,8 @@ export async function reviewImportEvidence(
         input.action === "apply" &&
         fix?.kind === "reconcile_source_order" &&
         fix.review &&
-        input.reviewedFingerprint === fix.reviewedFingerprint
+        (!input.reviewedFingerprint ||
+          input.reviewedFingerprint === fix.reviewedFingerprint)
       )
         return reviewImportEvidenceOut.parse({
           id: finding.id,
@@ -590,18 +607,9 @@ export async function reviewImportEvidence(
         );
       const fix = storedImportFix.parse(finding.proposedFix);
       if (!fix) throw new Error("This import finding has no applicable fix.");
-      if (
-        fix.kind === "replace_aggregate_line" &&
-        (!fix.reviewSnapshot ||
-          input.reviewedFingerprint !== fix.reviewSnapshot.fingerprint)
-      )
-        throw createAppError(
-          "PURCHASE_IMPORT_REVIEW_STALE",
-          "Review the current replacement preview before applying it.",
-        );
       assertFixTargetsFinding(finding, fix);
       if (fix.kind === "reconcile_source_order") {
-        if (actor.channel === "mcp" || actor.agentId || actor.runId)
+        if (actor.runId || actor.agentId?.startsWith("pi:"))
           throw new Error(
             "Replacing recorded order lines requires a household member.",
           );

@@ -57,6 +57,7 @@ import {
   listKitMembership,
   listProductComponents,
 } from "~/server/domains/product/repo/product-components";
+import { fetchProductPageMarkdownForProduct } from "~/server/domains/product/repo/public-urls";
 import { loadProductQuantitySummaries } from "~/server/domains/product/repo/quantity-ledger";
 import { resolveProductNames } from "~/server/domains/product/repo/resolve-names";
 import {
@@ -521,10 +522,19 @@ export const productHandlers = implementOperationDomain(productContract, {
     productExternalIdCollisionsOut.parse(
       await findProductExternalIdCollisions(context.db, input),
     ),
-  fetchPageMarkdown: (_context, input) =>
-    fetchPageMarkdownWithBrowserFallback(input.url, {
-      useBrowserFallback: input.useBrowserFallback,
-    }),
+  fetchPageMarkdown: async (context, input) => {
+    const options = { useBrowserFallback: input.useBrowserFallback };
+    if (input.url) {
+      return fetchPageMarkdownWithBrowserFallback(input.url, options);
+    }
+    const id = await productShortcodes.one(context.db, input.productId!);
+    return fetchProductPageMarkdownForProduct(
+      context.db,
+      id,
+      fetchPageMarkdownWithBrowserFallback,
+      options,
+    );
+  },
   verifyImages: async (context, input) => {
     const id = await productShortcodes.one(context.db, input.id);
     const verified = await verifyProductImages(context.db, id);

@@ -374,12 +374,25 @@ function findingFix(finding: RunDetail["reportedWork"][number]) {
     return { lines, applyConfirm: "Apply this correction to your records?" };
   const snapshot = fix.reviewSnapshot;
   if (!snapshot) {
-    lines.push(
-      line(
-        "Receipt replacement needs a fresh server review before it can be applied.",
-      ),
-    );
-    return { lines, applyConfirm: null };
+    if (fix.lines.length === 0) {
+      lines.push(
+        line(
+          "Receipt replacement needs a fresh server review before it can be applied.",
+        ),
+      );
+      return { lines, applyConfirm: null };
+    }
+    for (const replacement of fix.lines)
+      lines.push(
+        line(
+          `${replacement.title} · ${formatCurrency(replacement.amount ?? 0)}`,
+        ),
+      );
+    return {
+      lines,
+      applyConfirm:
+        "Replace the aggregate Expense with the receipt lines shown? Allocation invariance is verified on commit.",
+    };
   }
   lines.push(
     line(

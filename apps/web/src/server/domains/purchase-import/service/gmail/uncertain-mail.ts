@@ -36,7 +36,6 @@ import {
   gmailOriginalComplete,
   unreadableMailImages,
 } from "~/server/domains/purchase-import/service/gmail/triage";
-import { hasLiveMemberSessionAssignment } from "~/server/domains/run/repo/member-session";
 import {
   AskUnknownError,
   AskAbandonedError,
@@ -200,9 +199,7 @@ export const uncertainMailAsk = defineAsk({
       if (
         current?.deletedAt ||
         current?.contentClearedAt ||
-        (current?.classification && current.classification !== "uncertain") ||
-        (current &&
-          (await hasLiveMemberSessionAssignment(db, current.shortcode)))
+        (current?.classification && current.classification !== "uncertain")
       )
         throw new WorkEvidenceObsoleteError(
           "The classification original is unavailable or changed.",

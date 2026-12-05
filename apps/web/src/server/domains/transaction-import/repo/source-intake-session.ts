@@ -18,7 +18,7 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { assertMemberSessionAssignment } from "~/server/domains/run/repo/member-session";
+import { verifyMemberSessionRun } from "~/server/domains/run/repo/member-session";
 import { insertOperation } from "~/server/domains/run/repo/run-operation";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
@@ -51,13 +51,7 @@ export async function verifySessionStatement(
   await q.execute(
     sql`SELECT id FROM "Run" WHERE id=${runId}::uuid FOR NO KEY UPDATE`,
   );
-  await assertMemberSessionAssignment(
-    db,
-    actor,
-    runId,
-    "financialTransaction",
-    target,
-  );
+  await verifyMemberSessionRun(db, actor, runId);
   const source = input.import.source;
   const { rows } = await q.execute<{ owner: string }>(sql`
     SELECT o.id::text AS owner

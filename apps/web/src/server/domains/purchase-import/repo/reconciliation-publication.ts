@@ -175,7 +175,6 @@ export const firstOrderItemisationSql = (target: SQL) => sql`(
     AND NOT EXISTS (SELECT FROM jsonb_array_elements(original.extraction#>'{candidate,lines}') item
       WHERE item->>'lineKind' = ${"principal"})
   )
-  AND NOT EXISTS (SELECT FROM "ImportSourceOrder" accepted WHERE accepted."purchaseId" = ${target})
   AND NOT EXISTS (
     SELECT FROM "Expense" line WHERE line."purchaseId" = ${target}
       AND line."lineBasis" = ${"item_line"} AND ${notDeleted("line")}

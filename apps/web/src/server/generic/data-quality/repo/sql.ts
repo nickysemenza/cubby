@@ -24,7 +24,6 @@ import { outer } from "~/server/db/helpers/related";
 import { dataExceptionRecord } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { historyHeldEmailSql } from "~/server/domains/email/repo/email-sql";
-import { assignmentEndsAt } from "~/server/domains/run/repo/member-session-lease";
 import {
   researchDuplicateReason,
   researchDistinctReason,
@@ -80,20 +79,24 @@ export const activeExceptionSql = (
 export const currentQualityException = () => {
   const entityId = outer(dataExceptionRecord.entityId);
   const updatedAt = outer(dataExceptionRecord.updatedAt);
-  // The assignment and the credential's receipt Run have different lifetimes.
+  // An optional batch Member session Run (`clientKey IS NULL`) suppresses its own writes until it completes or ends.
   const ownWrite = (at: SQL, writer: SQL) => sql`EXISTS (
     SELECT FROM "AuditLog" park
     JOIN "Run" assignment_run ON assignment_run.id =
       coalesce((park.changes #>> '{researchAssignment,to}')::uuid, park."runId")
-    JOIN "RunOperation" assignment ON assignment."runId" = assignment_run.id
+    LEFT JOIN "RunOperation" assignment ON assignment."runId" = assignment_run.id
       AND assignment.kind = 'member_session_assignment'
       AND assignment.result->>'entityId' = ${entityId}::text
       AND assignment."startedAt" <= park."createdAt"
-    WHERE ${notDeleted("assignment_run")} AND park."entityId" = ${entityId} AND park."createdAt" = ${updatedAt}
+    WHERE ${notDeleted("assignment_run")}
+      AND assignment_run.purpose = 'member_session'
+      AND assignment_run."clientKey" IS NULL
+      AND park."entityId" = ${entityId} AND park."createdAt" = ${updatedAt}
       AND park."runId" = ${writer} AND park.changes ? 'dataExceptions'
-      AND ${at} <= least(
-        ${assignmentEndsAt(sql`assignment."updatedAt"`)},
-        assignment."completedAt", assignment_run."endedAt"))`;
+      AND (
+        (assignment."completedAt" IS NULL AND assignment_run."endedAt" IS NULL)
+        OR ${at} <= least(assignment."completedAt", assignment_run."endedAt")
+      ))`;
   const recordEvidence = (
     row: string,
     fields: readonly string[],
