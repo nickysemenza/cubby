@@ -6,16 +6,23 @@ import {
 import {
   IMAGE_CLOUD_DESCRIPTION_PROMPT_REVISION,
   IMAGE_CLOUD_DESCRIPTION_RESULT_SCHEMA_REVISION,
+  imageDescriptionClaim,
   type ImageDescriptionResult,
   imageDescriptionResult,
 } from "@cubby/schemas/image-processing";
 import type { InferenceFunding } from "@cubby/shared/ai/gateway-request";
 import { providerFor, type SupportedChatModel } from "@cubby/shared/ai/models";
+import { encodeBase64 } from "@cubby/shared/base64";
 import { readResponseWithLimit } from "@cubby/shared/external-fetch";
-import { TIER1_NUTRIENTS } from "@cubby/usda";
 
 import { transformedImageUrl } from "~/lib/image-url";
-import { IMAGE_DESCRIPTION_FEATURE } from "~/server/ai/policy/features";
+import { runDecisionChoice } from "~/server/ai/decision-model";
+import type { DecisionImage } from "~/server/ai/policy/decision-choice";
+import {
+  IMAGE_DESCRIPTION_FEATURE,
+  IMAGE_IDENTIFICATION_FEATURE,
+} from "~/server/ai/policy/features";
+import { imageIdentificationNutritionFactsPrompt } from "~/server/ai/policy/prompts/image-identification";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import { getS3Object, imageAnalysisKey, uploadToS3 } from "~/server/clients/s3";
@@ -33,12 +40,18 @@ import {
   MAX_DESCRIPTION_RENDITION_BYTES,
 } from "~/server/domains/image-processing/service/cloud-limits";
 import { fetchAnalysisRendition } from "~/server/domains/image/repo/analysis-rendition";
+import { readImageIdentification } from "~/server/domains/image/repo/image-identification";
 import { inspectImageFile } from "~/server/domains/image/repo/image-integrity";
 import {
   recordImageDescriptionInput,
   reserveImageAnalysisInput,
   retainImageAnalysisInput,
 } from "~/server/generic/activity/repo/activity-input";
+
+import {
+  extractNutritionFactsWithClairic,
+  parseInferredZeroNutrientsFromFootnote,
+} from "./nutrition-facts-clairic";
 
 /**
  * The edge rendition normalizes EXIF/HEIF orientation and requests a provider-
@@ -185,48 +198,111 @@ export async function describeOriginalImage(
       },
     },
   );
-  const result = normalizeImageDescriptionResult(raw, source.shortcode);
+  const embeddedImage: DecisionImage = {
+    content_type: "image/jpeg",
+    base64: encodeBase64(bytes),
+    ...(inspected.width !== null && inspected.height !== null
+      ? { width: inspected.width, height: inspected.height }
+      : {}),
+  };
+  const retainedIdentification = await readImageIdentification(db, source.id);
+  const hasLegibleNutritionFactsPanel =
+    retainedIdentification !== null
+      ? retainedIdentification.result.hasLegibleNutritionFactsPanel
+      : (
+          await runDecisionChoice({
+            ...imageIdentificationNutritionFactsPrompt(embeddedImage),
+            feature: IMAGE_IDENTIFICATION_FEATURE,
+            usage: {
+              db,
+              runId: input.runId,
+              ownAsk: true,
+              operation: "imageDescription.nutritionFactsCheck",
+              job: { kind: "image_processing_attempt", id: input.attemptId },
+              entity: { entityKind: "image", entityId: source.id },
+            },
+          })
+        ).selectedIndex === 0;
+  const extractedNutritionFacts = hasLegibleNutritionFactsPanel
+    ? (
+        await extractNutritionFactsWithClairic({
+          image: embeddedImage,
+          usage: {
+            db,
+            runId: input.runId,
+            ownAsk: true,
+            operation: "imageDescription.nutritionFacts",
+            job: { kind: "image_processing_attempt", id: input.attemptId },
+            entity: { entityKind: "image", entityId: source.id },
+          },
+        })
+      ).nutritionFacts
+    : null;
+  const result = normalizeImageDescriptionResult(raw, source.shortcode, {
+    nutritionFacts: extractedNutritionFacts,
+  });
   return { result, cached: false, fingerprint, model };
 }
+
+const imageDescriptionNormalizationSchema = imageDescriptionResult.extend({
+  claims: imageDescriptionClaim.omit({ imageId: true }).array().max(40),
+});
 
 /** Proposed zeros require a quoted, explicitly named label footnote before human review. */
 export function normalizeImageDescriptionResult(
   raw: unknown,
   sourceShortcode: string,
+  options?: {
+    nutritionFacts?: ImageDescriptionResult["nutritionFacts"];
+  },
 ): ImageDescriptionResult {
-  const parsed = IMAGE_DESCRIPTION_FEATURE.schema.parse(raw);
-  const evidence = parsed.nutritionFacts?.inferenceEvidence ?? null;
+  const parsed = imageDescriptionNormalizationSchema.parse(raw);
+  const rawNutritionFacts =
+    options?.nutritionFacts !== undefined
+      ? options.nutritionFacts
+      : (parsed.nutritionFacts ?? null);
+  const clairicEvidence =
+    options?.nutritionFacts?.inferenceEvidence?.trim() || null;
+  let claims = parsed.claims;
+  if (
+    clairicEvidence &&
+    clairicEvidence.length <= 1_000 &&
+    !claims.some(
+      (claim) =>
+        claim.evidenceKind !== "visual" && claim.text.includes(clairicEvidence),
+    )
+  ) {
+    const footnoteClaim = {
+      text: clairicEvidence,
+      evidenceKind: "label" as const,
+    };
+    claims =
+      claims.length >= 40
+        ? [...claims.slice(0, 39), footnoteClaim]
+        : [...claims, footnoteClaim];
+  }
+  const evidence = rawNutritionFacts?.inferenceEvidence ?? null;
   const quoted =
     evidence &&
-    parsed.claims.some(
+    claims.some(
       (claim) =>
         claim.evidenceKind !== "visual" && claim.text.includes(evidence),
     );
-  const footnoteClauses = quoted
-    ? [
-        ...evidence.matchAll(
-          /\bnot\s+(?:a\s+)?significant\s+source\s+of\s+([^.!?;\r\n]+)/gi,
-        ),
-      ].map((match) => match[1] ?? "")
-    : [];
-  const inferredZeroNutrients = footnoteClauses.length
-    ? (parsed.nutritionFacts?.inferredZeroNutrients ?? []).filter((key) => {
-        const name = TIER1_NUTRIENTS[key].displayName.toLowerCase();
-        const named = name.endsWith("s") ? `${name.slice(0, -1)}s?` : name;
-        return footnoteClauses.some((clause) =>
-          new RegExp(`\\b${named}\\b`, "i").test(clause),
-        );
-      })
+  const inferredZeroNutrients = quoted
+    ? parseInferredZeroNutrientsFromFootnote(
+        evidence,
+        rawNutritionFacts?.inferredZeroNutrients ?? [],
+      )
     : [];
   return imageDescriptionResult.parse({
     ...parsed,
-    claims: parsed.claims.map((claim) => ({
+    claims: claims.map((claim) => ({
       ...claim,
       imageId: parseShortcodeFor("image", sourceShortcode),
     })),
-    nutritionFacts: parsed.nutritionFacts
+    nutritionFacts: rawNutritionFacts
       ? {
-          ...parsed.nutritionFacts,
+          ...rawNutritionFacts,
           inferredZeroNutrients,
           inferenceEvidence: inferredZeroNutrients.length ? evidence : null,
         }

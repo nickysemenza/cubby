@@ -836,9 +836,15 @@ describe("cubbyPiClassifierProviders", () => {
       "workers-ai",
       "@cf/cloudflare/clef",
     );
+    const clefFlash = models.getModelOfType(
+      "classifier",
+      "workers-ai",
+      "@cf/cloudflare/clef-flash",
+    );
     const luna = models.getModelOfType("classifier", "openai", "gpt-6-luna");
     expect(jev).toBeDefined();
     expect(clef).toBeDefined();
+    expect(clefFlash).toBeDefined();
     expect(luna).toBeDefined();
     if (!jev || !luna) return;
 

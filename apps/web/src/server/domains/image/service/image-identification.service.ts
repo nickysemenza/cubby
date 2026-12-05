@@ -20,6 +20,8 @@ import {
 import { IMAGE_IDENTIFICATION_FEATURE } from "~/server/ai/policy/features";
 import {
   imageIdentificationCompositionPrompt,
+  imageIdentificationNutritionFactsPrompt,
+  imageIdentificationRecipePagePrompt,
   imageIdentificationScopePrompt,
 } from "~/server/ai/policy/prompts/image-identification";
 import type { AiRunContext } from "~/server/ai/usage";
@@ -166,10 +168,13 @@ export async function identifyOriginalImage(
   const subjects = imageIdentificationResult.shape.subject.options;
   const scopeChoices =
     imageIdentificationResult.shape.identityScope.removeDefault().options;
-  const [composition, scope] = await runDecisionChoices([
-    request(imageIdentificationCompositionPrompt(original.media)),
-    request(imageIdentificationScopePrompt(original.media)),
-  ]);
+  const [composition, scope, nutritionFactsPanel, recipePage] =
+    await runDecisionChoices([
+      request(imageIdentificationCompositionPrompt(original.media)),
+      request(imageIdentificationScopePrompt(original.media)),
+      request(imageIdentificationNutritionFactsPrompt(original.media)),
+      request(imageIdentificationRecipePagePrompt(original.media)),
+    ]);
   const subject =
     composition!.selectedIndex === null
       ? "unclear"
@@ -178,9 +183,14 @@ export async function identifyOriginalImage(
     scope!.selectedIndex === null
       ? "unclear"
       : (scopeChoices[scope!.selectedIndex] ?? "unclear");
+  const hasLegibleNutritionFactsPanel =
+    nutritionFactsPanel!.selectedIndex === 0;
+  const isRecipePage = recipePage!.selectedIndex === 0;
   const base = {
     subject,
     identityScope,
+    hasLegibleNutritionFactsPanel,
+    isRecipePage,
     category: null,
     candidates: [],
     considered: 0,

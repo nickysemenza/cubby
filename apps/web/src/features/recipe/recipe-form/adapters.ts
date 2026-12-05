@@ -4,6 +4,7 @@ import {
 } from "@cubby/schemas/entities/recipe";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { cookbookShortcode } from "@cubby/schemas/identifiers";
+import type { ImportRecipe } from "@cubby/schemas/import-recipe";
 import type {
   RecipeIngredientInput,
   recipeInstructionInput,
@@ -13,6 +14,7 @@ import { match, P } from "ts-pattern";
 import type { z } from "zod";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
+import { normalizeImportRecipe } from "~/lib/import-recipe-normalizer";
 import {
   getOptionalIngredientId,
   getOptionalRecipeId,
@@ -136,6 +138,39 @@ const mapSectionToApiFormat = (
     ingredients: ingredients.length > 0 ? ingredients : undefined,
     instructions:
       section.instructions.length > 0 ? section.instructions : undefined,
+  };
+};
+
+export const importRecipeToFormPatch = (
+  result: ImportRecipe,
+  current: Pick<RecipeFormValues, "name" | "meta" | "notes">,
+) => {
+  const normalized = normalizeImportRecipe(result);
+  const currentUrl = current.meta?.url?.trim() || null;
+  const url = normalized.meta?.url ?? currentUrl;
+  const times = normalized.meta?.times ?? null;
+  const hasTimes =
+    times !== null && Object.values(times).some((value) => value != null);
+  const equipment = normalized.meta?.equipment ?? null;
+  const page = normalized.meta?.page ?? null;
+
+  return {
+    name: current.name ? current.name : normalized.name,
+    meta:
+      url || hasTimes || equipment || page
+        ? {
+            url,
+            times: hasTimes ? times : null,
+            equipment,
+            page,
+          }
+        : null,
+    servings: normalized.servings,
+    yield: normalized.yield
+      ? { value: normalized.yield.value, unit: normalized.yield.unit }
+      : null,
+    notes: !current.notes?.trim() ? normalized.notes : current.notes,
+    sections: normalized.sections,
   };
 };
 

@@ -38,8 +38,8 @@ import {
   creditRefusals,
   permits,
   starts,
-  workersAiDailyClaims,
-  workersAiDailyUsage,
+  workersAiDailyNeuronClaims,
+  workersAiDailyNeurons,
 } from "./repo/gateway-egress-sql-schema";
 
 const {
@@ -65,6 +65,9 @@ const isCreditBucket = (bucket: string) =>
 const PAID_REFUSAL_STATUSES = [400, 402, 403];
 // Enough of a stream's end to hold its terminal error frame.
 const STREAM_TAIL_CHARS = 16_384;
+// Store integer micro-neurons (`1 neuron = 1_000_000`) so small embedding and
+// reranker calls accumulate without rounding drift.
+const MICRO_NEURONS_PER_NEURON = 1_000_000;
 
 const windowStart = (now: number) =>
   aiBudgetWindow(new Date(now)).start.getTime();
@@ -449,45 +452,58 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
   }
 
   /**
-   * The shared Clef allowance's ledger. No await between reading the day's
-   * total and adding to it, so concurrent claims each see the others.
+   * The shared Workers AI daily neuron allowance's ledger across all
+   * Cloudflare-hosted models. No await between reading the day's total and
+   * adding to it, so concurrent claims each see the others.
    */
-  async claimWorkersAiTokens(day: string, eventId: string, tokens: number) {
+  async claimWorkersAiNeurons(day: string, eventId: string, neurons: number) {
     // oxlint-disable-next-line cubby/no-ad-hoc-calendar-day -- Workers AI's allowance resets at 00:00 UTC
     const today = new Date().toISOString().slice(0, 10);
+    const microNeurons = Math.max(
+      0,
+      Math.round(neurons * MICRO_NEURONS_PER_NEURON),
+    );
     this.db
-      .delete(workersAiDailyClaims)
-      .where(lt(workersAiDailyClaims.day, today))
+      .delete(workersAiDailyNeuronClaims)
+      .where(lt(workersAiDailyNeuronClaims.day, today))
       .run();
     this.db
-      .delete(workersAiDailyUsage)
-      .where(lt(workersAiDailyUsage.day, today))
+      .delete(workersAiDailyNeurons)
+      .where(lt(workersAiDailyNeurons.day, today))
       .run();
     const claimed = this.db
-      .select({ priorTokens: workersAiDailyClaims.priorTokens })
-      .from(workersAiDailyClaims)
-      .where(eq(workersAiDailyClaims.eventId, eventId))
+      .select({
+        priorMicroNeurons: workersAiDailyNeuronClaims.priorMicroNeurons,
+      })
+      .from(workersAiDailyNeuronClaims)
+      .where(eq(workersAiDailyNeuronClaims.eventId, eventId))
       .get();
-    if (claimed) return claimed;
-    const priorTokens =
+    if (claimed) {
+      return {
+        priorNeurons: claimed.priorMicroNeurons / MICRO_NEURONS_PER_NEURON,
+      };
+    }
+    const priorMicroNeurons =
       this.db
-        .select({ tokens: workersAiDailyUsage.tokens })
-        .from(workersAiDailyUsage)
-        .where(eq(workersAiDailyUsage.day, day))
-        .get()?.tokens ?? 0;
+        .select({ microNeurons: workersAiDailyNeurons.microNeurons })
+        .from(workersAiDailyNeurons)
+        .where(eq(workersAiDailyNeurons.day, day))
+        .get()?.microNeurons ?? 0;
     this.db
-      .insert(workersAiDailyUsage)
-      .values({ day, tokens })
+      .insert(workersAiDailyNeurons)
+      .values({ day, microNeurons })
       .onConflictDoUpdate({
-        target: workersAiDailyUsage.day,
-        set: { tokens: sql`${workersAiDailyUsage.tokens} + ${tokens}` },
+        target: workersAiDailyNeurons.day,
+        set: {
+          microNeurons: sql`${workersAiDailyNeurons.microNeurons} + ${microNeurons}`,
+        },
       })
       .run();
     this.db
-      .insert(workersAiDailyClaims)
-      .values({ eventId, day, priorTokens })
+      .insert(workersAiDailyNeuronClaims)
+      .values({ eventId, day, priorMicroNeurons })
       .run();
-    return { priorTokens };
+    return { priorNeurons: priorMicroNeurons / MICRO_NEURONS_PER_NEURON };
   }
 
   async fetch(request: Request): Promise<Response> {

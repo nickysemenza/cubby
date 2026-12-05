@@ -28,13 +28,32 @@ interface AiModelPrice {
   limit: Model["limit"] | null;
 }
 
-/** Each declared model's row under its own catalog provider; no fallback. */
+/** Cloudflare Workers AI shared daily free-tier allowance (resets 00:00 UTC). */
+export const WORKERS_AI_DAILY_INCLUDED_NEURONS = 10_000;
+/** Cloudflare Workers AI paid overage rate ($0.011 per 1,000 neurons). */
+export const WORKERS_AI_USD_PER_NEURON = 0.011 / 1_000;
+
+/**
+ * Verified Workers AI list rates (USD per 1M tokens) for newly released
+ * `@cf/cloudflare/*` models not yet listed in models.dev. Live catalog rows
+ * always take precedence when present.
+ */
+const WORKERS_AI_FALLBACK_COSTS: Partial<Record<AiModelId, ModelCost>> = {
+  "@cf/cloudflare/clef-flash": { input: 0.038, output: 0 },
+  "@cf/cloudflare/clairic-flash": { input: 0.1, output: 0 },
+  "@cf/cloudflare/clairic": { input: 0.24, output: 0 },
+};
+
+/** Each declared model's row under its own catalog provider, with verified Workers AI fallbacks. */
 export function projectAiModelPricing(providers: ProviderMap) {
-  return mapRecord(recordKeys(AI_MODELS), (id): AiModelPrice => ({
-    provider: AI_MODELS[id].provider,
-    cost: providers[AI_MODELS[id].catalogProvider]?.models[id]?.cost ?? null,
-    limit: providers[AI_MODELS[id].catalogProvider]?.models[id]?.limit ?? null,
-  }));
+  return mapRecord(recordKeys(AI_MODELS), (id): AiModelPrice => {
+    const catalogModel = providers[AI_MODELS[id].catalogProvider]?.models[id];
+    return {
+      provider: AI_MODELS[id].provider,
+      cost: catalogModel?.cost ?? WORKERS_AI_FALLBACK_COSTS[id] ?? null,
+      limit: catalogModel?.limit ?? null,
+    };
+  });
 }
 export type AiModelPricing = Readonly<ReturnType<typeof projectAiModelPricing>>;
 

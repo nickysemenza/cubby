@@ -10,13 +10,11 @@ import { useMutation } from "@tanstack/react-query";
 import { type FC, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Controller, useFieldArray, useForm, useWatch } from "react-hook-form";
 import { toast } from "sonner";
-import { z } from "zod";
 
 import { EntityPrimitiveFields } from "~/entity/editing/entity-primitive-fields";
 import { PendingImageUpload } from "~/entity/entity-media/pending-image-upload";
 import { useImageState } from "~/entity/entity-media/use-image-state";
 import { recipe as recipeOperations } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
-import { wasm } from "~/lib/wasm";
 import { showErrorToast } from "~/ui/feedback/error-details";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
 import {
@@ -41,6 +39,7 @@ import { Button } from "~/ui/primitives/button";
 
 import { parseRichTextSafe } from "../richtext";
 import {
+  importRecipeToFormPatch,
   recipeFormValuesToCreateInput,
   recipeFormValuesToUpdateInput,
   recipeToFormValues,
@@ -188,36 +187,34 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
       result.sections.map((section) => section.ingredients),
     );
 
+    const patch = importRecipeToFormPatch(result, {
+      name: form.getValues("name"),
+      meta: form.getValues("meta"),
+      notes: form.getValues("notes"),
+    });
+
     if (!form.getValues("name")) {
-      form.setValue("name", result.meta.title);
+      form.setValue("name", patch.name);
     }
 
     replaceSections(
-      result.sections.map((section, i) => ({
-        name: section.name ?? null,
+      patch.sections.map((section, i) => ({
+        name: section.name,
         ingredients: ingredientGroups[i] ?? [],
-        instructions: section.instructions.map((instruction) => ({
-          instruction,
-        })),
+        instructions: section.instructions,
       })),
     );
 
-    if (result.servings) {
-      form.setValue("servings", result.servings);
+    if (patch.meta !== null) {
+      form.setValue("meta", patch.meta);
     }
 
-    // Set yield if available. The scraper returns structured {value, unit};
-    // a freeform string (other sources) is parsed via WASM.
-    const ry = result.meta.recipe_yield;
-    const yieldText = z.string().safeParse(ry);
-    const yieldStruct = yieldText.success
-      ? wasm.parse_yield(yieldText.data).recipe_yield
-      : z.object({ value: z.number(), unit: z.string() }).nullable().parse(ry);
-    if (yieldStruct) {
-      form.setValue("yield", {
-        value: yieldStruct.value,
-        unit: yieldStruct.unit,
-      });
+    if (patch.servings != null) {
+      form.setValue("servings", patch.servings);
+    }
+
+    if (patch.yield != null) {
+      form.setValue("yield", patch.yield);
     }
 
     // Hand any scraped image to PendingImageUpload for auto-import.
@@ -225,9 +222,9 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
       setScrapedImageUrl(result.image.url);
     }
 
-    // Surface the scraped headnote as notes unless the user already has some.
-    if (result.meta.description && !form.getValues("notes")?.trim()) {
-      form.setValue("notes", result.meta.description);
+    // Surface the scraped headnote and notes unless the user already has some.
+    if (patch.notes && !form.getValues("notes")?.trim()) {
+      form.setValue("notes", patch.notes);
     }
 
     const ingredientCount = ingredientGroups.reduce(

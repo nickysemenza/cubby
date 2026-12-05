@@ -903,12 +903,13 @@ export function decisionModelFor(
   input = buildChoiceInput(args),
 ): SupportedDecisionModel {
   // Media requires vision even with a text-only override; an explicit vision
-  // override (Clef or Luna Decisions) stays pinned for grading/replay.
+  // override (Clef, Clef Flash, or Luna Decisions) or vision feature model stays pinned.
   if (input.images?.length) {
-    return args.decisionModel &&
-      getDecisionModelConfig(args.decisionModel).vision
-      ? args.decisionModel
-      : VISION_DECISION_MODEL;
+    if (args.decisionModel && getDecisionModelConfig(args.decisionModel).vision)
+      return args.decisionModel;
+    if (getDecisionModelConfig(args.feature.model).vision)
+      return args.feature.model;
+    return VISION_DECISION_MODEL;
   }
   return (
     args.decisionModel ?? (args.port ? args.feature.model : DECISION_MODEL)

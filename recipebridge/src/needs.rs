@@ -87,8 +87,9 @@ pub struct WNeedsVia {
 }
 
 /// One ingredient need, already scaled by `line.scale × Π(yield fractions)`.
-/// The unit is the authored one — picking a gram-first basis is the
-/// availability evaluator's job, not this module's.
+/// Selects the mass-first canonical amount (matching `costing/graphs.rs` and
+/// `ingredient::unit::canonical_amount`) while preserving its authored unit
+/// spelling.
 #[derive(Serialize, Deserialize)]
 #[cfg_attr(feature = "wasm", derive(Tsify))]
 pub struct WExpandedNeed {
@@ -274,6 +275,16 @@ struct BatchExpansion {
     blocked: Vec<PartialBlock>,
 }
 
+/// Pick the mass-first canonical amount, matching `ingredient::unit::canonical_amount`
+/// while preserving the authored `WAmount` unit spelling.
+fn canonical_w_amount(amounts: &[WAmount]) -> Option<WAmount> {
+    amounts
+        .iter()
+        .find(|amount| matches!(amount.to_measure().kind(), MeasureKind::Weight))
+        .or_else(|| amounts.first())
+        .cloned()
+}
+
 fn prepend(hop: &WNeedsVia, rest: Vec<WNeedsVia>) -> Vec<WNeedsVia> {
     let mut via = Vec::with_capacity(rest.len() + 1);
     via.push(hop.clone());
@@ -339,11 +350,7 @@ impl<'a> Expander<'a> {
                 WRowKind::Ingredient => out.needs.push(PartialNeed {
                     ingredient_id: row.target_id.clone(),
                     name: row.name.clone(),
-                    // Deliberately the FIRST written amount, not the
-                    // mass-preferred canonical one: that's the basis the
-                    // shopping list already reports, and changing it would move
-                    // every existing number under cover of this change.
-                    amount: row.amounts.first().cloned(),
+                    amount: canonical_w_amount(&row.amounts),
                     via: Vec::new(),
                 }),
                 WRowKind::Recipe => {

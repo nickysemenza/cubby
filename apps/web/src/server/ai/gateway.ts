@@ -194,7 +194,7 @@ export function gatewayFetch(
               admission(async () =>
                 (
                   await import("~/server/workflows/runs/execution")
-                ).recordWorkflowSend(),
+                ).recordWorkflowSend({ provider }),
               ),
           }),
         options,
@@ -234,7 +234,7 @@ export function gatewayFetch(
         await admission(async () =>
           (
             await import("~/server/workflows/runs/execution")
-          ).recordWorkflowSend(),
+          ).recordWorkflowSend({ provider }),
         );
         request.headers.set(
           "cf-aig-metadata",
@@ -257,9 +257,9 @@ export function gatewayFetch(
       if (!egress)
         throw new Error("AI Gateway requires the AI_GATEWAY_EGRESS binding");
       await admission(async () =>
-        (
-          await import("~/server/workflows/runs/execution")
-        ).recordWorkflowSend(),
+        (await import("~/server/workflows/runs/execution")).recordWorkflowSend({
+          provider,
+        }),
       );
       return coordinatedGatewayRequest(
         egress,

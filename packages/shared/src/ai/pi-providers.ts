@@ -384,8 +384,9 @@ function catalogClassifierModels(
 
 /**
  * Cubby's decision models as pi-ai classifier providers, one per AI Gateway
- * route: Workers AI System One (`typesafe/jev`, `@cf/cloudflare/clef`) and
- * OpenAI Decisions (`gpt-6-luna`, API-key route only, never ChatGPT plan).
+ * route: Workers AI System One (`typesafe/jev`, `@cf/cloudflare/clef`,
+ * `@cf/cloudflare/clef-flash`) and OpenAI Decisions (`gpt-6-luna`, API-key
+ * route only, never ChatGPT plan).
  */
 export function cubbyPiClassifierProviders(
   fetchFor: ClassifierGatewayFetchFor,

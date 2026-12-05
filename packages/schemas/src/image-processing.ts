@@ -91,7 +91,7 @@ export const IMAGE_DESCRIPTION_RESULT_SCHEMA_REVISION = 1;
 export const IMAGE_PROCESSING_PROTOCOL_VERSION = 1;
 
 // Cloud extraction evolves independently of the installed companion command protocol.
-export const IMAGE_CLOUD_DESCRIPTION_PROMPT_REVISION = 2;
+export const IMAGE_CLOUD_DESCRIPTION_PROMPT_REVISION = 3;
 export const IMAGE_CLOUD_DESCRIPTION_RESULT_SCHEMA_REVISION = 2;
 
 const isoDateTime = z.iso.datetime({ offset: true });

@@ -59,7 +59,13 @@ export const parsedIngredientToFormItem = (
   ingredient: { id: match.id, name: match.name },
   recipe: null,
   amounts: item.parsed.amounts.map((a) =>
-    amountSchema.parse({ value: a.value, unit: a.unit }),
+    amountSchema.parse({
+      value: a.value,
+      unit: a.unit,
+      ...(a.upper_value != null && a.upper_value > a.value
+        ? { upperValue: a.upper_value }
+        : {}),
+    }),
   ),
   rawLine: item.raw,
   modifier: item.parsed.modifier ?? null,

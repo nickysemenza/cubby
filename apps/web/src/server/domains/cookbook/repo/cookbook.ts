@@ -728,6 +728,7 @@ export const reprocessCookbookRecipe = async (
       db,
       actor,
       selection.importContext,
+      { reparseIngredients: true },
     )
   ).id;
 

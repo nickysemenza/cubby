@@ -16,7 +16,7 @@
 //! - [`scaling`] — scale-factor anchors and scaled-count rounding shared with native
 //! - [`needs`] — sub-recipe expansion into flat, scaled ingredient needs
 //! - [`email`] — email HTML compaction (`html`); private `html` helpers own traversal
-//! - [`ai_usage`] — gateway-call token usage and catalog cost (`ai-usage`)
+//! - [`ai_usage`] — gateway-call token usage parsing (`ai-usage`)
 //! - [`display_format`] — currency, bare-number, and compact nutrition cell text shared with native
 //! - [`isbn`] — ISBN-10/ISBN-13 validation and GTIN-14 normalization
 //!

@@ -500,6 +500,7 @@ describe("runDecisionChoice", () => {
   it.each([
     { model: "typesafe/jev" as const, selector: undefined },
     { model: "@cf/cloudflare/clef" as const, selector: "clef" },
+    { model: "@cf/cloudflare/clef-flash" as const, selector: "clef-flash" },
   ])(
     "passes the selected $model through shared egress",
     async ({ model, selector }) => {
