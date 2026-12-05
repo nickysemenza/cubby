@@ -1,4 +1,4 @@
-import { lazy } from "react";
+import { lazy, Suspense } from "react";
 
 import { type BaseKind, gradedKinds } from "~/lib/conversion-coverage";
 import type { CubbyColumnHelper as ColumnHelper } from "~/ui/data-table/table-features";
@@ -42,18 +42,20 @@ export function createUnitMappingsColumn<
       const mappings = mappingsFor(entity.id) ?? [];
       return (
         <div className="w-full">
-          <UnitMappingDisplay
-            mappings={mappings}
-            title=""
-            compact={compact}
-            showTier={compact}
-            // Grade against the linked ingredient's applicable kinds, same as
-            // the Problems panel and the enrichment workbench. Without this the
-            // list graded against all four BASE_KINDS and disagreed with both —
-            // an ingredient that opted out of `volume` read worse here than on
-            // the page you'd go to act on it.
-            kinds={gradedKinds(entity.ingredient?.naKinds)}
-          />
+          <Suspense fallback={null}>
+            <UnitMappingDisplay
+              mappings={mappings}
+              title=""
+              compact={compact}
+              showTier={compact}
+              // Grade against the linked ingredient's applicable kinds, same as
+              // the Problems panel and the enrichment workbench. Without this the
+              // list graded against all four BASE_KINDS and disagreed with both —
+              // an ingredient that opted out of `volume` read worse here than on
+              // the page you'd go to act on it.
+              kinds={gradedKinds(entity.ingredient?.naKinds)}
+            />
+          </Suspense>
         </div>
       );
     },

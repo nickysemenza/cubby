@@ -7,9 +7,11 @@ import { type ReactNode, Suspense, startTransition, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
+import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
 import type { EntityActionDefinition } from "~/entity/actions/entity-action-definition";
 import { RelationScopeContext } from "~/entity/entity-detail/relation-scope";
+import { EntityPaletteActionsHost } from "~/features/command-menu/entity-palette-actions";
 import { installFeatures } from "~/features/registry";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
@@ -21,7 +23,11 @@ import {
   lazyEntityActionModule,
 } from "./entity-action-definition";
 import type { EntityActionHandles } from "./entity-actions";
-import { preloadEntityActions, useEntityActions } from "./entity-actions";
+import {
+  EntityActionButtons,
+  preloadEntityActions,
+  useEntityActions,
+} from "./entity-actions";
 
 installFeatures();
 
@@ -391,6 +397,113 @@ describe("useEntityActions", () => {
     expect(
       render(<div>{result.current.dialogs}</div>).container.textContent,
     ).toBe("preloaded-ready");
+  });
+
+  it("isolates lazy action loading and entity switches inside EntityActionButtons", async () => {
+    const harness = createEditorBrowserTestHarness();
+    const recipeId = testShortcode("recipe", "REC-4K7M");
+    const taskId = testShortcode("task", "TSK-4K7M");
+    try {
+      let view!: ReturnType<typeof render>;
+      await act(async () => {
+        view = render(
+          <Suspense fallback={<span>outer-suspense</span>}>
+            <div>detail-shell</div>
+            <EntityActionButtons
+              entity="recipe"
+              record={{ id: recipeId, name: "Oatmeal" }}
+            />
+          </Suspense>,
+          { wrapper: harness.wrapper },
+        );
+      });
+      const { rerender } = view;
+
+      expect(screen.getByText("detail-shell")).toBeVisible();
+      expect(screen.queryByText("outer-suspense")).toBeNull();
+      expect(
+        await screen.findByRole("button", { name: /duplicate/i }),
+      ).toBeVisible();
+
+      await act(async () => {
+        rerender(
+          <Suspense fallback={<span>outer-suspense</span>}>
+            <div>detail-shell</div>
+            <EntityActionButtons
+              entity="task"
+              record={{ id: taskId, name: "Clean filter" }}
+            />
+          </Suspense>,
+        );
+      });
+
+      expect(screen.getByText("detail-shell")).toBeVisible();
+      expect(screen.queryByText("outer-suspense")).toBeNull();
+      expect(
+        await screen.findByRole("button", { name: /more actions/i }),
+      ).toBeVisible();
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  it("keeps EntityPaletteActionsHost children mounted while lazy entity actions load", async () => {
+    const harness = createEditorBrowserTestHarness();
+    try {
+      const { rerender } = render(
+        <Suspense fallback={<span>outer-suspense</span>}>
+          <EntityPaletteActionsHost entity={null}>
+            {(actions) => (
+              <div>
+                <span>palette-input</span>
+                <span>{`actions:${actions.map((a) => a.verb).join(",")}`}</span>
+              </div>
+            )}
+          </EntityPaletteActionsHost>
+        </Suspense>,
+        { wrapper: harness.wrapper },
+      );
+
+      expect(screen.getByText("palette-input")).toBeVisible();
+      expect(screen.getByText("actions:")).toBeVisible();
+
+      await act(async () => {
+        rerender(
+          <Suspense fallback={<span>outer-suspense</span>}>
+            <EntityPaletteActionsHost entity="product">
+              {(actions) => (
+                <div>
+                  <span>palette-input</span>
+                  <span>{`actions:${actions.map((a) => a.verb).join(",")}`}</span>
+                </div>
+              )}
+            </EntityPaletteActionsHost>
+          </Suspense>,
+        );
+      });
+
+      // Resolving a lazy-action entity must not suspend the palette shell.
+      expect(screen.getByText("palette-input")).toBeVisible();
+      expect(screen.queryByText("outer-suspense")).toBeNull();
+      expect(await screen.findByText(/actions:.*addToInventory/)).toBeVisible();
+
+      // Clearing the typed shortcode hides the group while keeping the host mounted.
+      rerender(
+        <Suspense fallback={<span>outer-suspense</span>}>
+          <EntityPaletteActionsHost entity={null}>
+            {(actions) => (
+              <div>
+                <span>palette-input</span>
+                <span>{`actions:${actions.map((a) => a.verb).join(",")}`}</span>
+              </div>
+            )}
+          </EntityPaletteActionsHost>
+        </Suspense>,
+      );
+      expect(screen.getByText("actions:")).toBeVisible();
+    } finally {
+      harness.dispose();
+    }
   });
 });
 

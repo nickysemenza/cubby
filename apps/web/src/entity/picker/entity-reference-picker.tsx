@@ -31,8 +31,19 @@ type EntityReferencePickerProps<E extends EntitySearchEntity> = {
   | "onCreateNew"
 >;
 
-/** A searchable single-entity picker wired to `useEntityListSource`. */
-export function EntityReferencePicker<E extends EntitySearchEntity>({
+/**
+ * A searchable single-entity picker wired to `useEntityListSource`.
+ *
+ * Keyed internally by `entity` because `useEntityListSource` dispatches to
+ * entity-specific list/create hooks with different hook counts.
+ */
+export function EntityReferencePicker<E extends EntitySearchEntity>(
+  props: EntityReferencePickerProps<E>,
+) {
+  return <EntityReferencePickerContent key={props.entity} {...props} />;
+}
+
+function EntityReferencePickerContent<E extends EntitySearchEntity>({
   entity,
   intent,
   scope,

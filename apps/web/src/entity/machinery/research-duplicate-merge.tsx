@@ -18,6 +18,14 @@ export function ResearchDuplicateMerge({
 }: {
   review: z.infer<typeof researchDuplicateMerge>["researchMerge"];
 }) {
+  return <ResearchDuplicateMergeContent key={review.entity} review={review} />;
+}
+
+function ResearchDuplicateMergeContent({
+  review,
+}: {
+  review: z.infer<typeof researchDuplicateMerge>["researchMerge"];
+}) {
   const { selectionActionItems, dialogs } = useEntityActions(
     review.entity,
     mergeEntityActionDefinitions,

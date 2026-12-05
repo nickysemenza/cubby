@@ -15,6 +15,7 @@ import {
   createContext,
   type ComponentType,
   type ReactNode,
+  Suspense,
   useContext,
   useEffect,
   useId,
@@ -1000,14 +1001,16 @@ export function renderIntentField({
         aria-label={field.label}
         aria-describedby={provenanceId}
       >
-        <Renderer
-          entity={entity}
-          field={field}
-          form={form}
-          idPrefix={idPrefix}
-          mode={mode}
-          scope={referenceScopeFor(field.reference, scopedValueRecord)}
-        />
+        <Suspense fallback={null}>
+          <Renderer
+            entity={entity}
+            field={field}
+            form={form}
+            idPrefix={idPrefix}
+            mode={mode}
+            scope={referenceScopeFor(field.reference, scopedValueRecord)}
+          />
+        </Suspense>
         {editorProvenance(field.provenance) ? (
           <div id={provenanceId}>
             <FieldProvenance provenance={field.provenance} />
