@@ -1,0 +1,353 @@
+import { aiUsageStatus } from "@cubby/schemas/ai";
+import { askState } from "@cubby/schemas/kernel/machinery";
+import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
+import { ENDED_RUN_STATUSES } from "@cubby/schemas/run-work-progress";
+import { sql } from "drizzle-orm";
+
+import type { Database } from "~/server/db";
+import { textArrayParam } from "~/server/db/helpers/array-param";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { householdDaySql } from "~/server/db/helpers/query";
+import { aiUsage } from "~/server/db/schema";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export const SETTLED_ASK_RETENTION_DAYS = 14;
+export const EPHEMERAL_ANSWER_RETENTION_DAYS = 30;
+export const AI_USAGE_RAW_RETENTION_DAYS = 30;
+export const MAIL_DISCOVERY_INPUT_RETENTION_DAYS = 14;
+export const FAILED_AI_REFRESH_INPUT_RETENTION_DAYS = 30;
+
+const RETIRED_ASK_FEATURES = ["entity.embedding", "run-summary"] as const;
+
+const IMAGE_ASK_FEATURES = [
+  "image.cloud",
+  "image.device",
+  "image.process",
+  "image.process.lift",
+] as const;
+
+const RETIRED_ANSWER_FEATURES = [
+  "purchase.agent-turn",
+  "entity.embedding",
+] as const;
+
+export type RetentionBatchOutcome = {
+  affected: number;
+  more: boolean;
+};
+
+export type MachineryRetentionPage = {
+  asksPruned: number;
+  answersPruned: number;
+  aiUsageRolledUp: number;
+  runInputsStripped: number;
+  more: boolean;
+};
+
+/**
+ * Prune retired Ask features and settled non-image Ask rows older than the
+ * retention window whose input is not needed for scope outputRevision history.
+ * AskScope links cascade via FK.
+ */
+export async function pruneRetiredAndSettledAsks(
+  db: Database,
+  options: { now?: Date; batchSize?: number } = {},
+): Promise<RetentionBatchOutcome> {
+  const now = options.now ?? new Date();
+  const batchSize = options.batchSize ?? 1_000;
+  const cutoff = new Date(now.getTime() - SETTLED_ASK_RETENTION_DAYS * DAY_MS);
+  const { rows } = await getDb(db).execute<{ affected: number }>(sql`
+    WITH doomed AS (
+      SELECT a.id
+      FROM "Ask" a
+      WHERE (
+        (
+          a.feature = ${"purchase.agent-turn"}
+          AND NOT EXISTS (
+            SELECT 1
+            FROM "AskScope" s
+            JOIN "Run" r ON r.id = s."runId"
+            WHERE s."askId" = a.id
+              AND s."cancelledAt" IS NULL
+              AND ${notDeleted("r")}
+              AND r."retiredAt" IS NULL
+              AND NOT (r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)}))
+          )
+        )
+        OR a.feature = ANY(${textArrayParam(RETIRED_ASK_FEATURES)})
+        OR (
+          a.feature = ${"field-suggestion"}
+          AND a.state = ${askState.enum.unknown}
+          AND a."createdAt" < ${cutoff}
+        )
+        OR (
+          (a.state = ${askState.enum.answered} OR a."cancelledAt" IS NOT NULL)
+          AND a."createdAt" < ${cutoff}
+          AND NOT (a.feature = ANY(${textArrayParam(IMAGE_ASK_FEATURES)}))
+          AND NOT (a.input ? ${"outputRevision"})
+        )
+      )
+      AND NOT EXISTS (
+        SELECT 1
+        FROM "ImageProcessingJob" j
+        WHERE j."askId" = a.id AND ${notDeleted("j")}
+      )
+      LIMIT ${batchSize}
+    ),
+    removed AS (
+      DELETE FROM "Ask" a
+      USING doomed d
+      WHERE a.id = d.id
+      RETURNING a.id
+    )
+    SELECT count(*)::int AS affected FROM removed
+  `);
+  const affected = rows[0]?.affected ?? 0;
+  return { affected, more: affected >= batchSize };
+}
+
+/**
+ * Prune retired Answer features (purchase.agent-turn, entity.embedding,
+ * legacy:*) and expired ephemeral semantic-query cache rows while preserving
+ * live content-addressed answers cited by ScopeState.
+ */
+export async function pruneRetiredAndEphemeralAnswers(
+  db: Database,
+  options: { now?: Date; batchSize?: number } = {},
+): Promise<RetentionBatchOutcome> {
+  const now = options.now ?? new Date();
+  const batchSize = options.batchSize ?? 1_000;
+  const cutoff = new Date(
+    now.getTime() - EPHEMERAL_ANSWER_RETENTION_DAYS * DAY_MS,
+  );
+  const { rows } = await getDb(db).execute<{ affected: number }>(sql`
+    WITH doomed AS (
+      SELECT a."inputHash"
+      FROM "Answer" a
+      WHERE a.feature = ANY(${textArrayParam(RETIRED_ANSWER_FEATURES)})
+        OR a.feature LIKE ${"legacy:%"}
+        OR (a.feature = ${"semantic-query"} AND a."createdAt" < ${cutoff})
+      LIMIT ${batchSize}
+    ),
+    removed AS (
+      DELETE FROM "Answer" a
+      USING doomed d
+      WHERE a."inputHash" = d."inputHash"
+      RETURNING a."inputHash"
+    )
+    SELECT count(*)::int AS affected FROM removed
+  `);
+  const affected = rows[0]?.affected ?? 0;
+  return { affected, more: affected >= batchSize };
+}
+
+/**
+ * Atomically roll one batch of AiUsage rows older than the raw retention window
+ * into AiUsageDailyRollup and delete those raw rows.
+ */
+export async function rollupOldAiUsage(
+  db: Database,
+  options: { now?: Date; retentionDays?: number; batchSize?: number } = {},
+): Promise<RetentionBatchOutcome> {
+  const now = options.now ?? new Date();
+  const retentionDays = options.retentionDays ?? AI_USAGE_RAW_RETENTION_DAYS;
+  const batchSize = options.batchSize ?? 5_000;
+  const cutoff = new Date(now.getTime() - retentionDays * DAY_MS);
+  const day = householdDaySql(sql`p."createdAt"`);
+  const failedWithoutUsage = sql`(p.status = ${aiUsageStatus.enum.failed} AND p."inputTokens" IS NULL AND p."outputTokens" IS NULL AND p."cacheReadTokens" IS NULL AND p."cacheWriteTokens" IS NULL)`;
+  const rates = sql`p."costEvidence"#>'{standard,pricingSnapshot,rates}'`;
+  const avoided = sql`p."costEvidence"->'avoidedUsage'`;
+  const reason = sql`p."costEvidence"->>'billingReason'`;
+  const splitClass = (
+    column: string,
+    avoidedKey: string,
+    rate: "input" | "cache_write" | "cache_read" | "output",
+  ) =>
+    sql`coalesce(sum(coalesce(CASE WHEN ${avoided} IS NOT NULL THEN (${avoided}->>${avoidedKey})::numeric ELSE p.${sql.identifier(column)} END, 0) * coalesce((${rates}->>${rate})::numeric, 0) / 1000000) FILTER (WHERE ${rates} IS NOT NULL), 0)::float8`;
+  const savedFor = (billingReason: string) =>
+    sql`coalesce(sum(p."standardCost" - p."chargedCost") FILTER (WHERE p."standardCost" IS NOT NULL AND p."chargedCost" IS NOT NULL AND ${reason} = ${billingReason}), 0)::float8`;
+
+  const { rows } = await getDb(db).execute<{ affected: number }>(sql`
+    WITH picked AS (
+      SELECT *
+      FROM ${aiUsage}
+      WHERE "createdAt" < ${cutoff}
+      ORDER BY "createdAt", id
+      LIMIT ${batchSize}
+    ),
+    aggregated AS (
+      SELECT
+        to_char(${day}, 'YYYY-MM-DD') AS day,
+        p.feature,
+        p.provider,
+        p.model,
+        p.operation,
+        coalesce(p."jobKind", '') AS "jobKind",
+        coalesce(p."cacheStatus", '') AS "cacheStatus",
+        coalesce(p."applicationCacheStatus", '') AS "applicationCacheStatus",
+        p.transport,
+        coalesce(sum(p."inputTokens"), 0)::bigint AS "inputTokens",
+        coalesce(sum(p."outputTokens"), 0)::bigint AS "outputTokens",
+        coalesce(sum(p."cacheReadTokens"), 0)::bigint AS "cacheReadTokens",
+        coalesce(sum(p."cacheWriteTokens"), 0)::bigint AS "cacheWriteTokens",
+        coalesce(sum(p."standardCost"), 0)::float8 AS "standardCost",
+        coalesce(sum(p."chargedCost"), 0)::float8 AS "chargedCost",
+        count(*) FILTER (WHERE p."standardCost" IS NULL AND NOT ${failedWithoutUsage})::int AS "standardUnpricedCount",
+        count(*) FILTER (WHERE p."chargedCost" IS NULL AND NOT ${failedWithoutUsage})::int AS "chargedUnpricedCount",
+        coalesce(sum(p."standardCost" - p."chargedCost") FILTER (WHERE p."standardCost" IS NOT NULL AND p."chargedCost" IS NOT NULL), 0)::float8 AS savings,
+        count(*) FILTER (WHERE p."standardCost" IS NOT NULL AND p."chargedCost" IS NOT NULL)::int AS "comparedCalls",
+        count(*)::int AS "callCount",
+        count(*) FILTER (WHERE ${failedWithoutUsage})::int AS "failedWithoutUsageCount",
+        coalesce(jsonb_agg(DISTINCT ${reason}) FILTER (WHERE ${reason} IS NOT NULL), '[]'::jsonb) AS "billingReasons",
+        ${splitClass("inputTokens", "inputTokens", "input")} AS "splitInput",
+        ${splitClass("cacheWriteTokens", "cacheWriteTokens", "cache_write")} AS "splitCacheWrite",
+        ${splitClass("cacheReadTokens", "cacheReadTokens", "cache_read")} AS "splitCacheRead",
+        ${splitClass("outputTokens", "outputTokens", "output")} AS "splitOutput",
+        coalesce(sum(p."standardCost") FILTER (WHERE ${rates} IS NULL), 0)::float8 AS "unsplitCost",
+        count(*) FILTER (WHERE ${rates} IS NULL AND NOT ${failedWithoutUsage})::int AS "unsplitCount",
+        ${savedFor("plan")} AS "savedPlan",
+        ${savedFor("subscriber_credit")} AS "savedSubscriberCredit",
+        ${savedFor("cache")} AS "savedCache",
+        ${savedFor("discount")} AS "savedDiscount",
+        coalesce(sum(p."durationMs"), 0)::bigint AS "durationMs"
+      FROM picked p
+      GROUP BY
+        to_char(${day}, 'YYYY-MM-DD'),
+        p.feature,
+        p.provider,
+        p.model,
+        p.operation,
+        coalesce(p."jobKind", ''),
+        coalesce(p."cacheStatus", ''),
+        coalesce(p."applicationCacheStatus", ''),
+        p.transport
+    ),
+    upserted AS (
+      INSERT INTO "AiUsageDailyRollup" (
+        day, feature, provider, model, operation, "jobKind",
+        "cacheStatus", "applicationCacheStatus", transport,
+        "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens",
+        "standardCost", "chargedCost", "standardUnpricedCount", "chargedUnpricedCount",
+        savings, "comparedCalls", "callCount", "failedWithoutUsageCount",
+        "billingReasons", "splitInput", "splitCacheWrite", "splitCacheRead",
+        "splitOutput", "unsplitCost", "unsplitCount", "savedPlan",
+        "savedSubscriberCredit", "savedCache", "savedDiscount", "durationMs"
+      )
+      SELECT * FROM aggregated
+      ON CONFLICT (
+        day, feature, provider, model, operation, "jobKind",
+        "cacheStatus", "applicationCacheStatus", transport
+      ) DO UPDATE SET
+        "inputTokens" = "AiUsageDailyRollup"."inputTokens" + EXCLUDED."inputTokens",
+        "outputTokens" = "AiUsageDailyRollup"."outputTokens" + EXCLUDED."outputTokens",
+        "cacheReadTokens" = "AiUsageDailyRollup"."cacheReadTokens" + EXCLUDED."cacheReadTokens",
+        "cacheWriteTokens" = "AiUsageDailyRollup"."cacheWriteTokens" + EXCLUDED."cacheWriteTokens",
+        "standardCost" = "AiUsageDailyRollup"."standardCost" + EXCLUDED."standardCost",
+        "chargedCost" = "AiUsageDailyRollup"."chargedCost" + EXCLUDED."chargedCost",
+        "standardUnpricedCount" = "AiUsageDailyRollup"."standardUnpricedCount" + EXCLUDED."standardUnpricedCount",
+        "chargedUnpricedCount" = "AiUsageDailyRollup"."chargedUnpricedCount" + EXCLUDED."chargedUnpricedCount",
+        savings = "AiUsageDailyRollup".savings + EXCLUDED.savings,
+        "comparedCalls" = "AiUsageDailyRollup"."comparedCalls" + EXCLUDED."comparedCalls",
+        "callCount" = "AiUsageDailyRollup"."callCount" + EXCLUDED."callCount",
+        "failedWithoutUsageCount" = "AiUsageDailyRollup"."failedWithoutUsageCount" + EXCLUDED."failedWithoutUsageCount",
+        "billingReasons" = coalesce(
+          (
+            SELECT jsonb_agg(DISTINCT r ORDER BY r)
+            FROM jsonb_array_elements_text(
+              "AiUsageDailyRollup"."billingReasons" || EXCLUDED."billingReasons"
+            ) AS r
+          ),
+          '[]'::jsonb
+        ),
+        "splitInput" = "AiUsageDailyRollup"."splitInput" + EXCLUDED."splitInput",
+        "splitCacheWrite" = "AiUsageDailyRollup"."splitCacheWrite" + EXCLUDED."splitCacheWrite",
+        "splitCacheRead" = "AiUsageDailyRollup"."splitCacheRead" + EXCLUDED."splitCacheRead",
+        "splitOutput" = "AiUsageDailyRollup"."splitOutput" + EXCLUDED."splitOutput",
+        "unsplitCost" = "AiUsageDailyRollup"."unsplitCost" + EXCLUDED."unsplitCost",
+        "unsplitCount" = "AiUsageDailyRollup"."unsplitCount" + EXCLUDED."unsplitCount",
+        "savedPlan" = "AiUsageDailyRollup"."savedPlan" + EXCLUDED."savedPlan",
+        "savedSubscriberCredit" = "AiUsageDailyRollup"."savedSubscriberCredit" + EXCLUDED."savedSubscriberCredit",
+        "savedCache" = "AiUsageDailyRollup"."savedCache" + EXCLUDED."savedCache",
+        "savedDiscount" = "AiUsageDailyRollup"."savedDiscount" + EXCLUDED."savedDiscount",
+        "durationMs" = "AiUsageDailyRollup"."durationMs" + EXCLUDED."durationMs"
+    ),
+    removed AS (
+      DELETE FROM ${aiUsage} u
+      USING picked p
+      WHERE u.id = p.id
+      RETURNING u.id
+    )
+    SELECT count(*)::int AS affected FROM removed
+  `);
+  const affected = rows[0]?.affected ?? 0;
+  return { affected, more: affected >= batchSize };
+}
+
+/**
+ * Strip bulky JSONB input payloads from settled mail_discovery and failed
+ * ai_refresh Runs while retaining the lightweight Run rows and leaving
+ * mail_import sources intact.
+ */
+export async function stripOldRunInputs(
+  db: Database,
+  options: { now?: Date; batchSize?: number } = {},
+): Promise<RetentionBatchOutcome> {
+  const now = options.now ?? new Date();
+  const batchSize = options.batchSize ?? 1_000;
+  const discoveryCutoff = new Date(
+    now.getTime() - MAIL_DISCOVERY_INPUT_RETENTION_DAYS * DAY_MS,
+  );
+  const failedRefreshCutoff = new Date(
+    now.getTime() - FAILED_AI_REFRESH_INPUT_RETENTION_DAYS * DAY_MS,
+  );
+  const { rows } = await getDb(db).execute<{ affected: number }>(sql`
+    WITH targets AS (
+      SELECT id
+      FROM "Run"
+      WHERE input IS NOT NULL
+        AND (
+          (
+            purpose = ${runPurpose.enum.mail_discovery}
+            AND status = ${runStatus.enum.completed}
+            AND coalesce("endedAt", "createdAt") < ${discoveryCutoff}
+          )
+          OR (
+            purpose = ${runPurpose.enum.ai_refresh}
+            AND status = ${runStatus.enum.failed}
+            AND coalesce("endedAt", "createdAt") < ${failedRefreshCutoff}
+          )
+        )
+      LIMIT ${batchSize}
+    ),
+    stripped AS (
+      UPDATE "Run" r
+      SET input = NULL
+      FROM targets t
+      WHERE r.id = t.id
+      RETURNING r.id
+    )
+    SELECT count(*)::int AS affected FROM stripped
+  `);
+  const affected = rows[0]?.affected ?? 0;
+  return { affected, more: affected >= batchSize };
+}
+
+/** Run one bounded retention page across Ask, Answer, AiUsage, and Run. */
+export async function runMachineryRetentionPage(
+  db: Database,
+  options: { now?: Date } = {},
+): Promise<MachineryRetentionPage> {
+  const asks = await pruneRetiredAndSettledAsks(db, options);
+  const answers = await pruneRetiredAndEphemeralAnswers(db, options);
+  const usage = await rollupOldAiUsage(db, options);
+  const runs = await stripOldRunInputs(db, options);
+  return {
+    asksPruned: asks.affected,
+    answersPruned: answers.affected,
+    aiUsageRolledUp: usage.affected,
+    runInputsStripped: runs.affected,
+    more: asks.more || answers.more || usage.more || runs.more,
+  };
+}

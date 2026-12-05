@@ -193,7 +193,7 @@ export const emailClassificationObservation = pgTable(
         .slice(0, 63),
       columns: [table.usageId],
       foreignColumns: [aiUsage.id],
-    }),
+    }).onDelete("set null"),
     index("EmailClassificationObservation_email_idx").on(table.emailId),
     index("EmailClassificationObservation_evaluation_idx").on(
       table.evaluationId,
