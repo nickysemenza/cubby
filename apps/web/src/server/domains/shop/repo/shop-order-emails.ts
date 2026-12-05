@@ -44,11 +44,12 @@ export interface ShopOrderPill {
 
 const MS_PER_MINUTE = 60_000;
 const MS_PER_DAY = 86_400_000;
-const CONFIRMATION_BEFORE_MS = 5 * MS_PER_MINUTE;
-const CONFIRMATION_AFTER_MS = 30 * MS_PER_MINUTE;
+const SHOPIFY_CONFIRMATION_BEFORE_MS = 5 * MS_PER_MINUTE;
+const SHOPIFY_CONFIRMATION_AFTER_MS = 30 * MS_PER_MINUTE;
+const EMAIL_LEAD_TIMESTAMP_TOLERANCE_MS = 60_000;
 const SUBJECT_BEFORE_MS = 2 * MS_PER_DAY;
 const SUBJECT_AFTER_MS = 5 * MS_PER_DAY;
-const MIN_SUBJECT_PREFIX_LENGTH = 14;
+const MIN_SUBJECT_PREFIX_LENGTH = 10;
 const SUBJECT_PREFIX_SLICE = 16;
 
 const GENERIC_SHOP_TITLE = /^(items ordered|arrives |delivery |package )/iu;
@@ -209,25 +210,31 @@ export function emailMatchesShopOrderContent(
 
   const deltaMs = email.receivedAt.getTime() - order.placedAt.getTime();
   const subject = email.subject ?? "";
-
-  if (deltaMs >= -CONFIRMATION_BEFORE_MS && deltaMs <= CONFIRMATION_AFTER_MS) {
+  const isOrderLike = () => {
     if (email.classification === "related") return true;
     const hasOrderKeys =
       (orderKeysSchema.safeParse(email.orderKeys).data?.length ?? 0) > 0;
-    if (
+    return (
       (hasOrderKeys || ORDER_SUBJECT_SIGNAL.test(subject)) &&
       !MARKETING_SUBJECT_SIGNAL.test(subject)
-    )
-      return true;
-  }
+    );
+  };
 
   if (
-    order.source === "email" &&
-    deltaMs >= -SUBJECT_BEFORE_MS &&
-    deltaMs <= SUBJECT_AFTER_MS
-  ) {
-    const prefix = distinctiveTitlePrefix(order.displayName);
-    if (prefix && subject.toLowerCase().includes(prefix)) return true;
+    order.source === "shopify" &&
+    deltaMs >= -SHOPIFY_CONFIRMATION_BEFORE_MS &&
+    deltaMs <= SHOPIFY_CONFIRMATION_AFTER_MS &&
+    isOrderLike()
+  )
+    return true;
+
+  if (order.source === "email") {
+    if (Math.abs(deltaMs) <= EMAIL_LEAD_TIMESTAMP_TOLERANCE_MS && isOrderLike())
+      return true;
+    if (deltaMs >= -SUBJECT_BEFORE_MS && deltaMs <= SUBJECT_AFTER_MS) {
+      const prefix = distinctiveTitlePrefix(order.displayName);
+      if (prefix && subject.toLowerCase().includes(prefix)) return true;
+    }
   }
 
   return false;
@@ -578,17 +585,17 @@ export async function loadShopOrdersByEmailIds(
         shortcode: string;
         displayName: string;
       }>(sql`
-        SELECT DISTINCT ON (e.id, so.id)
-          e.id AS "emailId",
+        SELECT DISTINCT ON ("Email".id, so.id)
+          "Email".id AS "emailId",
           so.shortcode,
           so."displayName"
-        FROM "Email" e
+        FROM "Email"
         CROSS JOIN LATERAL (${emailPurchaseAssociationsSql()}) assoc
         JOIN "ShopOrder" so ON so."linkedPurchaseId" = assoc."purchaseId"
-          AND so."ledgerPartyId" = e."ledgerPartyId"
+          AND so."ledgerPartyId" = "Email"."ledgerPartyId"
           AND ${notDeleted("so")}
-        WHERE e.id = ANY(${columnArrayParam(emailIds)})
-        ORDER BY e.id, so.id, so."placedAt" DESC NULLS LAST
+        WHERE "Email".id = ANY(${columnArrayParam(emailIds)})
+        ORDER BY "Email".id, so.id, so."placedAt" DESC NULLS LAST
       `),
       q.execute<{
         emailId: string;
@@ -806,10 +813,10 @@ export async function findPurchaseForShopOrderViaEmails(
   // 1. Follow canonical Email -> Purchase associations (accepted + linked)
   const assocRows = await q.execute<{ purchaseId: string }>(sql`
     SELECT DISTINCT p.id AS "purchaseId"
-    FROM "Email" e
+    FROM "Email"
     CROSS JOIN LATERAL (${emailPurchaseAssociationsSql()}) assoc
     JOIN "Purchase" p ON p.id = assoc."purchaseId" AND ${notDeleted("p")}
-    WHERE e.id = ANY(${columnArrayParam([...matchedEmailIds])})
+    WHERE "Email".id = ANY(${columnArrayParam([...matchedEmailIds])})
       ${input.vendorId ? sql`AND p."vendorId" = ${input.vendorId}::uuid` : sql``}
   `);
   for (const row of assocRows.rows) {

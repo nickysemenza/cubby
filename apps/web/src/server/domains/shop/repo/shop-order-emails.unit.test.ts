@@ -96,5 +96,16 @@ describe("shop-order-emails matching helpers", () => {
         },
       ),
     ).toBe(false);
+
+    // Adjacent email-source orders from the same merchant 10 minutes apart must not cross-match
+    expect(
+      emailMatchesShopOrderContent(order, {
+        sender: '"ExampleMart.com" <auto-confirm@examplemart.test>',
+        subject: 'Ordered: "Completely Different Item..."',
+        receivedAt: new Date("2026-06-10T12:10:00Z"),
+        classification: "related",
+        orderKeys: ["111-9999999-8888888"],
+      }),
+    ).toBe(false);
   });
 });
