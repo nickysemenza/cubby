@@ -14,13 +14,11 @@ import { getLocationIcon, getLocationTypeColor } from "./location-type-theme";
 export type { SearchHit } from "@cubby/schemas/search";
 export { HighlightMatch };
 
-/**
- * Identifying context under a hit's title: the declared facts, else the
- * projection's subtitle, so kinds without facts keep what tells same-titled
- * hits apart.
- */
 export function searchHitContext(item: SearchDestination): string | null {
-  return item.facts.length > 0 ? item.facts.join(" · ") : item.subtitle;
+  return (
+    [...new Set([item.subtitle, ...item.facts].filter(Boolean))].join(" · ") ||
+    null
+  );
 }
 
 export function getSearchResultRoute(item: SearchDestination) {
@@ -156,11 +154,33 @@ export function getSearchMatchText(item: SearchHit): string {
   );
 }
 
-export function getSearchMatchSnippet(hit: SearchHit): string | null {
+export function SearchMatchOrigin({ hit }: { hit: SearchHit }) {
+  const label =
+    hit.matchKind === "fuzzy"
+      ? "Fuzzy"
+      : hit.matchField === "imageCaption"
+        ? "Photo text"
+        : hit.matchKind === "semantic"
+          ? "Related"
+          : null;
+  return label ? (
+    <span className="ms-1 rounded-sm bg-muted px-1 text-xs text-muted-foreground">
+      {label}
+    </span>
+  ) : null;
+}
+
+export function getSearchMatchSnippet(
+  hit: SearchHit,
+  labelField = false,
+): string | null {
   if (!hit.matchSnippet) return null;
   if (hit.matchField === "imageCaption")
-    return `Photo caption · ${hit.matchSnippet}`;
-  return hit.matchField === "body" ? hit.matchSnippet : null;
+    return labelField
+      ? `Photo caption: ${hit.matchSnippet}`
+      : `Photo caption · ${hit.matchSnippet}`;
+  if (hit.matchField !== "body") return null;
+  return labelField ? `Body: ${hit.matchSnippet}` : hit.matchSnippet;
 }
 
 /** Render a ts_headline snippet using `<<...>>` delimiters safely as React nodes. */

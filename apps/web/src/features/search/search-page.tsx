@@ -6,13 +6,14 @@ import type {
   SearchType,
 } from "@cubby/schemas/search";
 import { FilePdfIcon } from "@phosphor-icons/react/dist/csr/FilePdf";
+import { GaugeIcon } from "@phosphor-icons/react/dist/csr/Gauge";
 import { ImageIcon } from "@phosphor-icons/react/dist/csr/Image";
 import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
 import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
 import { SpinnerGapIcon } from "@phosphor-icons/react/dist/csr/SpinnerGap";
 import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { useDebouncedValue } from "@tanstack/react-pacer";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { keepPreviousData } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { cn } from "cn";
 import { uniq } from "es-toolkit";
@@ -34,9 +35,11 @@ import {
 import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { useLocalStorage } from "~/ui/hooks/use-local-storage";
+import { useMachineryLens } from "~/ui/hooks/use-machinery-lens";
 import { Disclosure } from "~/ui/layout/disclosure";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
+import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
 import { Kbd } from "~/ui/primitives/kbd";
 import { Skeleton } from "~/ui/primitives/skeleton";
@@ -54,12 +57,14 @@ import {
   HighlightMatch,
   MatchSnippet,
   SearchResultMedia,
+  SearchMatchOrigin,
   searchHitContext,
 } from "../../entity/presentation/search-utils";
 import {
   ProductFamilyChildContent,
   productFamilyChildren,
   productFamilyHasChildren,
+  productFamilyHasPlacements,
   ProductFamilyRegion,
   type ProductSearchGroup,
   productFamilySummary,
@@ -67,9 +72,14 @@ import {
   useExpandedFamilies,
   useProductFamilyDetails,
 } from "./product-family";
+import { SearchDiagnosticsBar, SearchScoreChips } from "./search-diagnostics";
 import { SearchInspectorPane } from "./search-inspector-pane";
 import { searchScopeCounts, SearchScopeStrip } from "./search-scope-strip";
 import { useMediaSearch } from "./use-media-search";
+import {
+  useSearchLaneTiming,
+  useSearchLaneQuery,
+} from "./use-search-lane-timing";
 
 interface SearchPageProps {
   query?: string;
@@ -95,11 +105,58 @@ const SKELETON_ROW_KEYS = [
   "sk-8",
 ] as const;
 
+function inInventory(group: SearchResultGroup) {
+  return group.kind === "product"
+    ? productFamilyHasPlacements(group)
+    : group.primary.entityKind === "inventory";
+}
+
+function inventoryFilterOptions(
+  mode: SearchMode,
+  primary: SearchResultGroup[],
+  related: SearchResultGroup[],
+) {
+  const groups = mode === "related" ? related : [...primary, ...related];
+  return {
+    inventoryCount: groups.filter(inInventory).length,
+    hasInventoryKinds: groups.some(
+      (group) =>
+        group.kind === "product" || group.primary.entityKind === "inventory",
+    ),
+  };
+}
+
+function searchCountText(
+  mode: SearchMode,
+  shown: number,
+  countsByKind: Record<string, number> | undefined,
+  refreshing: boolean,
+) {
+  if (mode === "all") {
+    if (refreshing) return "Updating matches…";
+    const total = Object.values(countsByKind ?? {}).reduce(
+      (sum, count) => sum + count,
+      0,
+    );
+    if (total > shown) return `Showing ${shown} of ${total} matches`;
+  }
+  const noun = {
+    all: ["direct match", "direct matches"],
+    related: ["related match", "related matches"],
+    photos: ["photo", "photos"],
+    documents: ["document", "documents"],
+  }[mode];
+  return `${shown} ${noun[shown === 1 ? 0 : 1]}`;
+}
+
 export function SearchPage({ query = "", type }: SearchPageProps) {
   const navigate = useNavigate();
   const { onRowClick, onRowHover, onRowHoverEnd, PreviewSheet } =
     useEntityPreview();
   const [draft, setDraft] = useState(query);
+  const machinery = useMachineryLens();
+  const [inventoryOnly, setInventoryOnly] = useState(false);
+  const timeline = useSearchLaneTiming(draft, type);
   const [mode, setMode] = useState<SearchMode>("all");
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const relatedHeadingId = useId();
@@ -142,35 +199,59 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
     if (draft.trim().length === 0) setMode("all");
   }, [draft]);
 
-  const primary = useQuery({
-    ...search.grouped.queryOptions({
-      // Disabled queries still construct and validate their options.
-      query: primaryShouldSearch ? debouncedDraft : "inactive-search",
-      entityKinds,
-      limit: 50,
-    }),
-    enabled: primaryShouldSearch,
-    placeholderData: keepPreviousData,
-    staleTime: 60_000,
-  });
-  const related = useQuery({
-    ...search.relatedGrouped.queryOptions({
-      query: relatedShouldSearch ? relatedDraft : "inactive-search",
-      entityKinds,
-      limit: 24,
-    }),
-    enabled: relatedShouldSearch,
-    staleTime: 60_000,
-  });
+  const { query: primary, metrics: lexicalMetrics } = useSearchLaneQuery(
+    timeline,
+    "lexical",
+    primaryShouldSearch && debouncedDraft === draft ? "active" : "idle",
+    {
+      ...search.grouped.queryOptions({
+        // Disabled queries still construct and validate their options.
+        query: primaryShouldSearch ? debouncedDraft : "inactive-search",
+        entityKinds,
+        limit: 50,
+      }),
+      enabled: primaryShouldSearch,
+      placeholderData: keepPreviousData,
+      staleTime: 60_000,
+    },
+  );
+  const fallbackGate =
+    draft.trim().length > 0 && draft.trim().length < 3 ? "skipped" : "idle";
+  const { query: related, metrics: semanticMetrics } = useSearchLaneQuery(
+    timeline,
+    "semantic",
+    relatedShouldSearch ? "active" : fallbackGate,
+    {
+      ...search.relatedGrouped.queryOptions({
+        query: relatedShouldSearch ? relatedDraft : "inactive-search",
+        entityKinds,
+        limit: 24,
+      }),
+      enabled: relatedShouldSearch,
+      staleTime: 60_000,
+    },
+  );
+  const mediaInScope =
+    type === "all" ||
+    type === "image" ||
+    mode === "photos" ||
+    mode === "documents";
   const media = useMediaSearch(
     relatedDraft,
-    relatedShouldSearch &&
-      (type === "all" ||
-        type === "image" ||
-        mode === "photos" ||
-        mode === "documents"),
+    mediaInScope && relatedShouldSearch
+      ? "active"
+      : mediaInScope
+        ? fallbackGate
+        : "skipped",
     12,
+    timeline,
   );
+  const laneMetrics = [
+    lexicalMetrics,
+    semanticMetrics,
+    media.photosMetrics,
+    media.documentsMetrics,
+  ];
 
   const waitingForDraft = draft !== debouncedDraft;
   const hasQuery = draft.trim().length > 0;
@@ -221,11 +302,43 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
     return null;
   }, [debouncedDraft, primary.data, primary.isPlaceholderData, type]);
 
+  const showInspector = hasQuery && (mode === "all" || mode === "related");
+  const { inventoryCount, hasInventoryKinds } = inventoryFilterOptions(
+    mode,
+    primaryResults,
+    relatedResults,
+  );
+  const showInventoryFilter = showInspector && hasInventoryKinds;
+  const filterActive = showInventoryFilter && inventoryOnly;
+  const filteredPrimary = useMemo(
+    () => (filterActive ? primaryResults.filter(inInventory) : primaryResults),
+    [filterActive, primaryResults],
+  );
+  const filteredRelated = useMemo(
+    () => (filterActive ? relatedResults.filter(inInventory) : relatedResults),
+    [filterActive, relatedResults],
+  );
   const visibleGroups = useMemo(() => {
-    if (mode === "related") return relatedResults;
-    if (mode === "all") return [...primaryResults, ...relatedResults];
+    if (mode === "related") return filteredRelated;
+    if (mode === "all") return [...filteredPrimary, ...filteredRelated];
     return [];
-  }, [mode, primaryResults, relatedResults]);
+  }, [mode, filteredPrimary, filteredRelated]);
+  const countsByKind =
+    !waitingForDraft && !primary.isPlaceholderData
+      ? primary.data?.countsByKind
+      : undefined;
+  const resultCounts = {
+    all: filteredPrimary.length,
+    related: filteredRelated.length,
+    photos: media.photos.length,
+    documents: media.documents.length,
+  };
+  const countText = searchCountText(
+    mode,
+    resultCounts[mode],
+    type === "all" ? countsByKind : undefined,
+    isInitialLoading || isRefreshing,
+  );
 
   const activeGroup = useMemo(() => {
     if (visibleGroups.length === 0) return null;
@@ -279,8 +392,6 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
     },
     [draft, navigate],
   );
-
-  const showInspector = hasQuery && (mode === "all" || mode === "related");
 
   return (
     <Stack gap="md" className="mx-auto w-full max-w-7xl px-2 py-2 sm:px-4">
@@ -360,20 +471,56 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
         </div>
       </div>
 
+      {hasQuery && (
+        <>
+          <div className="flex flex-wrap items-center gap-2 border-b border-border pb-1 text-xs text-muted-foreground">
+            <span className="mr-auto tabular-nums">{countText}</span>
+            {showInventoryFilter && (
+              <Button
+                size="sm"
+                variant={filterActive ? "secondary" : "ghost"}
+                type="button"
+                aria-pressed={filterActive}
+                onClick={() => setInventoryOnly((value) => !value)}
+              >
+                In inventory ({inventoryCount})
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant={machinery.on ? "secondary" : "ghost"}
+              type="button"
+              title="Toggle Machinery lens (⌘⇧.)"
+              aria-pressed={machinery.on}
+              onClick={machinery.toggle}
+            >
+              <GaugeIcon className="size-3.5" />
+              Timings
+            </Button>
+          </div>
+          {machinery.on && (
+            <SearchDiagnosticsBar
+              lanes={laneMetrics}
+              countsByKind={countsByKind}
+            />
+          )}
+        </>
+      )}
       {hasQuery ? (
         <div
           className={cn(
             "grid grid-cols-1 items-start gap-4",
-            showInspector && "lg:grid-cols-[minmax(0,1fr)_24rem]",
+            showInspector &&
+              "md:grid-cols-[minmax(0,1fr)_20rem] lg:grid-cols-[minmax(0,1fr)_24rem]",
           )}
         >
           <SearchPageMainContent
             mode={mode}
-            onModeChange={setMode}
+            inventoryOnly={filterActive}
             draft={draft}
             queryTerms={queryTerms}
-            primaryResults={primaryResults}
-            relatedResults={relatedResults}
+            primaryResults={filteredPrimary}
+            relatedResults={filteredRelated}
             media={media}
             activeGroupKey={activeGroup?.key ?? null}
             onSelectGroup={setSelectedKey}
@@ -436,6 +583,11 @@ function useSearchPageKeyboard({
     if (!enabled) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       const target = event.target instanceof HTMLElement ? event.target : null;
+      if (
+        target?.closest("button, summary, a, select") &&
+        event.key === "Enter"
+      )
+        return;
       const inInput =
         target?.tagName === "INPUT" ||
         target?.tagName === "TEXTAREA" ||
@@ -481,7 +633,7 @@ function useSearchPageKeyboard({
 
 function SearchPageMainContent({
   mode,
-  onModeChange,
+  inventoryOnly,
   draft,
   queryTerms,
   primaryResults,
@@ -505,7 +657,7 @@ function SearchPageMainContent({
   onPrefetchEnd,
 }: {
   mode: SearchMode;
-  onModeChange: (mode: SearchMode) => void;
+  inventoryOnly: boolean;
   draft: string;
   queryTerms: readonly string[];
   primaryResults: SearchResultGroup[];
@@ -564,7 +716,9 @@ function SearchPageMainContent({
           />
         ) : relatedResults.length === 0 ? (
           <div className="rounded-md border border-border py-10 text-center text-sm text-muted-foreground">
-            No additional semantic matches beyond direct results.
+            {inventoryOnly
+              ? "No related matches in inventory."
+              : "No additional semantic matches beyond direct results."}
           </div>
         ) : (
           <SearchResults
@@ -669,63 +823,8 @@ function SearchPageMainContent({
     );
   }
 
-  const showSummaryBar =
-    primaryResults.length > 0 &&
-    (relatedResults.length > 0 ||
-      media.photos.length > 0 ||
-      media.documents.length > 0 ||
-      isRelatedLoading);
-
   return (
     <Stack gap="md" className="min-w-0">
-      {showSummaryBar ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-border/80 bg-muted/20 px-3 py-1.5 text-xs text-muted-foreground">
-          <span className="tabular-nums">
-            {primaryResults.length}{" "}
-            {primaryResults.length === 1 ? "direct match" : "direct matches"}
-          </span>
-          <div className="flex flex-wrap items-center gap-3">
-            {isRelatedLoading ? (
-              <span className="inline-flex items-center gap-1 text-muted-foreground">
-                <SpinnerGapIcon className="size-3 animate-spin motion-reduce:animate-none" />
-                Finding related matches…
-              </span>
-            ) : relatedResults.length > 0 ? (
-              <button
-                type="button"
-                onClick={() => onModeChange("related")}
-                className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
-              >
-                <SparkleIcon className="size-3" />
-                {relatedResults.length} related by meaning
-              </button>
-            ) : null}
-            {media.photos.length > 0 ? (
-              <button
-                type="button"
-                onClick={() => onModeChange("photos")}
-                className="inline-flex items-center gap-1 font-medium text-foreground hover:text-primary"
-              >
-                <ImageIcon className="size-3" />
-                {media.photos.length}{" "}
-                {media.photos.length === 1 ? "photo" : "photos"}
-              </button>
-            ) : null}
-            {media.documents.length > 0 ? (
-              <button
-                type="button"
-                onClick={() => onModeChange("documents")}
-                className="inline-flex items-center gap-1 font-medium text-foreground hover:text-primary"
-              >
-                <FilePdfIcon className="size-3" />
-                {media.documents.length}{" "}
-                {media.documents.length === 1 ? "document" : "documents"}
-              </button>
-            ) : null}
-          </div>
-        </div>
-      ) : null}
-
       <SearchResults
         data={primaryResults}
         queryTerms={queryTerms}
@@ -739,11 +838,13 @@ function SearchPageMainContent({
         onPrefetch={onPrefetch}
         onPrefetchEnd={onPrefetchEnd}
         emptyHint={
-          isRelatedLoading
-            ? "Checking related matches by meaning…"
-            : relatedResults.length > 0
-              ? "No exact text matches. Related matches are shown below."
-              : undefined
+          inventoryOnly
+            ? "No direct matches in inventory."
+            : isRelatedLoading
+              ? "Checking related matches by meaning…"
+              : relatedResults.length > 0
+                ? "No exact text matches. Related matches are shown below."
+                : undefined
         }
       />
 
@@ -779,11 +880,11 @@ function SearchPageMainContent({
         </section>
       ) : null}
 
-      {media.photos.length > 0 ? (
+      {!inventoryOnly && media.photos.length > 0 ? (
         <PhotoSearchSection photos={media.photos} queryTerms={queryTerms} />
       ) : null}
 
-      {media.documents.length > 0 ? (
+      {!inventoryOnly && media.documents.length > 0 ? (
         <section
           aria-labelledby={documentsHeadingId}
           className="space-y-1.5 pt-2"
@@ -1072,6 +1173,7 @@ function SearchResults({
   onPrefetchEnd: SearchPreviewHandler;
   emptyHint?: string;
 }) {
+  const { on: machineryOn } = useMachineryLens();
   const families = useExpandedFamilies();
   const feedback = getSearchResultsFeedback({
     isLoading,
@@ -1103,6 +1205,7 @@ function SearchResults({
           <ProductSearchRow
             key={group.key}
             expanded={families.isExpanded(group.key)}
+            machineryOn={machineryOn}
             selected={selectedKey === group.key}
             group={group}
             queryTerms={queryTerms}
@@ -1116,6 +1219,7 @@ function SearchResults({
         ) : (
           <SearchRow
             key={group.key}
+            machineryOn={machineryOn}
             selected={selectedKey === group.key}
             group={group}
             queryTerms={queryTerms}
@@ -1132,6 +1236,7 @@ function SearchResults({
 }
 
 function SearchRow({
+  machineryOn,
   group,
   selected,
   queryTerms,
@@ -1142,6 +1247,7 @@ function SearchRow({
   onPrefetchEnd,
 }: {
   group: Extract<SearchResultGroup, { kind: "entity" }>;
+  machineryOn: boolean;
   selected: boolean;
   queryTerms: readonly string[];
   reserveToggleSlot: boolean;
@@ -1152,13 +1258,14 @@ function SearchRow({
 }) {
   const item = group.primary;
   const previewRow = { original: item };
-  const snippet = getSearchMatchSnippet(item);
+  const snippet = getSearchMatchSnippet(item, true);
   const rawContext = searchHitContext(item);
   const formattedContext = rawContext
     ? formatSearchContextText(rawContext)
     : null;
   const subtitleParts = [
     entities[item.entityKind].label,
+    item.typeHint && formatSearchContextText(item.typeHint),
     formattedContext,
   ].filter((part): part is string => Boolean(part));
 
@@ -1200,6 +1307,8 @@ function SearchRow({
         >
           <HighlightMatch text={item.title} terms={queryTerms} />
         </Link>
+        <SearchMatchOrigin hit={item} />
+        {machineryOn && <SearchScoreChips group={group} />}
         {subtitleParts.length > 0 ? (
           <span className="block truncate text-xs text-muted-foreground">
             <HighlightMatch
@@ -1237,7 +1346,7 @@ function PreviewButton({ onClick }: { onClick: () => void }) {
     <button
       type="button"
       onClick={onClick}
-      className="relative z-10 shrink-0 text-xs font-medium text-muted-foreground hover:text-primary lg:hidden"
+      className="relative z-10 shrink-0 text-xs font-medium text-muted-foreground hover:text-primary md:hidden"
     >
       Preview
     </button>
@@ -1289,6 +1398,7 @@ function ProductFamilyLinks({
 }
 
 function ProductSearchRow({
+  machineryOn,
   expanded,
   selected,
   group,
@@ -1301,6 +1411,7 @@ function ProductSearchRow({
   onToggle,
 }: {
   expanded: boolean;
+  machineryOn: boolean;
   selected: boolean;
   group: ProductSearchGroup;
   queryTerms: readonly string[];
@@ -1314,12 +1425,11 @@ function ProductSearchRow({
   const previewRow = { original: group.primary };
   const regionId = `search-family-${group.primary.id}`;
   const hasChildren = productFamilyHasChildren(group);
-  const snippet = getSearchMatchSnippet(group.bestMatch);
+  const snippet = getSearchMatchSnippet(group.bestMatch, true);
   const summaryParts = [
     entities.product.label,
-    group.primary.facts.length > 0
-      ? formatSearchContextText(group.primary.facts.join(" · "))
-      : null,
+    group.primary.typeHint && formatSearchContextText(group.primary.typeHint),
+    formatSearchContextText(searchHitContext(group.primary) ?? ""),
     productFamilySummary(group) || null,
   ].filter((part): part is string => Boolean(part));
 
@@ -1375,6 +1485,8 @@ function ProductSearchRow({
           >
             <HighlightMatch text={group.primary.title} terms={queryTerms} />
           </Link>
+          <SearchMatchOrigin hit={group.bestMatch} />
+          {machineryOn && <SearchScoreChips group={group} />}
           {summaryParts.length > 0 ? (
             <span className="block truncate text-xs text-muted-foreground">
               <HighlightMatch

@@ -144,7 +144,7 @@ export function useProductFamilyDetails(
 export function productFamilySummary(group: ProductSearchGroup) {
   const placements = productFamilyPlacementCount(group);
   const componentPlacements = productFamilyComponentPlacementCount(group);
-  const activity = group.matchedActivity.length;
+
   const locationPaths = [
     ...new Set([
       ...(group.locationPaths ?? []),
@@ -165,16 +165,20 @@ export function productFamilySummary(group: ProductSearchGroup) {
   if (componentPlacements > 0 && locationPaths.length === 0) {
     parts.push("Kit contents placed");
   }
-  if (activity === 1) {
-    const first = group.matchedActivity[0];
-    parts.push(
-      first
-        ? `1 matching ${entities[first.entityKind].label.toLocaleLowerCase()}`
-        : "1 matching record",
-    );
-  } else if (activity > 1) {
-    parts.push(`${activity} matching records`);
+  const activityCounts = new Map<SearchHit["entityKind"], number>();
+  for (const { entityKind } of group.matchedActivity) {
+    activityCounts.set(entityKind, (activityCounts.get(entityKind) ?? 0) + 1);
   }
+  const kinds = [...activityCounts].sort((a, b) => b[1] - a[1]);
+  for (const [kind, count] of kinds.slice(0, 2)) {
+    const label =
+      count === 1 ? entities[kind].label : entities[kind].pluralLabel;
+    parts.push(`${count} ${label.toLocaleLowerCase()}`);
+  }
+  if (kinds.length > 2)
+    parts.push(
+      `+${kinds.slice(2).reduce((n, [, count]) => n + count, 0)} more`,
+    );
   return parts.join(" · ");
 }
 

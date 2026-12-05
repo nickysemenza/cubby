@@ -27,9 +27,12 @@ import {
   useProductFamilyDetails,
 } from "~/features/search/product-family";
 import { copyText } from "~/lib/clipboard";
+import { useMachineryLens } from "~/ui/hooks/use-machinery-lens";
 import { Button } from "~/ui/primitives/button";
 import { Kbd } from "~/ui/primitives/kbd";
 import { Skeleton } from "~/ui/primitives/skeleton";
+
+import { SearchScoreChips } from "./search-diagnostics";
 
 const PREVIEW_DWELL_MS = 180;
 
@@ -49,6 +52,7 @@ export function SearchInspectorPane({
   variant?: "command" | "page";
   className?: string;
 }) {
+  const { on: machineryOn } = useMachineryLens();
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const activeProduct: ProductSearchGroup | null =
     group?.kind === "product" ? group : null;
@@ -78,7 +82,7 @@ export function SearchInspectorPane({
 
   const shellClass =
     variant === "page"
-      ? "hidden flex-col rounded-md border border-border bg-card lg:flex"
+      ? "hidden flex-col rounded-md border border-border bg-card md:flex"
       : "hidden max-h-[26rem] flex-col border-l border-border bg-muted/15 md:flex";
 
   if (!group) {
@@ -134,6 +138,11 @@ export function SearchInspectorPane({
                 <EntityIcon entity={primary.entityKind} className="size-3" />
                 {entityMeta.label}
               </span>
+              {primary.typeHint && (
+                <span className="rounded-sm bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+                  {formatSearchContextText(primary.typeHint)}
+                </span>
+              )}
               <span className="font-mono text-2xs text-muted-foreground tabular-nums">
                 {primary.id}
               </span>
@@ -160,6 +169,50 @@ export function SearchInspectorPane({
           </div>
         </div>
 
+        {activeProduct && hasPlacements && (
+          <div
+            className="flex flex-wrap gap-1"
+            aria-label="Inventory locations"
+          >
+            {activeProduct.locationPaths.slice(0, 2).map((path) => (
+              <span
+                key={path}
+                className="inline-flex max-w-full items-center gap-1 rounded-sm bg-muted px-1.5 py-0.5 text-xs"
+              >
+                <MapPinIcon className="size-3 shrink-0" />
+                <span className="truncate">{path}</span>
+              </span>
+            ))}
+            {activeProduct.locationPaths.length > 2 && (
+              <span className="text-xs text-muted-foreground">
+                +{activeProduct.locationPaths.length - 2} more
+              </span>
+            )}
+            {activeProduct.locationPaths.length === 0 && (
+              <span className="text-xs text-muted-foreground">
+                In inventory
+              </span>
+            )}
+          </div>
+        )}
+
+        {machineryOn && (
+          <section
+            aria-label="Search provenance"
+            className="space-y-1 rounded-sm border border-border bg-muted/20 px-2.5 py-2 text-xs"
+          >
+            <h4 className="font-medium">Search provenance</h4>
+            <p className="font-mono">
+              {matchHit.matchKind} · {matchHit.matchReason}
+            </p>
+            <SearchScoreChips group={group} />
+            {matchHit.matchTerms.length > 0 && (
+              <p className="font-mono break-words text-muted-foreground">
+                Terms · {matchHit.matchTerms.join(" · ")}
+              </p>
+            )}
+          </section>
+        )}
         {showMatchCallout ? (
           <div className="rounded-sm border border-border/80 bg-background/80 px-2.5 py-2 text-xs">
             <div className="text-2xs font-medium text-muted-foreground">
@@ -205,19 +258,6 @@ export function SearchInspectorPane({
                 </div>
                 {family.isLoading ? (
                   <div className="space-y-1.5">
-                    {activeProduct.locationPaths.length > 0 ? (
-                      <div className="space-y-1">
-                        {activeProduct.locationPaths.map((path) => (
-                          <div
-                            key={path}
-                            className="flex items-center gap-1.5 text-xs text-muted-foreground"
-                          >
-                            <MapPinIcon className="size-3.5 shrink-0" />
-                            <span className="truncate">{path}</span>
-                          </div>
-                        ))}
-                      </div>
-                    ) : null}
                     <Skeleton className="h-8 w-full" />
                   </div>
                 ) : (
@@ -308,8 +348,14 @@ export function SearchInspectorPane({
                           {activity.title}
                         </div>
                         <div className="truncate text-2xs text-muted-foreground">
-                          {entities[activity.entityKind].label} · {activity.id}
+                          {entities[activity.entityKind].label} · {activity.id}{" "}
+                          · {activity.matchReason}
                         </div>
+                        {activity.matchSnippet && (
+                          <div className="line-clamp-2 text-xs text-muted-foreground">
+                            <MatchSnippet snippet={activity.matchSnippet} />
+                          </div>
+                        )}
                       </div>
                       <ArrowRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
                     </button>
@@ -354,24 +400,22 @@ export function SearchInspectorPane({
             {copiedKey === "code" ? "Copied" : primary.id}
           </span>
         </Button>
-        {variant === "page" ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() =>
-              handleCopy("link", `${window.location.origin}/${primary.id}`)
-            }
-            aria-label={`Copy link to ${primary.title}`}
-            title="Copy link"
-          >
-            {copiedKey === "link" ? (
-              <CheckIcon className="size-3.5 text-positive" />
-            ) : (
-              <LinkSimpleIcon className="size-3.5" />
-            )}
-          </Button>
-        ) : null}
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() =>
+            handleCopy("link", `${window.location.origin}/${primary.id}`)
+          }
+          aria-label={`Copy link to ${primary.title}`}
+          title="Copy link"
+        >
+          {copiedKey === "link" ? (
+            <CheckIcon className="size-3.5 text-positive" />
+          ) : (
+            <LinkSimpleIcon className="size-3.5" />
+          )}
+        </Button>
       </div>
     </aside>
   );

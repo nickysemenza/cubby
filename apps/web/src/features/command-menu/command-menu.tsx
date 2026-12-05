@@ -61,6 +61,10 @@ import {
 import { installFeatures } from "../registry";
 import { productFamilySummary } from "../search/product-family";
 import {
+  SearchScoreChips,
+  SearchDiagnosticsCompactBar,
+} from "../search/search-diagnostics";
+import {
   buildVisibleSearchScopes,
   searchScopeCounts,
   SearchScopeStrip,
@@ -166,6 +170,7 @@ export function GlobalCommandMenu({
     React.useState<EntityEditDialogRequest | null>(null);
   const navigate = useNavigate();
   const { isDevtoolsVisible } = useDebug();
+  const { on: machineryOn } = useMachineryLens();
 
   React.useEffect(() => {
     if (open) recordCommandMenuOpened();
@@ -183,6 +188,7 @@ export function GlobalCommandMenu({
     error,
     retry,
     countsByKind,
+    laneMetrics,
   } = useGlobalSearch(search, searchScope ?? undefined);
   const conversion = useConversionAnswer(searchScope ? "" : search);
   const { parsedShortcode, shortcodeName } = useShortcodePreview(
@@ -538,6 +544,7 @@ export function GlobalCommandMenu({
                 <SearchResultsList
                   error={error}
                   hasResults={hasResults}
+                  machineryOn={machineryOn}
                   isDevtoolsVisible={isDevtoolsVisible}
                   isLoading={isLoading}
                   onSelectResult={goToSearchResult}
@@ -554,6 +561,7 @@ export function GlobalCommandMenu({
                       <UnifiedSearchRow
                         key={`related-${group.key}`}
                         group={group}
+                        machineryOn={machineryOn}
                         isDevtoolsVisible={isDevtoolsVisible}
                         onSelect={goToSearchResult}
                       />
@@ -641,6 +649,12 @@ export function GlobalCommandMenu({
               ) : null}
             </div>
 
+            {hasSearch && machineryOn && (
+              <SearchDiagnosticsCompactBar
+                lanes={laneMetrics}
+                countsByKind={countsByKind}
+              />
+            )}
             <div className="flex items-center justify-between gap-3 border-t border-border bg-muted/20 px-3 py-1.5 text-2xs text-muted-foreground">
               {hasSearch ? (
                 <button
@@ -799,6 +813,7 @@ function SearchResultsList({
   error,
   hasResults,
   isDevtoolsVisible,
+  machineryOn,
   isLoading,
   onSelectResult,
   results,
@@ -808,6 +823,7 @@ function SearchResultsList({
   error: unknown;
   hasResults: boolean;
   isDevtoolsVisible: boolean;
+  machineryOn: boolean;
   isLoading: boolean;
   onSelectResult: (item: SearchDestination) => void;
   results: SearchResultGroup[] | undefined;
@@ -837,6 +853,7 @@ function SearchResultsList({
         <UnifiedSearchRow
           key={group.key}
           group={group}
+          machineryOn={machineryOn}
           isDevtoolsVisible={isDevtoolsVisible}
           onSelect={onSelectResult}
         />
@@ -852,28 +869,29 @@ function SearchResultsList({
 function UnifiedSearchRow({
   group,
   isDevtoolsVisible,
+  machineryOn,
   onSelect,
 }: {
   group: SearchResultGroup;
   isDevtoolsVisible: boolean;
+  machineryOn: boolean;
   onSelect: (item: SearchDestination) => void;
 }) {
   const item = group.primary;
   const matchHit = group.kind === "product" ? group.bestMatch : group.primary;
   const entityLabel = entities[item.entityKind].label;
-  const rawContext =
-    group.kind === "product"
-      ? [item.facts.join(" · "), productFamilySummary(group)]
-          .filter(Boolean)
-          .join(" · ")
-      : [
-          searchHitContext(item),
-          group.linkedProduct ? `For ${group.linkedProduct.title}` : null,
-        ]
-          .filter(Boolean)
-          .join(" · ");
-  const contextText = rawContext ? formatSearchContextText(rawContext) : null;
-  const snippet = getSearchMatchSnippet(matchHit);
+  const contextText = formatSearchContextText(
+    [
+      item.typeHint,
+      searchHitContext(item),
+      group.kind === "product"
+        ? productFamilySummary(group)
+        : group.linkedProduct && `For ${group.linkedProduct.title}`,
+    ]
+      .filter(Boolean)
+      .join(" · "),
+  );
+  const snippet = getSearchMatchSnippet(matchHit, true);
 
   return (
     <CommandItem
@@ -888,19 +906,21 @@ function UnifiedSearchRow({
         </div>
         <div className="truncate text-xs text-muted-foreground">
           <span>{entityLabel}</span>
-          {snippet ? (
+          {contextText && (
             <>
-              {" · "}
-              <MatchSnippet snippet={snippet} />
-            </>
-          ) : contextText ? (
-            <>
-              {" · "}
+              {" "}
+              ·{" "}
               <HighlightMatch text={contextText} terms={matchHit.matchTerms} />
             </>
-          ) : null}
+          )}
         </div>
-        {isDevtoolsVisible ? (
+        {snippet && (
+          <div className="truncate text-xs text-muted-foreground">
+            <MatchSnippet snippet={snippet} />
+          </div>
+        )}
+        {machineryOn && <SearchScoreChips group={group} />}
+        {machineryOn || isDevtoolsVisible ? (
           <div
             className="truncate text-2xs text-muted-foreground"
             title={matchHit.matchReason}
