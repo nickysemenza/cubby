@@ -193,11 +193,14 @@ export const emailClassificationObservation = pgTable(
         .slice(0, 63),
       columns: [table.usageId],
       foreignColumns: [aiUsage.id],
-    }),
+    }).onDelete("set null"),
     index("EmailClassificationObservation_email_idx").on(table.emailId),
     index("EmailClassificationObservation_evaluation_idx").on(
       table.evaluationId,
     ),
+    index("EmailClassificationObservation_usageId_idx")
+      .on(table.usageId)
+      .where(sql`${table.usageId} IS NOT NULL`),
     check(
       "EmailClassificationObservation_operation_check",
       sql`${table.operation} IN (${sqlEnumList(emailClassificationOperation)})`,
