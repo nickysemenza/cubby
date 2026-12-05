@@ -276,7 +276,7 @@ describe("Today household refresh", () => {
     });
     render(<Today />, { wrapper: h.wrapper });
     expect(await screen.findByTestId("caught-up-line")).toHaveTextContent(
-      /Quiet hours · Cubby catches up at 7:00 AM PT/u,
+      "Quiet hours · Cubby catches up at 7:00 AM PT",
     );
     expect(screen.getByText("Receipts return when Cubby wakes.")).toBeVisible();
     expect(screen.queryByRole("navigation")).toBeNull();
