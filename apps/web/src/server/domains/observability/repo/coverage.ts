@@ -7,7 +7,7 @@ import { sourcesOverviewData } from "@cubby/schemas/observability";
 import { shopOrderSource } from "@cubby/schemas/shop-fields";
 import { sourceOccurrenceReviewState } from "@cubby/schemas/source-occurrence-fields";
 import { sourceTransactionRecordDisposition } from "@cubby/schemas/source-transaction-record-fields";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -16,27 +16,28 @@ import { matchingDocumentText } from "~/server/domains/image/repo/document-text"
 import { reportRow, reportRows } from "./query";
 const shape = sourcesOverviewData.shape;
 const coverageState = shape.coverageCalendar.element.shape.mailState.enum;
-export function readAttachmentSearch(db: Database) {
-  return reportRow(
-    db,
-    shape.attachmentSearch,
-    sql`WITH images AS (
+export function attachmentSearchSql(recordIds?: SQL) {
+  const within = (id: SQL) =>
+    recordIds ? sql`AND ${id} IN (${recordIds})` : sql``;
+  return sql`WITH images AS (
     SELECT *, "contentType"=${PDF_CONTENT_TYPE} AS pdf,
     ("photoVectorHash" IS NOT NULL AND "photoEmbeddedAt" IS NOT NULL) AS ready,
     coalesce("photoEmbedFailedAt">=now()-interval '6 hours',false) AS backing_off,
     "sha256" IS NOT NULL AND "storageStatus" IS DISTINCT FROM ${ImageStorageStatus.enum.missing} AS eligible
-    FROM "Image" WHERE ${notDeleted("Image")} AND status=${ImageStatus.enum.UPLOADED}
+    FROM "Image" WHERE ${notDeleted("Image")} AND status=${ImageStatus.enum.UPLOADED} ${within(sql`"Image".id`)}
   ) SELECT count(*)::int AS "totalImages",
     count(*) FILTER(WHERE NOT pdf AND ready)::int AS "photoVectorsReady",
     count(*) FILTER(WHERE NOT pdf AND eligible AND NOT ready AND NOT backing_off AND "photoEmbedAttempts"<3)::int AS "photoVectorsPending",
     count(*) FILTER(WHERE NOT pdf AND eligible AND NOT ready AND backing_off AND "photoEmbedAttempts"<3)::int AS "photoVectorsBackingOff",
     count(*) FILTER(WHERE NOT pdf AND eligible AND NOT ready AND "photoEmbedAttempts">=3)::int AS "photoVectorsParked",
     count(*) FILTER(WHERE pdf)::int AS "pdfTotal",
-    (SELECT count(DISTINCT "Image".id)::int FROM "Image" INNER JOIN "AiAnalysis" ON ${matchingDocumentText} WHERE ${notDeleted("Image")} AND "AiAnalysis".result->>'markdown' IS NOT NULL) AS "pdfMarkdownCached",
-    (SELECT count(*)::int FROM "SearchDocument" WHERE ${notDeleted("SearchDocument")} AND "embeddedTextHash" IS NOT NULL AND "embeddedTextHash"="embeddingTextHash") AS "textVectorsReady",
-    (SELECT count(*)::int FROM "SearchDocument" WHERE ${notDeleted("SearchDocument")} AND "embeddedTextHash" IS NOT NULL AND "embeddedTextHash" IS DISTINCT FROM "embeddingTextHash") AS "textVectorsStale",
-    (SELECT count(*)::int FROM "SearchDocument" WHERE ${notDeleted("SearchDocument")} AND "embeddedTextHash" IS NULL) AS "textVectorsMissing" FROM images`,
-  );
+    (SELECT count(DISTINCT "Image".id)::int FROM "Image" INNER JOIN "AiAnalysis" ON ${matchingDocumentText} WHERE ${notDeleted("Image")} ${within(sql`"Image".id`)} AND "AiAnalysis".result->>'markdown' IS NOT NULL) AS "pdfMarkdownCached",
+    (SELECT count(*)::int FROM "SearchDocument" WHERE ${notDeleted("SearchDocument")} ${within(sql`"entityId"`)} AND "embeddedTextHash" IS NOT NULL AND "embeddedTextHash"="embeddingTextHash") AS "textVectorsReady",
+    (SELECT count(*)::int FROM "SearchDocument" WHERE ${notDeleted("SearchDocument")} ${within(sql`"entityId"`)} AND "embeddedTextHash" IS NOT NULL AND "embeddedTextHash" IS DISTINCT FROM "embeddingTextHash") AS "textVectorsStale",
+    (SELECT count(*)::int FROM "SearchDocument" WHERE ${notDeleted("SearchDocument")} ${within(sql`"entityId"`)} AND "embeddedTextHash" IS NULL) AS "textVectorsMissing" FROM images`;
+}
+export function readAttachmentSearch(db: Database) {
+  return reportRow(db, shape.attachmentSearch, attachmentSearchSql());
 }
 export function readBankBalanceSheet(db: Database) {
   return reportRow(

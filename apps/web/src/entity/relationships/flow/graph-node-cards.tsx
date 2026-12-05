@@ -37,11 +37,11 @@ import { formatCurrency } from "~/lib/number-format";
 import { Image } from "~/ui/media/image";
 import { Spinner } from "~/ui/primitives/spinner";
 
+import { useFlowZoomTier } from "./flow-studio-shell";
 import {
   type GraphCanvasInteractionState,
   useGraphCanvasActions,
   useGraphCanvasInteraction,
-  useZoomTier,
 } from "./graph-flow-context";
 import type {
   GraphBranchNodeViewModel,
@@ -491,7 +491,7 @@ const GraphRecordNode = memo(function GraphRecordNode({
 }: NodeProps<GraphRecordFlowNode>) {
   const actions = useGraphCanvasActions();
   const interaction = useGraphCanvasInteraction();
-  const zoomTier = useZoomTier();
+  const zoomTier = useFlowZoomTier();
 
   const { record } = data;
   const color = entityColorFor(record.entityKind);

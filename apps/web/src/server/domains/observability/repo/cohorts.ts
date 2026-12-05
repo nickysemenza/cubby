@@ -17,15 +17,18 @@ import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { reportRows } from "./query";
 const shape = qualityOverviewData.shape;
 const state = entityQualityCheckState.enum;
-export async function readCohorts(db: Database) {
-  const day = householdLocalDate();
-  const checks = scoredEntities.flatMap((kind) =>
+export function qualityRules() {
+  return scoredEntities.flatMap((kind) =>
     dataChecksByEntity[kind].options.map((key) => ({
       kind,
       key,
       version: storedEntryFor(kind).rulesVersion,
     })),
   );
+}
+export async function readCohorts(db: Database) {
+  const day = householdLocalDate();
+  const checks = qualityRules();
   await repositoryQueries(db)
     .execute(sql`WITH rules AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(checks)}::jsonb) AS r(kind text,key text,version int))
  INSERT INTO "QualitySnapshotCohort" ("cohortDate","entityType","checkKey","ruleVersion","satisfiedCount","openCount","exceptedCount","unassessedCount")
