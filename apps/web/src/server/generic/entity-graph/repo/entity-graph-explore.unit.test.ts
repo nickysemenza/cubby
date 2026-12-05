@@ -368,4 +368,80 @@ describe("entity graph exploration", () => {
       ).toBe(true);
     },
   );
+
+  it("populates connectionCount from branches for expanded roots and readCounts for unexpanded nodes without altering completion", async () => {
+    const root = ref("ROOT");
+    const first = ref("FIRST");
+    const second = ref("SECOND");
+    const third = ref("THIRD");
+    const fourth = ref("FOURTH");
+    const edges = [
+      edge("root-first", root, first),
+      edge("root-second", root, second),
+      edge("first-third", first, third),
+      edge("first-fourth", first, fourth),
+    ];
+    const read = graphReader(edges);
+    const countedRoots: string[][] = [];
+    const readCounts = async (roots: readonly EntityRef[]) => {
+      countedRoots.push(roots.map((item) => item.entityId));
+      const graph = await read(roots, 0);
+      return {
+        nodes: [],
+        edges: [],
+        branches: graph.branches,
+        truncated: false,
+      };
+    };
+
+    const enriched = await exploreEntityGraph(root, 1, read, { readCounts });
+    expect(enriched.completion).toEqual({
+      status: "depth-limit",
+      requestedDepth: 1,
+      reachedDepth: 1,
+    });
+    expect(countedRoots).toEqual([[first.entityId, second.entityId]]);
+    expect(
+      Object.fromEntries(
+        enriched.nodes.map((item) => [item.entityId, item.connectionCount]),
+      ),
+    ).toEqual({
+      [root.entityId]: 2,
+      [first.entityId]: 3,
+      [second.entityId]: 1,
+    });
+
+    // Hitting the read budget during the count pass must not flip completion to budget-limit.
+    const skippedCountReads: string[][] = [];
+    const readCapped = await exploreEntityGraph(root, 1, read, {
+      limits: { maxReads: 1 },
+      readCounts: async (roots) => {
+        skippedCountReads.push(roots.map((item) => item.entityId));
+        return readCounts(roots);
+      },
+    });
+    expect(skippedCountReads).toEqual([]);
+    expect(readCapped.completion.status).toBe("depth-limit");
+    expect(
+      Object.fromEntries(
+        readCapped.nodes.map((item) => [item.entityId, item.connectionCount]),
+      ),
+    ).toEqual({
+      [root.entityId]: 2,
+      [first.entityId]: undefined,
+      [second.entityId]: undefined,
+    });
+
+    // A failing count pass is best-effort and leaves the explore result intact.
+    const countFailed = await exploreEntityGraph(root, 1, read, {
+      readCounts: async () => {
+        throw new Error("count timeout");
+      },
+    });
+    expect(countFailed.completion.status).toBe("depth-limit");
+    expect(
+      countFailed.nodes.find((item) => item.entityId === root.entityId)
+        ?.connectionCount,
+    ).toBe(2);
+  });
 });

@@ -48,6 +48,8 @@ export const entityGraphNodeSchema = entityRefSchema.extend({
   image: imageUrlSummary.optional(),
   /** Selected canonical list fields, hydrated once per entity kind, not per card. */
   preview: z.record(z.string(), z.json()).optional(),
+  /** Known total direct connections across declared relationships, for canvas expansion badges. */
+  connectionCount: z.number().int().nonnegative().optional(),
 });
 export type EntityGraphNode = z.infer<typeof entityGraphNodeSchema>;
 

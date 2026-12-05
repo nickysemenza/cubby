@@ -42,6 +42,10 @@ type GraphExploreReader = (
   pageSize: number,
 ) => Promise<EntityGraphOutput>;
 
+type GraphExploreCountsReader = (
+  roots: readonly EntityRef[],
+) => Promise<EntityGraphOutput>;
+
 type Visit = {
   distance: number;
   paths: EntityGraphPath[];
@@ -128,6 +132,51 @@ const uniqueBranches = (
   ).values(),
 ];
 
+const addBranchCounts = (
+  counts: Map<string, number>,
+  branches: readonly EntityGraphBranch[],
+  allowedRoots?: ReadonlySet<string>,
+) => {
+  const unique = new Map<string, EntityGraphBranch>(
+    branches.map((branch) => [branchKey(branch), branch]),
+  );
+  for (const branch of unique.values()) {
+    const key = entityRefKey(branch.root.entityKind, branch.root.entityId);
+    if (allowedRoots && !allowedRoots.has(key)) continue;
+    counts.set(key, (counts.get(key) ?? 0) + branch.totalCount);
+  }
+};
+
+async function enrichConnectionCounts(
+  connectionCounts: Map<string, number>,
+  unexpandedRoots: readonly EntityRef[],
+  readCounts: GraphExploreCountsReader,
+  budget: {
+    reads: number;
+    maxReads: number;
+    maxRootsPerRead: number;
+    deadline: number;
+    now: () => number;
+  },
+): Promise<void> {
+  let reads = budget.reads;
+  for (const batch of chunk(unexpandedRoots, budget.maxRootsPerRead)) {
+    if (reads >= budget.maxReads || budget.now() >= budget.deadline) break;
+    reads += 1;
+    try {
+      const countGraph = await readCounts(batch);
+      const batchKeys = new Set(
+        batch.map((item) => entityRefKey(item.entityKind, item.entityId)),
+      );
+      addBranchCounts(connectionCounts, countGraph.branches, batchKeys);
+      if (countGraph.truncated) break;
+    } catch {
+      // SILENT: connection counts are best-effort enrichment and must not fail exploration.
+      break;
+    }
+  }
+}
+
 /**
  * Bounded breadth-first exploration. A branch page is intentionally read once:
  * its next offset is returned for an explicit client expansion instead of
@@ -142,6 +191,7 @@ export async function exploreEntityGraph(
   options: {
     limits?: Partial<GraphExploreLimits>;
     now?: () => number;
+    readCounts?: GraphExploreCountsReader;
   } = {},
 ): Promise<EntityGraphExploreOutput> {
   const limits = { ...DEFAULT_LIMITS, ...options.limits };
@@ -149,6 +199,7 @@ export async function exploreEntityGraph(
   const deadline = now() + limits.deadlineMs;
   const rootKey = entityRefKey(root.entityKind, root.entityId);
   const acceptedRefs = new Map<string, EntityRef>([[rootKey, root]]);
+  const expandedRoots = new Set<string>();
   const nodes = new Map<string, EntityGraphNode>();
   const edges = new Map<string, EntityGraphEdge>();
   const branches: EntityGraphBranch[] = [];
@@ -172,7 +223,13 @@ export async function exploreEntityGraph(
       }
       reads += 1;
       const graph = await readFrontier(batch, limits.pageSize);
-      if (graph.truncated) budgetReached = true;
+      if (graph.truncated) {
+        budgetReached = true;
+      } else {
+        for (const item of batch) {
+          expandedRoots.add(entityRefKey(item.entityKind, item.entityId));
+        }
+      }
       for (const branch of graph.branches) {
         branches.push(branch);
         if (branch.nextOffset !== null) paginationReached = true;
@@ -305,6 +362,40 @@ export async function exploreEntityGraph(
   const retainedEdgesById = new Map(
     retainedEdges.map((edge) => [edge.id, edge]),
   );
+  const retainedBranches = uniqueBranches(
+    branches,
+    retainedNodeKeys,
+    retainedEdgesById,
+  );
+  const connectionCounts = new Map<string, number>();
+  addBranchCounts(connectionCounts, retainedBranches, retainedNodeKeys);
+  if (options.readCounts) {
+    const unexpandedRoots = [...nodes.entries()]
+      .filter(
+        ([key]) =>
+          retainedNodeKeys.has(key) &&
+          !expandedRoots.has(key) &&
+          !connectionCounts.has(key),
+      )
+      .map(([, node]): EntityRef => ({
+        entityKind: node.entityKind,
+        entityId: node.entityId,
+      }));
+    if (unexpandedRoots.length > 0) {
+      await enrichConnectionCounts(
+        connectionCounts,
+        unexpandedRoots,
+        options.readCounts,
+        {
+          reads,
+          maxReads: limits.maxReads,
+          maxRootsPerRead: limits.maxRootsPerRead,
+          deadline,
+          now,
+        },
+      );
+    }
+  }
   const status =
     budgetReached || pathBudgetReached
       ? "budget-limit"
@@ -317,9 +408,14 @@ export async function exploreEntityGraph(
   return {
     nodes: [...nodes.entries()]
       .filter(([key]) => retainedNodeKeys.has(key))
-      .map(([, node]) => node),
+      .map(([key, node]) => {
+        const connectionCount = connectionCounts.get(key);
+        return connectionCount === undefined
+          ? node
+          : { ...node, connectionCount };
+      }),
     edges: retainedEdges,
-    branches: uniqueBranches(branches, retainedNodeKeys, retainedEdgesById),
+    branches: retainedBranches,
     truncated: status !== "exhausted",
     paths,
     completion: { status, requestedDepth, reachedDepth },
@@ -379,7 +475,31 @@ export async function getEntityGraphExplore(
             };
           }
         },
-        { limits: { deadlineMs: Math.max(0, deadline - Date.now()) } },
+        {
+          limits: { deadlineMs: Math.max(0, deadline - Date.now()) },
+          readCounts: async (roots) => {
+            try {
+              return await readEntityGraph(
+                tx,
+                { roots: [...roots], offset: 0, limit: 0 },
+                { includeImages: false, beforeQuery },
+              );
+            } catch (error) {
+              if (
+                !(error instanceof GraphExploreDeadlineError) &&
+                !isStatementTimeout(error)
+              ) {
+                throw error;
+              }
+              return {
+                nodes: [],
+                edges: [],
+                branches: [],
+                truncated: true,
+              };
+            }
+          },
+        },
       );
     });
   } catch (error) {

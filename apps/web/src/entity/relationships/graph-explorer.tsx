@@ -1,10 +1,16 @@
-import type { EntityRef } from "@cubby/schemas/entity";
+import type { Entity, EntityRef } from "@cubby/schemas/entity";
 import type { EntityGraphNode } from "@cubby/schemas/entity-graph";
+import { countLabel } from "@cubby/shared/pluralize";
+import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/csr/ArrowSquareOut";
+import { PathIcon } from "@phosphor-icons/react/dist/csr/Path";
+import { SidebarSimpleIcon } from "@phosphor-icons/react/dist/csr/SidebarSimple";
+import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useRouter } from "@tanstack/react-router";
 import { cn } from "cn";
 import {
   type ComponentProps,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -13,46 +19,60 @@ import {
 
 import {
   browserEntityDetailLink,
-  entityLabel,
   isBrowserRoutedEntity,
 } from "~/entity/entities";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
-import { Picker } from "~/ui/combobox/picker";
-import type { PickerOption } from "~/ui/combobox/picker-option";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { useIsMobile } from "~/ui/hooks/use-mobile";
-import { Disclosure } from "~/ui/layout/disclosure";
 import { Panel } from "~/ui/layout/panel";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
 import { PrevNextButtons } from "~/ui/navigation/prev-next-buttons";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 import { Button } from "~/ui/primitives/button";
-import { Input } from "~/ui/primitives/input";
 import {
   Sheet,
   SheetContent,
   SheetHeader,
   SheetTitle,
 } from "~/ui/primitives/sheet";
-import { Description } from "~/ui/text/description";
 
-import { EntityGraphPicker } from "./entity-graph-picker";
 import { graphBranchKey, graphRefKey } from "./entity-graph-state";
+import type {
+  GraphLensMode,
+  GraphNodeViewModel,
+} from "./flow/graph-flow-types";
+import {
+  GraphInspectorDock,
+  type GraphInspectorBranchItem,
+  type GraphInspectorTab,
+} from "./flow/graph-inspector-dock";
+import {
+  GraphLeftRail,
+  type GraphPinnedRootItem,
+  type GraphRelationshipTypeStat,
+  type GraphViewMode,
+} from "./flow/graph-left-rail";
+import {
+  computeSubgraphRollup,
+  matchesGraphSpotlight,
+  summarizeSubgraphAnswer,
+  type GraphSubgraphAnswer,
+} from "./flow/graph-lenses";
 import type {
   GraphMapCamera,
   GraphMapCanvas as GraphMapCanvasComponent,
 } from "./graph-map-canvas";
 import { graphBranchCount, parseGraphRecord } from "./graph-map-state";
-import { GraphPathsList, GraphPathExplanation } from "./graph-paths-list";
-import { GraphRecordContent, GraphRecordLink } from "./graph-record-content";
-import { PhysicalConnectionsPanel } from "./physical-connections";
+import { GraphPathsList } from "./graph-paths-list";
 import {
   useGraphExplorer,
   type GraphExplorerOperations,
 } from "./use-graph-explorer";
 
-const GraphLoading = () => <output>Loading graph…</output>;
+const GraphLoading = () => (
+  <output className="flex h-full items-center justify-center text-sm text-muted-foreground">
+    Loading graph…
+  </output>
+);
 
 const RecordProposals = browserOnlyLazy<{ id: string }>(
   import.meta.env.SSR
@@ -105,10 +125,14 @@ export function GraphExplorer({
   initialDepth?: 1 | 2 | 3 | 4;
   operations?: GraphExplorerOperations;
 }) {
+  const router = useRouter();
+  const queryClient = useQueryClient();
+  const isMobile = useIsMobile();
+
   const [depth, setDepth] = useState<1 | 2 | 3 | 4>(initialDepth);
   const model = useGraphExplorer(root, operations, initialSelected, depth);
-  const queryClient = useQueryClient();
   const rootKey = graphRefKey(root);
+
   const [camera] = useState<GraphMapCamera>(
     () =>
       queryClient.getQueryData<GraphMapCamera>(["graph-camera", rootKey]) ?? {
@@ -122,19 +146,59 @@ export function GraphExplorer({
     },
     [queryClient, rootKey, camera],
   );
-  const isMobile = useIsMobile();
-  const [inspecting, setInspecting] = useState(false);
-  const [query, setQuery] = useState("");
-  const [kind, setKind] = useState("");
-  const [toolbarTarget, setToolbarTarget] = useState<HTMLDivElement | null>(
-    null,
-  );
-  const [showList, setShowList] = useState(false);
+
+  // Studio UI state.
+  const [railOpen, setRailOpen] = useState(!embedded);
   const [showInspector, setShowInspector] = useState(false);
-  const listing = showList || Boolean(query.trim());
+  const [inspectorTab, setInspectorTab] =
+    useState<GraphInspectorTab>("overview");
+  const [inspectingMobile, setInspectingMobile] = useState(false);
+  const [viewMode, setViewMode] = useState<GraphViewMode>("map");
+  const [lensMode, setLensMode] = useState<GraphLensMode>("domain");
+
+  // Live canvas spotlight & filters (never hides canvas unless viewMode === "list").
+  const [searchQuery, setSearchQuery] = useState("");
+  const [activeMatchIndex, setActiveMatchIndex] = useState(0);
+  const [hiddenEntityKinds, setHiddenEntityKinds] = useState<Set<Entity>>(
+    () => new Set(),
+  );
+  const [hiddenRelationshipTypes, setHiddenRelationshipTypes] = useState<
+    Set<string>
+  >(() => new Set());
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string>();
+  const [pathPickStartKey, setPathPickStartKey] = useState<string>();
+  const [multiSelectedKeys, setMultiSelectedKeys] = useState<string[]>([]);
+  const [nodeViewModels, setNodeViewModels] = useState<GraphNodeViewModel[]>(
+    [],
+  );
+  const [askResult, setAskResult] = useState<GraphSubgraphAnswer | null>(null);
   const [reveal, setReveal] = useState(0);
   const [canvasGeneration, setCanvasGeneration] = useState(0);
-  const [selectedEdge, setSelectedEdge] = useState<string>();
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Press `/` anywhere outside inputs to jump straight into spotlight search.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey)
+        return;
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      event.preventDefault();
+      setRailOpen(true);
+      requestAnimationFrame(() => searchInputRef.current?.focus());
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   const pathSearch = useGraphPathSearch(
     root,
     initialSelected,
@@ -144,38 +208,161 @@ export function GraphExplorer({
     initialPathStart,
   );
   const { destination, clearPath, path, navigation } = pathSearch;
-  const frame = graphFrameClasses(fill);
+
   const displayed = model.map;
+
+  // Entity type & relationship type stats from the displayed graph (before hiding filters).
+  const entityTypes = useMemo(() => {
+    const countsByKind = new Map<Entity, number>();
+    for (const node of displayed.nodes) {
+      countsByKind.set(
+        node.entityKind,
+        (countsByKind.get(node.entityKind) ?? 0) + 1,
+      );
+    }
+    return [...countsByKind.entries()]
+      .map(([entityKind, count]) => ({ entityKind, count }))
+      .sort(
+        (a, b) => b.count - a.count || a.entityKind.localeCompare(b.entityKind),
+      );
+  }, [displayed.nodes]);
+
+  const relationshipTypes = useMemo<GraphRelationshipTypeStat[]>(() => {
+    const byKey = new Map<string, { label: string; count: number }>();
+    for (const edge of displayed.edges) {
+      const entry = byKey.get(edge.relationshipKey);
+      if (entry) entry.count += 1;
+      else byKey.set(edge.relationshipKey, { label: edge.label, count: 1 });
+    }
+    return [...byKey.entries()]
+      .map(([key, { label, count }]) => ({ key, label, count }))
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+  }, [displayed.edges]);
+
+  // Apply live on-canvas entity & relationship filters (always keep root visible).
+  const filteredNodes = useMemo(() => {
+    if (hiddenEntityKinds.size === 0) return displayed.nodes;
+    return displayed.nodes.filter(
+      (node) =>
+        graphRefKey(node) === rootKey ||
+        !hiddenEntityKinds.has(node.entityKind),
+    );
+  }, [displayed.nodes, hiddenEntityKinds, rootKey]);
+
+  const filteredNodeKeySet = useMemo(
+    () => new Set(filteredNodes.map(graphRefKey)),
+    [filteredNodes],
+  );
+
+  const filteredEdges = useMemo(
+    () =>
+      displayed.edges.filter(
+        (edge) =>
+          !hiddenRelationshipTypes.has(edge.relationshipKey) &&
+          filteredNodeKeySet.has(graphRefKey(edge.source)) &&
+          filteredNodeKeySet.has(graphRefKey(edge.target)),
+      ),
+    [displayed.edges, hiddenRelationshipTypes, filteredNodeKeySet],
+  );
+
+  // Live spotlight matches from search query (using viewModels when ready, falling back to filteredNodes).
+  const viewModelByKey = useMemo(
+    () => new Map(nodeViewModels.map((vm) => [vm.key, vm])),
+    [nodeViewModels],
+  );
+
+  const searchMatches = useMemo(() => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) return [];
+    const matches: EntityGraphNode[] = [];
+    for (const node of filteredNodes) {
+      const key = graphRefKey(node);
+      const vm = viewModelByKey.get(key);
+      if (vm) {
+        if (matchesGraphSpotlight(vm, trimmed)) matches.push(node);
+      } else if (
+        `${node.label} ${node.entityId} ${node.entityKind}`
+          .toLocaleLowerCase()
+          .includes(trimmed.toLocaleLowerCase())
+      ) {
+        matches.push(node);
+      }
+    }
+    return matches;
+  }, [searchQuery, filteredNodes, viewModelByKey]);
+
+  const clampedMatchIndex =
+    searchMatches.length > 0 ? activeMatchIndex % searchMatches.length : 0;
+
+  // Combined highlighted nodes & path edges for canvas spotlighting.
   const highlightedEdges = useMemo(
-    () => new Set(destination ? path?.edgeIds : []),
+    () => new Set(destination ? (path?.edgeIds ?? []) : []),
     [destination, path],
   );
-  const kindOptions = useMemo<PickerOption[]>(
-    () => [
-      { value: "", label: "All types" },
-      ...[...new Set(displayed.nodes.map((node) => node.entityKind))]
-        .sort()
-        .map((type) => ({ value: type, label: entityLabel(type) })),
-    ],
-    [displayed.nodes],
+
+  const pathEdgeSteps = useMemo(() => {
+    const steps = new Map<string, number>();
+    if (destination && path) {
+      path.edgeIds.forEach((edgeId, idx) => steps.set(edgeId, idx + 1));
+    }
+    return steps;
+  }, [destination, path]);
+
+  const highlightedNodes = useMemo(() => {
+    const result = new Set<string>();
+    if (searchQuery.trim().length > 0) {
+      for (const node of searchMatches) result.add(graphRefKey(node));
+    } else if (askResult && askResult.matchingNodeKeys.length > 0) {
+      for (const key of askResult.matchingNodeKeys) result.add(key);
+    }
+    return result;
+  }, [searchQuery, searchMatches, askResult]);
+
+  const rollup = useMemo(() => {
+    const visibleVms = filteredNodes
+      .map((node) => viewModelByKey.get(graphRefKey(node)))
+      .filter((vm): vm is GraphNodeViewModel => vm !== undefined);
+    return computeSubgraphRollup(visibleVms, filteredEdges);
+  }, [filteredNodes, viewModelByKey, filteredEdges]);
+
+  const resolveHref = useCallback(
+    (node: EntityGraphNode) =>
+      isBrowserRoutedEntity(node.entityKind)
+        ? router.buildLocation(
+            browserEntityDetailLink(node.entityKind, node.entityId),
+          ).href
+        : undefined,
+    [router],
   );
-  const edge = displayed.edges.find(
-    (candidate) => candidate.id === selectedEdge,
+
+  const select = useCallback(
+    (key: string, center = false) => {
+      model.select(key);
+      setSelectedEdgeId(undefined);
+      setPathPickStartKey(undefined);
+      setShowInspector(true);
+      setInspectingMobile(true);
+      if (center) setReveal((old) => old + 1);
+    },
+    [model],
   );
-  const matches = displayed.nodes.filter(
-    (node) =>
-      (!kind || node.entityKind === kind) &&
-      `${node.label} ${node.entityId}`
-        .toLocaleLowerCase()
-        .includes(query.trim().toLocaleLowerCase()),
+
+  const handleFindPath = useCallback(
+    (startKey: string, targetKey: string) => {
+      const startRef = parseGraphRecord(startKey);
+      const targetRef = parseGraphRecord(targetKey);
+      if (!startRef || !targetRef) return;
+      pathSearch.setPathStart(startRef);
+      pathSearch.setDestination(targetRef);
+      pathSearch.setPathIndex(0);
+      setPathPickStartKey(undefined);
+      setInspectorTab("paths");
+      setShowInspector(true);
+      setInspectingMobile(true);
+    },
+    [pathSearch],
   );
-  const select = (key: string, center = false) => {
-    model.select(key);
-    setSelectedEdge(undefined);
-    setInspecting(true);
-    setShowInspector(true);
-    if (center) setReveal((old) => old + 1);
-  };
+
   const selectionChange = useRef(onNavigationChange);
   selectionChange.current = onNavigationChange;
   useEffect(() => {
@@ -184,69 +371,129 @@ export function GraphExplorer({
       ...navigation,
     });
   }, [model.selected, navigation]);
-  const edgeSource =
-    edge &&
-    displayed.nodes.find(
-      (node) => graphRefKey(node) === graphRefKey(edge.source),
-    );
-  const edgeTarget =
-    edge &&
-    displayed.nodes.find(
-      (node) => graphRefKey(node) === graphRefKey(edge.target),
-    );
-  const inspector = (
-    <Stack gap="md">
-      <GraphRecordInspector
-        embedded={embedded}
-        model={model}
-        root={root}
-        operations={operations}
-        onRootChange={onRootChange}
-        onClearPath={clearPath}
-        onResetCamera={() => {
-          camera.positions = {};
-          camera.viewport = { x: 32, y: 32, zoom: 1 };
-          setCanvasGeneration((value) => value + 1);
-        }}
-      />
-      {edge && (
-        <Stack
-          gap="sm"
-          className="border-t border-border pt-3"
-          aria-label="Connection evidence"
-        >
-          <h3 className="text-sm font-medium">{edge.label}</h3>
-          <Row gap="sm" wrap>
-            {edgeSource ? (
-              <GraphRecordLink node={edgeSource} />
-            ) : (
-              edge.source.entityId
-            )}
-            <span aria-hidden>→</span>
-            {edgeTarget ? (
-              <GraphRecordLink node={edgeTarget} />
-            ) : (
-              edge.target.entityId
-            )}
-          </Row>
-          <p className="text-xs break-words">Source: {edge.sourceKey}</p>
-          {edge.provenance.map((source) => (
-            <p
-              key={source}
-              className="text-xs break-words text-muted-foreground"
-            >
-              {source}
-            </p>
-          ))}
-        </Stack>
-      )}
-      <GraphPathInspector
-        search={pathSearch}
-        root={root}
-        selected={model.selected}
-      />
-    </Stack>
+
+  // Pinned/extra roots list for the left rail pinboard.
+  const pinnedRoots = useMemo<GraphPinnedRootItem[]>(() => {
+    const rootNode = model.data.nodes.find((n) => graphRefKey(n) === rootKey);
+    const items: GraphPinnedRootItem[] = [
+      {
+        key: rootKey,
+        entityKind: root.entityKind,
+        entityId: root.entityId,
+        label: rootNode?.label ?? root.entityId,
+        isPrimary: true,
+      },
+    ];
+    for (const extra of model.extraRoots) {
+      const key = graphRefKey(extra);
+      const found = model.data.nodes.find((n) => graphRefKey(n) === key);
+      items.push({
+        key,
+        entityKind: extra.entityKind,
+        entityId: extra.entityId,
+        label: found?.label ?? extra.entityId,
+      });
+    }
+    return items;
+  }, [model.data.nodes, model.extraRoots, root, rootKey]);
+
+  const selectedNode = useMemo(
+    () => model.data.nodes.find((node) => graphRefKey(node) === model.selected),
+    [model.data.nodes, model.selected],
   );
+
+  const selectedEdge = useMemo(
+    () => filteredEdges.find((candidate) => candidate.id === selectedEdgeId),
+    [filteredEdges, selectedEdgeId],
+  );
+
+  const selectedBranches = useMemo<GraphInspectorBranchItem[]>(
+    () =>
+      model.data.branches
+        .filter(
+          (branch) =>
+            graphRefKey(branch.root) === model.selected &&
+            branch.totalCount > 0,
+        )
+        .map((branch) => {
+          const key = graphBranchKey(branch.root, branch.relationshipKey);
+          return {
+            key,
+            branch,
+            visibleCount: graphBranchCount(
+              branch,
+              model.counts,
+              root,
+              model.showSiblings,
+            ),
+            isBusy: model.busy.has(key),
+            error: model.errors.get(key),
+          };
+        }),
+    [
+      model.data.branches,
+      model.selected,
+      model.counts,
+      model.showSiblings,
+      model.busy,
+      model.errors,
+      root,
+    ],
+  );
+
+  const multiSelectedViewModels = useMemo(
+    () =>
+      multiSelectedKeys
+        .map((key) => viewModelByKey.get(key))
+        .filter((vm): vm is GraphNodeViewModel => vm !== undefined),
+    [multiSelectedKeys, viewModelByKey],
+  );
+
+  const handleStartNewMap = useCallback(
+    (node: EntityGraphNode) => {
+      clearPath();
+      setAskResult(null);
+      if (graphRefKey(node) === rootKey) {
+        model.restart();
+        camera.positions = {};
+        camera.viewport = { x: 32, y: 32, zoom: 1 };
+        camera.pinned = [];
+        setCanvasGeneration((value) => value + 1);
+      } else {
+        const key = graphRefKey(node);
+        queryClient.removeQueries({
+          queryKey: ["graph-workspace", key],
+          exact: true,
+        });
+        queryClient.removeQueries({
+          queryKey: ["graph-camera", key],
+          exact: true,
+        });
+        onRootChange(node);
+      }
+    },
+    [clearPath, rootKey, model, camera, queryClient, onRootChange],
+  );
+
+  const handleAskMap = useCallback(
+    (question: string) => {
+      const scope =
+        multiSelectedViewModels.length > 1
+          ? multiSelectedViewModels
+          : filteredNodes
+              .map((node) => viewModelByKey.get(graphRefKey(node)))
+              .filter((vm): vm is GraphNodeViewModel => vm !== undefined);
+      const answer = summarizeSubgraphAnswer(question, scope, filteredEdges);
+      setAskResult(answer);
+      return answer;
+    },
+    [multiSelectedViewModels, filteredNodes, viewModelByKey, filteredEdges],
+  );
+
+  const pathPickStartNode = pathPickStartKey
+    ? model.data.nodes.find((n) => graphRefKey(n) === pathPickStartKey)
+    : undefined;
+
   if (model.loading) return <output>Loading relationships…</output>;
   if (model.initial.isError && !model.data.nodes.length)
     return (
@@ -263,154 +510,321 @@ export function GraphExplorer({
         record.
       </p>
     );
+
+  const inspectorProps = {
+    open: showInspector,
+    onClose: () => {
+      setShowInspector(false);
+      setInspectingMobile(false);
+    },
+    embedded,
+    root,
+    selected: selectedNode,
+    selectedKey: model.selected,
+    recordHref: selectedNode ? resolveHref(selectedNode) : undefined,
+    nodes: filteredNodes,
+    edges: filteredEdges,
+    isExpanded:
+      model.expanded.has(model.selected) || model.selected === rootKey,
+    isBusy: model.busy.has(model.selected),
+    isPinned: Boolean(camera.pinned?.includes(model.selected)),
+    atCapacity: model.atCapacity,
+    nodeError: model.errors.get(model.selected),
+    onExpand: (node: EntityGraphNode) => void model.expand(node),
+    onStartNewMap: handleStartNewMap,
+    onTogglePin: () => {
+      // Pinning is primarily controlled from NodeToolbar & drag; reflect toggle via inspector if selected.
+      const current = new Set(camera.pinned ?? []);
+      if (current.has(model.selected)) current.delete(model.selected);
+      else current.add(model.selected);
+      camera.pinned = [...current];
+    },
+    selectedEdge,
+    onClearSelectedEdge: () => setSelectedEdgeId(undefined),
+    multiSelectedNodes: multiSelectedViewModels,
+    onIsolateSelection: () => {
+      if (multiSelectedKeys.length > 0) {
+        setAskResult({
+          headline: `Spotlighted ${countLabel(multiSelectedKeys.length, "selected record")}`,
+          bullets: [],
+          matchingNodeKeys: multiSelectedKeys,
+        });
+      }
+    },
+    onClearSelection: () => {
+      setMultiSelectedKeys([]);
+      setAskResult(null);
+    },
+    branches: selectedBranches,
+    onMoreBranch: (branch: (typeof selectedBranches)[number]["branch"]) =>
+      void model.more(branch),
+    onCollapseBranch: (branch: (typeof selectedBranches)[number]["branch"]) =>
+      model.collapse(branch),
+    operations,
+    pathSearch: {
+      destination: pathSearch.destination,
+      pathIndex: pathSearch.pathIndex,
+      isFetching: pathSearch.paths.isFetching,
+      isError: pathSearch.paths.isError,
+      data: pathSearch.paths.data,
+      onSelectDestination: (value: { entity: Entity; id: string }) => {
+        pathSearch.setPathStart(parseGraphRecord(model.selected) ?? root);
+        pathSearch.setDestination({
+          entityKind: value.entity,
+          entityId: value.id,
+        });
+        pathSearch.setPathIndex(0);
+      },
+      onSelectPathIndex: pathSearch.setPathIndex,
+      onRetry: () => void pathSearch.paths.refetch(),
+      onClearPath: clearPath,
+    },
+    onAskMap: handleAskMap,
+    askResult,
+    onClearAskSpotlight: () => setAskResult(null),
+    suggestionsSlot: selectedNode ? (
+      <RecordProposals id={selectedNode.entityId} />
+    ) : null,
+    activeTab: inspectorTab,
+    onTabChange: setInspectorTab,
+  };
+
+  const frameClass = fill
+    ? "min-h-0 flex-1"
+    : "h-[max(460px,calc(var(--app-viewport-height,100dvh)-280px))]";
+
   return (
-    <Stack gap="md" className={cn("min-w-0", frame.outer)}>
-      <Row gap="sm" wrap>
-        <PrevNextButtons
-          previous={{
-            label: "Previous record",
-            disabled: model.history.cursor === 0,
-            onClick: () => {
-              model.back(-1);
-              setReveal((old) => old + 1);
-            },
+    <div
+      className={cn(
+        "relative flex min-w-0 overflow-hidden bg-background",
+        !fill && "rounded-xl border border-border",
+        frameClass,
+      )}
+    >
+      {/* Collapsible Flowly left rail */}
+      {!isMobile && (
+        <GraphLeftRail
+          open={railOpen}
+          onToggleOpen={() => setRailOpen((value) => !value)}
+          searchQuery={searchQuery}
+          onSearchQueryChange={(value) => {
+            setSearchQuery(value);
+            setActiveMatchIndex(0);
+            if (value.trim().length > 0) setAskResult(null);
           }}
-          next={{
-            label: "Next record",
-            disabled: model.history.cursor >= model.history.trail.length - 1,
-            onClick: () => {
-              model.back(1);
-              setReveal((old) => old + 1);
-            },
+          searchMatchCount={searchMatches.length}
+          activeMatchIndex={clampedMatchIndex}
+          onPrevMatch={() => {
+            if (searchMatches.length === 0) return;
+            const nextIndex =
+              (clampedMatchIndex - 1 + searchMatches.length) %
+              searchMatches.length;
+            setActiveMatchIndex(nextIndex);
+            const target = searchMatches[nextIndex];
+            if (target) select(graphRefKey(target), true);
           }}
-        />
-        <Input
-          aria-label="Find explored records"
-          placeholder="Find in this map…"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          className="order-first w-full min-w-0 basis-full md:order-none md:w-auto md:flex-1 md:basis-auto"
-        />
-        <Picker
-          mode="choose"
-          label="Filter map records"
-          className="w-32"
-          options={kindOptions}
-          value={kind}
-          onValueChange={(value) => {
-            setKind(value ?? "");
-            setShowList(true);
+          onNextMatch={() => {
+            if (searchMatches.length === 0) return;
+            const nextIndex = (clampedMatchIndex + 1) % searchMatches.length;
+            setActiveMatchIndex(nextIndex);
+            const target = searchMatches[nextIndex];
+            if (target) select(graphRefKey(target), true);
           }}
-        />
-        {onList || embedded ? (
-          <>
-            <Link
-              to="/graph"
-              search={{
-                entity: root.entityKind,
-                root: root.entityId,
-                selected: model.selected,
-              }}
-              className="text-sm text-primary"
-            >
-              Open graph
-            </Link>
-            {onList ? (
-              <Button variant="ghost" onClick={onList}>
-                Relations list
-              </Button>
-            ) : null}
-          </>
-        ) : null}
-        <Picker
-          mode="choose"
-          label="Relationship depth"
-          className="w-28"
-          value={String(depth)}
-          options={[
-            { value: "1", label: "1 link" },
-            { value: "2", label: "2 links" },
-            { value: "3", label: "3 links" },
-            { value: "4", label: "4 links" },
-          ]}
-          onValueChange={(value) => {
-            const next = ([1, 2, 3, 4] as const).find(
-              (item) => String(item) === value,
-            );
-            if (next && next !== depth) {
+          searchInputRef={searchInputRef}
+          pinnedRoots={pinnedRoots}
+          onAddRoot={(value) =>
+            void model.addRoot({ entityKind: value.entity, entityId: value.id })
+          }
+          onRemoveRoot={(item) => model.removeRoot(item.key)}
+          onSelectRoot={(item) => select(item.key, true)}
+          depth={depth}
+          onDepthChange={(next) => {
+            if (next !== depth) {
               model.restart();
               setDepth(next);
             }
           }}
+          viewMode={viewMode}
+          onViewModeChange={setViewMode}
+          entityTypes={entityTypes}
+          hiddenEntityKinds={hiddenEntityKinds}
+          onToggleEntityKind={(entityKind) => {
+            setHiddenEntityKinds((old) => {
+              const next = new Set(old);
+              if (next.has(entityKind)) next.delete(entityKind);
+              else next.add(entityKind);
+              return next;
+            });
+          }}
+          onIsolateEntityKind={(entityKind) => {
+            const others = entityTypes
+              .map((item) => item.entityKind)
+              .filter((kind) => kind !== entityKind);
+            setHiddenEntityKinds(new Set(others));
+          }}
+          onResetEntityKinds={() => setHiddenEntityKinds(new Set())}
+          relationshipTypes={relationshipTypes}
+          hiddenRelationshipTypes={hiddenRelationshipTypes}
+          onToggleRelationshipType={(relationshipKey) => {
+            setHiddenRelationshipTypes((old) => {
+              const next = new Set(old);
+              if (next.has(relationshipKey)) next.delete(relationshipKey);
+              else next.add(relationshipKey);
+              return next;
+            });
+          }}
+          onResetRelationshipTypes={() => setHiddenRelationshipTypes(new Set())}
+          rollup={rollup}
+          loadedNodeCount={model.data.nodes.length}
         />
-        <Button
-          variant="outline"
-          size="sm"
-          aria-pressed={showList}
-          onClick={() => setShowList((value) => !value)}
-        >
-          Paths list
-        </Button>
-        {!isMobile ? (
-          <Button
-            variant="outline"
-            size="sm"
-            aria-pressed={showInspector}
-            onClick={() => setShowInspector((value) => !value)}
-          >
-            Inspector
-          </Button>
-        ) : null}
-        <div ref={setToolbarTarget} className="flex items-center gap-2" />
-        <span className="ml-auto text-2xs text-muted-foreground">
-          {displayed.nodes.length} visible · {model.data.nodes.length} loaded ·{" "}
-          {displayed.edges.length} connections
-        </span>
-        {isMobile && (
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setInspecting(true)}
-          >
-            Inspect selection
-          </Button>
-        )}
-      </Row>
-      {model.errors.size > 0 ? (
-        <ErrorDisplay error={model.errors.values().next().value} />
-      ) : null}
-      {model.atCapacity && (
-        <output className="text-sm">
-          Map capacity reached: 500 records or 1,000 connections. Start a new
-          map from a selected record to continue.
-        </output>
       )}
-      <div
-        className={cn(
-          "grid min-w-0 gap-3",
-          showInspector && "md:grid-cols-[minmax(0,1fr)_280px]",
-          frame.grid,
+
+      {/* Main full-bleed canvas stage */}
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+        {/* Top-left floating compact studio bar */}
+        <div className="pointer-events-none absolute top-3 right-3 left-3 z-20 flex flex-wrap items-center justify-between gap-2">
+          <div className="pointer-events-auto flex items-center gap-1 rounded-xl bg-card/95 p-1 shadow-sm ring-1 ring-border backdrop-blur-sm">
+            <PrevNextButtons
+              previous={{
+                label: "Previous record",
+                disabled: model.history.cursor === 0,
+                onClick: () => {
+                  model.back(-1);
+                  setReveal((old) => old + 1);
+                },
+              }}
+              next={{
+                label: "Next record",
+                disabled:
+                  model.history.cursor >= model.history.trail.length - 1,
+                onClick: () => {
+                  model.back(1);
+                  setReveal((old) => old + 1);
+                },
+              }}
+            />
+            {embedded || onList ? (
+              <>
+                <Link
+                  to="/graph"
+                  search={{
+                    entity: root.entityKind,
+                    root: root.entityId,
+                    selected: model.selected,
+                  }}
+                  className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-primary hover:bg-muted"
+                >
+                  <ArrowSquareOutIcon className="size-3.5" aria-hidden />
+                  Open studio
+                </Link>
+                {onList ? (
+                  <Button variant="ghost" size="sm" onClick={onList}>
+                    Relations list
+                  </Button>
+                ) : null}
+              </>
+            ) : null}
+          </div>
+
+          {/* Center path-picking banner */}
+          {pathPickStartKey && (
+            <div className="pointer-events-auto flex items-center gap-2 rounded-xl bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground shadow-sm">
+              <PathIcon className="size-3.5" aria-hidden />
+              <span>
+                Click any record to find shortest path from{" "}
+                <strong>{pathPickStartNode?.label ?? pathPickStartKey}</strong>
+              </span>
+              <button
+                type="button"
+                aria-label="Cancel path selection"
+                onClick={() => setPathPickStartKey(undefined)}
+                className="rounded p-0.5 hover:bg-primary-foreground/15"
+              >
+                <XIcon className="size-3.5" aria-hidden />
+              </button>
+            </div>
+          )}
+
+          {/* Top-right inspector toggle & alerts */}
+          <div className="pointer-events-auto flex items-center gap-1.5">
+            {askResult && askResult.matchingNodeKeys.length > 0 && (
+              <div className="flex items-center gap-1.5 rounded-xl bg-card/95 px-2.5 py-1 text-xs shadow-sm ring-1 ring-primary/40 backdrop-blur-sm">
+                <span className="max-w-48 truncate font-medium">
+                  {askResult.headline}
+                </span>
+                <button
+                  type="button"
+                  aria-label="Clear map spotlight"
+                  onClick={() => setAskResult(null)}
+                  className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                >
+                  <XIcon className="size-3" aria-hidden />
+                </button>
+              </div>
+            )}
+            <Button
+              variant={showInspector ? "secondary" : "outline"}
+              size="sm"
+              className="rounded-xl bg-card/95 shadow-sm backdrop-blur-sm"
+              aria-pressed={showInspector}
+              onClick={() => {
+                if (isMobile) setInspectingMobile((value) => !value);
+                else setShowInspector((value) => !value);
+              }}
+            >
+              <SidebarSimpleIcon className="size-3.5" aria-hidden />
+              {isMobile ? "Inspect" : "Inspector"}
+            </Button>
+          </div>
+        </div>
+
+        {/* Non-blocking error / capacity banners */}
+        {(model.errors.size > 0 || model.atCapacity) && (
+          <div className="pointer-events-auto absolute top-14 right-3 left-3 z-20 flex flex-col gap-1.5">
+            {model.errors.size > 0 ? (
+              <ErrorDisplay error={model.errors.values().next().value} />
+            ) : null}
+            {model.atCapacity ? (
+              <output className="rounded-lg border border-border bg-card/95 px-3 py-1.5 text-xs text-muted-foreground shadow-sm backdrop-blur-sm">
+                Map capacity reached: 500 records or 1,000 connections. Start a
+                new map from a selected record to continue.
+              </output>
+            ) : null}
+          </div>
         )}
-      >
-        <div className="relative min-h-0">
+
+        {/* Canvas or Paths List */}
+        <div className="relative min-h-0 flex-1">
           <div
             className="h-full"
             style={{
-              visibility: listing ? "hidden" : "visible",
+              visibility: viewMode === "list" ? "hidden" : "visible",
             }}
-            inert={listing}
+            inert={viewMode === "list"}
           >
             <GraphMapCanvas
               key={canvasGeneration}
               camera={camera}
               root={root}
-              toolbarTarget={toolbarTarget}
-              nodes={displayed.nodes}
-              edges={displayed.edges}
+              nodes={filteredNodes}
+              edges={filteredEdges}
               anchors={model.map.anchors}
               branches={model.data.branches}
               counts={model.counts}
               busy={model.busy}
+              expanded={model.expanded}
+              onExpandNode={(ref) => void model.expand(ref)}
+              onReRoot={(ref) => {
+                const target = model.data.nodes.find(
+                  (node) => graphRefKey(node) === graphRefKey(ref),
+                );
+                if (target) handleStartNewMap(target);
+              }}
+              onFindPath={handleFindPath}
+              pathStartKey={pathPickStartKey}
+              onStartPathFrom={(key) => setPathPickStartKey(key)}
+              onSelectionChangeNodes={setMultiSelectedKeys}
+              onNodeViewModelsChange={setNodeViewModels}
               showSiblings={model.showSiblings}
               onToggleSiblings={model.toggleSiblings}
               onCollapseAll={() => {
@@ -431,246 +845,67 @@ export function GraphExplorer({
                 else void model.more(branch);
               }}
               selected={model.selected}
-              selectedEdge={selectedEdge}
+              selectedEdge={selectedEdgeId}
               onSelect={select}
               onSelectEdge={(key) => {
-                setSelectedEdge(key);
-                setInspecting(true);
-                setShowInspector(true);
+                setSelectedEdgeId(key);
+                if (key) {
+                  setInspectorTab("overview");
+                  setShowInspector(true);
+                  setInspectingMobile(true);
+                }
               }}
               reveal={reveal}
               highlightedEdges={highlightedEdges}
+              highlightedNodes={highlightedNodes}
+              pathEdgeSteps={pathEdgeSteps}
+              resolveHref={resolveHref}
+              fullBleed
+              lensMode={lensMode}
+              onLensModeChange={setLensMode}
             />
           </div>
-          {listing && (
+
+          {viewMode === "list" && (
             <Panel
               tone="default"
               flush
-              className="absolute inset-0 overflow-auto"
+              className="absolute inset-0 overflow-auto pt-14"
               aria-label="Map records"
             >
               <GraphPathsList
                 root={root}
-                nodes={displayed.nodes}
-                edges={displayed.edges}
-                matches={matches}
+                nodes={filteredNodes}
+                edges={filteredEdges}
+                matches={searchQuery.trim() ? searchMatches : filteredNodes}
                 onSelect={(key) => {
                   select(key, true);
-                  setQuery("");
-                  setShowList(false);
+                  setViewMode("map");
                 }}
               />
             </Panel>
           )}
         </div>
-        {!isMobile && showInspector && (
-          <aside
-            className="overflow-auto border-l border-border pl-4"
-            aria-label="Graph inspector"
-          >
-            {inspector}
-          </aside>
-        )}
       </div>
+
+      {/* Smooth collapsible right inspector dock (desktop) */}
+      {!isMobile && <GraphInspectorDock {...inspectorProps} />}
+
+      {/* Mobile bottom sheet inspector */}
       {isMobile && (
-        <Sheet open={inspecting} onOpenChange={setInspecting}>
+        <Sheet open={inspectingMobile} onOpenChange={setInspectingMobile}>
           <SheetContent
             side="bottom"
-            className="max-h-[75dvh] overflow-auto p-4"
+            className="max-h-[80dvh] overflow-hidden p-0"
           >
-            <SheetHeader>
+            <SheetHeader className="sr-only">
               <SheetTitle>Graph inspector</SheetTitle>
             </SheetHeader>
-            {inspector}
+            <GraphInspectorDock {...inspectorProps} open inSheet />
           </SheetContent>
         </Sheet>
       )}
-    </Stack>
-  );
-}
-
-function GraphRecordInspector({
-  model,
-  root,
-  operations,
-  onRootChange,
-  onResetCamera,
-  onClearPath,
-  embedded,
-}: {
-  model: ReturnType<typeof useGraphExplorer>;
-  root: EntityRef;
-  embedded: boolean;
-  operations: GraphExplorerOperations;
-  onRootChange: (root: EntityRef) => void;
-  onResetCamera: () => void;
-  onClearPath: () => void;
-}) {
-  const router = useRouter();
-  const queryClient = useQueryClient();
-  const rootKey = graphRefKey(root);
-  const selected = model.data.nodes.find(
-    (node) => graphRefKey(node) === model.selected,
-  );
-  const Title = embedded && model.selected === rootKey ? "p" : "h2";
-  const branches = model.data.branches.filter(
-    (branch) =>
-      graphRefKey(branch.root) === model.selected && branch.totalCount > 0,
-  );
-  const recordLink = (node: EntityGraphNode) =>
-    isBrowserRoutedEntity(node.entityKind)
-      ? router.buildLocation(
-          browserEntityDetailLink(node.entityKind, node.entityId),
-        ).href
-      : undefined;
-  return (
-    <Stack gap="md">
-      {selected ? (
-        <>
-          <Stack gap="sm">
-            <span className="text-xs text-muted-foreground">
-              {entityLabel(selected.entityKind)} · {selected.entityId}
-            </span>
-            {/* On its own detail page the root record is already the page heading. */}
-            <Title className="sr-only">{selected.label}</Title>
-            <GraphRecordContent node={selected} />
-            <GraphPathExplanation
-              root={root}
-              selected={model.selected}
-              nodes={model.map.nodes}
-              edges={model.map.edges}
-            />
-            {recordLink(selected) && (
-              <Link
-                to={recordLink(selected)}
-                className="text-sm text-primary underline"
-              >
-                Open record
-              </Link>
-            )}
-            <Row gap="sm" wrap>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={
-                  model.busy.has(model.selected) ||
-                  model.expanded.has(model.selected) ||
-                  model.selected === graphRefKey(root) ||
-                  model.atCapacity
-                }
-                onClick={() => void model.expand(selected)}
-              >
-                {model.busy.has(model.selected)
-                  ? "Loading connections…"
-                  : "Expand connections"}
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  onClearPath();
-                  if (graphRefKey(selected) === rootKey) {
-                    model.restart();
-                    onResetCamera();
-                  } else {
-                    queryClient.removeQueries({
-                      queryKey: ["graph-workspace", graphRefKey(selected)],
-                      exact: true,
-                    });
-                    queryClient.removeQueries({
-                      queryKey: ["graph-camera", graphRefKey(selected)],
-                      exact: true,
-                    });
-                    onRootChange(selected);
-                  }
-                }}
-              >
-                Start new map here
-              </Button>
-            </Row>
-            {model.errors.has(model.selected) && (
-              <ErrorDisplay
-                error={model.errors.get(model.selected)}
-                title="connections"
-                onRetry={() => void model.expand(selected)}
-              />
-            )}
-          </Stack>
-          <Stack gap="sm" aria-label="Relationship branches">
-            {branches.map((branch) => {
-              const key = graphBranchKey(branch.root, branch.relationshipKey);
-              const count = graphBranchCount(
-                branch,
-                model.counts,
-                root,
-                model.showSiblings,
-              );
-              return (
-                <Stack
-                  key={key}
-                  gap="sm"
-                  className="border-t border-border pt-3"
-                >
-                  <Row align="center" gap="sm">
-                    <h3 className="flex-1 text-sm font-medium">
-                      {branch.label}
-                    </h3>
-                    <span className="text-xs text-muted-foreground">
-                      {count} of {branch.totalCount}
-                    </span>
-                  </Row>
-                  <Row gap="sm" wrap>
-                    {count < branch.totalCount && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={
-                          model.busy.has(key) ||
-                          (model.atCapacity && count >= branch.items.length)
-                        }
-                        onClick={() => void model.more(branch)}
-                      >
-                        {model.busy.has(key)
-                          ? "Loading…"
-                          : count
-                            ? "Show more"
-                            : "Expand"}
-                      </Button>
-                    )}
-                    {count > 0 && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={model.busy.has(key)}
-                        onClick={() => model.collapse(branch)}
-                      >
-                        Collapse
-                      </Button>
-                    )}
-                    {model.errors.has(key) && (
-                      <ErrorDisplay
-                        error={model.errors.get(key)}
-                        title="this branch"
-                        onRetry={() => void model.more(branch)}
-                      />
-                    )}
-                  </Row>
-                </Stack>
-              );
-            })}
-          </Stack>
-          <PhysicalConnectionsPanel
-            subject={selected}
-            operations={operations}
-          />
-          <Disclosure summary="Review suggestions" defaultOpen={false}>
-            <RecordProposals id={selected.entityId} />
-          </Disclosure>
-        </>
-      ) : (
-        <Description>Select a record to inspect its connections.</Description>
-      )}
-    </Stack>
+    </div>
   );
 }
 
@@ -729,10 +964,10 @@ function useGraphPathSearch(
     }),
     [destination, pathStart],
   );
-  const clearPath = () => {
+  const clearPath = useCallback(() => {
     model.clearPath();
     setDestination(undefined);
-  };
+  }, [model]);
   return {
     clearPath,
     navigation,
@@ -745,91 +980,4 @@ function useGraphPathSearch(
     paths,
     path,
   };
-}
-
-function GraphPathInspector({
-  search,
-  root,
-  selected,
-}: {
-  search: ReturnType<typeof useGraphPathSearch>;
-  root: EntityRef;
-  selected: string;
-}) {
-  const {
-    destination,
-    setDestination,
-    clearPath,
-    setPathStart,
-    pathIndex,
-    setPathIndex,
-    paths,
-  } = search;
-  return (
-    <Disclosure
-      summary="Find a path"
-      className="border-t border-border pt-3"
-      defaultOpen={Boolean(destination)}
-    >
-      <Stack gap="sm" className="pt-2">
-        <EntityGraphPicker
-          label="Destination"
-          placeholder="Find a destination record…"
-          onSelect={(value) => {
-            setPathStart(parseGraphRecord(selected) ?? root);
-            setDestination({ entityKind: value.entity, entityId: value.id });
-            setPathIndex(0);
-          }}
-        />
-        {destination && (
-          <>
-            {paths.isFetching && <output>Searching for paths…</output>}
-            {paths.isError && (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => void paths.refetch()}
-              >
-                Retry path search
-              </Button>
-            )}
-            {paths.data?.paths.map((candidate, index) => (
-              <Button
-                key={candidate.edgeIds.join(":")}
-                variant={index === pathIndex ? "secondary" : "ghost"}
-                size="sm"
-                onClick={() => setPathIndex(index)}
-              >
-                Path {index + 1} · {candidate.edgeIds.length} connections
-              </Button>
-            ))}
-            {paths.data && !paths.data.paths.length && (
-              <p className="text-xs">
-                {paths.data.completion === "exhausted"
-                  ? "No connection found."
-                  : "No path found within the search limits."}
-              </p>
-            )}
-            {paths.data && !paths.data.shortestPathCertain && (
-              <p className="text-xs">
-                Search limits prevent confirming the shortest path.
-              </p>
-            )}
-            <Button variant="ghost" size="sm" onClick={clearPath}>
-              Clear path
-            </Button>
-          </>
-        )}
-      </Stack>
-    </Disclosure>
-  );
-}
-
-function graphFrameClasses(fill: boolean) {
-  return fill
-    ? { outer: "min-h-0 flex-1", grid: "min-h-0 flex-1" }
-    : {
-        outer: "",
-        grid: "h-[max(360px,calc(var(--app-viewport-height,100dvh)-340px))]",
-      };
 }
