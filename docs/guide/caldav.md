@@ -7,17 +7,46 @@ CalDAV Account → Manual. Use HTTPS. Passwords are displayed once; replacing or
 revoking one invalidates it on every connected device.
 
 The account exposes **Cubby Tasks**, **Cubby Completed Tasks**, and **Cubby
-Meals**. Create, rename, and reschedule records in Calendar. Delete records and
-complete or reopen Tasks in Cubby. Creating in Completed Tasks creates a
-completed Task. Meal times snap to the nearest household-local slot, with ties
-choosing the earlier slot. All-day Meals are unslotted. Tasks become all-day
-ranges; Calendar notes, locations, and alarms are discarded. Recurrence,
-invitations, sharing, calendar creation, and cross-calendar moves are unsupported.
+Meals**. Create, rename, and reschedule records in Calendar. Delete records in
+Cubby, and complete or reopen Tasks in Cubby or Reminders. Creating in Completed
+Tasks creates a completed Task. Task events created in Calendar need an
+`X-CUBBY-TRADE` property, which Calendar.app cannot set; create Tasks in
+Reminders instead. Meal times snap to the nearest household-local slot, with
+ties choosing the earlier slot. All-day Meals are unslotted. Tasks become
+all-day ranges; Calendar notes, locations, and alarms are discarded.
+Recurrence, invitations, sharing, calendar creation, and cross-calendar moves
+are unsupported.
 
 The secondary **Read-only subscriptions** section provides Everything, Meals,
 and Tasks feeds. Their URL tokens are independent of the app password. These
 retain the rolling subscription window; CalDAV includes all Meals and dated
 Tasks. Everything does not include the in-app calendar's expenses/project spans.
+
+## Reminders
+
+Turn on Reminders for the same CalDAV account to add two VTODO lists:
+
+- **Cubby Reminders** shows every top-level Task that is Not started, In
+  progress, or Done, dated or undated. Subtasks and Later or Blocked Tasks stay
+  out.
+- **My Cubby Reminders** shows the same Tasks narrowed to the ones assigned to
+  the signed-in user's household member. Each login sees only its own list.
+
+Create, rename, reschedule, check off, and reopen reminders in Reminders.
+Deleting is Cubby-only. Cubby picks a new reminder's trade automatically from
+its title; if classification is unavailable the Task is filed as Other and the
+create still succeeds. Creating in My Cubby Reminders assigns the Task to your
+member, so your Cubby login must be linked to a household member first.
+Otherwise the create is refused.
+
+A due date becomes the Task's due day. A start date before the due date becomes
+a due range. Times are reduced to household-local days. Repeating reminders
+are refused; notes, alarms, priorities, and subtask links are discarded.
+Checking off a reminder completes the Task on the reminder's completion day,
+and unchecking a Done Task reopens it as Not started. Re-saving an open
+reminder leaves an In progress Task In progress and keeps its dates unchanged.
+A dated, eligible Task appears in both Calendar and Reminders; edits from
+either side update the same Task.
 
 ## Storage and writes
 
@@ -26,10 +55,14 @@ Calendar Durable Object's SQLite storage. No cache miss opens PostgreSQL. Before
 a publication exists the DO returns temporary unavailability.
 
 PostgreSQL owns Tasks and Meals. The DO owns credentials and durable resource
-identities. Cubby-created records use shortcode-based filenames and UIDs;
-client-created records keep their UID and filename. Identity mappings survive
-snapshot replacement, temporarily undated Tasks, completion/reopening, and
-deletion. Resetting DO storage loses client identity metadata.
+identities. Each placement scope (calendar events, Cubby Reminders, and My
+Cubby Reminders) keeps its own identity for a record. Cubby-created resources
+use shortcode-based filenames and UIDs, with `-todo` and `-my-todo` UID
+suffixes for the two Reminders lists; client-created resources keep their UID
+and filename. Identity mappings survive snapshot replacement, temporarily
+undated Tasks, completion/reopening, and deletion. Resetting DO storage loses
+client identity metadata. Every collection reports a `getctag` that changes
+whenever a refresh or write publishes.
 
 Creates and updates use the canonical entity kernel, auditing, search updates,
 and normal after-commit side effects. Transactional comparison of projected
@@ -44,21 +77,20 @@ A missing receipt never authorizes mutation replay. Markers from before receipt
 capture remain unresolved; a nearby audit timestamp or matching title is not
 identity evidence. Conflicting durable identities remain unresolved as well.
 
-Successful writes publish their own canonical CalDAV resource directly into
-SQLite, atomically with its durable identity and marker removal. They do not
-wait for a rebuild of unrelated collections or subscription feeds. Dirty
-notifications refresh subscriptions through the existing alarm. Failures before
-receipt capture release their marker: semantic changes cannot commit before that
-proof is durable. An unchanged Task PUT needs no audit receipt. A missing
-PostgreSQL binding or a failed dirty alarm creates no marker.
+Successful writes publish every canonical CalDAV placement of the record
+directly into SQLite, atomically with its durable identity and marker removal.
+They do not wait for a rebuild of unrelated collections or subscription feeds.
+Dirty notifications refresh subscriptions through the existing alarm. Failures
+before receipt capture release their marker: semantic changes cannot commit
+before that proof is durable. An unchanged Task PUT needs no audit receipt. A
+missing PostgreSQL binding or a failed dirty alarm creates no marker.
 
-An uncertain outcome blocks only that resource (including the other Task
-collection and matching UID). Reads, unrelated writes and projection refresh
-remain available. In Settings → Calendar state, inspect the record in Cubby
-before choosing **Clear uncertain write**. Clearing only releases the marker;
-it does not repeat, undo, or delete anything. An unresolved legacy create can
-appear under a shortcode-based resource if its client mapping was never saved;
-inspect for duplicates before creating again.
+An uncertain outcome blocks only that resource (including the other placements
+of the same Task and any matching UID). Reads, unrelated writes and projection refresh remain available. In Settings → Calendar state, inspect the
+record in Cubby before choosing **Clear uncertain write**. Clearing only
+releases the marker; it does not repeat, undo, or delete anything. An unresolved
+legacy create can appear under a shortcode-based resource if its client mapping
+was never saved; inspect for duplicates before creating again.
 
 Calendar-affecting mutations notify the projection after commit. Companion image
 lease renewals and releases, and push-registration teardown do not change calendar
