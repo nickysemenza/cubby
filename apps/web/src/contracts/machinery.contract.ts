@@ -127,7 +127,7 @@ export const machineryContract = defineContract(
       invalidates: ["runOnly"],
     }),
     runNow: mutation({
-      exposure: "internal",
+      exposure: "capability",
       description:
         "Promote one visible, ready routine work item and wake the background runner.",
       input: z.strictObject({ itemId: z.string().regex(/^[0-9a-f]{32}$/) }),
@@ -167,7 +167,7 @@ export const machineryContract = defineContract(
       cache: { tags: ENTITY_ROOT_TAGS, profile: "live-status" },
     }),
     runWork: query({
-      exposure: "internal",
+      exposure: "capability",
       description: "Scopes, asks and passes carrying this Run.",
       input: z.strictObject({ runId: runShortcode }),
       output: runWork,

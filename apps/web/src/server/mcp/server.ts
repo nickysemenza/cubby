@@ -8,7 +8,7 @@ import {
 } from "@modelcontextprotocol/server";
 import { type JSONType, z } from "zod";
 
-import { getSourceRelease } from "~/server/cf-env";
+import { getRuntimeInfo } from "~/server/cf-env";
 import { ENTITY_KERNEL_ENTITIES } from "~/server/entity-kernel/contracts";
 import {
   PLAYBOOK_FILES,
@@ -159,11 +159,19 @@ function registerPlaybookResources(server: McpServer) {
   }
 }
 
+/** Production reports its deployed commit; every other environment marks itself `dev-`. */
+function mcpServerVersion(): string {
+  const { release, worker } = getRuntimeInfo();
+  return worker.environment === "production"
+    ? release.commit
+    : `dev-${release.commit}`;
+}
+
 export function createMcpServer() {
   const server = new McpServer(
     {
       name: "cubby",
-      version: `dev-${getSourceRelease().commit}`,
+      version: mcpServerVersion(),
     },
     {
       instructions: MCP_SERVER_INSTRUCTIONS,

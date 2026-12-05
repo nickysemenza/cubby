@@ -35,7 +35,8 @@ const liveRead = {
     }),
   ]),
 } as const;
-const change = () => mutation({ input: z.undefined(), output: shopStatus });
+const change = (note: string) =>
+  mutation({ input: z.undefined(), output: shopStatus, note });
 export const shopContract = defineContract(
   "shop",
   {
@@ -73,6 +74,9 @@ export const shopContract = defineContract(
       input: z.object({ id: z.string().min(1).max(128) }),
     }),
     orderPayload: query({
+      exposure: "capability",
+      description:
+        "Read a materialized shopOrder's raw Shop payload plus its linked shipments, expenses, and variant-mapped products.",
       input: z.object({ id: shortcodeSchema("shopOrder") }),
       output: z.object({
         rawPayload: z.record(z.string(), z.json()),
@@ -101,20 +105,31 @@ export const shopContract = defineContract(
       cache: { tags: [["shopOrder"], ["shipment"], ["expense"], ["product"]] },
     }),
     status: query({
+      exposure: "capability",
+      description:
+        "Read the calling member's Shop connection state: connected, account email, current issue, and rate-limit retryAfterMs.",
       input: z.undefined(),
       output: shopStatus,
       cache: { profile: "live-status" },
     }),
     syncNow: mutation({
+      exposure: "capability",
+      openWorld: true,
+      description:
+        "Start or join a shop_sync Run for incremental sync or dated historical backfill (mode backfill with from) for the connected member's Shop account. Returns the Run shortcode.",
       input: z.object({
         mode: z.enum(["incremental", "backfill"]).default("incremental"),
         from: z.iso.date().optional(),
       }),
       output: z.object({ run: shortcodeSchema("run") }),
     }),
-    startDevice: change(),
-    pollDevice: change(),
-    disconnect: change(),
+    startDevice: change(
+      "Interactive Shop OAuth device login flow; browser/native only",
+    ),
+    pollDevice: change(
+      "Interactive Shop OAuth device login flow; browser/native only",
+    ),
+    disconnect: change("Member account disconnect; browser/native only"),
   },
   { exposure: "view", mcpToolGroup: "shop_read" },
 );

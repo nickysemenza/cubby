@@ -1,4 +1,5 @@
 import type { CalendarFeedInspection } from "@cubby/schemas/calendar";
+import { vendorShortcode as vendorShortcodeSchema } from "@cubby/schemas/identifiers";
 import {
   nocTopologyData,
   type NocTopology,
@@ -12,6 +13,7 @@ import {
 
 import type { Database } from "~/server/db/database";
 import { readScheduledJobs } from "~/server/domains/work/repo/scheduled-jobs";
+import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { readExecutionMetrics } from "~/server/observability/execution-metrics";
 import { readWithNightSnapshot } from "~/server/observability/snapshot-cache";
 
@@ -58,8 +60,17 @@ export async function readNocTopology(
     now: Date,
   ) => Promise<{ runs: number; work: number }>,
 ): Promise<NocTopology> {
-  const { window = "7d", vendorId } = input;
-  const key = ["noc", window, ...(vendorId ? [vendorId] : [])].join(":");
+  const { window = "7d" } = input;
+  // One canonical code keys the snapshot however a caller spelled it.
+  const vendorShortcode =
+    input.vendorId === undefined
+      ? undefined
+      : vendorShortcodeSchema.parse(input.vendorId);
+  const key = [
+    "noc",
+    window,
+    ...(vendorShortcode ? [vendorShortcode] : []),
+  ].join(":");
   const snapshot = await readWithNightSnapshot(
     key,
     nocTopologyData,
@@ -72,6 +83,10 @@ export async function readNocTopology(
               now.getTime() - windowHours[window] * hourMs,
             ).toISOString();
       const db = database();
+      // Resolved only on a fresh compute: night snapshots never touch Postgres.
+      const vendorId = vendorShortcode
+        ? await resolveOrThrow(db, "vendor", vendorShortcode)
+        : undefined;
       const [evidence, shop, schedule, metrics, funding, calendar] =
         await Promise.all([
           readNocEvidence(db, since, vendorId),
@@ -89,7 +104,7 @@ export async function readNocTopology(
           metrics,
           funding,
           calendar,
-          input: { ...input, window },
+          input: { ...input, window, vendorId: vendorShortcode },
         }),
         availableVendors: evidence.availableVendors,
         neonState: "awake" as const,
@@ -106,7 +121,7 @@ export async function readNocTopology(
     Date.now() - Date.parse(snapshot.meta.computedAt) < 300_000;
   const data = snapshot.data;
   return {
-    meta: { ...snapshot.meta, window, vendorId: vendorId ?? null },
+    meta: { ...snapshot.meta, window, vendorId: vendorShortcode ?? null },
     data: data && {
       ...data,
       neonState: snapshot.meta.nightMode && !fresh ? "sleeping" : "awake",

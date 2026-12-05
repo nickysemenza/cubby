@@ -497,17 +497,20 @@ export const photoImportContract = defineContract(
     }),
     createRun: mutation({
       exposure: "view",
+      note: "Native photo import run creation",
       input: photoImportCreateRunInputSchema,
       output: photoImportCreateRunOutputSchema,
     }),
     admitBatch: mutation({
       exposure: "view",
+      note: "Native upload batch admission",
       input: photoImportAdmitBatchInput,
       output: photoImportAdmitBatchOutput,
       invalidates: ["runOnly"],
     }),
     sealBatch: mutation({
       exposure: "view",
+      note: "Native upload batch close from the review screen",
       command: {
         label: "Finish with uploaded photos",
         confirmation: null,
@@ -519,6 +522,7 @@ export const photoImportContract = defineContract(
     }),
     setDefaults: mutation({
       exposure: "view",
+      note: "Review screen defaults form; agents set owner and notes per photo",
       command: { label: "Set photo import defaults", confirmation: null },
       input: z.object({ runId: runShortcode, defaults: photoRunDefaults }),
       output: photoRunReviewResponse,
@@ -526,12 +530,14 @@ export const photoImportContract = defineContract(
     }),
     setProcessor: mutation({
       exposure: "view",
+      note: "Native processor choice for the run",
       input: photoRunSetProcessorInput,
       output: photoRunLifecycle,
       invalidates: ["runOnly"],
     }),
     excludeFailed: mutation({
       exposure: "view",
+      note: "Native recovery choice after failed uploads",
       command: {
         label: "Continue without failed photos",
         confirmation: null,
@@ -543,31 +549,37 @@ export const photoImportContract = defineContract(
     }),
     registerLiveActivity: mutation({
       exposure: "view",
+      note: "Native Live Activity registration",
       input: photoRunLiveActivityRegisterInput,
       output: photoRunLiveActivityRegisterOutput,
     }),
     endLiveActivity: mutation({
       exposure: "view",
+      note: "Native Live Activity teardown",
       input: photoRunLiveActivityEndInput,
       output: photoRunLiveActivityEndOutput,
     }),
     registerNotification: mutation({
       exposure: "view",
+      note: "Native run notification registration",
       input: photoRunNotificationRegisterInput,
       output: photoRunNotificationRegisterOutput,
     }),
     endNotification: mutation({
       exposure: "view",
+      note: "Native run notification teardown",
       input: photoRunNotificationEndInput,
       output: photoRunNotificationEndOutput,
     }),
     finalize: mutation({
       exposure: "view",
+      note: "Native upload completion handshake",
       input: photoImportFinalizeInputSchema,
       output: photoImportFinalizeOutputSchema,
     }),
     reconcile: mutation({
       exposure: "view",
+      note: "Native manifest reconciliation against uploaded photos",
       input: photoImportReconcileInputSchema,
       output: photoImportReconcileOutputSchema,
     }),

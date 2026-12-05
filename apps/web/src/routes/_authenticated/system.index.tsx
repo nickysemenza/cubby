@@ -1,3 +1,4 @@
+import { vendorShortcode } from "@cubby/schemas/identifiers";
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 
@@ -11,7 +12,7 @@ import { pageTitle } from "~/lib/page-title";
 const searchSchema = z.object({
   window: z.enum(NOC_WINDOWS).optional().catch(undefined),
   lens: z.enum(NOC_LENSES).optional().catch(undefined),
-  vendor: z.string().min(1).optional().catch(undefined),
+  vendor: vendorShortcode.optional().catch(undefined),
   node: z.string().min(1).optional().catch(undefined),
   edge: z.string().min(1).optional().catch(undefined),
 });

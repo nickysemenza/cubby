@@ -75,12 +75,12 @@ export async function readNocEvidence(
       SELECT p.id,p."vendorId",p."defaultProjectId",p."runId" FROM "Purchase" p
       WHERE ${notDeleted("p")} ${period(sql`p."createdAt"`)}
     ), vendor_activity AS (
-      SELECT v.id,v.shortcode,v.name,coalesce(m.n,0) AS "emailCount",coalesce(p.n,0) AS "purchaseCount"
+      SELECT v.shortcode,v.name,coalesce(m.n,0) AS "emailCount",coalesce(p.n,0) AS "purchaseCount"
       FROM "Vendor" v
       LEFT JOIN (SELECT "vendorId",count(*)::int AS n FROM attribution GROUP BY 1) m ON m."vendorId"=v.id
       LEFT JOIN (SELECT "vendorId",count(*)::int AS n FROM all_purchases GROUP BY 1) p ON p."vendorId"=v.id
       WHERE ${notDeleted("v")} AND v."systemKey" IS NULL AND (m.n>0 OR p.n>0)
-      ORDER BY coalesce(m.n,0)+coalesce(p.n,0) DESC,v.name,v.id LIMIT 30
+      ORDER BY coalesce(m.n,0)+coalesce(p.n,0) DESC,v.name,v.shortcode LIMIT 30
     ), emails AS MATERIALIZED (
       SELECT * FROM f ${vendorId ? sql`WHERE id IN (SELECT id FROM attribution WHERE "vendorId"::text=${vendorId})` : sql``}
     ), mail_counts AS (
@@ -137,7 +137,7 @@ export async function readNocEvidence(
             : sql``
         }
     ), media AS (${attachmentSearchSql(scopedIds)})
-    SELECT coalesce((SELECT jsonb_agg(to_jsonb(v) ORDER BY v."emailCount"+v."purchaseCount" DESC,v.name,v.id) FROM vendor_activity v),'[]'::jsonb) AS "availableVendors",
+    SELECT coalesce((SELECT jsonb_agg(to_jsonb(v) ORDER BY v."emailCount"+v."purchaseCount" DESC,v.name,v.shortcode) FROM vendor_activity v),'[]'::jsonb) AS "availableVendors",
       (SELECT to_jsonb(m) FROM mail_counts m) AS mail,(SELECT to_jsonb(m) FROM media m) AS media,
       (SELECT count(*)::int FROM purchases) AS purchases,(SELECT count(*)::int FROM expenses) AS expenses,
       (SELECT count(*)::int FROM orders) AS orders,(SELECT count("linkedPurchaseId")::int FROM orders) AS "linkedOrders",

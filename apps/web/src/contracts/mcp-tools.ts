@@ -70,7 +70,15 @@ const usdaFood = (output: {
 export const MCP_TOOL_DESCRIPTIONS = {
   shop_read: {
     description:
-      "Read live orders and shipments from the calling member’s connected Shop account.",
+      "Read live orders and shipments from the calling member’s connected Shop account, its connection status and rate-limit state, and a materialized shopOrder's raw payload with linked shipments, expenses and mapped products.",
+  },
+  shop: {
+    description:
+      "Start or join Shop account sync and historical backfill Runs for the calling member.",
+  },
+  observability_read: {
+    description:
+      "Read household system topology, source intake coverage, and data quality overviews. Quiet hours serve the retained snapshot unless forceRefresh is set.",
   },
   machinery_read: {
     description:
@@ -242,6 +250,9 @@ export const MCP_ACTION_OVERRIDES = {
     photoImportContract.ops.runContext,
     { page: { items: "images" } },
   ),
+  "run.aiUsage": mcpActionOverride(runContract.ops.aiUsage, {
+    page: { items: "records" },
+  }),
   "run.transcript": mcpActionOverride(runContract.ops.transcript, {
     page: { items: "messages", fullRows: true },
   }),

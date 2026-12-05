@@ -1,3 +1,4 @@
+import { vendorShortcode } from "@cubby/schemas/identifiers";
 import type {
   NocTopology,
   NocTopologyData,
@@ -73,8 +74,7 @@ const data: NocTopologyData = {
   neonState: "awake",
   availableVendors: [
     {
-      id: "vendor-1",
-      shortcode: "VEN-2345",
+      shortcode: vendorShortcode.parse("VEN-2345"),
       name: "Example Grocer",
       emailCount: 12,
       purchaseCount: 4,

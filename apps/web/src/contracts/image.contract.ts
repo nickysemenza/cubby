@@ -50,6 +50,7 @@ export const imageContract = defineContract(
     }),
     recordAnalysis: mutation({
       exposure: "view",
+      note: "Native on-device photo analysis sync",
       // A fresh instance (not `localPhotoAnalysisSchema`): see the builder's
       // doc comment in photo-import.contract.ts — reusing the same object here
       // would collapse the commit contract's inlined per-image analysis field
@@ -93,6 +94,7 @@ export const imageContract = defineContract(
     }),
     setPerceptualHashes: mutation({
       exposure: "view",
+      note: "Native perceptual-hash sync for the deduplication index",
       input: setPerceptualHashesInputSchema,
       output: setPerceptualHashesOutputSchema,
     }),

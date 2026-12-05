@@ -65,11 +65,13 @@ export const aiContract = defineContract(
   "ai",
   {
     describeLocation: mutation({
+      note: "Interactive camera/UI vision helper for the location photo flow; agents do not call it",
       input: aiLocationIdInput,
       output: locationDescriptionWithProvenance,
       invalidates: ["location"],
     }),
     detectInventoryItems: mutation({
+      note: "Interactive camera/UI vision helper for the inventory photo flow; agents do not call it",
       input: detectInventoryItemsInput,
       output: detectedInventoryWithProvenance,
       invalidates: ["inventory"],
@@ -83,6 +85,7 @@ export const aiContract = defineContract(
       invalidates: ["inventory"],
     }),
     identifyProduct: mutation({
+      note: "Interactive camera/UI vision helper for product photo identification; agents use product_enrichment instead",
       input: productIdentificationInput,
       output: productIdentificationSchema,
       invalidates: [],
@@ -118,10 +121,16 @@ export const aiContract = defineContract(
     }),
 
     executionMetrics: query({
+      exposure: "capability",
+      description:
+        "Read background execution metrics: per-pass page counts, p50/p95 duration and errors, wake sources (queue, continuation, cron), and the hourly database timeline.",
       input: zod.undefined(),
       output: executionMetrics,
     }),
     dbMetrics: query({
+      exposure: "capability",
+      description:
+        "Read database request metrics by route, workload and release: invocations plus p50/p95 duration, query count and query/acquire wall time. rows is null when the metrics source is unavailable.",
       input: zod.undefined(),
       output: zod.object({ rows: zod.array(dbMetricsRowSchema).nullable() }),
     }),

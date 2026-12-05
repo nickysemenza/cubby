@@ -141,7 +141,7 @@ export function NocToolbar({
         className="w-44"
         disabled={!data}
         options={(data?.availableVendors ?? []).map((item) => ({
-          value: item.id,
+          value: item.shortcode,
           label: item.name,
           hint: `${formatCount(item.emailCount)} mail · ${formatCount(item.purchaseCount)} buys`,
         }))}

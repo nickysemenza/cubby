@@ -109,6 +109,7 @@ export const purchaseContract = defineContract(
       invalidates: ["purchase"],
     }),
     split: mutation({
+      note: "Split form submit; agents split through finance.split_with_delta",
       command: { label: "Split expense", confirmation: null },
       input: splitExpenseInput,
       output: splitExpenseRead,

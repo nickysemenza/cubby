@@ -227,6 +227,7 @@ export const recipeContract = defineContract(
       cache: { tags: [["recipe", "costing"]] },
     }),
     generateFlow: mutation({
+      note: "Recipe page walkthrough button; model-backed render for the UI",
       command: { label: "Generate walkthrough", confirmation: null },
       input: recipeFlowGenerateInputSchema,
       output: recipeFlowArtifactSchema,
@@ -241,6 +242,7 @@ export const recipeContract = defineContract(
       cache: { tags: [["recipe", "equivalences"]] },
     }),
     scrape: mutation({
+      note: "Recipe form URL prefill; agents read nutrition_read.scrape_url or import through nutrition.import_from_url",
       input: scrapeRecipeInput,
       output: importRecipeSchema,
       invalidates: [],

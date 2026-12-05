@@ -1,7 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
+import type { RuntimeInfo } from "@cubby/schemas/maintenance";
 import { CUBBY_AI_GATEWAY_ID } from "@cubby/shared/ai/gateway-metadata";
 
+import { HOUSEHOLD_TIMEZONE, quietHoursEnd } from "~/lib/household-date";
 import { withoutInteractiveReadBudget } from "~/server/db/interactive-read-budget";
 
 import type { VectorizeIndexBinding } from "./generic/embedding/service/semantic/vector-store";
@@ -293,6 +295,60 @@ export const getSourceRelease = (
     date: env?.CUBBY_SOURCE_DATE || null,
     // Must equal the Sentry plugin's release name (vite.config.ts).
     sentryRelease: `cubby@${commit}`,
+  };
+};
+
+/**
+ * The live Worker's deployment, clock and binding presence, read only from
+ * the in-memory environment: no database, no secret or connection string values.
+ */
+export const getRuntimeInfo = (
+  env: Env | undefined = currentEnv(),
+  now: Date = new Date(),
+): RuntimeInfo => {
+  const sourceRelease = getSourceRelease(env);
+  const version = env?.CF_VERSION_METADATA;
+  const quietUntil = quietHoursEnd(now);
+  // Deploy writes git's offset form (`%cI`); the contract carries UTC instants.
+  const commitDate = sourceRelease.date ? new Date(sourceRelease.date) : null;
+  return {
+    release: {
+      commit: sourceRelease.commit,
+      fullCommit: version?.tag || null,
+      branch: sourceRelease.branch,
+      commitDate:
+        commitDate && !Number.isNaN(commitDate.getTime())
+          ? commitDate.toISOString()
+          : null,
+      sentryRelease: sourceRelease.sentryRelease,
+    },
+    worker: {
+      runtime: env ? "cloudflare" : "node",
+      environment: env?.NODE_ENV || process.env.NODE_ENV || "unknown",
+      versionId: version?.id || null,
+      deployedAt: version?.timestamp || null,
+      appOrigin: env?.APP_ORIGIN || null,
+      usdaActiveRelease: env?.USDA_ACTIVE_RELEASE || null,
+    },
+    clock: {
+      serverTime: now.toISOString(),
+      timezone: HOUSEHOLD_TIMEZONE,
+      quietHoursActive: quietUntil !== null,
+      quietHoursUntil: quietUntil?.toISOString() ?? null,
+    },
+    bindings: {
+      ai: Boolean(env?.AI),
+      vectorize: Boolean(env?.VECTORIZE),
+      docsSearch: Boolean(env?.DOCS_SEARCH),
+      browser: Boolean(env?.BROWSER),
+      backgroundQueue: Boolean(env?.BACKGROUND_QUEUE),
+      telemetryQueue: Boolean(env?.TELEMETRY_QUEUE),
+      telemetry: Boolean(env?.TELEMETRY),
+      shopAccount: Boolean(env?.SHOP_ACCOUNT),
+      usdaRelease: Boolean(env?.USDA_RELEASE),
+      mediaBucket: Boolean(env?.MEDIA_BUCKET),
+      images: Boolean(env?.IMAGES),
+    },
   };
 };
 

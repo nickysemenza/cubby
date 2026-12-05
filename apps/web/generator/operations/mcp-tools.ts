@@ -103,7 +103,10 @@ const splitByKind = (
   ]);
 };
 
-/** Every query and mutation resolves to an exposure kind; capabilities need agent-facing copy. */
+/**
+ * Every query and mutation resolves to an exposure kind; capabilities need
+ * agent-facing copy and `view` mutations need a note saying why they stay off MCP.
+ */
 const assertMcpExposure = ({
   operations,
 }: {
@@ -112,10 +115,11 @@ const assertMcpExposure = ({
     kind: "query" | "mutation" | "subscription";
     exposure?: string;
     description?: string;
+    note?: string;
   }>;
 }): void => {
   const errors: string[] = [];
-  for (const { operation, kind, exposure, description } of operations) {
+  for (const { operation, kind, exposure, description, note } of operations) {
     if (kind === "subscription") continue;
     if (
       exposure !== "capability" &&
@@ -130,6 +134,10 @@ const assertMcpExposure = ({
     if (exposure === "capability" && !description?.trim())
       errors.push(
         `${operation} is a capability but has no agent-facing description.`,
+      );
+    if (kind === "mutation" && exposure === "view" && !note?.trim())
+      errors.push(
+        `${operation} is a view mutation and must declare a note explaining why it is not an MCP capability.`,
       );
   }
   if (errors.length > 0)
@@ -203,6 +211,7 @@ const resolveMcpTools = async (): Promise<ResolvedTool[]> => {
         kind: definition.kind,
         exposure,
         description: definition.description,
+        note: definition.note,
       });
       if (definition.kind === "subscription" || exposure !== "capability")
         continue;

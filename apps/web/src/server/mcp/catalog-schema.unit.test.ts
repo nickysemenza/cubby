@@ -591,6 +591,11 @@ describe("MCP catalog schemas", () => {
       "maintenance.classify_image_provenance.afterId",
       // Background Work returns an opaque handle for each work row.
       "machinery_read.background_work.itemId",
+      // run_now takes the same Background Work md5 handle.
+      "machinery.run_now.itemId",
+      // An Ask row has no public shortcode; activity_read.diagnostics returns
+      // this opaque handle for activity.retry.
+      "activity.retry.id",
       "nutrition.remove_food.id",
       "nutrition.remove_recipe.id",
       "nutrition.save_food.id",
@@ -836,6 +841,7 @@ describe("MCP catalog publication without services", () => {
         "maintenance_read.usage_activity",
         "product_enrichment_read.search",
         "purchase_import_read.mail_import_outcomes",
+        "run_read.ai_usage",
         "run_read.run_context",
         "run_read.transcript",
         "search_read.global",

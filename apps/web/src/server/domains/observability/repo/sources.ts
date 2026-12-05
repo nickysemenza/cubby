@@ -9,6 +9,7 @@ import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   ledgerParty,
+  run,
   shopSyncWindowReceipt,
 } from "~/server/db/retained-tables";
 import type { ShopAccountRpc } from "~/server/domains/shop/operations/rpc";
@@ -38,8 +39,28 @@ export async function shopTimeline(
         ),
       ),
     q
-      .select()
+      .select({
+        runId: run.shortcode,
+        ledgerPartyId: ledgerParty.shortcode,
+        mode: shopSyncWindowReceipt.mode,
+        windowFrom: shopSyncWindowReceipt.windowFrom,
+        windowTo: shopSyncWindowReceipt.windowTo,
+        nativeOrders: shopSyncWindowReceipt.nativeOrders,
+        emailOrders: shopSyncWindowReceipt.emailOrders,
+        standaloneShipments: shopSyncWindowReceipt.standaloneShipments,
+        linkedPurchases: shopSyncWindowReceipt.linkedPurchases,
+        pagesFetched: shopSyncWindowReceipt.pagesFetched,
+        upstream429Count: shopSyncWindowReceipt.upstream429Count,
+        localDeferralCount: shopSyncWindowReceipt.localDeferralCount,
+        completedAt: shopSyncWindowReceipt.completedAt,
+      })
       .from(shopSyncWindowReceipt)
+      // Public shortcodes stand in for the receipt's storage-only UUIDs.
+      .innerJoin(
+        ledgerParty,
+        eq(ledgerParty.id, shopSyncWindowReceipt.ledgerPartyId),
+      )
+      .leftJoin(run, eq(run.id, shopSyncWindowReceipt.runId))
       .orderBy(
         desc(shopSyncWindowReceipt.completedAt),
         desc(shopSyncWindowReceipt.id),

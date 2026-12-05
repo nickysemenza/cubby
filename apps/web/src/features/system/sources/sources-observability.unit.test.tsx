@@ -1,3 +1,7 @@
+import {
+  ledgerPartyShortcode,
+  vendorShortcode,
+} from "@cubby/schemas/identifiers";
 import type { SourcesOverview } from "@cubby/schemas/observability";
 import { render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -36,8 +40,7 @@ const populated: SourcesOverview = {
     },
     vendorFunnels: [
       {
-        vendorId: "vendor-a",
-        vendorShortcode: "VEN-AAAA",
+        vendorShortcode: vendorShortcode.parse("VEN-AAAA"),
         vendorName: "Fixture Grocer",
         known: 60,
         related: 40,
@@ -52,7 +55,7 @@ const populated: SourcesOverview = {
     vendorOverlapNote: "Synthetic overlap note.",
     templateDriftAlerts: [
       {
-        vendorId: "vendor-b",
+        vendorShortcode: vendorShortcode.parse("VEN-BBBB"),
         vendorName: "Fixture Hardware",
         recentSkipRate: 0.4,
         baselineSkipRate: 0.05,
@@ -76,9 +79,8 @@ const populated: SourcesOverview = {
       totalLocalDeferrals: 5,
       recentWindows: [
         {
-          id: "00000000-0000-4000-8000-000000000001",
           runId: null,
-          ledgerPartyId: "00000000-0000-4000-8000-000000000002",
+          ledgerPartyId: ledgerPartyShortcode.parse("LPY-2345"),
           mode: "incremental",
           windowFrom: at(-60 * 24 * 7),
           windowTo: at(-60),

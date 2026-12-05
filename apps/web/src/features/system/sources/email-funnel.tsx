@@ -64,7 +64,7 @@ export function TemplateDriftAlerts({
       </p>
       <ul className="mt-1 space-y-0.5">
         {alerts.map((alert) => (
-          <li key={alert.vendorId} className="flex flex-wrap gap-x-2">
+          <li key={alert.vendorShortcode} className="flex flex-wrap gap-x-2">
             <span className="font-medium">{alert.vendorName}</span>
             <span className={MONO}>
               skip {formatPercent(alert.baselineSkipRate)} →{" "}
@@ -98,7 +98,7 @@ function VendorScorecard({
     >
       <StaticTable
         rows={vendors}
-        rowKey={(row) => row.vendorId}
+        rowKey={(row) => row.vendorShortcode}
         className="min-w-3xl"
         emptyMessage="No Vendor has attributed Email yet."
         columns={[

@@ -270,7 +270,7 @@ export function buildNocGraph({
   const day = "Household · 24h";
   const live = input.vendorId ? "Vendor · current" : runtime;
   const slice = input.vendorId
-    ? (e.availableVendors.find((v) => v.id === input.vendorId)?.name ??
+    ? (e.availableVendors.find((v) => v.shortcode === input.vendorId)?.name ??
       "Vendor slice")
     : undefined;
   const period =
