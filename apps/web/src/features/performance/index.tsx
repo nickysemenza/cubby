@@ -5,7 +5,9 @@ import { PauseIcon } from "@phosphor-icons/react/dist/csr/Pause";
 import { PlayIcon } from "@phosphor-icons/react/dist/csr/Play";
 import { PulseIcon } from "@phosphor-icons/react/dist/csr/Pulse";
 import { SelectionIcon } from "@phosphor-icons/react/dist/csr/Selection";
+import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { useQueryClient } from "@tanstack/react-query";
+import { Link, useRouterState } from "@tanstack/react-router";
 import { cn } from "cn";
 import { type ComponentProps, useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -39,8 +41,9 @@ const CORNERS: Corner[] = [
 const CORNER_CLASS = {
   "top-left": "top-2 left-2",
   "top-right": "top-2 right-2",
-  "bottom-left": "bottom-2 left-2",
-  "bottom-right": "bottom-2 right-2",
+  // Bottom corners clear the Machinery lens bar.
+  "bottom-left": "bottom-8 left-2",
+  "bottom-right": "bottom-8 right-2",
 } satisfies Record<Corner, string>;
 
 type Tab = "WASM" | "Queries" | "Renders" | "Runtime" | "Vitals" | "Slow";
@@ -64,11 +67,12 @@ function PerfTable<T>({
 }
 
 /**
- * Dev/debug performance overlay. Mounted only when the `perfOverlay` flag is on.
- * Recording happens at the source (wasm.ts, PerfProfiler, useQueryStats); this
- * just starts the runtime collectors and polls a snapshot every 500ms.
+ * The Machinery lens's Perf panel. Recording happens at the source (wasm.ts,
+ * PerfProfiler, useQueryStats; render and WASM tables fill only with the
+ * `perfOverlay` flag on); the lens bar runs the runtime collectors and this
+ * polls a snapshot every 500ms.
  */
-export function PerfOverlay() {
+function PerfPanel({ onClose }: { onClose: () => void }) {
   const [corner, setCorner] = useState<Corner>("bottom-left");
   const [minimized, setMinimized] = useState(false);
   const [tab, setTab] = useState<Tab>("Slow");
@@ -78,11 +82,6 @@ export function PerfOverlay() {
   const [live, setLive] = useState<LiveQueryStats>(() =>
     readLiveQueryStats(queryClient),
   );
-  useEffect(() => {
-    startCollectors();
-    return () => stopCollectors();
-  }, []);
-
   // Single poll refreshes both the perf snapshot and the live query counts, so
   // nothing calls setState inside React Query's notify cascade (which would warn
   // about updating other components mid-render).
@@ -185,6 +184,9 @@ export function PerfOverlay() {
           </IconBtn>
           <IconBtn title="Minimize" onClick={() => setMinimized(true)}>
             <MinusIcon className="size-3" />
+          </IconBtn>
+          <IconBtn title="Close Perf panel" onClick={onClose}>
+            <XIcon className="size-3" />
           </IconBtn>
         </Row>
       </Row>
@@ -720,5 +722,90 @@ function VitalsTab({ snap }: { snap: PerfSnapshot }) {
         },
       ]}
     />
+  );
+}
+
+/**
+ * The Machinery lens bar: one hairline row pinned to the bottom with the
+ * route, live frame rate and query counts, a synthetic-data notice outside
+ * production, the Perf panel and a way to System. It owns the runtime
+ * collectors while the lens is on.
+ */
+export function MachineryLensBar({ onClose }: { onClose: () => void }) {
+  const queryClient = useQueryClient();
+  const pathname = useRouterState({
+    select: (state) => state.location.pathname,
+  });
+  const [panel, setPanel] = useState(false);
+  const [fps, setFps] = useState(() => snapshot().runtime.fps);
+  const [live, setLive] = useState<LiveQueryStats>(() =>
+    readLiveQueryStats(queryClient),
+  );
+  useEffect(() => {
+    startCollectors();
+    const id = setInterval(() => {
+      setFps(snapshot().runtime.fps);
+      setLive(readLiveQueryStats(queryClient));
+    }, 1000);
+    return () => {
+      clearInterval(id);
+      stopCollectors();
+    };
+  }, [queryClient]);
+  return (
+    <>
+      <section
+        aria-label="Machinery lens"
+        data-machinery-lens-bar
+        className="fixed inset-x-0 bottom-0 z-[60] flex h-6 items-center gap-3 overflow-x-auto border-t border-border bg-card px-2 font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums print:hidden"
+      >
+        <span className="font-sans font-semibold text-foreground">
+          Machinery lens
+        </span>
+        {import.meta.env.DEV ? (
+          <span className="rounded-sm bg-warning-surface px-1 font-sans text-warning-ink">
+            Synthetic data
+          </span>
+        ) : null}
+        <span className="min-w-0 truncate text-foreground" title="Route">
+          {pathname}
+        </span>
+        <span className={cn(fps > 0 && fps < 30 && "text-destructive")}>
+          {fps} fps
+        </span>
+        <span title="Queries fetching / cached">
+          {live.inFlight}/{live.total} queries
+        </span>
+        {live.mutationsPending > 0 ? (
+          <span>{live.mutationsPending} writes</span>
+        ) : null}
+        <span className="ms-auto flex items-center gap-3 font-sans">
+          <button
+            type="button"
+            aria-pressed={panel}
+            onClick={() => setPanel((open) => !open)}
+            className="rounded-sm outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            Perf
+          </button>
+          <Link
+            to="/system"
+            className="rounded-sm outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            System
+          </Link>
+          <button
+            type="button"
+            aria-label="Turn off Machinery lens"
+            title="Turn off (⌘⇧.)"
+            onClick={onClose}
+            className="rounded-sm outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <XIcon aria-hidden className="size-3" />
+          </button>
+        </span>
+      </section>
+      {panel ? <PerfPanel onClose={() => setPanel(false)} /> : null}
+    </>
   );
 }

@@ -14,7 +14,6 @@ import { entityKeys } from "./generated/entity-summary.gen";
 import type {
   auditableEntities,
   browserRoutedEntities,
-  countableEntities,
   coverEntities,
   embeddableEntities,
   galleryEntities,
@@ -222,7 +221,6 @@ export type LogoEntity = (typeof logoEntities)[number];
 export type ShortcodeEntity = (typeof shortcodeEntities)[number];
 export type BrowserRoutedEntity = (typeof browserRoutedEntities)[number];
 export type AuditableEntity = (typeof auditableEntities)[number];
-export type CountableEntity = (typeof countableEntities)[number];
 export type SearchableEntity = (typeof searchableEntities)[number];
 export type EmbeddableEntity = (typeof embeddableEntities)[number];
 

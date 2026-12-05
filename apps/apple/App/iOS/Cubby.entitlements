@@ -9,5 +9,10 @@
 		<string>applinks:cubby.nickysemenza.com</string>
 		<string>webcredentials:cubby.nickysemenza.com</string>
 	</array>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)$(CUBBY_APP_BUNDLE_IDENTIFIER)</string>
+		<string>$(AppIdentifierPrefix)com.nickysemenza.cubby.shared</string>
+	</array>
 </dict>
 </plist>

@@ -15,6 +15,7 @@ import {
   groupAnswer,
   researchDuplicateMerge,
 } from "@cubby/schemas/kernel/stage";
+import { healthDigest } from "@cubby/schemas/observability";
 import {
   STATEMENT_SELLER_RESEARCH,
   statementSellerResearch,
@@ -29,6 +30,7 @@ import {
   readEmailImportHold,
 } from "~/server/domains/email/service/import-hold";
 import { accountAliasKeeperField } from "~/server/domains/financial-account/repo/account-alias-claims";
+import { memberPulse } from "~/server/domains/observability/operations/observability.server";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import { runBackgroundWorkNow } from "~/server/domains/work/repo/background-work-control";
 /**
@@ -850,6 +852,7 @@ async function decideCluster(
 }
 
 export const machineryHandlers = implementOperationDomain(machineryContract, {
+  healthDigest: async (ctx) => healthDigest.parse(await memberPulse(ctx)),
   scheduledJobs: (context) =>
     workRead(context.db, (db) => readScheduledJobs(db)),
   workFlow: (context, input) =>

@@ -1,5 +1,12 @@
 /** Native convenience names for operations that need no handwritten mapping. */
 export const CLIENT_PASSTHROUGH_METHODS = {
+  "observability.householdPulse": {
+    method: "householdPulse",
+    doc: "Household activity retained during quiet hours.",
+  },
+  "observability.markActivitySeen": { method: "markActivitySeen", doc: null },
+  "observability.financeAnomalies": { method: "financeAnomalies", doc: null },
+  "observability.recordTrace": { method: "recordTrace", doc: null },
   "search.photos": { method: "searchPhotos", doc: null },
   "search.documents": { method: "searchDocuments", doc: null },
   "machinery.read": { method: "readMachinery", doc: null },

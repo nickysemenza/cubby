@@ -531,6 +531,7 @@ export const calendarFeedInspectionOut = z.object({
   snapshot: z
     .object({
       revision: z.number().int().nonnegative(),
+      changeSeq: z.number().int().nonnegative().optional(),
       generatedAt: z.iso.datetime().nullable(),
     })
     .nullable(),

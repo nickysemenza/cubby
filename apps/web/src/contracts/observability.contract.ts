@@ -1,15 +1,53 @@
 import {
+  householdPulse,
+  activitySeen,
+  financeAnomalies,
+  recordTrace,
+  traceInput,
   nocTopology,
   nocTopologyInput,
   overviewInput,
   sourcesOverview,
   qualityOverview,
 } from "@cubby/schemas/observability";
+import { z } from "zod";
 
-import { defineContract, query } from "~/contracts/define";
+import { defineContract, query, mutation } from "~/contracts/define";
 export const observabilityContract = defineContract(
   "observability",
   {
+    householdPulse: query({
+      exposure: "view",
+      readPolicy: "strong",
+      input: overviewInput,
+      output: householdPulse,
+      description:
+        "Household activity and arrivals. Quiet hours serve this member’s retained pulse.",
+      cache: { tags: [["ledgerParty"]], profile: "live-status" },
+    }),
+    markActivitySeen: mutation({
+      exposure: "view",
+      input: z.strictObject({}),
+      output: activitySeen,
+      invalidates: ["ledgerParty"],
+      description: "Mark household activity seen for the signed-in member.",
+    }),
+    financeAnomalies: query({
+      exposure: "view",
+      readPolicy: "strong",
+      input: z.strictObject({}),
+      output: financeAnomalies,
+      description:
+        "Recurring bills, spending spikes and unmatched settlements from household records.",
+    }),
+    recordTrace: query({
+      exposure: "view",
+      readPolicy: "strong",
+      input: traceInput,
+      output: recordTrace,
+      description:
+        "Trace a record to its source evidence, booking and fulfillment.",
+    }),
     nocTopology: query({
       readPolicy: "strong",
       input: nocTopologyInput,

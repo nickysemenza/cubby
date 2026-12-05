@@ -127,6 +127,17 @@ describe("browser operation transport", () => {
     expect(second.get("x-cubby-operation")).toBe("entity.list");
     expect(second.get("x-cubby-operation-entity")).toBe("product");
   });
+  it("sends the household pulse on its own authenticated route alongside other reads", async () => {
+    const { sent } = stubDispatch();
+    await Promise.all([
+      dispatchBrowserOperation("observability.householdPulse", {}, transport()),
+      dispatchBrowserOperation("entity.list", {}, transport()),
+    ]);
+    expect(sent.map((body) => body.operation).sort()).toEqual([
+      "entity.list",
+      "observability.householdPulse",
+    ]);
+  });
   // Work partitioned for an invocation budget must not be coalesced again by transport.
   it("keeps opted-out reads in separate requests while default reads coalesce", async () => {
     const { sent } = stubDispatch();

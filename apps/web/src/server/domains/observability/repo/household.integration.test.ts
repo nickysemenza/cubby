@@ -1,0 +1,278 @@
+import { userId } from "@cubby/schemas/identifiers";
+import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
+import { fromPartial } from "@total-typescript/shoehorn";
+import { createRepoEntity } from "tooling/factories/repo";
+import { withTestDb } from "tooling/test-setup";
+import { afterEach, expect, it, vi } from "vitest";
+
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
+import { setCfEnv } from "~/server/cf-env";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { aiUsage } from "~/server/db/retained-tables";
+import {
+  activityMember,
+  markActivitySeen,
+  readActivitySince,
+} from "~/server/domains/observability/repo/activity-digest";
+import { readFinanceAnomalies } from "~/server/domains/observability/repo/finance-anomalies";
+import { readHouseholdPulse } from "~/server/domains/observability/repo/household-pulse";
+import { readRecordTrace } from "~/server/domains/observability/repo/record-trace";
+import { memberImportWorld } from "~/server/domains/purchase-import/operations/order-import.fixtures";
+import { recordSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
+import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
+
+const ctx = withTestDb();
+afterEach(() => {
+  vi.useRealTimers();
+  setCfEnv(undefined);
+});
+it("serves this member's retained daytime pulse through a forced night refresh and keeps a cold night empty", async () => {
+  await memberImportWorld(ctx.db, ctx.actor);
+  const owner = new DatabaseFreshnessFake();
+  setCfEnv(fromPartial<Env>({ DB_FRESHNESS: owner.namespace }));
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-08-12T20:00:00Z"));
+  const database = vi.fn(() => ctx.db);
+  const inspect = vi.fn(async () => null);
+  const day = await readHouseholdPulse(ctx.actor.userId, database, inspect);
+  expect(day.data?.sourceHeartbeats.map((h) => h.key)).toEqual([
+    "gmail",
+    "inbound",
+    "shop",
+    "bank",
+    "caldav",
+  ]);
+  expect(day.data?.vitals.pantryRecountAgeDays).toBeNull();
+  expect(day.data?.paidAiWeekCents).toBe(0);
+  for (const [billingReason, chargedCost] of [
+    ["standard", 0.615],
+    ["plan", 0],
+    ["subscriber_credit", 0],
+  ] as const) {
+    await repositoryQueries(ctx.db)
+      .insert(aiUsage)
+      .values({
+        feature: "synthetic-pulse",
+        provider: "synthetic",
+        model: "synthetic",
+        operation: "synthetic.pulse",
+        durationMs: 1,
+        standardCost: 3,
+        chargedCost,
+        createdAt: new Date(),
+        costEvidence: { standard: null, charged: null, billingReason },
+      });
+  }
+  expect(
+    (await readHouseholdPulse(ctx.actor.userId, database, inspect, true)).data
+      ?.paidAiWeekCents,
+  ).toBe(62);
+  vi.setSystemTime(new Date("2026-08-13T06:00:00Z"));
+  const night = await readHouseholdPulse(
+    ctx.actor.userId,
+    database,
+    inspect,
+    true,
+  );
+  expect(night).toMatchObject({
+    meta: { nightMode: true, fromCache: true },
+    data: {
+      caughtUpSentence: "Quiet hours, resumes at 7:00 AM",
+      statusTone: "quiet",
+    },
+  });
+  const mark = await markActivitySeen(ctx.db, ctx.actor.userId);
+  expect(
+    (await readHouseholdPulse(ctx.actor.userId, database, inspect)).data
+      ?.handledDigest.sinceAt,
+  ).toBe(mark.activitySeenAt);
+  expect(
+    (
+      await readHouseholdPulse(
+        userId.parse("synthetic-cold-member"),
+        database,
+        inspect,
+        true,
+      )
+    ).data,
+  ).toBeNull();
+  expect(database).toHaveBeenCalledTimes(2);
+  expect(inspect).toHaveBeenCalledTimes(2);
+});
+it("uses the calling member's saved activity watermark and honors an explicit cutoff", async () => {
+  await memberImportWorld(ctx.db, ctx.actor);
+  expect((await activityMember(ctx.db, ctx.actor.userId)).since).toBeNull();
+  const mark = await markActivitySeen(ctx.db, ctx.actor.userId);
+  expect((await readActivitySince(ctx.db, ctx.actor.userId)).sinceAt).toBe(
+    mark.activitySeenAt,
+  );
+  const since = "2026-01-02T00:00:00.000Z";
+  expect(
+    (await readActivitySince(ctx.db, ctx.actor.userId, since)).sinceAt,
+  ).toBe(since);
+});
+it("finds an overdue regular bill, a category spike and an unallocated purchase at Expense grain", async () => {
+  const { vendor } = await memberImportWorld(ctx.db, ctx.actor);
+  const cat = await insertFieldsFixture(ctx.db, "spendingCategory", {
+    name: "Synthetic services",
+  });
+  const dates = ["2026-02-01", "2026-03-03", "2026-04-02"];
+  for (const date of dates) {
+    const p = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date,
+      statedTotal: 99999n,
+    });
+    await insertFieldsFixture(ctx.db, "expense", {
+      name: "Synthetic bill",
+      date,
+      purchaseId: p.id,
+      cost: 6000n,
+      lineKind: "principal",
+      costType: "services",
+      spendingCategoryId: cat.id,
+    });
+  }
+  await insertFieldsFixture(ctx.db, "expense", {
+    name: "Synthetic one-off",
+    date: "2026-05-01",
+    cost: 18000n,
+    lineKind: "principal",
+    costType: "services",
+    spendingCategoryId: cat.id,
+  });
+  const account = await createRepoEntity(ctx, "financialAccount", {
+    name: "Synthetic card",
+  });
+  const transaction = async (description: string, date: string) =>
+    (
+      await createRepoEntity(ctx, "financialTransaction", {
+        accountId: account.output.id,
+        kind: "purchase",
+        status: "posted",
+        postedDate: date,
+        amount: 42.5,
+        rawDescription: description,
+      })
+    ).output;
+  const older = await transaction("Synthetic unbooked charge", "2026-04-23");
+  const direct = await transaction("Synthetic booked charge", "2026-04-15");
+  await insertFieldsFixture(ctx.db, "expense", {
+    name: "Synthetic direct charge",
+    date: "2026-04-15",
+    lineKind: "principal",
+    costType: "services",
+    bookingTransactionCode: direct.id,
+    cost: 4250n,
+  });
+  await transaction("Synthetic charge at the seven-day boundary", "2026-04-27");
+  const result = await readFinanceAnomalies(
+    ctx.db,
+    new Date("2026-05-04T18:00:00Z"),
+  );
+  expect(result.unmatchedSettlements).toEqual([
+    {
+      transactionShortcode: older.id,
+      description: "Synthetic unbooked charge",
+      postedAt: "2026-04-23",
+      amountCents: 4250,
+      daysOpen: 11,
+    },
+  ]);
+  expect(result.missingRecurringBills).toContainEqual({
+    vendorShortcode: vendor.shortcode,
+    vendorName: vendor.name,
+    cadenceDays: 30,
+    daysSinceLast: 32,
+    typicalCents: 6000,
+  });
+  expect(result.unsettledPurchases.map((p) => p.totalCents)).toEqual([
+    6000, 6000, 6000,
+  ]);
+  expect(result.categorySpikes).toContainEqual({
+    categoryShortcode: cat.shortcode,
+    categoryName: cat.name,
+    current30dCents: 18000,
+    trailingAvgCents: 6000,
+    deltaPct: 200,
+  });
+});
+it("traces one expense to its purchase and product without crossing to other purchases of that product", async () => {
+  const { vendor, party } = await memberImportWorld(ctx.db, ctx.actor);
+  const product = await insertFieldsFixture(ctx.db, "product", {
+    name: "Synthetic trace product",
+  });
+  const order = await insertFieldsFixture(ctx.db, "purchase", {
+    vendorId: vendor.id,
+  });
+  const line = await insertFieldsFixture(ctx.db, "expense", {
+    name: "Synthetic trace line",
+    lineKind: "principal",
+    purchaseId: order.id,
+    productId: product.id,
+    costType: "services",
+  });
+  const other = await insertFieldsFixture(ctx.db, "purchase", {
+    vendorId: vendor.id,
+  });
+  await insertFieldsFixture(ctx.db, "expense", {
+    name: "Another order",
+    lineKind: "principal",
+    purchaseId: other.id,
+    productId: product.id,
+    costType: "services",
+  });
+  const trace = await readRecordTrace(ctx.db, line.shortcode, party.id);
+  expect(trace.root.shortcode).toBe(line.shortcode);
+  expect(trace.steps.map((s) => s.shortcode)).toEqual([
+    order.shortcode,
+    line.shortcode,
+    product.shortcode,
+  ]);
+  expect(trace.steps.filter((s) => s.isRoot)).toHaveLength(1);
+});
+
+it("traces an import receipt through the retained statement row to its occurrence", async () => {
+  const { party } = await memberImportWorld(ctx.db, ctx.actor);
+  const receipt = await recordSourceTransactionRecords(
+    ctx.db,
+    recordSourceTransactionRecordsInput.parse({
+      import: {
+        source: "monarch",
+        label: "Synthetic statement",
+        fingerprint: "synthetic-pulse-import",
+        dateKind: "transaction",
+        rowCountDeclared: 1,
+        notes: null,
+      },
+      rows: [
+        {
+          rowPosition: 1,
+          accountDescriptor: "Synthetic card",
+          statementDate: "2026-08-01",
+          providerAmount: -10,
+          merchant: "Synthetic merchant",
+          rawDescription: "Synthetic charge",
+          sourceCategory: null,
+          providerStatus: "posted",
+          providerNotes: null,
+        },
+      ],
+    }),
+    ctx.actor,
+  );
+  const trace = await readRecordTrace(ctx.db, receipt.batchId!, party.id);
+  expect(trace.steps.map((s) => s.entity)).toEqual([
+    "transactionImport",
+    "sourceTransactionRecord",
+    "sourceOccurrence",
+  ]);
+  const reverse = await readRecordTrace(
+    ctx.db,
+    trace.steps[2]!.shortcode,
+    party.id,
+  );
+  expect(reverse.steps.map((s) => s.shortcode)).toEqual(
+    trace.steps.map((s) => s.shortcode),
+  );
+});

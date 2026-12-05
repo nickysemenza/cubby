@@ -196,7 +196,7 @@ export async function readPhotoRunSnapshot(db: Database, publicId: string) {
   };
 }
 
-async function readPhotoRunProgress(db: Database, publicId: string) {
+export async function readPhotoRunProgress(db: Database, publicId: string) {
   const run = await loadPhotoRun(db, publicId);
   const [{ ordered: images }, proposals] = await Promise.all([
     loadRunImages(db, run.id),

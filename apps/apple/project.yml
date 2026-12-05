@@ -235,6 +235,8 @@ targets:
           - $(CUBBY_BACKGROUND_TASK_LIBRARY_SYNC)
           - $(CUBBY_BACKGROUND_TASK_IMAGE_QUEUE)
         NSSupportsLiveActivities: true
+        # The Keychain group the app shares with the widget extension (HouseholdPulseSnapshotStore).
+        CubbySharedKeychainGroup: $(AppIdentifierPrefix)com.nickysemenza.cubby.shared
         UIBackgroundModes:
           - processing
         UIApplicationShortcutItems:
@@ -266,12 +268,19 @@ targets:
     platform: iOS
     sources:
       - path: App/LiveActivity
+        excludes: ["LiveActivity.entitlements"]
       - path: App/Shared/Intents/ControlIntents.swift
+      # The Household Pulse widget reads the snapshot the app stores. Compiled here instead of
+      # linking CubbyKit, whose Rust FFI and GRDB do not fit a widget's memory budget.
+      - path: CubbyKit/Sources/CubbyKit/Today/HouseholdPulseSnapshot.swift
+      # Shared colour roles (`Interaction`) for the widget.
+      - path: App/Assets.xcassets
     info:
       path: App/LiveActivity/Info.plist
       properties:
         # App Store Connect rejects an upload whose extension lacks this (error 90360).
         CFBundleDisplayName: Cubby
+        CubbySharedKeychainGroup: $(AppIdentifierPrefix)com.nickysemenza.cubby.shared
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:
@@ -279,6 +288,9 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.nickysemenza.cubby.LiveActivity
+        # A team-prefixed Keychain group: App Store profiles already allow `<team>.*`, so sharing
+        # the pulse snapshot needs no App Group capability or new provisioning profile.
+        CODE_SIGN_ENTITLEMENTS: App/LiveActivity/LiveActivity.entitlements
         SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) CUBBY_CONTROL_EXTENSION"
       configs:

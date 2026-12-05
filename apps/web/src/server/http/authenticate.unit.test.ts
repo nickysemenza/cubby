@@ -1,4 +1,8 @@
+import { fromPartial } from "@total-typescript/shoehorn";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { setCfEnv } from "~/server/cf-env";
+import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
 
 import {
   BROWSER_AUTH,
@@ -319,4 +323,46 @@ describe("a delegated Run", () => {
       false,
     );
   });
+});
+
+it("authenticates a quiet-hours pulse from a verified session without reading the stored session or resolving an installation", async () => {
+  const owner = new DatabaseFreshnessFake();
+  setCfEnv(fromPartial<Env>({ DB_FRESHNESS: owner.namespace }));
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const policy = { ...API_AUTH, householdPulse: true } as const;
+  const req = new Request(
+    "https://cubby.example/api/operations/observability.householdPulse",
+    {
+      method: "POST",
+      headers: {
+        authorization: "Bearer token.signature",
+        "x-cubby-device": "synthetic-install",
+      },
+    },
+  );
+  try {
+    vi.setSystemTime(new Date("2026-12-05T05:00:00Z"));
+    expect(principal(await authenticate(req, policy)).context.auth.userId).toBe(
+      "user-fixture",
+    );
+    expect(ports.getSession.mock.calls[0]?.[0].query.disableCookieCache).toBe(
+      true,
+    );
+    vi.setSystemTime(new Date("2026-12-05T07:00:00Z"));
+    expect(principal(await authenticate(req, policy)).context.auth.userId).toBe(
+      "user-fixture",
+    );
+    expect(
+      ports.context.mock.calls.at(-1)?.[0].headers.has("x-cubby-device"),
+    ).toBe(false);
+    await owner.invalidateDoorbellSessions({ sessionId: "session-fixture" });
+    await expect(authenticate(req, policy)).rejects.toMatchObject({
+      code: "SERVICE_UNAVAILABLE",
+    });
+    expect(ports.getSession).toHaveBeenCalledTimes(1);
+    expect(ports.verifyApiKey).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+    setCfEnv(undefined);
+  }
 });

@@ -46,6 +46,7 @@ const runSelection = {
   purpose: runTable.purpose,
   status: runTable.status,
   notes: runTable.notes,
+  updatedAt: runTable.updatedAt,
   deletedAt: runTable.deletedAt,
   ledgerPartyShortcode: ledgerParty.shortcode,
   input: runTable.input,

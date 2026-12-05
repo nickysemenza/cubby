@@ -18,7 +18,9 @@ import {
   SweepStatusLine,
   useRunningSweep,
 } from "~/entity/suggestions/queue/sweep-status";
+import { formatInstant } from "~/lib/date-format";
 import { Picker } from "~/ui/combobox/picker";
+import { RemoveButton } from "~/ui/forms/remove-button";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
@@ -89,6 +91,12 @@ export function HandledPage({
           record={search.record}
           onClear={() => onSearch({ record: undefined })}
         />
+        {search.since ? (
+          <SinceChip
+            since={search.since}
+            onClear={() => onSearch({ since: undefined }, true)}
+          />
+        ) : null}
         {scoped ? (
           <PendingSuggestions key={JSON.stringify(search)} search={search} />
         ) : (
@@ -169,5 +177,27 @@ export function HandledPage({
         )}
       </Stack>
     </Page>
+  );
+}
+
+/** Today's "View all" names where its receipts count from. */
+function SinceChip({ since, onClear }: { since: string; onClear: () => void }) {
+  return (
+    <span className="inline-flex w-fit items-center gap-1 rounded-md border bg-card px-1.5 py-0.5 text-xs">
+      <span className="text-muted-foreground">Since</span>
+      <time
+        dateTime={since}
+        title={formatInstant(since, "timestampExact")}
+        className="font-mono tabular-nums"
+      >
+        {formatInstant(since, "monthDayTime")}
+      </time>
+      <RemoveButton
+        type="button"
+        aria-label="Clear since filter"
+        onClick={onClear}
+        className="rounded-sm text-muted-foreground"
+      />
+    </span>
   );
 }
