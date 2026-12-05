@@ -17,7 +17,10 @@ import {
 } from "../../entity/entity-media/entity-display-images";
 import { formatAmounts } from "../../ui/text/format-amount";
 import { CopyCorpusButton } from "./copy-corpus-button";
-import { parseIngredientLines } from "./recipe-form/ingredient-line-utils";
+import {
+  parseIngredientLines,
+  primaryIngredientName,
+} from "./recipe-form/ingredient-line-utils";
 import type { IngredientMatchMap } from "./use-ingredient-matches";
 
 /** A line that names another recipe in the same book, as the crate resolved it. */
@@ -77,7 +80,15 @@ export function ParsedIngredientTable({
   const rows = useMemo<(ParsedLineRow & { rowKey: string })[]>(() => {
     const occurrences = new Map<string, number>();
     const source: readonly ParsedLineRow[] =
-      providedRows ?? parseIngredientLines(lines ?? []);
+      providedRows ??
+      parseIngredientLines(lines ?? []).map((row) => ({
+        raw: row.raw,
+        parsed: {
+          name: primaryIngredientName(row.parsed),
+          amounts: row.parsed.effective_amounts,
+          modifier: row.parsed.modifier ?? null,
+        },
+      }));
     return source.map((row) => {
       const occurrence = occurrences.get(row.raw) ?? 0;
       occurrences.set(row.raw, occurrence + 1);

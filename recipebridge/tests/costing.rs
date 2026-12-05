@@ -90,6 +90,7 @@ fn row(
         modifier: modifier.map(String::from),
         raw_line: None,
         section_name: section.map(String::from),
+        ..Default::default()
     }
 }
 
@@ -103,6 +104,7 @@ fn sub_recipe_row(sub_id: &str, amt: (f64, &str)) -> WCostingRow {
         modifier: None,
         raw_line: None,
         section_name: None,
+        ..Default::default()
     }
 }
 
@@ -136,6 +138,7 @@ fn cost_with(
         id: "root".to_string(),
         recipe_yield: None,
         rows,
+        ..Default::default()
     }];
     recipes.extend(sub_recipes);
     let input = WCostingInput {
@@ -363,6 +366,7 @@ fn rolls_sub_recipe_totals_into_parent_scaled_by_yield() {
         id: "sauce".to_string(),
         recipe_yield: Some(amount(4.0, "cup")),
         rows: vec![row("tomato", "tomato", Some((4.0, "cup")), None, None)],
+        ..Default::default()
     };
 
     // Parent: 1 scoop pasta + 2 cups of the 4-cup sauce (= half).
@@ -398,6 +402,7 @@ fn partial_sub_recipe_totals_still_contribute_but_mark_parent_missing() {
         id: "sauce".to_string(),
         recipe_yield: Some(amount(4.0, "cup")),
         rows: vec![row("tomato", "tomato", Some((4.0, "cup")), None, None)],
+        ..Default::default()
     };
 
     let r = cost(
@@ -430,11 +435,13 @@ fn partial_sub_recipe_missing_flags_propagate_through_nested_recipes() {
         id: "sauce".to_string(),
         recipe_yield: Some(amount(4.0, "cup")),
         rows: vec![row("tomato", "tomato", Some((4.0, "cup")), None, None)],
+        ..Default::default()
     };
     let composed = WCostingRecipe {
         id: "composed".to_string(),
         recipe_yield: Some(amount(1.0, "batch")),
         rows: vec![sub_recipe_row("sauce", (2.0, "cup"))],
+        ..Default::default()
     };
 
     let r = cost(
@@ -469,6 +476,7 @@ fn diamond_sub_recipe_dependencies_resolve_consistently() {
         id: "sauce".to_string(),
         recipe_yield: Some(amount(4.0, "cup")),
         rows: vec![row("tomato", "tomato", Some((4.0, "cup")), None, None)],
+        ..Default::default()
     };
     let mut second = sub_recipe_row("sauce", (2.0, "cup"));
     second.id = "link-sauce-2".to_string();
@@ -495,11 +503,13 @@ fn guards_against_cycles_without_hanging() {
             row("known", "known ingredient", Some((100.0, "g")), None, None),
             sub_recipe_row("recB", (1.0, "batch")),
         ],
+        ..Default::default()
     };
     let recipe_b = WCostingRecipe {
         id: "recB".to_string(),
         recipe_yield: Some(amount(1.0, "batch")),
         rows: vec![sub_recipe_row("recA", (1.0, "batch"))],
+        ..Default::default()
     };
     let input = WCostingInput {
         root_ids: vec!["recA".to_string()],
@@ -546,6 +556,7 @@ fn sub_recipe_referenced_both_inside_and_outside_a_cycle() {
         id: "S".to_string(),
         recipe_yield: Some(amount(4.0, "cup")),
         rows: vec![row("tomato", "tomato", Some((4.0, "cup")), None, None)],
+        ..Default::default()
     };
     // U "u": yields 1 batch; references T (closes the cycle → guarded → missing)
     // and S (2 cup → $2 / 200 g). So U = $2 / 200 g.
@@ -556,12 +567,14 @@ fn sub_recipe_referenced_both_inside_and_outside_a_cycle() {
             sub_recipe_row("T", (1.0, "batch")),
             sub_recipe_row("S", (2.0, "cup")),
         ],
+        ..Default::default()
     };
     // T "t": yields 1 batch; references U (1 batch → full U = $2 / 200 g).
     let t = WCostingRecipe {
         id: "T".to_string(),
         recipe_yield: Some(amount(1.0, "batch")),
         rows: vec![sub_recipe_row("U", (1.0, "batch"))],
+        ..Default::default()
     };
 
     // root: direct S row FIRST (fills the clean cache), then the cyclic T branch
@@ -606,6 +619,7 @@ fn flags_yield_less_sub_recipe_as_missing() {
         id: "sauce".to_string(),
         recipe_yield: None,
         rows: vec![row("tomato", "tomato", Some((1.0, "cup")), None, None)],
+        ..Default::default()
     };
     let r = cost(
         vec![sub_recipe_row("sauce", (2.0, "cup"))],
@@ -693,6 +707,7 @@ fn prefers_stated_weight_over_volume_sharing_one_basis() {
         modifier: None,
         raw_line: None,
         section_name: None,
+        ..Default::default()
     };
     let flour = ingredient(
         "flour",
@@ -1637,11 +1652,13 @@ fn multiple_roots_return_in_order() {
         id: "a".to_string(),
         recipe_yield: None,
         rows: vec![flour_cup()],
+        ..Default::default()
     };
     let b = WCostingRecipe {
         id: "b".to_string(),
         recipe_yield: None,
         rows: vec![],
+        ..Default::default()
     };
     let input = WCostingInput {
         root_ids: vec!["b".to_string(), "a".to_string()],
@@ -1677,6 +1694,7 @@ fn ranged_row(id: &str, name: &str, lower: f64, upper: f64, unit: &str) -> WCost
         modifier: None,
         raw_line: None,
         section_name: None,
+        ..Default::default()
     }
 }
 
@@ -1753,6 +1771,7 @@ fn partial_sub_recipe_nutrient_coverage_propagates_to_parent() {
             row("complete", "complete", Some((1.0, "cup")), None, None),
             row("kcal-only", "kcal-only", Some((1.0, "cup")), None, None),
         ],
+        ..Default::default()
     };
     let r = cost(
         vec![sub_recipe_row("sauce", (1.0, "cup"))],
@@ -1887,6 +1906,7 @@ fn ranged_sub_recipe_rolls_up_scaled() {
         id: "dough".to_string(),
         recipe_yield: Some(amount(1.0, "batch")),
         rows: vec![ranged_row("flour", "flour", 2.0, 3.0, "cup")],
+        ..Default::default()
     };
     let r = cost(
         vec![sub_recipe_row("dough", (2.0, "batch"))],
@@ -1920,6 +1940,7 @@ fn legitimately_zero_sub_recipe_totals_are_reported_not_missing() {
         id: "sub".to_string(),
         recipe_yield: Some(amount(1.0, "batch")),
         rows: vec![row("water", "water", Some((100.0, "g")), None, None)],
+        ..Default::default()
     };
     let r = cost(
         vec![sub_recipe_row("sub", (1.0, "batch"))],
@@ -1962,6 +1983,7 @@ fn zero_weight_sub_recipe_referenced_by_weight_is_missing_not_astronomical() {
         id: "sub".to_string(),
         recipe_yield: Some(amount(1.0, "batch")),
         rows: vec![row("po", "priced only", Some((1.0, "cup")), None, None)],
+        ..Default::default()
     };
     let mut link = sub_recipe_row("sub", (200.0, "g"));
     link.name = "sub".to_string();

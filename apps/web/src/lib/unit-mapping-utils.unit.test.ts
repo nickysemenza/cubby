@@ -82,15 +82,18 @@ describe("createServingMapping bare-count guard (serving/whole conflation)", () 
     expect(grams.value.value).toBeCloseTo(22.15, 0);
   });
 
-  it("bare-count recipe amounts still price via each", () => {
+  it("isolates whole ingredient counts from retail each pricing", () => {
     const mappings = getAllUnitMappingsFromProduct(promixProduct("2 SCOOPS"));
 
-    // "2 whole" (e.g. 2 bags) → 2 × $39.99. The each≡whole link must survive;
-    // only the serving-metadata side is barred from emitting bare counts.
-    const twoItems = convertAmountToPrice(
+    // "2 whole" (an ingredient piece count) must NOT price as 2 retail bags,
+    // while an explicit retail count "2 each" still prices via `1 each = $39.99`.
+    const twoWhole = convertAmountToPrice(
       { value: 2, unit: "whole" },
       mappings,
     );
+    expect(twoWhole.isErr()).toBe(true);
+
+    const twoItems = convertAmountToPrice({ value: 2, unit: "each" }, mappings);
     expect(twoItems.isOk()).toBe(true);
     if (!twoItems.isOk()) return;
     expect(twoItems.value.value).toBeCloseTo(79.98, 2);

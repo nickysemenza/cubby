@@ -170,6 +170,45 @@ const recipeLineReparseOut = z.object({
   changed: z.array(z.enum(["amount", "modifier", "name"])),
 });
 
+export const recipeExtractFromTextInput = z.object({
+  text: z
+    .string()
+    .min(1)
+    .max(100_000)
+    .describe(
+      "Unstructured recipe prose, Markdown, or pasted email text to extract",
+    ),
+  url: z
+    .url()
+    .optional()
+    .describe("Optional source URL kept for recipe provenance"),
+});
+
+export const recipeExtractFromImageInput = z.object({
+  images: z
+    .array(z.string().min(1))
+    .min(1)
+    .max(4)
+    .describe(
+      "1 to 4 recipe photos or screenshots as base64 data URLs or public HTTP(S) image URLs",
+    ),
+  contextText: z
+    .string()
+    .max(2_000)
+    .optional()
+    .describe("Optional note or hint accompanying the recipe photo(s)"),
+});
+
+export const recipeExtractFromPdfInput = z.object({
+  dataBase64: z
+    .string()
+    .min(1)
+    .describe(
+      "Base64-encoded PDF bytes (raw base64 or data:application/pdf;base64,...)",
+    ),
+  filename: z.string().max(255).optional().describe("Optional PDF filename"),
+});
+
 export const recipeGraphRead = recipeGraphListOut.element;
 export const recipeDuplicateRead = recipeWithSideEffectsOut;
 
@@ -342,6 +381,31 @@ export const recipeContract = defineContract(
     parseHtml: mutation({
       note: "The recipe form's paste-HTML parse; it saves nothing",
       input: parseRecipeHtmlInput,
+      output: importRecipeSchema,
+      invalidates: [],
+    }),
+    extractFromText: mutation({
+      exposure: "capability",
+      description:
+        "Extract a structured recipe (title, yield, times, sections, hybrid-parsed ingredients, instructions, notes) from unstructured prose, Markdown, or pasted email text WITHOUT saving it.",
+      input: recipeExtractFromTextInput,
+      output: importRecipeSchema,
+      invalidates: [],
+    }),
+    extractFromImage: mutation({
+      exposure: "capability",
+      description:
+        "Extract a structured recipe from 1 to 4 recipe photos or screenshots (base64 data URLs or public HTTP(S) image URLs) WITHOUT saving it.",
+      openWorld: true,
+      input: recipeExtractFromImageInput,
+      output: importRecipeSchema,
+      invalidates: [],
+    }),
+    extractFromPdf: mutation({
+      exposure: "capability",
+      description:
+        "Extract a structured recipe from a base64-encoded PDF recipe document WITHOUT saving it.",
+      input: recipeExtractFromPdfInput,
       output: importRecipeSchema,
       invalidates: [],
     }),

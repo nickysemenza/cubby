@@ -1,11 +1,17 @@
-import type { WIngredient } from "@cubby/recipebridge";
-import { amount, sanitizeSectionName } from "@cubby/schemas/codec";
+import type { WIngredient, WRecipeYield } from "@cubby/recipebridge";
+import { sanitizeSectionName } from "@cubby/schemas/codec";
 import type { CookbookRecipe } from "@cubby/schemas/cookbook";
 import { type RecipeCreateInput } from "@cubby/schemas/entities/recipe";
 import {
   composeNotesMarkdown,
   type ImportRecipe,
 } from "@cubby/schemas/import-recipe";
+import {
+  type RecipeYield,
+  recipeYieldSchema,
+  type YieldAmount,
+} from "@cubby/schemas/recipe-shared";
+import type { ReadonlyDeep } from "type-fest";
 import { z } from "zod";
 
 import { wasm } from "~/lib/wasm";
@@ -34,6 +40,78 @@ type NormalizedImportYield = Pick<
 
 const importRecipeUrl = (url: string | undefined): string | null =>
   /^https?:\/\//i.test(url ?? "") ? (url ?? null) : null;
+
+/**
+ * Project a WASM `WRecipeYield` (raw text, equivalents with singular count nouns,
+ * servings range) onto the persisted v2 `RecipeYield` schema.
+ */
+export const wRecipeYieldToRecipeYield = (
+  w: ReadonlyDeep<WRecipeYield> | null | undefined,
+): RecipeYield | null => {
+  if (!w) return null;
+  const equivalents: YieldAmount[] = (w.equivalents ?? []).flatMap((eq) => {
+    const unit = eq.unit.trim();
+    if (!Number.isFinite(eq.value) || eq.value <= 0 || unit.length === 0) {
+      return [];
+    }
+    const upperValue =
+      eq.upper_value !== undefined &&
+      Number.isFinite(eq.upper_value) &&
+      eq.upper_value > eq.value
+        ? eq.upper_value
+        : undefined;
+    return [
+      {
+        value: eq.value,
+        unit,
+        ...(upperValue !== undefined ? { upperValue } : {}),
+        unitKind: eq.unit_kind,
+      },
+    ];
+  });
+
+  const servings =
+    w.servings && Number.isInteger(w.servings.min) && w.servings.min > 0
+      ? {
+          min: w.servings.min,
+          ...(w.servings.max !== undefined &&
+          Number.isInteger(w.servings.max) &&
+          w.servings.max >= w.servings.min
+            ? { max: w.servings.max }
+            : {}),
+        }
+      : undefined;
+
+  // Prefer the first concrete count/weight/volume/batch equivalent as the
+  // primary yield measure; fall back to servings when only servings were stated.
+  const primary =
+    equivalents.find((eq) => eq.unitKind !== "serving") ??
+    equivalents[0] ??
+    (servings
+      ? {
+          value: servings.min,
+          unit: "serving",
+          ...(servings.max !== undefined && servings.max > servings.min
+            ? { upperValue: servings.max }
+            : {}),
+          unitKind: "serving" as const,
+        }
+      : undefined);
+
+  if (!primary) return null;
+
+  const raw = w.raw.trim();
+  return recipeYieldSchema.parse({
+    value: primary.value,
+    unit: primary.unit,
+    ...(primary.upperValue !== undefined
+      ? { upperValue: primary.upperValue }
+      : {}),
+    ...(raw.length > 0 ? { raw } : {}),
+    ...(equivalents.length > 0 ? { equivalents } : {}),
+    ...(servings ? { servings } : {}),
+  });
+};
 
 /**
  * The importers' snake_cased `meta` (a verbatim mirror of the Rust
@@ -83,15 +161,24 @@ export const normalizeImportYield = (
   const stringYield = z.string().safeParse(recipeYield);
   if (stringYield.success) {
     const parsed = wasm.parse_yield(stringYield.data);
+    const structured = wRecipeYieldToRecipeYield(parsed.recipe_yield);
     return {
-      yield: parsed.recipe_yield ?? null,
-      servingsFromYield: parsed.servings ?? null,
+      yield: structured,
+      servingsFromYield: parsed.servings ?? structured?.servings?.min ?? null,
     };
   }
 
+  if (recipeYield == null) {
+    return {
+      yield: null,
+      servingsFromYield: null,
+    };
+  }
+
+  const parsedYield = recipeYieldSchema.parse(recipeYield);
   return {
-    yield: recipeYield == null ? null : amount.parse(recipeYield),
-    servingsFromYield: null,
+    yield: parsedYield,
+    servingsFromYield: parsedYield.servings?.min ?? null,
   };
 };
 

@@ -9,7 +9,7 @@
 //! Pure serde + parser code (no JsValue except the export shims) so
 //! `cargo test` runs natively.
 
-use ingredient::unit::{MeasureKind, convert_measure_with_graph, make_graph};
+use ingredient::unit::{MeasureKind, convert_measure_with_graph, make_graph, parse_portion_label};
 use ingredient::{
     from_str as parse_ingredient_str,
     unit::{Measure, Unit, singular},
@@ -139,6 +139,7 @@ fn normalize_serving_size_unit(unit: &str) -> Option<&str> {
     match unit {
         "GM" | "GRM" => Some("g"),
         "MC" | "MLT" => Some("ml"),
+        "OZ" | "oz" => Some("oz"),
         "g" | "IU" | "MG" | "ml" => Some(unit),
         _ => None,
     }
@@ -152,20 +153,17 @@ fn serving_mapping(fdc_id: u32, serving: &WFoodServing) -> Option<WUnitMapping> 
     let household = serving.household_serving_fulltext.as_deref()?;
 
     let parsed = parse_ingredient_str(household);
-    let mut b = WAmount::from(parsed.amounts.last()?);
+    let effective = parsed.effective_measures();
+    let mut b = WAmount::from(effective.last()?);
 
     // INVARIANT: bare counts may enter the conversion graph only from *recipe
-    // amounts*, never from serving metadata. In the unit graph "whole" ≡ "each"
-    // ≡ the priced item, so emitting a bare serving COUNT here would let a
-    // serving inherit the product's per-item price (e.g. ProMix fdc 576208:
-    // household "2 SCOOPS" parses to `2 ⟨whole⟩` + name "SCOOPS" — unguarded,
-    // 44.3 g = 2 whole made one scoop cost a whole $39.99 bag). Relabel the
-    // bare count with the household word the parser read as the "name" —
-    // through the parser's own `singular`, so the emitted unit matches exactly
-    // how that word parses on a recipe line — falling back to a generic
-    // "serving" unit.
-    if b.unit == "whole" || b.unit.is_empty() {
-        let household_unit = singular(parsed.name.trim());
+    // amounts*, never from serving metadata. Relabel a bare count ("whole" /
+    // "each" / "") with the household word the parser read as the primary name
+    // — through the parser's own `singular`, so the emitted unit matches
+    // exactly how that word parses on a recipe line — falling back to a
+    // generic "serving" unit.
+    if b.unit == "whole" || b.unit == "each" || b.unit.is_empty() {
+        let household_unit = singular(parsed.primary_name().trim());
         b.unit = if household_unit.is_empty() {
             "serving".to_string()
         } else {
@@ -185,12 +183,25 @@ fn serving_mapping(fdc_id: u32, serving: &WFoodServing) -> Option<WUnitMapping> 
 /// ("large (7-1/4\" long)"), counts ("cup (4.86 large eggs)") — that fragment the unit
 /// graph: "large (...)" can't reach a parser-emitted "large", and the egg "cup (...)"
 /// portion never reaches a real "cup". Drop the trailing parenthetical so portions key
-/// off the bare unit word. Whitespace-separated qualifiers ("cup chopped") have no
-/// parens and stay distinct — only the parenthetical is removed.
+/// off the bare unit word or canonical qualified portion label.
 fn strip_portion_parenthetical(modifier: &str) -> &str {
     match modifier.split_once('(') {
         Some((base, _)) if !base.trim().is_empty() => base.trim(),
         _ => modifier, // no paren, or fully-parenthetical → leave raw
+    }
+}
+
+/// Normalize a USDA portion modifier using `ingredient::unit::parse_portion_label`
+/// so comma/adverb variants like `"cup, finely chopped"` canonicalize to
+/// `"cup chopped"` for qualifier-aware graph matching.
+fn normalize_portion_unit(modifier: &str) -> String {
+    let stripped = strip_portion_parenthetical(modifier);
+    let (base_unit, qualifier) = parse_portion_label(stripped);
+    match qualifier {
+        Some(q) if !matches!(base_unit, Unit::Other(_)) => {
+            format!("{} {}", base_unit.to_str(), q.as_str())
+        }
+        _ => stripped.to_string(),
     }
 }
 
@@ -199,7 +210,7 @@ fn portion_mapping(p: &WFoodPortion, fdc_id: u32) -> WUnitMapping {
     WUnitMapping {
         a: amount(
             p.amount,
-            strip_portion_parenthetical(p.modifier.as_deref().unwrap_or("portion")),
+            normalize_portion_unit(p.modifier.as_deref().unwrap_or("portion")),
         ),
         b: amount(p.gram_weight, "g"),
         source: Some("USDA portion".to_string()),
@@ -322,8 +333,8 @@ pub(crate) struct ProductPairs {
     pub inferred: Vec<(Measure, Measure)>,
 }
 
-fn mentions_count(pair: &(Measure, Measure)) -> bool {
-    pair.0.unit().normalize() == Unit::Whole || pair.1.unit().normalize() == Unit::Whole
+fn mentions_package_unit(pair: &(Measure, Measure)) -> bool {
+    pair.0.unit().normalize() == Unit::Each || pair.1.unit().normalize() == Unit::Each
 }
 
 pub(crate) fn product_non_price_mapping_pairs(product: &WProductInput) -> ProductPairs {
@@ -341,7 +352,7 @@ pub(crate) fn product_non_price_mapping_pairs(product: &WProductInput) -> Produc
     let (package, mut shared): (Vec<_>, Vec<_>) = measured
         .into_iter()
         .map(WUnitMapping::to_pair)
-        .partition(mentions_count);
+        .partition(mentions_package_unit);
     if let Some(food) = product.food.as_ref() {
         shared.extend(mappings_from_food(food).iter().map(WUnitMapping::to_pair));
     }
@@ -511,12 +522,16 @@ mod tests {
     }
 
     #[test]
-    fn bare_count_recipe_amounts_still_price_via_each() {
-        // "2 whole" (e.g. 2 bags) → 2 × $39.99: each≡whole survives; only the
-        // serving-metadata side is barred from emitting bare counts.
+    fn whole_is_isolated_from_retail_each_pricing() {
+        // "2 whole" (e.g. 2 carrots) must NEVER price as 2 retail bags ($79.98),
+        // while an explicit retail count "2 each" still prices via `1 each = $39.99`.
         let mappings = product_mappings(&promix_product("2 SCOOPS"));
-        let price = convert(&mappings, Measure::new("whole", 2.0), MeasureKind::Money)
-            .expect("whole→money path");
+        assert!(
+            convert(&mappings, Measure::new("whole", 2.0), MeasureKind::Money).is_none(),
+            "whole count must not traverse 1 each = $price"
+        );
+        let price = convert(&mappings, Measure::new("each", 2.0), MeasureKind::Money)
+            .expect("each→money path");
         assert!((price.value() - 79.98).abs() < 0.005);
     }
 
@@ -550,11 +565,13 @@ mod tests {
     #[case("GRM", Some("g"))]
     #[case("MC", Some("ml"))]
     #[case("MLT", Some("ml"))]
+    #[case("OZ", Some("oz"))]
+    #[case("oz", Some("oz"))]
     #[case("g", Some("g"))]
     #[case("ml", Some("ml"))]
     #[case("MG", Some("MG"))]
     #[case("IU", Some("IU"))]
-    #[case("OZ", None)] // outside the enum → mapping skipped
+    #[case("FOO", None)] // outside the enum → mapping skipped
     fn serving_size_unit_normalization(#[case] input: &str, #[case] expected: Option<&str>) {
         assert_eq!(normalize_serving_size_unit(input), expected);
     }
@@ -603,7 +620,7 @@ mod tests {
         if let Some(food) = product.food.as_mut()
             && let Some(serving) = food.serving.as_mut()
         {
-            serving.serving_size_unit = Some("OZ".to_string());
+            serving.serving_size_unit = Some("FOO".to_string());
         }
         let mappings = product_mappings(&product);
         assert!(
@@ -612,6 +629,51 @@ mod tests {
                 .any(|m| m.source.as_deref() == Some("USDA FDC serving")),
             "unknown serving unit must skip the serving mapping"
         );
+    }
+
+    #[test]
+    fn usda_qualified_portion_labels_canonicalize_and_convert() {
+        use ingredient::DensityQualifier;
+        use ingredient::unit::convert_measure_with_qualifier;
+
+        let mappings = mappings_from_food(&food_with_portions(vec![
+            portion("cup, chopped", 128.0),
+            portion("cup, shredded", 110.0),
+        ]));
+        assert_eq!(mappings[0].a.unit, "cup chopped");
+        assert_eq!(mappings[1].a.unit, "cup shredded");
+
+        let pairs: Vec<_> = mappings.iter().map(WUnitMapping::to_pair).collect();
+        let graph = make_graph(&pairs);
+
+        let chopped = convert_measure_with_qualifier(
+            &Measure::new("cup", 1.0),
+            Some(DensityQualifier::Chopped),
+            MeasureKind::Weight,
+            &graph,
+        )
+        .expect("chopped converts");
+        assert!((chopped.value() - 128.0).abs() < 1e-3);
+
+        let shredded = convert_measure_with_qualifier(
+            &Measure::new("cup", 1.0),
+            Some(DensityQualifier::Shredded),
+            MeasureKind::Weight,
+            &graph,
+        )
+        .expect("shredded converts");
+        assert!((shredded.value() - 110.0).abs() < 1e-3);
+
+        // Unqualified cup falls back to the primary qualified volume portion
+        // when no bare cup portion exists.
+        let fallback = convert_measure_with_qualifier(
+            &Measure::new("cup", 1.0),
+            None,
+            MeasureKind::Weight,
+            &graph,
+        )
+        .expect("unqualified falls back");
+        assert!(fallback.value() > 0.0);
     }
 
     #[test]

@@ -3,8 +3,16 @@ import { cookbookOut as cookbookSummary } from "@cubby/schemas/entities/cookbook
 import { z } from "zod";
 import { batchProgressEvent } from "./batch";
 import { MAX_EXTERNAL_HTML_BYTES } from "@cubby/shared";
-import { amount } from "./codec";
-import { ingredientUsage } from "./recipe-shared";
+import {
+  densityQualifier,
+  edibleState,
+  ingredientUsage,
+  itemsRelation,
+  recipeYieldSchema,
+  storedIngredientQuantitySchema,
+  storedParseQualitySchema,
+  storedQuantityMeasureSchema,
+} from "./recipe-shared";
 import {
   cookbookShortcode,
   imageShortcode,
@@ -117,24 +125,19 @@ const importRecipeTimes = z.object({
   cook_minutes: z.number().int().nonnegative().optional(),
 });
 
-// Structured yield, as the URL scraper produces it (parsed from schema.org).
-// Reuses `amount` — the recipe-scraper Rust grammar (recipebridge's
-// `WRecipeYield`) always emits a real unit token, so `amount`'s `unit.min(1)`
-// tightening over the previous bare `z.string()` cannot reject its output.
-const structuredYield = amount;
-
 const importRecipeMeta = z.object({
   title: z.string(),
   description: z.string().optional(),
   // Yield is either a freeform line ("Makes 1 loaf", from EPUB — re-parsed
-  // at import) or already-structured `{value, unit}` (from the URL scraper). The
-  // converter normalizes both; the raw string is what `Cookbook.rawJson` stores
-  // so `reprocessCookbook` can re-apply WASM parser upgrades.
-  recipe_yield: z.union([z.string(), structuredYield]).optional(),
+  // at import) or already-structured v2 `RecipeYield` (from the URL scraper).
+  recipe_yield: z.union([z.string(), recipeYieldSchema]).optional(),
   times: importRecipeTimes.optional(),
   equipment: z.array(z.string()).optional(),
   notes: z.array(z.string()).optional(),
   category: z.string().optional(),
+  cuisine: z.string().optional(),
+  keywords: z.array(z.string()).optional(),
+  author: z.string().optional(),
   page: z.string().optional(),
 });
 
@@ -150,23 +153,40 @@ export const composeNotesMarkdown = (
   return parts.length > 0 ? parts.join("\n\n") : null;
 };
 
-const importedParsedIngredient = z.object({
+const importedParsedIngredientItem = z.object({
   name: z.string(),
-  amounts: z.array(
-    z.object({
-      unit: z.string(),
-      value: z.number(),
-      upper_value: z.number().optional(),
-    }),
-  ),
+  canonical_name: z.string(),
+  form: z.string().optional(),
+  prep: z.array(z.string()).optional(),
+  edible_state: edibleState.optional(),
+  brand: z.string().optional(),
+});
+
+const importedParsedIngredient = z.object({
+  parser_version: z.string(),
+  raw: z.string(),
+  items: z.array(importedParsedIngredientItem),
+  items_relation: itemsRelation,
+  quantity: storedIngredientQuantitySchema,
+  effective_amounts: z.array(storedQuantityMeasureSchema),
   modifier: z.string().optional(),
   optional: z.boolean().optional(),
   usage: ingredientUsage,
-  parse_notes: z.object({
-    confidence: z.enum(["high", "medium", "low"]),
-    fell_back: z.boolean(),
-    unparsed_digit: z.boolean(),
-  }),
+  density_qualifier: densityQualifier.optional(),
+  sub_recipe_hint: z
+    .object({
+      referenced_title: z.string(),
+      page: z.number().int().nonnegative().optional(),
+      method: z.enum([
+        "page_ref",
+        "this_page",
+        "recipe_follows",
+        "batch_unit",
+        "see_note",
+      ]),
+    })
+    .optional(),
+  parse_notes: storedParseQualitySchema,
 });
 
 const importRecipeSection = z

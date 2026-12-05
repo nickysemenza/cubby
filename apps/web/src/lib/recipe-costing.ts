@@ -291,7 +291,7 @@ const toWRow = (
   section_name: row.sectionName,
 });
 
-export const recipeWasmInput = (
+const recipeWasmInput = (
   recipe: RecipeCostingInput,
   getIngredientName: (ingredient: SectionIngredientOut) => string,
 ) => ({

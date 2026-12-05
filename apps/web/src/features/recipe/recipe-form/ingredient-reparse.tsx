@@ -12,6 +12,7 @@ import { formatAmounts } from "~/ui/text/format-amount";
 
 import { DriftIndicator } from "../parse-drift-indicator";
 import { useResolveIngredientName } from "../use-resolve-ingredient-names";
+import { primaryIngredientName } from "./ingredient-line-utils";
 import type { IngItem, RecipeFormValues } from "./types";
 
 /**
@@ -61,6 +62,7 @@ export function IngredientReparse({
   if (type !== "ingredient" || !rawLine) return null;
 
   const fresh = wasm.parse_ingredient(rawLine);
+  const freshName = primaryIngredientName(fresh);
   // Project the draft amounts to the persisted Amount shape (drop half-typed
   // rows), matching exactly what the apply/import path stores — including the
   // range upper bound so a ranged row doesn't read as perpetual drift.
@@ -78,7 +80,11 @@ export function IngredientReparse({
       amounts: persistedAmounts,
       modifier: modifier ?? null,
     },
-    fresh,
+    {
+      name: freshName,
+      amounts: fresh.effective_amounts,
+      modifier: fresh.modifier,
+    },
   );
   const drifted = hasDrift(drift);
 
@@ -89,7 +95,7 @@ export function IngredientReparse({
       // Not a cached getByName + create: that lookup can report "missing" for a
       // name the import path created moments ago, and the create then fails on
       // the lower(name) unique index.
-      const resolved = await resolveName(fresh.name);
+      const resolved = await resolveName(freshName);
 
       const current = form.getValues(
         `sections.${sectionIndex}.ingredients.${ingredientIndex}`,
@@ -100,7 +106,7 @@ export function IngredientReparse({
         type: "ingredient",
         ingredient: { id: resolved.id, name: resolved.name },
         recipe: null,
-        amounts: fresh.amounts.map((a) => {
+        amounts: fresh.effective_amounts.map((a) => {
           const amount: Amount = { value: a.value, unit: a.unit };
           if (a.upper_value != null) amount.upperValue = a.upper_value;
           return amount;

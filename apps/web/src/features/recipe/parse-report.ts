@@ -1,6 +1,7 @@
 import type { Amount } from "@cubby/schemas/codec";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { ImportRecipe } from "@cubby/schemas/import-recipe";
+import { recipeYieldSchema } from "@cubby/schemas/recipe-shared";
 import { z } from "zod";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
@@ -113,16 +114,14 @@ export const buildRecipeParseReport = (recipe: RecipeOut): string => {
 export const buildImportRecipeParseReport = (recipe: ImportRecipe): string => {
   const { recipe_yield } = recipe.meta;
   const recipeYieldText = z.string().safeParse(recipe_yield);
-  const structuredYield = z
-    .object({ value: z.number(), unit: z.string() })
-    .safeParse(recipe_yield);
+  const structuredYield = recipeYieldSchema.safeParse(recipe_yield);
   const yieldLabel =
     recipe_yield == null
       ? "(none)"
       : recipeYieldText.success
         ? recipeYieldText.data
         : structuredYield.success
-          ? `${structuredYield.data.value} ${structuredYield.data.unit}`
+          ? structuredYield.data.raw || formatYield(structuredYield.data)
           : "(none)";
 
   const header = [
@@ -138,16 +137,26 @@ export const buildImportRecipeParseReport = (recipe: ImportRecipe): string => {
     .map((section) => {
       // One batch call per section instead of one per line — output order
       // matches input (parse_ingredient_lines contract), so indexing by
-      // position below is safe.
-      const parsedLines = wasm.parse_ingredient_lines(section.ingredients);
+      // position below is safe. Prefer pre-parsed hybrid lines when present.
+      const parsedLines =
+        section.parsedIngredients &&
+        section.parsedIngredients.length === section.ingredients.length
+          ? section.parsedIngredients
+          : wasm.parse_ingredient_lines(section.ingredients);
       return {
         name: section.name ?? undefined,
         blocks: section.ingredients.map((line, i) => {
           const parsed = parsedLines[i]!;
           return buildParseBlock({
             rawLine: line,
-            name: parsed.name,
-            amounts: parsed.amounts,
+            name: parsed.items[0]?.name ?? "",
+            amounts: parsed.effective_amounts.map((a) => ({
+              unit: a.unit,
+              value: a.value,
+              ...(a.upper_value != null && a.upper_value > a.value
+                ? { upperValue: a.upper_value }
+                : {}),
+            })),
             modifier: parsed.modifier,
           });
         }),

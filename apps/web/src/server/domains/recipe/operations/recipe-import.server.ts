@@ -28,15 +28,16 @@ import { sha256Hex } from "@cubby/shared/sha256";
 import { createLogger } from "@cubby/worker-tracing";
 import type { z } from "zod";
 
+import type {
+  recipeExtractFromImageInput,
+  recipeExtractFromPdfInput,
+  recipeExtractFromTextInput,
+} from "~/contracts/recipe.contract";
 import { abortError } from "~/lib/concurrency-limiter";
 import { topoOrder } from "~/lib/cookbook-graph";
 import { forwardGatewayRequest } from "~/server/ai/gateway-forward";
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import { deleteStoredObjects } from "~/server/clients/s3";
-import {
-  htmlToImportRecipe,
-  scrapeToImportRecipe,
-} from "~/server/clients/scraper";
 import {
   cookbookRecipesById,
   deleteCookbook,
@@ -61,6 +62,7 @@ import {
   importImageFromUrl as importStoredImageFromUrl,
   validateStagedImageUpload,
 } from "~/server/domains/image/repo/image-storage";
+import { resolveIngredientLinesBatch } from "~/server/domains/ingredient/service/ingredient-resolver.service";
 import { findOrCreateByUPC } from "~/server/domains/product/repo/write/product-orchestration";
 import {
   projectCookbookImportEvent,
@@ -75,6 +77,7 @@ import {
   upsertCookbookRecipeFromCookbook,
   upsertImportRecipe,
 } from "~/server/domains/recipe/repo/import-recipe-convert";
+import { importSingleRecipe } from "~/server/domains/recipe/service/unified-recipe-import.service";
 import {
   actorWithRun,
   cookbookRunInput,
@@ -91,11 +94,68 @@ const cookbookShortcodes = bindShortcodeResolver("cookbook");
 const productShortcodes = bindShortcodeResolver("product");
 const recipeShortcodes = bindShortcodeResolver("recipe");
 
-export const scrapeWorkflow = (input: z.output<typeof scrapeRecipeInput>) =>
-  scrapeToImportRecipe(input);
-export const parseHtmlWorkflow = async (
+const recipeImportAiContext = (
+  context: AuthenticatedOperationContext,
+  operation: string,
+) => ({
+  db: context.db,
+  ...aiCallOwner(context.actorContext),
+  operation,
+  interactive: true,
+});
+
+export const scrapeWorkflow = (
+  context: AuthenticatedOperationContext,
+  input: z.output<typeof scrapeRecipeInput>,
+) =>
+  importSingleRecipe(
+    { kind: "url", url: input },
+    { ai: recipeImportAiContext(context, "recipe.scrape") },
+  );
+
+export const parseHtmlWorkflow = (
+  context: AuthenticatedOperationContext,
   input: z.output<typeof parseRecipeHtmlInput>,
-) => htmlToImportRecipe(input.html, input.url);
+) =>
+  importSingleRecipe(
+    { kind: "html", html: input.html, url: input.url },
+    { ai: recipeImportAiContext(context, "recipe.parseHtml") },
+  );
+
+export const extractFromTextWorkflow = (
+  context: AuthenticatedOperationContext,
+  input: z.output<typeof recipeExtractFromTextInput>,
+) =>
+  importSingleRecipe(
+    { kind: "text", text: input.text, url: input.url },
+    { ai: recipeImportAiContext(context, "recipe.extractFromText") },
+  );
+
+export const extractFromImageWorkflow = (
+  context: AuthenticatedOperationContext,
+  input: z.output<typeof recipeExtractFromImageInput>,
+) =>
+  importSingleRecipe(
+    {
+      kind: "image",
+      images: input.images,
+      contextText: input.contextText,
+    },
+    { ai: recipeImportAiContext(context, "recipe.extractFromImage") },
+  );
+
+export const extractFromPdfWorkflow = (
+  context: AuthenticatedOperationContext,
+  input: z.output<typeof recipeExtractFromPdfInput>,
+) =>
+  importSingleRecipe(
+    {
+      kind: "pdf",
+      dataBase64: input.dataBase64,
+      filename: input.filename,
+    },
+    { ai: recipeImportAiContext(context, "recipe.extractFromPdf") },
+  );
 
 export interface RecipeImportWorkflowPorts {
   importImageFromUrl: ImageUrlImportPort;
@@ -115,6 +175,15 @@ export async function insertImportWorkflow(
     input,
     operation.db,
     operation.actorContext,
+    {
+      resolveLines: (lines, opts) =>
+        resolveIngredientLinesBatch(lines, {
+          db: operation.db,
+          owner: aiCallOwner(operation.actorContext),
+          cookbookContext: opts.cookbookContext,
+          sharedIngredientCache: opts.sharedIngredientCache,
+        }),
+    },
   );
   if (input.image?.kind === "url") {
     await importRecipeImageFromUrl(operation.db, imported.id, input.image.url, {
@@ -343,6 +412,15 @@ export async function* importCookbookWorkflow(
         context.db,
         actor,
         item.importContext,
+        {
+          resolveLines: (lines, opts) =>
+            resolveIngredientLinesBatch(lines, {
+              db: context.db,
+              owner: aiCallOwner(actor),
+              cookbookContext: opts.cookbookContext,
+              sharedIngredientCache: opts.sharedIngredientCache,
+            }),
+        },
       );
       return projectCookbookImportEvent(
         item.sourceRecipeId,

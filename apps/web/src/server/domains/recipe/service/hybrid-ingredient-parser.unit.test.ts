@@ -1,0 +1,223 @@
+import type { WIngredient } from "@cubby/recipebridge/worker";
+import { describe, expect, it, vi } from "vitest";
+
+import type { AiChatRequest } from "~/server/ai/policy/feature-identity";
+import type { IngredientBatchParseOutput } from "~/server/ai/policy/prompts/recipe-import";
+import type { AiRunContext } from "~/server/ai/usage";
+
+import {
+  computeEffectiveAmounts,
+  needsHybridRepair,
+  parseIngredientLinesHybrid,
+} from "./hybrid-ingredient-parser";
+
+const mockAiCtx = (interactive = true): AiRunContext => ({
+  operation: "recipe.testImport",
+  interactive,
+});
+
+describe("hybrid-ingredient-parser", () => {
+  it("skips Pass B entirely when Pass A parses every line with high confidence", async () => {
+    const runBatchRepair = vi.fn();
+
+    const parsed = await parseIngredientLinesHybrid(
+      ["2 cups all-purpose flour", "1 tsp kosher salt", "200 g butter"],
+      {
+        ai: mockAiCtx(true),
+        runBatchRepair,
+      },
+    );
+
+    expect(parsed).toHaveLength(3);
+    expect(parsed[0]?.items[0]?.name).toBe("all-purpose flour");
+    expect(parsed[0]?.effective_amounts).toEqual([{ unit: "cup", value: 2 }]);
+    expect(runBatchRepair).not.toHaveBeenCalled();
+  });
+
+  it("identifies ambiguous lines and repairs only those in Pass B while preserving Pass A lines", async () => {
+    const capturedRequests: AiChatRequest[] = [];
+    const capturedContexts: AiRunContext<IngredientBatchParseOutput>[] = [];
+
+    const runBatchRepair = vi.fn(
+      async (
+        request: AiChatRequest,
+        ctx: AiRunContext<IngredientBatchParseOutput>,
+      ): Promise<IngredientBatchParseOutput> => {
+        capturedRequests.push(request);
+        capturedContexts.push(ctx);
+        const payload = JSON.parse(String(request.messages[0]?.content)) as {
+          lines: Array<{ index: number; raw: string }>;
+        };
+        return {
+          lines: payload.lines.map((entry) => ({
+            index: entry.index,
+            items: [
+              {
+                name: "coconut milk",
+                canonical_name: "coconut milk",
+                form: "canned",
+              },
+            ],
+            items_relation: "single",
+            equivalents: [
+              {
+                terms: [
+                  {
+                    measure: { value: 2, unit: "can" },
+                    per_unit: { value: 13.5, unit: "oz" },
+                  },
+                ],
+              },
+            ],
+            modifier: "well shaken",
+            usage: "normal",
+          })),
+        };
+      },
+    );
+
+    const lines = [
+      "2 cups all-purpose flour",
+      "1+1 mystery cans coconut milk, well shaken",
+      "1 tsp kosher salt",
+    ];
+    const parsed = await parseIngredientLinesHybrid(lines, {
+      ai: mockAiCtx(false),
+      runBatchRepair,
+    });
+
+    expect(runBatchRepair).toHaveBeenCalledTimes(1);
+    // Bulk interactive=false propagates to runStructuredFeature for Flex pricing.
+    expect(capturedContexts[0]?.interactive).toBe(false);
+    // Only the ambiguous line (index 1) was sent to Pass B.
+    const sent = JSON.parse(
+      String(capturedRequests[0]?.messages[0]?.content),
+    ) as { lines: Array<{ index: number }> };
+    expect(sent.lines.map((l) => l.index)).toEqual([1]);
+
+    // Line 0 and 2 remain Pass A results.
+    expect(parsed[0]?.items[0]?.name).toBe("all-purpose flour");
+    expect(parsed[2]?.items[0]?.name).toBe("kosher salt");
+
+    // Line 1 is merged cleanly into v2 WIngredient shape with computed effective_amounts.
+    expect(parsed[1]?.raw).toBe("1+1 mystery cans coconut milk, well shaken");
+    expect(parsed[1]?.items[0]?.name).toBe("coconut milk");
+    expect(parsed[1]?.items[0]?.form).toBe("canned");
+    expect(parsed[1]?.effective_amounts).toEqual([{ unit: "oz", value: 27 }]);
+    expect(parsed[1]?.parse_notes.confidence).toBe("high");
+    expect(parsed[1]?.parse_notes.container_size).toBe(true);
+    expect(parsed[1]?.modifier).toBe("well shaken");
+  });
+
+  it("chunks large ambiguous batches according to chunkSize", async () => {
+    const hardLines = Array.from(
+      { length: 5 },
+      (_, i) => `1+1 weird spice blend ${i + 1}`,
+    );
+    const runBatchRepair = vi.fn(
+      async (request: AiChatRequest): Promise<IngredientBatchParseOutput> => {
+        const payload = JSON.parse(String(request.messages[0]?.content)) as {
+          lines: Array<{ index: number; raw: string }>;
+        };
+        return {
+          lines: payload.lines.map((entry) => ({
+            index: entry.index,
+            items: [{ name: `spice blend ${entry.index + 1}` }],
+            items_relation: "single",
+            equivalents: [{ terms: [{ measure: { value: 2, unit: "tsp" } }] }],
+            usage: "normal",
+          })),
+        };
+      },
+    );
+
+    const parsed = await parseIngredientLinesHybrid(hardLines, {
+      ai: mockAiCtx(true),
+      chunkSize: 2,
+      runBatchRepair,
+    });
+
+    expect(runBatchRepair).toHaveBeenCalledTimes(3);
+    expect(parsed).toHaveLength(5);
+    expect(parsed[4]?.items[0]?.name).toBe("spice blend 5");
+    expect(parsed[4]?.effective_amounts).toEqual([{ unit: "tsp", value: 2 }]);
+  });
+
+  it("gracefully falls back to Pass A when Pass B fails", async () => {
+    const runBatchRepair = vi.fn(async () => {
+      throw new Error("Gateway temporarily unavailable");
+    });
+
+    const parsed = await parseIngredientLinesHybrid(
+      ["1+1 mystery garnish", "2 cups water"],
+      {
+        ai: mockAiCtx(true),
+        runBatchRepair,
+      },
+    );
+
+    expect(runBatchRepair).toHaveBeenCalledTimes(1);
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0]?.raw).toBe("1+1 mystery garnish");
+    expect(parsed[0]?.parse_notes.unparsed_digit).toBe(true);
+    expect(parsed[1]?.effective_amounts).toEqual([{ unit: "cup", value: 2 }]);
+  });
+
+  it("flags single-item lines containing unparsed 'or'/'and' cues for repair", () => {
+    const sample: WIngredient = {
+      parser_version: "2.0.0",
+      raw: "1 cup milk or buttermilk",
+      items: [
+        { name: "milk or buttermilk", canonical_name: "milk or buttermilk" },
+      ],
+      items_relation: "single",
+      quantity: {
+        kind: "measured",
+        value: {
+          equivalents: [{ terms: [{ measure: { unit: "cup", value: 1 } }] }],
+        },
+      },
+      effective_amounts: [{ unit: "cup", value: 1 }],
+      usage: "normal",
+      parse_notes: {
+        confidence: "high",
+        fell_back: false,
+        unparsed_digit: false,
+        ambiguous_unit: false,
+        compound_sum: false,
+        container_size: false,
+        alternate_items: false,
+      },
+    };
+    expect(needsHybridRepair(sample)).toBe(true);
+    expect(
+      needsHybridRepair({
+        ...sample,
+        parse_notes: { ...sample.parse_notes, alternate_items: true },
+      }),
+    ).toBe(false);
+  });
+
+  it("computes effective_amounts for additive sums and container sizes", () => {
+    const amounts = computeEffectiveAmounts([
+      {
+        terms: [
+          { measure: { value: 1, unit: "cup" } },
+          { measure: { value: 2, unit: "tbsp" } },
+        ],
+      },
+      {
+        terms: [
+          {
+            measure: { value: 2, unit: "can" },
+            per_unit: { value: 14.5, unit: "oz" },
+          },
+        ],
+      },
+    ]);
+
+    expect(amounts[0]?.unit).toBe("cup");
+    expect(amounts[0]?.value).toBeCloseTo(1.125, 4);
+    expect(amounts[1]).toEqual({ unit: "oz", value: 29 });
+  });
+});

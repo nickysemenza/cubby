@@ -95,13 +95,19 @@ export const findIngredientsWithUnusedAliases = async (
       for (const row of lineRows) {
         if (!row.rawLine) continue; // isNotNull already filtered; narrow the type
         const fresh = wasm.parse_ingredient(row.rawLine);
-        const key = fresh.name.toLowerCase();
-        let ids = map.get(key);
-        if (!ids) {
-          ids = new Set();
-          map.set(key, ids);
+        const primary = fresh.items[0];
+        const keys = [
+          primary?.name?.trim().toLowerCase() ?? "",
+          primary?.canonical_name?.trim().toLowerCase() ?? "",
+        ].filter((value) => value.length > 0);
+        for (const key of new Set(keys)) {
+          let ids = map.get(key);
+          if (!ids) {
+            ids = new Set();
+            map.set(key, ids);
+          }
+          ids.add(row.ingredientId);
         }
-        ids.add(row.ingredientId);
       }
       span.setAttributes({
         lineCount: lineRows.length,

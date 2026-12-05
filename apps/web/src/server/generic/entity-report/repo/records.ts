@@ -214,7 +214,11 @@ const driftExtras = async (
           amounts: usage.amounts,
           modifier: usage.modifier ?? null,
         },
-        parsed,
+        {
+          name: parsed.items[0]?.name ?? "",
+          amounts: parsed.effective_amounts,
+          modifier: parsed.modifier,
+        },
       ),
     );
     if (axes.length > 0) byUsage.set(usage, axes);

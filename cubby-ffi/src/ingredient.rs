@@ -56,9 +56,14 @@ pub struct ParsedIngredient {
 
 impl ParsedIngredient {
     fn new(ingredient: recipebridge::WIngredient, display: String) -> Self {
+        let name = ingredient.primary_name().to_string();
         Self {
-            name: ingredient.name,
-            amounts: ingredient.amounts.into_iter().map(Amount::from).collect(),
+            name,
+            amounts: ingredient
+                .effective_amounts
+                .into_iter()
+                .map(Amount::from)
+                .collect(),
             modifier: ingredient.modifier,
             optional: ingredient.optional,
             display,

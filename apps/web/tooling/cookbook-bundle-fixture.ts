@@ -54,8 +54,20 @@ export const syntheticBundle = (
                     raw: "1 carrot",
                     line: 11,
                     parsed: {
-                      name: "carrot",
-                      amounts: [{ value: 1, unit: "each" }],
+                      parser_version: "2",
+                      raw: "1 carrot",
+                      items: [{ name: "carrot", canonical_name: "carrot" }],
+                      items_relation: "single",
+                      quantity: {
+                        kind: "measured",
+                        value: {
+                          equivalents: [
+                            {
+                              terms: [{ measure: { value: 1, unit: "each" } }],
+                            },
+                          ],
+                        },
+                      },
                     },
                     confidence: "high",
                     ref: null,

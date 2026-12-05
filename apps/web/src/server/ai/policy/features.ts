@@ -102,6 +102,19 @@ import {
   PRODUCT_IDENTITY_RULES,
 } from "./prompts/purchase-lines";
 import { buildRecipeFlowRequest } from "./prompts/recipe-flow";
+import {
+  ingredientBatchParseOutputSchema,
+  ingredientBatchParseRequest,
+  type IngredientBatchParseOutput,
+  RECIPE_PAGE_GATE_CHOICES,
+  recipeExtractEscalationRequest,
+  recipeExtractModelOutputSchema,
+  recipeExtractRequest,
+  type RecipeExtractModelOutput,
+  recipePageGatePrompt,
+  subRecipeMatchSpec,
+  subRecipeMatchSubject,
+} from "./prompts/recipe-import";
 import { selectionOverflowRequest } from "./prompts/selection";
 import {
   UPC_OFFER_COMPARABILITY_CHOICES,
@@ -158,6 +171,28 @@ export const INGREDIENT_MERGE_FEATURE = defineFeature({
   tier: "decision",
   cache: true,
   promptVersion: "2026-09-18.1",
+}) satisfies AiDecisionFeature;
+
+/** Classifies fetched/rendered web page Markdown before LLM recipe extraction. */
+export const RECIPE_PAGE_GATE_FEATURE = defineFeature({
+  prompt: recipePageGatePrompt,
+  choices: RECIPE_PAGE_GATE_CHOICES,
+  feature: "recipe-page-gate",
+  tier: "decision",
+  cache: true,
+  collectPayload: false,
+  promptVersion: "2026-12-05.1",
+}) satisfies AiDecisionFeature;
+
+/** Disambiguates candidate sub-recipes for the 4-stage sub-recipe resolver. */
+export const SUB_RECIPE_MATCH_FEATURE = defineFeature({
+  selection: subRecipeMatchSpec,
+  subject: subRecipeMatchSubject,
+  feature: "sub-recipe-match",
+  tier: "decision",
+  cache: true,
+  collectPayload: false,
+  promptVersion: "2026-12-05.1",
 }) satisfies AiDecisionFeature;
 
 /**
@@ -585,6 +620,42 @@ export const RECIPE_FLOW_PRIMARY_FEATURE = defineFeature({
 }) satisfies AiStructuredFeature<RecipeFlowAiPlan> &
   AiAnalysisFeature<RecipeFlowArtifact>;
 
+/** Fast single-recipe extraction from Markdown, prose, images, or PDFs (`gpt-6-luna`). */
+export const RECIPE_EXTRACT_STRUCTURED_FEATURE = defineFeature({
+  request: recipeExtractRequest,
+  feature: "recipe-extract-structured",
+  tier: "fast",
+  maxTokens: 6_000,
+  effort: "low",
+  cache: true,
+  promptVersion: "2026-12-05.1",
+  schema: recipeExtractModelOutputSchema,
+}) satisfies AiStructuredFeature<RecipeExtractModelOutput>;
+
+/** Standard-tier escalation when fast recipe extraction fails validation (`gpt-6.1-terra`). */
+export const RECIPE_EXTRACT_ESCALATION_FEATURE = defineFeature({
+  request: recipeExtractEscalationRequest,
+  feature: "recipe-extract-escalation",
+  tier: "standard",
+  maxTokens: 8_000,
+  effort: "low",
+  cache: true,
+  promptVersion: "2026-12-05.1",
+  schema: recipeExtractModelOutputSchema,
+}) satisfies AiStructuredFeature<RecipeExtractModelOutput>;
+
+/** Batched repair for ambiguous/hard ingredient lines (`gpt-6-luna`, `effort: "none"`). */
+export const INGREDIENT_BATCH_PARSE_FEATURE = defineFeature({
+  request: ingredientBatchParseRequest,
+  feature: "ingredient-batch-parse",
+  tier: "fast",
+  maxTokens: 6_000,
+  effort: "none",
+  cache: true,
+  promptVersion: "2026-12-05.1",
+  schema: ingredientBatchParseOutputSchema,
+}) satisfies AiStructuredFeature<IngredientBatchParseOutput>;
+
 // ---------------------------------------------------------------------------
 // Vision descriptions. Moved from Gemini 2.5 Flash (2026-10-05), which
 // rejected the description schema as too complex to constrain (HTTP 400);
@@ -722,6 +793,8 @@ export const AI_FEATURES = [
   PRODUCT_VARIANT_RELATION_FEATURE,
   USDA_FOOD_SUGGEST_FEATURE,
   INGREDIENT_MERGE_FEATURE,
+  RECIPE_PAGE_GATE_FEATURE,
+  SUB_RECIPE_MATCH_FEATURE,
   FIELD_SUGGESTION_FEATURE,
   PRODUCT_IDENTITY_FEATURE,
   SETTLEMENT_CANDIDATE_RANK_FEATURE,
@@ -740,6 +813,9 @@ export const AI_FEATURES = [
   LOCATION_DESCRIPTION_FEATURE,
   IMAGE_DESCRIPTION_FEATURE,
   RECIPE_FLOW_PRIMARY_FEATURE,
+  RECIPE_EXTRACT_STRUCTURED_FEATURE,
+  RECIPE_EXTRACT_ESCALATION_FEATURE,
+  INGREDIENT_BATCH_PARSE_FEATURE,
   PURCHASE_IMPORT_REPAIR_FEATURE,
   SEMANTIC_QUERY_FEATURE,
   ENTITY_EMBEDDING_FEATURE,

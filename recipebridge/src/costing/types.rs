@@ -10,21 +10,23 @@ use serde::{Deserialize, Serialize};
 use tsify_next::Tsify;
 
 use super::consumption::PlanTrio;
+use ingredient::DensityQualifier;
 use ingredient::usage::IngredientUsage;
 
-use crate::{WAmount, WConversionStep, WNamedEstimate, WNutritionTotals, WProductInput};
+use crate::{WAmount, WConversionStep, WNamedEstimate, WNutritionTotals, WProductInput, WQuantity};
 
 /// Row kind (the zod `kind: "ingredient" | "recipe"`).
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[cfg_attr(feature = "wasm", derive(Tsify))]
 #[serde(rename_all = "lowercase")]
 pub enum WRowKind {
+    #[default]
     Ingredient,
     Recipe,
 }
 
 /// One flattened section-ingredient row, as the engine consumes it.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "wasm", derive(Tsify))]
 pub struct WCostingRow {
     /// The section-ingredient row id (diagnostics key).
@@ -42,6 +44,12 @@ pub struct WCostingRow {
     /// Empty when the line carries no amount ("to taste").
     #[serde(default)]
     pub amounts: Vec<WAmount>,
+    /// Optional structured v2 quantity (`equivalents`, additive `terms`,
+    /// `per_unit` container sizes). When present and measured, overrides
+    /// `amounts` via `effective_measures()`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "WQuantity | null"))]
+    pub quantity: Option<WQuantity>,
     #[serde(default)]
     #[cfg_attr(feature = "wasm", tsify(type = "string | null"))]
     pub modifier: Option<String>,
@@ -53,18 +61,38 @@ pub struct WCostingRow {
     #[serde(default)]
     #[cfg_attr(feature = "wasm", tsify(type = "string | null"))]
     pub section_name: Option<String>,
+    /// Whether this ingredient line is optional.
+    #[serde(default)]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub optional: bool,
+    /// Optional persisted v2 usage role; falls back to `classify_usage` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "IngredientUsage | null"))]
+    pub usage: Option<IngredientUsage>,
+    /// Optional volume-to-weight density qualifier (chopped, sifted, packed, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "DensityQualifier | null"))]
+    pub density_qualifier: Option<DensityQualifier>,
+    /// Optional alternate ingredient ids for `"X or Y"` lines.
+    #[serde(default)]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub alternate_ingredient_ids: Vec<String>,
 }
 
 /// One recipe in the costing closure (a root or a transitively-reached sub).
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "wasm", derive(Tsify))]
 pub struct WCostingRecipe {
     pub id: String,
-    /// Structured yield — required for this recipe to be costable as a
-    /// sub-recipe of another.
+    /// Primary structured yield — required for this recipe to be costable as a
+    /// sub-recipe of another (unless referenced by `"batch"`/`"recipe"`).
     #[serde(default)]
     #[cfg_attr(feature = "wasm", tsify(type = "WAmount | null"))]
     pub recipe_yield: Option<WAmount>,
+    /// Additional yield equivalents from a v2 `RecipeYield` (e.g. `2 cup`, `480 g`).
+    #[serde(default)]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub recipe_yield_equivalents: Vec<WAmount>,
     pub rows: Vec<WCostingRow>,
 }
 

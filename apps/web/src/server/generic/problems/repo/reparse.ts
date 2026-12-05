@@ -1,18 +1,31 @@
 /**
  * Stale-parse detection and the re-parse write path.
  *
- * Re-parsing every captured raw line with the *current* parser to flag drift
- * (the CPU sweep behind Settings → Maintenance), the cheap DB-only count of
- * reparseable lines, and the atomic write that commits the service's reparsed
- * values.
+ * Uses the `RecipeSectionIngredient_parserVersion_idx` index to select ONLY
+ * rows whose `parserVersion` differs from `wasm.parser_version()` (bounded per
+ * sweep) instead of scanning every live row in WASM, and stamps `parserVersion`
+ * plus all v2 AST columns atomically on write.
  */
 
 import type { WAmount } from "@cubby/recipebridge";
 import type { Amount } from "@cubby/schemas/codec";
-import type { IngredientId, RecipeId } from "@cubby/schemas/identifiers";
+import type {
+  IngredientId,
+  IngredientShortcode,
+  RecipeId,
+} from "@cubby/schemas/identifiers";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { StaleIngredientParse } from "@cubby/schemas/problems-raw-read";
-import { and, count, eq, isNotNull, isNull } from "drizzle-orm";
+import {
+  type DensityQualifier,
+  type IngredientUsage,
+  type ItemsRelation,
+  type StoredIngredientQuantity,
+  storedIngredientQuantitySchema,
+  type StoredParseQuality,
+  storedParseQualitySchema,
+} from "@cubby/schemas/recipe-shared";
+import { and, count, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 
 import { computeParseDrift, hasDrift } from "~/lib/parse-drift";
 import { wasm } from "~/lib/wasm";
@@ -31,29 +44,35 @@ import {
 } from "~/server/db/retained-tables";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
+const DEFAULT_REPARSE_SWEEP_LIMIT = 500;
+
 const parsedAmountToStored = (parsed: WAmount): Amount => {
   const amount: Amount = { value: parsed.value, unit: parsed.unit };
-  if (parsed.upper_value != null) amount.upperValue = parsed.upper_value;
+  if (parsed.upper_value != null && parsed.upper_value > parsed.value) {
+    amount.upperValue = parsed.upper_value;
+  }
   return amount;
 };
 
+const parserVersionStaleSql = (currentVersion: string) =>
+  sql`${recipeSectionIngredient.parserVersion} IS DISTINCT FROM ${currentVersion}`;
+
 // StaleIngredientParse (staleIngredientParseSchema): a stored ingredient
-// occurrence whose original raw line, re-parsed with the *current* parser, now
-// differs from what's stored on any axis (name, amounts, modifier) — parsed by an
-// older parser; a re-parse would change it. All drift is equal; the per-axis
-// booleans drive only how the panel sorts/styles.
+// occurrence whose `parserVersion` lags behind `wasm.parser_version()` and
+// whose original raw line, re-parsed with the *current* parser, differs from
+// what's stored on any axis (name, amounts, modifier).
 export const findStaleIngredientParses = async (
   db: Database,
+  options: { limit?: number } = {},
 ): Promise<
   (StaleIngredientParse & {
     ingredientEntityId: IngredientId;
     recipeEntityId: RecipeId;
   })[]
 > => {
-  // No vocab here — the parser is the single source of truth. Re-parse every
-  // captured raw line with the current parser and flag the rows whose result
-  // drifted from what's stored. Excludes recipe-link ingredients (system-named
-  // "Recipe: <name>"), which legitimately differ from a plain re-parse.
+  const currentVersion = wasm.parser_version();
+  const limit = options.limit ?? DEFAULT_REPARSE_SWEEP_LIMIT;
+
   const rows = await getDb(db)
     .select({
       recipeSectionIngredientId: recipeSectionIngredient.id,
@@ -82,33 +101,38 @@ export const findStaleIngredientParses = async (
       and(
         notDeleted(recipeSectionIngredient),
         isNotNull(recipeSectionIngredient.rawLine),
+        parserVersionStaleSql(currentVersion),
         isNull(ingredient.recipeId),
         notDeleted(recipe),
       ),
-    );
+    )
+    .limit(limit);
 
-  // Re-parse each line and diff it field-by-field against what's stored, via the same
-  // computeParseDrift the client surfaces use. Name matching is alias-aware (so "large
-  // eggs" parsing to the alias-bearing "large brown eggs" ingredient is NOT drift); the
-  // amount/modifier axes are strict — the parser is the single normalizer.
-  // The DB fetch above is auto-traced; this WASM re-parse + drift diff over every
-  // recipe line is the CPU sweep (suspected 30–60s). Trace it with line/stale
-  // counts so the cost is attributable.
   return withTrace(TraceNames.wasm("reparseStaleLines"), async (span) => {
     const stale: (StaleIngredientParse & {
       ingredientEntityId: IngredientId;
       recipeEntityId: RecipeId;
     })[] = [];
-    for (const row of rows) {
-      if (!row.rawLine) continue; // isNotNull already filtered; narrow the type
-      const fresh = wasm.parse_ingredient(row.rawLine);
+    const rawLines = rows.map((row) => row.rawLine ?? "");
+    const parsedLines =
+      rawLines.length > 0 ? wasm.parse_ingredient_lines(rawLines) : [];
+
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]!;
+      if (!row.rawLine) continue;
+      const fresh = parsedLines[i]!;
+      const primaryName = fresh.items[0]?.name ?? "";
       const drift = computeParseDrift(
         {
           knownNames: [row.storedName, ...row.storedAliases],
           amounts: row.storedAmounts,
           modifier: row.storedModifier,
         },
-        fresh,
+        {
+          name: primaryName,
+          amounts: fresh.effective_amounts,
+          modifier: fresh.modifier,
+        },
       );
       if (!hasDrift(drift)) continue;
       stale.push({
@@ -120,14 +144,13 @@ export const findStaleIngredientParses = async (
         ingredientId: parseShortcodeFor("ingredient", row.ingredientShortcode),
         storedName: row.storedName,
         rawLine: row.rawLine,
-        parsedName: fresh.name,
+        parsedName: primaryName,
         nameDrift: drift.name !== null,
         storedAmounts: row.storedAmounts,
-        // Carry the range upper bound (parser WAmount snake → persisted Amount
-        // camel) so Re-parse All actually resolves range drift instead of
-        // re-flagging the row forever.
         parsedAmounts: drift.amounts
-          ? drift.amounts.map(parsedAmountToStored)
+          ? drift.amounts
+              .filter((amount) => amount.value > 0)
+              .map(parsedAmountToStored)
           : [],
         amountDrift: drift.amounts !== null,
         storedModifier: row.storedModifier,
@@ -135,16 +158,19 @@ export const findStaleIngredientParses = async (
         modifierDrift: drift.modifier !== null,
       });
     }
-    span.setAttributes({ lineCount: rows.length, staleCount: stale.length });
+    span.setAttributes({
+      lineCount: rows.length,
+      staleCount: stale.length,
+      parserVersion: currentVersion,
+    });
     return stale;
   });
 };
 
-// Cheap DB-only count of the lines findStaleIngredientParses would re-parse (live
-// imported lines with a rawLine, excluding recipe-link ingredients). Powers the
-// "N of M would change" denominator in the Settings → Maintenance dry run without
-// running the expensive WASM sweep.
+// Cheap DB-only count of lines eligible for incremental reparse (`rawLine IS NOT NULL`
+// and `parserVersion IS DISTINCT FROM wasm.parser_version()`, excluding recipe-link rows).
 export const countReparseableLines = async (db: Database): Promise<number> => {
+  const currentVersion = wasm.parser_version();
   const [row] = await getDb(db)
     .select({ n: count() })
     .from(recipeSectionIngredient)
@@ -161,6 +187,7 @@ export const countReparseableLines = async (db: Database): Promise<number> => {
       and(
         notDeleted(recipeSectionIngredient),
         isNotNull(recipeSectionIngredient.rawLine),
+        parserVersionStaleSql(currentVersion),
         isNull(ingredient.recipeId),
         notDeleted(recipe),
       ),
@@ -169,31 +196,84 @@ export const countReparseableLines = async (db: Database): Promise<number> => {
 };
 
 // One stale recipe-line write: the values to persist plus the row to write them
-// to. The service computes these (incl. the find-or-create'd ingredientId);
-// applyReparsedStaleLines just commits them atomically.
+// to. Callers may supply only legacy drifted fields (`amounts`/`modifier`/`ingredientId`);
+// `applyReparsedStaleLines` automatically stamps `parserVersion` and all v2 columns.
 export interface ReparsedStaleLineWrite {
   recipeSectionIngredientId: string;
   values: {
     amounts?: Amount[];
     modifier?: string | null;
     ingredientId?: IngredientId;
+    parserVersion?: string | null;
+    optional?: boolean;
+    usage?: IngredientUsage | null;
+    form?: string | null;
+    densityQualifier?: DensityQualifier | null;
+    itemsRelation?: ItemsRelation | null;
+    alternateIngredientIds?: IngredientShortcode[] | null;
+    quantity?: StoredIngredientQuantity | null;
+    parseQuality?: StoredParseQuality | null;
   };
 }
 
-// Persist the reparsed stale-line writes in ONE transaction (kept atomic —
-// partial reparse is harmless but the single tx is cheap). The service yields
-// only AROUND this call, never inside it, so the tx isn't held open across the
-// stream.
+// Persist the reparsed stale-line writes in ONE transaction, ensuring
+// `parserVersion` and all v2 AST columns are stamped from the current parser.
 export const applyReparsedStaleLines = async (
   db: Database,
   writes: ReparsedStaleLineWrite[],
 ): Promise<void> => {
+  if (writes.length === 0) return;
+
+  const missingV2Ids = writes
+    .filter((w) => w.values.parserVersion === undefined)
+    .map((w) => w.recipeSectionIngredientId);
+
+  const rawById = new Map<string, string>();
+  if (missingV2Ids.length > 0) {
+    const rows = await getDb(db)
+      .select({
+        id: recipeSectionIngredient.id,
+        rawLine: recipeSectionIngredient.rawLine,
+      })
+      .from(recipeSectionIngredient)
+      .where(
+        and(
+          inArray(recipeSectionIngredient.id, missingV2Ids),
+          notDeleted(recipeSectionIngredient),
+        ),
+      );
+    for (const row of rows) {
+      if (row.rawLine) rawById.set(row.id, row.rawLine);
+    }
+  }
+
+  const currentVersion = wasm.parser_version();
   await withTransaction(db, async (tx) => {
     for (const w of writes) {
+      let nextValues: ReparsedStaleLineWrite["values"] = { ...w.values };
+      if (nextValues.parserVersion === undefined) {
+        const rawLine = rawById.get(w.recipeSectionIngredientId);
+        if (rawLine) {
+          const fresh = wasm.parse_ingredient(rawLine);
+          nextValues = {
+            parserVersion: fresh.parser_version,
+            optional: fresh.optional ?? false,
+            usage: fresh.usage,
+            form: fresh.items[0]?.form ?? null,
+            densityQualifier: fresh.density_qualifier ?? null,
+            itemsRelation: fresh.items_relation,
+            quantity: storedIngredientQuantitySchema.parse(fresh.quantity),
+            parseQuality: storedParseQualitySchema.parse(fresh.parse_notes),
+            ...nextValues,
+          };
+        } else {
+          nextValues = { parserVersion: currentVersion, ...nextValues };
+        }
+      }
       await updateAndReturn(
         tx,
         recipeSectionIngredient,
-        w.values,
+        nextValues,
         eq(recipeSectionIngredient.id, w.recipeSectionIngredientId),
       );
     }

@@ -87,8 +87,8 @@ const PACK_OF_FOUR = {
   a: { value: 1, unit: "each" },
   b: { value: 4, unit: "roll" },
 };
-const CAN_IS_WHOLE = {
-  a: { value: 1, unit: "whole" },
+const CAN_IS_EACH = {
+  a: { value: 1, unit: "each" },
   b: { value: 1, unit: "can" },
 };
 
@@ -118,19 +118,19 @@ describe("computeInventoryValuation", () => {
       expected: 50,
     },
     {
-      name: "can amounts reach money via the whole↔can row",
+      name: "can amounts reach money via the each↔can row",
       amount: { value: 8, unit: "can" },
-      mappings: graphFor(5.5, [CAN_IS_WHOLE]),
+      mappings: graphFor(5.5, [CAN_IS_EACH]),
       expected: 44,
     },
     {
-      name: "whole agrees with each",
+      name: "whole is isolated from retail each pricing without a bridge",
       amount: { value: 1, unit: "whole" },
       mappings: graphFor(10),
-      expected: 10,
+      expected: null,
     },
     {
-      name: "each agrees with whole",
+      name: "each prices directly at the retail price",
       amount: { value: 1, unit: "each" },
       mappings: graphFor(10),
       expected: 10,

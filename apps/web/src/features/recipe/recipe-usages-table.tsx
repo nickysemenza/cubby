@@ -78,7 +78,11 @@ export function RecipeUsagesTable({
               amounts: usage.amounts,
               modifier: usage.modifier ?? null,
             },
-            fresh,
+            {
+              name: fresh.items[0]?.name ?? "",
+              amounts: fresh.effective_amounts,
+              modifier: fresh.modifier,
+            },
           );
         }
         return { ...usage, drift };

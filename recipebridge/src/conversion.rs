@@ -9,7 +9,7 @@ use std::{
 #[cfg(any(feature = "wasm", test))]
 use ingredient::unit::convert_measure_with_graph;
 #[cfg(feature = "wasm")]
-use ingredient::unit::convert_measure_with_graph_explained;
+use ingredient::unit::convert_measure_with_qualifier_explained;
 use ingredient::unit::{
     ConversionStep, Measure, MeasureKind, Unit, find_connected_components, is_valid, make_graph,
 };
@@ -366,7 +366,7 @@ pub fn conv_amount_explain(
     let graph = make_graph(&mappings.to_pairs());
 
     Ok(
-        match convert_measure_with_graph_explained(&measure, kind, &graph) {
+        match convert_measure_with_qualifier_explained(&measure, None, kind, &graph) {
             Some((m, steps)) => WAmountExplained {
                 result: Some(m.into()),
                 path: Some(steps.into_iter().map(WConversionStep::from).collect()),
@@ -410,10 +410,12 @@ pub fn scale_amount(amount: WAmount, factor: f64) -> WAmount {
 #[rustfmt::skip]
 const SIZE_ALIAS_CANDIDATES: &[&str] = &[
     // weight
-    "g", "gram", "kg", "kilogram", "oz", "ounce", "lb", "pound",
+    "mg", "milligram", "g", "gram", "kg", "kilogram", "oz", "ounce", "lb", "pound",
     // volume
-    "l", "liter", "ml", "milliliter", "fl oz", "fluid oz",
-    "cup", "c", "quart", "q", "gallon", "gal", "tsp", "teaspoon", "tbsp", "tablespoon",
+    "l", "liter", "dl", "deciliter", "decilitre", "cl", "centiliter", "centilitre",
+    "ml", "milliliter", "fl oz", "fluid oz",
+    "cup", "c", "quart", "q", "gallon", "gal",
+    "tsp", "teaspoon", "dsp", "dessertspoon", "tbsp", "tablespoon", "stick",
     // Spellings Cubby product titles actually contain that upstream may or may
     // not know. Listed so their status is DECIDED HERE rather than asserted in a
     // downstream comment. If upstream learns one, it starts reaching callers
@@ -460,14 +462,21 @@ pub fn size_unit_aliases() -> Vec<String> {
         _ => false,
     };
 
+    let parsed_as_size = |s: &str| {
+        crate::parse::parse_amount(&format!("1 {s}")).is_ok_and(|amount| {
+            Unit::from_str(&amount.unit)
+                .is_ok_and(|unit| matches!(unit.kind(), MeasureKind::Weight | MeasureKind::Volume))
+        })
+    };
+
     let mut out: Vec<String> = Vec::new();
     for alias in SIZE_ALIAS_CANDIDATES {
-        if !sized(alias) {
+        if !sized(alias) || !parsed_as_size(alias) {
             continue;
         }
         out.push((*alias).to_string());
         let plural = format!("{alias}s");
-        if sized(&plural) && same_unit(alias, &plural) {
+        if sized(&plural) && same_unit(alias, &plural) && parsed_as_size(&plural) {
             out.push(plural);
         }
     }
@@ -501,18 +510,24 @@ mod tests {
     fn size_unit_aliases_cover_every_weight_and_volume_unit() {
         let canonical = |u: &Unit| -> Option<String> {
             match u {
-                Unit::Gram
+                Unit::Milligram
+                | Unit::Gram
                 | Unit::Kilogram
                 | Unit::Ounce
                 | Unit::Pound
                 | Unit::Milliliter
+                | Unit::Centiliter
+                | Unit::Deciliter
                 | Unit::Liter
                 | Unit::Teaspoon
+                | Unit::Dessertspoon
                 | Unit::Tablespoon
                 | Unit::Cup
+                | Unit::Pint
                 | Unit::Quart
                 | Unit::Gallon
-                | Unit::FluidOunce => Some(u.to_str().into_owned()),
+                | Unit::FluidOunce
+                | Unit::Stick => Some(u.to_str().into_owned()),
                 Unit::Cent
                 | Unit::Dollar
                 | Unit::KCal
@@ -522,25 +537,34 @@ mod tests {
                 | Unit::Day
                 | Unit::Fahrenheit
                 | Unit::Celsius
+                | Unit::Degree
                 | Unit::Inch
                 | Unit::Whole
+                | Unit::Each
+                | Unit::Batch
                 | Unit::Other(_) => None,
             }
         };
 
         let all = [
+            Unit::Milligram,
             Unit::Gram,
             Unit::Kilogram,
             Unit::Ounce,
             Unit::Pound,
             Unit::Milliliter,
+            Unit::Centiliter,
+            Unit::Deciliter,
             Unit::Liter,
             Unit::Teaspoon,
+            Unit::Dessertspoon,
             Unit::Tablespoon,
             Unit::Cup,
+            Unit::Pint,
             Unit::Quart,
             Unit::Gallon,
             Unit::FluidOunce,
+            Unit::Stick,
             Unit::Cent,
             Unit::Dollar,
             Unit::KCal,
@@ -550,8 +574,11 @@ mod tests {
             Unit::Day,
             Unit::Fahrenheit,
             Unit::Celsius,
+            Unit::Degree,
             Unit::Inch,
             Unit::Whole,
+            Unit::Each,
+            Unit::Batch,
         ];
 
         let aliases = size_unit_aliases();
@@ -913,5 +940,39 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn pint_converts_to_two_cups_and_expanded_v2_units_convert() {
+        let pairs = WUnitMappings(vec![mapping(1.0, "cup", 240.0, "g")]).to_pairs();
+        let pint_to_weight =
+            conv_to_kind_core(&pairs, "weight", &Measure::new("pint", 1.0)).expect("pint→g");
+        assert!((pint_to_weight.value - 480.0).abs() < 1e-3);
+        assert_eq!(pint_to_weight.unit, "g");
+
+        use ingredient::unit::{ConversionTarget, MeasureConversions};
+        let pint_to_cups = MeasureConversions::new(&[])
+            .convert(
+                &Measure::new("pint", 1.0),
+                ConversionTarget::Unit(Unit::Cup),
+            )
+            .expect("pint→cup");
+        assert_eq!(&*pint_to_cups.unit().to_str(), "cup");
+        assert!((pint_to_cups.value() - 2.0).abs() < 1e-6);
+
+        let pint_to_vol =
+            conv_to_kind_core(&pairs, "volume", &Measure::new("pint", 1.0)).expect("pint→volume");
+        assert_eq!(pint_to_vol.unit, "ml");
+        assert!((pint_to_vol.value - 473.176).abs() < 0.1);
+
+        let dl_to_ml =
+            conv_to_kind_core(&pairs, "volume", &Measure::new("dl", 2.0)).expect("dl→ml");
+        assert_eq!(dl_to_ml.unit, "ml");
+        assert!((dl_to_ml.value - 200.0).abs() < 1e-6);
+
+        let mg_to_g =
+            conv_to_kind_core(&pairs, "weight", &Measure::new("mg", 500.0)).expect("mg→g");
+        assert_eq!(mg_to_g.unit, "g");
+        assert!((mg_to_g.value - 0.5).abs() < 1e-6);
     }
 }

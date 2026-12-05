@@ -418,13 +418,12 @@ describe("yield fractions come from the engine", () => {
     });
   }
 
-  // Also inverted. The table carried `mg` because the parser has no milligram
-  // unit; the engine declines. Zero production recipes use a milligram yield,
-  // so this is a recorded, deliberate loss rather than an oversight.
-  it("declines a milligram yield, which the old table could answer", () => {
+  // Ingredient v2 includes Unit::Milligram in its mass table, so milligram
+  // yields resolve cleanly against gram references.
+  it("resolves a milligram yield against grams", () => {
     expect(
       fraction({ value: 1000, unit: "mg" }, [{ value: 1, unit: "g" }]),
-    ).toEqual({ fraction: null, reason: "unscalable" });
+    ).toEqual({ fraction: 1, reason: null });
   });
 
   // The split that shows what this buys: a volume yield can't be *weighed*

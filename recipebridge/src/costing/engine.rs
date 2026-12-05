@@ -31,9 +31,9 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use ingredient::classify_usage;
-use ingredient::unit::{ConversionStep, Measure, MeasureKind, make_graph};
+use ingredient::unit::{ConversionStep, Measure, MeasureKind, Unit, make_graph};
 use ingredient::usage::IngredientUsage;
+use ingredient::{DensityQualifier, classify_usage};
 
 use super::consumption::{ComponentSource, PlanTrio, plan_for};
 use super::graphs::{ProductGraphs, ResolvedConversion, resolve_on_graph};
@@ -62,18 +62,93 @@ struct Planned<'r> {
     is_flour: bool,
 }
 
-/// The flour that forms a baker's-percentage base. Substring "flour" catches
-/// bread/AP/all-purpose/whole-wheat/white/cake/pastry/00/durum flour; a few
-/// common flours-by-other-name are listed explicitly. (Port of the old TS
-/// `isFlourIngredient` — owned here so the rule has one home.)
+/// Synthetic per-batch anchor node for sub-recipe yield scaling in the costing
+/// graph. Already lowercase and singular so `Unit::Other` round-trips unchanged.
+const SUB_BATCH_UNIT: &str = "cubbybatch";
+
+fn has_word(haystack: &str, word: &str) -> bool {
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(word) {
+        let pos = start + rel;
+        let before_ok = pos == 0
+            || !haystack[..pos]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric);
+        let end = pos + word.len();
+        let after_ok = end == haystack.len()
+            || !haystack[end..]
+                .chars()
+                .next()
+                .is_some_and(char::is_alphanumeric);
+        if before_ok && after_ok {
+            return true;
+        }
+        start = pos + 1;
+    }
+    false
+}
+
+/// The flour that forms a baker's-percentage base. Word-anchored so words like
+/// "ciabatta" never match "atta", and explicitly excludes "cauliflower".
 fn is_flour(name: &str) -> bool {
     let n = name.to_lowercase();
-    n.contains("flour") || n.contains("semolina")
+    if n.contains("cauliflower") {
+        return false;
+    }
+    has_word(&n, "flour")
+        || has_word(&n, "flours")
+        || has_word(&n, "cornflour")
+        || has_word(&n, "semolina")
+        || has_word(&n, "atta")
+        || has_word(&n, "masa harina")
+        || has_word(&n, "farina")
+}
+
+/// Resolve a costing row's effective measures: structured v2 `quantity` (summing
+/// additive terms and multiplying `count * per_unit`) when measured, else
+/// flat `amounts`.
+fn row_measures(row: &WCostingRow) -> Vec<Measure> {
+    if let Some(quantity) = &row.quantity {
+        let eff = quantity.effective_measures();
+        if !eff.is_empty() {
+            return eff;
+        }
+    }
+    row.amounts.iter().map(WAmount::to_measure).collect()
+}
+
+/// Resolve a costing row's volume-to-weight density qualifier: persisted v2
+/// `density_qualifier` first, else scan modifier words.
+fn row_density_qualifier(row: &WCostingRow) -> Option<DensityQualifier> {
+    row.density_qualifier.or_else(|| {
+        row.modifier.as_deref().and_then(|m| {
+            m.split(|c: char| !c.is_alphanumeric())
+                .find_map(DensityQualifier::from_keyword)
+        })
+    })
+}
+
+fn has_positive_batch_measure(measures: &[Measure]) -> bool {
+    measures
+        .iter()
+        .any(|m| m.unit().normalize() == Unit::Batch && m.value().is_finite() && m.value() > 0.0)
+}
+
+fn usable_yield_measures(recipe: &WCostingRecipe) -> Vec<Measure> {
+    recipe
+        .recipe_yield
+        .iter()
+        .chain(recipe.recipe_yield_equivalents.iter())
+        .filter(|y| y.value.is_finite() && y.value > 0.0)
+        .map(WAmount::to_measure)
+        .collect()
 }
 
 /// Classify every row's usage + consumption plan, in input order. Sub-recipe
 /// rows are always Normal (their internals already applied their own model);
-/// ingredient rows are classified from the resolved name + stored parts.
+/// ingredient rows prefer persisted v2 `usage` (falling back to `classify_usage`
+/// so section-level marinade rules still apply).
 fn classify_planned_rows(recipe: &WCostingRecipe) -> Vec<Planned<'_>> {
     recipe
         .rows
@@ -81,14 +156,17 @@ fn classify_planned_rows(recipe: &WCostingRecipe) -> Vec<Planned<'_>> {
         .map(|row| {
             let usage = match row.kind {
                 WRowKind::Recipe => IngredientUsage::Normal,
-                WRowKind::Ingredient => classify_usage(
-                    &row.name,
-                    row.modifier.as_deref(),
-                    row.raw_line.as_deref(),
-                    row.section_name.as_deref(),
-                ),
+                WRowKind::Ingredient => match row.usage {
+                    Some(u) if u != IngredientUsage::Normal => u,
+                    _ => classify_usage(
+                        &row.name,
+                        row.modifier.as_deref(),
+                        row.raw_line.as_deref(),
+                        row.section_name.as_deref(),
+                    ),
+                },
             };
-            let plan = plan_for(usage, !row.amounts.is_empty());
+            let plan = plan_for(usage, !row_measures(row).is_empty());
             Planned {
                 row,
                 usage,
@@ -313,12 +391,16 @@ impl IngredientCtx {
     /// price graph, multiply by that product's price, and take the cheapest.
     /// A product whose graph can't reach `each` contributes nothing. Ranges
     /// are preserved by scaling both bounds.
-    fn cheapest_price(&self, amounts: &[Measure]) -> Option<ResolvedConversion> {
+    fn cheapest_price(
+        &self,
+        amounts: &[Measure],
+        qualifier: Option<DensityQualifier>,
+    ) -> Option<ResolvedConversion> {
         self.priced
             .iter()
             .filter(|product| product.price.is_finite())
             .filter_map(|product| {
-                let each = self.graphs.priced_each(product.index, amounts)?;
+                let each = self.graphs.priced_each(product.index, amounts, qualifier)?;
                 let value = each.measure.value() * product.price;
                 value.is_finite().then(|| {
                     let upper = each
@@ -331,8 +413,8 @@ impl IngredientCtx {
                     };
                     let mut steps = each.steps;
                     steps.push(ConversionStep {
-                        from_unit: ingredient::unit::Unit::Whole,
-                        to_unit: ingredient::unit::Unit::Cent,
+                        from_unit: Unit::Each,
+                        to_unit: Unit::Cent,
                         factor: product.price * 100.0,
                     });
                     ResolvedConversion { measure, steps }
@@ -428,10 +510,12 @@ impl<'a> Engine<'a> {
     }
 
     fn unavailable_reason_for_row(&self, row: &WCostingRow) -> WUnavailableReason {
+        let measures = row_measures(row);
         if row.kind == WRowKind::Recipe
+            && !has_positive_batch_measure(&measures)
             && self
                 .recipe(&row.target_id)
-                .is_some_and(|recipe| recipe.recipe_yield.is_none())
+                .is_some_and(|recipe| usable_yield_measures(recipe).is_empty())
         {
             WUnavailableReason::YieldMissing
         } else {
@@ -569,10 +653,15 @@ impl<'a> Engine<'a> {
         }
     }
 
-    fn ingredient_measures(&self, amounts: &[Measure], ctx: &IngredientCtx) -> Trio {
+    fn ingredient_measures(
+        &self,
+        amounts: &[Measure],
+        qualifier: Option<DensityQualifier>,
+        ctx: &IngredientCtx,
+    ) -> Trio {
         let mut trio = self.measures(
-            |kind| ctx.graphs.resolve(amounts, kind),
-            ctx.cheapest_price(amounts),
+            |kind| ctx.graphs.resolve(amounts, qualifier, kind),
+            ctx.cheapest_price(amounts, qualifier),
         );
         trio.inferred_nutrient_codes = self
             .targets
@@ -596,7 +685,8 @@ impl<'a> Engine<'a> {
         visited: &HashSet<String>,
         taint: &mut bool,
     ) -> TrioWithMissing {
-        if row.amounts.is_empty() {
+        let measures = row_measures(row);
+        if measures.is_empty() {
             let trio = Trio::all_err(format!("ingredient {} has no amounts", row.id));
             return TrioWithMissing {
                 trio,
@@ -612,34 +702,44 @@ impl<'a> Engine<'a> {
                     .collect(),
             };
         }
-        let measures: Vec<Measure> = row.amounts.iter().map(|a| a.to_measure()).collect();
+        let qualifier = row_density_qualifier(row);
         let (trio, propagated, propagated_nutrient_codes) = match row.kind {
-            WRowKind::Recipe => match self.sub_recipe_pairs(&row.target_id, visited, taint) {
-                Some(sub) => {
-                    let graph = make_graph(&sub.pairs);
-                    let mut trio =
-                        self.measures(|kind| resolve_on_graph(&measures, &graph, kind), None);
-                    trio.inferred_nutrient_codes = sub.inferred_nutrient_codes;
-                    trio.opted_out_nutrient_codes = sub.opted_out_nutrient_codes;
-                    (trio, sub.missing, sub.missing_nutrient_codes)
+            WRowKind::Recipe => {
+                let allow_batch_without_yield = has_positive_batch_measure(&measures);
+                match self.sub_recipe_pairs(
+                    &row.target_id,
+                    allow_batch_without_yield,
+                    visited,
+                    taint,
+                ) {
+                    Some(sub) => {
+                        let graph = make_graph(&sub.pairs);
+                        let mut trio = self.measures(
+                            |kind| resolve_on_graph(&measures, qualifier, &graph, kind),
+                            None,
+                        );
+                        trio.inferred_nutrient_codes = sub.inferred_nutrient_codes;
+                        trio.opted_out_nutrient_codes = sub.opted_out_nutrient_codes;
+                        (trio, sub.missing, sub.missing_nutrient_codes)
+                    }
+                    None => (
+                        Trio::all_err(format!("sub-recipe {} could not be costed", row.target_id)),
+                        WRowMissing {
+                            price: true,
+                            weight: true,
+                            nutrients: true,
+                        },
+                        self.targets
+                            .iter()
+                            .map(|target| target.code.clone())
+                            .collect(),
+                    ),
                 }
-                None => (
-                    Trio::all_err(format!("sub-recipe {} could not be costed", row.target_id)),
-                    WRowMissing {
-                        price: true,
-                        weight: true,
-                        nutrients: true,
-                    },
-                    self.targets
-                        .iter()
-                        .map(|target| target.code.clone())
-                        .collect(),
-                ),
-            },
+            }
             WRowKind::Ingredient => {
                 let ctx = self.ctx_for(&row.target_id);
                 (
-                    self.ingredient_measures(&measures, ctx),
+                    self.ingredient_measures(&measures, qualifier, ctx),
                     WRowMissing::default(),
                     HashSet::new(),
                 )
@@ -667,6 +767,7 @@ impl<'a> Engine<'a> {
     fn sub_recipe_pairs(
         &self,
         sub_id: &str,
+        allow_batch_without_yield: bool,
         visited: &HashSet<String>,
         taint: &mut bool,
     ) -> Option<SubRecipePairs> {
@@ -677,7 +778,10 @@ impl<'a> Engine<'a> {
             return None;
         }
         let sub = self.recipe(sub_id)?;
-        let recipe_yield = sub.recipe_yield.as_ref()?;
+        let declared_yields = usable_yield_measures(sub);
+        if declared_yields.is_empty() && !allow_batch_without_yield {
+            return None;
+        }
 
         let cached = self.sub_totals.borrow().get(sub_id).cloned();
         let totals = match cached {
@@ -767,32 +871,34 @@ impl<'a> Engine<'a> {
             }
         };
 
-        let yield_measure = recipe_yield.to_measure();
-        // Money and nutrient totals of zero are meaningful — a water sub-recipe
-        // really does cost $0 and carry 0 kcal — so those edges are emitted as
-        // written and the parent reads 0 rather than "missing". Their reverse
-        // direction is never traversed either, because no recipe row is written
-        // in dollars or kcal.
-        //
-        // A zero WEIGHT is different on both counts. Nothing weighs 0 g, so the
-        // value only ever means "none of the rows could be weighed" — and the
-        // reverse direction IS traversed, by a parent that references the
-        // sub-recipe by weight ("200 g of the sauce"). `make_graph` divides by
-        // the mapping's value, so "1 batch = 0 g" gives that lookup a g→batch
-        // factor of 1/0. It doesn't even surface as inf: the rational conversion
-        // saturates, so the parent silently reports a ~9.2e16 price that `finite`
-        // can't reject and `missing_by_type` calls covered. Drop the edge and the
-        // parent correctly reports missing instead.
+        let batch_anchor = Measure::new(SUB_BATCH_UNIT, 1.0);
         let mut pairs: Vec<(Measure, Measure)> = Vec::new();
+        let mut has_batch_yield = false;
+        let mut has_weight_yield = false;
+        for yield_measure in declared_yields {
+            if yield_measure.unit().normalize() == Unit::Batch {
+                has_batch_yield = true;
+            }
+            if matches!(yield_measure.kind(), MeasureKind::Weight) {
+                has_weight_yield = true;
+            }
+            pairs.push((yield_measure, batch_anchor.clone()));
+        }
+        // Always allow `1 batch` / `1 recipe` (`Unit::Batch`) to scale against
+        // one full batch of the sub-recipe unless an explicit batch yield
+        // (e.g. "Makes 2 batches") already anchored `Unit::Batch`.
+        if !has_batch_yield {
+            pairs.push((Measure::new("batch", 1.0), batch_anchor.clone()));
+        }
         if totals.price_has_known {
             pairs.push((
-                yield_measure.clone(),
+                batch_anchor.clone(),
                 measure_with_optional_upper("dollar", totals.price, totals.price_upper),
             ));
         }
-        if totals.weight > 0.0 {
+        if totals.weight > 0.0 && !has_weight_yield {
             pairs.push((
-                yield_measure.clone(),
+                batch_anchor.clone(),
                 measure_with_optional_upper("g", totals.weight, totals.weight_upper),
             ));
         }
@@ -805,7 +911,7 @@ impl<'a> Engine<'a> {
                 totals.nutrients.iter().find(|(code, ..)| *code == t.code)
             {
                 pairs.push((
-                    yield_measure.clone(),
+                    batch_anchor.clone(),
                     measure_with_optional_upper(&t.unit, *value, *upper),
                 ));
             }
@@ -831,7 +937,7 @@ impl<'a> Engine<'a> {
         }
         let amounts = [Measure::new("g", grams)];
         let ctx = self.ctx_for(&row.target_id);
-        self.ingredient_measures(&amounts, ctx)
+        self.ingredient_measures(&amounts, None, ctx)
     }
 
     /// Resolve a row's three measures per its plan. Returns the resolved trio
@@ -1198,7 +1304,7 @@ impl<'a> Engine<'a> {
                 section_name: p.row.section_name.clone(),
                 kind: p.row.kind,
                 usage: p.usage,
-                measured: !p.row.amounts.is_empty(),
+                measured: !row_measures(p.row).is_empty(),
                 plan: p.plan,
                 basis_grams: basis,
                 price: to_measure_result(&trio.price),
@@ -1213,7 +1319,7 @@ impl<'a> Engine<'a> {
                     && p.row.kind == WRowKind::Ingredient
                     && (self.ctx_for(&p.row.target_id).graphs.has_mappings()
                         || !self.ctx_for(&p.row.target_id).priced.is_empty())
-                    && (!p.row.amounts.is_empty() || p.plan.is_estimated())
+                    && (!row_measures(p.row).is_empty() || p.plan.is_estimated())
                 {
                     let path = |steps: &[ConversionStep]| {
                         steps.iter().cloned().map(WConversionStep::from).collect()
@@ -1298,7 +1404,7 @@ pub(crate) fn resolve_mapped_food(
     ctx.opted_out_nutrient_codes
         .extend(nutrient_opt_out_codes.iter().cloned());
     let amounts = [amount.to_measure()];
-    let trio = engine.ingredient_measures(&amounts, &ctx);
+    let trio = engine.ingredient_measures(&amounts, None, &ctx);
     let missing_nutrient_codes = engine.missing_nutrient_codes(&trio.nutrients);
     let totals = WNutritionTotals {
         cost: engine.estimate_for_measure(
@@ -1354,8 +1460,208 @@ mod tests {
         let engine = Engine::new(&input);
         let ctx = engine.ctx_for("ingredient");
         let amounts = [Measure::new("each", 3.0)];
-        let price = ctx.cheapest_price(&amounts).expect("priced each amount");
+        let price = ctx
+            .cheapest_price(&amounts, None)
+            .expect("priced each amount");
         assert_eq!(price.measure.value(), 6.0);
+    }
+
+    #[test]
+    fn is_flour_excludes_cauliflower_and_ciabatta_and_includes_v2_flours() {
+        assert!(!is_flour("cauliflower"));
+        assert!(!is_flour("Roasted Cauliflower"));
+        assert!(!is_flour("ciabatta"));
+        assert!(is_flour("all-purpose flour"));
+        assert!(is_flour("semolina"));
+        assert!(is_flour("atta"));
+        assert!(is_flour("chakki atta"));
+        assert!(is_flour("masa harina"));
+        assert!(is_flour("farina"));
+    }
+
+    #[test]
+    fn typed_quantity_per_unit_container_multiplies_in_costing() {
+        // "2 (14.5 oz) cans" -> 29 oz = ~822.136 g, priced at $1 per 100 g -> ~$8.22
+        let parsed = crate::parse_ingredient("2 (14.5 oz) cans diced tomatoes");
+        let input: WCostingInput = serde_json::from_value(serde_json::json!({
+            "root_ids": ["root"],
+            "explain": false,
+            "nutrient_targets": [{"code": "208", "unit": "kcal"}],
+            "ingredients": [{
+                "id": "tomatoes",
+                "products": [{
+                    "id": "prod-tomato",
+                    "price": null,
+                    "food": null,
+                    "unit_mappings": [
+                        {"a": {"value": 100, "unit": "g"}, "b": {"value": 1.0, "unit": "dollar"}},
+                        {"a": {"value": 100, "unit": "g"}, "b": {"value": 25.0, "unit": "kcal"}}
+                    ]
+                }]
+            }],
+            "recipes": [{
+                "id": "root",
+                "rows": [{
+                    "id": "r1",
+                    "kind": "ingredient",
+                    "target_id": "tomatoes",
+                    "name": "diced tomatoes",
+                    "quantity": parsed.quantity
+                }]
+            }]
+        }))
+        .unwrap();
+        let engine = Engine::new(&input);
+        let result = engine.cost_recipe(engine.recipe("root").unwrap(), false);
+        let expected_g = 29.0 * 28.349523125;
+        assert!(
+            (result.weight - expected_g).abs() < 1.0,
+            "expected ~{expected_g} g, got {}",
+            result.weight
+        );
+        assert!(
+            (result.price - expected_g / 100.0).abs() < 0.05,
+            "expected ~{}, got {}",
+            expected_g / 100.0,
+            result.price
+        );
+    }
+
+    #[test]
+    fn qualifier_aware_usda_portion_matching_in_costing() {
+        // Food has both bare cup (122 g) and cup chopped (128 g).
+        let input: WCostingInput = serde_json::from_value(serde_json::json!({
+            "root_ids": ["root"],
+            "explain": false,
+            "nutrient_targets": [],
+            "ingredients": [{
+                "id": "carrot",
+                "products": [{
+                    "id": "prod-carrot",
+                    "price": null,
+                    "unit_mappings": [],
+                    "food": {
+                        "fdc_id": 170393,
+                        "portions": [
+                            {"amount": 1, "modifier": "cup", "gram_weight": 122},
+                            {"amount": 1, "modifier": "cup, chopped", "gram_weight": 128}
+                        ],
+                        "serving": null,
+                        "nutrients_per_100": []
+                    }
+                }]
+            }],
+            "recipes": [{
+                "id": "root",
+                "rows": [{
+                    "id": "r1",
+                    "kind": "ingredient",
+                    "target_id": "carrot",
+                    "name": "carrots",
+                    "amounts": [{"value": 1, "unit": "cup"}],
+                    "density_qualifier": "chopped"
+                }]
+            }]
+        }))
+        .unwrap();
+        let engine = Engine::new(&input);
+        let result = engine.cost_recipe(engine.recipe("root").unwrap(), false);
+        assert!(
+            (result.weight - 128.0).abs() < 0.5,
+            "expected chopped 128 g, got {}",
+            result.weight
+        );
+    }
+
+    #[test]
+    fn sub_recipe_batch_unit_and_multi_equivalent_yield_in_costing() {
+        let input: WCostingInput = serde_json::from_value(serde_json::json!({
+            "root_ids": ["parent-batch", "parent-weight"],
+            "explain": false,
+            "nutrient_targets": [],
+            "ingredients": [{
+                "id": "flour",
+                "products": [{
+                    "id": "p1",
+                    "price": null,
+                    "food": null,
+                    "unit_mappings": [
+                        {"a": {"value": 100, "unit": "g"}, "b": {"value": 2.0, "unit": "dollar"}}
+                    ]
+                }]
+            }],
+            "recipes": [
+                {
+                    "id": "sauce",
+                    "recipe_yield": {"value": 2, "unit": "cup"},
+                    "recipe_yield_equivalents": [{"value": 480, "unit": "g"}],
+                    "rows": [
+                        {"id": "s1", "kind": "ingredient", "target_id": "flour", "name": "flour", "amounts": [{"value": 500, "unit": "g"}]}
+                    ]
+                },
+                {
+                    "id": "parent-batch",
+                    "rows": [
+                        {"id": "p1", "kind": "recipe", "target_id": "sauce", "name": "sauce", "amounts": [{"value": 1, "unit": "batch"}]}
+                    ]
+                },
+                {
+                    "id": "parent-weight",
+                    "rows": [
+                        {"id": "p2", "kind": "recipe", "target_id": "sauce", "name": "sauce", "amounts": [{"value": 240, "unit": "g"}]}
+                    ]
+                }
+            ]
+        }))
+        .unwrap();
+        let engine = Engine::new(&input);
+        let batch_res = engine.cost_recipe(engine.recipe("parent-batch").unwrap(), false);
+        assert!(
+            (batch_res.price - 10.0).abs() < 1e-3,
+            "1 batch = full $10, got {}",
+            batch_res.price
+        );
+        let weight_res = engine.cost_recipe(engine.recipe("parent-weight").unwrap(), false);
+        assert!(
+            (weight_res.price - 5.0).abs() < 1e-3,
+            "240 g of 480 g equivalent yield = $5, got {}",
+            weight_res.price
+        );
+    }
+
+    #[test]
+    fn whole_carrot_never_prices_as_retail_bag_in_costing() {
+        let input: WCostingInput = serde_json::from_value(serde_json::json!({
+            "root_ids": ["root"],
+            "explain": false,
+            "nutrient_targets": [],
+            "ingredients": [{
+                "id": "carrot",
+                "products": [{
+                    "id": "bag-of-carrots",
+                    "price": 3.99,
+                    "food": null,
+                    "unit_mappings": [
+                        {"a": {"value": 1, "unit": "each"}, "b": {"value": 2, "unit": "lb"}}
+                    ]
+                }]
+            }],
+            "recipes": [{
+                "id": "root",
+                "rows": [{
+                    "id": "r1",
+                    "kind": "ingredient",
+                    "target_id": "carrot",
+                    "name": "carrots",
+                    "amounts": [{"value": 2, "unit": "whole"}]
+                }]
+            }]
+        }))
+        .unwrap();
+        let engine = Engine::new(&input);
+        let result = engine.cost_recipe(engine.recipe("root").unwrap(), false);
+        assert_eq!(result.price, 0.0);
+        assert_eq!(result.missing_by_type.price, vec!["carrots"]);
     }
     #[test]
     fn mapped_label_inferred_zero_retains_provenance() {

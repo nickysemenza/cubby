@@ -1,4 +1,11 @@
 import { aiCostSummaryFields, aiCostEvidenceSchema } from "./ai-cost";
+import {
+  densityQualifier,
+  edibleState,
+  ingredientUsage,
+  itemsRelation,
+  parseConfidenceSchema,
+} from "./recipe-shared";
 import { z } from "zod";
 
 // The stored shape of a cookbook extraction is the `cookbook` crate's book
@@ -41,20 +48,87 @@ const cookbookRecipeRefSchema = passthrough({
   method: cookbookRefMethod,
 });
 
-// The `ingredient` parser's structured reading, as `WIngredient` already
-// crosses the wasm boundary today (snake_case `upper_value`).
+// The v2 `ingredient::Ingredient` structured reading emitted by `cookbook`.
 /** @public Names a generated native model. */
 export const parsedAmountSchema = passthrough({
   unit: z.string(),
   value: z.number(),
   upper_value: z.number().nullable().optional(),
 });
+
+const parsedQuantityTermSchema = passthrough({
+  measure: parsedAmountSchema,
+  per_unit: parsedAmountSchema.nullable().optional(),
+});
+
+const parsedAmountExprSchema = passthrough({
+  terms: z.array(parsedQuantityTermSchema),
+});
+
+const parsedPlusExtraSchema = passthrough({
+  text: z.string(),
+  amount: parsedAmountExprSchema.nullable().optional(),
+  purpose: z.string().nullable().optional(),
+});
+
+const parsedMeasuredQuantitySchema = passthrough({
+  equivalents: z.array(parsedAmountExprSchema),
+  divided: z.boolean().optional(),
+  plus_extra: parsedPlusExtraSchema.nullable().optional(),
+});
+
+const parsedQuantitySchema = z.discriminatedUnion("kind", [
+  passthrough({ kind: z.literal("none") }),
+  passthrough({
+    kind: z.literal("measured"),
+    value: parsedMeasuredQuantitySchema,
+  }),
+]);
+
+const parsedIngredientItemSchema = passthrough({
+  name: z.string(),
+  canonical_name: z.string(),
+  form: z.string().nullable().optional(),
+  prep: z.array(z.string()).optional(),
+  edible_state: edibleState.nullable().optional(),
+  brand: z.string().nullable().optional(),
+});
+
+const parsedSubRecipeHintSchema = passthrough({
+  referenced_title: z.string(),
+  page: z.number().int().nonnegative().nullable().optional(),
+  method: z.enum([
+    "page_ref",
+    "this_page",
+    "recipe_follows",
+    "batch_unit",
+    "see_note",
+  ]),
+});
+
+const parsedNotesSchema = passthrough({
+  confidence: parseConfidenceSchema.optional(),
+  fell_back: z.boolean().optional(),
+  unparsed_digit: z.boolean().optional(),
+  ambiguous_unit: z.boolean().optional(),
+  compound_sum: z.boolean().optional(),
+  container_size: z.boolean().optional(),
+  alternate_items: z.boolean().optional(),
+});
+
 /** @public Names a generated native model. */
 export const parsedIngredientSchema = passthrough({
-  name: z.string(),
-  amounts: z.array(parsedAmountSchema),
+  parser_version: z.string().optional(),
+  raw: z.string().optional(),
+  items: z.array(parsedIngredientItemSchema),
+  items_relation: itemsRelation.optional(),
+  quantity: parsedQuantitySchema.optional(),
   modifier: z.string().nullable().optional(),
   optional: z.boolean().optional(),
+  usage: ingredientUsage.optional(),
+  density_qualifier: densityQualifier.nullable().optional(),
+  sub_recipe_hint: parsedSubRecipeHintSchema.nullable().optional(),
+  parse_notes: parsedNotesSchema.optional(),
 });
 
 const cookbookIngredientLineSchema = passthrough({
@@ -62,7 +136,7 @@ const cookbookIngredientLineSchema = passthrough({
   line: z.number().int().nonnegative(),
   parsed: parsedIngredientSchema,
   confidence: z.string(),
-  ref: cookbookRecipeRefSchema.nullable().optional(),
+  refs: z.array(cookbookRecipeRefSchema).optional(),
 });
 export type CookbookIngredientLine = z.infer<
   typeof cookbookIngredientLineSchema
@@ -159,6 +233,8 @@ const cookbookEdgeSchema = passthrough({
 });
 export type CookbookEdge = z.infer<typeof cookbookEdgeSchema>;
 
+const cookbookBookLayoutSchema = z.enum(["reflowable", "fixed_layout"]);
+
 const cookbookSourceSchema = passthrough({
   label: z.string(),
   sha256: z.string(),
@@ -166,6 +242,7 @@ const cookbookSourceSchema = passthrough({
   authors: z.array(z.string()).default([]),
   identifiers: z.array(z.string()).default([]),
   subjects: z.array(z.string()).default([]),
+  layout: cookbookBookLayoutSchema.optional(),
 });
 
 /** The whole book tree, as stored in `Cookbook.rawJson`. */
