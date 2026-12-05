@@ -116,7 +116,12 @@ const correlatedEmailLinkDecisionsSql = emailLinkDecisionsForEmailsSql(
  * date alone is not a suggestion: every order from that Vendor that month
  * would match. Deleted Purchases and another member's account never relate.
  */
-export const emailPurchaseEvidenceSql = (
+/**
+ * Stored accepted and linked Purchase evidence relating the correlated `"Email"`
+ * row to a Purchase, omitting undecided suggestions. Callers that only check
+ * `accepted` or `linked` rows avoid the suggestion scan over `Purchase`.
+ */
+export const emailLinkedPurchaseEvidenceSql = (
   accountOwnerScope: "respect" | "ignore" = "respect",
   purchaseIds?: SQL,
   linkDecisions = correlatedEmailLinkDecisionsSql,
@@ -144,6 +149,14 @@ export const emailPurchaseEvidenceSql = (
   LEFT JOIN "VendorAccount" account ON account.id=p."vendorAccountId" AND ${notDeleted(liveAccount)}
   WHERE ${accountOwnerScope === "respect" ? sql`(account."ledgerPartyId" IS NULL OR account."ledgerPartyId"="Email"."ledgerPartyId")` : sql`true`}
     ${purchaseIds ? sql`AND p.id IN (${purchaseIds})` : sql``}
+`;
+
+export const emailPurchaseEvidenceSql = (
+  accountOwnerScope: "respect" | "ignore" = "respect",
+  purchaseIds?: SQL,
+  linkDecisions = correlatedEmailLinkDecisionsSql,
+): SQL => sql`
+  ${emailLinkedPurchaseEvidenceSql(accountOwnerScope, purchaseIds, linkDecisions)}
   UNION ALL
   ${emailSuggestedEvidenceSql(accountOwnerScope, purchaseIds, linkDecisions)}
 `;

@@ -53,7 +53,8 @@ import {
   vendor,
   vendorAccount,
 } from "~/server/db/retained-tables";
-import { emailPurchaseEvidenceSql } from "~/server/domains/email/repo/email-purchase-links";
+import { emailLinkedPurchaseEvidenceSql } from "~/server/domains/email/repo/email-purchase-links";
+import { emailAcceptedEvidenceSql } from "~/server/domains/email/repo/email-sql";
 import { completedControlledSearches } from "~/server/domains/purchase-import/repo/controlled-mail-import";
 import { readMailImportSettings } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { readSenderAttributions } from "~/server/domains/purchase-import/repo/sender-attribution-read";
@@ -69,8 +70,8 @@ import { vendorSearchGap, vendorSearchTerms } from "./vendor-identity";
 import { vendorMailQueries } from "./vendor-mail-scope";
 
 const activeRunStatuses = new Set<string>(ACTIVE_RUN_STATUSES);
-const hasPurchase = sql`EXISTS (SELECT 1 FROM (${emailPurchaseEvidenceSql()}) evidence WHERE evidence.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked}))`;
-const hasImport = sql`EXISTS (SELECT 1 FROM (${emailPurchaseEvidenceSql()}) evidence WHERE evidence.kind = ${emailLinkEvidenceKind.enum.accepted})`;
+const hasPurchase = sql`EXISTS (SELECT 1 FROM (${emailLinkedPurchaseEvidenceSql()}) evidence WHERE evidence.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked}))`;
+const hasImport = sql`EXISTS (${emailAcceptedEvidenceSql(false)})`;
 // A retained, relevant original without seller proof or accepted Purchase evidence.
 const sellerUnresolved = sql`${email.classification} = ${mailboxClassification.enum.related} AND ${orderMail.id} IS NOT NULL AND ${email.contentClearedAt} IS NULL AND ${orderMail.vendorId} IS NULL AND NOT ${hasPurchase}`;
 
@@ -258,252 +259,235 @@ async function loadMailCoverage(
   db: Database,
   resolveVendorNames: VendorNameResolver,
 ) {
-  const [senderAttributions, charges] = await Promise.all([
-    readSenderAttributions(db),
-    listUnallocatedCharges(db),
-  ]);
-  const [
-    members,
-    vendors,
-    accounts,
-    settings,
-    observed,
-    linked,
-    controls,
-    cursorRows,
-    importRuns,
-    discoveryRuns,
-    targets,
-  ] = await Promise.all([
-    listCoverageMailboxes(db),
-    getDb(db)
-      .select({
-        id: vendor.id,
-        shortcode: vendor.shortcode,
-        name: vendor.name,
-        website: vendor.website,
-        orderEmailSenders: vendor.orderEmailSenders,
-      })
-      .from(vendor)
-      .where(and(notDeleted(vendor), isNull(vendor.systemKey)))
-      .orderBy(vendor.name, vendor.id),
-    getDb(db)
-      .select({
-        vendorId: vendorAccount.vendorId,
-        memberId: vendorAccount.ledgerPartyId,
-        shortcode: vendorAccount.shortcode,
-        name: vendorAccountLabelSql,
-      })
-      .from(vendorAccount)
-      .where(notDeleted(vendorAccount)),
-    readMailImportSettings(db),
-    getDb(db)
-      .select({
-        mailboxId: email.mailboxId,
-        memberId: email.ledgerPartyId,
-        sender: email.sender,
-        vendorId: orderMail.vendorId,
-        related:
-          sql<number>`count(*) FILTER (WHERE ${email.classification} = ${mailboxClassification.enum.related})`.mapWith(
-            Number,
-          ),
-        pending:
-          sql<number>`count(*) FILTER (WHERE ${email.status} = ${emailStatus.enum.pending})`.mapWith(
-            Number,
-          ),
-        unsettled:
-          sql<number>`count(*) FILTER (WHERE ${email.status} = ${emailStatus.enum.unsettled})`.mapWith(
-            Number,
-          ),
-        linkedEmails:
-          sql<number>`count(*) FILTER (WHERE ${hasPurchase})`.mapWith(Number),
-        imported: sql<number>`count(*) FILTER (WHERE ${hasImport})`.mapWith(
+  // Run coverage reads sequentially so MCP's 1-connection bounded-stale pool
+  // (3s acquire timeout) never queues parallel scans into connection timeouts.
+  const senderAttributions = await readSenderAttributions(db);
+  const charges = await listUnallocatedCharges(db);
+  const members = await listCoverageMailboxes(db);
+  const vendors = await getDb(db)
+    .select({
+      id: vendor.id,
+      shortcode: vendor.shortcode,
+      name: vendor.name,
+      website: vendor.website,
+      orderEmailSenders: vendor.orderEmailSenders,
+    })
+    .from(vendor)
+    .where(and(notDeleted(vendor), isNull(vendor.systemKey)))
+    .orderBy(vendor.name, vendor.id);
+  const accounts = await getDb(db)
+    .select({
+      vendorId: vendorAccount.vendorId,
+      memberId: vendorAccount.ledgerPartyId,
+      shortcode: vendorAccount.shortcode,
+      name: vendorAccountLabelSql,
+    })
+    .from(vendorAccount)
+    .where(notDeleted(vendorAccount));
+  const settings = await readMailImportSettings(db);
+  const observed = await getDb(db)
+    .select({
+      mailboxId: email.mailboxId,
+      memberId: email.ledgerPartyId,
+      sender: email.sender,
+      vendorId: orderMail.vendorId,
+      related:
+        sql<number>`count(*) FILTER (WHERE ${email.classification} = ${mailboxClassification.enum.related})`.mapWith(
           Number,
         ),
-        sellerUnresolved:
-          sql<number>`count(*) FILTER (WHERE ${sellerUnresolved})`.mapWith(
-            Number,
-          ),
-        scanned: count(),
-        classified:
-          sql<number>`count(*) FILTER (WHERE ${email.classification} IS NOT NULL)`.mapWith(
-            Number,
-          ),
-        retained:
-          sql<number>`count(*) FILTER (WHERE ${orderMail.id} IS NOT NULL AND ${email.contentClearedAt} IS NULL)`.mapWith(
-            Number,
-          ),
-      })
-      .from(email)
-      .leftJoin(
-        orderMail,
-        and(
-          eq(orderMail.id, email.orderMailId),
-          eq(orderMail.ledgerPartyId, email.ledgerPartyId),
+      pending:
+        sql<number>`count(*) FILTER (WHERE ${email.status} = ${emailStatus.enum.pending})`.mapWith(
+          Number,
         ),
-      )
-      .where(notDeleted(email))
-      .groupBy(
-        email.mailboxId,
-        email.ledgerPartyId,
-        email.sender,
-        orderMail.vendorId,
+      unsettled:
+        sql<number>`count(*) FILTER (WHERE ${email.status} = ${emailStatus.enum.unsettled})`.mapWith(
+          Number,
+        ),
+      linkedEmails: sql<number>`count(*) FILTER (WHERE ${hasPurchase})`.mapWith(
+        Number,
       ),
-    getDb(db)
-      .select({
-        mailboxId: email.mailboxId,
-        memberId: email.ledgerPartyId,
-        vendorId: purchase.vendorId,
-        sender: email.sender,
-        attributedVendorId: orderMail.vendorId,
-        classified:
-          sql<number>`count(DISTINCT ${email.id}) FILTER (WHERE ${email.classification} IS NOT NULL)`.mapWith(
-            Number,
-          ),
-        retained:
-          sql<number>`count(DISTINCT ${email.id}) FILTER (WHERE ${orderMail.id} IS NOT NULL AND ${email.contentClearedAt} IS NULL)`.mapWith(
-            Number,
-          ),
-        emails: sql<number>`count(DISTINCT ${email.id})`.mapWith(Number),
-        purchaseIds: sql<string[]>`array_agg(DISTINCT ${purchase.shortcode})`,
-      })
-      .from(email)
-      .leftJoin(
-        orderMail,
-        and(
-          eq(orderMail.id, email.orderMailId),
-          eq(orderMail.ledgerPartyId, email.ledgerPartyId),
-        ),
-      )
-      .innerJoin(
-        sql`LATERAL (${emailPurchaseEvidenceSql()}) evidence`,
-        sql`evidence.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})`,
-      )
-      .innerJoin(
-        purchase,
-        and(sql`${purchase.id} = evidence."purchaseId"`, notDeleted(purchase)),
-      )
-      .where(notDeleted(email))
-      .groupBy(
-        email.mailboxId,
-        email.ledgerPartyId,
-        purchase.vendorId,
-        email.sender,
-        orderMail.vendorId,
+      imported: sql<number>`count(*) FILTER (WHERE ${hasImport})`.mapWith(
+        Number,
       ),
-    getDb(db)
-      .select({
-        id: run.shortcode,
-        internalId: run.id,
-        shortcode: run.shortcode,
-        vendorId: run.vendorId,
-        ledgerPartyId: run.ledgerPartyId,
-        mailboxId: sql<string>`${run.input}->>'mailboxId'`,
-        status: run.status,
-        failureCode: run.failureCode,
-        phase: sql<string | null>`${run.progress}->>'phase'`,
-        controlled: sql<unknown>`${run.input}->'controlled'`,
-        // Only a completed request's query list is coverage evidence.
-        input: sql<unknown>`CASE WHEN ${run.status} = ${runStatus.enum.completed} THEN ${run.input} END`,
-        endedAt: run.endedAt,
-      })
-      .from(run)
-      .where(
-        and(
-          eq(run.purpose, runPurpose.enum.mail_discovery),
-          isNotNull(run.vendorId),
-          sql`${run.input}->'controlled' IS NOT NULL`,
-          notDeleted(run),
+      sellerUnresolved:
+        sql<number>`count(*) FILTER (WHERE ${sellerUnresolved})`.mapWith(
+          Number,
         ),
-      )
-      .orderBy(desc(run.startedAt), desc(run.id)),
-    getDb(db)
-      .select({
-        memberId: mailboxCursor.ledgerPartyId,
-        mailboxId: mailboxCursor.mailboxId,
-        coverage: mailboxCursor.coverage,
-        lastPolledAt: mailboxCursor.lastPolledAt,
-      })
-      .from(mailboxCursor)
-      .where(eq(mailboxCursor.provider, "gmail")),
-    getDb(db)
-      .select({
-        parentId: run.parentRunId,
-        status: run.status,
-        total: count(),
-      })
-      .from(run)
-      .where(
-        and(
-          eq(run.purpose, runPurpose.enum.mail_import),
-          isNotNull(run.parentRunId),
-          notDeleted(run),
+      scanned: count(),
+      classified:
+        sql<number>`count(*) FILTER (WHERE ${email.classification} IS NOT NULL)`.mapWith(
+          Number,
         ),
-      )
-      .groupBy(run.parentRunId, run.status),
-    getDb(db)
-      .select({
-        id: run.shortcode,
-        mailboxId: sql<string>`${run.input}->>'mailboxId'`,
-        status: run.status,
-        failureCode: run.failureCode,
-        activeQueryKey: sql<
-          string | null
-        >`${run.progress}->${mailboxDiscoveryProgress.keyof().enum.page}->>'scopedKey'`,
-      })
-      .from(run)
-      .where(
-        and(
-          eq(run.purpose, runPurpose.enum.mail_discovery),
-          isNull(run.retiredAt),
-          inArray(run.status, [
-            "running",
-            "paused",
-            "paused_auth",
-            "paused_offline",
-          ]),
-          notDeleted(run),
+      retained:
+        sql<number>`count(*) FILTER (WHERE ${orderMail.id} IS NOT NULL AND ${email.contentClearedAt} IS NULL)`.mapWith(
+          Number,
         ),
-      )
-      .orderBy(desc(run.startedAt), desc(run.id)),
-    listGmailSyncTargets(db, senderAttributions, charges),
-  ]);
-  const [chargeGaps, orderCoverageLeads] = await Promise.all([
-    loadChargeGaps(db, charges, resolveVendorNames),
-    loadOrderCoverageLeads(db),
-  ]);
-  const unresolvedEmails = (
-    await Promise.all(
-      members.map((member) =>
-        getDb(db)
-          .select({
-            id: email.shortcode,
-            mailboxId: email.mailboxId,
-            sender: email.sender,
-            subject: email.subject,
-            receivedAt: email.receivedAt,
-          })
-          .from(email)
-          .leftJoin(
-            orderMail,
-            and(
-              eq(orderMail.id, email.orderMailId),
-              eq(orderMail.ledgerPartyId, email.ledgerPartyId),
-            ),
-          )
-          .where(
-            and(
-              notDeleted(email),
-              sellerUnresolved,
-              eq(email.mailboxId, member.mailboxId),
-              eq(email.ledgerPartyId, member.ledgerPartyId),
-            ),
-          )
-          .orderBy(desc(email.receivedAt), desc(email.id))
-          .limit(50),
+    })
+    .from(email)
+    .leftJoin(
+      orderMail,
+      and(
+        eq(orderMail.id, email.orderMailId),
+        eq(orderMail.ledgerPartyId, email.ledgerPartyId),
       ),
     )
-  ).flat();
+    .where(notDeleted(email))
+    .groupBy(
+      email.mailboxId,
+      email.ledgerPartyId,
+      email.sender,
+      orderMail.vendorId,
+    );
+  const linked = await getDb(db)
+    .select({
+      mailboxId: email.mailboxId,
+      memberId: email.ledgerPartyId,
+      vendorId: purchase.vendorId,
+      sender: email.sender,
+      attributedVendorId: orderMail.vendorId,
+      classified:
+        sql<number>`count(DISTINCT ${email.id}) FILTER (WHERE ${email.classification} IS NOT NULL)`.mapWith(
+          Number,
+        ),
+      retained:
+        sql<number>`count(DISTINCT ${email.id}) FILTER (WHERE ${orderMail.id} IS NOT NULL AND ${email.contentClearedAt} IS NULL)`.mapWith(
+          Number,
+        ),
+      emails: sql<number>`count(DISTINCT ${email.id})`.mapWith(Number),
+      purchaseIds: sql<string[]>`array_agg(DISTINCT ${purchase.shortcode})`,
+    })
+    .from(email)
+    .leftJoin(
+      orderMail,
+      and(
+        eq(orderMail.id, email.orderMailId),
+        eq(orderMail.ledgerPartyId, email.ledgerPartyId),
+      ),
+    )
+    .innerJoin(
+      sql`LATERAL (${emailLinkedPurchaseEvidenceSql()}) evidence`,
+      sql`evidence.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})`,
+    )
+    .innerJoin(
+      purchase,
+      and(sql`${purchase.id} = evidence."purchaseId"`, notDeleted(purchase)),
+    )
+    .where(notDeleted(email))
+    .groupBy(
+      email.mailboxId,
+      email.ledgerPartyId,
+      purchase.vendorId,
+      email.sender,
+      orderMail.vendorId,
+    );
+  const controls = await getDb(db)
+    .select({
+      id: run.shortcode,
+      internalId: run.id,
+      shortcode: run.shortcode,
+      vendorId: run.vendorId,
+      ledgerPartyId: run.ledgerPartyId,
+      mailboxId: sql<string>`${run.input}->>'mailboxId'`,
+      status: run.status,
+      failureCode: run.failureCode,
+      phase: sql<string | null>`${run.progress}->>'phase'`,
+      controlled: sql<unknown>`${run.input}->'controlled'`,
+      // Only a completed request's query list is coverage evidence.
+      input: sql<unknown>`CASE WHEN ${run.status} = ${runStatus.enum.completed} THEN ${run.input} END`,
+      endedAt: run.endedAt,
+    })
+    .from(run)
+    .where(
+      and(
+        eq(run.purpose, runPurpose.enum.mail_discovery),
+        isNotNull(run.vendorId),
+        sql`${run.input}->'controlled' IS NOT NULL`,
+        notDeleted(run),
+      ),
+    )
+    .orderBy(desc(run.startedAt), desc(run.id));
+  const cursorRows = await getDb(db)
+    .select({
+      memberId: mailboxCursor.ledgerPartyId,
+      mailboxId: mailboxCursor.mailboxId,
+      coverage: mailboxCursor.coverage,
+      lastPolledAt: mailboxCursor.lastPolledAt,
+    })
+    .from(mailboxCursor)
+    .where(eq(mailboxCursor.provider, "gmail"));
+  const importRuns = await getDb(db)
+    .select({
+      parentId: run.parentRunId,
+      status: run.status,
+      total: count(),
+    })
+    .from(run)
+    .where(
+      and(
+        eq(run.purpose, runPurpose.enum.mail_import),
+        isNotNull(run.parentRunId),
+        notDeleted(run),
+      ),
+    )
+    .groupBy(run.parentRunId, run.status);
+  const discoveryRuns = await getDb(db)
+    .select({
+      id: run.shortcode,
+      mailboxId: sql<string>`${run.input}->>'mailboxId'`,
+      status: run.status,
+      failureCode: run.failureCode,
+      activeQueryKey: sql<
+        string | null
+      >`${run.progress}->${mailboxDiscoveryProgress.keyof().enum.page}->>'scopedKey'`,
+    })
+    .from(run)
+    .where(
+      and(
+        eq(run.purpose, runPurpose.enum.mail_discovery),
+        isNull(run.retiredAt),
+        inArray(run.status, [
+          "running",
+          "paused",
+          "paused_auth",
+          "paused_offline",
+        ]),
+        notDeleted(run),
+      ),
+    )
+    .orderBy(desc(run.startedAt), desc(run.id));
+  const targets = await listGmailSyncTargets(db, senderAttributions, charges);
+  const chargeGaps = await loadChargeGaps(db, charges, resolveVendorNames);
+  const orderCoverageLeads = await loadOrderCoverageLeads(db);
+  const unresolvedEmails = [];
+  for (const member of members) {
+    const rows = await getDb(db)
+      .select({
+        id: email.shortcode,
+        mailboxId: email.mailboxId,
+        sender: email.sender,
+        subject: email.subject,
+        receivedAt: email.receivedAt,
+      })
+      .from(email)
+      .leftJoin(
+        orderMail,
+        and(
+          eq(orderMail.id, email.orderMailId),
+          eq(orderMail.ledgerPartyId, email.ledgerPartyId),
+        ),
+      )
+      .where(
+        and(
+          notDeleted(email),
+          sellerUnresolved,
+          eq(email.mailboxId, member.mailboxId),
+          eq(email.ledgerPartyId, member.ledgerPartyId),
+        ),
+      )
+      .orderBy(desc(email.receivedAt), desc(email.id))
+      .limit(50);
+    unresolvedEmails.push(...rows);
+  }
   return {
     senderAttributions,
     members,
