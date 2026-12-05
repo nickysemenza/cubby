@@ -89,6 +89,7 @@ const tableDependencyClosure = (
 const columnBuilders = {
   text: "text",
   identifier: "uuid",
+  integer: "integer",
   timestamp: "timestamp",
   timestamptz: "timestamp",
   json: "jsonb",

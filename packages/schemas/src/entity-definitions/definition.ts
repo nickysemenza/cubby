@@ -2973,7 +2973,14 @@ const buildMetadataSchemas = () => {
    */
   const entityTableColumnMetadataSchema = z.strictObject({
     key: nonEmptyString(),
-    kind: z.enum(["text", "identifier", "timestamp", "timestamptz", "json"]),
+    kind: z.enum([
+      "text",
+      "identifier",
+      "integer",
+      "timestamp",
+      "timestamptz",
+      "json",
+    ]),
     notNull: z.literal(true).optional(),
     defaultValue: nonEmptyString().optional(),
     /** An entity key, declared child-table export, or `user`. */

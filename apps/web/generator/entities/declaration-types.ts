@@ -282,7 +282,13 @@ export type EntityFieldModel = Readonly<{
 /** An operational column the table stores with no model field. */
 export type EntityTableColumn = Readonly<{
   key: string;
-  kind: "text" | "identifier" | "timestamp" | "timestamptz" | "json";
+  kind:
+    | "text"
+    | "identifier"
+    | "integer"
+    | "timestamp"
+    | "timestamptz"
+    | "json";
   notNull: boolean;
   defaultValue: string | null;
   /** An entity key, or `user`. */

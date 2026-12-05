@@ -10,6 +10,7 @@ export const durableSqlBinding = z.enum([
   "IMAGE_PROCESSING",
   "PROVIDER_GATE",
   "PURCHASE_IMPORT_RUN",
+  "RUN",
   "SHOP_ACCOUNT",
   "USDA_RELEASE",
 ]);

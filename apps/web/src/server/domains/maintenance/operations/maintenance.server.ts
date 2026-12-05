@@ -87,6 +87,14 @@ function validateMcpDoName(
   ) {
     return "PURCHASE_IMPORT_RUN expects name formatted as import-run:<runId>.";
   }
+  if (
+    binding === "RUN" &&
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(
+      name,
+    )
+  ) {
+    return "RUN expects a Run UUID as name.";
+  }
   return null;
 }
 

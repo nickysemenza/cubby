@@ -52,6 +52,7 @@ import { vendorAccountLabelSql } from "~/server/db/computed/vendor-account-label
 import {
   databaseForTransaction,
   getDb,
+  runAfterCommit,
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -83,6 +84,12 @@ import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { admitRunSlices } from "~/server/kernel/requesters";
+import { retryDoCall } from "~/server/lib/do-retry";
+import {
+  getRunStub,
+  hasRunActorBinding,
+  isRunActorHostedPurpose,
+} from "~/server/machinery/client";
 import { runPurposeLifecycle } from "~/server/workflows/runs/run-purposes";
 
 /**
@@ -646,6 +653,7 @@ export async function controlRun(
         skillRevision: runTable.skillRevision,
         runtimeRevision: runTable.runtimeRevision,
         dispatchEventId: runTable.dispatchEventId,
+        commitSeq: runTable.commitSeq,
         coordinatorStartedAt: runTable.coordinatorStartedAt,
         decisionRevision: runTable.decisionRevision,
         retiredAt: runTable.retiredAt,
@@ -758,11 +766,35 @@ export async function controlRun(
           "RUN_CONTROL_REFUSED",
           "This Run is no longer active",
         );
-      await admitRunSlices(
-        databaseForTransaction(tx),
-        scope.runId,
-        input.action,
-      );
+      const txDb = databaseForTransaction(tx);
+      const isRunActorHosted =
+        hasRunActorBinding() &&
+        (locked.commitSeq !== null || isRunActorHostedPurpose(locked.purpose));
+      if (isRunActorHosted) {
+        if (input.action === "wake_now") {
+          await admitRunSlices(txDb, scope.runId, "wake_now");
+        } else {
+          await admitRunSlices(txDb, scope.runId, "retry_failed_slice").catch(
+            () => {
+              // SILENT: RunDO-hosted Runs retry their slice in the RunDO even when no Pass/Ask slice failed.
+            },
+          );
+        }
+        const action = input.action;
+        await runAfterCommit(txDb, async () => {
+          const stub = getRunStub(scope.runId);
+          if (!stub) return;
+          await retryDoCall(
+            () =>
+              action === "wake_now"
+                ? stub.wake("member_wake")
+                : stub.retrySlice(),
+            { maxAttempts: 2 },
+          );
+        });
+      } else {
+        await admitRunSlices(txDb, scope.runId, input.action);
+      }
       return { publicId: input.runPublicId, status: locked.status };
     }
     if (input.action === "retry_dispatch") {

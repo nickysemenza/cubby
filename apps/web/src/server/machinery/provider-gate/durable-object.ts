@@ -293,6 +293,7 @@ export class ProviderGateDurableObject
         quietEnd ?? 0,
       );
       const respectQuiet = input.respectQuietHours !== false ? 1 : 0;
+      const host = input.host ?? "pass";
       await this.db
         .insert(gateWaiters)
         .values({
@@ -300,6 +301,7 @@ export class ProviderGateDurableObject
           priority: input.priority,
           readyAtMs: targetMs,
           respectQuietHours: respectQuiet,
+          host,
           registeredAtMs: now,
         })
         .onConflictDoUpdate({
@@ -308,6 +310,7 @@ export class ProviderGateDurableObject
             priority: input.priority,
             readyAtMs: targetMs,
             respectQuietHours: respectQuiet,
+            host,
           },
         });
       if (activeBlock !== null) {
@@ -457,7 +460,10 @@ export class ProviderGateDurableObject
 
     let minDelayMs = 1_000;
     if (due) {
-      const sent = await this.enqueueRunWake(due.runId);
+      const sent = await this.enqueueRunWake(
+        due.runId,
+        due.host === "run" ? "run" : "pass",
+      );
       if (sent) {
         this.enqueueFailures = 0;
         await this.db
@@ -474,7 +480,26 @@ export class ProviderGateDurableObject
     await this.rearmAlarm(Date.now(), minDelayMs);
   }
 
-  private async enqueueRunWake(runId: string): Promise<boolean> {
+  private async enqueueRunWake(
+    runId: string,
+    host: "pass" | "run",
+  ): Promise<boolean> {
+    if (host === "run") {
+      if (!this.env.RUN) return false;
+      try {
+        const stub = this.env.RUN.get(this.env.RUN.idFromName(runId), {
+          locationHint: "wnam",
+        });
+        await stub.wake("provider_gate");
+        return true;
+      } catch (error) {
+        log.warn("provider_gate_run_wake_failed", {
+          runId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return false;
+      }
+    }
     if (!this.env.BACKGROUND_QUEUE) return false;
     const message: BackgroundTaskMessageInput = {
       version: BACKGROUND_TASK_MESSAGE_VERSION,

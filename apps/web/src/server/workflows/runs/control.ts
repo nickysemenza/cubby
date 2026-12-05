@@ -13,7 +13,11 @@ import { runStepState } from "@cubby/schemas/run-step";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import {
+  getDb,
+  runAfterCommit,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import { outer, related } from "~/server/db/helpers/related";
 import { ledgerParty, runStep, run as runTable } from "~/server/db/schema";
 import { workflowRunControlledBy } from "~/server/domains/run/repo/control-scope";
@@ -21,6 +25,13 @@ import { wakeNextScheduledSweep } from "~/server/domains/run/repo/run-step";
 import { reopenRunStep } from "~/server/domains/run/repo/run-step";
 import { runControlRefusal } from "~/server/domains/run/run-control-rules";
 import { createAppError } from "~/server/errors/app-error";
+import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
+import { retryDoCall } from "~/server/lib/do-retry";
+import {
+  getRunStub,
+  hasRunActorBinding,
+  isRunActorHostedPurpose,
+} from "~/server/machinery/client";
 
 import {
   announceMailDiscoveryVacancy,
@@ -49,6 +60,7 @@ export async function controlWorkflowRun(
       id: runTable.id,
       shortcode: runTable.shortcode,
       status: runTable.status,
+      commitSeq: runTable.commitSeq,
       failureCode: runTable.failureCode,
       controlled: workflowRunControlledBy(
         runTable.actorUserId,
@@ -78,12 +90,28 @@ export async function controlWorkflowRun(
     if (refusal) throw createAppError("RUN_CONTROL_REFUSED", refusal);
   }
   if (input.action === "pause") {
+    const forwardPause =
+      hasRunActorBinding() &&
+      (isRunActorHostedPurpose(purpose) || row.commitSeq !== null);
     await withTransactionDatabase(db, async (tx) => {
       await getDb(tx)
         .update(runTable)
         .set({ status: "paused" })
         .where(eq(runTable.id, row.id));
-      await cancelRunPass(tx, row.id);
+      if (forwardPause) {
+        await cancelRunPass(tx, row.id, { skipRunActor: true });
+        await runAfterCommit(tx, async () => {
+          const stub = getRunStub(row.id);
+          if (!stub) return;
+          await retryDoCall(() => stub.pause("member_paused"), {
+            maxAttempts: 2,
+          }).catch(() => {
+            // SILENT: RunDO alarm checks Neon status and parks if needed.
+          });
+        });
+      } else {
+        await cancelRunPass(tx, row.id);
+      }
       if (purpose === "sweep") await wakeNextScheduledSweep(tx, row.id);
     });
     return;
@@ -174,7 +202,10 @@ export async function controlWorkflowRun(
         "The Run finished before it was cancelled",
       );
     await kernel.emitWrites(tx, write);
-    await cancelRunPass(tx, row.id);
+    await cancelRunPass(tx, row.id, {
+      generation: row.attempt > 0 ? row.attempt : undefined,
+      reason: "member_cancelled",
+    });
     if (purpose === "sweep") await wakeNextScheduledSweep(tx, row.id);
     // Cancellation ends execution, without inventing item failures or losing its retry cursor.
     await database
@@ -301,6 +332,9 @@ export async function promoteMailDiscovery(
         ...mailbox,
         runId: target.id,
       }),
+      ...(hasRunActorBinding()
+        ? { [PASS_MEMBER_KEY]: new Date().toISOString() }
+        : {}),
     };
     await getDb(tx)
       .update(runTable)
@@ -309,12 +343,23 @@ export async function promoteMailDiscovery(
       })
       .where(eq(runTable.id, target.id));
     // A member launch admits the recovery waiter now when a slot is free and
-    // promotes its Pass past the routine window; it keeps the request time.
-    await launchWorkflowRun(tx, {
+    // promotes its Pass or RunDO host past the routine window; it keeps the request time.
+    const launched = await launchWorkflowRun(tx, {
       runId: target.id,
       purpose: "mail_discovery",
       memberRequested: true,
     });
+    if (hasRunActorBinding()) {
+      await runAfterCommit(tx, async () => {
+        const stub = getRunStub(target.id);
+        if (!stub) return;
+        await retryDoCall(() => stub.promote(launched.attempt), {
+          maxAttempts: 2,
+        }).catch(() => {
+          // SILENT: launchWorkflowRun already resumed the RunDO with memberRequested=true.
+        });
+      });
+    }
     const [after] = await getDb(tx)
       .select({ status: runTable.status, failureCode: runTable.failureCode })
       .from(runTable)

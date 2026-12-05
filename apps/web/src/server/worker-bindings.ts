@@ -14,6 +14,7 @@ import type { UsdaReleaseRpc } from "./domains/usda-release/operations/rpc";
 import type { DurableSqlRpc, DurableSqlEntrypointRpc } from "./durable-sql-rpc";
 import type { HouseholdMachineryRpc } from "./machinery/household/rpc";
 import type { ProviderGateRpc } from "./machinery/provider-gate/rpc";
+import type { RunActorRpc } from "./machinery/run/rpc";
 
 export type AiResponseCacheDurableObject = AiResponseCacheRpc &
   DurableSqlRpc &
@@ -43,6 +44,9 @@ export type HouseholdMachineryDurableObject = HouseholdMachineryRpc &
 export type ProviderGateDurableObject = ProviderGateRpc &
   DurableSqlRpc &
   Rpc.DurableObjectBranded;
+export type RunDurableObject = RunActorRpc &
+  DurableSqlRpc &
+  Rpc.DurableObjectBranded;
 
 export type AiGatewayEgressDurableObject =
   import("./ai/gateway-egress-contract").AiGatewayEgressRpc &
@@ -66,6 +70,7 @@ export interface WorkerRpc {
   UsdaReleaseDurableObject: UsdaReleaseDurableObject;
   HouseholdMachineryDurableObject: HouseholdMachineryDurableObject;
   ProviderGateDurableObject: ProviderGateDurableObject;
+  RunDurableObject: RunDurableObject;
 }
 
 type Worker = typeof import("../../cloudflare.config").productionWorker;

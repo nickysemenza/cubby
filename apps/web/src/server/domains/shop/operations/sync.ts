@@ -2,7 +2,7 @@ import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
 import { shopSyncInput } from "@cubby/schemas/run-fields";
 import { createLogger } from "@cubby/worker-tracing";
-import { and, eq, desc, isNotNull, sql } from "drizzle-orm";
+import { and, eq, desc, isNotNull, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -10,9 +10,13 @@ import {
   householdLocalDate,
   shiftPlainDate,
 } from "~/lib/household-date";
-import { getShopAccountNamespace } from "~/server/cf-env";
+import { getRunNamespace, getShopAccountNamespace } from "~/server/cf-env";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers/core";
+import {
+  getDb,
+  runAfterCommit,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty, run, shopSyncWindowReceipt } from "~/server/db/schema";
 import { attachShopOrderLineThumbnails } from "~/server/domains/purchase-import/operations/line-thumbnails";
@@ -24,6 +28,9 @@ import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import type { RunPassCursor } from "~/server/domains/run/repo/run-execution";
 import { definePass, type Claim, type PassResult } from "~/server/kernel/api";
 import { workAdmissionQuietHoursEnd } from "~/server/kernel/quiet-hours";
+import { retryDoCall } from "~/server/lib/do-retry";
+import { getRunStub, hasRunActorBinding } from "~/server/machinery/client";
+import { registerShopSyncDomainPorts } from "~/server/machinery/run/shop-sync-runner";
 
 import { mapShopOrder } from "../policy/order";
 import type { ShopOrderSearch } from "../policy/read";
@@ -60,6 +67,21 @@ const pageState = z.object({
 });
 const BACKFILL_RATE_LIMIT_YIELD_MS = 5_000;
 const BACKFILL_PAGE_PACE_MS = 60_000;
+const progressAttempt = z.object({ attempt: z.number().int().nonnegative() });
+
+// S7: Launches bump `progress.attempt` while `Run.attempt` stays 1.
+function runGeneration(owner: RunRow): number {
+  return (
+    progressAttempt.safeParse(owner.progress).data?.attempt ??
+    owner.attempt ??
+    1
+  );
+}
+
+registerShopSyncDomainPorts({
+  intakeShopOrder,
+  attachShopOrderLineThumbnails,
+});
 type ShopSyncAccount = Pick<
   ShopAccountRpc,
   | "searchOrders"
@@ -159,15 +181,86 @@ export async function startShopSync(
         ? latest.to
         : recent;
   if (since > to) throw new Error("The start date is after today.");
-  return ensureRun(db, actor, {
-    purpose: "shop_sync",
-    trigger: scheduled ? "scheduled" : "manual",
+  const ensureInput = {
+    purpose: "shop_sync" as const,
+    trigger: scheduled ? ("scheduled" as const) : ("manual" as const),
     ...(scheduled && {
       clientKey:
         "shop-sync:" + party + ":" + new Date().toISOString().slice(0, 13),
     }),
-    input: { kind: "shop_sync", mode, from: since, to },
-  });
+    input: { kind: "shop_sync" as const, mode, from: since, to },
+  };
+  if (Boolean(getRunNamespace()) && hasRunActorBinding()) {
+    return withTransactionDatabase(db, async (tx) => {
+      const createdId = await ensureRun(tx, actor, {
+        ...ensureInput,
+        execution: false,
+      });
+      await getDb(tx)
+        .update(run)
+        .set({
+          commitSeq: 0,
+          progress: sql`coalesce(${run.progress}, '{}'::jsonb) || jsonb_build_object('attempt', 1)`,
+        })
+        .where(
+          and(
+            eq(run.id, createdId),
+            eq(run.purpose, "shop_sync"),
+            eq(run.status, "running"),
+            isNull(run.commitSeq),
+          ),
+        );
+      // Always issue idempotent start() for live running rows so a prior failed
+      // after-commit DO RPC is recovered on same-hour scheduled retries.
+      const [liveRow] = await getDb(tx)
+        .select({
+          id: run.id,
+          commitSeq: run.commitSeq,
+          attempt: sql<number | null>`(${run.progress}->>'attempt')::int`,
+        })
+        .from(run)
+        .where(
+          and(
+            eq(run.id, createdId),
+            eq(run.purpose, "shop_sync"),
+            eq(run.status, "running"),
+          ),
+        )
+        .limit(1);
+      if (liveRow) {
+        const generation = liveRow.attempt ?? 1;
+        const commitSeqBase = liveRow.commitSeq ?? 0;
+        await runAfterCommit(tx, async () => {
+          const stub = getRunStub(createdId);
+          if (!stub) return;
+          await retryDoCall(
+            () =>
+              stub.start({
+                runId: createdId,
+                purpose: "shop_sync",
+                generation,
+                trigger: scheduled ? "scheduled" : "manual",
+                memberRequested: !scheduled,
+                commitSeqBase,
+                neonRowConfirmed: true,
+                input: {
+                  kind: "shop_sync",
+                  mode,
+                  from: since,
+                  to,
+                  ledgerPartyId: party,
+                  actorUserId: actor.userId,
+                  channel: actor.channel,
+                },
+              }),
+            { maxAttempts: 3 },
+          );
+        });
+      }
+      return createdId;
+    });
+  }
+  return ensureRun(db, actor, ensureInput);
 }
 
 export const shopSyncPass = definePass({
@@ -211,7 +304,7 @@ export async function advanceShopSync(
   const party = owner.ledgerPartyId;
   if (
     owner.status !== "running" ||
-    owner.attempt !== cursor.generation ||
+    runGeneration(owner) !== cursor.generation ||
     !party ||
     !owner.actorUserId ||
     owner.deletedAt ||

@@ -9,6 +9,7 @@ import {
 } from "@cubby/schemas/run-fields";
 import { runWorkSamples } from "@cubby/schemas/run-work-progress";
 import { and, eq, sql } from "drizzle-orm";
+import { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
@@ -20,16 +21,83 @@ import {
   RUN_EXECUTE_PASS,
 } from "~/server/domains/run/repo/run-execution";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import { getRunStub, isRunActorHostedPurpose } from "~/server/machinery/client";
 import {
   assertWorkflowEffect,
   currentRunExecution,
 } from "~/server/workflows/runs/execution";
 
-/** The execution behind a Run's detail: its Pass, or the mail discovery Job. */
+/** The execution behind a Run's detail: its RunDO host or kernel Pass. */
 async function readRunWorkflow(
   db: Database,
-  owner: { id: string; purpose: string; status: string },
+  owner: {
+    id: string;
+    purpose: string;
+    status: string;
+    commitSeq: number | null;
+    progress: unknown;
+  },
 ) {
+  if (owner.commitSeq !== null && isRunActorHostedPurpose(owner.purpose)) {
+    const stub = getRunStub(owner.id);
+    const actorState = stub ? await stub.state().catch(() => null) : null;
+    const progressAttempt =
+      z
+        .object({ attempt: z.number().int().nonnegative() })
+        .safeParse(owner.progress).data?.attempt ?? 1;
+    const attempt =
+      actorState && actorState.generation > 0
+        ? actorState.generation
+        : progressAttempt;
+    if (actorState && actorState.status !== "empty") {
+      const state =
+        actorState.status === "running" ||
+        actorState.status === "starting" ||
+        actorState.status === "confirmed" ||
+        actorState.status === "flushing"
+          ? "working"
+          : actorState.status === "parked"
+            ? "waiting"
+            : actorState.status === "completed"
+              ? "done"
+              : actorState.status === "cancelled" ||
+                  actorState.status === "finishing"
+                ? "cancelled"
+                : "stuck";
+      return {
+        purpose: owner.purpose,
+        attempt,
+        instanceId: `run:${owner.id}`,
+        instance: {
+          state,
+          error: actorState.lastError,
+        },
+      };
+    }
+    const actorMissingWhileRunning =
+      actorState?.status === "empty" && owner.status === "running";
+    const state =
+      owner.status === "completed"
+        ? "done"
+        : owner.status === "failed"
+          ? "cancelled"
+          : owner.status === "paused" || owner.status === "paused_auth"
+            ? "waiting"
+            : actorMissingWhileRunning
+              ? "stuck"
+              : "working";
+    return {
+      purpose: owner.purpose,
+      attempt,
+      instanceId: `run:${owner.id}`,
+      instance: {
+        state,
+        error: actorMissingWhileRunning
+          ? "Run actor missing; retry to relaunch"
+          : null,
+      },
+    };
+  }
   if (isPassRunPurpose(owner.purpose)) {
     const pass = await readRunPass(db, owner.id);
     // An unclaimed due or waiting Pass still owns durable work. Only a missing
@@ -65,6 +133,7 @@ export async function getRunLiveProgress(db: Database, shortcode: string) {
         status: run.status,
         purpose: run.purpose,
         shortcode: run.shortcode,
+        commitSeq: run.commitSeq,
         progress: run.progress,
         progressHistory: run.progressHistory,
         routine: run.routine,

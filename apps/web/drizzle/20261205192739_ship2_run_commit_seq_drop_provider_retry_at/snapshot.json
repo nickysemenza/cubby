@@ -1,0 +1,69 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "c2777912-9b6a-4518-b0b4-4cf69e5d9cd0",
+  "prevIds": [
+    "54824136-8849-4e3e-9bce-0e2bf30796f3"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Run",
+        "commitSeq"
+      ],
+      "writes": [
+        "s|col|public.Run.commitSeq",
+        "n|col|public.Run.commitSeq",
+        "e|col|public.Run.commitSeq"
+      ],
+      "reads": [
+        "n|tbl|public.Run",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "MailboxCursor",
+        "providerRetryAt"
+      ],
+      "writes": [
+        "s|col|public.MailboxCursor.providerRetryAt",
+        "n|col|public.MailboxCursor.providerRetryAt",
+        "e|col|public.MailboxCursor.providerRetryAt"
+      ],
+      "reads": [
+        "n|tbl|public.MailboxCursor",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Run",
+        "name": "commitSeq",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"MailboxCursor\",\"providerRetryAt\"]"
+    }
+  ]
+}

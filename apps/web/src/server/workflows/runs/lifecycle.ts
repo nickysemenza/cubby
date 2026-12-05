@@ -60,6 +60,13 @@ import {
   WorkDeferredError,
   WorkSupersededError,
 } from "~/server/kernel/work-errors";
+import { retryDoCall } from "~/server/lib/do-retry";
+import {
+  getRunStub,
+  hasRunActorBinding,
+  isRunActorHostedPurpose,
+} from "~/server/machinery/client";
+import type { HostedRunPurpose } from "~/server/machinery/run/rpc";
 import {
   assertWorkflowEffect,
   currentRunExecution,
@@ -70,8 +77,116 @@ import { type WorkflowRunParams } from "./contract";
 const log = createLogger("workflow");
 const MAIL_DISCOVERY_CONNECTION_FAILURE_LIMIT = 6;
 
+export function toRunActorTrigger(
+  trigger: string,
+): "manual" | "scheduled" | "event" | "backfill" {
+  if (
+    trigger === "manual" ||
+    trigger === "scheduled" ||
+    trigger === "backfill"
+  ) {
+    return trigger;
+  }
+  if (trigger === "foreground") return "manual";
+  return "event";
+}
+
+export function buildRunActorInput(
+  owner: Pick<
+    typeof runTable.$inferSelect,
+    "purpose" | "actorUserId" | "ledgerPartyId" | "input"
+  >,
+  scope?: ReturnType<typeof retainedMailDiscoveryScope>,
+): Record<string, unknown> {
+  if (owner.purpose === "mail_discovery") {
+    const parsed = mailboxDiscoveryInput.safeParse(owner.input).data;
+    return {
+      kind: "mail_discovery",
+      actorUserId: owner.actorUserId,
+      ledgerPartyId: owner.ledgerPartyId,
+      mailboxId: parsed?.mailboxId ?? null,
+      broadMail: scope?.kind === "mailbox" && scope.mode === "broad",
+    };
+  }
+  const base =
+    z.record(z.string(), z.unknown()).safeParse(owner.input).data ?? {};
+  return {
+    ...base,
+    kind: owner.purpose,
+    actorUserId: owner.actorUserId,
+    ledgerPartyId: owner.ledgerPartyId,
+  };
+}
+
+/**
+ * Start or resume a RunDO-hosted Run after Neon commit.
+ * Handles fresh starts, parked resumes, and post-teardown retries transparently.
+ */
+export async function startOrResumeRunActor(input: {
+  runId: string;
+  purpose: HostedRunPurpose;
+  generation: number;
+  trigger: "manual" | "scheduled" | "event" | "backfill";
+  memberRequested: boolean;
+  actorInput: Record<string, unknown>;
+  /** Current Neon Run.commitSeq so restarted/resumed actors never replay stale seqs. */
+  commitSeqBase?: number;
+  reason?: string;
+  preferStart?: boolean;
+}): Promise<void> {
+  const stub = getRunStub(input.runId);
+  if (!stub) return;
+  const commitSeqBase = Math.max(0, input.commitSeqBase ?? 0);
+  await retryDoCall(
+    async () => {
+      if (input.preferStart) {
+        const started = await stub.start({
+          runId: input.runId,
+          purpose: input.purpose,
+          generation: input.generation,
+          trigger: input.trigger,
+          memberRequested: input.memberRequested,
+          commitSeqBase,
+          neonRowConfirmed: true,
+          input: input.actorInput,
+        });
+        if (started.status !== "running") {
+          await stub.resume({
+            generation: input.generation,
+            memberRequested: input.memberRequested,
+            commitSeqBase,
+            reason: input.reason ?? "launch",
+          });
+        } else if (input.memberRequested && !started.memberRequested) {
+          await stub.promote(input.generation);
+        }
+        return;
+      }
+      const resumed = await stub.resume({
+        generation: input.generation,
+        memberRequested: input.memberRequested,
+        commitSeqBase,
+        reason: input.reason ?? "resume",
+      });
+      if (resumed.status === "empty") {
+        await stub.start({
+          runId: input.runId,
+          purpose: input.purpose,
+          generation: input.generation,
+          trigger: input.trigger,
+          memberRequested: input.memberRequested,
+          commitSeqBase,
+          neonRowConfirmed: true,
+          input: input.actorInput,
+        });
+      }
+    },
+    { maxAttempts: 3 },
+  );
+}
+
 /** A live mailbox owner releases waiters directly. Repeated capacity denials back off with jitter. */
-const mailAdmissionRecoveryAt = (checks = 1): Date =>
+export const mailAdmissionRecoveryAt = (checks = 1): Date =>
   new Date(
     Date.now() +
       ([5, 15, 30, 60][Math.max(0, checks - 1)] ?? 60) *
@@ -290,6 +405,102 @@ function mailDiscoveryLaunchState(
   };
 }
 
+async function launchMailDiscoveryRunActor(
+  tx: Database,
+  ctx: {
+    owner: typeof runTable.$inferSelect;
+    input: LaunchWorkflowRunInput;
+    pass: Awaited<ReturnType<typeof readRunPass>>;
+    historyParked: boolean;
+    historyPause: ReturnType<
+      typeof mailboxDiscoveryProgress.parse
+    >["historyPause"];
+    admitted: boolean;
+    admissionProgress: Record<string, unknown>;
+    scope: ReturnType<typeof retainedMailDiscoveryScope> | undefined;
+  },
+): Promise<LaunchedWorkflowRun | null> {
+  const {
+    owner,
+    input,
+    pass,
+    historyParked,
+    historyPause,
+    admitted,
+    admissionProgress,
+    scope,
+  } = ctx;
+  const currentAttempt =
+    progressAttempt.safeParse(owner.progress).data?.attempt ?? 0;
+  const actorLive =
+    owner.commitSeq !== null &&
+    currentAttempt > 0 &&
+    (owner.status === "running" ||
+      (owner.status === "paused" &&
+        owner.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT));
+  if (historyParked && pass?.state === "working") return null;
+  if (
+    input.automatic &&
+    owner.commitSeq !== null &&
+    !actorLive &&
+    !historyParked &&
+    currentAttempt > 0 &&
+    owner.failureCode !== "controlled_mail_queued"
+  )
+    return null;
+  if (owner.status === "completed" && !(await runOwesWork(tx, input.runId))) {
+    if (input.automatic) return null;
+    throw new Error("Completed Run cannot be relaunched; create a new Run");
+  }
+  const generation = actorLive ? currentAttempt : currentAttempt + 1;
+  if (pass) {
+    const { cancelWork } = await import("~/server/kernel/api");
+    await cancelWork(tx, {
+      table: "Pass",
+      name: RUN_EXECUTE_PASS,
+      key: input.runId,
+    });
+  }
+  const effectiveMemberRequested = Boolean(
+    input.memberRequested || !input.automatic,
+  );
+  const memberProgress = effectiveMemberRequested
+    ? { [PASS_MEMBER_KEY]: new Date().toISOString() }
+    : {};
+  await getDb(tx)
+    .update(runTable)
+    .set({
+      ...mailDiscoveryLaunchState(admitted, historyPause),
+      endedAt: null,
+      commitSeq: sql`coalesce(${runTable.commitSeq}, 0)`,
+      progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'historyPause' - 'fundingReleasedAt' - 'fundingWaitUntil' - 'admissionRequestedAt' ${effectiveMemberRequested ? sql`` : sql`- ${PASS_MEMBER_KEY}`} ${admitted || input.memberRequested || !input.automatic ? sql`- 'admissionRecovery' - 'slotYield'` : sql``} ${input.memberRequested || !input.automatic ? sql`- 'databaseRetry'` : sql``}) || ${JSON.stringify({ ...admissionProgress, ...memberProgress })}::jsonb || jsonb_build_object('attempt', ${generation}::int)`,
+    })
+    .where(eq(runTable.id, input.runId));
+  // Always dispatch idempotent start/resume after commit so an orphaned Run whose
+  // initial after-commit DO RPC failed is revived cleanly.
+  const actorInput = buildRunActorInput(owner, scope);
+  const actorTrigger = toRunActorTrigger(owner.trigger);
+  const commitSeqBase = owner.commitSeq ?? 0;
+  await repositoryAfterCommit(tx, async () => {
+    await startOrResumeRunActor({
+      runId: input.runId,
+      purpose: "mail_discovery",
+      generation,
+      trigger: actorTrigger,
+      memberRequested: effectiveMemberRequested,
+      actorInput,
+      commitSeqBase,
+      preferStart: currentAttempt === 0 || actorLive,
+      reason: input.automatic ? "launch" : "member_launch",
+    });
+  });
+  if (!input.automatic) await reviveRunAsks(tx, input.runId);
+  return {
+    attempt: generation,
+    instanceId: `run:${input.runId}`,
+  };
+}
+
 export async function launchWorkflowRun(
   db: Database,
   input: LaunchWorkflowRunInput & { automatic: true },
@@ -299,7 +510,7 @@ export async function launchWorkflowRun(
   input: LaunchWorkflowRunInput & { automatic?: false },
 ): Promise<LaunchedWorkflowRun>;
 /**
- * Run is provenance/history. Its kernel Pass owns execution, retry, pause and cancellation.
+ * Run is provenance/history. Its kernel Pass or RunDO host owns execution, retry, pause and cancellation.
  */
 export async function launchWorkflowRun(
   db: Database,
@@ -372,6 +583,21 @@ export async function launchWorkflowRun(
     )
       return null;
     const pass = await readRunPass(tx, input.runId);
+    const useRunActor =
+      hasRunActorBinding() &&
+      (isRunActorHostedPurpose(input.purpose) || owner.commitSeq !== null);
+    if (useRunActor) {
+      return launchMailDiscoveryRunActor(tx, {
+        owner,
+        input,
+        pass,
+        historyParked,
+        historyPause,
+        admitted,
+        admissionProgress,
+        scope,
+      });
+    }
     const live = pass && ["due", "waiting", "working"].includes(pass.state);
     if (historyParked && pass?.state === "working") return null;
     if (input.automatic && pass && !live && !historyParked) return null;
@@ -397,7 +623,7 @@ export async function launchWorkflowRun(
       .set({
         ...mailDiscoveryLaunchState(admitted, historyPause),
         endedAt: null,
-        progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'historyPause' - 'fundingReleasedAt' - 'admissionRequestedAt' ${admitted || input.memberRequested || !input.automatic ? sql`- 'admissionRecovery' - 'slotYield'` : sql``} ${input.memberRequested || !input.automatic ? sql`- 'databaseRetry'` : sql``}) || ${JSON.stringify(admissionProgress)}::jsonb || jsonb_build_object('attempt', ${generation}::int)`,
+        progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'historyPause' - 'fundingReleasedAt' - 'fundingWaitUntil' - 'admissionRequestedAt' ${admitted || input.memberRequested || !input.automatic ? sql`- 'admissionRecovery' - 'slotYield'` : sql``} ${input.memberRequested || !input.automatic ? sql`- 'databaseRetry'` : sql``}) || ${JSON.stringify(admissionProgress)}::jsonb || jsonb_build_object('attempt', ${generation}::int)`,
       })
       .where(eq(runTable.id, input.runId));
     if (!input.automatic) await reviveRunAsks(tx, input.runId);
@@ -472,6 +698,81 @@ async function launchPassRun(
     )
       return null;
     const pass = await readRunPass(tx, input.runId);
+    const useRunActor =
+      hasRunActorBinding() &&
+      (isRunActorHostedPurpose(input.purpose) || owner.commitSeq !== null);
+    if (useRunActor && isRunActorHostedPurpose(input.purpose)) {
+      const currentAttempt =
+        progressAttempt.safeParse(owner.progress).data?.attempt ?? 0;
+      const actorLive =
+        owner.commitSeq !== null &&
+        currentAttempt > 0 &&
+        owner.status === "running";
+      if (input.automatic && owner.commitSeq !== null) {
+        if (!actorLive && currentAttempt > 0) return null;
+        if (actorLive) {
+          return {
+            attempt: currentAttempt,
+            instanceId: `run:${input.runId}`,
+          };
+        }
+      }
+      if (owner.status === "completed") {
+        if (input.automatic) return null;
+        if (!(await runOwesWork(tx, input.runId)))
+          throw new Error(
+            "Completed Run cannot be relaunched; create a new Run",
+          );
+      }
+      const generation = actorLive ? currentAttempt : currentAttempt + 1;
+      if (pass) {
+        const { cancelWork } = await import("~/server/kernel/api");
+        await cancelWork(tx, {
+          table: "Pass",
+          name: RUN_EXECUTE_PASS,
+          key: input.runId,
+        });
+      }
+      const effectiveMemberRequested = Boolean(
+        input.memberRequested || !input.automatic,
+      );
+      const memberProgress = effectiveMemberRequested
+        ? { [PASS_MEMBER_KEY]: new Date().toISOString() }
+        : {};
+      await getDb(tx)
+        .update(runTable)
+        .set({
+          status: "running",
+          endedAt: null,
+          failureCode: null,
+          dispatchError: null,
+          commitSeq: sql`coalesce(${runTable.commitSeq}, 0)`,
+          progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingReleasedAt' - 'fundingWaitUntil' - 'admissionRequestedAt' ${effectiveMemberRequested ? sql`` : sql`- ${PASS_MEMBER_KEY}`}) || ${JSON.stringify(memberProgress)}::jsonb || jsonb_build_object('attempt', ${generation}::int)`,
+        })
+        .where(eq(runTable.id, input.runId));
+      const actorPurpose = input.purpose;
+      const actorInput = buildRunActorInput(owner);
+      const actorTrigger = toRunActorTrigger(owner.trigger);
+      const commitSeqBase = owner.commitSeq ?? 0;
+      await repositoryAfterCommit(tx, async () => {
+        await startOrResumeRunActor({
+          runId: input.runId,
+          purpose: actorPurpose,
+          generation,
+          trigger: actorTrigger,
+          memberRequested: effectiveMemberRequested,
+          actorInput,
+          commitSeqBase,
+          preferStart: currentAttempt === 0,
+          reason: input.automatic ? "launch" : "member_launch",
+        });
+      });
+      if (!input.automatic) await reviveRunAsks(tx, input.runId);
+      return {
+        attempt: generation,
+        instanceId: `run:${input.runId}`,
+      };
+    }
     const live =
       pass !== null &&
       (pass.state === "due" ||
@@ -596,7 +897,23 @@ export async function parkHistoricalMailDiscovery(
           || ${JSON.stringify(historyPause ? { historyPause } : {})}::jsonb`,
       })
       .where(eq(runTable.id, runId));
-    if (!params) await (await import("./run-pass")).cancelRunPass(tx, runId);
+    if (!params) {
+      const { cancelRunPass } = await import("./run-pass");
+      if (hasRunActorBinding() && row.commitSeq !== null) {
+        await cancelRunPass(tx, runId, { skipRunActor: true });
+        await repositoryAfterCommit(tx, async () => {
+          const stub = getRunStub(runId);
+          if (!stub) return;
+          await retryDoCall(() => stub.pause(HISTORICAL_MAIL_IMPORT_OFF), {
+            maxAttempts: 2,
+          }).catch(() => {
+            // SILENT: alarm checks Neon Run status and parks if needed.
+          });
+        });
+      } else {
+        await cancelRunPass(tx, runId);
+      }
+    }
     // Parking a paused/woken historical Run (for example one promoted ahead of
     // a new-mail waiter parked on vacancy) also removes it from the queue, so
     // always release the mailbox admission vacancy.
@@ -630,10 +947,13 @@ export async function recheckRunningMailDiscoveryAdmission(
       const [owner] = await getDb(tx)
         .select({
           ...getTableColumns(runTable),
-          admissionPromotionAt: sql<
-            string | null
-          >`(SELECT p.cursor->>${PASS_MEMBER_KEY}
-            FROM "Pass" p WHERE p.name = ${RUN_EXECUTE_PASS} AND p.key = ${runTable.id}::text)`,
+          admissionPromotionAt: sql<string | null>`coalesce(
+            (SELECT p.cursor->>${PASS_MEMBER_KEY}
+              FROM "Pass" p WHERE p.name = ${RUN_EXECUTE_PASS} AND p.key = ${runTable.id}::text),
+            CASE WHEN ${runTable.commitSeq} IS NOT NULL
+              THEN ${runTable.progress}->>${PASS_MEMBER_KEY}
+            END
+          )`,
         })
         .from(runTable)
         .where(eq(runTable.id, runId))
@@ -833,11 +1153,15 @@ function promotedDuringDiscoveryRetry(
 ): boolean {
   if (!promotionAt) return false;
   if (scope?.kind !== "mailbox" || scope.mode !== "broad") return true;
-  // The Pass marker is a UTC Postgres timestamp. The original promotion
-  // cannot waive cooldowns recorded after it.
+  // Pass stores a UTC Postgres timestamp without timezone; RunDO stores ISO-8601.
+  // The original promotion cannot waive cooldowns recorded after it.
+  const parsedPromotion = Date.parse(
+    promotionAt.endsWith("Z") || /[+-]\d{2}:\d{2}$/u.test(promotionAt)
+      ? promotionAt
+      : `${promotionAt}Z`,
+  );
   return Boolean(
-    retryRequestedAt &&
-    Date.parse(`${promotionAt}Z`) > Date.parse(retryRequestedAt),
+    retryRequestedAt && parsedPromotion > Date.parse(retryRequestedAt),
   );
 }
 
@@ -872,10 +1196,13 @@ export async function resumeClaimedWorkflowRun(
         ? await getDb(tx)
             .select({
               ...getTableColumns(runTable),
-              admissionPromotionAt: sql<
-                string | null
-              >`(SELECT p.cursor->>${PASS_MEMBER_KEY}
-                FROM "Pass" p WHERE p.name = ${RUN_EXECUTE_PASS} AND p.key = ${runTable.id}::text)`,
+              admissionPromotionAt: sql<string | null>`coalesce(
+                (SELECT p.cursor->>${PASS_MEMBER_KEY}
+                  FROM "Pass" p WHERE p.name = ${RUN_EXECUTE_PASS} AND p.key = ${runTable.id}::text),
+                CASE WHEN ${runTable.commitSeq} IS NOT NULL
+                  THEN ${runTable.progress}->>${PASS_MEMBER_KEY}
+                END
+              )`,
             })
             .from(runTable)
             .where(eq(runTable.id, runId))
@@ -1014,7 +1341,7 @@ export async function resumeClaimedWorkflowRun(
           endedAt: null,
           failureCode: null,
           dispatchError: null,
-          progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingReleasedAt' - 'admissionRequestedAt' - 'admissionRecovery' - 'slotYield') || ${JSON.stringify(scope ? { discoveryScope: scope, admissionClass: recovery ? "recovery" : "automatic" } : {})}::jsonb || jsonb_build_object('attempt', ${current.generation}::int) ${retryOverride}`,
+          progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingReleasedAt' - 'fundingWaitUntil' - 'admissionRequestedAt' - 'admissionRecovery' - 'slotYield') || ${JSON.stringify(scope ? { discoveryScope: scope, admissionClass: recovery ? "recovery" : "automatic" } : {})}::jsonb || jsonb_build_object('attempt', ${current.generation}::int) ${retryOverride}`,
         })
         .where(
           and(

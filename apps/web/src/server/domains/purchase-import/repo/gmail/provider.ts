@@ -12,11 +12,7 @@ import { WorkDeferredError } from "~/server/kernel/work-errors";
 import { localGoogleProviderOrigin } from "~/server/lib/local-google-provider-origin";
 import { getProviderGateStub } from "~/server/machinery/client";
 
-import {
-  createBetterAuthGmailAccountStore,
-  readGmailProviderRetryAt,
-  recordGmailProviderRetryAt,
-} from "./persistence";
+import { createBetterAuthGmailAccountStore } from "./persistence";
 import { createGmailProviderFactory } from "./tokens";
 
 /** The local Google provider's Gmail and token endpoints during E2E. */
@@ -60,7 +56,6 @@ export async function gmailProviderForUser(
     signal: options.signal,
     ...localGmailEndpoints(),
   })(userId);
-  const identity = { userId, mailboxId: expectedMailboxId };
   const gateKey = `gmail:${userId}`;
   const guarded = async <T>(request: () => Promise<T>): Promise<T> => {
     const gate = getProviderGateStub(gateKey);
@@ -70,11 +65,10 @@ export async function gmailProviderForUser(
           gate.gateState().catch(() => null),
         ])
       : [null, null];
-    const gateUntil =
+    const until =
       enforcedIso && Date.parse(enforcedIso) > Date.now()
         ? new Date(enforcedIso)
         : null;
-    const until = gateUntil ?? (await readGmailProviderRetryAt(db, identity));
     if (until) {
       const error = new GmailApiError({
         status: 429,
@@ -106,19 +100,14 @@ export async function gmailProviderForUser(
       if (!(error instanceof GmailApiError) || error.retryAt === undefined)
         throw error;
       const next = new Date(error.retryAt);
-      if (!options.readOnly) {
-        await Promise.all([
-          recordGmailProviderRetryAt(db, { ...identity, until: next }),
-          gate
-            ? gate
-                .reportOutcome({
-                  outcome: "rate_limited",
-                  retryAfterMs: Math.max(0, next.getTime() - Date.now()),
-                  detail: error.message,
-                })
-                .catch(() => undefined)
-            : Promise.resolve(),
-        ]);
+      if (!options.readOnly && gate) {
+        await gate
+          .reportOutcome({
+            outcome: "rate_limited",
+            retryAfterMs: Math.max(0, next.getTime() - Date.now()),
+            detail: error.message,
+          })
+          .catch(() => undefined);
       }
       if (!inWorkContext()) throw error;
       const deferred = new WorkDeferredError(error.message, next, "rate_limit");

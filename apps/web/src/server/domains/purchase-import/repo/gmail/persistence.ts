@@ -1,5 +1,5 @@
 import type { EmailExecutionPolicy } from "@cubby/schemas/email-fields";
-import { parseEntityId, userId } from "@cubby/schemas/identifiers";
+import { parseEntityId } from "@cubby/schemas/identifiers";
 import {
   mailboxCoverage,
   retainedMailContent,
@@ -16,7 +16,6 @@ import {
   asc,
   desc,
   eq,
-  gt,
   inArray,
   isNotNull,
   isNull,
@@ -42,7 +41,6 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   mailboxCursor,
-  ledgerParty,
   email as emailTable,
   orderMail,
   orderMailAttachment,
@@ -98,63 +96,6 @@ const publicationTransaction = <T>(
   db: Database,
   work: (tx: DrizzleTransaction) => Promise<T>,
 ) => joinGmailPublication(db, work, withTransaction);
-
-/** Share provider backpressure across the member's independent search clients. */
-export async function readGmailProviderRetryAt(
-  db: Database,
-  input: { userId: string; mailboxId?: string },
-): Promise<Date | null> {
-  const [row] = await getDb(db)
-    .select({ until: mailboxCursor.providerRetryAt })
-    .from(mailboxCursor)
-    .innerJoin(ledgerParty, eq(ledgerParty.id, mailboxCursor.ledgerPartyId))
-    .where(
-      and(
-        eq(ledgerParty.userId, userId.parse(input.userId)),
-        notDeleted(ledgerParty),
-        eq(mailboxCursor.provider, "gmail"),
-        input.mailboxId
-          ? eq(mailboxCursor.mailboxId, input.mailboxId)
-          : undefined,
-        gt(mailboxCursor.providerRetryAt, new Date()),
-      ),
-    )
-    .orderBy(desc(mailboxCursor.providerRetryAt))
-    .limit(1);
-  return row?.until ?? null;
-}
-
-export async function recordGmailProviderRetryAt(
-  db: Database,
-  input: { userId: string; mailboxId?: string; until: Date },
-): Promise<void> {
-  await getDb(db)
-    .update(mailboxCursor)
-    .set({
-      // Raw parameters bypass the timezone-less column's UTC Date encoder.
-      providerRetryAt: sql`greatest(${mailboxCursor.providerRetryAt}, ${input.until.toISOString()}::timestamp)`,
-    })
-    .where(
-      and(
-        eq(mailboxCursor.provider, "gmail"),
-        input.mailboxId
-          ? eq(mailboxCursor.mailboxId, input.mailboxId)
-          : undefined,
-        inArray(
-          mailboxCursor.ledgerPartyId,
-          getDb(db)
-            .select({ id: ledgerParty.id })
-            .from(ledgerParty)
-            .where(
-              and(
-                eq(ledgerParty.userId, userId.parse(input.userId)),
-                notDeleted(ledgerParty),
-              ),
-            ),
-        ),
-      ),
-    );
-}
 
 export const loadGmailCursor = async (
   db: Database,

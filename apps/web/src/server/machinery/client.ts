@@ -1,6 +1,7 @@
 import {
   getHouseholdMachineryNamespace,
   getProviderGateNamespace,
+  getRunNamespace,
 } from "~/server/cf-env";
 import { retryDoCall } from "~/server/lib/do-retry";
 
@@ -21,6 +22,24 @@ export function getProviderGateStub(name: string) {
   return ns.get(ns.idFromName(name), {
     locationHint: MACHINERY_LOCATION_HINT,
   });
+}
+
+export function getRunStub(runId: string) {
+  const ns = getRunNamespace();
+  if (!ns) return null;
+  return ns.get(ns.idFromName(runId), {
+    locationHint: MACHINERY_LOCATION_HINT,
+  });
+}
+
+export function isRunActorHostedPurpose(
+  purpose: string,
+): purpose is "shop_sync" | "mail_discovery" {
+  return purpose === "shop_sync" || purpose === "mail_discovery";
+}
+
+export function hasRunActorBinding(): boolean {
+  return Boolean(getRunNamespace());
 }
 
 /** Best-effort dirty signal to HouseholdMachineryDO after a Neon commit writes ScopeDirty. */
