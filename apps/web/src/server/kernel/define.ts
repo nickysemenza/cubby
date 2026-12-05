@@ -826,6 +826,14 @@ export type DriftPolicy = {
     tx: Database,
     rows: readonly { table: string; id: string; values: ColumnValues }[],
   ): Promise<Json>;
+  /**
+   * Optional comparator for `conserved` snapshots when a domain permits a
+   * specific invariant-preserving transition (for example, splitting an
+   * aggregate allocation Expense into itemized lines with equal total,
+   * attributions, allocations, and effective spending categories). Defaults to
+   * canonical JSON equality.
+   */
+  conserves?(before: Json, after: Json): boolean;
 };
 
 export function defineReconciler<In>(spec: {

@@ -1,3 +1,5 @@
+import { parseEntityId } from "@cubby/schemas/identifiers";
+import { moneyToMinor } from "@cubby/shared";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -10,8 +12,13 @@ import {
   expenseAttribution,
   financialTransactionAllocation,
 } from "~/server/db/schema";
+import { expenseSpendingAllocationSql } from "~/server/domains/expense/repo/expense-spending-allocation";
+import { withinPostingDateWindow } from "~/server/domains/financial-transaction/policy/settlement-window";
 import { recordedAttributionMargins } from "~/server/domains/purchase-import/policy/replacement-attributions";
 import type { DriftPolicy } from "~/server/kernel/api";
+import { canonicalJson } from "~/server/lib/canonical-json";
+
+type ConservationJson = Parameters<NonNullable<DriftPolicy["conserves"]>>[0];
 
 const id = z.string();
 
@@ -132,34 +139,341 @@ export const purchaseMoneyFacts = async (
       return {
         id: purchaseId,
         header: header
-          ? [
+          ? ([
               header.date,
               header.statedTotal,
               header.vendorId,
               header.purchaser,
               header.deleted,
-            ]
+            ] satisfies [
+              string | null,
+              string | null,
+              string | null,
+              string | null,
+              boolean,
+            ])
           : null,
         expenses: expenses.rows
           .filter((row) => row.purchaseId === purchaseId)
-          .map((row) => [
-            row.id,
-            row.cost,
-            row.date,
-            row.productId,
-            row.productQuantity,
-            margins
-              .filter((share) => share.expenseId === row.id)
-              .map(
-                (share) =>
-                  `${share.role}:${share.ledgerPartyId ?? ""}:${share.cents}`,
-              )
-              .sort(),
-          ]),
+          .map(
+            (
+              row,
+            ): [
+              string,
+              string | null,
+              string | null,
+              string | null,
+              number | null,
+              string[],
+            ] => [
+              row.id,
+              row.cost,
+              row.date,
+              row.productId,
+              row.productQuantity,
+              margins
+                .filter((share) => share.expenseId === row.id)
+                .map(
+                  (share) =>
+                    `${share.role}:${share.ledgerPartyId ?? ""}:${share.cents}`,
+                )
+                .sort(),
+            ],
+          ),
         allocations: allocations.rows
           .filter((row) => row.purchaseId === purchaseId)
-          .map((row) => [row.id, row.transactionId, row.amount]),
+          .map((row): [string, string, string] => [
+            row.id,
+            row.transactionId,
+            row.amount,
+          ]),
       };
     }),
   };
+};
+
+type PurchaseMoneySnapshot = Awaited<ReturnType<typeof purchaseMoneyFacts>>;
+
+type PurchaseItemizationSnapshot = {
+  id: string;
+  expenses: Array<
+    [
+      id: string,
+      lineBasis: string | null,
+      cost: string | null,
+      productId: string | null,
+    ]
+  >;
+  margins: Array<[key: string, cents: string]>;
+  categories: Array<[categoryId: string, cents: string]>;
+  categoryIncomplete: boolean;
+};
+
+type PurchaseConservationSnapshot = {
+  money: PurchaseMoneySnapshot;
+  itemization: PurchaseItemizationSnapshot[];
+};
+
+const conservationSnapshotSchema: z.ZodType<PurchaseConservationSnapshot> =
+  z.object({
+    money: z.object({
+      purchases: z.array(
+        z.object({
+          id: z.string(),
+          header: z
+            .tuple([
+              z.string().nullable(),
+              z.string().nullable(),
+              z.string().nullable(),
+              z.string().nullable(),
+              z.boolean(),
+            ])
+            .nullable(),
+          expenses: z.array(
+            z.tuple([
+              z.string(),
+              z.string().nullable(),
+              z.string().nullable(),
+              z.string().nullable(),
+              z.number().nullable(),
+              z.array(z.string()),
+            ]),
+          ),
+          allocations: z.array(z.tuple([z.string(), z.string(), z.string()])),
+        }),
+      ),
+    }),
+    itemization: z.array(
+      z.object({
+        id: z.string(),
+        expenses: z.array(
+          z.tuple([
+            z.string(),
+            z.string().nullable(),
+            z.string().nullable(),
+            z.string().nullable(),
+          ]),
+        ),
+        margins: z.array(z.tuple([z.string(), z.string()])),
+        categories: z.array(z.tuple([z.string(), z.string()])),
+        categoryIncomplete: z.boolean(),
+      }),
+    ),
+  });
+
+/**
+ * Conservation snapshot for Purchase reconciler rewrites: includes the strict
+ * `purchaseMoneyFacts` read-back plus per-Purchase aggregate/item bases and
+ * effective spending-category allocations so `conservesPurchaseRewrite` can
+ * approve balanced aggregate-to-item splits without bypassing money checks.
+ */
+export const purchaseConservationFacts = async (
+  tx: Database,
+  rows: Parameters<NonNullable<DriftPolicy["conserved"]>>[1],
+): Promise<ConservationJson> => {
+  const money = await purchaseMoneyFacts(tx, rows);
+  const purchaseIds = money.purchases.map((row) => row.id);
+  if (!purchaseIds.length) return { money, itemization: [] };
+
+  const q = repositoryQueries(tx);
+  const expenseRows = (
+    await q.execute<{
+      id: string;
+      purchaseId: string;
+      lineBasis: string | null;
+      cost: string | null;
+      productId: string | null;
+    }>(sql`
+      SELECT ${expense.id}::text AS id, ${expense.purchaseId}::text AS "purchaseId",
+        ${expense.lineBasis}::text AS "lineBasis", ${expense.cost}::text AS cost,
+        ${expense.productId}::text AS "productId"
+      FROM ${expense}
+      WHERE ${expense.purchaseId}::text = ANY(${textArrayParam(purchaseIds)})
+        AND ${notDeleted(expense)}
+      ORDER BY 1`)
+  ).rows;
+
+  const expenseIds = expenseRows.map((row) => parseEntityId("expense", row.id));
+  const categoryRows = expenseIds.length
+    ? (
+        await q.execute<{
+          expenseId: string;
+          spendingCategoryId: string | null;
+          amount: number | null;
+          incomplete: boolean;
+        }>(expenseSpendingAllocationSql(expenseIds))
+      ).rows
+    : [];
+
+  const expensePurchaseById = new Map(
+    expenseRows.map((row) => [row.id, row.purchaseId]),
+  );
+  const categoryTotalsByPurchase = new Map<string, Map<string, bigint>>();
+  const categoryIncompleteByPurchase = new Map<string, boolean>();
+  for (const row of categoryRows) {
+    const purchaseId = expensePurchaseById.get(row.expenseId);
+    if (!purchaseId) continue;
+    if (row.incomplete || row.amount === null) {
+      categoryIncompleteByPurchase.set(purchaseId, true);
+      continue;
+    }
+    const bucket = categoryTotalsByPurchase.get(purchaseId) ?? new Map();
+    const key = row.spendingCategoryId ?? "";
+    bucket.set(key, (bucket.get(key) ?? 0n) + moneyToMinor(row.amount));
+    categoryTotalsByPurchase.set(purchaseId, bucket);
+  }
+
+  const itemization: PurchaseItemizationSnapshot[] = money.purchases.map(
+    (entry) => {
+      const purchaseExpenses = expenseRows.filter(
+        (row) => row.purchaseId === entry.id,
+      );
+      const marginTotals = new Map<string, bigint>();
+      for (const [, , , , , expenseMargins] of entry.expenses) {
+        for (const encoded of expenseMargins) {
+          const splitAt = encoded.lastIndexOf(":");
+          if (splitAt < 0) continue;
+          const key = encoded.slice(0, splitAt);
+          const cents = BigInt(encoded.slice(splitAt + 1));
+          marginTotals.set(key, (marginTotals.get(key) ?? 0n) + cents);
+        }
+      }
+      const categoryTotals =
+        categoryTotalsByPurchase.get(entry.id) ?? new Map();
+      return {
+        id: entry.id,
+        expenses: purchaseExpenses.map((row) => [
+          row.id,
+          row.lineBasis,
+          row.cost,
+          row.productId,
+        ]),
+        margins: [...marginTotals.entries()]
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([key, cents]) => [key, cents.toString()]),
+        categories: [...categoryTotals.entries()]
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([key, cents]) => [key, cents.toString()]),
+        categoryIncomplete: categoryIncompleteByPurchase.get(entry.id) ?? false,
+      };
+    },
+  );
+
+  return { money, itemization };
+};
+
+const sumExpenseCents = (
+  rows: PurchaseItemizationSnapshot["expenses"],
+): bigint | null => {
+  let total = 0n;
+  for (const [, , cost] of rows) {
+    if (cost === null) return null;
+    total += BigInt(cost);
+  }
+  return total;
+};
+
+const sumCategoryCents = (
+  rows: PurchaseItemizationSnapshot["categories"],
+): bigint => rows.reduce((total, [, cents]) => total + BigInt(cents), 0n);
+
+const conservesPurchaseSplit = (
+  beforeMoney: PurchaseMoneySnapshot["purchases"][number],
+  afterMoney: PurchaseMoneySnapshot["purchases"][number],
+  beforeItem: PurchaseItemizationSnapshot,
+  afterItem: PurchaseItemizationSnapshot,
+): boolean => {
+  if (!beforeMoney.header || !afterMoney.header) return false;
+  const [bDate, bTotal, bVendor, bPurchaser, bDeleted] = beforeMoney.header;
+  const [aDate, aTotal, aVendor, aPurchaser, aDeleted] = afterMoney.header;
+  if (bDeleted || aDeleted) return false;
+  if (bVendor !== aVendor || bPurchaser !== aPurchaser) return false;
+  if (
+    canonicalJson(beforeMoney.allocations) !==
+    canonicalJson(afterMoney.allocations)
+  )
+    return false;
+  if (!beforeItem.expenses.length || !afterItem.expenses.length) return false;
+  if (
+    !beforeItem.expenses.every(
+      ([, lineBasis, cost, productId]) =>
+        lineBasis === "allocation" && cost !== null && productId === null,
+    )
+  )
+    return false;
+  if (
+    !afterItem.expenses.every(
+      ([, lineBasis, cost]) => lineBasis === "item_line" && cost !== null,
+    )
+  )
+    return false;
+
+  const beforeCents = sumExpenseCents(beforeItem.expenses);
+  const afterCents = sumExpenseCents(afterItem.expenses);
+  if (beforeCents === null || afterCents === null || beforeCents !== afterCents)
+    return false;
+
+  if (
+    aTotal !== bTotal &&
+    !(bTotal === null && aTotal === beforeCents.toString())
+  )
+    return false;
+  if (
+    aDate !== bDate &&
+    !(bDate !== null && aDate !== null && withinPostingDateWindow(bDate, aDate))
+  )
+    return false;
+  const marginsMatch =
+    canonicalJson(beforeItem.margins) === canonicalJson(afterItem.margins) ||
+    (beforeItem.margins.length === 0 &&
+      bPurchaser !== null &&
+      canonicalJson(afterItem.margins) ===
+        canonicalJson([[`beneficiary:${bPurchaser}`, beforeCents.toString()]]));
+  if (!marginsMatch) return false;
+  if (beforeItem.categoryIncomplete || afterItem.categoryIncomplete)
+    return false;
+  if (
+    canonicalJson(beforeItem.categories) === canonicalJson(afterItem.categories)
+  )
+    return true;
+  // Splitting a previously uncategorized aggregate may fill concrete categories
+  // when every cent stays accounted for.
+  const beforeUncategorized =
+    beforeItem.categories.length > 0 &&
+    beforeItem.categories.every(([categoryId]) => categoryId === "");
+  return (
+    beforeUncategorized &&
+    sumCategoryCents(beforeItem.categories) ===
+      sumCategoryCents(afterItem.categories)
+  );
+};
+
+/**
+ * Accepts an unchanged `purchaseMoneyFacts` read-back or a balanced
+ * aggregate-to-item split whose total spend, attributions, bank allocations,
+ * and effective spending categories are conserved to the cent.
+ */
+export const conservesPurchaseRewrite = (
+  before: ConservationJson,
+  after: ConservationJson,
+): boolean => {
+  const parsedBefore = conservationSnapshotSchema.safeParse(before);
+  const parsedAfter = conservationSnapshotSchema.safeParse(after);
+  if (!parsedBefore.success || !parsedAfter.success)
+    return canonicalJson(before) === canonicalJson(after);
+  const b = parsedBefore.data;
+  const a = parsedAfter.data;
+  if (canonicalJson(b.money) === canonicalJson(a.money)) return true;
+  if (b.money.purchases.length !== a.money.purchases.length) return false;
+  for (let index = 0; index < b.money.purchases.length; index++) {
+    const bm = b.money.purchases[index]!;
+    const am = a.money.purchases[index]!;
+    const bi = b.itemization[index];
+    const ai = a.itemization[index];
+    if (bm.id !== am.id || !bi || !ai || bi.id !== bm.id || ai.id !== am.id)
+      return false;
+    if (canonicalJson(bm) === canonicalJson(am)) continue;
+    if (!conservesPurchaseSplit(bm, am, bi, ai)) return false;
+  }
+  return true;
 };

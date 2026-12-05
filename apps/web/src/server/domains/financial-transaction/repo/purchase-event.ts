@@ -187,7 +187,10 @@ import {
 } from "./money-read-indexes";
 import { loadOrderPurchaseInput } from "./order-purchase-input";
 import { provenOrderSettlement } from "./proven-order-settlement";
-import { purchaseMoneyFacts } from "./purchase-money-facts";
+import {
+  conservesPurchaseRewrite,
+  purchaseConservationFacts,
+} from "./purchase-money-facts";
 import {
   duplicatePurchaseCohort,
   duplicateSpendCohort,
@@ -1495,9 +1498,13 @@ export function createPurchaseEvent({
       historySupport,
       historyEscrow,
     ],
-    // Cubby approves a rewrite only when the Purchase's money reads back
-    // unchanged (ADR 0029 section 11).
-    drift: { conserved: purchaseMoneyFacts },
+    // Cubby approves a rewrite when the Purchase's money reads back unchanged,
+    // or when a balanced aggregate-to-item split preserves total spend,
+    // attributions, bank allocations, and effective spending categories.
+    drift: {
+      conserved: purchaseConservationFacts,
+      conserves: conservesPurchaseRewrite,
+    },
     async load(reads, keys) {
       const unique = <T extends { id: string }>(rows: T[]) => [
         ...new Map(rows.map((row) => [row.id, row])).values(),
@@ -3847,6 +3854,7 @@ export function createPurchaseEvent({
     version: 25,
     discover: discoverPurchaseProblems,
     drift: {
+      ...purchaseEvent.drift,
       // A charge's reviewed first booking, from an empty baseline or a Sweep.
       firstBooking: {
         applies: ({ scope, diff }) =>

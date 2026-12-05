@@ -31,6 +31,7 @@ import {
   purchase,
   sourceOrderObservation,
   sourceTransactionRecord,
+  spendingCategory,
   vendor,
 } from "~/server/db/schema";
 import { ingestRetailerCapture } from "~/server/domains/purchase-import/operations/ingest-retailer-capture";
@@ -1327,7 +1328,7 @@ describe("retailer shortlist and durable retailer capture intake", () => {
     expect(txState?.gaps.length).toBeGreaterThan(0);
   });
 
-  it("preserves genuine member baseline holds on baseline-protected Purchases", async () => {
+  it("holds baseline-protected Purchases when itemizing would drop the aggregate effective spending category", async () => {
     const {
       member,
       vendor: seller,
@@ -1404,6 +1405,133 @@ describe("retailer shortlist and durable retailer capture intake", () => {
         ),
       );
     expect(txState?.gaps.map((g) => g.cause)).toContain("kernel.held-baseline");
+  });
+
+  it("auto-itemizes balanced baseline-protected aggregate splits when total, allocations, and effective spending category are conserved", async () => {
+    const {
+      member,
+      vendor: seller,
+      vendorAccount,
+      p,
+      tx,
+      alloc,
+      product,
+    } = await seedStatementBackedPurchase({
+      amount: 50,
+      merchant: "Synthetic Pet Supply",
+      date: "2026-10-14",
+      cardLastFour: "4242",
+      withBaseline: true,
+    });
+    const q = repositoryQueries(ctx.db);
+    const [shopping] = await q
+      .select({ id: spendingCategory.id })
+      .from(spendingCategory)
+      .where(
+        and(
+          eq(spendingCategory.name, "Shopping"),
+          notDeleted(spendingCategory),
+        ),
+      );
+    await q
+      .update(vendor)
+      .set({
+        spendingProfile: "single_category",
+        defaultSpendingCategoryId: shopping!.id,
+      })
+      .where(eq(vendor.id, seller.id));
+
+    await ingestRetailerCapture(
+      ctx.db,
+      ctx.actor,
+      member.id as LedgerPartyId,
+      ingestRetailerCaptureInput.parse({
+        orders: [
+          {
+            vendorId: parseShortcodeFor("vendor", seller.shortcode),
+            vendorAccountId: parseShortcodeFor(
+              "vendorAccount",
+              vendorAccount.shortcode,
+            ),
+            targetPurchaseId: parseShortcodeFor("purchase", p.shortcode),
+            source: { externalKey: "pet:ORD-BASE-AUTO-1" },
+            orderId: "ORD-BASE-AUTO-1",
+            orderedAt: "2026-10-13",
+            currency: "USD",
+            printedGrandTotal: 50,
+            lines: [
+              {
+                title: "Synthetic Kibble",
+                amount: 45.69,
+                lineKind: "principal",
+                costType: "materials",
+              },
+              {
+                title: "Sales tax",
+                amount: 4.31,
+                lineKind: "tax",
+              },
+            ],
+            payments: [
+              {
+                amount: 50,
+                chargedAt: "2026-10-14T12:00:00Z",
+                tender: "card",
+                cardLastFour: "4242",
+              },
+            ],
+            productResolutions: [
+              { kind: "existing", lineIndex: 0, productId: product.id },
+            ],
+          },
+        ],
+      }),
+    );
+    await runProductionKernel(ctx.db, { budgetMs: 15_000 });
+
+    const liveExpenses = await q
+      .select()
+      .from(expense)
+      .where(and(eq(expense.purchaseId, p.id), notDeleted(expense)));
+    expect(liveExpenses).toHaveLength(2);
+    expect(liveExpenses.every((row) => row.lineBasis === "item_line")).toBe(
+      true,
+    );
+    expect(
+      liveExpenses.find((row) => row.lineKind === "principal"),
+    ).toMatchObject({
+      name: "Synthetic Kibble",
+      cost: 4569n,
+      productId: product.entityId,
+    });
+    expect(liveExpenses.find((row) => row.lineKind === "tax")).toMatchObject({
+      name: "Sales tax",
+      cost: 431n,
+      productId: null,
+    });
+
+    const liveAllocations = await q
+      .select()
+      .from(financialTransactionAllocation)
+      .where(notDeleted(financialTransactionAllocation));
+    expect(liveAllocations).toHaveLength(1);
+    expect(liveAllocations[0]).toMatchObject({
+      id: alloc.id,
+      purchaseId: p.id,
+      transactionId: tx.id,
+      amountMinor: 5000n,
+    });
+
+    const [txState] = await q
+      .select()
+      .from(scopeState)
+      .where(
+        and(
+          eq(scopeState.scopeKind, "purchaseEvent"),
+          eq(scopeState.scopeKey, tx.id),
+        ),
+      );
+    expect(txState?.gaps).toEqual([]);
   });
 
   it("does not auto-match a joint household credit card with an active authorized user", async () => {
