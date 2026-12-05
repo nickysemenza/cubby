@@ -671,9 +671,9 @@ describe("durable image representations", () => {
       .from(searchDocument)
       .where(eq(searchDocument.entityId, imageId));
     expect(documents).toHaveLength(1);
-    expect(documents[0]?.body).toContain("Confirmed navy cotton shirt");
-    expect(documents[0]?.body).not.toContain(analysis.result.description);
-    expect(documents[0]?.body).not.toContain("Historical output");
+    expect(documents[0]?.imageText).toContain("Confirmed navy cotton shirt");
+    expect(documents[0]?.imageText).not.toContain(analysis.result.description);
+    expect(documents[0]?.imageText).not.toContain("Historical output");
     // Evaluation history must not evict the current cloud policy from a bounded read.
     await getDb(ctx.db)
       .insert(aiAnalysis)
@@ -768,7 +768,9 @@ describe("durable image representations", () => {
       .select()
       .from(searchDocument)
       .where(eq(searchDocument.entityId, owner.entityId));
-    expect(before[0]?.body).toContain("Confirmed searchable cobalt textile");
+    expect(before[0]?.imageText).toContain(
+      "Confirmed searchable cobalt textile",
+    );
 
     await deleteImages(ctx.db, [imageId]);
     await drainDerivedRefreshFrontier(ctx.db);
@@ -777,7 +779,7 @@ describe("durable image representations", () => {
       .select()
       .from(searchDocument)
       .where(eq(searchDocument.entityId, owner.entityId));
-    expect(ownerDocuments[0]?.body).not.toContain(
+    expect(ownerDocuments[0]?.imageText).not.toContain(
       "Confirmed searchable cobalt textile",
     );
     const imageDocuments = await getDb(ctx.db)
