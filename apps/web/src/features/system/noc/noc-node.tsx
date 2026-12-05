@@ -75,7 +75,7 @@ function Chips({ tags }: { tags: readonly string[] }) {
   if (!tags.length) return null;
   return (
     <ul className="flex min-w-0 flex-wrap gap-1" aria-label="Conditions">
-      {tags.slice(0, 3).map((tag) => (
+      {tags.slice(0, 2).map((tag) => (
         <li
           key={tag}
           className="max-w-full truncate rounded-[4px] border border-border px-1 text-xs leading-4 text-muted-foreground"
@@ -146,12 +146,16 @@ const NocCardNode = memo(function NocCardNode({
         </div>
         {tier === "macro" ? null : (
           <>
-            <div className="flex min-w-0 items-center gap-1.5">
-              <StateBadge
-                option={VERDICT_STATE[node.verdict].option}
-                phase={VERDICT_STATE[node.verdict].phase}
-              />
-              <span className="min-w-0 truncate text-xs text-muted-foreground">
+            <div className="flex min-w-0 items-center gap-2">
+              {/* StateBadge's grid root shrinks to zero in a flex row, so the
+                  label overflowed into the subtitle; this box keeps its width. */}
+              <span className="shrink-0">
+                <StateBadge
+                  option={VERDICT_STATE[node.verdict].option}
+                  phase={VERDICT_STATE[node.verdict].phase}
+                />
+              </span>
+              <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
                 {node.subtitle}
               </span>
             </div>

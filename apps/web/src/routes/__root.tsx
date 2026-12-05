@@ -19,6 +19,7 @@ import {
   markCommandMenuOpen,
   preloadCommandMenu,
 } from "~/features/command-menu/command-menu-loader";
+import { MachineryLens } from "~/features/performance/machinery-lens";
 import { AppFooter } from "~/features/shell/app-footer";
 import { AuthenticatedAppShell } from "~/features/shell/authenticated-app-shell";
 import { MainNav } from "~/features/shell/main-nav";
@@ -27,7 +28,6 @@ import {
   buildMetadataQueryOptions,
   SENTRY_RELEASE_META,
 } from "~/lib/build-metadata";
-import { FLAGS } from "~/lib/flags";
 import {
   isNativeRunEvidence,
   isNativeConnections,
@@ -43,7 +43,6 @@ import { RouteNotFound } from "~/ui/feedback/route-not-found";
 import { appearanceScript, useAppearanceSync } from "~/ui/hooks/use-appearance";
 import { useDebug } from "~/ui/hooks/use-debug";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 import { Toaster } from "~/ui/primitives/sonner";
 
 import { Provider } from "../integrations/tanstack-query/root-provider";
@@ -61,27 +60,6 @@ const loadTanStackDevtools = createClientOnlyFn(
   () => import("~/integrations/tanstack-devtools"),
 );
 const TanStackDevtoolsMount = React.lazy(loadTanStackDevtools);
-
-// Lazy + flag-gated: the perf overlay and its web-vitals collector only load
-// when the `perfOverlay` flag is on (flags.ts, compile-time).
-const PerfOverlay = browserOnlyLazy<object>(
-  import.meta.env.SSR
-    ? null
-    : () =>
-        import("~/features/performance").then((m) => ({
-          default: m.PerfOverlay,
-        })),
-);
-
-function PerfOverlayMount() {
-  const enabled = FLAGS.perfOverlay;
-  if (!enabled) return null;
-  return (
-    <React.Suspense fallback={null}>
-      <PerfOverlay />
-    </React.Suspense>
-  );
-}
 
 interface MyRouterContext {
   queryClient: QueryClient;
@@ -267,7 +245,7 @@ function RootComponent() {
         {!nativeWorkspace && <CommandMenuHost ref={menu} />}
         <Toaster />
         <ErrorDetailsDialogHost />
-        <PerfOverlayMount />
+        {!nativeWorkspace && <MachineryLens />}
         <DevtoolsWrapper />
       </Provider>
     </IconContext.Provider>

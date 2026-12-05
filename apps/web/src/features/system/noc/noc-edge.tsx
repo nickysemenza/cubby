@@ -3,14 +3,13 @@ import {
   type Edge,
   EdgeLabelRenderer,
   type EdgeProps,
+  type ReactFlowState,
+  useStore,
 } from "@xyflow/react";
 import { cn } from "cn";
 import { memo } from "react";
 
-import {
-  computeFlowEdgeGeometry,
-  useFlowShowEdgeLabels,
-} from "~/entity/relationships/flow/flow-studio-shell";
+import { computeFlowEdgeGeometry } from "~/entity/relationships/flow/flow-studio-shell";
 import { formatCount } from "~/lib/number-format";
 
 import { edgeStrokeWidth, funnelShares, type NocDrawnEdge } from "./noc-model";
@@ -31,6 +30,13 @@ const EMPHASIS_OPACITY = {
   faint: 0.2,
 } as const satisfies Record<NocEmphasis, number>;
 
+/**
+ * Flow pills show from 0.48 zoom, below the shared 0.72, so the counts and
+ * funnel splits read at the NOC's initial fitView. Subscribes to the threshold
+ * only, not every zoom frame.
+ */
+const selectShowPills = (state: ReactFlowState) => state.transform[2] >= 0.48;
+
 /** `64 · 69% kept · 28% drop`, or the volume and label without a funnel. */
 export function funnelPillText(edge: NocDrawnEdge): string {
   const volume = formatCount(edge.volume);
@@ -50,7 +56,7 @@ const NocFunnelEdge = memo(function NocFunnelEdge({
   data,
   selected,
 }: EdgeProps<NocFlowEdge>) {
-  const showLabels = useFlowShowEdgeLabels();
+  const showLabels = useStore(selectShowPills);
   if (!data) return null;
   const { edge, emphasis, onInspect } = data;
   const { edgePath, labelX, labelY } = computeFlowEdgeGeometry({

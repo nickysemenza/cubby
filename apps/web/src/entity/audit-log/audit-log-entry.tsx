@@ -126,7 +126,7 @@ function isChangeFieldLabel(
   return field in CHANGE_FIELD_LABELS;
 }
 
-export function auditChangeFieldLabel(field: string): string {
+function auditChangeFieldLabel(field: string): string {
   return (
     (isChangeFieldLabel(field) ? CHANGE_FIELD_LABELS[field] : undefined) ??
     field
@@ -189,7 +189,7 @@ function formatLedgerValue(
  * were left out — the omitted count is the disclosure that keeps a one-line
  * renderer honest about being a projection of the full diff.
  */
-export function summarizeChanges(
+function summarizeChanges(
   changes: AuditLogEntry["changes"],
 ): { shown: LedgerField[]; omitted: number } | null {
   if (!changes) return null;
@@ -395,7 +395,7 @@ function AuditActor({ entry }: { entry: AuditLogEntry }) {
 }
 
 /** Who wrote a change, through which client, device or channel, and its Run as an icon link. */
-export function AuditOrigin({ entry }: { entry: AuditLogEntry }) {
+function AuditOrigin({ entry }: { entry: AuditLogEntry }) {
   const via = auditVia(entry);
   return (
     <span className="flex min-w-0 shrink-0 items-center gap-1.5 text-xs text-muted-foreground sm:shrink">

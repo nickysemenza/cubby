@@ -99,6 +99,7 @@ it("builds the ordered graph, isolates window and vendor evidence, and serves ea
       ?.scheduledJobs?.jobs.find((j) => j.key === "mailbox-discovery"),
   ).toBeDefined();
   expect(nodes.get("purchases")?.primaryMetric).toBe("3");
+  expect(nodes.get("gmail")?.deltaLabel).toBe("received · last 7d");
   expect(whole.data?.neonTimeline).toHaveLength(24);
   expect(
     whole.data?.neonTimeline.find((hour) => hour.hourPacific === 0),
@@ -119,6 +120,9 @@ it("builds the ordered graph, isolates window and vendor evidence, and serves ea
   expect(
     selected.data?.nodes.find((n) => n.id === "purchases")?.primaryMetric,
   ).toBe("1");
+  expect(selected.data?.nodes.find((n) => n.id === "household")?.tags).toEqual([
+    vendor.name,
+  ]);
   expect(
     selected.data?.edges.find((e) => e.id === "gmail-mailImport"),
   ).toMatchObject({

@@ -1,15 +1,10 @@
 import { createFileRoute, redirect } from "@tanstack/react-router";
 
-import { ensureEntityMetadata } from "~/entity/metadata";
 import { getHomeAsOfWindow } from "~/features/home/home-as-of-window";
+import { householdPulseQueryOptions } from "~/features/home/household-pulse";
 import { TodayPage } from "~/features/home/today-page";
-import {
-  runningRunsQueryOptions,
-  workStatusQueryOptions,
-} from "~/features/home/work-status-line";
 import { installFeatures } from "~/features/registry";
 import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
-import { auditLog } from "~/integrations/tanstack-query/generated/domains/auditLog.gen";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
 import { location } from "~/integrations/tanstack-query/generated/domains/location.gen";
@@ -32,17 +27,9 @@ export const Route = createFileRoute("/")({
   loader: ({ context }) => {
     const asOf = getHomeAsOfWindow();
     void Promise.allSettled([
-      context.queryClient.prefetchQuery(workStatusQueryOptions()),
-      ensureEntityMetadata(context.queryClient, "run").then(() =>
-        context.queryClient.prefetchQuery(
-          runningRunsQueryOptions(context.queryClient),
-        ),
-      ),
+      context.queryClient.prefetchQuery(householdPulseQueryOptions()),
       context.queryClient.prefetchQuery(
         machinery.needsYou.queryOptions({ summary: true }),
-      ),
-      context.queryClient.prefetchInfiniteQuery(
-        cursorQueryOptions(auditLog.list, { limit: 6 }),
       ),
       context.queryClient.prefetchInfiniteQuery(
         cursorQueryOptions(entityReport.get, {

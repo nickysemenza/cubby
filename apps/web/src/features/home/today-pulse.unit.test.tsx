@@ -1,0 +1,296 @@
+import type { HouseholdPulse } from "@cubby/schemas/observability";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
+import { createBrowserTestHarness } from "~/lib/test/browser-harness";
+
+import { Arriving } from "./arriving";
+import { CubbyHandled } from "./cubby-handled";
+import { HouseholdVitals } from "./household-vitals";
+import { WhereIsMyUpdate } from "./where-is-my-update";
+import { WorkStatusLine } from "./work-status-line";
+
+type PulseData = NonNullable<HouseholdPulse["data"]>;
+
+const META: HouseholdPulse["meta"] = {
+  computedAt: "2026-11-30T17:00:00.000Z",
+  fromCache: false,
+  nightMode: false,
+  quietHoursActive: false,
+  quietHoursUntil: null,
+};
+
+const pulseData = (overrides: Partial<PulseData> = {}): PulseData => ({
+  caughtUpSentence: "Caught up · bank synced 3h ago",
+  statusTone: "ok",
+  needsYouCount: 0,
+  retryingCount: 0,
+  paidAiWeekCents: 0,
+  sourceHeartbeats: [
+    {
+      key: "bank",
+      label: "Bank feed",
+      expectedCadence: "Weekly",
+      lastSeenAt: "2026-11-30T14:00:00.000Z",
+      status: "healthy",
+      detail: "Last observed 3h ago",
+    },
+  ],
+  vitals: {
+    pantryRecountAgeDays: 12,
+    recipesMissingNutritionCount: 3,
+    gardenLogAgeDays: 5,
+    overdueMaintenanceTasksCount: 2,
+    moneyImportedThroughDate: "2026-11-28",
+  },
+  handledDigest: {
+    sinceAt: "2026-11-29T08:00:00.000Z",
+    windowDays: 7,
+    items: [
+      {
+        key: "orders",
+        verbLabel: "Filed orders",
+        count: 4,
+        sinceLastSeenCount: 2,
+        domain: "shopping",
+        link: "/purchases",
+      },
+      {
+        key: "charges",
+        verbLabel: "Matched card charges",
+        count: 9,
+        sinceLastSeenCount: 0,
+        domain: "money",
+        link: "/financial-transactions",
+      },
+    ],
+  },
+  arriving: [
+    {
+      shipmentShortcode: "SHIP-4K7M",
+      purchaseShortcode: "PUR-4K7M",
+      vendorName: "Garden Supply Co",
+      carrier: "UPS",
+      status: "out_for_delivery",
+      outForDelivery: true,
+      etaDate: "2026-12-01",
+      convergence: {
+        hasEmail: true,
+        hasShop: true,
+        hasCharge: false,
+        delivered: false,
+      },
+    },
+  ],
+  whereIsMyUpdate: {
+    photoRun: {
+      shortcode: "RUN-7M4K",
+      label: "Hall closet photos",
+      stateSummary: "Waiting for review",
+      updatedAt: "2026-11-30T16:00:00.000Z",
+      nextActor: "you",
+    },
+    calendarFeed: {
+      publishedAt: "2026-11-30T15:30:00.000Z",
+      changeSeq: 12,
+      statusLabel: "Published to CalDAV at 7:30 AM",
+    },
+  },
+  ...overrides,
+});
+
+let harness: ReturnType<typeof createBrowserTestHarness> | undefined;
+let restore: (() => void) | undefined;
+afterEach(() => {
+  restore?.();
+  harness?.dispose();
+  harness = undefined;
+  restore = undefined;
+});
+
+function serve(pulse: HouseholdPulse | Error, seen: unknown[] = []) {
+  harness = createBrowserTestHarness();
+  restore = overrideOperationDispatch(async (operation, input) => {
+    if (operation === "observability.householdPulse") {
+      if (pulse instanceof Error) throw pulse;
+      return { ok: true, data: pulse };
+    }
+    if (operation === "observability.markActivitySeen") {
+      seen.push(input);
+      return {
+        ok: true,
+        data: { activitySeenAt: "2026-11-30T18:00:00.000Z" },
+      };
+    }
+    throw new Error(`Unexpected ${operation}`);
+  });
+  return harness;
+}
+
+function Today() {
+  return (
+    <>
+      <p>
+        <WorkStatusLine />
+      </p>
+      <HouseholdVitals />
+      <CubbyHandled />
+      <Arriving />
+      <WhereIsMyUpdate />
+    </>
+  );
+}
+
+// Failure modes: Today crashes on an empty night or a 503, paid AI shows at
+// $0, a quiet feed or retry count loses its link, receipts read as raw
+// labels, or marking caught up leaves the "since you last looked" badges.
+describe("Today household refresh", () => {
+  it("reads caught up in plain words and hides paid AI at $0", async () => {
+    const h = serve({ meta: META, data: pulseData() });
+    render(<Today />, { wrapper: h.wrapper });
+    const line = await screen.findByTestId("caught-up-line");
+    expect(line).toHaveTextContent("Caught up · bank synced 3h ago");
+    expect(line.querySelector("[data-tone]")).toHaveAttribute(
+      "data-tone",
+      "ok",
+    );
+    expect(screen.queryByTestId("paid-ai-line")).toBeNull();
+  });
+
+  it("links a quiet feed to Sources, quiet retries to Pipelines and paid AI to Infra", async () => {
+    const h = serve({
+      meta: META,
+      data: pulseData({
+        statusTone: "warn",
+        caughtUpSentence:
+          "Bank feed quiet 9 days · 1 package arriving · 2 imports retrying quietly",
+        retryingCount: 2,
+        paidAiWeekCents: 42,
+        sourceHeartbeats: [
+          {
+            key: "bank",
+            label: "Bank feed",
+            expectedCadence: "Weekly",
+            lastSeenAt: "2026-11-21T14:00:00.000Z",
+            status: "quiet",
+            detail: "Bank feed quiet 9 days",
+          },
+        ],
+      }),
+    });
+    render(<Today />, { wrapper: h.wrapper });
+    expect(
+      await screen.findByRole("link", { name: "Bank feed quiet 9 days" }),
+    ).toHaveAttribute("href", "/system/sources");
+    expect(
+      screen.getByRole("link", { name: "2 imports retrying quietly" }),
+    ).toHaveAttribute("href", "/system/pipelines");
+    expect(
+      screen.getByTestId("caught-up-line").querySelector("[data-tone]"),
+    ).toHaveAttribute("data-tone", "warn");
+    const paid = screen.getByTestId("paid-ai-line");
+    expect(paid).toHaveTextContent("Cubby used $0.42 of paid AI this week");
+    expect(paid).toHaveAttribute("href", "/system/infra");
+  });
+
+  it("groups receipts by outcome verb and marks them caught up", async () => {
+    const seen: unknown[] = [];
+    const h = serve({ meta: META, data: pulseData() }, seen);
+    render(<Today />, { wrapper: h.wrapper });
+    expect(
+      await screen.findByRole("link", { name: "Filed 4 orders" }),
+    ).toHaveAttribute("href", "/purchases");
+    expect(
+      screen.getByRole("link", { name: "Matched 9 card charges" }),
+    ).toBeVisible();
+    expect(screen.getByTestId("since-last-seen")).toHaveTextContent(
+      "2 since you last looked",
+    );
+    expect(screen.getByRole("link", { name: "View all" })).toHaveAttribute(
+      "href",
+      expect.stringContaining("/work/handled?since="),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Mark caught up" }));
+    await waitFor(() =>
+      expect(screen.queryByTestId("since-last-seen")).toBeNull(),
+    );
+    expect(seen).toEqual([{}]);
+    expect(screen.queryByRole("button", { name: "Mark caught up" })).toBeNull();
+  });
+
+  it("shows arrivals with carrier, ETA and convergence ticks", async () => {
+    const h = serve({ meta: META, data: pulseData() });
+    render(<Today />, { wrapper: h.wrapper });
+    expect(
+      await screen.findByRole("link", { name: "Garden Supply Co" }),
+    ).toHaveAttribute("href", "/shipments/SHIP-4K7M");
+    expect(screen.getByText(/Out for delivery · UPS · ETA/u)).toBeVisible();
+    expect(screen.getByTestId("convergence")).toHaveTextContent(
+      "Email ✓ (seen) · Shop ✓ (seen) · Charge (not yet) · Delivered (not yet)",
+    );
+    expect(screen.queryByText(/SHIP-4K7M/u)).toBeNull();
+  });
+
+  it("runs the vitals as ages and counts, each linking to its list", async () => {
+    const h = serve({ meta: META, data: pulseData() });
+    render(<Today />, { wrapper: h.wrapper });
+    const vitals = await screen.findByRole("navigation", {
+      name: "Household vitals",
+    });
+    expect(vitals).toHaveTextContent("Pantry recounted 12d ago");
+    expect(vitals).toHaveTextContent("3 recipes missing nutrition");
+    expect(vitals).toHaveTextContent("Garden logged 5d ago");
+    expect(vitals).toHaveTextContent("2 maintenance tasks due");
+    expect(vitals).toHaveTextContent("Money imported through Nov 28");
+    expect(vitals).not.toHaveTextContent("%");
+    expect(
+      screen.getByRole("link", { name: "2 maintenance tasks due" }),
+    ).toHaveAttribute("href", "/tasks?view=maintenance");
+  });
+
+  it("tells where an update is without claiming a device fetched it", async () => {
+    const h = serve({ meta: META, data: pulseData() });
+    render(<Today />, { wrapper: h.wrapper });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Where is my update?" }),
+    );
+    expect(
+      await screen.findByText("Published to CalDAV at 7:30 AM"),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: "Hall closet photos" }),
+    ).toHaveAttribute("href", "/runs/RUN-7M4K");
+  });
+
+  it("keeps Today standing on a cold night with no retained pulse", async () => {
+    const h = serve({
+      meta: {
+        ...META,
+        nightMode: true,
+        quietHoursActive: true,
+        quietHoursUntil: "2026-12-01T15:00:00.000Z",
+        computedAt: null,
+      },
+      data: null,
+    });
+    render(<Today />, { wrapper: h.wrapper });
+    expect(await screen.findByTestId("caught-up-line")).toHaveTextContent(
+      /Quiet hours · Cubby catches up at 7:00 AM PT/u,
+    );
+    expect(screen.getByText("Receipts return when Cubby wakes.")).toBeVisible();
+    expect(screen.queryByRole("navigation")).toBeNull();
+    expect(screen.queryByText("Arriving")).toBeNull();
+  });
+
+  it("keeps Today standing when the pulse read fails", async () => {
+    const h = serve(new Error("503 Service Unavailable"));
+    render(<Today />, { wrapper: h.wrapper });
+    expect(
+      await screen.findByRole("link", { name: "Household status unavailable" }),
+    ).toHaveAttribute("href", "/system");
+    expect(
+      screen.getByRole("heading", { name: "Cubby handled" }),
+    ).toBeVisible();
+  });
+});

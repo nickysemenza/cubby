@@ -8,9 +8,13 @@ import { suggestionsSearchSchema } from "~/entity/suggestions/queue/suggestions-
 
 export const wayfindingDomain = z.enum(WAYFINDING_DOMAINS);
 
-/** `/work/handled`: the Suggestions scope keys plus the log's domain and record-kind filters. */
+/**
+ * `/work/handled`: the Suggestions scope keys plus the log's domain and
+ * record-kind filters, and `since`, the instant Today's receipts count from.
+ */
 export const handledSearchSchema = suggestionsSearchSchema.extend({
   domain: wayfindingDomain.optional().catch(undefined),
   entityKind: auditEntitySchema.optional().catch(undefined),
+  since: z.iso.datetime().optional().catch(undefined),
 });
 export type HandledSearch = z.output<typeof handledSearchSchema>;

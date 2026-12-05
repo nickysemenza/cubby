@@ -120,6 +120,7 @@ struct CubbyApp: App {
                 #if os(iOS)
                     DeviceWorkLiveActivityCoordinator.shared.start(
                         model: model, foreground: scenePhase == .active)
+                    HouseholdPulseCoordinator.shared.start(model: model)
                 #endif
             }
             .onChange(of: scenePhase) { _, phase in
@@ -130,6 +131,7 @@ struct CubbyApp: App {
                 }
                 #if os(iOS)
                     DeviceWorkLiveActivityCoordinator.shared.setForeground(phase == .active)
+                    if phase == .active { HouseholdPulseCoordinator.shared.refresh(force: true) }
                     if phase == .background {
                         PhotoBackgroundProcessing.scheduleIfNeeded(model: model)
                         LibrarySyncBackgroundProcessing.scheduleIfNeeded(model: model)
