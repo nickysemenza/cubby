@@ -95,6 +95,7 @@ export async function pruneRetiredAndSettledAsks(
         WHERE j."askId" = a.id AND ${notDeleted("j")}
       )
       LIMIT ${batchSize}
+      FOR UPDATE OF a SKIP LOCKED
     ),
     removed AS (
       DELETE FROM "Ask" a
@@ -130,6 +131,7 @@ export async function pruneRetiredAndEphemeralAnswers(
         OR a.feature LIKE ${"legacy:%"}
         OR (a.feature = ${"semantic-query"} AND a."createdAt" < ${cutoff})
       LIMIT ${batchSize}
+      FOR UPDATE OF a SKIP LOCKED
     ),
     removed AS (
       DELETE FROM "Answer" a
@@ -171,11 +173,18 @@ export async function rollupOldAiUsage(
 
   const { rows } = await getDb(db).execute<{ affected: number }>(sql`
     WITH picked AS (
-      SELECT *
+      SELECT id
       FROM ${aiUsage}
       WHERE "createdAt" < ${cutoff}
       ORDER BY "createdAt", id
       LIMIT ${batchSize}
+      FOR UPDATE SKIP LOCKED
+    ),
+    removed AS (
+      DELETE FROM ${aiUsage} u
+      USING picked p
+      WHERE u.id = p.id
+      RETURNING u.*
     ),
     aggregated AS (
       SELECT
@@ -212,7 +221,7 @@ export async function rollupOldAiUsage(
         ${savedFor("cache")} AS "savedCache",
         ${savedFor("discount")} AS "savedDiscount",
         coalesce(sum(p."durationMs"), 0)::bigint AS "durationMs"
-      FROM picked p
+      FROM removed p
       GROUP BY
         to_char(${day}, 'YYYY-MM-DD'),
         p.feature,
@@ -272,12 +281,6 @@ export async function rollupOldAiUsage(
         "savedCache" = "AiUsageDailyRollup"."savedCache" + EXCLUDED."savedCache",
         "savedDiscount" = "AiUsageDailyRollup"."savedDiscount" + EXCLUDED."savedDiscount",
         "durationMs" = "AiUsageDailyRollup"."durationMs" + EXCLUDED."durationMs"
-    ),
-    removed AS (
-      DELETE FROM ${aiUsage} u
-      USING picked p
-      WHERE u.id = p.id
-      RETURNING u.id
     )
     SELECT count(*)::int AS affected FROM removed
   `);
@@ -320,6 +323,7 @@ export async function stripOldRunInputs(
           )
         )
       LIMIT ${batchSize}
+      FOR UPDATE SKIP LOCKED
     ),
     stripped AS (
       UPDATE "Run" r
