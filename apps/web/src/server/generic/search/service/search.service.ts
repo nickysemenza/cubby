@@ -1,6 +1,7 @@
 import { entityRefKey } from "@cubby/schemas/entity";
 import {
   type RelatedSearchOut,
+  type SearchDiagnostics,
   type SearchableEntity,
   type SearchHit,
   type SearchQueryInput,
@@ -18,13 +19,16 @@ import { normalizeSearchText } from "~/lib/search-normalization";
 import type { Database } from "~/server/db";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
 import { loadRecordEmojiReferences } from "~/server/entity-kernel/repo/entity-emoji";
-import { findSemanticEntityCandidates } from "~/server/generic/embedding/repo/entity-embedding-search";
+import {
+  type EntityEmbeddingCandidate,
+  findSemanticEntityCandidates,
+} from "~/server/generic/embedding/repo/entity-embedding-search";
 import {
   SEMANTIC_MIN_QUERY_LENGTH,
   SEMANTIC_SEARCH_RERANK_MIN_SCORE,
 } from "~/server/generic/embedding/service/semantic/constants";
 import {
-  embedQuery,
+  embedQueryWithMeta,
   optionalAiUnavailable,
   semanticEmbeddingsConfigured,
 } from "~/server/generic/embedding/service/semantic/embeddings";
@@ -62,6 +66,8 @@ import type {
 import { liveAliasSql } from "~/server/lib/live-row";
 import { textArrayMatchSql } from "~/server/lib/name-alias-match";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
+
+import { SearchTimings } from "./search-diagnostics";
 
 const log = createLogger("search");
 
@@ -108,16 +114,16 @@ const toInternalCandidate = (
   };
 };
 
-/** Clean ts_headline fragment into a concise single-line preview with <<match>> markers. */
-
 export interface RelatedSearchPort {
   readonly configured: () => boolean;
-  readonly embed: typeof embedQuery;
+  readonly embedWithMeta: typeof embedQueryWithMeta;
   readonly vectorStore: VectorStorePort;
   readonly rerank?: typeof rerankContexts;
 }
 
-export type InternalRelatedSearchCandidates =
+export type InternalRelatedSearchCandidates = {
+  diagnostics: SearchDiagnostics;
+} & (
   | {
       status: "ready";
       results: InternalSearchCandidate[];
@@ -127,11 +133,12 @@ export type InternalRelatedSearchCandidates =
       results: [];
       reason?: "quota" | "rate_limited" | "upstream_error";
       detail?: string;
-    };
+    }
+);
 
 const productionRelatedSearchPort: RelatedSearchPort = {
   configured: semanticEmbeddingsConfigured,
-  embed: embedQuery,
+  embedWithMeta: embedQueryWithMeta,
   vectorStore: productionVectorStore,
   rerank: rerankContexts,
 };
@@ -326,6 +333,7 @@ export async function findLexicalSearchCandidates(
           WHEN ${dualSearchVector(sql`sd.title`)} @@ q.query THEN ${searchMatchFieldSql("title")}
           WHEN ${dualSearchVector(sql`array_to_string(sd.aliases, ' ')`)} @@ q.query THEN ${searchMatchFieldSql("alias")}
           WHEN ${dualSearchVector(sql`array_to_string(sd.keywords, ' ')`)} @@ q.query THEN ${searchMatchFieldSql("keyword")}
+          WHEN ${photoCaptionOnlySql} THEN ${searchMatchFieldSql("imageCaption")}
           WHEN sd."searchVector" @@ q.query THEN ${searchMatchFieldSql("body")}
           ELSE ${searchMatchFieldSql("title")}
         END AS "matchField",
@@ -353,6 +361,7 @@ export async function findLexicalSearchCandidates(
       c.emoji, c."coverImageKey", c.facts, c."fieldFacts",
       c."groupProductId", c."groupRole", c."placementSummary",
       c."matchKind", c."matchField", c."matchReason",
+      jsonb_build_object('tier', c.tier, 'textRank', c.text_rank, 'trigramSimilarity', c.sim_rank) AS scores,
       ${matchTerms} AS "matchTerms",
       ${matchSnippetSql} AS "matchSnippet"
     FROM classified c
@@ -391,53 +400,80 @@ export async function findRelatedSearchCandidates(
   input: ServiceSearchQueryInput,
   port: RelatedSearchPort = productionRelatedSearchPort,
   maxLimit = 50,
+  timings = new SearchTimings(),
 ): Promise<InternalRelatedSearchCandidates> {
+  const matchTerms = searchTerms(input.query);
+  let cacheStatus: SearchDiagnostics["cacheStatus"] = "none";
+  let candidateCount = 0;
+  const diagnostics = (returnedCount: number) =>
+    timings.diagnostics({
+      readPolicy: "strong",
+      parsedTerms: matchTerms,
+      cacheStatus,
+      candidateCount,
+      returnedCount,
+    });
   if (
     input.query.trim().length < SEMANTIC_MIN_QUERY_LENGTH ||
     !port.configured()
   )
-    return { status: "unavailable", results: [] };
+    return { status: "unavailable", results: [], diagnostics: diagnostics(0) };
   if (!db) throw new Error("Configured related search requires a database.");
   try {
-    const embedding = await port.embed(input.query, { db, interactive: true });
-    if (!embedding) return { status: "unavailable", results: [] };
+    const embedding = await timings.measure("embed", () =>
+      port.embedWithMeta(input.query, { db, interactive: true }),
+    );
+    if (!embedding)
+      return {
+        status: "unavailable",
+        results: [],
+        diagnostics: diagnostics(0),
+      };
     const limit = Math.min(Math.max(input.limit ?? 5, 1), maxLimit);
     const entityKinds = scopes(input.entityKinds);
-    const matchTerms = searchTerms(input.query);
+    cacheStatus = embedding.cacheStatus;
     const fetchLimit = Math.min(Math.max(limit * 2, 16), 24);
-    const scan = await findSemanticEntityCandidates(
-      db,
-      port.vectorStore,
-      embedding,
-      { entityKinds, limit: fetchLimit },
+    const scan = await timings.measure("vectorize", () =>
+      findSemanticEntityCandidates(db, port.vectorStore, embedding.vector, {
+        entityKinds,
+        limit: fetchLimit,
+      }),
     );
-    let orderedCandidates = scan.candidates;
-    if (orderedCandidates.length > 0 && port.rerank) {
-      const reranked = await port.rerank(
-        input.query,
-        orderedCandidates.map((candidate) =>
-          [
-            candidate.title,
-            candidate.subtitle,
-            candidate.body,
-            candidate.imageText,
-          ]
-            .filter(Boolean)
-            .join("\n"),
+    candidateCount = scan.candidates.length;
+    let orderedCandidates: (EntityEmbeddingCandidate & {
+      rerankScore?: number;
+    })[] = scan.candidates;
+    const rerank = port.rerank;
+    if (orderedCandidates.length > 0 && rerank) {
+      const reranked = await timings.measure("rerank", () =>
+        rerank(
+          input.query,
+          orderedCandidates.map((candidate) =>
+            [
+              candidate.title,
+              candidate.subtitle,
+              candidate.body,
+              candidate.imageText,
+            ]
+              .filter(Boolean)
+              .join("\n"),
+          ),
+          { db, topK: limit, operation: "globalSearch", interactive: true },
         ),
-        { db, topK: limit, operation: "globalSearch", interactive: true },
       );
       if (reranked) {
         orderedCandidates = reranked
           .filter((hit) => hit.score >= SEMANTIC_SEARCH_RERANK_MIN_SCORE)
           .flatMap((hit) => {
-            const candidate = orderedCandidates[hit.index];
-            return candidate ? [candidate] : [];
+            const candidate = scan.candidates[hit.index];
+            return candidate ? [{ ...candidate, rerankScore: hit.score }] : [];
           });
       }
     }
     const refs = orderedCandidates.slice(0, limit);
-    const candidates = await readSearchHitRefs(db, refs);
+    const candidates = await timings.measure("hydrate", () =>
+      readSearchHitRefs(db, refs),
+    );
     const candidateByRef = new Map(
       candidates.map(
         (candidate) =>
@@ -452,6 +488,10 @@ export async function findRelatedSearchCandidates(
           ...candidate,
           matchKind: "semantic",
           matchField: "embedding",
+          scores: {
+            vectorSimilarity: ref.similarity,
+            rerankScore: ref.rerankScore,
+          },
           matchReason: "Related meaning match",
           matchTerms,
         },
@@ -459,12 +499,14 @@ export async function findRelatedSearchCandidates(
     });
     return {
       status: "ready",
+      diagnostics: diagnostics(results.length),
       results,
     };
   } catch (error) {
     log.warn("related failed", { message: getErrorMessage(error) });
     return {
       ...optionalAiUnavailable(error),
+      diagnostics: diagnostics(0),
       results: [],
     };
   }
@@ -476,12 +518,26 @@ export async function findRelatedSearchHits(
   input: ServiceSearchQueryInput,
   port: RelatedSearchPort = productionRelatedSearchPort,
 ): Promise<RelatedSearchOut> {
-  const related = await findRelatedSearchCandidates(db, input, port, 12);
+  const timings = new SearchTimings();
+  const related = await findRelatedSearchCandidates(
+    db,
+    input,
+    port,
+    12,
+    timings,
+  );
   if (related.status === "unavailable") return related;
   if (!db) throw new Error("Configured related search requires a database.");
+  const results = publicHits(
+    await timings.measure("hydrate", () => hydrateHits(db, related.results)),
+  );
   return {
     status: "ready",
-    results: publicHits(await hydrateHits(db, related.results)),
+    results,
+    diagnostics: timings.diagnostics({
+      ...related.diagnostics,
+      returnedCount: results.length,
+    }),
   };
 }
 

@@ -49,6 +49,7 @@ import {
 } from "../../entity/hooks/use-entity-preview";
 import {
   formatSearchContextText,
+  getSearchMatchSnippet,
   getSearchResultRoute,
   HighlightMatch,
   MatchSnippet,
@@ -67,7 +68,7 @@ import {
   useProductFamilyDetails,
 } from "./product-family";
 import { SearchInspectorPane } from "./search-inspector-pane";
-import { countSearchResultKinds, SearchScopeStrip } from "./search-scope-strip";
+import { searchScopeCounts, SearchScopeStrip } from "./search-scope-strip";
 import { useMediaSearch } from "./use-media-search";
 
 interface SearchPageProps {
@@ -174,7 +175,7 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
   const waitingForDraft = draft !== debouncedDraft;
   const hasQuery = draft.trim().length > 0;
   const primaryResults = useMemo(
-    () => (hasQuery ? (primary.data ?? []) : []),
+    () => (hasQuery ? (primary.data?.groups ?? []) : []),
     [hasQuery, primary.data],
   );
   const isInitialLoading =
@@ -187,7 +188,9 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
 
   const relatedResults = useMemo(() => {
     if (relatedDraft !== draft || related.data?.status !== "ready") return [];
-    const primaryRefs = new Set((primary.data ?? []).map((group) => group.key));
+    const primaryRefs = new Set(
+      (primary.data?.groups ?? []).map((group) => group.key),
+    );
     return related.data.groups.filter((group) => !primaryRefs.has(group.key));
   }, [draft, primary.data, related.data, relatedDraft]);
 
@@ -207,8 +210,8 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
       unscopedCountsRef.current = null;
       return null;
     }
-    if (type === "all" && primary.data) {
-      const counts = countSearchResultKinds(primary.data);
+    if (type === "all" && !primary.isPlaceholderData && primary.data) {
+      const counts = searchScopeCounts(primary.data.countsByKind);
       unscopedCountsRef.current = { query: trimmed, counts };
       return counts;
     }
@@ -216,7 +219,7 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
       return unscopedCountsRef.current.counts;
     }
     return null;
-  }, [debouncedDraft, primary.data, type]);
+  }, [debouncedDraft, primary.data, primary.isPlaceholderData, type]);
 
   const visibleGroups = useMemo(() => {
     if (mode === "related") return relatedResults;
@@ -1149,6 +1152,7 @@ function SearchRow({
 }) {
   const item = group.primary;
   const previewRow = { original: item };
+  const snippet = getSearchMatchSnippet(item);
   const rawContext = searchHitContext(item);
   const formattedContext = rawContext
     ? formatSearchContextText(rawContext)
@@ -1204,9 +1208,9 @@ function SearchRow({
             />
           </span>
         ) : null}
-        {item.matchField === "body" && item.matchSnippet ? (
+        {snippet ? (
           <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-            <MatchSnippet snippet={item.matchSnippet} />
+            <MatchSnippet snippet={snippet} />
           </span>
         ) : null}
         {group.linkedProduct ? (
@@ -1310,6 +1314,7 @@ function ProductSearchRow({
   const previewRow = { original: group.primary };
   const regionId = `search-family-${group.primary.id}`;
   const hasChildren = productFamilyHasChildren(group);
+  const snippet = getSearchMatchSnippet(group.bestMatch);
   const summaryParts = [
     entities.product.label,
     group.primary.facts.length > 0
@@ -1378,10 +1383,9 @@ function ProductSearchRow({
               />
             </span>
           ) : null}
-          {group.bestMatch.matchField === "body" &&
-          group.bestMatch.matchSnippet ? (
+          {snippet ? (
             <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-              <MatchSnippet snippet={group.bestMatch.matchSnippet} />
+              <MatchSnippet snippet={snippet} />
             </span>
           ) : null}
         </div>

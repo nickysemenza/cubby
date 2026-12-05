@@ -120,9 +120,39 @@ export const searchMatchFieldSchema = z.enum([
   "alias",
   "keyword",
   "body",
+  "imageCaption",
   "embedding",
 ]);
 export type SearchMatchField = z.infer<typeof searchMatchFieldSchema>;
+
+export const searchHitScoresSchema = z.object({
+  tier: z.number().finite().optional(),
+  textRank: z.number().finite().optional(),
+  trigramSimilarity: z.number().finite().optional(),
+  vectorSimilarity: z.number().finite().optional(),
+  rerankScore: z.number().finite().optional(),
+});
+
+export const searchStageTimingSchema = z.object({
+  name: z.string(),
+  durationMs: z.number().nonnegative(),
+  detail: z.string().optional(),
+});
+
+export const searchDiagnosticsSchema = z.object({
+  totalMs: z.number().nonnegative(),
+  readPolicy: z.enum(["cached", "strong"]),
+  cacheStatus: z.enum(["memory", "edge", "ask", "provider", "none"]).optional(),
+  usedFuzzy: z.boolean().optional(),
+  directCount: z.number().int().nonnegative().optional(),
+  fuzzyCount: z.number().int().nonnegative().optional(),
+  candidateCount: z.number().int().nonnegative().optional(),
+  returnedCount: z.number().int().nonnegative(),
+  parsedTerms: z.array(z.string()).optional(),
+  tsQuery: z.string().optional(),
+  stages: z.array(searchStageTimingSchema).default([]),
+});
+export type SearchDiagnostics = z.infer<typeof searchDiagnosticsSchema>;
 
 /**
  * A compact, public search result. `id` is always a public shortcode.
@@ -146,6 +176,7 @@ export const searchHitSchema = z.object({
   imageUrl: z.string().nullable(),
   facts: z.array(z.string()).max(3).default([]),
   fieldFacts: z.record(z.string(), z.json()).optional(),
+  scores: searchHitScoresSchema.optional(),
   matchKind: searchMatchKindSchema,
   matchField: searchMatchFieldSchema,
   matchReason: z.string(),
@@ -246,9 +277,16 @@ export type SearchResultGroup = z.infer<typeof searchResultGroupSchema>;
 
 export const searchResultGroupsOut = z.array(searchResultGroupSchema);
 
+export const groupedSearchOutSchema = z.object({
+  groups: searchResultGroupsOut,
+  countsByKind: z.record(z.string(), z.number().int().nonnegative()),
+  diagnostics: searchDiagnosticsSchema,
+});
+
 /** Semantic results are separate so they cannot reorder lexical hits. */
 export const relatedSearchOutSchema = z.object({
   status: z.enum(["ready", "unavailable"]),
+  diagnostics: searchDiagnosticsSchema.optional(),
   reason: optionalAiUnavailableSchema.shape.reason.optional(),
   detail: optionalAiUnavailableSchema.shape.detail.optional(),
   results: z.array(searchHitSchema),
@@ -305,6 +343,7 @@ export type DocumentSearchHit = z.infer<typeof documentSearchHitSchema>;
 
 export const documentSearchOutSchema = z.object({
   status: z.enum(["ready", "unavailable"]),
+  diagnostics: searchDiagnosticsSchema.optional(),
   results: z.array(documentSearchHitSchema),
   detail: z.string().optional(),
 });

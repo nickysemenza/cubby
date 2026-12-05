@@ -18,6 +18,7 @@ const RELATED_FALLBACK_DEBOUNCE_MS = 350;
 const RELATED_FALLBACK_THRESHOLD = 4;
 
 interface UseGlobalSearchResult {
+  countsByKind: Record<string, number> | undefined;
   media: ReturnType<typeof useMediaSearch>;
   results: SearchResultGroup[] | undefined;
   relatedResults: SearchResultGroup[];
@@ -141,7 +142,7 @@ export function useGlobalSearch(
 
   const current = searchQuery === query;
   const isSettled = current && !lexical.isPlaceholderData;
-  const lexicalCount = lexical.data?.length ?? 0;
+  const lexicalCount = lexical.data?.groups.length ?? 0;
   // Run semantic AI search automatically in Cmd+K when lexical hits are sparse
   // or empty, so conceptual queries ("tart tropical drink", "garden shears")
   // still produce useful records without adding latency to exact lookups.
@@ -190,7 +191,7 @@ export function useGlobalSearch(
     recordCommandSearch({
       phase: "lexical",
       durationMs: performance.now() - current.startedAt,
-      resultCount: lexical.data?.length ?? 0,
+      resultCount: lexical.data?.groups.length ?? 0,
       scoped: Boolean(entityKind),
       queryLength: trimmedSearch.length,
     });
@@ -217,7 +218,8 @@ export function useGlobalSearch(
     );
   }, [entityKind, searchQuery]);
 
-  const rawResults = trimmedSearch.length > 0 ? lexical.data : undefined;
+  const rawResults =
+    trimmedSearch.length > 0 ? lexical.data?.groups : undefined;
 
   // When the user types another character, narrow the kept previous results
   // immediately instead of wiping the list to a blank spinner.
@@ -259,6 +261,7 @@ export function useGlobalSearch(
 
   return {
     results,
+    countsByKind: isSettled ? lexical.data?.countsByKind : undefined,
     relatedResults,
     isRelatedLoading,
     media,

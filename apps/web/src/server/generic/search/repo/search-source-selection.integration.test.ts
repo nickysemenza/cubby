@@ -155,9 +155,32 @@ describe("search source selection", () => {
     const query = { query: "gallops", limit: 8 };
     const flat = await findLexicalSearchCandidates(ctx.db, query);
     const grouped = await findGroupedSearchHits(ctx.db, query);
+    const scoped = await findGroupedSearchHits(ctx.db, {
+      ...query,
+      entityKinds: ["product"],
+      limit: 1,
+    });
+    expect(scoped.groups).toHaveLength(1);
+    expect(scoped.countsByKind).toEqual({ product: 3 });
+    expect(scoped.diagnostics).toMatchObject({
+      readPolicy: "cached",
+      directCount: 3,
+      fuzzyCount: 0,
+      candidateCount: 1,
+      returnedCount: 1,
+    });
+    const empty = await findGroupedSearchHits(ctx.db, {
+      ...query,
+      entityKinds: ["recipe"],
+    });
+    expect(empty).toMatchObject({
+      groups: [],
+      countsByKind: {},
+      diagnostics: { directCount: 0, fuzzyCount: 0, returnedCount: 0 },
+    });
     for (const hits of [
       flat,
-      grouped.map((group) =>
+      grouped.groups.map((group) =>
         group.kind === "product" ? group.bestMatch : group.primary,
       ),
     ]) {
@@ -167,13 +190,18 @@ describe("search source selection", () => {
       expect(hits.map((hit) => [hit.matchField, hit.matchReason])).toEqual([
         ["body", "Body text match"],
         ["body", "Body text match"],
-        ["body", "Photo caption match"],
+        ["imageCaption", "Photo caption match"],
       ]);
       expect(hits.map((hit) => hit.matchSnippet)).toEqual([
         expect.stringContaining("<<gallops>>"),
         expect.stringContaining("<<galloping>>"),
         expect.stringContaining("<<gallops>>"),
       ]);
+      expect(hits[2]?.scores).toMatchObject({
+        tier: 4.2,
+        textRank: expect.any(Number),
+        trigramSimilarity: 0,
+      });
       expect(hits[0]?.matchSnippet).not.toMatch(/^notes:/iu);
     }
     const stopword = await findLexicalSearchCandidates(ctx.db, {
@@ -444,8 +472,8 @@ describe("search source selection", () => {
     });
 
     expect(grouped.statements).toBe(1);
-    expect(grouped.result).toHaveLength(1);
-    const first = grouped.result[0];
+    expect(grouped.result.groups).toHaveLength(1);
+    const first = grouped.result.groups[0];
     expect(first?.kind).toBe("product");
     if (first?.kind !== "product") throw new Error("Expected product group");
     expect(first.primary.id).toBe(product.id);

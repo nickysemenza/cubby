@@ -1,6 +1,5 @@
 import {
   type SearchableEntity,
-  type SearchResultGroup,
   searchableEntities,
 } from "@cubby/schemas/search";
 import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
@@ -25,14 +24,13 @@ const PINNED_SEARCH_SCOPES: readonly SearchableEntity[] = [
   "expense",
 ];
 
-/** Count primary entity kinds across an unscoped set of grouped results. */
-export function countSearchResultKinds(
-  groups: readonly SearchResultGroup[] | undefined,
+export function searchScopeCounts(
+  countsByKind: Record<string, number>,
 ): Map<SearchableEntity, number> {
   const counts = new Map<SearchableEntity, number>();
-  for (const group of groups ?? []) {
-    const kind = group.primary.entityKind;
-    counts.set(kind, (counts.get(kind) ?? 0) + 1);
+  for (const kind of searchableEntities) {
+    const count = countsByKind[kind];
+    if (count !== undefined) counts.set(kind, count);
   }
   return counts;
 }

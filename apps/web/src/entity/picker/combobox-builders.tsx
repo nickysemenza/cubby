@@ -49,6 +49,7 @@ import { LocationIcon } from "~/entity/presentation/location-icons";
 import { resolveLocationPrimaryVisual } from "~/entity/presentation/location-visual-resolver";
 import {
   formatSearchContextText,
+  getSearchMatchSnippet,
   matchKindLabel,
   stripMatchMarkers,
 } from "~/entity/presentation/search-utils";
@@ -193,14 +194,12 @@ export function buildSearchHitComboboxItem<E extends SearchableEntity>(
   entity: E,
 ): ComboboxItem<ShortcodeFor<E>> {
   const shortcode = parseShortcodeFor(entity, hit.id);
-  // A non-title match says why the row is here; a title match is self-evident.
-  // When a body snippet exists, show the actual matched excerpt instead of a
-  // generic label.
+  const snippet = getSearchMatchSnippet(hit);
   const matchReason =
     hit.matchField === "title" || hit.matchField === "shortcode"
       ? undefined
-      : hit.matchField === "body" && hit.matchSnippet
-        ? stripMatchMarkers(hit.matchSnippet)
+      : snippet
+        ? stripMatchMarkers(snippet)
         : hit.matchReason;
   const rawSecondary =
     hit.facts.join(" · ") || hit.subtitle || hit.typeHint || undefined;

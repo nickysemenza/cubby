@@ -499,7 +499,16 @@ describe("semantic search background tasks", () => {
       { query: "burr calibration", limit: 8 },
       null,
     );
-    expect(unavailable).toEqual({ status: "unavailable", results: [] });
+    expect(unavailable).toMatchObject({
+      status: "unavailable",
+      results: [],
+      diagnostics: {
+        readPolicy: "cached",
+        candidateCount: 0,
+        returnedCount: 0,
+        stages: [],
+      },
+    });
 
     const out = await searchDocumentPdfs(
       ctx.db,
@@ -544,6 +553,12 @@ describe("semantic search background tasks", () => {
         id: owner.id,
         title: "Espresso Grinder Pro",
       },
+    });
+    expect(out.diagnostics).toMatchObject({
+      readPolicy: "cached",
+      candidateCount: 2,
+      returnedCount: 1,
+      stages: [{ name: "aiSearch" }, { name: "resolveDocuments" }],
     });
     expect(out.results[0]?.snippet).toContain("burr collar clockwise");
     // Ensure unused schema import warning is avoided while keeping table reference explicit.

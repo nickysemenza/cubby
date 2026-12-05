@@ -51,11 +51,7 @@ export const lexicalTierSql = (normalized: string): SQL => sql`CASE
     OR ${textArrayMatchSql({ values: sql`sd.aliases || sd.keywords`, query: normalized, match: "prefix" })} THEN 3
   WHEN sd."searchVector" @@ q.query THEN
     4 + CASE WHEN ${photoCaptionOnlySql} THEN 0.2 ELSE 0 END
-      + CASE WHEN sd."searchVector" @@ q.prefix AND
-          to_tsvector('simple', concat_ws(' ', left(sd.title, ${SEARCH_VECTOR_PART_CHARS}),
-            left(concat_ws(' ', sd.subtitle, array_to_string(sd.aliases, ' '), array_to_string(sd.keywords, ' ')), ${SEARCH_VECTOR_PART_CHARS}),
-            left(sd.body, ${SEARCH_VECTOR_PART_CHARS}), left(sd."imageText", ${SEARCH_VECTOR_PART_CHARS}))) @@ q.prefix
-          THEN 0 ELSE 0.1 END
+      + CASE WHEN sd."searchVector" @@ q.prefix THEN 0 ELSE 0.1 END
   ELSE 5 END`;
 
 export const photoCaptionOnlySql = sql`(sd."imageText" <> ''
@@ -71,13 +67,13 @@ export function cleanSnippet(raw: string | null | undefined): string | null {
   );
 }
 
-export const matchSnippetSql = sql`CASE WHEN c."matchField" = ${sqlEnumConstant(searchMatchFieldSchema, "body")} THEN
+export const matchSnippetSql = sql`CASE WHEN c."matchField" IN (${sqlEnumConstant(searchMatchFieldSchema, "body")}, ${sqlEnumConstant(searchMatchFieldSchema, "imageCaption")}) THEN
   ts_headline(CASE WHEN to_tsvector('simple', snippet.text) @@ q.prefix THEN 'simple'::regconfig ELSE 'english'::regconfig END,
     snippet.text, q.query, 'MaxWords=16, MinWords=6, MaxFragments=1, StartSel=<<, StopSel=>>')
   ELSE NULL END`;
 
 export const snippetTextSql = sql`CROSS JOIN LATERAL (SELECT left(
-  CASE WHEN c."matchReason" = 'Photo caption match' THEN c."imageText" ELSE c.body END,
+  CASE WHEN c."matchField" = ${sqlEnumConstant(searchMatchFieldSchema, "imageCaption")} THEN c."imageText" ELSE c.body END,
   ${SEARCH_VECTOR_PART_CHARS}) AS text) snippet`;
 
 /**

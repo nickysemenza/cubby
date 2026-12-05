@@ -48,7 +48,7 @@ function useTopMatch(term: string | null, entityKind: SearchableEntity) {
   const currentTerm = term?.trim() ?? "";
   if (!currentTerm) return null;
   if (query !== currentTerm || !enabled || result.isPending) return undefined;
-  const primary = result.data?.[0]?.primary;
+  const primary = result.data?.groups[0]?.primary;
   return primary && primary.entityKind === entityKind
     ? { id: primary.id, title: primary.title }
     : null;

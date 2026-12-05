@@ -50,6 +50,7 @@ import { completeNavLeaves } from "../../entity/navigation/nav-items";
 import type { NavItem } from "../../entity/navigation/nav-items";
 import {
   formatSearchContextText,
+  getSearchMatchSnippet,
   getSearchMatchText,
   getSearchResultRoute,
   HighlightMatch,
@@ -61,7 +62,7 @@ import { installFeatures } from "../registry";
 import { productFamilySummary } from "../search/product-family";
 import {
   buildVisibleSearchScopes,
-  countSearchResultKinds,
+  searchScopeCounts,
   SearchScopeStrip,
 } from "../search/search-scope-strip";
 import { recordCommandMenuOpened } from "./command-menu-loader";
@@ -181,6 +182,7 @@ export function GlobalCommandMenu({
     isEmpty,
     error,
     retry,
+    countsByKind,
   } = useGlobalSearch(search, searchScope ?? undefined);
   const conversion = useConversionAnswer(searchScope ? "" : search);
   const { parsedShortcode, shortcodeName } = useShortcodePreview(
@@ -264,8 +266,8 @@ export function GlobalCommandMenu({
       unscopedCountsRef.current = null;
       return null;
     }
-    if (searchScope === null && results) {
-      const counts = countSearchResultKinds(results);
+    if (searchScope === null && countsByKind) {
+      const counts = searchScopeCounts(countsByKind);
       unscopedCountsRef.current = { query: trimmedSearch, counts };
       return counts;
     }
@@ -273,7 +275,7 @@ export function GlobalCommandMenu({
       return unscopedCountsRef.current.counts;
     }
     return null;
-  }, [results, searchScope, trimmedSearch]);
+  }, [countsByKind, searchScope, trimmedSearch]);
 
   const visibleScopes = React.useMemo(
     () =>
@@ -871,8 +873,7 @@ function UnifiedSearchRow({
           .filter(Boolean)
           .join(" · ");
   const contextText = rawContext ? formatSearchContextText(rawContext) : null;
-  const showSnippet =
-    Boolean(matchHit.matchSnippet) && matchHit.matchField === "body";
+  const snippet = getSearchMatchSnippet(matchHit);
 
   return (
     <CommandItem
@@ -887,10 +888,10 @@ function UnifiedSearchRow({
         </div>
         <div className="truncate text-xs text-muted-foreground">
           <span>{entityLabel}</span>
-          {showSnippet && matchHit.matchSnippet ? (
+          {snippet ? (
             <>
               {" · "}
-              <MatchSnippet snippet={matchHit.matchSnippet} />
+              <MatchSnippet snippet={snippet} />
             </>
           ) : contextText ? (
             <>

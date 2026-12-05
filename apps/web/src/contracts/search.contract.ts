@@ -17,7 +17,7 @@ import {
   searchProductFamilyInputSchema,
   searchProductFamilyOutSchema,
   searchQueryInputSchema,
-  searchResultGroupsOut,
+  groupedSearchOutSchema,
 } from "@cubby/schemas/search";
 import { z } from "zod";
 
@@ -41,7 +41,7 @@ export const searchContract = defineContract(
     grouped: query({
       exposure: "view",
       input: searchQueryInputSchema,
-      output: searchResultGroupsOut,
+      output: groupedSearchOutSchema,
     }),
     productFamily: query({
       exposure: "view",

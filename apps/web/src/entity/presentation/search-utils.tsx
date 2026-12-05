@@ -149,10 +149,18 @@ export const matchKindLabel = {
   semantic: "Related",
 } as const;
 export function getSearchMatchText(item: SearchHit): string {
+  if (item.matchField === "imageCaption") return "Photo caption";
   return (
     item.matchReason ||
     `${matchKindLabel[item.matchKind]} in ${item.matchField}`
   );
+}
+
+export function getSearchMatchSnippet(hit: SearchHit): string | null {
+  if (!hit.matchSnippet) return null;
+  if (hit.matchField === "imageCaption")
+    return `Photo caption · ${hit.matchSnippet}`;
+  return hit.matchField === "body" ? hit.matchSnippet : null;
 }
 
 /** Render a ts_headline snippet using `<<...>>` delimiters safely as React nodes. */
