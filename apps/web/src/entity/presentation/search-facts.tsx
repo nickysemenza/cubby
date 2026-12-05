@@ -94,11 +94,14 @@ function LoadedPreviewFacts({ item }: { item: SearchDestination }) {
   if (facts.length === 0) return null;
 
   return (
-    <dl className="grid grid-cols-[minmax(0,7.5rem)_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs">
+    <dl className="divide-y divide-border/60 rounded-sm border border-border/70 bg-card/60 px-2.5 text-xs">
       {facts.map((fact) => (
-        <div key={fact.key} className="contents">
-          <dt className="truncate text-muted-foreground">{fact.label}</dt>
-          <dd className="min-w-0 font-medium text-foreground tabular-nums">
+        <div
+          key={fact.key}
+          className="flex items-baseline justify-between gap-3 py-1.5"
+        >
+          <dt className="shrink-0 text-muted-foreground">{fact.label}</dt>
+          <dd className="min-w-0 text-right font-medium text-foreground tabular-nums">
             {fact.value}
           </dd>
         </div>

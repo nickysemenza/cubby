@@ -439,14 +439,16 @@ export async function findRelatedSearchCandidates(
       }
     }
     const refs = orderedCandidates.slice(0, limit);
-    const hits = await hydrateSearchHitRefs(db, refs);
-    const hitByRef = new Map(
-      hits.map((hit) => [`${hit.entityKind}:${hit.entityId}`, hit] as const),
+    const candidates = await readSearchHitRefs(db, refs);
+    const candidateByRef = new Map(
+      candidates.map(
+        (candidate) =>
+          [`${candidate.entityKind}:${candidate.entityId}`, candidate] as const,
+      ),
     );
     const results: InternalSearchCandidate[] = refs.flatMap((ref) => {
-      const hit = hitByRef.get(`${ref.entityKind}:${ref.entityId}`);
-      if (!hit) return [];
-      const { imageUrl: _imageUrl, ...candidate } = hit;
+      const candidate = candidateByRef.get(`${ref.entityKind}:${ref.entityId}`);
+      if (!candidate) return [];
       return [
         {
           ...candidate,

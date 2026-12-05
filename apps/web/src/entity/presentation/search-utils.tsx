@@ -7,10 +7,12 @@ import { RecordEmoji } from "~/entity/components/record-emoji";
 import { EntityIcon, entities, entityDetailParams } from "~/entity/entities";
 import { recordOpeningState } from "~/entity/navigation/record-opening-state";
 import { IconTile } from "~/ui/media/icon-tile";
+import { HighlightMatch } from "~/ui/text/highlight-match";
 
 import { getLocationIcon, getLocationTypeColor } from "./location-type-theme";
 
 export type { SearchHit } from "@cubby/schemas/search";
+export { HighlightMatch };
 
 /**
  * Identifying context under a hit's title: the declared facts, else the
@@ -93,6 +95,7 @@ const mediaVariants = {
     size: 32,
   },
   list: { tile: "size-10", icon: "size-5 shrink-0", size: 40 },
+  preview: { tile: "size-14", icon: "size-6 shrink-0", size: 56 },
   mobile: {
     tile: "size-11",
     icon: "size-5 shrink-0",
@@ -121,7 +124,7 @@ export function SearchResultMedia({
     );
   return (
     <IconTile
-      size={variant === "mobile" ? "lg" : "md"}
+      size={variant === "mobile" || variant === "preview" ? "lg" : "md"}
       className={cn(
         media.tile,
         entities[entity]?.color.bg ?? "bg-muted/50",
@@ -152,54 +155,6 @@ export function getSearchMatchText(item: SearchHit): string {
   );
 }
 
-const REGEX_ESCAPE = /[.*+?^${}()|[\]\\]/gu;
-
-/** Highlight query tokens inline without using raw HTML. */
-export function HighlightMatch({
-  text,
-  terms,
-}: {
-  text: string;
-  terms?: readonly string[];
-}) {
-  const uniqueTerms = [
-    ...new Set(
-      (terms ?? [])
-        .map((term) => term.trim())
-        .filter((term) => term.length >= 2),
-    ),
-  ].sort((left, right) => right.length - left.length);
-  if (uniqueTerms.length === 0) return <>{text}</>;
-  const pattern = new RegExp(
-    `(${uniqueTerms.map((term) => term.replace(REGEX_ESCAPE, "\\$&")).join("|")})`,
-    "giu",
-  );
-  const parts = text.split(pattern);
-  if (parts.length <= 1) return <>{text}</>;
-  let offset = 0;
-  const segments = parts.map((part, index) => {
-    const start = offset;
-    offset += part.length;
-    return { key: `${start}:${part}`, part, match: index % 2 === 1 };
-  });
-  return (
-    <>
-      {segments.map((segment) =>
-        segment.match ? (
-          <mark
-            key={segment.key}
-            className="rounded-[2px] bg-primary/15 px-0.5 text-foreground"
-          >
-            {segment.part}
-          </mark>
-        ) : (
-          segment.part
-        ),
-      )}
-    </>
-  );
-}
-
 /** Render a ts_headline snippet using `<<...>>` delimiters safely as React nodes. */
 export function MatchSnippet({ snippet }: { snippet: string }) {
   const parts = snippet.split(/<<([^>]+)>>/gu);
@@ -225,6 +180,11 @@ export function MatchSnippet({ snippet }: { snippet: string }) {
       )}
     </>
   );
+}
+
+/** Strip `<<...>>` ts_headline markers for plain-text consumers like pickers. */
+export function stripMatchMarkers(snippet: string): string {
+  return snippet.replace(/<<([^>]+)>>/gu, "$1");
 }
 
 /** Humanize kebab-case plant/category slugs when reading unbackfilled subtitles. */

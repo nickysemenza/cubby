@@ -1175,12 +1175,15 @@ export function entitySearchFacts<TRecord extends object>(
           singleLine: true,
         })
       );
+    const isBareNumber =
+      typeof rawCopy === "string" && /^\d+(?:\.\d+)?$/u.test(rawCopy.trim());
     return {
       key,
       label: field?.label ?? key,
       showLabel:
         field?.kind === "boolean" ||
-        (field?.kind === "number" && field.display.format === null),
+        (field?.kind === "number" && field.display.format === null) ||
+        (field?.kind === "text" && isBareNumber),
       isNegativeBoolean,
       value,
     };

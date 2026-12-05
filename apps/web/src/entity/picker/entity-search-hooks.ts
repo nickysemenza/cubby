@@ -1,6 +1,10 @@
 import { searchableEntitySchema, type SearchHit } from "@cubby/schemas/search";
 import { parseShortcode } from "@cubby/shared";
-import { type InfiniteData, type QueryClient } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  type InfiniteData,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { z } from "zod";
@@ -41,6 +45,8 @@ export function pickerLexicalQueryOptions(
       _pages: SearchHit[][],
       offset: number,
     ) => (page.length === limit ? offset + limit : undefined),
+    placeholderData: keepPreviousData,
+    staleTime: 60_000,
   };
 }
 
