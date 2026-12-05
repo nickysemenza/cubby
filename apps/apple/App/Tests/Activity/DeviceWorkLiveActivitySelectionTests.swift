@@ -1,8 +1,13 @@
 import CubbyKit
 import Foundation
+import Synchronization
 import Testing
 
 @testable import Cubby
+
+#if os(iOS)
+    import ActivityKit
+#endif
 
 @MainActor
 @Suite("Device work Live Activity")
@@ -133,4 +138,47 @@ struct DeviceWorkLiveActivitySelectionTests {
         estimate.record(nil, at: now.addingTimeInterval(21))
         #expect(estimate.remaining(at: now.addingTimeInterval(21)) == nil)
     }
+
+    #if os(iOS)
+        @Test func deliveryLiveActivityStartRunsOffMainAndStopsOnQuotaOrVisibilityError() async {
+            let items = (1...5).map { index in
+                HouseholdPulseSnapshot.Delivery(
+                    shipmentShortcode: "SHIP-000\(index)", purchaseShortcode: "PUR-0001",
+                    vendorName: "Synthetic Vendor", carrier: "Carrier", etaDate: nil,
+                    hasEmail: true, hasShop: false, hasCharge: false, delivered: false)
+            }
+            let seenMainThread = Mutex(false)
+            let attempts = Mutex<[String]>([])
+            let quotaError = await HouseholdPulseCoordinator.startActivities(
+                items, now: .now, areEnabled: { true }
+            ) { item, _ in
+                if Thread.isMainThread { seenMainThread.withLock { $0 = true } }
+                let count = attempts.withLock { list -> Int in
+                    list.append(item.shipmentShortcode)
+                    return list.count
+                }
+                if count == 2 { throw ActivityAuthorizationError.targetMaximumExceeded }
+            }
+            #expect(quotaError == nil)
+            #expect(seenMainThread.withLock { $0 } == false)
+            #expect(attempts.withLock { $0 } == ["SHIP-0001", "SHIP-0002"])
+
+            let visibilityAttempts = Mutex(0)
+            let visibilityError = await HouseholdPulseCoordinator.startActivities(
+                items, now: .now, areEnabled: { true }
+            ) { _, _ in
+                visibilityAttempts.withLock { $0 += 1 }
+                throw ActivityAuthorizationError.visibility
+            }
+            #expect(visibilityError == nil)
+            #expect(visibilityAttempts.withLock { $0 } == 1)
+
+            let unexpected = await HouseholdPulseCoordinator.startActivities(
+                items, now: .now, areEnabled: { true }
+            ) { _, _ in
+                throw ActivityAuthorizationError.attributesTooLarge
+            }
+            #expect(unexpected as? ActivityAuthorizationError == .attributesTooLarge)
+        }
+    #endif
 }

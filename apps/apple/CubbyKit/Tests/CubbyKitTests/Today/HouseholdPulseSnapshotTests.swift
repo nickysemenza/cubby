@@ -123,4 +123,21 @@ struct HouseholdPulseSnapshotTests {
         let snapshot = try #require(HouseholdPulseSnapshot(pulse, readAt: Self.now))
         #expect(DeliveryActivityPlan.plan(for: snapshot, tracked: []) == DeliveryActivityPlan())
     }
+
+    @Test func deliveryPlanCapsConcurrentStartsAndTrimsExcessTrackedActivities() throws {
+        let arriving = (1...20).map { Self.arriving(String(format: "SHIP-%04d", $0), out: true) }
+        let snapshot = try #require(
+            HouseholdPulseSnapshot(try Self.pulse(arriving: arriving), readAt: Self.now))
+
+        let fresh = DeliveryActivityPlan.plan(for: snapshot, tracked: [])
+        #expect(fresh.start.map(\.shipmentShortcode) == ["SHIP-0001", "SHIP-0002", "SHIP-0003"])
+        #expect(fresh.update.isEmpty && fresh.end.isEmpty && fresh.delivered.isEmpty)
+
+        // Upgrading from an uncapped build with 5 running activities trims excess to the cap.
+        let excess = DeliveryActivityPlan.plan(
+            for: snapshot, tracked: ["SHIP-0001", "SHIP-0002", "SHIP-0003", "SHIP-0004", "SHIP-0005"])
+        #expect(excess.start.isEmpty)
+        #expect(excess.update.map(\.shipmentShortcode) == ["SHIP-0001", "SHIP-0002", "SHIP-0003"])
+        #expect(excess.end == ["SHIP-0004", "SHIP-0005"])
+    }
 }

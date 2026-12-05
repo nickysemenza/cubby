@@ -17,19 +17,32 @@ final class HouseholdPulseCoordinator {
 
     private let store: HouseholdPulseSnapshotStore
     private weak var model: AppModel?
+    private var foreground = false
     private var observing = false
     private var refreshing: Task<Void, Never>?
+    private var pendingDeliverySnapshot: HouseholdPulseSnapshot?
     private var lastRead = Date.distantPast
 
     init(store: HouseholdPulseSnapshotStore = .shared) {
         self.store = store
     }
 
-    func start(model: AppModel) {
+    func start(model: AppModel, foreground: Bool) {
         self.model = model
+        self.foreground = foreground
         if !observing {
             observing = true
             armObservation()
+        }
+        refresh(force: true)
+    }
+
+    func setForeground(_ foreground: Bool) {
+        self.foreground = foreground
+        guard foreground else { return }
+        if let pending = pendingDeliverySnapshot, model?.phase == .signedIn {
+            pendingDeliverySnapshot = nil
+            Task { await reconcileDeliveries(pending) }
         }
         refresh(force: true)
     }
@@ -41,6 +54,7 @@ final class HouseholdPulseCoordinator {
         guard Date.now.timeIntervalSince(lastRead) >= (force ? 10 : 5 * 60) else { return }
         lastRead = .now
         let client = model.client
+        let store = self.store
         refreshing = Task {
             defer { refreshing = nil }
             let result: Result<HouseholdPulse, any Error>
@@ -51,11 +65,12 @@ final class HouseholdPulseCoordinator {
             } catch {
                 result = .failure(error)
             }
-            let outcome = HouseholdPulseRefresh.resolve(result, previous: store.load(), now: .now)
+            let previous = await Self.loadSnapshot(from: store)
+            let outcome = HouseholdPulseRefresh.resolve(result, previous: previous, now: .now)
             if case .failed = outcome, case .failure(let error) = result {
                 Diagnostics.report(error, context: "observability.householdPulse")
             }
-            await apply(outcome)
+            await apply(outcome, previous: previous)
         }
     }
 
@@ -76,11 +91,11 @@ final class HouseholdPulseCoordinator {
         }
     }
 
-    private func apply(_ outcome: HouseholdPulseRefresh.Outcome) async {
+    private func apply(_ outcome: HouseholdPulseRefresh.Outcome, previous: HouseholdPulseSnapshot?) async {
         // A read that lands after sign-out must not put household data back on the Home Screen.
         guard model?.phase == .signedIn else { return }
-        if let snapshot = outcome.snapshot, snapshot != store.load() {
-            store.save(snapshot)
+        if let snapshot = outcome.snapshot, snapshot != previous {
+            await Self.saveSnapshot(snapshot, to: store)
             WidgetCenter.shared.reloadTimelines(ofKind: HouseholdPulseSnapshot.widgetKind)
         }
         if case .fresh(let snapshot) = outcome { await reconcileDeliveries(snapshot) }
@@ -89,14 +104,15 @@ final class HouseholdPulseCoordinator {
     /// Sign-out removes household data from the Home Screen and the Lock Screen.
     private func clear() async {
         refreshing?.cancel()
+        pendingDeliverySnapshot = nil
         lastRead = .distantPast
-        store.save(nil)
+        await Self.saveSnapshot(nil, to: store)
         WidgetCenter.shared.reloadTimelines(ofKind: HouseholdPulseSnapshot.widgetKind)
-        for id in Self.runningActivities().map(\.id) { await Self.endActivity(id, state: nil) }
+        for id in await Self.runningActivities().map(\.id) { await Self.endActivity(id, state: nil) }
     }
 
     private func reconcileDeliveries(_ snapshot: HouseholdPulseSnapshot) async {
-        let running = Self.runningActivities()
+        let running = await Self.runningActivities()
         let plan = DeliveryActivityPlan.plan(for: snapshot, tracked: Set(running.map(\.shipment)))
         let now = Date.now
         for code in plan.end {
@@ -116,23 +132,38 @@ final class HouseholdPulseCoordinator {
                 await Self.updateActivity(activity.id, state: state)
             }
         }
-        guard !plan.start.isEmpty, ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-        for item in plan.start {
-            do {
-                _ = try Activity.request(
-                    attributes: DeliveryActivityAttributes(item),
-                    content: ActivityContent(
-                        state: .init(item, now: now), staleDate: now.addingTimeInterval(4 * 60 * 60)),
-                    pushType: nil)
-            } catch {
-                Diagnostics.report(error, context: "shipments.liveActivity.start")
-            }
+        guard !plan.start.isEmpty else {
+            pendingDeliverySnapshot = nil
+            return
+        }
+        guard foreground else {
+            // Activity.request requires a foreground scene; retry once the app becomes active.
+            pendingDeliverySnapshot = snapshot
+            return
+        }
+        pendingDeliverySnapshot = nil
+        if let error = await Self.startActivities(plan.start, now: now) {
+            Diagnostics.report(error, context: "shipments.liveActivity.start")
         }
     }
 
-    // ActivityKit's Activity handles are not Sendable. Resolve each handle in the nonisolated
+    /// ActivityKit's synchronous XPC calls (`activities`, `areActivitiesEnabled`, `request`) and
+    /// Keychain IPC run off the main actor so a slow daemon reply never blocks the UI thread.
+    @concurrent private static func loadSnapshot(
+        from store: HouseholdPulseSnapshotStore
+    ) async -> HouseholdPulseSnapshot? {
+        store.load()
+    }
+
+    @concurrent private static func saveSnapshot(
+        _ snapshot: HouseholdPulseSnapshot?, to store: HouseholdPulseSnapshotStore
+    ) async {
+        store.save(snapshot)
+    }
+
+    // ActivityKit's Activity handles are not Sendable. Resolve each handle in the concurrent
     // operation instead of sending an actor-owned handle across executors.
-    private static func runningActivities() -> [(
+    @concurrent private static func runningActivities() async -> [(
         id: String, shipment: String, state: DeliveryActivityAttributes.ContentState
     )] {
         Activity<DeliveryActivityAttributes>.activities
@@ -140,7 +171,39 @@ final class HouseholdPulseCoordinator {
             .map { ($0.id, $0.attributes.shipmentShortcode, $0.content.state) }
     }
 
-    nonisolated private static func updateActivity(
+    /// Starts delivery Activities off the main actor and stops on the first authorization or quota
+    /// failure instead of retrying remaining items against a full or backgrounded daemon.
+    @concurrent static func startActivities(
+        _ items: [HouseholdPulseSnapshot.Delivery], now: Date,
+        areEnabled: @Sendable () -> Bool = { ActivityAuthorizationInfo().areActivitiesEnabled },
+        request: @Sendable (HouseholdPulseSnapshot.Delivery, Date) throws -> Void = { item, now in
+            _ = try Activity.request(
+                attributes: DeliveryActivityAttributes(item),
+                content: ActivityContent(
+                    state: .init(item, now: now), staleDate: now.addingTimeInterval(4 * 60 * 60)),
+                pushType: nil)
+        }
+    ) async -> (any Error)? {
+        guard !items.isEmpty, areEnabled() else { return nil }
+        for item in items {
+            do {
+                try request(item, now)
+            } catch let error as ActivityAuthorizationError {
+                switch error {
+                case .visibility, .denied, .unsupported, .unsupportedTarget,
+                    .targetMaximumExceeded, .globalMaximumExceeded:
+                    return nil
+                default:
+                    return error
+                }
+            } catch {
+                return error
+            }
+        }
+        return nil
+    }
+
+    @concurrent private static func updateActivity(
         _ id: String, state: DeliveryActivityAttributes.ContentState
     ) async {
         guard let activity = Activity<DeliveryActivityAttributes>.activities.first(where: { $0.id == id })
@@ -150,7 +213,7 @@ final class HouseholdPulseCoordinator {
     }
 
     /// A delivered shipment stays on the Lock Screen briefly; one no longer out leaves at once.
-    nonisolated private static func endActivity(
+    @concurrent private static func endActivity(
         _ id: String, state: DeliveryActivityAttributes.ContentState?
     ) async {
         guard let activity = Activity<DeliveryActivityAttributes>.activities.first(where: { $0.id == id })
@@ -165,7 +228,7 @@ final class HouseholdPulseCoordinator {
     }
 }
 
-extension DeliveryActivityAttributes {
+nonisolated extension DeliveryActivityAttributes {
     init(_ item: HouseholdPulseSnapshot.Delivery) {
         self.init(
             shipmentShortcode: item.shipmentShortcode, purchaseShortcode: item.purchaseShortcode,
@@ -174,7 +237,7 @@ extension DeliveryActivityAttributes {
     }
 }
 
-extension DeliveryActivityAttributes.ContentState {
+nonisolated extension DeliveryActivityAttributes.ContentState {
     /// Out for delivery means today, so only a different expected day is worth a label.
     init(_ item: HouseholdPulseSnapshot.Delivery, now: Date) {
         let eta = item.etaDate.flatMap { day -> String? in

@@ -18,6 +18,7 @@ import { readFinanceAnomalies } from "~/server/domains/observability/repo/financ
 import { readHouseholdPulse } from "~/server/domains/observability/repo/household-pulse";
 import { readRecordTrace } from "~/server/domains/observability/repo/record-trace";
 import { memberImportWorld } from "~/server/domains/purchase-import/operations/order-import.fixtures";
+import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { recordSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
 import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
 
@@ -275,4 +276,89 @@ it("traces an import receipt through the retained statement row to its occurrenc
   expect(reverse.steps.map((s) => s.shortcode)).toEqual(
     trace.steps.map((s) => s.shortcode),
   );
+});
+
+it("excludes stale historical non-terminal shipments from arriving and keeps outForDelivery recent", async () => {
+  await memberImportWorld(ctx.db, ctx.actor);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-08-12T20:00:00Z"));
+  const record = async (
+    key: string,
+    kind: "out_for_delivery" | "in_transit",
+    at: string,
+  ) => {
+    const res = await recordShipmentEvidence(
+      ctx.db,
+      {
+        source: {
+          kind: "tracking_page",
+          url: `https://tracking.example/${key}`,
+          externalKey: key,
+          capturedAt: "2026-08-12T19:00:00Z",
+          content: `Synthetic tracking ${key}`,
+        },
+        purchaseId: null,
+        shipments: [
+          {
+            shipmentId: null,
+            sourceShipmentKey: key,
+            distinctPackageEvidence: null,
+            carrierId: null,
+            carrierName: "Synthetic Carrier",
+            trackingNumber: key,
+            extraTrackingNumbers: [],
+            purpose: "incoming",
+            observations: [
+              {
+                sourceEventKey: `${key}-1`,
+                kind,
+                timeBasis: "stated_event",
+                time: { kind: "instant", value: at },
+                rawStatus: kind,
+                location: null,
+                carrierId: null,
+                carrierName: "Synthetic Carrier",
+                trackingNumber: key,
+              },
+            ],
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    return res.shipmentIds[0]!;
+  };
+  await record("OLD-BACKFILL-1", "out_for_delivery", "2026-06-01T15:00:00Z");
+  const agedOut = await record(
+    "AGED-OUT-1",
+    "out_for_delivery",
+    "2026-08-01T15:00:00Z",
+  );
+  const todayOut = await record(
+    "TODAY-OUT-1",
+    "out_for_delivery",
+    "2026-08-12T15:00:00Z",
+  );
+  const inTransit = await record(
+    "RECENT-TRANSIT-1",
+    "in_transit",
+    "2026-08-08T15:00:00Z",
+  );
+  const pulse = await readHouseholdPulse(
+    ctx.actor.userId,
+    () => ctx.db,
+    async () => null,
+    true,
+  );
+  const arriving = pulse.data?.arriving ?? [];
+  expect(
+    arriving.map((a) => ({
+      shortcode: a.shipmentShortcode,
+      outForDelivery: a.outForDelivery,
+    })),
+  ).toEqual([
+    { shortcode: todayOut, outForDelivery: true },
+    { shortcode: inTransit, outForDelivery: false },
+    { shortcode: agedOut, outForDelivery: false },
+  ]);
 });
