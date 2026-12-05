@@ -151,7 +151,7 @@ export const emailLinkedPurchaseEvidenceSql = (
     ${purchaseIds ? sql`AND p.id IN (${purchaseIds})` : sql``}
 `;
 
-export const emailPurchaseEvidenceSql = (
+const emailPurchaseEvidenceSql = (
   accountOwnerScope: "respect" | "ignore" = "respect",
   purchaseIds?: SQL,
   linkDecisions = correlatedEmailLinkDecisionsSql,
