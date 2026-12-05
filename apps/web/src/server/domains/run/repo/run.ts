@@ -8,6 +8,7 @@ import {
   runStatus,
   sweepRunInput,
 } from "@cubby/schemas/run-fields";
+import type { RunWaitingOn } from "@cubby/schemas/run-health";
 import {
   runWorkSamples,
   readRunWorkPhase,
@@ -32,8 +33,10 @@ import {
   unwrapDb,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { email as emailTable, run as runTable } from "~/server/db/schema";
 import { aiUsage } from "~/server/db/schema";
+import { runWaitSql } from "~/server/domains/run/repo/run-health";
 import {
   readRunRollups,
   runStalledSql,
@@ -163,7 +166,18 @@ const runRead = {
         group.push(step);
         byRun.set(step.runId, group);
       }
-      return { byRun, now: new Date() };
+      const active = rows
+        .filter((r) => r.status === "running")
+        .map((r) => r.id);
+      const waits = new Map<string, RunWaitingOn>();
+      if (active.length) {
+        const result = await unwrapDb(db).execute<
+          RunWaitingOn & { id: string }
+        >(sql`SELECT owners.id,w.* FROM unnest(${uuidArrayParam(active)}) owners(id)
+          CROSS JOIN LATERAL (${runWaitSql(sql`owners.id`)}) w`);
+        for (const row of result.rows) waits.set(row.id, row);
+      }
+      return { byRun, waits, now: new Date() };
     });
     const lineage = bind.batch(async ({ db, rows }) => {
       const ids = rows.map((row) => row.id);
@@ -351,7 +365,12 @@ const runRead = {
           row.purpose === runPurpose.enum.mail_import
             ? (outcome.get(row.id) ?? emptyMailRunOutcomeCounts())
             : null,
-        workProgress: runWorkProgressOf(row, step.byRun, step.now),
+        workProgress: runWorkProgressOf(
+          row,
+          step.byRun,
+          step.now,
+          step.waits.get(row.id),
+        ),
         wallTime: runWallTime(row),
       };
     };
@@ -503,9 +522,14 @@ const runRead = {
       })),
       steps.fields(
         rawRunOut.pick({ workProgress: true, activityAt: true }),
-        (row, { byRun, now }) => {
+        (row, { byRun, now, waits }) => {
           const runSteps = byRun.get(row.id) ?? [];
-          const workProgress = runWorkProgressOf(row, byRun, now);
+          const workProgress = runWorkProgressOf(
+            row,
+            byRun,
+            now,
+            waits.get(row.id),
+          );
           const activityAt =
             [
               row.heartbeatAt?.toISOString(),
@@ -534,14 +558,21 @@ function runWorkProgressOf(
   row: RunRow,
   byRun: ReadonlyMap<string, Awaited<ReturnType<typeof listRunStepsForRuns>>>,
   now: Date,
+  waitingOn?: RunWaitingOn,
 ) {
+  const hold =
+    waitingOn ??
+    (row.failureCode === "execution_limit" &&
+    ["paused_auth", "needs_review"].includes(row.status)
+      ? { cause: "funding", until: null, detail: "Waiting for AI funding" }
+      : null);
   const runSteps = byRun.get(row.id) ?? [];
   const samples = runWorkSamples.safeParse(row.liveProgress?.work).data;
   return (
-    readRunStepWorkProgress(runSteps, row.status, row.startedAt, now) ??
+    readRunStepWorkProgress(runSteps, row.status, row.startedAt, now, hold) ??
     (samples
       ? {
-          current: readRunWorkPhase(samples.current, row.status, now),
+          current: readRunWorkPhase(samples.current, row.status, now, hold),
           completed: samples.completed.map((sample) =>
             readRunWorkPhase(sample, "completed", now),
           ),

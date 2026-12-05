@@ -79,7 +79,7 @@ const EFFECT_VARIANT = {
 } satisfies Record<OperationEffect, BadgeVariant>;
 
 /**
- * `/entities?tab=integrity` — the static architecture surface (relationships,
+^ * `/system/quality` — the static architecture surface (relationships,
  * physical FK edges, lifecycle dispositions) from `entityIntegrity.catalog`,
  * cross-referenced with the focused referential-liveness Problem query. This
  * must not load the full five-lane Problems dashboard just to render one tab.

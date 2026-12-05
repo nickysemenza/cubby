@@ -1,5 +1,12 @@
 import { z } from "zod";
 
+export const runWaitingOn = z.object({
+  cause: z.string(),
+  until: z.iso.datetime().nullable(),
+  detail: z.string(),
+});
+export type RunWaitingOn = z.infer<typeof runWaitingOn>;
+
 const runWorkItems = z.object({
   phase: z.string(),
   label: z.string(),
@@ -23,6 +30,7 @@ export const runWorkSample = runWorkItems.extend({
       z.object({
         processed: z.number().positive(),
         elapsedMs: z.number().positive(),
+        holdMs: z.number().nonnegative().optional(),
       }),
     )
     .max(12)
@@ -39,6 +47,7 @@ export type RunWorkSamples = z.infer<typeof runWorkSamples>;
 const runWorkPhase = runWorkSample.extend({
   state: z.enum(["running", "waiting", "paused", "completed", "failed"]),
   etaSeconds: z.number().int().nonnegative().nullable(),
+  resumesAt: z.iso.datetime().nullable(),
   estimateState: z.enum(["current", "paused", "stale"]).nullable(),
 });
 export type RunWorkPhase = z.infer<typeof runWorkPhase>;
@@ -48,9 +57,21 @@ export const runWorkProgress = z.object({
 });
 export type RunWorkProgress = z.infer<typeof runWorkProgress>;
 
+/** A long legacy checkpoint gap has no evidence distinguishing work from a hold. */
+export function activeWorkIntervals(sample: Pick<RunWorkSample, "intervals">) {
+  return (sample.intervals ?? []).flatMap(
+    ({ processed, elapsedMs, holdMs }) => {
+      const active = elapsedMs - (holdMs ?? 0);
+      return active > 0 && (holdMs !== undefined || elapsedMs <= 120_000)
+        ? [{ processed, elapsedMs: active }]
+        : [];
+    },
+  );
+}
+
 /** An observed range, not a statistical confidence interval or completion promise. */
 export function runWorkEstimate(sample: RunWorkSample) {
-  const intervals = sample.intervals ?? [];
+  const intervals = activeWorkIntervals(sample);
   if (
     intervals.length < 3 ||
     sample.total === null ||
@@ -86,7 +107,7 @@ export function formatRunWorkEstimate(
   const label = unit === 60 ? "min" : unit === 3600 ? "h" : "days";
   const lower = Math.floor(estimate.lowerSeconds / unit);
   const upper = Math.max(lower + 1, Math.ceil(estimate.upperSeconds / unit));
-  return `${lower < 1 ? "under 1" : lower}–${upper} ${label} remaining · ${estimate.confidence} confidence · ${estimate.samples} progress intervals, including queue delays`;
+  return `${lower < 1 ? "under 1" : lower}–${upper} ${label} remaining · ${estimate.confidence} confidence · ${estimate.samples} active progress intervals`;
 }
 
 /** Statuses a Run reaches only after it ended; its last phase is finished, never paused. */
@@ -104,11 +125,21 @@ export function readRunWorkPhase(
   recorded: RunWorkSample,
   status: string,
   now: Date,
-  waiting = false,
+  waiting: boolean | RunWaitingOn | null = false,
 ): RunWorkPhase {
-  const sample = runStatusEnded(status)
-    ? { ...recorded, finished: true }
-    : recorded;
+  const sample =
+    runStatusEnded(status) &&
+    !(
+      status === "needs_review" &&
+      typeof waiting === "object" &&
+      waiting?.cause === "funding"
+    )
+      ? { ...recorded, finished: true }
+      : recorded;
+  const hold =
+    typeof waiting === "object" && waiting !== null && !sample.finished
+      ? waiting
+      : null;
   const paused = status.startsWith("paused");
   const stale = now.getTime() - Date.parse(sample.sampledAt) > 120_000;
   const state =
@@ -126,33 +157,32 @@ export function readRunWorkPhase(
             ? "waiting"
             : "running";
   const estimate = runWorkEstimate(sample);
+  const intervals = activeWorkIntervals(sample);
+  const items = intervals.reduce((sum, i) => sum + i.processed, 0);
+  const ms = intervals.reduce((sum, i) => sum + i.elapsedMs, 0);
   const etaSeconds =
     estimate &&
-    !paused &&
-    !stale &&
-    !waiting &&
-    state === "running" &&
-    sample.ratePerSecond !== null &&
-    sample.total !== null
-      ? Math.max(
-          0,
-          Math.ceil((sample.total - sample.processed) / sample.ratePerSecond),
-        )
+    sample.total !== null &&
+    (hold || (!stale && state === "running"))
+      ? Math.ceil(((sample.total - sample.processed) * ms) / (1000 * items))
       : null;
   return {
     ...sample,
     state,
     etaSeconds,
+    resumesAt: hold?.until ?? null,
     estimateState:
-      sample.ratePerSecond === null
-        ? null
-        : paused
-          ? "paused"
-          : stale ||
-              waiting ||
-              sample.activity === "capacity" ||
-              sample.activity === "retry"
-            ? "stale"
-            : "current",
+      hold && estimate
+        ? "paused"
+        : sample.ratePerSecond === null
+          ? null
+          : paused
+            ? "paused"
+            : stale ||
+                waiting ||
+                sample.activity === "capacity" ||
+                sample.activity === "retry"
+              ? "stale"
+              : "current",
   };
 }

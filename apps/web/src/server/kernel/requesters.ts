@@ -1,5 +1,5 @@
 /** Run intent belongs to its requester link; shared Answers outlive a Run. */
-import { askState } from "@cubby/schemas/kernel/machinery";
+import { askState, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
@@ -18,6 +18,38 @@ import { isoText, fromIso } from "~/server/kernel/sql-time";
 import { askEligibleAt } from "./claim";
 import { ASK, PASS_WAITER } from "./vocab";
 import { wakeAfterCommit } from "./wake";
+
+/** A member may promote quiet-hour work or re-admit exhausted slices, scoped by live demand. */
+export async function admitRunSlices(
+  db: Database,
+  runId: string,
+  action: "wake_now" | "retry_failed_slice",
+) {
+  const retry = action === "retry_failed_slice";
+  const eligible = retry
+    ? sql`(attempts >= "maxAttempts" OR ("lastError" IS NOT NULL AND "waitCause" IS NULL AND "availableAt">now()))`
+    : sql`attempts < "maxAttempts" AND isfinite("availableAt") AND ("availableAt" <= now() OR "waitCause" = ${kernelWaitCause.enum.quiet_hours})`;
+  const id = sql`${runId}::uuid`;
+  const result = await repositoryQueries(db).execute<{
+    n: number;
+  }>(sql`WITH asks AS (
+    UPDATE "Ask" a SET "admittedAt"=now(),"availableAt"=now(),"waitCause"=NULL,"wakeVersion"="wakeVersion"+1,
+      "claimToken"=NULL,"claimDeadline"=NULL,"updatedAt"=now()
+      ${retry ? sql`,attempts=0,"sentAt"=NULL,"lastError"=NULL` : sql``}
+    WHERE state=${askState.enum.queued} AND (${retry} OR NOT hosted) AND "cancelledAt" IS NULL AND ("claimToken" IS NULL OR "claimDeadline"<=now())
+      AND NOT ${askRejectedSql(sql`a`)} AND ${eligible}
+      AND EXISTS (SELECT FROM "AskScope" s WHERE s."askId"=a.id AND s."runId"=${id} AND s."cancelledAt" IS NULL) RETURNING id,hosted
+  ), passes AS (
+    UPDATE "Pass" SET "admittedAt"=now(), "availableAt"=now(), "waitCause"=NULL,"wakeVersion"="wakeVersion"+1,
+      "claimToken"=NULL,"claimDeadline"=NULL,"updatedAt"=now()
+      ${retry ? sql`,attempts=0,"transientFailures"=0,"lastError"=NULL` : sql``}
+    WHERE "runId"=${id} AND "doneAt" IS NULL AND "cancelledAt" IS NULL
+      AND ("claimToken" IS NULL OR "claimDeadline"<=now()) AND (${eligible} OR (${retry} AND "waitCause"=${kernelWaitCause.enum.in_flight} AND EXISTS (SELECT FROM asks a JOIN "AskScope" s ON s."askId"=a.id WHERE a.hosted AND s."cancelledAt" IS NULL AND s."scopeKind"=${PASS_WAITER} AND s."scopeKey"="Pass".name || ':' || "Pass".key))) RETURNING 1
+  ) SELECT ((SELECT count(*) FROM passes)+(SELECT count(*) FROM asks))::int AS n`);
+  if (retry && !result.rows[0]?.n)
+    throw new Error("This Run has no failed or exhausted slice to retry");
+  await wakeAfterCommit(db);
+}
 
 export async function cancelRunAsks(db: Database, runId: string) {
   // Run cancellation owns its own timestamp, even if the Ask retired the link.

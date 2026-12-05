@@ -115,7 +115,7 @@ const listState = (
         }
       : { status: "success" };
 
-/** Every row of one connected view, paged; the `/connections` page. */
+/** Every row of one connected view, paged; the `/graph` records mode. */
 export function ConnectedRecordsTable({
   source,
   sourceId,

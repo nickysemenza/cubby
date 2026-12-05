@@ -466,6 +466,8 @@ export async function readBackgroundWork(
       SELECT *,
         md5(kind || ':' || name || ':' || key) AS "itemId",
         CASE WHEN state=${"active"}::text THEN 'In progress'
+          WHEN "waitCause" = ${kernelWaitCause.enum.gate_contention} THEN 'Waiting for a household write to finish'
+          WHEN "waitCause" = ${kernelWaitCause.enum.quiet_hours} AND "availableAt" > now() THEN 'Waiting for quiet hours to end'
           WHEN "waitCause" = 'late_answer_check' THEN 'Checking for a late answer'
           WHEN "waitCause" = 'late_answer_cache' THEN 'Waiting for the late-answer cache'
           WHEN "waitCause" = 'hosted_answer_publication' THEN 'Waiting to publish the retained model response'

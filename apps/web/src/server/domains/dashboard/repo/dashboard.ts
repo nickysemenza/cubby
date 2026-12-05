@@ -22,7 +22,7 @@ import { SHORTCODE_TABLE } from "~/server/generic/shortcode/repo/shortcode-utils
 type LocalCountEntity = keyof DashboardLocalCounts;
 
 /**
- * The WHERE behind each entity's homepage/footer/`/entities` total: the
+ * The WHERE behind each entity's homepage/footer/`/system/schema` total: the
  * entity's own list scaffold over its declared opening filter
  * (`presentation.list.initialFilter`), so a total counts exactly what the
  * list opens on. Opening filters use column IDs; the shared compiler maps

@@ -53,7 +53,7 @@ export function RecentActivityFeed({
     <Section
       title="What changed"
       headingAs="h2"
-      actions={<Link to="/work/history">View all</Link>}
+      actions={<Link to="/work/handled">View all</Link>}
     >
       <QuerySection
         title="recent activity"

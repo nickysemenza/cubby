@@ -23,6 +23,16 @@ async function fundingChanged(context: AuthenticatedRequestContext) {
 
 export const aiFundingHandlers = implementOperationDomain(aiFundingContract, {
   status: async (context) => readAiFundingStatus(context.db),
+  redispatchFundingPausedImports: async (context) => {
+    await assertMember(context);
+    const { readAiFundingSources } = await import("~/server/ai/funding");
+    const sources = await readAiFundingSources({ now: new Date() });
+    if (!Object.values(sources).some((source) => source.availability.usable))
+      return { resumed: 0 };
+    const { redispatchFundingPausedImports } =
+      await import("~/server/domains/run/repo/run-control");
+    return { resumed: await redispatchFundingPausedImports(context.db) };
+  },
   resetFundingRefusal: async (context, input) => {
     await assertMember(context);
     await resetFundingRefusal(input.source);

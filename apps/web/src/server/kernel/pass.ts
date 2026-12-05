@@ -1,8 +1,3 @@
-/**
- * Passes (ADR 0029 section 7): one row per registered pass instance with a
- * resumable cursor under the shared claim. A pass page publishes only while
- * its claim is live; a cancelled or lapsed claim writes nothing.
- */
 import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { createLogger } from "@cubby/worker-tracing";
 import { sql, type SQL } from "drizzle-orm";
@@ -18,8 +13,19 @@ import {
 import { reportServerError } from "~/server/errors/report-error";
 import { classifyWorkFailure, stopsPage } from "~/server/kernel/failure";
 import { contentionBackoff } from "~/server/kernel/pass-timing";
-import { passRoutineSql } from "~/server/kernel/pass-timing";
+import {
+  memberRunIdSql,
+  passRoutineSql,
+  runOwnedPassRoutineSql,
+} from "~/server/kernel/pass-timing";
+import { quietHoursWaitCause } from "~/server/kernel/quiet-hours";
 import { isoText } from "~/server/kernel/sql-time";
+/**
+ * Passes (ADR 0029 section 7): one row per registered pass instance with a
+ * resumable cursor under the shared claim. A pass page publishes only while
+ * its claim is live; a cancelled or lapsed claim writes nothing.
+ */
+import { recordPassPageMetric } from "~/server/observability/analytics-engine";
 import { withTrace } from "~/server/observability/tracing";
 
 import {
@@ -126,9 +132,10 @@ export async function startPass(
     live: boolean;
     claimable: boolean;
   }>(sql`
-    INSERT INTO "Pass" (name, key, cursor, "runId", "availableAt", "admittedAt")
+    INSERT INTO "Pass" (name, key, cursor, "runId", "availableAt", "admittedAt", "waitCause")
     VALUES (${pass.name}, ${options.key ?? "default"}, ${input},
-      ${options.runId ?? null}::uuid, ${at}, CASE WHEN ${member || !!pass.continuation} THEN now() END)
+      ${options.runId ?? null}::uuid, ${at}, CASE WHEN ${member || !!pass.continuation} THEN now() END,
+      ${quietHoursWaitCause(at, sql`NOT ${member || !!pass.continuation} AND NOT ${memberRunIdSql(sql`${options.runId ?? null}::uuid`)}`)})
     ON CONFLICT (name, key) DO UPDATE SET
       "admittedAt" = CASE WHEN ${finished} OR (${reviving}) THEN excluded."admittedAt" ELSE coalesce("Pass"."admittedAt", excluded."admittedAt") END,
       cursor = ${member ? sql`(SELECT ${promotedPassCursorSql(sql`kept`)} FROM (SELECT ` : sql``}CASE WHEN "Pass"."doneAt" IS NOT NULL OR "Pass"."cancelledAt" IS NOT NULL
@@ -152,7 +159,7 @@ export async function startPass(
       "claimDeadline" = CASE WHEN "Pass"."doneAt" IS NOT NULL OR "Pass"."cancelledAt" IS NOT NULL
         THEN NULL ELSE "Pass"."claimDeadline" END,
       "waitCause" = CASE WHEN "Pass"."doneAt" IS NOT NULL OR "Pass"."cancelledAt" IS NOT NULL
-        THEN NULL ELSE "Pass"."waitCause" END,
+        THEN excluded."waitCause" WHEN "Pass"."waitCause" = ${kernelWaitCause.enum.quiet_hours} OR "Pass"."waitCause" IS NULL THEN CASE WHEN "Pass"."admittedAt" IS NULL THEN excluded."waitCause" END ELSE "Pass"."waitCause" END,
       "lastError" = CASE WHEN "Pass"."doneAt" IS NOT NULL OR "Pass"."cancelledAt" IS NOT NULL
         THEN NULL ELSE "Pass"."lastError" END,
       "runId" = coalesce(excluded."runId", "Pass"."runId"),
@@ -397,6 +404,8 @@ export async function runOnePass(
       const claim = passClaim(db, claimed, budget, options?.startAfterSlice);
       // SAFETY: the cursor column holds the JSON the Pass last returned.
       const cursor = claimed.cursor as Json | null;
+      const startedAt = performance.now();
+      let outcome: "ok" | "error" | "waiting" = "error";
       let wait:
         | { at: string | null; wait: boolean; routine: boolean }
         | undefined;
@@ -466,7 +475,7 @@ export async function runOnePass(
           attempts = CASE WHEN ${parked} THEN attempts ELSE 0 END,
           "transientFailures" = 0,
           "claimToken" = NULL, "claimDeadline" = NULL,
-          "waitCause" = CASE WHEN "wakeVersion" = ${claimed.wakeVersion} THEN ${result.done ? null : (result.waitCause ?? null)} ELSE CASE WHEN "waitCause" = ${kernelWaitCause.enum.funding} THEN "waitCause" END END, "lastError" = ${itemError}, "updatedAt" = now()
+          "waitCause" = CASE WHEN "wakeVersion" = ${claimed.wakeVersion} THEN ${result.done || result.waitCause ? sql`${result.done ? null : result.waitCause}::text` : quietHoursWaitCause(nextAt, sql`(${result.waitForDaylight === true} OR "admittedAt" IS NULL) AND ${runOwnedPassRoutineSql(sql`"Pass"`)}`)}  ELSE CASE WHEN "waitCause" = ${kernelWaitCause.enum.funding} THEN "waitCause" END END, "lastError" = ${itemError}, "updatedAt" = now()
           ${
             result.durationSample
               ? sql`, "durationHistory" = (
@@ -509,6 +518,7 @@ export async function runOnePass(
               }),
         );
         wait = published.rows[0];
+        outcome = itemError ? "error" : result.waitCause ? "waiting" : "ok";
         if (itemError) {
           span.setError("Pass page skipped items");
           reportServerError(result.itemError, {
@@ -540,6 +550,15 @@ export async function runOnePass(
               await pass.afterFailure?.(tx, cursor);
           });
         } else await settle(db);
+        const failure = classifyWorkFailure(error);
+        if (failure.kind === "deferred" || failure.kind === "paused")
+          outcome = "waiting";
+      } finally {
+        recordPassPageMetric({
+          name: claimed.name,
+          outcome,
+          durationMs: performance.now() - startedAt,
+        });
       }
       // The page's wait is a deadline it set; a delivery's own offer also covers it.
       if (wait?.wait && wait.at) {

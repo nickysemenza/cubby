@@ -10,15 +10,24 @@ import { run as runOperations } from "~/integrations/tanstack-query/generated/do
 import { Row } from "~/ui/layout/row";
 
 import { runHasAgent, useAgentReviewSync } from "./agent-observation";
-import { runPollInterval } from "./run-polling";
+import {
+  PARKED_POLL_MS,
+  runHealthPollInterval,
+  runPollInterval,
+} from "./run-polling";
 
 /** Shared live Run read for detail slots and pointers to continued work. */
 export function useRun(runId: RunOut["id"]) {
   const [agentLive, setAgentLive] = useState(false);
   const query = useQuery({
     ...runOperations.work.queryOptions({ runId }),
-    refetchInterval: (current) =>
-      runPollInterval(current.state.data, agentLive ? 30_000 : 3_000),
+    // The agent stream refreshes a live agent Run, so its read stays slow.
+    refetchInterval: (current) => {
+      const interval = runHealthPollInterval(current.state.data?.health);
+      return interval === false || !agentLive
+        ? interval
+        : Math.max(interval, PARKED_POLL_MS);
+    },
   });
   const live = useAgentReviewSync(
     query.data?.publicId ?? "",

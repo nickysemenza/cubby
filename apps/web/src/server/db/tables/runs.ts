@@ -96,6 +96,9 @@ const runControlActionStored = z.enum([
   "reject",
   "retry",
   "retry_dispatch",
+  "wake_now",
+  "retry_failed_slice",
+  "watchdog_nudge",
   "upload_evidence",
   "no_evidence_available",
   "escalate_sol",
@@ -385,15 +388,13 @@ export const runControlEvent = pgTable(
     action: text("action").notNull(),
     controllerUserId: text("controllerUserId").notNull().$type<UserId>(),
     controllerName: text("controllerName").notNull(),
-    controllerEmail: text("controllerEmail").notNull(),
-    controllerLedgerPartyId: uuid("controllerLedgerPartyId")
-      .notNull()
-      .$type<LedgerPartyId>(),
-    controllerLedgerPartyShortcode: text(
-      "controllerLedgerPartyShortcode",
-    ).notNull(),
-    controllerLedgerPartyName: text("controllerLedgerPartyName").notNull(),
-    controllerLedgerPartyKind: text("controllerLedgerPartyKind").notNull(),
+    controllerEmail: text("controllerEmail"),
+    controllerLedgerPartyId: uuid(
+      "controllerLedgerPartyId",
+    ).$type<LedgerPartyId>(),
+    controllerLedgerPartyShortcode: text("controllerLedgerPartyShortcode"),
+    controllerLedgerPartyName: text("controllerLedgerPartyName"),
+    controllerLedgerPartyKind: text("controllerLedgerPartyKind"),
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
   },
   (table): PgTableExtraConfigValue[] => [

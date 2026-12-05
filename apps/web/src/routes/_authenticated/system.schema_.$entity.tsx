@@ -6,9 +6,7 @@ import { EntitySchemaDetail } from "~/entity/platform/entity-schema-inspector";
 import { pageTitle } from "~/lib/page-title";
 import { buttonVariants } from "~/ui/primitives/button";
 
-export const Route = createFileRoute(
-  "/_authenticated/entities_/schema/$entity",
-)({
+export const Route = createFileRoute("/_authenticated/system/schema_/$entity")({
   params: {
     parse: (params) => {
       const entity = entitySchema.safeParse(params.entity);
@@ -33,8 +31,8 @@ function EntitySchemaPage() {
       bodyGutter="standard"
       actions={
         <Link
-          to="/entities"
-          search={{ tab: "schema", entity }}
+          to="/system/schema"
+          search={{ entity }}
           className={buttonVariants({ variant: "outline", size: "sm" })}
         >
           Back to schema sheet

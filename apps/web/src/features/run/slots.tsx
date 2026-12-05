@@ -42,11 +42,11 @@ export function RunSuggestions({ record }: { record: RunOut }) {
         status={record.status}
       />
       <Link
-        to="/work/suggestions"
+        to="/work/handled"
         search={{ runId: record.id }}
         className="text-sm font-medium text-primary underline-offset-2 hover:underline"
       >
-        Review this sweep's Suggestions
+        Review this sweep's handled changes
       </Link>
     </Stack>
   );

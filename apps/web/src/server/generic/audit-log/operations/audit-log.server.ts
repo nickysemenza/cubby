@@ -40,6 +40,7 @@ export async function listAuditLog(
   if (subjectUnresolved) return { entries: [] };
   return getAuditLog(db, {
     entityKind: input.entityKind,
+    entityKinds: input.entityKinds,
     entityId: entity?.id,
     memberPartyId,
     channel: input.channel,

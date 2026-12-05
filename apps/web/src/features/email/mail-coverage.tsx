@@ -1494,7 +1494,7 @@ function CoverageTable({
       {vendorId || mailboxId || accountId ? (
         <Description size="xs">
           Showing linked record context.{" "}
-          <Link to="/emails/coverage" search={{}} className="underline">
+          <Link to="/system/sources" search={{}} className="underline">
             Show all Vendors and mailboxes
           </Link>
         </Description>

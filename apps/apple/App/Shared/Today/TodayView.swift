@@ -534,7 +534,9 @@ struct TodayContent: View {
     }
 
     private var problemsLink: some View {
-        OpenOnWebButton(target: .route(path: "/work/queue", query: ["view": "problems"])) {
+        OpenOnWebButton(
+            target: .route(path: "/system/pipelines", query: ["pane": "queue", "view": "problems"])
+        ) {
             HStack(spacing: FieldGuideTokens.Space.sm) {
                 Label("Problems on web", systemImage: "safari")
                     .foregroundStyle(FieldGuideTokens.graphite)

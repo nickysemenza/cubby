@@ -12,6 +12,7 @@ import { db, withInvocationDb, type Database } from "~/server/db";
 import { isMaintenanceMode } from "~/server/http/maintenance";
 import { withInvocationTrace } from "~/server/observability/tracing";
 import { CRON_SCHEDULES } from "~/server/worker-identity";
+import { withCronWakes } from "~/server/workflows/background-tasks/publish";
 
 import { withInvocationDbOperationMetric } from "./db-operation-metric";
 import { forwardToPlaced } from "./placed";
@@ -92,7 +93,7 @@ async function runScheduledInvocation(
         const owner = env.DB_FRESHNESS.getByName("household", {
           locationHint: "wnam",
         });
-        if (((await owner.lastMailCheck()) ?? "") >= key) return;
+        const mailDue = ((await owner.lastMailCheck()) ?? "") < key;
         if (
           !placed &&
           (await forwardToPlaced(env, {
@@ -107,22 +108,30 @@ async function runScheduledInvocation(
           {
             route: `scheduled:${controller.cron}`,
             workload: placed ? "scheduled.placed" : "scheduled",
+            routine: true,
           },
           () =>
             withInvocationDb(
               env.HYPERDRIVE_BACKGROUND.connectionString,
               async () => {
+                const { nudgeStalledRuns } =
+                  await import("~/server/domains/run/repo/stall-watchdog");
+                await nudgeStalledRuns(db, now);
+                if (!mailDue) return { waitingForEarlierPass: false };
                 const { startMailCheck } = await import("./mail-check");
-                const started = await startMailCheck(db, {
-                  day,
-                  scheduledKey: key,
-                });
+                const started = await withCronWakes(() =>
+                  startMailCheck(db, {
+                    day,
+                    scheduledKey: key,
+                  }),
+                );
                 await pruneAbandonedOAuthClients(db);
                 return started;
               },
             ),
         );
-        if (!waitingForEarlierPass) await owner.acknowledgeMailCheck(key);
+        if (mailDue && !waitingForEarlierPass)
+          await owner.acknowledgeMailCheck(key);
       },
       {
         "cubby.workload": placed ? "scheduled.placed" : "scheduled",

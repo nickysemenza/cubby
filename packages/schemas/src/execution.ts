@@ -191,6 +191,7 @@ const workQueueWaitReason = z.enum([
   ...executionWaitReasons,
   "retry",
   "turn",
+  "gate_contention",
   "quiet_hours",
   "configuration",
   "dependency",
@@ -217,6 +218,7 @@ export type RunWaitGroup = {
 
 const GROUP_REASON = {
   quiet_hours: "quiet_hours",
+  gate_contention: "gate_contention",
   configuration: "configuration",
   dependency: "dependency",
   rendition: "rendition",
@@ -245,6 +247,7 @@ const COUNT_REASON: readonly [WorkWaitingOnReason, RunWaitReason][] = [
 /** Each wait in the stage words (ADR 0029 section 10): Waiting, Working or Stuck, then the input. */
 const RUN_WAIT_TEXT = {
   quiet_hours: "Waiting until quiet hours end",
+  gate_contention: "Waiting for a household write to finish",
   configuration: "Waiting for provider configuration",
   dependency: "Waiting for an answer",
   rendition: "Waiting for an image rendition",

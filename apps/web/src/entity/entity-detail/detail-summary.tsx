@@ -297,7 +297,7 @@ export function CompactSummaryReport({
                 {block.connection &&
                 (block.totalCount ?? block.rows.length) > 2 ? (
                   <Link
-                    to="/connections"
+                    to="/graph"
                     search={{
                       source: block.connection.source.entityKind,
                       id: block.connection.source.entityId,
@@ -509,7 +509,7 @@ function SummaryRecords({
         </Link>
       ) : (
         <Link
-          to="/connections"
+          to="/graph"
           search={{
             source: entity,
             id,

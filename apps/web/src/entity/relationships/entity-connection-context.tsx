@@ -75,11 +75,11 @@ function ResolvedContext({
         actions={
           showOpenLink ? (
             <Link
-              to="/connections"
+              to="/graph"
               search={{ source: entity, id }}
               className="text-xs text-link hover:underline"
             >
-              Open connections
+              Open graph
             </Link>
           ) : null
         }
@@ -103,7 +103,7 @@ function ResolvedContext({
                 ))}
               </div>
               <Link
-                to="/connections"
+                to="/graph"
                 search={{
                   source: entity,
                   id,

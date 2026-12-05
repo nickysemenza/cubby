@@ -219,7 +219,7 @@ final class PhotoImportNotificationCoordinator: NSObject, UNUserNotificationCent
         guard model.phase == .signedIn, model.baseURL == origin, sessionGeneration == generation else {
             return
         }
-        let url = model.webHandoff.url(.route(path: "/work/suggestions", query: ["status": "automatic"]))
+        let url = model.webHandoff.url(.route(path: "/work/handled", query: ["status": "automatic"]))
         #if os(iOS)
             _ = await UIApplication.shared.open(url)
         #elseif os(macOS)

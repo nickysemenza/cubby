@@ -38,6 +38,7 @@ import { runBackgroundWorkNow } from "~/server/domains/work/repo/background-work
  * offers it or when it addresses a field of the record itself.
  */
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
+import { readScheduledJobs } from "~/server/domains/work/repo/scheduled-jobs";
 import { readWorkFlow } from "~/server/domains/work/repo/work-flow";
 import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
 import { createAppError } from "~/server/errors/app-error";
@@ -849,6 +850,8 @@ async function decideCluster(
 }
 
 export const machineryHandlers = implementOperationDomain(machineryContract, {
+  scheduledJobs: (context) =>
+    workRead(context.db, (db) => readScheduledJobs(db)),
   workFlow: (context, input) =>
     workRead(context.db, async (db) => {
       const [{ productionKernel }, { runnerAskKinds }] = await Promise.all([

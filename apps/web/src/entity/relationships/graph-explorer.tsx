@@ -708,8 +708,8 @@ export function GraphExplorer({
                 <Link
                   to="/graph"
                   search={{
-                    entity: root.entityKind,
-                    root: root.entityId,
+                    source: root.entityKind,
+                    id: root.entityId,
                     selected: model.selected,
                   }}
                   className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-primary hover:bg-muted"

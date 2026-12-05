@@ -193,7 +193,7 @@ describe("Run detail reports", () => {
             links: [
               {
                 label: "Review this Run’s Suggestions",
-                href: `/work/suggestions?runId=${id}`,
+                href: `/work/handled?runId=${id}`,
               },
             ],
           },

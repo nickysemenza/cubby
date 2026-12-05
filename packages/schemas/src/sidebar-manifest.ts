@@ -5,6 +5,11 @@ import type { WayfindingDomain } from "./entity-definitions/definition";
 type SidebarDestination = {
   readonly label: string;
   readonly route: string;
+  /**
+   * Native keeps this row; the web sidebar leaves it out because System, record
+   * links and Cmd+K reach it there.
+   */
+  readonly nativeOnly?: true;
 } & (
   | { readonly entity: BrowserRoutedEntity; readonly sfSymbol?: never }
   | { readonly entity?: never; readonly sfSymbol: string }
@@ -248,21 +253,6 @@ export const SIDEBAR_SECTIONS = [
         entity: "financialTransaction",
       },
       {
-        label: "Source occurrences",
-        route: "/source-occurrences",
-        entity: "sourceOccurrence",
-      },
-      {
-        label: "Evidence",
-        route: "/source-transaction-records",
-        entity: "sourceTransactionRecord",
-      },
-      {
-        label: "Imports",
-        route: "/transaction-imports",
-        entity: "transactionImport",
-      },
-      {
         label: "Spending categories",
         route: "/spending-categories",
         entity: "spendingCategory",
@@ -291,52 +281,35 @@ export const SIDEBAR_SECTIONS = [
         entity: "image",
       },
       {
-        label: "Image jobs",
-        route: "/image-jobs",
-        entity: "imageJob",
-      },
-      {
         label: "Runs",
         route: "/runs",
         entity: "run",
+        nativeOnly: true,
       },
       {
         label: "Devices",
         route: "/devices",
         entity: "device",
-      },
-      {
-        label: "Changes by Cubby",
-        route: "/work/suggestions",
-        sfSymbol: "lightbulb",
+        nativeOnly: true,
       },
       {
         label: "Graph",
         route: "/graph",
         sfSymbol: "point.3.connected.trianglepath.dotted",
+        nativeOnly: true,
       },
     ],
   },
   {
-    id: "dev",
-    label: "Dev",
+    id: "system",
+    label: "System",
     domain: null,
-    defaultFolded: true,
+    defaultFolded: false,
     destinations: [
       {
-        label: "Entity explorer",
-        route: "/entities",
-        sfSymbol: "point.3.connected.trianglepath.dotted",
-      },
-      {
-        label: "Mail coverage",
-        route: "/emails/coverage",
-        sfSymbol: "envelope",
-      },
-      {
-        label: "AI",
-        route: "/ai",
-        sfSymbol: "sparkles",
+        label: "System",
+        route: "/system",
+        sfSymbol: "gauge.with.dots.needle.33percent",
       },
     ],
   },

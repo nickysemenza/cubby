@@ -177,7 +177,7 @@ flowchart LR
   Ops["HTTP / Queue / Cron<br/>DB operations"] -- "writeDataPoint<br/>index1 = db_op" --> AE
   Ops -- "logs + traces" --> O11y[("Workers Observability<br/>+ Grafana sink")]
   AE -- "Analytics Engine SQL API<br/>(AI_GATEWAY_API_KEY)" --> Usage["mcp.usageDashboard<br/>mcp.usageActivity"]
-  Usage --> UI(["Web app<br/>/ai?tab=usage"])
+  Usage --> UI(["Web app<br/>/system/infra?view=usage"])
 
   classDef client fill:#eef6ff,stroke:#5b8def
   classDef entry fill:#f4f0ff,stroke:#8a6bd9

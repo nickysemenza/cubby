@@ -1,3 +1,14 @@
+import { FIELDS_SCOPE } from "@cubby/schemas/kernel/capability";
+import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
+import { sql } from "drizzle-orm";
+import { z } from "zod";
+
+import { textArrayParam } from "~/server/db/helpers/array-param";
+import { kernelApplyScopes } from "~/server/db/kernel-apply-context";
+import {
+  repositorySavepoint,
+  type RepositoryQueryClient,
+} from "~/server/db/repository-access.boundary";
 /**
  * Dirtying (ADR 0029 section 5). Every input mutation, in its own
  * transaction, raises `KeyRev` for each of its keys before it reads
@@ -13,16 +24,7 @@
  * the gate, so transactions that mutate kernel inputs never interleave their
  * kernel locks.
  */
-import { FIELDS_SCOPE } from "@cubby/schemas/kernel/capability";
-import { sql } from "drizzle-orm";
-import { z } from "zod";
-
-import { textArrayParam } from "~/server/db/helpers/array-param";
-import { kernelApplyScopes } from "~/server/db/kernel-apply-context";
-import {
-  repositorySavepoint,
-  type RepositoryQueryClient,
-} from "~/server/db/repository-access.boundary";
+import { workAdmissionQuietHoursEnd } from "~/server/kernel/quiet-hours";
 
 import { MAX_SCOPE_ATTEMPTS } from "./claim";
 import { isRoutineScopeWork } from "./context";
@@ -177,6 +179,10 @@ export async function markDirty(
       ? [sql`UNION SELECT ${reconciler.scope}, found.key FROM (${from}) found`]
       : [];
   });
+  const quietWaitCause =
+    routine && workAdmissionQuietHoursEnd() !== null
+      ? sql`${kernelWaitCause.enum.quiet_hours}::text`
+      : sql`NULL::text`;
   const result = await q.execute(sql`
     WITH lanes (kind, lane) AS (VALUES ${lanes}),
     targets AS (
@@ -189,8 +195,8 @@ export async function markDirty(
       SELECT found.kind, found.key FROM jsonb_to_recordset(${discovered}::jsonb) AS found(kind text, key text)
       ${sql.join(fromOutputs, sql` `)}
     ), upserted AS (
-      INSERT INTO "ScopeDirty" ("scopeKind", "scopeKey", lane, seq, reason, "availableAt", "admittedAt")
-      SELECT targets.kind, targets.key, lanes.lane, 1, ${input.reason}, now(), CASE WHEN ${routine} THEN NULL ELSE now() END
+      INSERT INTO "ScopeDirty" ("scopeKind", "scopeKey", lane, seq, reason, "availableAt", "admittedAt", "waitCause")
+      SELECT targets.kind, targets.key, lanes.lane, 1, ${input.reason}, now(), CASE WHEN ${routine} THEN NULL ELSE now() END, ${quietWaitCause}
       FROM targets JOIN lanes ON lanes.kind = targets.kind
       WHERE NOT EXISTS (
         SELECT 1 FROM jsonb_to_recordset(${JSON.stringify([...(input.excludes ?? []), ...(input.exclude ? [input.exclude] : []), ...kernelApplyScopes()])}::jsonb) AS excluded(kind text, key text)
@@ -225,7 +231,7 @@ export async function markDirty(
           AND "ScopeDirty"."claimDeadline" IS NULL THEN "ScopeDirty"."availableAt"
           ELSE LEAST("ScopeDirty"."availableAt", now()) END,
         "waitCause" = CASE WHEN "ScopeDirty".attempts >= ${MAX_SCOPE_ATTEMPTS} AND NOT ${!!input.revive}
-          AND isfinite("ScopeDirty"."availableAt") THEN "ScopeDirty"."waitCause" END,
+          AND isfinite("ScopeDirty"."availableAt") THEN "ScopeDirty"."waitCause" WHEN "ScopeDirty"."admittedAt" IS NULL THEN excluded."waitCause" END,
         "updatedAt" = now()
       RETURNING "admittedAt" IS NULL AS routine
     )

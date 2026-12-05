@@ -9,6 +9,7 @@ import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { importReportBlocks } from "~/server/domains/run/repo/report-run";
+import { syntheticEndedRunHealth } from "~/server/testing/run-health.fixtures";
 
 import {
   RunImportAgentActive,
@@ -61,6 +62,7 @@ const run: RunDetail = {
   ],
   reportedWork: [],
   controllingMembers: [],
+  health: syntheticEndedRunHealth,
   controlHistory: [],
   operations: [
     {

@@ -459,6 +459,9 @@ it("runs member-promoted routine Passes during quiet hours", async () => {
   const passes = [...registry.passes.values()];
   const snapshot = { name: "derived.snapshot", key: "default" };
   await requestDerivedRebuild(ctx.db, { force: false });
+  expect(await readPasses(ctx.db, snapshot)).toMatchObject([
+    { waitCause: "quiet_hours", attempts: 0 },
+  ]);
   expect(await claimPass(ctx.db, passes)).toBeNull();
 
   await requestDerivedRebuild(ctx.db);

@@ -65,25 +65,28 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
   await page.setViewportSize({ width: 1440, height: 1100 });
   await gotoAuthenticatedPage(page, "/work");
   await expect(
-    page.getByRole("heading", { name: "Needs you", exact: false }),
+    page.getByRole("heading", { name: "Needs you", level: 2 }),
   ).toBeVisible();
+  await expect(page.getByTestId("work-health")).toHaveCount(0);
+  await expect(page.getByRole("tab")).toHaveCount(0);
+  const workPages = page.getByRole("navigation", { name: "Needs you pages" });
+  await expect(
+    workPages.getByRole("link", { name: "Needs you" }),
+  ).toBeVisible();
+  await expect(workPages.getByRole("link", { name: "Rules" })).toBeVisible();
+
+  await workPages.getByRole("link", { name: "Handled" }).click();
+  await expect(page).toHaveURL(/\/work\/handled/);
+
+  await gotoAuthenticatedPage(page, "/system/pipelines");
   await expect(page.getByTestId("work-health")).toContainText(
     /stuck|Catching up/i,
   );
-  await expect(page.getByRole("tab")).toHaveCount(0);
-  const workPages = page.getByRole("navigation", { name: "Work pages" });
-  await expect(workPages.getByRole("link", { name: "Overview" })).toBeVisible();
-  await expect(workPages.getByRole("link", { name: "Queue" })).toBeVisible();
-  await expect(
-    page
-      .getByRole("navigation", { name: "More work views" })
-      .getByRole("link", { name: "Changes by Cubby" }),
-  ).toBeVisible();
 
-  await workPages.getByRole("link", { name: "Queue" }).click();
-  await expect(page).toHaveURL(/\/work\/queue/);
-
-  await gotoAuthenticatedPage(page, "/work/queue?reason=product_category");
+  await gotoAuthenticatedPage(
+    page,
+    "/system/pipelines?pane=queue&reason=product_category",
+  );
   const summary = page
     .locator('[data-detail-section][id^="work-cause-"]')
     .first();

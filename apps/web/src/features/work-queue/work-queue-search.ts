@@ -3,15 +3,20 @@ import {
   workQueueLayout,
   workQueueList,
 } from "@cubby/schemas/work-queue";
-import type { z } from "zod";
+import { z } from "zod";
 
 import { urlStringParam } from "~/lib/search-params";
 import { relationListSearch } from "~/ui/data-table/relation-list-search";
 
-/** `/work/queue` URL state: the list's declared filters plus its layout. */
+/** Pipelines' panes: the pulse and schedule, open background work, and the live queue. */
+const pipelinesPane = z.enum(["overview", "background", "queue"]);
+export type PipelinesPane = z.infer<typeof pipelinesPane>;
+
+/** `/system/pipelines` URL state: the pane, and the queue's declared filters and layout. */
 export const workQueueSearch = relationListSearch(workQueueList)
   .omit({ sort: true, group: true, page: true })
   .extend({
+    pane: pipelinesPane.optional().catch(undefined),
     layout: workQueueLayout.optional().catch(undefined),
     cause: urlStringParam,
     order: workCauseOrder.optional().catch(undefined),

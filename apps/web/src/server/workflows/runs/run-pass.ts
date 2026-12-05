@@ -1,13 +1,3 @@
-/**
- * Run execution as a kernel Pass (ADR 0029 section 7): one `run.execute`
- * Pass per step-ledger or AI-work Run, keyed by the Run's id. The cursor
- * names the execution generation; the RunStep ledger and the Run row are the
- * checkpoint and `RunStep` keeps counts and reasons. A member's pause or
- * cancel cancels the Pass, and the Run's status fences every page through
- * `claimWorkflowRun`. Funding pauses and capacity waits are Pass
- * waits with their cause; an AI-work Run settles one Email a page and its
- * next page is due at once.
- */
 import type { ExecutionWaitReason } from "@cubby/schemas/execution";
 import { runEntityId, type RunId } from "@cubby/schemas/identifiers";
 import { agentImportRunPurpose } from "@cubby/schemas/import-run-agent";
@@ -58,10 +48,22 @@ import {
 import { promotedPassCursorSql } from "~/server/kernel/claim";
 import { kernelSliceExpired } from "~/server/kernel/context";
 import { classifyWorkFailure, type WorkFailure } from "~/server/kernel/failure";
+/**
+ * Run execution as a kernel Pass (ADR 0029 section 7): one `run.execute`
+ * Pass per step-ledger or AI-work Run, keyed by the Run's id. The cursor
+ * names the execution generation; the RunStep ledger and the Run row are the
+ * checkpoint and `RunStep` keeps counts and reasons. A member's pause or
+ * cancel cancels the Pass, and the Run's status fences every page through
+ * `claimWorkflowRun`. Funding pauses and capacity waits are Pass
+ * waits with their cause; an AI-work Run settles one Email a page and its
+ * next page is due at once.
+ */
+import { memberRunIdSql } from "~/server/kernel/pass-timing";
 import {
   PASS_TRANSIENT_FAILURES_PER_ATTEMPT,
   passRoutineSql,
 } from "~/server/kernel/pass-timing";
+import { quietHoursWaitCause } from "~/server/kernel/quiet-hours";
 import { wakeAfterCommit } from "~/server/kernel/wake";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
 import { call, leased, runEffect } from "~/server/lib/effect-runtime";
@@ -672,8 +674,9 @@ async function startCoordinatorPass(db: Database, input: CoordinatorStart) {
   // An automatic start waits for drain admission; a member's runs now.
   const started = await repositoryQueries(db).execute<{
     automatic: boolean;
-  }>(sql`INSERT INTO "Pass" (name, key, "runId", "admittedAt", cursor)
+  }>(sql`INSERT INTO "Pass" (name, key, "runId", "admittedAt","waitCause", cursor)
     VALUES (${RUN_EXECUTE_PASS}, ${event.runId}, ${event.runId}::uuid, CASE WHEN ${memberRequested} THEN now() END,
+      ${quietHoursWaitCause(sql`now()::timestamp`, sql`NOT ${memberRequested} AND NOT ${memberRunIdSql(sql`${event.runId}::uuid`)}`)},
       ${promote(sql`${JSON.stringify({ coordinator: true, runId: event.runId, events: [event] })}::jsonb`)})
     ON CONFLICT (name, key) DO UPDATE SET
       "admittedAt" = coalesce(excluded."admittedAt", CASE WHEN "Pass"."doneAt" IS NULL AND "Pass"."cancelledAt" IS NULL THEN "Pass"."admittedAt" END),
@@ -684,7 +687,7 @@ async function startCoordinatorPass(db: Database, input: CoordinatorStart) {
       "claimToken" = CASE WHEN "Pass"."cancelledAt" IS NOT NULL THEN NULL ELSE "Pass"."claimToken" END,
       "claimDeadline" = CASE WHEN "Pass"."cancelledAt" IS NOT NULL THEN NULL ELSE "Pass"."claimDeadline" END,
       "doneAt" = NULL, "cancelledAt" = NULL, "availableAt" = now(), attempts = 0, "transientFailures" = 0,
-      "waitCause" = NULL, "wakeVersion" = "Pass"."wakeVersion" + 1, "updatedAt" = now() RETURNING ${passRoutineSql(sql`"Pass"`)} AS automatic`);
+      "waitCause" = CASE WHEN "Pass"."admittedAt" IS NULL OR "Pass"."doneAt" IS NOT NULL OR "Pass"."cancelledAt" IS NOT NULL THEN excluded."waitCause" END, "wakeVersion" = "Pass"."wakeVersion" + 1, "updatedAt" = now() RETURNING ${passRoutineSql(sql`"Pass"`)} AS automatic`);
   await runAfterCommit(db, (committed) =>
     wakeAfterCommit(committed, { routine: started.rows[0]!.automatic }),
   );

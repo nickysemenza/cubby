@@ -149,7 +149,7 @@ export function EntityRelations({
           onRootChange={(value) =>
             void router.navigate({
               to: "/graph",
-              search: { entity: value.entityKind, root: value.entityId },
+              search: { source: value.entityKind, id: value.entityId },
             })
           }
         />
@@ -166,7 +166,7 @@ export function EntityRelations({
         onRootChange={(value) =>
           void router.navigate({
             to: "/graph",
-            search: { entity: value.entityKind, root: value.entityId },
+            search: { source: value.entityKind, id: value.entityId },
           })
         }
         onNavigationChange={(navigation) =>
@@ -447,7 +447,7 @@ function EntityRelationsSession(
 function RelationshipRecommendations({ source }: { source: EntityRef }) {
   return (
     <Link
-      to="/work/suggestions"
+      to="/work/handled"
       search={{ record: `${source.entityKind}:${source.entityId}` }}
       className="text-sm underline underline-offset-2"
     >
@@ -552,8 +552,8 @@ function EntityRelationsContent(
         <Link
           to="/graph"
           search={{
-            entity: root.entityKind,
-            root: root.entityId,
+            source: root.entityKind,
+            id: root.entityId,
             selected: selectedKey,
             destination: current.destination,
           }}

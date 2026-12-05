@@ -100,11 +100,8 @@ test("reviews a field suggestion for a named record", async ({
   await expect(
     page.getByText("Category", { exact: true }).first(),
   ).toBeVisible();
-  await gotoAuthenticatedPage(
-    page,
-    `/work/suggestions?record=product:${item.id}`,
-  );
-  await expect(page).toHaveURL(/\/work\/suggestions\?record=product/);
+  await gotoAuthenticatedPage(page, `/work/handled?record=product:${item.id}`);
+  await expect(page).toHaveURL(/\/work\/handled\?record=product/);
   const field = page
     .getByRole("list", { name: "Pending suggestions" })
     .getByRole("listitem");

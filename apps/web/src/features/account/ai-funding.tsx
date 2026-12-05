@@ -113,7 +113,7 @@ function FundingStatus({ verdict }: { verdict: Verdict }) {
   );
 }
 
-/** The one-line funding summary features show, linking to Settings. */
+/** The one-line funding summary features show, linking to System → Infra. */
 export function AiFundingLine({ budget }: { budget: AiFundingStatus }) {
   return (
     <p className="text-xs text-muted-foreground tabular-nums">
@@ -123,7 +123,7 @@ export function AiFundingLine({ budget }: { budget: AiFundingStatus }) {
           {fundingVerdict(budget, id).label} ·{" "}
         </Fragment>
       ))}
-      <Link to="/settings" hash="ai-funding" className="underline">
+      <Link to="/system/infra" hash="ai-funding" className="underline">
         AI funding
       </Link>
     </p>
@@ -132,7 +132,7 @@ export function AiFundingLine({ budget }: { budget: AiFundingStatus }) {
 
 /**
  * Background work spends credit and records refusals without touching this
- * query, so refresh when the member opens or returns to Settings.
+ * query, so refresh when the member opens or returns to Infra.
  */
 const aiFundingStatusQuery = () => ({
   ...aiFunding.status.queryOptions({}),

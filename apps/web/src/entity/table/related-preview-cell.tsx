@@ -87,7 +87,7 @@ export function RelatedPreviewCell({
           </a>
         ) : relationship ? (
           <Link
-            to="/connections"
+            to="/graph"
             search={{
               source,
               id: group.sourceId,

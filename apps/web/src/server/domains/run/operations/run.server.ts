@@ -100,7 +100,12 @@ async function controlRunOperation(
       "Historical vendor-search Runs cannot execute again; start current research instead.",
     );
   // A Workflow executes these Runs: cancel and retry act on its instance.
-  if (target && isExecutedRunPurpose(target.purpose)) {
+  if (
+    target &&
+    isExecutedRunPurpose(target.purpose) &&
+    input.action !== "wake_now" &&
+    input.action !== "retry_failed_slice"
+  ) {
     const { controlWorkflowRun } =
       await import("~/server/workflows/runs/control");
     await controlWorkflowRun(

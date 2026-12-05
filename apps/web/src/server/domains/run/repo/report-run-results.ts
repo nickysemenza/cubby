@@ -201,7 +201,7 @@ export async function runResultsBlocks(
                 links: [
                   {
                     label: "Review this Run’s Suggestions",
-                    href: `/work/suggestions?runId=${encodeURIComponent(code)}`,
+                    href: `/work/handled?runId=${encodeURIComponent(code)}`,
                   },
                 ],
               },

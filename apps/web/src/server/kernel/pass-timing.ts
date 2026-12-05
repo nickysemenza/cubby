@@ -45,10 +45,13 @@ const foregroundTrigger = sqlEnumConstant(runTrigger, "foreground");
 const manualTrigger = sqlEnumConstant(runTrigger, "manual");
 
 /** includes-deleted: the origin keeps its admission class after deletion or retirement. */
-export const memberRunForPassSql = (p: SQL): SQL => sql`EXISTS (
-  SELECT 1 FROM "Run" r WHERE r.id = ${p}."runId"
+export const memberRunIdSql = (id: SQL): SQL => sql`EXISTS (
+  SELECT 1 FROM "Run" r WHERE r.id = ${id}
     AND (r.cause = ${memberCause} OR r.trigger IN (${manualTrigger}, ${foregroundTrigger}))
 )`;
+
+export const memberRunForPassSql = (p: SQL) =>
+  memberRunIdSql(sql`${p}."runId"`);
 
 /**
  * The kernel's cursor key marking a Pass row a member promoted (a Work retry,

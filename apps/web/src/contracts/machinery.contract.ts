@@ -19,6 +19,7 @@ import {
   runWork,
 } from "@cubby/schemas/kernel/work";
 import { workFlow } from "@cubby/schemas/kernel/work-flow";
+import { scheduledJobs } from "@cubby/schemas/scheduled-jobs";
 import { workCauseKey, workCauseOrder } from "@cubby/schemas/work-queue";
 import { z } from "zod";
 
@@ -100,6 +101,13 @@ export const machineryContract = defineContract(
         days: z.number().int().min(1).max(7).default(7),
       }),
       output: workFlow,
+      cache: { tags: [], profile: "live-status" },
+    }),
+    scheduledJobs: query({
+      description:
+        "Read every scheduled and recurring household job: its cadence, quiet-hours gate, last start, finish, duration and outcome from its Pass or Run, and its next Pacific start. Event-driven Durable Objects report no next start.",
+      input: z.strictObject({}),
+      output: scheduledJobs,
       cache: { tags: [], profile: "live-status" },
     }),
     drainNow: mutation({

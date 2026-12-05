@@ -75,7 +75,7 @@ export function EntityRelationshipPreview({
         </Button>
         <Link
           to="/graph"
-          search={{ entity, root: sourceId }}
+          search={{ source: entity, id: sourceId }}
           className="text-sm text-primary hover:underline"
         >
           Explore graph

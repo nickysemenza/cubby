@@ -3,7 +3,7 @@ import { useRouterState } from "@tanstack/react-router";
 import { RouteTabs, type RouteTab } from "~/ui/navigation/route-tabs";
 
 import { hubTabForPath, type Hub } from "./hubs";
-import { WorkTabStatus } from "./work-nav-status";
+import { StuckTabStatus, WorkTabStatus } from "./work-nav-status";
 
 function tabsFor(hub: Hub): RouteTab[] {
   return hub.tabs.map((tab) => ({
@@ -11,7 +11,11 @@ function tabsFor(hub: Hub): RouteTab[] {
     label: tab.label,
     icon: tab.icon,
     adornment:
-      tab.to === "/work" ? <WorkTabStatus part="overview" /> : undefined,
+      tab.to === "/work" ? (
+        <WorkTabStatus />
+      ) : tab.to === "/system/pipelines" ? (
+        <StuckTabStatus />
+      ) : undefined,
   }));
 }
 

@@ -1,0 +1,238 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "02fa98b0-93a1-40da-8d60-3287185809e1",
+  "prevIds": [
+    "14ee5d28-f134-4be7-bb2d-b19ef3103e67"
+  ],
+  "footprints": [
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "RunControlEvent",
+        "controllerEmail"
+      ],
+      "writes": [
+        "s|colprop|public.RunControlEvent.controllerEmail.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.RunControlEvent",
+        "n|sch|public",
+        "n|col|public.RunControlEvent.controllerEmail"
+      ],
+      "sqlHash": "dabfde056ef7ef28"
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "RunControlEvent",
+        "controllerLedgerPartyId"
+      ],
+      "writes": [
+        "s|colprop|public.RunControlEvent.controllerLedgerPartyId.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.RunControlEvent",
+        "n|sch|public",
+        "n|col|public.RunControlEvent.controllerLedgerPartyId"
+      ],
+      "sqlHash": "3e18302788c71af7"
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "RunControlEvent",
+        "controllerLedgerPartyShortcode"
+      ],
+      "writes": [
+        "s|colprop|public.RunControlEvent.controllerLedgerPartyShortcode.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.RunControlEvent",
+        "n|sch|public",
+        "n|col|public.RunControlEvent.controllerLedgerPartyShortcode"
+      ],
+      "sqlHash": "091628b294def6a4"
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "RunControlEvent",
+        "controllerLedgerPartyName"
+      ],
+      "writes": [
+        "s|colprop|public.RunControlEvent.controllerLedgerPartyName.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.RunControlEvent",
+        "n|sch|public",
+        "n|col|public.RunControlEvent.controllerLedgerPartyName"
+      ],
+      "sqlHash": "2a2fb8250c00655d"
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "RunControlEvent",
+        "controllerLedgerPartyKind"
+      ],
+      "writes": [
+        "s|colprop|public.RunControlEvent.controllerLedgerPartyKind.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.RunControlEvent",
+        "n|sch|public",
+        "n|col|public.RunControlEvent.controllerLedgerPartyKind"
+      ],
+      "sqlHash": "778a8c00e10f2235"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Ask"
+      ],
+      "writes": [
+        "s|ck|public.Ask.Ask_waitCause_check"
+      ],
+      "reads": [
+        "n|tbl|public.Ask",
+        "n|sch|public",
+        "n|col|public.Ask.waitCause",
+        "e|col|public.Ask.waitCause"
+      ],
+      "sqlHash": "d7298d55b51b76de"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Pass"
+      ],
+      "writes": [
+        "s|ck|public.Pass.Pass_waitCause_check"
+      ],
+      "reads": [
+        "n|tbl|public.Pass",
+        "n|sch|public",
+        "n|col|public.Pass.waitCause",
+        "e|col|public.Pass.waitCause"
+      ],
+      "sqlHash": "8a28f9364bfe6616"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "ScopeDirty"
+      ],
+      "writes": [
+        "s|ck|public.ScopeDirty.ScopeDirty_waitCause_check"
+      ],
+      "reads": [
+        "n|tbl|public.ScopeDirty",
+        "n|sch|public",
+        "n|col|public.ScopeDirty.waitCause",
+        "e|col|public.ScopeDirty.waitCause"
+      ],
+      "sqlHash": "82e0df7e951fc099"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "RunControlEvent"
+      ],
+      "writes": [
+        "s|ck|public.RunControlEvent.RunControlEvent_action_check"
+      ],
+      "reads": [
+        "n|tbl|public.RunControlEvent",
+        "n|sch|public",
+        "n|col|public.RunControlEvent.action",
+        "e|col|public.RunControlEvent.action"
+      ],
+      "sqlHash": "42dc0b1fa544ea95"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"RunControlEvent\",\"controllerEmail\"]",
+      "set": {
+        "notNull": false
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"RunControlEvent\",\"controllerLedgerPartyId\"]",
+      "set": {
+        "notNull": false
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"RunControlEvent\",\"controllerLedgerPartyShortcode\"]",
+      "set": {
+        "notNull": false
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"RunControlEvent\",\"controllerLedgerPartyName\"]",
+      "set": {
+        "notNull": false
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"RunControlEvent\",\"controllerLedgerPartyKind\"]",
+      "set": {
+        "notNull": false
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"Ask\",\"Ask_waitCause_check\"]",
+      "set": {
+        "value": "\"waitCause\" IS NULL OR \"waitCause\" IN ('funding', 'provider_capacity', 'in_flight', 'configuration', 'rendition', 'sweep_turn', 'rate_limit', 'rate_limited', 'device', 'quiet_hours', 'gate_contention')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"Pass\",\"Pass_waitCause_check\"]",
+      "set": {
+        "value": "\"waitCause\" IS NULL OR \"waitCause\" IN ('funding', 'provider_capacity', 'in_flight', 'configuration', 'rendition', 'sweep_turn', 'rate_limit', 'rate_limited', 'device', 'quiet_hours', 'gate_contention')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"ScopeDirty\",\"ScopeDirty_waitCause_check\"]",
+      "set": {
+        "value": "\"waitCause\" IS NULL OR \"waitCause\" IN ('funding', 'provider_capacity', 'in_flight', 'configuration', 'rendition', 'sweep_turn', 'rate_limit', 'rate_limited', 'device', 'quiet_hours', 'gate_contention')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"RunControlEvent\",\"RunControlEvent_action_check\"]",
+      "set": {
+        "value": "\"action\" IN ('prompt', 'abort', 'pause', 'resume', 'cancel', 'approve', 'reject', 'retry', 'retry_dispatch', 'wake_now', 'retry_failed_slice', 'watchdog_nudge', 'upload_evidence', 'no_evidence_available', 'escalate_sol')"
+      }
+    }
+  ]
+}

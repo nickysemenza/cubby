@@ -228,6 +228,7 @@ function stepWork(
     },
     {
       startedAt: new Date(started),
+      activeMs: Math.max(1, Date.now() - started),
       sampledAt: new Date(),
       finished,
       reset,

@@ -51,7 +51,7 @@ const panelTarget =
 
 const pageTarget: EntityTarget = (entity) => (
   <Link
-    to="/entities/schema/$entity"
+    to="/system/schema/$entity"
     params={{ entity }}
     className="font-mono hover:underline"
   >
@@ -502,7 +502,7 @@ function SchemaPanel({
         )}
         <div className="flex flex-wrap gap-1.5">
           <Link
-            to="/entities/schema/$entity"
+            to="/system/schema/$entity"
             params={{ entity }}
             className={buttonVariants({ variant: "outline", size: "sm" })}
           >

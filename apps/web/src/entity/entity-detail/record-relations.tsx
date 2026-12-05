@@ -362,7 +362,7 @@ function ConnectionRow({
         ))}
         {more > 0 ? (
           <Link
-            to="/connections"
+            to="/graph"
             search={{
               source: entity,
               id: recordId,
@@ -419,7 +419,7 @@ function GraphLink({
       nativeButton={false}
       render={
         <Link
-          to="/connections"
+          to="/graph"
           search={{ source: entity, id: recordId }}
           aria-label="Open the connections graph"
         />

@@ -123,6 +123,8 @@ export const runControlAction = z.enum([
   "restart",
   "escalate_sol",
   "retry_dispatch",
+  "wake_now",
+  "retry_failed_slice",
   "abort",
   "upload_evidence",
   "no_evidence_available",

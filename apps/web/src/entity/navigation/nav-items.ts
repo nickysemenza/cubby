@@ -6,6 +6,7 @@ import { ChefHatIcon } from "@phosphor-icons/react/dist/csr/ChefHat";
 import { CreditCardIcon } from "@phosphor-icons/react/dist/csr/CreditCard";
 import { DatabaseIcon } from "@phosphor-icons/react/dist/csr/Database";
 import { FileTextIcon } from "@phosphor-icons/react/dist/csr/FileText";
+import { GaugeIcon } from "@phosphor-icons/react/dist/csr/Gauge";
 import { GearIcon } from "@phosphor-icons/react/dist/csr/Gear";
 import { LayoutIcon } from "@phosphor-icons/react/dist/csr/Layout";
 import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
@@ -13,7 +14,6 @@ import { NetworkIcon } from "@phosphor-icons/react/dist/csr/Network";
 import { PlantIcon } from "@phosphor-icons/react/dist/csr/Plant";
 import { QrCodeIcon } from "@phosphor-icons/react/dist/csr/QrCode";
 import { ShoppingBagIcon } from "@phosphor-icons/react/dist/csr/ShoppingBag";
-import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
 import { SunHorizonIcon } from "@phosphor-icons/react/dist/csr/SunHorizon";
 import { WarehouseIcon } from "@phosphor-icons/react/dist/csr/Warehouse";
 import { WrenchIcon } from "@phosphor-icons/react/dist/csr/Wrench";
@@ -62,10 +62,7 @@ const routeIcons = new Map<string, Icon>([
   ["/", SunHorizonIcon],
   ["/calendar", CalendarBlankIcon],
   ["/labels", QrCodeIcon],
-  ["/entities", NetworkIcon],
-  ["/emails/coverage", FileTextIcon],
   ["/graph", NetworkIcon],
-  ["/ai", SparkleIcon],
 ]);
 const sectionIcons = {
   top: SunHorizonIcon,
@@ -77,7 +74,7 @@ const sectionIcons = {
   purchases: ShoppingBagIcon,
   finance: CreditCardIcon,
   records: DatabaseIcon,
-  dev: WrenchIcon,
+  system: GaugeIcon,
 };
 
 function hubRow(hub: Hub, domain: WayfindingDomain | null): NavItem {
@@ -93,34 +90,43 @@ function hubRow(hub: Hub, domain: WayfindingDomain | null): NavItem {
   };
 }
 
+function destinationItem(
+  destination: (typeof SIDEBAR_SECTIONS)[number]["destinations"][number],
+  domain: WayfindingDomain | null,
+): NavItem {
+  return {
+    to: destination.route,
+    label: destination.label,
+    domain,
+    ...("entity" in destination
+      ? {
+          entity: destination.entity,
+          icon: entities[destination.entity].phosphorIcon,
+        }
+      : {
+          icon: routeIcons.get(destination.route) ?? LayoutIcon,
+        }),
+  };
+}
+
 /**
  * Web adds glyph components and collapses each hub's destinations into one row
  * at its first member's position, even across sections; ordering, labels, membership and defaults
- * stay shared with native, which keeps every destination.
+ * stay shared with native, which keeps every destination. Native-only rows stay
+ * off the web sidebar but remain search destinations.
  */
 const seenHubs = new Set<string>();
 export const sidebarSections: NavGroup[] = SIDEBAR_SECTIONS.map((section) => {
   const children: NavItem[] = [];
   for (const destination of section.destinations) {
+    if ("nativeOnly" in destination) continue;
     const hub = hubForRoute(destination.route);
     if (hub) {
       if (!seenHubs.has(hub.id)) children.push(hubRow(hub, section.domain));
       seenHubs.add(hub.id);
       continue;
     }
-    children.push({
-      to: destination.route,
-      label: destination.label,
-      domain: section.domain,
-      ...("entity" in destination
-        ? {
-            entity: destination.entity,
-            icon: entities[destination.entity].phosphorIcon,
-          }
-        : {
-            icon: routeIcons.get(destination.route) ?? LayoutIcon,
-          }),
-    });
+    children.push(destinationItem(destination, section.domain));
   }
   return {
     id: section.id,
@@ -158,9 +164,16 @@ export const hubPageLeaves: NavItem[] = HUBS.flatMap((hub) => {
     ...(tab.entity ? { entity: tab.entity } : {}),
   }));
 });
+/** Rows native keeps and the web reaches from System, record links and search. */
+const offSidebarLeaves: NavItem[] = SIDEBAR_SECTIONS.flatMap((section) =>
+  section.destinations
+    .filter((destination) => "nativeOnly" in destination)
+    .map((destination) => destinationItem(destination, section.domain)),
+);
 export const completeNavLeaves = [
   ...sidebarSections.flatMap((section) => section.children),
   ...hubPageLeaves,
+  ...offSidebarLeaves,
   settingsNavItem,
 ];
 export function navIconClass(node: NavItem | NavGroup): string {

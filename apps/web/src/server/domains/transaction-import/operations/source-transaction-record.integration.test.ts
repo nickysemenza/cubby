@@ -1,5 +1,6 @@
 import { financialTransactionKind } from "@cubby/schemas/financial-transaction-fields";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { runPurpose } from "@cubby/schemas/run-fields";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { sql } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
@@ -265,7 +266,7 @@ describe("finance.record evidence admission", () => {
         (SELECT count(*)::int FROM "TransactionImport") AS imports,
         (SELECT count(*)::int FROM "TransactionImportRecord") AS memberships,
         (SELECT count(*)::int FROM "SourceTransactionRecord") AS records,
-        (SELECT count(*)::int FROM "Run" WHERE purpose = 'sweep') AS sweeps,
+        (SELECT count(*)::int FROM "Run" WHERE purpose = ${runPurpose.enum.sweep}) AS sweeps,
         (SELECT count(*)::int FROM "Expense") AS expenses`,
             "objects",
           )
