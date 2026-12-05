@@ -805,7 +805,7 @@ it("bulk-edits all matching identities including an unloaded record", async () =
     });
     expect(skippedLink).toHaveAttribute("href", `/tasks/${unloaded.id}`);
     expect(skippedLink.closest("li")).toHaveTextContent(
-      /Choose a different status/,
+      "Choose a different status.",
     );
   } finally {
     releaseNextPage();
