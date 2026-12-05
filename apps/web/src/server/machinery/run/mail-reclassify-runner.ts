@@ -44,6 +44,7 @@ const MACHINERY_LOCATION_HINT = "wnam" as const;
 const AI_GATEWAY_KEY = "ai:gateway";
 const MAX_RUNNER_ATTEMPTS = 8;
 const PROBE_BACKSTOP_MS = 30 * 60_000;
+const WAIT_BACKSTOP_MS = 30 * 60_000;
 
 const progressAttemptSchema = z.object({
   attempt: z.number().int().nonnegative(),
@@ -149,12 +150,15 @@ async function parkOnProviderGate(
       { maxAttempts: 2 },
     ).catch(() => null);
     if (acquired && !acquired.ok) {
+      const parsedRetryAt = acquired.retryAt
+        ? Date.parse(acquired.retryAt)
+        : Number.NaN;
       return {
         kind: "wait",
         cause: acquired.cause,
-        retryAtMs: acquired.retryAt
-          ? Date.parse(acquired.retryAt)
-          : (options.readyAtMs ?? Date.now() + 15 * 60_000),
+        retryAtMs: Number.isFinite(parsedRetryAt)
+          ? parsedRetryAt
+          : (options.readyAtMs ?? Date.now() + WAIT_BACKSTOP_MS),
         gateKey,
         detail: options.detail ?? acquired.detail,
       };
@@ -163,7 +167,7 @@ async function parkOnProviderGate(
   return {
     kind: "wait",
     cause: options.cause,
-    retryAtMs: options.readyAtMs ?? null,
+    retryAtMs: options.readyAtMs ?? Date.now() + WAIT_BACKSTOP_MS,
     gateKey,
     detail: options.detail ?? null,
   };
@@ -196,10 +200,15 @@ async function checkGmailGateBeforeNeon(
     { maxAttempts: 2 },
   ).catch(() => null);
   if (!acquired || acquired.ok) return null;
+  const parsedRetryAt = acquired.retryAt
+    ? Date.parse(acquired.retryAt)
+    : Number.NaN;
   return {
     kind: "wait",
     cause: acquired.cause,
-    retryAtMs: acquired.retryAt ? Date.parse(acquired.retryAt) : null,
+    retryAtMs: Number.isFinite(parsedRetryAt)
+      ? parsedRetryAt
+      : Date.now() + WAIT_BACKSTOP_MS,
     gateKey,
     detail: acquired.detail,
   };
@@ -434,9 +443,18 @@ async function resolvePostDoneOutcome(
     );
     return {
       kind: "paused",
-      retryAtMs: null,
+      retryAtMs:
+        after.status === "paused" && after.failureCode === RUN_ASK_OUTCOME_WAIT
+          ? Date.now() + WAIT_BACKSTOP_MS
+          : null,
       detail: after.dispatchError ?? after.failureCode,
     };
+  }
+  const storedAttempt = progressAttemptSchema.safeParse(after.progress).data
+    ?.attempt;
+  if (storedAttempt && storedAttempt > ctx.generation) {
+    ctx.host.adoptGeneration(storedAttempt);
+    return { kind: "continue", delayMs: 0, detail: "adopted_generation" };
   }
   // Neon still reports the Run live after done:true; recheck instead of tearing down.
   return { kind: "continue", delayMs: 250, detail: "post_done_recheck" };
@@ -486,7 +504,7 @@ async function handleUnknownAskError(
   await cancelGmailGateWaiter(ctx.host, ctx.effectiveActorUserId, ctx.retained);
   return {
     kind: "paused",
-    retryAtMs: null,
+    retryAtMs: Date.now() + WAIT_BACKSTOP_MS,
     detail: RUN_ASK_OUTCOME_WAIT,
   };
 }
@@ -737,12 +755,26 @@ export async function executeMailReclassifyTurn(
           };
         }
 
+        const isTerminalStatus =
+          before.status === "completed" ||
+          before.status === "dispatch_failed" ||
+          before.status === "needs_review" ||
+          (before.status === "failed" && before.failureCode !== "job_failed");
         const storedAttempt = progressAttemptSchema.safeParse(before.progress)
           .data?.attempt;
+        if (!isTerminalStatus && storedAttempt && storedAttempt > generation) {
+          host.adoptGeneration(storedAttempt);
+          return {
+            kind: "continue",
+            delayMs: 0,
+            detail: "adopted_generation",
+          };
+        }
         if (
+          !isTerminalStatus &&
           storedAttempt &&
           storedAttempt > 0 &&
-          storedAttempt !== generation
+          storedAttempt < generation
         ) {
           return {
             kind: "terminal",

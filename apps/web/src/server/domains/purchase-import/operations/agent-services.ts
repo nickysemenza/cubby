@@ -17,6 +17,7 @@ import {
   reconcileSettledRunInput,
   stopForReviewInput,
 } from "@cubby/schemas/purchase-agent-services";
+import { purchaseAgentEvent } from "@cubby/schemas/purchase-import";
 import { supportedChatModelSchema } from "@cubby/shared/ai/models";
 import { retryWithBackoff } from "@cubby/shared/retry";
 import { sha256Uuid } from "@cubby/shared/sha256";
@@ -164,6 +165,18 @@ export function wakeWaitingDispatch(
                     startOrResumeRunActor,
                     toRunActorTrigger,
                   } = await import("~/server/workflows/runs/lifecycle");
+                  const initialEvent =
+                    current.coordinatorStartedAt === null &&
+                    current.dispatchEventId !== null
+                      ? purchaseAgentEvent.parse({
+                          version: 1,
+                          runId: current.id,
+                          purpose: parsedPurpose.data,
+                          eventId: current.dispatchEventId,
+                          generation: current.dispatchEventId,
+                          type: "start_or_resume",
+                        })
+                      : undefined;
                   await startOrResumeRunActor({
                     runId: current.id,
                     purpose: parsedPurpose.data,
@@ -172,6 +185,7 @@ export function wakeWaitingDispatch(
                     memberRequested: Boolean(options.memberRequested),
                     actorInput: buildRunActorInput(current),
                     commitSeqBase: current.commitSeq ?? 0,
+                    ...(initialEvent ? { event: initialEvent } : {}),
                     preferStart: true,
                     reason,
                   });

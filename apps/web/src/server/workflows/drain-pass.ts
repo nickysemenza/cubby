@@ -30,6 +30,7 @@ import {
   getHouseholdMachineryStub,
   getRunStub,
   hasRunActorBinding,
+  isRunActorHostedPurpose,
 } from "~/server/machinery/client";
 import { startMailCheck } from "~/server/worker/mail-check";
 
@@ -105,7 +106,7 @@ export const drainPass = definePass({
                   FROM due WHERE p.name=${RUN_EXECUTE_PASS} AND p.key=due.key`);
               });
               if (hasRunActorBinding()) {
-                await admitQuietHoursHostedCoordinators(db);
+                await admitQuietHoursHostedRuns(db);
               }
             }
             const state = await drainWorkState(db, registry);
@@ -131,21 +132,22 @@ export const drainPass = definePass({
   },
 });
 
-async function admitQuietHoursHostedCoordinators(db: Database): Promise<void> {
+async function admitQuietHoursHostedRuns(db: Database): Promise<void> {
   const machinery = getHouseholdMachineryStub();
   let runIds: string[] = [];
+  let machineryReadSucceeded = false;
   if (machinery) {
     try {
       const active: ActiveRunSummary[] = await retryDoCall(
         async (): Promise<ActiveRunSummary[]> =>
-          machinery.listRuns({ includeFinished: false, limit: 100 }),
+          machinery.listRuns({ includeFinished: false, limit: 200 }),
         { maxAttempts: 2 },
       );
+      machineryReadSucceeded = true;
       runIds = active
         .filter(
           (entry) =>
-            (entry.purpose === "mail_import" ||
-              entry.purpose === "photo_inventory") &&
+            isRunActorHostedPurpose(entry.purpose) &&
             entry.status !== "completed" &&
             entry.status !== "failed" &&
             entry.status !== "cancelled" &&
@@ -153,14 +155,22 @@ async function admitQuietHoursHostedCoordinators(db: Database): Promise<void> {
         )
         .map((entry) => entry.runId);
     } catch {
-      // SILENT: Fall back to Neon lookup when HouseholdMachineryDO is unreachable.
+      // SILENT: Fall back to Neon lookup only when HouseholdMachineryDO is unreachable.
     }
   }
-  if (runIds.length === 0) {
+  if (!machineryReadSucceeded) {
     const { rows } = await repositoryQueries(db).execute<{ id: string }>(sql`
       SELECT r.id::text AS id FROM "Run" r
       WHERE r."commitSeq" IS NOT NULL
-        AND r.purpose IN (${runPurpose.enum.mail_import}, ${runPurpose.enum.photo_inventory})
+        AND r.purpose IN (
+          ${runPurpose.enum.shop_sync},
+          ${runPurpose.enum.mail_discovery},
+          ${runPurpose.enum.mail_import},
+          ${runPurpose.enum.photo_inventory},
+          ${runPurpose.enum.sweep},
+          ${runPurpose.enum.maintenance},
+          ${runPurpose.enum.mail_reclassify}
+        )
         AND r.status = ${runStatus.enum.running}
         AND ${notDeleted("r")}
         AND r."retiredAt" IS NULL
@@ -182,7 +192,7 @@ async function admitQuietHoursHostedCoordinators(db: Database): Promise<void> {
     runIds.map(async (runId) => {
       const stub = getRunStub(runId);
       if (!stub) return;
-      await retryDoCall(() => stub.promote(), { maxAttempts: 2 });
+      await retryDoCall(() => stub.wake("drain"), { maxAttempts: 2 });
     }),
   );
 }

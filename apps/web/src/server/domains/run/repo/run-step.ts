@@ -1,5 +1,8 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
 import { type RunId } from "@cubby/schemas/identifiers";
 import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
+import type { ActiveRunSummary } from "@cubby/schemas/provider-gate";
 import {
   isMemberStartedRun,
   runPurpose,
@@ -43,7 +46,11 @@ import {
 } from "~/server/kernel/pass-timing";
 import { wakeAfterCommit } from "~/server/kernel/wake";
 import { retryDoCall } from "~/server/lib/do-retry";
-import { getRunStub, hasRunActorBinding } from "~/server/machinery/client";
+import {
+  getHouseholdMachineryStub,
+  getRunStub,
+  hasRunActorBinding,
+} from "~/server/machinery/client";
 import {
   assertWorkflowEffect,
   currentRunExecution,
@@ -96,6 +103,39 @@ export async function listRunStepsForRuns(
 const TERMINAL: readonly RunStepState[] = ["done", "failed"];
 export const isTerminalStep = (state: RunStepState) => TERMINAL.includes(state);
 
+function stableJson(value: unknown): string {
+  if (value === null || value === undefined) return "null";
+  if (typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) {
+    return `[${value.map((entry) => stableJson(entry)).join(",")}]`;
+  }
+  const entries = Object.entries(value)
+    .filter(([, entry]) => entry !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableJson(v)}`).join(",")}}`;
+}
+
+const hostedRunInputSnapshot = new AsyncLocalStorage<{
+  runId: RunId;
+  inputJson: string;
+}>();
+
+/**
+ * Records the `Run.input` snapshot a hosted runner used to plan and freeze a
+ * step, so `startRunStep` can lock the `Run` row `FOR UPDATE` and refuse to
+ * start the step if a concurrent `widenQueuedScheduledSweep` updated `input`.
+ */
+export function withHostedRunInputSnapshot<T>(
+  runId: RunId,
+  input: unknown,
+  work: () => Promise<T>,
+): Promise<T> {
+  return hostedRunInputSnapshot.run(
+    { runId, inputJson: stableJson(input ?? null) },
+    work,
+  );
+}
+
 /**
  * Moves a queued or paused step to running. `frozen` is the population a
  * step counts once per generation; a resumed or retried step passes null.
@@ -106,7 +146,27 @@ export async function startRunStep(
   key: string,
   frozen: { found: number; input: NonNullable<RunStepMeta["input"]> } | null,
 ) {
+  const snapshot = hostedRunInputSnapshot.getStore();
+  const enforceHostedInputLock =
+    snapshot !== undefined && snapshot.runId === runId;
   const write = async (tx: Database) => {
+    if (enforceHostedInputLock) {
+      const [lockedRun] = await getDb(tx)
+        .select({
+          commitSeq: run.commitSeq,
+          input: run.input,
+        })
+        .from(run)
+        .where(eq(run.id, runId))
+        .for("update");
+      if (!lockedRun) return null;
+      if (
+        lockedRun.commitSeq !== null &&
+        stableJson(lockedRun.input ?? null) !== snapshot.inputJson
+      ) {
+        return null;
+      }
+    }
     const [row] = await getDb(tx)
       .update(runStep)
       .set({
@@ -129,9 +189,9 @@ export async function startRunStep(
       .returning();
     return row ?? null;
   };
-  if (!hasWorkflowExecution()) return write(db);
+  if (!hasWorkflowExecution() && !enforceHostedInputLock) return write(db);
   return withTransactionDatabase(db, async (tx) => {
-    await assertWorkflowEffect(tx);
+    if (hasWorkflowExecution()) await assertWorkflowEffect(tx);
     return write(tx);
   });
 }
@@ -402,7 +462,8 @@ const liveScheduledSweep = (
 const hostedScheduledSweep = (
   r: string,
 ) => sql`${sql.identifier(r)}.purpose = ${SWEEP}
-  AND ${sql.identifier(r)}.trigger = ${SCHEDULED} AND ${sql.identifier(r)}.status IN (${RUNNING}, ${PAUSED_AUTH})
+  AND ${sql.identifier(r)}.trigger = ${SCHEDULED}
+  AND (${sql.identifier(r)}.status = ${RUNNING} OR (${sql.identifier(r)}.status = ${PAUSED_AUTH} AND ${sql.identifier(r)}."failureCode" = ${"execution_limit"}))
   AND ${notDeleted(r)} AND ${sql.identifier(r)}."retiredAt" IS NULL
   AND ${sql.identifier(r)}."commitSeq" IS NOT NULL`;
 const livePass = (p: string) => sql`${sql.identifier(p)}."doneAt" IS NULL
@@ -450,7 +511,7 @@ export async function scheduledSweepAhead(db: Database, runId: RunId) {
  * Pass-hosted scheduled Sweeps.
  */
 export async function wakeNextScheduledSweep(db: Database, finished: RunId) {
-  const [next] = (
+  const candidates = (
     await getDb(db).execute<{
       id: RunId;
       commitSeq: number | null;
@@ -471,44 +532,80 @@ export async function wakeNextScheduledSweep(db: Database, finished: RunId) {
             AND (p."waitCause" = ${kernelWaitCause.enum.sweep_turn} OR (p."waitCause" IS NULL AND p."claimToken" IS NOT NULL))
             AND p."lastError" IS NULL AND p."transientFailures" = 0)
         )
-      ORDER BY r."createdAt", r.id LIMIT 1`)
+      ORDER BY r."createdAt", r.id LIMIT 25`)
   ).rows;
-  if (!next) return;
+  if (!candidates.length) return;
 
-  if (next.commitSeq !== null) {
+  const first = candidates[0]!;
+  if (first.commitSeq !== null) {
     if (!hasRunActorBinding()) return;
-    const generation =
-      sweepAttemptSchema.safeParse(next.progress).data?.attempt ?? 1;
-    const memberRequested =
-      typeof next.progress === "object" &&
-      next.progress !== null &&
-      PASS_MEMBER_KEY in next.progress &&
-      next.progress[PASS_MEMBER_KEY] !== null &&
-      next.progress[PASS_MEMBER_KEY] !== undefined;
-    const commitSeqBase = next.commitSeq;
-    const parsedInput = sweepRunInput.safeParse(next.input).data;
-    const actorInput: Record<string, unknown> = {
-      kind: "sweep",
-      actorUserId: next.actorUserId,
-      ledgerPartyId: next.ledgerPartyId,
-      families: parsedInput?.families.map((entry) => entry.family) ?? [],
-    };
+    const hostedCandidates = candidates
+      .filter((row) => row.commitSeq !== null)
+      .map((row) => {
+        const generation =
+          sweepAttemptSchema.safeParse(row.progress).data?.attempt ?? 1;
+        const memberRequested =
+          typeof row.progress === "object" &&
+          row.progress !== null &&
+          PASS_MEMBER_KEY in row.progress &&
+          row.progress[PASS_MEMBER_KEY] !== null &&
+          row.progress[PASS_MEMBER_KEY] !== undefined;
+        const parsedInput = sweepRunInput.safeParse(row.input).data;
+        const actorInput: Record<string, unknown> = {
+          kind: "sweep",
+          actorUserId: row.actorUserId,
+          ledgerPartyId: row.ledgerPartyId,
+          families: parsedInput?.families.map((entry) => entry.family) ?? [],
+        };
+        return {
+          id: row.id,
+          generation,
+          memberRequested,
+          commitSeqBase: row.commitSeq ?? 0,
+          actorInput,
+        };
+      });
     await repositoryAfterCommit(db, async () => {
-      const stub = getRunStub(next.id);
+      const machinery = getHouseholdMachineryStub();
+      let parkedIds: Set<string> | null = null;
+      if (machinery) {
+        const active: ActiveRunSummary[] | null = await retryDoCall(
+          async (): Promise<ActiveRunSummary[]> =>
+            machinery.listRuns({ includeFinished: false, limit: 200 }),
+          { maxAttempts: 2 },
+        ).catch(() => null);
+        if (active) {
+          parkedIds = new Set(
+            active
+              .filter(
+                (entry) =>
+                  entry.waitingCause === "rate_limited" ||
+                  entry.waitingCause === "rate_limit" ||
+                  entry.waitingCause === "funding",
+              )
+              .map((entry) => entry.runId),
+          );
+        }
+      }
+      const target = hostedCandidates.find(
+        (candidate) => !parkedIds?.has(candidate.id),
+      );
+      if (!target) return;
+      const stub = getRunStub(target.id);
       if (!stub) return;
       await retryDoCall(
         async () => {
           const state = await stub.wake("sweep_turn");
           if (state.status === "empty") {
             await stub.start({
-              runId: next.id,
+              runId: target.id,
               purpose: "sweep",
-              generation,
+              generation: target.generation,
               trigger: "scheduled",
-              memberRequested,
-              commitSeqBase,
+              memberRequested: target.memberRequested,
+              commitSeqBase: target.commitSeqBase,
               neonRowConfirmed: true,
-              input: actorInput,
+              input: target.actorInput,
             });
           }
         },
@@ -525,7 +622,7 @@ export async function wakeNextScheduledSweep(db: Database, finished: RunId) {
       "waitCause" = NULL, "wakeVersion" = "wakeVersion" + 1, "updatedAt" = now()
     WHERE name = ${RUN_EXECUTE_PASS} AND ("waitCause" IS NULL OR "waitCause" = ${kernelWaitCause.enum.sweep_turn}) AND "lastError" IS NULL AND "transientFailures" = 0 AND ${livePass("Pass")}
       AND ("availableAt" > now() OR "claimToken" IS NOT NULL)
-      AND key = ${next.id}::text
+      AND key = ${first.id}::text
     RETURNING "admittedAt" IS NULL AS automatic`);
   if (woken.rows[0])
     await wakeAfterCommit(db, { routine: woken.rows[0].automatic });

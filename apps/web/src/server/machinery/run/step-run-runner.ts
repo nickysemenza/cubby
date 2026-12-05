@@ -26,6 +26,7 @@ import {
   listRunSteps,
   scheduledSweepAhead,
   wakeNextScheduledSweep,
+  withHostedRunInputSnapshot,
 } from "~/server/domains/run/repo/run-step";
 import { AskUnknownError, registerUnknownAskWait } from "~/server/kernel/api";
 import { classifyWorkFailure } from "~/server/kernel/failure";
@@ -52,6 +53,7 @@ const MAX_RUNNER_ATTEMPTS = 8;
 const SWEEP_TURN_RETRY_MS = 15 * 60_000;
 const ANSWER_WAIT_RECOVERY_MS = 15 * 60_000;
 const PROBE_BACKSTOP_MS = 30 * 60_000;
+const WAIT_BACKSTOP_MS = 30 * 60_000;
 
 const progressAttemptSchema = z.object({
   attempt: z.number().int().nonnegative(),
@@ -117,12 +119,15 @@ async function parkOnProviderGate(
       { maxAttempts: 2 },
     ).catch(() => null);
     if (acquired && !acquired.ok) {
+      const parsedRetryAt = acquired.retryAt
+        ? Date.parse(acquired.retryAt)
+        : Number.NaN;
       return {
         kind: "wait",
         cause: acquired.cause,
-        retryAtMs: acquired.retryAt
-          ? Date.parse(acquired.retryAt)
-          : (options.readyAtMs ?? Date.now() + 15 * 60_000),
+        retryAtMs: Number.isFinite(parsedRetryAt)
+          ? parsedRetryAt
+          : (options.readyAtMs ?? Date.now() + WAIT_BACKSTOP_MS),
         gateKey,
         detail: options.detail ?? acquired.detail,
       };
@@ -131,7 +136,7 @@ async function parkOnProviderGate(
   return {
     kind: "wait",
     cause: options.cause,
-    retryAtMs: options.readyAtMs ?? null,
+    retryAtMs: options.readyAtMs ?? Date.now() + WAIT_BACKSTOP_MS,
     gateKey,
     detail: options.detail ?? null,
   };
@@ -361,9 +366,9 @@ async function resolveFinishedOrLostOutcome(
   ctx: StepTurnContext,
   kind: "finished" | "lost",
 ): Promise<RunTurnOutcome> {
-  await wakeNextSweepIfNeeded(ctx.db, ctx.purpose, ctx.runId);
   const after = await readRun(ctx.db, ctx.runId);
   if (!after || after.deletedAt || after.retiredAt) {
+    await wakeNextSweepIfNeeded(ctx.db, ctx.purpose, ctx.runId);
     return {
       kind: "terminal",
       status: "cancelled",
@@ -371,25 +376,41 @@ async function resolveFinishedOrLostOutcome(
     };
   }
   const terminal = mapTerminalStatus(after);
-  if (terminal) return terminal;
+  if (terminal) {
+    await wakeNextSweepIfNeeded(ctx.db, ctx.purpose, ctx.runId);
+    return terminal;
+  }
+  const storedAttempt = progressAttemptSchema.safeParse(after.progress).data
+    ?.attempt;
+  if (storedAttempt && storedAttempt > ctx.generation) {
+    ctx.host.adoptGeneration(storedAttempt);
+    return {
+      kind: "continue",
+      delayMs: 0,
+      detail: "adopted_generation",
+    };
+  }
   if (
     after.status === "paused" ||
     after.status === "paused_auth" ||
     after.status === "paused_offline"
   ) {
+    await wakeNextSweepIfNeeded(ctx.db, ctx.purpose, ctx.runId);
     return {
       kind: "paused",
-      retryAtMs: null,
+      retryAtMs:
+        after.status === "paused" && after.failureCode === RUN_ASK_OUTCOME_WAIT
+          ? Date.now() + WAIT_BACKSTOP_MS
+          : null,
       detail: after.dispatchError ?? after.failureCode,
     };
   }
-  // `lost` while Neon is still running means this generation was superseded;
-  // tear down local state without overwriting the newer generation's Neon row.
+  // Neon still reports the Run live (e.g., concurrent input widen or transient race);
+  // recheck instead of tearing down an active RunDO.
   return {
-    kind: "terminal",
-    status: kind === "finished" ? "completed" : "cancelled",
-    detail: kind,
-    neonTerminalConfirmed: true,
+    kind: "continue",
+    delayMs: kind === "lost" ? 0 : 250,
+    detail: kind === "lost" ? "lost_recheck" : "post_finish_recheck",
   };
 }
 
@@ -440,7 +461,7 @@ async function handleUnknownAskError(
   }
   return {
     kind: "paused",
-    retryAtMs: null,
+    retryAtMs: Date.now() + WAIT_BACKSTOP_MS,
     detail: RUN_ASK_OUTCOME_WAIT,
   };
 }
@@ -683,9 +704,20 @@ export async function executeStepRunTurn(
       };
     }
 
+    const alreadyTerminal = mapTerminalStatus(before);
+    if (alreadyTerminal) return alreadyTerminal;
+
     const storedAttempt = progressAttemptSchema.safeParse(before.progress).data
       ?.attempt;
-    if (storedAttempt && storedAttempt > 0 && storedAttempt !== generation) {
+    if (storedAttempt && storedAttempt > generation) {
+      host.adoptGeneration(storedAttempt);
+      return {
+        kind: "continue",
+        delayMs: 0,
+        detail: "adopted_generation",
+      };
+    }
+    if (storedAttempt && storedAttempt > 0 && storedAttempt < generation) {
       return {
         kind: "terminal",
         status: "cancelled",
@@ -693,9 +725,6 @@ export async function executeStepRunTurn(
         neonTerminalConfirmed: true,
       };
     }
-
-    const alreadyTerminal = mapTerminalStatus(before);
-    if (alreadyTerminal) return alreadyTerminal;
 
     const ctx: StepTurnContext = {
       db,
@@ -729,8 +758,22 @@ export async function executeStepRunTurn(
             };
           }
 
-          const liveOwner = before.status === "running" ? before : undefined;
-          const next = await advanceHostedStepRun(db, params, liveOwner);
+          const latestOwner =
+            purpose === "sweep" || before.status !== "running"
+              ? await readRun(db, runId)
+              : before;
+          const liveOwner =
+            latestOwner &&
+            latestOwner.status === "running" &&
+            !latestOwner.deletedAt &&
+            !latestOwner.retiredAt
+              ? latestOwner
+              : undefined;
+          const next = liveOwner
+            ? await withHostedRunInputSnapshot(runId, liveOwner.input, () =>
+                advanceHostedStepRun(db, params, liveOwner),
+              )
+            : await advanceHostedStepRun(db, params, undefined);
 
           if (next.kind === "finished" || next.kind === "lost") {
             return resolveFinishedOrLostOutcome(ctx, next.kind);

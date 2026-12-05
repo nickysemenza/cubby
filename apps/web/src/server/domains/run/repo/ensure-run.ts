@@ -39,6 +39,21 @@ import {
 
 const completedRun = sqlEnumConstant(runStatus, runStatus.enum.completed);
 
+function readProgressAttempt(progress: unknown): number {
+  if (
+    progress &&
+    typeof progress === "object" &&
+    !Array.isArray(progress) &&
+    "attempt" in progress &&
+    typeof progress.attempt === "number" &&
+    Number.isInteger(progress.attempt) &&
+    progress.attempt > 0
+  ) {
+    return progress.attempt;
+  }
+  return 1;
+}
+
 export type EnsureRunInput = {
   purpose: RunPurpose;
   /** A roster builder admits execution only after its final page; evaluation Jobs already own its work. */
@@ -130,13 +145,7 @@ export async function ensureRun(
     !Array.isArray(input.progress)
       ? input.progress
       : null;
-  const existingAttempt =
-    existingProgress &&
-    "attempt" in existingProgress &&
-    typeof existingProgress.attempt === "number" &&
-    existingProgress.attempt > 0
-      ? existingProgress.attempt
-      : 1;
+  const existingAttempt = readProgressAttempt(existingProgress);
   // Stamp `attempt: 1` for RunDO-hosted runs so fence generation matches from turn 1.
   // Never add extra keys to `mail_reclassify` progress (`mailReclassificationCheckpoint` is strict).
   const stampedProgress: Record<string, unknown> | null = useRunActor
@@ -211,13 +220,14 @@ export async function ensureRun(
             toRunActorTrigger,
           } = await import("~/server/workflows/runs/lifecycle");
           const actorInput = buildRunActorInput(row);
-          const actorTrigger = toRunActorTrigger(trigger);
+          const actorTrigger = toRunActorTrigger(row.trigger);
           const commitSeqBase = row.commitSeq ?? 0;
+          const storedGeneration = readProgressAttempt(row.progress);
           await runAfterCommit(tx, async () => {
             await startOrResumeRunActor({
               runId: row.id,
               purpose: actorPurpose,
-              generation: existingAttempt,
+              generation: storedGeneration,
               trigger: actorTrigger,
               memberRequested,
               commitSeqBase,

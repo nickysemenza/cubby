@@ -42,11 +42,14 @@ const AI_GATEWAY_KEY = "ai:gateway";
 const MAX_COORDINATOR_SLOTS = 4;
 const COORDINATOR_SLOT_LEASE_MS = 180_000;
 const SEND_WINDOW_MS = 120_000;
-const SETTLEMENT_PENDING_RETRY_MS = 15_000;
+const SETTLEMENT_PENDING_BACKSTOP_MS = 30 * 60_000;
+const SLOT_UNAVAILABLE_RETRY_MS = 15_000;
 const MAX_COORDINATOR_ATTEMPTS = 8;
 
+type DrainAdmittedToken = true | number;
+
 interface CoordinatorMainCursor {
-  drainAdmitted?: boolean;
+  drainAdmitted?: DrainAdmittedToken;
   pendingEvent?: unknown;
 }
 
@@ -76,9 +79,13 @@ function getAiGatewayGateStub(host: RunActorHost) {
   });
 }
 
-function clearDrainAdmittedFlag(host: RunActorHost): void {
+function clearDrainAdmittedFlag(
+  host: RunActorHost,
+  expectedToken: DrainAdmittedToken | null,
+): void {
+  if (expectedToken === null) return;
   const current = host.readCursor<CoordinatorMainCursor>(MAIN_CURSOR_KEY);
-  if (!current?.drainAdmitted) return;
+  if (current?.drainAdmitted !== expectedToken) return;
   const { drainAdmitted: _cleared, ...rest } = current;
   host.writeCursor(MAIN_CURSOR_KEY, rest);
 }
@@ -116,7 +123,9 @@ function collectQueuedEvents(
 function terminalStatusFor(
   row: Pick<RunRow, "status" | "failureCode">,
 ): "completed" | "failed" | "cancelled" {
-  if (row.status === "completed") return "completed";
+  if (row.status === "completed" || row.status === "needs_review") {
+    return "completed";
+  }
   if (
     row.failureCode === "user_cancelled" ||
     row.failureCode === "dispatch_aborted"
@@ -176,10 +185,11 @@ async function inspectRunStopOrPark(
   host: RunActorHost,
   runId: RunId,
   priority: number,
+  drainAdmittedToken: DrainAdmittedToken | null,
 ): Promise<{ row: RunRow | undefined; outcome: RunTurnOutcome | null }> {
   const current = await readRun(db, runId);
   if (!current || current.deletedAt || current.retiredAt) {
-    clearDrainAdmittedFlag(host);
+    clearDrainAdmittedFlag(host, drainAdmittedToken);
     return {
       row: current,
       outcome: {
@@ -191,14 +201,17 @@ async function inspectRunStopOrPark(
     };
   }
   if (runStatusEnded(current.status)) {
-    clearDrainAdmittedFlag(host);
+    clearDrainAdmittedFlag(host, drainAdmittedToken);
     await requestHostedTurnRetirement(db, host.meta.memberRequested);
     return {
       row: current,
       outcome: {
         kind: "terminal",
         status: terminalStatusFor(current),
-        detail: current.dispatchError ?? current.failureCode,
+        detail:
+          current.status === "needs_review"
+            ? (current.dispatchError ?? "needs_review")
+            : (current.dispatchError ?? current.failureCode),
         neonTerminalConfirmed: true,
       },
     };
@@ -207,7 +220,7 @@ async function inspectRunStopOrPark(
     current.status === "paused_auth" &&
     current.failureCode === "execution_limit"
   ) {
-    clearDrainAdmittedFlag(host);
+    clearDrainAdmittedFlag(host, drainAdmittedToken);
     const pendingAt = await pendingFundingResumeAt(db, runId);
     if (!pendingAt) {
       await resumeFundingPausedRuns(db);
@@ -254,7 +267,7 @@ async function inspectRunStopOrPark(
     current.status === "paused_auth" ||
     current.status === "paused_offline"
   ) {
-    clearDrainAdmittedFlag(host);
+    clearDrainAdmittedFlag(host, drainAdmittedToken);
     return {
       row: current,
       outcome: {
@@ -272,8 +285,8 @@ async function failExhaustedCoordinatorRun(
   runId: RunId,
   generation: string,
   message: string,
-): Promise<void> {
-  await withTransaction(db, async (tx) => {
+): Promise<boolean> {
+  return withTransaction(db, async (tx) => {
     const txDb = databaseForTransaction(tx);
     const kernel = await import("~/server/kernel/api");
     const write = {
@@ -296,18 +309,18 @@ async function failExhaustedCoordinatorRun(
       .from(runTable)
       .where(eq(runTable.id, runId))
       .for("no key update");
-    if (
-      !locked ||
-      locked.deletedAt ||
-      locked.retiredAt ||
-      locked.status !== "running" ||
-      locked.dispatchEventId !== generation
-    ) {
-      return;
+    if (!locked || locked.deletedAt || locked.retiredAt) {
+      return true;
+    }
+    if (runStatusEnded(locked.status)) {
+      return true;
+    }
+    if (locked.status !== "running" || locked.dispatchEventId !== generation) {
+      return false;
     }
     const now = new Date();
     const unstarted = locked.coordinatorStartedAt === null;
-    await tx
+    const [updated] = await tx
       .update(runTable)
       .set({
         status: unstarted
@@ -318,7 +331,17 @@ async function failExhaustedCoordinatorRun(
         endedAt: now,
         updatedAt: now,
       })
-      .where(eq(runTable.id, runId));
+      .where(
+        and(
+          eq(runTable.id, runId),
+          eq(runTable.status, runStatus.enum.running),
+          eq(runTable.dispatchEventId, generation),
+        ),
+      )
+      .returning({ id: runTable.id });
+    if (!updated) {
+      return false;
+    }
     await kernel.emitWrites(txDb, write);
     await requestHostedTurnRetirement(txDb);
     if (unstarted) {
@@ -326,6 +349,7 @@ async function failExhaustedCoordinatorRun(
         await runPurposeLifecycle(locked.purpose)
       )?.dispatchFailed?.(tx, runId);
     }
+    return true;
   });
 }
 
@@ -339,7 +363,12 @@ export async function executeCoordinatorTurn(
   host: RunActorHost,
 ): Promise<RunTurnOutcome> {
   const mainCursor = host.readCursor<CoordinatorMainCursor>(MAIN_CURSOR_KEY);
-  const drainAdmitted = mainCursor?.drainAdmitted === true;
+  const drainAdmittedToken: DrainAdmittedToken | null =
+    mainCursor?.drainAdmitted === true ||
+    typeof mainCursor?.drainAdmitted === "number"
+      ? mainCursor.drainAdmitted
+      : null;
+  const drainAdmitted = drainAdmittedToken !== null;
   const priority = host.meta.memberRequested ? 100 : 50;
 
   // Defer routine turns during quiet hours before opening Neon or taking a slot.
@@ -358,14 +387,24 @@ export async function executeCoordinatorTurn(
   const machinery = getMachineryStub(host);
   let slotAcquired = false;
   if (machinery) {
-    const slot: CoordinatorSlotResult = await retryDoCall(
-      async (): Promise<CoordinatorSlotResult> =>
-        machinery.acquireCoordinatorSlot(host.meta.runId, {
-          maxSlots: MAX_COORDINATOR_SLOTS,
-          leaseMs: COORDINATOR_SLOT_LEASE_MS,
-        }),
-      { maxAttempts: 2 },
-    );
+    let slot: CoordinatorSlotResult;
+    try {
+      slot = await retryDoCall(
+        async (): Promise<CoordinatorSlotResult> =>
+          machinery.acquireCoordinatorSlot(host.meta.runId, {
+            maxSlots: MAX_COORDINATOR_SLOTS,
+            leaseMs: COORDINATOR_SLOT_LEASE_MS,
+          }),
+        { maxAttempts: 2 },
+      );
+    } catch {
+      return {
+        kind: "wait",
+        cause: "gate_contention",
+        retryAtMs: Date.now() + SLOT_UNAVAILABLE_RETRY_MS,
+        detail: "coordinator_slot_unavailable",
+      };
+    }
     if (!slot.ok) {
       return {
         kind: "wait",
@@ -381,7 +420,13 @@ export async function executeCoordinatorTurn(
     const queuedEvents = collectQueuedEvents(host, mainCursor);
     return await host.withDatabase(async (db): Promise<RunTurnOutcome> => {
       const runId = runEntityId.parse(host.meta.runId);
-      const initial = await inspectRunStopOrPark(db, host, runId, priority);
+      const initial = await inspectRunStopOrPark(
+        db,
+        host,
+        runId,
+        priority,
+        drainAdmittedToken,
+      );
       if (initial.outcome) return initial.outcome;
 
       const current = initial.row;
@@ -390,7 +435,7 @@ export async function executeCoordinatorTurn(
         current.status !== "running" ||
         current.commitSeq === null
       ) {
-        clearDrainAdmittedFlag(host);
+        clearDrainAdmittedFlag(host, drainAdmittedToken);
         return {
           kind: "paused",
           retryAtMs: null,
@@ -401,7 +446,7 @@ export async function executeCoordinatorTurn(
         };
       }
       if (!current.dispatchEventId) {
-        clearDrainAdmittedFlag(host);
+        clearDrainAdmittedFlag(host, drainAdmittedToken);
         return {
           kind: "paused",
           retryAtMs: null,
@@ -419,6 +464,19 @@ export async function executeCoordinatorTurn(
       }
 
       const generation = current.dispatchEventId;
+      const eventsToDeliver =
+        queuedEvents.length === 0 && current.coordinatorStartedAt === null
+          ? [
+              purchaseAgentEvent.parse({
+                version: 1,
+                runId: current.id,
+                purpose: parsedPurpose.data,
+                eventId: generation,
+                generation,
+                type: "start_or_resume",
+              }),
+            ]
+          : queuedEvents;
       const workClass = host.meta.memberRequested
         ? "immediate"
         : runWorkClass(current);
@@ -449,7 +507,7 @@ export async function executeCoordinatorTurn(
 
       try {
         const deliveredIds = new Set<string>();
-        for (const event of queuedEvents) {
+        for (const event of eventsToDeliver) {
           if (host.isCancelled()) {
             await Promise.allSettled(pending);
             return {
@@ -481,6 +539,7 @@ export async function executeCoordinatorTurn(
           host,
           runId,
           priority,
+          drainAdmittedToken,
         );
         if (afterEvents.outcome) {
           await Promise.allSettled(pending);
@@ -491,7 +550,13 @@ export async function executeCoordinatorTurn(
         const outcome = await hostEnv.coordinator(agentId).work(hostedClaim);
         await Promise.allSettled(pending);
 
-        const afterWork = await inspectRunStopOrPark(db, host, runId, priority);
+        const afterWork = await inspectRunStopOrPark(
+          db,
+          host,
+          runId,
+          priority,
+          drainAdmittedToken,
+        );
         if (afterWork.outcome) return afterWork.outcome;
 
         if (outcome.state === "checkpoint") {
@@ -501,7 +566,7 @@ export async function executeCoordinatorTurn(
             detail: "checkpoint",
           };
         }
-        clearDrainAdmittedFlag(host);
+        clearDrainAdmittedFlag(host, drainAdmittedToken);
         if (outcome.state === "daylight") {
           const quietEnd = quietHoursEnd();
           return {
@@ -522,10 +587,19 @@ export async function executeCoordinatorTurn(
 
         // outcome.state === "idle" while Run is still running.
         await requestHostedTurnRetirement(db, host.meta.memberRequested);
+        if (collectQueuedEvents(host, null).length > 0) {
+          return {
+            kind: "continue",
+            delayMs: 50,
+            detail: "queued_events_pending",
+          };
+        }
         const latest = afterWork.row;
         if (
           latest?.purpose === "photo_inventory" &&
-          latest.liveProgress?.awaitingApproval === true
+          latest.liveProgress?.awaitingApproval === true &&
+          latest.dispatchEventId !== null &&
+          latest.liveProgress.generation === latest.dispatchEventId
         ) {
           return {
             kind: "paused",
@@ -535,7 +609,7 @@ export async function executeCoordinatorTurn(
         }
         return {
           kind: "paused",
-          retryAtMs: Date.now() + SETTLEMENT_PENDING_RETRY_MS,
+          retryAtMs: Date.now() + SETTLEMENT_PENDING_BACKSTOP_MS,
           detail: "settlement_pending",
         };
       } catch (error) {
@@ -549,6 +623,7 @@ export async function executeCoordinatorTurn(
             host,
             runId,
             priority,
+            drainAdmittedToken,
           );
           if (rechecked.outcome) return rechecked.outcome;
           if (rechecked.row?.dispatchEventId !== generation) {
@@ -565,12 +640,17 @@ export async function executeCoordinatorTurn(
         ) {
           const message =
             error instanceof Error ? error.message : String(error);
-          await failExhaustedCoordinatorRun(db, runId, generation, message);
+          const neonTerminalConfirmed = await failExhaustedCoordinatorRun(
+            db,
+            runId,
+            generation,
+            message,
+          );
           return {
             kind: "terminal",
             status: "failed",
             error: message,
-            neonTerminalConfirmed: true,
+            neonTerminalConfirmed,
           };
         }
         throw error;

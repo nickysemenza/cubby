@@ -241,13 +241,15 @@ async function extractImages(
   return { delta, errors, processed };
 }
 
-// Mirrors EXPIRE_STALE_RUNS_LIMIT in purchase-import/operations/run-review.ts
-// (maintenance/service cannot import an operations module directly).
-const EXPIRE_STALE_RUNS_PAGE_SIZE = 25;
+const expireRunsCursor = z.object({
+  updatedAt: z.string(),
+  id: z.uuid(),
+});
 
 const runsStepCursor = z
   .object({
     phase: z.enum(["expire", "reconcile", "retention"]),
+    expireAfter: expireRunsCursor.nullable().default(null),
     expired: z.number().int().nonnegative().default(0),
     reconciled: z.number().int().nonnegative().default(0),
     asksPruned: z.number().int().nonnegative().default(0),
@@ -262,6 +264,7 @@ function runsStep(): StepDriver {
     page: async ({ db, step }) => {
       const state = runsStepCursor.parse(step.cursor ?? null) ?? {
         phase: "expire" as const,
+        expireAfter: null,
         expired: 0,
         reconciled: 0,
         asksPruned: 0,
@@ -271,28 +274,32 @@ function runsStep(): StepDriver {
       };
       try {
         if (state.phase === "expire") {
-          const { maintainRunHistory } =
-            await import("~/server/workflows/catch-up");
-          const history = await maintainRunHistory(db);
-          const expired = state.expired + history.expired;
-          const reconciled = state.reconciled + history.reconciled;
-          const errors = history.failures.map((entry) =>
+          const { expireStaleRunsPageForMaintenance } =
+            await import("~/server/workflows/runs/lifecycle");
+          const expirePage = await expireStaleRunsPageForMaintenance(
+            db,
+            new Date(),
+            { after: state.expireAfter },
+          );
+          const expired = state.expired + expirePage.expired;
+          const errors = expirePage.failures.map((entry) =>
             failure(
               `Stale Run could not be moved to review: ${entry.error}`,
               `run:${entry.runId}`,
             ),
           );
-          const moreToExpire = history.expired >= EXPIRE_STALE_RUNS_PAGE_SIZE;
           const nextState = {
             ...state,
-            phase: moreToExpire ? ("expire" as const) : ("retention" as const),
+            phase: expirePage.more
+              ? ("expire" as const)
+              : ("reconcile" as const),
+            expireAfter: expirePage.more ? expirePage.nextAfter : null,
             expired,
-            reconciled,
           };
           return {
             kind: "progress",
             delta: {
-              done: history.expired + history.reconciled,
+              done: expirePage.expired,
               failed: errors.length,
             },
             ...(errors.length && { errors }),
@@ -309,12 +316,20 @@ function runsStep(): StepDriver {
           };
         }
         if (state.phase === "reconcile") {
-          const { reconcileRunPasses } =
-            await import("~/server/workflows/runs/reconcile-pass");
-          const count = await reconcileRunPasses(db);
+          const [{ reconcileRunPasses }, { reconcileOrphanedHostedRuns }] =
+            await Promise.all([
+              import("~/server/workflows/runs/reconcile-pass"),
+              import("~/server/workflows/catch-up"),
+            ]);
+          const [passCount, orphanCount] = await Promise.all([
+            reconcileRunPasses(db),
+            reconcileOrphanedHostedRuns(db),
+          ]);
+          const count = passCount + orphanCount;
           const nextState = {
             ...state,
             phase: "retention" as const,
+            expireAfter: null,
             reconciled: state.reconciled + count,
           };
           return {
@@ -377,9 +392,15 @@ function runsStep(): StepDriver {
   };
 }
 
+const retiredAttachmentCursor = z.object({
+  createdAt: z.string(),
+  id: z.uuid(),
+});
+
 const originalDisposalCursor = z
   .object({
     unrelatedAfter: z.uuid().nullable().default(null),
+    retiredAfter: retiredAttachmentCursor.nullable().default(null),
     unrelatedDone: z.boolean().default(false),
     expiredAfter: z.uuid().nullable().default(null),
     expiredDone: z.boolean().default(false),
@@ -391,6 +412,7 @@ function originalDisposalStep(): StepDriver {
     page: async ({ db, step }) => {
       const state = originalDisposalCursor.parse(step.cursor ?? null) ?? {
         unrelatedAfter: null,
+        retiredAfter: null,
         unrelatedDone: false,
         expiredAfter: null,
         expiredDone: false,
@@ -404,11 +426,19 @@ function originalDisposalStep(): StepDriver {
       ]);
       const [unrelatedResult, expiredResult] = await Promise.allSettled([
         state.unrelatedDone
-          ? Promise.resolve({ cleared: 0, more: false, nextAfterId: null })
+          ? Promise.resolve({
+              cleared: 0,
+              more: false,
+              nextAfterId: null,
+              nextRetiredAfter: null,
+            })
           : disposeUnrelatedOriginalsPage(
               db,
               productionOrderMailAttachmentStorage,
-              { afterId: state.unrelatedAfter },
+              {
+                afterId: state.unrelatedAfter,
+                retiredAfter: state.retiredAfter,
+              },
             ),
         state.expiredDone
           ? Promise.resolve({ cleared: 0, more: false, nextAfterId: null })
@@ -441,6 +471,9 @@ function originalDisposalStep(): StepDriver {
           ? {
               unrelatedAfter: unrelatedMore
                 ? unrelatedResult.value.nextAfterId
+                : null,
+              retiredAfter: unrelatedMore
+                ? (unrelatedResult.value.nextRetiredAfter ?? null)
                 : null,
               unrelatedDone: !unrelatedMore,
               expiredAfter: expiredMore

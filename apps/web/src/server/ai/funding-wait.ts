@@ -1,6 +1,6 @@
 import type { RunId } from "@cubby/schemas/identifiers";
 import { askState, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
-import { runStatus } from "@cubby/schemas/run-fields";
+import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { sql } from "drizzle-orm";
 
 import {
@@ -32,11 +32,13 @@ export async function stopForFunding(
     ).pauseForFunding(db, runId, stop, generation);
     // Stamp frozen funding deadline for RunDO-hosted Runs (commitSeq IS NOT NULL)
     // so fundingWaitUntilSql and pendingFundingResumeAt observe it without a Pass row.
+    // Exclude `mail_reclassify` because `mailReclassificationCheckpoint` is a strict Zod object.
     await repositoryQueries(db).execute(sql`
       UPDATE "Run" r
       SET progress = coalesce(r.progress, '{}'::jsonb) || jsonb_build_object('fundingWaitUntil', ${stop.until.toISOString()}::text)
       WHERE r.id = ${runId}::uuid
         AND r."commitSeq" IS NOT NULL
+        AND r.purpose <> ${runPurpose.enum.mail_reclassify}
         AND r.status = ${runStatus.enum.paused_auth}
         AND r."failureCode" = ${"execution_limit"}
         AND ${notDeleted("r")}

@@ -30,6 +30,7 @@ import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import {
   databaseForTransaction,
   getDb,
+  runAfterCommit,
   withTransaction,
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
@@ -52,6 +53,8 @@ import { preparedImportWaitingSql } from "~/server/domains/run/repo/run-executio
 import { failOperationsForRun } from "~/server/domains/run/repo/run-operation";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { openHouseholdWriteTransaction } from "~/server/kernel/gate";
+import { retryDoCall } from "~/server/lib/do-retry";
+import { getRunStub, hasRunActorBinding } from "~/server/machinery/client";
 
 import {
   completeSettledMailRun,
@@ -358,6 +361,22 @@ async function staleRunStillEligible(
 
 export const EXPIRE_STALE_RUNS_LIMIT = 25;
 
+export type ExpireStaleRunsCursor = {
+  updatedAt: string;
+  id: string;
+};
+
+async function wakeSettledRunActor(runId: RunId): Promise<void> {
+  if (!hasRunActorBinding()) return;
+  const stub = getRunStub(runId);
+  if (!stub) return;
+  await retryDoCall(() => stub.wake("neon_settled"), {
+    maxAttempts: 2,
+  }).catch(() => {
+    // SILENT: Best-effort wake so RunDO tears down promptly; its alarm also observes Neon settlement.
+  });
+}
+
 /**
  * Bounded page of stale-Run expiry. Activity is the newest of the Run row, its
  * operations and progress reports. Agent settlement retains its Mail/photo
@@ -370,19 +389,23 @@ export async function expireStaleRunsPage(
   {
     exempt = [],
     limit = EXPIRE_STALE_RUNS_LIMIT,
+    after = null,
   }: {
     /** Runs holding or queued for a coordinator turn: alive however long. */
     exempt?: readonly string[];
     limit?: number;
+    after?: ExpireStaleRunsCursor | null;
   } = {},
 ) {
   const cutoff = new Date(now.getTime() - STALE_RUN_MS);
-  const stale = await getDb(db)
+  const staleRows = await getDb(db)
     .select({
       id: runTable.id,
       purpose: runTable.purpose,
       generation: runTable.dispatchEventId,
       agentSessionId: runTable.agentSessionId,
+      commitSeq: runTable.commitSeq,
+      updatedAt: sql<string>`${runTable.updatedAt}::text`,
     })
     .from(runTable)
     .where(
@@ -394,32 +417,46 @@ export async function expireStaleRunsPage(
               exempt.map((id) => runEntityId.parse(id)),
             )
           : undefined,
+        after
+          ? sql`(${runTable.updatedAt}, ${runTable.id}) > (${after.updatedAt}::timestamp, ${after.id}::uuid)`
+          : undefined,
       ),
     )
     .orderBy(asc(runTable.updatedAt), asc(runTable.id))
-    .limit(limit);
+    .limit(limit + 1);
+  const more = staleRows.length > limit;
+  const stale = more ? staleRows.slice(0, limit) : staleRows;
   let expired = 0;
   const failures: Array<{ runId: RunId; error: string }> = [];
   for (const run of stale) {
     try {
-      const reconciled = run.agentSessionId
-        ? (
-            await reconcileSettledRun(db, {
-              runId: run.id,
-              operationId: `stale-run:${now.toISOString()}`,
-              generation: run.generation,
-              staleBefore: cutoff,
-              detail: "No coordinator activity for two hours",
-            })
-          ).reconciled
-        : await withTransactionDatabase(db, async (transactionDb) => {
+      let reconciled = false;
+      if (run.agentSessionId) {
+        const result = await reconcileSettledRun(db, {
+          runId: run.id,
+          operationId: `stale-run:${now.toISOString()}`,
+          generation: run.generation,
+          staleBefore: cutoff,
+          detail: "No coordinator activity for two hours",
+        });
+        reconciled = result.reconciled;
+        if (reconciled && run.commitSeq !== null && hasRunActorBinding()) {
+          await runAfterCommit(db, () => wakeSettledRunActor(run.id));
+        }
+      } else {
+        reconciled = await withTransactionDatabase(
+          db,
+          async (transactionDb) => {
             // The gate before the Run row lock; failing the Run dirties it.
             await (
               await import("~/server/kernel/api")
             ).enterHouseholdGate(transactionDb);
             const database = getDb(transactionDb);
             const [locked] = await database
-              .select({ generation: runTable.dispatchEventId })
+              .select({
+                generation: runTable.dispatchEventId,
+                commitSeq: runTable.commitSeq,
+              })
               .from(runTable)
               .where(eq(runTable.id, run.id))
               .for("no key update");
@@ -437,9 +474,18 @@ export async function expireStaleRunsPage(
               dispatchEventId: run.generation,
               detail,
             });
-            if (failed) await failOperationsForRun(database, run.id, detail);
+            if (failed) {
+              await failOperationsForRun(database, run.id, detail);
+              if (locked.commitSeq !== null && hasRunActorBinding()) {
+                await runAfterCommit(transactionDb, () =>
+                  wakeSettledRunActor(run.id),
+                );
+              }
+            }
             return failed;
-          });
+          },
+        );
+      }
       if (reconciled) expired += 1;
     } catch (error) {
       failures.push({
@@ -448,7 +494,13 @@ export async function expireStaleRunsPage(
       });
     }
   }
-  return { expired, failures, more: stale.length >= limit && expired > 0 };
+  const last = stale.at(-1);
+  return {
+    expired,
+    failures,
+    more,
+    nextAfter: more && last ? { updatedAt: last.updatedAt, id: last.id } : null,
+  };
 }
 
 /**

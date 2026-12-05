@@ -855,7 +855,7 @@ async function launchHostedPassRunActor(
       commitSeq: sql`coalesce(${runTable.commitSeq}, 0)`,
       progress:
         input.purpose === "mail_reclassify"
-          ? sql`coalesce(${runTable.progress}, '{}'::jsonb) || jsonb_build_object('attempt', ${generation}::int)`
+          ? sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingWaitUntil' - 'fundingReleasedAt') || jsonb_build_object('attempt', ${generation}::int)`
           : sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingReleasedAt' - 'fundingWaitUntil' - 'admissionRequestedAt' ${effectiveMemberRequested ? sql`` : sql`- ${PASS_MEMBER_KEY}`}) || ${JSON.stringify(memberProgress)}::jsonb || jsonb_build_object('attempt', ${generation}::int)`,
     })
     .where(eq(runTable.id, input.runId));
@@ -949,7 +949,7 @@ async function launchPassRun(
         endedAt: null,
         failureCode: null,
         dispatchError: null,
-        progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingReleasedAt' - 'admissionRequestedAt') || jsonb_build_object('attempt', ${generation}::int)`,
+        progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingReleasedAt' - 'fundingWaitUntil' - 'admissionRequestedAt') || jsonb_build_object('attempt', ${generation}::int)`,
       })
       .where(eq(runTable.id, input.runId));
     if (!input.automatic) await reviveRunAsks(tx, input.runId);
@@ -1575,4 +1575,32 @@ export async function claimWorkflowRun(
     )
     .limit(1);
   return row ?? null;
+}
+
+/**
+ * Bounded stale-Run expiry page for maintenance's `runs` step, preserving
+ * live-coordinator exemptions without running Pass reconciliation per page.
+ */
+export async function expireStaleRunsPageForMaintenance(
+  db: Database,
+  now = new Date(),
+  options: { after?: { updatedAt: string; id: string } | null } = {},
+) {
+  const [
+    { expireStaleRunsPage },
+    { liveCoordinatorRuns },
+    { liveHostedCoordinatorRunIds },
+  ] = await Promise.all([
+    import("~/server/domains/purchase-import/operations/run-review"),
+    import("~/server/workflows/runs/run-pass"),
+    import("~/server/workflows/catch-up"),
+  ]);
+  const [passLive, hostedLive] = await Promise.all([
+    liveCoordinatorRuns(db),
+    liveHostedCoordinatorRunIds(now),
+  ]);
+  return expireStaleRunsPage(db, now, {
+    exempt: [...new Set([...passLive, ...hostedLive])],
+    after: options.after,
+  });
 }

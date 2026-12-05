@@ -647,10 +647,16 @@ async function deleteRetiredAttachmentKey(
 
 const ORIGINAL_DISPOSAL_PAGE_SIZE = 50;
 
+export type RetiredAttachmentCursor = {
+  createdAt: string;
+  id: string;
+};
+
 export type OriginalDisposalPageResult = {
   cleared: number;
   more: boolean;
   nextAfterId: string | null;
+  nextRetiredAfter?: RetiredAttachmentCursor | null;
 };
 
 /** A correction can restore readable bytes while unrelated retired uploads still need disposal. */
@@ -658,16 +664,27 @@ async function retryRetiredAttachmentKeys(
   db: Database,
   storage: OrderMailAttachmentStorage,
   limit = ORIGINAL_DISPOSAL_PAGE_SIZE,
+  after: RetiredAttachmentCursor | null = null,
 ) {
-  const pending = await getDb(db)
+  const rows = await getDb(db)
     .select({
       id: orderMailAttachment.id,
       keys: orderMailAttachment.pendingDeleteKeys,
+      createdAt: sql<string>`${orderMailAttachment.createdAt}::text`,
     })
     .from(orderMailAttachment)
-    .where(sql`cardinality(${orderMailAttachment.pendingDeleteKeys}) > 0`)
+    .where(
+      and(
+        sql`cardinality(${orderMailAttachment.pendingDeleteKeys}) > 0`,
+        after
+          ? sql`(${orderMailAttachment.createdAt}, ${orderMailAttachment.id}) > (${after.createdAt}::timestamp, ${after.id}::uuid)`
+          : undefined,
+      ),
+    )
     .orderBy(asc(orderMailAttachment.createdAt), asc(orderMailAttachment.id))
-    .limit(limit);
+    .limit(limit + 1);
+  const more = rows.length > limit;
+  const pending = more ? rows.slice(0, limit) : rows;
   const failures: unknown[] = [];
   for (const row of pending)
     for (const key of row.keys) {
@@ -677,7 +694,13 @@ async function retryRetiredAttachmentKeys(
         failures.push(error);
       }
     }
-  return { failures, more: pending.length >= limit };
+  const last = pending.at(-1);
+  return {
+    failures,
+    more,
+    nextRetiredAfter:
+      more && last ? { createdAt: last.createdAt, id: last.id } : null,
+  };
 }
 
 /**
@@ -691,53 +714,74 @@ export async function disposeUnrelatedOriginalsPage(
   {
     limit = ORIGINAL_DISPOSAL_PAGE_SIZE,
     afterId = null,
-  }: { limit?: number; afterId?: string | null } = {},
+    retiredAfter = null,
+  }: {
+    limit?: number;
+    afterId?: string | null;
+    retiredAfter?: RetiredAttachmentCursor | null;
+  } = {},
 ): Promise<OriginalDisposalPageResult> {
   const failures: unknown[] = [];
   let moreRetiredKeys = false;
-  if (!afterId) {
-    const retried = await retryRetiredAttachmentKeys(db, storage, limit);
+  let nextRetiredAfter: RetiredAttachmentCursor | null = null;
+  if (!afterId || retiredAfter !== null) {
+    const retried = await retryRetiredAttachmentKeys(
+      db,
+      storage,
+      limit,
+      retiredAfter,
+    );
     failures.push(...retried.failures);
     moreRetiredKeys = retried.more && retried.failures.length === 0;
-    try {
-      await cleanupAbandonedMailAttachmentUploads(db, storage);
-    } catch (error) {
-      failures.push(error);
+    nextRetiredAfter = moreRetiredKeys ? retried.nextRetiredAfter : null;
+    if (!afterId && !retiredAfter) {
+      try {
+        await cleanupAbandonedMailAttachmentUploads(db, storage);
+      } catch (error) {
+        failures.push(error);
+      }
     }
   }
-  const retained = await getDb(db)
-    .select({
-      id: emailTable.id,
-      ledgerPartyId: emailTable.ledgerPartyId,
-      mailboxId: emailTable.mailboxId,
-      messageId: emailTable.messageId,
-    })
-    .from(emailTable)
-    .where(
-      and(
-        eq(emailTable.provider, "gmail"),
-        eq(emailTable.classification, "unrelated"),
-        isNotNull(emailTable.orderMailId),
-        isNull(emailTable.contentClearedAt),
-        afterId
-          ? gt(emailTable.id, parseEntityId("email", afterId))
-          : undefined,
-      ),
-    )
-    .orderBy(asc(emailTable.id))
-    .limit(limit);
   let cleared = 0;
-  for (const message of retained) {
-    try {
-      const protectedOriginal = await clearUnrelatedOriginal(
-        db,
-        message,
-        storage,
-      );
-      if (!protectedOriginal) cleared += 1;
-    } catch (error) {
-      failures.push(error);
+  let moreEmails = false;
+  let nextAfterId: string | null = null;
+  if (!retiredAfter || afterId !== null) {
+    const retainedRows = await getDb(db)
+      .select({
+        id: emailTable.id,
+        ledgerPartyId: emailTable.ledgerPartyId,
+        mailboxId: emailTable.mailboxId,
+        messageId: emailTable.messageId,
+      })
+      .from(emailTable)
+      .where(
+        and(
+          eq(emailTable.provider, "gmail"),
+          eq(emailTable.classification, "unrelated"),
+          isNotNull(emailTable.orderMailId),
+          isNull(emailTable.contentClearedAt),
+          afterId
+            ? gt(emailTable.id, parseEntityId("email", afterId))
+            : undefined,
+        ),
+      )
+      .orderBy(asc(emailTable.id))
+      .limit(limit + 1);
+    moreEmails = retainedRows.length > limit;
+    const retained = moreEmails ? retainedRows.slice(0, limit) : retainedRows;
+    for (const message of retained) {
+      try {
+        const protectedOriginal = await clearUnrelatedOriginal(
+          db,
+          message,
+          storage,
+        );
+        if (!protectedOriginal) cleared += 1;
+      } catch (error) {
+        failures.push(error);
+      }
     }
+    nextAfterId = moreEmails ? (retained.at(-1)?.id ?? null) : null;
   }
   if (failures.length)
     throw new AggregateError(
@@ -748,11 +792,11 @@ export async function disposeUnrelatedOriginalsPage(
         )
         .join("\n"),
     );
-  const moreEmails = retained.length >= limit;
   return {
     cleared,
     more: moreEmails || moreRetiredKeys,
-    nextAfterId: moreEmails ? (retained.at(-1)?.id ?? null) : null,
+    nextAfterId,
+    nextRetiredAfter,
   };
 }
 
