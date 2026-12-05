@@ -7,7 +7,14 @@ import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import { lazy, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import type { ComponentProps, ReactNode } from "react";
 import { z } from "zod";
 
@@ -73,6 +80,7 @@ import { useHydrated } from "~/ui/hooks/use-hydrated";
 import { useIsMobile } from "~/ui/hooks/use-mobile";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
+import { Skeleton } from "~/ui/primitives/skeleton";
 
 import { EntityShelf } from "./entity-shelf";
 import { useGroupAddRows } from "./group-add-row";
@@ -500,17 +508,23 @@ export function GenericEntityList({
     if (!isListEntity(entity))
       throw new Error(`${entity} has no board list read`);
     return (
-      <EntityBoard
-        entity={entity}
-        view={view}
-        search={search}
-        navigate={navigate}
-      />
+      <Suspense fallback={<Skeleton className="h-[400px] w-full" />}>
+        <EntityBoard
+          entity={entity}
+          view={view}
+          search={search}
+          navigate={navigate}
+        />
+      </Suspense>
     );
   }
   if (isSlotListView(view)) {
     const Slot = listSlotFor(entity, view.id);
-    return Slot ? <Slot search={search} navigate={navigate} /> : null;
+    return Slot ? (
+      <Suspense fallback={<Skeleton className="h-[400px] w-full" />}>
+        <Slot search={search} navigate={navigate} />
+      </Suspense>
+    ) : null;
   }
   return body(view);
 }
@@ -820,59 +834,69 @@ function ServerListBody({
               />
             )}
           {renderedView === PIVOT_VIEW_ID && (
-            <EntityPivot
-              metricDefinitions={[
-                ...entityMetadata(queryClient, entity)
-                  .listFields.metrics.filter(
-                    (metric) =>
-                      !entityMetadata(
-                        queryClient,
-                        entity,
-                      ).summary.list.evidenceMetrics.some(
-                        ({ key }) => key === metric.key,
-                      ),
+            <Suspense fallback={<Skeleton className="h-[400px] w-full" />}>
+              <EntityPivot
+                metricDefinitions={[
+                  ...entityMetadata(queryClient, entity)
+                    .listFields.metrics.filter(
+                      (metric) =>
+                        !entityMetadata(
+                          queryClient,
+                          entity,
+                        ).summary.list.evidenceMetrics.some(
+                          ({ key }) => key === metric.key,
+                        ),
+                    )
+                    .map((metric) => ({
+                      ...metric,
+                      description:
+                        Object.entries(
+                          entityMetadata(queryClient, entity).listFields
+                            .presentation,
+                        ).find(([key]) => key === metric.key)?.[1]
+                          .description ??
+                        "Each matching record contributes its whole value once per total.",
+                    })),
+                  ...entityMetadata(queryClient, entity).summary.list
+                    .evidenceMetrics,
+                ]}
+                labels={listGroupingFor(
+                  queryClient,
+                  entity,
+                  context.search,
+                ).map(
+                  (dimension) =>
+                    entityMetadata(
+                      queryClient,
+                      entity,
+                    ).listFields.grouping.find(
+                      (choice) => choice.key === dimension.key,
+                    )?.label ?? dimension.key,
+                )}
+                recordLabel={{
+                  one: entities[entity].label.toLowerCase(),
+                  other: entities[entity].pluralLabel.toLowerCase(),
+                }}
+                summary={list.groupSummary}
+                isLoading={list.workbench.isLoading}
+                isTransitioning={
+                  list.workbench.infiniteScroll?.isTransitioning ?? false
+                }
+                error={list.workbench.error}
+                onRetry={() => void list.workbench.refreshControls.onRefresh()}
+                share={pivotShare(context.search)}
+                onShareChange={(share) =>
+                  navigate(
+                    { share: share === "row" ? undefined : share },
+                    { replace: true },
                   )
-                  .map((metric) => ({
-                    ...metric,
-                    description:
-                      Object.entries(
-                        entityMetadata(queryClient, entity).listFields
-                          .presentation,
-                      ).find(([key]) => key === metric.key)?.[1].description ??
-                      "Each matching record contributes its whole value once per total.",
-                  })),
-                ...entityMetadata(queryClient, entity).summary.list
-                  .evidenceMetrics,
-              ]}
-              labels={listGroupingFor(queryClient, entity, context.search).map(
-                (dimension) =>
-                  entityMetadata(queryClient, entity).listFields.grouping.find(
-                    (choice) => choice.key === dimension.key,
-                  )?.label ?? dimension.key,
-              )}
-              recordLabel={{
-                one: entities[entity].label.toLowerCase(),
-                other: entities[entity].pluralLabel.toLowerCase(),
-              }}
-              summary={list.groupSummary}
-              isLoading={list.workbench.isLoading}
-              isTransitioning={
-                list.workbench.infiniteScroll?.isTransitioning ?? false
-              }
-              error={list.workbench.error}
-              onRetry={() => void list.workbench.refreshControls.onRefresh()}
-              share={pivotShare(context.search)}
-              onShareChange={(share) =>
-                navigate(
-                  { share: share === "row" ? undefined : share },
-                  { replace: true },
-                )
-              }
-              onDrill={(path) => {
-                list.groupSummary?.drill(path);
-                navigate({ view: tableViewParam(queryClient, entity) });
-              }}
-            />
+                }
+                onDrill={(path) => {
+                  list.groupSummary?.drill(path);
+                  navigate({ view: tableViewParam(queryClient, entity) });
+                }}
+              />
+            </Suspense>
           )}
           {renderedView === "timeline" && isTimelineEntity(entity) && (
             <ListTimeline
@@ -1028,24 +1052,26 @@ function ListTimeline({
     .catch({})
     .parse(search);
   return (
-    <EntityTimeline
-      entity={entity}
-      // SAFETY: `currentFilters` is the entity's own list filter object, which
-      // is what its timeline read takes.
-      filters={filters as never}
-      from={controls.timelineFrom}
-      to={controls.timelineTo}
-      order={controls.timelineOrder ?? "desc"}
-      mode={controls.timelineMode ?? "events"}
-      controlsPlacement="band"
-      onControlsChange={(patch) => {
-        const next: ListSearch = {};
-        if ("from" in patch) next.timelineFrom = patch.from;
-        if ("to" in patch) next.timelineTo = patch.to;
-        if ("order" in patch) next.timelineOrder = patch.order;
-        if ("mode" in patch) next.timelineMode = patch.mode;
-        navigate(next, { replace: true });
-      }}
-    />
+    <Suspense fallback={<Skeleton className="h-[400px] w-full" />}>
+      <EntityTimeline
+        entity={entity}
+        // SAFETY: `currentFilters` is the entity's own list filter object, which
+        // is what its timeline read takes.
+        filters={filters as never}
+        from={controls.timelineFrom}
+        to={controls.timelineTo}
+        order={controls.timelineOrder ?? "desc"}
+        mode={controls.timelineMode ?? "events"}
+        controlsPlacement="band"
+        onControlsChange={(patch) => {
+          const next: ListSearch = {};
+          if ("from" in patch) next.timelineFrom = patch.from;
+          if ("to" in patch) next.timelineTo = patch.to;
+          if ("order" in patch) next.timelineOrder = patch.order;
+          if ("mode" in patch) next.timelineMode = patch.mode;
+          navigate(next, { replace: true });
+        }}
+      />
+    </Suspense>
   );
 }

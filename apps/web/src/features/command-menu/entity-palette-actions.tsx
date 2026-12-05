@@ -1,5 +1,5 @@
 import type { Entity } from "@cubby/schemas/entity";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, Suspense, useEffect, useRef, useState } from "react";
 
 import { CommandGroup, CommandItem } from "~/ui/primitives/command";
 
@@ -14,32 +14,39 @@ export interface PaletteAction {
   run: (row: EntityActionRow) => void;
 }
 
+interface ResolvedPaletteActions {
+  entity: Entity;
+  actions: PaletteAction[];
+}
+
 /**
- * Host for the palette's "do something to this record" actions.
- *
- * Render-prop rather than a plain component, and it wraps the palette instead
- * of sitting inside it, because selecting an action closes the palette: a
- * dialog mounted within `CommandDialog` would unmount in the same commit that
- * opened it, and the action would silently do nothing. The host stays mounted,
- * so `{dialogs}` survives the close.
+ * Resolves one entity's palette actions and owns its dialogs as a sibling of
+ * the palette rather than wrapping `CommandDialog`. That keeps lazy action
+ * modules isolated inside `<Suspense fallback={null}>` so typing a shortcode
+ * never suspends or unmounts the open command palette, while keeping `{dialogs}`
+ * mounted after selecting an action closes the palette.
  */
 function ResolvedHost({
   entity,
-  active,
-  children,
+  onResolve,
 }: {
   entity: Entity;
-  /** False once the palette has moved on — dialogs stay, the group does not. */
-  active: boolean;
-  children: (actions: PaletteAction[]) => ReactNode;
+  onResolve: (resolved: ResolvedPaletteActions) => void;
 }) {
   const { singleRecordActions, dialogs } = useEntityActions(entity);
-  return (
-    <>
-      {children(active ? singleRecordActions : NO_ACTIONS)}
-      {dialogs}
-    </>
-  );
+  const latest = useRef(singleRecordActions);
+  latest.current = singleRecordActions;
+  const verbsKey = singleRecordActions.map((action) => action.verb).join(",");
+  useEffect(() => {
+    onResolve({
+      entity,
+      actions: latest.current.map((action, index) => ({
+        verb: action.verb,
+        run: (row) => latest.current[index]?.run(row),
+      })),
+    });
+  }, [entity, onResolve, verbsKey]);
+  return <>{dialogs}</>;
 }
 
 const NO_ACTIONS: PaletteAction[] = [];
@@ -52,8 +59,9 @@ const NO_ACTIONS: PaletteAction[] = [];
  * The resolved entity is *sticky*. Selecting an action closes the palette,
  * which clears its search, which un-resolves the shortcode — so a host that
  * tracked the live value would unmount the dialog in the same commit that
- * opened it. Holding the last entity keeps the dialog alive; `active` is what
- * stops the group itself from lingering in a palette that has moved on.
+ * opened it. Holding the last entity keeps the dialog alive; gating `actions`
+ * on `resolvedFor?.entity === entity` stops the group itself from lingering in
+ * a palette that has moved on.
  */
 export function EntityPaletteActionsHost({
   entity,
@@ -63,13 +71,29 @@ export function EntityPaletteActionsHost({
   children: (actions: PaletteAction[]) => ReactNode;
 }) {
   const [resolved, setResolved] = useState<Entity | null>(entity);
+  const [resolvedFor, setResolvedFor] = useState<ResolvedPaletteActions | null>(
+    null,
+  );
   if (entity !== null && entity !== resolved) setResolved(entity);
 
-  if (!resolved) return <>{children(NO_ACTIONS)}</>;
+  const actions =
+    entity !== null && resolvedFor?.entity === entity
+      ? resolvedFor.actions
+      : NO_ACTIONS;
+
   return (
-    <ResolvedHost key={resolved} entity={resolved} active={entity === resolved}>
-      {children}
-    </ResolvedHost>
+    <>
+      {children(actions)}
+      {resolved ? (
+        <Suspense fallback={null}>
+          <ResolvedHost
+            key={resolved}
+            entity={resolved}
+            onResolve={setResolvedFor}
+          />
+        </Suspense>
+      ) : null}
+    </>
   );
 }
 

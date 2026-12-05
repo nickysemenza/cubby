@@ -701,10 +701,18 @@ export function installFeatures(): void {
     detailFieldRenderers: {
       expense: {
         "expense-spending-category": (expense) => ({
-          value: <ExpenseCategoryField expense={expense} />,
+          value: (
+            <Suspense fallback={null}>
+              <ExpenseCategoryField expense={expense} />
+            </Suspense>
+          ),
         }),
         "expense-project": (expense) => ({
-          value: <ExpenseProjectField expense={expense} />,
+          value: (
+            <Suspense fallback={null}>
+              <ExpenseProjectField expense={expense} />
+            </Suspense>
+          ),
         }),
       },
       financialTransaction: financialTransactionDetailFields,

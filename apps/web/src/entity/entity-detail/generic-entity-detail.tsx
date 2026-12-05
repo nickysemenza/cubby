@@ -507,11 +507,13 @@ function useRecordSections<E extends GenericDetailEntity>(
       content: (
         <>
           {imageChain}
-          <EntityPhotosSection
-            entity={entity as never}
-            id={bag.id as never}
-            images={images}
-          />
+          <Suspense fallback={<BandPending />}>
+            <EntityPhotosSection
+              entity={entity as never}
+              id={bag.id as never}
+              images={images}
+            />
+          </Suspense>
         </>
       ),
     });
@@ -850,10 +852,12 @@ function FullEntityDetail<E extends GenericDetailEntity>({
         />
         {editable && editing ? (
           EditOverride ? (
-            <EditOverride
-              record={overrideRecord}
-              onClose={() => setEditing(false)}
-            />
+            <Suspense fallback={null}>
+              <EditOverride
+                record={overrideRecord}
+                onClose={() => setEditing(false)}
+              />
+            </Suspense>
           ) : (
             <EntityEditDialog<EditableEntity>
               open

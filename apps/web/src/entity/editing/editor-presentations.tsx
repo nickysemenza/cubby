@@ -9,6 +9,7 @@ import {
   type ComponentProps,
   type ComponentType,
   type ReactNode,
+  Suspense,
   useId,
   useMemo,
 } from "react";
@@ -308,10 +309,12 @@ function FinancialTransactionFields({ form, record }: EntityEditorFieldsProps) {
     .parse(form);
   const { FinancialTransactionFormFields } = featureRegistry().components;
   return (
-    <FinancialTransactionFormFields
-      form={transactionForm}
-      mode={record ? "edit" : "create"}
-    />
+    <Suspense fallback={null}>
+      <FinancialTransactionFormFields
+        form={transactionForm}
+        mode={record ? "edit" : "create"}
+      />
+    </Suspense>
   );
 }
 

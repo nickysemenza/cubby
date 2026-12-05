@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import {
   createContext,
   Fragment,
+  Suspense,
   useContext,
   useMemo,
   useRef,
@@ -850,18 +851,7 @@ export function useEntityRowQuickAction(
   );
 }
 
-/**
- * Renders a record's declared actions and their dialogs.
- */
-export function EntityActionButtons({
-  entity,
-  record,
-  surface = "detail",
-  verbs,
-  quickVerbs = [],
-  overflow = "menu",
-  additionalActions,
-}: {
+interface EntityActionButtonsProps {
   entity: Entity;
   record: EntityActionRow;
   surface?: "detail" | "inspector";
@@ -885,7 +875,33 @@ export function EntityActionButtons({
    */
   overflow?: "inline" | "menu" | "panel";
   additionalActions?: ReactNode;
-}) {
+}
+
+/**
+ * Renders a record's declared actions and their dialogs.
+ *
+ * Isolates lazy action chunks behind a local Suspense boundary so an unloaded
+ * action module never replaces an already-rendered detail page or inspector
+ * with its outer loading fallback, and keys on `entity` to uphold
+ * `useEntityActions`' constant-entity invariant.
+ */
+export function EntityActionButtons(props: EntityActionButtonsProps) {
+  return (
+    <Suspense fallback={null}>
+      <EntityActionButtonsContent key={props.entity} {...props} />
+    </Suspense>
+  );
+}
+
+function EntityActionButtonsContent({
+  entity,
+  record,
+  surface = "detail",
+  verbs,
+  quickVerbs = [],
+  overflow = "menu",
+  additionalActions,
+}: EntityActionButtonsProps) {
   const { detailActions, inspectorActions, dialogs } = useEntityActions(entity);
   const actions = surface === "inspector" ? inspectorActions : detailActions;
   if (actions.length === 0 && additionalActions === undefined) return null;

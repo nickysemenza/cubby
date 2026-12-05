@@ -1,5 +1,5 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { lazy } from "react";
+import { lazy, Suspense } from "react";
 
 import {
   EntityRefLink,
@@ -55,10 +55,14 @@ export const financialTransactionDetailFields = {
     label: transaction.allocations.length > 1 ? "Settles" : "Purchase",
     value:
       transaction.allocations.length === 0 ? (
-        <FinancialBookingReview transaction={transaction} />
+        <Suspense fallback={null}>
+          <FinancialBookingReview transaction={transaction} />
+        </Suspense>
       ) : (
         <Stack gap="tight">
-          <FinancialBookingCorrectionReview transaction={transaction} />
+          <Suspense fallback={null}>
+            <FinancialBookingCorrectionReview transaction={transaction} />
+          </Suspense>
           {transaction.allocations.map((allocation) => (
             <Row key={allocation.purchaseId} justify="between" gap="sm">
               <Row align="center" gap="tight">
