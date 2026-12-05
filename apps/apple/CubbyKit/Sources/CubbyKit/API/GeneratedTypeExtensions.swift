@@ -19,7 +19,7 @@ public typealias EntityKey = CubbyAPISupport.EntityKey
 
 /// An inventory amount on the wire is `{value, unit, upperValue?}`; "each" is the unit every
 /// scanned or counted row uses, so the count-based helper hard-codes it.
-extension PositiveAmountInput {
+extension PositiveAmount {
     public init(_ value: Double, unit: String = "each") {
         self.init(value: value, unit: unit, upperValue: nil)
     }

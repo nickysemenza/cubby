@@ -126,7 +126,7 @@ public enum RecountResolution: Sendable, Hashable {
         switch self {
         case .verify: .verify(.init(kind: .verify, inventoryEntryId: id))
         case .adjust(let amount):
-            .adjust(.init(kind: .adjust, inventoryEntryId: id, amount: PositiveAmountInput(amount)))
+            .adjust(.init(kind: .adjust, inventoryEntryId: id, amount: PositiveAmount(amount)))
         case .remove: .remove(.init(kind: .remove, inventoryEntryId: id))
         case .relocate(let target, _):
             .relocate(.init(kind: .relocate, inventoryEntryId: id, targetLocationId: target))
