@@ -18,11 +18,13 @@ import { entityListDefaultSort } from "~/entity/sortable-fields";
 import { productCategoryListReadProjection } from "~/features/product-category/list-read";
 import { productListReadProjection } from "~/features/product/list-read";
 import { spendingCategoryListReadProjection } from "~/features/spending-category/list-read";
+import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { infiniteOperationQueryKey } from "~/integrations/tanstack-query/operation-catalog";
 import { loadEntityMetadata } from "~/server/entity-kernel/metadata/loader.server";
 
 import {
   ensureEntityListSsr,
+  entityListLoader,
   searchWithInitialFilter,
 } from "./entity-list-ssr";
 
@@ -224,6 +226,55 @@ describe("ensureEntityListSsr", () => {
     await preload;
 
     expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it("marks hover preloads speculative and batched while keeping direct navigations unbatched", async () => {
+    const queryClient = await metadataQueryClient();
+    const calls: Array<{ batch: boolean | undefined; entity: unknown }> = [];
+    const restore = overrideOperationDispatch(
+      async (_operation, input, transport) => {
+        calls.push({
+          batch: transport.batch,
+          entity:
+            typeof input === "object" && input !== null && "entity" in input
+              ? input.entity
+              : undefined,
+        });
+        return {
+          ok: false,
+          error: {
+            code: "INTERNAL_SERVER_ERROR",
+            message: "Timed out while waiting for an open slot in the pool.",
+          },
+        };
+      },
+    );
+    try {
+      const load = entityListLoader("email");
+      await load({
+        context: { queryClient },
+        deps: {},
+        abortController: new AbortController(),
+        preload: true,
+      }).catch(() => undefined);
+      const preloadQuery = queryClient.getQueryCache().getAll().at(-1);
+      expect(preloadQuery?.meta?.speculative).toBe(true);
+      expect(calls.at(-1)).toEqual({ batch: undefined, entity: "email" });
+
+      queryClient.clear();
+      const freshClient = await metadataQueryClient();
+      await load({
+        context: { queryClient: freshClient },
+        deps: {},
+        abortController: new AbortController(),
+        preload: false,
+      }).catch(() => undefined);
+      const navQuery = freshClient.getQueryCache().getAll().at(-1);
+      expect(navQuery?.meta?.speculative).not.toBe(true);
+      expect(calls.at(-1)).toEqual({ batch: false, entity: "email" });
+    } finally {
+      restore();
+    }
   });
 });
 

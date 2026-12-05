@@ -1,8 +1,8 @@
 import { getErrorMessage } from "@cubby/shared";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { z } from "zod";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { shop } from "~/integrations/tanstack-query/generated/domains/shop.gen";
 import { copyTextWithToast } from "~/lib/clipboard";
@@ -130,13 +130,28 @@ export function ShopOrderPayload({
       <StatusText tone="destructive">{getErrorMessage(query.error)}</StatusText>
     );
 
-  const { rawPayload, shipments } = query.data;
+  const { rawPayload, shipments, expenses, variantProducts } = query.data;
   const parsed = payloadViewSchema.safeParse(rawPayload).data;
   const currency = parsed?.currency ?? record.currency;
   const lineItems = parsed?.line_items ?? [];
   const events = parsed?.fulfillment?.events ?? [];
   const expectations = parsed?.fulfillment?.expectations ?? [];
   const jsonText = JSON.stringify(rawPayload, null, 2);
+
+  const productByVariant = new Map(
+    variantProducts.map((entry) => [entry.variantId, entry] as const),
+  );
+  const availableExpenses = [...expenses];
+  const claimExpense = (title: string, productId: string | null) => {
+    const normalized = title.trim().toLowerCase();
+    const index = availableExpenses.findIndex(
+      (entry) =>
+        (productId !== null && entry.productId === productId) ||
+        entry.name.trim().toLowerCase() === normalized,
+    );
+    if (index === -1) return null;
+    return availableExpenses.splice(index, 1)[0] ?? null;
+  };
 
   const lineItemById = new Map(
     lineItems.flatMap((entry, index) =>
@@ -181,6 +196,15 @@ export function ShopOrderPayload({
               const variantId = entry.item?.id?.startsWith("gid://")
                 ? entry.item.id
                 : null;
+              const variantProduct = variantId
+                ? productByVariant.get(variantId)
+                : undefined;
+              const matchedExpense = claimExpense(
+                title,
+                variantProduct?.productId ?? null,
+              );
+              const productId =
+                matchedExpense?.productId ?? variantProduct?.productId ?? null;
               const shipmentCode = entry.id
                 ? shipmentForItemId.get(entry.id)
                 : undefined;
@@ -202,7 +226,7 @@ export function ShopOrderPayload({
                       align="center"
                       gap="sm"
                       wrap
-                      className="mt-0.5 text-xs text-muted-foreground"
+                      className="mt-1 text-xs text-muted-foreground"
                     >
                       {qtyTotal !== null && (
                         <span>
@@ -213,14 +237,17 @@ export function ShopOrderPayload({
                         </span>
                       )}
                       {entry.status && <span>{entry.status}</span>}
+                      {productId && (
+                        <EntityRefLink entity="product" id={productId} />
+                      )}
+                      {matchedExpense && (
+                        <EntityRefLink
+                          entity="expense"
+                          id={matchedExpense.id}
+                        />
+                      )}
                       {shipmentCode && (
-                        <Link
-                          to="/shipments/$shortcode"
-                          params={{ shortcode: shipmentCode }}
-                          className="font-mono text-foreground underline"
-                        >
-                          {shipmentCode}
-                        </Link>
+                        <EntityRefLink entity="shipment" id={shipmentCode} />
                       )}
                       {variantId && (
                         <span className="font-mono text-[11px]">
@@ -275,13 +302,7 @@ export function ShopOrderPayload({
                         </span>
                       )}
                       {shipmentCode && (
-                        <Link
-                          to="/shipments/$shortcode"
-                          params={{ shortcode: shipmentCode }}
-                          className="font-mono text-xs underline"
-                        >
-                          {shipmentCode}
-                        </Link>
+                        <EntityRefLink entity="shipment" id={shipmentCode} />
                       )}
                     </Row>
                     {event.tracking_number &&

@@ -1,8 +1,12 @@
 import {
+  type DefaultError,
+  type FetchInfiniteQueryOptions,
+  type FetchQueryOptions,
   MutationCache,
   QueryCache,
   QueryClient,
   QueryClientProvider,
+  type QueryKey,
 } from "@tanstack/react-query";
 import { SkulletProvider } from "skullet/react";
 import { z } from "zod";
@@ -73,10 +77,53 @@ const productionMutationSuccessRuntime: RootMutationSuccessRuntime = {
   },
 };
 
+/**
+ * Prefetches (`prefetchQuery` / `prefetchInfiniteQuery`) warm the cache ahead
+ * of navigation with no mounted observer. Marking them speculative by default
+ * keeps hover-preload failures from toasting on an unrelated page while still
+ * surfacing errors once a route mounts and subscribes.
+ */
+class CubbyQueryClient extends QueryClient {
+  override prefetchQuery<
+    TQueryFnData = unknown,
+    TError = DefaultError,
+    TData = TQueryFnData,
+    TQueryKey extends QueryKey = QueryKey,
+  >(
+    options: FetchQueryOptions<TQueryFnData, TError, TData, TQueryKey>,
+  ): Promise<void> {
+    return super.prefetchQuery({
+      ...options,
+      meta: { speculative: true, ...options.meta },
+    });
+  }
+
+  override prefetchInfiniteQuery<
+    TQueryFnData,
+    TError = DefaultError,
+    TData = TQueryFnData,
+    TQueryKey extends QueryKey = QueryKey,
+    TPageParam = unknown,
+  >(
+    options: FetchInfiniteQueryOptions<
+      TQueryFnData,
+      TError,
+      TData,
+      TQueryKey,
+      TPageParam
+    >,
+  ): Promise<void> {
+    return super.prefetchInfiniteQuery({
+      ...options,
+      meta: { speculative: true, ...options.meta },
+    });
+  }
+}
+
 export function getContext(
   mutationSuccessRuntime: RootMutationSuccessRuntime = productionMutationSuccessRuntime,
 ) {
-  const queryClient = new QueryClient({
+  const queryClient: QueryClient = new CubbyQueryClient({
     // Start already transports Dates, collections and shared references. A
     // second codec here copies every query before Start serializes it again.
     defaultOptions: QUERY_CLIENT_DEFAULT_OPTIONS,

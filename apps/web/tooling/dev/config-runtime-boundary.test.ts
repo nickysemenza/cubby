@@ -182,14 +182,15 @@ test("productionWorker preserves safety invariants, connection budget, and DO SQ
     }
   }
 
-  // Queue concurrency budget keeps pooled background connections <= 32.
+  // Queue concurrency budget keeps pooled background connections <= 48
+  // (the HYPERDRIVE_BACKGROUND origin_connection_limit).
   const queueConcurrency = (productionWorker.triggers ?? []).reduce(
     (sum, trigger) =>
       trigger.type === "queue" ? sum + (trigger.maxConcurrency ?? 1) : sum,
     0,
   );
   assert.ok(
-    2 * (queueConcurrency + 1 + 4) <= 32,
+    2 * (queueConcurrency + 1 + 4) <= 48,
     `Queue concurrency (${queueConcurrency}) exceeds Hyperdrive origin budget`,
   );
 

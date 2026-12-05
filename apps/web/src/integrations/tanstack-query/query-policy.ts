@@ -7,8 +7,8 @@ const MINUTE = 60_000;
 export const IDEMPOTENT_MUTATION_RETRY = 2;
 
 /**
- * Query-cache and mutation replay defaults. Browser query transport owns
- * transient database recovery before a result reaches the cache.
+ * Query-cache and mutation replay defaults. Server operation execution owns
+ * transient database read recovery before a failure reaches the cache.
  * Domain descriptors choose a cache
  * profile below; they do not restate these defaults.
  *

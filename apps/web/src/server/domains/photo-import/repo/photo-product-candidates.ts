@@ -58,6 +58,7 @@ import { getProductCoverImageUrlsByProductIds } from "~/server/domains/product/r
 import { loadProductInventoryEntries } from "~/server/domains/product/repo/lookup";
 import { mapProductExternalIds } from "~/server/domains/product/repo/mappers";
 import {
+  productDistinctiveWords,
   productIdentityOverlap,
   productIdentityWords,
 } from "~/server/domains/product/repo/product-identity-overlap";
@@ -668,11 +669,7 @@ export async function findPhotoProductCandidates(
             candidate.model?.trim().toLowerCase()) ||
           (candidate.sharedNameTerms.length >= 2 &&
             candidate.sharedNameTerms.length /
-              Math.max(
-                1,
-                productIdentityWords(name).size -
-                  productIdentityWords(brandName ?? "").size,
-              ) >=
+              Math.max(1, productDistinctiveWords(name, brandName).size) >=
               0.8)))
         ? ("strong" as const)
         : ("weak" as const),

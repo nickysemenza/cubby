@@ -14,6 +14,7 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty, run, shopSyncWindowReceipt } from "~/server/db/schema";
+import { attachShopOrderLineThumbnails } from "~/server/domains/purchase-import/operations/line-thumbnails";
 import {
   type RunRow,
   writeRunningAttemptProgress,
@@ -129,6 +130,7 @@ export async function advanceShopSync(
   cursor: RunPassCursor,
   owner: RunRow,
   account: Pick<ShopAccountRpc, "searchOrders">,
+  db?: Database,
 ): Promise<PassResult> {
   const party = owner.ledgerPartyId;
   if (
@@ -185,11 +187,20 @@ export async function advanceShopSync(
     ...(result.shipments ?? []).map((record) => mapShopOrder(record, true)),
   ]);
   for (const record of records) {
-    const linked = await claim.fenced((tx) =>
+    const outcome = await claim.fenced((tx) =>
       intakeShopOrder(tx, actor, party, owner.id, record),
     );
+    if (
+      db &&
+      outcome.purchaseId &&
+      record.candidate?.lines.some((line) => line.imageUrl)
+    )
+      await attachShopOrderLineThumbnails(db, {
+        purchaseId: outcome.purchaseId,
+        lines: record.candidate.lines,
+      });
     if (!bounded) continue;
-    if (linked) linkedIds.add(linked);
+    if (outcome.purchaseId) linkedIds.add(outcome.purchaseId);
     counts.linkedPurchases = linkedIds.size;
     if (record.row.source === "shipment") counts.standaloneShipments++;
     else if (record.row.source === "email") counts.emailOrders++;

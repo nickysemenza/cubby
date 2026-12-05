@@ -5,7 +5,7 @@ import {
   type VendorId,
   type RunId,
 } from "@cubby/schemas/identifiers";
-import { and, eq, or, sql } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, or, sql } from "drizzle-orm";
 
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
@@ -173,6 +173,46 @@ async function emailPurchase(
   return matches.length === 1 ? matches[0]!.id : null;
 }
 
+async function legacyMailOrderId(
+  db: Database,
+  row: MappedShopOrder["row"],
+  vendorId: VendorId,
+  member: LedgerPartyId,
+  aliases: NonNullable<MappedShopOrder["candidate"]>["orderAliases"],
+) {
+  if (!row.placedAt || row.total === null || row.currency !== "USD")
+    return null;
+  if (await purchaseForOrderAliases(db, aliases)) return null;
+  const day = householdLocalDate(row.placedAt);
+  const matches = await getDb(db)
+    .select({ id: purchase.id, orderId: purchase.orderId })
+    .from(purchase)
+    .leftJoin(vendorAccount, eq(vendorAccount.id, purchase.vendorAccountId))
+    .leftJoin(
+      entityExternalId,
+      and(
+        notDeleted(entityExternalId),
+        eq(entityExternalId.entityKind, "purchase"),
+        eq(entityExternalId.entityId, purchase.id),
+        eq(entityExternalId.source, "shopify"),
+        eq(entityExternalId.kind, "platform_order_id"),
+      ),
+    )
+    .where(
+      and(
+        notDeleted(purchase),
+        eq(purchase.vendorId, vendorId),
+        isNotNull(purchase.orderId),
+        isNull(entityExternalId.id),
+        eq(purchase.statedTotal, row.total),
+        sql`coalesce(${purchase.purchaserOverrideId},${vendorAccount.ledgerPartyId},${member}::uuid)=${member}::uuid`,
+        sql`${purchase.date} BETWEEN ${day}::date - 2 AND ${day}::date + 2`,
+      ),
+    )
+    .limit(2);
+  return matches.length === 1 ? matches[0]!.orderId : null;
+}
+
 export function intakeShopOrder(
   db: Database,
   actor: ActorContext,
@@ -234,6 +274,18 @@ export function intakeShopOrder(
           .from(vendor)
           .where(and(notDeleted(vendor), eq(vendor.id, vendorId)));
         if (!seller) throw new Error("Shop seller is no longer available.");
+        const matchedOrderId =
+          candidate.orderId ??
+          (await legacyMailOrderId(
+            tx,
+            row,
+            vendorId,
+            ledgerPartyId,
+            candidate.orderAliases,
+          ));
+        const effectiveCandidate = matchedOrderId
+          ? { ...candidate, orderId: matchedOrderId }
+          : candidate;
         const id = saved.shortcode;
         const code = await bookConnectedOrder(tx, actor, runId, {
           stableOrderId: id,
@@ -245,9 +297,9 @@ export function intakeShopOrder(
             checksum,
           },
           evidenceChecksum: checksum,
-          extraction: { status: "ready", candidate },
+          extraction: { status: "ready", candidate: effectiveCandidate },
           extractionRevision: "shop@1",
-          lineIds: candidate.lines.map((_, i) => id + ":" + i),
+          lineIds: effectiveCandidate.lines.map((_, i) => id + ":" + i),
           primaryDocumentImageId: null,
           screenshotImageId: null,
         });
@@ -285,6 +337,6 @@ export function intakeShopOrder(
         );
     }
     await recordChange(tx, { kind: "source", categories: ["shopOrder"] });
-    return shipmentPurchaseId;
+    return { purchaseId: shipmentPurchaseId };
   });
 }

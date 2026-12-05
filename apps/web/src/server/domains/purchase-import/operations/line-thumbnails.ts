@@ -40,20 +40,61 @@ export async function attachOrderLineThumbnails(
   },
   ports: ThumbnailPorts = { importImage: importImageFromUrl },
 ) {
+  await attachVerifiedThumbnails(
+    db,
+    input.purchaseId,
+    input.lines,
+    (raw) =>
+      retainLiteralLineLinks(raw, input.mailContent, []).imageUrl ?? null,
+    ports,
+  );
+}
+
+/**
+ * After a Shop sync commits, give each image-less Product its Shopify CDN line
+ * thumbnail as the item cover. Runs outside the sync transaction, best-effort.
+ */
+export async function attachShopOrderLineThumbnails(
+  db: Database,
+  input: {
+    purchaseId: PurchaseId;
+    lines: readonly ThumbnailLine[];
+  },
+  ports: ThumbnailPorts = { importImage: importImageFromUrl },
+) {
+  await attachVerifiedThumbnails(
+    db,
+    input.purchaseId,
+    input.lines,
+    (raw) => {
+      if (!raw.imageUrl || !URL.canParse(raw.imageUrl)) return null;
+      const parsed = new URL(raw.imageUrl);
+      return parsed.origin === "https://cdn.shopify.com" ? parsed.href : null;
+    },
+    ports,
+  );
+}
+
+async function attachVerifiedThumbnails(
+  db: Database,
+  purchaseId: PurchaseId,
+  lines: readonly ThumbnailLine[],
+  verifyImageUrl: (line: ThumbnailLine) => string | null,
+  ports: ThumbnailPorts,
+) {
   const titleCount = new Map<string, number>();
-  for (const line of input.lines)
+  for (const line of lines)
     titleCount.set(line.title, (titleCount.get(line.title) ?? 0) + 1);
-  for (const raw of input.lines) {
+  for (const raw of lines) {
     // A title two lines share cannot name one Product; skip rather than guess.
     if ((titleCount.get(raw.title) ?? 0) > 1) continue;
-    // Re-check at the point of fetching: only URLs the email itself shows.
-    const line = retainLiteralLineLinks(raw, input.mailContent, []);
-    if (!line.imageUrl) continue;
+    const imageUrl = verifyImageUrl(raw);
+    if (!imageUrl) continue;
     try {
-      const productId = await lineProduct(db, input.purchaseId, line.title);
+      const productId = await lineProduct(db, purchaseId, raw.title);
       if (!productId || (await hasImage(db, productId))) continue;
       const imported = await ports.importImage(db, {
-        sourceUrl: line.imageUrl,
+        sourceUrl: imageUrl,
         filenamePrefix: `order-line-${productId}`,
       });
       if (!imported) continue;
@@ -82,13 +123,13 @@ export async function attachOrderLineThumbnails(
           imageId,
           sortOrder: 0,
           purpose: "item",
-          idempotencyKey: `${THUMBNAIL_ATTACHMENT_PREFIX}${input.purchaseId}:${productId}`,
+          idempotencyKey: `${THUMBNAIL_ATTACHMENT_PREFIX}${purchaseId}:${productId}`,
         });
       });
     } catch (error) {
       log.warn("Order line thumbnail skipped", {
-        purchaseId: input.purchaseId,
-        title: line.title,
+        purchaseId,
+        title: raw.title,
         error,
       });
     }

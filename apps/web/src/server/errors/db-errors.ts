@@ -236,6 +236,18 @@ export function canRetryGateRefusal(error: UnparsedDatabaseError): boolean {
   );
 }
 
+/** True when this tracked read scope ran no write SQL and hit a transient DB error. */
+export function canRetryTransientDatabaseRead(
+  error: UnparsedDatabaseError,
+): boolean {
+  const outcome = writeOutcome.getStore();
+  return (
+    Boolean(outcome) &&
+    !outcome?.writePossible &&
+    isTransientConnectionError(error)
+  );
+}
+
 function isGateRefusal(value: unknown): value is Error {
   return (
     value instanceof Error &&
