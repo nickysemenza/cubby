@@ -10,6 +10,7 @@ import {
   launchMaintenanceRun,
   readMaintenanceStatus,
 } from "~/server/domains/maintenance/service/maintenance.service";
+import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import type { DurableSqlOperation } from "~/server/durable-sql-rpc";
 import { requestDerivedRebuild } from "~/server/generic/derived/repo/rebuild";
 import { wakeAfterCommit } from "~/server/kernel/wake";
@@ -33,8 +34,9 @@ export const maintenanceHandlers = implementOperationDomain(
       classifyImageProvenance(context.db, input, context.actorContext),
     backfillImageSearch: (context, input) =>
       backfillImageSearchDocuments(context.db, input),
-    doSqlRead: async (_context, input): Promise<DoSqlOut> =>
-      executeDoSql(
+    doSqlRead: async (context, input): Promise<DoSqlOut> => {
+      requireMemberControl(context.actorContext);
+      return executeDoSql(
         input.binding,
         input.name,
         input.sql
@@ -45,8 +47,10 @@ export const maintenanceHandlers = implementOperationDomain(
               write: false,
             }
           : { kind: "schema" },
-      ),
+      );
+    },
     doSqlWrite: async (context, input): Promise<DoSqlOut> => {
+      requireMemberControl(context.actorContext);
       doSqlLog.warn("operator_do_sql_write", {
         userId: context.auth.userId,
         binding: input.binding,

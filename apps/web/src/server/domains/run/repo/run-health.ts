@@ -91,6 +91,22 @@ export async function readRunHealthRows(
   };
 }
 
+function mergeExternalGateWait(
+  waitingOn: RunWaitingOn | null,
+  externalGate: ProviderGateState | null,
+  nowMs: number,
+): RunWaitingOn | null {
+  if (!waitingOn || waitingOn.until || !externalGate?.blockedUntil) {
+    return waitingOn;
+  }
+  if (Date.parse(externalGate.blockedUntil) <= nowMs) return waitingOn;
+  return {
+    ...waitingOn,
+    until: externalGate.blockedUntil,
+    detail: externalGate.lastErrorDetail ?? waitingOn.detail,
+  };
+}
+
 export function buildRunHealth(
   rows: Awaited<ReturnType<typeof readRunHealthRows>>,
   input: {
@@ -114,18 +130,14 @@ export function buildRunHealth(
   const funding =
     input.failureCode === "execution_limit" &&
     ["paused_auth", "needs_review"].includes(input.status);
-  const rawWaitingOn = funding
-    ? { cause: "funding", until: null, detail: "Waiting for AI funding" }
-    : rows.waitingOn;
   const externalGate = input.externalGate ?? null;
-  const waitingOn =
-    rawWaitingOn && !rawWaitingOn.until && externalGate?.blockedUntil
-      ? {
-          ...rawWaitingOn,
-          until: externalGate.blockedUntil,
-          detail: externalGate.lastErrorDetail ?? rawWaitingOn.detail,
-        }
-      : rawWaitingOn;
+  const waitingOn = mergeExternalGateWait(
+    funding
+      ? { cause: "funding", until: null, detail: "Waiting for AI funding" }
+      : rows.waitingOn,
+    externalGate,
+    input.now.getTime(),
+  );
   const stallReason =
     (actualLease && !actualLease.expired) || waitingOn
       ? null

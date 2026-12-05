@@ -33,3 +33,14 @@ export async function notifyHouseholdMachineryDirty(now = Date.now()) {
     // SILENT: Dirty signal is best-effort; recovery falls back to the next pass/alarm cycle that already opens Neon.
   }
 }
+
+/** Clear the fallback dirty alarm once the kernel finishes draining due work. */
+export async function markHouseholdMachineryDirtyDrained(now = Date.now()) {
+  const stub = getHouseholdMachineryStub();
+  if (!stub) return;
+  try {
+    await retryDoCall(() => stub.markDirtyDrained(now), { maxAttempts: 2 });
+  } catch {
+    // SILENT: Best-effort cleanup; an unacknowledged dirty flag only causes one bounded drain check.
+  }
+}

@@ -139,7 +139,8 @@ export class HouseholdMachineryDurableObject
     let nextAt: number | null = earliestPass?.earliest ?? null;
     if (dirty.neonHasDirty !== 0) {
       const quietEnd = quietHoursEndAt(now);
-      const dirtyWake = quietEnd ?? now + 1_000;
+      // 60s fallback prevents duplicate queue wakes while wakeKernel drains directly in Ship 1-3.
+      const dirtyWake = quietEnd ?? now + 60_000;
       nextAt = nextAt === null ? dirtyWake : Math.min(nextAt, dirtyWake);
     }
     if (nextAt === null) {
