@@ -18,6 +18,8 @@ import type { DriftPolicy } from "~/server/kernel/api";
 
 export const historicalAttachmentRule = "historical-evidence-alias-attachment";
 export const legacyProviderAttachmentRule = "legacy-provider-alias-attachment";
+export const renamedReexportAttachmentRule =
+  "renamed-account-reexport-attachment";
 const oneToOneCopyAttachmentRule = "one-to-one-copy-attachment";
 
 const uuidSchema = z.uuid();
@@ -126,6 +128,9 @@ export const keyedHistoricalAttachment: NonNullable<
         legacyProviderPeerCount: number;
         legacyProviderPeerMatch: boolean;
         otherSameSourceConflict: boolean;
+        sameSourceOwnerCount: number;
+        renamedReexportRawDescription: string | null;
+        renamedReexportCompetitor: boolean;
         crossSourceOwnerCount: number;
         sameSourceWindowCompetitor: boolean;
         ownAttached: boolean;
@@ -193,17 +198,26 @@ export const keyedHistoricalAttachment: NonNullable<
       ),
       legacy_provider_peers AS (
         SELECT DISTINCT
-          min(CASE WHEN "identityKind" = ${sourceOccurrenceIdentityKind.enum.provider} THEN "occurrenceId"::text END)::uuid AS "providerId",
-          min(CASE WHEN "identityKind" = ${sourceOccurrenceIdentityKind.enum.provider} THEN "acceptedTransactionId"::text END)::uuid AS "providerAcceptedTransactionId"
+          min(CASE WHEN "occurrenceId" <> ${occurrenceId}::uuid THEN "occurrenceId"::text END)::uuid AS "partnerId"
         FROM v1_members
         GROUP BY source, value
         HAVING count(*) = 2
-           AND count(*) FILTER (WHERE "occurrenceId" = ${occurrenceId}::uuid AND "identityKind" IN (${sourceOccurrenceIdentityKind.enum.legacy}, ${sourceOccurrenceIdentityKind.enum.positioned}) AND "reviewState" = ${sourceOccurrenceReviewState.enum.ready}) = 1
+           AND count(*) FILTER (WHERE "occurrenceId" = ${occurrenceId}::uuid AND "reviewState" = ${sourceOccurrenceReviewState.enum.ready}) = 1
+           AND count(*) FILTER (WHERE "identityKind" IN (${sourceOccurrenceIdentityKind.enum.legacy}, ${sourceOccurrenceIdentityKind.enum.positioned}) AND "reviewState" = ${sourceOccurrenceReviewState.enum.ready}) = 1
            AND count(*) FILTER (WHERE "identityKind" = ${sourceOccurrenceIdentityKind.enum.provider} AND "reviewState" = ${sourceOccurrenceReviewState.enum.ready}) = 1
            AND count(DISTINCT "amountMinor") = 1
       ),
       tx_owners AS (
-        SELECT other.id, other.source, other."reviewState", other.disposition, other_head."amountMinor"
+        SELECT
+          other.id,
+          other.source,
+          other."reviewState",
+          other.disposition,
+          other_head."amountMinor",
+          other_head."statementDate",
+          other_head."batchId",
+          other_head."accountDescriptor",
+          other_head."rawDescription"
         FROM "SourceOccurrence" other
         JOIN "SourceTransactionRecord" other_head
           ON other_head.id = other."currentObservationId"
@@ -243,15 +257,51 @@ export const keyedHistoricalAttachment: NonNullable<
         (SELECT count(*)::int FROM legacy_provider_peers) AS "legacyProviderPeerCount",
         EXISTS (
           SELECT 1 FROM legacy_provider_peers lp
-          JOIN tx_owners t ON t.id = lp."providerId"
+          JOIN tx_owners t ON t.id = lp."partnerId"
           WHERE t.source = o.source
             AND t."amountMinor" = ft."amountMinor"
         ) AS "legacyProviderPeerMatch",
         EXISTS (
           SELECT 1 FROM tx_owners t
           WHERE t.source = o.source
-            AND t.id NOT IN (SELECT "providerId" FROM legacy_provider_peers)
+            AND t.id NOT IN (SELECT "partnerId" FROM legacy_provider_peers)
         ) AS "otherSameSourceConflict",
+        (SELECT count(*)::int FROM tx_owners t WHERE t.source = o.source) AS "sameSourceOwnerCount",
+        (
+          SELECT t."rawDescription"
+          FROM tx_owners t
+          WHERE t.source = o.source
+            AND t."reviewState" = ${sourceOccurrenceReviewState.enum.ready}
+            AND t.disposition = ${sourceTransactionRecordDisposition.enum.open}
+            AND t."amountMinor" = head."amountMinor"
+            AND t."statementDate" = head."statementDate"
+            AND t."batchId" IS DISTINCT FROM head."batchId"
+            AND t."accountDescriptor" IS DISTINCT FROM head."accountDescriptor"
+          LIMIT 1
+        ) AS "renamedReexportRawDescription",
+        EXISTS (
+          SELECT 1
+          FROM "SourceOccurrence" other
+          JOIN "SourceTransactionRecord" other_head
+            ON other_head.id = other."currentObservationId"
+           AND ${notDeleted("other_head")}
+          WHERE other.id <> o.id
+            AND other.id NOT IN (SELECT t.id FROM tx_owners t WHERE t.source = o.source)
+            AND other.source = o.source
+            AND ${notDeleted("other")}
+            AND other."withdrawnAt" IS NULL
+            AND other."supersededByOccurrenceId" IS NULL
+            AND other.disposition <> ${sourceTransactionRecordDisposition.enum.ignored}
+            AND other_head."amountMinor" = head."amountMinor"
+            AND other_head."statementDate" = head."statementDate"
+            AND (
+              other."accountId" = ft."accountId"
+              OR other_head."accountDescriptor" = head."accountDescriptor"
+              OR other_head."accountDescriptor" IN (
+                SELECT t."accountDescriptor" FROM tx_owners t WHERE t.source = o.source
+              )
+            )
+        ) AS "renamedReexportCompetitor",
         (
           SELECT count(*)::int FROM tx_owners t
           WHERE t.source <> o.source
@@ -320,13 +370,22 @@ export const keyedHistoricalAttachment: NonNullable<
     ) {
       rule = historicalAttachmentRule;
     } else if (
-      (row.identityKind === sourceOccurrenceIdentityKind.enum.legacy ||
-        row.identityKind === sourceOccurrenceIdentityKind.enum.positioned) &&
       row.legacyProviderPeerCount === 1 &&
       row.legacyProviderPeerMatch &&
       !row.otherSameSourceConflict
     ) {
       rule = legacyProviderAttachmentRule;
+    } else if (
+      (row.identityKind === sourceOccurrenceIdentityKind.enum.legacy ||
+        row.identityKind === sourceOccurrenceIdentityKind.enum.positioned) &&
+      row.sameSourceOwnerCount === 1 &&
+      !row.renamedReexportCompetitor &&
+      row.renamedReexportRawDescription !== null &&
+      canonicalDescriptor(row.rawDescription ?? "").length > 0 &&
+      canonicalDescriptor(row.rawDescription ?? "") ===
+        canonicalDescriptor(row.renamedReexportRawDescription)
+    ) {
+      rule = renamedReexportAttachmentRule;
     } else if (
       !row.sameSourceConflict &&
       row.crossSourceOwnerCount >= 1 &&
