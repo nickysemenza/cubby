@@ -63,7 +63,10 @@ import {
   PASS_TRANSIENT_FAILURES_PER_ATTEMPT,
   passRoutineSql,
 } from "~/server/kernel/pass-timing";
-import { quietHoursWaitCause } from "~/server/kernel/quiet-hours";
+import {
+  quietHoursWaitCause,
+  workAdmissionQuietHoursEnd,
+} from "~/server/kernel/quiet-hours";
 import { wakeAfterCommit } from "~/server/kernel/wake";
 import { WorkSupersededError } from "~/server/kernel/work-errors";
 import { call, leased, runEffect } from "~/server/lib/effect-runtime";
@@ -250,7 +253,13 @@ async function advance(
   // A mail discovery Run denied admission waits on its mailbox, a plain
   // deadline: the Run's own reason names the queue, never provider capacity.
   const admissionWait = (at: Date | "vacancy" | null): PassResult | null =>
-    at && { cursor, done: false, availableAt: at === "vacancy" ? null : at };
+    at && {
+      cursor,
+      done: false,
+      availableAt: at === "vacancy" ? null : at,
+      ...(at !== "vacancy" &&
+        workAdmissionQuietHoursEnd() && { waitForDaylight: true as const }),
+    };
   if (
     before.status === "paused" &&
     before.failureCode === RUN_ASK_OUTCOME_WAIT
@@ -702,5 +711,22 @@ export async function liveCoordinatorRuns(db: Database): Promise<string[]> {
 }
 
 /** Stop a Run's Pass; a live page stops at its next renewal or fence. */
-export const cancelRunPass = (db: Database, runId: string) =>
-  cancelWork(db, passTarget(runId));
+export async function cancelRunPass(db: Database, runId: string) {
+  await cancelWork(db, passTarget(runId));
+  const parsed = runEntityId.safeParse(runId);
+  if (!parsed.success) return;
+  const [owner] = await getDb(db)
+    .select({ purpose: run.purpose, party: run.ledgerPartyId })
+    .from(run)
+    .where(eq(run.id, parsed.data))
+    .limit(1);
+  if (owner?.purpose === "shop_sync" && owner.party) {
+    const { getShopAccountNamespace } = await import("~/server/cf-env");
+    await getShopAccountNamespace()
+      ?.getByName(owner.party)
+      .cancelPendingFetch(runId)
+      .catch(() => {
+        // SILENT: DO cleanup is best-effort; an alarm wake sees the cancelled Run.
+      });
+  }
+}

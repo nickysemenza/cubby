@@ -349,6 +349,7 @@ export const nocTopologyData = z.object({
         wakes: count,
         maxAcquireMs: z.number().nonnegative(),
         quietHour: z.boolean(),
+        quietNoProgressClaims: count.default(0),
         unexpectedQuietWake: z.boolean(),
       }),
     )

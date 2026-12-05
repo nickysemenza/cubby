@@ -156,6 +156,7 @@ const data: NocTopologyData = {
     wakes: hour === 3 ? 1 : hour >= 7 && hour < 23 ? 2 : 0,
     maxAcquireMs: 120,
     quietHour: hour >= 23 || hour < 7,
+    quietNoProgressClaims: 0,
     unexpectedQuietWake: hour === 3,
   })),
   neonTimelineObserved: true,

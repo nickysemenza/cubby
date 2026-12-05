@@ -1,12 +1,36 @@
 import type { DurableObjectState } from "@cloudflare/workers-types";
+import {
+  BACKGROUND_TASK_MESSAGE_VERSION,
+  type BackgroundTaskMessageInput,
+} from "@cubby/schemas/queue-messages";
+import { createLogger } from "@cubby/worker-tracing";
 
+import { admissionClockOffset, quietHoursEnd } from "~/lib/household-date";
+import { RUN_EXECUTE_PASS } from "~/server/domains/run/repo/run-execution";
 import { SqlDurableObject } from "~/server/durable-sql-object";
 
-import type { ShopOrderSearch, ShopRead } from "../policy/read";
-import { ShopAccountStore } from "../repo/account-store";
+import type {
+  ShopOrderSearch,
+  ShopPendingFetchInput,
+  ShopRead,
+} from "../policy/read";
+import {
+  PREFETCH_TTL_MS,
+  PREFETCH_WAKE_RETRY_MS,
+  ShopAccountStore,
+  shopSearchCacheKey,
+  type PendingShopFetch,
+} from "../repo/account-store";
 import type { ShopMcpClient } from "../service/mcp-client";
 import { ShopOAuthSession } from "../service/oauth";
 import type { ShopAccountRpc } from "./rpc";
+
+const log = createLogger("shop.do");
+function quietHoursEndAt(ms: number): number | null {
+  const offset = admissionClockOffset();
+  const end = quietHoursEnd(new Date(ms + offset));
+  return end ? end.getTime() - offset : null;
+}
 
 export class ShopAccountDurableObject
   extends SqlDurableObject
@@ -95,11 +119,162 @@ export class ShopAccountDurableObject
   pollDevice() {
     return this.oauth.pollDevice();
   }
-  disconnect() {
+  async disconnect() {
+    await this.store.clearAllFetches();
+    await this.ctx.storage.deleteAlarm();
     return this.oauth.disconnect();
   }
   searchOrders(input: ShopOrderSearch) {
     return this.shopRead((shop) => shop.searchOrders(input));
+  }
+  async schedulePendingFetch(input: ShopPendingFetchInput) {
+    const now = Date.now();
+    const requested = Math.max(input.readyAt, now + 1_000);
+    const morning = quietHoursEndAt(requested);
+    const readyAt = morning ? Math.max(requested, morning) : requested;
+    await this.store.schedulePendingFetch({ ...input, readyAt });
+    await this.rearmAlarm(now);
+  }
+  async consumePrefetchedOrders(runId: string, request: ShopOrderSearch) {
+    const result = await this.store.consumePrefetched(runId, request);
+    await this.rearmAlarm();
+    return result;
+  }
+  async cancelPendingFetch(runId: string) {
+    await this.store.cancelFetch(runId);
+    await this.rearmAlarm();
+  }
+  async alarm(): Promise<void> {
+    const now = Date.now();
+    await this.ctx.storage.deleteAlarm();
+    if (quietHoursEndAt(now)) {
+      await this.rearmAlarm(now);
+      return;
+    }
+    await this.deliverStalePrefetched(now);
+    const gateWait = await this.store.retryAfterMs();
+    if (gateWait > 0) {
+      await this.rearmAlarm(now);
+      return;
+    }
+    const pending = await this.store.listPendingFetches();
+    const due = this.pickNextDueFetch(pending, now);
+    if (!due) {
+      await this.rearmAlarm(now);
+      return;
+    }
+    try {
+      const response = await this.searchOrders(due.request);
+      if (!response.ok && response.code === "shop_rate_limited") {
+        const afterNow = Date.now();
+        const nextReady = afterNow + response.retryAfterMs;
+        const nextMorning = quietHoursEndAt(nextReady);
+        await this.store.schedulePendingFetch({
+          ...due,
+          readyAt: nextMorning ? Math.max(nextReady, nextMorning) : nextReady,
+        });
+        await this.rearmAlarm(afterNow);
+        return;
+      }
+      const fetchedAt = Date.now();
+      const cached = {
+        runId: due.runId,
+        generation: due.generation,
+        requestKey: shopSearchCacheKey(due.request),
+        fetchedAt,
+        lastWakeAt: fetchedAt,
+        response,
+      };
+      await this.store.savePrefetched(cached);
+      const woke = await this.enqueueRunWake(due.runId);
+      if (!woke)
+        await this.store.updatePrefetched({ ...cached, lastWakeAt: 0 });
+    } catch (error) {
+      log.warn("shop_pending_fetch_failed", {
+        runId: due.runId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      await this.store.deletePendingFetch(due.runId);
+      await this.enqueueRunWake(due.runId);
+    }
+    await this.rearmAlarm();
+  }
+  private pickNextDueFetch(
+    entries: readonly PendingShopFetch[],
+    now: number,
+  ): PendingShopFetch | null {
+    const due = entries.filter((entry) => entry.readyAt <= now);
+    if (!due.length) return null;
+    due.sort((a, b) => {
+      if (a.mode !== b.mode) return a.mode === "incremental" ? -1 : 1;
+      return a.readyAt - b.readyAt;
+    });
+    return due[0] ?? null;
+  }
+  private async deliverStalePrefetched(now: number) {
+    const prefetched = await this.store.listPrefetched();
+    for (const entry of prefetched) {
+      if (now - entry.fetchedAt > PREFETCH_TTL_MS) {
+        await this.store.deletePrefetched(entry.runId);
+        continue;
+      }
+      if (now - entry.lastWakeAt >= PREFETCH_WAKE_RETRY_MS) {
+        const woke = await this.enqueueRunWake(entry.runId);
+        if (woke)
+          await this.store.updatePrefetched({ ...entry, lastWakeAt: now });
+      }
+    }
+  }
+  private async enqueueRunWake(runId: string): Promise<boolean> {
+    const queue = this.env.BACKGROUND_QUEUE;
+    if (!queue) return false;
+    try {
+      await queue.sendBatch([
+        {
+          body: {
+            version: BACKGROUND_TASK_MESSAGE_VERSION,
+            queueType: "background",
+            admitted: true,
+            wakePasses: [{ name: RUN_EXECUTE_PASS, key: runId }],
+          } satisfies BackgroundTaskMessageInput,
+        },
+      ]);
+      return true;
+    } catch (error) {
+      log.error("shop_wake_enqueue_failed", {
+        runId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
+  }
+  private async rearmAlarm(now = Date.now()) {
+    const [pending, prefetched, gateWait] = await Promise.all([
+      this.store.listPendingFetches(),
+      this.store.listPrefetched(),
+      this.store.retryAfterMs(),
+    ]);
+    const candidates: number[] = [];
+    const gateUntil = gateWait > 0 ? now + gateWait : 0;
+    for (const entry of pending) {
+      candidates.push(Math.max(entry.readyAt, gateUntil));
+    }
+    for (const entry of prefetched) {
+      if (now - entry.fetchedAt > PREFETCH_TTL_MS) continue;
+      candidates.push(
+        entry.lastWakeAt > 0
+          ? entry.lastWakeAt + PREFETCH_WAKE_RETRY_MS
+          : now + PREFETCH_WAKE_RETRY_MS,
+      );
+    }
+    if (!candidates.length) {
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
+    let nextAt = Math.max(now + 1_000, Math.min(...candidates));
+    const morning = quietHoursEndAt(nextAt);
+    if (morning) nextAt = Math.max(nextAt, morning);
+    await this.ctx.storage.setAlarm(nextAt);
   }
   getOrder(id: string) {
     return this.shopRead((shop) => shop.getOrder(id));

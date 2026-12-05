@@ -56,6 +56,7 @@ import {
   askEligibleAt,
   askRoutineSql,
   coalesceAskAvailability,
+  daylightYieldedPassCursorSql,
   freeAt,
   memberRunForPassSql,
   PASS_DEPLOY_FENCE,
@@ -68,6 +69,7 @@ import {
 import {
   drainAdmitsOvernight,
   firstStartAtSql,
+  stallsForDaylight,
   workAdmissionQuietHoursEnd,
 } from "~/server/kernel/quiet-hours";
 import { isoInstant, int8, decodeRows } from "~/server/kernel/sql-scalars";
@@ -317,11 +319,26 @@ export async function settleFailure(
         target.table !== "ScopeDirty"
           ? sql`"wakeVersion" <> ${wakeVersion}`
           : sql`false`;
+      const morning =
+        target.table === "Pass" && stallsForDaylight(cause)
+          ? workAdmissionQuietHoursEnd()
+          : null;
+      const daylightFloor =
+        morning && next !== "infinity"
+          ? sql`${morning.toISOString()}::timestamp`
+          : sql`'-infinity'::timestamp`;
       return settle(sql`
         UPDATE ${tableOf(target)} SET "claimToken" = NULL, "claimDeadline" = NULL,
           "availableAt" = CASE WHEN ${released} THEN now() ELSE greatest(${next}::timestamp,
+            ${daylightFloor},
             ${target.table === "ScopeDirty" ? scopeRetry.at(sql`attempts`, sql`'-infinity'::timestamp`) : sql`'-infinity'::timestamp`},
             ${cause === "provider_capacity" ? sql`now() + ${contentionBackoff(tableOf(target))}` : sql`'-infinity'::timestamp`}) END,
+          ${
+            morning
+              ? sql`"admittedAt" = CASE WHEN ${released} THEN "admittedAt" ELSE NULL END,
+                cursor = CASE WHEN ${released} THEN cursor ELSE ${daylightYieldedPassCursorSql(sql`cursor`)} END,`
+              : sql``
+          }
           "waitCause" = CASE WHEN ${released} THEN NULL ELSE ${cause} END,
           "lastError" = ${raw}, "updatedAt" = now()
         WHERE ${owned}`);
@@ -330,10 +347,17 @@ export async function settleFailure(
       const contention = gateContention(error);
       if (target.table === "Pass") {
         if (contention) {
+          const morning = workAdmissionQuietHoursEnd();
+          const retryTarget = retryAt(
+            sql`attempts`,
+            sql`now() + ${contentionBackoff(sql`"Pass"`)}`,
+          );
           await q.execute(sql`
             UPDATE "Pass" SET "claimToken" = NULL, "claimDeadline" = NULL,
               attempts = CASE WHEN ${retrying} THEN "maxAttempts" + 1 ELSE attempts END,
-              "availableAt" = ${retryAt(sql`attempts`, sql`now() + ${contentionBackoff(sql`"Pass"`)}`)}, "updatedAt" = now(),
+              "availableAt" = ${morning ? sql`greatest(${retryTarget}, ${morning.toISOString()}::timestamp)` : retryTarget},
+              ${morning ? sql`"admittedAt" = NULL, cursor = ${daylightYieldedPassCursorSql(sql`cursor`)},` : sql``}
+              "updatedAt" = now(),
               "waitCause" = ${kernelWaitCause.enum.gate_contention}, "lastError" = NULL
             WHERE ${owned}`);
           return failure;

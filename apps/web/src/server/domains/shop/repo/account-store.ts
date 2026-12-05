@@ -2,6 +2,13 @@ import type { DurableObjectStorage } from "@cloudflare/workers-types";
 
 import type { ShopStatus } from "~/contracts/shop.contract";
 
+import type {
+  ShopOrders,
+  ShopOrderSearch,
+  ShopPendingFetchInput,
+  ShopRead,
+} from "../policy/read";
+
 type Credential = {
   accessToken: string;
   refreshToken: string | null;
@@ -24,6 +31,31 @@ export type ShopAccount = {
 };
 
 const MAX_RATE_LIMIT_BACKOFF_MS = 4 * 60 * 60_000;
+const PENDING_FETCH_PREFIX = "pendingFetch:";
+const PREFETCHED_PREFIX = "prefetched:";
+export const PREFETCH_TTL_MS = 30 * 60_000;
+export const PREFETCH_WAKE_RETRY_MS = 60_000;
+
+export type PendingShopFetch = ShopPendingFetchInput;
+export type PrefetchedShopFetch = {
+  runId: string;
+  generation: number;
+  requestKey: string;
+  fetchedAt: number;
+  lastWakeAt: number;
+  response: ShopRead<ShopOrders>;
+};
+
+export function shopSearchCacheKey(request: ShopOrderSearch): string {
+  return JSON.stringify({
+    q: request.query ?? null,
+    s: request.filters?.status ?? null,
+    f: request.filters?.date?.from ?? null,
+    t: request.filters?.date?.to ?? null,
+    c: request.pagination?.cursor ?? null,
+    l: request.pagination?.limit ?? null,
+  });
+}
 
 export class ShopAccountStore {
   constructor(private readonly storage: DurableObjectStorage) {}
@@ -88,5 +120,68 @@ export class ShopAccountStore {
   async clearLimitStreak() {
     if ((await this.storage.get<number>("consecutiveLimits")) !== undefined)
       await this.storage.delete("consecutiveLimits");
+  }
+  async schedulePendingFetch(entry: PendingShopFetch) {
+    await this.storage.transaction(async (tx) => {
+      await tx.put(PENDING_FETCH_PREFIX + entry.runId, entry);
+      await tx.delete(PREFETCHED_PREFIX + entry.runId);
+    });
+  }
+  async listPendingFetches(): Promise<PendingShopFetch[]> {
+    const entries = await this.storage.list<PendingShopFetch>({
+      prefix: PENDING_FETCH_PREFIX,
+    });
+    return [...entries.values()];
+  }
+  async deletePendingFetch(runId: string) {
+    await this.storage.delete(PENDING_FETCH_PREFIX + runId);
+  }
+  async savePrefetched(entry: PrefetchedShopFetch) {
+    await this.storage.transaction(async (tx) => {
+      await tx.put(PREFETCHED_PREFIX + entry.runId, entry);
+      await tx.delete(PENDING_FETCH_PREFIX + entry.runId);
+    });
+  }
+  async listPrefetched(): Promise<PrefetchedShopFetch[]> {
+    const entries = await this.storage.list<PrefetchedShopFetch>({
+      prefix: PREFETCHED_PREFIX,
+    });
+    return [...entries.values()];
+  }
+  async updatePrefetched(entry: PrefetchedShopFetch) {
+    await this.storage.put(PREFETCHED_PREFIX + entry.runId, entry);
+  }
+  async deletePrefetched(runId: string) {
+    await this.storage.delete(PREFETCHED_PREFIX + runId);
+  }
+  async consumePrefetched(
+    runId: string,
+    request: ShopOrderSearch,
+    now = Date.now(),
+  ): Promise<ShopRead<ShopOrders> | null> {
+    const key = PREFETCHED_PREFIX + runId;
+    const entry = await this.storage.get<PrefetchedShopFetch>(key);
+    if (!entry) return null;
+    await this.storage.delete(key);
+    if (
+      entry.requestKey !== shopSearchCacheKey(request) ||
+      now - entry.fetchedAt > PREFETCH_TTL_MS
+    )
+      return null;
+    return entry.response;
+  }
+  async cancelFetch(runId: string) {
+    await this.storage.delete([
+      PENDING_FETCH_PREFIX + runId,
+      PREFETCHED_PREFIX + runId,
+    ]);
+  }
+  async clearAllFetches() {
+    const [pending, prefetched] = await Promise.all([
+      this.storage.list({ prefix: PENDING_FETCH_PREFIX }),
+      this.storage.list({ prefix: PREFETCHED_PREFIX }),
+    ]);
+    const keys = [...pending.keys(), ...prefetched.keys()];
+    if (keys.length) await this.storage.delete(keys);
   }
 }

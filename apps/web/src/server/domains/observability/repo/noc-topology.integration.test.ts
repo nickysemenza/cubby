@@ -70,6 +70,15 @@ it("builds the ordered graph, isolates window and vendor evidence, and serves ea
           wakeCount: 2,
           maxAcquireMs: 850,
           quietRoutineWakes: 1,
+          quietNoProgressClaims: 0,
+        },
+        {
+          hour: "2026-12-04T09:00:00.000Z",
+          pacificHour: 1,
+          wakeCount: 4,
+          maxAcquireMs: 300,
+          quietRoutineWakes: 0,
+          quietNoProgressClaims: 3,
         },
       ],
     });
@@ -108,6 +117,17 @@ it("builds the ordered graph, isolates window and vendor evidence, and serves ea
     wakes: 2,
     maxAcquireMs: 850,
     quietHour: true,
+    quietNoProgressClaims: 0,
+    unexpectedQuietWake: true,
+  });
+  expect(
+    whole.data?.neonTimeline.find((hour) => hour.hourPacific === 1),
+  ).toEqual({
+    hourPacific: 1,
+    wakes: 4,
+    maxAcquireMs: 300,
+    quietHour: true,
+    quietNoProgressClaims: 3,
     unexpectedQuietWake: true,
   });
   for (const edge of whole.data!.edges) {

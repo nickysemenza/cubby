@@ -3,6 +3,7 @@ import { sql, type SQL } from "drizzle-orm";
 
 import type { UnparsedError } from "~/lib/error-utils";
 import type { Database } from "~/server/db";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 
 import type { BackgroundQueueBatch } from "../background-queue-types";
 import {
@@ -67,6 +68,34 @@ export async function handleBackgroundQueueBatch(
       await (
         await import("~/server/domains/image-processing/repo/image-processing-ring")
       ).ringDueDeviceWork(db);
+    const wakePasses = bodies.flatMap((body) => body?.wakePasses ?? []);
+    if (wakePasses.length > 0) {
+      const { PASS_DAYLIGHT_KEY } = await import("~/server/kernel/pass-timing");
+      const unique = [
+        ...new Map(
+          wakePasses.map((target) => [
+            `${target.name}\u0000${target.key}`,
+            target,
+          ]),
+        ).values(),
+      ];
+      const names = unique.map((target) => target.name);
+      const keys = unique.map((target) => target.key);
+      await repositoryQueries(db).execute(sql`
+        UPDATE "Pass" p
+        SET "availableAt" = now(),
+          "admittedAt" = coalesce(p."admittedAt", now()),
+          "waitCause" = NULL,
+          cursor = CASE WHEN jsonb_typeof(p.cursor) = 'object' THEN p.cursor - ${PASS_DAYLIGHT_KEY} ELSE p.cursor END,
+          "wakeVersion" = p."wakeVersion" + 1,
+          "updatedAt" = now()
+        FROM unnest(${textArrayParam(names)}, ${textArrayParam(keys)}) AS target(name, key)
+        WHERE p.name = target.name
+          AND p.key = target.key
+          AND p."doneAt" IS NULL
+          AND p."cancelledAt" IS NULL
+          AND (p."availableAt" = 'infinity'::timestamp OR p."availableAt" > now())`);
+    }
     const { result, future } = await collectDeliveryWakes(async () => {
       const { ran, exhausted } = await runProductionKernel(db, {
         budgetMs: KERNEL_SLICE_MS,

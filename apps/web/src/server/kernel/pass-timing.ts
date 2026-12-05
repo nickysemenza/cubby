@@ -62,14 +62,32 @@ export const memberRunForPassSql = (p: SQL) =>
  */
 export const PASS_MEMBER_KEY = "memberRequestedAt";
 
-/** `cursor` with the member promotion added; a non-object cursor is left alone. */
+/**
+ * Cursor key stamped when a stalled Pass releases its overnight admission
+ * during quiet hours (ADR 0030). Treats even a member-started Run's Pass as
+ * routine until 07:00 Pacific (or until a member explicitly restarts it).
+ */
+export const PASS_DAYLIGHT_KEY = "yieldedToDaylight";
+
+/** `cursor` with the member promotion added and any daylight yield cleared. */
 export const promotedPassCursorSql = (cursor: SQL): SQL =>
   sql`CASE WHEN ${cursor} IS NULL OR ${cursor} = 'null'::jsonb OR jsonb_typeof(${cursor}) = 'object'
-    THEN coalesce(nullif(${cursor}, 'null'::jsonb), '{}'::jsonb)
+    THEN (coalesce(nullif(${cursor}, 'null'::jsonb), '{}'::jsonb) - ${PASS_DAYLIGHT_KEY})
       || jsonb_build_object(${PASS_MEMBER_KEY}::text, now()::timestamp)
     ELSE ${cursor} END`;
+
+/** `cursor` with member promotion removed and daylight yield stamped. */
+export const daylightYieldedPassCursorSql = (cursor: SQL): SQL =>
+  sql`CASE WHEN ${cursor} IS NULL OR ${cursor} = 'null'::jsonb OR jsonb_typeof(${cursor}) = 'object'
+    THEN (coalesce(nullif(${cursor}, 'null'::jsonb), '{}'::jsonb) - ${PASS_MEMBER_KEY})
+      || jsonb_build_object(${PASS_DAYLIGHT_KEY}::text, now()::timestamp)
+    ELSE ${cursor} END`;
+
 export const passUnpromotedSql = (p: SQL): SQL =>
   sql`NOT coalesce(${p}.cursor ? ${PASS_MEMBER_KEY}, false)`;
+
+const passYieldedToDaylightSql = (p: SQL): SQL =>
+  sql`coalesce(${p}.cursor ? ${PASS_DAYLIGHT_KEY}, false)`;
 
 export const runOwnedPassRoutineSql = (p: SQL): SQL =>
   sql`(NOT ${memberRunForPassSql(p)} AND ${passUnpromotedSql(p)})`;
@@ -81,7 +99,7 @@ export function contentionBackoff(table: SQL): SQL {
 }
 
 export const passRoutineSql = (p: SQL): SQL =>
-  sql`(${p}."admittedAt" IS NULL AND ${runOwnedPassRoutineSql(p)})`;
+  sql`(${p}."admittedAt" IS NULL AND (${runOwnedPassRoutineSql(p)} OR ${passYieldedToDaylightSql(p)}))`;
 export const passEligibleAt = (p: SQL): SQL =>
   firstStartAtSql(passFreeAt(p), passRoutineSql(p));
 

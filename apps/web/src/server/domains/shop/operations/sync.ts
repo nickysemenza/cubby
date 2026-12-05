@@ -23,8 +23,10 @@ import {
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import type { RunPassCursor } from "~/server/domains/run/repo/run-execution";
 import { definePass, type Claim, type PassResult } from "~/server/kernel/api";
+import { workAdmissionQuietHoursEnd } from "~/server/kernel/quiet-hours";
 
 import { mapShopOrder } from "../policy/order";
+import type { ShopOrderSearch } from "../policy/read";
 import { intakeShopOrder } from "./order-intake";
 import type { ShopAccountRpc } from "./rpc";
 
@@ -58,14 +60,58 @@ const pageState = z.object({
 });
 const BACKFILL_RATE_LIMIT_YIELD_MS = 5_000;
 const BACKFILL_PAGE_PACE_MS = 60_000;
-function nextAvailableAt(
+type ShopSyncAccount = Pick<
+  ShopAccountRpc,
+  | "searchOrders"
+  | "schedulePendingFetch"
+  | "consumePrefetchedOrders"
+  | "cancelPendingFetch"
+>;
+type ShopPage = z.infer<typeof pageState>;
+function shopSearchRequest(
   mode: "incremental" | "backfill",
-  fallbackMs?: number,
-) {
-  const delayMs = mode === "backfill" ? BACKFILL_PAGE_PACE_MS : fallbackMs;
-  return delayMs !== undefined
-    ? { availableAt: new Date(Date.now() + delayMs) }
-    : {};
+  page: Pick<ShopPage, "from" | "to" | "recent" | "cursor">,
+): ShopOrderSearch {
+  const bounded = mode === "backfill" || page.recent;
+  return {
+    filters: {
+      status: mode === "incremental" && !page.recent ? "in_progress" : "all",
+      ...(bounded && { date: { from: page.from, to: page.to } }),
+    },
+    pagination: { limit: 10, ...(page.cursor && { cursor: page.cursor }) },
+  };
+}
+async function scheduleBackfillNext(
+  account: ShopSyncAccount,
+  ownerId: string,
+  cursor: RunPassCursor,
+  mode: "incremental" | "backfill",
+  nextPage: ShopPage,
+  delayMs?: number,
+  extra?: Partial<Pick<PassResult, "waitForDaylight" | "waitCause">>,
+): Promise<PassResult> {
+  const waitMs =
+    mode === "backfill" ? (delayMs ?? BACKFILL_PAGE_PACE_MS) : delayMs;
+  if (waitMs !== undefined) {
+    await account.schedulePendingFetch({
+      runId: ownerId,
+      generation: cursor.generation,
+      mode,
+      request: shopSearchRequest(mode, nextPage),
+      readyAt: Date.now() + waitMs,
+    });
+    return {
+      done: false,
+      cursor: { ...cursor, page: nextPage },
+      availableAt: null,
+      ...extra,
+    };
+  }
+  return {
+    done: false,
+    cursor: { ...cursor, page: nextPage },
+    ...extra,
+  };
 }
 const MS_PER_DAY = 86_400_000;
 function midpointPlainDate(from: string, to: string): string {
@@ -159,7 +205,7 @@ export async function advanceShopSync(
   claim: Claim,
   cursor: RunPassCursor,
   owner: RunRow,
-  account: Pick<ShopAccountRpc, "searchOrders">,
+  account: ShopSyncAccount,
   db?: Database,
 ): Promise<PassResult> {
   const party = owner.ledgerPartyId;
@@ -170,8 +216,10 @@ export async function advanceShopSync(
     !owner.actorUserId ||
     owner.deletedAt ||
     owner.retiredAt
-  )
+  ) {
+    await account.cancelPendingFetch(owner.id);
     return { cursor, done: true };
+  }
   const input = shopSyncInput.parse(owner.input);
   const until = (from: string) =>
     input.mode === "incremental"
@@ -183,16 +231,10 @@ export async function advanceShopSync(
   const bounded = input.mode === "backfill" || page.recent;
   const linkedIds = new Set(page.linkedIds);
   const counts = windowCounts.parse(page.counts ?? {});
-  const response = await account.searchOrders({
-    filters: {
-      status:
-        input.mode === "incremental" && !page.recent ? "in_progress" : "all",
-      ...(bounded && {
-        date: { from: page.from, to: page.to },
-      }),
-    },
-    pagination: { limit: 10, ...(page.cursor && { cursor: page.cursor }) },
-  });
+  const request = shopSearchRequest(input.mode, page);
+  const response =
+    (await account.consumePrefetchedOrders(owner.id, request)) ??
+    (await account.searchOrders(request));
   if (!response.ok) {
     if (response.code === "upstream_response_rejected") {
       if (!bounded) {
@@ -206,24 +248,21 @@ export async function advanceShopSync(
       }
       if (page.from < page.to) {
         const mid = midpointPlainDate(page.from, page.to);
-        return {
-          done: false,
-          cursor: {
-            ...cursor,
-            page: { from: page.from, to: mid },
-          },
-          ...nextAvailableAt(input.mode),
-        };
+        return scheduleBackfillNext(account, owner.id, cursor, input.mode, {
+          from: page.from,
+          to: mid,
+        });
       }
       if (!page.rejectedOnce) {
-        return {
-          done: false,
-          cursor: {
-            ...cursor,
-            page: { from: page.from, to: page.to, rejectedOnce: true },
-          },
-          ...nextAvailableAt(input.mode, 10_000),
-        };
+        return scheduleBackfillNext(
+          account,
+          owner.id,
+          cursor,
+          input.mode,
+          { from: page.from, to: page.to, rejectedOnce: true },
+          input.mode === "backfill" ? BACKFILL_PAGE_PACE_MS : 10_000,
+          workAdmissionQuietHoursEnd() ? { waitForDaylight: true } : undefined,
+        );
       }
       log.warn("skipping_day_after_upstream_response_rejected", {
         runId: owner.id,
@@ -232,12 +271,12 @@ export async function advanceShopSync(
       });
       if (page.to < input.to) {
         const from = shiftPlainDate(page.to, 1);
-        return {
-          done: false,
-          cursor: { ...cursor, page: { from, to: until(from) } },
-          ...nextAvailableAt(input.mode),
-        };
+        return scheduleBackfillNext(account, owner.id, cursor, input.mode, {
+          from,
+          to: until(from),
+        });
       }
+      await account.cancelPendingFetch(owner.id);
       await claim.fenced((tx) =>
         writeRunningAttemptProgress(tx, owner.id, cursor.generation, {
           status: "completed",
@@ -260,24 +299,24 @@ export async function advanceShopSync(
     });
     const yieldMs =
       input.mode === "backfill" ? BACKFILL_RATE_LIMIT_YIELD_MS : 0;
-    return {
-      cursor: {
-        ...cursor,
-        page: {
-          ...page,
-          counts,
-          lastRateLimit: {
-            at: new Date().toISOString(),
-            source: response.source,
-            retryAfterMs: response.retryAfterMs,
-            ...(response.detail && { detail: response.detail }),
-          },
+    return scheduleBackfillNext(
+      account,
+      owner.id,
+      cursor,
+      input.mode,
+      {
+        ...page,
+        counts,
+        lastRateLimit: {
+          at: new Date().toISOString(),
+          source: response.source,
+          retryAfterMs: response.retryAfterMs,
+          ...(response.detail && { detail: response.detail }),
         },
       },
-      done: false,
-      availableAt: new Date(Date.now() + response.retryAfterMs + yieldMs),
-      waitCause: "rate_limited",
-    };
+      response.retryAfterMs + yieldMs,
+      { waitCause: "rate_limited" },
+    );
   }
   const { lastRateLimit: _clearedRateLimit, ...activePage } = page;
   counts.pagesFetched++;
@@ -314,19 +353,12 @@ export async function advanceShopSync(
     else counts.nativeOrders++;
   }
   if (info.has_next_page && next)
-    return {
-      done: false,
-      cursor: {
-        ...cursor,
-        page: {
-          ...activePage,
-          counts,
-          linkedIds: [...linkedIds],
-          cursor: next,
-        },
-      },
-      ...nextAvailableAt(input.mode),
-    };
+    return scheduleBackfillNext(account, owner.id, cursor, input.mode, {
+      ...activePage,
+      counts,
+      linkedIds: [...linkedIds],
+      cursor: next,
+    });
   if (input.mode === "incremental" && !page.recent)
     return {
       done: false,
@@ -350,12 +382,12 @@ export async function advanceShopSync(
   );
   if (page.to < input.to) {
     const from = shiftPlainDate(page.to, 1);
-    return {
-      done: false,
-      cursor: { ...cursor, page: { from, to: until(from) } },
-      ...nextAvailableAt(input.mode),
-    };
+    return scheduleBackfillNext(account, owner.id, cursor, input.mode, {
+      from,
+      to: until(from),
+    });
   }
+  await account.cancelPendingFetch(owner.id);
   await claim.fenced((tx) =>
     writeRunningAttemptProgress(tx, owner.id, cursor.generation, {
       status: "completed",
