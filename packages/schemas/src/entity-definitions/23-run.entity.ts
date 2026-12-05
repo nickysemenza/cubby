@@ -148,6 +148,24 @@ export const { definition, readSchemas } = defineEntityModel({
   key: "run",
   edges: [
     fkEdge({
+      column: "ShopSyncWindowReceipt.runId",
+      from: "row:ShopSyncWindowReceipt",
+      to: "run",
+      ownership: {
+        kind: "excluded",
+        reason: "Historical sync window attribution.",
+      },
+      toEnd: {
+        role: "history",
+        label: "Shop sync windows",
+        description: "Windows completed by this Run.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason: "Coverage survives retirement of the sync Run.",
+        },
+      },
+    }),
+    fkEdge({
       column: "PhotoInventoryEvidence.runId",
       from: "row:PhotoInventoryEvidence",
       to: "run",

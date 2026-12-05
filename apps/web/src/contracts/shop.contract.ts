@@ -1,4 +1,5 @@
 import { shortcodeSchema } from "@cubby/schemas/identifiers";
+import { shopRateLimitSource } from "@cubby/schemas/shop-fields";
 import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
@@ -29,6 +30,7 @@ const liveRead = {
     z.object({
       ok: z.literal(false),
       code: z.literal("shop_rate_limited"),
+      source: shopRateLimitSource,
       retryAfterMs: z.int().nonnegative(),
     }),
   ]),

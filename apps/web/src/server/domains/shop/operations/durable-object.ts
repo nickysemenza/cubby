@@ -24,7 +24,7 @@ export class ShopAccountDurableObject
       const { ShopMcpClient } = await this.loadMcp();
       const profile = await new ShopMcpClient({
         retryAfterMs: () => this.store.retryAfterMs(),
-        limit: (ms: number) => this.store.limit(ms),
+        limit: (ms, http429) => this.store.limit(ms, http429),
         accessToken: async () => token,
       }).getAccount();
       return profile.buyer?.email ?? null;
@@ -41,7 +41,7 @@ export class ShopAccountDurableObject
       ({ ShopMcpClient }) =>
         new ShopMcpClient({
           retryAfterMs: () => this.store.retryAfterMs(),
-          limit: (ms: number) => this.store.limit(ms),
+          limit: (ms, http429) => this.store.limit(ms, http429),
           accessToken: () => this.oauth.accessToken(),
         }),
     );
@@ -59,14 +59,24 @@ export class ShopAccountDurableObject
     try {
       return { ok: true as const, data: await operation(shop) };
     } catch (error) {
-      if (error instanceof ShopRateLimitedError)
+      if (error instanceof ShopRateLimitedError) {
+        if (error.source === "local_gate") await this.store.recordDeferral();
         return {
           ok: false as const,
           code: error.code,
+          source: error.source,
           retryAfterMs: error.retryAfterMs,
         };
+      }
       throw error;
     }
+  }
+  async gateState() {
+    const [status, gate] = await Promise.all([
+      this.oauth.status(),
+      this.store.gate(),
+    ]);
+    return { connected: status.connected, ...gate };
   }
   status() {
     return this.oauth.status();

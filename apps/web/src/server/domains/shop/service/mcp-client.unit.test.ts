@@ -116,7 +116,7 @@ it.each(["http", "tool"])(
       code: "shop_rate_limited",
       retryAfterMs: 17000,
     });
-    expect(account.limit).toHaveBeenCalledWith(17000);
+    expect(account.limit).toHaveBeenCalledWith(17000, kind === "http");
     account.retryAfterMs.mockResolvedValue(1234);
     upstream.mockClear();
     await expect(client.getProduct("item")).rejects.toMatchObject({

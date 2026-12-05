@@ -12,10 +12,12 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { invalidateQualityOverview } from "~/server/db/freshness/client";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { repositoryAfterCommit } from "~/server/db/repository-access.boundary";
 import { dataExceptionRecord } from "~/server/db/retained-tables";
 import { historyHeldEmailSql } from "~/server/domains/email/repo/email-sql";
 import {
@@ -327,7 +329,14 @@ export async function publishQualitySnapshots(
       })),
     );
   }
-  return writtenEntityRows.parse(result).map((row) => row.entityId);
+  const changed = writtenEntityRows.parse(result).map((row) => row.entityId);
+  if (changed.length)
+    await repositoryAfterCommit(
+      db,
+      invalidateQualityOverview,
+      "observability.quality",
+    );
+  return changed;
 }
 
 /**

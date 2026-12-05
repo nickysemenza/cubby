@@ -6,7 +6,7 @@ import { readField, recordBaseFields } from "./field-policy";
 import { presenceOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
 
-const sources = z.enum(["shopify", "email", "shipment"]);
+import { shopOrderSource as sources } from "../shop-fields";
 const nullableText = <const K extends string>(key: K) =>
   readField(key, "text", z.string().nullable(), { nullable: true });
 const amount = <const K extends string>(key: K) =>

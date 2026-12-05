@@ -90,15 +90,18 @@ const columnBuilders = {
   text: "text",
   identifier: "uuid",
   timestamp: "timestamp",
+  timestamptz: "timestamp",
   json: "jsonb",
 } as const;
 
 const renderTableColumn = (column: EntityTableColumn) => {
   const name = JSON.stringify(column.key);
   let expression =
-    column.kind === "timestamp"
-      ? `timestamp(${name},{mode:"date"})`
-      : `${columnBuilders[column.kind]}(${name})`;
+    column.kind === "timestamptz"
+      ? `timestamp(${name},{mode:"date",withTimezone:true})`
+      : column.kind === "timestamp"
+        ? `timestamp(${name},{mode:"date"})`
+        : `${columnBuilders[column.kind]}(${name})`;
   if (column.notNull) expression += ".notNull()";
   if (column.type !== null) expression += `.$type<${column.type.export}>()`;
   if (column.defaultValue !== null)

@@ -8,6 +8,7 @@ import {
 import type {
   CachedDoorbellSession,
   DatabaseFreshnessRpc,
+  ObservabilitySnapshot,
   DoorbellSessionEntry,
 } from "~/server/db/freshness/rpc";
 
@@ -30,15 +31,47 @@ export class DatabaseFreshnessFake implements DatabaseFreshnessRpc {
     return fromPartial({ getByName: () => this });
   }
 
+  private readonly invalidated = new Map<string, number>();
+  private readonly snapshots = new Map<string, ObservabilitySnapshot>();
+  async readObservabilitySnapshot(key: string) {
+    if (!this.invalidated.has(key)) this.invalidated.set(key, 0);
+    return this.snapshots.get(key) ?? null;
+  }
+  async writeObservabilitySnapshot(
+    key: string,
+    version: number,
+    payload: string,
+    computedAt: string,
+  ) {
+    if ((this.snapshots.get(key)?.computedAt ?? "") <= computedAt)
+      this.snapshots.set(key, {
+        version,
+        payload,
+        computedAt,
+        dirty:
+          (this.invalidated.get(key) ?? 0) > Date.parse(computedAt) ? 1 : 0,
+      });
+  }
+  async markObservabilitySnapshotDirty(
+    keys = [...new Set([...this.invalidated.keys(), ...this.snapshots.keys()])],
+  ) {
+    for (const key of keys) {
+      this.invalidated.set(key, Date.now());
+      const row = this.snapshots.get(key);
+      if (row) row.dirty = 1;
+    }
+  }
   async lastMailCheck() {
     return this.mailCheck;
   }
 
   async acknowledgeMailCheck(key: string) {
+    await this.markObservabilitySnapshotDirty(["sources"]);
     if (!this.mailCheck || this.mailCheck < key) this.mailCheck = key;
   }
 
   async publishChanges(changes: DatabaseChanges) {
+    await this.markObservabilitySnapshotDirty();
     this.changes.push(changes);
   }
 

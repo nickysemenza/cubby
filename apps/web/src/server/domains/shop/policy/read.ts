@@ -1,3 +1,4 @@
+import type { shopRateLimitSource } from "@cubby/schemas/shop-fields";
 import type { z } from "zod";
 
 export type ShopOrderSearch = {
@@ -15,4 +16,9 @@ export type ShopOrders = ShopRecord & {
 };
 export type ShopRead<T> =
   | { ok: true; data: T }
-  | { ok: false; code: "shop_rate_limited"; retryAfterMs: number };
+  | {
+      ok: false;
+      code: "shop_rate_limited";
+      source: z.infer<typeof shopRateLimitSource>;
+      retryAfterMs: number;
+    };

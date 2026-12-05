@@ -744,6 +744,7 @@ export const { definition, readSchemas } = defineEntityModel({
   // A durable economic participant in the household ledger.
   storage: {
     columns: [
+      { key: "activitySeenAt", kind: "timestamptz" },
       // Auth ownership is intentionally storage-only: a member claims it from
       // Settings, never through generic ledger-party create/update forms.
       {

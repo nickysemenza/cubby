@@ -285,5 +285,6 @@ export function intakeShopOrder(
         );
     }
     await recordChange(tx, { kind: "source", categories: ["shopOrder"] });
+    return shipmentPurchaseId;
   });
 }

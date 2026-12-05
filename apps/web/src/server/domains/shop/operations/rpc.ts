@@ -8,6 +8,12 @@ import type {
 } from "../policy/read";
 
 export interface ShopAccountRpc {
+  gateState(): Promise<{
+    connected: boolean;
+    retryAt: string | null;
+    upstream429Count: number;
+    localDeferralCount: number;
+  }>;
   status(): Promise<ShopStatus>;
   startDevice(): Promise<ShopStatus>;
   pollDevice(): Promise<ShopStatus>;

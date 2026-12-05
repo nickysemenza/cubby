@@ -17,8 +17,23 @@ export type DoorbellSessionEntry = CachedDoorbellSession & {
   cachedUntilMs: number;
 };
 
+export type ObservabilitySnapshot = {
+  version: number;
+  computedAt: string;
+  dirty: number;
+  payload: string;
+};
+
 /** What callers reach through the `DB_FRESHNESS` stub; the Durable Object implements it. */
 export interface DatabaseFreshnessRpc {
+  readObservabilitySnapshot(key: string): Promise<ObservabilitySnapshot | null>;
+  writeObservabilitySnapshot(
+    key: string,
+    version: number,
+    payload: string,
+    computedAt: string,
+  ): Promise<void>;
+  markObservabilitySnapshotDirty(keys?: string[]): Promise<void>;
   lastMailCheck(): Promise<string | undefined>;
   acknowledgeMailCheck(key: string): Promise<void>;
   publishChanges(changes: DatabaseChanges, origin?: string): Promise<void>;

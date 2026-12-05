@@ -64,6 +64,12 @@ it("isolates member state, retains rotated credentials and gates rate limits thr
     ok: false,
     code: "shop_rate_limited",
   });
+  expect(await first.gateState()).toEqual({
+    connected: false,
+    retryAt: expect.any(String),
+    upstream429Count: 1,
+    localDeferralCount: 1,
+  });
   expect((await first.status()).retryAfterMs).toBeGreaterThan(0);
   expect((await second.status()).retryAfterMs).toBe(0);
 });

@@ -1,3 +1,4 @@
+import { emailProvider } from "@cubby/schemas/email-fields";
 import { parseBankDescriptor } from "@cubby/schemas/financial-transaction-fields";
 import type { SenderAttribution } from "@cubby/schemas/mail-coverage";
 import type { MailboxScopedQuery } from "@cubby/schemas/mailbox-research";
@@ -53,6 +54,35 @@ export const listMemberMailboxes = (db: Database) =>
     )
     .where(and(isNotNull(ledgerParty.userId), notDeleted(ledgerParty)))
     .orderBy(ledgerParty.name, account.accountId);
+
+/** Forwarded originals belong in coverage even when the member has no Google account. */
+export async function listCoverageMailboxes(db: Database) {
+  const [google, inbound] = await Promise.all([
+    listMemberMailboxes(db),
+    getDb(db)
+      .selectDistinct({
+        ledgerPartyId: ledgerParty.id,
+        memberShortcode: ledgerParty.shortcode,
+        name: ledgerParty.name,
+        userId: ledgerParty.userId,
+        mailboxId: email.mailboxId,
+      })
+      .from(email)
+      .innerJoin(ledgerParty, eq(ledgerParty.id, email.ledgerPartyId))
+      .where(
+        and(
+          notDeleted(email),
+          notDeleted(ledgerParty),
+          eq(email.provider, emailProvider.enum.inbound),
+        ),
+      )
+      .orderBy(ledgerParty.name, email.mailboxId),
+  ]);
+  return [
+    ...google.map((row) => ({ ...row, inbound: false })),
+    ...inbound.map((row) => ({ ...row, inbound: true })),
+  ];
+}
 
 /**
  * Transactions with no Purchase allocation. Unmatched-charge mail searches and

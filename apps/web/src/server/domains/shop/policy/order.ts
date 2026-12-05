@@ -2,6 +2,7 @@ import {
   extractedOrderCandidate,
   type ExtractedPurchaseLine,
 } from "@cubby/schemas/purchase-import";
+import { shopOrderSource } from "@cubby/schemas/shop-fields";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { z } from "zod";
 
@@ -15,7 +16,7 @@ const identifier = z.union([
 ]);
 const info = z.object({
   id: identifier,
-  source: z.enum(["shopify", "email", "shipment"]),
+  source: shopOrderSource,
   label: z.string().nullish(),
   status: z.string().nullish(),
   delivery_status: z.string().nullish(),

@@ -12,17 +12,29 @@ const log = createLogger("database-freshness");
 // The first RPC after a deploy cold-starts the Durable Object, measured at up
 // to ~2.5s; a tighter bound drops write notifications and leaves cached reads stale.
 const DATABASE_FRESHNESS_RPC_TIMEOUT_MS = 5000;
-const getPort = () =>
+export const getDatabaseFreshnessPort = () =>
   getDatabaseFreshnessNamespace()?.getByName("household", {
     locationHint: "wnam",
   });
+
+export async function invalidateQualityOverview(): Promise<void> {
+  try {
+    const target = getDatabaseFreshnessPort();
+    if (target)
+      await boundedRpc(() =>
+        target.markObservabilitySnapshotDirty(["quality"]),
+      );
+  } catch (error) {
+    log.warn("quality snapshot invalidation failed", { error });
+  }
+}
 
 /** Failure cannot turn an already committed write into a failed save. */
 export async function notifyDatabaseChanges(
   changes: DatabaseChanges,
 ): Promise<void> {
   try {
-    const target = getPort();
+    const target = getDatabaseFreshnessPort();
     if (!target) return;
     const origin = requestMutationOrigin();
     await afterResponse(() =>
