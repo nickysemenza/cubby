@@ -22,18 +22,23 @@ struct HouseholdPulseWidget: Widget {
 nonisolated struct HouseholdPulseEntry: TimelineEntry {
     let date: Date
     let snapshot: HouseholdPulseSnapshot?
+    let thumbnails: [String: Data]
 }
 
 nonisolated struct HouseholdPulseProvider: TimelineProvider {
     var store: HouseholdPulseSnapshotStore = .shared
+    var thumbnailStore: HouseholdPulseThumbnailStore = .shared
 
     func placeholder(in context: Context) -> HouseholdPulseEntry {
-        HouseholdPulseEntry(date: .now, snapshot: .sample)
+        HouseholdPulseEntry(date: .now, snapshot: .sample, thumbnails: [:])
     }
 
     func getSnapshot(in context: Context, completion: @escaping @Sendable (HouseholdPulseEntry) -> Void) {
         let stored = store.load()
-        completion(HouseholdPulseEntry(date: .now, snapshot: stored ?? (context.isPreview ? .sample : nil)))
+        completion(
+            HouseholdPulseEntry(
+                date: .now, snapshot: stored ?? (context.isPreview ? .sample : nil),
+                thumbnails: thumbnailStore.load()))
     }
 
     /// Re-reads the stored snapshot only. The app reloads this timeline whenever it stores a new
@@ -43,14 +48,17 @@ nonisolated struct HouseholdPulseProvider: TimelineProvider {
     ) {
         let now = Date.now
         let snapshot = store.load()
-        var entries = [HouseholdPulseEntry(date: now, snapshot: snapshot)]
+        let thumbnails = thumbnailStore.load()
+        var entries = [HouseholdPulseEntry(date: now, snapshot: snapshot, thumbnails: thumbnails)]
         guard let snapshot else {
             // Nothing stored yet, or the Keychain is still locked after a restart.
             completion(Timeline(entries: entries, policy: .after(now.addingTimeInterval(60 * 60))))
             return
         }
         let next = snapshot.nextReload(after: now)
-        if snapshot.isQuiet(at: now) { entries.append(HouseholdPulseEntry(date: next, snapshot: snapshot)) }
+        if snapshot.isQuiet(at: now) {
+            entries.append(HouseholdPulseEntry(date: next, snapshot: snapshot, thumbnails: thumbnails))
+        }
         completion(Timeline(entries: entries, policy: .after(next)))
     }
 }
@@ -150,18 +158,21 @@ struct HouseholdPulseWidgetView: View {
     }
 
     private func delivery(_ item: HouseholdPulseSnapshot.Delivery) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Label {
-                Text("\(item.vendorName) · Out for delivery").lineLimit(1)
-            } icon: {
-                Image(systemName: "shippingbox")
-            }
-            .font(.caption.weight(.medium))
-            if let ticks = item.convergenceLine {
-                Text(ticks)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+        let subtitle = [item.displayVendorContext, item.convergenceLine]
+            .compactMap { $0 }.joined(separator: " · ")
+        return HStack(alignment: .center, spacing: 6) {
+            DeliveryThumbnailView(
+                data: entry.thumbnails[item.shipmentShortcode], delivered: item.delivered, size: 24)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(item.displayTitle)
+                    .font(.caption.weight(.medium))
                     .lineLimit(1)
+                if !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
         }
         .accessibilityElement(children: .combine)
@@ -179,6 +190,7 @@ extension HouseholdPulseSnapshot {
             .init(
                 shipmentShortcode: "SHIP-0000", purchaseShortcode: "PUR-0000",
                 vendorName: "Example Store", carrier: "Carrier", etaDate: nil,
+                itemSummary: "Air Filter Pack + 1 more", itemCount: 2,
                 hasEmail: true, hasShop: true, hasCharge: false, delivered: false)
         ],
         quietHoursActive: false,
@@ -189,12 +201,12 @@ extension HouseholdPulseSnapshot {
 #Preview(as: .systemSmall) {
     HouseholdPulseWidget()
 } timeline: {
-    HouseholdPulseEntry(date: .now, snapshot: .sample)
-    HouseholdPulseEntry(date: .now, snapshot: nil)
+    HouseholdPulseEntry(date: .now, snapshot: .sample, thumbnails: [:])
+    HouseholdPulseEntry(date: .now, snapshot: nil, thumbnails: [:])
 }
 
 #Preview(as: .systemMedium) {
     HouseholdPulseWidget()
 } timeline: {
-    HouseholdPulseEntry(date: .now, snapshot: .sample)
+    HouseholdPulseEntry(date: .now, snapshot: .sample, thumbnails: [:])
 }

@@ -1,21 +1,25 @@
 import ActivityKit
 import CubbyKit
 import Foundation
+import ImageIO
 import Observation
+import UIKit
 import WidgetKit
 
-/// Reads `observability.householdPulse` for the Home Screen widget and the "Out for delivery"
-/// Live Activities. The widget extension has no session, so the app stores each read in the
-/// shared `HouseholdPulseSnapshotStore` and reloads the widget.
+/// Reads `observability.householdPulse` for the Home Screen widget and the consolidated
+/// "Out for delivery" Live Activity. The widget extension has no session, so the app stores each
+/// read in `HouseholdPulseSnapshotStore` and small delivery thumbnails in
+/// `HouseholdPulseThumbnailStore`, then reloads the widget.
 ///
 /// Overnight the server serves only its retained snapshot: a cold snapshot (`data == nil`) or a
-/// 503 keeps the stored pulse, and only a fresh pulse may start or end a delivery Activity, so a
+/// 503 keeps the stored pulse, and only a fresh pulse may start or end the delivery Activity, so a
 /// quiet night never ends an Activity for a parcel that is still on the truck.
 @MainActor
 final class HouseholdPulseCoordinator {
     static let shared = HouseholdPulseCoordinator()
 
     private let store: HouseholdPulseSnapshotStore
+    private let thumbnailStore: HouseholdPulseThumbnailStore
     private weak var model: AppModel?
     private var foreground = false
     private var observing = false
@@ -23,8 +27,12 @@ final class HouseholdPulseCoordinator {
     private var pendingDeliverySnapshot: HouseholdPulseSnapshot?
     private var lastRead = Date.distantPast
 
-    init(store: HouseholdPulseSnapshotStore = .shared) {
+    init(
+        store: HouseholdPulseSnapshotStore = .shared,
+        thumbnailStore: HouseholdPulseThumbnailStore = .shared
+    ) {
         self.store = store
+        self.thumbnailStore = thumbnailStore
     }
 
     func start(model: AppModel, foreground: Bool) {
@@ -101,49 +109,75 @@ final class HouseholdPulseCoordinator {
         if case .fresh(let snapshot) = outcome { await reconcileDeliveries(snapshot) }
     }
 
-    /// Sign-out removes household data from the Home Screen and the Lock Screen.
+    /// Sign-out removes household data and cached thumbnails from the Home Screen and Lock Screen.
     private func clear() async {
         refreshing?.cancel()
         pendingDeliverySnapshot = nil
         lastRead = .distantPast
         await Self.saveSnapshot(nil, to: store)
+        await Self.saveThumbnails([:], to: thumbnailStore)
         WidgetCenter.shared.reloadTimelines(ofKind: HouseholdPulseSnapshot.widgetKind)
         for id in await Self.runningActivities().map(\.id) { await Self.endActivity(id, state: nil) }
     }
 
     private func reconcileDeliveries(_ snapshot: HouseholdPulseSnapshot) async {
         let running = await Self.runningActivities()
-        let plan = DeliveryActivityPlan.plan(for: snapshot, tracked: Set(running.map(\.shipment)))
+        // Always collapse any duplicate activities so deliveries occupy at most one slot.
+        for duplicate in running.dropFirst() {
+            await Self.endActivity(duplicate.id, state: nil)
+        }
+        let primary = running.first
+        let plan = DeliveryActivityPlan.plan(for: snapshot, hasRunningActivity: primary != nil)
         let now = Date.now
-        for code in plan.end {
-            for activity in running where activity.shipment == code {
-                await Self.endActivity(activity.id, state: nil)
-            }
-        }
-        for item in plan.delivered {
-            for activity in running where activity.shipment == item.shipmentShortcode {
-                await Self.endActivity(activity.id, state: .init(item, now: now))
-            }
-        }
-        for item in plan.update {
-            let state = DeliveryActivityAttributes.ContentState(item, now: now)
-            for activity in running
-            where activity.shipment == item.shipmentShortcode && activity.state != state {
-                await Self.updateActivity(activity.id, state: state)
-            }
-        }
-        guard !plan.start.isEmpty else {
+
+        switch plan {
+        case .none:
             pendingDeliverySnapshot = nil
-            return
-        }
-        guard foreground else {
-            // Activity.request requires a foreground scene; retry once the app becomes active.
-            pendingDeliverySnapshot = snapshot
-            return
-        }
-        pendingDeliverySnapshot = nil
-        if let error = await Self.startActivities(plan.start, now: now) {
-            Diagnostics.report(error, context: "shipments.liveActivity.start")
+            await Self.clearThumbnailsIfNeeded(in: thumbnailStore)
+        case .endImmediate:
+            pendingDeliverySnapshot = nil
+            if let primary { await Self.endActivity(primary.id, state: nil) }
+            await Self.clearThumbnailsIfNeeded(in: thumbnailStore)
+        case .endDelivered(let summary):
+            pendingDeliverySnapshot = nil
+            let cached = await Self.syncThumbnails(for: summary.items, store: thumbnailStore)
+            if cached.changed {
+                WidgetCenter.shared.reloadTimelines(ofKind: HouseholdPulseSnapshot.widgetKind)
+            }
+            if let primary {
+                let state = DeliveryActivityAttributes.ContentState(
+                    summary, thumbnailKeys: cached.keys, now: now)
+                await Self.endActivity(primary.id, state: state)
+            }
+        case .update(let summary):
+            pendingDeliverySnapshot = nil
+            let cached = await Self.syncThumbnails(for: summary.items, store: thumbnailStore)
+            if cached.changed {
+                WidgetCenter.shared.reloadTimelines(ofKind: HouseholdPulseSnapshot.widgetKind)
+            }
+            if let primary {
+                let state = DeliveryActivityAttributes.ContentState(
+                    summary, thumbnailKeys: cached.keys, now: now)
+                if primary.state != state {
+                    await Self.updateActivity(primary.id, state: state)
+                }
+            }
+        case .start(let summary):
+            let cached = await Self.syncThumbnails(for: summary.items, store: thumbnailStore)
+            if cached.changed {
+                WidgetCenter.shared.reloadTimelines(ofKind: HouseholdPulseSnapshot.widgetKind)
+            }
+            guard foreground else {
+                // Activity.request requires a foreground scene; retry once the app becomes active.
+                pendingDeliverySnapshot = snapshot
+                return
+            }
+            pendingDeliverySnapshot = nil
+            let state = DeliveryActivityAttributes.ContentState(
+                summary, thumbnailKeys: cached.keys, now: now)
+            if let error = await Self.startActivity(state: state, now: now) {
+                Diagnostics.report(error, context: "shipments.liveActivity.start")
+            }
         }
     }
 
@@ -161,46 +195,112 @@ final class HouseholdPulseCoordinator {
         store.save(snapshot)
     }
 
+    @concurrent private static func saveThumbnails(
+        _ thumbnails: [String: Data], to store: HouseholdPulseThumbnailStore
+    ) async {
+        store.save(thumbnails)
+    }
+
+    @concurrent private static func clearThumbnailsIfNeeded(
+        in store: HouseholdPulseThumbnailStore
+    ) async {
+        if !store.load().isEmpty { store.save([:]) }
+    }
+
+    /// Keeps cached 88px JPEG thumbnails for the visible delivery items in `store`, reusing
+    /// already-cached bytes and pruning any shipments no longer shown.
+    @concurrent static func syncThumbnails(
+        for items: [HouseholdPulseSnapshot.Delivery],
+        store: HouseholdPulseThumbnailStore,
+        fetch: @Sendable (URL) async -> Data? = HouseholdPulseCoordinator.fetchThumbnailData
+    ) async -> (keys: Set<String>, changed: Bool) {
+        let existing = store.load()
+        var next: [String: Data] = [:]
+        for item in items {
+            if let cached = existing[item.shipmentShortcode], !cached.isEmpty {
+                next[item.shipmentShortcode] = cached
+                continue
+            }
+            guard let raw = item.imageURL, let url = URL(string: raw) else { continue }
+            if let data = await fetch(url), !data.isEmpty {
+                next[item.shipmentShortcode] = data
+            }
+        }
+        let changed = next != existing
+        if changed { store.save(next) }
+        return (Set(next.keys), changed)
+    }
+
+    /// Fetches the public cover image (Cloudflare-transformed rung first, canonical URL fallback)
+    /// and downscales it via ImageIO to an ~88px JPEG suitable for Keychain widget sharing.
+    nonisolated private static func fetchThumbnailData(from url: URL) async -> Data? {
+        let transformed = ImageTransform.transformed(url, renderedWidth: 44)
+        let candidates = transformed == url ? [url] : [transformed, url]
+        for candidate in candidates {
+            var request = URLRequest(url: candidate)
+            request.timeoutInterval = 8
+            guard let (data, response) = try? await URLSession.shared.data(for: request),
+                let http = response as? HTTPURLResponse,
+                (200..<300).contains(http.statusCode),
+                let encoded = encodeThumbnailJPEG(from: data)
+            else { continue }
+            return encoded
+        }
+        return nil
+    }
+
+    nonisolated static func encodeThumbnailJPEG(from data: Data, maxPixelSize: Int = 88) -> Data? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        else { return nil }
+        return UIImage(cgImage: cgImage).jpegData(compressionQuality: 0.72)
+    }
+
     // ActivityKit's Activity handles are not Sendable. Resolve each handle in the concurrent
     // operation instead of sending an actor-owned handle across executors.
     @concurrent private static func runningActivities() async -> [(
-        id: String, shipment: String, state: DeliveryActivityAttributes.ContentState
+        id: String, state: DeliveryActivityAttributes.ContentState
     )] {
         Activity<DeliveryActivityAttributes>.activities
             .filter { $0.activityState == .active || $0.activityState == .stale }
-            .map { ($0.id, $0.attributes.shipmentShortcode, $0.content.state) }
+            .map { ($0.id, $0.content.state) }
     }
 
-    /// Starts delivery Activities off the main actor and stops on the first authorization or quota
-    /// failure instead of retrying remaining items against a full or backgrounded daemon.
-    @concurrent static func startActivities(
-        _ items: [HouseholdPulseSnapshot.Delivery], now: Date,
+    /// Starts the consolidated delivery Activity off the main actor, treating expected quota and
+    /// visibility refusals cleanly instead of reporting them as errors.
+    @concurrent static func startActivity(
+        state: DeliveryActivityAttributes.ContentState, now: Date,
         areEnabled: @Sendable () -> Bool = { ActivityAuthorizationInfo().areActivitiesEnabled },
-        request: @Sendable (HouseholdPulseSnapshot.Delivery, Date) throws -> Void = { item, now in
+        request: @Sendable (DeliveryActivityAttributes.ContentState, Date) throws -> Void = {
+            state, now in
             _ = try Activity.request(
-                attributes: DeliveryActivityAttributes(item),
+                attributes: DeliveryActivityAttributes(sessionID: UUID().uuidString),
                 content: ActivityContent(
-                    state: .init(item, now: now), staleDate: now.addingTimeInterval(4 * 60 * 60)),
+                    state: state, staleDate: now.addingTimeInterval(4 * 60 * 60)),
                 pushType: nil)
         }
     ) async -> (any Error)? {
-        guard !items.isEmpty, areEnabled() else { return nil }
-        for item in items {
-            do {
-                try request(item, now)
-            } catch let error as ActivityAuthorizationError {
-                switch error {
-                case .visibility, .denied, .unsupported, .unsupportedTarget,
-                    .targetMaximumExceeded, .globalMaximumExceeded:
-                    return nil
-                default:
-                    return error
-                }
-            } catch {
+        guard areEnabled() else { return nil }
+        do {
+            try request(state, now)
+            return nil
+        } catch let error as ActivityAuthorizationError {
+            switch error {
+            case .visibility, .denied, .unsupported, .unsupportedTarget,
+                .targetMaximumExceeded, .globalMaximumExceeded:
+                return nil
+            default:
                 return error
             }
+        } catch {
+            return error
         }
-        return nil
     }
 
     @concurrent private static func updateActivity(
@@ -212,7 +312,7 @@ final class HouseholdPulseCoordinator {
             ActivityContent(state: state, staleDate: Date.now.addingTimeInterval(4 * 60 * 60)))
     }
 
-    /// A delivered shipment stays on the Lock Screen briefly; one no longer out leaves at once.
+    /// A delivered summary stays on the Lock Screen briefly; cleared deliveries leave at once.
     @concurrent private static func endActivity(
         _ id: String, state: DeliveryActivityAttributes.ContentState?
     ) async {
@@ -228,18 +328,21 @@ final class HouseholdPulseCoordinator {
     }
 }
 
-nonisolated extension DeliveryActivityAttributes {
-    init(_ item: HouseholdPulseSnapshot.Delivery) {
+nonisolated extension DeliveryActivityAttributes.ContentState {
+    init(_ summary: DeliveryActivityPlan.Summary, thumbnailKeys: Set<String>, now: Date) {
         self.init(
-            shipmentShortcode: item.shipmentShortcode, purchaseShortcode: item.purchaseShortcode,
-            vendorName: item.vendorName, carrier: item.carrier,
-            destination: CubbyLink.entity(.shipment, id: item.shipmentShortcode).url.absoluteString)
+            items: summary.items.map { item in
+                DeliveryActivityAttributes.Item(
+                    item, hasThumbnail: thumbnailKeys.contains(item.shipmentShortcode), now: now)
+            },
+            totalCount: summary.totalCount,
+            allDelivered: summary.allDelivered)
     }
 }
 
-nonisolated extension DeliveryActivityAttributes.ContentState {
+nonisolated extension DeliveryActivityAttributes.Item {
     /// Out for delivery means today, so only a different expected day is worth a label.
-    init(_ item: HouseholdPulseSnapshot.Delivery, now: Date) {
+    init(_ item: HouseholdPulseSnapshot.Delivery, hasThumbnail: Bool, now: Date) {
         let eta = item.etaDate.flatMap { day -> String? in
             guard day != HouseholdDay.string(for: now), let date = HouseholdDay.date(from: day) else {
                 return nil
@@ -248,9 +351,18 @@ nonisolated extension DeliveryActivityAttributes.ContentState {
             style.timeZone = HouseholdDay.timeZone
             return "Due \(date.formatted(style))"
         }
+        let parts = [
+            item.displayVendorContext,
+            item.carrier,
+            eta,
+            item.convergenceLine,
+        ].compactMap { $0 }.filter { !$0.isEmpty }
         self.init(
-            statusLabel: item.delivered ? "Delivered" : "Out for delivery", etaLabel: eta,
-            hasEmail: item.hasEmail, hasShop: item.hasShop, hasCharge: item.hasCharge,
-            delivered: item.delivered)
+            shipmentShortcode: item.shipmentShortcode,
+            title: item.displayTitle,
+            subtitle: parts.isEmpty ? nil : parts.joined(separator: " · "),
+            delivered: item.delivered,
+            hasThumbnail: hasThumbnail,
+            destination: CubbyLink.entity(.shipment, id: item.shipmentShortcode).url.absoluteString)
     }
 }

@@ -58,6 +58,7 @@ function arrivalSecondary(arrival: Arrival) {
     ? `ETA ${formatCalendarDay(arrival.etaDate, "weekdayMonthDay")}`
     : null;
   return [
+    arrival.itemSummary,
     arrival.outForDelivery ? "Out for delivery" : null,
     arrival.carrier,
     eta,

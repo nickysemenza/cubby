@@ -2,47 +2,48 @@
     import ActivityKit
     import Foundation
 
-    /// One shipment the carrier has out for delivery, from the household pulse. The app starts it
-    /// when the pulse reports `outForDelivery` and ends it once the shipment is delivered or no
-    /// longer out; it is never used for background work, and it never writes.
+    /// One consolidated Live Activity for all shipments the carrier has out for delivery.
+    ///
+    /// Keeping every out-for-delivery parcel inside one Activity avoids filling iOS's per-app
+    /// Activity limit and lets the Lock Screen show product thumbnails and item details side by
+    /// side. Thumbnail JPEG bytes live in `HouseholdPulseThumbnailStore` (shared Keychain group)
+    /// rather than here, keeping the ActivityKit payload well below its 4 KB ceiling.
     nonisolated struct DeliveryActivityAttributes: ActivityAttributes {
-        nonisolated struct ContentState: Codable, Hashable {
-            let statusLabel: String
-            let etaLabel: String?
-            let hasEmail: Bool
-            let hasShop: Bool
-            let hasCharge: Bool
+        nonisolated struct Item: Codable, Hashable, Sendable, Identifiable {
+            let shipmentShortcode: String
+            /// Leading item summary when known, otherwise vendor or shipment name.
+            let title: String
+            /// Secondary context: vendor (when distinct from title), carrier, ETA, convergence.
+            let subtitle: String?
             let delivered: Bool
+            /// Flips when the app finishes caching this shipment's thumbnail so ActivityKit redraws.
+            let hasThumbnail: Bool
+            /// A `cubby://` link built by the app, which owns the URL scheme.
+            let destination: String
 
-            /// `Email ✓ · Shop ✓ · Charge ✓`, naming only the records that confirm the order.
-            var convergenceLine: String? {
-                let ticks = [(hasEmail, "Email"), (hasShop, "Shop"), (hasCharge, "Charge")]
-                    .filter(\.0).map { "\($0.1) ✓" }
-                return ticks.isEmpty ? nil : ticks.joined(separator: " · ")
+            var id: String { shipmentShortcode }
+        }
+
+        nonisolated struct ContentState: Codable, Hashable, Sendable {
+            /// Up to three visible packages, ordered as the pulse returned them.
+            let items: [Item]
+            /// Total out-for-delivery (or just-delivered) packages across the household.
+            let totalCount: Int
+            let allDelivered: Bool
+
+            var overflowCount: Int { max(0, totalCount - items.count) }
+
+            var primaryDestination: URL? {
+                if items.count == 1, overflowCount == 0 {
+                    return URL(string: items[0].destination)
+                }
+                return URL(string: "cubby://today")
             }
 
             /// Ending removes the Dynamic Island immediately; keep "Delivered" briefly on the Lock Screen.
             func dismissalDate(at now: Date) -> Date { now.addingTimeInterval(15 * 60) }
         }
 
-        let shipmentShortcode: String
-        let purchaseShortcode: String?
-        let vendorName: String
-        let carrier: String?
-        /// A `cubby://` link built by the app, which owns the URL scheme.
-        let destination: String
-    }
-
-    extension DeliveryActivityAttributes: DeviceWorkActivityAttributes {
-        nonisolated func presentation(for state: ContentState) -> DeviceWorkPresentation {
-            .init(
-                title: vendorName,
-                detail: [state.statusLabel, carrier, state.etaLabel, state.convergenceLine]
-                    .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "),
-                symbol: state.delivered ? "checkmark.circle" : "shippingbox",
-                progress: nil,
-                isRunning: !state.delivered,
-                url: URL(string: destination))
-        }
+        let sessionID: String
     }
 #endif

@@ -1,4 +1,6 @@
 import { emailProvider } from "@cubby/schemas/email-fields";
+import { entityRefKey } from "@cubby/schemas/entity";
+import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
 import { nutrientKey } from "@cubby/schemas/nutrition";
 import { householdPulseData } from "@cubby/schemas/observability";
@@ -26,6 +28,7 @@ import {
 } from "~/server/domains/observability/repo/query";
 import { readPhotoRunProgress } from "~/server/domains/photo-import/repo/run/lifecycle";
 import { runStalledSql } from "~/server/domains/run/repo/run-rollup";
+import { resolveEntityDisplayCovers } from "~/server/entity-kernel/repo/entity-display-image";
 import { isoText } from "~/server/kernel/sql-time";
 
 const shape = householdPulseData.shape;
@@ -88,15 +91,41 @@ export function readVitals(db: Database, now: Date) {
 }
 
 const event = shipmentEventKind.enum;
-export function readArrivals(
+const lineKind = expenseLineKindSchema.enum;
+const arrivalRow = shape.arriving.element
+  .omit({ itemSummary: true, imageUrl: true })
+  .extend({
+    shipmentId: z.string(),
+    topItem: z.string().nullable(),
+    purchaseLabel: z.string().nullable(),
+  });
+
+function summarizeItems(
+  topItem: string | null,
+  itemCount: number,
+  purchaseLabel: string | null,
+  vendorName: string,
+): string | null {
+  const lead = topItem?.trim();
+  if (lead) {
+    return itemCount > 1 ? `${lead} + ${itemCount - 1} more` : lead;
+  }
+  const label = purchaseLabel?.trim();
+  if (label && label.toLowerCase() !== vendorName.trim().toLowerCase()) {
+    return label;
+  }
+  return null;
+}
+
+export async function readArrivals(
   db: Database,
   member: LedgerPartyId | null,
   now: Date,
 ) {
   const today = sql`${householdLocalDate(now)}::date`;
-  return reportRows(
+  const rows = await reportRows(
     db,
-    shape.arriving.element,
+    arrivalRow,
     sql`WITH events AS (
     SELECT o.*,o.event->>'kind' AS kind,o.event->>'timeBasis'=${shipmentTimeBasis.enum.estimate} AS forecast,
       CASE WHEN o.event->'time'->>'kind'=${"instant"} THEN ((o.event->'time'->>'value')::timestamptz AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date
@@ -109,13 +138,20 @@ export function readArrivals(
       bool_or(c."emailId" IS NOT NULL AND mail."ledgerPartyId"=${member}::uuid) AS mail,
       bool_or(c."shopOrderId" IS NOT NULL AND so."ledgerPartyId"=${member}::uuid) AS shop
       FROM events e LEFT JOIN "ShipmentSourceCapture" c ON c.id=e."sourceCaptureId" LEFT JOIN "Email" mail ON mail.id=c."emailId" AND ${notDeleted("mail")}
-      LEFT JOIN "ShopOrder" so ON so.id=c."shopOrderId" AND ${notDeleted("so")} GROUP BY "shipmentId")
-    SELECT s.shortcode AS "shipmentShortcode",p.shortcode AS "purchaseShortcode",coalesce(v.name,s.name,${"Unknown seller"}) AS "vendorName",
+      LEFT JOIN "ShopOrder" so ON so.id=c."shopOrderId" AND ${notDeleted("so")} GROUP BY "shipmentId"),
+    items AS (SELECT e."purchaseId",count(*)::int AS "itemCount",
+      (array_agg(coalesce(nullif(btrim(pr.name),''),nullif(btrim(e.name),'')) ORDER BY e."costMinor" DESC NULLS LAST,e.id))[1] AS "topItem"
+      FROM "Expense" e LEFT JOIN "Product" pr ON pr.id=e."productId" AND ${notDeleted("pr")}
+      WHERE ${notDeleted("e")} AND e."purchaseId" IS NOT NULL AND e."lineKind" IN (${lineKind.principal},${lineKind.unclassified})
+      GROUP BY e."purchaseId")
+    SELECT s.id::text AS "shipmentId",s.shortcode AS "shipmentShortcode",p.shortcode AS "purchaseShortcode",coalesce(v.name,s.name,${"Unknown seller"}) AS "vendorName",
       carrier.name AS carrier,coalesce(t.status,${event.unknown}) AS status,coalesce(t.status=${event.out_for_delivery} AND t."statusDay">=${today}-2,false) AS "outForDelivery",t.eta::text AS "etaDate",
+      coalesce(it."itemCount",0)::int AS "itemCount",it."topItem",p."displayLabel" AS "purchaseLabel",
       jsonb_build_object('hasEmail',coalesce(t.mail,false) OR EXISTS(SELECT FROM (${purchaseAssociatedEmailsSql(sql`p.id`)}) m WHERE m."ledgerPartyId"=${member}::uuid),
         'hasShop',coalesce(t.shop,false) OR EXISTS(SELECT FROM "ShopOrder" so WHERE so."linkedPurchaseId"=p.id AND so."ledgerPartyId"=${member}::uuid AND so.source<>${shopOrderSource.enum.shipment} AND ${notDeleted("so")}),
         'hasCharge',EXISTS(SELECT FROM "FinancialTransactionAllocation" a JOIN "FinancialTransaction" f ON f.id=a."transactionId" AND ${notDeleted("f")} WHERE a."purchaseId"=p.id AND ${notDeleted("a")}), 'delivered',false) AS convergence
     FROM tracking t JOIN "Shipment" s ON s.id=t."shipmentId" AND ${notDeleted("s")} LEFT JOIN "Purchase" p ON p.id=s."purchaseId" AND ${notDeleted("p")}
+    LEFT JOIN items it ON it."purchaseId"=p.id
     LEFT JOIN "Vendor" v ON v.id=p."vendorId" AND ${notDeleted("v")} LEFT JOIN "Vendor" carrier ON carrier.id=s."carrierId" AND ${notDeleted("carrier")}
     WHERE NOT t.terminal AND s.purpose<>${shipmentPurpose.enum.outgoing}
       AND ((t.status IN (${event.vendor_shipped},${event.carrier_possession},${event.in_transit},${event.out_for_delivery},${event.label_created},${event.delivery_attempt}) AND t."statusDay">=${today}-30)
@@ -123,6 +159,30 @@ export function readArrivals(
     ORDER BY "outForDelivery" DESC,t.eta NULLS LAST,t."statusDay" DESC NULLS LAST,s.shortcode
     LIMIT 50`,
   );
+  const covers = rows.length
+    ? await resolveEntityDisplayCovers(
+        db,
+        rows.map((row) => ({
+          entityKind: "shipment" as const,
+          entityId: row.shipmentId,
+        })),
+      )
+    : null;
+  return rows.map(({ shipmentId, topItem, purchaseLabel, ...rest }) => {
+    const cover = covers?.displayCovers.get(
+      entityRefKey("shipment", shipmentId),
+    )?.image;
+    return {
+      ...rest,
+      itemSummary: summarizeItems(
+        topItem,
+        rest.itemCount,
+        purchaseLabel,
+        rest.vendorName,
+      ),
+      imageUrl: cover?.representations?.preferred ?? cover?.url ?? null,
+    };
+  });
 }
 const photoPhase = {
   waiting_for_upload: ["Waiting for photos", "Uploader"],

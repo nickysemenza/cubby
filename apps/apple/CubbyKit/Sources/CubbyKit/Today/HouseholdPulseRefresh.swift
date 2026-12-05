@@ -28,6 +28,7 @@ extension HouseholdPulseSnapshot.Delivery {
         self.init(
             shipmentShortcode: item.shipmentShortcode, purchaseShortcode: item.purchaseShortcode,
             vendorName: item.vendorName, carrier: item.carrier, etaDate: item.etaDate,
+            itemSummary: item.itemSummary, itemCount: item.itemCount, imageURL: item.imageUrl,
             hasEmail: item.convergence.hasEmail, hasShop: item.convergence.hasShop,
             hasCharge: item.convergence.hasCharge, delivered: item.convergence.delivered)
     }
@@ -74,58 +75,60 @@ public enum HouseholdPulseRefresh {
     }
 }
 
-/// What the app does to its "Out for delivery" Live Activities after a fresh pulse: up to
-/// `maxConcurrent` shipments the carrier has out for delivery, ended once delivered, gone, or
-/// beyond the cap so the app stays within iOS's per-app Live Activity limit.
-public struct DeliveryActivityPlan: Equatable, Sendable {
-    /// Leaves headroom in iOS's per-app Live Activity limit for device work, photo runs, cook and count.
-    public static let maxConcurrent = 3
+/// What the app does to its single consolidated "Out for delivery" Live Activity after a fresh
+/// pulse: starts or updates one card covering up to `maxVisible` shipments, ends with a brief
+/// delivered summary when the last shipment arrives, or ends immediately once nothing is out.
+public enum DeliveryActivityPlan: Equatable, Sendable {
+    /// Maximum package rows rendered inside the consolidated Lock Screen / Dynamic Island card.
+    public static let maxVisible = 3
 
-    public var start: [HouseholdPulseSnapshot.Delivery] = []
-    public var update: [HouseholdPulseSnapshot.Delivery] = []
-    /// Delivered shipments: end showing the delivered state.
-    public var delivered: [HouseholdPulseSnapshot.Delivery] = []
-    /// Shipment shortcodes no longer out for delivery or beyond `limit`: end without a final state.
-    public var end: [String] = []
+    /// Visible delivery rows plus total out-for-delivery count (for "+N more" overflow).
+    public struct Summary: Equatable, Sendable {
+        public var items: [HouseholdPulseSnapshot.Delivery]
+        public var totalCount: Int
+        public var allDelivered: Bool
 
-    public init(
-        start: [HouseholdPulseSnapshot.Delivery] = [], update: [HouseholdPulseSnapshot.Delivery] = [],
-        delivered: [HouseholdPulseSnapshot.Delivery] = [], end: [String] = []
-    ) {
-        self.start = start
-        self.update = update
-        self.delivered = delivered
-        self.end = end
+        public init(
+            items: [HouseholdPulseSnapshot.Delivery], totalCount: Int, allDelivered: Bool
+        ) {
+            self.items = items
+            self.totalCount = totalCount
+            self.allDelivered = allDelivered
+        }
     }
 
+    case none
+    case start(Summary)
+    case update(Summary)
+    case endDelivered(Summary)
+    case endImmediate
+
     /// - Parameters:
-    ///   - tracked: the shipments that already have a running Activity.
-    ///   - limit: maximum concurrent delivery Activities to keep or start.
+    ///   - snapshot: fresh household pulse snapshot.
+    ///   - hasRunningActivity: whether the consolidated delivery Live Activity is currently active.
+    ///   - limit: maximum package rows included in the Activity payload.
     public static func plan(
-        for snapshot: HouseholdPulseSnapshot, tracked: Set<String>, limit: Int = maxConcurrent
+        for snapshot: HouseholdPulseSnapshot, hasRunningActivity: Bool, limit: Int = maxVisible
     ) -> DeliveryActivityPlan {
-        let cap = max(0, limit)
-        var plan = DeliveryActivityPlan()
+        let cap = max(1, limit)
         var seen: Set<String> = []
-        var kept: Set<String> = []
-        for item in snapshot.outForDeliveryItems where seen.insert(item.shipmentShortcode).inserted {
-            let running = tracked.contains(item.shipmentShortcode)
-            if item.delivered {
-                if running {
-                    plan.delivered.append(item)
-                    kept.insert(item.shipmentShortcode)
-                }
-                continue
-            }
-            guard plan.update.count + plan.start.count < cap else { continue }
-            kept.insert(item.shipmentShortcode)
-            if running {
-                plan.update.append(item)
-            } else {
-                plan.start.append(item)
-            }
+        let unique = snapshot.outForDeliveryItems.filter {
+            seen.insert($0.shipmentShortcode).inserted
         }
-        plan.end = tracked.subtracting(kept).sorted()
-        return plan
+        let active = unique.filter { !$0.delivered }
+        if !active.isEmpty {
+            let summary = Summary(
+                items: Array(active.prefix(cap)), totalCount: active.count, allDelivered: false)
+            return hasRunningActivity ? .update(summary) : .start(summary)
+        }
+        guard hasRunningActivity else { return .none }
+        let delivered = unique.filter(\.delivered)
+        if !delivered.isEmpty {
+            return .endDelivered(
+                Summary(
+                    items: Array(delivered.prefix(cap)), totalCount: delivered.count,
+                    allDelivered: true))
+        }
+        return .endImmediate
     }
 }

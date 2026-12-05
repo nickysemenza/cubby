@@ -449,6 +449,9 @@ export const householdPulseData = pulseSummary.extend({
       status: z.string(),
       outForDelivery: z.boolean(),
       etaDate: z.iso.date().nullable(),
+      itemSummary: textOrNull,
+      itemCount: count,
+      imageUrl: textOrNull,
       convergence: z.object({
         hasEmail: z.boolean(),
         hasShop: z.boolean(),

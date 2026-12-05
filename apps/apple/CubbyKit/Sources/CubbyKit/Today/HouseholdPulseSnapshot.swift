@@ -32,6 +32,11 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
         public var carrier: String?
         /// The carrier's expected household day (`yyyy-MM-dd`), when it gave one.
         public var etaDate: String?
+        /// Leading item summary from the linked purchase ("Air Filter + 2 more"), when known.
+        public var itemSummary: String?
+        public var itemCount: Int
+        /// Canonical cover URL from the server's display-image policy, when available.
+        public var imageURL: String?
         public var hasEmail: Bool
         public var hasShop: Bool
         public var hasCharge: Bool
@@ -41,7 +46,8 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
 
         public init(
             shipmentShortcode: String, purchaseShortcode: String?, vendorName: String,
-            carrier: String?, etaDate: String?, hasEmail: Bool, hasShop: Bool, hasCharge: Bool,
+            carrier: String?, etaDate: String?, itemSummary: String? = nil, itemCount: Int = 0,
+            imageURL: String? = nil, hasEmail: Bool, hasShop: Bool, hasCharge: Bool,
             delivered: Bool
         ) {
             self.shipmentShortcode = shipmentShortcode
@@ -49,10 +55,52 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
             self.vendorName = vendorName
             self.carrier = carrier
             self.etaDate = etaDate
+            self.itemSummary = itemSummary
+            self.itemCount = itemCount
+            self.imageURL = imageURL
             self.hasEmail = hasEmail
             self.hasShop = hasShop
             self.hasCharge = hasCharge
             self.delivered = delivered
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case shipmentShortcode, purchaseShortcode, vendorName, carrier, etaDate
+            case itemSummary, itemCount, imageURL
+            case hasEmail, hasShop, hasCharge, delivered
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            shipmentShortcode = try container.decode(String.self, forKey: .shipmentShortcode)
+            purchaseShortcode = try container.decodeIfPresent(String.self, forKey: .purchaseShortcode)
+            vendorName = try container.decode(String.self, forKey: .vendorName)
+            carrier = try container.decodeIfPresent(String.self, forKey: .carrier)
+            etaDate = try container.decodeIfPresent(String.self, forKey: .etaDate)
+            itemSummary = try container.decodeIfPresent(String.self, forKey: .itemSummary)
+            itemCount = try container.decodeIfPresent(Int.self, forKey: .itemCount) ?? 0
+            imageURL = try container.decodeIfPresent(String.self, forKey: .imageURL)
+            hasEmail = try container.decode(Bool.self, forKey: .hasEmail)
+            hasShop = try container.decode(Bool.self, forKey: .hasShop)
+            hasCharge = try container.decode(Bool.self, forKey: .hasCharge)
+            delivered = try container.decode(Bool.self, forKey: .delivered)
+        }
+
+        /// Human-readable primary title: item summary when known, otherwise vendor/shipment name.
+        public var displayTitle: String {
+            let summary = itemSummary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return summary.isEmpty ? vendorName : summary
+        }
+
+        /// Vendor name when the primary title is an item summary distinct from the vendor.
+        public var displayVendorContext: String? {
+            let summary = itemSummary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !summary.isEmpty else { return nil }
+            let vendor = vendorName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !vendor.isEmpty, vendor.caseInsensitiveCompare(summary) != .orderedSame else {
+                return nil
+            }
+            return vendor
         }
 
         /// `Email ✓ · Shop ✓ · Charge ✓`, naming only the records that already confirm the order.
@@ -197,6 +245,91 @@ nonisolated public struct HouseholdPulseSnapshotStore: Sendable {
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "com.nickysemenza.cubby.household-pulse",
             kSecAttrAccount as String: "snapshot",
+            kSecAttrAccessGroup as String: accessGroup,
+        ]
+        #if os(macOS)
+            query[kSecUseDataProtectionKeychain as String] = true
+        #endif
+        return query
+    }
+}
+
+/// Shared store of small JPEG thumbnails for the active delivery Live Activity and Home Screen
+/// widget, keyed by shipment shortcode. Kept in the shared Keychain group beside the pulse
+/// snapshot so thumbnails never count against ActivityKit's 4 KB payload budget and require no
+/// App Group entitlement.
+nonisolated public struct HouseholdPulseThumbnailStore: Sendable {
+    private let read: @Sendable () -> Data?
+    private let write: @Sendable (Data?) -> Void
+
+    public init(read: @escaping @Sendable () -> Data?, write: @escaping @Sendable (Data?) -> Void) {
+        self.read = read
+        self.write = write
+    }
+
+    public func load() -> [String: Data] {
+        guard let data = read() else { return [:] }
+        return (try? JSONDecoder().decode([String: Data].self, from: data)) ?? [:]
+    }
+
+    /// Empty dictionary removes the Keychain item (sign-out or no active thumbnails).
+    public func save(_ thumbnails: [String: Data]) {
+        guard !thumbnails.isEmpty else {
+            write(nil)
+            return
+        }
+        write(try? JSONEncoder().encode(thumbnails))
+    }
+
+    public static let shared: HouseholdPulseThumbnailStore = {
+        guard
+            let group = Bundle.main.object(forInfoDictionaryKey: "CubbySharedKeychainGroup") as? String,
+            !group.isEmpty, !group.hasPrefix("$(")
+        else { return HouseholdPulseThumbnailStore(read: { nil }, write: { _ in }) }
+        return keychain(accessGroup: group)
+    }()
+
+    public static func inMemory(_ initial: [String: Data] = [:]) -> HouseholdPulseThumbnailStore {
+        let box = InMemoryBox()
+        let store = HouseholdPulseThumbnailStore(
+            read: { box.data.withLock { $0 } }, write: { data in box.data.withLock { $0 = data } })
+        store.save(initial)
+        return store
+    }
+
+    static func keychain(accessGroup: String) -> HouseholdPulseThumbnailStore {
+        HouseholdPulseThumbnailStore(
+            read: {
+                var lookup = keychainQuery(accessGroup)
+                lookup[kSecReturnData as String] = true
+                lookup[kSecMatchLimit as String] = kSecMatchLimitOne
+                var result: AnyObject?
+                guard SecItemCopyMatching(lookup as CFDictionary, &result) == errSecSuccess else {
+                    return nil
+                }
+                return result as? Data
+            },
+            write: { data in
+                let base = keychainQuery(accessGroup)
+                guard let data else {
+                    SecItemDelete(base as CFDictionary)
+                    return
+                }
+                let update = [kSecValueData as String: data]
+                if SecItemUpdate(base as CFDictionary, update as CFDictionary) == errSecItemNotFound {
+                    var add = base
+                    add[kSecValueData as String] = data
+                    add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+                    SecItemAdd(add as CFDictionary, nil)
+                }
+            })
+    }
+
+    private static func keychainQuery(_ accessGroup: String) -> [String: Any] {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.nickysemenza.cubby.delivery-thumbs",
+            kSecAttrAccount as String: "thumbnails",
             kSecAttrAccessGroup as String: accessGroup,
         ]
         #if os(macOS)
