@@ -20,6 +20,7 @@ import {
   shipmentObservation,
   shipmentObservationCapture,
 } from "~/server/db/retained-tables";
+import { ORDER_SOURCE_DESCRIPTORS } from "~/server/domains/purchase-import/policy/order-source-descriptors";
 import {
   normalizeTrackingNumber,
   trackingIdentityNumber,
@@ -115,7 +116,9 @@ export function retainedCarrierClaim(
   ).test(context);
 }
 
+type StructuredCarrier = { carrierName: string; trackingNumber: string };
 type CarrierSourceEvidence = Pick<MailReadContent, "links"> & {
+  structured?: StructuredCarrier;
   texts: readonly string[];
 };
 
@@ -222,6 +225,20 @@ export async function assessCarrierPacket(
     claim: ShipmentCarrierClaim;
     carrier: Awaited<ReturnType<typeof resolveCarrierName>>;
   }[] = [];
+  if (
+    source.structured &&
+    references.has(normalizeTrackingNumber(source.structured.trackingNumber))
+  ) {
+    explicit.push({
+      claim: {
+        ...source.structured,
+        role: "carrier",
+        service: null,
+        evidence: { kind: "label", quote: source.structured.carrierName },
+      },
+      carrier: await resolveCarrierName(db, source.structured.carrierName),
+    });
+  }
   for (const claim of claims) {
     if (
       claim.role !== "carrier" ||
@@ -359,12 +376,29 @@ export function carrierClaimsConflict(
  * The submitted tracking-page URL and strings synthesized during extraction are not.
  */
 export function carrierCaptureEvidence(capture: {
-  source: { kind: string; content?: string | null };
+  source: {
+    kind: string;
+    content?: string | null;
+    carrierName?: string | null;
+    trackingNumber?: string | null;
+  };
   originalContent: {
     bodyText?: string | null;
     bodyHtml?: string | null;
   } | null;
 }): CarrierSourceEvidence {
+  if (
+    capture.source.kind === "shop_order" &&
+    !ORDER_SOURCE_DESCRIPTORS.shop_order.shipmentTrust.requiresEmbeddedLink
+  ) {
+    const { carrierName, trackingNumber } = capture.source;
+    return {
+      texts: [],
+      links: [],
+      ...(carrierName &&
+        trackingNumber && { structured: { carrierName, trackingNumber } }),
+    };
+  }
   if (capture.source.kind !== "email") {
     const content = capture.source.content ?? "";
     return {
@@ -534,6 +568,12 @@ export async function loadCarrierHistory(
     ? await database
         .select({
           id: shipmentSourceCapture.id,
+          carrierName: sql<
+            string | null
+          >`${shipmentSourceCapture.source}->>'carrierName'`,
+          trackingNumber: sql<
+            string | null
+          >`${shipmentSourceCapture.source}->>'trackingNumber'`,
           kind: sql<string>`${shipmentSourceCapture.source}->>'kind'`,
           content: sql<
             string | null
@@ -609,7 +649,7 @@ export async function loadCarrierHistory(
               extraTrackingNumbers: [],
             },
             carrierCaptureEvidence({
-              source: { kind: row.kind, content: row.content },
+              source: row,
               originalContent: {
                 bodyText: row.bodyText,
                 bodyHtml: row.bodyHtml,

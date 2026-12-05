@@ -10,6 +10,8 @@ import { createAppError } from "~/server/errors/app-error";
 const memberControls = new Set<string>([
   "purchase_import.mail_search",
   "ai_funding.reset_funding_refusal",
+  "shop_read.search_live_orders",
+  "shop_read.get_live_order",
   "run.retry_step",
   "purchase_import.discover_mail",
   "purchase_import.crawl_mail_history",

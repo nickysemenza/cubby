@@ -3,6 +3,7 @@ import { plainDate } from "./base-entity";
 import { money } from "./money";
 
 import {
+  shortcodeSchema,
   ledgerPartyShortcode,
   runShortcode,
   purchaseShortcode,
@@ -163,7 +164,20 @@ export const mailCoverageRow = z.strictObject({
   unallocatedCharges: z.strictObject({ count, amount: money }),
 });
 
+export const orderCoverageLead = z.strictObject({
+  shopOrderId: shortcodeSchema("shopOrder"),
+  vendorId: vendorShortcode.nullable(),
+  vendorName: z.string().nullable(),
+  vendorDomain: z.string().nullable(),
+  placedDate: plainDate.nullable(),
+  orderRef: z.string(),
+  sourceKind: z.literal("shop_order"),
+  memberId: ledgerPartyShortcode,
+});
+export type OrderCoverageLead = z.infer<typeof orderCoverageLead>;
+
 export const mailCoverage = z.strictObject({
+  orderCoverageLeads: z.array(orderCoverageLead),
   senderAttributions: z.array(senderAttribution),
   mailboxes: z.array(mailCoverageMailbox),
   rows: z.array(mailCoverageRow),

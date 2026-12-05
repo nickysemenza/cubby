@@ -3,6 +3,8 @@ import { financialTransactionKind } from "@cubby/schemas/financial-transaction-f
 import {
   mailCoverage,
   mailCoverageRow,
+  orderCoverageLead,
+  type OrderCoverageLead,
   type MailCoverage,
   type MailCoverageRow,
 } from "@cubby/schemas/mail-coverage";
@@ -29,6 +31,7 @@ import {
   sql,
 } from "drizzle-orm";
 
+import { householdLocalDate } from "~/lib/household-date";
 import {
   broadcastSender,
   distinctSenderDomain,
@@ -41,6 +44,8 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
 import {
   email,
+  ledgerParty,
+  shopOrder,
   mailboxCursor,
   orderMail,
   purchase,
@@ -206,6 +211,47 @@ async function loadChargeGaps(
     vendorId: resolved[index]?.status === "matched" ? resolved[index].id : null,
     candidates: resolved[index]?.candidates ?? [],
   }));
+}
+
+async function loadOrderCoverageLeads(
+  db: Database,
+): Promise<OrderCoverageLead[]> {
+  const rows = await getDb(db)
+    .select({
+      shopOrderId: shopOrder.shortcode,
+      vendorId: vendor.shortcode,
+      vendorName: sql<
+        string | null
+      >`coalesce(${vendor.name}, ${shopOrder.sellerName})`,
+      vendorDomain: shopOrder.sellerDomain,
+      placedAt: shopOrder.placedAt,
+      orderRef: shopOrder.shopOrderId,
+      memberId: ledgerParty.shortcode,
+    })
+    .from(shopOrder)
+    .innerJoin(
+      ledgerParty,
+      and(eq(ledgerParty.id, shopOrder.ledgerPartyId), notDeleted(ledgerParty)),
+    )
+    .leftJoin(
+      vendor,
+      and(eq(vendor.id, shopOrder.vendorId), notDeleted(vendor)),
+    )
+    .where(
+      and(
+        notDeleted(shopOrder),
+        eq(shopOrder.source, "email"),
+        isNull(shopOrder.linkedPurchaseId),
+      ),
+    )
+    .orderBy(desc(shopOrder.placedAt), shopOrder.shortcode);
+  return rows.map(({ placedAt, ...row }) =>
+    orderCoverageLead.parse({
+      ...row,
+      sourceKind: "shop_order",
+      placedDate: placedAt && householdLocalDate(placedAt),
+    }),
+  );
 }
 
 async function loadMailCoverage(
@@ -422,7 +468,10 @@ async function loadMailCoverage(
       .orderBy(desc(run.startedAt), desc(run.id)),
     listGmailSyncTargets(db, senderAttributions, charges),
   ]);
-  const chargeGaps = await loadChargeGaps(db, charges, resolveVendorNames);
+  const [chargeGaps, orderCoverageLeads] = await Promise.all([
+    loadChargeGaps(db, charges, resolveVendorNames),
+    loadOrderCoverageLeads(db),
+  ]);
   const unresolvedEmails = (
     await Promise.all(
       members.map((member) =>
@@ -469,6 +518,7 @@ async function loadMailCoverage(
     discoveryRuns,
     targets,
     unresolvedEmails,
+    orderCoverageLeads,
     chargeGaps,
   };
 }
@@ -1030,6 +1080,7 @@ function projectMailCoverage(
     (a, b) => b.amount - a.amount || a.merchant.localeCompare(b.merchant),
   );
   return mailCoverage.parse({
+    orderCoverageLeads: state.orderCoverageLeads,
     senderAttributions,
     mailboxes,
     rows,

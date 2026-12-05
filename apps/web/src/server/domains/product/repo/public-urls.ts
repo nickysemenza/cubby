@@ -3,7 +3,10 @@ import {
   externalIdKind,
 } from "@cubby/schemas/external-id";
 import type { ProductId } from "@cubby/schemas/identifiers";
-import type { ProductFetchPageMarkdownOut } from "@cubby/schemas/product";
+import {
+  shopifyVariantId,
+  type ProductFetchPageMarkdownOut,
+} from "@cubby/schemas/product";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
@@ -27,12 +30,9 @@ const isHttpUrl = (value: string | null | undefined): value is string => {
  * ASIN URLs), then order-line `productUrl` evidence from accepted imports and
  * bound source observations.
  */
-async function resolveProductPublicUrls(
-  db: Database,
-  productId: ProductId,
-): Promise<string[]> {
+async function loadProductIdentifiers(db: Database, productId: ProductId) {
   const q = getDb(db);
-  const externalIds = await q
+  return q
     .select({
       source: entityExternalId.source,
       kind: entityExternalId.kind,
@@ -51,7 +51,14 @@ async function resolveProductPublicUrls(
       asc(entityExternalId.createdAt),
       asc(entityExternalId.id),
     );
+}
 
+async function resolveProductPublicUrls(
+  db: Database,
+  productId: ProductId,
+  externalIds: Awaited<ReturnType<typeof loadProductIdentifiers>>,
+) {
+  const q = getDb(db);
   const urls: string[] = [];
   const seen = new Set<string>();
   const push = (candidate: string | null | undefined) => {
@@ -105,6 +112,25 @@ async function resolveProductPublicUrls(
   return urls;
 }
 
+export async function productShopIdentifiers(db: Database, id: ProductId) {
+  const ids = await loadProductIdentifiers(db, id);
+  const variantIds = ids
+    .filter(
+      (row) =>
+        row.kind === "item_number" &&
+        shopifyVariantId.safeParse(row.externalId).success,
+    )
+    .map((row) => row.externalId);
+  const gtins = ids
+    .filter((row) => row.kind === "gtin_14")
+    .map((row) => row.externalId);
+  return [
+    ...variantIds,
+    ...gtins,
+    ...(await resolveProductPublicUrls(db, id, ids)),
+  ];
+}
+
 export async function fetchProductPageMarkdownForProduct(
   db: Database,
   productId: ProductId,
@@ -114,7 +140,11 @@ export async function fetchProductPageMarkdownForProduct(
   ) => Promise<ProductFetchPageMarkdownOut>,
   options?: { useBrowserFallback?: boolean },
 ): Promise<ProductFetchPageMarkdownOut> {
-  const urls = await resolveProductPublicUrls(db, productId);
+  const urls = await resolveProductPublicUrls(
+    db,
+    productId,
+    await loadProductIdentifiers(db, productId),
+  );
   if (!urls.length) {
     throw new Error(
       "No public product URL is recorded on this Product; inspect the retailer order page in signed-in Chrome if needed.",

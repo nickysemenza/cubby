@@ -1,19 +1,33 @@
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { fromPartial } from "@total-typescript/shoehorn";
+import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { expect, it, vi } from "vitest";
 
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { withCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
-import { purchase, shopOrder } from "~/server/db/schema";
+import {
+  purchase,
+  shopOrder,
+  shipment,
+  shipmentObservation,
+  shipmentSourceCapture,
+  run,
+} from "~/server/db/schema";
 import { memberImportWorld } from "~/server/domains/purchase-import/operations/order-import.fixtures";
 import { readRun } from "~/server/domains/run/repo/ai-work-state";
+import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { createKernel, defineModule } from "~/server/kernel/api";
 import { runOnePass } from "~/server/kernel/pass";
 import { readPasses } from "~/server/kernel/pass.fixtures";
 import { runExecutePass } from "~/server/workflows/runs/run-pass";
 
+import { mapShopOrder } from "../policy/order";
 import { shopOrderFixture } from "../policy/order.fixtures";
+import { shopShipmentCaptures } from "../policy/shipments";
+import { intakeShopOrder } from "./order-intake";
 import type { ShopAccountRpc } from "./rpc";
 import { startShopSync } from "./sync";
 
@@ -145,4 +159,136 @@ it("slices backfill by inclusive placement date and retains the next slice on a 
     { source: "shipment", linkedPurchaseId: null },
   ]);
   expect(await getDb(ctx.db).select().from(purchase)).toEqual([]);
+});
+
+const syntheticEvent = {
+  type: "in_transit",
+  tracking_number: "SYNTHETIC-TRACK-42",
+  carrier: "Synthetic Parcel",
+  occurred_at: "2026-09-03T10:00:00Z",
+  description: "Scan /details?key=synthetic-secret",
+};
+
+it("converges Shop order, email order and standalone tracking snapshots onto the purchased package", async () => {
+  const { party } = await memberImportWorld(ctx.db, ctx.actor);
+  const carrier = await insertFieldsFixture(ctx.db, "vendor", {
+    name: syntheticEvent.carrier,
+  });
+  await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const raw = shopOrderFixture();
+  const page = {
+    orders: [
+      { ...raw, fulfillment: { events: [syntheticEvent] } },
+      {
+        ...raw,
+        id: "synthetic-email",
+        source: "email",
+        fulfillment: {
+          events: [
+            {
+              ...syntheticEvent,
+              type: "out_for_delivery",
+              occurred_at: "2026-09-04T10:00:00Z",
+            },
+          ],
+        },
+      },
+    ],
+    shipments: [
+      {
+        id: "synthetic-parcel",
+        ...syntheticEvent,
+        type: "delivered",
+        occurred_at: "2026-09-05T10:00:00Z",
+      },
+    ],
+  };
+  searchOrders.mockReset().mockResolvedValue({ ok: true, data: page });
+  await nextPage();
+  await nextPage();
+  const q = getDb(ctx.db);
+  const [booked] = await q.select().from(purchase);
+  expect(booked).toBeDefined();
+  expect(await q.select().from(shipment)).toMatchObject([
+    {
+      trackingNumber: syntheticEvent.tracking_number,
+      carrierId: carrier.id,
+      purchaseId: booked!.id,
+    },
+  ]);
+  const captures = await q.select().from(shipmentSourceCapture);
+  expect(captures).toHaveLength(3);
+  const observations = await q.select().from(shipmentObservation);
+  expect(observations.map((row) => row.event.kind).sort()).toEqual([
+    "delivered",
+    "in_transit",
+    "out_for_delivery",
+  ]);
+  expect(JSON.stringify([captures, observations])).not.toMatch(
+    /synthetic-secret|[?&]key=/u,
+  );
+});
+
+it("refuses foreign Shop orders, other Run purposes and inactive Shop Runs", async () => {
+  const { party } = await memberImportWorld(ctx.db, ctx.actor);
+  const foreign = await insertFieldsFixture(ctx.db, "ledgerParty", {
+    name: "Synthetic other",
+    kind: "member",
+  });
+  const id = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const submit = async (owner: typeof party.id) =>
+    intakeShopOrder(
+      ctx.db,
+      ctx.actor,
+      owner,
+      id,
+      await mapShopOrder({ id: "synthetic-package", ...syntheticEvent }, true),
+    );
+  await expect(submit(foreign.id)).rejects.toThrow(/does not own/);
+  const q = getDb(ctx.db);
+  await q.update(run).set({ purpose: "mail_discovery" }).where(eq(run.id, id));
+  await expect(submit(party.id)).rejects.toThrow(/does not own/);
+  await q
+    .update(run)
+    .set({ purpose: "shop_sync", status: "completed" })
+    .where(eq(run.id, id));
+  await expect(submit(party.id)).rejects.toThrow(/no longer running/);
+  expect(await q.select().from(shipmentSourceCapture)).toEqual([]);
+  expect(await q.select().from(shopOrder)).toEqual([]);
+});
+
+it("requires retained Shop evidence even for a running sync owned by the member", async () => {
+  const { party } = await memberImportWorld(ctx.db, ctx.actor);
+  const id = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const mapped = await mapShopOrder(
+    { id: "synthetic-standalone", ...syntheticEvent },
+    true,
+  );
+  await intakeShopOrder(ctx.db, ctx.actor, party.id, id, mapped);
+  const q = getDb(ctx.db);
+  const [row] = await q.select().from(shopOrder);
+  const [packet] = shopShipmentCaptures(
+    mapped.row.rawPayload,
+    row!.lastSyncedAt,
+    parseShortcodeFor("shopOrder", row!.shortcode),
+  );
+  const input = { ...packet!, purchaseId: null };
+  await expect(
+    recordShipmentEvidence(ctx.db, input, ctx.actor),
+  ).rejects.toThrow(/active Shop sync/);
+  const actor = { ...ctx.actor, runId: id };
+  expect(await recordShipmentEvidence(ctx.db, input, actor)).toMatchObject({
+    repeatedObservations: 1,
+  });
+  const injected = {
+    ...input,
+    source: {
+      ...input.source,
+      content: "/orders/example?key=synthetic-secret",
+    },
+  };
+  await expect(recordShipmentEvidence(ctx.db, injected, actor)).rejects.toThrow(
+    /must match/,
+  );
+  expect(await q.select().from(shipmentSourceCapture)).toHaveLength(1);
 });

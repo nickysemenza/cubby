@@ -1,10 +1,11 @@
 import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
+  product,
   purchase,
   expense,
   shopOrder,
@@ -20,9 +21,13 @@ import {
   mailSource,
 } from "~/server/domains/purchase-import/operations/order-import.fixtures";
 import { normalizePaymentSet } from "~/server/domains/purchase-import/policy/retained-payments";
+import { readMailCoverage } from "~/server/domains/purchase-import/repo/gmail/mail-coverage";
 import { connectedOrderPurchaserProof } from "~/server/domains/purchase-import/repo/purchaser-evidence";
+import { resolveVendorNames } from "~/server/domains/vendor/repo/vendor";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
+import { createMcpServer } from "~/server/mcp/server";
+import { callMcpTool } from "~/server/testing/mcp-test-utils";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { startShopSync } from "../operations/sync";
@@ -224,6 +229,20 @@ it("materializes email leads and links a unique matching purchase without bookin
   ).toMatchObject({
     item: { displayName: raw.seller.name, linkedPurchaseId: null },
   });
+  const coverage = () =>
+    readMailCoverage(ctx.db, ctx.actor.userId, resolveVendorNames);
+  expect((await coverage()).orderCoverageLeads).toEqual([
+    {
+      shopOrderId: list.items[0].id,
+      memberId: party.shortcode,
+      vendorName: raw.seller.name,
+      vendorDomain: raw.seller.domain,
+      placedDate: "2026-09-01",
+      sourceKind: "shop_order",
+      vendorId: expect.stringMatching(/^VEN-/u),
+      orderRef: "synthetic-lead",
+    },
+  ]);
   expect(await q.select().from(purchase)).toHaveLength(0);
   expect(await q.select().from(expense)).toHaveLength(0);
   await intakeShopOrder(
@@ -242,6 +261,132 @@ it("materializes email leads and links a unique matching purchase without bookin
       .from(shopOrder)
       .where(and(eq(shopOrder.source, "email"), notDeleted(shopOrder))),
   ).toMatchObject([{ linkedPurchaseId: purchases[0]!.id }]);
+  expect((await coverage()).orderCoverageLeads).toEqual([]);
   expect(await q.select().from(purchase)).toEqual(purchases);
   expect(await q.select().from(expense)).toEqual(expenses);
+});
+
+it("looks up a Product's recorded Shopify variant through the public enrichment action", async () => {
+  const { party } = await memberImportWorld(ctx.db, ctx.actor);
+  const runId = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const raw = shopOrderFixture();
+  await intakeShopOrder(
+    ctx.db,
+    ctx.actor,
+    party.id,
+    runId,
+    await mapShopOrder(raw),
+  );
+  const q = getDb(ctx.db);
+  const [item] = await q
+    .select({ code: product.shortcode })
+    .from(product)
+    .innerJoin(entityExternalId, eq(entityExternalId.entityId, product.id))
+    .where(eq(entityExternalId.kind, "item_number"));
+  const variantId = raw.line_items[0]!.item.id;
+  const lookups: { name: string; ids: string[] }[] = [];
+  const upstream = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async (input, init) => {
+      const request = new Request(input, init);
+      expect(request.url).toBe("https://mcp.shop.com/");
+      expect(request.headers.has("Authorization")).toBe(false);
+      const rpc = await request.json();
+      let result: object;
+      if (rpc.method === "server/discover")
+        result = {
+          supportedVersions: ["2026-07-28"],
+          capabilities: { tools: {} },
+          _meta: {
+            "io.modelcontextprotocol/serverInfo": {
+              name: "synthetic-shop",
+              version: "1",
+            },
+          },
+        };
+      else if (rpc.method === "tools/list") result = { tools: [] };
+      else {
+        lookups.push({
+          name: rpc.params.name,
+          ids: rpc.params.arguments.catalog.ids,
+        });
+        result = {
+          content: [],
+          structuredContent: {
+            products: [
+              {
+                title: "Synthetic notebook",
+                variants: [
+                  {
+                    id: variantId,
+                    title: "Blue",
+                    sku: "SYN-B",
+                    barcodes: [{ type: "GTIN", value: "00012345678905" }],
+                    price: { amount: 600, currency: "USD" },
+                    seller: { name: "Synthetic seller" },
+                    url: "https://shop.example/products/book?key=synthetic-secret",
+                    media: [
+                      {
+                        type: "image",
+                        url: "https://shop.example/blue.png?key=synthetic-secret",
+                      },
+                    ],
+                    inputs: [{ id: variantId, match: "exact" }],
+                  },
+                ],
+              },
+            ],
+          },
+        };
+      }
+      return Response.json({
+        jsonrpc: "2.0",
+        id: rpc.id,
+        result: { resultType: "complete", ...result },
+      });
+    });
+  try {
+    for (const input of [{ productId: item!.code }, { variantId }]) {
+      const reply = await callMcpTool(
+        createMcpServer(),
+        "product_enrichment_read",
+        { action: "lookup_shopify_variant", input },
+        { db: ctx.db, actorContext: ctx.actor },
+      );
+      expect(reply.structuredContent).toEqual({
+        variants: [
+          {
+            variantId,
+            title: "Synthetic notebook",
+            variantTitle: "Blue",
+            sku: "SYN-B",
+            gtin: "00012345678905",
+            price: 600,
+            currency: "USD",
+            vendor: "Synthetic seller",
+            productUrl: "https://shop.example/products/book",
+            imageUrls: ["https://shop.example/blue.png"],
+            inputs: [{ id: variantId, match: "exact" }],
+          },
+        ],
+      });
+    }
+    expect(lookups).toEqual([
+      { name: "lookup_catalog", ids: [variantId] },
+      { name: "lookup_catalog", ids: [variantId] },
+    ]);
+    upstream.mockResolvedValueOnce(
+      new Response(null, { status: 429, headers: { "Retry-After": "17" } }),
+    );
+    const limited = await callMcpTool(
+      createMcpServer(),
+      "product_enrichment_read",
+      { action: "lookup_shopify_variant", input: { variantId } },
+      { db: ctx.db, actorContext: ctx.actor },
+    );
+    expect(limited.isError).toBe(true);
+    expect(JSON.stringify(limited.content)).toMatch(/shop_rate_limited.*17000/);
+  } finally {
+    upstream.mockRestore();
+  }
 });

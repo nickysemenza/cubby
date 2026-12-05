@@ -250,11 +250,18 @@ export const purchaseImportContract = defineContract(
     }),
     mailCoverage: query({
       description:
-        "Vendor-by-mailbox search coverage, local scanned/classified/retained Email counts and distinct linked Purchases, with existing Vendor Account context. Local counts are not Gmail totals; absent search identities and unknown historical match totals remain explicit.",
+        "Vendor-by-mailbox search coverage, local scanned/classified/retained Email counts, linked Purchases and unlinked Shop email orders for a scoped Gmail backfill. Local counts are not Gmail totals; absent search identities and unknown historical match totals remain explicit.",
       input: z.strictObject({}),
       output: mailCoverage,
       cache: {
-        tags: [["run"], ["email"], ["vendor"], ["vendorAccount"]],
+        tags: [
+          ["run"],
+          ["email"],
+          ["vendor"],
+          ["vendorAccount"],
+          ["shopOrder"],
+          ["purchase"],
+        ],
         profile: "live-status",
       },
     }),

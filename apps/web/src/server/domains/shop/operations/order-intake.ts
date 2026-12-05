@@ -1,4 +1,4 @@
-import type { ActorContext } from "@cubby/schemas/context";
+import { actorInRun, type ActorContext } from "@cubby/schemas/context";
 import {
   parseShortcodeFor,
   type LedgerPartyId,
@@ -24,6 +24,7 @@ import {
   purchaseForOrderAliases,
   retainOrderAliases,
 } from "~/server/domains/purchase-import/repo/order-aliases";
+import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { vendorIdentityMatches } from "~/server/domains/vendor/repo/vendor";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
@@ -32,6 +33,7 @@ import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-u
 import { householdWrite } from "~/server/kernel/api";
 
 import type { MappedShopOrder } from "../policy/order";
+import { shopShipmentCaptures } from "../policy/shipments";
 
 async function orderVendor(
   db: Database,
@@ -178,6 +180,8 @@ export function intakeShopOrder(
   runId: RunId,
   mapped: MappedShopOrder,
 ) {
+  if (actor.runId && actor.runId !== runId)
+    throw new Error("The Shop sync Run differs from the calling Run.");
   return householdWrite(db, async (tx) => {
     const q = getDb(tx);
     const { row, candidate } = mapped;
@@ -212,6 +216,7 @@ export function intakeShopOrder(
             .returning()
         )[0]!
       : await insertWithShortcode(tx, "shopOrder", values);
+    let shipmentPurchaseId = saved.linkedPurchaseId;
     const checksum = row.financialChecksum;
     if (candidate && checksum && vendorId) {
       if (
@@ -246,14 +251,38 @@ export function intakeShopOrder(
           primaryDocumentImageId: null,
           screenshotImageId: null,
         });
-        if (code)
+        if (code) {
+          shipmentPurchaseId = await resolveOrThrow(tx, "purchase", code);
           await q
             .update(shopOrder)
             .set({
-              linkedPurchaseId: await resolveOrThrow(tx, "purchase", code),
+              linkedPurchaseId: shipmentPurchaseId,
             })
             .where(eq(shopOrder.id, saved.id));
+        }
       }
+    }
+    const captures = shopShipmentCaptures(
+      row.rawPayload,
+      values.lastSyncedAt,
+      parseShortcodeFor("shopOrder", saved.shortcode),
+    );
+    if (captures.length) {
+      const [linked] = shipmentPurchaseId
+        ? await q
+            .select({ code: purchase.shortcode })
+            .from(purchase)
+            .where(eq(purchase.id, shipmentPurchaseId))
+        : [];
+      const purchaseId = linked
+        ? parseShortcodeFor("purchase", linked.code)
+        : null;
+      for (const capture of captures)
+        await recordShipmentEvidence(
+          tx,
+          { ...capture, purchaseId },
+          actorInRun(actor, runId),
+        );
     }
     await recordChange(tx, { kind: "source", categories: ["shopOrder"] });
   });

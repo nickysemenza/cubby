@@ -29,7 +29,7 @@ const mailSource = {
   shipmentTrust: { requiresEmbeddedLink: true, allowsRunCapture: true },
 } as const;
 
-const ORDER_SOURCE_DESCRIPTORS = {
+export const ORDER_SOURCE_DESCRIPTORS = {
   shop_order: {
     authorityTier: "itemized_lump_adjustment",
     purchaserProofBasis: "authenticated_aggregator_account",
