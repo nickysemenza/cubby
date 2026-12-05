@@ -1,11 +1,12 @@
+import { testUserId } from "@cubby/schemas/testing";
 import { eq } from "drizzle-orm";
 import { buildEntity } from "tooling/factories/build";
 import { createRepoEntity } from "tooling/factories/repo";
-import { withTestDb } from "tooling/test-setup";
+import { TEST_USER_ID, withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { getDb } from "~/server/db/helpers/core";
-import { product } from "~/server/db/schema";
+import { ledgerParty, product, user } from "~/server/db/schema";
 import { createExpense } from "~/server/domains/expense/repo/crud";
 import { createPlanting } from "~/server/domains/garden/repo/garden";
 import { createMealWithEntityId } from "~/server/domains/meal/repo/crud";
@@ -383,6 +384,34 @@ describe("complete connected record tables", () => {
     });
     expect(afterDelete.totalCount).toBe(1);
     expect(afterDelete.items[0]?.target.entityId).toBe(first.output.id);
+  });
+
+  it("includes the claimed member's profile image in Connections", async () => {
+    const member = await createRepoEntity(ctx, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic member",
+    });
+    const account = await createRepoEntity(ctx, "financialAccount", {
+      name: "Synthetic card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: member.output.id,
+    });
+    const image = "https://example.com/member.png";
+    const db = getDb(ctx.db);
+    await db.update(user).set({ image }).where(eq(user.id, TEST_USER_ID));
+    await db
+      .update(ledgerParty)
+      .set({ userId: testUserId(TEST_USER_ID) })
+      .where(eq(ledgerParty.id, member.entityId));
+
+    const preview = await getConnectedRecordsPreview(ctx.db, {
+      source: { entityKind: "financialAccount", entityId: account.output.id },
+    });
+
+    expect(
+      preview.views.find((view) => view.targetEntity === "ledgerParty")
+        ?.items[0]?.target,
+    ).toMatchObject({ entityId: member.output.id, image: { url: image } });
   });
 
   it("attaches each record's canonical cover and omits it when the record has none", async () => {

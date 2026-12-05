@@ -13,8 +13,11 @@ import {
 import { entityRefKey, type Entity } from "@cubby/schemas/entity";
 import type { RelationshipWitness } from "@cubby/schemas/entity-integrity";
 import { allEntities, entityManifest } from "@cubby/schemas/entity-manifest";
-import type { ImageUrlSummary } from "@cubby/schemas/image-summary";
-import { sql, type SQL } from "drizzle-orm";
+import {
+  imageUrlSummary,
+  type ImageUrlSummary,
+} from "@cubby/schemas/image-summary";
+import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
@@ -25,6 +28,7 @@ import {
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
+import { ledgerParty, user } from "~/server/db/schema";
 import { resolvePublicEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
 import { isStatementTimeout } from "~/server/errors/db-errors";
 import { labelSql } from "~/server/generic/entity-graph/repo/record-label";
@@ -279,7 +283,33 @@ async function withCanonicalCovers<T extends ConnectedRecordsOutput>(
     page.items.flatMap((item) => [item.target, ...item.paths.flat()]),
   );
   if (refs.length === 0) return [...pages];
-  const covers = await resolvePublicEntityDisplayImages(db, refs);
+  const partyCodes = [
+    ...new Set(
+      refs.flatMap((ref) =>
+        ref.entityKind === "ledgerParty" ? [ref.entityId] : [],
+      ),
+    ),
+  ];
+  const [covers, avatars] = await Promise.all([
+    resolvePublicEntityDisplayImages(db, refs),
+    partyCodes.length
+      ? unwrapDb(db)
+          .select({ code: ledgerParty.shortcode, url: user.image })
+          .from(ledgerParty)
+          .innerJoin(user, eq(ledgerParty.userId, user.id))
+          .where(
+            and(
+              inArray(ledgerParty.shortcode, partyCodes),
+              notDeleted(ledgerParty),
+            ),
+          )
+      : [],
+  ]);
+  for (const avatar of avatars) {
+    const parsed = imageUrlSummary.safeParse(avatar);
+    if (parsed.success)
+      covers.set(entityRefKey("ledgerParty", avatar.code), parsed.data);
+  }
   if (covers.size === 0) return [...pages];
   return pages.map((page) => ({
     ...page,
