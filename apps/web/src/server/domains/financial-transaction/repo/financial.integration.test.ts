@@ -1482,4 +1482,224 @@ describe("financial repositories — critical invariants", () => {
     expect(repeatKeys).toEqual([]);
     expect(card.id).toBeTruthy();
   });
+
+  it("auto-attaches provider occurrences to already-booked same-source v1 twins and same-source renamed-card re-exports", async () => {
+    const { evidenceBinding, recordKey, scopeState } =
+      await import("~/server/db/kernel-schema");
+    const { financialTransaction, sourceOccurrence } =
+      await import("~/server/db/schema");
+    const { decide, reconcileNow } = await import("~/server/kernel/api");
+
+    const card = (
+      await createRepoEntity(
+        ctx,
+        "financialAccount",
+        account("Synthetic Renamed Card", [
+          {
+            source: "monarch",
+            alias: "Synthetic Monarch Card (...4321)",
+            externalAccountId: null,
+          },
+          {
+            source: "copilot",
+            alias: "Old Card Name (...1111)",
+            externalAccountId: null,
+          },
+          {
+            source: "copilot",
+            alias: "Renamed Card (...2222)",
+            externalAccountId: null,
+          },
+        ]),
+      )
+    ).output;
+
+    // 1. Earlier Monarch CSV without providerTransactionId books FTX-A first.
+    await recordSourceTransactionRecords(
+      ctx.db,
+      recordSourceTransactionRecordsInput.parse({
+        import: {
+          source: "monarch",
+          label: "synthetic-monarch-early.csv",
+          fingerprint: "synthetic-rev-monarch-early",
+          dateKind: "posted",
+        },
+        rows: [
+          {
+            rowPosition: 1,
+            accountDescriptor: "Synthetic Monarch Card (...4321)",
+            statementDate: "2026-07-04",
+            providerAmount: -54.31,
+            merchant: "Synthetic Hardware",
+            rawDescription: "SYNTHETIC HARDWARE",
+            providerStatus: "posted",
+            providerTransactionId: null,
+          },
+        ],
+      }),
+      ctx.actor,
+    );
+    // 2. Earlier Copilot CSV under the old card descriptor books FTX-B first.
+    await recordSourceTransactionRecords(
+      ctx.db,
+      recordSourceTransactionRecordsInput.parse({
+        import: {
+          source: "copilot",
+          label: "synthetic-copilot-old-card.csv",
+          fingerprint: "synthetic-rev-copilot-old",
+          dateKind: "posted",
+        },
+        rows: [
+          {
+            rowPosition: 1,
+            accountDescriptor: "Old Card Name (...1111)",
+            statementDate: "2026-07-05",
+            providerAmount: -19.7,
+            merchant: "Synthetic Bakery",
+            rawDescription: "SYNTHETIC BAKERY",
+            providerStatus: "posted",
+            providerTransactionId: null,
+          },
+        ],
+      }),
+      ctx.actor,
+    );
+
+    const db = getDb(ctx.db);
+    const initialOccs = await db.select().from(sourceOccurrence);
+    expect(initialOccs).toHaveLength(2);
+    await decide(
+      ctx.db,
+      ctx.actor,
+      initialOccs.flatMap((occ) => [
+        {
+          channel: "assignment" as const,
+          kind: "set" as const,
+          subject: `bank:${occ.id}`,
+          field: "kind",
+          value: "purchase",
+        },
+        {
+          channel: "assignment" as const,
+          kind: "set" as const,
+          subject: `bank:${occ.id}`,
+          field: "accept",
+          value: true,
+        },
+      ]),
+    );
+    await reconcileNow(
+      ctx.db,
+      initialOccs.map((occ) => ({ kind: "bankEvent" as const, key: occ.id })),
+    );
+    expect(await db.select().from(financialTransaction)).toHaveLength(2);
+
+    // 3. Later Monarch CSV with providerTransactionId arrives sharing the exact v1: alias.
+    await recordSourceTransactionRecords(
+      ctx.db,
+      recordSourceTransactionRecordsInput.parse({
+        import: {
+          source: "monarch",
+          label: "synthetic-monarch-late.csv",
+          fingerprint: "synthetic-rev-monarch-late",
+          dateKind: "posted",
+        },
+        rows: [
+          {
+            rowPosition: 1,
+            accountDescriptor: "Synthetic Monarch Card (...4321)",
+            statementDate: "2026-07-04",
+            providerAmount: -54.31,
+            merchant: "Synthetic Hardware",
+            rawDescription: "SYNTHETIC HARDWARE",
+            providerStatus: "posted",
+            providerTransactionId: "syn-monarch-late-1",
+          },
+        ],
+      }),
+      ctx.actor,
+    );
+    // 4. Later Copilot CSV under the renamed card descriptor arrives for the same single charge.
+    await recordSourceTransactionRecords(
+      ctx.db,
+      recordSourceTransactionRecordsInput.parse({
+        import: {
+          source: "copilot",
+          label: "synthetic-copilot-renamed-card.csv",
+          fingerprint: "synthetic-rev-copilot-renamed",
+          dateKind: "posted",
+        },
+        rows: [
+          {
+            rowPosition: 1,
+            accountDescriptor: "Renamed Card (...2222)",
+            statementDate: "2026-07-05",
+            providerAmount: -19.7,
+            merchant: "Synthetic Bakery",
+            rawDescription: "SYNTHETIC BAKERY",
+            providerStatus: "posted",
+            providerTransactionId: null,
+          },
+        ],
+      }),
+      ctx.actor,
+    );
+
+    const allOccs = await db.select().from(sourceOccurrence);
+    const initialIds = new Set<string>(initialOccs.map((occ) => occ.id));
+    const lateOccs = allOccs.filter((occ) => !initialIds.has(occ.id));
+    expect(lateOccs).toHaveLength(2);
+
+    await db.insert(evidenceBinding).values(
+      lateOccs.map((occ) => ({
+        scopeKind: "bankEvent",
+        scopeKey: occ.id,
+        factKind: "sourceOccurrence",
+        factId: occ.id,
+        eventKey: `baseline:empty:${occ.id}`,
+        basis: "baseline" as const,
+      })),
+    );
+    await decide(
+      ctx.db,
+      ctx.actor,
+      lateOccs.map((occ) => ({
+        channel: "assignment" as const,
+        kind: "set" as const,
+        subject: `bank:${occ.id}`,
+        field: "kind",
+        value: "purchase",
+      })),
+    );
+    await reconcileNow(
+      ctx.db,
+      lateOccs.map((occ) => ({ kind: "bankEvent" as const, key: occ.id })),
+    );
+
+    // Neither late arrival creates new money; both auto-attach to the existing transactions.
+    expect(await db.select().from(financialTransaction)).toHaveLength(2);
+    for (const occ of lateOccs) {
+      const keys = await db
+        .select()
+        .from(recordKey)
+        .where(
+          and(
+            eq(recordKey.scopeKind, "bankEvent"),
+            eq(recordKey.scopeKey, occ.id),
+          ),
+        );
+      expect(keys).toHaveLength(1);
+      const [state] = await db
+        .select()
+        .from(scopeState)
+        .where(
+          and(
+            eq(scopeState.scopeKind, "bankEvent"),
+            eq(scopeState.scopeKey, occ.id),
+          ),
+        );
+      expect(state?.gaps).toEqual([]);
+    }
+    expect(card.id).toBeTruthy();
+  });
 });

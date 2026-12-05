@@ -50,6 +50,7 @@ import {
   withinPostingDateWindow,
 } from "~/server/domains/financial-transaction/policy/settlement-window";
 import {
+  canonicalDescriptor,
   externalAlias,
   descriptionAlias,
   descriptorLast4,
@@ -68,6 +69,7 @@ import {
   keyedHistoricalAttachment,
   legacyProviderAttachmentRule,
   matchesCopyDateAndDescriptor,
+  renamedReexportAttachmentRule,
 } from "~/server/domains/financial-transaction/repo/keyed-historical-attachment";
 import {
   declareBankPaymentNotice,
@@ -409,6 +411,196 @@ type Account = typeof financialAccount.$inferSelect & {
   /** The issuer a last-four match must see named in the descriptor. */
   institutions: string[];
 };
+const isNonProviderKind = (kind: string | undefined | null) =>
+  kind === sourceOccurrenceIdentityKind.enum.legacy ||
+  kind === sourceOccurrenceIdentityKind.enum.positioned;
+
+async function loadStrictV1Pairs(
+  reads: Reads,
+  unbookedReady: { key: string; input: BankInput }[],
+) {
+  const nonProviderPeerIds = unbookedReady.flatMap(({ input }) =>
+    input.peers
+      .filter(
+        (p) =>
+          isNonProviderKind(p.owner.identityKind) &&
+          p.owner.reviewState === "ready" &&
+          p.owner.disposition === "open",
+      )
+      .map((p) => p.owner.id),
+  );
+  const v1CheckIds = uniq([
+    ...unbookedReady.map(({ key }) => key),
+    ...nonProviderPeerIds,
+  ]);
+  const strictPairs = await reads.prepareEach<{
+    legacyId: string;
+    legacyAcceptedTransactionId: string | null;
+    providerId: string;
+    providerAcceptedTransactionId: string | null;
+  }>(
+    new Map(
+      unbookedReady.map(({ key, input }) => [
+        key,
+        [
+          rowKey("SourceOccurrence", key),
+          ...input.peers
+            .filter((p) => isNonProviderKind(p.owner.identityKind))
+            .map((p) => rowKey("SourceOccurrence", p.owner.id)),
+        ],
+      ]),
+    ),
+    sql`
+      WITH target_obs AS (
+        SELECT r."occurrenceId", r.id AS "observationId"
+        FROM "SourceTransactionRecord" r
+        WHERE r."occurrenceId" = ANY(${uuidArrayParam(v1CheckIds)})
+          AND ${notDeleted("r")}
+      ),
+      target_v1 AS (
+        SELECT DISTINCT
+          COALESCE(a."occurrenceId", t."occurrenceId") AS "occurrenceId",
+          a.source,
+          a.value
+        FROM "FinancialEvidenceAlias" a
+        LEFT JOIN target_obs t ON t."observationId" = a."observationId"
+        WHERE ${notDeleted("a")}
+          AND a.value LIKE 'v1:%'
+          AND (a."occurrenceId" = ANY(${uuidArrayParam(v1CheckIds)}) OR t."observationId" IS NOT NULL)
+      ),
+      v1_keys AS (
+        SELECT DISTINCT source, value FROM target_v1
+      ),
+      v1_members AS (
+        SELECT DISTINCT
+          k.source,
+          k.value,
+          o.id AS "occurrenceId",
+          o."identityKind",
+          o."reviewState",
+          o."acceptedTransactionId",
+          head."amountMinor"
+        FROM v1_keys k
+        JOIN "FinancialEvidenceAlias" a
+          ON a.source = k.source
+         AND a.value = k.value
+         AND ${notDeleted("a")}
+        LEFT JOIN "SourceTransactionRecord" r
+          ON r.id = a."observationId"
+         AND ${notDeleted("r")}
+        JOIN "SourceOccurrence" o
+          ON o.id = COALESCE(a."occurrenceId", r."occurrenceId")
+         AND o.source = k.source
+         AND ${notDeleted("o")}
+         AND o."withdrawnAt" IS NULL
+         AND o."supersededByOccurrenceId" IS NULL
+         AND o.disposition = ${sourceTransactionRecordDisposition.enum.open}
+        JOIN "SourceTransactionRecord" head
+          ON head.id = o."currentObservationId"
+         AND ${notDeleted("head")}
+      ),
+      strict_pairs AS (
+        SELECT
+          min(CASE WHEN "identityKind" IN (${sourceOccurrenceIdentityKind.enum.legacy}, ${sourceOccurrenceIdentityKind.enum.positioned}) THEN "occurrenceId"::text END) AS "legacyId",
+          min(CASE WHEN "identityKind" IN (${sourceOccurrenceIdentityKind.enum.legacy}, ${sourceOccurrenceIdentityKind.enum.positioned}) THEN "acceptedTransactionId"::text END) AS "legacyAcceptedTransactionId",
+          min(CASE WHEN "identityKind" = ${sourceOccurrenceIdentityKind.enum.provider} THEN "occurrenceId"::text END) AS "providerId",
+          min(CASE WHEN "identityKind" = ${sourceOccurrenceIdentityKind.enum.provider} THEN "acceptedTransactionId"::text END) AS "providerAcceptedTransactionId"
+        FROM v1_members
+        GROUP BY source, value
+        HAVING count(*) = 2
+           AND count(*) FILTER (WHERE "identityKind" IN (${sourceOccurrenceIdentityKind.enum.legacy}, ${sourceOccurrenceIdentityKind.enum.positioned}) AND "reviewState" = ${sourceOccurrenceReviewState.enum.ready}) = 1
+           AND count(*) FILTER (WHERE "identityKind" = ${sourceOccurrenceIdentityKind.enum.provider} AND "reviewState" = ${sourceOccurrenceReviewState.enum.ready}) = 1
+           AND count(DISTINCT "amountMinor") = 1
+      )
+      SELECT DISTINCT "legacyId", "legacyAcceptedTransactionId", "providerId", "providerAcceptedTransactionId"
+      FROM strict_pairs`,
+  );
+  const pairsByLegacy = groupBy(strictPairs, (row) => row.legacyId);
+  const pairsByProvider = groupBy(strictPairs, (row) => row.providerId);
+  const uniqueLegacyToProvider = new Map<
+    string,
+    { providerId: string; acceptedTransactionId: string | null }
+  >();
+  const uniqueProviderToLegacy = new Map<
+    string,
+    { legacyId: string; acceptedTransactionId: string | null }
+  >();
+  for (const pair of strictPairs) {
+    if (
+      (pairsByLegacy[pair.legacyId]?.length ?? 0) === 1 &&
+      (pairsByProvider[pair.providerId]?.length ?? 0) === 1
+    ) {
+      uniqueLegacyToProvider.set(pair.legacyId, {
+        providerId: pair.providerId,
+        acceptedTransactionId: pair.providerAcceptedTransactionId,
+      });
+      uniqueProviderToLegacy.set(pair.providerId, {
+        legacyId: pair.legacyId,
+        acceptedTransactionId: pair.legacyAcceptedTransactionId,
+      });
+    }
+  }
+  const partnerWatchByScope = new Map<string, string[]>();
+  for (const { key, input } of unbookedReady) {
+    if (isNonProviderKind(input.occurrence?.identityKind)) {
+      const match = uniqueLegacyToProvider.get(key);
+      if (match) partnerWatchByScope.set(key, [match.providerId]);
+    } else if (
+      input.occurrence?.identityKind ===
+      sourceOccurrenceIdentityKind.enum.provider
+    ) {
+      const match = uniqueProviderToLegacy.get(key);
+      if (match) partnerWatchByScope.set(key, [match.legacyId]);
+    }
+  }
+  const watchedPartners = uniq([...partnerWatchByScope.values()].flat());
+  const partnerKeys = watchedPartners.length
+    ? await reads.selectEach(
+        recordKey,
+        new Map(
+          [...partnerWatchByScope].map(([key, ids]) => [
+            key,
+            ids.map((id) => scopeOwnerKey({ kind: "bankEvent", key: id })),
+          ]),
+        ),
+        sql`${recordKey.scopeKind}='bankEvent' AND ${recordKey.entity}=${"financialTransaction"} AND ${recordKey.scopeKey}=ANY(${textArrayParam(watchedPartners)}) AND ${recordKey.mergedAt} IS NULL AND ${recordKey.rejectedAt} IS NULL`,
+      )
+    : [];
+  const partnerBookedByScope = groupBy(partnerKeys, (row) => row.scopeKey);
+  for (const { key, input } of unbookedReady) {
+    if (isNonProviderKind(input.occurrence?.identityKind)) {
+      const match = uniqueLegacyToProvider.get(key);
+      if (match)
+        input.legacyProviderPeers.push({
+          occurrenceId: match.providerId,
+          transactionId:
+            match.acceptedTransactionId ??
+            partnerBookedByScope[match.providerId]?.[0]?.entityId ??
+            null,
+        });
+    } else if (
+      input.occurrence?.identityKind ===
+      sourceOccurrenceIdentityKind.enum.provider
+    ) {
+      const match = uniqueProviderToLegacy.get(key);
+      if (match)
+        input.providerLegacyPeers.push({
+          occurrenceId: match.legacyId,
+          transactionId:
+            match.acceptedTransactionId ??
+            partnerBookedByScope[match.legacyId]?.[0]?.entityId ??
+            null,
+        });
+    }
+    for (const peer of input.peers) {
+      if (isNonProviderKind(peer.owner.identityKind)) {
+        const match = uniqueLegacyToProvider.get(peer.owner.id);
+        if (match) peer.deferredToProviderId = match.providerId;
+      }
+    }
+  }
+}
+
 function independentBankHeads(
   left: typeof sourceTransactionRecord.$inferSelect | undefined,
   right: typeof sourceTransactionRecord.$inferSelect | undefined,
@@ -439,7 +631,7 @@ type BankInput = {
   independentSourceTargets: Set<string>;
   historicalTargets: Set<string>;
   legacyProviderPeers: { occurrenceId: string; transactionId: string | null }[];
-  providerLegacyPeers: string[];
+  providerLegacyPeers: { occurrenceId: string; transactionId: string | null }[];
   pendingAcceptances: ReadonlySet<string>;
   peers: {
     inBatch: boolean;
@@ -926,7 +1118,7 @@ export function createBankEvent({
   const bankEvent = defineReconciler<BankInput | BankProblem>({
     scope: "bankEvent",
     lane: "money",
-    version: 12,
+    version: 13,
     discover: discoverBankProblems,
     drift: {
       // A reviewed acceptance over an empty baseline records the member's
@@ -1271,7 +1463,7 @@ export function createBankEvent({
                 : null;
           const peers: BankInput["peers"] = [];
           const legacyProviderPeers: BankInput["legacyProviderPeers"] = [];
-          const providerLegacyPeers: string[] = [];
+          const providerLegacyPeers: BankInput["providerLegacyPeers"] = [];
           return [
             key,
             {
@@ -1361,9 +1553,6 @@ export function createBankEvent({
           ] as const;
         }),
       );
-      const isNonProviderKind = (kind: string | undefined | null) =>
-        kind === sourceOccurrenceIdentityKind.enum.legacy ||
-        kind === sourceOccurrenceIdentityKind.enum.positioned;
       // Also inspect unbooked siblings so mixed-source copies and same-source
       // legacy/provider pairs serialize cleanly and never double-book.
       const unbooked = loaded.flatMap(([key, input]) => {
@@ -1563,174 +1752,7 @@ export function createBankEvent({
           (isNonProviderKind(input.occurrence.identityKind) ||
             input.peers.some((p) => isNonProviderKind(p.owner.identityKind))),
       );
-      if (unbookedReady.length) {
-        const nonProviderPeerIds = unbookedReady.flatMap(({ input }) =>
-          input.peers
-            .filter(
-              (p) =>
-                isNonProviderKind(p.owner.identityKind) &&
-                p.owner.reviewState === "ready" &&
-                p.owner.disposition === "open",
-            )
-            .map((p) => p.owner.id),
-        );
-        const v1CheckIds = uniq([
-          ...unbookedReady.map(({ key }) => key),
-          ...nonProviderPeerIds,
-        ]);
-        const strictPairs = await reads.prepareEach<{
-          legacyId: string;
-          providerId: string;
-          providerAcceptedTransactionId: string | null;
-        }>(
-          new Map(
-            unbookedReady.map(({ key, input }) => [
-              key,
-              [
-                rowKey("SourceOccurrence", key),
-                ...input.peers
-                  .filter((p) => isNonProviderKind(p.owner.identityKind))
-                  .map((p) => rowKey("SourceOccurrence", p.owner.id)),
-              ],
-            ]),
-          ),
-          sql`
-            WITH target_obs AS (
-              SELECT r."occurrenceId", r.id AS "observationId"
-              FROM "SourceTransactionRecord" r
-              WHERE r."occurrenceId" = ANY(${uuidArrayParam(v1CheckIds)})
-                AND ${notDeleted("r")}
-            ),
-            target_v1 AS (
-              SELECT DISTINCT
-                COALESCE(a."occurrenceId", t."occurrenceId") AS "occurrenceId",
-                a.source,
-                a.value
-              FROM "FinancialEvidenceAlias" a
-              LEFT JOIN target_obs t ON t."observationId" = a."observationId"
-              WHERE ${notDeleted("a")}
-                AND a.value LIKE 'v1:%'
-                AND (a."occurrenceId" = ANY(${uuidArrayParam(v1CheckIds)}) OR t."observationId" IS NOT NULL)
-            ),
-            v1_keys AS (
-              SELECT DISTINCT source, value FROM target_v1
-            ),
-            v1_members AS (
-              SELECT DISTINCT
-                k.source,
-                k.value,
-                o.id AS "occurrenceId",
-                o."identityKind",
-                o."reviewState",
-                o."acceptedTransactionId",
-                head."amountMinor"
-              FROM v1_keys k
-              JOIN "FinancialEvidenceAlias" a
-                ON a.source = k.source
-               AND a.value = k.value
-               AND ${notDeleted("a")}
-              LEFT JOIN "SourceTransactionRecord" r
-                ON r.id = a."observationId"
-               AND ${notDeleted("r")}
-              JOIN "SourceOccurrence" o
-                ON o.id = COALESCE(a."occurrenceId", r."occurrenceId")
-               AND o.source = k.source
-               AND ${notDeleted("o")}
-               AND o."withdrawnAt" IS NULL
-               AND o."supersededByOccurrenceId" IS NULL
-               AND o.disposition = ${sourceTransactionRecordDisposition.enum.open}
-              JOIN "SourceTransactionRecord" head
-                ON head.id = o."currentObservationId"
-               AND ${notDeleted("head")}
-            ),
-            strict_pairs AS (
-              SELECT
-                min(CASE WHEN "identityKind" IN (${sourceOccurrenceIdentityKind.enum.legacy}, ${sourceOccurrenceIdentityKind.enum.positioned}) THEN "occurrenceId"::text END) AS "legacyId",
-                min(CASE WHEN "identityKind" = ${sourceOccurrenceIdentityKind.enum.provider} THEN "occurrenceId"::text END) AS "providerId",
-                min(CASE WHEN "identityKind" = ${sourceOccurrenceIdentityKind.enum.provider} THEN "acceptedTransactionId"::text END) AS "providerAcceptedTransactionId"
-              FROM v1_members
-              GROUP BY source, value
-              HAVING count(*) = 2
-                 AND count(*) FILTER (WHERE "identityKind" IN (${sourceOccurrenceIdentityKind.enum.legacy}, ${sourceOccurrenceIdentityKind.enum.positioned}) AND "reviewState" = ${sourceOccurrenceReviewState.enum.ready}) = 1
-                 AND count(*) FILTER (WHERE "identityKind" = ${sourceOccurrenceIdentityKind.enum.provider} AND "reviewState" = ${sourceOccurrenceReviewState.enum.ready}) = 1
-                 AND count(DISTINCT "amountMinor") = 1
-            )
-            SELECT DISTINCT "legacyId", "providerId", "providerAcceptedTransactionId"
-            FROM strict_pairs`,
-        );
-        const pairsByLegacy = groupBy(strictPairs, (row) => row.legacyId);
-        const pairsByProvider = groupBy(strictPairs, (row) => row.providerId);
-        const uniqueLegacyToProvider = new Map<
-          string,
-          { providerId: string; acceptedTransactionId: string | null }
-        >();
-        const uniqueProviderToLegacy = new Map<string, string>();
-        for (const pair of strictPairs) {
-          if (
-            (pairsByLegacy[pair.legacyId]?.length ?? 0) === 1 &&
-            (pairsByProvider[pair.providerId]?.length ?? 0) === 1
-          ) {
-            uniqueLegacyToProvider.set(pair.legacyId, {
-              providerId: pair.providerId,
-              acceptedTransactionId: pair.providerAcceptedTransactionId,
-            });
-            uniqueProviderToLegacy.set(pair.providerId, pair.legacyId);
-          }
-        }
-        const providerWatchByScope = new Map<string, string[]>();
-        for (const { key, input } of unbookedReady) {
-          if (isNonProviderKind(input.occurrence?.identityKind)) {
-            const match = uniqueLegacyToProvider.get(key);
-            if (match) providerWatchByScope.set(key, [match.providerId]);
-          }
-        }
-        const watchedProviders = uniq(
-          [...providerWatchByScope.values()].flat(),
-        );
-        const providerKeys = watchedProviders.length
-          ? await reads.selectEach(
-              recordKey,
-              new Map(
-                [...providerWatchByScope].map(([key, ids]) => [
-                  key,
-                  ids.map((id) =>
-                    scopeOwnerKey({ kind: "bankEvent", key: id }),
-                  ),
-                ]),
-              ),
-              sql`${recordKey.scopeKind}='bankEvent' AND ${recordKey.entity}=${"financialTransaction"} AND ${recordKey.scopeKey}=ANY(${textArrayParam(watchedProviders)}) AND ${recordKey.mergedAt} IS NULL AND ${recordKey.rejectedAt} IS NULL`,
-            )
-          : [];
-        const providerBookedByScope = groupBy(
-          providerKeys,
-          (row) => row.scopeKey,
-        );
-        for (const { key, input } of unbookedReady) {
-          if (isNonProviderKind(input.occurrence?.identityKind)) {
-            const match = uniqueLegacyToProvider.get(key);
-            if (match)
-              input.legacyProviderPeers.push({
-                occurrenceId: match.providerId,
-                transactionId:
-                  match.acceptedTransactionId ??
-                  providerBookedByScope[match.providerId]?.[0]?.entityId ??
-                  null,
-              });
-          } else if (
-            input.occurrence?.identityKind ===
-            sourceOccurrenceIdentityKind.enum.provider
-          ) {
-            const legacyId = uniqueProviderToLegacy.get(key);
-            if (legacyId) input.providerLegacyPeers.push(legacyId);
-          }
-          for (const peer of input.peers) {
-            if (isNonProviderKind(peer.owner.identityKind)) {
-              const match = uniqueLegacyToProvider.get(peer.owner.id);
-              if (match) peer.deferredToProviderId = match.providerId;
-            }
-          }
-        }
-      }
+      if (unbookedReady.length) await loadStrictV1Pairs(reads, unbookedReady);
       const unbookedWithCandidates = unbooked.filter(
         ({ input }) =>
           input.candidates.length > 0 &&
@@ -2227,6 +2249,37 @@ export function createBankEvent({
               p.owner.source !== owner.source,
           ) &&
           perSourceValid(activePeers, row.id);
+        const isRenamedAccountReexport = (row: (typeof candidates)[number]) => {
+          if (
+            !observation ||
+            (owner.identityKind !== "legacy" &&
+              owner.identityKind !== "positioned") ||
+            owner.reviewState !== "ready" ||
+            owner.disposition !== "open"
+          )
+            return false;
+          const ownNorm = canonicalDescriptor(observation.rawDescription ?? "");
+          if (!ownNorm.length) return false;
+          const sameDaySameSource = peers.filter(
+            (p) =>
+              p.owner.source === owner.source &&
+              p.observation.statementDate === observation.statementDate &&
+              p.observation.providerAmount === observation.providerAmount,
+          );
+          if (sameDaySameSource.length !== 1) return false;
+          const [peer] = sameDaySameSource;
+          return (
+            !!peer &&
+            peer.transactionId === row.id &&
+            peer.owner.reviewState === "ready" &&
+            peer.owner.disposition === "open" &&
+            peer.observation.batchId !== observation.batchId &&
+            peer.observation.accountDescriptor !==
+              observation.accountDescriptor &&
+            canonicalDescriptor(peer.observation.rawDescription ?? "") ===
+              ownNorm
+          );
+        };
         const pairs = c.resolvePairs(subject, candidates, {
           other: (row) => recordSubject("financialTransaction", row.id),
           classify: (row) =>
@@ -2245,17 +2298,22 @@ export function createBankEvent({
           prove: (open) => {
             if (open.length === 1 && isCopy(open[0]!))
               return { row: open[0]!, proof: "one-to-one-copy" };
-            const legacyPeerTxId =
+            const v1PartnerTxId =
               (owner.identityKind === "legacy" ||
                 owner.identityKind === "positioned") &&
               input.legacyProviderPeers.length === 1
                 ? input.legacyProviderPeers[0]!.transactionId
-                : null;
-            if (legacyPeerTxId) {
-              const peerTarget = open.find((row) => row.id === legacyPeerTxId);
+                : owner.identityKind === "provider" &&
+                    input.providerLegacyPeers.length === 1
+                  ? input.providerLegacyPeers[0]!.transactionId
+                  : null;
+            if (v1PartnerTxId) {
+              const peerTarget = open.find((row) => row.id === v1PartnerTxId);
               if (peerTarget)
                 return { row: peerTarget, proof: legacyProviderAttachmentRule };
             }
+            if (open.length === 1 && isRenamedAccountReexport(open[0]!))
+              return { row: open[0]!, proof: renamedReexportAttachmentRule };
             const [historicalTargetId] = input.historicalTargets;
             if (
               input.historicalTargets.size === 1 &&
@@ -2285,8 +2343,12 @@ export function createBankEvent({
             pairs.row.id,
             attachDecision ? { decision: attachDecision } : undefined,
           );
-          for (const legacyId of input.providerLegacyPeers)
-            c.emit({ kind: "bankEvent", key: legacyId }, { when: "changed" });
+          for (const peer of input.providerLegacyPeers)
+            if (!peer.transactionId)
+              c.emit(
+                { kind: "bankEvent", key: peer.occurrenceId },
+                { when: "changed" },
+              );
           c.emit({ kind: "purchaseEvent", key: pairs.row.id });
           return c.done();
         }
@@ -2428,8 +2490,12 @@ export function createBankEvent({
           }
         }
       }
-      for (const legacyId of input.providerLegacyPeers)
-        c.emit({ kind: "bankEvent", key: legacyId }, { when: "changed" });
+      for (const peer of input.providerLegacyPeers)
+        if (!peer.transactionId)
+          c.emit(
+            { kind: "bankEvent", key: peer.occurrenceId },
+            { when: "changed" },
+          );
       c.record(bankTransactionWrites, naturalKey, values, { provenance });
       return c.done();
     },
