@@ -210,6 +210,35 @@ function ScheduleFacts({ data }: { data: ScheduledJobs }) {
   );
 }
 
+/** The schedule frame, then every job grouped by cadence. */
+export function ScheduledJobsTable({
+  data,
+  now,
+}: {
+  data: ScheduledJobs;
+  now: number | undefined;
+}) {
+  return (
+    <Stack gap="md">
+      <ScheduleFacts data={data} />
+      {CADENCE_ORDER.map((cadence) => {
+        const jobs = data.jobs.filter((job) => job.cadence === cadence);
+        return jobs.length ? (
+          <Section
+            key={cadence}
+            headingAs="h3"
+            compact
+            title={CADENCE_TITLE[cadence]}
+            count={jobs.length}
+          >
+            <JobTable jobs={jobs} now={now} />
+          </Section>
+        ) : null;
+      })}
+    </Stack>
+  );
+}
+
 /** Every scheduled and recurring job, by cadence, with its last run and next start in Pacific time. */
 export function ScheduledJobsSection() {
   const read = useQuery(scheduledJobsQueryOptions());
@@ -234,23 +263,7 @@ export function ScheduledJobsSection() {
           <Skeleton className="h-5.5 w-2/3" />
         </Stack>
       ) : (
-        <Stack gap="md">
-          <ScheduleFacts data={data} />
-          {CADENCE_ORDER.map((cadence) => {
-            const jobs = data.jobs.filter((job) => job.cadence === cadence);
-            return jobs.length ? (
-              <Section
-                key={cadence}
-                headingAs="h3"
-                compact
-                title={CADENCE_TITLE[cadence]}
-                count={jobs.length}
-              >
-                <JobTable jobs={jobs} now={now} />
-              </Section>
-            ) : null;
-          })}
-        </Stack>
+        <ScheduledJobsTable data={data} now={now} />
       )}
     </Section>
   );
