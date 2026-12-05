@@ -896,7 +896,11 @@ async function claimedRows(
   const result = await q.execute(sql`
     SELECT d."scopeKind" AS kind, d."scopeKey" AS key, d.seq, d.attempts,
       (d."claimToken" = wanted.token::uuid AND d."claimDeadline" > now()) AS live,
-      EXISTS (SELECT 1 FROM "Drift" p WHERE p."scopeKind" = d."scopeKind" AND p."scopeKey" = d."scopeKey") AS drifted,
+      EXISTS (
+        SELECT 1 FROM "Drift" p
+        WHERE p."scopeKind" = d."scopeKind" AND p."scopeKey" = d."scopeKey"
+          AND jsonb_array_length(coalesce(p.difference->'disagreements', '[]'::jsonb)) = 0
+      ) AS drifted,
       s."reconciliationBasis" AS basis,
       coalesce(s.gaps, '[]'::jsonb) AS gaps,
       ${isoText(sql`coalesce(s."inputsChangedAt", s."reconciledAt")`)} AS "gapSince",
@@ -1463,6 +1467,133 @@ async function stampScopes(
   );
 }
 
+function createBatchChangeTracker(
+  plans: readonly Plan[],
+  recordKeys: readonly {
+    scopeKind: string;
+    scopeKey: string;
+    entity: string;
+    entityId: string;
+    minted: boolean;
+  }[],
+) {
+  const changed = new Set<Key>();
+  const keyChangers = new Map<Key, Set<string>>();
+  const note = (key: Key, owners: Iterable<string>) => {
+    changed.add(key);
+    let set = keyChangers.get(key);
+    if (!set) {
+      set = new Set<string>();
+      keyChangers.set(key, set);
+    }
+    for (const owner of owners) set.add(owner);
+  };
+  const addOwner = (
+    map: Map<string, Set<string>>,
+    slot: string,
+    owner: string,
+  ) => {
+    let set = map.get(slot);
+    if (!set) {
+      set = new Set<string>();
+      map.set(slot, set);
+    }
+    set.add(owner);
+  };
+  const insertOwners = new Map<string, Set<string>>();
+  const updateOwners = new Map<string, Set<string>>();
+  const removalOwners = new Map<string, Set<string>>();
+  for (const plan of plans) {
+    const owner = scopeId(plan.computed.scope);
+    for (const entry of plan.diff.inserts)
+      addOwner(insertOwners, `${entry.target.name}:${entry.id}`, owner);
+    for (const entry of plan.diff.updates)
+      addOwner(updateOwners, `${entry.target.name}:${entry.id}`, owner);
+    for (const entry of plan.diff.removals)
+      addOwner(removalOwners, `${entry.target.name}:${entry.id}`, owner);
+  }
+  for (const row of recordKeys) {
+    if (!row.minted)
+      note(`record:${row.entity}:${row.entityId}`, [
+        scopeId({ kind: row.scopeKind, key: row.scopeKey }),
+      ]);
+  }
+  const ownRevisions = (
+    id: string,
+    revisions: ReadonlyMap<Key, number> | undefined,
+  ) => {
+    const own = new Map<Key, number>();
+    if (!revisions) return own;
+    for (const [key, rev] of revisions) {
+      const changers = keyChangers.get(key);
+      if (changers?.size === 1 && changers.has(id)) own.set(key, rev);
+    }
+    return own;
+  };
+  const invalidatedBySibling = (id: string, keys: readonly Key[]) =>
+    keys.some((key) => {
+      const changers = keyChangers.get(key);
+      return (
+        changers !== undefined && [...changers].some((owner) => owner !== id)
+      );
+    });
+  return {
+    changed,
+    note,
+    insertOwners,
+    updateOwners,
+    removalOwners,
+    ownRevisions,
+    invalidatedBySibling,
+    staleSiblings(
+      metadata: readonly { kind: string; key: string; keys: readonly Key[] }[],
+    ) {
+      return plans
+        .filter((plan, index) =>
+          invalidatedBySibling(
+            scopeId(plan.computed.scope),
+            metadata[index]!.keys,
+          ),
+        )
+        .map((plan) => plan.computed.scope);
+    },
+  };
+}
+
+function batchScopeMetadata(
+  plans: readonly Plan[],
+  recordKeys: readonly {
+    scopeKind: string;
+    scopeKey: string;
+    entity: string;
+  }[],
+) {
+  // The first bank write has already used its routing keys. Publish the new
+  // owner without those subscriptions so an alias edit cannot wake it.
+  const acceptedBankScopes = new Set(
+    recordKeys
+      .filter(
+        ({ scopeKind, entity }) =>
+          scopeKind === "bankEvent" && entity === "financialTransaction",
+      )
+      .map(({ scopeKey }) => scopeKey),
+  );
+  return plans.map((plan) => ({
+    kind: plan.computed.scope.kind,
+    key: plan.computed.scope.key,
+    seq: plan.claim.seq,
+    token: plan.claim.token,
+    keys: [...plan.computed.keys.keys()].filter(
+      (key) =>
+        plan.computed.scope.kind !== "bankEvent" ||
+        !acceptedBankScopes.has(plan.computed.scope.key) ||
+        (!key.startsWith("index:financialAccount.statementAlias:") &&
+          !key.startsWith("index:financialAccount.transferName:")),
+    ),
+    clearDrift: plan.clearDrift,
+  }));
+}
+
 /** One coherent batch publishes against the same locked input snapshot. */
 async function applyBatch(
   tx: Database,
@@ -1668,11 +1799,14 @@ async function applyBatch(
             : source,
         );
   }
-  const changed = new Set<Key>(
-    recordKeys
-      .filter((row) => !row.minted)
-      .map((row) => `record:${row.entity}:${row.entityId}`),
-  );
+  const batchChanges = createBatchChangeTracker(plans, recordKeys);
+  const {
+    changed,
+    note: noteChanged,
+    insertOwners,
+    updateOwners,
+    removalOwners,
+  } = batchChanges;
   const discovered: ScopeRef[] = plans.flatMap((plan) => [
     ...plan.computed.desired!.emits,
   ]);
@@ -1683,23 +1817,24 @@ async function applyBatch(
   const touch = (
     target: ColumnRef,
     row: ColumnValues,
+    owners: Iterable<string>,
     before?: ColumnValues,
   ) => {
-    changed.add(tableKey(target.name));
+    noteChanged(tableKey(target.name), owners);
     for (const column of [...target.columns, ...(target.createOnly ?? [])])
-      changed.add(columnKey(target.name, column));
+      noteChanged(columnKey(target.name, column), owners);
     const id = rowIdentity(target.table, row);
     if (charge) footprint.add(id);
-    changed.add(rowKey(target.name, id));
+    noteChanged(rowKey(target.name, id), owners);
     if (target.projection !== "row")
-      changed.add(`record:${recordEntity(target)}:${String(row.id)}`);
-    for (const key of target.keys?.(row) ?? []) changed.add(key);
+      noteChanged(`record:${recordEntity(target)}:${String(row.id)}`, owners);
+    for (const key of target.keys?.(row) ?? []) noteChanged(key, owners);
     const membership = before
       ? changedRowIndexKeys(registry, target.name, before, row)
       : rowIndexKeys(registry, target.name, row);
-    for (const key of membership) changed.add(key);
+    for (const key of membership) noteChanged(key, owners);
     if (before) {
-      for (const key of target.keys?.(before) ?? []) changed.add(key);
+      for (const key of target.keys?.(before) ?? []) noteChanged(key, owners);
       discovered.push(...(target.discovers?.(before) ?? []));
     }
     discovered.push(...(target.discovers?.(row) ?? []));
@@ -1728,36 +1863,49 @@ async function applyBatch(
         );
         for (const entry of combined.inserts)
           if (revived.has(entry.id))
-            touch(entry.target, {
-              ...entry.values,
-              [identityProperty(entry.target.table)]: entry.id,
-            });
+            touch(
+              entry.target,
+              {
+                ...entry.values,
+                [identityProperty(entry.target.table)]: entry.id,
+              },
+              insertOwners.get(`${entry.target.name}:${entry.id}`) ?? [],
+            );
         const inserts = combined.inserts.filter(
           (entry) => !revived.has(entry.id),
         );
-        const identities = inserts.flatMap((entry) =>
+        const identityEntries = inserts.flatMap((entry) =>
           entry.target.entity && isShortcodeEntity(entry.target.entity)
             ? [
                 {
-                  id: entry.id,
-                  kind: entry.target.entity,
-                  shortcode: entry.values.shortcode,
-                  createdAt: now,
-                  deletedAt: null,
+                  owners:
+                    insertOwners.get(`${entry.target.name}:${entry.id}`) ?? [],
+                  row: {
+                    id: entry.id,
+                    kind: entry.target.entity,
+                    shortcode: entry.values.shortcode,
+                    createdAt: now,
+                    deletedAt: null,
+                  },
                 },
               ]
             : [],
         );
+        const identities = identityEntries.map((entry) => entry.row);
         await insertRows(q, entityIdentity, identities);
-        for (const key of identityKeys(
-          registry,
-          identities.map((row) => ({
-            id: row.id,
-            kind: row.kind,
-            shortcode: typeof row.shortcode === "string" ? row.shortcode : null,
-          })),
-        ))
-          changed.add(key);
+        for (const entry of identityEntries) {
+          for (const key of identityKeys(registry, [
+            {
+              id: entry.row.id,
+              kind: entry.row.kind,
+              shortcode:
+                typeof entry.row.shortcode === "string"
+                  ? entry.row.shortcode
+                  : null,
+            },
+          ]))
+            noteChanged(key, entry.owners);
+        }
         for (const group of orderedInserts(inserts)) {
           const rows = group.map((entry) => ({
             ...entry.values,
@@ -1765,10 +1913,20 @@ async function applyBatch(
             ...(entry.target.entity ? { createdAt: now, deletedAt: null } : {}),
           }));
           await insertRows(q, group[0]!.target.table, rows);
-          for (const row of rows) touch(group[0]!.target, row);
+          for (let i = 0; i < group.length; i++) {
+            const entry = group[i]!;
+            touch(
+              entry.target,
+              rows[i]!,
+              insertOwners.get(`${entry.target.name}:${entry.id}`) ?? [],
+            );
+          }
         }
         await insertRows(q, recordKey, recordKeys);
-        for (const key of recordOwnerKeys(recordKeys)) changed.add(key);
+        for (const row of recordKeys) {
+          const owner = scopeId({ kind: row.scopeKind, key: row.scopeKey });
+          for (const key of recordOwnerKeys([row])) noteChanged(key, [owner]);
+        }
         combined.updates = coalesceUpdates(combined.updates);
         await updateRecords(q, combined.updates);
         // Several scopes may set columns of one row; its membership is one row's.
@@ -1793,6 +1951,7 @@ async function applyBatch(
           touch(
             entry.target,
             published.get(entry.target.name)!.get(entry.id)!,
+            updateOwners.get(`${entry.target.name}:${entry.id}`) ?? [],
             { ...entry.row, ...entry.seen },
           );
         }
@@ -1826,15 +1985,22 @@ async function applyBatch(
               removals.get(`${entry.target.name}:${entry.id}`)?.row ?? {
                 id: entry.id,
               },
+              removalOwners.get(`${entry.target.name}:${entry.id}`) ?? [],
             );
         }
-        for (const plan of plans)
+        for (const plan of plans) {
+          const owner = scopeId(plan.computed.scope);
           for (const entry of plan.diff.removals) {
-            changed.add(ownerKey(recordEntity(entry.target), entry.id));
-            changed.add(scopeOwnerKey(plan.computed.scope));
+            noteChanged(ownerKey(recordEntity(entry.target), entry.id), [
+              owner,
+            ]);
+            noteChanged(scopeOwnerKey(plan.computed.scope), [owner]);
           }
-        for (const entry of combined.rejections)
-          changed.add(ownerKey(recordEntity(entry.target), entry.id));
+          for (const entry of plan.diff.rejections)
+            noteChanged(ownerKey(recordEntity(entry.target), entry.id), [
+              owner,
+            ]);
+        }
         if (combined.removals.length)
           await q.execute(sql`
       DELETE FROM "RecordKey" k USING jsonb_to_recordset(${JSON.stringify(plans.flatMap((plan) => plan.diff.removals.map((entry) => ({ kind: plan.computed.scope.kind, key: plan.computed.scope.key, entity: recordEntity(entry.target), id: entry.id }))))}::jsonb) AS r(kind text, key text, entity text, id uuid)
@@ -1845,9 +2011,14 @@ async function applyBatch(
       FROM jsonb_to_recordset(${JSON.stringify(combined.rejections.map((entry) => ({ entity: recordEntity(entry.target), id: entry.id })))}::jsonb) AS r(entity text, id uuid)
       WHERE k.entity = r.entity AND k."entityId" = r.id
       RETURNING k."scopeKind" AS kind, k."scopeKey" AS key`);
-          for (const owner of rejected.rows) changed.add(scopeOwnerKey(owner));
+          const rejectionPlanOwners = plans
+            .filter((plan) => plan.diff.rejections.length > 0)
+            .map((plan) => scopeId(plan.computed.scope));
+          for (const owner of rejected.rows)
+            noteChanged(scopeOwnerKey(owner), rejectionPlanOwners);
         }
-        for (const plan of plans)
+        for (const plan of plans) {
+          const owner = scopeId(plan.computed.scope);
           for (const merge of plan.diff.merges) {
             const verdict = await mergeRecords(tx, registry, {
               target: merge.target,
@@ -1857,7 +2028,7 @@ async function applyBatch(
               basis: merge.basis,
             });
             if (verdict.merged) {
-              for (const key of verdict.keys) changed.add(key);
+              for (const key of verdict.keys) noteChanged(key, [owner]);
               discovered.push(...verdict.scopes);
               if (merge.target.entity) entities.add(merge.target.entity);
             } else if (options.approval || options.releaseBaseline) {
@@ -1929,6 +2100,7 @@ async function applyBatch(
                 }
               }
           }
+        }
         if (combined.bindingsRemove.length)
           await q.execute(sql`
       DELETE FROM "EvidenceBinding" b USING jsonb_to_recordset(${JSON.stringify(combined.bindingsRemove.map((entry) => ({ kind: entry.fact.kind, id: entry.fact.id, basis: entry.basis })))}::jsonb) AS r(kind text, id text, basis text)
@@ -1949,12 +2121,15 @@ async function applyBatch(
           sql`
       ON CONFLICT ("factKind", "factId", basis) DO UPDATE SET "eventKey" = excluded."eventKey", "scopeKind" = excluded."scopeKind", "scopeKey" = excluded."scopeKey"`,
         );
-        for (const binding of [
-          ...combined.bindingsAdd,
-          ...combined.bindingsRemove,
-        ]) {
-          changed.add(bindingEventKey(binding.eventKey));
-          changed.add(bindingFactKey(binding.fact));
+        for (const plan of plans) {
+          const owner = scopeId(plan.computed.scope);
+          for (const binding of [
+            ...plan.diff.bindingsAdd,
+            ...plan.diff.bindingsRemove,
+          ]) {
+            noteChanged(bindingEventKey(binding.eventKey), [owner]);
+            noteChanged(bindingFactKey(binding.fact), [owner]);
+          }
         }
       }),
     provenance,
@@ -1987,7 +2162,10 @@ async function applyBatch(
     throw new KernelConflict(
       "Joined predicate membership moved after its fence",
     );
-  for (const key of relatedKeys) changed.add(key);
+  const relatedOwners = plans
+    .filter((plan) => changesOf(plan.diff).length > 0)
+    .map((plan) => scopeId(plan.computed.scope));
+  for (const key of relatedKeys) noteChanged(key, relatedOwners);
   for (const check of checks) await check();
   for (const plan of plans) await plan.match?.verify();
   for (const plan of plans) {
@@ -2032,17 +2210,25 @@ async function applyBatch(
       reason: `output:${plans[0]!.computed.scope.kind}`,
       captureRevisions: true,
     });
+    const metadata = batchScopeMetadata(plans, recordKeys);
+    // Only keys exclusively changed by a plan itself advance its acceptance
+    // basis; keys written by a sibling in the same batch must leave this plan
+    // at its pre-write revision and re-dirty it so batching stays equivalent
+    // to serial execution.
+    const staleSiblings = batchChanges.staleSiblings(metadata);
     const states = plans.map((plan) => {
       const { computed, claim } = plan;
-      const pending = asks.get(scopeId(computed.scope)) ?? [];
+      const id = scopeId(computed.scope);
+      const pending = asks.get(id) ?? [];
       const optionalAsks = new Set(
         computed.missing
           .filter((entry) => entry.optional)
           .map((entry) => entry.inputHash),
       );
+      const ownRevisions = batchChanges.ownRevisions(id, downstream.revisions);
       // A settled ask (given up, or rejected for its content) is no gap:
       // the record shows it with its reason, and nothing waits on it.
-      const current = fenced.current.get(scopeId(computed.scope));
+      const current = fenced.current.get(id);
       const priorGaps = new Map(
         current?.gaps.map((gap) => [gapContent(gap), gap]),
       );
@@ -2076,10 +2262,9 @@ async function applyBatch(
         gaps,
         inputs: usedInputs(computed),
         reconciliationBasis: plan.heldBaseline
-          ? (fenced.current.get(scopeId(computed.scope))?.basis ?? null)
-          : hasAcceptedRecord(plan) ||
-              fenced.current.get(scopeId(computed.scope))?.basis?.facts
-            ? acceptanceBasis(computed, downstream.revisions)
+          ? (fenced.current.get(id)?.basis ?? null)
+          : hasAcceptedRecord(plan) || fenced.current.get(id)?.basis?.facts
+            ? acceptanceBasis(computed, ownRevisions)
             : null,
         stage: resolveStage({
           ended: false,
@@ -2099,38 +2284,23 @@ async function applyBatch(
     });
     // A requested follow-up is a new turn even if its scope is on a later page.
     await captureSiblings?.();
+    const siblingInvalidations = staleSiblings.length
+      ? [
+          await markDirty(q, registry, {
+            keys: [],
+            discovers: staleSiblings,
+            reason: `output:${plans[0]!.computed.scope.kind}`,
+          }),
+        ]
+      : [];
     const queued = await queueChangedFollowups(q, registry, plans);
-    const dirtied = [downstream, ...queued].filter(
+    const dirtied = [downstream, ...siblingInvalidations, ...queued].filter(
       (entry) => entry && entry.count,
     );
     if (dirtied.length)
       await wakeAfterCommit(tx, {
         routine: dirtied.every((entry) => entry?.routine),
       });
-    // The first bank write has already used its routing keys. Publish the new
-    // owner without those subscriptions so an alias edit cannot wake it.
-    const acceptedBankScopes = new Set(
-      recordKeys
-        .filter(
-          ({ scopeKind, entity }) =>
-            scopeKind === "bankEvent" && entity === "financialTransaction",
-        )
-        .map(({ scopeKey }) => scopeKey),
-    );
-    const metadata = plans.map((plan) => ({
-      kind: plan.computed.scope.kind,
-      key: plan.computed.scope.key,
-      seq: plan.claim.seq,
-      token: plan.claim.token,
-      keys: [...plan.computed.keys.keys()].filter(
-        (key) =>
-          plan.computed.scope.kind !== "bankEvent" ||
-          !acceptedBankScopes.has(plan.computed.scope.key) ||
-          (!key.startsWith("index:financialAccount.statementAlias:") &&
-            !key.startsWith("index:financialAccount.transferName:")),
-      ),
-      clearDrift: plan.clearDrift,
-    }));
     const deadlines = states.map(({ gaps }) =>
       gaps.reduce<string | null>(
         (first, gap) =>
