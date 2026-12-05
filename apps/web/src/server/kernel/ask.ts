@@ -40,6 +40,7 @@ import { answer } from "~/server/db/kernel-schema";
 import {
   repositoryQueries,
   repositoryTransactionDatabase,
+  repositoryWritableDatabase,
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
 import {
@@ -1366,14 +1367,15 @@ export async function withAsk<I, O>(
 ): Promise<O> {
   if (kind.hosted && !options.pass)
     throw new KernelContractError("A hosted Ask must name its waiting Pass");
+  const writableDb = await repositoryWritableDatabase(db);
   const untyped: AskKind = kind;
-  const q = repositoryQueries(db);
+  const q = repositoryQueries(writableDb);
   const envelope = askEnvelope(untyped, input);
   const inputHash = await inputHashOf(envelope);
   const prepared = await runInAskDbGate(async () => {
     let row: AskRow | undefined;
     try {
-      row = await fileAsk(db, untyped, envelope, inputHash, options);
+      row = await fileAsk(writableDb, untyped, envelope, inputHash, options);
       const known = await readAnswerOutput(q, inputHash);
       if (known !== undefined)
         return { kind: "answered" as const, value: kind.output.parse(known) };
@@ -1396,8 +1398,8 @@ export async function withAsk<I, O>(
           };
       }
       if (row.state === "sent" && row.lapsed) {
-        await expireAsks(db, registry);
-        row = await fileAsk(db, untyped, envelope, inputHash, options);
+        await expireAsks(writableDb, registry);
+        row = await fileAsk(writableDb, untyped, envelope, inputHash, options);
         const settled = await readAnswerOutput(q, inputHash);
         if (settled !== undefined)
           return {
@@ -1440,7 +1442,12 @@ export async function withAsk<I, O>(
           new Date(row.availableAt),
           "ai_funding_window",
         );
-      const held = await claimAsk(db, row.id, kind.claimLimit, kind.runOwner);
+      const held = await claimAsk(
+        writableDb,
+        row.id,
+        kind.claimLimit,
+        kind.runOwner,
+      );
       if (!held)
         throw inFlight(
           new Date(row.availableAt) > new Date()
@@ -1464,7 +1471,7 @@ export async function withAsk<I, O>(
       // On a pool handle `ensureAsk` may already have committed a queued Ask
       // and its waiter, which the runner claims; a failure before this call's
       // own claim leaves it to the runner.
-      if (runnerOwned(untyped, options)) await wakeAfterCommit(db);
+      if (runnerOwned(untyped, options)) await wakeAfterCommit(writableDb);
       if (kind.hosted && row && !(error instanceof WorkDeferredError))
         await retireHostedWaiters(q, [{ id: row.id, token: null }])
           // SILENT: a Run that finishes retires its hosted Asks; the caller's error wins.
@@ -1475,7 +1482,7 @@ export async function withAsk<I, O>(
   if (prepared.kind === "answered") return prepared.value;
   const { row, claimed } = prepared;
   const [result] = await executeClaimed(
-    db,
+    writableDb,
     registry,
     [
       {
