@@ -40,6 +40,7 @@ import {
   withWorkContext,
 } from "./context";
 import { decide } from "./decide";
+import { drainCubbyDriftChecks } from "./drift";
 import { householdWrite } from "./gate";
 
 export { nextWakeSql as kernelNextSql } from "./claim";
@@ -73,6 +74,7 @@ async function runScopeBatch(
   charged: boolean;
   enqueuedAsks: boolean;
   startedPass: boolean;
+  queuedDrifts: boolean;
 }> {
   const order = scopeClaimOrder(registry);
   const start =
@@ -91,12 +93,24 @@ async function runScopeBatch(
   );
   const kind = claimed[0]?.kind ?? chargedKind;
   if (!kind)
-    return { ran: 0, charged: false, enqueuedAsks: false, startedPass: false };
+    return {
+      ran: 0,
+      charged: false,
+      enqueuedAsks: false,
+      startedPass: false,
+      queuedDrifts: false,
+    };
   const served = order.findIndex((reconciler) => reconciler.scope === kind);
   nextKind.set(registry, (served + 1) % order.length);
   if (!claimed.length)
-    return { ran: 0, charged: true, enqueuedAsks: false, startedPass: false };
-  const activity = { asks: false, passes: false };
+    return {
+      ran: 0,
+      charged: true,
+      enqueuedAsks: false,
+      startedPass: false,
+      queuedDrifts: false,
+    };
+  const activity = { asks: false, passes: false, drifts: false };
   await withKernelRoundActivity(activity, () =>
     runClaimedScopes(db, registry, order[served]!, claimed, {
       releaseBaseline: false,
@@ -108,6 +122,7 @@ async function runScopeBatch(
     charged: chargedKind !== undefined,
     enqueuedAsks: activity.asks,
     startedPass: activity.passes,
+    queuedDrifts: activity.drifts,
   };
 }
 
@@ -208,6 +223,7 @@ export async function runKernel(
         let scopesEmpty = false;
         let asksEmpty = false;
         let passesEmpty = false;
+        let driftsEmpty = false;
         let roundIndex = 0;
         while (Date.now() < deadline) {
           const scopes = scopesEmpty
@@ -216,6 +232,7 @@ export async function runKernel(
                 charged: false,
                 enqueuedAsks: false,
                 startedPass: false,
+                queuedDrifts: false,
               }
             : await runScopeBatch(db, registry);
           ran += scopes.ran;
@@ -224,6 +241,7 @@ export async function runKernel(
           } else if (scopes.ran > 0) {
             if (scopes.enqueuedAsks) asksEmpty = false;
             if (scopes.startedPass) passesEmpty = false;
+            if (scopes.queuedDrifts) driftsEmpty = false;
           }
           if (roundIndex > 0 && Date.now() >= deadline) break;
           const asks = asksEmpty
@@ -258,6 +276,17 @@ export async function runKernel(
             asksEmpty = false;
           }
           if (roundIndex > 0 && Date.now() >= deadline) break;
+          const drifts = driftsEmpty
+            ? 0
+            : await drainCubbyDriftChecks(db, registry);
+          ran += drifts;
+          if (drifts === 0) {
+            driftsEmpty = true;
+          } else {
+            scopesEmpty = false;
+            asksEmpty = false;
+          }
+          if (roundIndex > 0 && Date.now() >= deadline) break;
           let retries = 0;
           if (
             outer &&
@@ -274,7 +303,7 @@ export async function runKernel(
               asksEmpty = false;
             }
           }
-          const round = scopes.ran + asks + passes + retries;
+          const round = scopes.ran + asks + passes + drifts + retries;
           if (!round && !scopes.charged) {
             exhausted = false;
             break;

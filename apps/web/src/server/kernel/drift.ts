@@ -38,15 +38,9 @@ import {
   rawError,
 } from "./claim";
 import { computeBatch, recordEntity, type Computed } from "./compute";
+import { kernelSliceExpired } from "./context";
 import { decide } from "./decide";
-import {
-  definePass,
-  type Pass,
-  type ColumnRef,
-  type Json,
-  type Reconciler,
-  type ScopeRef,
-} from "./define";
+import type { ColumnRef, Json, Reconciler, ScopeRef } from "./define";
 import { addedOwnership, describeDifference, type Difference } from "./diff";
 import {
   driftPlan,
@@ -70,7 +64,6 @@ import {
   hashCanonical,
   recordSubject,
 } from "./keys";
-import { checkPassPageTime, startPass } from "./pass";
 import { idColumn } from "./reads";
 import type { KernelRegistry } from "./registry";
 import { acceptanceBasis } from "./scope-history";
@@ -79,48 +72,43 @@ import { scopeGapRecordsSql } from "./work";
 
 type Q = Pick<RepositoryQueryClient, "execute" | "insert" | "select">;
 
-/** Cubby's routine rewrite approvals. */
-export const NEEDS_YOU_DECIDE = "needs-you.decide";
-export async function startCubbyDriftDecisions(
-  tx: Database,
+const CUBBY_DRIFT_BATCH = 20;
+
+/**
+ * Drain pending Cubby-checked rewrite approvals (`Drift` rows whose
+ * `ScopeState."firstGap"` is `CUBBY_DRIFT_CHECK_INPUT`) directly from the
+ * kernel runner without scheduling a separate Pass.
+ */
+export async function drainCubbyDriftChecks(
+  db: Database,
   registry: KernelRegistry,
-): Promise<void> {
-  const pass = registry.passes.get(NEEDS_YOU_DECIDE);
-  if (pass) await startPass(tx, pass);
-}
-
-const PAGE = 20;
-
-/** Runs Cubby's checked rewrite approvals in routine windows. */
-export function needsYouDecidePass(registry: () => KernelRegistry): Pass {
-  return definePass({
-    name: NEEDS_YOU_DECIDE,
-    async run(db, _cursor, claim) {
-      try {
-        const pending = await repositoryQueries(db).execute<{
-          kind: string;
-          key: string;
-          proposalHash: string;
-        }>(sql`
-          SELECT p."scopeKind" AS kind, p."scopeKey" AS key, p."proposalHash"
-          FROM "Drift" p JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
-          WHERE s.gaps @> ${JSON.stringify([{ input: CUBBY_DRIFT_CHECK_INPUT }])}::jsonb
-          ORDER BY p."scopeKind", p."scopeKey" LIMIT ${PAGE}`);
-        for (const row of pending.rows) {
-          checkPassPageTime(claim);
-          await approveByCubby(
-            db,
-            registry(),
-            { kind: row.kind, key: row.key },
-            row.proposalHash,
-          );
-        }
-        return { cursor: null, done: !pending.rows.length };
-      } finally {
-        await wakeAfterCommit(db);
-      }
-    },
-  });
+  limit = CUBBY_DRIFT_BATCH,
+): Promise<number> {
+  const pending = await repositoryQueries(db).execute<{
+    kind: string;
+    key: string;
+    proposalHash: string;
+  }>(sql`
+    SELECT p."scopeKind" AS kind, p."scopeKey" AS key, p."proposalHash"
+    FROM "Drift" p
+    JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
+    WHERE s."firstGap" = ${CUBBY_DRIFT_CHECK_INPUT}
+    ORDER BY p."scopeKind", p."scopeKey"
+    LIMIT ${limit}`);
+  let processed = 0;
+  for (const row of pending.rows) {
+    if (kernelSliceExpired()) break;
+    const outcome = await approveByCubby(
+      db,
+      registry,
+      { kind: row.kind, key: row.key },
+      row.proposalHash,
+    );
+    if (outcome !== "held" && outcome.status === "busy") continue;
+    processed++;
+  }
+  if (processed > 0) await wakeAfterCommit(db);
+  return processed;
 }
 
 type DriftPair = { visible: Computed; hidden: Computed };
@@ -516,7 +504,7 @@ async function refreshProposal(
       hold: true,
       consumers: workItemConsumers(registry),
     });
-    if (plan.ruling === "rewrite") await startCubbyDriftDecisions(tx, registry);
+    if (plan.ruling === "rewrite") await wakeAfterCommit(tx);
     return current ?? null;
   }
   await retireProposal(q, scope, undefined, workItemConsumers(registry));
@@ -1015,7 +1003,7 @@ export async function approveByCubby(
       stage = ${resolveStage({ ended: false, stuck: false, working: false, gaps })},
       "nextActor" = ${nextActor(gaps)}, "firstGap" = ${gaps[0]!.input}
     WHERE s."scopeKind" = ${scope.kind} AND s."scopeKey" = ${scope.key}
-      AND s.gaps @> ${JSON.stringify([{ input: CUBBY_DRIFT_CHECK_INPUT }])}::jsonb
+      AND s."firstGap" = ${CUBBY_DRIFT_CHECK_INPUT}
       AND EXISTS (SELECT 1 FROM "Drift" p WHERE p."scopeKind" = s."scopeKind"
         AND p."scopeKey" = s."scopeKey" AND p."proposalHash" = ${proposalHash})
     RETURNING 1 AS found`);

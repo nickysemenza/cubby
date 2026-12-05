@@ -26,21 +26,20 @@ import {
 import { append } from "./append";
 import { withAsk, type AskWaiters } from "./ask";
 import { decide, type DecisionWriters } from "./decide";
-import {
-  defineModule,
-  type AskKind,
-  type ColumnRef,
-  type ColumnValues,
-  type DecisionInput,
-  type DecisionRef,
-  type DomainModule,
-  type EvidenceRow,
-  type FactRef,
-  type Json,
-  type Key,
-  type Outcome,
-  type Pass,
-  type ScopeRef,
+import type {
+  AskKind,
+  ColumnRef,
+  ColumnValues,
+  DecisionInput,
+  DecisionRef,
+  DomainModule,
+  EvidenceRow,
+  FactRef,
+  Json,
+  Key,
+  Outcome,
+  Pass,
+  ScopeRef,
 } from "./define";
 import { markDirty, replaceFactKeys, type DirtiedScopes } from "./dirty";
 import {
@@ -48,7 +47,6 @@ import {
   approveReviewedDrift,
   previewDrift,
   type ReviewedDrift,
-  needsYouDecidePass,
   type ApprovalOutcome,
   type ReviewedApproval,
 } from "./drift";
@@ -210,13 +208,7 @@ export type Kernel = {
 };
 
 export function createKernel(modules: readonly DomainModule[]): Kernel {
-  let registry: KernelRegistry | null = null;
-  const kernelModule = defineModule({
-    name: "kernel",
-    passes: [needsYouDecidePass(() => registry!)],
-  });
-  registry = buildRegistry([kernelModule, ...modules]);
-  const bound = registry;
+  const bound = buildRegistry(modules);
   const readsColumns = (name: string, columns: readonly string[]) =>
     bound
       .readers(name)

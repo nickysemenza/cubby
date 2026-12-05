@@ -2,6 +2,8 @@ export { suggestionContract } from "./suggestion.contract";
 export { shipmentContract } from "./shipment.contract";
 export { chatgptContract } from "./chatgpt.contract";
 export { workQueueContract } from "./work-queue.contract";
+export { workContract } from "./work.contract";
+export { importsContract } from "./imports.contract";
 /**
  * Every operation contract, by export name. The registry generator imports
  * this barrel at build time; the HTTP router imports it at runtime. A contract

@@ -106,13 +106,7 @@ import {
   type Difference,
 } from "./diff";
 import { markDirty, readGatedKeyRevs } from "./dirty";
-import {
-  driftGaps,
-  proposalOf,
-  recordDrifts,
-  currentDriftPlan,
-  startCubbyDriftDecisions,
-} from "./drift";
+import { driftGaps, proposalOf, recordDrifts, currentDriftPlan } from "./drift";
 import {
   driftPlan,
   driftRuling,
@@ -1213,14 +1207,28 @@ async function heldProposals(
     }
   });
   if (!held.length) return new Map();
-  const hidden = await computeBatch(
-    repositoryQueries(db),
-    registry,
-    reconciler,
-    held.map((item) => item.scope),
-    { db, locked: false, hideBaseline: true },
+  // On a member sweep (`ordinaryVisit` is undefined), hiding baseline bindings
+  // only affects scopes that actually read one; non-baselined scopes already
+  // have the exact `keys` and `inputsHash` of their released derivation.
+  const needsHidden = held.filter(
+    (item) => !options.sweep || item.readBaseline,
   );
-  return new Map(hidden.map((item) => [scopeId(item.scope), item]));
+  const hidden = needsHidden.length
+    ? await computeBatch(
+        repositoryQueries(db),
+        registry,
+        reconciler,
+        needsHidden.map((item) => item.scope),
+        { db, locked: false, hideBaseline: true },
+      )
+    : [];
+  const hiddenById = new Map(hidden.map((item) => [scopeId(item.scope), item]));
+  return new Map(
+    held.map((item) => {
+      const id = scopeId(item.scope);
+      return [id, hiddenById.get(id) ?? item];
+    }),
+  );
 }
 
 /** Choose the scope's publishable writes and its reviewable remainder together. */
@@ -1494,6 +1502,10 @@ async function applyBatch(
     : [];
   const shownProposals = new Map(proposals);
   const unshown = candidates.filter(({ computed: item }) => {
+    if (options.sweep && !item.readBaseline) {
+      shownProposals.set(scopeId(item.scope), item);
+      return false;
+    }
     const shown = shownProposals.get(scopeId(item.scope));
     return (
       !shown ||
@@ -1579,8 +1591,8 @@ async function applyBatch(
     }),
   );
   if (drifts.some((entry) => entry.ruling === "rewrite")) {
-    await startCubbyDriftDecisions(tx, registry);
-    noteKernelRoundActivity("passes");
+    await wakeAfterCommit(tx);
+    noteKernelRoundActivity("drifts");
   }
   const checks = options.guard
     ? await Promise.all(

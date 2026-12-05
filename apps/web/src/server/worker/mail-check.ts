@@ -13,7 +13,7 @@ import {
   embeddingSyncPass,
   photoEmbeddingSyncPass,
 } from "~/server/generic/embedding/module";
-import { NEEDS_YOU_DECIDE, startPass } from "~/server/kernel/api";
+import { startPass } from "~/server/kernel/api";
 import { releaseParkedProbes } from "~/server/kernel/claim";
 import type { Claim } from "~/server/kernel/define";
 import { recheckCausePass } from "~/server/kernel/recheck-cause";
@@ -86,8 +86,7 @@ export async function startMailCheck(db: Database, check: MailCheck) {
           recheckCausePass,
         ])
           await startPass(tx, pass, { revive: true });
-        for (const pass of [NEEDS_YOU_DECIDE, purchaseDiscoveryPass])
-          await startPass(tx, pass);
+        await startPass(tx, purchaseDiscoveryPass);
         for (const pass of [embeddingSyncPass, photoEmbeddingSyncPass])
           await startPass(tx, pass, { key: EMBEDDING_SYNC_KEY, revive: true });
         await requestDerivedRebuild(tx, { force: false });

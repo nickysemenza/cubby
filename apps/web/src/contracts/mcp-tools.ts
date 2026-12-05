@@ -57,6 +57,7 @@ import {
   usdaFoodContract,
   usdaSuggestionReason,
 } from "~/contracts/usda.contract";
+import { workContract } from "~/contracts/work.contract";
 
 import { suggestionContract } from "./suggestion.contract";
 
@@ -113,7 +114,11 @@ export const MCP_TOOL_DESCRIPTIONS = {
   },
   imports: {
     description:
-      "Fetch a representative logo from a Vendor's public website after reviewing the resolved site.",
+      "Confirm Vendor import identity, fetch a representative logo from a Vendor's public website after reviewing the resolved site, or durably ingest retailer order captures for asynchronous convergence.",
+  },
+  work: {
+    description:
+      "Read prioritized household work shortlists, including retailers with unitemized Purchases awaiting order capture.",
   },
   maintenance: {
     description:
@@ -195,6 +200,10 @@ export const MCP_ACTION_OVERRIDES = {
   "auditLog.list": mcpActionOverride(auditLogContract.ops.list, {
     page: { items: "entries" },
   }),
+  "work.retailerShortlist": mcpActionOverride(
+    workContract.ops.retailerShortlist,
+    { page: { items: "retailers" } },
+  ),
   "entity.graph": mcpActionOverride(entityGraphContract.ops.graph, {
     page: { items: "nodes", refetch: true },
   }),

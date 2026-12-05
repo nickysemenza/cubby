@@ -46,6 +46,7 @@ import {
   databaseBudgetExpired,
   type WorkFailure,
 } from "~/server/kernel/failure";
+import { CUBBY_DRIFT_CHECK_INPUT } from "~/server/kernel/held-gap";
 import { contentionBackoff } from "~/server/kernel/pass-timing";
 import {
   PASS_TRANSIENT_FAILURES_PER_ATTEMPT,
@@ -1202,6 +1203,13 @@ export const nextWakeSql = async (
       WHERE d."claimToken" IS NOT NULL
         AND (d.lane, d."scopeKind") IN (SELECT lane, kind FROM ${known}) ${scopeClass})`
     : sql`NULL::timestamp`;
+  const driftTerm =
+    options.only === "routine"
+      ? sql`NULL::timestamp`
+      : sql`(SELECT now()::timestamp FROM "Drift" p
+          JOIN "ScopeState" s USING ("scopeKind", "scopeKey")
+          WHERE s."firstGap" = ${CUBBY_DRIFT_CHECK_INPUT}
+          LIMIT 1)`;
   if (options.only === "routine")
     return sql`(SELECT least(${scopes}, ${askTerm}, ${passTerm}, ${recoveryTerm})::timestamp)`;
   return sql`(
@@ -1209,6 +1217,7 @@ export const nextWakeSql = async (
     ${scopes},
     ${askTerm},
     ${recoveryTerm},
+    ${driftTerm},
     (SELECT min("claimDeadline") FROM "Ask" WHERE state = ${ASK.sent} AND "cancelledAt" IS NULL
       AND feature = ANY(${textArrayParam([...registry.asks.keys()])})),
     ${passTerm}
@@ -1245,10 +1254,16 @@ export async function stopUnregisteredWork(
         "claimToken" = NULL, "claimDeadline" = NULL
       WHERE NOT (feature = ANY(${textArrayParam([...registry.asks.keys()])})) AND attempts < "maxAttempts"
         AND state IN (${ASK.queued}, ${ASK.sent}) AND ("claimToken" IS NULL OR "claimDeadline" <= now())
+    ), retired_passes AS (
+      UPDATE "Pass" SET "cancelledAt" = now(),
+        "claimToken" = NULL, "claimDeadline" = NULL
+      WHERE name = 'needs-you.decide'
+        AND "doneAt" IS NULL AND "cancelledAt" IS NULL AND ("claimToken" IS NULL OR "claimDeadline" <= now())
     ), passes AS (
       UPDATE "Pass" SET attempts = "maxAttempts", "lastError" = 'Unregistered Pass: ' || name,
         "claimToken" = NULL, "claimDeadline" = NULL
-      WHERE NOT (name = ANY(${textArrayParam([...registry.passes.keys()])})) AND attempts < "maxAttempts"
+      WHERE name <> 'needs-you.decide'
+        AND NOT (name = ANY(${textArrayParam([...registry.passes.keys()])})) AND attempts < "maxAttempts"
         AND "doneAt" IS NULL AND "cancelledAt" IS NULL AND ("claimToken" IS NULL OR "claimDeadline" <= now())
     ) INSERT INTO "ScopeState" ("scopeKind", "scopeKey", version, rules, stage, "errorClass", error)
       SELECT "scopeKind", "scopeKey", 0, 'unregistered', ${"stuck"}, ${"failed"}, "lastError" FROM scopes

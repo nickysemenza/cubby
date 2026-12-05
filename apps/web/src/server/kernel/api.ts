@@ -110,7 +110,6 @@ export {
   type PassPageTransaction,
 } from "./pass";
 export type { DecisionWriters, StoredDecision } from "./decide";
-export { NEEDS_YOU_DECIDE } from "./drift";
 export { isDriftGap } from "./held-gap";
 export { ASK_OUTCOME_FIELD, askSubject } from "./ask-gap";
 export type { Reads, ScopeReads } from "./reads";
