@@ -1,0 +1,1162 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "19e964e3-51c2-44af-869e-d4fa29049203",
+  "prevIds": [
+    "e199b343-5500-4f59-a1c0-80b4c531839f",
+    "e2a67493-2aa3-42f8-8f86-6cafcbbfbb58"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "ShopOrder"
+      ],
+      "writes": [
+        "s|tbl|public.ShopOrder",
+        "n|tbl|public.ShopOrder",
+        "e|tbl|public.ShopOrder",
+        "n|rel|public.ShopOrder",
+        "n|type|public.ShopOrder",
+        "n|rel|public.ShopOrder_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ShopOrder",
+        "ShopOrder_shortcode_unique"
+      ],
+      "writes": [
+        "s|idx|public.ShopOrder_shortcode_unique",
+        "n|idx|public.ShopOrder_shortcode_unique",
+        "e|idx|public.ShopOrder_shortcode_unique",
+        "n|rel|public.ShopOrder_shortcode_unique"
+      ],
+      "reads": [
+        "n|tbl|public.ShopOrder",
+        "n|sch|public",
+        "n|col|public.ShopOrder.shortcode"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ShopOrder",
+        "ShopOrder_member_order_key"
+      ],
+      "writes": [
+        "s|idx|public.ShopOrder_member_order_key",
+        "n|idx|public.ShopOrder_member_order_key",
+        "e|idx|public.ShopOrder_member_order_key",
+        "n|rel|public.ShopOrder_member_order_key"
+      ],
+      "reads": [
+        "n|tbl|public.ShopOrder",
+        "n|sch|public",
+        "n|col|public.ShopOrder.ledgerPartyId",
+        "n|col|public.ShopOrder.shopOrderId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ShopOrder",
+        "ShopOrder_ledgerPartyId_idx"
+      ],
+      "writes": [
+        "s|idx|public.ShopOrder_ledgerPartyId_idx",
+        "n|idx|public.ShopOrder_ledgerPartyId_idx",
+        "e|idx|public.ShopOrder_ledgerPartyId_idx",
+        "n|rel|public.ShopOrder_ledgerPartyId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ShopOrder",
+        "n|sch|public",
+        "n|col|public.ShopOrder.ledgerPartyId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ShopOrder",
+        "ShopOrder_linkedPurchaseId_idx"
+      ],
+      "writes": [
+        "s|idx|public.ShopOrder_linkedPurchaseId_idx",
+        "n|idx|public.ShopOrder_linkedPurchaseId_idx",
+        "e|idx|public.ShopOrder_linkedPurchaseId_idx",
+        "n|rel|public.ShopOrder_linkedPurchaseId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ShopOrder",
+        "n|sch|public",
+        "n|col|public.ShopOrder.linkedPurchaseId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ShopOrder",
+        "ShopOrder_vendorId_idx"
+      ],
+      "writes": [
+        "s|idx|public.ShopOrder_vendorId_idx",
+        "n|idx|public.ShopOrder_vendorId_idx",
+        "e|idx|public.ShopOrder_vendorId_idx",
+        "n|rel|public.ShopOrder_vendorId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ShopOrder",
+        "n|sch|public",
+        "n|col|public.ShopOrder.vendorId"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "ShopOrder"
+      ],
+      "writes": [
+        "s|fk|public.ShopOrder.ShopOrder_ledgerPartyId_LedgerParty_id_fk",
+        "n|fk|public.ShopOrder.ShopOrder_ledgerPartyId_LedgerParty_id_fk",
+        "e|fk|public.ShopOrder.ShopOrder_ledgerPartyId_LedgerParty_id_fk",
+        "n|con|public.ShopOrder.ShopOrder_ledgerPartyId_LedgerParty_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.ShopOrder",
+        "n|sch|public",
+        "n|tbl|public.LedgerParty",
+        "n|sch|public",
+        "n|col|public.ShopOrder.ledgerPartyId",
+        "n|col|public.LedgerParty.id",
+        "e|uniqueness|public.LedgerParty.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "ShopOrder"
+      ],
+      "writes": [
+        "s|fk|public.ShopOrder.ShopOrder_linkedPurchaseId_Purchase_id_fk",
+        "n|fk|public.ShopOrder.ShopOrder_linkedPurchaseId_Purchase_id_fk",
+        "e|fk|public.ShopOrder.ShopOrder_linkedPurchaseId_Purchase_id_fk",
+        "n|con|public.ShopOrder.ShopOrder_linkedPurchaseId_Purchase_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.ShopOrder",
+        "n|sch|public",
+        "n|tbl|public.Purchase",
+        "n|sch|public",
+        "n|col|public.ShopOrder.linkedPurchaseId",
+        "n|col|public.Purchase.id",
+        "e|uniqueness|public.Purchase.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "ShopOrder"
+      ],
+      "writes": [
+        "s|fk|public.ShopOrder.ShopOrder_vendorId_Vendor_id_fk",
+        "n|fk|public.ShopOrder.ShopOrder_vendorId_Vendor_id_fk",
+        "e|fk|public.ShopOrder.ShopOrder_vendorId_Vendor_id_fk",
+        "n|con|public.ShopOrder.ShopOrder_vendorId_Vendor_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.ShopOrder",
+        "n|sch|public",
+        "n|tbl|public.Vendor",
+        "n|sch|public",
+        "n|col|public.ShopOrder.vendorId",
+        "n|col|public.Vendor.id",
+        "e|uniqueness|public.Vendor.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "ShopOrder"
+      ],
+      "writes": [
+        "s|fk|public.ShopOrder.ShopOrder_entity_identity_fk",
+        "n|fk|public.ShopOrder.ShopOrder_entity_identity_fk",
+        "e|fk|public.ShopOrder.ShopOrder_entity_identity_fk",
+        "n|con|public.ShopOrder.ShopOrder_entity_identity_fk"
+      ],
+      "reads": [
+        "n|tbl|public.ShopOrder",
+        "n|sch|public",
+        "n|tbl|public.Entity",
+        "n|sch|public",
+        "n|col|public.ShopOrder.id",
+        "n|col|public.ShopOrder.shortcode",
+        "n|col|public.Entity.id",
+        "n|col|public.Entity.shortcode",
+        "e|uniqueness|public.Entity.id.shortcode"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Run"
+      ],
+      "writes": [
+        "s|ck|public.Run.Run_purpose_check"
+      ],
+      "reads": [
+        "n|tbl|public.Run",
+        "n|sch|public",
+        "n|col|public.Run.purpose",
+        "e|col|public.Run.purpose"
+      ],
+      "sqlHash": "e0cb3d291a454170"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Ask"
+      ],
+      "writes": [
+        "s|ck|public.Ask.Ask_waitCause_check"
+      ],
+      "reads": [
+        "n|tbl|public.Ask",
+        "n|sch|public",
+        "n|col|public.Ask.waitCause",
+        "e|col|public.Ask.waitCause"
+      ],
+      "sqlHash": "5b9de72d2e092e69"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "EntityExternalId"
+      ],
+      "writes": [
+        "s|ck|public.EntityExternalId.EntityExternalId_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.EntityExternalId",
+        "n|sch|public",
+        "n|col|public.EntityExternalId.entityKind",
+        "n|col|public.EntityExternalId.kind",
+        "e|col|public.EntityExternalId.entityKind",
+        "e|col|public.EntityExternalId.kind"
+      ],
+      "sqlHash": "f5728a76b10c77ee"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Entity"
+      ],
+      "writes": [
+        "s|ck|public.Entity.Entity_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.Entity",
+        "n|sch|public",
+        "n|col|public.Entity.kind",
+        "e|col|public.Entity.kind"
+      ],
+      "sqlHash": "65280e07421c3c82"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Entity"
+      ],
+      "writes": [
+        "s|ck|public.Entity.Entity_shortcode_prefix_check"
+      ],
+      "reads": [
+        "n|tbl|public.Entity",
+        "n|sch|public",
+        "n|col|public.Entity.shortcode",
+        "n|col|public.Entity.kind",
+        "e|col|public.Entity.shortcode",
+        "e|col|public.Entity.kind"
+      ],
+      "sqlHash": "76eba9a37d7f39d9"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Pass"
+      ],
+      "writes": [
+        "s|ck|public.Pass.Pass_waitCause_check"
+      ],
+      "reads": [
+        "n|tbl|public.Pass",
+        "n|sch|public",
+        "n|col|public.Pass.waitCause",
+        "e|col|public.Pass.waitCause"
+      ],
+      "sqlHash": "15cd8558bc3beaef"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "ScopeDirty"
+      ],
+      "writes": [
+        "s|ck|public.ScopeDirty.ScopeDirty_waitCause_check"
+      ],
+      "reads": [
+        "n|tbl|public.ScopeDirty",
+        "n|sch|public",
+        "n|col|public.ScopeDirty.waitCause",
+        "e|col|public.ScopeDirty.waitCause"
+      ],
+      "sqlHash": "291f4a859f65c4b4"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "ImportPreparedOrder"
+      ],
+      "writes": [
+        "s|ck|public.ImportPreparedOrder.ImportPreparedOrder_source_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.ImportPreparedOrder",
+        "n|sch|public",
+        "n|col|public.ImportPreparedOrder.sourceKind",
+        "e|col|public.ImportPreparedOrder.sourceKind"
+      ],
+      "sqlHash": "e2787ef86e44ac7a"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "ImportSourceClaim"
+      ],
+      "writes": [
+        "s|ck|public.ImportSourceClaim.ImportSourceClaim_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.ImportSourceClaim",
+        "n|sch|public",
+        "n|col|public.ImportSourceClaim.kind",
+        "e|col|public.ImportSourceClaim.kind"
+      ],
+      "sqlHash": "a3fdf99d228c9b3d"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "ShopOrder",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "shortcode",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "ledgerPartyId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "linkedPurchaseId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "vendorId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "shopOrderId",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "source",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "displayName",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "sellerName",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "sellerDomain",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "myshopifyDomain",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "shopifyShopId",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "shopifyOrderId",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "orderStatusToken",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "placedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "deliveryStatus",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "paymentStatus",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "currency",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "totalMinor",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "lineSumMinor",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "unitemizedDeltaMinor",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "financialChecksum",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "rawPayload",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "firstSeenAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "lastSyncedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "createdAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "deletedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "ShopOrder_shortcode_unique",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "shortcode",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "ShopOrder_member_order_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "ledgerPartyId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "shopOrderId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"deletedAt\" IS NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "ShopOrder_ledgerPartyId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "ledgerPartyId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "ShopOrder_linkedPurchaseId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "linkedPurchaseId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "ShopOrder_vendorId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "vendorId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "ShopOrder_ledgerPartyId_LedgerParty_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "ledgerPartyId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "LedgerParty",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "ShopOrder_linkedPurchaseId_Purchase_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "linkedPurchaseId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Purchase",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "ShopOrder_vendorId_Vendor_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "vendorId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Vendor",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "ShopOrder_entity_identity_fk",
+        "nameExplicit": true,
+        "columns": [
+          "id",
+          "shortcode"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Entity",
+        "columnsTo": [
+          "id",
+          "shortcode"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "ShopOrder_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShopOrder",
+        "name": "ShopOrder_source_check",
+        "value": "\"source\" IN ('shopify','email','shipment')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"Run\",\"Run_purpose_check\"]",
+      "set": {
+        "value": "\"purpose\" IN ('shop_sync', 'account_sync', 'mail_import', 'purchase_validation', 'product_enrichment', 'agent_work', 'member_session', 'photo_inventory', 'ai_suggest', 'ai_refresh', 'background', 'file_import', 'mail_search', 'mail_discovery', 'mail_reclassify', 'connection_discovery', 'maintenance', 'derived_refresh', 'sweep')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"Ask\",\"Ask_waitCause_check\"]",
+      "set": {
+        "value": "\"waitCause\" IS NULL OR \"waitCause\" IN ('funding', 'provider_capacity', 'in_flight', 'configuration', 'rendition', 'sweep_turn', 'rate_limit', 'rate_limited', 'device')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"EntityExternalId\",\"EntityExternalId_kind_check\"]",
+      "set": {
+        "value": "(\"entityKind\", \"kind\") IN (('product', 'asin'), ('product', 'retailer_sku'), ('product', 'internet_number'), ('product', 'item_number'), ('product', 'catalog_number'), ('product', 'manufacturer_part'), ('product', 'gtin_14'), ('purchase', 'platform_order_id'), ('purchase', 'order_status_token'), ('purchase', 'invoice_number'), ('vendor', 'shopify_domain'), ('vendor', 'shopify_shop_id'), ('vendor', 'platform_shop_id'), ('project', 'folder'))"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"Entity\",\"Entity_kind_check\"]",
+      "set": {
+        "value": "\"kind\" IN ('product', 'recipe', 'ingredient', 'cookbook', 'location', 'inventory', 'meal', 'ledgerParty', 'ledgerTransfer', 'project', 'task', 'vendor', 'purchase', 'financialAccount', 'financialTransaction', 'expense', 'image', 'planting', 'gardenEntry', 'vendorAccount', 'productCategory', 'run', 'device', 'plant', 'spendingCategory', 'email', 'imageJob', 'sourceTransactionRecord', 'transactionImport', 'shipment', 'sourceOccurrence', 'shopOrder')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"Entity\",\"Entity_shortcode_prefix_check\"]",
+      "set": {
+        "value": "\"shortcode\" IS NULL OR CASE \"kind\" WHEN 'product' THEN \"shortcode\" LIKE 'PRD-%' WHEN 'recipe' THEN \"shortcode\" LIKE 'RCP-%' WHEN 'ingredient' THEN \"shortcode\" LIKE 'ING-%' WHEN 'cookbook' THEN \"shortcode\" LIKE 'CKB-%' WHEN 'location' THEN \"shortcode\" LIKE 'LOC-%' WHEN 'inventory' THEN \"shortcode\" LIKE 'INV-%' WHEN 'meal' THEN \"shortcode\" LIKE 'MEL-%' WHEN 'ledgerParty' THEN \"shortcode\" LIKE 'LPY-%' WHEN 'ledgerTransfer' THEN \"shortcode\" LIKE 'LTR-%' WHEN 'project' THEN \"shortcode\" LIKE 'PRJ-%' WHEN 'task' THEN \"shortcode\" LIKE 'TSK-%' WHEN 'vendor' THEN \"shortcode\" LIKE 'VEN-%' WHEN 'purchase' THEN \"shortcode\" LIKE 'PUR-%' WHEN 'financialAccount' THEN \"shortcode\" LIKE 'FAC-%' WHEN 'financialTransaction' THEN \"shortcode\" LIKE 'FTX-%' WHEN 'expense' THEN \"shortcode\" LIKE 'EXP-%' WHEN 'image' THEN \"shortcode\" LIKE 'IMG-%' WHEN 'planting' THEN \"shortcode\" LIKE 'PLT-%' WHEN 'gardenEntry' THEN \"shortcode\" LIKE 'GDE-%' WHEN 'vendorAccount' THEN \"shortcode\" LIKE 'VACCT-%' WHEN 'productCategory' THEN \"shortcode\" LIKE 'CAT-%' WHEN 'run' THEN \"shortcode\" LIKE 'RUN-%' WHEN 'device' THEN \"shortcode\" LIKE 'DEV-%' WHEN 'plant' THEN \"shortcode\" LIKE 'PLANT-%' WHEN 'spendingCategory' THEN \"shortcode\" LIKE 'SPC-%' WHEN 'email' THEN \"shortcode\" LIKE 'EML-%' WHEN 'imageJob' THEN \"shortcode\" LIKE 'IPR-%' WHEN 'sourceTransactionRecord' THEN \"shortcode\" LIKE 'STR-%' WHEN 'transactionImport' THEN \"shortcode\" LIKE 'TIM-%' WHEN 'shipment' THEN \"shortcode\" LIKE 'SHIP-%' WHEN 'sourceOccurrence' THEN \"shortcode\" LIKE 'SOC-%' WHEN 'shopOrder' THEN \"shortcode\" LIKE 'SHO-%' ELSE false END"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"Pass\",\"Pass_waitCause_check\"]",
+      "set": {
+        "value": "\"waitCause\" IS NULL OR \"waitCause\" IN ('funding', 'provider_capacity', 'in_flight', 'configuration', 'rendition', 'sweep_turn', 'rate_limit', 'rate_limited', 'device')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"ScopeDirty\",\"ScopeDirty_waitCause_check\"]",
+      "set": {
+        "value": "\"waitCause\" IS NULL OR \"waitCause\" IN ('funding', 'provider_capacity', 'in_flight', 'configuration', 'rendition', 'sweep_turn', 'rate_limit', 'rate_limited', 'device')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"ImportPreparedOrder\",\"ImportPreparedOrder_source_kind_check\"]",
+      "set": {
+        "value": "\"sourceKind\" IN ('browser_order', 'mail_message', 'mail_attachment', 'receipt_photo', 'vendor_export', 'shop_order')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"ImportSourceClaim\",\"ImportSourceClaim_kind_check\"]",
+      "set": {
+        "value": "\"kind\" IN ('browser_order', 'mail_message', 'mail_attachment', 'receipt_photo', 'vendor_export', 'shop_order')"
+      }
+    }
+  ]
+}

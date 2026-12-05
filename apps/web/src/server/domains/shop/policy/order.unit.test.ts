@@ -1,0 +1,76 @@
+import { expect, it } from "vitest";
+
+import { mapShopOrder } from "./order";
+import { shopOrderFixture } from "./order.fixtures";
+
+it.each([1000, 1200, 1500])(
+  "balances the original item quantities against %i minor units",
+  async (total) => {
+    const raw = shopOrderFixture(total);
+    const { row, candidate } = await mapShopOrder(raw);
+    expect(row.lineSum).toBe(1200n);
+    expect(row.orderStatusToken).toBe("example-token");
+    expect(row.financialChecksum).toMatch(/^[a-f0-9]{64}$/u);
+    expect(JSON.stringify([row.rawPayload, candidate])).not.toContain(
+      "synthetic-secret",
+    );
+    expect(row.rawPayload.nested).toEqual([{ href: "/path?one=1#keep" }]);
+    expect(candidate?.orderId).toBeNull();
+    expect(candidate?.lines[0]).toMatchObject({
+      amount: 12,
+      quantity: 2,
+      sku: raw.line_items[0]!.item.id,
+      imageUrl: "https://cdn.shopify.com/synthetic.png",
+    });
+    expect(candidate?.lines.slice(1)).toEqual(
+      total === 1200
+        ? []
+        : [
+            {
+              title: "Other adjustment",
+              amount: (total - 1200) / 100,
+              lineKind: "other_adjustment",
+            },
+          ],
+    );
+    expect(candidate?.payments).toEqual([
+      {
+        amount: total / 100,
+        tender: "unknown",
+        chargedAt: new Date(raw.placed_at).toISOString(),
+      },
+    ]);
+    const status = await mapShopOrder({
+      ...raw,
+      delivery_status: "delivered",
+      fulfillment: { events: ["delivery"] },
+      permalink_url: "https://shop.example/orders/example-token?key=refreshed",
+    });
+    expect(status.row.financialChecksum).toBe(row.financialChecksum);
+  },
+);
+it("keeps email and standalone shipments out of booking", async () => {
+  const raw = shopOrderFixture();
+  expect(
+    (await mapShopOrder({ ...raw, source: "email" })).candidate,
+  ).toBeNull();
+  expect(await mapShopOrder({ id: "synthetic-shipment" }, true)).toMatchObject({
+    candidate: null,
+    row: { source: "shipment", financialChecksum: null },
+  });
+});
+
+it.each([
+  ["JPY", 1500],
+  ["KWD", 1.5],
+] as const)(
+  "uses the currency's original minor units for %s",
+  async (currency, amount) => {
+    const { candidate, row } = await mapShopOrder({
+      ...shopOrderFixture(),
+      currency,
+    });
+    expect(candidate?.printedGrandTotal).toBe(amount);
+    expect(row.total).toBe(1500n);
+  },
+);

@@ -25,7 +25,11 @@ import type {
   MailOwnerContext,
 } from "~/server/domains/purchase-import/repo/mail-owner-types";
 
-type PurchaserBasis = "decision" | "authenticated_account" | "direct_mail";
+type PurchaserBasis =
+  | "decision"
+  | "authenticated_aggregator_account"
+  | "authenticated_account"
+  | "direct_mail";
 
 /**
  * `household_forward`: the other member sent or forwarded it and their own

@@ -9,6 +9,7 @@ export const importSourceKind = z.enum([
   "mail_attachment",
   "receipt_photo",
   "vendor_export",
+  "shop_order",
 ]);
 
 export const importSourceIdentity = z.object({

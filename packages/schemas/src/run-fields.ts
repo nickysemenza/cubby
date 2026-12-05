@@ -569,7 +569,14 @@ const connectionDiscoveryRunInput = z.strictObject({
 });
 type ConnectionDiscoveryRunInput = z.infer<typeof connectionDiscoveryRunInput>;
 
+export const shopSyncInput = z.object({
+  kind: z.literal("shop_sync"),
+  mode: z.enum(["incremental", "backfill"]),
+  from: z.iso.date(),
+  to: z.iso.date(),
+});
 export type RunInput =
+  | z.infer<typeof shopSyncInput>
   | SweepRunInput
   | MaintenanceRunInput
   | DerivedRefreshRunInput

@@ -626,12 +626,7 @@ function planOrder(
   choicesFor: ReturnType<typeof paymentChoices>,
 ) {
   const rows = heads.flatMap((row) => paymentsFor(row));
-  const normalized = normalizePaymentSet(
-    rows.map((row) => ({
-      ...row,
-      sourceClaimId: row.sourceClaimId ?? row.orderObservationId ?? row.id,
-    })),
-  );
+  const normalized = normalizePaymentSet(rows);
   if (normalized === "conflicting_sources")
     return { kind: "conflicting" as const };
   const payments = anchorPayments(

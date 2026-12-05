@@ -133,6 +133,7 @@ export const extractedPurchaseLine = z.object({
   quantity: z.number().positive().finite().optional(),
   productUrl: z.url().optional(),
   imageUrl: z.url().optional(),
+  itemNumber: z.string().trim().min(1).max(200).optional(),
   sku: z.string().trim().min(1).max(200).optional(),
   seller: z.string().trim().min(1).max(300).optional(),
 });

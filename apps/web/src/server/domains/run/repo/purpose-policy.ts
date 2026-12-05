@@ -57,6 +57,10 @@ const RUN_PURPOSE_POLICY = {
     mailSources: "owner",
     successorKeepsParent: false,
   },
+  shop_sync: {
+    ...authorizesNothing,
+    capabilities: new Set(["prepare", "commit_purchase_import"]),
+  },
   // Retired purposes (ADR 0010) keep readable history and authorize nothing.
   account_sync: authorizesNothing,
   purchase_validation: authorizesNothing,

@@ -7,6 +7,7 @@ import {
   repositoryQueries,
   repositoryTransactionDatabase,
 } from "~/server/db/repository-access.boundary";
+import { shopSyncPass } from "~/server/domains/shop/operations/sync";
 import { requestDerivedRebuild } from "~/server/generic/derived/repo/rebuild";
 import {
   EMBEDDING_SYNC_KEY,
@@ -70,6 +71,7 @@ export async function startMailCheck(db: Database, check: MailCheck) {
             "rendition",
             "sweep_turn",
           ]);
+        if (scheduled) await startPass(tx, shopSyncPass, { revive: true });
         await startPass(tx, mailboxDiscoveryPass);
         if (scheduled)
           await startPass(tx, recordedOrderHistoryPass, { revive: true });

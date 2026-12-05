@@ -429,6 +429,7 @@ const PASS_GROUP_REASON = {
   sweep_turn: "sweep_turn",
   quiet_hours: "quiet_hours",
   rate_limit: "rate_limit",
+  rate_limited: "rate_limit",
   device: "device",
 } as const satisfies Record<string, RunWaitGroup["reason"]>;
 

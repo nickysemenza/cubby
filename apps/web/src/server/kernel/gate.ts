@@ -50,6 +50,7 @@ const MONEY_GATE_ENTITIES = new Set<string>([
   "spendingCategory",
   "vendorAccount",
   "shipment",
+  "shopOrder",
 ]);
 
 /**

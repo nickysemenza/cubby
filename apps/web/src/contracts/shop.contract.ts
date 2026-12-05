@@ -1,3 +1,4 @@
+import { shortcodeSchema } from "@cubby/schemas/identifiers";
 import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
@@ -27,6 +28,13 @@ export const shopContract = defineContract(
       input: z.undefined(),
       output: shopStatus,
       cache: { profile: "live-status" },
+    }),
+    syncNow: mutation({
+      input: z.object({
+        mode: z.enum(["incremental", "backfill"]).default("incremental"),
+        from: z.iso.date().optional(),
+      }),
+      output: z.object({ run: shortcodeSchema("run") }),
     }),
     startDevice: change(),
     pollDevice: change(),

@@ -67,7 +67,7 @@ export type RunKindDeclaration = {
    * AI evaluations, or mailbox discovery. Absent: another owner executes it
    * (an agent, an import, an inline call).
    */
-  execution?: "steps" | "ai_work" | "mail_discovery";
+  execution?: "steps" | "ai_work" | "mail_discovery" | "shop_sync";
   /** A funding stop can resume this Run automatically. */
   fundingRecoverable?: true;
   /** AI work the Run owns directly (`AiEvaluation.runId`) or requested by reference. */
@@ -102,6 +102,24 @@ const counted = { mode: "count" } as const;
  * driver per declared step and fails typecheck when one is missing.
  */
 export const RUN_KINDS = {
+  shop_sync: {
+    label: "Shop sync",
+    description: "Import order evidence from a connected Shop account.",
+    trigger: "scheduled",
+    routine: true,
+    execution: "shop_sync",
+    progress: "checkpoint",
+    explanation: {
+      targets: "One connected member’s Shop orders.",
+      exclusions: "Email and shipment leads do not book purchases.",
+      effects:
+        "Records Shop evidence and reconciles itemized orders with purchases.",
+      dependencies: "A connected Shop account.",
+      cost: "Uses Shop requests and household storage.",
+      recovery:
+        "Rate limits resume automatically. Reconnect Shop if authorization expires.",
+    },
+  },
   account_sync: {
     explanation: {
       targets: "One vendor account’s order history.",

@@ -14,6 +14,7 @@ export type { ActivityKind } from "./activity-fields";
 const activityRunId = z.string().regex(/^(?:IPR|RUN)-[A-Z0-9]+$/u);
 export const activitySubmissionId = z.string().regex(/^IPS-[A-Z0-9]+$/u);
 const activityIconFallback = {
+  shop_sync: "shopOrder",
   account_sync: "vendor",
   mail_import: "purchase",
   purchase_validation: "purchase",

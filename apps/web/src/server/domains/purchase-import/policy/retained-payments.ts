@@ -14,7 +14,7 @@ export type RetainedPaymentRow = RetainedPayment &
   Pick<
     typeof purchasePaymentEvidence.$inferSelect,
     "sourceClaimId" | "id" | "evidenceIndex"
-  >;
+  > & { orderObservationId?: string | null };
 
 type NormalizedPayment = RetainedPayment & {
   facts: readonly Pick<RetainedPaymentRow, "id" | "evidenceIndex">[];
@@ -50,7 +50,10 @@ export function normalizePaymentSet(
   rows: readonly RetainedPaymentRow[],
 ): NormalizedPayment[] | "conflicting_sources" {
   const sources = Object.values(
-    groupBy(rows, (row) => row.sourceClaimId ?? ""),
+    groupBy(
+      rows,
+      (row) => row.sourceClaimId ?? row.orderObservationId ?? row.id,
+    ),
   );
   const split = sources.find((set) => set.length > 1);
   const total = split?.reduce((sum, row) => sum + row.amountMinor, 0n);
@@ -69,7 +72,10 @@ export function normalizePaymentSet(
   const payments: NormalizedPayment[] = [];
   for (const group of byLeg) {
     const [first, ...others] = Object.values(
-      groupBy(group, (row) => row.sourceClaimId ?? ""),
+      groupBy(
+        group,
+        (row) => row.sourceClaimId ?? row.orderObservationId ?? row.id,
+      ),
     ).sort((left, right) => proofDetail(right) - proofDetail(left));
     if (
       !first ||

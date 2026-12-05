@@ -51,6 +51,10 @@ it("preserves nonempty cursors, Vendor Account choices and retired order observa
       [result],
     );
     await migrateDatabase(db, { through: "20261205004052_order_convergence" });
+    await migrateDatabase(db, { through: "20261205013557_shop_order_sync" });
+    expect(
+      (await client.query('SELECT count(*)::int AS n FROM "ShopOrder"')).rows,
+    ).toEqual([{ n: 0 }]);
     expect(
       (await client.query('SELECT result FROM "RunOperation"')).rows,
     ).toEqual([

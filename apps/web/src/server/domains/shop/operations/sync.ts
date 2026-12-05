@@ -1,0 +1,196 @@
+import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
+import type { LedgerPartyId } from "@cubby/schemas/identifiers";
+import { shopSyncInput } from "@cubby/schemas/run-fields";
+import { and, eq, desc, isNotNull, sql } from "drizzle-orm";
+import { z } from "zod";
+
+import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
+import { getShopAccountNamespace } from "~/server/cf-env";
+import type { Database } from "~/server/db";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { ledgerParty, run } from "~/server/db/schema";
+import {
+  type RunRow,
+  writeRunningAttemptProgress,
+} from "~/server/domains/run/repo/ai-work-state";
+import { ensureRun } from "~/server/domains/run/repo/ensure-run";
+import type { RunPassCursor } from "~/server/domains/run/repo/run-execution";
+import { definePass, type Claim, type PassResult } from "~/server/kernel/api";
+
+import { mapShopOrder } from "../policy/order";
+import { intakeShopOrder } from "./order-intake";
+import type { ShopAccountRpc } from "./rpc";
+
+const pageState = z.object({
+  recent: z.boolean().optional(),
+  from: z.iso.date(),
+  to: z.iso.date(),
+  cursor: z.string().optional(),
+});
+const pagination = z.object({
+  has_next_page: z.boolean(),
+  cursor: z.string().nullish(),
+  end_cursor: z.string().nullish(),
+  next_cursor: z.string().nullish(),
+});
+
+export async function startShopSync(
+  db: Database,
+  actor: ActorContext,
+  party: LedgerPartyId,
+  mode: "incremental" | "backfill",
+  scheduled = false,
+  from?: string,
+) {
+  const to = householdLocalDate();
+  const [last] = await getDb(db)
+    .select({ input: run.input })
+    .from(run)
+    .where(
+      and(
+        notDeleted(run),
+        eq(run.purpose, "shop_sync"),
+        eq(run.ledgerPartyId, party),
+        eq(run.status, "completed"),
+        sql`${run.input}->>'mode' = ${shopSyncInput.shape.mode.enum.incremental}`,
+      ),
+    )
+    .orderBy(desc(run.endedAt))
+    .limit(1);
+  const latest = shopSyncInput.safeParse(last?.input).data;
+  const recent = shiftPlainDate(to, -13);
+  const since =
+    mode === "backfill"
+      ? (from ?? shiftPlainDate(to, -364))
+      : latest?.mode === "incremental" && latest.to < recent
+        ? latest.to
+        : recent;
+  if (since > to) throw new Error("The start date is after today.");
+  return ensureRun(db, actor, {
+    purpose: "shop_sync",
+    trigger: scheduled ? "scheduled" : "manual",
+    ...(scheduled && {
+      clientKey:
+        "shop-sync:" + party + ":" + new Date().toISOString().slice(0, 13),
+    }),
+    input: { kind: "shop_sync", mode, from: since, to },
+  });
+}
+
+export const shopSyncPass = definePass({
+  name: "shop.discovery",
+  async run(db, raw, claim) {
+    const namespace = getShopAccountNamespace();
+    if (namespace) {
+      const members = await getDb(db)
+        .select({ party: ledgerParty.id, user: ledgerParty.userId })
+        .from(ledgerParty)
+        .where(
+          and(
+            notDeleted(ledgerParty),
+            eq(ledgerParty.kind, "member"),
+            isNotNull(ledgerParty.userId),
+          ),
+        );
+      for (const member of members) {
+        if (
+          member.user &&
+          (await namespace.getByName(member.party).status()).connected
+        ) {
+          const actor = buildActorContext(member.user, "system");
+          await claim.fenced((tx) =>
+            startShopSync(tx, actor, member.party, "incremental", true),
+          );
+        }
+      }
+    }
+    return { cursor: raw, done: true };
+  },
+});
+
+export async function advanceShopSync(
+  claim: Claim,
+  cursor: RunPassCursor,
+  owner: RunRow,
+  account: Pick<ShopAccountRpc, "searchOrders">,
+): Promise<PassResult> {
+  const party = owner.ledgerPartyId;
+  if (
+    owner.status !== "running" ||
+    owner.attempt !== cursor.generation ||
+    !party ||
+    !owner.actorUserId ||
+    owner.deletedAt ||
+    owner.retiredAt
+  )
+    return { cursor, done: true };
+  const input = shopSyncInput.parse(owner.input);
+  const until = (from: string) =>
+    input.mode === "incremental"
+      ? input.to
+      : [shiftPlainDate(from, 13), input.to].sort()[0]!;
+  const page = cursor.page
+    ? pageState.parse(cursor.page)
+    : { from: input.from, to: until(input.from), cursor: undefined };
+  const response = await account.searchOrders({
+    filters: {
+      status:
+        input.mode === "incremental" && !page.recent ? "in_progress" : "all",
+      ...((input.mode === "backfill" || page.recent) && {
+        date: { from: page.from, to: page.to },
+      }),
+    },
+    pagination: { limit: 10, ...(page.cursor && { cursor: page.cursor }) },
+  });
+  if (!response.ok)
+    return {
+      cursor,
+      done: false,
+      availableAt: new Date(Date.now() + response.retryAfterMs),
+      waitCause: "rate_limited",
+    };
+  const result = response.data;
+  const info = pagination.parse(result.pagination ?? { has_next_page: false });
+  const next = info.next_cursor ?? info.cursor ?? info.end_cursor;
+  if (info.has_next_page && (!next || next === page.cursor))
+    throw new Error("Shop pagination did not advance.");
+  const actor = buildActorContext(owner.actorUserId, owner.channel, {
+    runId: owner.id,
+  });
+  const records = await Promise.all([
+    ...(result.orders ?? []).map((record) => mapShopOrder(record)),
+    ...(result.shipments ?? []).map((record) => mapShopOrder(record, true)),
+  ]);
+  for (const record of records)
+    await claim.fenced((tx) =>
+      intakeShopOrder(tx, actor, party, owner.id, record),
+    );
+  if (info.has_next_page && next)
+    return {
+      done: false,
+      cursor: { ...cursor, page: { ...page, cursor: next } },
+    };
+  if (input.mode === "incremental" && !page.recent)
+    return {
+      done: false,
+      cursor: {
+        ...cursor,
+        page: { from: page.from, to: page.to, recent: true },
+      },
+    };
+  if (page.to < input.to) {
+    const from = shiftPlainDate(page.to, 1);
+    return {
+      done: false,
+      cursor: { ...cursor, page: { from, to: until(from) } },
+    };
+  }
+  await claim.fenced((tx) =>
+    writeRunningAttemptProgress(tx, owner.id, cursor.generation, {
+      status: "completed",
+      endedAt: new Date(),
+    }),
+  );
+  return { done: true, cursor };
+}

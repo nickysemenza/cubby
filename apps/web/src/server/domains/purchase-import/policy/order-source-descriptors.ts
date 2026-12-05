@@ -30,6 +30,12 @@ const mailSource = {
 } as const;
 
 const ORDER_SOURCE_DESCRIPTORS = {
+  shop_order: {
+    authorityTier: "itemized_lump_adjustment",
+    purchaserProofBasis: "authenticated_aggregator_account",
+    shipmentTrust: { requiresEmbeddedLink: false, allowsRunCapture: true },
+    paymentProcessorHint: "shopify",
+  },
   browser_order: memberSource,
   receipt_photo: memberSource,
   vendor_export: memberSource,

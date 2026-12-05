@@ -42,6 +42,7 @@ import {
 import { displayItem, displayItemsField, labelField } from "./label-field.js";
 
 const RUN_PURPOSE_GLYPH = {
+  shop_sync: { phosphor: "Receipt", sfSymbol: "receipt" },
   account_sync: { phosphor: "Bank", sfSymbol: "building.columns" },
   mail_import: { phosphor: "Receipt", sfSymbol: "receipt" },
   purchase_validation: { phosphor: "SealCheck", sfSymbol: "checkmark.seal" },

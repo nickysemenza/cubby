@@ -21,6 +21,7 @@ export function ShopConnection() {
     isPending: polling,
     isError: pollFailed,
   } = useMutation(shop.pollDevice.mutationOptions({ onSuccess }));
+  const sync = useMutation(shop.syncNow.mutationOptions());
   const disconnect = useMutation(
     shop.disconnect.mutationOptions({ onSuccess }),
   );
@@ -81,18 +82,31 @@ export function ShopConnection() {
       <Row align="center" gap="sm" wrap>
         {!device && !status.data.connected && (
           <>
-            <Button
-              nativeButton={false}
-              render={<a href="/api/shop/oauth/start">Continue with Shop</a>}
-            />
+            <Button disabled={start.isPending} onClick={() => start.mutate()}>
+              Sign in with a device code
+            </Button>
             <Button
               variant="outline"
-              disabled={start.isPending}
-              onClick={() => start.mutate()}
-            >
-              Use a device code
-            </Button>
+              nativeButton={false}
+              render={<a href="/api/shop/oauth/start">Use browser sign-in</a>}
+            />
           </>
+        )}
+        {status.data.connected && (
+          <Button
+            disabled={sync.isPending}
+            onClick={() => sync.mutate({ mode: "incremental" })}
+          >
+            Sync now
+          </Button>
+        )}
+        {sync.data && (
+          <StatusText>Started Shop sync {sync.data.run}.</StatusText>
+        )}
+        {sync.isError && (
+          <StatusText tone="destructive">
+            {getErrorMessage(sync.error)}
+          </StatusText>
         )}
         {device && pollFailed && (
           <Button variant="outline" onClick={() => poll()}>

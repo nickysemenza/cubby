@@ -443,6 +443,8 @@ export const EXTERNAL_ID_KINDS = {
   platform_order_id: { entities: ["purchase"], primarySlot: false },
   order_status_token: { entities: ["purchase"], primarySlot: false },
   invoice_number: { entities: ["purchase"], primarySlot: false },
+  shopify_domain: { entities: ["vendor"], primarySlot: false },
+  shopify_shop_id: { entities: ["vendor"], primarySlot: false },
   platform_shop_id: { entities: ["vendor"], primarySlot: false },
   folder: { entities: ["project"], primarySlot: true },
 } as const satisfies Record<

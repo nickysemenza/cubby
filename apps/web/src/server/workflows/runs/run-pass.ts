@@ -214,6 +214,16 @@ async function advance(
   const before = await readRun(db, runId);
   if (!before || before.purpose !== cursor.purpose)
     return { cursor, done: true };
+  if (before.purpose === "shop_sync") {
+    const { getShopAccountNamespace } = await import("~/server/cf-env");
+    const { advanceShopSync } =
+      await import("~/server/domains/shop/operations/sync");
+    const account =
+      before.ledgerPartyId &&
+      getShopAccountNamespace()?.getByName(before.ledgerPartyId);
+    if (!account) throw new Error("Shop storage is unavailable.");
+    return advanceShopSync(claim, cursor, before, account);
+  }
   const params = { runId, attempt: cursor.generation, purpose: before.purpose };
   if (cursor.purpose === "mail_discovery") {
     const { historyDisabledForRun } =
