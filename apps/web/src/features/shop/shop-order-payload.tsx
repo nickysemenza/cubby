@@ -1,8 +1,8 @@
 import { getErrorMessage } from "@cubby/shared";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { z } from "zod";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { shop } from "~/integrations/tanstack-query/generated/domains/shop.gen";
 import { copyTextWithToast } from "~/lib/clipboard";
@@ -221,24 +221,12 @@ export function ShopOrderPayload({
                     />
                   )}
                   <div className="min-w-0 flex-1">
-                    <div className="text-sm font-medium">
-                      {productId ? (
-                        <Link
-                          to="/products/$shortcode"
-                          params={{ shortcode: productId }}
-                          className="underline decoration-border underline-offset-2 hover:decoration-foreground"
-                        >
-                          {title}
-                        </Link>
-                      ) : (
-                        title
-                      )}
-                    </div>
+                    <div className="text-sm font-medium">{title}</div>
                     <Row
                       align="center"
                       gap="sm"
                       wrap
-                      className="mt-0.5 text-xs text-muted-foreground"
+                      className="mt-1 text-xs text-muted-foreground"
                     >
                       {qtyTotal !== null && (
                         <span>
@@ -250,31 +238,16 @@ export function ShopOrderPayload({
                       )}
                       {entry.status && <span>{entry.status}</span>}
                       {productId && (
-                        <Link
-                          to="/products/$shortcode"
-                          params={{ shortcode: productId }}
-                          className="font-mono text-foreground underline"
-                        >
-                          {productId}
-                        </Link>
+                        <EntityRefLink entity="product" id={productId} />
                       )}
                       {matchedExpense && (
-                        <Link
-                          to="/finance/expenses/$shortcode"
-                          params={{ shortcode: matchedExpense.id }}
-                          className="font-mono text-foreground underline"
-                        >
-                          {matchedExpense.id}
-                        </Link>
+                        <EntityRefLink
+                          entity="expense"
+                          id={matchedExpense.id}
+                        />
                       )}
                       {shipmentCode && (
-                        <Link
-                          to="/shipments/$shortcode"
-                          params={{ shortcode: shipmentCode }}
-                          className="font-mono text-foreground underline"
-                        >
-                          {shipmentCode}
-                        </Link>
+                        <EntityRefLink entity="shipment" id={shipmentCode} />
                       )}
                       {variantId && (
                         <span className="font-mono text-[11px]">
@@ -329,13 +302,7 @@ export function ShopOrderPayload({
                         </span>
                       )}
                       {shipmentCode && (
-                        <Link
-                          to="/shipments/$shortcode"
-                          params={{ shortcode: shipmentCode }}
-                          className="font-mono text-xs underline"
-                        >
-                          {shipmentCode}
-                        </Link>
+                        <EntityRefLink entity="shipment" id={shipmentCode} />
                       )}
                     </Row>
                     {event.tracking_number &&

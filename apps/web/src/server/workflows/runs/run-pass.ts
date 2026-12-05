@@ -222,7 +222,7 @@ async function advance(
       before.ledgerPartyId &&
       getShopAccountNamespace()?.getByName(before.ledgerPartyId);
     if (!account) throw new Error("Shop storage is unavailable.");
-    return advanceShopSync(claim, cursor, before, account);
+    return advanceShopSync(claim, cursor, before, account, db);
   }
   const params = { runId, attempt: cursor.generation, purpose: before.purpose };
   if (cursor.purpose === "mail_discovery") {
