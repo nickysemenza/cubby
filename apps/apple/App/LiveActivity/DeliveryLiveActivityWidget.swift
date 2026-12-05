@@ -73,22 +73,35 @@ private struct DeliveryLockScreenView: View {
 
     var body: some View {
         if state.items.count == 1, state.overflowCount == 0, let item = state.items.first {
-            HStack(alignment: .center, spacing: 12) {
-                DeliveryThumbnailView(
-                    data: thumbnails[item.shipmentShortcode], delivered: item.delivered, size: 44)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(item.title)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(2)
-                    if let subtitle = item.subtitle {
-                        Text(subtitle)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                    }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline) {
+                    Label(
+                        item.delivered ? "Delivered" : "Out for delivery",
+                        systemImage: item.delivered ? "checkmark.circle.fill" : "shippingbox.fill"
+                    )
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(item.delivered ? Color.green : Color("Interaction"))
+                    Spacer(minLength: 8)
+                    Text("Cubby")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.tertiary)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                DeliveryStatusPill(delivered: item.delivered)
+                HStack(alignment: .center, spacing: 12) {
+                    DeliveryThumbnailView(
+                        data: thumbnails[item.shipmentShortcode], delivered: item.delivered, size: 44)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.title)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(2)
+                        if let subtitle = item.subtitle {
+                            Text(subtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
         } else {
             VStack(alignment: .leading, spacing: 8) {
@@ -167,22 +180,6 @@ private struct DeliveryRowLink: View {
                     .accessibilityLabel("Delivered")
             }
         }
-    }
-}
-
-private struct DeliveryStatusPill: View {
-    let delivered: Bool
-
-    var body: some View {
-        Text(delivered ? "Delivered" : "Out for delivery")
-            .font(.caption2.weight(.semibold))
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(
-                Capsule().fill((delivered ? Color.green : Color("Interaction")).opacity(0.16))
-            )
-            .foregroundStyle(delivered ? Color.green : Color("Interaction"))
-            .fixedSize()
     }
 }
 

@@ -314,7 +314,7 @@ it("excludes stale historical non-terminal shipments from arriving and keeps out
     key: string,
     kind: "out_for_delivery" | "in_transit",
     at: string,
-    purchaseId: string | null = null,
+    purchaseId: typeof order.shortcode | null = null,
   ) => {
     const res = await recordShipmentEvidence(
       ctx.db,
