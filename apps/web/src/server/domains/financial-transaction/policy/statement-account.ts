@@ -129,9 +129,7 @@ export function matchStatementAccount<A extends StatementAccountCandidate>(
       candidates.filter((account) =>
         sourceAlias(
           account,
-          (alias) =>
-            alias.externalAccountId === null &&
-            canonicalDescriptor(alias.alias) === descriptor,
+          (alias) => canonicalDescriptor(alias.alias) === descriptor,
         ),
       ),
       descriptionAlias(row.source, descriptor),

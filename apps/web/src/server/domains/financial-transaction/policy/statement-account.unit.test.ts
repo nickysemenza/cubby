@@ -110,6 +110,15 @@ describe("matchStatementAccount", () => {
         matchStatementAccount(row("Sample Rewards (...7001)"), identified),
       ),
     ).toEqual(["alex-card", "sam-card"]);
+    // A CSV row with no provider account id still matches a unique API-synced
+    // alias carrying the same descriptor.
+    expect(
+      outcome(
+        matchStatementAccount(row("Sample Rewards (...7001)"), [
+          identified[0]!,
+        ]),
+      ),
+    ).toBe("alex-card");
   });
 
   // A new unregistered card ending 4321 must not land on the only stored
