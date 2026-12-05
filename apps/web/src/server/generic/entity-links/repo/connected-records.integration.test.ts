@@ -1,3 +1,4 @@
+import { testUserId } from "@cubby/schemas/testing";
 import { eq } from "drizzle-orm";
 import { buildEntity } from "tooling/factories/build";
 import { createRepoEntity } from "tooling/factories/repo";
@@ -400,7 +401,7 @@ describe("complete connected record tables", () => {
     await db.update(user).set({ image }).where(eq(user.id, TEST_USER_ID));
     await db
       .update(ledgerParty)
-      .set({ userId: TEST_USER_ID })
+      .set({ userId: testUserId(TEST_USER_ID) })
       .where(eq(ledgerParty.id, member.entityId));
 
     const preview = await getConnectedRecordsPreview(ctx.db, {
