@@ -111,6 +111,7 @@ export const { definition, readSchemas } = defineEntityModel({
         },
       ],
       sections: [
+        { kind: "slot", id: "payload", title: "Shop snapshot" },
         {
           kind: "fields",
           id: "order",

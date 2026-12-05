@@ -1,15 +1,21 @@
-import { sql } from "drizzle-orm";
+import type { ShortcodeFor } from "@cubby/schemas/identifiers";
+import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
   shopOrderRepositoryReadSchema,
   shopOrderSchemaBindings,
 } from "~/entity/generated/entity-schema-bindings.shopOrder.gen";
+import type { Database } from "~/server/db";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { shopOrder } from "~/server/db/schema";
 import { defineRepository } from "~/server/entity-kernel/repo/repository";
+import { createAppError } from "~/server/errors/app-error";
 import { listScaffold } from "~/server/generic/list/repo/list";
 
 import { shopAmount } from "../policy/amount";
+import { scrubRecord } from "../policy/scrub";
 
 const storedAmount = z.tuple([z.string().nullable(), z.string().nullable()]);
 const amountColumn = (
@@ -49,3 +55,18 @@ export const shopOrderRepository = defineRepository("shopOrder", {
     },
   }),
 });
+
+export async function readShopOrderRawPayload(
+  db: Database,
+  id: ShortcodeFor<"shopOrder">,
+) {
+  const [row] = await getDb(db)
+    .select({ rawPayload: shopOrder.rawPayload })
+    .from(shopOrder)
+    .where(and(notDeleted(shopOrder), eq(shopOrder.shortcode, id)));
+  if (!row)
+    throw createAppError("SHOP_ORDER_NOT_FOUND", `Shop order ${id} not found.`);
+  const record =
+    z.record(z.string(), z.json()).safeParse(row.rawPayload).data ?? {};
+  return { rawPayload: scrubRecord(record) };
+}
