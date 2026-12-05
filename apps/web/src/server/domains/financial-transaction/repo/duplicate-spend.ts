@@ -9,7 +9,7 @@ import {
   purchase,
   vendor,
 } from "~/server/db/retained-tables";
-import { financialTransactionAllocation } from "~/server/db/schema";
+import { financialTransactionAllocation } from "~/server/db/tables/finance";
 
 const DUPLICATE_SPEND_NAME_SIMILARITY = 0.15;
 export const DUPLICATE_SPEND_DAY_WINDOW = 7;

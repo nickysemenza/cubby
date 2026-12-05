@@ -331,7 +331,6 @@ describe("problems — duplicate purchase candidates", () => {
   const seedAccount = async (name: string) => {
     const created = await createRepoEntity(ctx, "financialAccount", {
       name,
-      kind: "credit",
     });
     return parseEntityId("financialAccount", created.entityId);
   };
@@ -397,7 +396,6 @@ describe("problems — duplicate purchase candidates", () => {
         kind: "distinct",
         subject: recordSubject("purchase", lumpUuid),
         field: recordSubject("purchase", itemizedUuid),
-        reason: "Confirmed separate order",
       },
     ]);
     expect(await duplicatePurchases()).toMatchObject([
@@ -416,7 +414,6 @@ describe("problems — duplicate purchase candidates", () => {
         kind: "distinct",
         subject: recordSubject("purchase", lumpUuid),
         field: recordSubject("purchase", secondUuid),
-        reason: "Confirmed separate order 2",
       },
     ]);
     expect(await duplicatePurchases()).toEqual([]);

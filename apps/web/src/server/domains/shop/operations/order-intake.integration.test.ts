@@ -3,6 +3,7 @@ import { statementDecisionInput } from "@cubby/schemas/statement-decision";
 import { and, eq } from "drizzle-orm";
 import { createEntity } from "tooling/factories/create";
 import { createRepoEntity } from "tooling/factories/repo";
+import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test-setup";
 import { expect, it, vi } from "vitest";
 
@@ -405,16 +406,14 @@ it("targets an existing bank-lump Purchase instead of creating a duplicate", asy
   const account = (
     await createRepoEntity(ctx, "financialAccount", {
       name: "Synthetic Shop Card",
-      kind: "credit",
       ledgerPartyId: party.shortcode,
     })
   ).output;
   await createEntity(
-    createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
+    buildKernelContext(ctx.db, ctx.actor.userId),
     "spendingCategory",
     {
       name: "Shopping",
-      kind: "expense",
     },
   );
   await recordSourceTransactionRecords(
@@ -505,7 +504,7 @@ it("heals unlinked Shopify variant lines on re-sync when financialChecksum is un
   const { party } = await memberImportWorld(ctx.db, ctx.actor);
   // Seed an exact-name product so the first sync holds the line unresolved.
   const blocker = await createEntity(
-    createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
+    buildKernelContext(ctx.db, ctx.actor.userId),
     "product",
     { name: "Synthetic notebook" },
   );
