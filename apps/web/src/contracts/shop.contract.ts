@@ -80,8 +80,23 @@ export const shopContract = defineContract(
             trackingNumber: z.string().nullable(),
           }),
         ),
+        expenses: z.array(
+          z.object({
+            id: shortcodeSchema("expense"),
+            name: z.string(),
+            productId: shortcodeSchema("product").nullable(),
+            productName: z.string().nullable(),
+          }),
+        ),
+        variantProducts: z.array(
+          z.object({
+            variantId: z.string(),
+            productId: shortcodeSchema("product"),
+            productName: z.string(),
+          }),
+        ),
       }),
-      cache: { tags: [["shopOrder"], ["shipment"]] },
+      cache: { tags: [["shopOrder"], ["shipment"], ["expense"], ["product"]] },
     }),
     status: query({
       input: z.undefined(),

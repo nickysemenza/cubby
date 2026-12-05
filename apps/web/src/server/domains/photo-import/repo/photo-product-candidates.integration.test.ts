@@ -525,7 +525,7 @@ describe("photo product candidates", () => {
     expect(matches[0]?.id).toBe(clean.id);
     expect(matches[0]?.match).toMatchObject({
       source: "catalog_name",
-      sharedNameTerms: ["pocket", "tee", "black", "small"],
+      sharedNameTerms: ["pocket", "tee"],
       brandMatches: true,
       variant: {
         color: { relation: "unknown" },

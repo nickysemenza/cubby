@@ -130,13 +130,28 @@ export function ShopOrderPayload({
       <StatusText tone="destructive">{getErrorMessage(query.error)}</StatusText>
     );
 
-  const { rawPayload, shipments } = query.data;
+  const { rawPayload, shipments, expenses, variantProducts } = query.data;
   const parsed = payloadViewSchema.safeParse(rawPayload).data;
   const currency = parsed?.currency ?? record.currency;
   const lineItems = parsed?.line_items ?? [];
   const events = parsed?.fulfillment?.events ?? [];
   const expectations = parsed?.fulfillment?.expectations ?? [];
   const jsonText = JSON.stringify(rawPayload, null, 2);
+
+  const productByVariant = new Map(
+    variantProducts.map((entry) => [entry.variantId, entry] as const),
+  );
+  const availableExpenses = [...expenses];
+  const claimExpense = (title: string, productId: string | null) => {
+    const normalized = title.trim().toLowerCase();
+    const index = availableExpenses.findIndex(
+      (entry) =>
+        (productId !== null && entry.productId === productId) ||
+        entry.name.trim().toLowerCase() === normalized,
+    );
+    if (index === -1) return null;
+    return availableExpenses.splice(index, 1)[0] ?? null;
+  };
 
   const lineItemById = new Map(
     lineItems.flatMap((entry, index) =>
@@ -181,6 +196,15 @@ export function ShopOrderPayload({
               const variantId = entry.item?.id?.startsWith("gid://")
                 ? entry.item.id
                 : null;
+              const variantProduct = variantId
+                ? productByVariant.get(variantId)
+                : undefined;
+              const matchedExpense = claimExpense(
+                title,
+                variantProduct?.productId ?? null,
+              );
+              const productId =
+                matchedExpense?.productId ?? variantProduct?.productId ?? null;
               const shipmentCode = entry.id
                 ? shipmentForItemId.get(entry.id)
                 : undefined;
@@ -197,7 +221,19 @@ export function ShopOrderPayload({
                     />
                   )}
                   <div className="min-w-0 flex-1">
-                    <div className="text-sm font-medium">{title}</div>
+                    <div className="text-sm font-medium">
+                      {productId ? (
+                        <Link
+                          to="/products/$shortcode"
+                          params={{ shortcode: productId }}
+                          className="underline decoration-border underline-offset-2 hover:decoration-foreground"
+                        >
+                          {title}
+                        </Link>
+                      ) : (
+                        title
+                      )}
+                    </div>
                     <Row
                       align="center"
                       gap="sm"
@@ -213,6 +249,24 @@ export function ShopOrderPayload({
                         </span>
                       )}
                       {entry.status && <span>{entry.status}</span>}
+                      {productId && (
+                        <Link
+                          to="/products/$shortcode"
+                          params={{ shortcode: productId }}
+                          className="font-mono text-foreground underline"
+                        >
+                          {productId}
+                        </Link>
+                      )}
+                      {matchedExpense && (
+                        <Link
+                          to="/finance/expenses/$shortcode"
+                          params={{ shortcode: matchedExpense.id }}
+                          className="font-mono text-foreground underline"
+                        >
+                          {matchedExpense.id}
+                        </Link>
+                      )}
                       {shipmentCode && (
                         <Link
                           to="/shipments/$shortcode"
