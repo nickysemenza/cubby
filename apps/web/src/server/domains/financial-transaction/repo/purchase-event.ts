@@ -1154,21 +1154,29 @@ function discoverPurchaseProblems(keys: readonly string[]) {
     WITH affected AS MATERIALIZED (${sql.join(changedPurchases, sql` UNION `)}), candidate_totals AS MATERIALIZED (
       SELECT
         p.id,
+        p."vendorId",
         p.date,
         p."statedTotalMinor",
         lower(regexp_replace(COALESCE(p."orderId", ''), '[^a-zA-Z0-9]', '', 'g')) AS norm_oid,
         (
           SELECT sum(line."costMinor") FROM "Expense" line
           WHERE line."purchaseId" = p.id AND ${notDeleted("line")}
-        ) AS line_total
+        ) AS line_total,
+        (
+          SELECT array_agg(DISTINCT a."transactionId")
+          FROM "FinancialTransactionAllocation" a
+          WHERE a."purchaseId" = p.id AND ${notDeleted("a")}
+        ) AS tx_ids
       FROM affected JOIN "Purchase" p USING (id)
       WHERE ${notDeleted("p")} AND p.date IS NOT NULL
     ),
     candidate_effective AS MATERIALIZED (
       SELECT
         id,
+        "vendorId",
         date,
         norm_oid,
+        tx_ids,
         COALESCE("statedTotalMinor", COALESCE(line_total, 0))::bigint AS eff_total
       FROM candidate_totals
       WHERE COALESCE("statedTotalMinor", COALESCE(line_total, 0)) <> 0
@@ -1190,16 +1198,35 @@ function discoverPurchaseProblems(keys: readonly string[]) {
            AND lower(regexp_replace(COALESCE(peer."orderId", ''), '[^a-zA-Z0-9]', '', 'g')) = ce.norm_oid
          )
        )
-      WHERE COALESCE(
-        peer."statedTotalMinor",
-        COALESCE(
+      CROSS JOIN LATERAL (
+        SELECT
+          lower(regexp_replace(COALESCE(peer."orderId", ''), '[^a-zA-Z0-9]', '', 'g')) AS norm_oid,
           (
-            SELECT sum(line."costMinor") FROM "Expense" line
-            WHERE line."purchaseId" = peer.id AND ${notDeleted("line")}
-          ),
-          0
+            SELECT array_agg(DISTINCT a."transactionId")
+            FROM "FinancialTransactionAllocation" a
+            WHERE a."purchaseId" = peer.id AND ${notDeleted("a")}
+          ) AS tx_ids
+      ) peer_meta
+      WHERE NOT (
+          ce.tx_ids IS NOT NULL
+          AND peer_meta.tx_ids IS NOT NULL
+          AND NOT (ce.tx_ids && peer_meta.tx_ids)
         )
-      )::bigint = ce.eff_total
+        AND NOT (
+          ce.norm_oid <> ''
+          AND peer_meta.norm_oid <> ''
+          AND ce.norm_oid <> peer_meta.norm_oid
+        )
+        AND COALESCE(
+          peer."statedTotalMinor",
+          COALESCE(
+            (
+              SELECT sum(line."costMinor") FROM "Expense" line
+              WHERE line."purchaseId" = peer.id AND ${notDeleted("line")}
+            ),
+            0
+          )
+        )::bigint = ce.eff_total
     )
     SELECT ${purchasePrefix} || affected.id::text AS key FROM affected
     LEFT JOIN "Purchase" p ON p.id = affected.id AND ${notDeleted("p")}
