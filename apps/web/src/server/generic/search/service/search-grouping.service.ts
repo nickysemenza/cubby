@@ -182,6 +182,12 @@ async function findGroupedLexicalCandidates(
   const anchorRole = "anchor";
   const activityRole = "activity";
   const productEntitySql = searchEntitySql("product");
+  const financialTxEntitySql = searchEntitySql("financialTransaction");
+  const sourceTxEntitySql = searchEntitySql("sourceTransactionRecord");
+  const highVolumeKindCap = Math.max(
+    3,
+    Math.min(6, Math.floor(input.limit / 6)),
+  );
 
   const rows = await withTrace(
     TraceNames.service("search", "groupedLexical"),
@@ -235,6 +241,11 @@ async function findGroupedLexicalCandidates(
           WHEN sd."searchVector" @@ q.query THEN 4
           ELSE 5
         END AS tier,
+        CASE
+          WHEN ${groupingEnabled ? sql`sd."entityKind" = ${sourceTxEntitySql}` : sql`FALSE`} THEN 2
+          WHEN ${groupingEnabled ? sql`sd."entityKind" = ${financialTxEntitySql}` : sql`FALSE`} THEN 1
+          ELSE 0
+        END AS kind_priority,
         ts_rank_cd(sd."searchVector", q.query) AS text_rank,
         similarity(sd."normalizedText", ${normalized}) AS sim_rank,
         sd."updatedAt"
@@ -256,10 +267,18 @@ async function findGroupedLexicalCandidates(
                       THEN 'activity:' || s."groupProductId"::text
                     ELSE s.id::text
                   END
+                ORDER BY s.tier, s.kind_priority, s.text_rank DESC, s.sim_rank DESC, s."updatedAt" DESC, s."shortcode" ASC
+              )`
+            : sql`1`
+        } AS family_rn,
+        ${
+          groupingEnabled
+            ? sql`row_number() OVER (
+                PARTITION BY s."entityKind"
                 ORDER BY s.tier, s.text_rank DESC, s.sim_rank DESC, s."updatedAt" DESC, s."shortcode" ASC
               )`
             : sql`1`
-        } AS family_rn
+        } AS kind_rn
       FROM scored s
     ),
     ranked AS (
@@ -274,7 +293,16 @@ async function findGroupedLexicalCandidates(
             : sql`TRUE`
         }
       )
-      ORDER BY tier, text_rank DESC, sim_rank DESC, "updatedAt" DESC, "shortcode" ASC
+      AND (
+        ${
+          groupingEnabled
+            ? sql`tier = 0
+                OR "entityKind" NOT IN (${financialTxEntitySql}, ${sourceTxEntitySql})
+                OR kind_rn <= ${highVolumeKindCap}`
+            : sql`TRUE`
+        }
+      )
+      ORDER BY tier, kind_priority, text_rank DESC, sim_rank DESC, "updatedAt" DESC, "shortcode" ASC
       LIMIT ${candidateLimit}
     ),
     classified AS (
@@ -323,7 +351,7 @@ async function findGroupedLexicalCandidates(
           WHEN sd."searchVector" @@ q.query THEN 'Body text match'
           ELSE 'Title typo match'
         END AS "matchReason",
-        r.tier, r.text_rank, r.sim_rank, r."updatedAt", r."shortcode"
+        r.tier, r.kind_priority, r.text_rank, r.sim_rank, r."updatedAt", r."shortcode"
       FROM ranked r
       JOIN "SearchDocument" sd ON sd.id = r.id
       LEFT JOIN "SearchDocument" prod_sd
@@ -348,7 +376,7 @@ async function findGroupedLexicalCandidates(
       END AS "matchSnippet"
     FROM classified c
     CROSS JOIN q
-    ORDER BY c.tier, c.text_rank DESC, c.sim_rank DESC, c."updatedAt" DESC, c."shortcode" ASC
+    ORDER BY c.tier, c.kind_priority, c.text_rank DESC, c.sim_rank DESC, c."updatedAt" DESC, c."shortcode" ASC
   `,
       );
       span.setAttributes({

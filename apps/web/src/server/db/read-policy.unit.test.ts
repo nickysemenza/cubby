@@ -11,6 +11,7 @@ import { inventoryContract } from "~/contracts/inventory.contract";
 import { locationContract } from "~/contracts/location.contract";
 import { mealContract } from "~/contracts/meal.contract";
 import { purchaseContract } from "~/contracts/purchase.contract";
+import { searchContract } from "~/contracts/search.contract";
 import { suggestionsContract } from "~/contracts/suggestions.contract";
 
 import { inputReadPolicy } from "./read-policy";
@@ -26,17 +27,27 @@ describe("shared read policy", () => {
       [expenseContract, "monthlySummary"],
       [locationContract, "valuationSummary"],
       [mealContract, "getNutrition"],
+      [searchContract, "find"],
+      [searchContract, "grouped"],
+      [searchContract, "productFamily"],
+      [searchContract, "similar"],
+      [searchContract, "documents"],
     ] as const)
       expect(policy(contract, member)).toBeUndefined();
   });
 
-  it("keeps money entry, settlement and receiving authoritative", () => {
+  it("keeps money entry, settlement, receiving and Ask-writing search queries authoritative", () => {
     for (const [contract, member] of [
       [financialTransactionContract, "previewBooking"],
       [purchaseContract, "settlementCandidates"],
       [purchaseContract, "checkSplit"],
       [expenseContract, "chargeContext"],
       [inventoryContract, "receivingContext"],
+      [searchContract, "related"],
+      [searchContract, "relatedGrouped"],
+      [searchContract, "photos"],
+      [searchContract, "debug"],
+      [searchContract, "global"],
     ] as const)
       expect(policy(contract, member)).toBe("strong");
   });

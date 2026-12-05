@@ -30,6 +30,7 @@ import {
 } from "~/server/ai/run-feature";
 import { recordFeatureUsage } from "~/server/ai/usage";
 import type { Database } from "~/server/db";
+import { findPgError } from "~/server/errors/db-errors";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 import { getSemanticEmbeddingConfig } from "./config";
@@ -51,12 +52,22 @@ const unparsedAiErrorSchema = z.unknown();
 export function optionalAiUnavailable(
   error: z.input<typeof unparsedAiErrorSchema>,
 ): OptionalAiUnavailable {
-  const detail =
+  const pgError = findPgError(error);
+  const rawDetail =
     error instanceof AiUpstreamError
       ? error.detail
-      : scrubErrorMessage(
-          error instanceof Error ? error.message : String(error),
-        );
+      : pgError
+        ? [
+            `PostgreSQL ${pgError.code}: ${pgError.message ?? "query failed"}`,
+            pgError.detail,
+            error instanceof Error ? error.message : null,
+          ]
+            .filter(Boolean)
+            .join("\n")
+        : error instanceof Error
+          ? error.message
+          : String(error);
+  const detail = scrubErrorMessage(rawDetail);
   return {
     status: "unavailable",
     reason:

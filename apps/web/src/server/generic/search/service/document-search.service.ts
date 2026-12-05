@@ -92,7 +92,7 @@ export async function searchDocumentPdfs(
       { score: number; snippet: string }
     >();
     for (const chunk of response.chunks) {
-      const key = chunk.item?.key;
+      const key = chunk.item?.key?.replace(/^\/+/u, "");
       if (!key || !key.startsWith(documentsPrefix)) continue;
       const snippet = clipSnippet(chunk.text ?? "");
       if (!snippet) continue;

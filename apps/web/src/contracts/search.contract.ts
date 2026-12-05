@@ -50,23 +50,27 @@ export const searchContract = defineContract(
     }),
     related: query({
       exposure: "view",
+      readPolicy: "strong",
       note: "includeRelated: true runs the same free-text related search",
       input: searchQueryInputSchema,
       output: relatedSearchOutSchema,
     }),
     relatedGrouped: query({
       exposure: "view",
+      readPolicy: "strong",
       note: "includeRelated: true runs the same free-text related search",
       input: searchQueryInputSchema,
       output: relatedSearchGroupsOutSchema,
     }),
     photos: query({
       exposure: "view",
+      readPolicy: "strong",
       input: documentSearchInputSchema,
       output: relatedSearchOutSchema,
     }),
     // Integrity/repair diagnostics.
     debug: query({
+      readPolicy: "strong",
       description:
         "Inspect search-index coverage and query diagnostics for the supplied entity or search term. This is read-only; use request_embedding_refresh only after identifying stale embeddings.",
       input: searchQueryInputSchema,
@@ -82,6 +86,7 @@ export const searchContract = defineContract(
     // Agent-facing (MCP `search`).
     /** Lexical hits plus, on request, semantic related hits kept separate. */
     global: query({
+      readPolicy: "strong",
       description:
         "Fast name, alias, identifier, and shortcode search across Cubby entities. Pass entityKinds to restrict results. Every hit carries its public shortcode in id, ready for entity_read.get. This lexical lookup never calls an embedding provider. Set includeRelated only when useful; semantic results come back separately and never replace direct matches. For entity-to-entity matching use search_read.similar.",
       input: globalSearchMcpInputSchema,

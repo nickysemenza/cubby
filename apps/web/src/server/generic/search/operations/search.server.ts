@@ -125,8 +125,10 @@ export async function requestEmbeddingRefreshWorkflow(
 }
 
 /**
- * User-facing search reads ride the cached read handle; debug and the
- * embedding refresh stay authoritative through the central browser read policy.
+ * Pure lexical, product-family, similarity, and PDF search reads ride the
+ * read-only cached handle (`HYPERDRIVE_CACHED`). Query-embedding operations
+ * (`related`, `relatedGrouped`, `photos`, `debug`, `global`) declare
+ * `readPolicy: "strong"` because `embedQuery` files durable `Ask`/`Answer` rows.
  */
 export const searchHandlers = implementOperationDomain(searchContract, {
   find: (context, input) => findSearchHits(context.db, input),
