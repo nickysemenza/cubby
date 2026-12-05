@@ -2,14 +2,14 @@ import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
 
-export const shopDevicePrompt = z.object({
+const shopDevicePrompt = z.object({
   verificationUrl: z.url({ protocol: /^https$/u }),
   userCode: z.string(),
   expiresAt: z.number(),
   nextPollAt: z.number(),
 });
 
-export const shopStatus = z.object({
+const shopStatus = z.object({
   connected: z.boolean(),
   authMode: z.enum(["cimd", "device"]).nullable(),
   accountEmail: z.string().nullable(),

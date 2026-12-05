@@ -128,4 +128,11 @@ it("uses the stored household grant until a member has their own connection, inc
   );
   expect((await status(first)).connected).toBe(false);
   expect((await status()).email).toBe("legacy@example.com");
+
+  // Disconnecting a member who only inherited the household plan records a
+  // local disconnect on that member without revoking or touching household.
+  await env.CHATGPT_PLAN.getByName(second).disconnect();
+  expect((await status(second)).connected).toBe(false);
+  expect((await status()).email).toBe("legacy@example.com");
+  expect((await status()).connected).toBe(true);
 });

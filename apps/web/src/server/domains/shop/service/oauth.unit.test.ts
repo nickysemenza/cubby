@@ -18,12 +18,17 @@ const token = (overrides: Record<string, unknown> = {}) =>
   });
 function harness(upstream: typeof fetch) {
   let value: ShopAccount = { credential: null, issue: null, pending: null };
+  let retryUntil = 0;
   const store = fromPartial<ShopAccountStore>({
     read: async () => structuredClone(value),
     save: async (next) => {
       value = structuredClone(next);
     },
-    retryAfterMs: async () => 0,
+    retryAfterMs: async () => Math.max(0, retryUntil - Date.now()),
+    limit: async (ms) => {
+      retryUntil = Math.max(retryUntil, Date.now() + ms);
+      return retryUntil - Date.now();
+    },
   });
   return new ShopOAuthSession(store, upstream);
 }
@@ -146,4 +151,37 @@ it("backs off after a transient refresh without clearing the saved token", async
   expect(upstream).toHaveBeenCalledTimes(2);
   await vi.advanceTimersByTimeAsync(2000);
   expect(await session.accessToken()).toBe("example-access");
+});
+it("keeps device sign-in pending and records backoff on HTTP 429", async () => {
+  vi.useFakeTimers();
+  const replies = [
+    Response.json({
+      device_code: "secret-device",
+      user_code: "WXYZ",
+      verification_uri: "https://shop.example/activate",
+      interval: 2,
+      expires_in: 900,
+    }),
+    new Response("Too Many Requests", {
+      status: 429,
+      headers: { "Retry-After": "12" },
+    }),
+    token(),
+  ];
+  const upstream = vi.fn<typeof fetch>(async () => replies.shift()!);
+  const session = harness(upstream);
+  await session.startDevice();
+  await vi.advanceTimersByTimeAsync(2000);
+  const limited = await session.pollDevice();
+  expect(limited.connected).toBe(false);
+  expect(limited.issue).toBeNull();
+  expect(limited.device?.userCode).toBe("WXYZ");
+  expect(limited.retryAfterMs).toBe(12_000);
+  expect(limited.device?.nextPollAt).toBe(Date.now() + 12_000);
+  await vi.advanceTimersByTimeAsync(12_000);
+  expect(await session.pollDevice()).toMatchObject({
+    connected: true,
+    authMode: "device",
+    device: null,
+  });
 });

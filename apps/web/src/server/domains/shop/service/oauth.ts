@@ -9,6 +9,7 @@ import {
 
 import {
   DEVICE_CLIENT,
+  retryAfterMs,
   shopClientMetadata,
   SHOP_ISSUER,
   SHOP_RESOURCE,
@@ -198,6 +199,17 @@ export class ShopOAuthSession {
         device_code: pending.deviceCode,
       });
       if (!response.ok) {
+        if (response.status === 429) {
+          const delay = retryAfterMs(
+            response.headers.get("Retry-After"),
+            Date.now(),
+          );
+          await response.body?.cancel();
+          const wait = await this.store.limit(delay);
+          pending.nextPollAt = Date.now() + Math.max(pending.intervalMs, wait);
+          await this.store.save(account);
+          return this.status();
+        }
         const code = oauthErrorCode(await response.text());
         if (code === "slow_down") {
           pending.intervalMs += 5000;

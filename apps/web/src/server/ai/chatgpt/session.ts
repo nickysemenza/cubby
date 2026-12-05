@@ -326,7 +326,7 @@ export class ChatGptSession {
       if (
         previous &&
         ((previous.clientId !== null && previous.clientId !== saved.clientId) ||
-          previous.subject !== saved.subject)
+          (previous.subject !== "" && previous.subject !== saved.subject))
       ) {
         throw new Error(
           "Reconnect using the originally registered ChatGPT account",
@@ -448,7 +448,19 @@ export class ChatGptSession {
   disconnect(): Promise<void> {
     return this.oauth.serial(async () => {
       const saved = await this.read();
-      if (!saved) return;
+      if (!saved) {
+        await this.store.put("connection", {
+          clientId: null,
+          subject: "",
+          email: null,
+          connected: false,
+          issue: null,
+          accessToken: null,
+          refreshToken: null,
+          expiresAt: 0,
+        });
+        return;
+      }
       let issue: string | null = null;
       if (saved.refreshToken && saved.clientId) {
         const deadlineAt = Date.now() + 90_000;

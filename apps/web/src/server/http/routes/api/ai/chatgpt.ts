@@ -21,6 +21,7 @@ async function handle(
     | z.infer<typeof chatGptModel>[]
     | { disconnected: boolean }
   >,
+  authorize = false,
 ) {
   try {
     const authenticated = await authenticate(request, API_AUTH);
@@ -35,6 +36,7 @@ async function handle(
       await action(
         await requireChatGptPlan(
           (await authenticated.context.currentParty())?.id,
+          authorize,
         ),
       ),
       { headers },
@@ -58,8 +60,12 @@ export const handlers: HttpRouteHandlers<
     }),
   PATCH: ({ request }) => handle(request, (plan) => plan.dismissWelcome()),
   DELETE: ({ request }) =>
-    handle(request, async (plan) => {
-      await plan.disconnect();
-      return { disconnected: true };
-    }),
+    handle(
+      request,
+      async (plan) => {
+        await plan.disconnect();
+        return { disconnected: true };
+      },
+      true,
+    ),
 };

@@ -12,7 +12,7 @@ type Credential = {
   accountEmail: string | null;
 };
 
-export type PendingDevice = NonNullable<ShopStatus["device"]> & {
+type PendingDevice = NonNullable<ShopStatus["device"]> & {
   kind: "device";
   deviceCode: string;
   intervalMs: number;
