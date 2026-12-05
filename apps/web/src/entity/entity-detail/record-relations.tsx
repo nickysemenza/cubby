@@ -352,7 +352,10 @@ function ConnectionRow({
                     ? `${item.target.label} · ${item.target.entityId}`
                     : item.target.label
                 }
-                bare
+                displayImage={item.target.image}
+                bare={
+                  !item.target.image && item.target.entityKind !== "ledgerParty"
+                }
               />
             </span>
           </Fragment>
