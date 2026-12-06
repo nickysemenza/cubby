@@ -434,10 +434,22 @@ export class PurchaseImportRunAgent
       {
         models,
         registry: this.registry,
-        telemetry: await piTelemetry(() => ({
-          "cubby.run.id": this.identity()?.runId,
-          "cubby.run.kind": this.identity()?.purpose,
-        })),
+        telemetry: await piTelemetry({
+          attributes: () => ({
+            "cubby.run.id": this.identity()?.runId,
+            "cubby.run.kind": this.identity()?.purpose,
+          }),
+          identity: () => {
+            const current = this.identity();
+            return {
+              agentName: current?.purpose
+                ? `purchase-import:${current.purpose}`
+                : "PurchaseImportRunAgent",
+              agentId: "PurchaseImportRunAgent",
+              conversationId: current?.runId,
+            };
+          },
+        }),
         settings: {
           // The coordinator works one tool at a time; see cubby-ai-provider.
           toolExecution: "sequential",

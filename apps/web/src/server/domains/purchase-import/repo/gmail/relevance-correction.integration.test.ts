@@ -27,6 +27,7 @@ import {
   image,
 } from "~/server/db/schema";
 import { emailReviewsRead as emailReview } from "~/server/domains/email/repo/email-decision-sql";
+import { resolveOrderMailContent } from "~/server/domains/mail/repo/retained-mail";
 import { readEmailProtectingIntent } from "~/server/domains/purchase-import/repo/email-review-intent";
 import { reviewEmailEvidence } from "~/server/domains/purchase-import/repo/mail-decision-review";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
@@ -594,7 +595,16 @@ describe("member-only exact original relevance correction", () => {
       expect(after.originals).toHaveLength(1);
       expect(after.originals[0]).toMatchObject({
         rawChecksum: f.input.reviewedChecksum,
-        content: { bodyText: "Synthetic reviewed original body" },
+        content: null,
+        hasRetainedText: true,
+        hasRetainedBody: true,
+      });
+      expect(
+        after.originals[0]
+          ? await resolveOrderMailContent(after.originals[0])
+          : null,
+      ).toMatchObject({
+        bodyText: "Synthetic reviewed original body",
       });
       const resolution = after.predictions.find(
         (prediction) => prediction.stage === "resolution",
@@ -710,6 +720,8 @@ describe("member-only exact original relevance correction", () => {
               bodyText: "Synthetic frozen accepted evidence",
               bodyHtml: null,
             },
+            hasRetainedText: true,
+            hasRetainedBody: true,
           })
           .returning();
         if (!shell) throw new Error("Synthetic frozen shell missing");

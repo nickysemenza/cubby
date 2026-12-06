@@ -1,4 +1,5 @@
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
+import type { RetainedMailContent } from "@cubby/schemas/mailbox-research";
 import { and, asc, eq, inArray } from "drizzle-orm";
 
 import { type Database } from "~/server/db/database";
@@ -11,18 +12,33 @@ import {
   orderMailAttachment,
 } from "~/server/db/retained-tables";
 
+import {
+  EMPTY_RETAINED_MAIL_CONTENT,
+  getOrderMailContent,
+  productionOrderMailContentStorage,
+  type OrderMailContentStorage,
+} from "./order-mail-content-storage";
+
 /** Mail providers that store retained originals in OrderMail/OrderMailAttachment. */
 export const RETAINED_MAIL_PROVIDERS = ["gmail", "inbound"] as const;
 export type RetainedMailProvider = (typeof RETAINED_MAIL_PROVIDERS)[number];
 
-/** The original owns content; Email alone owns provider identity and headers. */
-export const retainedMailProjection = {
+/**
+ * Raw SQL projection for retained mail rows before hydrating `content` from R2.
+ * Callers must pass selected rows through {@link hydrateRetainedMailRow} or
+ * {@link hydrateRetainedMailRows} before reading `content`.
+ */
+export const retainedMailRowProjection = {
   id: orderMail.id,
   emailId: emailTable.id,
   ledgerPartyId: orderMail.ledgerPartyId,
   vendorId: orderMail.vendorId,
   rawChecksum: orderMail.rawChecksum,
   content: orderMail.content,
+  contentObjectKey: orderMail.contentObjectKey,
+  hasRetainedText: orderMail.hasRetainedText,
+  hasRetainedBody: orderMail.hasRetainedBody,
+  headers: orderMail.headers,
   createdAt: orderMail.createdAt,
   updatedAt: orderMail.updatedAt,
   provider: emailTable.provider,
@@ -50,13 +66,16 @@ type RetainedMailFilter = {
 };
 
 const retainedMailIdentityProjection = {
-  id: retainedMailProjection.id,
-  emailId: retainedMailProjection.emailId,
-  ledgerPartyId: retainedMailProjection.ledgerPartyId,
-  provider: retainedMailProjection.provider,
-  mailboxId: retainedMailProjection.mailboxId,
-  messageId: retainedMailProjection.messageId,
-  rawChecksum: retainedMailProjection.rawChecksum,
+  id: retainedMailRowProjection.id,
+  emailId: retainedMailRowProjection.emailId,
+  ledgerPartyId: retainedMailRowProjection.ledgerPartyId,
+  provider: retainedMailRowProjection.provider,
+  mailboxId: retainedMailRowProjection.mailboxId,
+  messageId: retainedMailRowProjection.messageId,
+  rawChecksum: retainedMailRowProjection.rawChecksum,
+  contentObjectKey: retainedMailRowProjection.contentObjectKey,
+  hasRetainedText: retainedMailRowProjection.hasRetainedText,
+  hasRetainedBody: retainedMailRowProjection.hasRetainedBody,
 };
 
 const retainedMailCondition = (input: RetainedMailFilter) =>
@@ -77,18 +96,95 @@ const retainedMailCondition = (input: RetainedMailFilter) =>
       : inArray(orderMail.id, [...input.orderMailIds]),
   );
 
+type OrderMailContentColumns = {
+  contentObjectKey: string | null;
+  content: RetainedMailContent | null;
+  headers: Record<string, string> | null;
+};
+
+/**
+ * Load an `OrderMail`'s full `RetainedMailContent` from R2 (`contentObjectKey`),
+ * falling back to inline PG `content` during the prod backfill window, or to an
+ * empty shell with inline attribution `headers` after disposal.
+ */
+export async function resolveOrderMailContent(
+  row: OrderMailContentColumns,
+  storage: OrderMailContentStorage = productionOrderMailContentStorage,
+): Promise<RetainedMailContent> {
+  if (row.contentObjectKey !== null) {
+    return getOrderMailContent(storage, row.contentObjectKey);
+  }
+  if (row.content !== null) {
+    return row.content;
+  }
+  return row.headers
+    ? { ...EMPTY_RETAINED_MAIL_CONTENT, headers: row.headers }
+    : EMPTY_RETAINED_MAIL_CONTENT;
+}
+
+const HYDRATION_CONCURRENCY = 8;
+
+export async function hydrateRetainedMailRow<T extends OrderMailContentColumns>(
+  row: T,
+  storage: OrderMailContentStorage = productionOrderMailContentStorage,
+): Promise<Omit<T, "content"> & { content: RetainedMailContent }> {
+  const content = await resolveOrderMailContent(row, storage);
+  return { ...row, content };
+}
+
+export async function hydrateRetainedMailRows<
+  T extends OrderMailContentColumns,
+>(
+  rows: readonly T[],
+  storage: OrderMailContentStorage = productionOrderMailContentStorage,
+): Promise<(Omit<T, "content"> & { content: RetainedMailContent })[]> {
+  if (rows.length === 0) return [];
+  const keys = [
+    ...new Set(
+      rows.flatMap((row) =>
+        row.contentObjectKey !== null ? [row.contentObjectKey] : [],
+      ),
+    ),
+  ];
+  const fetched = new Map<string, RetainedMailContent>();
+  for (let offset = 0; offset < keys.length; offset += HYDRATION_CONCURRENCY) {
+    const batch = keys.slice(offset, offset + HYDRATION_CONCURRENCY);
+    const results = await Promise.all(
+      batch.map(
+        async (key) => [key, await getOrderMailContent(storage, key)] as const,
+      ),
+    );
+    for (const [key, content] of results) {
+      fetched.set(key, content);
+    }
+  }
+  return rows.map((row) => {
+    const content =
+      row.contentObjectKey !== null
+        ? fetched.get(row.contentObjectKey)!
+        : row.content !== null
+          ? row.content
+          : row.headers
+            ? { ...EMPTY_RETAINED_MAIL_CONTENT, headers: row.headers }
+            : EMPTY_RETAINED_MAIL_CONTENT;
+    return { ...row, content };
+  });
+}
+
 export async function readRetainedMail(
   db: Database | DrizzleTransaction,
   input: RetainedMailFilter,
   lock?: "update" | "share",
+  storage: OrderMailContentStorage = productionOrderMailContentStorage,
 ) {
   const query = unwrapDb(db)
-    .select(retainedMailProjection)
+    .select(retainedMailRowProjection)
     .from(orderMail)
     .innerJoin(emailTable, retainedMailJoin)
     .where(retainedMailCondition(input))
     .orderBy(asc(orderMail.id));
-  return lock ? query.for(lock) : query;
+  const rows = await (lock ? query.for(lock) : query);
+  return hydrateRetainedMailRows(rows, storage);
 }
 
 export async function readRetainedMailIdentity(
@@ -104,6 +200,12 @@ export async function readRetainedMailIdentity(
     .orderBy(asc(orderMail.id));
   return lock ? query.for(lock) : query;
 }
+
+export type RetainedMailRow = {
+  [
+    K in keyof typeof retainedMailRowProjection
+  ]: (typeof retainedMailRowProjection)[K]["_"]["data"];
+};
 
 export type RetainedMail = Awaited<ReturnType<typeof readRetainedMail>>[number];
 

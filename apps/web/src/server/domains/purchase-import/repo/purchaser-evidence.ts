@@ -40,8 +40,11 @@ import {
 } from "~/server/db/schema";
 import { orderMail, runOperation } from "~/server/db/schema";
 import {
-  retainedMailProjection,
+  hydrateRetainedMailRow,
+  hydrateRetainedMailRows,
+  retainedMailRowProjection,
   retainedMailJoin,
+  type RetainedMailRow,
   type RetainedMail,
 } from "~/server/domains/mail/repo/retained-mail";
 import { normalizeOrderKey } from "~/server/domains/purchase-import/policy/order-identity";
@@ -408,7 +411,7 @@ export async function purchaserQuestionActions(
       id: email.id,
       shortcode: email.shortcode,
       checksum: email.checksum,
-      original: retainedMailProjection,
+      original: retainedMailRowProjection,
     })
     .from(email)
     .leftJoin(
@@ -436,11 +439,12 @@ export async function purchaserQuestionActions(
   ]);
   // SAFETY: A retained Mail id comes from the matched OrderMail row, so
   // every required OrderMail column in the nested projection is present.
-  const originals = emails.flatMap((row) =>
+  const originalRows = emails.flatMap((row) =>
     row.original?.id && outcomes.get(row.id)?.checksum === row.checksum
-      ? [row.original as RetainedMail]
+      ? [row.original as RetainedMailRow]
       : [],
   );
+  const originals: RetainedMail[] = await hydrateRetainedMailRows(originalRows);
   const { senderProofVendors } = await import("./import-vendor");
   const sellers = await senderProofVendors(
     db,
@@ -545,8 +549,8 @@ export async function readPurchaserGroup(
   htmlText?: string | null,
 ): Promise<{ partyId: LedgerPartyId; vendorId: VendorId } | undefined> {
   const q = getDb(db);
-  const [mail] = await q
-    .select(retainedMailProjection)
+  const [mailRow] = await q
+    .select(retainedMailRowProjection)
     .from(orderMail)
     .innerJoin(email, retainedMailJoin)
     .where(
@@ -558,7 +562,8 @@ export async function readPurchaserGroup(
       ),
     )
     .limit(1);
-  if (!mail) return;
+  if (!mailRow) return;
+  const mail = await hydrateRetainedMailRow(mailRow);
   const members = await q
     .select({
       partyId: ledgerParty.id,

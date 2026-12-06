@@ -115,10 +115,20 @@ export async function appendEmailIdentity(
 export const mailOriginalEvidence = defineEvidence({
   kind: "mailOriginal",
   table: orderMail,
-  content: ({ ledgerPartyId, vendorId, content }) => ({
+  content: ({
     ledgerPartyId,
     vendorId,
-    content,
+    rawChecksum,
+    contentObjectKey,
+    hasRetainedText,
+    hasRetainedBody,
+  }) => ({
+    ledgerPartyId,
+    vendorId,
+    rawChecksum,
+    contentObjectKey,
+    hasRetainedText,
+    hasRetainedBody,
   }),
   keys: (row) => [
     rowKey("OrderMail", row.id),

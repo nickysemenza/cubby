@@ -26,6 +26,14 @@ import {
   type vendor,
 } from "~/server/db/schema";
 import {
+  compactOrderMailHeaders,
+  hasRetainedMailBody,
+  hasRetainedMailText,
+  orderMailContentKey,
+  productionOrderMailContentStorage,
+  putOrderMailContent,
+} from "~/server/domains/mail/repo/order-mail-content-storage";
+import {
   readRetainedMail,
   type RetainedMail,
 } from "~/server/domains/mail/repo/retained-mail";
@@ -229,22 +237,37 @@ export async function retainedMailFixture(
     .innerJoin(user, eq(user.id, ledgerParty.userId))
     .where(eq(ledgerParty.id, input.ledgerPartyId))
     .limit(1);
-  const content = input.content ?? {
+  const rawContent = input.content ?? {
     snippet: null,
     bodyText: input.bodyText ?? `Synthetic ${input.messageId}`,
     bodyHtml: null,
   };
+  const resolvedContent =
+    rawContent.headers === undefined && sender && owner
+      ? { ...rawContent, headers: { from: sender, to: owner.email } }
+      : rawContent;
+  const orderMailId = input.id ?? crypto.randomUUID();
+  const contentObjectKey = orderMailContentKey(
+    orderMailId,
+    crypto.randomUUID(),
+  );
+  await putOrderMailContent(
+    productionOrderMailContentStorage,
+    contentObjectKey,
+    resolvedContent,
+  );
   const [mail] = await getDb(db)
     .insert(orderMail)
     .values({
-      id: input.id,
+      id: orderMailId,
       ledgerPartyId: input.ledgerPartyId,
       vendorId: input.vendorId,
       rawChecksum: input.checksum,
-      content:
-        content.headers === undefined && sender && owner
-          ? { ...content, headers: { from: sender, to: owner.email } }
-          : content,
+      content: null,
+      contentObjectKey,
+      hasRetainedText: hasRetainedMailText(resolvedContent),
+      hasRetainedBody: hasRetainedMailBody(resolvedContent),
+      headers: compactOrderMailHeaders(resolvedContent.headers),
     })
     .returning();
   if (!mail) throw new Error("Synthetic mail fixture did not persist");

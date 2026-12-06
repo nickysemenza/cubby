@@ -551,6 +551,8 @@ describe("settlement from retained order evidence", () => {
           bodyHtml: null,
           headers: {},
         },
+        hasRetainedText: true,
+        hasRetainedBody: true,
       })
       .returning();
     const [event] = await db
@@ -677,6 +679,8 @@ describe("settlement from retained order evidence", () => {
           bodyHtml: null,
           headers: {},
         },
+        hasRetainedText: true,
+        hasRetainedBody: true,
       })
       .returning();
     const email = await insertWithShortcode(ctx.db, "email", {

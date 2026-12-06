@@ -2,6 +2,14 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { email as emailTable, orderMail } from "~/server/db/schema";
+import {
+  compactOrderMailHeaders,
+  hasRetainedMailBody,
+  hasRetainedMailText,
+  orderMailContentKey,
+  productionOrderMailContentStorage,
+  putOrderMailContent,
+} from "~/server/domains/mail/repo/order-mail-content-storage";
 import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
 
 type RetainedMailFixtureInput = typeof orderMail.$inferInsert &
@@ -29,11 +37,36 @@ export async function syntheticRetainedMail(
     sender,
     subject,
     receivedAt,
+    content,
     ...remaining
   } = input;
+  const id = remaining.id ?? crypto.randomUUID();
+  let contentObjectKey = remaining.contentObjectKey ?? null;
+  let hasRetainedText = remaining.hasRetainedText ?? false;
+  let hasRetainedBody = remaining.hasRetainedBody ?? false;
+  let headers = remaining.headers ?? null;
+  if (content && !contentObjectKey) {
+    contentObjectKey = orderMailContentKey(id, crypto.randomUUID());
+    await putOrderMailContent(
+      productionOrderMailContentStorage,
+      contentObjectKey,
+      content,
+    );
+    hasRetainedText = hasRetainedMailText(content);
+    hasRetainedBody = hasRetainedMailBody(content);
+    headers = headers ?? compactOrderMailHeaders(content.headers);
+  }
   const [shell] = await getDb(db)
     .insert(orderMail)
-    .values(remaining)
+    .values({
+      ...remaining,
+      id,
+      content: null,
+      contentObjectKey,
+      hasRetainedText,
+      hasRetainedBody,
+      headers,
+    })
     .returning();
   if (!shell) throw new Error("Synthetic retained shell missing");
   await insertWithShortcode(db, "email", {

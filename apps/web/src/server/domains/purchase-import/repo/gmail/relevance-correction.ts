@@ -26,7 +26,9 @@ import { writeUnreconciledEmailStateWhere } from "~/server/domains/email/repo/em
 import {
   lockMailAttachmentUpload,
   discardMailAttachmentUpload,
+  discardMailContentUpload,
 } from "~/server/domains/mail/repo/mail-attachment-uploads";
+import { productionOrderMailContentStorage } from "~/server/domains/mail/repo/order-mail-content-storage";
 import {
   assertEmailEvidenceScope,
   withEmailEvidenceWrite,
@@ -53,10 +55,12 @@ import {
   snapshotStoredEmailPrediction,
 } from "./observations";
 import {
+  prepareOrderMailContent,
   saveMailboxMetadata,
   upsertOrderMail,
   publishStagedOrderMailAttachment,
   reserveGmailAttachmentUploads,
+  type PreparedOrderMailContent,
 } from "./persistence";
 import { gmailProviderForUser } from "./provider";
 import { boundedAttachment, exactMemberEmail } from "./real-time";
@@ -178,7 +182,11 @@ async function correctionAttachmentBytes(
 }
 export class EmailCorrectionCleanupError extends AggregateError {}
 
-async function discardCorrectionKeys(db: Database, keys: Iterable<string>) {
+async function discardCorrectionKeys(
+  db: Database,
+  keys: Iterable<string>,
+  contentKey: string | null = null,
+) {
   const failures: unknown[] = [];
   // A root may be a single physical connection; each deletion retains its own
   // transaction lock until storage settles, before starting the next one.
@@ -193,14 +201,26 @@ async function discardCorrectionKeys(db: Database, keys: Iterable<string>) {
       failures.push(error);
     }
   }
+  if (contentKey) {
+    try {
+      await discardMailContentUpload(
+        db,
+        contentKey,
+        productionOrderMailContentStorage,
+      );
+    } catch (error) {
+      failures.push(error);
+    }
+  }
   return failures;
 }
 async function cleanNewCorrectionKeys(
   db: Database,
   created: Set<string>,
   error: Error,
+  contentKey: string | null = null,
 ): Promise<never> {
-  const failures = await discardCorrectionKeys(db, created);
+  const failures = await discardCorrectionKeys(db, created, contentKey);
   if (failures.length) {
     const diagnostics = [error, ...failures]
       .map((value) => (value instanceof Error ? value.message : String(value)))
@@ -220,6 +240,7 @@ type PreparationDetails = {
   normalized: GmailNormalizedMessage;
   checksum: string;
   originalCapture: EmailOriginalCapture;
+  preparedContent: PreparedOrderMailContent;
   uploads: ReadonlyMap<string, { key: string; checksum: string }>;
 };
 const preparationDetails = new WeakMap<
@@ -318,13 +339,23 @@ export async function prepareEmailRelevanceCorrection(
     email,
     connectedAccountId,
   );
-  const uploadKeys = await reserveGmailAttachmentUploads(db, {
-    orderMailId: email.orderMailId,
-    attachments: normalized.attachments,
-    payloads: bytes,
+  const preparedContent = await prepareOrderMailContent(db, {
+    ledgerPartyId: email.ledgerPartyId,
+    mail: normalized.mail,
+    originalChecksum: checksum,
+    existingOrderMailId: email.orderMailId,
+    storage: productionOrderMailContentStorage,
   });
+  const contentKey =
+    preparedContent.kind === "uploaded" ? preparedContent.key : null;
+  let uploadKeys: ReadonlyMap<string, string> = new Map();
   const uploads = new Map<string, { key: string; checksum: string }>();
   try {
+    uploadKeys = await reserveGmailAttachmentUploads(db, {
+      orderMailId: email.orderMailId,
+      attachments: normalized.attachments,
+      payloads: bytes,
+    });
     for (const attachment of normalized.attachments) {
       const key = uploadKeys.get(attachment.sourceKey);
       if (!key) continue;
@@ -356,6 +387,7 @@ export async function prepareEmailRelevanceCorrection(
       normalized,
       checksum,
       originalCapture,
+      preparedContent,
       uploads,
     });
     return prepared;
@@ -366,6 +398,7 @@ export async function prepareEmailRelevanceCorrection(
       error instanceof Error
         ? error
         : new Error(String(error), { cause: error }),
+      contentKey,
     );
   }
 }
@@ -375,9 +408,13 @@ export async function discardPreparedEmailRelevanceCorrection(
   db: Database,
   prepared: PreparedEmailRelevanceCorrection,
 ) {
+  const details = verifiedPreparation(prepared);
   const errors = await discardCorrectionKeys(
     db,
-    [...verifiedPreparation(prepared).uploads.values()].map(({ key }) => key),
+    [...details.uploads.values()].map(({ key }) => key),
+    details.preparedContent.kind === "uploaded"
+      ? details.preparedContent.key
+      : null,
   );
   if (errors.length)
     throw new EmailCorrectionCleanupError(
@@ -410,6 +447,7 @@ export async function publishPreparedEmailRelevanceCorrection(
     normalized,
     checksum,
     originalCapture,
+    preparedContent,
     uploads,
   } = details;
   const { email: current, connectedAccountId: currentAccountId } =
@@ -432,6 +470,8 @@ export async function publishPreparedEmailRelevanceCorrection(
     current.ledgerPartyId,
     normalized.mail,
     checksum,
+    preparedContent,
+    productionOrderMailContentStorage,
   );
   for (const { key } of [...uploads.values()].sort((left, right) =>
     left.key.localeCompare(right.key),
