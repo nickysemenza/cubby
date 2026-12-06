@@ -1,14 +1,17 @@
 import { Link } from "@tanstack/react-router";
+import { lazy, Suspense } from "react";
 
 import { createActionFor } from "~/entity/actions/action-items";
 import { CreateDialogAction } from "~/entity/editing/create-dialog-action";
 import { captureRequest } from "~/entity/editing/editor-requests";
+import { QuickActionsMenu } from "~/entity/navigation/quick-actions-menu";
 import { Page } from "~/entity/page/page";
 import { TodayNutrition } from "~/features/meal/daily-nutrition";
 import { formatCalendarDay } from "~/lib/date-format";
 import { QuerySection } from "~/ui/feedback/query-section";
 import { VisibleContent } from "~/ui/hooks/visible-content";
 import { PageHeader } from "~/ui/layout/page-header";
+import { Section } from "~/ui/layout/section";
 import { Button } from "~/ui/primitives/button";
 
 import { Arriving } from "./arriving";
@@ -23,8 +26,11 @@ import { HouseholdVitals } from "./household-vitals";
 import { TodayMeals } from "./meals-card";
 import { NeedsYouDigest } from "./needs-you";
 import { PinnedViews } from "./pinned-views";
+import { RecentActivityFeed } from "./recent-activity-feed";
 import { WhereIsMyUpdate } from "./where-is-my-update";
 import { WorkStatusLine } from "./work-status-line";
+
+const EntityCount = lazy(() => import("./entitycount"));
 
 const LOG_MEAL = createActionFor("meal");
 const NEW_TASK = createActionFor("task");
@@ -60,6 +66,7 @@ export function TodayPage({ asOf }: { asOf: HomeAsOfWindow }) {
                 New task
               </CreateDialogAction>
             )}
+            <QuickActionsMenu />
           </>
         }
       />
@@ -87,6 +94,23 @@ export function TodayPage({ asOf }: { asOf: HomeAsOfWindow }) {
               <CubbyHandled />
             </HomeCard>
             <Arriving />
+            <HomeCard>
+              <Section
+                headingAs="h2"
+                title="Browse records"
+                caption="Jump into any record list or add a new item"
+              >
+                <Suspense
+                  fallback={
+                    <output className="block min-h-24 text-sm text-muted-foreground">
+                      Loading record counts…
+                    </output>
+                  }
+                >
+                  <EntityCount />
+                </Suspense>
+              </Section>
+            </HomeCard>
           </div>
           <aside
             aria-label="Household context"
@@ -97,6 +121,9 @@ export function TodayPage({ asOf }: { asOf: HomeAsOfWindow }) {
             </HomeCard>
             <HomeCard>
               <TodayMeals asOf={asOf} />
+            </HomeCard>
+            <HomeCard>
+              <RecentActivityFeed limit={6} />
             </HomeCard>
             <HomeCard>
               <HomeMoney asOf={asOf} />

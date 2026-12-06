@@ -238,7 +238,7 @@ test("connects Google and retains Gmail MIME evidence without economic writes", 
   await gotoAuthenticatedPage(page, "/settings");
   await showDetailSection(page, "mail-import");
   const coverageLink = page.getByRole("link", {
-    name: "View Mail coverage and import a Vendor",
+    name: "Mail coverage & vendors",
   });
   // Revealing content-visibility sections can move the target during the
   // first scroll; settle that layout before Playwright calculates its click.

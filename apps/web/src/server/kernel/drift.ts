@@ -1373,10 +1373,22 @@ export async function previewDrift(
 /** Apply the exact previewed set; never expand membership during approval. */
 type ReviewedApprovalCount = Exclude<ApprovalStatus, "superseded"> | "stale";
 
+/** Default per-request ceiling so class-wide drift approvals finish within Worker HTTP timeouts. */
+export const DEFAULT_APPROVE_DRIFT_LIMIT = 25;
+/** Default wall-clock budget (ms) for one `approveReviewedDrift` call; at least one entry always runs. */
+export const DEFAULT_APPROVE_DRIFT_BUDGET_MS = 8_000;
+
+export type ApproveReviewedDriftOptions = {
+  limit?: number;
+  budgetMs?: number;
+};
+
 /** Each reviewed proposal's outcome, bound to the record its preview showed. */
 export type ReviewedApproval = {
   counts: Record<ReviewedApprovalCount, number>;
   outcomes: (ApprovalOutcome & { record: string | null })[];
+  /** Unprocessed tail of the reviewed list when the batch limit or time budget was reached. */
+  remaining: ReviewedDrift[];
 };
 
 export async function approveReviewedDrift(
@@ -1386,9 +1398,19 @@ export async function approveReviewedDrift(
   reviewed: readonly ReviewedDrift[],
   group: boolean,
   keepRecorded = false,
+  options?: ApproveReviewedDriftOptions,
 ): Promise<ReviewedApproval> {
+  const limit = Math.max(1, options?.limit ?? reviewed.length);
+  const budgetMs = options?.budgetMs ?? Number.POSITIVE_INFINITY;
+  const startedAt = Date.now();
   const outcomes: ReviewedApproval["outcomes"] = [];
+  let processed = 0;
   for (const entry of reviewed) {
+    if (
+      processed > 0 &&
+      (processed >= limit || Date.now() - startedAt >= budgetMs)
+    )
+      break;
     const result = await approveOne(
       db,
       registry,
@@ -1403,7 +1425,9 @@ export async function approveReviewedDrift(
       },
     );
     outcomes.push({ ...result, record: entry.record });
+    processed++;
   }
+  const remaining = reviewed.slice(processed);
   const counts: ReviewedApproval["counts"] = {
     applied: 0,
     kept: 0,
@@ -1416,5 +1440,5 @@ export async function approveReviewedDrift(
   for (const { status } of outcomes)
     counts[status === "superseded" ? "stale" : status]++;
   if (counts.applied) await wakeAfterCommit(db);
-  return { counts, outcomes };
+  return { counts, outcomes, remaining };
 }

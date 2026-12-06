@@ -92,16 +92,51 @@ final class MachineryModel {
         pending = true
         error = nil
         defer { pending = false }
+        var applied = 0
+        var kept = 0
+        var stale = 0
+        var busy = 0
+        var missing = 0
+        var refused = 0
+        var outcomes: [MachineryApproveDriftOutputOutcomesItem] = []
+        var nextToken: String? = token
         do {
-            let result = try await app.client.approveMachineryDrift(
-                .init(token: token, keepRecorded: keepRecorded)
+            while let batchToken = nextToken {
+                let result = try await app.client.approveMachineryDrift(
+                    .init(token: batchToken, keepRecorded: keepRecorded)
+                )
+                applied += result.applied
+                kept += result.kept
+                stale += result.stale
+                busy += result.busy
+                missing += result.missing
+                refused += result.refused
+                outcomes.append(contentsOf: result.outcomes)
+                nextToken = result.nextToken
+                if result.remaining > 0 {
+                    let done = applied + kept + stale + busy + missing + refused
+                    notice = "Approving… \(done) done, \(result.remaining) remaining."
+                }
+            }
+            let combined = MachineryApproveDriftOutput(
+                applied: applied,
+                kept: kept,
+                stale: stale,
+                busy: busy,
+                missing: missing,
+                refused: refused,
+                remaining: 0,
+                nextToken: nil,
+                outcomes: outcomes
             )
-            notice = FieldEnvelopePresentation.approvalNote(result)
+            notice = FieldEnvelopePresentation.approvalNote(combined)
             approvalPreview = nil
-            if result.applied > 0 || result.kept > 0 { app.recordEntityMutation(keys: [subject.entity]) }
+            if applied > 0 || kept > 0 { app.recordEntityMutation(keys: [subject.entity]) }
             await load(app, subject: subject, field: field)
         } catch  where error.isCancellation {
+            if applied > 0 || kept > 0 { app.recordEntityMutation(keys: [subject.entity]) }
         } catch {
+            if applied > 0 || kept > 0 { app.recordEntityMutation(keys: [subject.entity]) }
             self.error = app.handleInlineError(error, context: "machinery.approveDrift")
         }
     }

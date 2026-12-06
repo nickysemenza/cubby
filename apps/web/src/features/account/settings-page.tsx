@@ -311,10 +311,10 @@ function GmailAccessSettings() {
         <Stack gap="tight">
           <p className="text-xs text-muted-foreground">
             {connected
-              ? "Google sign-in and read-only Gmail access are connected for order discovery and receipt attachments."
+              ? "Read-only Gmail access is connected for orders and receipts."
               : googleAccount
-                ? "Google is linked, but read-only Gmail access is missing. Reconnect to restore order matching."
-                : "Connect Google and read-only Gmail so Cubby can sign you in and match order mail to statement charges."}
+                ? "Google is linked without Gmail access. Reconnect to restore order matching."
+                : "Connect Google and read-only Gmail to import orders and match card charges."}
           </p>
         </Stack>
         <Button

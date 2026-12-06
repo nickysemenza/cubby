@@ -405,7 +405,11 @@ export async function merge(
   return (await productionKernel()).merge(db, request);
 }
 
-export { reviewedDrift } from "./drift";
+export {
+  DEFAULT_APPROVE_DRIFT_BUDGET_MS,
+  DEFAULT_APPROVE_DRIFT_LIMIT,
+  reviewedDrift,
+} from "./drift";
 export async function previewDrift(
   ...args: Parameters<Kernel["previewDrift"]>
 ) {

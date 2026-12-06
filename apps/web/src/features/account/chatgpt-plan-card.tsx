@@ -69,16 +69,9 @@ export function ChatGptPlanSettings() {
   return (
     <div className="space-y-3">
       <Description size="xs">
-        Use your ChatGPT subscription for Cubby’s OpenAI tasks and
-        purchase-import agent. Cubby keeps its current Luna and Sol models.
+        Use your ChatGPT plan for OpenAI tasks and purchase imports. Falls back
+        to paid billing when plan limits are reached.
       </Description>
-
-      {connected && !status.data?.needsReauthorization ? (
-        <p className="text-sm text-muted-foreground">
-          When your plan’s usage limit is reached, work continues on paid
-          billing until the limit resets.
-        </p>
-      ) : null}
 
       <Stack gap="md">
         {status.data?.issue ? (
@@ -158,11 +151,11 @@ export function ChatGptPlanSettings() {
                 {disconnect.isPending ? "Disconnecting…" : "Disconnect ChatGPT"}
               </Button>
             </Row>
-            <p className="text-sm text-muted-foreground">
-              {status.data?.needsReauthorization
-                ? "Cubby skips this plan until you reconnect and uses the next available funding source. Subscription-only tasks remain unavailable."
-                : "Member AI requests and purchase-import runs can use this connection. Subscription limits apply. Embeddings and other providers retain their existing billing."}
-            </p>
+            {status.data?.needsReauthorization ? (
+              <p className="text-xs text-muted-foreground">
+                Skipped until reconnected. Subscription-only tasks stay paused.
+              </p>
+            ) : null}
             {!status.data?.needsReauthorization ? (
               <>
                 <Row align="center" justify="between" gap="sm" wrap>

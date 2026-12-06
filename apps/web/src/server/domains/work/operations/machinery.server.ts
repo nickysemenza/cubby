@@ -471,6 +471,20 @@ const signDriftPreview = (viewer: ActorContext, payload: string) =>
     .update(JSON.stringify(["cubby.drift-preview.1", viewer.userId, payload]))
     .digest("base64url");
 
+function encodeDriftPreviewToken(
+  viewer: ActorContext,
+  data: {
+    group: boolean;
+    memberPartyId: LedgerPartyId | null;
+    reviewed: readonly unknown[];
+  },
+) {
+  const payload = Buffer.from(JSON.stringify(data), "utf8").toString(
+    "base64url",
+  );
+  return `${payload}.${signDriftPreview(viewer, payload)}`;
+}
+
 async function previewForRecord(
   db: Database,
   viewer: ActorContext,
@@ -500,20 +514,14 @@ async function previewForRecord(
     memberPartyId,
     group,
   );
-  const payload = Buffer.from(
-    JSON.stringify({
-      group,
-      memberPartyId,
-      // Each proposal stays identifiable by its record after it is retired.
-      reviewed: rows.map(({ review, record }) => ({
-        ...review,
-        record: record ?? input.id,
-      })),
-    }),
-  ).toString("base64url");
+  const reviewed = rows.map(({ review, record }) => ({
+    ...review,
+    // Each proposal stays identifiable by its record after it is retired.
+    record: record ?? input.id,
+  }));
   return {
     token: rows.length
-      ? `${payload}.${signDriftPreview(viewer, payload)}`
+      ? encodeDriftPreviewToken(viewer, { group, memberPartyId, reviewed })
       : null,
     proposals: rows.map(
       ({ review, record, difference, askCount, estimatedCostMicros }) => ({
@@ -533,6 +541,7 @@ async function approvePreview(
   token: string,
   memberPartyId: LedgerPartyId | null,
   keepRecorded?: boolean,
+  batchSize?: number,
 ) {
   requireMemberControl(viewer);
   const invalid = () =>
@@ -548,8 +557,12 @@ async function approvePreview(
     !timingSafeEqual(Buffer.from(signature), Buffer.from(expected))
   )
     throw invalid();
-  const { approveReviewedDrift, reviewedDrift } =
-    await import("~/server/kernel/api");
+  const {
+    approveReviewedDrift,
+    DEFAULT_APPROVE_DRIFT_BUDGET_MS,
+    DEFAULT_APPROVE_DRIFT_LIMIT,
+    reviewedDrift,
+  } = await import("~/server/kernel/api");
   const preview = z
     .object({
       group: z.boolean(),
@@ -558,15 +571,27 @@ async function approvePreview(
     })
     .parse(JSON.parse(Buffer.from(payload, "base64url").toString("utf8")));
   if (preview.memberPartyId !== memberPartyId) throw invalid();
-  const { counts, outcomes } = await approveReviewedDrift(
+  const { counts, outcomes, remaining } = await approveReviewedDrift(
     db,
     viewer,
     preview.reviewed,
     preview.group,
     keepRecorded,
+    {
+      limit: batchSize ?? DEFAULT_APPROVE_DRIFT_LIMIT,
+      budgetMs: DEFAULT_APPROVE_DRIFT_BUDGET_MS,
+    },
   );
   return {
     ...counts,
+    remaining: remaining.length,
+    nextToken: remaining.length
+      ? encodeDriftPreviewToken(viewer, {
+          group: preview.group,
+          memberPartyId,
+          reviewed: remaining,
+        })
+      : null,
     outcomes: outcomes.map((outcome) => ({
       status: outcome.status,
       record: outcome.record,
@@ -1062,6 +1087,7 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
       input.token,
       (await context.currentParty())?.id ?? null,
       input.keepRecorded,
+      input.batchSize,
     ),
   decideCluster: async (context, input) => {
     const party = context.actorContext.runId

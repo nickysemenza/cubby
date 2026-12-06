@@ -316,6 +316,18 @@ export const purchaseImportContract = defineContract(
       output: mailboxDiscoveryStartOutput,
       invalidates: ["runOnly"],
     }),
+    advanceMailBackfill: mutation({
+      description:
+        "Advance Gmail historical backfill by 1 to 5 pending vendor or charge searches without enabling continuous historical crawling.",
+      openWorld: true,
+      input: setMailImportInput.pick({ mailboxId: true }).extend({
+        maxQueries: z.int().min(1).max(5).default(1),
+      }),
+      output: mailboxDiscoveryStartOutput.extend({
+        selectedQueries: z.array(z.string()),
+      }),
+      invalidates: ["runOnly"],
+    }),
     crawlMailHistory: mutation({
       description:
         "With Historical mailbox import on, start or continue the full Gmail history crawl of your connected mailbox, excluding Spam and Trash. An active crawl and a completed cursor are reused. Use only on the member's instruction.",

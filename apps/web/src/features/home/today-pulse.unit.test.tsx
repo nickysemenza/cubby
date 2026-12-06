@@ -72,7 +72,9 @@ const pulseData = (overrides: Partial<PulseData> = {}): PulseData => ({
       purchaseShortcode: "PUR-4K7M",
       vendorName: "Garden Supply Co",
       carrier: "UPS",
+      trackingNumber: "1Z999AA10123456784",
       status: "out_for_delivery",
+      statusDay: "2026-11-30",
       outForDelivery: true,
       etaDate: "2026-12-01",
       itemSummary: "Organic potting mix + 1 more",
@@ -222,16 +224,20 @@ describe("Today household refresh", () => {
     expect(screen.queryByRole("button", { name: "Mark caught up" })).toBeNull();
   });
 
-  it("shows arrivals with carrier, ETA and convergence ticks", async () => {
+  it("shows arrivals with entity pills, status badge, ETA and icon-text evidence chips", async () => {
     const h = serve({ meta: META, data: pulseData() });
     render(<Today />, { wrapper: h.wrapper });
     expect(
       await screen.findByRole("link", { name: "Garden Supply Co" }),
     ).toHaveAttribute("href", "/shipments/SHIP-4K7M");
-    expect(screen.getByText(/Out for delivery · UPS · ETA/u)).toBeVisible();
+    expect(screen.getByText("Out for delivery")).toBeVisible();
+    expect(screen.getByText("UPS")).toBeVisible();
+    expect(screen.getByText(/ETA /u)).toBeVisible();
+    expect(screen.getByText("…56784")).toBeVisible();
     expect(screen.getByTestId("convergence")).toHaveTextContent(
-      "Email ✓ (seen) · Shop ✓ (seen) · Charge (not yet) · Delivered (not yet)",
+      "Email (seen)Shop (seen)Charge (not yet)",
     );
+    expect(screen.queryByText(/Delivered/u)).toBeNull();
     expect(screen.queryByText(/SHIP-4K7M/u)).toBeNull();
   });
 

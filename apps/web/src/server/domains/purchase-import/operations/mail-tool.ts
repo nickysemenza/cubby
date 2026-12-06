@@ -36,6 +36,10 @@ import {
   type MailResolveInput,
   type MailSearchInput,
 } from "@cubby/schemas/mailbox-research";
+import {
+  shipmentEventKind,
+  shipmentTimeBasis,
+} from "@cubby/schemas/shipment-evidence";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
@@ -2273,6 +2277,17 @@ export async function resolveMail(
             recorded,
           );
         }
+      } else if (disposition.event === "delivered" && targets.length === 1) {
+        const [onlyTarget] = targets;
+        if (onlyTarget) {
+          await recordDeliveredForSoleOpenShipment(tdb, {
+            mail,
+            target: onlyTarget,
+            checksum: input.checksum,
+            actor,
+            discovery,
+          });
+        }
       }
       if (disposition.event === "refunded") {
         const message = await mailboxRow(tdb, mail);
@@ -2821,4 +2836,80 @@ export async function searchMail(
       nextPageToken: null,
     };
   }
+}
+
+async function recordDeliveredForSoleOpenShipment(
+  tdb: Database,
+  input: {
+    mail: Parameters<typeof mailboxRow>[1];
+    target: { id: (typeof purchase.$inferSelect)["id"]; shortcode: string };
+    checksum: string;
+    actor: ActorContext;
+    discovery?: boolean;
+  },
+) {
+  const message = await mailboxRow(tdb, input.mail);
+  if (!message?.orderMailId) return;
+  const event = shipmentEventKind.enum;
+  const openShipments = await getDb(tdb)
+    .select({
+      id: shipment.id,
+      shortcode: shipment.shortcode,
+      trackingNumber: shipment.trackingNumber,
+    })
+    .from(shipment)
+    .where(
+      and(
+        eq(shipment.purchaseId, input.target.id),
+        notDeleted(shipment),
+        sql`NOT EXISTS (
+          SELECT 1 FROM "ShipmentObservation" o
+          WHERE o."shipmentId" = ${shipment.id}
+            AND o."supersededById" IS NULL
+            AND coalesce(o.event->>'timeBasis', '') <> ${shipmentTimeBasis.enum.estimate}
+            AND o.event->>'kind' IN (${event.delivered}, ${event.cancelled}, ${event.returned})
+        )`,
+      ),
+    );
+  if (openShipments.length !== 1 || !openShipments[0]) return;
+  const [onlyShipment] = openShipments;
+  const day = householdLocalDate(message.receivedAt ?? new Date());
+  await recordShipmentEvidence(
+    tdb,
+    {
+      source: {
+        kind: "email",
+        emailId: parseShortcodeFor("email", message.shortcode),
+        checksum: input.checksum,
+      },
+      purchaseId: parseShortcodeFor("purchase", input.target.shortcode),
+      shipments: [
+        {
+          shipmentId: parseShortcodeFor("shipment", onlyShipment.shortcode),
+          sourceShipmentKey: null,
+          distinctPackageEvidence: null,
+          carrierId: null,
+          carrierName: null,
+          trackingNumber: onlyShipment.trackingNumber,
+          extraTrackingNumbers: [],
+          purpose: "unknown",
+          observations: [
+            {
+              sourceEventKey: `${message.shortcode}:delivered`,
+              kind: "delivered",
+              time: { kind: "date", value: day },
+              timeBasis: "notification_received",
+              rawStatus: message.subject?.trim() || "Delivered",
+              location: null,
+              carrierId: null,
+              carrierName: null,
+              trackingNumber: onlyShipment.trackingNumber,
+            },
+          ],
+        },
+      ],
+    },
+    input.actor,
+    input.discovery ? "discovery" : undefined,
+  );
 }
