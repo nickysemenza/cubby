@@ -13,6 +13,7 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 
 import { readCohorts } from "./cohorts";
@@ -81,9 +82,9 @@ function readStanding(db: Database) {
     sql`WITH keys AS MATERIALIZED (
  SELECT f.key, split_part(f.key, ':', 2) AS label, f."factId"::uuid AS "entityId"
  FROM "FactKey" f
- WHERE ((f.key >= ${"index:financialAccount.statementAlias:"} AND f.key < ${"index:financialAccount.statementAlias;"})
-  OR (f.key >= ${"index:vendor.merchant:"} AND f.key < ${"index:vendor.merchant;"})
-  OR (f.key >= ${"index:vendorAccount.standingPurchaser:"} AND f.key < ${"index:vendorAccount.standingPurchaser;"}))
+ WHERE f."factKind" = ANY(${textArrayParam(["index:FinancialAccount", "index:Vendor", "index:VendorAccount"])})
+  AND split_part(f.key, ':', 1) = ${"index"}
+  AND split_part(f.key, ':', 2) = ANY(${textArrayParam(["financialAccount.statementAlias", "vendor.merchant", "vendorAccount.standingPurchaser"])})
   AND pg_input_is_valid(f."factId", 'uuid')
  )
  SELECT e.shortcode, k.label, count(DISTINCT (d."scopeKind", d."scopeKey"))::int AS "affectedCount"
