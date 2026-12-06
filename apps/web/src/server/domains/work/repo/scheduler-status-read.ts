@@ -22,7 +22,7 @@ import { quietHoursEnd } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
 import { cubbyDriftCheckWhere } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { scopeClaimOrder } from "~/server/kernel/claim";
+import { askHasLiveWaiter, scopeClaimOrder } from "~/server/kernel/claim";
 import {
   allocateFairSlots,
   createFairShareState,
@@ -241,12 +241,12 @@ export async function readSchedulerStatus(
         count(*) FILTER (
           WHERE ("claimToken" IS NULL OR "claimDeadline" <= now())
             AND "availableAt" <= now()
-            AND NOT (routine AND "admittedAt" IS NULL)
+            AND "admittedAt" IS NOT NULL
         )::int AS "immediateReady",
         count(*) FILTER (
           WHERE ("claimToken" IS NULL OR "claimDeadline" <= now())
             AND "availableAt" <= now()
-            AND (routine AND "admittedAt" IS NULL)
+            AND "admittedAt" IS NULL
         )::int AS "routineReady",
         count(*) FILTER (
           WHERE "claimToken" IS NOT NULL AND "claimDeadline" > now()
@@ -273,6 +273,8 @@ export async function readSchedulerStatus(
             AND a."cancelledAt" IS NULL
             AND a.executor IS NULL
             AND NOT a.hosted
+            AND a.attempts < a."maxAttempts"
+            AND ${askHasLiveWaiter(sql`a`)}
             AND a."availableAt" <= now()
             AND (a."claimToken" IS NULL OR a."claimDeadline" <= now())
             AND NOT (${askRoutineSql(sql`a`)})
@@ -282,6 +284,8 @@ export async function readSchedulerStatus(
             AND a."cancelledAt" IS NULL
             AND a.executor IS NULL
             AND NOT a.hosted
+            AND a.attempts < a."maxAttempts"
+            AND ${askHasLiveWaiter(sql`a`)}
             AND a."availableAt" <= now()
             AND (a."claimToken" IS NULL OR a."claimDeadline" <= now())
             AND (${askRoutineSql(sql`a`)})
@@ -297,7 +301,7 @@ export async function readSchedulerStatus(
             AND a."cancelledAt" IS NULL
             AND (a.executor IS NOT NULL OR a.hosted)
         )::int AS external,
-        ${isoText(sql`min(a."availableAt") FILTER (WHERE a.state = ${askState.enum.queued} AND a."cancelledAt" IS NULL AND a."availableAt" <= now() AND (a."claimToken" IS NULL OR a."claimDeadline" <= now()))`)} AS "oldestQueuedAt"
+        ${isoText(sql`min(a."availableAt") FILTER (WHERE a.state = ${askState.enum.queued} AND a."cancelledAt" IS NULL AND a.attempts < a."maxAttempts" AND ${askHasLiveWaiter(sql`a`)} AND a."availableAt" <= now() AND (a."claimToken" IS NULL OR a."claimDeadline" <= now()))`)} AS "oldestQueuedAt"
       FROM "Ask" a
       WHERE a.state IN (${askState.enum.queued}, ${askState.enum.sent})
         AND a."cancelledAt" IS NULL
