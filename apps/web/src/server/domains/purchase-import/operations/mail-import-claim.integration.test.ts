@@ -652,7 +652,6 @@ describe("Mail import claim", () => {
     expect(newsletterEmail.contentClearedAt).not.toBeNull();
     const [cleared] = await getDb(ctx.db)
       .select({
-        content: orderMail.content,
         contentObjectKey: orderMail.contentObjectKey,
         hasRetainedText: orderMail.hasRetainedText,
         hasRetainedBody: orderMail.hasRetainedBody,
@@ -660,7 +659,6 @@ describe("Mail import claim", () => {
       .from(orderMail)
       .where(eq(orderMail.id, newsletter.id));
     expect(cleared).toEqual({
-      content: null,
       contentObjectKey: null,
       hasRetainedText: false,
       hasRetainedBody: false,

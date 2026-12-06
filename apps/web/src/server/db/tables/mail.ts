@@ -22,7 +22,6 @@ import {
   type MailboxClassification,
   type MailboxClassificationStage,
   type MailboxCoverage,
-  type RetainedMailContent,
 } from "@cubby/schemas/mailbox-research";
 import {
   feedbackVerdict,
@@ -469,8 +468,6 @@ export const orderMail = pgTable(
     ledgerPartyId: uuid("ledgerPartyId").notNull().$type<LedgerPartyId>(),
     vendorId: uuid("vendorId").$type<VendorId>(),
     rawChecksum: text("rawChecksum").notNull(),
-    /** Inline JSONB retained only for pre-cutover rows until the prod R2 backfill drops this column. */
-    content: jsonb("content").$type<RetainedMailContent>(),
     /** R2 object key (`order-mail-content/<id>/<attemptId>.json.gz`) for retained content. */
     contentObjectKey: text("contentObjectKey"),
     /** Retired R2 content keys awaiting post-commit deletion (durable retry receipt). */

@@ -773,7 +773,6 @@ describe("Gmail final publication concurrency", () => {
         status: "completed",
       });
       expect(cleared.originals[0]).toMatchObject({
-        content: null,
         contentObjectKey: null,
         hasRetainedText: false,
         hasRetainedBody: false,
@@ -865,7 +864,6 @@ describe("Gmail final publication concurrency", () => {
         .from(orderMail)
         .where(eq(orderMail.id, other.id));
       expect(cleared).toMatchObject({
-        content: null,
         contentObjectKey: null,
         hasRetainedText: false,
         hasRetainedBody: false,

@@ -391,11 +391,6 @@ describe("Email review report", () => {
       .values({
         ledgerPartyId: party.id,
         rawChecksum: "a".repeat(64),
-        content: {
-          snippet: null,
-          bodyText: "Synthetic order evidence",
-          bodyHtml: null,
-        },
         hasRetainedText: true,
         hasRetainedBody: true,
       })
@@ -447,7 +442,6 @@ describe("Email review report", () => {
     await getDb(ctx.db)
       .update(orderMail)
       .set({
-        content: null,
         contentObjectKey: null,
         hasRetainedText: false,
         hasRetainedBody: false,

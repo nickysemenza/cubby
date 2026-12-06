@@ -1,3 +1,5 @@
+import type { RetainedMailContent } from "@cubby/schemas/mailbox-research";
+
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -22,7 +24,9 @@ type RetainedMailFixtureInput = typeof orderMail.$inferInsert &
     | "sender"
     | "subject"
     | "receivedAt"
-  >;
+  > & {
+    content?: RetainedMailContent | null;
+  };
 
 /** Persist the content shell and its unique Email owner without granting import authority. */
 export async function syntheticRetainedMail(
@@ -61,7 +65,6 @@ export async function syntheticRetainedMail(
     .values({
       ...remaining,
       id,
-      content: null,
       contentObjectKey,
       hasRetainedText,
       hasRetainedBody,

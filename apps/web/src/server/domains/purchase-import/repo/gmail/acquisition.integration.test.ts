@@ -216,7 +216,6 @@ describe("Gmail acquisition retention and replay", () => {
     expect(cleared).toMatchObject({
       id: original.id,
       rawChecksum: original.rawChecksum,
-      content: null,
       contentObjectKey: null,
       hasRetainedText: false,
       hasRetainedBody: false,
@@ -832,7 +831,6 @@ describe("Gmail acquisition retention and replay", () => {
       {
         id: mail.id,
         rawChecksum: "old",
-        content: null,
         contentObjectKey: null,
         hasRetainedText: false,
         hasRetainedBody: false,
@@ -912,7 +910,7 @@ describe("Gmail acquisition retention and replay", () => {
     );
     expect(result.unretained).toEqual([]);
     expect(await getDb(ctx.db).select().from(orderMail)).toMatchObject([
-      { content: null, hasRetainedBody: false },
+      { hasRetainedBody: false },
     ]);
     const [hydratedAmbiguous] = await readRetainedMail(ctx.db, {
       ledgerPartyIds: [party.id],

@@ -18,6 +18,11 @@ import { describe, expect, it, vi } from "vitest";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { email as emailTable, orderMail } from "~/server/db/schema";
+import {
+  orderMailContentKey,
+  productionOrderMailContentStorage,
+  putOrderMailContent,
+} from "~/server/domains/mail/repo/order-mail-content-storage";
 
 import {
   memberImportWorld,
@@ -109,15 +114,20 @@ describe("mail financial event port", () => {
       ),
     ).rejects.toThrow(/verified preparation/);
 
+    const replacementKey = orderMailContentKey(mail.id, crypto.randomUUID());
+    await putOrderMailContent(
+      productionOrderMailContentStorage,
+      replacementKey,
+      {
+        snippet: null,
+        bodyText: "Payment cancelled.",
+        bodyHtml: null,
+      },
+    );
     await getDb(ctx.db)
       .update(orderMail)
       .set({
-        contentObjectKey: null,
-        content: {
-          snippet: null,
-          bodyText: "Payment cancelled.",
-          bodyHtml: null,
-        },
+        contentObjectKey: replacementKey,
         hasRetainedText: true,
         hasRetainedBody: true,
       })

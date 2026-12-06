@@ -1,0 +1,35 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "ac604f1e-f09e-4de8-92f9-dda3022e2e9b",
+  "prevIds": [
+    "1fa49b3d-e776-4097-b134-adef8ca43a1d"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "OrderMail",
+        "content"
+      ],
+      "writes": [
+        "s|col|public.OrderMail.content",
+        "n|col|public.OrderMail.content",
+        "e|col|public.OrderMail.content"
+      ],
+      "reads": [
+        "n|tbl|public.OrderMail",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"OrderMail\",\"content\"]"
+    }
+  ]
+}
