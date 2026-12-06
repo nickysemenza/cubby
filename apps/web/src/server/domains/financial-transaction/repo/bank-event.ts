@@ -1158,6 +1158,7 @@ export function createBankEvent({
           "deletedAt",
         ],
         [transactionCandidates],
+        ["notes", "spendingCategoryId", "itemizationExpectation"],
       ),
       source.table(
         sourceOccurrence,

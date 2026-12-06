@@ -246,6 +246,7 @@ const tableReads = [
       "deletedAt",
     ],
     [transactionCandidates],
+    ["ledgerTransferId"],
   ),
   source.table(financialAccount, accountCoreColumns, [accountCore]),
   source.table(sourceTransactionRecord, [
@@ -296,6 +297,7 @@ const tableReads = [
     vendor,
     ["name", "aliases", "itemizationExpectation", "orderEvidence", "deletedAt"],
     [vendorMerchants, vendorIdentityRows],
+    ["systemKey"],
   ),
   source.table(spendingCategory, ["deletedAt"]),
   source.table(
@@ -340,21 +342,24 @@ const tableReads = [
     ],
     [acceptedOccurrences],
   ),
-  source.table(recordKey, ["scopeKind", "scopeKey", "entity", "entityId"]),
+  source.table(
+    recordKey,
+    ["scopeKind", "scopeKey", "entity", "entityId"],
+    undefined,
+    ["mergedAt", "rejectedAt"],
+  ),
   source.table(entityIdentity, [
     "kind",
     "shortcode",
     "deletedAt",
     "mergedIntoId",
   ]),
-  source.table(decision, [
-    "subject",
-    "other",
-    "channel",
-    "kind",
-    "value",
-    "at",
-  ]),
+  source.table(
+    decision,
+    ["subject", "other", "channel", "kind", "value", "at"],
+    undefined,
+    ["slot"],
+  ),
 ];
 /**
  * Keep a record this scope does not re-derive. A member's decisions on its

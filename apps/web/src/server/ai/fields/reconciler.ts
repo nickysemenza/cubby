@@ -1021,7 +1021,7 @@ export function fieldsReconciler(
           ],
         ),
       ),
-      source.table(auditLog, ["changes"]),
+      source.table(auditLog, ["changes"], undefined, ["entityId"]),
       source.table(
         decision,
         ["subject", "slot", "field", "channel", "kind", "at"],

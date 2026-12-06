@@ -279,6 +279,8 @@ export type IndexMembership = {
 export type ReadIndex = {
   readonly table: KeyedTable;
   readonly name: string;
+  /** Additional table columns read by `values` or `project` beyond reconciler invalidation deps. */
+  readonly columns?: readonly string[];
   values(row: ColumnValues): string[];
   /**
    * Stable content consumed per membership. Use only the projected columns
@@ -305,6 +307,7 @@ export function defineReadIndex<T extends KeyedTable>(
   table: T,
   spec: {
     name: string;
+    columns?: readonly (keyof T["_"]["columns"] & string)[];
     values(row: InferSelectModel<T>): string[];
     project?(row: InferSelectModel<T>, value: string): string | null;
     standing?: true;
@@ -331,6 +334,8 @@ export type SourceRef =
       readonly name: string;
       readonly columns: readonly string[];
       readonly indexes?: readonly ReadIndex[];
+      /** Extra non-invalidating columns the reconciler reads from selected rows. */
+      readonly select?: readonly string[];
       /** Committed money history informs Catalog inference without an ordering dependency. */
       readonly history?: true;
     }
@@ -342,12 +347,14 @@ export const source = {
     table: T,
     columns: readonly (keyof T["_"]["columns"] & string)[],
     indexes?: readonly ReadIndex[],
+    select?: readonly (keyof T["_"]["columns"] & string)[],
   ): SourceRef => ({
     type: "table",
     table,
     name: getTableName(table),
     columns,
     indexes,
+    select,
   }),
   history: <T extends PgTable>(
     table: T,

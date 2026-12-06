@@ -484,29 +484,63 @@ export const vendorsNamedIn = async (
   limit: number,
   { systemVendors }: { systemVendors: boolean },
 ): Promise<VendorOptionsOut> => {
+  if (limit <= 0) return [];
   const subject = text.trim().toLowerCase();
-  const match = sql<number>`GREATEST(
-    word_similarity(lower(${vendor.name}), ${subject}),
-    COALESCE((SELECT max(word_similarity(lower(alias), ${subject})) FROM unnest(${vendor.aliases}) AS alias), 0)
-  )`;
-  const rows = await getDb(db)
-    .select({ shortcode: vendor.shortcode, name: vendor.name })
-    .from(vendor)
-    .where(
-      and(
-        notDeleted(vendor),
+  // Necessary condition for `word_similarity(c, subject) >= T`: every trigram
+  // in the winning extent of `subject` belongs to `show_trgm(subject)`, so the
+  // intersection with `show_trgm(c)` must cover at least `T * |show_trgm(c)|`.
+  // Materializing the subject's trigrams lets Postgres hash-join candidate
+  // names/aliases before running exact `word_similarity` on the handful of hits.
+  const { rows } = await getDb(db).execute<{ shortcode: string; name: string }>(
+    sql`WITH subj_trgm AS MATERIALIZED (
+      SELECT unnest(show_trgm(${subject})) AS trgm
+    ),
+    candidate_ids AS MATERIALIZED (
+      SELECT DISTINCT vt.id
+      FROM (
+        SELECT v.id, 0::bigint AS ord, show_trgm(lower(v.name)) AS trgms
+        FROM "Vendor" v
+        WHERE ${notDeleted("v")} AND v."systemKey" IS NULL
+        UNION ALL
+        SELECT v.id, a.ord, show_trgm(lower(a.alias)) AS trgms
+        FROM "Vendor" v
+        CROSS JOIN LATERAL unnest(v.aliases) WITH ORDINALITY AS a(alias, ord)
+        WHERE ${notDeleted("v")} AND v."systemKey" IS NULL AND cardinality(v.aliases) > 0
+      ) vt
+      CROSS JOIN LATERAL unnest(vt.trgms) AS t
+      JOIN subj_trgm s ON s.trgm = t
+      GROUP BY vt.id, vt.ord, vt.trgms
+      HAVING count(*) >= (${VENDOR_NAMED_SIMILARITY}::numeric * cardinality(vt.trgms))
+    ),
+    matched AS (
+      SELECT v.shortcode, v.name, false AS "isSystem",
+        GREATEST(
+          word_similarity(lower(v.name), ${subject}),
+          COALESCE((SELECT max(word_similarity(lower(alias), ${subject})) FROM unnest(v.aliases) AS alias), 0)
+        ) AS score
+      FROM "Vendor" v
+      WHERE v.id IN (SELECT id FROM candidate_ids)
+    )
+    SELECT shortcode, name FROM (
+      SELECT shortcode, name, "isSystem", score
+      FROM matched
+      WHERE score >= ${VENDOR_NAMED_SIMILARITY}
+      ${
         systemVendors
-          ? sql`(${vendor.systemKey} IS NOT NULL OR ${match} >= ${VENDOR_NAMED_SIMILARITY})`
-          : sql`(${vendor.systemKey} IS NULL AND ${match} >= ${VENDOR_NAMED_SIMILARITY})`,
-      ),
-    )
-    .orderBy(
-      asc(sql`${vendor.systemKey} IS NOT NULL`),
-      desc(match),
-      asc(vendor.name),
-      asc(vendor.shortcode),
-    )
-    .limit(limit);
+          ? sql`UNION ALL
+      SELECT v.shortcode, v.name, true AS "isSystem",
+        GREATEST(
+          word_similarity(lower(v.name), ${subject}),
+          COALESCE((SELECT max(word_similarity(lower(alias), ${subject})) FROM unnest(v.aliases) AS alias), 0)
+        ) AS score
+      FROM "Vendor" v
+      WHERE ${notDeleted("v")} AND v."systemKey" IS NOT NULL`
+          : sql``
+      }
+    ) ranked
+    ORDER BY "isSystem" ASC, score DESC, name ASC, shortcode ASC
+    LIMIT ${limit}`,
+  );
   return rows.map((row) => ({
     id: parseShortcodeFor("vendor", row.shortcode),
     name: row.name,

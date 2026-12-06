@@ -67,6 +67,7 @@ export const accountCoreColumns = [
 
 export const accountCore = defineReadIndex(financialAccount, {
   name: "financialAccount.statementCore",
+  columns: accountCoreColumns,
   values: (row) => (row.deletedAt ? [] : [row.id, row.shortcode]),
   project: (row) =>
     JSON.stringify(accountCoreColumns.map((field) => row[field])),
@@ -347,35 +348,65 @@ export const purchasePayments = defineReadIndex(purchasePaymentEvidence, {
 });
 export const orderPayments = defineReadIndex(purchasePaymentEvidence, {
   name: "payment.orderObservation",
+  columns: ["orderObservationId"],
   values: (row) => (row.orderObservationId ? [row.orderObservationId] : []),
   where: (values) =>
     sql`${purchasePaymentEvidence.orderObservationId} = ANY(${columnArrayParam(values)})`,
 });
-const UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-const LOWER = "abcdefghijklmnopqrstuvwxyz";
-/** A key's ASCII letters and digits, A-Z lower-cased; every other character is dropped. */
+const UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ\u212A";
+const LOWER = "abcdefghijklmnopqrstuvwxyzk";
+/** A key's ASCII letters (plus U+212A Kelvin sign, the sole non-ASCII char whose JS lower-case is ASCII) and digits; every other character is dropped. */
 const coarse = (key: string) =>
   key
-    .replace(/[A-Z]/gu, (letter) => LOWER[UPPER.indexOf(letter)]!)
+    .replace(/[A-Z\u212A]/gu, (letter) => LOWER[UPPER.indexOf(letter)]!)
     .replace(/[^a-z0-9]/gu, "");
+/** Matches `Vendor_coarse_name_live_idx` with literal constants so Postgres plans an index scan. */
+const coarseMerchantKeySql = (expr: SQL) =>
+  sql`regexp_replace(translate(${expr}, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ\u212A', 'abcdefghijklmnopqrstuvwxyzk'), '[^abcdefghijklmnopqrstuvwxyz0123456789]', '', 'g')`;
+const hasNonAscii = (values: readonly string[]) =>
+  values.some((value) => {
+    for (let index = 0; index < value.length; index++) {
+      if (value.charCodeAt(index) > 0x7f) return true;
+    }
+    return false;
+  });
 /**
  * A superset of merchant names or aliases whose exact JavaScript key matches.
- * The kernel keeps only rows whose index `values` contain that key. A
- * name whose key equals a requested key is either all ASCII, where trimming,
- * collapsing and lower-casing touch only characters the reduction lower-cases
- * the same way or drops, so both reductions agree; or it holds a non-ASCII
- * character (its UTF-8 byte length exceeds its length), which every lookup
- * selects.
+ * The kernel keeps only rows whose index `values` contain that key. When all
+ * requested keys are ASCII, every character in a matching name either lowers to
+ * an ASCII letter/digit (A-Z, a-z, 0-9, or U+212A) or is dropped by both
+ * reductions (ASCII punctuation and any Unicode whitespace), so coarse equality
+ * alone is a sound superset. Only non-ASCII lookup keys need the non-ASCII arm.
  */
 export const merchantNameCandidatesSql = (
   merchant: SQL,
   values: readonly string[],
-) =>
-  sql`(octet_length(${merchant}) <> char_length(${merchant})
-      OR regexp_replace(translate(${merchant}, ${UPPER}, ${LOWER}), '[^abcdefghijklmnopqrstuvwxyz0123456789]', '', 'g') = ANY(${textArrayParam([...new Set(values.map(coarse))])}))`;
-const vendorNamesLike = (values: readonly string[]) =>
-  sql`EXISTS (SELECT 1 FROM unnest(array_prepend(${vendor.name}, ${vendor.aliases})) alias
-    WHERE ${merchantNameCandidatesSql(sql`alias`, values)})`;
+) => {
+  const coarseMatch = sql`${coarseMerchantKeySql(merchant)} = ANY(${textArrayParam([...new Set(values.map(coarse))])})`;
+  if (!hasNonAscii(values)) return coarseMatch;
+  return sql`(octet_length(${merchant}) <> char_length(${merchant}) OR ${coarseMatch})`;
+};
+const vendorNamesLike = (values: readonly string[]) => {
+  const coarseValues = [...new Set(values.map(coarse))];
+  const arms: SQL[] = [
+    sql`SELECT ${vendor.id} FROM ${vendor}
+      WHERE ${vendor.deletedAt} IS NULL
+        AND ${coarseMerchantKeySql(sql`${vendor.name}`)} = ANY(${textArrayParam(coarseValues)})`,
+    sql`SELECT ${vendor.id} FROM ${vendor}
+      WHERE ${vendor.deletedAt} IS NULL
+        AND cardinality(${vendor.aliases}) > 0
+        AND EXISTS (SELECT 1 FROM unnest(${vendor.aliases}) alias
+          WHERE ${merchantNameCandidatesSql(sql`alias`, values)})`,
+  ];
+  if (hasNonAscii(values)) {
+    arms.push(
+      sql`SELECT ${vendor.id} FROM ${vendor}
+        WHERE ${vendor.deletedAt} IS NULL
+          AND octet_length(${vendor.name}) <> char_length(${vendor.name})`,
+    );
+  }
+  return sql`${vendor.id} = ANY(ARRAY(${sql.join(arms, sql` UNION `)}))`;
+};
 /** Merchant-independent Vendor metadata consulted by name candidates and explicit references. */
 export const vendorIdentityRows = defineReadIndex(vendor, {
   name: "vendor.identityRow",

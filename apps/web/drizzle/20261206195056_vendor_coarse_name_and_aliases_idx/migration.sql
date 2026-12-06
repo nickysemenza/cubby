@@ -1,0 +1,2 @@
+CREATE INDEX "Vendor_coarse_name_live_idx" ON "Vendor" (regexp_replace(translate("name", 'ABCDEFGHIJKLMNOPQRSTUVWXYZK', 'abcdefghijklmnopqrstuvwxyzk'), '[^abcdefghijklmnopqrstuvwxyz0123456789]', '', 'g')) WHERE "deletedAt" IS NULL;--> statement-breakpoint
+CREATE INDEX "Vendor_aliases_live_idx" ON "Vendor" ("id") WHERE "deletedAt" IS NULL AND cardinality("aliases") > 0;
