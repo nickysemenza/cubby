@@ -1,4 +1,6 @@
+import { entitySchema } from "@cubby/schemas/entity";
 import { imageProcessingJobState } from "@cubby/schemas/image-processing";
+import { decisionChannel } from "@cubby/schemas/kernel/stage";
 import { relationshipQueryDefinition } from "@cubby/schemas/relationship-query-definitions";
 import { sql, type SQL } from "drizzle-orm";
 import { QueryBuilder } from "drizzle-orm/pg-core";
@@ -9,6 +11,7 @@ import {
 } from "~/server/db/computed/source-transaction-settlement-sql";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { purchase as purchaseTable } from "~/server/db/retained-tables";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   emailFinancialAssociationsForEmailSql,
   emailFinancialAssociationsForTargetSql,
@@ -92,6 +95,55 @@ export function relationshipQueryTargets(
     query.kind === "sourceObservationWithdrawal" ||
     query.kind === "sourceObservationSuccessor"
   ) {
+    if (!outgoing && query.kind === "sourceObservationWithdrawal") {
+      return sql`SELECT candidate.*
+        FROM "SourceOccurrence" o
+        JOIN "SourceTransactionRecord" candidate ON candidate."occurrenceId" = o.id
+        WHERE o."withdrawalImportId" = ${sourceId}`;
+    }
+    if (!outgoing && query.kind === "sourceObservationAccount") {
+      const accountKind = sqlEnumConstant(
+        entitySchema,
+        entitySchema.enum.financialAccount,
+      );
+      const assignmentChannel = sqlEnumConstant(
+        decisionChannel,
+        decisionChannel.enum.assignment,
+      );
+      return sql`WITH target_refs AS MATERIALIZED (
+          SELECT id::text AS ref FROM "Entity"
+          WHERE kind = ${accountKind}
+            AND (id = ${sourceId} OR "mergedIntoId" = ${sourceId})
+          UNION
+          SELECT shortcode AS ref FROM "Entity"
+          WHERE kind = ${accountKind}
+            AND (id = ${sourceId} OR "mergedIntoId" = ${sourceId})
+        ),
+        latest_account_decisions AS MATERIALIZED (
+          SELECT DISTINCT ON (d.subject)
+            substring(d.subject FROM 6)::uuid AS "occurrenceId",
+            d.value #>> '{}' AS val
+          FROM "Decision" d
+          WHERE d.subject LIKE 'bank:%'
+            AND d.channel = ${assignmentChannel}
+            AND d.slot = 'accountId'
+            AND pg_input_is_valid(substring(d.subject FROM 6), ${"uuid"})
+          ORDER BY d.subject, d.at DESC, d.id DESC
+        ),
+        matching_occurrences AS (
+          SELECT o.id
+          FROM "SourceOccurrence" o
+          LEFT JOIN latest_account_decisions d ON d."occurrenceId" = o.id
+          WHERE o."accountId" = ${sourceId} AND d."occurrenceId" IS NULL
+          UNION
+          SELECT d."occurrenceId" AS id
+          FROM latest_account_decisions d
+          JOIN target_refs tr ON tr.ref = d.val OR tr.ref = upper(btrim(d.val))
+        )
+        SELECT candidate.*
+        FROM matching_occurrences m
+        JOIN "SourceTransactionRecord" candidate ON candidate."occurrenceId" = m.id`;
+    }
     const field = sql.identifier(
       query.kind === "sourceObservationAccount"
         ? "accountId"
