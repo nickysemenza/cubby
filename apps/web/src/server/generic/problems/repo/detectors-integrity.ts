@@ -99,7 +99,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   activeRecordKeySql,
-  retiredRecordKeySql,
+  mergedRecordKeySql,
 } from "~/server/db/helpers/record-key";
 import { cookbook, entityLink, expense, recipe } from "~/server/db/schema";
 import { expenseDerivedReadSql } from "~/server/domains/expense/repo/expense-derived-read";
@@ -610,6 +610,7 @@ export async function findRecordKeyLivenessViolations(
     )`,
   );
   const retiredBankBranch = sql`(
+    -- includes-deleted: auditing merged bank RecordKeys whose survivor target is missing or deleted.
     SELECT
       ${kinds.retired_key_active_binding}::text AS kind,
       rk."scopeKind",
@@ -625,9 +626,11 @@ export async function findRecordKeyLivenessViolations(
      AND o."supersededByOccurrenceId" IS NULL
      AND o.disposition <> ${sourceTransactionRecordDisposition.enum.ignored}
      AND o."acceptedTransactionId" IS NULL
+    LEFT JOIN "FinancialTransaction" ft ON ft.id = rk."entityId"
     WHERE rk."scopeKind" = 'bankEvent'
       AND rk.entity = ${entitySchema.enum.financialTransaction}
-      AND ${retiredRecordKeySql("rk")}
+      AND ${mergedRecordKeySql("rk")}
+      AND (ft.id IS NULL OR ft."deletedAt" IS NOT NULL)
       AND NOT EXISTS (
         SELECT 1 FROM "RecordKey" active_rk
         WHERE active_rk."scopeKind" = rk."scopeKind"
@@ -843,15 +846,15 @@ export async function findCancellationConservationViolations(
         pr.shortcode AS "productId",
         array_agg(e.shortcode ORDER BY e.shortcode) AS "expenseIds",
         coalesce(sum(e."costMinor"), 0)::bigint AS "netCents",
-        coalesce(sum(e."productQuantity"), 0)::double precision AS "netQuantity"
+        coalesce(sum(CASE WHEN e."costMinor" > 0 THEN abs(e."productQuantity") WHEN e."costMinor" < 0 THEN -abs(e."productQuantity") ELSE e."productQuantity" END), 0)::double precision AS "netQuantity"
       FROM "Purchase" p
       JOIN "Expense" e ON e."purchaseId" = p.id AND ${notDeleted("e")}
       JOIN "Product" pr ON pr.id = e."productId" AND ${notDeleted("pr")}
       WHERE ${notDeleted("p")}
         AND p."lifecycleDisposition" = ${cancelledDisposition}
       GROUP BY p.id, p.shortcode, pr.id, pr.shortcode
-      HAVING abs(coalesce(sum(e."productQuantity"), 0)) > 1e-9
-      ORDER BY abs(coalesce(sum(e."productQuantity"), 0)) DESC, p.shortcode
+      HAVING abs(coalesce(sum(CASE WHEN e."costMinor" > 0 THEN abs(e."productQuantity") WHEN e."costMinor" < 0 THEN -abs(e."productQuantity") ELSE e."productQuantity" END), 0)) > 1e-9
+      ORDER BY abs(coalesce(sum(CASE WHEN e."costMinor" > 0 THEN abs(e."productQuantity") WHEN e."costMinor" < 0 THEN -abs(e."productQuantity") ELSE e."productQuantity" END), 0)) DESC, p.shortcode
       LIMIT ${ROW_CAP}
     )
   `);
@@ -924,6 +927,12 @@ export async function findExpenseLabelAndCategoryAnomalies(
           sql`${expense.cost} IS NOT NULL AND ${expense.cost} <> 0`,
           sql`${expense.lineKind} <> ${expenseLineKindSchema.enum.unclassified}`,
           sql`${expense.spendingCategoryId} IS NULL`,
+          sql`NOT EXISTS (
+            SELECT 1 FROM "Purchase" p
+            WHERE p.id = ${expense.purchaseId}
+              AND ${notDeleted("p")}
+              AND p."lifecycleDisposition" = ${purchaseLifecycleDisposition.enum.cancelled}
+          )`,
         ),
       )
       .orderBy(sql`abs(${expense.cost}) DESC, ${expense.shortcode}`)
@@ -950,17 +959,17 @@ export async function findExpenseLabelAndCategoryAnomalies(
         SELECT
           e.shortcode,
           e.name,
-          coalesce(sum(c."costCents") FILTER (WHERE c."spendingCategoryId" IS NULL OR c.incomplete), 0)::bigint AS "unknownCategoryCents"
+          coalesce(sum(c."attributedCents"::bigint) FILTER (WHERE c."spendingCategoryId" IS NULL OR c."categoryIncomplete"), 0)::bigint AS "unknownCategoryCents"
         FROM "Expense" e
-        JOIN (${expenseDerivedReadSql("categories", {
+        JOIN (${expenseDerivedReadSql("shares", {
           expenseIds: uuidArrayParam(candidateIds),
         })}) c ON c."expenseId" = e.id
         WHERE ${notDeleted("e")}
           AND e.id = ANY(${uuidArrayParam(candidateIds)})
         GROUP BY e.id, e.shortcode, e.name
-        HAVING bool_or(c."spendingCategoryId" IS NULL OR c.incomplete)
-          AND coalesce(sum(c."costCents") FILTER (WHERE c."spendingCategoryId" IS NULL OR c.incomplete), 0) <> 0
-        ORDER BY abs(coalesce(sum(c."costCents") FILTER (WHERE c."spendingCategoryId" IS NULL OR c.incomplete), 0)) DESC, e.shortcode
+        HAVING bool_or(c."spendingCategoryId" IS NULL OR c."categoryIncomplete")
+          AND coalesce(sum(c."attributedCents"::bigint) FILTER (WHERE c."spendingCategoryId" IS NULL OR c."categoryIncomplete"), 0) <> 0
+        ORDER BY abs(coalesce(sum(c."attributedCents"::bigint) FILTER (WHERE c."spendingCategoryId" IS NULL OR c."categoryIncomplete"), 0)) DESC, e.shortcode
         LIMIT ${remaining}
       `,
     );

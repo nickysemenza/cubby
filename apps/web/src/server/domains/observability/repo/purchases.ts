@@ -10,7 +10,7 @@ import { sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { purchaseAssociatedEmailsSql } from "~/server/domains/email/repo/email-sql";
+import { purchaseEmailSourcesSql } from "~/server/domains/email/repo/email-sql";
 import { readRetailerShortlist } from "~/server/domains/work/repo/retailer-shortlist";
 
 import { reportRow, reportRows } from "./query";
@@ -20,14 +20,57 @@ export function readConvergence(db: Database) {
   return reportRow(
     db,
     shape.purchaseConvergence,
-    sql`WITH flags AS MATERIALIZED (
- SELECT p.shortcode,p.date,v.name AS "vendorName",EXISTS(${purchaseAssociatedEmailsSql(sql`p.id`)}) AS "hasEmail",
- EXISTS(SELECT FROM "ShopOrder" s WHERE s."linkedPurchaseId"=p.id AND ${notDeleted("s")} AND s.source<>${shopOrderSource.enum.shipment}) AS "hasShop",
- EXISTS(SELECT FROM "ShopOrder" s WHERE s."linkedPurchaseId"=p.id AND ${notDeleted("s")} AND s.source=${shopOrderSource.enum.shopify}) AS "shopOriginIndependent",
- EXISTS(SELECT FROM "FinancialTransactionAllocation" a JOIN "FinancialTransaction" t ON t.id=a."transactionId" AND ${notDeleted("t")} WHERE a."purchaseId"=p.id AND ${notDeleted("a")}) AS "hasBank",
- EXISTS(SELECT FROM "Shipment" s WHERE s."purchaseId"=p.id AND ${notDeleted("s")}) AS "hasShipment",
- EXISTS(SELECT FROM "Expense" e WHERE e."purchaseId"=p.id AND ${notDeleted("e")} AND e."lineKind"=${expenseLineKindSchema.enum.shipping}) AS freight
- FROM "Purchase" p LEFT JOIN "Vendor" v ON v.id=p."vendorId" AND ${notDeleted("v")} WHERE ${notDeleted("p")}
+    sql`WITH live_purchases AS MATERIALIZED (
+ SELECT p.id, p.shortcode, p.date, p."vendorId", p."vendorAccountId"
+ FROM "Purchase" p WHERE ${notDeleted("p")}
+ ),
+ email_linked AS MATERIALIZED (
+ SELECT DISTINCT source."purchaseId" AS id
+ FROM (${purchaseEmailSourcesSql(sql`SELECT id FROM live_purchases`)}) source
+ JOIN "Email" e ON e.id = source."emailId" AND ${notDeleted("e")}
+ JOIN live_purchases p ON p.id = source."purchaseId"
+ LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
+ WHERE account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = e."ledgerPartyId"
+ ),
+ shop_linked AS MATERIALIZED (
+ SELECT s."linkedPurchaseId" AS id,
+  bool_or(s.source <> ${shopOrderSource.enum.shipment}) AS "hasShop",
+  bool_or(s.source = ${shopOrderSource.enum.shopify}) AS "shopOriginIndependent"
+ FROM "ShopOrder" s
+ WHERE ${notDeleted("s")} AND s."linkedPurchaseId" IS NOT NULL
+ GROUP BY s."linkedPurchaseId"
+ ),
+ bank_linked AS MATERIALIZED (
+ SELECT DISTINCT a."purchaseId" AS id
+ FROM "FinancialTransactionAllocation" a
+ JOIN "FinancialTransaction" t ON t.id = a."transactionId" AND ${notDeleted("t")}
+ WHERE ${notDeleted("a")} AND a."purchaseId" IS NOT NULL
+ ),
+ shipment_linked AS MATERIALIZED (
+ SELECT DISTINCT s."purchaseId" AS id
+ FROM "Shipment" s
+ WHERE ${notDeleted("s")} AND s."purchaseId" IS NOT NULL
+ ),
+ freight_linked AS MATERIALIZED (
+ SELECT DISTINCT e."purchaseId" AS id
+ FROM "Expense" e
+ WHERE ${notDeleted("e")} AND e."lineKind" = ${expenseLineKindSchema.enum.shipping}
+ ),
+ flags AS MATERIALIZED (
+ SELECT p.shortcode, p.date, v.name AS "vendorName",
+  (el.id IS NOT NULL) AS "hasEmail",
+  coalesce(sl."hasShop", false) AS "hasShop",
+  coalesce(sl."shopOriginIndependent", false) AS "shopOriginIndependent",
+  (bl.id IS NOT NULL) AS "hasBank",
+  (shl.id IS NOT NULL) AS "hasShipment",
+  (fl.id IS NOT NULL) AS freight
+ FROM live_purchases p
+ LEFT JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
+ LEFT JOIN email_linked el ON el.id = p.id
+ LEFT JOIN shop_linked sl ON sl.id = p.id
+ LEFT JOIN bank_linked bl ON bl.id = p.id
+ LEFT JOIN shipment_linked shl ON shl.id = p.id
+ LEFT JOIN freight_linked fl ON fl.id = p.id
  ), scored AS (SELECT *, ("hasEmail" OR ("hasShop" AND NOT "shopOriginIndependent"))::int+"shopOriginIndependent"::int+"hasBank"::int AS sources,
  ("hasShipment" OR freight OR "shopOriginIndependent") AS "shippingExpected" FROM flags)
  SELECT count(*)::int AS total,count(*) FILTER(WHERE sources=3)::int AS "threeWayMatched",count(*) FILTER(WHERE sources=2)::int AS "twoWayMatched",

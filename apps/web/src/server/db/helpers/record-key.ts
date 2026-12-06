@@ -22,13 +22,13 @@ export const isActiveRecordKey = (row: {
 }): boolean => row.mergedAt === null && row.rejectedAt === null;
 
 /**
- * Retired `RecordKey` owner predicate: merged into a survivor or rejected by a
- * deletion decision. Used by integrity detectors checking for stale active links.
+ * Merged `RecordKey` owner predicate: merged into a survivor transaction or
+ * record without being member-rejected.
  */
-export const retiredRecordKeySql = (alias?: string): SQL =>
+export const mergedRecordKeySql = (alias?: string): SQL =>
   alias
-    ? sql`(${sql.identifier(alias)}."mergedAt" IS NOT NULL OR ${sql.identifier(alias)}."rejectedAt" IS NOT NULL)`
-    : sql`(${recordKey.mergedAt} IS NOT NULL OR ${recordKey.rejectedAt} IS NOT NULL)`;
+    ? sql`(${sql.identifier(alias)}."mergedAt" IS NOT NULL AND ${sql.identifier(alias)}."rejectedAt" IS NULL)`
+    : sql`(${recordKey.mergedAt} IS NOT NULL AND ${recordKey.rejectedAt} IS NULL)`;
 
 /**
  * Historical baseline owner predicate: admits a merged `RecordKey` only when

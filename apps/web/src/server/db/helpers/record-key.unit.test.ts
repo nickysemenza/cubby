@@ -7,7 +7,7 @@ import {
   activeRecordKeySql,
   historicalBaselineRecordKeySql,
   isActiveRecordKey,
-  retiredRecordKeySql,
+  mergedRecordKeySql,
 } from "./record-key";
 
 const dialect = new PgDialect();
@@ -36,9 +36,9 @@ describe("record-key owner predicates", () => {
     expect(aliasedActive).toContain('"rk"."mergedAt" IS NULL');
     expect(aliasedActive).toContain('"rk"."rejectedAt" IS NULL');
 
-    const aliasedRetired = dialect.sqlToQuery(retiredRecordKeySql("rk")).sql;
-    expect(aliasedRetired).toContain('"rk"."mergedAt" IS NOT NULL');
-    expect(aliasedRetired).toContain('"rk"."rejectedAt" IS NOT NULL');
+    const aliasedMerged = dialect.sqlToQuery(mergedRecordKeySql("rk")).sql;
+    expect(aliasedMerged).toContain('"rk"."mergedAt" IS NOT NULL');
+    expect(aliasedMerged).toContain('"rk"."rejectedAt" IS NULL');
   });
 
   it("renders historical baseline traversal requiring absence of an active owner", () => {

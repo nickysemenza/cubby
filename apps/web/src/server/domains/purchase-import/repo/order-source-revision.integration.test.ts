@@ -341,6 +341,23 @@ describe("order source retraction and revision", () => {
       { kind: "existing", productId: linkedProduct.shortcode },
     ]);
     expect(await forward.state()).toEqual(cancelled);
+    // Non-money member edits (notes) on a cancelled line never un-cancel the Purchase.
+    await decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: `expense:${cancelled.expenses[0]!.id}`,
+        field: "notes",
+        value: "Cancelled before dispatch",
+      },
+    ]);
+    await forward.questions();
+    const afterNoteEdit = await forward.state();
+    expect(afterNoteEdit.purchases[0]?.lifecycleDisposition).toBe("cancelled");
+    expect(afterNoteEdit.purchases[0]?.statedTotal).toBe(0n);
+    expect(
+      afterNoteEdit.expenses.reduce((sum, row) => sum + (row.cost ?? 0n), 0n),
+    ).toBe(0n);
   });
 
   it("keeps a cancelled order whose booking carries a member decision", async () => {
