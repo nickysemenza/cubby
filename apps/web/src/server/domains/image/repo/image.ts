@@ -2197,6 +2197,36 @@ export const recipeHasImages = async (
 };
 
 /**
+ * Batch version of {@link recipeHasImages}: returns the subset of `recipeIds`
+ * that have at least one live, displayable attached image in a single query.
+ */
+export const recipeIdsWithImages = async (
+  db: Database,
+  recipeIds: readonly RecipeId[],
+): Promise<Set<RecipeId>> => {
+  if (recipeIds.length === 0) return new Set();
+  const uniqueIds = [...new Set(recipeIds)];
+  const rows = await getDb(db)
+    .selectDistinct({ entityId: entityAttachment.entityId })
+    .from(entityAttachment)
+    .innerJoin(
+      image,
+      and(
+        eq(image.id, entityAttachment.imageId),
+        notDeleted(image),
+        displayableImageWhere,
+      ),
+    )
+    .where(
+      and(
+        inArray(entityAttachment.entityId, uniqueIds),
+        notDeleted(entityAttachment),
+      ),
+    );
+  return new Set(rows.map((row) => parseEntityId("recipe", row.entityId)));
+};
+
+/**
  * Assert an attach target exists (and isn't soft-deleted) before we upload +
  * associate, so a bad id fails cleanly instead of surfacing as a raw FK
  * violation after the object is already in R2.

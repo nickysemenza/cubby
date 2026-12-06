@@ -18,6 +18,7 @@ import {
   imageShortcode,
   productShortcode,
   recipeShortcode,
+  runShortcode,
 } from "./identifier-fields";
 import { cookbookExtractionSchema, cookbookRunReportSchema } from "./cookbook";
 
@@ -403,13 +404,15 @@ export const deleteCookbookOut = z.object({
 const cookbookPhotoTarget = {
   cookbookId: cookbookShortcode,
   recipeId: recipeShortcode,
-  /** The tree item id of the source recipe whose first photo this is. */
+  /** The tree item id of the source recipe whose photo this is. */
   sourceRecipeId: z.string().min(1),
+  /** Specific photo path within `recipe.photos`; omitted targets the hero photo (`photos[0]`). */
+  photoPath: z.string().min(1).optional(),
 };
-export const attachCookbookRecipePhotoInput = z.union([
-  z.strictObject({ ...cookbookPhotoTarget, data: z.string().min(1) }),
-  z.strictObject({ ...cookbookPhotoTarget, uploadId: imageShortcode }),
-]);
+export const attachCookbookRecipePhotoInput = z.strictObject({
+  ...cookbookPhotoTarget,
+  uploadId: imageShortcode,
+});
 
 export const attachCookbookRecipePhotoOut = z.object({
   status: z.enum(["attached", "reused", "skipped-existing"]),
@@ -417,29 +420,130 @@ export const attachCookbookRecipePhotoOut = z.object({
   photoUrl: z.url().optional(),
 });
 
-// Input for `recipe.forwardGatewayRequest`: a complete Cloudflare AI Gateway
-// request built in Rust (`cookbook::wasm`), minus authorization. The server
-// adds the gateway token and forwards it verbatim; it never chooses a model or
-// rewrites a body, so the browser cannot pick an arbitrary provider path either
-// — only the gateway's provider routes are accepted.
-export const gatewayForwardInput = z.object({
-  path: z
-    .string()
-    .min(1)
-    .max(300)
-    .regex(
-      /^\/[a-z0-9-]+\/[A-Za-z0-9._/-]+$/u,
-      "path must be a gateway provider route such as /anthropic/v1/messages",
-    ),
-  headers: z.array(z.tuple([z.string().min(1), z.string()])).max(32),
-  body: z.json(),
+export const startCookbookExtractionRunInput = z.object({
+  sourceLabel: z.string().min(1),
+  title: z.string().optional(),
+  sha256: z.string().min(1),
 });
 
-export const gatewayForwardOut = z.object({
-  status: z.number().int().min(100).max(599),
-  headers: z.array(z.tuple([z.string(), z.string()])),
-  body: z.string(),
+export const startCookbookExtractionRunOut = z.object({
+  runId: runShortcode,
 });
+
+export const finishCookbookExtractionRunInput = z.object({
+  runId: runShortcode,
+  status: z.enum(["completed", "failed"]),
+  summary: z.string().optional(),
+});
+
+export const finishCookbookExtractionRunOut = z.object({
+  ok: z.literal(true),
+});
+
+export const cookbookSectionClassSchema = z.enum([
+  "single_recipe",
+  "multi_recipe",
+  "essay_or_technique",
+  "toc_or_index",
+  "front_or_back_matter",
+]);
+
+export const cookbookImageClassSchema = z.enum([
+  "finished_dish",
+  "process_step",
+  "decorative_or_logo",
+]);
+
+export const cookbookQaVerdictSchema = z.enum(["pass", "escalate"]);
+
+export const cookbookDecideInput = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("triage_section"),
+    runId: runShortcode,
+    doc_index: z.number().int().nonnegative(),
+    doc_path: z.string(),
+    first_line: z.number().int().nonnegative(),
+    line_count: z.number().int().nonnegative(),
+    char_count: z.number().int().nonnegative(),
+    quantity_lines: z.number().int().nonnegative(),
+    has_yield: z.boolean(),
+    headings: z.array(z.string()),
+    preview: z.string(),
+  }),
+  z.object({
+    kind: z.literal("triage_image"),
+    runId: runShortcode,
+    path: z.string(),
+    mime: z.string(),
+    alt: z.string().nullish(),
+    caption: z.string().nullish(),
+    item_title: z.string(),
+    imageBase64: z.string().min(1).optional(),
+    imageMime: z.string().min(1).optional(),
+  }),
+  z.object({
+    kind: z.literal("qa_chunk"),
+    runId: runShortcode,
+    chunk_id: z.string(),
+    chunk_index: z.number().int().nonnegative(),
+    lines: z.number().int().nonnegative(),
+    chars: z.number().int().nonnegative(),
+    recipes: z.number().int().nonnegative(),
+    items: z.number().int().nonnegative(),
+    ingredient_lines: z.number().int().nonnegative(),
+    step_lines: z.number().int().nonnegative(),
+    ignored_quantity_lines: z.number().int().nonnegative(),
+    flags: z.array(z.string()),
+    titles: z.array(z.string()),
+  }),
+]);
+export type CookbookDecideInput = z.infer<typeof cookbookDecideInput>;
+
+export const cookbookDecideOut = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("section"),
+    class: cookbookSectionClassSchema,
+  }),
+  z.object({
+    kind: z.literal("image"),
+    class: cookbookImageClassSchema,
+  }),
+  z.object({
+    kind: z.literal("qa"),
+    verdict: cookbookQaVerdictSchema,
+  }),
+]);
+export type CookbookDecideOut = z.infer<typeof cookbookDecideOut>;
+
+export const cookbookExtractStructuredInput = z.object({
+  runId: runShortcode,
+  model: z.string().min(1),
+  system: z.string().min(1),
+  user: z.string().min(1),
+  toolName: z.string().min(1),
+  maxTokens: z.number().int().positive(),
+  reasoning: z.enum(["default", "off", "low", "medium", "high"]).optional(),
+});
+export type CookbookExtractStructuredInput = z.infer<
+  typeof cookbookExtractStructuredInput
+>;
+
+export const cookbookExtractStructuredOut = z.object({
+  input: z.json(),
+  usage: z
+    .object({
+      input_tokens: z.number().int().nonnegative(),
+      output_tokens: z.number().int().nonnegative(),
+      cache_read_tokens: z.number().int().nonnegative().default(0),
+      cache_write_tokens: z.number().int().nonnegative().default(0),
+    })
+    .optional(),
+  truncated: z.boolean().optional(),
+  actual_model: z.string().optional(),
+});
+export type CookbookExtractStructuredOut = z.infer<
+  typeof cookbookExtractStructuredOut
+>;
 
 const mcpRecipeCreateFromTextSection = z.object({
   name: z

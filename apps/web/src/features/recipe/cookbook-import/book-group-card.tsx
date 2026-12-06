@@ -32,6 +32,10 @@ import {
   RecipeImportCard,
   type RecipeImportStatus,
 } from "../recipe-import-card";
+import {
+  useChunkedIngredientMatches,
+  type IngredientMatchMap,
+} from "../use-ingredient-matches";
 import { EstimatePanel } from "./estimate-panel";
 import { ExtractProgressPanel, ExtractStatusLine } from "./extract-status";
 import { normalize } from "./import-helpers";
@@ -111,6 +115,30 @@ export function BookGroupCard({
     () => (extraction ? flattenRecipes(extraction) : []),
     [extraction],
   );
+
+  // Collect every parsed ingredient name across the whole book once and resolve
+  // matches in bounded chunks so scrolling virtualized cards fires zero queries.
+  const bookIngredientNames = useMemo(() => {
+    const names: string[] = [];
+    for (const entry of flat) {
+      for (const section of entry.recipe.sections) {
+        for (const line of section.ingredients) {
+          const primary = line.parsed.items[0];
+          if (!primary) continue;
+          if (primary.name.length > 0) names.push(primary.name);
+          if (
+            primary.canonical_name.length > 0 &&
+            primary.canonical_name !== primary.name
+          ) {
+            names.push(primary.canonical_name);
+          }
+        }
+      }
+    }
+    return names;
+  }, [flat]);
+  const { matchMap: bookMatchMap, isLoading: bookMatchesLoading } =
+    useChunkedIngredientMatches(bookIngredientNames, { enabled: ready });
 
   // Recipes already imported from this book, by normalized name → { id, sig }.
   // The id links to the existing Cubby recipe; the content signature lets each
@@ -209,6 +237,8 @@ export function BookGroupCard({
           name={name}
           recipeCount={flat.length}
           existingByName={existingByName}
+          ingredientMatches={bookMatchMap}
+          ingredientMatchesLoading={bookMatchesLoading}
         />
       )}
     </Panel>
@@ -222,6 +252,8 @@ function BookDetails({
   name,
   recipeCount,
   existingByName,
+  ingredientMatches,
+  ingredientMatchesLoading,
 }: {
   book: Book;
   handlers: BookHandlers;
@@ -229,6 +261,8 @@ function BookDetails({
   name: string;
   recipeCount: number;
   existingByName: Map<string, ExistingRecipe>;
+  ingredientMatches: IngredientMatchMap;
+  ingredientMatchesLoading: boolean;
 }) {
   const extraction = book.extraction;
   return (
@@ -308,6 +342,8 @@ function BookDetails({
           extraction={extraction}
           handlers={handlers}
           existingByName={existingByName}
+          ingredientMatches={ingredientMatches}
+          ingredientMatchesLoading={ingredientMatchesLoading}
         />
       )}
     </div>
@@ -414,20 +450,20 @@ function PhotoImportControls({
         >
           <Description as="span" size="xs" className="text-warning-ink">
             Recipe photos need the original{" "}
-            {book.bundleManifest ? ".cookbook file" : "EPUB"}.
+            {book.bundleManifest ? ".cookbook file" : "EPUB or PDF"}.
           </Description>
           <label
             htmlFor={originalEpubInputId}
             className="cursor-pointer text-xs font-medium text-primary hover:underline"
           >
-            Choose original {book.bundleManifest ? ".cookbook" : "EPUB"}
+            Choose original {book.bundleManifest ? ".cookbook" : "EPUB or PDF"}
           </label>
           <Input
             id={originalEpubInputId}
             type="file"
-            accept=".epub,.cookbook,application/epub+zip"
+            accept=".epub,.pdf,.cookbook,application/epub+zip,application/pdf"
             className="hidden"
-            aria-label={`Original EPUB for ${book.name}`}
+            aria-label={`Original EPUB or PDF for ${book.name}`}
             onChange={(event) => {
               const file = event.target.files?.[0];
               if (file) void handlers.bindOriginalEpub(book.source, file);
@@ -462,21 +498,25 @@ function PhotoImportControls({
 /**
  * The book, virtualized.
  *
- * A 200-recipe book is far too much to render at once, and every card runs a
- * batched ingredient-match query when it mounts, so only the rows in or near
- * the viewport exist. That is also what makes "jump to the sub-recipe" work:
- * scrolling to a row index brings an unmounted card into being.
+ * A 200-recipe book is far too much to render at once, so only the rows in or
+ * near the viewport exist (while ingredient matches are resolved once at book
+ * level in bounded chunks). That is also what makes "jump to the sub-recipe"
+ * work: scrolling to a row index brings an unmounted card into being.
  */
 function BookTree({
   book,
   extraction,
   handlers,
   existingByName,
+  ingredientMatches,
+  ingredientMatchesLoading,
 }: {
   book: Book;
   extraction: CookbookExtraction;
   handlers: BookHandlers;
   existingByName: Map<string, ExistingRecipe>;
+  ingredientMatches: IngredientMatchMap;
+  ingredientMatchesLoading: boolean;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const rows = useMemo(() => buildRows(extraction), [extraction]);
@@ -596,6 +636,8 @@ function BookTree({
                   existingByName={existingByName}
                   cardView={cardViews.get(row.item.id)}
                   parsedLines={parsedLines.get(row.item.id)}
+                  ingredientMatches={ingredientMatches}
+                  ingredientMatchesLoading={ingredientMatchesLoading}
                 />
               )}
             </div>
@@ -641,6 +683,8 @@ function RecipeRow({
   existingByName,
   cardView,
   parsedLines,
+  ingredientMatches,
+  ingredientMatchesLoading,
 }: {
   book: Book;
   row: Extract<TreeRow, { kind: "recipe" }>;
@@ -648,6 +692,8 @@ function RecipeRow({
   existingByName: Map<string, ExistingRecipe>;
   cardView: ReturnType<typeof toRecipeCardView> | undefined;
   parsedLines: ReturnType<typeof parsedLinesFor> | undefined;
+  ingredientMatches: IngredientMatchMap;
+  ingredientMatchesLoading: boolean;
 }) {
   const item = row.item;
   const existing = existingByName.get(normalize(item.name));
@@ -671,6 +717,8 @@ function RecipeRow({
       photoPreviewUrl={book.photoPreviewUrls.get(item.id)}
       onRetryPhoto={() => handlers.retryPhoto(book.source, item.id)}
       parsedLines={parsedLines}
+      ingredientMatches={ingredientMatches}
+      ingredientMatchesLoading={ingredientMatchesLoading}
     />
   );
 }

@@ -36,7 +36,10 @@ import {
   type ParsedLineRow,
 } from "./parsed-ingredient-table";
 import { formatRichText, parseRichTextSafe } from "./richtext";
-import { useIngredientMatches } from "./use-ingredient-matches";
+import {
+  useIngredientMatches,
+  type IngredientMatchMap,
+} from "./use-ingredient-matches";
 
 // Unified status shared by both importers. Cookbook never produces
 // "needs-formatting"; the rest mean the same on both.
@@ -72,6 +75,13 @@ type RecipeImportCardProps = {
    * when the caller supplies no reading, in which case lines are parsed here.
    */
   parsedLines?: readonly (readonly ParsedLineRow[])[];
+  /**
+   * Pre-fetched ingredient matches (e.g. a book-level chunked lookup). When
+   * supplied, the card skips its own per-card `ingredient.matchNames` query.
+   */
+  ingredientMatches?: IngredientMatchMap;
+  /** Whether the caller-supplied `ingredientMatches` lookup is still loading. */
+  ingredientMatchesLoading?: boolean;
 };
 
 const formatImportYieldLabel = (
@@ -117,6 +127,8 @@ export const RecipeImportCard = memo(
     a.photo === b.photo &&
     a.photoPreviewUrl === b.photoPreviewUrl &&
     a.parsedLines === b.parsedLines &&
+    a.ingredientMatches === b.ingredientMatches &&
+    a.ingredientMatchesLoading === b.ingredientMatchesLoading &&
     (a.reasons ?? []).join("|") === (b.reasons ?? []).join("|") &&
     // onToggle is intentionally not compared: its only state-dependent capture
     // (the recipe's identity) changes the memo key too, which already triggers
@@ -137,6 +149,8 @@ function RecipeImportCardImpl({
   photoPreviewUrl,
   onRetryPhoto,
   parsedLines,
+  ingredientMatches,
+  ingredientMatchesLoading,
 }: RecipeImportCardProps) {
   const existingRecipeRefs = useMemo(
     () =>
@@ -165,8 +179,14 @@ function RecipeImportCardImpl({
     [recipe, parsedLines],
   );
 
-  const { matchMap } = useIngredientMatches(ingredientNames);
-  const matchReady = matchMap.size > 0;
+  const { matchMap: cardMatchMap, isLoading: cardMatchesLoading } =
+    useIngredientMatches(ingredientNames, { enabled: !ingredientMatches });
+  const matchMap = ingredientMatches ?? cardMatchMap;
+  const matchesLoading =
+    ingredientMatches !== undefined
+      ? (ingredientMatchesLoading ?? false)
+      : cardMatchesLoading;
+  const matchReady = !matchesLoading && matchMap.size > 0;
 
   // The notes markdown exactly as import will store it (headnote + tips).
   const notesMarkdown = composeNotesMarkdown(

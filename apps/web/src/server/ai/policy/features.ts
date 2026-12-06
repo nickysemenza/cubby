@@ -72,6 +72,17 @@ import {
 } from "~/server/ai/policy/feature-identity";
 
 import {
+  COOKBOOK_IMAGE_CLASSES,
+  COOKBOOK_QA_VERDICTS,
+  COOKBOOK_SECTION_CLASSES,
+  cookbookChunkQaPrompt,
+  cookbookImageTriagePrompt,
+  cookbookSectionTriagePrompt,
+  cookbookSpansExtractRequest,
+  cookbookSpansPayloadSchema,
+  type CookbookSpansPayload,
+} from "./prompts/cookbook-extract";
+import {
   usdaFoodSpec,
   usdaMatchSubject,
   ingredientMergeSpec,
@@ -189,6 +200,42 @@ export const SUB_RECIPE_MATCH_FEATURE = defineFeature({
   selection: subRecipeMatchSpec,
   subject: subRecipeMatchSubject,
   feature: "sub-recipe-match",
+  tier: "decision",
+  cache: true,
+  collectPayload: false,
+  promptVersion: "2026-12-05.1",
+}) satisfies AiDecisionFeature;
+
+/** Pre-extraction spine/section triage for cookbook extraction (`typesafe/jev` -> `@cf/cloudflare/clef`). */
+export const COOKBOOK_SECTION_TRIAGE_FEATURE = defineFeature({
+  prompt: cookbookSectionTriagePrompt,
+  choices: COOKBOOK_SECTION_CLASSES,
+  feature: "cookbook-section-triage",
+  tier: "decision",
+  cache: true,
+  collectPayload: false,
+  promptVersion: "2026-12-05.1",
+}) satisfies AiDecisionFeature;
+
+/** Vision triage for cookbook item photos (`classifier:gpt-6-luna` primary, `@cf/cloudflare/clef-flash`/`clef` fallback). */
+export const COOKBOOK_IMAGE_TRIAGE_FEATURE = {
+  ...defineFeature({
+    prompt: cookbookImageTriagePrompt,
+    choices: COOKBOOK_IMAGE_CLASSES,
+    feature: "cookbook-image-triage",
+    tier: "decision",
+    cache: true,
+    collectPayload: false,
+    promptVersion: "2026-12-05.1",
+  }),
+  model: "classifier:gpt-6-luna" as const,
+} satisfies AiDecisionFeature;
+
+/** Post-extraction chunk QA gate for cookbook extraction (`typesafe/jev` -> `@cf/cloudflare/clef`). */
+export const COOKBOOK_CHUNK_QA_FEATURE = defineFeature({
+  prompt: cookbookChunkQaPrompt,
+  choices: COOKBOOK_QA_VERDICTS,
+  feature: "cookbook-chunk-qa",
   tier: "decision",
   cache: true,
   collectPayload: false,
@@ -656,6 +703,30 @@ export const INGREDIENT_BATCH_PARSE_FEATURE = defineFeature({
   schema: ingredientBatchParseOutputSchema,
 }) satisfies AiStructuredFeature<IngredientBatchParseOutput>;
 
+/** Structured cookbook chunk spans extraction (`gpt-6-luna`, `interactive: false` Flex tier). */
+export const COOKBOOK_EXTRACT_SPANS_FEATURE = defineFeature({
+  request: cookbookSpansExtractRequest,
+  feature: "cookbook-extract-spans",
+  tier: "fast",
+  maxTokens: 16_384,
+  effort: "low",
+  cache: true,
+  promptVersion: "2026-12-05.1",
+  schema: cookbookSpansPayloadSchema,
+}) satisfies AiStructuredFeature<CookbookSpansPayload>;
+
+/** Escalation cookbook chunk spans extraction (`gpt-6.1-terra`, `interactive: false` Flex tier). */
+export const COOKBOOK_EXTRACT_SPANS_ESCALATION_FEATURE = defineFeature({
+  request: cookbookSpansExtractRequest,
+  feature: "cookbook-extract-spans-escalation",
+  tier: "standard",
+  maxTokens: 16_384,
+  effort: "low",
+  cache: true,
+  promptVersion: "2026-12-05.1",
+  schema: cookbookSpansPayloadSchema,
+}) satisfies AiStructuredFeature<CookbookSpansPayload>;
+
 // ---------------------------------------------------------------------------
 // Vision descriptions. Moved from Gemini 2.5 Flash (2026-10-05), which
 // rejected the description schema as too complex to constrain (HTTP 400);
@@ -795,6 +866,9 @@ export const AI_FEATURES = [
   INGREDIENT_MERGE_FEATURE,
   RECIPE_PAGE_GATE_FEATURE,
   SUB_RECIPE_MATCH_FEATURE,
+  COOKBOOK_SECTION_TRIAGE_FEATURE,
+  COOKBOOK_IMAGE_TRIAGE_FEATURE,
+  COOKBOOK_CHUNK_QA_FEATURE,
   FIELD_SUGGESTION_FEATURE,
   PRODUCT_IDENTITY_FEATURE,
   SETTLEMENT_CANDIDATE_RANK_FEATURE,
@@ -816,6 +890,8 @@ export const AI_FEATURES = [
   RECIPE_EXTRACT_STRUCTURED_FEATURE,
   RECIPE_EXTRACT_ESCALATION_FEATURE,
   INGREDIENT_BATCH_PARSE_FEATURE,
+  COOKBOOK_EXTRACT_SPANS_FEATURE,
+  COOKBOOK_EXTRACT_SPANS_ESCALATION_FEATURE,
   PURCHASE_IMPORT_REPAIR_FEATURE,
   SEMANTIC_QUERY_FEATURE,
   ENTITY_EMBEDDING_FEATURE,

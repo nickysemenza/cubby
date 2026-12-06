@@ -54,7 +54,7 @@ describe("cookbook import conditional queries", () => {
   it("opens the EPUB importer without a source cookbook", () => {
     render(<CookbookImport />, { wrapper: harness.wrapper });
     expect(
-      screen.getByText("Drop .epub or .cookbook files here"),
+      screen.getByText("Drop .epub, .pdf, or .cookbook files here"),
     ).toBeVisible();
     expect(harness.queryClient.isFetching()).toBe(0);
   });

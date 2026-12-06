@@ -118,23 +118,12 @@ interface DecisionModelDeclaration extends ModelDeclaration {
   neuronsPerMillionInputTokens?: number;
 }
 
-/**
- * A model only cookbook's pinned extraction ladder calls; declared so its
- * usage rows are priced. The upstream `cookbook` crate builds the request and
- * its catalog names these ids, so they are not app chat models.
- */
-interface CookbookModelDeclaration extends ModelDeclaration {
-  role: "cookbook";
-  provider: "anthropic";
-}
-
 type AiModelDeclaration =
   | ChatModelDeclaration
   | EmbeddingModelDeclaration
   | RerankerModelDeclaration
   | DecisionModelDeclaration
   | ExtractionModelDeclaration
-  | CookbookModelDeclaration
   | RetiredModelDeclaration;
 
 /** Every model Cubby can call, keyed by the id the provider itself wants. */
@@ -245,16 +234,6 @@ export const AI_MODELS = {
     gatewayProvider: "openai",
     piModelId: "gpt-6-luna",
     vision: true,
-  },
-  "claude-sonnet-5": {
-    role: "cookbook",
-    provider: "anthropic",
-    catalogProvider: "anthropic",
-  },
-  "claude-haiku-4-5": {
-    role: "cookbook",
-    provider: "anthropic",
-    catalogProvider: "anthropic",
   },
 } as const satisfies Record<string, AiModelDeclaration>;
 

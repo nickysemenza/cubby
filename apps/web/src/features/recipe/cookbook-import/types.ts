@@ -73,12 +73,16 @@ type BookOutlineView = {
   lines: number;
 };
 
-/** One cookbook being reviewed/imported (one dropped .epub, one JSON file, or one stored source). */
+/** One cookbook being reviewed/imported (one dropped .epub/.pdf, one JSON file, or one stored source). */
 export type Book = {
-  /** Group identity: the .epub filename, the JSON filename, or a cookbook id. */
+  /** Group identity: the .epub/.pdf filename, the JSON filename, or a cookbook id. */
   source: string;
   /** Editable display/import name (the value stamped as the recipe's book). */
   name: string;
+  /** SHA-256 of the opened source file, used to open the `file_import` Run and verify re-binds. */
+  sourceSha256?: string;
+  /** File kind for an opened browser cookbook archive. */
+  sourceKind?: "epub" | "pdf";
   outline?: BookOutlineView;
   estimate?: BookEstimate;
   /** The extracted book tree; absent until extraction (or a load) produces one. */

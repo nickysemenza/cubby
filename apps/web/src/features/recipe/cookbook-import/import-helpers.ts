@@ -1,10 +1,8 @@
-import pRetry from "p-retry";
-
-// food-cli / the WASM extractor pass the .epub filename as `source`; turn it
-// into a clean, editable book label that stays stable across re-imports.
+// food-cli / the WASM extractor pass the .epub / .pdf filename as `source`;
+// turn it into a clean, editable book label that stays stable across re-imports.
 export const deriveBookName = (source: string): string => {
   const base = source.split(/[/\\]/).pop() ?? source;
-  return base.replace(/\.(epub|json|cookbook)$/i, "");
+  return base.replace(/\.(epub|pdf|json|cookbook)$/i, "");
 };
 
 /**
@@ -20,15 +18,3 @@ export const formatMinuteRange = (lowMs: number, highMs: number): string => {
   const high = Math.max(low, Math.round(highMs / 60_000));
   return low === high ? `~${low} min` : `~${low}–${high} min`;
 };
-
-/** Retry with exponential backoff; resolves with the first success. */
-export async function withRetry<R>(
-  fn: () => Promise<R>,
-  attempts = 3,
-): Promise<R> {
-  return pRetry(fn, {
-    retries: Math.max(0, attempts - 1),
-    factor: 2,
-    minTimeout: 500,
-  });
-}

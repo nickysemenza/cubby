@@ -5,6 +5,7 @@ import {
   addWithDependencies,
   dependencyEdges,
   flattenRecipes,
+  topoLevels,
   topoOrder,
 } from "./cookbook-graph";
 
@@ -115,5 +116,12 @@ describe("cookbook graph", () => {
       "001.0001",
       "001.0050",
     ]);
+  });
+
+  it("groups independent recipes into concurrent topological levels", () => {
+    // 001.0001 -> 001.0050 -> 002.0001; 002.0020 has no dependency edge (note only).
+    expect(
+      topoLevels(book, ["001.0001", "001.0050", "002.0001", "002.0020"]),
+    ).toEqual([["002.0001", "002.0020"], ["001.0050"], ["001.0001"]]);
   });
 });

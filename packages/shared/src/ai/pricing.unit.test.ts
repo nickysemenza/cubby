@@ -76,7 +76,6 @@ function catalog(): ProviderMap {
     }),
     anthropic: provider("anthropic", {
       "claude-haiku-5-5": { input: 1, output: 5 },
-      "claude-haiku-4-5": { input: 1, output: 5 },
     }),
   };
 }
@@ -305,7 +304,7 @@ describe("estimateAiUsageCost", () => {
 
   it("refuses cache tokens the catalog has no rate for", () => {
     expect(
-      estimateAiUsageCost(pricing, "anthropic", "claude-haiku-4-5", {
+      estimateAiUsageCost(pricing, "anthropic", "claude-haiku-5-5", {
         inputTokens: 1000,
         cacheReadTokens: 1000,
       }),

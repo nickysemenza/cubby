@@ -374,8 +374,14 @@ export const recipeHandlers = implementOperationDomain(recipeContract, {
     imports.setCookbookProductWorkflow(context, input),
   deleteCookbook: (context, input) =>
     imports.deleteCookbookWorkflow(context, input),
-  forwardGatewayRequest: (context, input) =>
-    imports.forwardGatewayRequestWorkflow(context, input),
+  startCookbookExtractionRun: (context, input) =>
+    imports.startCookbookExtractionRunWorkflow(context, input),
+  finishCookbookExtractionRun: (context, input) =>
+    imports.finishCookbookExtractionRunWorkflow(context, input),
+  cookbookDecide: (context, input) =>
+    imports.cookbookDecideWorkflow(context, input),
+  cookbookExtractStructured: (context, input) =>
+    imports.cookbookExtractStructuredWorkflow(context, input),
   attachCookbookRecipePhoto: (context, input) =>
     imports.attachCookbookRecipePhotoWorkflow(context, input),
   nutrition: (context, input) => recipeNutrition(context, input),

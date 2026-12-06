@@ -28,8 +28,8 @@ export const resetReextractedBook = (hasCookbook: boolean) => ({
 });
 
 /** Release every object URL and cached archive read belonging to one book. */
-export const discardBookPhotoResources = (
-  archiveBytesBySource: Map<string, Map<string, Uint8Array>>,
+export const discardBookPhotoResources = <T>(
+  archiveBytesBySource: Map<string, Map<string, T>>,
   previewUrlsBySource: Map<string, Map<string, string>>,
   source: string,
   revoke: (url: string) => void,
