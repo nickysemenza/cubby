@@ -22,27 +22,28 @@ import { acceptedOrderPurchasesSql } from "~/server/domains/purchase-import/repo
 import { reportRows } from "./query";
 
 const shape = sourcesOverviewData.shape;
-const facts = (
-  vendorId?: string,
-) => sql`SELECT e.id, e."receivedAt", original."vendorId", e.classification, e.status,
+const facts =
+  () => sql`SELECT e.id, e."receivedAt", original."vendorId", e.classification, e.status,
   e."contentClearedAt" IS NOT NULL AS dropped, preview.state,
-  e.id IN (SELECT "emailId" FROM accepted_evidence ${vendorId ? sql`WHERE "vendorId"::text=${vendorId}` : sql``}) AS accepted,
-  e.id IN (SELECT id FROM linked_vendors ${vendorId ? sql`WHERE "vendorId"::text=${vendorId}` : sql``}) AS linked,
+  (acc.id IS NOT NULL) AS accepted,
+  (lnk.id IS NOT NULL) AS linked,
   snap."relationshipFacts"#>>'{outcome,outcome}'=${emailImportOutcome.enum.failed} AS failed
   FROM scoped_emails e LEFT JOIN "OrderMail" original ON original.id=e."orderMailId" AND original."ledgerPartyId"=e."ledgerPartyId"
   LEFT JOIN "EmailReadSnapshot" snap ON snap."entityId"=e.id
-  LEFT JOIN latest_preview preview ON preview."emailId"=e.id`;
-export const emailFunnelCounts = sql`count(DISTINCT f.id)::int AS known,
- count(DISTINCT f.id) FILTER (WHERE classification=${mailboxClassification.enum.related})::int AS related,
- count(DISTINCT f.id) FILTER (WHERE classification=${mailboxClassification.enum.unrelated})::int AS disregarded,
- count(DISTINCT f.id) FILTER (WHERE dropped)::int AS "bodyDropped",
- count(DISTINCT f.id) FILTER (WHERE state=${emailCandidatePreview.options[0].shape.status.value})::int AS "previewReady",
- count(DISTINCT f.id) FILTER (WHERE state=${emailCandidatePreview.options[1].shape.status.value})::int AS "previewSkipped",
- count(DISTINCT f.id) FILTER (WHERE accepted)::int AS accepted,
- count(DISTINCT f.id) FILTER (WHERE linked)::int AS linked,
- count(DISTINCT f.id) FILTER (WHERE failed)::int AS failed,
- count(DISTINCT f.id) FILTER (WHERE status=${emailStatus.enum.pending})::int AS pending,
- count(DISTINCT f.id) FILTER (WHERE status=${emailStatus.enum.unsettled})::int AS unsettled`;
+  LEFT JOIN latest_preview preview ON preview."emailId"=e.id
+  LEFT JOIN accepted_ids acc ON acc.id=e.id
+  LEFT JOIN linked_ids lnk ON lnk.id=e.id`;
+export const emailFunnelCounts = sql`count(f.id)::int AS known,
+ count(f.id) FILTER (WHERE classification=${mailboxClassification.enum.related})::int AS related,
+ count(f.id) FILTER (WHERE classification=${mailboxClassification.enum.unrelated})::int AS disregarded,
+ count(f.id) FILTER (WHERE dropped)::int AS "bodyDropped",
+ count(f.id) FILTER (WHERE state=${emailCandidatePreview.options[0].shape.status.value})::int AS "previewReady",
+ count(f.id) FILTER (WHERE state=${emailCandidatePreview.options[1].shape.status.value})::int AS "previewSkipped",
+ count(f.id) FILTER (WHERE accepted)::int AS accepted,
+ count(f.id) FILTER (WHERE linked)::int AS linked,
+ count(f.id) FILTER (WHERE failed)::int AS failed,
+ count(f.id) FILTER (WHERE status=${emailStatus.enum.pending})::int AS pending,
+ count(f.id) FILTER (WHERE status=${emailStatus.enum.unsettled})::int AS unsettled`;
 const extra = z.object({
   recent: z.int(),
   baseline: z.int(),
@@ -60,6 +61,15 @@ export function emailEvidenceCtes(since?: string, vendorId?: string) {
     FROM "Email" WHERE ${notDeleted("Email")} ${period}
   ), link_decisions AS MATERIALIZED (
     SELECT * FROM ${emailLinkDecisionsSql}
+  ), email_event_bindings AS MATERIALIZED (
+    SELECT binding."factId"::uuid AS "eventId",
+      binding."scopeKey"::uuid AS "emailId",
+      split_part(binding."eventKey", ':', 1)::uuid AS "targetId",
+      split_part(binding."eventKey", ':', 2) AS checksum
+    FROM "EvidenceBinding" binding
+    WHERE binding."scopeKind" = 'emailState'
+      AND binding."factKind" = 'email.order-event'
+      AND binding.basis = ${sqlEnumConstant(bindingBasis, bindingBasis.enum.proven)}
   ), accepted_evidence AS MATERIALIZED (
     SELECT e.id AS "emailId", p."vendorId"
     FROM ${acceptedOrderPurchasesSql} accepted
@@ -81,18 +91,15 @@ export function emailEvidenceCtes(since?: string, vendorId?: string) {
       AND (account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = e."ledgerPartyId")
     UNION
     SELECT e.id, p."vendorId"
-    FROM "EvidenceBinding" binding
-    JOIN "OrderMailEvent" event ON event.id::text = binding."factId" AND event."supersededAt" IS NULL
-    JOIN scoped_emails e ON e.id::text = binding."scopeKey"
+    FROM email_event_bindings binding
+    JOIN "OrderMailEvent" event ON event.id = binding."eventId" AND event."supersededAt" IS NULL
+    JOIN scoped_emails e ON e.id = binding."emailId"
       AND e."orderMailId" = event."orderMailId"
-      AND e.checksum = split_part(binding."eventKey", ':', 2)
-    JOIN "Entity" target ON target.id::text = split_part(binding."eventKey", ':', 1)
+      AND e.checksum = binding.checksum
+    JOIN "Entity" target ON target.id = binding."targetId"
     JOIN "Purchase" p ON p.id = coalesce(target."mergedIntoId", target.id) AND ${notDeleted("p")}
     LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
-    WHERE binding."scopeKind" = 'emailState'
-      AND binding."factKind" = 'email.order-event'
-      AND binding.basis = ${sqlEnumConstant(bindingBasis, bindingBasis.enum.proven)}
-      AND (account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = e."ledgerPartyId")
+    WHERE (account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = e."ledgerPartyId")
       AND NOT EXISTS (
         SELECT 1 FROM link_decisions choice
         WHERE choice."originalId" = event."orderMailId"
@@ -102,12 +109,18 @@ export function emailEvidenceCtes(since?: string, vendorId?: string) {
             OR ((choice."eventId" IS NULL OR choice."eventId" = event.id) AND choice."purchaseId" = p.id)
           )
       )
+  ), accepted_ids AS MATERIALIZED (
+    SELECT DISTINCT "emailId" AS id FROM accepted_evidence
+    ${vendorId ? sql`WHERE "vendorId"::text=${vendorId}` : sql``}
+  ), linked_ids AS MATERIALIZED (
+    SELECT DISTINCT id FROM linked_vendors
+    ${vendorId ? sql`WHERE "vendorId"::text=${vendorId}` : sql``}
   ), latest_preview AS MATERIALIZED (
     SELECT DISTINCT ON (o."emailId") o."emailId", o.preview->>'status' AS state
     FROM "EmailCandidateObservation" o
     JOIN scoped_emails e ON e.id = o."emailId" AND o.preview->>'checksum' = e.checksum
     ORDER BY o."emailId", o."createdAt" DESC, o.id DESC
-  ), f AS MATERIALIZED (${facts(vendorId)}), attribution AS (
+  ), f AS MATERIALIZED (${facts()}), attribution AS (
     SELECT id,"vendorId" FROM f WHERE "vendorId" IS NOT NULL UNION SELECT id,"vendorId" FROM linked_vendors
   )`;
 }
@@ -135,19 +148,52 @@ export async function readEmailFunnels(db: Database) {
       JOIN "FinancialTransaction" t ON t.id=a."transactionId" AND ${notDeleted("t")}
       WHERE ${notDeleted("p")} AND p."vendorId" IS NOT NULL AND t."transactionDate">=current_date-30
     ) src GROUP BY "vendorId"
-  ), grain AS (
-    SELECT v.id,v.shortcode,v.name,f.id AS email_id FROM "Vendor" v LEFT JOIN attribution a ON a."vendorId"=v.id
-    LEFT JOIN f ON f.id=a.id WHERE ${notDeleted("v")} AND v."systemKey" IS NULL
-    UNION ALL SELECT NULL,NULL,NULL,f.id FROM (SELECT 1) seed LEFT JOIN f ON true
-  ) SELECT g.shortcode AS "vendorShortcode",g.name AS "vendorName", ${emailFunnelCounts},
-    count(f.id) FILTER (WHERE f."vendorId" IS NULL)::int AS "unattributedCount",
-    count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '30 days')::int AS recent,
-    count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '90 days' AND f."receivedAt"<now()-interval '30 days')::int AS baseline,
-    count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '30 days' AND (f.failed OR f.state=${emailCandidatePreview.options[1].shape.status.value}))::int AS "recentSkipped",
-    count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '90 days' AND f."receivedAt"<now()-interval '30 days' AND (f.failed OR f.state=${emailCandidatePreview.options[1].shape.status.value}))::int AS "baselineSkipped",
-    coalesce(ind.independent, 0)::int AS independent
-    FROM grain g LEFT JOIN f ON f.id=g.email_id LEFT JOIN independent_orders ind ON ind."vendorId"=g.id
-    GROUP BY g.id,g.shortcode,g.name,ind.independent ORDER BY g.name,g.id`,
+  ), vendor_agg AS (
+    SELECT a."vendorId", ${emailFunnelCounts},
+      count(f.id) FILTER (WHERE f."vendorId" IS NULL)::int AS "unattributedCount",
+      count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '30 days')::int AS recent,
+      count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '90 days' AND f."receivedAt"<now()-interval '30 days')::int AS baseline,
+      count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '30 days' AND (f.failed OR f.state=${emailCandidatePreview.options[1].shape.status.value}))::int AS "recentSkipped",
+      count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '90 days' AND f."receivedAt"<now()-interval '30 days' AND (f.failed OR f.state=${emailCandidatePreview.options[1].shape.status.value}))::int AS "baselineSkipped"
+    FROM attribution a JOIN f ON f.id=a.id
+    GROUP BY a."vendorId"
+  ), combined AS (
+    SELECT v.id, v.shortcode AS "vendorShortcode", v.name AS "vendorName",
+      coalesce(va.known, 0) AS known,
+      coalesce(va.related, 0) AS related,
+      coalesce(va.disregarded, 0) AS disregarded,
+      coalesce(va."bodyDropped", 0) AS "bodyDropped",
+      coalesce(va."previewReady", 0) AS "previewReady",
+      coalesce(va."previewSkipped", 0) AS "previewSkipped",
+      coalesce(va.accepted, 0) AS accepted,
+      coalesce(va.linked, 0) AS linked,
+      coalesce(va.failed, 0) AS failed,
+      coalesce(va.pending, 0) AS pending,
+      coalesce(va.unsettled, 0) AS unsettled,
+      coalesce(va."unattributedCount", 0) AS "unattributedCount",
+      coalesce(va.recent, 0) AS recent,
+      coalesce(va.baseline, 0) AS baseline,
+      coalesce(va."recentSkipped", 0) AS "recentSkipped",
+      coalesce(va."baselineSkipped", 0) AS "baselineSkipped",
+      coalesce(ind.independent, 0)::int AS independent
+    FROM "Vendor" v
+    LEFT JOIN vendor_agg va ON va."vendorId"=v.id
+    LEFT JOIN independent_orders ind ON ind."vendorId"=v.id
+    WHERE ${notDeleted("v")} AND v."systemKey" IS NULL
+    UNION ALL
+    SELECT NULL::uuid AS id, NULL::text AS "vendorShortcode", NULL::text AS "vendorName",
+      ${emailFunnelCounts},
+      count(f.id) FILTER (WHERE f."vendorId" IS NULL)::int AS "unattributedCount",
+      count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '30 days')::int AS recent,
+      count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '90 days' AND f."receivedAt"<now()-interval '30 days')::int AS baseline,
+      count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '30 days' AND (f.failed OR f.state=${emailCandidatePreview.options[1].shape.status.value}))::int AS "recentSkipped",
+      count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '90 days' AND f."receivedAt"<now()-interval '30 days' AND (f.failed OR f.state=${emailCandidatePreview.options[1].shape.status.value}))::int AS "baselineSkipped",
+      0::int AS independent
+    FROM f
+  ) SELECT "vendorShortcode", "vendorName", known, related, disregarded, "bodyDropped",
+      "previewReady", "previewSkipped", accepted, linked, failed, pending, unsettled,
+      "unattributedCount", recent, baseline, "recentSkipped", "baselineSkipped", independent
+    FROM combined ORDER BY "vendorName", id`,
   );
   const global = rows.find((row) => row.vendorShortcode === null)!;
   const vendors = rows.filter((row) => row.vendorShortcode !== null);

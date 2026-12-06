@@ -2,6 +2,7 @@ import {
   cookbookExtractionSchema,
   flattenCookbookRecipes,
 } from "@cubby/schemas/cookbook";
+import { emailPurchaseLinkState } from "@cubby/schemas/email-fields";
 import { entitySchema, entityRefKey, type Entity } from "@cubby/schemas/entity";
 /**
  * Referential-liveness audit: finds every LIVE row whose foreign key points at
@@ -108,6 +109,7 @@ import {
   mergedRecordKeySql,
 } from "~/server/db/helpers/record-key";
 import { cookbook, entityLink, expense, recipe } from "~/server/db/schema";
+import { emailLinkDecisionsForPurchasesSql } from "~/server/domains/email/repo/email-decision-sql";
 import { expenseDerivedReadSql } from "~/server/domains/expense/repo/expense-derived-read";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 import { lookupShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -1194,12 +1196,11 @@ export async function findShipmentFulfillmentAnomalies(
 ): Promise<ProblemItem<"shipmentFulfillmentAnomalies">[]> {
   const database = getDb(db);
   const event = shipmentEventKind.enum;
-  const linkedDecision = "linked";
   const deliveredMailEvent = "delivered";
   const [deliveredOpen, phantomUntracked, duplicateTracking, unlinkedShop] =
     await Promise.all([
       database.execute<DeliveredEmailOpenShipmentRow>(sql`
-        WITH open_shipments AS (
+        WITH open_shipments AS MATERIALIZED (
           SELECT s.id, s.shortcode, s."purchaseId"
           FROM "Shipment" s
           WHERE ${notDeleted("s")}
@@ -1217,11 +1218,11 @@ export async function findShipmentFulfillmentAnomalies(
           SELECT DISTINCT ON (d."purchaseId")
             d."purchaseId",
             e.shortcode AS "emailCode"
-          FROM "EmailPurchaseDecision" d
+          FROM ${emailLinkDecisionsForPurchasesSql(sql`SELECT DISTINCT "purchaseId" FROM open_shipments`)} d
           JOIN "OrderMailEvent" ome ON ome.id = d."eventId"
           JOIN "Email" e ON e."orderMailId" = ome."orderMailId" AND ${notDeleted("e")}
           WHERE d.active = true
-            AND d.decision = ${linkedDecision}
+            AND d.decision = ${emailPurchaseLinkState.enum.linked}
             AND ome."supersededAt" IS NULL
             AND ome.event = ${deliveredMailEvent}
           ORDER BY d."purchaseId", e."receivedAt" DESC NULLS LAST, e.shortcode
