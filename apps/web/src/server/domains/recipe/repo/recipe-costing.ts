@@ -576,6 +576,9 @@ export class RecipeCostingService {
     const ids = uniq(recipeIds);
     if (ids.length === 0) return 0;
     await markRecipesStale(this.db, ids);
+    const { requestDerivedCatchUp } =
+      await import("~/server/generic/derived/repo/rebuild");
+    await requestDerivedCatchUp(this.db);
     return ids.length;
   }
 

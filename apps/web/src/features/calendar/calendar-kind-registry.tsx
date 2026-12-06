@@ -194,7 +194,7 @@ const STATUS_MARKS = {
 } satisfies Record<TaskStatus | ProjectStatus, Icon>;
 
 const estimateText = (estimate: MeasureEstimate, unit: "kcal" | "cost") =>
-  estimate.status === "unavailable"
+  estimate.status === "unavailable" || estimate.status === "pending"
     ? null
     : unit === "kcal"
       ? formatEstimate(estimate, "kcal", "kcal")

@@ -3,6 +3,7 @@ import {
   type SnapshotProgress,
 } from "@cubby/schemas/derived-snapshot";
 import type { KernelJson } from "@cubby/schemas/kernel/machinery";
+import { searchableEntitySchema } from "@cubby/schemas/search";
 import { z } from "zod";
 
 import type { RepositoryQueryInput } from "~/server/db/repository-access.boundary";
@@ -10,6 +11,8 @@ import { getScheduledMachineryPassRpc } from "~/server/machinery/client";
 
 export const DERIVED_SNAPSHOT_PASS = "derived.snapshot";
 export const DERIVED_SNAPSHOT_KEY = "default";
+export const DERIVED_CATCH_UP_PASS = "derived.catch-up";
+export const DERIVED_CATCH_UP_KEY = "default";
 export const SNAPSHOT_FOLLOW_UP_LIMIT = 200;
 
 const empty = {
@@ -60,6 +63,30 @@ export function snapshotCursor(
     ...empty,
     ...z.record(z.string(), z.json()).parse(raw ?? {}),
   });
+}
+
+const dirtySearchRefSchema = z.object({
+  entityKind: searchableEntitySchema,
+  entityId: z.uuid(),
+});
+export type DirtySearchRef = z.infer<typeof dirtySearchRefSchema>;
+
+const catchUpCursorSchema = z.object({
+  phase: z.enum(["recipe_totals", "search"]).default("recipe_totals"),
+  afterRecipeId: z.uuid().nullable().default(null),
+  kindIndex: z.int().nonnegative().default(0),
+  skippedIds: z.array(z.uuid()).default([]),
+  dirtySearchRefs: z.array(dirtySearchRefSchema).default([]),
+  processed: z.int().nonnegative().default(0),
+});
+export type DerivedCatchUpCursor = z.infer<typeof catchUpCursorSchema>;
+
+export function catchUpCursor(
+  raw: KernelJson | null | undefined,
+): DerivedCatchUpCursor {
+  return catchUpCursorSchema.parse(
+    z.record(z.string(), z.json()).parse(raw ?? {}),
+  );
 }
 
 /** Published observation and resumable position live on HouseholdMachineryDO. */

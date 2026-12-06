@@ -156,6 +156,7 @@ const searchDiagnosticsSchema = z.object({
   fuzzyCount: z.number().int().nonnegative().optional(),
   candidateCount: z.number().int().nonnegative().optional(),
   returnedCount: z.number().int().nonnegative(),
+  unindexedCount: z.number().int().nonnegative().optional(),
   parsedTerms: z.array(z.string()).optional(),
   tsQuery: z.string().optional(),
   stages: z.array(searchStageTimingSchema).default([]),

@@ -26,6 +26,7 @@ const countFields = [
   "fuzzyCount",
   "candidateCount",
   "returnedCount",
+  "unindexedCount",
 ] as const;
 const chipClass = "rounded-sm bg-muted px-1 text-xs text-muted-foreground";
 const ms = (value: number) => `${Math.round(value)}ms`;
@@ -71,6 +72,11 @@ function LaneTiming({
       {d?.usedFuzzy && (
         <span className="rounded-sm bg-warning-surface px-1 text-warning-ink">
           Fuzzy fallback · {d.fuzzyCount ?? 0} rows
+        </span>
+      )}
+      {(d?.unindexedCount ?? 0) > 0 && (
+        <span className="rounded-sm bg-info-surface px-1 text-info">
+          {d!.unindexedCount} not yet indexed
         </span>
       )}
     </span>

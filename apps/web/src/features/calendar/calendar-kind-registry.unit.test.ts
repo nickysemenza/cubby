@@ -102,6 +102,33 @@ describe("Calendar Meal editor source intent", () => {
       entity: "meal",
     });
   });
+
+  it("omits pending cost and calorie estimates from the compact meal card", () => {
+    const id = testShortcode("meal", "MEL-4K7M");
+    const source = mealCalendarSourceFixture({
+      id,
+      name: "Synthetic supper",
+      date: "2026-10-10",
+      mealType: "dinner",
+    });
+    const item = mock(calendarMealItem, {
+      overrides: {
+        id,
+        title: "Synthetic supper",
+        name: "Synthetic supper",
+        startDate: "2026-10-10",
+        endDateExclusive: "2026-10-11",
+        source,
+        mealTotals: {
+          cost: { status: "pending", reason: "totals_missing" },
+          kcal: { status: "pending", reason: "totals_missing" },
+        },
+      },
+    });
+    const { card } = calendarItemPresentation(item, "2026-10-10");
+    expect(card.money).toBeNull();
+    expect(card.context).toBe("Dinner");
+  });
 });
 
 describe("Calendar Purchase card presentation", () => {

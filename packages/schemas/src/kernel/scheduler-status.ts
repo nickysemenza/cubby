@@ -79,6 +79,7 @@ const schedulerPassQueue = z.object({
   nextTickSlots: z.number().int().nonnegative(),
   lastDurationMs: z.number().nonnegative().nullable(),
   lastDoneAt: isoInstant.nullable(),
+  detail: z.string().nullable().optional(),
   actionTarget: schedulerPassActionTarget.nullable(),
 });
 export type SchedulerPassQueue = z.infer<typeof schedulerPassQueue>;

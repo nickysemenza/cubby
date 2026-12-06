@@ -23,7 +23,12 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { trimTextSql } from "~/server/db/computed/text-whitespace";
 import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/db/generated/declared-edges.gen";
-import { getDb, unwrapDb, withTransaction } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  getDb,
+  unwrapDb,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import {
   associatePendingImages,
   galleryBinding,
@@ -337,6 +342,14 @@ export const createMealWithEntityId = defineMutationWriter({
         entityId: created.id,
         action: "create",
       });
+      const { emitWrites } = await import("~/server/kernel/api");
+      await emitWrites(databaseForTransaction(tx), {
+        table: meal,
+        entity: "meal",
+        ids: [created.id],
+        columns: Object.keys(mealValues),
+        created: true,
+      });
       return created.id;
     });
     return readOutput({ entityId: id });
@@ -392,6 +405,14 @@ export const updateMeal = defineMutationWriter({
         entityKind: "meal",
         entityId: id,
         action: "update",
+      });
+      const { emitWrites } = await import("~/server/kernel/api");
+      await emitWrites(databaseForTransaction(tx), {
+        table: meal,
+        entity: "meal",
+        ids: [id],
+        columns: Object.keys(mealPatch),
+        created: false,
       });
     });
     return readOutput({ entityId: id, detachedImageKeys });

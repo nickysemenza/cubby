@@ -54,7 +54,12 @@ import {
   DECLARED_EDGE_DELETE_HOOKS,
   DECLARED_EDGE_DELETE_POLICIES,
 } from "~/server/db/generated/declared-edges.gen";
-import { getDb, unwrapDb, withTransaction } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  getDb,
+  unwrapDb,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import {
   associatePendingImages,
   galleryBinding,
@@ -791,6 +796,26 @@ const createRecipeReturningId = async (
       action: "create",
     });
 
+    const { emitWrites } = await import("~/server/kernel/api");
+    await emitWrites(databaseForTransaction(tx), {
+      table: recipe,
+      entity: "recipe",
+      ids: [createdRecipeId],
+      columns: [
+        "name",
+        "sourceType",
+        "sourceUrl",
+        "sourceLabel",
+        "cookbookId",
+        "yield",
+        "servings",
+        "tags",
+        "notes",
+        "forkedFromRecipeId",
+      ],
+      created: true,
+    });
+
     return { id: createdRecipeId, shortcode: createdRecipe.shortcode };
   });
 };
@@ -999,6 +1024,7 @@ const upsertRecipeMatching = async (
         yield: input.yield ?? null,
         servings: input.servings ?? null,
         ...recipeMetaToColumns(input.meta),
+        totalsComputedAt: null,
         updatedAt: new Date(),
       };
       if (input.tags !== undefined) recipeUpdates.tags = input.tags ?? [];
@@ -1009,6 +1035,14 @@ const upsertRecipeMatching = async (
         existingId,
       );
       await replaceRecipeSections(tx, updatedRecipe.id, input.sections);
+      const { emitWrites } = await import("~/server/kernel/api");
+      await emitWrites(databaseForTransaction(tx), {
+        table: recipe,
+        entity: "recipe",
+        ids: [updatedRecipe.id],
+        columns: Object.keys(recipeUpdates),
+        created: false,
+      });
       return { id: updatedRecipe.id, shortcode: updatedRecipe.shortcode };
     });
 
@@ -1191,6 +1225,20 @@ export const updateRecipe = defineMutationWriter({
           changes,
         });
       }
+
+      const { emitWrites } = await import("~/server/kernel/api");
+      await emitWrites(databaseForTransaction(tx), {
+        table: recipe,
+        entity: "recipe",
+        ids: [id],
+        columns: [
+          ...Object.keys(updates).filter(
+            (key) => key !== "sections" && key !== "pendingImageIds",
+          ),
+          ...(updates.sections ? ["updatedAt"] : []),
+        ],
+        created: false,
+      });
 
       return readOutput(
         {

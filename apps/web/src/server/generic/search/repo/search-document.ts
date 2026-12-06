@@ -1,7 +1,10 @@
 export { requestedRows as searchRequestedRows } from "~/server/db/helpers/requested";
 import { entityRefKey, entitySchema } from "@cubby/schemas/entity";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
-import { entityMembership } from "@cubby/schemas/entity-manifest";
+import {
+  entityManifest,
+  entityMembership,
+} from "@cubby/schemas/entity-manifest";
 import { entitySummary } from "@cubby/schemas/entity-summary";
 import {
   embeddableEntities,
@@ -1362,3 +1365,22 @@ export type SearchDocumentCursor = {
   entityKind: SearchableEntity;
   entityId: string;
 };
+
+/** SQL expression returning the count of live entities missing a `SearchDocument` row. */
+export function unindexedSearchDocumentsSql(
+  entityKinds: readonly SearchableEntity[],
+): SQL {
+  const terms = entityKinds.flatMap((kind) => {
+    const table = entityManifest[kind].dbTable;
+    if (!table) return [];
+    return [
+      sql`GREATEST(
+        0,
+        (SELECT count(*)::int FROM ${sql.identifier(table)} t WHERE ${notDeleted("t")})
+        - (SELECT count(*)::int FROM "SearchDocument" sd WHERE sd."entityKind" = ${searchEntitySql(kind)} AND ${notDeleted("sd")})
+      )`,
+    ];
+  });
+  if (terms.length === 0) return sql`0::integer`;
+  return sql`(${sql.join(terms, sql` + `)})::integer`;
+}
