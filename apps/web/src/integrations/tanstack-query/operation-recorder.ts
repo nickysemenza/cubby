@@ -155,8 +155,13 @@ const finishCachedQuery = (hash: string, outcome: OperationOutcome): void => {
   });
 };
 
-/** Install once when the browser QueryClient is created, before hydration. */
+/**
+ * Install once when the browser QueryClient is created, before hydration.
+ * The cache subscriptions only feed the perf overlay, so nothing installs
+ * while the `perfOverlay` flag is off.
+ */
 export function installOperationRecorder(queryClient: QueryClient): () => void {
+  if (!FLAGS.perfOverlay) return () => {};
   const unsubscribeQuery = queryClient.getQueryCache().subscribe((event) => {
     const query = event.query;
     const descriptor = operationDescriptor(query.queryKey, query.meta);

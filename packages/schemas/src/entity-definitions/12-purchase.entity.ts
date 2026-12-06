@@ -1307,6 +1307,8 @@ export const { definition, readSchemas } = defineEntityModel({
           columnBar: true,
           detail: false,
           columnLabel: "Total",
+          // Beside Vendor and Date, so the amount is on screen at 1280px.
+          listOrder: 2,
           width: "sm",
           format: "signedCurrency",
           mobile: { slot: "trailing", priority: 5 },

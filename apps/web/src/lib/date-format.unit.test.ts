@@ -1,7 +1,13 @@
 import { TZDate } from "@date-fns/tz";
 import { describe, expect, it } from "vitest";
 
-import { formatCalendarDay, formatInstant } from "./date-format";
+import { wasmFormat } from "~/lib/wasm";
+
+import {
+  formatCalendarDay,
+  formatInstant,
+  formatPlainDate,
+} from "./date-format";
 
 // Household zone is America/Los_Angeles: PDT (UTC-7) until 2026-11-01 02:00
 // local, PST (UTC-8) after; PST until 2026-03-08 02:00 local, PDT after.
@@ -84,5 +90,53 @@ describe("formatCalendarDay", () => {
     expect(formatCalendarDay("not-a-date", "dateShort")).toBe("not-a-date");
     expect(formatCalendarDay("2026-13-45", "dateShort")).toBe("2026-13-45");
     expect(formatCalendarDay("", "dateShort")).toBe("");
+  });
+});
+
+// formatPlainDate mirrors recipebridge `format_plain_date` so the shell never
+// loads the WASM for it; these cases pin it to the real WASM output.
+describe("formatPlainDate matches the WASM formatter", () => {
+  const cases = [
+    "2026-01-05",
+    "2026-12-31",
+    "2024-02-29",
+    "2025-02-29",
+    "2000-02-29",
+    "1900-02-29",
+    "2026-04-30",
+    "2026-04-31",
+    "2026-00-10",
+    "2026-13-01",
+    "2026-01-00",
+    "2026-01-32",
+    "0000-01-01",
+    "0001-01-01",
+    "0099-12-31",
+    "9999-12-31",
+    "2026-1-05",
+    "2026/01/05",
+    "2026-01-05T00:00",
+    " 2026-01-05",
+    "２０２６-01-05",
+    "2026-01-0a",
+    "+026-01-05",
+    "",
+    "not-a-date",
+  ];
+  it.each(cases)("%j", (value) => {
+    expect(formatPlainDate(value)).toBe(wasmFormat.format_plain_date(value));
+  });
+
+  it("matches every day of a leap and a common year", () => {
+    for (const year of [2024, 2026, 1900, 2000]) {
+      for (let month = 1; month <= 12; month += 1) {
+        for (let day = 0; day <= 32; day += 1) {
+          const value = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+          expect(formatPlainDate(value)).toBe(
+            wasmFormat.format_plain_date(value),
+          );
+        }
+      }
+    }
   });
 });

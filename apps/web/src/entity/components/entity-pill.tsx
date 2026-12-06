@@ -29,6 +29,7 @@ export function EntityPill({
   fact,
   state,
   replaced,
+  preview,
 }: {
   entity: Entity;
   id: string;
@@ -44,6 +45,12 @@ export function EntityPill({
   displayImage: ImageUrlSummary | null;
   emoji?: string | null;
   fallback?: ReactNode;
+  /**
+   * The mark's image hover preview. A pill inside a hover-card link passes
+   * `false`: the link's card already previews the record, and a second
+   * interactive preview must not nest inside the link.
+   */
+  preview?: boolean;
 }) {
   const slots = useRecordPillSlots();
   // An emoji replaces the image, so the pill never joins the image batch.
@@ -69,6 +76,7 @@ export function EntityPill({
           emoji={emoji}
           fallback={fallback}
           size="pill"
+          preview={preview}
         />
       }
     />

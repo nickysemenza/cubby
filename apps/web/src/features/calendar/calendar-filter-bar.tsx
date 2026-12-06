@@ -7,11 +7,11 @@ import { useDeferredEntityRosters } from "~/entity/hooks/use-deferred-reference-
 import { ManifestFilterBar } from "~/entity/table/manifest-filter-bar";
 
 import {
-  calendarKinds,
   useCalendarFilterSpecs,
   calendarScheduleFilterSpecs,
 } from "./calendar-filter-specs";
 import { KIND_ICONS } from "./calendar-icons";
+import { calendarKinds } from "./calendar-search";
 
 const KIND_PILLS: readonly {
   kind: CalendarSourceKind;

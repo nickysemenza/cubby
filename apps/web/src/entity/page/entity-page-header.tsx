@@ -19,11 +19,14 @@ import {
 } from "~/entity/entities";
 import { useRecordSequence } from "~/entity/entity-detail/record-sequence";
 import { ImageChainPopover } from "~/entity/fields/explanation/image-chain";
-import { useEntityMetadata } from "~/entity/metadata";
+import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import { hubForRoute, hubTabForPath } from "~/entity/navigation/hubs";
 import { getEntityNavGroup } from "~/entity/navigation/nav-items";
 import { RecordTitle } from "~/entity/page/record-title";
+import { readPathValue } from "~/entity/read-path";
+import { householdLocalDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
+import { useHouseholdToday } from "~/lib/use-household-today";
 import { PageHeader } from "~/ui/layout/page-header";
 import {
   domainForEntity,
@@ -33,6 +36,47 @@ import {
 import { PrevNextButtons } from "~/ui/navigation/prev-next-buttons";
 import { CopyableShortcode } from "~/ui/values/copyable-shortcode";
 import { DateDisplay } from "~/ui/values/date-display";
+
+/** Whether a date or instant falls after the household's `today`. */
+function isAfterToday(value: unknown, today: string): boolean {
+  const raw = value instanceof Date ? value.toISOString() : value;
+  if (typeof raw !== "string" || raw === "") return false;
+  if (/^\d{4}-\d{2}-\d{2}$/u.test(raw)) return raw > today;
+  const instant = new Date(raw);
+  return (
+    !Number.isNaN(instant.getTime()) && householdLocalDate(instant) > today
+  );
+}
+
+/**
+ * The declared `hero.when`, labelled in the date's tense: its `futureLabel`
+ * while the date is still ahead of the household's today ("Planned"), its
+ * `label` from that day on ("Eaten"). Before the clock mounts (server render)
+ * it reads the declared `label`.
+ */
+function useHeroWhen(entity: Entity, record: object | null) {
+  const queryClient = useQueryClient();
+  const today = useHouseholdToday();
+  if (record === null) return null;
+  const when = entityHeroWhen(queryClient, entity, record);
+  const declared: {
+    field: string;
+    label?: string;
+    futureLabel?: string;
+  } | null = entityMetadata(queryClient, entity).summary.detail.hero.when;
+  if (when === null || !declared?.futureLabel || today === undefined)
+    return when;
+  const field = entityMetadata(queryClient, entity).fields.fields.find(
+    (candidate) => candidate.key === declared.field,
+  );
+  const value = readPathValue(
+    record,
+    field?.display.readPath ?? field?.readKey ?? declared.field,
+  );
+  return isAfterToday(value, today)
+    ? { ...when, label: declared.futureLabel }
+    : when;
+}
 
 /** Authored action hierarchy for a record header. */
 export interface DetailHeroActions {
@@ -188,7 +232,6 @@ export function DetailPageHeader({
   heroImages,
   heroDisplayImage,
 }: DetailPageHeaderProps) {
-  const queryClient = useQueryClient();
   useEntityMetadata(entity);
   const parsedRawData = detailRawDataSchema.safeParse(rawData);
   const createdAt = parsedRawData.success
@@ -196,9 +239,10 @@ export function DetailPageHeader({
     : undefined;
   const validCreatedAt =
     createdAt !== undefined && !Number.isNaN(new Date(createdAt).getTime());
-  const when = parsedRawData.success
-    ? entityHeroWhen(queryClient, entity, parsedRawData.data)
-    : null;
+  const when = useHeroWhen(
+    entity,
+    parsedRawData.success ? parsedRawData.data : null,
+  );
   const cover = heroImages?.[0];
   // One line with the trail: the code leads below `md`, where the trail hides
   // it, and every later fact carries its own separator, so none can orphan one.
@@ -310,13 +354,10 @@ export function RecordTitleBar({
   heroImages,
   heroDisplayImage,
 }: DetailPageHeaderProps) {
-  const queryClient = useQueryClient();
   const metadata = useEntityMetadata(entity);
   const sequence = useRecordSequence(entity, heroNo ?? "");
   const parsed = detailRawDataSchema.safeParse(rawData);
-  const when = parsed.success
-    ? entityHeroWhen(queryClient, entity, parsed.data)
-    : null;
+  const when = useHeroWhen(entity, parsed.success ? parsed.data : null);
   const cover = heroImages?.[0];
   const noun = metadata.summary.singular.toLocaleLowerCase();
   return (

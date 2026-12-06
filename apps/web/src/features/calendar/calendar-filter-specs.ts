@@ -1,5 +1,4 @@
 import {
-  calendarSources,
   calendarSourceEntity,
   type CalendarSourceKind,
 } from "@cubby/schemas/calendar";
@@ -17,10 +16,8 @@ import {
 } from "~/entity/filter-manifest";
 import { entityMetadata, entityMetadataQueryOptions } from "~/entity/metadata";
 
-// SAFETY: calendarSources is exhaustive over the CalendarSourceKind union.
-export const calendarKinds = Object.keys(
-  calendarSources,
-) as CalendarSourceKind[];
+import { calendarKinds } from "./calendar-search";
+
 export const calendarFilterKey = (kind: CalendarSourceKind, key: string) =>
   `${kind}.${key}`;
 

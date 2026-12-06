@@ -10,12 +10,11 @@ import {
   emailLinkedSql,
   historyHeldEmailSql,
 } from "~/server/domains/email/repo/email-sql";
-import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
-const EMAIL_QUALITY_RULES_VERSION = 2;
+const EMAIL_QUALITY_RULES_VERSION = 3;
 
 type EmailQualityRecord = Awaited<
   ReturnType<typeof loadEmailQualityRecords>
@@ -54,7 +53,6 @@ export const emailChecks = defineStoredEntityChecks({
       (r) => r.classification === "related",
       observed((r) => r.linked || r.completedImport),
     ),
-    email_display_image: observed((r) => r.hasDisplayImage),
   },
 });
 
@@ -112,7 +110,6 @@ async function loadEmailQualityRecords(
     )`,
       linked: emailLinkedSql(),
       completedImport: sql<boolean>`"Email"."completedImport"`,
-      hasDisplayImage: sql<boolean>`${entityDisplayImagePresenceSql("email", sql`${email.id}`)}`,
     })
     .from(scopedEmails)
     .leftJoin(orderMail, eq(orderMail.id, email.orderMailId));

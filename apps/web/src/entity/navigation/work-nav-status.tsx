@@ -6,6 +6,7 @@ import { formatCount } from "~/lib/number-format";
 import { useHydrated } from "~/ui/hooks/use-hydrated";
 
 import {
+  BadgeCount,
   BadgeLink,
   BadgeWarning,
   useBadgeMayBeStale,
@@ -55,10 +56,7 @@ export function WorkBadgeLink(link: BadgeLinkProps) {
               <span className="sr-only">{formatCount(needsYou)} need you</span>
             </span>
           ) : (
-            <>
-              <span aria-hidden="true">{formatCount(needsYou)}</span>
-              <span className="sr-only">{formatCount(needsYou)} need you</span>
-            </>
+            <BadgeCount count={needsYou} noun="need you" />
           ))}
       </span>
     ) : null;

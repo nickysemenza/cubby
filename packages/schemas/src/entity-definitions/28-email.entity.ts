@@ -414,6 +414,7 @@ export const { definition, readSchemas } = defineEntityModel({
       ],
     },
     list: {
+      primarySearch: { key: "q", placeholder: "Search sender or subject..." },
       rail: [{ field: "receivedAt" }],
       views: ["table"],
       links: [{ label: "Order coverage", path: "/system/sources" }],
@@ -520,7 +521,9 @@ export const { definition, readSchemas } = defineEntityModel({
         control: { kind: "select", options: relevanceOptions },
         display: {
           columnGroup: "Review",
-          columnLabel: "Relevance",
+          // "Relevance" names the pipeline's own column; this one is the review.
+          columnLabel: "Reviewed",
+          listHidden: true,
           optionRole: "status",
           optionColor: "neutral-status",
         },
@@ -718,12 +721,13 @@ export const { definition, readSchemas } = defineEntityModel({
             },
           ],
         },
-        // The Email page's Purchase links ledger shows these with actions.
+        // The Email page's Purchase links ledger shows these with actions; the
+        // glance and facts read each pair's label, never the raw rows.
         display: {
           columnGroup: "Import",
-          detail: false,
           listHidden: true,
           labelPath: "purchaseLinks[].label",
+          detailLabelPath: "purchaseLinks[].label",
           renderer: { list: "purchase-links" },
         },
         validation: readOnly(z.array(emailPurchaseLink).nullable()),
@@ -898,6 +902,8 @@ export const { definition, readSchemas } = defineEntityModel({
       },
     },
     sort: {
+      // Newest mail first; shortcode order ties across one import batch.
+      defaultOverride: "receivedAt",
       fields: [
         "shortcode",
         "receivedAt",
@@ -1073,6 +1079,15 @@ export const { definition, readSchemas } = defineEntityModel({
         ],
       },
       {
+        columnId: "q",
+        field: "search",
+        kind: "text",
+        label: "Search",
+        placeholder: "Search sender or subject...",
+        deriveSchema: true,
+        anyOf: ["sender", "subject"],
+      },
+      {
         columnId: "sender",
         kind: "text",
         placeholder: "Filter by sender...",
@@ -1236,6 +1251,8 @@ export const { definition, readSchemas } = defineEntityModel({
     // Relevance-conditional Email pipeline gaps; an unrelated Email can only
     // lack a member review.
     dataQuality: {
+      // Mail has no imagery to complete.
+      displayImage: false,
       exceptions: true,
       // Rows the stored evaluator reads beyond its own row (ADR 0021).
       inputs: [

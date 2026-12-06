@@ -94,3 +94,19 @@ describe("display-format golden vectors", () => {
     },
   );
 });
+
+// formatText mirrors recipebridge `format_text` so the shell never loads the
+// WASM for it; these cases pin it to the real WASM output.
+describe("formatText matches the WASM formatter", () => {
+  const values = [undefined, null, "", "0", "No", " ", "Pantry"];
+  const labels = [undefined, "", "Unknown"];
+  it.each(values)("value %j", (value) => {
+    for (const label of labels) {
+      for (const detail of [false, true]) {
+        expect(formatText(value, label, detail)).toBe(
+          wasmFormat.format_text(value ?? undefined, label, detail),
+        );
+      }
+    }
+  });
+});

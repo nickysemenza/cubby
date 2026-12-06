@@ -203,7 +203,10 @@ function CalendarItemPresentation({
   const money = card.money && (
     <span
       className={cn(
-        "shrink-0 font-mono text-xs tabular-nums",
+        "font-mono text-xs tabular-nums",
+        // A card's figure may be a range ("$4.20–$12.50"); it yields to the
+        // title in a narrow cell instead of pushing the title to zero width.
+        variant === "card" ? "min-w-0 truncate" : "shrink-0",
         MONEY_TONE[card.money.tone],
       )}
     >
@@ -260,7 +263,7 @@ function CalendarItemPresentation({
       <span className="flex min-w-0 items-center gap-1 text-sm leading-4">
         {mark}
         <span
-          className="min-w-0 flex-1 truncate font-medium"
+          className="min-w-[min(4rem,100%)] flex-1 truncate font-medium"
           title={item.title}
         >
           {item.title}

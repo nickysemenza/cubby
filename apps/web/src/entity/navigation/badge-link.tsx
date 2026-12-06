@@ -2,6 +2,7 @@ import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
 import { hashKey, useQueryClient, type QueryKey } from "@tanstack/react-query";
 import { useSyncExternalStore, type ReactElement, type ReactNode } from "react";
 
+import { formatCompactCount, formatCount } from "~/lib/number-format";
 import {
   badgeMayBeStale,
   subscribeBadgeFreshness,
@@ -36,6 +37,24 @@ export function BadgeWarning({
     <>
       <WarningIcon aria-hidden className="size-3.5 shrink-0 text-warning-ink" />
       <span className="sr-only">{label}</span>
+    </>
+  );
+}
+
+/**
+ * A sidebar count: compact on screen (`544K`, `1.2M`) so the row never
+ * crowds, with the exact figure as its hover title and accessible text.
+ */
+export function BadgeCount({ count, noun }: { count: number; noun: string }) {
+  const exact = formatCount(count);
+  return (
+    <>
+      <span aria-hidden="true" title={exact}>
+        {Math.abs(count) < 1000 ? exact : formatCompactCount(count, 1)}
+      </span>
+      <span className="sr-only">
+        {exact} {noun}
+      </span>
     </>
   );
 }

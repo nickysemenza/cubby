@@ -1989,7 +1989,8 @@ export default defineEntity(
             view: {
               key: "blockedBy",
               columnGroup: "Dependencies",
-              defaultVisible: true,
+              // The editable blockedByIds column already reads "Blocked by".
+              defaultVisible: false,
             },
           }),
         "project.project.blocked-by",

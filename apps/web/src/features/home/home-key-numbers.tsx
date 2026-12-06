@@ -91,7 +91,7 @@ export function HomeKeyNumbers({ asOf }: { asOf: HomeAsOfWindow }) {
     },
     {
       id: "pantry",
-      label: "Pantry on hand",
+      label: "Inventory on hand",
       change: { identity: "home:pantry", value: pantry.data?.total },
       value: figure(pantry, (data) => formatCurrency(data.total)),
       context: "Recorded value",

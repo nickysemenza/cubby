@@ -16,6 +16,8 @@ import type {
 // columns align by digit; dates keep the sans with tabular figures.
 const NUMERIC_CELL = "text-right font-mono text-xs tabular-nums";
 const MONO_CELL = "font-mono text-xs";
+// An amount reads whole or not at all: it never wraps or clips mid-figure.
+const MONEY_CELL = "whitespace-nowrap min-w-22";
 
 /**
  * Everything a body cell derives from its column alone. Entity-aware cells
@@ -71,6 +73,7 @@ export function columnRenderMeta<TData extends RowData>(
       cellClassName,
       meta?.numeric && NUMERIC_CELL,
       meta?.mono && MONO_CELL,
+      meta?.valueKind === "money" && MONEY_CELL,
       meta?.className,
       // Pinned cells need an opaque surface to cover scrolled content, and
       // must still take the row's hover wash like their neighbours.

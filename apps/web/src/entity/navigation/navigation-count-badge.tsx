@@ -7,9 +7,9 @@ import { useQuery } from "@tanstack/react-query";
 import { useCallback } from "react";
 
 import { dashboard } from "~/integrations/tanstack-query/generated/domains/dashboard.gen";
-import { formatCount } from "~/lib/number-format";
 
 import {
+  BadgeCount,
   BadgeLink,
   BadgeWarning,
   useBadgeMayBeStale,
@@ -61,12 +61,7 @@ function CountBadgeLink({
         (count !== undefined || stale) && (
           <span className="ml-auto flex shrink-0 items-center gap-1 pl-1 font-mono text-xs text-muted-foreground/80 tabular-nums">
             {stale && <BadgeWarning />}
-            {count !== undefined && (
-              <>
-                <span aria-hidden="true">{formatCount(count)}</span>
-                <span className="sr-only">{formatCount(count)} records</span>
-              </>
-            )}
+            {count !== undefined && <BadgeCount count={count} noun="records" />}
           </span>
         )
       }

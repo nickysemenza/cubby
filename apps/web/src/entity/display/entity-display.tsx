@@ -318,7 +318,7 @@ function renderFormattedScalar(
     case "join": {
       const items = listItems(value);
       if (!items) return renderScalarValue(value, surface);
-      const joined = items.map(String).join(", ");
+      const joined = items.map(joinItemLabel).filter(Boolean).join(", ");
       return joined ? (
         <span className="text-xs text-muted-foreground">{joined}</span>
       ) : (
@@ -487,6 +487,19 @@ function isAddableEmpty<TRecord extends object>(
   );
 }
 
+// A joined list item that is a structured row names itself by its first label
+// field; it never stringifies to `[object Object]`.
+function joinItemLabel(item: unknown): string {
+  if (item === null || item === undefined) return "";
+  if (typeof item !== "object") return String(item);
+  const fields = new Map(Object.entries(item));
+  for (const key of ["label", "title", "displayName", "name", "source"]) {
+    const label = fields.get(key);
+    if (typeof label === "string" && label) return label;
+  }
+  return "";
+}
+
 function readScalarField<TRecord extends object>(
   queryClient: QueryClient,
   entity: Entity,
@@ -509,7 +522,7 @@ function readScalarField<TRecord extends object>(
   const root = field.readKey ?? field.key;
   // A scalar inside a structured result must use that same selected snapshot.
   const value = resolution
-    ? readPath?.startsWith(`${root}.`)
+    ? readPath?.startsWith(`${root}.`) || readPath?.startsWith(`${root}[`)
       ? readPathValue({ [root]: resolvedValue }, readPath)
       : resolvedValue
     : stored;
@@ -1088,13 +1101,15 @@ const renderDateRangeValue = <TRecord extends object>(
   const value = readDateRange(record, field);
   if (value === null) return <NoneValue />;
   const period = field.dateRange?.semantics === "period";
+  // One unbreakable run so the date never clips; the flex gap spaces it, the
+  // trailing space keeps the text content readable.
   return (
-    <span>
+    <span className="inline-flex items-baseline gap-1 whitespace-nowrap">
       {period && value.start && !value.end
         ? "From "
         : !value.start
           ? "Through "
-          : ""}
+          : null}
       <DateDisplay
         start={value.start}
         end={value.end}

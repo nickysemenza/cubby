@@ -1731,10 +1731,15 @@ const buildMetadataSchemas = () => {
             /**
              * A date or timestamp field recording when the thing happened,
              * shown before the ingest `createdAt`. `label` defaults to the
-             * field's label.
+             * field's label; `futureLabel` replaces it while the value is
+             * still ahead of today (a meal is "Planned", then "Eaten").
              */
             when: orNull(
-              z.strictObject({ field: fieldKey, label: z.string().optional() }),
+              z.strictObject({
+                field: fieldKey,
+                label: z.string().optional(),
+                futureLabel: z.string().optional(),
+              }),
             ),
             /** Workflow verbs after the derived `edit` (present with an update contract). */
             extraActions: list(actionKey),

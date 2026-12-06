@@ -75,8 +75,10 @@ export function HandledPage({
       layout="full"
       bodyGutter="standard"
       actions={
+        // Opens the "Find suggestions" dialog, whose own button starts the
+        // Sweep. No ellipsis: in Cubby a trailing "…" marks work in progress.
         <Button variant="outline" onClick={() => setFinding(true)}>
-          Find suggestions…
+          Find suggestions
         </Button>
       }
     >

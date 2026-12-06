@@ -953,8 +953,11 @@ export const { definition, readSchemas } = defineEntityModel(
           // changes from "References" to "Source" as an accepted consequence
           // — same as accountId's "Account ID" -> "Account" ripple.
           control: { kind: "specialized", renderer: "source-refs" },
+          // Cells print the server-composed "source: id" text: a resolved
+          // envelope carries the raw ref objects, which never read as text.
           display: {
             columnGroup: "Evidence",
+            labelPath: "sourceRefsLabel",
             detailLabelPath: "sourceRefsLabel",
             listHidden: true,
             readPath: "sourceRefs[].source",

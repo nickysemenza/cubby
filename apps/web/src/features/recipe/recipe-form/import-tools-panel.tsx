@@ -7,6 +7,7 @@ import { LinkIcon } from "@phosphor-icons/react/dist/csr/Link";
 import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
 import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { cn } from "cn";
+import { useId } from "react";
 import { type Control, Controller } from "react-hook-form";
 
 import { roundTo } from "~/lib/round-to";
@@ -117,6 +118,7 @@ function ScrapeImportPanel({
   progress: { done: number; total: number };
   onScrape: () => void;
 }) {
+  const urlId = useId();
   return (
     <div
       className={cn(
@@ -124,13 +126,14 @@ function ScrapeImportPanel({
         !open && "hidden",
       )}
     >
-      <FormFieldGroup label="URL (Optional)">
+      <FormFieldGroup label="Recipe URL (optional)" htmlFor={urlId}>
         <Row gap="sm">
           <Controller
             control={control}
             name="meta.url"
             render={({ field }) => (
               <Input
+                id={urlId}
                 placeholder="Enter recipe URL"
                 value={field.value ?? ""}
                 onChange={(event) => field.onChange(event.target.value || null)}
@@ -439,6 +442,7 @@ export function ImportToolsPanel({
   onExtractPdf: () => void;
   onImportAll: () => void;
 }) {
+  const sourceUrlId = useId();
   return (
     <>
       <ImportToolToolbar
@@ -657,12 +661,13 @@ export function ImportToolsPanel({
           openTool !== "html" && "hidden",
         )}
       >
-        <FormFieldGroup label="Source URL">
+        <FormFieldGroup label="Source URL" htmlFor={sourceUrlId}>
           <Controller
             control={control}
             name="meta.url"
             render={({ field }) => (
               <Input
+                id={sourceUrlId}
                 placeholder="https://example.com/the-recipe (auto-detected from pasted HTML if blank)"
                 value={field.value ?? ""}
                 onChange={(e) => field.onChange(e.target.value || null)}

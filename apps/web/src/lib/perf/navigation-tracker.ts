@@ -1,5 +1,7 @@
 import type { AnyRouter } from "@tanstack/react-router";
 
+import { FLAGS } from "~/lib/flags";
+
 import { recordNavigation } from "./perf-store";
 
 type PendingNavigation = {
@@ -11,10 +13,11 @@ type PendingNavigation = {
 /**
  * Captures client-navigation time through the first paint after TanStack Router
  * renders. This is deliberately installed once with the router, not from a
- * route component, so cancelled and nested navigations share one clock.
+ * route component, so cancelled and nested navigations share one clock. It
+ * only feeds the perf overlay, so nothing installs while that flag is off.
  */
 export function installNavigationTracker(router: AnyRouter): () => void {
-  if (globalThis.window === undefined) return () => {};
+  if (!FLAGS.perfOverlay || globalThis.window === undefined) return () => {};
   let pending: PendingNavigation | undefined;
   let pendingTimer: number | undefined;
 

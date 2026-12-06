@@ -10,7 +10,7 @@ const loadTaskQualityRecords = qualityCheck.records("task", task, {
 });
 
 /** Bump when the rules or their declared scoring metadata change. */
-const TASK_QUALITY_RULES_VERSION = 1;
+const TASK_QUALITY_RULES_VERSION = 2;
 type TaskQualityRecord = Awaited<
   ReturnType<typeof loadTaskQualityRecords>
 >[number];
@@ -22,7 +22,6 @@ export const taskChecks = defineStoredEntityChecks({
   rulesVersion: TASK_QUALITY_RULES_VERSION,
   load: loadTaskQualityRecords,
   checks: {
-    task_display_image: qualityCheck.hasImage,
     task_due_range: qualityCheck.when(
       (r: TaskQualityRecord) => r.dueDate !== null && r.dueEndDate !== null,
       observed((r) => r.dueEndDate! >= r.dueDate!),

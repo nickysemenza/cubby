@@ -33,7 +33,10 @@ export interface RecentActivityFeedOperations {
   readonly auditLog: AuditLogListOperations;
 }
 
-const GUTTER = "grid grid-cols-[5rem_minmax(0,1fr)] gap-x-3 max-sm:grid-cols-1";
+// Container queries, not viewport breakpoints: the feed sits in Home's narrow
+// right rail on wide screens, so its own width decides when the day gutter
+// and the per-change columns fit.
+const GUTTER = "grid grid-cols-1 gap-x-3 @md:grid-cols-[5rem_minmax(0,1fr)]";
 
 /**
  * Home's "What changed": the latest recorded changes grouped by household
@@ -133,7 +136,7 @@ function ChangesByDay({
           : [],
       )}
     >
-      <div className="pt-0.5">
+      <div className="@container pt-0.5">
         <dl className={`${GUTTER} gap-y-2`}>
           {days.map(({ day, groups }) => (
             <Fragment key={day}>
@@ -161,7 +164,7 @@ function ChangesByDay({
                 void activity.fetchNextPage({ cancelRefetch: false })
               }
               disabled={!hydrated || activity.isFetchingNextPage}
-              className="col-start-2 justify-self-start rounded-sm text-xs text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring disabled:text-muted-foreground max-md:min-h-11 max-sm:col-start-1"
+              className="col-start-1 justify-self-start rounded-sm text-xs text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring disabled:text-muted-foreground max-md:min-h-11 @md:col-start-2"
             >
               {activity.isFetchingNextPage ? "Loading…" : "Show older"}
             </button>
@@ -183,7 +186,7 @@ function DayAge({ day, today }: { day: string; today: string }) {
   const age = differenceInCalendarDays(parseISO(today), parseISO(day));
   if (age < 2) return null;
   return (
-    <span className="block text-muted-foreground max-sm:ml-1.5 max-sm:inline">
+    <span className="ml-1.5 inline text-muted-foreground @md:ml-0 @md:block">
       {age < 7 ? `${age} days ago` : formatCalendarDay(day, "monthYear")}
     </span>
   );
@@ -206,7 +209,7 @@ function ChangeLine({ group }: { group: AuditEntry[] }) {
   );
   return (
     <li className="flex min-w-0 items-baseline justify-between gap-3 text-sm/4.5">
-      <span className="grid min-w-0 flex-1 grid-cols-1 items-center gap-x-3 sm:grid-cols-[minmax(0,1fr)_8rem_7rem]">
+      <span className="grid min-w-0 flex-1 grid-cols-1 items-center gap-x-3 @3xl:grid-cols-[minmax(0,1fr)_8rem_7rem]">
         {entry.entityId ? (
           <EntityAuditLink
             entityKind={entry.entityKind}
@@ -216,7 +219,7 @@ function ChangeLine({ group }: { group: AuditEntry[] }) {
             layout="row"
           />
         ) : null}
-        <span className="flex min-w-0 items-center gap-3 sm:contents">
+        <span className="flex min-w-0 items-center gap-3 @3xl:contents">
           <span className="min-w-0 truncate text-muted-foreground">
             {action.toLocaleLowerCase()}
             {group.length > 1 ? ` ${group.length}×` : ""}

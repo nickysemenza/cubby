@@ -11,16 +11,14 @@ import { ensureEntityMetadata } from "~/entity/metadata";
 import { listChromePage } from "~/entity/routing/list-page";
 import { CalendarConnectDialog } from "~/features/calendar/calendar-connect-dialog";
 import { CalendarFilterBar } from "~/features/calendar/calendar-filter-bar";
-import {
-  calendarKinds,
-  useCalendarMetadata,
-} from "~/features/calendar/calendar-filter-specs";
+import { useCalendarMetadata } from "~/features/calendar/calendar-filter-specs";
 import { buildCalendarFilters } from "~/features/calendar/calendar-filters";
 import {
   calendarRead,
   prefetchCalendarRead,
 } from "~/features/calendar/calendar-read";
 import {
+  calendarKinds,
   calendarSearchDefaults,
   calendarSearchSchema,
 } from "~/features/calendar/calendar-search";

@@ -1,5 +1,6 @@
 import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
 import { Link } from "@tanstack/react-router";
+import { cn } from "cn";
 import type * as React from "react";
 
 import { preloadCommandMenu } from "~/features/command-menu/command-menu-loader";
@@ -28,10 +29,10 @@ export function MainNav({ className, onSearchClick, ...props }: MainNavProps) {
 
   return (
     <div
-      className="flex w-full items-center justify-between"
+      className="flex w-full min-w-0 items-center justify-between gap-4 lg:gap-6"
       data-nav-hydrated={hydrated ? "true" : "false"}
     >
-      <Link to="/" className="flex min-h-11 items-center md:min-h-0">
+      <Link to="/" className="flex min-h-11 shrink-0 items-center md:min-h-0">
         <Row align="center" gap="sm">
           <img src={LOGO_SRC} alt="" className="size-6 sm:size-7" />
           <span className="self-center font-heading text-lg font-bold tracking-tight whitespace-nowrap text-foreground sm:text-xl">
@@ -41,10 +42,19 @@ export function MainNav({ className, onSearchClick, ...props }: MainNavProps) {
       </Link>
 
       {authed ? (
-        <MainNavEnhancements className={className} {...props} />
+        // min-w-0 + horizontal scroll lets the link strip yield space instead
+        // of overrunning the logo or pushing Search off the right edge when
+        // every label is shown (lg+ on docs and other full-width routes).
+        <MainNavEnhancements
+          className={cn(
+            "min-w-0 [scrollbar-width:none] overflow-x-auto px-1 py-1 [&::-webkit-scrollbar]:hidden",
+            className,
+          )}
+          {...props}
+        />
       ) : !authed ? (
         <nav
-          className="ml-6 hidden items-center space-x-4 md:flex lg:space-x-6"
+          className="hidden items-center space-x-4 md:flex lg:space-x-6"
           {...props}
         >
           <Link to="/" className="text-sm font-medium text-muted-foreground">
@@ -62,7 +72,7 @@ export function MainNav({ className, onSearchClick, ...props }: MainNavProps) {
       {/* Rendered only with content: an empty auto-margin row splits the free
           space with the account controls and strands them mid-header. */}
       {(onSearchClick || !authed) && (
-        <Row align="center" gap="sm" className="ml-auto">
+        <Row align="center" gap="sm" className="ml-auto shrink-0">
           {/* Search Button */}
           {onSearchClick && (
             <Button

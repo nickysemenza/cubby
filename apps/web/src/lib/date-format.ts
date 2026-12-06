@@ -3,7 +3,6 @@ import { format, formatDistance } from "date-fns";
 
 import { HOUSEHOLD_TIMEZONE } from "~/lib/household-date";
 import { parsePlainDate } from "~/lib/plain-date";
-import { wasmFormat } from "~/lib/wasm";
 
 /**
  * The app's display date/time shapes, as date-fns patterns. Every date shown
@@ -82,6 +81,38 @@ export const DAYS_PER_YEAR = 365.2425;
 
 const PLAIN_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
+const MONTH_NAMES = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+
+/**
+ * A real Gregorian `YYYY-MM-DD` day as `MMM d, yyyy` (the year unpadded);
+ * anything else is returned unchanged. Mirrors recipebridge
+ * `format_plain_date` (shared with native) without loading the WASM; pinned
+ * against it by `date-format.unit.test.ts`.
+ */
+export function formatPlainDate(value: string): string {
+  if (!PLAIN_DATE.test(value)) return value;
+  const [year = 0, month = 0, day = 0] = value.split("-").map(Number);
+  const name = MONTH_NAMES[month - 1];
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days =
+    month === 2 ? (leap ? 29 : 28) : [4, 6, 9, 11].includes(month) ? 30 : 31;
+  if (name === undefined || year === 0 || day === 0 || day > days) return value;
+  return `${name} ${day}, ${year}`;
+}
+
 /**
  * Format a calendar day with no zone conversion: a plain "YYYY-MM-DD" string
  * (task due dates, expense dates), or a `Date`/`TZDate` that is already a
@@ -98,7 +129,7 @@ export function formatCalendarDay(
   preset: DatePreset,
 ): string {
   if (preset === "dateShort")
-    return wasmFormat.format_plain_date(
+    return formatPlainDate(
       value instanceof Date ? format(value, "yyyy-MM-dd") : value,
     );
   if (value instanceof Date) return format(value, DATE_PRESETS[preset]);

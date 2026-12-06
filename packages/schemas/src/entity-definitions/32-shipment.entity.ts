@@ -531,6 +531,8 @@ export const { definition, readSchemas } = defineEntityModel({
       update: ["full"],
     },
     sort: {
+      // Most recent carrier activity first, not tracking-number order.
+      defaultOverride: "lastEventDate",
       fields: [
         "name",
         "vendorId",
