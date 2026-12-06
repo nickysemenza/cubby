@@ -606,6 +606,54 @@ const approvalClaimRow = z.object({
   deadline: isoInstant,
 });
 
+const approvalClaimBatchRow = approvalClaimRow.extend({
+  scopeKind: z.string(),
+  scopeKey: z.string(),
+});
+
+async function claimManyForApproval(
+  q: Q,
+  registry: KernelRegistry,
+  scopes: readonly ScopeRef[],
+): Promise<Map<string, ClaimedScope>> {
+  if (!scopes.length) return new Map();
+  const entries = scopes.map((scope) => ({
+    kind: scope.kind,
+    key: scope.key,
+    lane: registry.laneOf(scope.kind),
+    token: crypto.randomUUID(),
+  }));
+  const result = await q.execute(sql`
+    INSERT INTO "ScopeDirty" ("scopeKind", "scopeKey", lane, seq, reason, "claimToken", "claimDeadline", "claimedSeq", "admittedAt")
+    SELECT input.kind, input.key, input.lane, 1, ${"drift-approved"},
+      input.token::uuid, now() + make_interval(secs => ${CLAIM_LEASE_MS / 1000}), 1, now()
+    FROM jsonb_to_recordset(${JSON.stringify(entries)}::jsonb)
+      AS input(kind text, key text, lane text, token text)
+    ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET "admittedAt" = now(), "claimToken" = excluded."claimToken",
+      "claimDeadline" = excluded."claimDeadline", "claimedSeq" = "ScopeDirty".seq
+    WHERE "ScopeDirty"."claimToken" IS NULL OR "ScopeDirty"."claimDeadline" <= now()
+    RETURNING "scopeKind", "scopeKey", seq, attempts, conflicts, ${isoText(sql`"updatedAt"`)} AS "updatedAt", ${isoText(sql`"claimDeadline"`)} AS deadline`);
+  const tokens = new Map(
+    entries.map((entry) => [`${entry.kind}\0${entry.key}`, entry.token]),
+  );
+  const claimed = new Map<string, ClaimedScope>();
+  for (const row of decodeRows(result, approvalClaimBatchRow)) {
+    const token = tokens.get(`${row.scopeKind}\0${row.scopeKey}`);
+    if (!token) continue;
+    claimed.set(`${row.scopeKind}\0${row.scopeKey}`, {
+      kind: row.scopeKind,
+      key: row.scopeKey,
+      seq: row.seq,
+      attempts: row.attempts,
+      conflicts: row.conflicts,
+      dirtiedAt: row.updatedAt,
+      deadline: row.deadline,
+      token,
+    });
+  }
+  return claimed;
+}
+
 async function claimForApproval(
   q: Q,
   registry: KernelRegistry,
@@ -1374,9 +1422,13 @@ export async function previewDrift(
 type ReviewedApprovalCount = Exclude<ApprovalStatus, "superseded"> | "stale";
 
 /** Default per-request ceiling so class-wide drift approvals finish within Worker HTTP timeouts. */
-export const DEFAULT_APPROVE_DRIFT_LIMIT = 25;
-/** Default wall-clock budget (ms) for one `approveReviewedDrift` call; at least one entry always runs. */
+export const DEFAULT_APPROVE_DRIFT_LIMIT = 50;
+/** Default wall-clock budget (ms) for one `approveReviewedDrift` call; at least one chunk always runs. */
 export const DEFAULT_APPROVE_DRIFT_BUDGET_MS = 8_000;
+/** Maximum same-kind reviewed proposals applied in one batched write transaction. */
+const APPROVE_CHUNK_SIZE = 25;
+
+class BatchFallbackError extends Error {}
 
 export type ApproveReviewedDriftOptions = {
   limit?: number;
@@ -1390,6 +1442,250 @@ export type ReviewedApproval = {
   /** Unprocessed tail of the reviewed list when the batch limit or time budget was reached. */
   remaining: ReviewedDrift[];
 };
+
+const scopeKeyOf = (scope: ScopeRef) => `${scope.kind}\0${scope.key}`;
+
+/**
+ * Apply a same-kind chunk of reviewed member approvals in one gated transaction
+ * (shared `computeDriftPairs`, `applyComputed`, and `decide` round trips).
+ * Throws `BatchFallbackError` on any per-item conflict, refusal, mixed baseline
+ * mode, or deferred-decision mismatch so the caller retries items individually
+ * with full per-item isolation.
+ */
+async function approveReviewedChunk(
+  db: Database,
+  registry: KernelRegistry,
+  actor: ActorContext,
+  chunk: readonly ReviewedDrift[],
+  group: boolean,
+): Promise<(ApprovalOutcome & { record: string | null })[]> {
+  const kind = chunk[0]!.scope.kind;
+  const reconciler = registry.reconcilers.get(kind)!;
+  const approvalScope = group ? "class" : "item";
+  return householdWrite(
+    db,
+    async (tx) => {
+      const writes = repositoryQueries(tx);
+      const storedRows = await writes
+        .select()
+        .from(drift)
+        .where(
+          sql`${drift.scopeKind} = ${kind} AND ${drift.scopeKey} = ANY(${textArrayParam(
+            chunk.map((entry) => entry.scope.key),
+          )})`,
+        );
+      const storedByKey = new Map(storedRows.map((row) => [row.scopeKey, row]));
+      const present = chunk.filter((entry) => storedByKey.has(entry.scope.key));
+      const pairs = present.length
+        ? await computeDriftPairs(
+            tx,
+            registry,
+            reconciler,
+            present.map((entry) => entry.scope),
+          )
+        : [];
+      const pairByKey = new Map(
+        present.map((entry, idx) => [entry.scope.key, pairs[idx]]),
+      );
+
+      const resolved = new Map<
+        string,
+        ApprovalOutcome & { record: string | null }
+      >();
+      type ReadyEntry = {
+        entry: ReviewedDrift;
+        plan: DriftPlan;
+        deferred: NonNullable<typeof reconciler.drift>["firstBooking"] | null;
+      };
+      const ready: ReadyEntry[] = [];
+      const firstBooking = reconciler.drift?.firstBooking;
+
+      for (const entry of chunk) {
+        const of = {
+          scope: entry.scope,
+          proposalHash: entry.proposalHash,
+          record: entry.record,
+        };
+        const current = storedByKey.get(entry.scope.key);
+        if (!current) {
+          resolved.set(entry.scope.key, {
+            ...of,
+            status: "superseded",
+            reason: "retired",
+            current: null,
+          });
+          continue;
+        }
+        const pair = pairByKey.get(entry.scope.key);
+        rethrowPairDbError(pair);
+        if (!pair?.visible.desired || !pair.hidden.desired) {
+          resolved.set(entry.scope.key, {
+            ...of,
+            status: "refused",
+            reason: "no-derivation",
+            detail: null,
+          });
+          continue;
+        }
+        const plan = driftPlan(pair.visible, pair.hidden);
+        const candidate = await proposalOf(writes, plan);
+        const superseded = supersededBy(
+          current,
+          { rules: reconciler.rules, proposalHash: entry.proposalHash },
+          { proposalHash: candidate.proposalHash, plan },
+          { reviewed: entry },
+        );
+        if (superseded) {
+          resolved.set(entry.scope.key, {
+            ...of,
+            status: "superseded",
+            reason: superseded,
+            current: await refreshProposal(tx, registry, entry.scope, plan),
+          });
+          continue;
+        }
+        if (
+          disagreementsOf(current.difference).length ||
+          plan.ruling === "disagreement"
+        ) {
+          resolved.set(entry.scope.key, {
+            ...of,
+            status: "refused",
+            reason: "disagreement",
+            detail: null,
+          });
+          continue;
+        }
+        const deferred = firstBooking?.applies({
+          scope: entry.scope,
+          diff: plan.diff,
+          storedBindings: pair.visible.storedBindings,
+        })
+          ? firstBooking
+          : null;
+        ready.push({ entry, plan, deferred });
+      }
+
+      if (ready.length) {
+        const deferredItems = ready.filter((item) => item.deferred !== null);
+        if (deferredItems.length) {
+          await decide(
+            tx,
+            registry,
+            actor,
+            deferredItems.map((item) => ({
+              channel: "assignment" as const,
+              kind: "set" as const,
+              ...item.deferred!.authority(item.entry.scope),
+              value: true,
+              proposalHash: item.entry.proposalHash,
+              scopes: [item.entry.scope],
+            })),
+          );
+          const authorizedPairs = await computeDriftPairs(
+            tx,
+            registry,
+            reconciler,
+            deferredItems.map((item) => item.entry.scope),
+          );
+          for (let i = 0; i < deferredItems.length; i++) {
+            const item = deferredItems[i]!;
+            const authorized = authorizedPairs[i];
+            rethrowPairDbError(authorized);
+            if (!authorized?.visible.desired || !authorized.hidden.desired)
+              throw new BatchFallbackError("first-booking-underived");
+            const accepted = driftPlan(authorized.visible, authorized.hidden);
+            const replay =
+              item.deferred!.replay?.(item.plan.diff, accepted) ?? accepted;
+            if (
+              (await proposalOf(writes, replay)).proposalHash !==
+              item.entry.proposalHash
+            )
+              throw new BatchFallbackError("first-booking-changed");
+            item.plan = accepted;
+          }
+        }
+
+        const releaseBaseline = ready[0]!.plan.releaseBaseline;
+        if (ready.some((item) => item.plan.releaseBaseline !== releaseBaseline))
+          throw new BatchFallbackError("mixed-release-baseline");
+
+        const claims = await claimManyForApproval(
+          writes,
+          registry,
+          ready.map((item) => item.entry.scope),
+        );
+        if (claims.size !== ready.length)
+          throw new BatchFallbackError("partial-claim");
+
+        const approvals = new Map(
+          ready.map((item) => [scopeKeyOf(item.entry.scope), item.plan]),
+        );
+        const outcomes = await applyComputed(
+          tx,
+          registry,
+          reconciler,
+          ready.map((item) => item.plan.computed),
+          ready.map((item) => claims.get(scopeKeyOf(item.entry.scope))!),
+          {
+            approvals,
+            releaseBaseline,
+            mode: "member",
+          },
+        );
+        if (
+          outcomes.length !== ready.length ||
+          outcomes.some(
+            (outcome) =>
+              outcome.status !== "applied" && outcome.status !== "waiting",
+          )
+        )
+          throw new BatchFallbackError("apply-conflict");
+
+        let earliestDeadline = claims.get(
+          scopeKeyOf(ready[0]!.entry.scope),
+        )!.deadline;
+        for (const claim of claims.values()) {
+          if (claim.deadline < earliestDeadline)
+            earliestDeadline = claim.deadline;
+        }
+        const lease = await writes.execute<{ live: boolean }>(
+          sql`SELECT clock_timestamp() < ${earliestDeadline.toISOString()}::timestamptz AS live`,
+        );
+        if (!lease.rows[0]?.live) throw new BatchFallbackError("lease-lapsed");
+
+        await decide(
+          tx,
+          registry,
+          actor,
+          ready.map((item) => ({
+            channel: "assignment" as const,
+            kind: "set" as const,
+            subject: driftSubject(item.entry.scope),
+            field: "approval",
+            value: {
+              proposalHash: item.entry.proposalHash,
+              scope: approvalScope,
+            },
+            proposalHash: item.entry.proposalHash,
+          })),
+        );
+        for (const item of ready) {
+          resolved.set(item.entry.scope.key, {
+            scope: item.entry.scope,
+            proposalHash: item.entry.proposalHash,
+            record: item.entry.record,
+            status: "applied",
+            rule: null,
+          });
+        }
+      }
+
+      return chunk.map((entry) => resolved.get(entry.scope.key)!);
+    },
+    { mode: "member", budget: "atomic" },
+  );
+}
 
 export async function approveReviewedDrift(
   db: Database,
@@ -1405,27 +1701,73 @@ export async function approveReviewedDrift(
   const startedAt = Date.now();
   const outcomes: ReviewedApproval["outcomes"] = [];
   let processed = 0;
-  for (const entry of reviewed) {
+  while (processed < reviewed.length) {
     if (
       processed > 0 &&
       (processed >= limit || Date.now() - startedAt >= budgetMs)
     )
       break;
-    const result = await approveOne(
-      db,
-      registry,
-      actor,
-      entry.scope,
-      entry.proposalHash,
-      {
-        approvalScope: group ? "class" : "item",
-        mode: "member",
-        reviewed: entry,
-        keepRecorded,
-      },
-    );
-    outcomes.push({ ...result, record: entry.record });
-    processed++;
+    const first = reviewed[processed]!;
+    if (keepRecorded) {
+      const result = await approveOne(
+        db,
+        registry,
+        actor,
+        first.scope,
+        first.proposalHash,
+        {
+          approvalScope: group ? "class" : "item",
+          mode: "member",
+          reviewed: first,
+          keepRecorded,
+        },
+      );
+      outcomes.push({ ...result, record: first.record });
+      processed++;
+      continue;
+    }
+    const maxChunk = Math.min(APPROVE_CHUNK_SIZE, limit - processed);
+    let end = processed + 1;
+    while (
+      end < reviewed.length &&
+      end - processed < maxChunk &&
+      reviewed[end]!.scope.kind === first.scope.kind
+    )
+      end++;
+    const chunk = reviewed.slice(processed, end);
+    if (chunk.length > 1) {
+      try {
+        const batchOutcomes = await approveReviewedChunk(
+          db,
+          registry,
+          actor,
+          chunk,
+          group,
+        );
+        outcomes.push(...batchOutcomes);
+        processed = end;
+        continue;
+      } catch (error) {
+        if (!(error instanceof BatchFallbackError)) throw error;
+      }
+    }
+    for (const entry of chunk) {
+      const result = await approveOne(
+        db,
+        registry,
+        actor,
+        entry.scope,
+        entry.proposalHash,
+        {
+          approvalScope: group ? "class" : "item",
+          mode: "member",
+          reviewed: entry,
+          keepRecorded,
+        },
+      );
+      outcomes.push({ ...result, record: entry.record });
+      processed++;
+    }
   }
   const remaining = reviewed.slice(processed);
   const counts: ReviewedApproval["counts"] = {

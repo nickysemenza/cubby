@@ -96,7 +96,8 @@ const emailLinkDecisionProjection = (subjects?: LinkSubjects) => sql`(
 )`;
 export const emailAutomaticBindingsSql = (filter: SQL) => sql`(
   WITH email_event_bindings AS MATERIALIZED (
-    SELECT binding."factId"::uuid AS "eventId",
+    SELECT binding."scopeKey",
+      binding."factId"::uuid AS "eventId",
       binding."scopeKey"::uuid AS "emailId",
       split_part(binding."eventKey", ':', 1)::uuid AS "targetId",
       split_part(binding."eventKey", ':', 2) AS checksum
