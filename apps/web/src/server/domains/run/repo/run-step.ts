@@ -217,11 +217,14 @@ async function writeRunStepPage(
     pausedReason?: string | null;
     pausedUntil?: Date | null;
     meta?: RunStepMeta;
+    /** Number of pages to add to `RunStep.pages`; defaults to 1 (higher when flushing buffered DO cursor pages). */
+    pageIncrement?: number;
     /** Guard the write against a Run that stopped/cancelled while the page ran. */
     requireRunning?: boolean;
   },
 ): Promise<boolean> {
   const delta = page.delta ?? {};
+  const pageIncrement = Math.max(0, page.pageIncrement ?? 1);
   const failedRefs = (page.errors ?? []).flatMap((error) =>
     error.ref ? [error.ref] : [],
   );
@@ -240,7 +243,7 @@ async function writeRunStepPage(
       done: sql`${runStep.done} + ${delta.done ?? 0}`,
       failed: sql`${runStep.failed} + ${delta.failed ?? 0}`,
       skipped: sql`${runStep.skipped} + ${delta.skipped ?? 0}`,
-      pages: sql`${runStep.pages} + 1`,
+      pages: sql`${runStep.pages} + ${pageIncrement}`,
       ...(errors && {
         errors: sql`(SELECT coalesce(jsonb_agg(e ORDER BY ord), '[]'::jsonb) FROM (SELECT e, ord FROM jsonb_array_elements(${runStep.errors} || ${JSON.stringify(errors)}::jsonb) WITH ORDINALITY AS t(e, ord) ORDER BY ord DESC LIMIT ${RUN_STEP_ERROR_SAMPLE}) newest)`,
       }),
@@ -287,6 +290,30 @@ async function writeRunStepPage(
     .returning({ id: runStep.id });
   if (changed.length)
     await recordChange(db, { kind: "projection", categories: ["run"] });
+  return changed.length > 0;
+}
+
+/**
+ * Flush an in-flight DO-hosted step cursor and any buffered empty-page count
+ * back to Neon `RunStep` (used on cancellation or teardown so a later retry
+ * on a fresh `RunDO` resumes from the exact page).
+ */
+export async function flushRunStepCursor(
+  db: Database,
+  runId: RunId,
+  key: string,
+  cursor: unknown,
+  pendingPages = 0,
+): Promise<boolean> {
+  const increment = Math.max(0, pendingPages);
+  const changed = await getDb(db)
+    .update(runStep)
+    .set({
+      cursor,
+      ...(increment > 0 && { pages: sql`${runStep.pages} + ${increment}` }),
+    })
+    .where(and(eq(runStep.runId, runId), eq(runStep.key, key)))
+    .returning({ id: runStep.id });
   return changed.length > 0;
 }
 
