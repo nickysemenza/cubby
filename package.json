@@ -65,7 +65,7 @@
     "@faker-js/faker": "^10.6.0",
     "@oxlint/plugins": "1.95.0",
     "@phosphor-icons/react": "2.1.10",
-    "@tanstack/router-generator": "1.168.0",
+    "@tanstack/router-generator": "1.169.0",
     "@types/node": "^26.6.5",
     "@types/proper-lockfile": "^4.1.4",
     "agent-device": "0.21.29",
