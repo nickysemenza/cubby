@@ -2617,7 +2617,12 @@ export async function linkImportedMail(
   },
 ) {
   const [mail] = await getDb(db)
-    .select()
+    .select({
+      id: orderMail.id,
+      ledgerPartyId: orderMail.ledgerPartyId,
+      vendorId: orderMail.vendorId,
+      rawChecksum: orderMail.rawChecksum,
+    })
     .from(orderMail)
     .where(
       and(

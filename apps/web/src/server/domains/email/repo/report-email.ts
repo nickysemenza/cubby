@@ -1012,7 +1012,7 @@ export async function emailReviewReport(
   const [selected] = await client
     .select({
       email: emailTable,
-      content: orderMail.content,
+      hasRetainedText: orderMail.hasRetainedText,
       rawChecksum: orderMail.rawChecksum,
       ownerUserId: ledgerParty.userId,
       ownerName: ledgerParty.name,
@@ -1083,7 +1083,7 @@ export async function emailReviewReport(
   const retained = await hasRetainedEmailImportContent(
     client,
     email.orderMailId,
-    selected.content,
+    selected.hasRetainedText,
   );
   const current = retained && selected.rawChecksum === email.checksum;
   const canImport =

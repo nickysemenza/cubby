@@ -112,11 +112,14 @@ describe("mail financial event port", () => {
     await getDb(ctx.db)
       .update(orderMail)
       .set({
+        contentObjectKey: null,
         content: {
           snippet: null,
           bodyText: "Payment cancelled.",
           bodyHtml: null,
         },
+        hasRetainedText: true,
+        hasRetainedBody: true,
       })
       .where(eq(orderMail.id, mail.id));
     await expect(

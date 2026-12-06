@@ -15,8 +15,8 @@ Recovery is a bucket listing, not a query:
 3. Ignore non-`Image` prefixes that a naive full-bucket diff over-reports:
    `vendors/*` (vendor logos fetched by the vendor-logo action, referenced by
    URL convention rather than an `Image` row — in active use), `ai-input/*`,
-   and `order-mail-attachment/*`. Only `cubby/images/*` is a genuine Cubby
-   `Image` orphan set.
+   `order-mail-attachment/*`, and `order-mail-content/*`. Only `cubby/images/*`
+   is a genuine Cubby `Image` orphan set.
 
 The fastest existence check for one key is `curl -I $R2_PUBLIC_URL/<key>` — 200
 means the object is still there.

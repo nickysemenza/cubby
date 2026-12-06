@@ -52,6 +52,8 @@ describe("reviewed Email financial evidence", () => {
           bodyHtml: null,
           headers: {},
         },
+        hasRetainedText: true,
+        hasRetainedBody: true,
       })
       .returning();
     if (!original) throw new Error("Synthetic original missing");

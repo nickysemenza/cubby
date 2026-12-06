@@ -396,6 +396,8 @@ describe("Email review report", () => {
           bodyText: "Synthetic order evidence",
           bodyHtml: null,
         },
+        hasRetainedText: true,
+        hasRetainedBody: true,
       })
       .returning();
     const email = await insertWithShortcode(ctx.db, "email", {
@@ -444,7 +446,12 @@ describe("Email review report", () => {
     ).toContain("Cost unknown");
     await getDb(ctx.db)
       .update(orderMail)
-      .set({ content: { snippet: null, bodyText: null, bodyHtml: null } })
+      .set({
+        content: null,
+        contentObjectKey: null,
+        hasRetainedText: false,
+        hasRetainedBody: false,
+      })
       .where((await import("drizzle-orm")).eq(orderMail.id, original!.id));
     const unavailable = await emailReviewReport(
       ctx.db,

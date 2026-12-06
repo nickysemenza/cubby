@@ -1,17 +1,15 @@
 import { deleteS3Object, getS3Object, uploadToS3 } from "~/server/clients/s3";
+import {
+  registerProductionBlobStorage,
+  type ObjectBlobStorage,
+} from "~/server/generic/blob-storage/repo/blob-storage";
 
 /**
  * Object-storage seam for pending order-mail attachment bytes (the PDF a mail
  * carried, waiting for its Purchase). The bytes never live in Postgres: the row
  * holds only `pendingObjectKey`.
  */
-export interface OrderMailAttachmentStorage {
-  put(key: string, bytes: Uint8Array, contentType: string): Promise<void>;
-  /** Throws when the object is missing or unreadable. */
-  get(key: string): Promise<Uint8Array>;
-  /** A missing object is not an error. */
-  delete(key: string): Promise<void>;
-}
+export type OrderMailAttachmentStorage = ObjectBlobStorage;
 
 /**
  * Legacy migration key and prefix for new attempt-specific uploads. Stored keys
@@ -37,3 +35,10 @@ export const productionOrderMailAttachmentStorage: OrderMailAttachmentStorage =
     },
     delete: deleteS3Object,
   };
+
+/** Wire generic R2 blob storage (`productionBlobStorage`) to `MEDIA_BUCKET` via `s3.ts`. */
+export function registerMediaBlobStorage(): void {
+  registerProductionBlobStorage(productionOrderMailAttachmentStorage);
+}
+
+registerMediaBlobStorage();

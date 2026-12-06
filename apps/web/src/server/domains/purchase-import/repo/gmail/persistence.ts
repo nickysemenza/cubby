@@ -56,7 +56,21 @@ import {
   lockMailAttachmentUpload,
   finalizeMailAttachmentUpload,
   cleanupAbandonedMailAttachmentUploads,
+  reserveMailContentUpload,
+  lockMailContentUpload,
+  finalizeMailContentUpload,
+  discardMailContentUpload,
+  cleanupAbandonedMailContentUploads,
 } from "~/server/domains/mail/repo/mail-attachment-uploads";
+import {
+  compactOrderMailHeaders,
+  hasRetainedMailBody,
+  hasRetainedMailText,
+  orderMailContentKey,
+  productionOrderMailContentStorage,
+  putOrderMailContent,
+  type OrderMailContentStorage,
+} from "~/server/domains/mail/repo/order-mail-content-storage";
 import {
   readRetainedMailIdentity,
   retainedMailJoin,
@@ -544,6 +558,7 @@ export async function clearUnrelatedOriginal(
   db: Database,
   input: { ledgerPartyId: string; mailboxId: string; messageId: string },
   storage: OrderMailAttachmentStorage,
+  contentStorage: OrderMailContentStorage = productionOrderMailContentStorage,
 ): Promise<{ orderMailId: string; checksum: string } | null> {
   return publicationTransaction(db, async (tx) => {
     await enterWriteTransaction(tx, { lane: "mail", mode: "member" });
@@ -590,23 +605,48 @@ export async function clearUnrelatedOriginal(
           }),
         );
       }
+    const [currentMail] = await tx
+      .select({
+        contentObjectKey: orderMail.contentObjectKey,
+        content: orderMail.content,
+        headers: orderMail.headers,
+      })
+      .from(orderMail)
+      .where(eq(orderMail.id, original.id))
+      .limit(1);
+    const retiredContentKey = currentMail?.contentObjectKey ?? null;
+    const preservedHeaders =
+      currentMail?.headers ??
+      compactOrderMailHeaders(currentMail?.content?.headers);
     await tx
       .update(orderMail)
       .set({
-        content: sql`jsonb_build_object(
-          'snippet', null, 'bodyText', null, 'bodyHtml', null
-        ) || case when ${orderMail.content} ? 'headers'
-          then jsonb_build_object('headers', ${orderMail.content}->'headers')
-          else '{}'::jsonb
-        end`,
+        content: null,
+        contentObjectKey: null,
+        hasRetainedText: false,
+        hasRetainedBody: false,
+        headers: preservedHeaders,
+        ...(retiredContentKey
+          ? {
+              pendingDeleteKeys: sql`array_append(${orderMail.pendingDeleteKeys}, ${retiredContentKey})`,
+            }
+          : {}),
       })
       .where(eq(orderMail.id, original.id));
+    if (retiredContentKey) {
+      await runAfterCommit(databaseForTransaction(tx), async (committedDb) =>
+        deleteRetiredContentKey(committedDb, contentStorage, {
+          id: original.id,
+          key: retiredContentKey,
+        }),
+      );
+    }
     await (
       await import("~/server/kernel/api")
     ).emitWrites(databaseForTransaction(tx), {
       table: orderMail,
       ids: [original.id],
-      columns: ["content"],
+      columns: ["contentObjectKey", "hasRetainedText", "hasRetainedBody"],
     });
     await tx
       .update(emailTable)
@@ -615,6 +655,59 @@ export async function clearUnrelatedOriginal(
     await recordChange(tx, { kind: "source", categories: ["email"] });
     return null;
   });
+}
+
+/** Only the exact retired content upload is disposable; its durable receipt survives errors/crashes. */
+export async function deleteRetiredContentKey(
+  db: Database,
+  storage: Pick<OrderMailContentStorage, "delete">,
+  retired: Pick<typeof orderMail.$inferSelect, "id"> & { key: string },
+) {
+  const [pending] = await getDb(db)
+    .select({ key: orderMail.contentObjectKey })
+    .from(orderMail)
+    .where(
+      and(
+        eq(orderMail.id, retired.id),
+        arrayContains(orderMail.pendingDeleteKeys, [retired.key]),
+      ),
+    )
+    .limit(1);
+  if (!pending || pending.key === retired.key) return;
+  await storage.delete(retired.key);
+  await getDb(db)
+    .update(orderMail)
+    .set({
+      pendingDeleteKeys: sql`array_remove(${orderMail.pendingDeleteKeys}, ${retired.key})`,
+    })
+    .where(eq(orderMail.id, retired.id));
+}
+
+async function retryRetiredContentKeys(
+  db: Database,
+  storage: Pick<OrderMailContentStorage, "delete">,
+  limit = ORIGINAL_DISPOSAL_PAGE_SIZE,
+) {
+  const rows = await getDb(db)
+    .select({
+      id: orderMail.id,
+      keys: orderMail.pendingDeleteKeys,
+    })
+    .from(orderMail)
+    .where(sql`cardinality(${orderMail.pendingDeleteKeys}) > 0`)
+    .orderBy(asc(orderMail.createdAt), asc(orderMail.id))
+    .limit(limit);
+  const failures: unknown[] = [];
+  for (const row of rows) {
+    for (const key of row.keys) {
+      try {
+        await deleteRetiredContentKey(db, storage, { id: row.id, key });
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+  }
+  return failures;
 }
 
 /** Only the exact retired upload is disposable; its durable receipt survives errors/crashes. */
@@ -741,6 +834,21 @@ export async function disposeUnrelatedOriginalsPage(
       } catch (error) {
         failures.push(error);
       }
+      try {
+        await cleanupAbandonedMailContentUploads(
+          db,
+          productionOrderMailContentStorage,
+        );
+      } catch (error) {
+        failures.push(error);
+      }
+      failures.push(
+        ...(await retryRetiredContentKeys(
+          db,
+          productionOrderMailContentStorage,
+          limit,
+        )),
+      );
     }
   }
   let cleared = 0;
@@ -966,110 +1074,259 @@ export const dateFromInternalDate = (value: string | null): Date | null => {
   return date;
 };
 
+export type PreparedOrderMailContent =
+  | { kind: "retained"; orderMailId: string }
+  | {
+      kind: "uploaded";
+      orderMailId: string;
+      key: string;
+      rawChecksum: string;
+      hasRetainedText: boolean;
+      hasRetainedBody: boolean;
+      headers: Record<string, string> | null;
+    };
+
+/** Stage `OrderMail` content bytes in R2 before source publication; reservation fences cleaner during PUT. */
+export async function prepareOrderMailContent(
+  db: Database,
+  input: {
+    ledgerPartyId: string;
+    mail: GmailOrderMail;
+    originalChecksum?: string;
+    existingOrderMailId?: string | null;
+    storage?: OrderMailContentStorage;
+  },
+): Promise<PreparedOrderMailContent> {
+  if (isTransaction(getDb(db)))
+    throw new GmailPersistenceError(
+      "Content preparation requires a root database",
+    );
+  const storage = input.storage ?? productionOrderMailContentStorage;
+  const rawChecksum =
+    input.originalChecksum ?? (await sha256Hex(JSON.stringify(input.mail)));
+  if (input.existingOrderMailId) {
+    const ownerId = parseEntityId("ledgerParty", input.ledgerPartyId);
+    const [existing] = await readRetainedMailIdentity(db, {
+      ledgerPartyIds: [ownerId],
+      mailboxId: input.mail.mailboxId,
+      messageId: input.mail.messageId,
+      orderMailIds: [input.existingOrderMailId],
+    });
+    if (
+      existing?.rawChecksum === rawChecksum &&
+      (existing.contentObjectKey !== null || existing.hasRetainedText)
+    ) {
+      return { kind: "retained", orderMailId: existing.id };
+    }
+  }
+  const parsedContent = retainedMailContent.parse({
+    snippet: input.mail.snippet,
+    bodyText: input.mail.bodyText,
+    bodyHtml: input.mail.bodyHtml,
+    headers: input.mail.headers,
+  });
+  const orderMailId = crypto.randomUUID();
+  const attemptId = crypto.randomUUID();
+  const key = orderMailContentKey(orderMailId, attemptId);
+  await reserveMailContentUpload(db, { key, attemptId });
+  try {
+    await withTransaction(db, async (tx) => {
+      await lockMailContentUpload(tx, key);
+      await putOrderMailContent(storage, key, parsedContent);
+    });
+    return {
+      kind: "uploaded",
+      orderMailId,
+      key,
+      rawChecksum,
+      hasRetainedText: hasRetainedMailText(parsedContent),
+      hasRetainedBody: hasRetainedMailBody(parsedContent),
+      headers: compactOrderMailHeaders(parsedContent.headers),
+    };
+  } catch (error) {
+    try {
+      await discardMailContentUpload(db, key, storage);
+    } catch {
+      // SILENT: abandoned reservation will be reaped by maintenance cleanup.
+    }
+    throw error;
+  }
+}
+
 /** Email serializes shell acquisition; retries update its content pointer in place. */
 export const upsertOrderMail = async (
   db: Database,
   ledgerPartyId: string,
   mail: GmailOrderMail,
   originalChecksum?: string,
+  preparedContent?: PreparedOrderMailContent,
+  contentStorage: OrderMailContentStorage = productionOrderMailContentStorage,
 ): Promise<string> => {
   const ownerId = parseEntityId("ledgerParty", ledgerPartyId);
-  const fields = {
-    rawChecksum: originalChecksum ?? (await sha256Hex(JSON.stringify(mail))),
-    content: retainedMailContent.parse({
-      snippet: mail.snippet,
-      bodyText: mail.bodyText,
-      bodyHtml: mail.bodyHtml,
-      headers: mail.headers,
-    }),
-  };
-  return publicationTransaction(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "mail", mode: "member" });
-    const [email] = await tx
-      .select({
-        id: emailTable.id,
-        orderMailId: emailTable.orderMailId,
-        mailboxId: emailTable.mailboxId,
-        messageId: emailTable.messageId,
-      })
-      .from(emailTable)
-      .where(
-        and(
-          messageWhere({
-            ledgerPartyId,
-            mailboxId: mail.mailboxId,
-            messageId: mail.messageId,
-          }),
-          notDeleted(emailTable),
-        ),
-      )
-      .for("update")
-      .limit(1);
-    if (!email)
-      throw new GmailPersistenceError("Gmail original has no live Email owner");
-    const [existing] = email.orderMailId
-      ? await readRetainedMailIdentity(
-          tx,
-          {
-            ledgerPartyIds: [ownerId],
-            mailboxId: mail.mailboxId,
-            messageId: mail.messageId,
-            orderMailIds: [email.orderMailId],
-          },
-          "update",
-        )
-      : [];
-    if (email.orderMailId && !existing)
+  const rawChecksum =
+    originalChecksum ?? (await sha256Hex(JSON.stringify(mail)));
+  let ownedUploadKey: string | null = null;
+  let staged = preparedContent;
+  if (!staged) {
+    if (isTransaction(getDb(db))) {
       throw new GmailPersistenceError(
-        "Gmail Email original pointer is outside its owner",
+        "OrderMail content must be staged before entering a publication transaction",
       );
-    if (existing) await assertMailSourceIdentityReady(tx, existing);
-    const id =
-      existing?.rawChecksum === fields.rawChecksum
-        ? existing.id
-        : crypto.randomUUID();
-    if (id !== existing?.id) {
-      const facts = await append(databaseForTransaction(tx), [
-        evidenceRow(
-          (await import("~/server/domains/purchase-import/repo/order-evidence"))
-            .mailOriginalEvidence,
-          {
-            id,
-            ledgerPartyId: ownerId,
-            ...fields,
-          },
-        ),
-      ]);
-      if (!facts.some((fact) => fact.id === id))
-        throw new GmailPersistenceError("Gmail mail upsert returned no id");
-      await assertMailSourceIdentityReady(tx, {
-        id,
-        ledgerPartyId: ownerId,
-        mailboxId: email.mailboxId,
-        messageId: email.messageId,
-      });
     }
-    await tx
-      .update(emailTable)
-      .set({ orderMailId: id })
-      .where(eq(emailTable.id, email.id));
-    if (id !== email.orderMailId) {
-      await wakeRetainedMailClassification(databaseForTransaction(tx), {
-        ledgerPartyId: ownerId,
-        mailboxId: email.mailboxId,
-        messageId: email.messageId,
-      });
-      await (
-        await import("~/server/kernel/api")
-      ).emitWrites(databaseForTransaction(tx), {
-        table: emailTable,
-        ids: [email.id],
-        columns: ["orderMailId"],
-      });
+    staged = await prepareOrderMailContent(db, {
+      ledgerPartyId,
+      mail,
+      originalChecksum: rawChecksum,
+      storage: contentStorage,
+    });
+    if (staged.kind === "uploaded") ownedUploadKey = staged.key;
+  }
+  try {
+    return await publicationTransaction(db, async (tx) => {
+      await enterWriteTransaction(tx, { lane: "mail", mode: "member" });
+      const [email] = await tx
+        .select({
+          id: emailTable.id,
+          orderMailId: emailTable.orderMailId,
+          mailboxId: emailTable.mailboxId,
+          messageId: emailTable.messageId,
+        })
+        .from(emailTable)
+        .where(
+          and(
+            messageWhere({
+              ledgerPartyId,
+              mailboxId: mail.mailboxId,
+              messageId: mail.messageId,
+            }),
+            notDeleted(emailTable),
+          ),
+        )
+        .for("update")
+        .limit(1);
+      if (!email)
+        throw new GmailPersistenceError(
+          "Gmail original has no live Email owner",
+        );
+      const [existing] = email.orderMailId
+        ? await readRetainedMailIdentity(
+            tx,
+            {
+              ledgerPartyIds: [ownerId],
+              mailboxId: mail.mailboxId,
+              messageId: mail.messageId,
+              orderMailIds: [email.orderMailId],
+            },
+            "update",
+          )
+        : [];
+      if (email.orderMailId && !existing)
+        throw new GmailPersistenceError(
+          "Gmail Email original pointer is outside its owner",
+        );
+      if (existing) await assertMailSourceIdentityReady(tx, existing);
+      const sameChecksum = existing?.rawChecksum === rawChecksum;
+      const needsRestore =
+        sameChecksum &&
+        existing.contentObjectKey === null &&
+        !existing.hasRetainedText;
+      if (sameChecksum && !needsRestore) {
+        await tx
+          .update(emailTable)
+          .set({ orderMailId: existing.id })
+          .where(eq(emailTable.id, email.id));
+        await recordChange(tx, { kind: "source", categories: ["email"] });
+        return existing.id;
+      }
+      if (!staged || staged.kind !== "uploaded") {
+        throw new GmailPersistenceError(
+          "Prepared retained content changed before publication",
+        );
+      }
+      if (staged.rawChecksum !== rawChecksum) {
+        throw new GmailPersistenceError(
+          "Prepared OrderMail content checksum mismatch",
+        );
+      }
+      await lockMailContentUpload(tx, staged.key);
+      let id: string;
+      if (sameChecksum && needsRestore && existing) {
+        id = existing.id;
+        await tx
+          .update(orderMail)
+          .set({
+            content: null,
+            contentObjectKey: staged.key,
+            hasRetainedText: staged.hasRetainedText,
+            hasRetainedBody: staged.hasRetainedBody,
+            headers: staged.headers,
+          })
+          .where(eq(orderMail.id, existing.id));
+        await finalizeMailContentUpload(tx, staged.key);
+        await (
+          await import("~/server/kernel/api")
+        ).emitWrites(databaseForTransaction(tx), {
+          table: orderMail,
+          ids: [existing.id],
+          columns: ["contentObjectKey", "hasRetainedText", "hasRetainedBody"],
+        });
+      } else {
+        id = staged.orderMailId;
+        const facts = await append(databaseForTransaction(tx), [
+          evidenceRow(
+            (
+              await import("~/server/domains/purchase-import/repo/order-evidence")
+            ).mailOriginalEvidence,
+            {
+              id,
+              ledgerPartyId: ownerId,
+              rawChecksum,
+              content: null,
+              contentObjectKey: staged.key,
+              hasRetainedText: staged.hasRetainedText,
+              hasRetainedBody: staged.hasRetainedBody,
+              headers: staged.headers,
+            },
+          ),
+        ]);
+        if (!facts.some((fact) => fact.id === id))
+          throw new GmailPersistenceError("Gmail mail upsert returned no id");
+        await finalizeMailContentUpload(tx, staged.key);
+        await assertMailSourceIdentityReady(tx, {
+          id,
+          ledgerPartyId: ownerId,
+          mailboxId: email.mailboxId,
+          messageId: email.messageId,
+        });
+      }
+      await tx
+        .update(emailTable)
+        .set({ orderMailId: id })
+        .where(eq(emailTable.id, email.id));
+      if (id !== email.orderMailId) {
+        await wakeRetainedMailClassification(databaseForTransaction(tx), {
+          ledgerPartyId: ownerId,
+          mailboxId: email.mailboxId,
+          messageId: email.messageId,
+        });
+        await (
+          await import("~/server/kernel/api")
+        ).emitWrites(databaseForTransaction(tx), {
+          table: emailTable,
+          ids: [email.id],
+          columns: ["orderMailId"],
+        });
+      }
+      await recordChange(tx, { kind: "source", categories: ["email"] });
+      return id;
+    });
+  } finally {
+    if (ownedUploadKey) {
+      await discardMailContentUpload(db, ownedUploadKey, contentStorage).catch(
+        () => undefined,
+      );
     }
-    await recordChange(tx, { kind: "source", categories: ["email"] });
-    return id;
-  });
+  }
 };
 
 /**

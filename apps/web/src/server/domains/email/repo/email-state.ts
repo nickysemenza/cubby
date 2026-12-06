@@ -997,7 +997,9 @@ export const emailState = defineReconciler<Input>({
       "ledgerPartyId",
       "rawChecksum",
       "vendorId",
-      "content",
+      "contentObjectKey",
+      "hasRetainedText",
+      "hasRetainedBody",
     ]),
     source.table(
       runOperation,

@@ -21,7 +21,10 @@ import {
 } from "~/server/db/schema";
 import { updateEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
-import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
+import {
+  readRetainedMail,
+  resolveOrderMailContent,
+} from "~/server/domains/mail/repo/retained-mail";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { activeEmailPurchaseDecision as orderMailCandidateDecision } from "~/server/testing/email-link.fixtures";
 
@@ -213,7 +216,19 @@ describe("Gmail acquisition retention and replay", () => {
     expect(cleared).toMatchObject({
       id: original.id,
       rawChecksum: original.rawChecksum,
-      content: { snippet: null, bodyText: null, bodyHtml: null },
+      content: null,
+      contentObjectKey: null,
+      hasRetainedText: false,
+      hasRetainedBody: false,
+    });
+    const [clearedRead] = await readRetainedMail(ctx.db, {
+      ledgerPartyIds: [party.id],
+      orderMailIds: [original.id],
+    });
+    expect(clearedRead?.content).toMatchObject({
+      snippet: null,
+      bodyText: null,
+      bodyHtml: null,
     });
     expect(await getDb(ctx.db).select().from(orderMailEvent)).toEqual([event]);
     expect(
@@ -372,7 +387,9 @@ describe("Gmail acquisition retention and replay", () => {
       .from(orderMail)
       .where(eq(orderMail.id, original.id));
     expect(retained?.rawChecksum).toBe(original.rawChecksum);
-    expect(retained?.content).toEqual(original.content);
+    expect(retained ? await resolveOrderMailContent(retained) : null).toEqual(
+      original.content,
+    );
     const [observed] = await getDb(ctx.db)
       .select()
       .from(emailTable)
@@ -559,9 +576,10 @@ describe("Gmail acquisition retention and replay", () => {
       (await ingestGmailMessages(ctx.db, provider(), input)).orderMailIds,
     ).toEqual([]);
     expect(await getDb(ctx.db).select().from(orderMail)).toHaveLength(1);
-    expect(
-      (await getDb(ctx.db).select().from(orderMail))[0]?.content,
-    ).toMatchObject({
+    const [hydrated] = await readRetainedMail(ctx.db, {
+      ledgerPartyIds: [party.id],
+    });
+    expect(hydrated?.content).toMatchObject({
       headers: { from: "shared@platform.example", subject: "Synthetic notice" },
     });
   });
@@ -811,7 +829,14 @@ describe("Gmail acquisition retention and replay", () => {
     expect(outcome.unrelated).toEqual(["human-decision"]);
     expect(outcome.orderMailIds).toEqual([]);
     expect(await getDb(ctx.db).select().from(orderMail)).toMatchObject([
-      { id: mail.id, rawChecksum: "old", content: { bodyText: null } },
+      {
+        id: mail.id,
+        rawChecksum: "old",
+        content: null,
+        contentObjectKey: null,
+        hasRetainedText: false,
+        hasRetainedBody: false,
+      },
     ]);
     expect(
       (await getDb(ctx.db).select().from(orderMailCandidateDecision))[0]
@@ -887,8 +912,15 @@ describe("Gmail acquisition retention and replay", () => {
     );
     expect(result.unretained).toEqual([]);
     expect(await getDb(ctx.db).select().from(orderMail)).toMatchObject([
-      { content: { bodyText: null, bodyHtml: null } },
+      { content: null, hasRetainedBody: false },
     ]);
+    const [hydratedAmbiguous] = await readRetainedMail(ctx.db, {
+      ledgerPartyIds: [party.id],
+    });
+    expect(hydratedAmbiguous?.content).toMatchObject({
+      bodyText: null,
+      bodyHtml: null,
+    });
     expect(await getDb(ctx.db).select().from(orderMailAttachment)).toHaveLength(
       1,
     );

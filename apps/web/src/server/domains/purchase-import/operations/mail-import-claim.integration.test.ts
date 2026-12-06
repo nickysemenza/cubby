@@ -651,10 +651,20 @@ describe("Mail import claim", () => {
     const newsletterEmail = await emailOf(newsletter);
     expect(newsletterEmail.contentClearedAt).not.toBeNull();
     const [cleared] = await getDb(ctx.db)
-      .select({ content: orderMail.content })
+      .select({
+        content: orderMail.content,
+        contentObjectKey: orderMail.contentObjectKey,
+        hasRetainedText: orderMail.hasRetainedText,
+        hasRetainedBody: orderMail.hasRetainedBody,
+      })
       .from(orderMail)
       .where(eq(orderMail.id, newsletter.id));
-    expect(cleared?.content.bodyText).toBeNull();
+    expect(cleared).toEqual({
+      content: null,
+      contentObjectKey: null,
+      hasRetainedText: false,
+      hasRetainedBody: false,
+    });
     const [resolution] = await getDb(ctx.db)
       .select()
       .from(emailClassificationObservation)

@@ -43,7 +43,7 @@ export async function startEmailImport(
   const selected = await getDb(db)
     .select({
       email: emailTable,
-      content: orderMail.content,
+      hasRetainedText: orderMail.hasRetainedText,
       rawChecksum: orderMail.rawChecksum,
     })
     .from(emailTable)
@@ -89,7 +89,7 @@ export async function startEmailImport(
       !(await hasRetainedEmailImportContent(
         getDb(db),
         email.orderMailId,
-        row.content,
+        row.hasRetainedText,
       ))
     )
       throw new Error(

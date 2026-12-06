@@ -199,6 +199,8 @@ export const repositoryOwners = [
   "src/server/domains/recipe/repo/totals.ts",
   "src/server/domains/location/repo/ai-description.ts",
   "src/server/domains/location/repo/home.ts",
+  "src/server/generic/blob-storage/repo/blob-storage.ts",
+  "src/server/domains/mail/repo/order-mail-content-storage.ts",
   "src/server/domains/mail/repo/retained-mail.ts",
   "src/server/domains/run/repo/purpose-policy.ts",
   "src/server/domains/run/repo/agent-capabilities.ts",

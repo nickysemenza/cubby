@@ -187,6 +187,7 @@ describe("inbound email service", () => {
       text: "Duplicate delivery check",
     });
 
+    const stageContent = vi.fn();
     const stageAttachments = vi.fn();
     const persist = vi.fn();
     const result = await ingestVerifiedInboundEmail(
@@ -204,12 +205,14 @@ describe("inbound email service", () => {
           orderMailId: ORDER_MAIL_ID,
           checksum: "a".repeat(64),
         }),
+        stageContent,
         stageAttachments,
         persist,
       },
     );
 
     expect(result.outcome).toBe("duplicate");
+    expect(stageContent).not.toHaveBeenCalled();
     expect(stageAttachments).not.toHaveBeenCalled();
     expect(persist).not.toHaveBeenCalled();
   });
@@ -242,6 +245,13 @@ describe("inbound email service", () => {
           name: "Alice",
         }),
         findExisting: async () => null,
+        stageContent: async () => ({
+          orderMailId: ORDER_MAIL_ID,
+          key: `order-mail-content/${ORDER_MAIL_ID}/attempt-1.json.gz`,
+          hasRetainedText: true,
+          hasRetainedBody: true,
+          headers: null,
+        }),
         stageAttachments: async () => [],
         persist: async (_db, input) => {
           capturedPersist.push(input);
@@ -283,6 +293,13 @@ describe("inbound email service", () => {
           name: "Alice",
         }),
         findExisting: async () => null,
+        stageContent: async () => ({
+          orderMailId: ORDER_MAIL_ID,
+          key: `order-mail-content/${ORDER_MAIL_ID}/attempt-1.json.gz`,
+          hasRetainedText: true,
+          hasRetainedBody: true,
+          headers: null,
+        }),
         stageAttachments: async () => [],
         persist: async (_db, input) => ({
           created: true,

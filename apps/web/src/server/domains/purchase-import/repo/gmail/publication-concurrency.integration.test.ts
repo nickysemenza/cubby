@@ -24,6 +24,7 @@ import {
   updateEmailStateWhere,
   writeEmailStateWhere,
 } from "~/server/domains/email/repo/email-state-mutations";
+import { resolveOrderMailContent } from "~/server/domains/mail/repo/retained-mail";
 import { startMailImport } from "~/server/domains/purchase-import/repo/mail-import-run";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { findPgError } from "~/server/errors/db-errors";
@@ -306,9 +307,11 @@ describe("Gmail final publication concurrency", () => {
         classificationStage: "resolution",
         classificationReason: "Synthetic member verified this exact original",
       });
-      expect(before.originals[0]?.content?.bodyText).toBe(
-        "Synthetic changed evidence",
-      );
+      expect(
+        before.originals[0]
+          ? (await resolveOrderMailContent(before.originals[0])).bodyText
+          : null,
+      ).toBe("Synthetic changed evidence");
       f.storage.put.mockClear();
       f.storage.delete.mockClear();
       release.resolve();
@@ -665,7 +668,11 @@ describe("Gmail final publication concurrency", () => {
         );
         const after = await state();
         expect(after.emails).toEqual(before.emails);
-        expect(after.originals).toEqual(before.originals);
+        expect(after.originals).toHaveLength(before.originals.length);
+        expect(after.originals[0]?.contentObjectKey).toBe(
+          before.originals[0]?.contentObjectKey,
+        );
+        expect(after.originals[0]?.pendingDeleteKeys).toEqual([]);
         expect(after.attachments[0]?.pendingObjectKey).toBe(
           before.attachments[0]?.pendingObjectKey,
         );
@@ -765,7 +772,12 @@ describe("Gmail final publication concurrency", () => {
         classification: "unrelated",
         status: "completed",
       });
-      expect(cleared.originals[0]?.content?.bodyText).toBeNull();
+      expect(cleared.originals[0]).toMatchObject({
+        content: null,
+        contentObjectKey: null,
+        hasRetainedText: false,
+        hasRetainedBody: false,
+      });
       expect(cleared.attachments[0]?.pendingObjectKey).toBeNull();
       expect(f.objects.has(f.retiredKey)).toBe(true);
       await correctEmailRelevance(ctx.db, f.input, ctx.actor);
@@ -852,7 +864,12 @@ describe("Gmail final publication concurrency", () => {
         .select()
         .from(orderMail)
         .where(eq(orderMail.id, other.id));
-      expect(cleared?.content?.bodyText).toBeNull();
+      expect(cleared).toMatchObject({
+        content: null,
+        contentObjectKey: null,
+        hasRetainedText: false,
+        hasRetainedBody: false,
+      });
       const [email] = await getDb(ctx.db)
         .select()
         .from(emailTable)
