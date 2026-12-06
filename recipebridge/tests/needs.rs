@@ -54,6 +54,7 @@ fn line(recipe_id: &str, scale: f64, line_index: u32) -> WNeedsLine {
         recipe_id: recipe_id.to_string(),
         scale,
         line_index,
+        decisions: Default::default(),
     }
 }
 

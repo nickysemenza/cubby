@@ -1,5 +1,6 @@
 import { subRecipeBlockReason } from "@cubby/schemas/availability";
 
+import { toWAmount } from "~/lib/recipe-costing";
 import { wasm } from "~/lib/wasm";
 
 import type {
@@ -15,8 +16,11 @@ import type {
 
 const yieldFraction: YieldFractionPort = (recipeYield, amounts) => {
   const out = wasm.recipe_yield_fraction({
-    recipe_yield: recipeYield ?? null,
-    amounts: amounts.map((a) => ({ value: a.value, unit: a.unit })),
+    recipe_yield: recipeYield ? toWAmount(recipeYield) : null,
+    ...(recipeYield?.equivalents && recipeYield.equivalents.length > 0
+      ? { recipe_yield_equivalents: recipeYield.equivalents.map(toWAmount) }
+      : {}),
+    amounts: amounts.map(toWAmount),
   });
   return {
     fraction: out.fraction ?? null,

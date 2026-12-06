@@ -23,6 +23,10 @@ use tsify_next::Tsify;
 use wasm_bindgen::prelude::*;
 
 use crate::costing::WRowKind;
+use crate::decisions::{
+    PrimaryLine, WDecisionSource, WLineOption, WRecipeDecisions, WSubRecipeDecisionMode,
+    has_scoped_decisions, join_path, option_amounts_or_primary, resolve_line,
+};
 use crate::{WAmount, WQuantity};
 
 /// Synthetic unit standing for "one batch of the sub-recipe". Must be already
@@ -36,6 +40,8 @@ const BATCH_UNIT: &str = "cubbybatch";
 #[derive(Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "wasm", derive(Tsify))]
 pub struct WNeedsRow {
+    #[serde(default)]
+    pub id: String,
     pub kind: WRowKind,
     /// Ingredient id or sub-recipe id, per `kind`.
     pub target_id: String,
@@ -50,6 +56,9 @@ pub struct WNeedsRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional, type = "WQuantity | null"))]
     pub quantity: Option<WQuantity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
+    pub modifier: Option<String>,
     /// Optional ingredient lines do not trigger required shortfalls.
     #[serde(default)]
     #[cfg_attr(feature = "wasm", tsify(optional))]
@@ -62,10 +71,10 @@ pub struct WNeedsRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional, type = "DensityQualifier | null"))]
     pub density_qualifier: Option<DensityQualifier>,
-    /// Optional alternate ingredient ids for `"X or Y"` lines.
+    /// Ordered alternative options (`options[0]` is Option 1; Option 0 is the primary row).
     #[serde(default)]
     #[cfg_attr(feature = "wasm", tsify(optional))]
-    pub alternate_ingredient_ids: Vec<String>,
+    pub options: Vec<WLineOption>,
 }
 
 /// One recipe in the closure — a planned root, or a transitively reached sub.
@@ -83,6 +92,13 @@ pub struct WNeedsRecipe {
     #[serde(default)]
     #[cfg_attr(feature = "wasm", tsify(optional))]
     pub recipe_yield_equivalents: Vec<WAmount>,
+    /// Optional household default store-bought substitute when this recipe is used as a sub-recipe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
+    pub default_substitute_ingredient_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
+    pub default_substitute_ingredient_name: Option<String>,
     pub rows: Vec<WNeedsRow>,
 }
 
@@ -95,6 +111,9 @@ pub struct WNeedsLine {
     pub recipe_id: String,
     pub scale: f64,
     pub line_index: u32,
+    #[serde(default)]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "WRecipeDecisions"))]
+    pub decisions: WRecipeDecisions,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -106,11 +125,24 @@ pub struct WNeedsInput {
 }
 
 /// One hop of the sub-recipe chain a need was reached through, outermost first.
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[cfg_attr(feature = "wasm", derive(Tsify))]
 pub struct WNeedsVia {
     pub recipe_id: String,
     pub name: String,
+}
+
+/// One alternate ingredient option on an expanded need, carrying its own
+/// scaled amount when quantified (`"3 garlic bulbs or 180g fresh root ginger"`).
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[cfg_attr(feature = "wasm", derive(Tsify))]
+pub struct WExpandedNeedOption {
+    pub option_index: u32,
+    pub ingredient_id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "WAmount | null"))]
+    pub amount: Option<WAmount>,
 }
 
 /// One ingredient need, already scaled by `line.scale × Π(yield fractions)`.
@@ -128,6 +160,8 @@ pub struct WExpandedNeed {
     #[cfg_attr(feature = "wasm", tsify(optional, type = "WAmount | null"))]
     pub amount: Option<WAmount>,
     pub line_index: u32,
+    pub line_path: String,
+    pub active_option_index: u32,
     /// Empty for a row written directly on the planned recipe.
     pub via: Vec<WNeedsVia>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -141,7 +175,44 @@ pub struct WExpandedNeed {
     pub density_qualifier: Option<DensityQualifier>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "wasm", tsify(optional))]
-    pub alternate_ingredient_ids: Vec<String>,
+    pub alternate_options: Vec<WExpandedNeedOption>,
+}
+
+/// One selectable option rendered on a [`WDecisionNode`] (Option 0 + Options 1..N).
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[cfg_attr(feature = "wasm", derive(Tsify))]
+pub struct WDecisionNodeOption {
+    pub option_index: u32,
+    pub kind: WRowKind,
+    pub target_id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "WAmount | null"))]
+    pub amount: Option<WAmount>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
+    pub modifier: Option<String>,
+}
+
+/// One interactive decision point discovered during recipe expansion (rows with
+/// options, optional lines, sub-recipe references, or active overrides).
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[cfg_attr(feature = "wasm", derive(Tsify))]
+pub struct WDecisionNode {
+    pub line_index: u32,
+    pub line_path: String,
+    pub line_id: String,
+    pub via: Vec<WNeedsVia>,
+    pub name: String,
+    pub optional: bool,
+    pub excluded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
+    pub sub_recipe_id: Option<String>,
+    pub sub_recipe_mode: WSubRecipeDecisionMode,
+    pub active_option_index: u32,
+    pub decision_source: WDecisionSource,
+    pub options: Vec<WDecisionNodeOption>,
 }
 
 /// Why a sub-recipe's needs are absent. Values match the zod
@@ -185,6 +256,8 @@ pub struct WBlockedSubRecipe {
 pub struct WNeedsResult {
     pub needs: Vec<WExpandedNeed>,
     pub blocked: Vec<WBlockedSubRecipe>,
+    #[serde(default)]
+    pub decision_nodes: Vec<WDecisionNode>,
 }
 
 /// One sub-recipe reference: the sub's declared yield, and the parent's written
@@ -350,11 +423,13 @@ struct PartialNeed {
     ingredient_id: String,
     name: String,
     amount: Option<WAmount>,
+    line_path: String,
+    active_option_index: u32,
     via: Vec<WNeedsVia>,
     optional: bool,
     usage: Option<IngredientUsage>,
     density_qualifier: Option<DensityQualifier>,
-    alternate_ingredient_ids: Vec<String>,
+    alternate_options: Vec<WExpandedNeedOption>,
 }
 
 #[derive(Clone)]
@@ -366,12 +441,55 @@ struct PartialBlock {
     via: Vec<WNeedsVia>,
 }
 
-/// One batch (factor 1.0) of a recipe, fully expanded. `via` chains are
-/// relative to this recipe; a use site prepends its own hop.
+#[derive(Clone)]
+struct PartialDecisionNode {
+    line_path: String,
+    line_id: String,
+    via: Vec<WNeedsVia>,
+    name: String,
+    optional: bool,
+    excluded: bool,
+    sub_recipe_id: Option<String>,
+    sub_recipe_mode: WSubRecipeDecisionMode,
+    active_option_index: u32,
+    decision_source: WDecisionSource,
+    options: Vec<WDecisionNodeOption>,
+}
+
+/// One batch (factor 1.0) of a recipe, fully expanded. `via` chains and
+/// `line_path`s are ALWAYS relative to this recipe; a use site prepends its own
+/// hop and row id.
 #[derive(Clone, Default)]
 struct BatchExpansion {
     needs: Vec<PartialNeed>,
     blocked: Vec<PartialBlock>,
+    decision_nodes: Vec<PartialDecisionNode>,
+}
+
+fn scale_expanded_options(
+    options: Vec<WExpandedNeedOption>,
+    factor: f64,
+) -> Vec<WExpandedNeedOption> {
+    options
+        .into_iter()
+        .map(|opt| WExpandedNeedOption {
+            amount: opt.amount.map(|a| a.scale(factor)),
+            ..opt
+        })
+        .collect()
+}
+
+fn scale_decision_options(
+    options: Vec<WDecisionNodeOption>,
+    factor: f64,
+) -> Vec<WDecisionNodeOption> {
+    options
+        .into_iter()
+        .map(|opt| WDecisionNodeOption {
+            amount: opt.amount.map(|a| a.scale(factor)),
+            ..opt
+        })
+        .collect()
 }
 
 /// Pick the mass-first canonical amount, matching `ingredient::unit::canonical_amount`
@@ -412,23 +530,35 @@ impl<'a> Expander<'a> {
     }
 
     /// Memoized one-batch expansion, entering `recipe` on the visited path.
+    ///
+    /// Always returns `via` chains and `line_path`s relative to `recipe`. When
+    /// decisions exist scoped under `path_prefix`, the memo is bypassed (both
+    /// read and write) so sibling occurrences with different overrides never
+    /// poison each other or contaminate the clean default cache.
     fn batch_for(
         &self,
         recipe: &WNeedsRecipe,
         visited: &HashSet<String>,
         taint: &mut bool,
+        path_prefix: &str,
+        decisions: &WRecipeDecisions,
     ) -> BatchExpansion {
-        let cached = self.batches.borrow().get(&recipe.id).cloned();
-        if let Some(hit) = cached {
+        let scoped = has_scoped_decisions(decisions, path_prefix);
+        if !scoped && let Some(hit) = self.batches.borrow().get(&recipe.id).cloned() {
             return hit;
         }
         let mut path = visited.clone();
         path.insert(recipe.id.clone());
         let mut sub_taint = false;
-        let expansion = self.expand_batch(recipe, &path, &mut sub_taint);
+        let expansion = if scoped {
+            self.expand_batch(recipe, &path, &mut sub_taint, path_prefix, decisions)
+        } else {
+            let empty = WRecipeDecisions::new();
+            self.expand_batch(recipe, &path, &mut sub_taint, "", &empty)
+        };
         if sub_taint {
             *taint = true;
-        } else {
+        } else if !scoped {
             self.batches
                 .borrow_mut()
                 .insert(recipe.id.clone(), expansion.clone());
@@ -441,12 +571,92 @@ impl<'a> Expander<'a> {
         recipe: &WNeedsRecipe,
         visited: &HashSet<String>,
         taint: &mut bool,
+        path_prefix: &str,
+        decisions: &WRecipeDecisions,
     ) -> BatchExpansion {
         let mut out = BatchExpansion::default();
 
         for row in &recipe.rows {
-            let resolved_amounts = resolve_row_amounts(row.quantity.as_ref(), &row.amounts);
-            match row.kind {
+            let full_path = join_path(path_prefix, &row.id);
+            let default_sub = (row.kind == WRowKind::Recipe)
+                .then(|| self.recipe(&row.target_id))
+                .flatten()
+                .and_then(|sub| {
+                    sub.default_substitute_ingredient_id
+                        .as_deref()
+                        .map(|id| (id, sub.default_substitute_ingredient_name.as_deref()))
+                });
+            let primary = PrimaryLine {
+                kind: row.kind,
+                target_id: &row.target_id,
+                name: &row.name,
+                amounts: &row.amounts,
+                quantity: row.quantity.as_ref(),
+                modifier: row.modifier.as_deref(),
+                density_qualifier: row.density_qualifier,
+                options: &row.options,
+            };
+            let resolved = resolve_line(&primary, &full_path, decisions, default_sub);
+            let primary_amounts = resolve_row_amounts(row.quantity.as_ref(), &row.amounts);
+            let resolved_amounts = resolved.effective_w_amounts();
+
+            let should_emit_node = !row.options.is_empty()
+                || row.optional
+                || row.kind == WRowKind::Recipe
+                || resolved.kind == WRowKind::Recipe
+                || decisions.contains_key(&full_path)
+                || resolved.decision_source != WDecisionSource::Primary;
+
+            if should_emit_node {
+                let mut node_options = Vec::with_capacity(row.options.len() + 1);
+                node_options.push(WDecisionNodeOption {
+                    option_index: 0,
+                    kind: row.kind,
+                    target_id: row.target_id.clone(),
+                    name: row.name.clone(),
+                    amount: canonical_w_amount(&primary_amounts),
+                    modifier: row.modifier.clone(),
+                });
+                for (i, opt) in row.options.iter().enumerate() {
+                    let (raw_amts, raw_qty) =
+                        option_amounts_or_primary(opt, row.quantity.as_ref(), &row.amounts);
+                    let opt_amts = resolve_row_amounts(raw_qty.as_ref(), &raw_amts);
+                    node_options.push(WDecisionNodeOption {
+                        option_index: u32::try_from(i + 1).unwrap_or(u32::MAX),
+                        kind: opt.kind,
+                        target_id: opt.target_id.clone(),
+                        name: opt.name.clone(),
+                        amount: canonical_w_amount(&opt_amts),
+                        modifier: opt.modifier.clone().or_else(|| row.modifier.clone()),
+                    });
+                }
+                let sub_recipe_id = if resolved.kind == WRowKind::Recipe {
+                    Some(resolved.target_id.clone())
+                } else if row.kind == WRowKind::Recipe {
+                    Some(row.target_id.clone())
+                } else {
+                    None
+                };
+                out.decision_nodes.push(PartialDecisionNode {
+                    line_path: row.id.clone(),
+                    line_id: row.id.clone(),
+                    via: Vec::new(),
+                    name: resolved.name.clone(),
+                    optional: row.optional,
+                    excluded: resolved.excluded,
+                    sub_recipe_id,
+                    sub_recipe_mode: resolved.sub_recipe_mode,
+                    active_option_index: resolved.active_option_index.unwrap_or(0),
+                    decision_source: resolved.decision_source,
+                    options: node_options,
+                });
+            }
+
+            if resolved.excluded {
+                continue;
+            }
+
+            match resolved.kind {
                 WRowKind::Ingredient => {
                     // Unmeasured seasonings ("salt to taste", `usage = Seasoning`
                     // with no amount) must not poison salt groups with a
@@ -455,32 +665,62 @@ impl<'a> Expander<'a> {
                     {
                         continue;
                     }
+                    let mut alternate_options = Vec::new();
+                    if row.kind == WRowKind::Ingredient && resolved.active_option_index != Some(0) {
+                        alternate_options.push(WExpandedNeedOption {
+                            option_index: 0,
+                            ingredient_id: row.target_id.clone(),
+                            name: row.name.clone(),
+                            amount: canonical_w_amount(&primary_amounts),
+                        });
+                    }
+                    for (i, opt) in row.options.iter().enumerate() {
+                        let opt_idx = u32::try_from(i + 1).unwrap_or(u32::MAX);
+                        if opt.kind == WRowKind::Ingredient
+                            && resolved.active_option_index != Some(opt_idx)
+                        {
+                            let (raw_amts, raw_qty) =
+                                option_amounts_or_primary(opt, row.quantity.as_ref(), &row.amounts);
+                            let opt_amts = resolve_row_amounts(raw_qty.as_ref(), &raw_amts);
+                            alternate_options.push(WExpandedNeedOption {
+                                option_index: opt_idx,
+                                ingredient_id: opt.target_id.clone(),
+                                name: opt.name.clone(),
+                                amount: canonical_w_amount(&opt_amts),
+                            });
+                        }
+                    }
                     out.needs.push(PartialNeed {
-                        ingredient_id: row.target_id.clone(),
-                        name: row.name.clone(),
+                        ingredient_id: resolved.target_id,
+                        name: resolved.name,
                         amount: canonical_w_amount(&resolved_amounts),
+                        line_path: row.id.clone(),
+                        active_option_index: resolved.active_option_index.unwrap_or(0),
                         via: Vec::new(),
                         optional: row.optional,
                         usage: row.usage,
-                        density_qualifier: row.density_qualifier,
-                        alternate_ingredient_ids: row.alternate_ingredient_ids.clone(),
+                        density_qualifier: resolved.density_qualifier,
+                        alternate_options,
                     });
                 }
                 WRowKind::Recipe => {
+                    if resolved.sub_recipe_mode == WSubRecipeDecisionMode::OnHand {
+                        continue;
+                    }
                     let blocked = |reason| PartialBlock {
-                        recipe_id: row.target_id.clone(),
-                        name: row.name.clone(),
+                        recipe_id: resolved.target_id.clone(),
+                        name: resolved.name.clone(),
                         reason,
                         amount: resolved_amounts.first().cloned(),
                         via: Vec::new(),
                     };
 
-                    if visited.contains(&row.target_id) {
+                    if visited.contains(&resolved.target_id) {
                         *taint = true;
                         out.blocked.push(blocked(WNeedsBlockReason::Cycle));
                         continue;
                     }
-                    let Some(sub) = self.recipe(&row.target_id) else {
+                    let Some(sub) = self.recipe(&resolved.target_id) else {
                         out.blocked.push(blocked(WNeedsBlockReason::UnknownRecipe));
                         continue;
                     };
@@ -496,7 +736,7 @@ impl<'a> Expander<'a> {
                         }
                     };
 
-                    let expansion = self.batch_for(sub, visited, taint);
+                    let expansion = self.batch_for(sub, visited, taint, &full_path, decisions);
                     let hop = WNeedsVia {
                         recipe_id: sub.id.clone(),
                         name: sub.name.clone(),
@@ -506,17 +746,30 @@ impl<'a> Expander<'a> {
                             ingredient_id: need.ingredient_id,
                             name: need.name,
                             amount: need.amount.map(|a| a.scale(fraction)),
+                            line_path: join_path(&row.id, &need.line_path),
+                            active_option_index: need.active_option_index,
                             via: prepend(&hop, need.via),
                             optional: row.optional || need.optional,
                             usage: need.usage,
                             density_qualifier: need.density_qualifier,
-                            alternate_ingredient_ids: need.alternate_ingredient_ids,
+                            alternate_options: scale_expanded_options(
+                                need.alternate_options,
+                                fraction,
+                            ),
                         });
                     }
                     for block in expansion.blocked {
                         out.blocked.push(PartialBlock {
                             via: prepend(&hop, block.via),
                             ..block
+                        });
+                    }
+                    for node in expansion.decision_nodes {
+                        out.decision_nodes.push(PartialDecisionNode {
+                            line_path: join_path(&row.id, &node.line_path),
+                            via: prepend(&hop, node.via),
+                            options: scale_decision_options(node.options, fraction),
+                            ..node
                         });
                     }
                 }
@@ -537,6 +790,7 @@ pub fn expand_recipe_needs_impl(input: &WNeedsInput) -> Result<WNeedsResult, Str
     let expander = Expander::new(input);
     let mut needs = Vec::new();
     let mut blocked = Vec::new();
+    let mut decision_nodes = Vec::new();
 
     for line in &input.lines {
         let recipe = expander
@@ -549,7 +803,8 @@ pub fn expand_recipe_needs_impl(input: &WNeedsInput) -> Result<WNeedsResult, Str
         }
 
         let mut taint = false;
-        let expansion = expander.batch_for(recipe, &HashSet::new(), &mut taint);
+        let expansion =
+            expander.batch_for(recipe, &HashSet::new(), &mut taint, "", &line.decisions);
 
         for need in expansion.needs {
             needs.push(WExpandedNeed {
@@ -557,11 +812,13 @@ pub fn expand_recipe_needs_impl(input: &WNeedsInput) -> Result<WNeedsResult, Str
                 name: need.name,
                 amount: need.amount.map(|a| a.scale(line.scale)),
                 line_index: line.line_index,
+                line_path: need.line_path,
+                active_option_index: need.active_option_index,
                 via: need.via,
                 optional: need.optional,
                 usage: need.usage,
                 density_qualifier: need.density_qualifier,
-                alternate_ingredient_ids: need.alternate_ingredient_ids,
+                alternate_options: scale_expanded_options(need.alternate_options, line.scale),
             });
         }
         for block in expansion.blocked {
@@ -574,9 +831,29 @@ pub fn expand_recipe_needs_impl(input: &WNeedsInput) -> Result<WNeedsResult, Str
                 via: block.via,
             });
         }
+        for node in expansion.decision_nodes {
+            decision_nodes.push(WDecisionNode {
+                line_index: line.line_index,
+                line_path: node.line_path,
+                line_id: node.line_id,
+                via: node.via,
+                name: node.name,
+                optional: node.optional,
+                excluded: node.excluded,
+                sub_recipe_id: node.sub_recipe_id,
+                sub_recipe_mode: node.sub_recipe_mode,
+                active_option_index: node.active_option_index,
+                decision_source: node.decision_source,
+                options: scale_decision_options(node.options, line.scale),
+            });
+        }
     }
 
-    Ok(WNeedsResult { needs, blocked })
+    Ok(WNeedsResult {
+        needs,
+        blocked,
+        decision_nodes,
+    })
 }
 
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
@@ -809,12 +1086,19 @@ mod tests {
                             "amounts": [{"value": 1, "unit": "batch"}]
                         },
                         {
+                            "id": "r-buttermilk",
                             "kind": "ingredient",
                             "target_id": "buttermilk",
                             "name": "buttermilk",
                             "amounts": [{"value": 1, "unit": "cup"}],
                             "optional": true,
-                            "alternate_ingredient_ids": ["yogurt"]
+                            "options": [
+                                {
+                                    "kind": "ingredient",
+                                    "target_id": "yogurt",
+                                    "name": "plain yogurt"
+                                }
+                            ]
                         }
                     ]
                 }
@@ -841,7 +1125,9 @@ mod tests {
             .find(|n| n.ingredient_id == "buttermilk")
             .expect("buttermilk need");
         assert!(buttermilk.optional);
-        assert_eq!(buttermilk.alternate_ingredient_ids, vec!["yogurt"]);
+        assert_eq!(buttermilk.alternate_options.len(), 1);
+        assert_eq!(buttermilk.alternate_options[0].ingredient_id, "yogurt");
+        assert_eq!(buttermilk.alternate_options[0].option_index, 1);
 
         // Multi-equivalent yield also scales via weight equivalent (240 g of 480 g = 0.5).
         let eq_frac = yield_verdict_multi(

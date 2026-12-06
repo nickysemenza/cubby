@@ -147,6 +147,7 @@ fn cost_with(
         ingredients,
         nutrient_targets: targets(),
         explain,
+        root_decisions: vec![],
     };
     cost_recipes_impl(&input)
         .expect("costing succeeds")
@@ -520,6 +521,7 @@ fn guards_against_cycles_without_hanging() {
         )],
         nutrient_targets: targets(),
         explain: false,
+        root_decisions: vec![],
     };
 
     // Should terminate (visited-set cycle guard), not hang.
@@ -1642,6 +1644,7 @@ fn unknown_root_id_is_an_error() {
         ingredients: vec![],
         nutrient_targets: targets(),
         explain: false,
+        root_decisions: vec![],
     };
     assert!(cost_recipes_impl(&input).is_err());
 }
@@ -1666,6 +1669,7 @@ fn multiple_roots_return_in_order() {
         ingredients: vec![ingredient("flour", flour_mappings())],
         nutrient_targets: targets(),
         explain: false,
+        root_decisions: vec![],
     };
     let result = cost_recipes_impl(&input).expect("costs");
     assert_eq!(result.recipes[0].recipe_id, "b");

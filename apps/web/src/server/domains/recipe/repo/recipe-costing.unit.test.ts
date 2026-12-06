@@ -2,18 +2,16 @@ import { testShortcode } from "@cubby/schemas/testing";
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import { describe, expect, it } from "vitest";
 
-import type {
-  RecipeCostingIngredient,
-  RecipeCostingInput,
+import {
+  computeRecipeCosting,
+  type RecipeCostingIngredient,
+  type RecipeCostingInput,
+  recipeWasmInput,
 } from "~/lib/recipe-costing";
 import { getRecipeIngredientName } from "~/lib/recipe-graph";
 import { estimateIngredientShortfallCost } from "~/server/domains/recipe/service/availability.service";
 
-import {
-  collectCostingIngredientIds,
-  computeRecipeCostingV2,
-  recipeWasmInputV2,
-} from "./recipe-costing";
+import { collectCostingIngredientIds } from "./recipe-costing";
 
 const now = new Date("2026-01-01T00:00:00.000Z");
 
@@ -146,7 +144,7 @@ describe("recipe-costing v2 wiring", () => {
       alternateId,
     ]);
 
-    const wasmSub = recipeWasmInputV2(subRecipe, getRecipeIngredientName);
+    const wasmSub = recipeWasmInput(subRecipe, getRecipeIngredientName);
     expect(wasmSub.recipe_yield).toEqual({ value: 2, unit: "cup" });
     expect(wasmSub.recipe_yield_equivalents).toEqual([
       { value: 2, unit: "cup" },
@@ -156,7 +154,14 @@ describe("recipe-costing v2 wiring", () => {
       optional: false,
       usage: "normal",
       density_qualifier: "crushed",
-      alternate_ingredient_ids: [alternateId],
+      options: [
+        {
+          kind: "ingredient",
+          target_id: alternateId,
+          name: "passata",
+          amounts: [],
+        },
+      ],
       quantity: {
         kind: "measured",
         value: {
@@ -210,7 +215,7 @@ describe("recipe-costing v2 wiring", () => {
       },
     };
 
-    const result = computeRecipeCostingV2(
+    const result = computeRecipeCosting(
       [parentRecipe],
       ingMap,
       getRecipeIngredientName,

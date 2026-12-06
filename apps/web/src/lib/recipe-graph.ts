@@ -99,7 +99,7 @@ export const recipeLinkSignature = (
   recipes
     .map(
       (recipe) =>
-        `${recipe.id}:${recipe.sections
+        `${recipe.id}:${recipe.defaultSubstituteIngredientId ?? ""}:${recipe.sections
           .flatMap((section) =>
             section.ingredients.map(recipeIngredientLinkSignature),
           )

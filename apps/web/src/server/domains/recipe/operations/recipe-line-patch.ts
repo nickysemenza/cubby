@@ -5,6 +5,7 @@ import {
 import type { RecipeShortcode } from "@cubby/schemas/identifiers";
 import {
   type recipeIngredientInput,
+  type RecipeLineOptionInput,
   recipeLineAsInput,
 } from "@cubby/schemas/recipe";
 import type { z } from "zod";
@@ -19,13 +20,90 @@ type LineInput = z.infer<typeof recipeIngredientInput>;
 type SectionsUpdate = NonNullable<z.infer<typeof recipeUpdateData>["sections"]>;
 export type RecipeLinePatch = z.infer<typeof recipeLinePatchFields>;
 
+const linePrimaryAsOption = (line: LineInput): RecipeLineOptionInput =>
+  line.type === "ingredient"
+    ? {
+        type: "ingredient",
+        ingredientId: line.ingredientId,
+        amounts: line.amounts,
+        quantity: line.quantity,
+        modifier: line.modifier,
+      }
+    : {
+        type: "recipe",
+        recipeId: line.recipeId,
+        amounts: line.amounts,
+        quantity: line.quantity,
+        modifier: line.modifier,
+      };
+
 const applyPatch = (line: LineInput, patch: RecipeLinePatch): LineInput => {
-  const shared = {
+  const baseProvenance = {
     id: line.id,
-    amounts: patch.amounts ?? line.amounts,
-    options: line.options,
     rawLine: patch.rawLine ?? line.rawLine,
     modifier: patch.modifier ?? line.modifier,
+    parserVersion: line.parserVersion,
+    optional: patch.optional ?? line.optional,
+    usage: line.usage,
+    form: line.form,
+    densityQualifier: line.densityQualifier,
+    itemsRelation: line.itemsRelation,
+    quantity: line.quantity,
+    parseQuality: line.parseQuality,
+  };
+
+  if (patch.promoteOptionIndex !== undefined) {
+    const sourceOptions = patch.options ?? line.options ?? [];
+    const targetIdx = patch.promoteOptionIndex - 1;
+    const promoted = sourceOptions[targetIdx];
+    if (!promoted) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `Option index ${patch.promoteOptionIndex} is out of range`,
+      );
+    }
+    const remaining = sourceOptions.filter((_, idx) => idx !== targetIdx);
+    const nextOptions: RecipeLineOptionInput[] = [
+      linePrimaryAsOption(line),
+      ...remaining,
+    ];
+    const promotedHasAmounts = (promoted.amounts?.length ?? 0) > 0;
+    const promotedHasQty = promoted.quantity?.kind === "measured";
+    const nextAmounts =
+      patch.amounts ?? (promotedHasAmounts ? promoted.amounts! : line.amounts);
+    const nextQuantity =
+      patch.amounts !== undefined
+        ? null
+        : promotedHasAmounts || promotedHasQty
+          ? (promoted.quantity ?? null)
+          : line.quantity;
+    const nextModifier = patch.modifier ?? promoted.modifier ?? line.modifier;
+    const shared = {
+      ...baseProvenance,
+      amounts: nextAmounts,
+      quantity: nextQuantity,
+      modifier: nextModifier,
+      options: nextOptions,
+    };
+    return promoted.type === "ingredient"
+      ? {
+          ...shared,
+          type: "ingredient",
+          ingredientId: promoted.ingredientId,
+          recipeId: null,
+        }
+      : {
+          ...shared,
+          type: "recipe",
+          recipeId: promoted.recipeId,
+          ingredientId: null,
+        };
+  }
+
+  const shared = {
+    ...baseProvenance,
+    amounts: patch.amounts ?? line.amounts,
+    options: patch.options ?? line.options,
   };
   if (patch.ingredientId)
     return {

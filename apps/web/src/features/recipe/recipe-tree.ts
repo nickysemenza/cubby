@@ -83,10 +83,11 @@ const numericGrams = (
   return gram?.isOk() ? gram.value.value : null;
 };
 
-type UnitAmount = { value: number; unit: string };
+type UnitAmount = { value: number; unit: string; upperValue?: number };
+type YieldAmountInput = UnitAmount & { equivalents?: readonly UnitAmount[] };
 
 export type YieldFractionPort = (
-  recipeYield: UnitAmount | null,
+  recipeYield: YieldAmountInput | null,
   amounts: readonly UnitAmount[],
 ) => { fraction: number | null; reason: SubRecipeBlockReason | null };
 

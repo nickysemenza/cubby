@@ -191,6 +191,7 @@ export async function getMealNutritionRows(
             ),
             mealRecipeId: mealRecipe.id,
             sourceMealId: sourceMeal.shortcode,
+            recipeInternalId: recipe.id,
             recipeId: recipe.shortcode,
             name: recipe.name,
             recipeTotals: recipe.totals,
@@ -198,6 +199,7 @@ export async function getMealNutritionRows(
             recipeYield: recipe.yield,
             recipeServings: recipe.servings,
             scale: mealRecipe.scale,
+            decisions: mealRecipe.decisions,
             actualYieldGrams: mealRecipe.actualYieldGrams,
             estimatedYieldGrams: mealRecipe.estimatedYieldGrams,
           })

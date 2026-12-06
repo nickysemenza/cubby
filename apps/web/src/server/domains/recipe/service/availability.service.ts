@@ -2,11 +2,13 @@ import type {
   WAvailabilityAlternate,
   WAvailabilityGroup,
   WAvailabilityGroupResult,
+  WAvailabilityNeed,
   WNeedsRecipe,
 } from "@cubby/recipebridge";
 import type {
   AggregatedNeed,
   BlockedSubRecipe,
+  DecisionNode,
   IngredientAvailability,
   NeedVia,
   QuantityIssue,
@@ -29,6 +31,7 @@ import type { RawRecipeGraph as RecipeGraphOut } from "@cubby/schemas/recipe-raw
 import type {
   DensityQualifier,
   IngredientUsage,
+  RecipeDecisions,
 } from "@cubby/schemas/recipe-shared";
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import { uniq } from "es-toolkit";
@@ -39,8 +42,13 @@ import {
   expandRecipeNeeds,
   fromWAmount,
   toWAmount,
+  toWLineOption,
   toWProductInput,
 } from "~/lib/recipe-costing";
+import {
+  collectDecisionSubstituteIds,
+  toWRecipeDecisions,
+} from "~/lib/recipe-decisions";
 import { getRecipeIngredientName } from "~/lib/recipe-graph";
 import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
 import type { USDAClient } from "~/server/clients/usda";
@@ -86,8 +94,19 @@ const resolveIngredientIds = async (
   shortcodes: IngredientShortcode[],
 ): Promise<IngredientId[]> => resolveAllPresent(db, "ingredient", shortcodes);
 
-/** One planned recipe to make, at a scale. */
-export type PlannedLine = { recipeId: RecipeShortcode; scale: number };
+/** One planned recipe to make, at a scale, with optional cook/plan decisions. */
+export type PlannedLine = {
+  recipeId: RecipeShortcode;
+  scale: number;
+  decisions?: RecipeDecisions;
+};
+
+type NeedAlternateOption = {
+  optionIndex: number;
+  ingredientId: IngredientShortcode;
+  name: string;
+  amount: Amount | null;
+};
 
 /** One ingredient need produced by one planned line. */
 type NeedContribution = {
@@ -100,7 +119,7 @@ type NeedContribution = {
   optional: boolean;
   usage: IngredientUsage | null;
   densityQualifier: DensityQualifier | null;
-  optionIngredientIds: IngredientShortcode[];
+  alternateOptions: NeedAlternateOption[];
 };
 
 /** A contribution the evaluator can actually score. */
@@ -125,6 +144,7 @@ type EvaluatedNeeds = {
   /** One entry per distinct ingredient, in first-appearance order. */
   groups: NeedGroup[];
   blocked: BlockedSubRecipe[];
+  decisionNodes: DecisionNode[];
   rootsByShortcode: Map<RecipeShortcode, RecipeGraphOut>;
   /**
    * Per ingredient, the money-reaching unit mappings of EVERY product that
@@ -229,6 +249,7 @@ const aggregatedNeedForGroup = (
           ? null
           : (group.result?.shortfall ?? null),
       ),
+      satisfiedByOptionIndex: group.result?.satisfied_by_option_index ?? null,
       // `evaluate_group` builds `sources` positionally 1:1 with the needs it
       // was handed (including under an incoherent basis, which zeroes the
       // values but keeps the vector), so zip by index. `lineIndex` is no longer
@@ -257,6 +278,7 @@ const recipeIngredientAvailabilityForGroup = (
       quantityIssues: ["missingAmount"],
       via: [],
       blockedReason: null,
+      satisfiedByOptionIndex: null,
     };
   }
   return {
@@ -272,6 +294,7 @@ const recipeIngredientAvailabilityForGroup = (
     ...availability,
     via: first.via,
     blockedReason: null,
+    satisfiedByOptionIndex: group.result?.satisfied_by_option_index ?? null,
   };
 };
 
@@ -282,26 +305,35 @@ const toWNeedsRecipe = (recipe: RecipeGraphOut): WNeedsRecipe => ({
   ...(recipe.yield?.equivalents && recipe.yield.equivalents.length > 0
     ? { recipe_yield_equivalents: recipe.yield.equivalents.map(toWAmount) }
     : {}),
+  ...(recipe.defaultSubstituteIngredientId
+    ? {
+        default_substitute_ingredient_id: recipe.defaultSubstituteIngredientId,
+      }
+    : {}),
+  ...(recipe.defaultSubstituteIngredientName
+    ? {
+        default_substitute_ingredient_name:
+          recipe.defaultSubstituteIngredientName,
+      }
+    : {}),
   rows: recipe.sections.flatMap((section) =>
     section.ingredients.map((si) => {
-      const optionIngredientIds = (si.options ?? []).flatMap((opt) =>
-        opt.type === "ingredient" ? [opt.ingredient.id] : [],
-      );
+      const options = (si.options ?? []).map(toWLineOption);
       return {
+        id: si.id,
         kind:
           si.type === "recipe" ? ("recipe" as const) : ("ingredient" as const),
         target_id: si.type === "recipe" ? si.recipe.id : si.ingredient.id,
         name: getRecipeIngredientName(si),
         amounts: si.amounts.map(toWAmount),
         ...(si.quantity ? { quantity: si.quantity } : {}),
+        ...(si.modifier != null ? { modifier: si.modifier } : {}),
         optional: si.optional ?? false,
         ...(si.usage ? { usage: si.usage } : {}),
         ...(si.densityQualifier
           ? { density_qualifier: si.densityQualifier }
           : {}),
-        ...(optionIngredientIds.length > 0
-          ? { alternate_ingredient_ids: optionIngredientIds }
-          : {}),
+        ...(options.length > 0 ? { options } : {}),
       };
     }),
   ),
@@ -349,6 +381,7 @@ export class AvailabilityService {
     const empty: EvaluatedNeeds = {
       groups: [],
       blocked: [],
+      decisionNodes: [],
       rootsByShortcode: new Map(),
       pricedMappings: new Map(),
     };
@@ -376,20 +409,15 @@ export class AvailabilityService {
                 recipe_id: line.recipeId,
                 scale: line.scale,
                 line_index: lineIndex,
+                ...(line.decisions
+                  ? { decisions: toWRecipeDecisions(line.decisions) }
+                  : {}),
               },
             ]
           : [],
       ),
       recipes: [...roots, ...Object.values(closure)].map(toWNeedsRecipe),
     });
-
-    const parseOptionalIngredientShortcodes = (
-      rawIds: readonly string[] | undefined,
-    ): IngredientShortcode[] =>
-      (rawIds ?? []).flatMap((rawId) => {
-        const parsed = ingredientShortcode.safeParse(rawId);
-        return parsed.success ? [parsed.data] : [];
-      });
 
     const contributions: NeedContribution[] = expanded.needs.map((n) => ({
       ingredientId: parseShortcodeFor("ingredient", n.ingredient_id),
@@ -400,9 +428,19 @@ export class AvailabilityService {
       optional: n.optional ?? false,
       usage: n.usage ?? null,
       densityQualifier: n.density_qualifier ?? null,
-      optionIngredientIds: parseOptionalIngredientShortcodes(
-        n.alternate_ingredient_ids,
-      ),
+      alternateOptions: (n.alternate_options ?? []).flatMap((opt) => {
+        const parsed = ingredientShortcode.safeParse(opt.ingredient_id);
+        return parsed.success
+          ? [
+              {
+                optionIndex: opt.option_index,
+                ingredientId: parsed.data,
+                name: opt.name,
+                amount: opt.amount ? fromWAmount(opt.amount) : null,
+              },
+            ]
+          : [];
+      }),
     }));
 
     const blocked: BlockedSubRecipe[] = expanded.blocked.map((b) => ({
@@ -414,20 +452,51 @@ export class AvailabilityService {
       lineIndex: b.line_index,
     }));
 
+    const decisionNodes: DecisionNode[] = (expanded.decision_nodes ?? []).map(
+      (node) => ({
+        lineIndex: node.line_index,
+        linePath: node.line_path,
+        lineId: node.line_id,
+        via: toVia(node.via),
+        name: node.name,
+        optional: node.optional,
+        excluded: node.excluded,
+        subRecipeId: node.sub_recipe_id
+          ? parseShortcodeFor("recipe", node.sub_recipe_id)
+          : null,
+        subRecipeMode: node.sub_recipe_mode,
+        activeOptionIndex: node.active_option_index,
+        decisionSource: node.decision_source,
+        options: node.options.map((opt) => ({
+          optionIndex: opt.option_index,
+          kind: opt.kind,
+          targetId: opt.target_id,
+          name: opt.name,
+          amount: opt.amount ? fromWAmount(opt.amount) : null,
+          modifier: opt.modifier ?? null,
+        })),
+      }),
+    );
+
     if (contributions.length === 0) {
       return {
         groups: [],
         blocked,
+        decisionNodes,
         rootsByShortcode,
         pricedMappings: new Map<IngredientShortcode, UnitMapping[][]>(),
       };
     }
 
-    // Load each distinct primary + alternate ingredient (food-enriched, for
-    // density mappings) + one batched inventory read across all their products.
+    // Load each distinct primary + alternate + decision-substitute ingredient
+    // (food-enriched, for density mappings) + one batched inventory read across
+    // all their products.
     const distinctIngredientIds = uniq([
       ...contributions.map((c) => c.ingredientId),
-      ...contributions.flatMap((c) => c.optionIngredientIds),
+      ...contributions.flatMap((c) =>
+        c.alternateOptions.map((opt) => opt.ingredientId),
+      ),
+      ...lines.flatMap((l) => collectDecisionSubstituteIds(l.decisions)),
     ]);
     const ingredientEntries = await getIngredientsByIDs(
       this.db,
@@ -437,6 +506,19 @@ export class AvailabilityService {
     const ingMap = new Map<IngredientShortcode, IngredientWithFoodLeanOut>(
       ingredientEntries.map((ing) => [ing.id, ing]),
     );
+    // For ad-hoc decision substitutes that didn't carry a name into WASM,
+    // prefer the loaded ingredient's canonical name.
+    const substituteIdSet = new Set(
+      lines.flatMap((l) => collectDecisionSubstituteIds(l.decisions)),
+    );
+    if (substituteIdSet.size > 0) {
+      for (const c of contributions) {
+        if (substituteIdSet.has(c.ingredientId)) {
+          const loaded = ingMap.get(c.ingredientId);
+          if (loaded) c.name = loaded.name;
+        }
+      }
+    }
     const productIds = uniq(
       ingredientEntries.flatMap((ing) => ing.product.map((p) => p.id)),
     );
@@ -497,25 +579,52 @@ export class AvailabilityService {
     const groupsInput: WAvailabilityGroup[] = evaluable
       .filter((g) => g.withAmount.length > 0)
       .map((g) => {
-        const alternateIds = uniq(
-          g.withAmount.flatMap((c) => c.optionIngredientIds),
-        ).filter((altId) => altId !== g.ingredientId);
-        const alternates: WAvailabilityAlternate[] = alternateIds.flatMap(
-          (altId) => {
-            const altEntry = ingMap.get(altId);
-            if (!altEntry) return [];
-            return [
-              {
-                ingredient_id: altId,
-                usually_on_hand: altEntry.usuallyOnHand,
-                products: altEntry.product.map((p) => ({
-                  product: toWProductInput(p),
-                  on_hand: (inventoryByProduct.get(p.id) ?? []).map(toWAmount),
-                })),
-              },
-            ];
-          },
-        );
+        // Distinct candidate alternate ingredients (first-appearance order),
+        // carrying their option_index and per-option scaled needs when present.
+        const alternateOptionMeta = new Map<IngredientShortcode, number>();
+        for (const c of g.withAmount) {
+          for (const opt of c.alternateOptions) {
+            if (
+              opt.ingredientId !== g.ingredientId &&
+              !alternateOptionMeta.has(opt.ingredientId)
+            ) {
+              alternateOptionMeta.set(opt.ingredientId, opt.optionIndex);
+            }
+          }
+        }
+        const alternates: WAvailabilityAlternate[] = Array.from(
+          alternateOptionMeta.entries(),
+        ).flatMap(([altId, optionIndex]) => {
+          const altEntry = ingMap.get(altId);
+          if (!altEntry) return [];
+          const altNeeds: WAvailabilityNeed[] = g.withAmount.map((c) => {
+            const matchedOpt = c.alternateOptions.find(
+              (opt) => opt.ingredientId === altId,
+            );
+            const effAmount = matchedOpt?.amount ?? c.amount;
+            return {
+              amount: toWAmount(effAmount),
+              line_index: c.lineIndex,
+              optional: c.optional,
+              ...(c.usage ? { usage: c.usage } : {}),
+              ...(c.densityQualifier
+                ? { density_qualifier: c.densityQualifier }
+                : {}),
+            };
+          });
+          return [
+            {
+              ingredient_id: altId,
+              option_index: optionIndex,
+              usually_on_hand: altEntry.usuallyOnHand,
+              products: altEntry.product.map((p) => ({
+                product: toWProductInput(p),
+                on_hand: (inventoryByProduct.get(p.id) ?? []).map(toWAmount),
+              })),
+              needs: altNeeds,
+            },
+          ];
+        });
         return {
           key: g.ingredientId,
           usually_on_hand: ingMap.get(g.ingredientId)?.usuallyOnHand ?? false,
@@ -553,6 +662,7 @@ export class AvailabilityService {
         result: byKey.get(ingredientId),
       })),
       blocked,
+      decisionNodes,
       rootsByShortcode,
       pricedMappings,
     };
@@ -561,12 +671,13 @@ export class AvailabilityService {
   async getRecipeAvailability(
     recipeShortcode: RecipeShortcode,
     resolvedId?: RecipeId,
+    decisions?: RecipeDecisions,
   ): Promise<RecipeAvailability> {
     // Resolve first so a missing recipe 404s rather than returning an empty
     // availability that reads as "nothing needed".
     if (!resolvedId) await resolveOrThrow(this.db, "recipe", recipeShortcode);
     const { groups, blocked, rootsByShortcode } = await this.evaluateNeeds([
-      { recipeId: recipeShortcode, scale: 1 },
+      { recipeId: recipeShortcode, scale: 1, decisions },
     ]);
     const recipe = rootsByShortcode.get(recipeShortcode);
     if (!recipe) {
@@ -594,6 +705,7 @@ export class AvailabilityService {
       quantityIssues: [],
       via: b.via,
       blockedReason: b.reason,
+      satisfiedByOptionIndex: null,
     }));
 
     const rows = [...ingredients, ...blockedRows];
@@ -625,8 +737,10 @@ export class AvailabilityService {
   async getAggregatedNeeds(lines: PlannedLine[]): Promise<{
     needs: AggregatedNeed[];
     unexpanded: BlockedSubRecipe[];
+    decisionNodes: DecisionNode[];
   }> {
-    const { groups, blocked, pricedMappings } = await this.evaluateNeeds(lines);
+    const { groups, blocked, decisionNodes, pricedMappings } =
+      await this.evaluateNeeds(lines);
 
     /**
      * What the shortfall would cost, using the first product that can actually
@@ -642,6 +756,6 @@ export class AvailabilityService {
       aggregatedNeedForGroup(group, pricedMappings),
     );
 
-    return { needs, unexpanded: blocked };
+    return { needs, unexpanded: blocked, decisionNodes };
   }
 }

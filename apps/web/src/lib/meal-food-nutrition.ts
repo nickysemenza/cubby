@@ -129,6 +129,13 @@ const toWSource = (source: FoodAmountSource): WFoodAmountInput["source"] => {
           upper_grams: source.yieldBasis.upperGrams,
         },
         recipe_yield: source.recipeYield ? toWAmount(source.recipeYield) : null,
+        ...(source.recipeYield?.equivalents &&
+        source.recipeYield.equivalents.length > 0
+          ? {
+              recipe_yield_equivalents:
+                source.recipeYield.equivalents.map(toWAmount),
+            }
+          : {}),
         servings: source.servings,
         scale: source.scale,
       };

@@ -63,14 +63,22 @@ pub struct WAvailabilityProduct {
     pub on_hand: Vec<WAmount>,
 }
 
-/// One substitutable alternate ingredient (for `"buttermilk or plain yogurt"`).
+/// One substitutable alternate ingredient (for `"buttermilk or plain yogurt"`,
+/// or quantified `"3 garlic bulbs or 180g fresh root ginger"`).
 #[derive(Serialize, Deserialize)]
 #[cfg_attr(feature = "wasm", derive(Tsify), tsify(from_wasm_abi))]
 pub struct WAvailabilityAlternate {
     pub ingredient_id: String,
     #[serde(default)]
+    pub option_index: u32,
+    #[serde(default)]
     pub usually_on_hand: bool,
     pub products: Vec<WAvailabilityProduct>,
+    /// Optional per-option needs when the alternate has its own quantity
+    /// (falls back to the primary group's required needs when absent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub needs: Option<Vec<WAvailabilityNeed>>,
 }
 
 /// One ingredient's needs against its inventory. `key` is opaque — echoed back so
@@ -167,6 +175,10 @@ pub struct WAvailabilityGroupResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional))]
     pub satisfied_by_alternate_id: Option<String>,
+    /// Option index of the alternate that satisfied or improved availability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub satisfied_by_option_index: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -289,6 +301,7 @@ fn evaluate_against(
     products: &[WAvailabilityProduct],
     usually_on_hand: bool,
     satisfied_by_alternate_id: Option<String>,
+    satisfied_by_option_index: Option<u32>,
 ) -> WAvailabilityGroupResult {
     // Needs may use shared density/food edges, but may not stitch together
     // package edges belonging to different products. Inventory retains its
@@ -407,15 +420,12 @@ fn evaluate_against(
         shortfall: need_value.and_then(|need| shortfall_for(need, have_value, status)),
         sources,
         satisfied_by_alternate_id,
+        satisfied_by_option_index,
     }
 }
 
-fn evaluate_group(group: &WAvailabilityGroup) -> WAvailabilityGroupResult {
-    // Optional lines never trigger required shortfalls, and unmeasured
-    // seasonings (`usage = Seasoning` with non-positive amount) must not poison
-    // salt groups.
-    let required_needs: Vec<&WAvailabilityNeed> = group
-        .needs
+fn filter_required_needs(needs: &[WAvailabilityNeed]) -> Vec<&WAvailabilityNeed> {
+    needs
         .iter()
         .filter(|n| {
             if n.optional {
@@ -428,7 +438,14 @@ fn evaluate_group(group: &WAvailabilityGroup) -> WAvailabilityGroupResult {
             }
             true
         })
-        .collect();
+        .collect()
+}
+
+fn evaluate_group(group: &WAvailabilityGroup) -> WAvailabilityGroupResult {
+    // Optional lines never trigger required shortfalls, and unmeasured
+    // seasonings (`usage = Seasoning` with non-positive amount) must not poison
+    // salt groups.
+    let required_needs = filter_required_needs(&group.needs);
 
     if required_needs.is_empty() {
         return WAvailabilityGroupResult {
@@ -442,6 +459,7 @@ fn evaluate_group(group: &WAvailabilityGroup) -> WAvailabilityGroupResult {
             shortfall: None,
             sources: Vec::new(),
             satisfied_by_alternate_id: None,
+            satisfied_by_option_index: None,
         };
     }
 
@@ -451,16 +469,23 @@ fn evaluate_group(group: &WAvailabilityGroup) -> WAvailabilityGroupResult {
         &group.products,
         group.usually_on_hand,
         None,
+        None,
     );
 
     if best.status != WAvailabilityStatus::Ok {
         for alt in &group.alternates {
+            let alt_filtered = alt.needs.as_deref().map(filter_required_needs);
+            let alt_needs = match alt_filtered.as_deref() {
+                Some(needs) if !needs.is_empty() => needs,
+                _ => &required_needs,
+            };
             let candidate = evaluate_against(
                 &group.key,
-                &required_needs,
+                alt_needs,
                 &alt.products,
                 alt.usually_on_hand,
                 Some(alt.ingredient_id.clone()),
+                Some(alt.option_index),
             );
             if is_better_candidate(&candidate, &best) {
                 best = candidate;
@@ -1035,8 +1060,10 @@ mod tests {
             products: vec![product("bm", vec![], vec![])],
             alternates: vec![WAvailabilityAlternate {
                 ingredient_id: "plain-yogurt".into(),
+                option_index: 1,
                 usually_on_hand: false,
                 products: vec![product("yogurt", vec![], vec![amt(2.0, "cup")])],
+                needs: None,
             }],
         });
         assert_eq!(alt_satisfied.status, WAvailabilityStatus::Ok);
@@ -1045,5 +1072,6 @@ mod tests {
             alt_satisfied.satisfied_by_alternate_id.as_deref(),
             Some("plain-yogurt")
         );
+        assert_eq!(alt_satisfied.satisfied_by_option_index, Some(1));
     }
 }

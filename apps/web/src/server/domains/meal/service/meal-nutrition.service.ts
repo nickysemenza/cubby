@@ -1,5 +1,5 @@
 import { optionalAmountFromColumns } from "@cubby/schemas/codec";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { type RecipeId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import {
   mealNutritionFood,
   mealNutritionOut,
@@ -8,9 +8,14 @@ import {
   type MealNutritionPerson,
 } from "@cubby/schemas/meal";
 import { rawProductDetail } from "@cubby/schemas/product-raw-read";
+import type {
+  RecipeDecisions,
+  RecipeTotals,
+} from "@cubby/schemas/recipe-shared";
 
 import { calculateFoodAmount } from "~/lib/meal-food-nutrition";
-import { aggregateTotals } from "~/lib/nutrition-estimates";
+import { aggregateTotals, scaleTotals } from "~/lib/nutrition-estimates";
+import { hasNutritionAffectingDecisions } from "~/lib/recipe-decisions";
 import type { Database } from "~/server/db";
 import { getIngredientsByIDs } from "~/server/domains/ingredient/repo/ingredient-with-food";
 import { getMealNutritionRows } from "~/server/domains/meal/repo/food";
@@ -20,6 +25,7 @@ import {
 } from "~/server/domains/meal/repo/portions";
 import { productScaffold } from "~/server/domains/product/repo/crud";
 import { foodLookupParamFromProduct } from "~/server/domains/product/repo/helpers";
+import { RecipeCostingService } from "~/server/domains/recipe/repo/recipe-costing";
 import {
   batchEnrichWithFood,
   type UsdaFoodBatchPort,
@@ -41,6 +47,7 @@ export async function getMealNutrition(
   db: Database,
   input: MealNutritionInput,
   usdaClient: UsdaFoodBatchPort,
+  recipeCosting?: Pick<RecipeCostingService, "computeTotalsWithDecisions">,
 ) {
   const rows = await getMealNutritionRows(db, input);
   const publicMeals = await publicFieldEnvelopeRows({
@@ -108,11 +115,51 @@ export async function getMealNutrition(
     }
     person.foods.push(food);
   };
+  const decisionEntries: Array<{
+    mealRecipeId: string;
+    recipeId: RecipeId;
+    decisions: RecipeDecisions;
+  }> = [];
+  const seenDecisionMealRecipes = new Set<string>();
+  for (const p of rows.portions) {
+    if (
+      !seenDecisionMealRecipes.has(p.mealRecipeId) &&
+      hasNutritionAffectingDecisions(p.decisions) &&
+      p.decisions
+    ) {
+      seenDecisionMealRecipes.add(p.mealRecipeId);
+      decisionEntries.push({
+        mealRecipeId: p.mealRecipeId,
+        recipeId: p.recipeInternalId,
+        decisions: p.decisions,
+      });
+    }
+  }
+  const decisionTotalsByMealRecipeId = new Map<string, RecipeTotals>();
+  if (decisionEntries.length > 0) {
+    const costingService =
+      recipeCosting ?? new RecipeCostingService(db, usdaClient);
+    const computed = await costingService.computeTotalsWithDecisions(
+      decisionEntries.map(({ recipeId, decisions }) => ({
+        recipeId,
+        decisions,
+      })),
+    );
+    decisionEntries.forEach((entry, index) => {
+      const totals = computed.get(index);
+      if (totals) decisionTotalsByMealRecipeId.set(entry.mealRecipeId, totals);
+    });
+  }
+
   for (const p of rows.portions) {
     const amount = p.amount;
+    const decisionTotals = decisionTotalsByMealRecipeId.get(p.mealRecipeId);
+    const batch = decisionTotals
+      ? scaleTotals(decisionTotals, p.scale)
+      : batchTotalsFor(p.recipeTotals, p.totalsComputedAt, p.scale);
     const result = calculateFoodAmount(amount, {
       kind: "recipe",
-      batch: batchTotalsFor(p.recipeTotals, p.totalsComputedAt, p.scale),
+      batch,
       yieldBasis: yieldBasisFor(
         p.actualYieldGrams,
         p.estimatedYieldGrams,

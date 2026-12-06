@@ -43,6 +43,9 @@ use super::types::{
     WNutrientsResult, WRecipeCosting, WRowKind, WRowMissing, WRowPaths, WRowResult,
 };
 use crate::WConversionStep;
+use crate::decisions::{
+    PrimaryLine, ResolvedLine, WRecipeDecisions, has_scoped_decisions, join_path, resolve_line,
+};
 use crate::food_mappings::WProductInput;
 use crate::reconcile::finite;
 use crate::{
@@ -50,15 +53,18 @@ use crate::{
     aggregate_estimates_impl,
 };
 
-/// One recipe row paired with its resolved usage and the consumption plan that
-/// usage implies. Built up front (before the two resolution passes) so each
-/// pass reads a stable per-row plan.
+/// One recipe row paired with its resolved decision state, usage, and the
+/// consumption plan that usage implies. Built up front (before the two
+/// resolution passes) so each pass reads a stable per-row plan.
 struct Planned<'r> {
     row: &'r WCostingRow,
+    line_path: String,
+    resolved: ResolvedLine,
+    measures: Vec<Measure>,
     usage: IngredientUsage,
     plan: PlanTrio,
     /// Whether this row is a flour (the baker's-percentage base), classified
-    /// from the row name — see `is_flour`.
+    /// from the resolved row name — see `is_flour`.
     is_flour: bool,
 }
 
@@ -105,30 +111,6 @@ fn is_flour(name: &str) -> bool {
         || has_word(&n, "farina")
 }
 
-/// Resolve a costing row's effective measures: structured v2 `quantity` (summing
-/// additive terms and multiplying `count * per_unit`) when measured, else
-/// flat `amounts`.
-fn row_measures(row: &WCostingRow) -> Vec<Measure> {
-    if let Some(quantity) = &row.quantity {
-        let eff = quantity.effective_measures();
-        if !eff.is_empty() {
-            return eff;
-        }
-    }
-    row.amounts.iter().map(WAmount::to_measure).collect()
-}
-
-/// Resolve a costing row's volume-to-weight density qualifier: persisted v2
-/// `density_qualifier` first, else scan modifier words.
-fn row_density_qualifier(row: &WCostingRow) -> Option<DensityQualifier> {
-    row.density_qualifier.or_else(|| {
-        row.modifier.as_deref().and_then(|m| {
-            m.split(|c: char| !c.is_alphanumeric())
-                .find_map(DensityQualifier::from_keyword)
-        })
-    })
-}
-
 fn has_positive_batch_measure(measures: &[Measure]) -> bool {
     measures
         .iter()
@@ -142,38 +124,6 @@ fn usable_yield_measures(recipe: &WCostingRecipe) -> Vec<Measure> {
         .chain(recipe.recipe_yield_equivalents.iter())
         .filter(|y| y.value.is_finite() && y.value > 0.0)
         .map(WAmount::to_measure)
-        .collect()
-}
-
-/// Classify every row's usage + consumption plan, in input order. Sub-recipe
-/// rows are always Normal (their internals already applied their own model);
-/// ingredient rows prefer persisted v2 `usage` (falling back to `classify_usage`
-/// so section-level marinade rules still apply).
-fn classify_planned_rows(recipe: &WCostingRecipe) -> Vec<Planned<'_>> {
-    recipe
-        .rows
-        .iter()
-        .map(|row| {
-            let usage = match row.kind {
-                WRowKind::Recipe => IngredientUsage::Normal,
-                WRowKind::Ingredient => match row.usage {
-                    Some(u) if u != IngredientUsage::Normal => u,
-                    _ => classify_usage(
-                        &row.name,
-                        row.modifier.as_deref(),
-                        row.raw_line.as_deref(),
-                        row.section_name.as_deref(),
-                    ),
-                },
-            };
-            let plan = plan_for(usage, !row_measures(row).is_empty());
-            Planned {
-                row,
-                usage,
-                plan,
-                is_flour: is_flour(&row.name),
-            }
-        })
         .collect()
 }
 
@@ -509,12 +459,77 @@ impl<'a> Engine<'a> {
             .collect()
     }
 
-    fn unavailable_reason_for_row(&self, row: &WCostingRow) -> WUnavailableReason {
-        let measures = row_measures(row);
-        if row.kind == WRowKind::Recipe
-            && !has_positive_batch_measure(&measures)
+    /// Resolve decisions/defaults and classify every row's usage + consumption
+    /// plan, in input order. Sub-recipe rows are always Normal (their internals
+    /// already applied their own model); ingredient rows prefer persisted v2
+    /// `usage` when kept on Option 0 (falling back to `classify_usage` so
+    /// section-level marinade rules still apply).
+    fn classify_planned_rows<'r>(
+        &self,
+        recipe: &'r WCostingRecipe,
+        path_prefix: &str,
+        decisions: &WRecipeDecisions,
+    ) -> Vec<Planned<'r>> {
+        recipe
+            .rows
+            .iter()
+            .map(|row| {
+                let line_path = join_path(path_prefix, &row.id);
+                let default_sub = (row.kind == WRowKind::Recipe)
+                    .then(|| self.recipe(&row.target_id))
+                    .flatten()
+                    .and_then(|sub| {
+                        sub.default_substitute_ingredient_id
+                            .as_deref()
+                            .map(|id| (id, sub.default_substitute_ingredient_name.as_deref()))
+                    });
+                let primary = PrimaryLine {
+                    kind: row.kind,
+                    target_id: &row.target_id,
+                    name: &row.name,
+                    amounts: &row.amounts,
+                    quantity: row.quantity.as_ref(),
+                    modifier: row.modifier.as_deref(),
+                    density_qualifier: row.density_qualifier,
+                    options: &row.options,
+                };
+                let resolved = resolve_line(&primary, &line_path, decisions, default_sub);
+                let measures = resolved.effective_measures();
+                let kept_primary_ingredient = row.kind == WRowKind::Ingredient
+                    && resolved.kind == WRowKind::Ingredient
+                    && resolved.active_option_index == Some(0);
+                let usage = match resolved.kind {
+                    WRowKind::Recipe => IngredientUsage::Normal,
+                    WRowKind::Ingredient => match row.usage {
+                        Some(u) if kept_primary_ingredient && u != IngredientUsage::Normal => u,
+                        _ => classify_usage(
+                            &resolved.name,
+                            resolved.modifier.as_deref(),
+                            row.raw_line.as_deref(),
+                            row.section_name.as_deref(),
+                        ),
+                    },
+                };
+                let plan = plan_for(usage, !measures.is_empty());
+                let flour = !resolved.excluded && is_flour(&resolved.name);
+                Planned {
+                    row,
+                    line_path,
+                    resolved,
+                    measures,
+                    usage,
+                    plan,
+                    is_flour: flour,
+                }
+            })
+            .collect()
+    }
+
+    fn unavailable_reason_for_row(&self, p: &Planned<'_>) -> WUnavailableReason {
+        if p.resolved.kind == WRowKind::Recipe
+            && !has_positive_batch_measure(&p.measures)
             && self
-                .recipe(&row.target_id)
+                .recipe(&p.resolved.target_id)
                 .is_some_and(|recipe| usable_yield_measures(recipe).is_empty())
         {
             WUnavailableReason::YieldMissing
@@ -681,13 +696,14 @@ impl<'a> Engine<'a> {
     /// through their product mappings.
     fn own_trio(
         &self,
-        row: &WCostingRow,
+        p: &Planned<'_>,
         visited: &HashSet<String>,
         taint: &mut bool,
+        decisions: &WRecipeDecisions,
     ) -> TrioWithMissing {
-        let measures = row_measures(row);
+        let measures = &p.measures;
         if measures.is_empty() {
-            let trio = Trio::all_err(format!("ingredient {} has no amounts", row.id));
+            let trio = Trio::all_err(format!("ingredient {} has no amounts", p.row.id));
             return TrioWithMissing {
                 trio,
                 missing: WRowMissing {
@@ -702,20 +718,22 @@ impl<'a> Engine<'a> {
                     .collect(),
             };
         }
-        let qualifier = row_density_qualifier(row);
-        let (trio, propagated, propagated_nutrient_codes) = match row.kind {
+        let qualifier = p.resolved.effective_density_qualifier();
+        let (trio, propagated, propagated_nutrient_codes) = match p.resolved.kind {
             WRowKind::Recipe => {
-                let allow_batch_without_yield = has_positive_batch_measure(&measures);
+                let allow_batch_without_yield = has_positive_batch_measure(measures);
                 match self.sub_recipe_pairs(
-                    &row.target_id,
+                    &p.resolved.target_id,
                     allow_batch_without_yield,
                     visited,
                     taint,
+                    &p.line_path,
+                    decisions,
                 ) {
                     Some(sub) => {
                         let graph = make_graph(&sub.pairs);
                         let mut trio = self.measures(
-                            |kind| resolve_on_graph(&measures, qualifier, &graph, kind),
+                            |kind| resolve_on_graph(measures, qualifier, &graph, kind),
                             None,
                         );
                         trio.inferred_nutrient_codes = sub.inferred_nutrient_codes;
@@ -723,7 +741,10 @@ impl<'a> Engine<'a> {
                         (trio, sub.missing, sub.missing_nutrient_codes)
                     }
                     None => (
-                        Trio::all_err(format!("sub-recipe {} could not be costed", row.target_id)),
+                        Trio::all_err(format!(
+                            "sub-recipe {} could not be costed",
+                            p.resolved.target_id
+                        )),
                         WRowMissing {
                             price: true,
                             weight: true,
@@ -737,9 +758,9 @@ impl<'a> Engine<'a> {
                 }
             }
             WRowKind::Ingredient => {
-                let ctx = self.ctx_for(&row.target_id);
+                let ctx = self.ctx_for(&p.resolved.target_id);
                 (
-                    self.ingredient_measures(&measures, qualifier, ctx),
+                    self.ingredient_measures(measures, qualifier, ctx),
                     WRowMissing::default(),
                     HashSet::new(),
                 )
@@ -770,6 +791,8 @@ impl<'a> Engine<'a> {
         allow_batch_without_yield: bool,
         visited: &HashSet<String>,
         taint: &mut bool,
+        line_path: &str,
+        decisions: &WRecipeDecisions,
     ) -> Option<SubRecipePairs> {
         if visited.contains(sub_id) {
             // Cycle guard. The enclosing result now depends on the visited
@@ -783,14 +806,23 @@ impl<'a> Engine<'a> {
             return None;
         }
 
-        let cached = self.sub_totals.borrow().get(sub_id).cloned();
+        // Bypass sub_totals cache whenever decisions exist under this path
+        // prefix so sibling occurrences with differing overrides never poison
+        // each other. Keep O(1) caching when no scoped decisions apply.
+        let scoped = has_scoped_decisions(decisions, line_path);
+        let cached = if scoped {
+            None
+        } else {
+            self.sub_totals.borrow().get(sub_id).cloned()
+        };
         let totals = match cached {
             Some(t) => t,
             None => {
                 let mut v = visited.clone();
                 v.insert(sub_id.to_string());
                 let mut sub_taint = false;
-                let out = self.cost_recipe_inner(sub, &v, false, &mut sub_taint);
+                let out =
+                    self.cost_recipe_inner(sub, &v, false, &mut sub_taint, line_path, decisions);
                 let price_has_known = matches!(
                     out.estimates.cost,
                     WMeasureEstimate::Complete { .. } | WMeasureEstimate::Partial { .. }
@@ -862,7 +894,7 @@ impl<'a> Engine<'a> {
                 };
                 if sub_taint {
                     *taint = true;
-                } else {
+                } else if !scoped {
                     self.sub_totals
                         .borrow_mut()
                         .insert(sub_id.to_string(), t.clone());
@@ -929,14 +961,14 @@ impl<'a> Engine<'a> {
     /// ingredient's own mappings — calories, sodium, and (tiny) cost all come
     /// from the linked food with no hardcoded per-food constants. Errors when
     /// there's no estimable basis (renders as "—").
-    fn estimated_trio(&self, grams: f64, row: &WCostingRow) -> Trio {
+    fn estimated_trio(&self, grams: f64, p: &Planned<'_>) -> Trio {
         // `!(grams > 0.0)` also rejects NaN (every NaN comparison is false), so a
         // non-finite basis can't slip past into a poisoned conversion.
-        if row.kind != WRowKind::Ingredient || !grams.is_finite() || grams <= 0.0 {
+        if p.resolved.kind != WRowKind::Ingredient || !grams.is_finite() || grams <= 0.0 {
             return Trio::all_err("no basis for estimate");
         }
         let amounts = [Measure::new("g", grams)];
-        let ctx = self.ctx_for(&row.target_id);
+        let ctx = self.ctx_for(&p.resolved.target_id);
         self.ingredient_measures(&amounts, None, ctx)
     }
 
@@ -944,19 +976,20 @@ impl<'a> Engine<'a> {
     /// plus the own trio when it was computed (own-gram feeds baker %).
     fn resolve_row(
         &self,
-        row: &WCostingRow,
-        plan: &PlanTrio,
+        p: &Planned<'_>,
         basis_grams: f64,
         visited: &HashSet<String>,
         taint: &mut bool,
+        decisions: &WRecipeDecisions,
     ) -> (Trio, Option<Trio>, WRowMissing, HashSet<String>) {
         use ComponentSource::{BasisFraction, FlatGrams, Missing, OwnFraction, OwnFull};
 
+        let plan = &p.plan;
         let needs_own = plan
             .sources()
             .iter()
             .any(|s| matches!(s, OwnFull | OwnFraction { .. }));
-        let own = needs_own.then(|| self.own_trio(row, visited, taint));
+        let own = needs_own.then(|| self.own_trio(p, visited, taint, decisions));
 
         // One estimate trio per distinct gram value (in practice: one). Keyed by
         // the f64's bit pattern: the lookup re-derives the grams from the same
@@ -969,7 +1002,7 @@ impl<'a> Engine<'a> {
                 _ => continue,
             };
             est.entry(grams.to_bits())
-                .or_insert_with(|| self.estimated_trio(grams, row));
+                .or_insert_with(|| self.estimated_trio(grams, p));
         }
         // Both lookups are Some on the happy path — `est` is filled for every
         // estimate source above, and `own` is Some whenever `needs_own`. The
@@ -978,8 +1011,8 @@ impl<'a> Engine<'a> {
         // at the wasm boundary (a hard browser crash).
         let est_for = |grams: f64| est.get(&grams.to_bits());
         let own_ref = || own.as_ref().map(|o| &o.trio);
-        let missing_err = || format!("ingredient {} has no amounts", row.id);
-        let internal_err = || format!("internal: trio not precomputed for {}", row.id);
+        let missing_err = || format!("ingredient {} has no amounts", p.row.id);
+        let internal_err = || format!("internal: trio not precomputed for {}", p.row.id);
 
         let amount_for = |source: ComponentSource, pick: fn(&Trio) -> &MeasureRes| -> MeasureRes {
             match source {
@@ -1034,9 +1067,9 @@ impl<'a> Engine<'a> {
             gram: amount_for(plan.weight, |t| &t.gram),
             nutrients: nutrients_for(plan.nutrients),
         };
-        if row.kind == WRowKind::Ingredient {
+        if p.resolved.kind == WRowKind::Ingredient {
             trio.opted_out_nutrient_codes.extend(
-                self.ctx_for(&row.target_id)
+                self.ctx_for(&p.resolved.target_id)
                     .opted_out_nutrient_codes
                     .iter()
                     .cloned(),
@@ -1071,10 +1104,20 @@ impl<'a> Engine<'a> {
     /// rows only — a deferred row (incl. a MEASURED frying medium, whose
     /// written amount is the pot volume) never feeds the basis, so pass 2 is
     /// order-independent.
+    #[cfg(test)]
     pub fn cost_recipe(&self, recipe: &WCostingRecipe, explain: bool) -> WRecipeCosting {
+        self.cost_recipe_with_decisions(recipe, explain, &WRecipeDecisions::new())
+    }
+
+    pub fn cost_recipe_with_decisions(
+        &self,
+        recipe: &WCostingRecipe,
+        explain: bool,
+        decisions: &WRecipeDecisions,
+    ) -> WRecipeCosting {
         let mut taint = false;
         let visited = HashSet::from([recipe.id.clone()]);
-        self.cost_recipe_inner(recipe, &visited, explain, &mut taint)
+        self.cost_recipe_inner(recipe, &visited, explain, &mut taint, "", decisions)
     }
 
     /// `cost_recipe` with cycle-taint propagation (`taint` flips to true when
@@ -1085,8 +1128,10 @@ impl<'a> Engine<'a> {
         visited: &HashSet<String>,
         explain: bool,
         taint: &mut bool,
+        path_prefix: &str,
+        decisions: &WRecipeDecisions,
     ) -> WRecipeCosting {
-        let planned = classify_planned_rows(recipe);
+        let planned = self.classify_planned_rows(recipe, path_prefix, decisions);
 
         let mut total_price = 0.0_f64;
         let mut total_price_upper = 0.0_f64;
@@ -1184,13 +1229,16 @@ impl<'a> Engine<'a> {
         let mut basis_grams = 0.0_f64;
         let mut deferred: Vec<usize> = Vec::new();
         for (idx, p) in planned.iter().enumerate() {
+            if p.resolved.excluded {
+                continue;
+            }
             if p.plan.is_deferred() {
                 deferred.push(idx);
                 continue;
             }
             let (trio, own, missing_flags, missing_nutrient_codes) =
-                self.resolve_row(p.row, &p.plan, 0.0, visited, taint);
-            fold(&trio, missing_flags, &p.row.name);
+                self.resolve_row(p, 0.0, visited, taint, decisions);
+            fold(&trio, missing_flags, &p.resolved.name);
             if p.plan.contributes_to_basis()
                 && let Ok(g) = &trio.gram
             {
@@ -1203,8 +1251,8 @@ impl<'a> Engine<'a> {
         for idx in deferred {
             let p = &planned[idx];
             let (trio, own, missing_flags, missing_nutrient_codes) =
-                self.resolve_row(p.row, &p.plan, basis_grams, visited, taint);
-            fold(&trio, missing_flags, &p.row.name);
+                self.resolve_row(p, basis_grams, visited, taint, decisions);
+            fold(&trio, missing_flags, &p.resolved.name);
             outcomes[idx] = Some((
                 trio,
                 own,
@@ -1248,8 +1296,36 @@ impl<'a> Engine<'a> {
             .iter()
             .map(|target| (target.code.clone(), Vec::with_capacity(n)))
             .collect::<Vec<_>>();
+        let mut active_count = 0usize;
         for (idx, p) in planned.iter().enumerate() {
-            // Every row is filled by pass 1 (non-deferred) or pass 2 (deferred),
+            if p.resolved.excluded {
+                own_grams.push(None);
+                rows_out.push(WRowResult {
+                    id: p.row.id.clone(),
+                    name: p.resolved.name.clone(),
+                    section_name: p.row.section_name.clone(),
+                    kind: p.resolved.kind,
+                    usage: p.usage,
+                    measured: !p.measures.is_empty(),
+                    plan: p.plan,
+                    basis_grams: None,
+                    price: WMeasureResult::err("excluded"),
+                    gram: WMeasureResult::err("excluded"),
+                    nutrients: WNutrientsResult::err("excluded"),
+                    nutrition: Vec::new(),
+                    missing: WRowMissing::default(),
+                    own_gram: None,
+                    estimated: false,
+                    is_flour: false,
+                    paths: None,
+                    excluded: true,
+                    active_option_index: p.resolved.active_option_index,
+                    effective_target_id: p.resolved.target_id.clone(),
+                });
+                continue;
+            }
+            active_count += 1;
+            // Every active row is filled by pass 1 (non-deferred) or pass 2 (deferred),
             // so this is always Some. Degrade an unfilled row to an error outcome
             // rather than panic — keeps own_grams / rows_out index-aligned.
             let (trio, own, basis, missing_flags, missing_nutrient_codes) =
@@ -1269,7 +1345,7 @@ impl<'a> Engine<'a> {
                             .collect(),
                     )
                 });
-            let unavailable_reason = self.unavailable_reason_for_row(p.row);
+            let unavailable_reason = self.unavailable_reason_for_row(p);
             cost_estimates.push(self.estimate_for_measure(
                 &trio.price,
                 missing_flags.price,
@@ -1300,11 +1376,11 @@ impl<'a> Engine<'a> {
 
             rows_out.push(WRowResult {
                 id: p.row.id.clone(),
-                name: p.row.name.clone(),
+                name: p.resolved.name.clone(),
                 section_name: p.row.section_name.clone(),
-                kind: p.row.kind,
+                kind: p.resolved.kind,
                 usage: p.usage,
-                measured: !row_measures(p.row).is_empty(),
+                measured: !p.measures.is_empty(),
                 plan: p.plan,
                 basis_grams: basis,
                 price: to_measure_result(&trio.price),
@@ -1316,10 +1392,10 @@ impl<'a> Engine<'a> {
                 estimated: p.plan.is_estimated(),
                 is_flour: p.is_flour,
                 paths: if explain
-                    && p.row.kind == WRowKind::Ingredient
-                    && (self.ctx_for(&p.row.target_id).graphs.has_mappings()
-                        || !self.ctx_for(&p.row.target_id).priced.is_empty())
-                    && (!row_measures(p.row).is_empty() || p.plan.is_estimated())
+                    && p.resolved.kind == WRowKind::Ingredient
+                    && (self.ctx_for(&p.resolved.target_id).graphs.has_mappings()
+                        || !self.ctx_for(&p.resolved.target_id).priced.is_empty())
+                    && (!p.measures.is_empty() || p.plan.is_estimated())
                 {
                     let path = |steps: &[ConversionStep]| {
                         steps.iter().cloned().map(WConversionStep::from).collect()
@@ -1332,6 +1408,9 @@ impl<'a> Engine<'a> {
                 } else {
                     None
                 },
+                excluded: false,
+                active_option_index: p.resolved.active_option_index,
+                effective_target_id: p.resolved.target_id.clone(),
             });
         }
 
@@ -1374,7 +1453,7 @@ impl<'a> Engine<'a> {
                 })
                 .collect(),
             nutrient_coverage,
-            total_ingredients: u32::try_from(n).unwrap_or(u32::MAX),
+            total_ingredients: u32::try_from(active_count).unwrap_or(u32::MAX),
             estimates,
             missing_by_type: missing,
             rows: rows_out,
@@ -1447,6 +1526,7 @@ mod tests {
             ingredients,
             nutrient_targets: vec![],
             explain: false,
+            root_decisions: vec![],
         }
     }
 

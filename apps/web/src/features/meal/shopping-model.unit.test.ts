@@ -37,6 +37,7 @@ const contribution = (
     mealId: testShortcode("meal", "MEL-1"),
     mealName: "Dinner",
     date: "2026-06-15",
+    mealRecipeId: "00000000-0000-4000-8000-000000000001",
     recipeId: testShortcode("recipe", "RCP-1"),
     recipeName: "Pancakes",
     scale: 1,

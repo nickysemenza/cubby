@@ -1,16 +1,7 @@
-import type {
-  WCostingInput,
-  WCostingRecipe,
-  WCostingRow,
-  WMeasureResult,
-  WNutrientsResult,
-  WRecipeCosting,
-  WRowResult,
-} from "@cubby/recipebridge";
 import type { EntityRef } from "@cubby/schemas/entity";
 /**
  * Server-side recipe cost/calorie rollup. Computes the same totals the client
- * used to (reusing `calculateTotals` + the ingredient USDA enrichment) and
+ * used to (reusing `computeRecipeCosting` + the ingredient USDA enrichment) and
  * persists them on `Recipe.totals`, so the list reads them directly instead of
  * fetching every ingredient and running WASM per page load.
  *
@@ -33,46 +24,31 @@ import {
   nutrientKey,
   withMacros,
 } from "@cubby/schemas/nutrition";
-import type { RecipeSectionLineRead as SectionIngredientOut } from "@cubby/schemas/recipe";
 import type { RawRecipeGraph as RecipeGraphOut } from "@cubby/schemas/recipe-raw-read";
 import type {
   RecipeCostingExplain,
+  RecipeDecisions,
   RecipeTotals,
-  RowDiagnosticOut,
   StoredRecipeTotals,
 } from "@cubby/schemas/recipe-shared";
 import { sha256Hex } from "@cubby/shared/sha256";
-import {
-  type NutrientsPer100,
-  TIER1_NUTRIENT_KEYS,
-  TIER1_NUTRIENTS,
-} from "@cubby/usda";
+import { TIER1_NUTRIENT_KEYS } from "@cubby/usda";
 import { keyBy, uniq } from "es-toolkit";
-import { err, ok } from "neverthrow";
 import { z } from "zod";
 
-import { productNutritionSource } from "~/lib/label-nutrition";
-import {
-  fromNamedEstimates,
-  fromWMeasureEstimate,
-  nutrientOptOutCodes,
-} from "~/lib/nutrition-estimates";
 import {
   type CalculateTotalsResult,
-  type CostingRow,
-  flattenSections,
-  nutrientTargets,
-  type RecipeCosting,
-  type RecipeCostingIngredient,
+  computeRecipeCosting,
+  computeRecipeCostingList,
+  type IngredientDataItem,
   type RecipeCostingInput,
-  toWAmount,
-  toWProductInput,
+  recipeWasmInput,
 } from "~/lib/recipe-costing";
+import { collectDecisionSubstituteIds } from "~/lib/recipe-decisions";
 import {
   collectIngredientIds,
   getRecipeIngredientName,
 } from "~/lib/recipe-graph";
-import { wasm } from "~/lib/wasm";
 import type { Database } from "~/server/db";
 import {
   getIngredientsByIDs,
@@ -102,8 +78,6 @@ import { TraceNames, withTrace } from "~/server/observability/tracing";
 const toRecipeTotals = (totals: CalculateTotalsResult): RecipeTotals =>
   totals.estimates;
 
-const KCAL_CODE = TIER1_NUTRIENTS.kcal.code;
-
 /**
  * Collect primary ingredient IDs, option ingredient IDs, and recipe default
  * substitute IDs across a recipe closure so all candidate ingredients' products
@@ -112,242 +86,6 @@ const KCAL_CODE = TIER1_NUTRIENTS.kcal.code;
 export const collectCostingIngredientIds = (
   recipes: readonly RecipeCostingInput[],
 ): IngredientShortcode[] => collectIngredientIds(recipes);
-
-const ingredientOptionIds = (
-  options: SectionIngredientOut["options"],
-): IngredientShortcode[] =>
-  (options ?? []).flatMap((opt) =>
-    opt.type === "ingredient" ? [opt.ingredient.id] : [],
-  );
-
-const toWCostingRowV2 = (
-  row: CostingRow,
-  getIngredientName: (i: SectionIngredientOut) => string,
-): WCostingRow => {
-  const alternateIds = ingredientOptionIds(row.options);
-  return {
-    id: row.id,
-    kind: row.type,
-    target_id: row.type === "ingredient" ? row.ingredient.id : row.recipe.id,
-    name: getIngredientName(row),
-    amounts: row.amounts.map(toWAmount),
-    ...(row.quantity ? { quantity: row.quantity } : {}),
-    modifier: row.modifier ?? null,
-    raw_line: row.rawLine ?? null,
-    section_name: row.sectionName,
-    optional: row.optional ?? false,
-    ...(row.usage ? { usage: row.usage } : {}),
-    ...(row.densityQualifier
-      ? { density_qualifier: row.densityQualifier }
-      : {}),
-    ...(alternateIds.length > 0
-      ? { alternate_ingredient_ids: alternateIds }
-      : {}),
-  };
-};
-
-/**
- * Build a v2 `WCostingRecipe` carrying structured `quantity`, `optional`,
- * `usage`, `density_qualifier`, `alternate_ingredient_ids`, and
- * `recipe_yield_equivalents`.
- */
-export const recipeWasmInputV2 = (
-  recipe: RecipeCostingInput,
-  getIngredientName: (ingredient: SectionIngredientOut) => string,
-): WCostingRecipe => ({
-  id: recipe.id,
-  recipe_yield: recipe.yield ? toWAmount(recipe.yield) : null,
-  ...(recipe.yield?.equivalents && recipe.yield.equivalents.length > 0
-    ? { recipe_yield_equivalents: recipe.yield.equivalents.map(toWAmount) }
-    : {}),
-  rows: flattenSections(recipe.sections).map((row) =>
-    toWCostingRowV2(row, getIngredientName),
-  ),
-});
-
-const measureToResult = (m: WMeasureResult) =>
-  m.ok
-    ? ok({ value: m.value, unit: m.unit, upper_value: m.upper_value })
-    : err(m.error);
-
-const nutrientsToResult = (n: WNutrientsResult) => {
-  if (!n.ok) return err(n.error);
-  const record: NutrientsPer100 = {};
-  for (const e of n.entries) record[e.code] = e.value;
-  return ok(record);
-};
-
-const rowNutritionSource = (
-  row: CostingRow | undefined,
-  ingMap: Record<string, RecipeCostingIngredient>,
-): RowDiagnosticOut["nutritionSource"] => {
-  if (!row || row.type !== "ingredient") return null;
-  const ing = ingMap[row.ingredient.id];
-  if (!ing) return "none";
-  const sources = ing.product.map((p) => productNutritionSource(p));
-  const hasLabel = sources.includes("label");
-  const hasUsda = sources.includes("usda");
-  if (hasLabel && hasUsda) return "mixed";
-  if (hasLabel) return "label";
-  if (hasUsda) return "usda";
-  return "none";
-};
-
-const toRowDiagnosticV2 = (
-  r: WRowResult,
-  row: CostingRow | undefined,
-  ingMap: Record<string, RecipeCostingIngredient>,
-): RowDiagnosticOut => {
-  const diagnostic: RowDiagnosticOut = {
-    id: r.id,
-    name: r.name,
-    sectionName: r.sectionName ?? null,
-    kind: r.kind,
-    usage: r.usage,
-    measured: r.measured,
-    plan: r.plan,
-    basisGrams: r.basisGrams ?? null,
-    price: r.price.ok
-      ? { ok: true, value: r.price.value, unit: r.price.unit }
-      : { ok: false, error: r.price.error },
-    gram: r.gram.ok
-      ? { ok: true, value: r.gram.value, unit: r.gram.unit }
-      : { ok: false, error: r.gram.error },
-    nutrient: r.nutrients.ok
-      ? {
-          ok: true,
-          kcal:
-            r.nutrients.entries.find((e) => e.code === KCAL_CODE)?.value ??
-            null,
-          nutrientCount: r.nutrients.entries.length,
-        }
-      : { ok: false, error: r.nutrients.error },
-    nutritionSource: rowNutritionSource(row, ingMap),
-    missing: r.missing,
-  };
-  if (r.paths) {
-    diagnostic.paths = {
-      money: r.paths.money ?? null,
-      weight: r.paths.weight ?? null,
-      calories: r.paths.calories ?? null,
-    };
-  }
-  return diagnostic;
-};
-
-const projectRecipeCostingV2 = (
-  w: WRecipeCosting,
-  rows: CostingRow[],
-  ingMap: Record<string, RecipeCostingIngredient>,
-): RecipeCosting => {
-  const nutrients: NutrientsPer100 = {};
-  const nutrientsUpper: NutrientsPer100 = {};
-  const nutrientCoverage: Record<string, number> = {};
-  let anyNutrientUpper = false;
-  for (const n of w.nutrients) {
-    nutrients[n.code] = n.value;
-    if (n.upper_value != null) {
-      nutrientsUpper[n.code] = n.upper_value;
-      anyNutrientUpper = true;
-    }
-  }
-  for (const coverage of w.nutrient_coverage) {
-    nutrientCoverage[coverage.code] = coverage.covered;
-  }
-
-  const totals: CalculateTotalsResult = {
-    price: w.price,
-    nutrients,
-    nutrientCoverage,
-    weight: w.weight,
-    totalIngredients: w.total_ingredients,
-    missingByType: {
-      price: [...w.missing_by_type.price],
-      weight: [...w.missing_by_type.weight],
-      nutrients: [...w.missing_by_type.nutrients],
-    },
-    diagnostics: w.rows.map((r, i) => toRowDiagnosticV2(r, rows[i], ingMap)),
-    estimates: withMacros({
-      cost: fromWMeasureEstimate(w.estimates.cost),
-      nutrition: fromNamedEstimates(w.estimates.nutrition),
-    }),
-  };
-  if (w.price_upper != null) totals.priceUpper = w.price_upper;
-  if (anyNutrientUpper) totals.nutrientsUpper = nutrientsUpper;
-  if (w.weight_upper != null) totals.weightUpper = w.weight_upper;
-
-  return {
-    totals,
-    rows: rows.map((row, i) => {
-      const r = w.rows[i];
-      return {
-        ...row,
-        priceInfo: r && {
-          price: measureToResult(r.price),
-          gram: measureToResult(r.gram),
-          nutrient: nutrientsToResult(r.nutrients),
-        },
-        totalsMissing: r?.missing ?? {
-          price: true,
-          weight: true,
-          nutrients: true,
-        },
-        nutrition: r ? fromNamedEstimates(r.nutrition) : fromNamedEstimates([]),
-      };
-    }),
-    estimatedRows: new Map(
-      w.rows.filter((r) => r.estimated).map((r) => [r.id, r.usage] as const),
-    ),
-    bakerPct: new Map(
-      w.baker_percentages.map((b) => [b.row_id, b.pct ?? null] as const),
-    ),
-    isFlourRows: new Map(w.rows.map((r) => [r.id, r.is_flour] as const)),
-  };
-};
-
-/**
- * Server-side v2 recipe costing: wires v2 `quantity`, `optional`, `usage`,
- * `density_qualifier`, `alternate_ingredient_ids`, and `recipe_yield_equivalents`
- * directly into `wasm.cost_recipes`.
- */
-export const computeRecipeCostingV2 = (
-  recipes: RecipeCostingInput[],
-  ingMap: Record<string, RecipeCostingIngredient>,
-  getIngredientName: (ingredient: SectionIngredientOut) => string,
-  recipeMap: Record<string, RecipeCostingInput> = {},
-  opts: { explain?: boolean } = {},
-): Map<string, RecipeCosting> => {
-  const closure = new Map<string, RecipeCostingInput>();
-  for (const r of Object.values(recipeMap)) closure.set(r.id, r);
-  for (const r of recipes) closure.set(r.id, r);
-
-  const input: WCostingInput = {
-    root_ids: recipes.map((r) => r.id),
-    recipes: [...closure.values()].map((recipe) =>
-      recipeWasmInputV2(recipe, getIngredientName),
-    ),
-    ingredients: Object.entries(ingMap).map(([id, ing]) => ({
-      id,
-      products: ing.product.map(toWProductInput),
-      nutrient_opt_out_codes: nutrientOptOutCodes(ing.naKinds ?? []),
-    })),
-    nutrient_targets: nutrientTargets(),
-    explain: opts.explain ?? false,
-  };
-
-  const result = wasm.cost_recipes(input);
-  const out = new Map<string, RecipeCosting>();
-  result.recipes.forEach((w, i) => {
-    const recipe = recipes[i];
-    if (recipe) {
-      out.set(
-        recipe.id,
-        projectRecipeCostingV2(w, flattenSections(recipe.sections), ingMap),
-      );
-    }
-  });
-  return out;
-};
 
 // A status or coverage change is meaningful even when the known amount stays zero.
 const estimateDiffers = (
@@ -401,7 +139,7 @@ interface RecipeRecomputeDispatchMetadata {
 
 // An fdc_id lookup miss is transient, not evidence of absent nutrition data.
 const usdaMissesFor = (
-  rows: CostingRow[],
+  rows: readonly IngredientDataItem[],
   ingMap: Record<string, IngredientWithFoodLeanOut>,
 ): { ingredientName: string; productName: string; fdcId: number }[] => {
   const misses: {
@@ -411,15 +149,20 @@ const usdaMissesFor = (
   }[] = [];
   const seen = new Set<string>();
   for (const row of rows) {
-    if (row.type !== "ingredient" || seen.has(row.ingredient.id)) continue;
-    seen.add(row.ingredient.id);
-    const entry = ingMap[row.ingredient.id];
-    for (const p of entry?.product ?? []) {
+    if (row.excluded) continue;
+    const targetId =
+      row.effectiveTargetId ??
+      (row.type === "ingredient" ? row.ingredient.id : null);
+    if (!targetId || seen.has(targetId)) continue;
+    seen.add(targetId);
+    const entry = ingMap[targetId];
+    if (!entry) continue;
+    for (const p of entry.product) {
       // A label supersedes the fdc lookup outright, so a labelled product's
       // fdc miss isn't a real gap — it already has nutrition.
       if (p.fdc_id != null && p.food == null && p.labelNutrition == null) {
         misses.push({
-          ingredientName: entry?.name ?? row.ingredient.name,
+          ingredientName: entry.name,
           productName: p.name,
           fdcId: p.fdc_id,
         });
@@ -481,9 +224,9 @@ export class RecipeCostingService {
     );
     const fingerprint = await sha256Hex(
       JSON.stringify([
-        "recipe-costing-input-v2",
+        "recipe-costing-input-v3",
         closure
-          .map((recipe) => recipeWasmInputV2(recipe, getRecipeIngredientName))
+          .map((recipe) => recipeWasmInput(recipe, getRecipeIngredientName))
           .sort((a, b) => a.id.localeCompare(b.id)),
         ingredients
           .map((ingredient) => ({
@@ -520,7 +263,10 @@ export class RecipeCostingService {
     };
   }
 
-  private async loadContext(recipes: RecipeCostingInput[]): Promise<{
+  private async loadContext(
+    recipes: RecipeCostingInput[],
+    extraDecisions: readonly (RecipeDecisions | null | undefined)[] = [],
+  ): Promise<{
     ingMap: Record<string, IngredientWithFoodLeanOut>;
     recipeMap: Record<string, RecipeGraphOut>;
   }> {
@@ -529,9 +275,12 @@ export class RecipeCostingService {
       async (span) => {
         const recipeMap = await getSubRecipeClosure(this.db, recipes);
 
-        const ingredientIds = collectCostingIngredientIds([
-          ...recipes,
-          ...Object.values(recipeMap),
+        const ingredientIds = uniq([
+          ...collectCostingIngredientIds([
+            ...recipes,
+            ...Object.values(recipeMap),
+          ]),
+          ...extraDecisions.flatMap(collectDecisionSubstituteIds),
         ]);
         span.setAttribute(
           "recipe.subrecipe_count",
@@ -547,6 +296,67 @@ export class RecipeCostingService {
         return { ingMap, recipeMap };
       },
     );
+  }
+
+  /**
+   * Batch-compute live decision-adjusted totals for `(recipeId, decisions)`
+   * entries in a single WASM call, returning results keyed by entry index so
+   * duplicate recipes with differing decisions never collide.
+   */
+  async computeTotalsWithDecisions(
+    entries: Array<{ recipeId: RecipeId; decisions: RecipeDecisions }>,
+  ): Promise<Map<number, RecipeTotals | null>> {
+    const result = new Map<number, RecipeTotals | null>(
+      entries.map((_, i) => [i, null]),
+    );
+    if (entries.length === 0) return result;
+
+    const distinctIds = uniq(entries.map((entry) => entry.recipeId));
+    const recipes = await getRecipesByIDs(this.db, distinctIds);
+    const identities = await resolveLiveShortcodes(
+      this.db,
+      recipes.map((recipe) => recipe.id),
+      "recipe",
+    );
+    const byInternalId = new Map<RecipeId, RecipeGraphOut>();
+    for (const recipe of recipes) {
+      const internalId = identities.get(recipe.id);
+      if (internalId) byInternalId.set(internalId, recipe);
+    }
+
+    const active: Array<{
+      index: number;
+      recipe: RecipeGraphOut;
+      decisions: RecipeDecisions;
+    }> = [];
+    for (const [index, entry] of entries.entries()) {
+      const recipe = byInternalId.get(entry.recipeId);
+      if (recipe) {
+        active.push({ index, recipe, decisions: entry.decisions });
+      }
+    }
+    if (active.length === 0) return result;
+
+    const { ingMap, recipeMap } = await this.loadContext(
+      recipes,
+      active.map((a) => a.decisions),
+    );
+    const costings = await withTrace(
+      TraceNames.wasm("computeRecipeCosting"),
+      async () =>
+        computeRecipeCostingList(
+          active.map((a) => a.recipe),
+          ingMap,
+          getRecipeIngredientName,
+          recipeMap,
+          { rootDecisions: active.map((a) => a.decisions) },
+        ),
+    );
+    active.forEach((a, i) => {
+      const costing = costings[i];
+      if (costing) result.set(a.index, toRecipeTotals(costing.totals));
+    });
+    return result;
   }
 
   /**
@@ -596,7 +406,7 @@ export class RecipeCostingService {
     const costings = await withTrace(
       TraceNames.wasm("computeRecipeCosting"),
       async () =>
-        computeRecipeCostingV2(
+        computeRecipeCosting(
           recipes,
           ingMap,
           getRecipeIngredientName,
@@ -612,8 +422,7 @@ export class RecipeCostingService {
       const costing = costings.get(r.id);
       if (!costing) continue;
       result.set(r.id, {
-        complete:
-          usdaMissesFor(flattenSections(r.sections), ingMap).length === 0,
+        complete: usdaMissesFor(costing.rows, ingMap).length === 0,
         totals: toRecipeTotals(costing.totals),
       });
     }
@@ -625,22 +434,29 @@ export class RecipeCostingService {
    * need both: the per-row measures say what could not be resolved, the ingredients say which fix
    * would resolve it.
    */
-  async costingWithContext(recipeId: RecipeId) {
+  async costingWithContext(recipeId: RecipeId, decisions?: RecipeDecisions) {
     const [recipe] = await getRecipesByIDs(this.db, [recipeId]);
     if (!recipe) throw createAppError("RECIPE_NOT_FOUND", "Recipe not found");
-    const { ingMap, recipeMap } = await this.loadContext([recipe]);
-    const costing = computeRecipeCostingV2(
+    const { ingMap, recipeMap } = await this.loadContext(
+      [recipe],
+      decisions ? [decisions] : [],
+    );
+    const costing = computeRecipeCosting(
       [recipe],
       ingMap,
       getRecipeIngredientName,
       recipeMap,
+      decisions ? { decisions } : {},
     ).get(recipe.id);
     if (!costing)
       throw createAppError("RECIPE_NOT_FOUND", "Recipe could not be costed");
     return { costing, ingMap };
   }
 
-  async explainRecipe(recipeId: RecipeId): Promise<RecipeCostingExplain> {
+  async explainRecipe(
+    recipeId: RecipeId,
+    decisions?: RecipeDecisions,
+  ): Promise<RecipeCostingExplain> {
     const [state, recipes] = await Promise.all([
       getRecipeTotalsState(this.db, recipeId),
       getRecipesByIDs(this.db, [recipeId]),
@@ -650,23 +466,25 @@ export class RecipeCostingService {
       throw createAppError("RECIPE_NOT_FOUND", "Recipe not found");
     }
 
-    const { ingMap, recipeMap } = await this.loadContext([recipe]);
-    const rows = flattenSections(recipe.sections);
+    const { ingMap, recipeMap } = await this.loadContext(
+      [recipe],
+      decisions ? [decisions] : [],
+    );
     // Explain mode: the engine attaches the unit-graph route per measure to
     // each row's diagnostic — the "show your work" that makes a wrong number
     // self-explanatory — driven by the row's own amount or its estimated grams.
-    const costing = computeRecipeCostingV2(
+    const costing = computeRecipeCosting(
       [recipe],
       ingMap,
       getRecipeIngredientName,
       recipeMap,
-      { explain: true },
+      { explain: true, ...(decisions ? { decisions } : {}) },
     ).get(recipe.id);
     if (!costing) {
       throw createAppError("RECIPE_NOT_FOUND", "Recipe could not be costed");
     }
     const computedTotals = toRecipeTotals(costing.totals);
-    const usdaMisses = usdaMissesFor(rows, ingMap);
+    const usdaMisses = usdaMissesFor(costing.rows, ingMap);
     const diagnostics = costing.totals.diagnostics;
 
     const persisted = state.totals;
