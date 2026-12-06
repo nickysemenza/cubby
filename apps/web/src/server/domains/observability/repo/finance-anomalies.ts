@@ -23,16 +23,10 @@ export async function readFinanceAnomalies(
     WHERE a."purchaseId"=p.id AND ${notDeleted("a")} AND t.status IN (${financialTransactionStatus.enum.observed},${financialTransactionStatus.enum.posted})`;
   const lines = sql`SELECT e."purchaseId",sum(e."costMinor") AS cents FROM "Expense" e
     WHERE ${notDeleted("e")} AND NOT e.future GROUP BY e."purchaseId"`;
-  const [
-    missingRecurringBills,
-    categorySpikes,
-    unsettledPurchases,
-    unmatchedSettlements,
-  ] = await Promise.all([
-    reportRows(
-      db,
-      shape.missingRecurringBills.element,
-      sql`WITH days AS (
+  const missingRecurringBills = await reportRows(
+    db,
+    shape.missingRecurringBills.element,
+    sql`WITH days AS (
       SELECT p."vendorId",p.date,sum(l.cents) AS cents FROM "Purchase" p JOIN (${lines}) l ON l."purchaseId"=p.id
       WHERE ${notDeleted("p")} AND p.date<=${today} GROUP BY 1,2 HAVING sum(l.cents)>0
     ), intervals AS (SELECT *,date-lag(date) OVER (PARTITION BY "vendorId" ORDER BY date) AS gap FROM days),
@@ -43,11 +37,11 @@ export async function readFinanceAnomalies(
     FROM cadences c JOIN "Vendor" v ON v.id=c."vendorId" AND ${notDeleted("v")}
     WHERE c.shortest>=c.cadence-greatest(1,c.cadence*0.15) AND c.longest<=c.cadence+greatest(1,c.cadence*0.15)
     AND ${today}-c.last>c.cadence ORDER BY "daysSinceLast" DESC,v.shortcode`,
-    ),
-    reportRows(
-      db,
-      shape.categorySpikes.element,
-      sql`WITH spending AS (
+  );
+  const categorySpikes = await reportRows(
+    db,
+    shape.categorySpikes.element,
+    sql`WITH spending AS (
       SELECT coalesce(e."spendingCategoryId",p."spendingCategoryId") AS category,coalesce(e.date,p.date) AS day,e."costMinor" AS cents
       FROM "Expense" e LEFT JOIN "Purchase" p ON p.id=e."purchaseId" AND ${notDeleted("p")}
       WHERE ${notDeleted("e")} AND NOT e.future
@@ -58,20 +52,20 @@ export async function readFinanceAnomalies(
       round(baseline)::float8 AS "trailingAvgCents",round(100*(recent-baseline)/nullif(baseline,0),1)::float8 AS "deltaPct"
     FROM periods JOIN "SpendingCategory" c ON c.id=category AND ${notDeleted("c")}
     WHERE baseline>0 AND recent>=1.35*baseline AND recent-baseline>=5000 ORDER BY "deltaPct" DESC,c.shortcode`,
-    ),
-    reportRows(
-      db,
-      shape.unsettledPurchases.element,
-      sql`SELECT p.shortcode AS "purchaseShortcode",v.name AS "vendorName",p.date::text AS "purchasedAt",
+  );
+  const unsettledPurchases = await reportRows(
+    db,
+    shape.unsettledPurchases.element,
+    sql`SELECT p.shortcode AS "purchaseShortcode",v.name AS "vendorName",p.date::text AS "purchasedAt",
       coalesce(l.cents,0)::float8 AS "totalCents",${today}-p.date AS "daysOpen"
       FROM "Purchase" p JOIN "Vendor" v ON v.id=p."vendorId" AND ${notDeleted("v")}
       LEFT JOIN (${lines}) l ON l."purchaseId"=p.id WHERE ${notDeleted("p")} AND p.date<${today}-14
       AND NOT EXISTS(SELECT 1 ${settled}) ORDER BY p.date,p.shortcode`,
-    ),
-    reportRows(
-      db,
-      shape.unmatchedSettlements.element,
-      sql`SELECT t.shortcode AS "transactionShortcode",coalesce(t."rawDescription",t.merchant,t.shortcode) AS description,
+  );
+  const unmatchedSettlements = await reportRows(
+    db,
+    shape.unmatchedSettlements.element,
+    sql`SELECT t.shortcode AS "transactionShortcode",coalesce(t."rawDescription",t.merchant,t.shortcode) AS description,
       coalesce(t."postedDate",t."transactionDate")::text AS "postedAt",t."amountMinor"::float8 AS "amountCents",${today}-coalesce(t."postedDate",t."transactionDate") AS "daysOpen"
       FROM "FinancialTransaction" t WHERE ${notDeleted("t")} AND t.kind=${financialTransactionKind.enum.purchase}
       AND t.status IN (${financialTransactionStatus.enum.observed},${financialTransactionStatus.enum.posted})
@@ -79,8 +73,7 @@ export async function readFinanceAnomalies(
       AND NOT EXISTS(SELECT FROM "FinancialTransactionAllocation" a JOIN "Purchase" p ON p.id=a."purchaseId" AND ${notDeleted("p")} WHERE a."transactionId"=t.id AND ${notDeleted("a")})
       AND NOT EXISTS(SELECT FROM "Expense" e WHERE e."bookingTransactionCode"=t.shortcode AND ${notDeleted("e")})
       ORDER BY "daysOpen" DESC,t.shortcode`,
-    ),
-  ]);
+  );
   return {
     missingRecurringBills,
     categorySpikes,

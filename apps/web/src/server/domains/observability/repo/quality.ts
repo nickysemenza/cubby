@@ -78,11 +78,19 @@ function readStanding(db: Database) {
   return reportRows(
     db,
     shape.standingAnswerImpact.element,
-    sql`SELECT e.shortcode,
- split_part(f.key,':',2) AS label,count(DISTINCT (d."scopeKind",d."scopeKey"))::int AS "affectedCount" FROM "FactKey" f
- JOIN "ScopeDep" d ON d.key=f.key JOIN "Entity" e ON e.id::text=f."factId" AND ${notDeleted("e")}
- WHERE split_part(f.key,':',1)=${"index"} AND split_part(f.key,':',2) IN (${"financialAccount.statementAlias"},${"vendor.merchant"},${"vendorAccount.standingPurchaser"})
- GROUP BY e.shortcode,2 ORDER BY 3 DESC,e.shortcode,2 LIMIT 15`,
+    sql`WITH keys AS MATERIALIZED (
+ SELECT f.key, split_part(f.key, ':', 2) AS label, f."factId"::uuid AS "entityId"
+ FROM "FactKey" f
+ WHERE ((f.key >= ${"index:financialAccount.statementAlias:"} AND f.key < ${"index:financialAccount.statementAlias;"})
+  OR (f.key >= ${"index:vendor.merchant:"} AND f.key < ${"index:vendor.merchant;"})
+  OR (f.key >= ${"index:vendorAccount.standingPurchaser:"} AND f.key < ${"index:vendorAccount.standingPurchaser;"}))
+  AND pg_input_is_valid(f."factId", 'uuid')
+ )
+ SELECT e.shortcode, k.label, count(DISTINCT (d."scopeKind", d."scopeKey"))::int AS "affectedCount"
+ FROM keys k
+ JOIN "Entity" e ON e.id = k."entityId" AND ${notDeleted("e")}
+ JOIN "ScopeDep" d ON d.key = k.key
+ GROUP BY e.shortcode, k.label ORDER BY 3 DESC, e.shortcode, k.label LIMIT 15`,
   );
 }
 function readLeverage(db: Database) {
@@ -104,21 +112,14 @@ function readLeverage(db: Database) {
 export async function readQualityOverview(
   db: Database,
 ): Promise<NonNullable<QualityOverview["data"]>> {
-  const [
-    cohorts,
-    identity,
-    provenanceMix,
-    standingAnswerImpact,
-    recipeWaterfall,
-    leverageRanking,
-  ] = await Promise.all([
-    readCohorts(db),
-    readIdentity(db),
-    readProvenance(db),
-    readStanding(db),
-    readRecipeWaterfall(db),
-    readLeverage(db),
-  ]);
+  // Run Neon queries sequentially so MCP's 1-connection bounded-stale pool
+  // never queues parallel scans into acquire timeouts (CUBBY-34K).
+  const cohorts = await readCohorts(db);
+  const identity = await readIdentity(db);
+  const provenanceMix = await readProvenance(db);
+  const standingAnswerImpact = await readStanding(db);
+  const recipeWaterfall = await readRecipeWaterfall(db);
+  const leverageRanking = await readLeverage(db);
   return {
     ...cohorts,
     ...identity,

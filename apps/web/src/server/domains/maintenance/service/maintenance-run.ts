@@ -456,31 +456,43 @@ function originalDisposalStep(): StepDriver {
         import("~/server/domains/purchase-import/repo/gmail/persistence"),
         import("~/server/domains/purchase-import/repo/gmail/attachment-storage"),
       ]);
-      const [unrelatedResult, expiredResult] = await Promise.allSettled([
-        state.unrelatedDone
-          ? Promise.resolve({
+      // Run unrelated and expired disposal sequentially so their mail-lane
+      // household gate writes never contend with each other.
+      const unrelatedResult = state.unrelatedDone
+        ? ({
+            status: "fulfilled",
+            value: {
               cleared: 0,
               more: false,
               nextAfterId: null,
               nextRetiredAfter: null,
-            })
-          : disposeUnrelatedOriginalsPage(
-              db,
-              productionOrderMailAttachmentStorage,
-              {
-                afterId: state.unrelatedAfter,
-                retiredAfter: state.retiredAfter,
-              },
-            ),
-        state.expiredDone
-          ? Promise.resolve({ cleared: 0, more: false, nextAfterId: null })
-          : disposeExpiredSearchOriginalsPage(
-              db,
-              productionOrderMailAttachmentStorage,
-              new Date(),
-              { afterId: state.expiredAfter },
-            ),
-      ]);
+            },
+          } as const)
+        : await disposeUnrelatedOriginalsPage(
+            db,
+            productionOrderMailAttachmentStorage,
+            {
+              afterId: state.unrelatedAfter,
+              retiredAfter: state.retiredAfter,
+            },
+          ).then(
+            (value) => ({ status: "fulfilled" as const, value }),
+            (reason: unknown) => ({ status: "rejected" as const, reason }),
+          );
+      const expiredResult = state.expiredDone
+        ? ({
+            status: "fulfilled",
+            value: { cleared: 0, more: false, nextAfterId: null },
+          } as const)
+        : await disposeExpiredSearchOriginalsPage(
+            db,
+            productionOrderMailAttachmentStorage,
+            new Date(),
+            { afterId: state.expiredAfter },
+          ).then(
+            (value) => ({ status: "fulfilled" as const, value }),
+            (reason: unknown) => ({ status: "rejected" as const, reason }),
+          );
       const results = [unrelatedResult, expiredResult];
       const errors = results.flatMap((result) =>
         result.status === "rejected" ? failuresOf(result.reason) : [],
