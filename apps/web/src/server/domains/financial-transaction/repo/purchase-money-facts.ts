@@ -4,8 +4,8 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
-import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { canonicalUuids, uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   expense,
@@ -56,12 +56,18 @@ export const purchaseMoneyFacts = async (
   provenAllocationId?: string,
 ) => {
   const wanted = touched(rows);
+  const purchaseUuids = canonicalUuids(wanted.purchases);
+  const expenseUuids = canonicalUuids(wanted.expenses);
+  if (!purchaseUuids.length && !expenseUuids.length) return { purchases: [] };
+  const provenAllocationUuid = provenAllocationId
+    ? (canonicalUuids([provenAllocationId])[0] ?? null)
+    : null;
   const q = repositoryQueries(tx);
   const purchases = await q.execute<{ id: string }>(sql`
     SELECT DISTINCT id::text FROM (
-      SELECT p.id FROM "Purchase" p WHERE p.id::text = ANY(${textArrayParam(wanted.purchases)})
+      SELECT p.id FROM "Purchase" p WHERE p.id = ANY(${uuidArrayParam(purchaseUuids)})
       UNION SELECT e."purchaseId" FROM "Expense" e
-      WHERE e.id::text = ANY(${textArrayParam(wanted.expenses)}) AND e."purchaseId" IS NOT NULL
+      WHERE e.id = ANY(${uuidArrayParam(expenseUuids)}) AND e."purchaseId" IS NOT NULL
     ) ids ORDER BY 1`);
   const ids = purchases.rows.map((row) => row.id);
   if (!ids.length) return { purchases: [] };
@@ -80,7 +86,7 @@ export const purchaseMoneyFacts = async (
           coalesce(p."purchaserOverrideId", a."ledgerPartyId")::text AS purchaser,
           p."deletedAt" IS NOT NULL AS deleted
         FROM "Purchase" p LEFT JOIN "VendorAccount" a ON a.id = p."vendorAccountId"
-        WHERE p.id::text = ANY(${textArrayParam(ids)})`),
+        WHERE p.id = ANY(${uuidArrayParam(ids)})`),
       q.execute<{
         id: string;
         purchaseId: string;
@@ -93,7 +99,7 @@ export const purchaseMoneyFacts = async (
           ${expense.date}::text AS date, ${expense.cost}::text AS cost,
           ${expense.productId}::text AS "productId", ${expense.productQuantity} AS "productQuantity"
         FROM ${expense}
-        WHERE ${expense.purchaseId}::text = ANY(${textArrayParam(ids)}) AND ${notDeleted(expense)}
+        WHERE ${expense.purchaseId} = ANY(${uuidArrayParam(ids)}) AND ${notDeleted(expense)}
         ORDER BY 1`),
       q.execute<{
         expenseId: string;
@@ -104,7 +110,7 @@ export const purchaseMoneyFacts = async (
         SELECT ${expenseAttribution.expenseId}::text AS "expenseId", ${expenseAttribution.role} AS role,
           ${expenseAttribution.ledgerPartyId}::text AS "ledgerPartyId", ${expenseAttribution.weight}::float8 AS weight
         FROM ${expenseAttribution} JOIN ${expense} ON ${expense.id} = ${expenseAttribution.expenseId}
-        WHERE ${expense.purchaseId}::text = ANY(${textArrayParam(ids)})
+        WHERE ${expense.purchaseId} = ANY(${uuidArrayParam(ids)})
           AND ${notDeleted(expense)} AND ${notDeleted(expenseAttribution)}`),
       q.execute<{
         id: string;
@@ -117,9 +123,9 @@ export const purchaseMoneyFacts = async (
           ${financialTransactionAllocation.transactionId}::text AS "transactionId",
           ${financialTransactionAllocation.amountMinor}::text AS amount
         FROM ${financialTransactionAllocation}
-        WHERE ${financialTransactionAllocation.purchaseId}::text = ANY(${textArrayParam(ids)})
+        WHERE ${financialTransactionAllocation.purchaseId} = ANY(${uuidArrayParam(ids)})
           AND ${notDeleted(financialTransactionAllocation)}
-          AND ${financialTransactionAllocation.id}::text IS DISTINCT FROM ${provenAllocationId ?? null}
+          AND ${financialTransactionAllocation.id} IS DISTINCT FROM ${provenAllocationUuid}::uuid
         ORDER BY 1`),
       q.execute<{ id: string; shortcode: string }>(
         sql`SELECT id::text, shortcode FROM "LedgerParty"`,
@@ -289,7 +295,7 @@ export const purchaseConservationFacts = async (
         ${expense.lineBasis}::text AS "lineBasis", ${expense.lineKind}::text AS "lineKind",
         ${expense.cost}::text AS cost, ${expense.productId}::text AS "productId"
       FROM ${expense}
-      WHERE ${expense.purchaseId}::text = ANY(${textArrayParam(purchaseIds)})
+      WHERE ${expense.purchaseId} = ANY(${uuidArrayParam(purchaseIds)})
         AND ${notDeleted(expense)}
       ORDER BY 1`)
   ).rows;

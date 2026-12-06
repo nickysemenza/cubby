@@ -7,16 +7,24 @@ import {
   nextActor,
   type KernelGap,
 } from "@cubby/schemas/kernel/stage";
-import { getTableColumns, sql, type SQL } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
-import { textArrayParam } from "~/server/db/helpers/array-param";
+import {
+  columnArrayParam,
+  textArrayParam,
+} from "~/server/db/helpers/array-param";
 import { cubbyDriftCheckWhere, drift } from "~/server/db/kernel-schema";
 import {
   repositoryQueries,
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
+import {
+  findPgError,
+  isTransactionTimeout,
+  isTransientConnectionError,
+} from "~/server/errors/db-errors";
 import { isoInstant, int8, decodeRows } from "~/server/kernel/sql-scalars";
 import { isoText } from "~/server/kernel/sql-time";
 import {
@@ -73,7 +81,6 @@ import {
   hashCanonical,
   recordSubject,
 } from "./keys";
-import { idColumn } from "./reads";
 import type { KernelRegistry } from "./registry";
 import { acceptanceBasis } from "./scope-history";
 import { wakeAfterCommit } from "./wake";
@@ -330,7 +337,7 @@ async function reviewedRows(q: Q, computed: Computed, diff: Difference) {
         await q.execute<{ id: string; row: Json }>(sql`
           -- includes-deleted: a merge reviews each participant as stored.
           SELECT t.id::text AS id, to_jsonb(t) AS row FROM ${group.table} t
-          WHERE t.id::text = ANY(${textArrayParam([...new Set(group.ids)])})`)
+          WHERE t.id = ANY(${columnArrayParam([...new Set(group.ids)])})`)
       ).rows.map((row) => ({ table: name, id: row.id, row: row.row })),
     ),
   );
@@ -757,6 +764,17 @@ function supersededBy(
     : null;
 }
 
+function rethrowPairDbError(pair: DriftPair | undefined): void {
+  const error = pair?.visible.error ?? pair?.hidden.error;
+  if (
+    error &&
+    (isTransientConnectionError(error) ||
+      isTransactionTimeout(error) ||
+      findPgError(error))
+  )
+    throw error;
+}
+
 async function approveOne(
   db: Database,
   registry: KernelRegistry,
@@ -796,6 +814,7 @@ async function approveOne(
         const [pair] = await computeDriftPairs(tx, registry, reconciler, [
           scope,
         ]);
+        rethrowPairDbError(pair);
         if (!pair?.visible.desired || !pair.hidden.desired)
           return {
             ...of,
@@ -903,6 +922,7 @@ async function approveOne(
             reconciler,
             [scope],
           );
+          rethrowPairDbError(authorized);
           if (!authorized?.visible.desired || !authorized.hidden.desired)
             throw refused("first-booking-underived");
           const accepted = driftPlan(authorized.visible, authorized.hidden);
@@ -928,17 +948,7 @@ async function approveOne(
             approval: plan,
             releaseBaseline: plan.releaseBaseline,
             mode: options.mode,
-            guard: async (database, computed, difference) => {
-              const readBack = await options.guard?.(
-                database,
-                computed,
-                difference,
-              );
-              return async () => {
-                await verifyPublishedValues(database, difference);
-                await readBack?.();
-              };
-            },
+            ...(options.guard ? { guard: options.guard } : {}),
           },
         );
         if (outcome?.status === "conflict") {
@@ -975,7 +985,7 @@ async function approveOne(
         ]);
         return { ...of, status: "applied", rule };
       },
-      { mode: options.mode },
+      { mode: options.mode, budget: "atomic" },
     );
   } catch (error) {
     if (error instanceof RefusedApproval) return { ...of, ...error.outcome };
@@ -1222,38 +1232,6 @@ const conservationGuard: ApplyGuard = async (tx, computed, diff) => {
       );
   };
 };
-
-/** Read the material values through the same database transaction for either approver. */
-async function verifyPublishedValues(tx: Database, diff: Difference) {
-  const q = repositoryQueries(tx);
-  for (const { target, id, values } of [
-    ...diff.inserts,
-    ...diff.updates.map((entry) => ({ ...entry, values: entry.set })),
-  ]) {
-    const [row] = await q
-      .select(getTableColumns(target.table))
-      .from(target.table)
-      .where(sql`${idColumn(target.table)}::text = ${id}`);
-    if (
-      !row ||
-      Object.entries(values).some(
-        ([column, value]) =>
-          canonicalJson(row[column]) !== canonicalJson(value),
-      )
-    )
-      throw new KernelRefusal(`Drift read-back did not match ${target.name}`);
-  }
-  for (const { target, id } of diff.removals) {
-    const [row] = await q
-      .select(getTableColumns(target.table))
-      .from(target.table)
-      .where(sql`${idColumn(target.table)}::text = ${id}`);
-    if (row && (row.deletedAt === null || row.deletedAt === undefined))
-      throw new KernelRefusal(
-        `Drift removal did not read back in ${target.name}`,
-      );
-  }
-}
 
 export const reviewedDrift = z.strictObject({
   scope: z.strictObject({ kind: z.string(), key: z.string() }),

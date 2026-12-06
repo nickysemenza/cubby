@@ -30,6 +30,11 @@ import {
 import { answer, recordKey } from "~/server/db/kernel-schema";
 import type { RepositoryQueryClient } from "~/server/db/repository-access.boundary";
 import { isShortcodeEntity } from "~/server/entity-kernel/repo/entity-identity";
+import {
+  findPgError,
+  isTransactionTimeout,
+  isTransientConnectionError,
+} from "~/server/errors/db-errors";
 import { classifyWorkFailure } from "~/server/kernel/failure";
 import { isoText } from "~/server/kernel/sql-time";
 import { withTrace } from "~/server/observability/tracing";
@@ -252,6 +257,19 @@ function collectScopeDemands(
   return needsLoad;
 }
 
+function rethrowLockedTransactionError(
+  error: unknown,
+  locked: boolean | undefined,
+): void {
+  if (
+    locked &&
+    (isTransientConnectionError(error) ||
+      isTransactionTimeout(error) ||
+      Boolean(findPgError(error)))
+  )
+    throw error;
+}
+
 async function computeBatchInPhase(
   q: Q,
   registry: KernelRegistry,
@@ -377,6 +395,9 @@ async function computeBatchInPhase(
       historyRead,
     ]);
   } catch (error) {
+    // A dead connection, expired transaction, or aborted locked transaction
+    // cannot return a normal result without causing a follow-up COMMIT error.
+    rethrowLockedTransactionError(error, mode.locked);
     const failure = classifyWorkFailure(error);
     // A keyed loader can reject one scope's malformed evidence. Retry smaller
     // batches for target faults; shared capacity and control failures retain
