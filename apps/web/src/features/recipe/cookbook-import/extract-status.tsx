@@ -19,7 +19,7 @@ import { Pill } from "~/ui/text/pill";
 import { formatMinuteRange } from "./import-helpers";
 import type { Book, ExtractLiveState, ExtractStageKey } from "./types";
 
-export type ExtractStageState = "pending" | "active" | "completed" | "error";
+type ExtractStageState = "pending" | "active" | "completed" | "error";
 
 export type ExtractStageView = {
   key: ExtractStageKey;
@@ -58,7 +58,7 @@ function formatImageDetail(live: ExtractLiveState): string | undefined {
 }
 
 /** True for books going through (or finished with) the browser extraction pipeline. */
-export function shouldShowExtractStageStrip(book: Book): boolean {
+function shouldShowExtractStageStrip(book: Book): boolean {
   return (
     book.sourceKind !== undefined ||
     book.runId !== undefined ||

@@ -54,14 +54,3 @@ export function useResolveIngredientNames() {
 
   return { resolveNames, isResolving: resolveMutation.isPending };
 }
-
-/** Single-name convenience over {@link useResolveIngredientNames}. */
-export function useResolveIngredientName() {
-  const { resolveNames, isResolving } = useResolveIngredientNames();
-  const resolveName = async (name: string): Promise<IngredientMatch> => {
-    const match = (await resolveNames([name])).get(ingredientNameKey(name));
-    if (!match) throw new Error(`Failed to resolve ingredient: ${name}`);
-    return match;
-  };
-  return { resolveName, isResolving };
-}
