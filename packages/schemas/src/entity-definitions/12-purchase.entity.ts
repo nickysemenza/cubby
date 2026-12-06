@@ -41,6 +41,7 @@ import { imageUrlSummary } from "@cubby/schemas/image-summary";
 import { money, wholeCentAmount } from "@cubby/schemas/money";
 import {
   purchaseImages,
+  purchaseLifecycleDisposition,
   purchaseReconciliation,
   purchaseSpendingCategoryOrigin,
 } from "@cubby/schemas/purchase-fields";
@@ -538,6 +539,7 @@ export const { definition, readSchemas } = defineEntityModel({
             "spendingCategoryId",
             "itemizationExpectation",
             "spendingCategoryOrigin",
+            "lifecycleDisposition",
             "defaultTrade",
           ],
         },
@@ -871,6 +873,31 @@ export const { definition, readSchemas } = defineEntityModel({
           ],
         },
         validation: readOnly(purchaseSpendingCategoryOrigin.default("legacy")),
+      },
+      {
+        audit: true,
+        key: "lifecycleDisposition",
+        kind: "enum",
+        label: "Lifecycle",
+        description:
+          "Explicit order lifecycle state: active, cancelled (retained with signed offsets netting to zero), or refunded.",
+        display: {
+          columnGroup: "Order",
+          columnLabel: "Lifecycle",
+          listHidden: true,
+          optionRole: "status",
+          optionColor: "neutral-status",
+          valueOptions: [
+            { value: "active", label: "Active", color: "positive" },
+            {
+              value: "cancelled",
+              label: "Cancelled",
+              color: "neutral-status",
+            },
+            { value: "refunded", label: "Refunded", color: "warning" },
+          ],
+        },
+        validation: defaultVal(purchaseLifecycleDisposition, "active"),
       },
       {
         key: "spendingCategoryId",
@@ -1512,6 +1539,11 @@ export const { definition, readSchemas } = defineEntityModel({
         defaultValue: "legacy",
       },
       {
+        key: "lifecycleDisposition",
+        specialized: "enum:lifecycleDisposition",
+        defaultValue: "active",
+      },
+      {
         key: "itemizationExpectation",
         specialized: "enum:itemizationExpectation",
       },
@@ -1642,6 +1674,7 @@ export const { definition, readSchemas } = defineEntityModel({
     ],
     checks: [
       { column: "spendingCategoryOrigin" },
+      { column: "lifecycleDisposition" },
       {
         name: "Purchase_statedTotal_minor_range_check",
         sql: "{statedTotal} IS NULL OR abs({statedTotal}) <= 100000000000000",
@@ -1670,6 +1703,17 @@ export const { definition, readSchemas } = defineEntityModel({
           { value: "legacy", label: "Legacy" },
           { value: "manual", label: "Manual" },
           { value: "source", label: "Source" },
+        ],
+      },
+      {
+        columnId: "lifecycleDisposition",
+        kind: "multiselect",
+        deriveSchema: true,
+        placeholder: "Filter by lifecycle...",
+        options: [
+          { value: "active", label: "Active" },
+          { value: "cancelled", label: "Cancelled" },
+          { value: "refunded", label: "Refunded" },
         ],
       },
       {

@@ -31,6 +31,8 @@ export type RecipeProvenance = {
   sourceData: string | null;
   cookbookId?: CookbookId | null;
   cookbookShortcode?: string | null;
+  cookbookSourceRecipeId?: string | null;
+  cookbookExtractionRevision?: string | null;
 };
 
 /** Tagged provenance → the Recipe columns. */
@@ -42,6 +44,19 @@ export function recipeSourceToColumns(p: RecipeProvenance) {
     sourceLabel:
       p.sourceType === "Book" && cookbookId === null ? p.sourceData : null,
     cookbookId,
+    ...(p.sourceType === "Book" && cookbookId !== null
+      ? {
+          ...(p.cookbookSourceRecipeId !== undefined
+            ? { cookbookSourceRecipeId: p.cookbookSourceRecipeId }
+            : {}),
+          ...(p.cookbookExtractionRevision !== undefined
+            ? { cookbookExtractionRevision: p.cookbookExtractionRevision }
+            : {}),
+        }
+      : {
+          cookbookSourceRecipeId: null,
+          cookbookExtractionRevision: null,
+        }),
   };
 }
 

@@ -369,7 +369,12 @@ type CookbookImportItem = {
   readonly recipe:
     | { readonly recipe: CookbookRecipe; readonly chapter: string | null }
     | undefined;
-  readonly cookbook: { readonly id: CookbookId; readonly name: string };
+  readonly cookbook: {
+    readonly id: CookbookId;
+    readonly name: string;
+    readonly sourceRecipeId?: string | null;
+    readonly extractionRevision?: string | null;
+  };
   readonly importContext: CookbookImportContext;
 };
 
@@ -406,7 +411,12 @@ export async function* importCookbookWorkflow(
     level.map((sourceRecipeId): CookbookImportItem => ({
       sourceRecipeId,
       recipe: byId.get(sourceRecipeId),
-      cookbook: { id: cookbookId, name: source.name },
+      cookbook: {
+        id: cookbookId,
+        name: source.name,
+        sourceRecipeId,
+        extractionRevision: source.cookbook.source.sha256,
+      },
       importContext,
     })),
   );

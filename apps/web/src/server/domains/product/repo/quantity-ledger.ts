@@ -8,7 +8,17 @@ import type {
   ProductQuantitySummaryOut,
 } from "@cubby/schemas/product";
 import { productPrimaryPlacement } from "@cubby/schemas/product";
-import { and, eq, inArray, isNotNull, type SQL, sql } from "drizzle-orm";
+import {
+  and,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  or,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
@@ -85,7 +95,7 @@ const QUANTITY_OWN_MEASURES = `COALESCE(sum(GREATEST(${expenseSignedUnitsSql("kq
          count(*) FILTER (WHERE kqe."productQuantity" IS NULL AND (kqe."costMinor" IS NULL OR kqe."costMinor" >= 0)) AS "unknownAcquisitionLines",
          count(*) FILTER (WHERE kqe."productQuantity" IS NULL AND kqe."costMinor" < 0) AS "unknownExitLines",
          count(*) AS "ledgerLines"`;
-const QUANTITY_OWN_PREDICATES = `NOT ${serviceProductSqlText('kqe."productId"')} AND ${liveAliasSqlText("kqe")} AND ${actualExpenseSql("kqe")}`;
+const QUANTITY_OWN_PREDICATES = `NOT ${serviceProductSqlText('kqe."productId"')} AND ${liveAliasSqlText("kqe")} AND ${actualExpenseSql("kqe")} AND NOT EXISTS (SELECT 1 FROM "Purchase" kqp WHERE kqp.id = kqe."purchaseId" AND ${liveAliasSqlText("kqp")} AND kqp."lifecycleDisposition" = 'cancelled')`;
 const QUANTITY_OWN_AGGREGATE = `SELECT ${QUANTITY_OWN_MEASURES}
     FROM "Expense" kqe
    WHERE kqe."productId" = ka."productId" AND ${QUANTITY_OWN_PREDICATES}`;
@@ -357,7 +367,12 @@ export const loadProductMovementExpenses = async (
       purchase,
       and(eq(purchase.id, expense.purchaseId), notDeleted(purchase)),
     )
-    .where(productMovementExpenseWhere(productIds, options));
+    .where(
+      and(
+        productMovementExpenseWhere(productIds, options),
+        or(isNull(purchase.id), ne(purchase.lifecycleDisposition, "cancelled")),
+      ),
+    );
 };
 
 /**
@@ -398,7 +413,12 @@ export const loadProductMovementExpenseDetails = async (
     )
     .leftJoin(vendor, and(eq(vendor.id, purchase.vendorId), notDeleted(vendor)))
     .leftJoin(project, and(eq(project.id, projectIdSql), notDeleted(project)))
-    .where(productMovementExpenseWhere(productIds, options));
+    .where(
+      and(
+        productMovementExpenseWhere(productIds, options),
+        or(isNull(purchase.id), ne(purchase.lifecycleDisposition, "cancelled")),
+      ),
+    );
 };
 
 const placementRowSchema = z.object({

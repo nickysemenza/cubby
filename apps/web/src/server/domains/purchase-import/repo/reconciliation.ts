@@ -44,6 +44,7 @@ import {
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { activeRecordKeySql } from "~/server/db/helpers/record-key";
 import { outer } from "~/server/db/helpers/related";
 import { requested } from "~/server/db/helpers/requested";
 import {
@@ -244,8 +245,7 @@ async function resolvePurchaseEventOwner(
         eq(recordKey.entity, "purchase"),
         eq(recordKey.entityId, purchaseId),
         eq(recordKey.scopeKind, "purchaseEvent"),
-        isNull(recordKey.mergedAt),
-        isNull(recordKey.rejectedAt),
+        activeRecordKeySql(),
       ),
     );
   const owners = await (options.lock ? query.for("update") : query);
@@ -1605,8 +1605,7 @@ async function applySourceOrderReconciliation(
           and(
             eq(recordKey.entity, "expense"),
             inArray(recordKey.entityId, [...reused]),
-            isNull(recordKey.mergedAt),
-            isNull(recordKey.rejectedAt),
+            activeRecordKeySql(),
           ),
         )
     : [];
@@ -2204,8 +2203,7 @@ async function acceptedState(
         eq(recordKey.scopeKind, "purchaseEvent"),
         eq(recordKey.scopeKey, scope),
         eq(recordKey.entity, "purchase"),
-        isNull(recordKey.mergedAt),
-        isNull(recordKey.rejectedAt),
+        activeRecordKeySql(),
       ),
     );
   const purchaseId = records[0]?.entityId ?? fact.purchaseId;

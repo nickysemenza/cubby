@@ -31,7 +31,10 @@ import {
   normalizeOrderKey,
   resolvePurchaseOwner,
 } from "~/server/domains/purchase-import/policy/order-identity";
-import { orderAuthorityRank } from "~/server/domains/purchase-import/policy/order-source-descriptors";
+import {
+  canRefineOrderPrincipals,
+  orderAuthorityRank,
+} from "~/server/domains/purchase-import/policy/order-source-descriptors";
 import {
   orderEventKey,
   orderPurchaseNaturalKey,
@@ -258,21 +261,43 @@ function keepsHistoricalAggregate(
 type OrderHead = Input["orders"][number];
 type Belongs = ReturnType<typeof createOrderPaymentMatcher>;
 
+const NON_MONEY_CANCELLATION_FIELDS = new Set([
+  "spendingCategoryId",
+  "projectId",
+  "trade",
+  "costType",
+  "notes",
+  "name",
+  "url",
+  "defaultProjectId",
+  "defaultSpendingCategoryId",
+  "defaultTrade",
+]);
+
 /**
  * A member's or agent's choice about the booking. The import's purchaser
- * account and Cubby's classification are not; a line choice counts when it
- * names a Product, and any bare-event choice or payment identity counts.
+ * account, Cubby's classification, and an existing-Product match (which
+ * retained cancellations preserve on both original and offset lines) are not;
+ * creating a new Product or any bare-event / record-level choice counts.
+ * Once a booking is already cancelled, non-money metadata edits (category,
+ * project, notes, name, etc.) do not un-cancel it.
  */
-function holdsBookingDecision(c: Pure, subject: string) {
+function holdsBookingDecision(
+  c: Pure,
+  subject: string,
+  alreadyCancelled = false,
+) {
   return [...c.assignments(subject)].some(([field, choice]) => {
     if (choice.system || field === "vendorAccountId") return false;
+    if (alreadyCancelled && NON_MONEY_CANCELLATION_FIELDS.has(field))
+      return false;
     if (!field.startsWith("line:")) return true;
     const value = choice.value;
     return (
       !!value &&
       typeof value === "object" &&
       !Array.isArray(value) &&
-      (value.kind === "existing" || value.kind === "new")
+      value.kind === "new"
     );
   });
 }
@@ -364,18 +389,31 @@ function retractionHold(
       question:
         "whether the merchant's cancellation retracts the independently captured order",
     };
+  const alreadyCancelled =
+    own.some(
+      (row) => row.target === expenseRecords && row.key.startsWith("cancel:"),
+    ) ||
+    input.purchases.some(
+      (row) =>
+        !row.deletedAt &&
+        purchaseIds.has(row.id) &&
+        row.lifecycleDisposition === "cancelled",
+    );
   if (
     manualSeeds.length ||
     // Spending a member entered joined this booking; it is not the import's.
     own.some(
       ({ key }) => key.startsWith("manual:") || key.startsWith("accepted:"),
     ) ||
-    subjects.some((subject) => holdsBookingDecision(c, subject)) ||
+    subjects.some((subject) =>
+      holdsBookingDecision(c, subject, alreadyCancelled),
+    ) ||
     events.some(
       (event) =>
         [...c.assignments(event)].some(
           ([field, choice]) =>
             !choice.system &&
+            !(alreadyCancelled && NON_MONEY_CANCELLATION_FIELDS.has(field)) &&
             // An import routing its capture to this booking chooses nothing.
             !(
               field === "purchaseId" &&
@@ -390,6 +428,7 @@ function retractionHold(
         holdsBookingDecision(
           c,
           recordSubject(target.entity ?? target.name, id),
+          alreadyCancelled,
         ),
     )
   )
@@ -415,18 +454,6 @@ function retractionHold(
         "the merchant cancelled this order, and other records depend on its booking",
     };
   return null;
-}
-
-/**
- * A system retraction removes what this scope generated, so later explicit
- * evidence can book the order again. A member's delete is a rejection and
- * stays.
- */
-function retractCancelledOrder(c: Pure) {
-  for (const target of purchaseEventTargets)
-    for (const key of c.existing(target))
-      c.retire(target, key, target === bookingVendors ? "keep" : "remove");
-  return c.done();
 }
 
 /**
@@ -877,6 +904,7 @@ export function reconcileOrderPurchase(
     }
     return keep(c);
   }
+  let fullCancellation: OrderHead | null = null;
   if (cancellations.length) {
     if (!ownOrders.some((row) => !row.refund)) {
       // A cancellation alone books nothing and retracts no recorded spending.
@@ -925,16 +953,26 @@ export function reconcileOrderPurchase(
         manualSeeds,
         belongs: paymentBelongsToOrder,
       });
-      if (!hold) return retractCancelledOrder(c);
-      // The booking stands exactly as without the cancellation.
-      if (hold.kind === "unsupported")
-        c.gap.unsupported(hold.question, {
-          cause: "purchaseEvent.order.cancellation",
-        });
-      else
-        c.gap.agent(hold.question, {
-          cause: "purchaseEvent.order.cancellation",
-        });
+      if (!hold) {
+        // Retain the stable Purchase with explicit cancelled lifecycle
+        // disposition and product-linked signed offsets netting to $0 and 0 qty.
+        fullCancellation = [...cancellations].sort(
+          (a, b) =>
+            b.observation.createdAt.getTime() -
+              a.observation.createdAt.getTime() ||
+            b.observation.id.localeCompare(a.observation.id),
+        )[0]!;
+      } else {
+        // The booking stands exactly as without the cancellation.
+        if (hold.kind === "unsupported")
+          c.gap.unsupported(hold.question, {
+            cause: "purchaseEvent.order.cancellation",
+          });
+        else
+          c.gap.agent(hold.question, {
+            cause: "purchaseEvent.order.cancellation",
+          });
+      }
     }
   }
   const confirmations = ownOrders.filter((row) => !row.refund);
@@ -1123,8 +1161,14 @@ export function reconcileOrderPurchase(
           hasReviewedAttributions && existingPurchase
             ? existingPurchase.date
             : (accepted.date ?? existingPurchase?.date ?? null),
-        statedTotal:
-          accepted.totalMinor ?? existingPurchase?.statedTotal ?? null,
+        statedTotal: fullCancellation
+          ? 0n
+          : (accepted.totalMinor ?? existingPurchase?.statedTotal ?? null),
+        lifecycleDisposition: fullCancellation
+          ? "cancelled"
+          : existingPurchase?.lifecycleDisposition === "cancelled"
+            ? "active"
+            : (existingPurchase?.lifecycleDisposition ?? "active"),
         defaultTrade:
           existingPurchase?.defaultTrade ??
           (existingPurchase?.defaultProjectId ||
@@ -1295,7 +1339,8 @@ export function reconcileOrderPurchase(
       !row.deletedAt &&
       row.purchaseId === purchaseIdentity.id &&
       row.lineBasis === "allocation" &&
-      row.economicRole !== "reimbursement",
+      row.economicRole !== "reimbursement" &&
+      !ownKeyFor(c, expenseRecords, row.id)?.startsWith("cancel:"),
   );
   // Itemization cannot add priced spending while another event still owns
   // the bank aggregate. A reviewed ownership change must retire it first.
@@ -1448,6 +1493,7 @@ export function reconcileOrderPurchase(
         row.purchaseId === purchaseIdentity.id &&
         !row.deletedAt &&
         row.lineBasis === "item_line" &&
+        !ownKeyFor(c, expenseRecords, row.id)?.startsWith("cancel:") &&
         !seeds.some(
           (seed) =>
             !seed.baseline &&
@@ -1535,26 +1581,15 @@ export function reconcileOrderPurchase(
     c.existing(expenseRecords).map((key) => c.recordId(expenseRecords, key)),
   );
   // A more precise source may replace this scope's own generated breakdown
-  // when the existing lines still match the coarser source exactly.
-  const principalFacts = (row: OrderHead) =>
-    JSON.stringify(
-      row.lines
-        .filter((line) => line.lineKind === "principal")
-        .map((line) =>
-          JSON.stringify([
-            line.title.trim().toLowerCase(),
-            line.amountMinor?.toString(),
-            line.quantity ?? 1,
-          ]),
-        )
-        .sort(),
-    );
+  // when the existing lines still match the coarser source (including safe
+  // null-to-known unit-price refinement on proven unpriced lines).
   const refinesBreakdown = complete.some(
     (row) =>
       authorityRank(row) < authorityRank(accepted) &&
       row.totalMinor === accepted.totalMinor &&
-      // Replacing the adjustment must preserve the goods or services purchased.
-      principalFacts(row) === principalFacts(accepted) &&
+      // Replacing the adjustment or upgrading null unit prices must preserve
+      // the goods or services purchased and never overwrite known prices.
+      canRefineOrderPrincipals(row.lines, accepted.lines) &&
       row.lines.length === currentLines.length &&
       row.lines.every((line) =>
         currentLines.some(
@@ -1760,9 +1795,10 @@ export function reconcileOrderPurchase(
     // transfers that responsibility; never create a second aggregate beside it.
     if (!oldLump || existingKey) {
       const key = existingKey ?? "order-total";
+      const lumpName = oldLump?.name ?? candidate.merchant;
       write(expenseRecords, key, {
         purchaseId,
-        name: oldLump?.name ?? candidate.merchant,
+        name: lumpName,
         cost: accepted.totalMinor,
         date: accepted.date,
         lineKind: "principal",
@@ -1781,6 +1817,84 @@ export function reconcileOrderPurchase(
           oldLump?.bookingTransactionCode ?? currentBank?.shortcode ?? null,
       });
       keptExpenses.add(key);
+      if (fullCancellation && accepted.totalMinor !== 0n) {
+        const cancelKey = `cancel:${key}`;
+        write(expenseRecords, cancelKey, {
+          purchaseId,
+          name: `${lumpName} — cancelled`,
+          cost: -accepted.totalMinor,
+          date: fullCancellation.date ?? accepted.date,
+          lineKind: "principal",
+          lineBasis: "allocation",
+          economicRole: "vendor",
+          costType: oldLump?.costType ?? "materials",
+          future: false,
+          productId: null,
+          productQuantity: null,
+          trade: oldLump?.trade ?? null,
+          projectId: oldLump?.projectId ?? null,
+          spendingCategoryId: oldLump?.spendingCategoryId ?? null,
+          notes: null,
+          url: null,
+          bookingTransactionCode: null,
+        });
+        keptExpenses.add(cancelKey);
+      }
+    }
+  }
+  if (fullCancellation && recordedItemization) {
+    const owner = headerValue(
+      "purchaserId",
+      existingPurchase?.purchaserOverrideId ?? null,
+    );
+    for (const row of currentLines) {
+      const ownKey = ownKeyFor(c, expenseRecords, row.id);
+      if (!ownKey || ownKey.startsWith("cancel:")) continue;
+      const offsetCost = row.cost !== null ? -row.cost : null;
+      const offsetProductId =
+        row.lineKind === "principal" ? (row.productId ?? null) : null;
+      const offsetQuantity =
+        offsetProductId &&
+        row.productQuantity !== null &&
+        row.productQuantity !== 0
+          ? -row.productQuantity
+          : null;
+      if (
+        (offsetCost !== null && offsetCost !== 0n) ||
+        (offsetQuantity !== null && offsetQuantity !== 0)
+      ) {
+        const cancelKey = `cancel:${ownKey}`;
+        const cancelExpenseId = write(expenseRecords, cancelKey, {
+          name: `${row.name} — cancelled`,
+          cost: offsetCost,
+          date: fullCancellation.date ?? row.date ?? accepted.date,
+          purchaseId,
+          lineKind: row.lineKind,
+          lineBasis: row.lineBasis,
+          economicRole: "vendor",
+          future: false,
+          costType: row.costType,
+          trade: row.trade,
+          projectId: row.projectId,
+          spendingCategoryId: row.spendingCategoryId,
+          notes: null,
+          productId: offsetProductId,
+          productQuantity: offsetQuantity,
+          url: null,
+          bookingTransactionCode: null,
+        });
+        keptExpenses.add(cancelKey);
+        if (typeof owner === "string" && !hasReviewedAttributions) {
+          const cancelAttributionKey = `${cancelKey}:beneficiary`;
+          write(attributionRecords, cancelAttributionKey, {
+            expenseId: cancelExpenseId,
+            role: "beneficiary",
+            ledgerPartyId: owner,
+            weight: 1,
+          });
+          keptAttributions.add(cancelAttributionKey);
+        }
+      }
     }
   }
   for (const order of recordedItemization ? [] : allLines)
@@ -1871,7 +1985,7 @@ export function reconcileOrderPurchase(
           : null
         : choice?.kind === "existing" && typeof choice.productId === "string"
           ? c.reference("product", choice.productId)
-          : choice
+          : choice?.kind === "expense_only"
             ? null
             : (line.productId ?? prior?.productId ?? null);
       if (
@@ -1976,50 +2090,56 @@ export function reconcileOrderPurchase(
         quantityPrior && sourceProduct && sourceProduct === storedProduct
           ? quantityPrior.productQuantity
           : (prior?.productQuantity ?? (order.policy.unpriced ? null : 1));
+      const lineName =
+        prior && sameLineTitle(prior.name, line.title)
+          ? prior.name
+          : line.title;
+      const lineCost = order.policy.unpriced
+        ? (prior?.cost ?? null)
+        : line.amountMinor;
+      const lineCostType =
+        line.costType ??
+        prior?.costType ??
+        carried?.costType ??
+        (line.lineKind === "principal" && choice?.kind !== "expense_only"
+          ? "materials"
+          : "services");
+      const lineTrade = prior?.trade ?? carried?.trade ?? null;
+      const lineProjectId =
+        line.lineKind === "principal"
+          ? (prior?.projectId ?? carried?.projectId ?? null)
+          : null;
+      const lineSpendingCategoryId =
+        line.lineKind === "principal"
+          ? (prior?.spendingCategoryId ??
+            (previousDecisions.has("spendingCategoryId") || !linkedProductId
+              ? carried?.spendingCategoryId
+              : null) ??
+            null)
+          : null;
+      const lineProductQuantity =
+        !keepsAcceptedQuantity && (productId || lumpChoices.has("productId"))
+          ? (line.quantity ?? carriedQuantity)
+          : null;
       const expenseId = write(
         expenseRecords,
         key,
         {
-          name:
-            prior && sameLineTitle(prior.name, line.title)
-              ? prior.name
-              : line.title,
-          cost: order.policy.unpriced
-            ? (prior?.cost ?? null)
-            : line.amountMinor,
+          name: lineName,
+          cost: lineCost,
           date: order.date,
           purchaseId,
           lineKind: line.lineKind,
           lineBasis: "item_line",
           economicRole: "vendor",
           future: false,
-          costType:
-            line.costType ??
-            prior?.costType ??
-            carried?.costType ??
-            (line.lineKind === "principal" && choice?.kind !== "expense_only"
-              ? "materials"
-              : "services"),
-          trade: prior?.trade ?? carried?.trade ?? null,
-          projectId:
-            line.lineKind === "principal"
-              ? (prior?.projectId ?? carried?.projectId ?? null)
-              : null,
-          spendingCategoryId:
-            line.lineKind === "principal"
-              ? (prior?.spendingCategoryId ??
-                (previousDecisions.has("spendingCategoryId") || !linkedProductId
-                  ? carried?.spendingCategoryId
-                  : null) ??
-                null)
-              : null,
+          costType: lineCostType,
+          trade: lineTrade,
+          projectId: lineProjectId,
+          spendingCategoryId: lineSpendingCategoryId,
           notes: prior?.notes ?? carried?.notes ?? null,
           productId: linkedProductId,
-          productQuantity:
-            !keepsAcceptedQuantity &&
-            (productId || lumpChoices.has("productId"))
-              ? (line.quantity ?? carriedQuantity)
-              : null,
+          productQuantity: lineProductQuantity,
           url: line.productUrl ?? prior?.url ?? null,
           bookingTransactionCode:
             prior?.bookingTransactionCode ??
@@ -2029,6 +2149,44 @@ export function reconcileOrderPurchase(
         provenance,
       );
       keptExpenses.add(key);
+      let cancelExpenseId: string | null = null;
+      const cancelKey = `cancel:${key}`;
+      if (fullCancellation && !order.refund) {
+        const offsetCost = lineCost !== null ? -lineCost : null;
+        const offsetProductId =
+          line.lineKind === "principal" ? linkedProductId : null;
+        const offsetQuantity =
+          offsetProductId &&
+          lineProductQuantity !== null &&
+          lineProductQuantity !== 0
+            ? -lineProductQuantity
+            : null;
+        if (
+          (offsetCost !== null && offsetCost !== 0n) ||
+          (offsetQuantity !== null && offsetQuantity !== 0)
+        ) {
+          cancelExpenseId = write(expenseRecords, cancelKey, {
+            name: `${lineName} — cancelled`,
+            cost: offsetCost,
+            date: fullCancellation.date ?? order.date,
+            purchaseId,
+            lineKind: line.lineKind,
+            lineBasis: "item_line",
+            economicRole: "vendor",
+            future: false,
+            costType: lineCostType,
+            trade: lineTrade,
+            projectId: lineProjectId,
+            spendingCategoryId: lineSpendingCategoryId,
+            notes: null,
+            productId: offsetProductId,
+            productQuantity: offsetQuantity,
+            url: null,
+            bookingTransactionCode: null,
+          });
+          keptExpenses.add(cancelKey);
+        }
+      }
       for (const share of input.attributions.filter(
         (row) => row.expenseId === prior?.id && !row.deletedAt,
       )) {
@@ -2078,6 +2236,16 @@ export function reconcileOrderPurchase(
           weight: 1,
         });
         keptAttributions.add(attributionKey);
+        if (cancelExpenseId) {
+          const cancelAttributionKey = `${cancelKey}:beneficiary`;
+          write(attributionRecords, cancelAttributionKey, {
+            expenseId: cancelExpenseId,
+            role: "beneficiary",
+            ledgerPartyId: owner,
+            weight: 1,
+          });
+          keptAttributions.add(cancelAttributionKey);
+        }
       }
     }
   const payments = input.payments.filter((row) =>
@@ -2368,7 +2536,7 @@ export function reconcileOrderPurchase(
           row.ledgerTransferId === null &&
           row.amount === settlement.amountMinor,
       ));
-  if (!matched.size && !hasRecordedCharge)
+  if (!fullCancellation && !matched.size && !hasRecordedCharge)
     c.gap.evidence("the bank charge", sourceActor("the bank"), {
       cause: "purchaseEvent.order.bank-charge",
     });

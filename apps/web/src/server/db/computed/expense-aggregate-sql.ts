@@ -16,6 +16,7 @@
  * the precedent of other repo-root files that span multiple entities (e.g.
  * `repo/dashboard.ts`).
  */
+import { purchaseLifecycleDisposition } from "@cubby/schemas/purchase-fields";
 import { type AnyColumn, type SQL, type SQLWrapper, sql } from "drizzle-orm";
 
 import { minorToDollarsSql } from "~/server/db/computed/money";
@@ -147,6 +148,7 @@ const acquisitionDateBody = (productRef: SQL): SQL<string | null> => sql`(
       ON pad_p."id" = pad_e."purchaseId" AND ${notDeleted("pad_p")}
    WHERE pad_e."productId" = ${productRef}
      AND ${notDeleted("pad_e")}
+     AND (pad_p."id" IS NULL OR pad_p."lifecycleDisposition" <> ${purchaseLifecycleDisposition.enum.cancelled})
      AND ${sql.raw(actualExpenseSql("pad_e"))}
      AND ${sql.raw(expenseAcquisitionSql("pad_e"))})`;
 

@@ -21,6 +21,7 @@ export const purchaseRecords = writes(
     "defaultTrade",
     "spendingCategoryId",
     "spendingCategoryOrigin",
+    "lifecycleDisposition",
     "itemizationExpectation",
     "orderId",
     "displayLabel",

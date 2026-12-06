@@ -17,12 +17,14 @@ import { entityConnectionItem } from "./entity-connections";
 import { referentialLivenessViolationSchema } from "./entity-integrity";
 import {
   cookbookShortcode,
+  expenseShortcode,
   financialAccountShortcode,
   financialTransactionShortcode,
   imageShortcode,
   ingredientShortcode,
   productShortcode,
   projectShortcode,
+  purchaseShortcode,
   recipeShortcode,
   taskShortcode,
   vendorShortcode,
@@ -479,6 +481,100 @@ export const rawProblemDetectors = {
     "defect",
     incompleteTransactionImportSchema,
   ),
+  // Duplicate settled money: over-allocated bank transactions or multiple live
+  // bookings sharing one provider transaction identity.
+  duplicateSettledMoney: detector(
+    "fast",
+    "defect",
+    z.object({
+      kind: z.enum([
+        "over_allocated_transaction",
+        "duplicate_provider_booking",
+      ]),
+      transactionId: financialTransactionShortcode,
+      peerTransactionIds: z.array(financialTransactionShortcode),
+      purchaseIds: z.array(purchaseShortcode),
+      amountMinor: z.number().int(),
+      allocatedMinor: z.number().int(),
+      description: z.string().min(1),
+    }),
+  ),
+  // Active RecordKeys targeting missing/deleted rows, or retired bank keys
+  // still left as the sole key for a live open occurrence.
+  recordKeyLivenessViolations: detector(
+    "fast",
+    "defect",
+    z.object({
+      kind: z.enum(["active_key_dead_target", "retired_key_active_binding"]),
+      scopeKind: z.string().min(1),
+      scopeKey: z.string().min(1),
+      entity: z.string().min(1),
+      naturalKey: z.string().min(1),
+      entityId: z.string().uuid(),
+      description: z.string().min(1),
+    }),
+  ),
+  // Issuer-scoped order-ID duplicates detected regardless of date or amount.
+  duplicateIssuerOrderIds: detector(
+    "fast",
+    "defect",
+    z.object({
+      vendorId: vendorShortcode,
+      vendorName: z.string().min(1),
+      normalizedOrderId: z.string().min(1),
+      purchaseIds: z.array(purchaseShortcode).min(2),
+      statedTotalsMinor: z.array(z.number().int().nullable()),
+      description: z.string().min(1),
+    }),
+  ),
+  // Cancellation/refund cent and quantity conservation violations, including
+  // unlinked negative cancellation offsets beside product-linked lines.
+  cancellationConservationViolations: detector(
+    "fast",
+    "defect",
+    z.object({
+      kind: z.enum([
+        "unlinked_cancellation_offset",
+        "cancelled_purchase_nonzero_net",
+        "cancelled_product_nonzero_quantity",
+      ]),
+      purchaseId: purchaseShortcode,
+      productId: productShortcode.nullable(),
+      expenseIds: z.array(expenseShortcode),
+      netCents: z.number().int(),
+      netQuantity: z.number(),
+      description: z.string().min(1),
+    }),
+  ),
+  // Whitespace-only expense labels and uncategorized actual expense cents.
+  // Classed as coverage because ongoing uncategorized spending is a standing backlog.
+  expenseLabelAndCategoryAnomalies: detector(
+    "fast",
+    "coverage",
+    z.object({
+      kind: z.enum(["blank_label", "unknown_category_cents"]),
+      expenseId: expenseShortcode,
+      name: z.string(),
+      unknownCategoryCents: z.number().int(),
+      description: z.string().min(1),
+    }),
+  ),
+  // Cookbook source-recipe ID coverage: missing persisted IDs, duplicates,
+  // orphaned IDs, or uncovered extraction entries.
+  cookbookSourceCoverageGaps: detector(
+    "fast",
+    "defect",
+    z.object({
+      cookbookId: cookbookShortcode,
+      cookbookName: z.string().min(1),
+      totalSourceRecipes: z.number().int().nonnegative(),
+      missingSourceIdCount: z.number().int().nonnegative(),
+      duplicateSourceIds: z.array(z.string()),
+      orphanedSourceIds: z.array(z.string()),
+      uncoveredSourceCount: z.number().int().nonnegative(),
+      description: z.string().min(1),
+    }),
+  ),
   // --- coverage lane ---
   // USDA-coverage detectors — share one product scan + USDA enrichment.
   //
@@ -699,6 +795,12 @@ export const PROBLEM_DECISION = {
   dependencyCycles: "contradiction",
   // The statement file is the member's own; an agent cannot re-import it.
   incompleteTransactionImports: "personal",
+  duplicateSettledMoney: null,
+  recordKeyLivenessViolations: null,
+  duplicateIssuerOrderIds: "merge",
+  cancellationConservationViolations: null,
+  expenseLabelAndCategoryAnomalies: null,
+  cookbookSourceCoverageGaps: null,
   ingredientsWithPartialCoverage: null,
   productsWithIslandedMappings: null,
   productsWithTitleDerivableSize: null,

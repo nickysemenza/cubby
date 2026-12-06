@@ -178,7 +178,8 @@ const PRICING_OWN_PREDICATES = `NOT ${serviceProductSqlText('kpe."productId"')}
      AND ${liveAliasSqlText("kpe")}
      AND ${actualExpenseSql("kpe")}
      AND kpe."lineKind" = 'principal'
-     AND kpe."costMinor" > 0`;
+     AND kpe."costMinor" > 0
+     AND NOT EXISTS (SELECT 1 FROM "Purchase" kpp WHERE kpp.id = kpe."purchaseId" AND ${liveAliasSqlText("kpp")} AND kpp."lifecycleDisposition" = 'cancelled')`;
 
 const PRICING_OWN_AGGREGATE = `SELECT ${PRICING_OWN_MEASURES}
     FROM "Expense" kpe

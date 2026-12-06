@@ -2,6 +2,7 @@ import { entitySchema } from "@cubby/schemas/entity";
 import { sql } from "drizzle-orm";
 
 import { textArrayParam } from "~/server/db/helpers/array-param";
+import { isActiveRecordKey } from "~/server/db/helpers/record-key";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { decision } from "~/server/db/kernel-schema";
 import { recordKey } from "~/server/db/kernel-schema";
@@ -445,9 +446,7 @@ export async function loadOrderPurchaseInput(
     reads.rows(
       expense,
       owners
-        .filter(
-          (row) => row.entity === "expense" && !row.rejectedAt && !row.mergedAt,
-        )
+        .filter((row) => row.entity === "expense" && isActiveRecordKey(row))
         .map((row) => row.entityId),
     ),
   ]);

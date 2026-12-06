@@ -6,6 +6,10 @@ import { sql, type SQL } from "drizzle-orm";
 import { QueryBuilder } from "drizzle-orm/pg-core";
 
 import { notDeleted } from "~/server/db/helpers/predicates";
+import {
+  activeRecordKeySql,
+  historicalBaselineRecordKeySql,
+} from "~/server/db/helpers/record-key";
 import { sourceOrderObservation } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { decisionProjectionColumns } from "~/server/domains/email/repo/decision-projection";
@@ -35,12 +39,7 @@ const acceptedOrderProjection = (observationScope?: SQL) => sql`(
   LEFT JOIN "RecordKey" owner ON owner.entity=${purchaseEntity} AND owner."scopeKind"='purchaseEvent'
     AND owner."scopeKey"=CASE WHEN binding.basis=${sqlEnumConstant(bindingBasis, bindingBasis.enum.baseline)} AND binding."scopeKind"='purchaseEvent'
       THEN binding."scopeKey" ELSE binding."eventKey" END
-    AND (owner."mergedAt" IS NULL OR (
-      binding.basis=${sqlEnumConstant(bindingBasis, bindingBasis.enum.baseline)}
-      AND NOT EXISTS (SELECT 1 FROM "RecordKey" active_owner
-        WHERE active_owner.entity=owner.entity AND active_owner."scopeKind"=owner."scopeKind"
-          AND active_owner."scopeKey"=owner."scopeKey" AND active_owner."mergedAt" IS NULL)
-    ))
+    AND ${historicalBaselineRecordKeySql("owner", sql`binding.basis=${sqlEnumConstant(bindingBasis, bindingBasis.enum.baseline)}`)}
   LEFT JOIN "Purchase" live_owner ON live_owner.id=owner."entityId" AND ${notDeleted("live_owner")}
   ${observationScope ? sql`WHERE ${observationScope}` : sql``}
 )`;
@@ -94,7 +93,7 @@ export const acceptedOrderLinesFrom = (acceptedOrdersSql: SQL) => sql`(
  FROM ${acceptedOrdersSql} accepted
  LEFT JOIN LATERAL (
    SELECT p."scopeKey" FROM "RecordKey" p WHERE p.entity=${sqlEnumConstant(entitySchema, entitySchema.enum.purchase)} AND p."entityId"=accepted."boundPurchaseId"
-     AND p."scopeKind"='purchaseEvent' AND p."mergedAt" IS NULL AND p."rejectedAt" IS NULL
+     AND p."scopeKind"='purchaseEvent' AND ${activeRecordKeySql("p")}
    ORDER BY p."scopeKey" LIMIT 1
  ) owner ON true
  CROSS JOIN LATERAL jsonb_array_elements(accepted."productBindings") binding

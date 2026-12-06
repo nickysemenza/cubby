@@ -4,7 +4,6 @@ import {
   and,
   eq,
   inArray,
-  isNull,
   type InferInsertModel,
   type InferSelectModel,
   type SQL,
@@ -19,6 +18,7 @@ import {
   isTransaction,
   unwrapDb,
 } from "~/server/db/helpers/core";
+import { activeRecordKeySql } from "~/server/db/helpers/record-key";
 import { evidenceBinding, recordKey } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { financialFieldAssignments } from "~/server/domains/financial-transaction/repo/event-assignments";
@@ -104,7 +104,7 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
             .where(
               and(
                 eq(recordKey.scopeKind, "purchaseEvent"),
-                isNull(recordKey.mergedAt),
+                activeRecordKeySql(),
                 inArray(recordKey.entity, ["purchase", "expense"]),
                 inArray(recordKey.entityId, parentIds),
               ),
@@ -197,7 +197,7 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
         .where(
           and(
             eq(recordKey.scopeKind, "purchaseEvent"),
-            isNull(recordKey.mergedAt),
+            activeRecordKeySql(),
             inArray(
               recordKey.scopeKey,
               entries.map((entry) => entry.key),
@@ -284,7 +284,7 @@ export async function updatePurchaseEventRecords<K extends PurchaseEventTable>(
       .from(recordKey)
       .where(
         and(
-          isNull(recordKey.mergedAt),
+          activeRecordKeySql(),
           eq(recordKey.entity, target.entity ?? target.name),
           inArray(
             recordKey.entityId,

@@ -143,22 +143,25 @@ function bodyRendering(
   html: WCompactEmail | null,
   plain: string,
   plainCues: { cues: readonly string[]; omitted: number },
-) {
+): { text: string; droppedAlternative: boolean } {
   const htmlText = html?.text ?? "";
-  if (!html || !htmlText.trim()) return plain;
-  if (!plain.trim() || plain.trim() === htmlText.trim()) return htmlText;
+  if (!html || !htmlText.trim())
+    return { text: plain, droppedAlternative: false };
+  if (!plain.trim() || plain.trim() === htmlText.trim())
+    return { text: htmlText, droppedAlternative: false };
   if (plainCues.omitted > 0 || html.cues_omitted > 0)
-    return `${plain}\n\n${htmlText}`;
+    return { text: `${plain}\n\n${htmlText}`, droppedAlternative: false };
   const htmlLacks = cuesAbsent(plainCues.cues, htmlText);
   const plainLacks = cuesAbsent(html.cues, `${html.preheader ?? ""}\n${plain}`);
-  if (htmlLacks && plainLacks) return `${plain}\n\n${htmlText}`;
-  if (htmlLacks) return plain;
-  if (plainLacks) return htmlText;
+  if (htmlLacks && plainLacks)
+    return { text: `${plain}\n\n${htmlText}`, droppedAlternative: false };
+  if (htmlLacks) return { text: plain, droppedAlternative: true };
+  if (plainLacks) return { text: htmlText, droppedAlternative: true };
   const plainReadable = wasm.readable_chars(plain);
   const preferPlain = unreadableMailImages(html, plain)
     ? plainReadable >= html.readable_chars
     : plainReadable > 2 * html.readable_chars;
-  return preferPlain ? plain : htmlText;
+  return { text: preferPlain ? plain : htmlText, droppedAlternative: true };
 }
 
 /** Footer boilerplate: letters or digits outside URLs, none readable, no purchase cue. */
@@ -195,7 +198,11 @@ function triageView(
   const html = bodyHtml ? wasm.compact_email_html(bodyHtml) : null;
   const plain = normalized.mail.bodyText ?? "";
   const plainCues = wasm.purchase_cues(plain);
-  const body = bodyRendering(html, plain, plainCues);
+  const { text: body, droppedAlternative } = bodyRendering(
+    html,
+    plain,
+    plainCues,
+  );
   const from = normalized.mail.headers.from ?? "";
   const subject = normalized.mail.headers.subject ?? "";
   const headers = {
@@ -245,7 +252,7 @@ function triageView(
   if (headers.from !== from || headers.subject !== subject)
     reasons.add("headers_clipped");
   if (normalized.attachments.length) reasons.add("attachments");
-  if (raw.payload && droppedBodyParts(raw.payload))
+  if ((raw.payload && droppedBodyParts(raw.payload)) || droppedAlternative)
     reasons.add("mime_parts_dropped");
   let htmlEvidenceComplete = true;
   if (html) {
@@ -253,6 +260,11 @@ function triageView(
     if (unreadableMailImages(html, plain)) reasons.add("image_only");
     if (
       html.cue_links_omitted ||
+      html.links.length > links.length ||
+      html.links.some(
+        (link, index) =>
+          index < links.length && links[index]?.text !== link.text,
+      ) ||
       clippedCue(html.links, links, (link, index) => {
         const shown = links[index];
         const href = shown?.href;
@@ -333,10 +345,15 @@ function triageView(
         omittedPurchaseCues: missing,
         incompleteReasons: [
           ...reasons,
-          ...(missing ? ["purchase_cue_clipped"] : []),
+          ...(missing
+            ? ["purchase_cue_clipped"]
+            : !full
+              ? ["body_clipped"]
+              : []),
         ],
       }),
       missing,
+      full,
     };
   };
   // The real gate: the decision model's serialized request, rules and escaping included.
@@ -356,8 +373,9 @@ function triageView(
     if (fits(source, middle)) low = middle;
     else high = middle - 1;
   }
-  const { content, missing } = encode(source, low);
+  const { content, missing, full } = encode(source, low);
   if (missing) reasons.add("purchase_cue_clipped");
+  else if (!full) reasons.add("body_clipped");
   return {
     content,
     bytes: utf8Bytes(content),
@@ -407,9 +425,12 @@ export async function routeGmailMessage(
   view: MailTriageView | null;
 }> {
   const complete = gmailOriginalComplete(raw, normalized);
+  const hasDroppedMimeParts = Boolean(
+    raw.payload && droppedBodyParts(raw.payload),
+  );
   const rule = mailRelevanceRule(
     normalized.mail,
-    complete && normalized.attachments.length === 0,
+    complete && normalized.attachments.length === 0 && !hasDroppedMimeParts,
   );
   if (rule)
     return {

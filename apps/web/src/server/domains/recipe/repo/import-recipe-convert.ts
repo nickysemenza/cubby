@@ -982,10 +982,16 @@ export const upsertCookbookRecipeFromCookbook = async (
     options,
   );
 
-  // (cookbookId, title)-scoped upsert + "Book" provenance + FK link.
+  // (cookbookId, sourceRecipeId) or legacy (cookbookId, title)-scoped upsert
+  // with persisted source recipe ID and extraction revision.
   const result = await upsertCookbookRecipe(
     recipeInput,
-    cookbookRef,
+    {
+      ...cookbookRef,
+      sourceRecipeId: cookbookRef.sourceRecipeId ?? item.id,
+      extractionRevision:
+        cookbookRef.extractionRevision ?? importCtx.extraction.source.sha256,
+    },
     db,
     actor,
   );

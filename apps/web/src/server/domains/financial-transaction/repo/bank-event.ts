@@ -25,6 +25,7 @@ import { sourceOccurrenceHasUnresolvedHistory } from "~/server/db/computed/sourc
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { activeRecordKeySql } from "~/server/db/helpers/record-key";
 import { decision, manualEntry, recordKey } from "~/server/db/kernel-schema";
 import { email } from "~/server/db/retained-tables";
 import {
@@ -562,7 +563,7 @@ async function loadStrictV1Pairs(
             ids.map((id) => scopeOwnerKey({ kind: "bankEvent", key: id })),
           ]),
         ),
-        sql`${recordKey.scopeKind}='bankEvent' AND ${recordKey.entity}=${"financialTransaction"} AND ${recordKey.scopeKey}=ANY(${textArrayParam(watchedPartners)}) AND ${recordKey.mergedAt} IS NULL AND ${recordKey.rejectedAt} IS NULL`,
+        sql`${recordKey.scopeKind}='bankEvent' AND ${recordKey.entity}=${"financialTransaction"} AND ${recordKey.scopeKey}=ANY(${textArrayParam(watchedPartners)}) AND ${activeRecordKeySql()}`,
       )
     : [];
   const partnerBookedByScope = groupBy(partnerKeys, (row) => row.scopeKey);
@@ -1300,7 +1301,7 @@ export function createBankEvent({
             reads.select(
               recordKey,
               ownIds.map((id) => `record:financialTransaction:${id}`),
-              sql`${recordKey.scopeKind}='bankEvent' AND ${recordKey.entity}=${"financialTransaction"} AND ${recordKey.entityId}=ANY(${textArrayParam(ownIds)}::uuid[])`,
+              sql`${recordKey.scopeKind}='bankEvent' AND ${recordKey.entity}=${"financialTransaction"} AND ${recordKey.entityId}=ANY(${textArrayParam(ownIds)}::uuid[]) AND ${activeRecordKeySql()}`,
             ),
             reads.lookup(sourceOccurrence, acceptedOccurrences, ownIds),
           ])
@@ -1583,7 +1584,7 @@ export function createBankEvent({
                 ids.map((id) => `record:financialTransaction:${id}`),
               ]),
             ),
-            sql`${recordKey.scopeKind}='bankEvent' AND ${recordKey.entity}=${"financialTransaction"} AND ${recordKey.entityId}=ANY(${textArrayParam(targetIds)}::uuid[]) AND ${recordKey.mergedAt} IS NULL AND ${recordKey.rejectedAt} IS NULL`,
+            sql`${recordKey.scopeKind}='bankEvent' AND ${recordKey.entity}=${"financialTransaction"} AND ${recordKey.entityId}=ANY(${textArrayParam(targetIds)}::uuid[]) AND ${activeRecordKeySql()}`,
           )
         : [];
       const linksByTarget = groupBy(
@@ -1719,7 +1720,7 @@ export function createBankEvent({
                 ids.map((id) => scopeOwnerKey({ kind: "bankEvent", key: id })),
               ]),
             ),
-            sql`${recordKey.scopeKind}='bankEvent' AND ${recordKey.entity}=${"financialTransaction"} AND ${recordKey.scopeKey}=ANY(${textArrayParam(allPeerIds)})`,
+            sql`${recordKey.scopeKind}='bankEvent' AND ${recordKey.entity}=${"financialTransaction"} AND ${recordKey.scopeKey}=ANY(${textArrayParam(allPeerIds)}) AND ${activeRecordKeySql()}`,
           )
         : [];
       const bookedByScope = groupBy(booked, (row) => row.scopeKey);

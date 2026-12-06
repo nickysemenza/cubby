@@ -683,6 +683,23 @@ export const { definition, readSchemas } = defineEntityModel(
           },
         },
         {
+          output: false,
+          audit: false,
+          // Stable recipe identifier from the cookbook's stored extraction tree
+          // (`CookbookRecipe.id`), persisted so coverage and photo retries survive renames.
+          key: "cookbookSourceRecipeId",
+          kind: "text",
+          nullable: true,
+        },
+        {
+          output: false,
+          audit: false,
+          // Cookbook extraction revision / source SHA-256 recorded at import time.
+          key: "cookbookExtractionRevision",
+          kind: "text",
+          nullable: true,
+        },
+        {
           key: "forkedFromRecipeId",
           kind: "identifier",
           nullable: true,
@@ -784,6 +801,8 @@ export const { definition, readSchemas } = defineEntityModel(
         "sourceUrl",
         "sourceLabel",
         "cookbookId",
+        "cookbookSourceRecipeId",
+        "cookbookExtractionRevision",
         "forkedFromRecipeId",
         {
           key: "yield",
@@ -1047,6 +1066,12 @@ export const { definition, readSchemas } = defineEntityModel(
           on: ["cookbookId", "name"],
           unique: true,
           where: "{cookbookId} IS NOT NULL AND {deletedAt} IS NULL",
+        },
+        {
+          name: "Recipe_cookbookId_sourceRecipeId_idx",
+          on: ["cookbookId", "cookbookSourceRecipeId"],
+          where:
+            "{cookbookId} IS NOT NULL AND {cookbookSourceRecipeId} IS NOT NULL AND {deletedAt} IS NULL",
         },
         { on: ["sourceType"] },
         {

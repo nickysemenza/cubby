@@ -5,13 +5,14 @@ import {
   commitPurchaseImportOut,
   importOperationStatusOut,
 } from "@cubby/schemas/purchase-import";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 
 import { scrubErrorMessage } from "~/lib/error-diagnostics";
 import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { activeRecordKeySql } from "~/server/db/helpers/record-key";
 import { evidenceBinding, recordKey } from "~/server/db/kernel-schema";
 import {
   auditLog,
@@ -134,6 +135,7 @@ export async function commitOrderEvidence(
         and(
           eq(recordKey.entityId, expense.id),
           eq(recordKey.entity, "expense"),
+          activeRecordKeySql(),
           inArray(recordKey.scopeKey, [
             ...new Set(outcomes.map((row) => row.scope.key)),
           ]),
@@ -205,8 +207,7 @@ export async function readOrderSettlement(
       and(
         eq(recordKey.scopeKind, "purchaseEvent"),
         eq(recordKey.entity, "purchase"),
-        isNull(recordKey.rejectedAt),
-        isNull(recordKey.mergedAt),
+        activeRecordKeySql(),
         inArray(recordKey.scopeKey, [
           ...new Set([...routes.values(), ...observations.map(orderEventKey)]),
         ]),

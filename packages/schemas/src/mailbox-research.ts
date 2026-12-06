@@ -404,6 +404,9 @@ const mailTriageIncompleteReason = z.enum([
   /** An amount, order/invoice number or receipt phrase fell outside the view,
    * or the body was clipped while cues past the scan bound went unchecked. */
   "purchase_cue_clipped",
+  /** Body text or footer lines were omitted from the bounded view, even without
+   * matching purchase-cue tokens. */
+  "body_clipped",
   "attachments",
   /** Images carry the content and no readable text accompanies them. */
   "image_only",
