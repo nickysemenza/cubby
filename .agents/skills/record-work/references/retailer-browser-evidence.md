@@ -14,12 +14,14 @@ timeouts, and does not steal window focus:
 
 1. **Check for Chrome CDP first (`ws://127.0.0.1:9222/devtools/browser`):**
    - If Chrome 136+ remote debugging (`chrome://inspect/#remote-debugging`) is
-     enabled, attach **one persistent WebSocket connection** (e.g., a single
-     background local bridge daemon over a Unix socket) and reuse it for the
-     entire session. Never open/close a fresh WebSocket per command — Chrome
-     shows an _"Allow remote debugging?"_ prompt on every new browser WebSocket.
-   - Open temporary vendor pages as background tabs (`Target.createTarget` with
-     `background: true`) and close them when finished.
+     enabled, start [chrome-cdp-bridge.mjs](../scripts/chrome-cdp-bridge.mjs)
+     (`node .agents/skills/record-work/scripts/chrome-cdp-bridge.mjs serve`)
+     once in the background so a single persistent WebSocket is reused over a
+     local Unix socket for the entire session. Never open/close a fresh
+     WebSocket per command — Chrome shows an _"Allow remote debugging?"_ prompt
+     on every new browser WebSocket.
+   - Open temporary vendor pages as background tabs (`open <url>`, which sets
+     `background: true`) and close them (`close <targetId>`) when finished.
    - Prefer **read-only** in-page extraction (`Runtime.evaluate`) over clicking
      receipts one by one: read SSR JSON (`__NEXT_DATA__`, dehydrated RSC/Apollo
      state), call the site's own authenticated JSON/GraphQL endpoints with
