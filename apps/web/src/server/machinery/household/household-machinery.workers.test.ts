@@ -1245,4 +1245,153 @@ describe("HouseholdMachineryDurableObject in workerd", () => {
       }
     });
   });
+
+  it("fair-shares pass dispatch so a burst of one pass name cannot starve sibling passes", async () => {
+    const name = `household-fair-passes-${crypto.randomUUID()}`;
+    const machinery = env.HOUSEHOLD_MACHINERY.getByName(name);
+    const operator: DurableSqlEntrypointRpc =
+      createExecutionContext().exports.DurableObjectSql;
+    await machinery.scheduleState();
+    await seedScheduleSlot(operator, name);
+
+    await runInDurableObject(machinery, async (instance) => {
+      const sendBatch = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(instance, "env", {
+        value: {
+          ...env,
+          BACKGROUND_QUEUE: { sendBatch },
+        },
+        configurable: true,
+      });
+
+      const clock = vi.spyOn(Date, "now").mockReturnValue(DAYTIME_MORNING_MS);
+      try {
+        // Flood with 12 immediate ephemeral image.metadata passes alongside 3 sibling pass names.
+        for (let i = 0; i < 12; i++) {
+          await instance.schedulePass({
+            name: "image.metadata",
+            key: `00000000-0000-0000-0000-${String(i + 1).padStart(12, "0")}:rev1`,
+            routine: false,
+            ephemeral: true,
+            now: DAYTIME_MORNING_MS,
+          });
+        }
+        await instance.schedulePass({
+          name: "statement.classify-history",
+          key: "default",
+          routine: false,
+          ephemeral: false,
+          now: DAYTIME_MORNING_MS,
+        });
+        await instance.schedulePass({
+          name: "shop.discovery",
+          key: "default",
+          routine: true,
+          ephemeral: false,
+          now: DAYTIME_MORNING_MS,
+        });
+        await instance.schedulePass({
+          name: "purchase.mailbox-discovery",
+          key: "default",
+          routine: true,
+          ephemeral: false,
+          now: DAYTIME_MORNING_MS,
+        });
+
+        await instance.alarm();
+        expect(sendBatch).toHaveBeenCalledTimes(1);
+        const dispatched = backgroundTaskMessageSchema.parse(
+          sendBatch.mock.calls[0]?.[0]?.[0]?.body,
+        );
+        const names = (dispatched.dispatchPasses ?? []).map((p) => p.name);
+        expect(names).toHaveLength(8);
+        // Immediate and routine siblings both make progress in the first dispatch batch
+        // despite 12 due image.metadata passes.
+        expect(names).toContain("image.metadata");
+        expect(names).toContain("statement.classify-history");
+        expect(names).toContain("shop.discovery");
+        expect(names).toContain("purchase.mailbox-discovery");
+        // Work-conserving refill gives remaining capacity back to image.metadata.
+        expect(names.filter((n) => n === "image.metadata").length).toBe(5);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+  });
+
+  it("rotates across more than 8 distinct due pass names over consecutive ticks without starving tail names", async () => {
+    const name = `household-fair-rotate-${crypto.randomUUID()}`;
+    const machinery = env.HOUSEHOLD_MACHINERY.getByName(name);
+    const operator: DurableSqlEntrypointRpc =
+      createExecutionContext().exports.DurableObjectSql;
+    await machinery.scheduleState();
+    await seedScheduleSlot(operator, name);
+
+    await runInDurableObject(machinery, async (instance) => {
+      const sendBatch = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(instance, "env", {
+        value: {
+          ...env,
+          BACKGROUND_QUEUE: { sendBatch },
+        },
+        configurable: true,
+      });
+
+      const passNames = Array.from(
+        { length: 10 },
+        (_, i) => `synthetic.pass.${String(i).padStart(2, "0")}`,
+      );
+      const clock = vi.spyOn(Date, "now").mockReturnValue(DAYTIME_MORNING_MS);
+      try {
+        for (const passName of passNames) {
+          await instance.schedulePass({
+            name: passName,
+            key: "default",
+            routine: true,
+            ephemeral: false,
+            now: DAYTIME_MORNING_MS,
+          });
+        }
+
+        // First alarm dispatches 8 distinct passes.
+        await instance.alarm();
+        const firstBatch = backgroundTaskMessageSchema.parse(
+          sendBatch.mock.calls[0]?.[0]?.[0]?.body,
+        );
+        const firstPasses = firstBatch.dispatchPasses ?? [];
+        expect(firstPasses).toHaveLength(8);
+
+        // Re-schedule all 8 dispatched passes as immediately due again so a static
+        // alphabetical ORDER BY would starve synthetic.pass.08 and synthetic.pass.09 forever.
+        const secondNow = DAYTIME_MORNING_MS + 10_000;
+        clock.mockReturnValue(secondNow);
+        for (const p of firstPasses) {
+          await instance.settlePass({
+            name: p.name,
+            key: p.key,
+            token: p.token,
+            outcome: "ok",
+            done: false,
+            nextDueAtMs: secondNow,
+            now: secondNow,
+          });
+        }
+
+        await instance.alarm();
+        const secondBatch = backgroundTaskMessageSchema.parse(
+          sendBatch.mock.calls[1]?.[0]?.[0]?.body,
+        );
+        const secondPasses = secondBatch.dispatchPasses ?? [];
+        const seenAcrossTwoTicks = new Set([
+          ...firstPasses.map((p) => p.name),
+          ...secondPasses.map((p) => p.name),
+        ]);
+        expect(seenAcrossTwoTicks.size).toBe(10);
+        expect(seenAcrossTwoTicks.has("synthetic.pass.08")).toBe(true);
+        expect(seenAcrossTwoTicks.has("synthetic.pass.09")).toBe(true);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+  });
 });

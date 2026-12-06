@@ -50,7 +50,7 @@ import type {
   Pass,
   PassResult,
 } from "./define";
-import { enterHouseholdGate, type WriteBudget } from "./gate";
+import { enterHouseholdGate, type GateLane, type WriteBudget } from "./gate";
 import type { KernelRegistry } from "./registry";
 
 const log = createLogger("kernel.pass");
@@ -207,6 +207,7 @@ function machineryPassClaim(
   entry: ScheduledPassEntry,
   token: string,
   budget: WriteBudget,
+  gateLane: GateLane = "money",
 ): MachineryPassClaim {
   const controller = new AbortController();
   let currentDeadlineMs = entry.claimDeadline
@@ -267,7 +268,7 @@ function machineryPassClaim(
     },
     fenced(work) {
       return repositoryTransactionDatabase(db, async (tx) => {
-        await enterHouseholdGate(tx, "queued", budget);
+        await enterHouseholdGate(tx, "queued", budget, gateLane);
         await verifyLive();
         return work(tx);
       });
@@ -412,6 +413,7 @@ export async function runDispatchedPass(
         effectiveEntry,
         target.token,
         budget,
+        pass.gateLane ?? "money",
       );
       const cursor = entry.cursor;
       const startedAt = performance.now();

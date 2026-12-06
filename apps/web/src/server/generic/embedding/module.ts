@@ -16,6 +16,8 @@ const config = getSemanticEmbeddingConfig();
 export const queryEmbeddingAsk = defineAsk({
   feature: SEMANTIC_QUERY_FEATURE.feature,
   producer: "embedding",
+  gateLane: "catalog",
+  schedulingWeight: 2,
   promptVersion: SEMANTIC_QUERY_FEATURE.promptVersion,
   input: z.object({
     text: z
@@ -67,6 +69,7 @@ export const embeddingSyncPass = definePass({
   activeStart: "restart",
   routinePriority: true,
   retryExhausted: true,
+  gateLane: "catalog",
   async run(db, cursor, claim) {
     return (
       await import("~/server/generic/embedding/service/embedding-sync")
@@ -81,6 +84,7 @@ export const photoEmbeddingSyncPass = definePass({
   activeStart: "restart",
   routinePriority: true,
   retryExhausted: true,
+  gateLane: "catalog",
   async run(db, cursor, claim) {
     return (
       await import("~/server/generic/embedding/service/photo-embedding-sync")

@@ -43,8 +43,17 @@ import { drainCubbyDriftChecks } from "./drift";
 import { householdWrite } from "./gate";
 
 export { nextWakeSql as kernelNextSql } from "./claim";
+import { workAdmissionQuietHoursEnd } from "~/server/kernel/quiet-hours";
+
 import type { Outcome, ScopeRef } from "./define";
 import { markDirty } from "./dirty";
+import {
+  createFairShareState,
+  orderFairTurn,
+  recordFairTurn,
+  type FairShareBucket,
+  type FairShareState,
+} from "./fair-share";
 import { withPassPageTransaction } from "./pass";
 import type { KernelRegistry } from "./registry";
 import { wakeAfterCommit, wakeAtDeadline, wakeClaimRecovery } from "./wake";
@@ -56,14 +65,42 @@ const RETRY_READ_STATEMENT_MS = 1_500;
 const RETRY_READ_TRANSACTION_MS = 2_000;
 const RETRY_READ_BACKOFF_MS = 30_000;
 const log = createLogger("kernel.ask-retry");
-/** Where each isolate's next scope batch starts in the claim order. */
-const nextKind = new WeakMap<KernelRegistry, number>();
+type KernelFairState = {
+  scopeKinds: FairShareState;
+  scopeClasses: FairShareState;
+  asks: FairShareState;
+  drifts: FairShareState;
+};
+
+/** Per-isolate fair-share WDRR state across scope kinds, classes, asks, and drifts. */
+const fairStates = new WeakMap<KernelRegistry, KernelFairState>();
+
+function getKernelFairState(registry: KernelRegistry): KernelFairState {
+  let state = fairStates.get(registry);
+  if (!state) {
+    const kindCount = Math.max(1, registry.reconcilers.size);
+    state = {
+      scopeKinds: createFairShareState(Math.floor(Math.random() * kindCount)),
+      scopeClasses: createFairShareState(0),
+      asks: createFairShareState(Math.floor(Math.random() * 1024)),
+      drifts: createFairShareState(0),
+    };
+    fairStates.set(registry, state);
+  }
+  return state;
+}
+
+const SCOPE_CLASS_BUCKETS: readonly FairShareBucket<"immediate" | "routine">[] =
+  [
+    { id: "immediate", item: "immediate", weight: 4 },
+    { id: "routine", item: "routine", weight: 1 },
+  ];
 
 /**
- * One dirty-scope batch. Kinds take turns in claim order across both lanes,
- * continuing after the kind served last, so a kind or lane that never empties
- * cannot hold the others back. A new isolate starts at a random kind: the
- * budget cuts invocations short, and a fixed start would favour its kind.
+ * One dirty-scope batch. Kinds and immediate/routine classes take weighted
+ * deficit round-robin turns across lanes so a large backlog in one scope kind
+ * or admission class cannot starve others. A new isolate starts at a random
+ * kind cursor so short budgets do not systematically favor index 0.
  */
 async function runScopeBatch(
   db: Database,
@@ -76,15 +113,36 @@ async function runScopeBatch(
   queuedDrifts: boolean;
 }> {
   const order = scopeClaimOrder(registry);
-  const start =
-    nextKind.get(registry) ?? Math.floor(Math.random() * order.length);
+  if (!order.length)
+    return {
+      ran: 0,
+      charged: false,
+      enqueuedAsks: false,
+      startedPass: false,
+      queuedDrifts: false,
+    };
+  const state = getKernelFairState(registry);
+  const kindBuckets = order.map((reconciler) => ({
+    id: reconciler.scope,
+    item: reconciler,
+    weight: 1,
+  }));
+  const orderedKinds = orderFairTurn(kindBuckets, state.scopeKinds).map(
+    (bucket) => bucket.item,
+  );
+  const routineAdmitted = workAdmissionQuietHoursEnd() === null;
+  const preferRoutine =
+    routineAdmitted &&
+    orderFairTurn(SCOPE_CLASS_BUCKETS, state.scopeClasses)[0]?.item ===
+      "routine";
   let chargedKind: string | undefined;
   const claimed = await claimScopeBatch(
     repositoryQueries(db),
-    [...order.slice(start), ...order.slice(0, start)],
+    orderedKinds,
     SCOPE_BATCH,
     undefined,
     {
+      preferRoutine,
       onLapse: (kind) => {
         chargedKind = kind;
       },
@@ -99,8 +157,15 @@ async function runScopeBatch(
       startedPass: false,
       queuedDrifts: false,
     };
+  recordFairTurn(kindBuckets, kind, state.scopeKinds);
+  if (routineAdmitted && claimed[0]) {
+    recordFairTurn(
+      SCOPE_CLASS_BUCKETS,
+      claimed[0].routine ? "routine" : "immediate",
+      state.scopeClasses,
+    );
+  }
   const served = order.findIndex((reconciler) => reconciler.scope === kind);
-  nextKind.set(registry, (served + 1) % order.length);
   if (!claimed.length)
     return {
       ran: 0,
@@ -210,8 +275,22 @@ export async function runKernel(
         let scopesEmpty = false;
         let asksEmpty = false;
         let driftsEmpty = false;
+        const fairState = getKernelFairState(registry);
         let roundIndex = 0;
         while (Date.now() < deadline) {
+          // Run queued Asks before scopes so interactive image/AI work starts
+          // immediately even when a bulk scope backlog fills the slice budget.
+          // Round 0 always gives scopes and drifts a turn before breaking on deadline.
+          const asks = asksEmpty
+            ? 0
+            : await runQueuedAsks(db, registry, ASK_BATCH, fairState.asks);
+          ran += asks;
+          if (asks === 0) {
+            asksEmpty = true;
+          } else {
+            scopesEmpty = false;
+          }
+          if (roundIndex > 0 && Date.now() >= deadline) break;
           const scopes = scopesEmpty
             ? {
                 ran: 0,
@@ -229,19 +308,14 @@ export async function runKernel(
             if (scopes.queuedDrifts) driftsEmpty = false;
           }
           if (roundIndex > 0 && Date.now() >= deadline) break;
-          const asks = asksEmpty
-            ? 0
-            : await runQueuedAsks(db, registry, ASK_BATCH);
-          ran += asks;
-          if (asks === 0) {
-            asksEmpty = true;
-          } else {
-            scopesEmpty = false;
-          }
-          if (roundIndex > 0 && Date.now() >= deadline) break;
           const drifts = driftsEmpty
             ? 0
-            : await drainCubbyDriftChecks(db, registry);
+            : await drainCubbyDriftChecks(
+                db,
+                registry,
+                undefined,
+                fairState.drifts,
+              );
           ran += drifts;
           if (drifts === 0) {
             driftsEmpty = true;

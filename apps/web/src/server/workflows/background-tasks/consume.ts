@@ -93,13 +93,26 @@ export async function handleBackgroundQueueBatch(
       if (dispatchPasses.length > 0) {
         const { kernelSliceDeadline, withWorkContext } =
           await import("~/server/kernel/context");
-        await kernelSliceDeadline.run(Date.now() + KERNEL_SLICE_MS, () =>
-          withWorkContext(async () => {
-            for (const target of dispatchPasses) {
-              if (await runDispatchedPass(db, registry, target)) passesRan++;
-            }
-          }),
-        );
+        const batchDeadline = Date.now() + KERNEL_SLICE_MS;
+        await withWorkContext(async () => {
+          for (let i = 0; i < dispatchPasses.length; i++) {
+            const target = dispatchPasses[i]!;
+            const remainingPasses = dispatchPasses.length - i;
+            const remainingMs = Math.max(0, batchDeadline - Date.now());
+            const passShareMs =
+              remainingPasses > 1
+                ? Math.max(2_000, Math.floor(remainingMs / remainingPasses))
+                : remainingMs;
+            const passDeadline = Math.min(
+              batchDeadline,
+              Date.now() + passShareMs,
+            );
+            const ranPass = await kernelSliceDeadline.run(passDeadline, () =>
+              runDispatchedPass(db, registry, target),
+            );
+            if (ranPass) passesRan++;
+          }
+        });
       }
       shouldDrainScopes = shouldDrainScopes || passesRan > 0;
       if (shouldDrainScopes) {

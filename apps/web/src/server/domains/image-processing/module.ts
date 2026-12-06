@@ -38,6 +38,7 @@ const executionResult = imageProcessingTerminalResult.extend({
 export const deviceImageAsk = defineAsk({
   feature: IMAGE_DEVICE_ASK_FEATURE,
   producer: "image",
+  gateLane: "catalog",
   promptVersion: "1",
   input: imageExecutionInput,
   output: executionResult,
@@ -55,6 +56,8 @@ export const imageProcessAsk = defineAsk({
   feature: "image.process",
   maxAttempts: 4,
   claimLimit: { partition: "image.ai", slots: 8 },
+  gateLane: "catalog",
+  schedulingWeight: 3,
   queuedExternally: true,
 });
 
@@ -79,6 +82,8 @@ export const imageMetadataAsk = defineAsk({
   feature: "image.metadata",
   policy: { outputRevision: "1" },
   producer: "image",
+  gateLane: "catalog",
+  schedulingWeight: 2,
   promptVersion: String(IMAGE_METADATA_REVISION),
   input: z.object({
     imageId: z.uuid(),

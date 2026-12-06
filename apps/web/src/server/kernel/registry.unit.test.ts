@@ -3,11 +3,13 @@
  * build, and a second writer of a column, a `fields` scope claiming another
  * reconciler's column, or a read-write cycle between scope kinds must fail.
  */
+import { RETAINED_MAIL_CLASSIFICATION_FEATURE } from "@cubby/schemas/mailbox-research";
 import { describe, expect, it } from "vitest";
 
 import { defineReconciler, source, writes, type Reconciler } from "./define";
 import { KERNEL_MODULES } from "./modules";
 import {
+  askGateLane,
   buildRegistry,
   KernelGraphError,
   validateKernelGraph,
@@ -131,5 +133,24 @@ describe("kernel graph", () => {
     expect(() =>
       validateKernelGraph([historyReader, { ...money, lane: "catalog" }]),
     ).toThrow("Committed history sources");
+  });
+
+  it("routes production asks onto isolated write-gate lanes", () => {
+    const registry = buildRegistry(KERNEL_MODULES);
+    const laneOf = (feature: string) => {
+      const kind = registry.asks.get(feature);
+      expect(kind, `missing ask feature ${feature}`).toBeDefined();
+      return askGateLane(registry, kind!);
+    };
+    expect(laneOf("image.process")).toBe("catalog");
+    expect(laneOf("image.cloud")).toBe("catalog");
+    expect(laneOf("image.device")).toBe("catalog");
+    expect(laneOf("image.process.lift")).toBe("catalog");
+    expect(laneOf("image.metadata")).toBe("catalog");
+    expect(laneOf("semantic-query")).toBe("catalog");
+    expect(laneOf("field-suggestion")).toBe("catalog");
+    expect(laneOf(RETAINED_MAIL_CLASSIFICATION_FEATURE)).toBe("mail");
+    expect(laneOf("purchase-import-extraction")).toBe("money");
+    expect(laneOf("statement-history-classification")).toBe("money");
   });
 });

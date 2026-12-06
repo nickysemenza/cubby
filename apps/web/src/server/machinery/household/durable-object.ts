@@ -52,6 +52,11 @@ import {
   quietHoursEnd,
 } from "~/lib/household-date";
 import { SqlDurableObject } from "~/server/durable-sql-object";
+import {
+  allocateFairSlots,
+  createFairShareState,
+  type FairShareBucket,
+} from "~/server/kernel/fair-share";
 
 import { initializeHouseholdMachinery } from "./initialization";
 import { kernelWakeOfferWins, type KernelWakeMarker } from "./kernel-wake";
@@ -98,6 +103,7 @@ const DURATION_HISTORY_LIMIT = 12;
 const DIRTY_ROW_ID = 1;
 const SCHEDULE_STATE_ROW_ID = 1;
 const PASS_CLAIM_LEASE_MS = 180_000;
+const DUE_PASS_CANDIDATE_LIMIT = 200;
 const FAILED_EPHEMERAL_PRUNE_AGE_MS = 7 * 86_400_000;
 const DEFAULT_MAX_ATTEMPTS = 5;
 const PASS_TRANSIENT_FAILURES_PER_ATTEMPT = 5;
@@ -304,6 +310,7 @@ export class HouseholdMachineryDurableObject
   private readonly db: DrizzleSqliteDODatabase;
   private initialized?: Promise<void>;
   private enqueueFailures = 0;
+  private readonly passFairState = createFairShareState(0);
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -2813,6 +2820,56 @@ export class HouseholdMachineryDurableObject
     }
   }
 
+  private selectFairDuePasses(
+    candidates: readonly (typeof scheduledPasses.$inferSelect)[],
+    capacity: number,
+  ): (typeof scheduledPasses.$inferSelect)[] {
+    if (capacity <= 0 || candidates.length === 0) return [];
+    const byName = new Map<string, (typeof scheduledPasses.$inferSelect)[]>();
+    for (const row of candidates) {
+      const group = byName.get(row.name);
+      if (group) group.push(row);
+      else byName.set(row.name, [row]);
+    }
+    const buckets: FairShareBucket<(typeof scheduledPasses.$inferSelect)[]>[] =
+      [];
+    for (const [name, rows] of byName) {
+      const head = rows[0]!;
+      const weight =
+        head.routine === 0
+          ? head.priority > 0
+            ? 4
+            : 3
+          : head.priority > 0
+            ? 2
+            : 1;
+      buckets.push({
+        id: name,
+        item: rows,
+        weight,
+        maxSlots: rows.length,
+      });
+    }
+    const allocations = allocateFairSlots(
+      buckets,
+      capacity,
+      this.passFairState,
+    );
+    const selected: (typeof scheduledPasses.$inferSelect)[] = [];
+    for (const allocation of allocations) {
+      selected.push(...allocation.item.slice(0, allocation.slots));
+    }
+    selected.sort(
+      (a, b) =>
+        a.routine - b.routine ||
+        b.priority - a.priority ||
+        (a.nextDueAtMs ?? 0) - (b.nextDueAtMs ?? 0) ||
+        a.name.localeCompare(b.name) ||
+        a.key.localeCompare(b.key),
+    );
+    return selected;
+  }
+
   private async runSchedulerTick(
     now: number,
     options: { includeDaytimeSlot?: boolean } = {},
@@ -2854,7 +2911,7 @@ export class HouseholdMachineryDurableObject
       DISPATCH_PASS_BATCH_SIZE - activeRunningRows.length,
     );
 
-    const duePassRows =
+    const candidatePassRows =
       passClaimCapacity > 0
         ? await this.db
             .select()
@@ -2883,8 +2940,12 @@ export class HouseholdMachineryDurableObject
               asc(scheduledPasses.name),
               asc(scheduledPasses.key),
             )
-            .limit(passClaimCapacity)
+            .limit(DUE_PASS_CANDIDATE_LIMIT)
         : [];
+    const duePassRows = this.selectFairDuePasses(
+      candidatePassRows,
+      passClaimCapacity,
+    );
 
     let dispatched = replayed;
     let minDelayMs = 100;

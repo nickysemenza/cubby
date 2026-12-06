@@ -39,6 +39,7 @@ import type { AskRecoveryPolicy } from "~/server/kernel/ask-rejection";
 import type { Computed } from "./compute";
 import type { Difference } from "./diff";
 import type { DriftPlan } from "./drift-ruling";
+import type { GateLane } from "./gate";
 import type { Reads } from "./reads";
 import type { ColumnValues } from "./row";
 
@@ -197,6 +198,10 @@ export type AskKind<I = unknown, O = unknown> = ClaimedProducer<I> & {
   readonly policy: AskPolicy;
   readonly maxAttempts: number;
   readonly claimLimit?: ClaimLimit;
+  /** Write gate lane protecting this Ask's settlement when not inferred from consuming reconcilers. */
+  readonly gateLane?: GateLane;
+  /** Relative fair-share scheduling weight (>= 1) when multiple Ask features compete for runner slots. */
+  readonly schedulingWeight?: number;
   /** The durable host re-enters withAsk; the worker cannot reconstruct its transport. */
   readonly hosted?: boolean;
   /** Recheck the owning lifecycle under the gate before a retained Answer publishes. */
@@ -233,6 +238,8 @@ export function defineAsk<I, O>(
     policy?: AskPolicy;
     maxAttempts?: number;
     claimLimit?: ClaimLimit;
+    gateLane?: GateLane;
+    schedulingWeight?: number;
     hosted?: boolean;
     canPublish?: AskKind<I, O>["canPublish"];
     includedRoute?: AskKind<I, O>["includedRoute"];
@@ -937,6 +944,8 @@ export type MachineryPass = {
   /** A page can publish an atomic workflow step even during routine work. */
   readonly atomicWrites?: true;
   readonly routinePriority?: true;
+  /** Write gate lane for `claim.fenced` transactions (defaults to `"money"`). */
+  readonly gateLane?: GateLane;
   /** True for keyed one-shots deleted on done (mail.admission-release, location.inventory, image.metadata). */
   readonly ephemeral?: true;
   /** Run this page in its own queue slice, outside the explicit drain. */

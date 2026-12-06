@@ -21,6 +21,7 @@ import {
   type Reconciler,
   type ReadIndex,
 } from "./define";
+import type { GateLane } from "./gate";
 
 const BINDINGS = getTableName(evidenceBinding);
 
@@ -44,6 +45,36 @@ export function bindingWritesFor(evidence: EvidenceKind): ColumnRef {
 }
 
 export const isBindingWrite = (ref: ColumnRef) => ref.table === evidenceBinding;
+
+/**
+ * Derive the write gate lane for an Ask's Answer publication and invalidation.
+ * Explicit declarations win; otherwise any money or mail reconciler declaring
+ * the Ask pins it to that lane so `KeyRev` raises serialize with its readers.
+ */
+export function askGateLane(
+  registry: KernelRegistry,
+  kind: Pick<AskKind, "feature" | "producer" | "gateLane">,
+): GateLane {
+  if (kind.gateLane) return kind.gateLane;
+  let sawMail = false;
+  let sawCatalog = false;
+  for (const reconciler of registry.reconcilers.values()) {
+    if (!reconciler.asks.some((ask) => ask.feature === kind.feature)) continue;
+    if (reconciler.scope === "emailState") {
+      sawMail = true;
+    } else if (reconciler.lane === "money") {
+      return "money";
+    } else {
+      sawCatalog = true;
+    }
+  }
+  if (sawMail) return "mail";
+  if (sawCatalog) return "catalog";
+  if (kind.producer === "image" || kind.producer === "embedding") {
+    return "catalog";
+  }
+  return "money";
+}
 
 export class KernelGraphError extends Error {
   override name = "KernelGraphError";
