@@ -7,6 +7,7 @@ import { entityRefKey } from "@cubby/schemas/entity";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import {
   type CookbookId,
+  type IngredientId,
   parseEntityId,
   parseShortcodeFor,
   type RecipeId,
@@ -720,8 +721,15 @@ const createRecipeReturningId = async (
     });
     const createdRecipeId = createdRecipe.id;
 
+    const recipeLinkIds = new Map<RecipeId, IngredientId>();
     for (const [i, section] of recipeInput.sections.entries()) {
-      await createSectionWithIngredients(tx, createdRecipeId, section, i);
+      await createSectionWithIngredients(
+        tx,
+        createdRecipeId,
+        section,
+        i,
+        recipeLinkIds,
+      );
     }
 
     // Associate images if provided. `pendingImageIds` arrives as public

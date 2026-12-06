@@ -47,6 +47,8 @@ export interface HybridIngredientParseOptions {
   ) => Promise<IngredientBatchParseOutput>;
 }
 
+const MULTI_ITEM_CUE_RE = /\b(?:or|and)\b/i;
+
 /**
  * Determine whether a Pass A Rust parse needs Pass B LLM repair.
  * Targets only ambiguous/hard lines (~10–15% of real-world recipe lines).
@@ -58,14 +60,14 @@ export function needsHybridRepair(parsed: ReadonlyDeep<WIngredient>): boolean {
     notes.confidence !== "high" ||
     notes.fell_back ||
     notes.unparsed_digit ||
-    notes.ambiguous_unit
+    (notes.ambiguous_unit && parsed.effective_amounts.length === 0)
   ) {
     return true;
   }
   if (
     parsed.items.length === 1 &&
-    /\b(?:or|and)\b/i.test(parsed.raw) &&
-    !notes.alternate_items
+    !notes.alternate_items &&
+    MULTI_ITEM_CUE_RE.test(parsed.items[0]?.name ?? "")
   ) {
     return true;
   }

@@ -11,6 +11,8 @@
  * The read half — resolving a code back to a row — lives in `shortcode-resolver`.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
+
 import type { ShortcodeFor, ShortcodeType } from "@cubby/shared";
 import { generateShortcode, parseShortcodeFor } from "@cubby/shared";
 import {
@@ -47,6 +49,53 @@ export type { ShortcodeTable, ShortcodeTableFor } from "./shortcode-tables";
 
 /** How many fresh codes to try before giving up. */
 const MAX_RETRIES = 10;
+
+/**
+ * Serialize savepoint-bearing shortcode writes sharing an active transaction.
+ *
+ * PostgreSQL savepoints form a strict LIFO stack on one connection, and Drizzle
+ * names nested savepoints by `nestedIndex + 1`, so two concurrent `Promise.all`
+ * calls on the same `DrizzleTransaction` emit overlapping `SAVEPOINT sp1`
+ * blocks: a `23505` rollback in one destroys the other's writes or poisons it
+ * with `25P02`. Pool-backed handles open independent transactions and are never
+ * serialized; re-entrant calls inside the same async context bypass the lock.
+ */
+const transactionShortcodeLocks = new WeakMap<object, Promise<void>>();
+const heldTransactionLocks = new AsyncLocalStorage<Set<object>>();
+
+const runSerializedOnTransaction = async <R>(
+  db: RepositoryQueryInput,
+  fn: () => Promise<R>,
+): Promise<R> => {
+  const client = unwrapDb(db);
+  if (!("rollback" in client)) {
+    return fn();
+  }
+  const held = heldTransactionLocks.getStore();
+  if (held?.has(client)) {
+    return fn();
+  }
+
+  const previous = transactionShortcodeLocks.get(client) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = previous.then(() => current);
+  transactionShortcodeLocks.set(client, tail);
+  await previous;
+
+  const nextHeld = new Set(held);
+  nextHeld.add(client);
+  try {
+    return await heldTransactionLocks.run(nextHeld, fn);
+  } finally {
+    release();
+    if (transactionShortcodeLocks.get(client) === tail) {
+      transactionShortcodeLocks.delete(client);
+    }
+  }
+};
 
 export interface ShortcodeGeneratorPort {
   readonly generate: typeof generateShortcode;
@@ -147,22 +196,24 @@ export async function findOrCreateWithShortcode<T extends ShortcodeType>(
     const [row] = rows as InferSelectModel<ShortcodeTableFor<T>>[];
     return row ? parseShortcodeRow(entity, row) : undefined;
   };
-  const existing = await find();
-  if (existing) return { row: existing, created: false };
-  try {
-    const row = await insertWithShortcode(
-      db,
-      entity,
-      await opts.values(),
-      generator,
-    );
-    return { row, created: true };
-  } catch (error) {
-    if (findPgError(error)?.code !== "23505") throw error;
-    const winner = await find();
-    if (winner) return { row: winner, created: false };
-    throw error;
-  }
+  return runSerializedOnTransaction(db, async () => {
+    const existing = await find();
+    if (existing) return { row: existing, created: false };
+    try {
+      const row = await insertWithShortcode(
+        db,
+        entity,
+        await opts.values(),
+        generator,
+      );
+      return { row, created: true };
+    } catch (error) {
+      if (findPgError(error)?.code !== "23505") throw error;
+      const winner = await find();
+      if (winner) return { row: winner, created: false };
+      throw error;
+    }
+  });
 }
 
 /** Values accepted by the canonical identity-preserving insert. */
@@ -210,42 +261,44 @@ export async function insertManyWithShortcode<T extends ShortcodeType>(
   const table = SHORTCODE_TABLE[entity] as ShortcodeTable;
   const tableName = getTableName(table);
 
-  let lastError: unknown;
-  for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
-    // SAFETY: values is the insert model for this generic entity with only its
-    // shortcode omitted; adding the schema-parsed branded shortcode completes it.
-    const rows = values.map(
-      (value) =>
-        ({
-          ...value,
-          shortcode: generator.generate(entity),
-        }) as InferInsertModel<ShortcodeTable> & {
-          shortcode: ShortcodeFor<T>;
-          id?: string;
-          createdAt?: Date;
-          deletedAt?: Date | null;
-        },
-    );
-    try {
-      // Standalone writes also need a transaction: a rejected payload must
-      // release its identity. Nested transactions isolate retries in savepoints.
-      const created = await repositorySavepoint(db, (tx) =>
-        insertPayloadsWithIdentities(tx, table, entity, rows),
+  return runSerializedOnTransaction(db, async () => {
+    let lastError: unknown;
+    for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+      // SAFETY: values is the insert model for this generic entity with only its
+      // shortcode omitted; adding the schema-parsed branded shortcode completes it.
+      const rows = values.map(
+        (value) =>
+          ({
+            ...value,
+            shortcode: generator.generate(entity),
+          }) as InferInsertModel<ShortcodeTable> & {
+            shortcode: ShortcodeFor<T>;
+            id?: string;
+            createdAt?: Date;
+            deletedAt?: Date | null;
+          },
       );
-      // SAFETY: The insert used SHORTCODE_TABLE[entity], so the selected
-      // rows remain correlated with the same generic entity T.
-      return (created as InferSelectModel<ShortcodeTableFor<T>>[]).map((row) =>
-        parseShortcodeRow(entity, row),
-      );
-    } catch (error) {
-      if (!isEntityShortcodeCollision(error, tableName)) throw error;
-      lastError = error;
+      try {
+        // Standalone writes also need a transaction: a rejected payload must
+        // release its identity. Nested transactions isolate retries in savepoints.
+        const created = await repositorySavepoint(db, (tx) =>
+          insertPayloadsWithIdentities(tx, table, entity, rows),
+        );
+        // SAFETY: The insert used SHORTCODE_TABLE[entity], so the selected
+        // rows remain correlated with the same generic entity T.
+        return (created as InferSelectModel<ShortcodeTableFor<T>>[]).map(
+          (row) => parseShortcodeRow(entity, row),
+        );
+      } catch (error) {
+        if (!isEntityShortcodeCollision(error, tableName)) throw error;
+        lastError = error;
+      }
     }
-  }
-  throw new Error(
-    `Failed to insert ${entity} after ${MAX_RETRIES} shortcode collisions`,
-    { cause: lastError },
-  );
+    throw new Error(
+      `Failed to insert ${entity} after ${MAX_RETRIES} shortcode collisions`,
+      { cause: lastError },
+    );
+  });
 }
 
 type StagedIdentity = {

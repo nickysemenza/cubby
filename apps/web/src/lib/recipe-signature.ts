@@ -30,6 +30,11 @@ type RecipeSignatureContent = {
   }[];
 };
 
+const signatureYield = (
+  recipeYield: { value: number; unit: string } | null | undefined,
+): { value: number; unit: string } | null =>
+  recipeYield ? { value: recipeYield.value, unit: recipeYield.unit } : null;
+
 const signature = (content: RecipeSignatureContent): string =>
   JSON.stringify(content);
 
@@ -40,9 +45,7 @@ export function recipeOutSignature(recipe: RecipeOut | RecipeGraphOut): string {
   const servings = recipe.servings ?? null;
   const tags = recipe.tags;
   return signature({
-    yield: recipe.yield
-      ? { value: recipe.yield.value, unit: recipe.yield.unit }
-      : null,
+    yield: signatureYield(recipe.yield),
     servings,
     tags: [...(tags ?? [])].sort(),
     notes: recipe.notes ?? null,
@@ -79,7 +82,7 @@ export function cookbookRecipeSignature(
 ): string {
   const parsedYield = normalizeImportYield(item.meta.recipe_yield ?? undefined);
   return signature({
-    yield: parsedYield.yield,
+    yield: signatureYield(parsedYield.yield),
     servings: parsedYield.servingsFromYield,
     tags: chapter ? [chapter] : [],
     notes: cookbookRecipeNotes(item),

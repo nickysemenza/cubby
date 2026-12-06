@@ -122,6 +122,7 @@ type ProcessedIngredient = {
 const processIngredient = async (
   tx: DrizzleTransaction,
   ingredientInput: z.infer<typeof recipeIngredientInput>,
+  recipeLinkIds?: Map<RecipeId, IngredientId>,
 ): Promise<ProcessedIngredient> => {
   // Provenance (raw import line + parser modifier + v2 AST columns) rides along
   // on both branches; null when the input came from a manual/UI edit.
@@ -160,23 +161,33 @@ const processIngredient = async (
 
   // For recipe types, find or create an ingredient that points to the recipe
   const recipeId = await resolveOrThrow(tx, "recipe", ingredientInput.recipeId);
+  let ingredientId = recipeLinkIds?.get(recipeId);
+  if (!ingredientId) {
+    ingredientId = await findOrCreateRecipeLinkIngredient(tx, recipeId);
+    recipeLinkIds?.set(recipeId, ingredientId);
+  }
   return {
-    ingredientId: await findOrCreateRecipeLinkIngredient(tx, recipeId),
+    ingredientId,
     amounts: ingredientInput.amounts,
     ...provenance,
   };
 };
 
 /**
- * Process multiple ingredients.
+ * Process multiple ingredients sequentially on the active transaction and
+ * deduplicate shadow sub-recipe link creation per distinct `RecipeId`.
+ * Running sequentially avoids overlapping savepoints on one `tx` connection.
  */
 const processIngredients = async (
   tx: DrizzleTransaction,
   ingredients: z.infer<typeof recipeIngredientInput>[],
+  recipeLinkIds: Map<RecipeId, IngredientId> = new Map(),
 ): Promise<ProcessedIngredient[]> => {
-  return await Promise.all(
-    ingredients.map((ing) => processIngredient(tx, ing)),
-  );
+  const processed: ProcessedIngredient[] = [];
+  for (const ing of ingredients) {
+    processed.push(await processIngredient(tx, ing, recipeLinkIds));
+  }
+  return processed;
 };
 
 /**
@@ -463,9 +474,10 @@ export async function createSectionWithIngredients(
     | RecipeCreateInput["sections"][number]
     | NonNullable<RecipeUpdateInput["data"]["sections"]>[number],
   sortOrder: number,
+  recipeLinkIds?: Map<RecipeId, IngredientId>,
 ): Promise<void> {
   const processedIngredients = sectionInput.ingredients
-    ? await processIngredients(tx, sectionInput.ingredients)
+    ? await processIngredients(tx, sectionInput.ingredients, recipeLinkIds)
     : [];
 
   const createdSection = await insertAndReturn(tx, recipeSection, {
@@ -511,8 +523,9 @@ export async function replaceRecipeSections(
     existingSections.map((s) => s.id),
   );
 
+  const recipeLinkIds = new Map<RecipeId, IngredientId>();
   for (const [i, section] of sections.entries()) {
-    await createSectionWithIngredients(tx, recipeId, section, i);
+    await createSectionWithIngredients(tx, recipeId, section, i, recipeLinkIds);
   }
 }
 
@@ -523,8 +536,13 @@ async function updateSectionIngredients(
     NonNullable<RecipeUpdateInput["data"]["sections"]>[number]["ingredients"]
   >,
   existingIngredients: Array<typeof recipeSectionIngredient.$inferSelect>,
+  recipeLinkIds?: Map<RecipeId, IngredientId>,
 ): Promise<void> {
-  const processedIngredients = await processIngredients(tx, ingredientUpdates);
+  const processedIngredients = await processIngredients(
+    tx,
+    ingredientUpdates,
+    recipeLinkIds,
+  );
 
   const newIngredients: ReturnType<typeof sectionIngredientValues>[] = [];
   const updatePromises: Promise<unknown>[] = [];
@@ -617,6 +635,7 @@ async function updateExistingSection(
   },
   existingSection: ExistingRecipeWithSections["sections"][number],
   sortOrder: number,
+  recipeLinkIds?: Map<RecipeId, IngredientId>,
 ): Promise<void> {
   // Always stamp the section's position from its index in the update array —
   // this is what persists reorders (and backfills legacy null rows on edit).
@@ -638,6 +657,7 @@ async function updateExistingSection(
       sectionUpdate.id,
       sectionUpdate.ingredients,
       existingSection.ingredients,
+      recipeLinkIds,
     );
   }
 }
@@ -660,9 +680,16 @@ export async function handleSectionUpdates(
     );
   }
 
+  const recipeLinkIds = new Map<RecipeId, IngredientId>();
   for (const [i, sectionUpdate] of sectionUpdates.entries()) {
     if (!sectionUpdate.id) {
-      await createSectionWithIngredients(tx, recipeId, sectionUpdate, i);
+      await createSectionWithIngredients(
+        tx,
+        recipeId,
+        sectionUpdate,
+        i,
+        recipeLinkIds,
+      );
     } else {
       const existingSection = existingRecipe.sections.find(
         (s) => s.id === sectionUpdate.id,
@@ -680,6 +707,7 @@ export async function handleSectionUpdates(
         { ...sectionUpdate, id: sectionUpdate.id },
         existingSection,
         i,
+        recipeLinkIds,
       );
     }
   }
