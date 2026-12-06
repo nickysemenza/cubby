@@ -1,6 +1,6 @@
 # ADR 0029: Records are reconciled from evidence, answers and decisions
 
-Status: Accepted. [Work queue flows](../guide/work-queue.md#scopes-asks-and-passes) own execution and open work.
+Status: Accepted. [Work queue flows](../guide/work-queue.md#scopes-asks-run-actors-and-scheduled-passes) own execution and open work.
 
 ## Decision
 
@@ -92,7 +92,7 @@ claim protocol, with a deadline, fenced publication and an explicit next
 eligibility or dependency. Runs attribute work and retain outcomes; starting a
 Run does not create another execution queue. Durable Object state accelerates
 execution. PostgreSQL holds the authoritative work and answers required for
-recovery. [Scopes, Asks and Passes](../guide/work-queue.md#scopes-asks-and-passes) owns retries, unknown
+recovery. [Scopes, Asks and Passes](../guide/work-queue.md#scopes-asks-run-actors-and-scheduled-passes) owns retries, unknown
 sends, cost, settlement wakes and quiet-hour admission.
 
 ### Identity, merge and delete
