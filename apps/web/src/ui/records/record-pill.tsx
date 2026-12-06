@@ -33,6 +33,7 @@ const HOSTS = {
   feed: { type: false, qualifier: false, fact: true, oneLine: true },
   /** Rows whose columns or header already state the type and the facts. */
   columns: { type: false, qualifier: false, fact: false, oneLine: false },
+  strip: { type: false, qualifier: false, fact: false, oneLine: true },
 } as const satisfies Record<string, RecordPillSlots>;
 
 type RecordPillHostKind = keyof typeof HOSTS;
