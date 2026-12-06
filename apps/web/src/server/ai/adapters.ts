@@ -98,10 +98,16 @@ export function piCallTarget(
   return {
     model: resolved,
     complete: async (context, options) => {
-      const telemetry = await piTelemetry(() => ({
-        "cubby.ai.feature": call.metadata.feature,
-        "cubby.ai.operation": call.metadata.operation,
-      }));
+      const telemetry = await piTelemetry({
+        attributes: () => ({
+          "cubby.ai.feature": call.metadata.feature,
+          "cubby.ai.operation": call.metadata.operation,
+        }),
+        identity: () => ({
+          agentName: call.metadata.feature,
+          agentId: call.metadata.operation,
+        }),
+      });
       const message = await telemetry.startSpan(
         { name: "pi.ai.call" },
         (telemetry) =>
