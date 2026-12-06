@@ -153,7 +153,7 @@ function createSavepointCheckingTx(options?: {
         const rowsSnapshot = rows.length;
         const identitiesSnapshot = new Set(identities);
         try {
-          return await run(tx);
+          return await run(tx as unknown as RepositoryQueryTransaction);
         } catch (error) {
           // Roll back savepoint state, preserving any earlier committed/released rows.
           rows.length = rowsSnapshot;
