@@ -5,6 +5,7 @@
  * refs, fact refs), so they hold no foreign keys into entity tables; the
  * kernel's writers own their integrity.
  */
+import { entitySchema } from "@cubby/schemas/entity-core";
 import {
   askProducer,
   askState,
@@ -84,6 +85,11 @@ export const manualEntry = pgTable(
       .on(sql`(${table.payload}->'values'->>'transactionId')`)
       .where(
         sql`${table.payload}#>>'{table}' = 'FinancialTransactionAllocation'`,
+      ),
+    index("ManualEntry_financial_transaction_merchant_idx")
+      .on(table.entity)
+      .where(
+        sql`${table.entity} = ${sqlEnumConstant(entitySchema, "financialTransaction")} AND (${table.payload}->>'merchant') IS NOT NULL`,
       ),
   ],
 );

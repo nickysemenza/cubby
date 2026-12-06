@@ -1,10 +1,12 @@
-import { sql } from "drizzle-orm";
+import { sql, type SQLWrapper } from "drizzle-orm";
 import { z } from "zod";
 
 import {
   basisText,
+  MAX_BASIS_VALUE_LENGTH,
   normalizeBasisValue,
 } from "~/server/ai/policy/field-basis-text";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -13,6 +15,13 @@ import { VENDOR_NAMED_SIMILARITY } from "~/server/domains/vendor/repo/vendor";
 import { defineReadIndex } from "~/server/kernel/api";
 
 const aliasList = z.array(z.string());
+const SURROGATE_HALF_LIMIT = Math.floor(MAX_BASIS_VALUE_LENGTH / 2);
+
+const sqlNormalizedBasisField = (column: SQLWrapper) =>
+  sql`nullif(left(regexp_replace(coalesce(${column}, ''), E'^\\s+|\\s+$', '', 'g'), ${MAX_BASIS_VALUE_LENGTH}), '')`;
+
+const sqlMaySplitSurrogate = (column: SQLWrapper) =>
+  sql`(char_length(coalesce(${column}, '')) > ${SURROGATE_HALF_LIMIT} AND ${column} ~ E'[\\U00010000-\\U0010FFFF]')`;
 
 /** Product brand rosters match names and aliases against name, model and notes. */
 export const productBrandAliases = defineReadIndex(product, {
@@ -38,19 +47,41 @@ export const productBrandAliases = defineReadIndex(product, {
       });
       if (!edits.length) return [];
 
-      // Use the same bounded text as the model, including JS trim and UTF-16
-      // slicing. Read every live Product so a new dependency also fences a
-      // first-time preparation that has yet to publish its ScopeDep.
+      // Pre-filter candidate Products in SQL so alias edits do not stream the
+      // full Product table across the wire, then verify candidates with exact
+      // JS trimming and UTF-16 slicing (including non-BMP surrogate edge cases).
+      const allAliases = [
+        ...new Set(
+          edits.flatMap(({ aliases }) => aliases.map((a) => a.toLowerCase())),
+        ),
+      ];
       const q = repositoryQueries(db);
-      const rows = await q
-        .select({
-          id: product.id,
-          name: product.name,
-          model: product.model,
-          notes: product.notes,
-        })
-        .from(product)
-        .where(notDeleted(product));
+      const { rows } = await q.execute<{
+        id: string;
+        name: string;
+        model: string | null;
+        notes: string | null;
+      }>(sql`
+        SELECT ${product.id}, ${product.name}, ${product.model}, ${product.notes}
+        FROM ${product}
+        WHERE ${notDeleted(product)}
+          AND (
+            EXISTS (
+              SELECT 1 FROM unnest(${textArrayParam(allAliases)}) AS alias
+              WHERE word_similarity(
+                alias,
+                lower(concat_ws(E'\n',
+                  ${sqlNormalizedBasisField(product.name)},
+                  ${sqlNormalizedBasisField(product.model)},
+                  ${sqlNormalizedBasisField(product.notes)}
+                ))
+              ) >= ${VENDOR_NAMED_SIMILARITY}
+            )
+            OR ${sqlMaySplitSurrogate(product.name)}
+            OR ${sqlMaySplitSurrogate(product.model)}
+            OR ${sqlMaySplitSurrogate(product.notes)}
+          )`);
+      if (!rows.length) return [];
       const subjects = rows.map(({ id, name, model, notes }) => ({
         id,
         text: basisText({
