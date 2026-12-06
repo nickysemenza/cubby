@@ -32,6 +32,7 @@ export type ShopAccount = {
 };
 
 const MAX_RATE_LIMIT_BACKOFF_MS = 4 * 60 * 60_000;
+export const ALARM_FETCH_PACE_MS = 60_000;
 const PENDING_FETCH_PREFIX = "pendingFetch:";
 const PREFETCHED_PREFIX = "prefetched:";
 export const PREFETCH_TTL_MS = 30 * 60_000;
@@ -154,6 +155,46 @@ export class ShopAccountStore {
     if ((await this.storage.get<string>("lastErrorDetail")) !== undefined)
       await this.storage.delete("lastErrorDetail");
     await this.storage.put("gateUpdatedAt", Date.now());
+  }
+  async clearRateLimit(now = Date.now()) {
+    await this.storage.transaction(async (tx) => {
+      await tx.delete(["retryAt", "consecutiveLimits", "lastErrorDetail"]);
+      await tx.put("gateUpdatedAt", now);
+      const pending = await tx.list<PendingShopFetch>({
+        prefix: PENDING_FETCH_PREFIX,
+      });
+      const entries = [...pending.values()].sort((a, b) => {
+        if (a.mode !== b.mode) return a.mode === "incremental" ? -1 : 1;
+        return a.readyAt - b.readyAt;
+      });
+      // Release the first queued fetch immediately and stagger any others so
+      // clearing a stale backoff cannot burst concurrent runs against Shop.
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i]!;
+        const targetReadyAt =
+          i === 0
+            ? Math.min(entry.readyAt, now)
+            : now + i * ALARM_FETCH_PACE_MS;
+        if (entry.readyAt !== targetReadyAt) {
+          await tx.put(PENDING_FETCH_PREFIX + entry.runId, {
+            ...entry,
+            readyAt: targetReadyAt,
+          });
+        }
+      }
+    });
+  }
+  async pacePendingFetches(minReadyAt: number) {
+    await this.storage.transaction(async (tx) => {
+      const pending = await tx.list<PendingShopFetch>({
+        prefix: PENDING_FETCH_PREFIX,
+      });
+      for (const [key, entry] of pending) {
+        if (entry.readyAt < minReadyAt) {
+          await tx.put(key, { ...entry, readyAt: minReadyAt });
+        }
+      }
+    });
   }
   async schedulePendingFetch(entry: PendingShopFetch) {
     await this.storage.transaction(async (tx) => {

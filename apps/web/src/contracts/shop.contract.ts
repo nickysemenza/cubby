@@ -123,6 +123,9 @@ export const shopContract = defineContract(
       }),
       output: z.object({ run: shortcodeSchema("run") }),
     }),
+    clearRateLimit: change(
+      "Settings shortcut to clear the member's Shop rate-limit gate; MCP uses maintenance.clearProviderGate",
+    ),
     startDevice: change(
       "Interactive Shop OAuth device login flow; browser/native only",
     ),

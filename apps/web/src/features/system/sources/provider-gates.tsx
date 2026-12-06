@@ -2,17 +2,20 @@ import type {
   ProviderGateState,
   ProviderGateStatus,
 } from "@cubby/schemas/provider-gate";
+import { useMutation } from "@tanstack/react-query";
 import { cn } from "cn";
 
 import {
   formatCountdown,
   useSecondClock,
 } from "~/features/run/run-health-model";
+import { maintenance } from "~/integrations/tanstack-query/generated/domains/maintenance.gen";
 import { formatInstant } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-table/static-table";
 import { Section } from "~/ui/layout/section";
 import { Stack } from "~/ui/layout/stack";
+import { Button } from "~/ui/primitives/button";
 import { Facts } from "~/ui/records/facts";
 import { StateBadge } from "~/ui/records/state-badge";
 
@@ -63,6 +66,9 @@ export function ProviderGatesPanel({
 }: {
   gates: readonly ProviderGateState[];
 }) {
+  const clearGate = useMutation(
+    maintenance.clearProviderGate.mutationOptions(),
+  );
   const ticking = hasFutureUnblock(gates, Date.now());
   const now = useSecondClock(ticking);
   if (!gates.length) return null;
@@ -192,6 +198,25 @@ export function ProviderGatesPanel({
                 ) : (
                   "—"
                 ),
+            },
+            {
+              id: "action",
+              header: "",
+              cellClassName: "whitespace-nowrap text-right",
+              cell: (gate) =>
+                gate.status === "rate_limited" ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={
+                      clearGate.isPending &&
+                      clearGate.variables?.gateKey === gate.gateKey
+                    }
+                    onClick={() => clearGate.mutate({ gateKey: gate.gateKey })}
+                  >
+                    Retry now
+                  </Button>
+                ) : null,
             },
           ]}
         />

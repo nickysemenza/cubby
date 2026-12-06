@@ -4,6 +4,10 @@ import { useEffect } from "react";
 
 import type { ShopStatus } from "~/contracts/shop.contract";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import {
+  formatCountdown,
+  useSecondClock,
+} from "~/features/run/run-health-model";
 import { shop } from "~/integrations/tanstack-query/generated/domains/shop.gen";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
@@ -24,6 +28,9 @@ export function ShopConnection() {
     isError: pollFailed,
   } = useMutation(shop.pollDevice.mutationOptions({ onSuccess }));
   const sync = useMutation(shop.syncNow.mutationOptions());
+  const clearLimit = useMutation(
+    shop.clearRateLimit.mutationOptions({ onSuccess }),
+  );
   const disconnect = useMutation(
     shop.disconnect.mutationOptions({ onSuccess }),
   );
@@ -36,7 +43,9 @@ export function ShopConnection() {
     );
     return () => clearTimeout(timer);
   }, [device, poll, polling, pollFailed]);
-  const delay = status.data?.retryAfterMs;
+  const delay = status.data?.retryAfterMs ?? 0;
+  const retryAtMs = delay > 0 ? status.dataUpdatedAt + delay : 0;
+  const now = useSecondClock(delay > 0);
   const { refetch } = status;
   useEffect(() => {
     if (!delay) return;
@@ -61,12 +70,28 @@ export function ShopConnection() {
       {status.data.issue && (
         <StatusText tone="destructive">{status.data.issue}</StatusText>
       )}
-      {delay ? (
-        <StatusText>
-          Shop is rate limited. Try again after{" "}
-          {new Date(status.dataUpdatedAt + delay).toLocaleTimeString()}.
-        </StatusText>
+      {delay > 0 ? (
+        <Row align="center" gap="sm" wrap>
+          <StatusText>
+            Shop is rate limited. Try again after{" "}
+            {new Date(retryAtMs).toLocaleTimeString()} (
+            {formatCountdown(retryAtMs, now)}).
+          </StatusText>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={clearLimit.isPending}
+            onClick={() => clearLimit.mutate()}
+          >
+            Retry now
+          </Button>
+        </Row>
       ) : null}
+      {clearLimit.isError && (
+        <StatusText tone="destructive">
+          {getErrorMessage(clearLimit.error)}
+        </StatusText>
+      )}
       {device && (
         <StatusText>
           Open{" "}

@@ -239,6 +239,11 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
     };
   }
 
+  async clearCooldowns(now = Date.now()): Promise<ProviderGateState> {
+    this.db.delete(cooldowns).run();
+    return this.providerGateState(now);
+  }
+
   private clearCreditRefusal(bucket = CREDIT_BUCKET) {
     this.db
       .delete(creditRefusals)

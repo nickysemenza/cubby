@@ -14,6 +14,7 @@ import { requireMemberControl } from "~/server/domains/run/repo/agent-capabiliti
 import type { DurableSqlOperation } from "~/server/durable-sql-rpc";
 import { requestDerivedRebuild } from "~/server/generic/derived/repo/rebuild";
 import { wakeAfterCommit } from "~/server/kernel/wake";
+import { clearProviderGate } from "~/server/machinery/provider-gate/read-all";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 export const maintenanceHandlers = implementOperationDomain(
@@ -62,6 +63,10 @@ export const maintenanceHandlers = implementOperationDomain(
         params: input.params ?? [],
         write: true,
       });
+    },
+    clearProviderGate: async (context, input) => {
+      requireMemberControl(context.actorContext);
+      return clearProviderGate(context.db, input.gateKey);
     },
   },
 );

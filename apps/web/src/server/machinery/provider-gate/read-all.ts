@@ -222,3 +222,71 @@ export async function readExternalGateForRun(
   }
   return null;
 }
+
+export async function clearProviderGate(
+  db: Database,
+  gateKey: string,
+): Promise<ProviderGateState> {
+  const now = Date.now();
+  const colon = gateKey.indexOf(":");
+  if (colon <= 0 || colon === gateKey.length - 1) {
+    throw new Error(
+      `Invalid provider gate key "${gateKey}"; expected <provider>:<scope>.`,
+    );
+  }
+  const provider = gateKey.slice(0, colon);
+  const scope = gateKey.slice(colon + 1);
+
+  if (provider === "ai" && scope === "gateway") {
+    const aiEgress = getAiGatewayEgress(CUBBY_AI_GATEWAY_ID);
+    if (!aiEgress) throw new Error("AI gateway gate storage is unavailable.");
+    return aiEgress.clearCooldowns(now);
+  }
+
+  if (provider === "shop" || provider === "gmail") {
+    const parsed = ledgerPartyShortcode.safeParse(scope);
+    if (!parsed.success) {
+      throw new Error(`Unknown member shortcode in gate key "${gateKey}".`);
+    }
+    const [party] = await repositoryQueries(db)
+      .select({
+        id: ledgerParty.id,
+        userId: ledgerParty.userId,
+        name: ledgerParty.name,
+      })
+      .from(ledgerParty)
+      .where(
+        and(
+          isNull(ledgerParty.deletedAt),
+          eq(ledgerParty.shortcode, parsed.data),
+        ),
+      )
+      .limit(1);
+    if (!party) throw new Error(`Member ${parsed.data} was not found.`);
+
+    if (provider === "shop") {
+      const shopNs = getShopAccountNamespace();
+      if (!shopNs) throw new Error("Shop storage is unavailable.");
+      const stub = shopNs.getByName(party.id);
+      await stub.clearRateLimit();
+      return stub.providerGateState(gateKey, `Shop · ${party.name}`);
+    }
+
+    const gmailGate = getProviderGateStub(`gmail:${party.userId ?? party.id}`);
+    if (!gmailGate) throw new Error("Provider gate storage is unavailable.");
+    const state = await gmailGate.clearGate(now);
+    return {
+      ...state,
+      gateKey,
+      provider: "gmail",
+      label: `Gmail · ${party.name}`,
+      connected: true,
+    };
+  }
+
+  const genericGate = getProviderGateStub(gateKey);
+  if (!genericGate) {
+    throw new Error(`Provider gate "${gateKey}" is unavailable.`);
+  }
+  return genericGate.clearGate(now);
+}
