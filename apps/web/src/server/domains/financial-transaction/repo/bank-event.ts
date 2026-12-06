@@ -458,15 +458,17 @@ async function loadStrictV1Pairs(
           AND ${notDeleted("r")}
       ),
       target_v1 AS (
-        SELECT DISTINCT
-          COALESCE(a."occurrenceId", t."occurrenceId") AS "occurrenceId",
-          a.source,
-          a.value
+        SELECT a."occurrenceId", a.source, a.value
         FROM "FinancialEvidenceAlias" a
-        LEFT JOIN target_obs t ON t."observationId" = a."observationId"
+        WHERE a."occurrenceId" = ANY(${uuidArrayParam(v1CheckIds)})
+          AND ${notDeleted("a")}
+          AND a.value LIKE 'v1:%'
+        UNION
+        SELECT COALESCE(a."occurrenceId", t."occurrenceId") AS "occurrenceId", a.source, a.value
+        FROM target_obs t
+        JOIN "FinancialEvidenceAlias" a ON a."observationId" = t."observationId"
         WHERE ${notDeleted("a")}
           AND a.value LIKE 'v1:%'
-          AND (a."occurrenceId" = ANY(${uuidArrayParam(v1CheckIds)}) OR t."observationId" IS NOT NULL)
       ),
       v1_keys AS (
         SELECT DISTINCT source, value FROM target_v1
@@ -1784,12 +1786,15 @@ export function createBankEvent({
                 AND ${notDeleted("r")}
             ),
             evidence AS (
-              SELECT COALESCE(a."occurrenceId", s."occurrenceId") AS "occurrenceId",
-                a.source, a.value
+              SELECT a."occurrenceId", a.source, a.value
               FROM "FinancialEvidenceAlias" a
-              LEFT JOIN scope_obs s ON s."observationId" = a."observationId"
+              WHERE a."occurrenceId" = ANY(${uuidArrayParam(scopeIds)})
+                AND ${notDeleted("a")}
+              UNION
+              SELECT COALESCE(a."occurrenceId", s."occurrenceId") AS "occurrenceId", a.source, a.value
+              FROM scope_obs s
+              JOIN "FinancialEvidenceAlias" a ON a."observationId" = s."observationId"
               WHERE ${notDeleted("a")}
-                AND (a."occurrenceId" = ANY(${uuidArrayParam(scopeIds)}) OR s."observationId" IS NOT NULL)
             )
             SELECT DISTINCT e."occurrenceId"::text AS "occurrenceId",
               b."historicalTransactionId"::text AS "transactionId"
