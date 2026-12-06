@@ -52,6 +52,7 @@ const workerQueueNames = {
 const workerCronSchedules = {
   mailCheck: identityName(workerIdentity.crons.mailCheck),
 };
+const mediaBucketName = "cubby-media";
 
 // Existing names and lifecycle tombstones preserve stored Durable Object namespaces.
 export const productionWorker = defineWorker({
@@ -131,11 +132,11 @@ export const productionWorker = defineWorker({
     // INBOUND_EMAIL_ALLOWED_SENDERS is an optional secret, typed on `Env` in
     // worker-environment.d.ts: `bindings.secret()` would make `cf deploy`
     // refuse to deploy wherever it is unset.
-    R2_BUCKET_NAME: bindings.text("foo"),
-    R2_PUBLIC_URL: bindings.text("https://media.nickysemenza.com"),
+    R2_BUCKET_NAME: bindings.text(mediaBucketName),
+    R2_PUBLIC_URL: bindings.text("https://cubby-media.nickysemenza.com"),
     R2_KEY_PREFIX: bindings.text("cubby"),
     MEDIA_BUCKET: bindings.r2({
-      name: "foo",
+      name: mediaBucketName,
     }),
     GOOGLE_CLIENT_ID: bindings.text(
       "183601884678-9rddrge4anct24rnbvqb5jm5q9fb8oqg.apps.googleusercontent.com",
