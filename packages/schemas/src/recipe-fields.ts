@@ -116,19 +116,19 @@ const optionSharedOutFields = {
   quantity: storedIngredientQuantitySchema.nullish(),
   modifier: z.string().nullish(),
 };
-export const ingredientLineOptionOut = z.object({
+const ingredientLineOptionOut = z.object({
   ...optionSharedOutFields,
   type: z.literal("ingredient"),
   ingredient: sectionIngredientRef,
   recipe: z.null(),
 });
-export const recipeSubRecipeLineOptionOut = z.object({
+const recipeSubRecipeLineOptionOut = z.object({
   ...optionSharedOutFields,
   type: z.literal("recipe"),
   recipe: sectionSubRecipeOptionRef,
   ingredient: z.null(),
 });
-export const recipeLineOptionOut = z.discriminatedUnion("type", [
+const recipeLineOptionOut = z.discriminatedUnion("type", [
   ingredientLineOptionOut,
   recipeSubRecipeLineOptionOut,
 ]);
@@ -204,15 +204,17 @@ export const recipeLineOptionAsInput = (
 
 export const recipeLineAsInput = (
   line: RecipeSectionLineRead,
-): z.infer<typeof recipeIngredientInput> =>
-  recipeIngredientInput.parse({
-    ...line,
+): z.infer<typeof recipeIngredientInput> => {
+  const { options, ...rest } = line;
+  return recipeIngredientInput.parse({
+    ...rest,
     ingredientId: line[LINE_TARGET.ingredientId]?.id ?? null,
     recipeId: line[LINE_TARGET.recipeId]?.id ?? null,
-    ...(line.options !== undefined
-      ? { options: line.options.map(recipeLineOptionAsInput) }
+    ...(options && options.length > 0
+      ? { options: options.map(recipeLineOptionAsInput) }
       : {}),
   });
+};
 
 export const recipeUsageOut = z.object({
   id: z.uuid(),

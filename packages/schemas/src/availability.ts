@@ -58,7 +58,6 @@ export const decisionSourceSchema = z.enum([
   "recipe_default",
   "decision",
 ]);
-export type DecisionSource = z.infer<typeof decisionSourceSchema>;
 
 export const decisionNodeOptionOut = z.object({
   optionIndex: z.number().int().nonnegative(),
@@ -68,9 +67,8 @@ export const decisionNodeOptionOut = z.object({
   amount: amount.nullable(),
   modifier: z.string().nullable(),
 });
-export type DecisionNodeOption = z.infer<typeof decisionNodeOptionOut>;
 
-export const decisionNodeOut = z.object({
+const decisionNodeOut = z.object({
   lineIndex: z.number().int().nonnegative(),
   linePath: z.string(),
   lineId: z.string(),

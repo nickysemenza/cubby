@@ -34,7 +34,6 @@ export {
   recipeLineAsInput,
   recipeLineOptionAsInput,
   recipeLineOptionInput,
-  recipeLineOptionOut,
   type RecipeLineOptionInput,
   type RecipeLineOptionOut,
   type RecipeSectionLineRead,

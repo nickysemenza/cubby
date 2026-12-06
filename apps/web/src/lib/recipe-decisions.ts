@@ -16,7 +16,7 @@ import type {
   SubRecipeDecisionMode,
 } from "@cubby/schemas/recipe-shared";
 
-export type DecisionSource = "primary" | "recipe_default" | "decision";
+type DecisionSource = "primary" | "recipe_default" | "decision";
 
 export type DecisionLineOption =
   | {

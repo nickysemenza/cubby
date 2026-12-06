@@ -190,7 +190,7 @@ export const subRecipeDecisionMode = z.enum(["expand", "on_hand"]);
 export type SubRecipeDecisionMode = z.infer<typeof subRecipeDecisionMode>;
 
 /** Per-line cook/plan decision keyed by transitive line path (`<lineId>` or `<parentLineId>/<childLineId>`). */
-export const recipeLineDecision = z.strictObject({
+const recipeLineDecision = z.strictObject({
   optionIndex: z.number().int().nonnegative().optional(),
   excluded: z.boolean().optional(),
   subRecipeMode: subRecipeDecisionMode.optional(),
