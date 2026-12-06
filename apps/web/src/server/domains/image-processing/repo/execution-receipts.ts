@@ -3,6 +3,7 @@ import { and, desc, eq, sql, type SQLWrapper } from "drizzle-orm";
 import { QueryBuilder } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { imageProcessingEvent } from "~/server/db/retained-tables";
 
 export const receipt = z.object({
@@ -64,6 +65,28 @@ export const imageExecutionReceipts = new QueryBuilder()
     desc(imageProcessingEvent.id),
   )
   .as("imageExecutionReceipts");
+
+/**
+ * Execution receipts scoped to a known set of job IDs so Postgres filters via
+ * `ImageProcessingEvent_job_time_idx` before `DISTINCT ON`.
+ */
+export function imageExecutionReceiptsForJobs(jobIds: readonly string[]) {
+  return new QueryBuilder()
+    .selectDistinctOn([text("id")], receiptColumns)
+    .from(imageProcessingEvent)
+    .where(
+      and(
+        sql`${imageProcessingEvent.jobId} = ANY(${uuidArrayParam(jobIds)})`,
+        eq(imageProcessingEvent.event, "execution.receipt"),
+      ),
+    )
+    .orderBy(
+      text("id"),
+      desc(imageProcessingEvent.occurredAt),
+      desc(imageProcessingEvent.id),
+    )
+    .as("imageExecutionReceipts");
+}
 
 /** Read one attempt through the owning job's event index. */
 export function latestImageExecutionReceipt(

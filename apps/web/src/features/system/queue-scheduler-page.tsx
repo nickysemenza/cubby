@@ -290,7 +290,7 @@ function LaneCards({
                 />
               }
               className={cn(
-                "w-full text-left transition-colors hover:bg-muted/40 focus-visible:outline-2 focus-visible:outline-ring",
+                "flex w-full flex-col justify-start text-left transition-colors hover:bg-muted/40 focus-visible:outline-2 focus-visible:outline-ring",
                 active && "border-primary ring-1 ring-primary",
               )}
             >
@@ -462,6 +462,13 @@ function AsksTable({
             headClassName: NUM_HEAD,
             cellClassName: NUM,
             cell: (row) => formatCount(row.claimed),
+          },
+          {
+            id: "external",
+            header: "External",
+            headClassName: NUM_HEAD,
+            cellClassName: NUM,
+            cell: (row) => formatCount(row.external),
           },
           {
             id: "next",

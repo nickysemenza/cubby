@@ -22,7 +22,7 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam, textArrayParam } from "~/server/db/helpers/query";
 import { device, imageProcessingJob } from "~/server/db/schema";
-import { imageExecutionReceipts } from "~/server/domains/image-processing/repo/execution-receipts";
+import { imageExecutionReceiptsForJobs } from "~/server/domains/image-processing/repo/execution-receipts";
 import {
   IMAGE_CLOUD_ASK_FEATURE,
   IMAGE_DEVICE_ASK_FEATURE,
@@ -57,6 +57,7 @@ const loadFacts = async (
   ids: readonly string[],
 ): Promise<Map<string, Facts>> => {
   if (ids.length === 0) return new Map();
+  const receipts = imageExecutionReceiptsForJobs(ids);
   const result = await unwrapDb(db).execute<{
     id: string;
     charged: string | number | null;
@@ -67,20 +68,17 @@ const loadFacts = async (
     storedState: string;
   }>(sql`
     WITH page_receipts AS MATERIALIZED (
-      SELECT "jobId", number, executor FROM ${imageExecutionReceipts}
-      WHERE "jobId" = ANY(${uuidArrayParam(ids)})
+      SELECT "jobId", number, executor FROM ${receipts}
     ), page_costs AS MATERIALIZED (
-      SELECT owed.input->${"input"}->>${"receiptId"} AS job_id,
+      SELECT j.id::text AS job_id,
         coalesce(sum(a."costMicros"),0)/1000000.0 AS charged,
         coalesce(sum(coalesce((a.raw::jsonb->>'standardCostMicros')::bigint,a."costMicros")),0)/1000000.0 AS standard
-      FROM "Answer" a
-      -- Keep input reads keyed by paid execution Answers, rather than scanning unrelated Ask payloads.
-      JOIN LATERAL (
-        SELECT input FROM "Ask" owed WHERE owed.id=a."askId" LIMIT 1
-      ) owed ON true
-      WHERE a.feature = ANY(${textArrayParam([IMAGE_CLOUD_ASK_FEATURE, IMAGE_DEVICE_ASK_FEATURE, "image.process", "image.process.lift"])})
-        AND owed.input->${"input"}->>${"receiptId"} = ANY(${textArrayParam(ids)})
-      GROUP BY job_id
+      FROM "ImageProcessingJob" j
+      JOIN "Ask" owed ON owed.id = ANY(ARRAY[j."askId", j.id])
+      JOIN "Answer" a ON a."inputHash" = owed."inputHash"
+        AND a.feature = ANY(${textArrayParam([IMAGE_CLOUD_ASK_FEATURE, IMAGE_DEVICE_ASK_FEATURE, "image.process", "image.process.lift"])})
+      WHERE j.id = ANY(${uuidArrayParam(ids)})
+      GROUP BY j.id
     )
     SELECT j.id, j.state AS "storedState", coalesce(cost.charged,0) AS charged,
       coalesce(cost.standard,0) AS standard,
@@ -126,29 +124,34 @@ type Execution = Pick<
  */
 const loadLeaseDevices = async (
   db: Database | DrizzleTransaction,
-  attemptIds: readonly string[],
+  heldAttempts: readonly { jobId: string; attemptId: string }[],
 ): Promise<
   Map<string, { name: string | null; device: DeviceShortcode | null }>
 > => {
-  if (attemptIds.length === 0) return new Map();
+  if (heldAttempts.length === 0) return new Map();
+  const receipts = imageExecutionReceiptsForJobs([
+    ...new Set(heldAttempts.map((entry) => entry.jobId)),
+  ]);
   const rows = await unwrapDb(db)
     .select({
-      token: imageExecutionReceipts.id,
+      token: receipts.id,
       shortcode: device.shortcode,
-      name: sql<string | null>`${imageExecutionReceipts.executor}->>${"name"}`,
+      name: sql<string | null>`${receipts.executor}->>${"name"}`,
     })
-    .from(imageExecutionReceipts)
+    .from(receipts)
     .leftJoin(
       device,
       and(
-        eq(
-          device.installationId,
-          sql`${imageExecutionReceipts.executor}->>${"deviceId"}`,
-        ),
+        eq(device.installationId, sql`${receipts.executor}->>${"deviceId"}`),
         notDeleted(device),
       ),
     )
-    .where(inArray(imageExecutionReceipts.id, [...attemptIds]));
+    .where(
+      inArray(
+        receipts.id,
+        heldAttempts.map((entry) => entry.attemptId),
+      ),
+    );
   return new Map(
     rows.map((row) => [
       row.token,
@@ -218,7 +221,9 @@ const imageJobRead = {
       const holders = await loadLeaseDevices(
         db,
         open.flatMap((row) =>
-          row.leaseUntil && row.attemptId ? [row.attemptId] : [],
+          row.leaseUntil && row.attemptId
+            ? [{ jobId: row.id, attemptId: row.attemptId }]
+            : [],
         ),
       );
       return new Map(

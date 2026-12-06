@@ -8,7 +8,7 @@ import { asc, count, desc, eq } from "drizzle-orm";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { imageProcessingEvent } from "~/server/db/image-processing-schema";
-import { imageExecutionReceipts } from "~/server/domains/image-processing/repo/execution-receipts";
+import { imageExecutionReceiptsForJobs } from "~/server/domains/image-processing/repo/execution-receipts";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 /** Events beyond this stay in storage; the report says how many it left out. */
@@ -62,12 +62,9 @@ export async function imageJobAttemptsReport(
   code: string,
 ): Promise<ReportBlock[]> {
   const jobId = await resolveOrThrow(db, "imageJob", code);
+  const receipts = imageExecutionReceiptsForJobs([jobId]);
   const [attempts, events, [total]] = await Promise.all([
-    getDb(db)
-      .select()
-      .from(imageExecutionReceipts)
-      .where(eq(imageExecutionReceipts.jobId, jobId))
-      .orderBy(desc(imageExecutionReceipts.number)),
+    getDb(db).select().from(receipts).orderBy(desc(receipts.number)),
     getDb(db)
       .select()
       .from(imageProcessingEvent)

@@ -116,6 +116,7 @@ export const upsertCookbook = async (
 ): Promise<{
   output: { id: CookbookShortcode; name: string };
   entityId: CookbookId;
+  productId: ProductId | null;
 }> => {
   const manifest = input.bundleManifest ?? input.rawJson.bundleManifest;
   const rawJson =
@@ -191,6 +192,7 @@ export const upsertCookbook = async (
   ): Promise<{
     output: { id: CookbookShortcode; name: string };
     entityId: CookbookId;
+    productId: ProductId | null;
   }> =>
     withTransaction(db, async (tx) => {
       // Repeat source checks in the writer, including the name-conflict retry.
@@ -241,6 +243,7 @@ export const upsertCookbook = async (
           name: row.name,
         },
         entityId: id,
+        productId: row.productId,
       };
     });
 
