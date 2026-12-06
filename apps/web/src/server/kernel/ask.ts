@@ -2472,25 +2472,27 @@ async function settleUnavailableRoute(
     registry ?? (await (await import("./kernel")).productionKernel()).registry;
   const registered = kinds.asks.get(held.rows[0].feature);
   const lane: GateLane = registered ? askGateLane(kinds, registered) : "money";
-  return repositoryTransactionDatabase(db, async (tx) => {
-    await enterHouseholdGate(tx, "member", undefined, lane);
-    const { rows } = await repositoryQueries(tx).execute<{
-      inputHash: string;
-    }>(sql`UPDATE "Ask" SET "includedRoute" = NULL, executor = NULL
-      WHERE ${changed} RETURNING "inputHash"`);
-    if (!rows[0]) return null;
-    const error = new AskUnknownError(
-      "The included retry route is unavailable",
-      rows[0].inputHash,
-    );
-    await settleUncertainSends(
-      tx,
-      kinds,
-      sql`a.id = ${claim.id}::uuid AND a."claimToken" = ${claim.token}::uuid`,
-      rawError(error),
-    );
-    return error;
-  });
+  return runInBatchGate(() =>
+    repositoryTransactionDatabase(db, async (tx) => {
+      await enterHouseholdGate(tx, "member", undefined, lane);
+      const { rows } = await repositoryQueries(tx).execute<{
+        inputHash: string;
+      }>(sql`UPDATE "Ask" SET "includedRoute" = NULL, executor = NULL
+        WHERE ${changed} RETURNING "inputHash"`);
+      if (!rows[0]) return null;
+      const error = new AskUnknownError(
+        "The included retry route is unavailable",
+        rows[0].inputHash,
+      );
+      await settleUncertainSends(
+        tx,
+        kinds,
+        sql`a.id = ${claim.id}::uuid AND a."claimToken" = ${claim.token}::uuid`,
+        rawError(error),
+      );
+      return error;
+    }),
+  );
 }
 
 /** Fence a producer's handoff to transport after its local preparation and admission. */
@@ -2675,5 +2677,5 @@ export async function settleExternalAsk<I, O>(
       );
       return { status: "settled", output };
     });
-  return mode === "member" ? execute() : runInBatchGate(execute);
+  return runInBatchGate(execute);
 }
