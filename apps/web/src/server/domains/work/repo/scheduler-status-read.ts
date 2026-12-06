@@ -22,6 +22,13 @@ import { quietHoursEnd } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
 import { cubbyDriftCheckWhere } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { rebuildDeclarations } from "~/server/generic/derived/repo/rebuild";
+import {
+  catchUpCursor,
+  DERIVED_CATCH_UP_PASS,
+  DERIVED_SNAPSHOT_PASS,
+  snapshotCursor,
+} from "~/server/generic/derived/repo/snapshot-state";
 import { askHasLiveWaiter, scopeClaimOrder } from "~/server/kernel/claim";
 import {
   allocateFairSlots,
@@ -100,7 +107,11 @@ function passGateLane(
   ) {
     return "media";
   }
-  if (passName.startsWith("embedding.") || passName.startsWith("location.")) {
+  if (
+    passName.startsWith("embedding.") ||
+    passName.startsWith("location.") ||
+    passName.startsWith("derived.")
+  ) {
     return "catalog";
   }
   if (passName.startsWith("mail.") || passName.includes("mailbox")) {
@@ -122,6 +133,62 @@ function passGroupWeight(entries: readonly ScheduledPassEntry[]): number {
     if (w > maxWeight) maxWeight = w;
   }
   return maxWeight;
+}
+
+function describePassDetail(
+  name: string,
+  entries: readonly ScheduledPassEntry[],
+): string | null {
+  const active =
+    entries.find((e) => e.state === "running") ??
+    entries.find((e) => e.state === "waiting") ??
+    entries.find((e) => e.state === "due") ??
+    entries.find((e) => e.state === "failed");
+  if (!active) return null;
+
+  const waitSuffix =
+    active.state === "waiting" && active.waitCause
+      ? ` · ${active.waitCause}`
+      : "";
+
+  if (name === DERIVED_SNAPSHOT_PASS) {
+    try {
+      const cursor = snapshotCursor(active.cursor);
+      if (cursor.target) {
+        const decl = rebuildDeclarations().find(
+          (entry) => entry.target === cursor.target,
+        );
+        const phase = decl?.rebuildPhase ?? "facts";
+        const pages = cursor.pages > 0 ? ` (${cursor.pages} pages)` : "";
+        return `${phase} · ${cursor.target}${pages}${waitSuffix}`;
+      }
+    } catch {
+      // SILENT: older pass cursor shapes fall back to omitting detail.
+    }
+  }
+
+  if (name === DERIVED_CATCH_UP_PASS) {
+    try {
+      const cursor = catchUpCursor(active.cursor);
+      if (cursor.dirtySearchRefs.length > 0) {
+        return `search · ${cursor.dirtySearchRefs.length} updated${waitSuffix}`;
+      }
+      if (cursor.phase === "recipe_totals") {
+        return `recipe totals${waitSuffix}`;
+      }
+      const searchDecl = rebuildDeclarations().filter(
+        (entry) => entry.rebuildPhase === "search",
+      )[cursor.kindIndex];
+      return `search${searchDecl ? ` · ${searchDecl.entity}` : ""}${waitSuffix}`;
+    } catch {
+      // SILENT: older pass cursor shapes fall back to omitting detail.
+    }
+  }
+
+  if (active.state === "waiting" && active.waitCause) {
+    return active.waitCause;
+  }
+  return null;
 }
 
 function pickActionTarget(
@@ -497,6 +564,7 @@ export async function readSchedulerStatus(
         nextTickSlots: passPreviewQuotas.get(name) ?? 0,
         lastDurationMs,
         lastDoneAt,
+        detail: describePassDetail(name, entries),
         actionTarget: pickActionTarget(entries),
       };
     })

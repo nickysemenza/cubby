@@ -548,7 +548,16 @@ function PassesTable({
             header: "Pass",
             rowHeader: true,
             cellClassName: "font-mono",
-            cell: (row) => row.name,
+            cell: (row) => (
+              <div className="min-w-0">
+                <div>{row.name}</div>
+                {row.detail ? (
+                  <div className="truncate font-sans text-xs font-normal text-muted-foreground">
+                    {row.detail}
+                  </div>
+                ) : null}
+              </div>
+            ),
           },
           {
             id: "lane",

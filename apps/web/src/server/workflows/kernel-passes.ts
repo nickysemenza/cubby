@@ -4,6 +4,7 @@ import { shopSyncPass } from "~/server/domains/shop/operations/sync";
 import { defineModule, type Pass } from "~/server/kernel/api";
 import { recheckCausePass } from "~/server/kernel/recheck-cause";
 
+import { derivedCatchUpPass } from "./derived-catch-up-pass";
 import { derivedSnapshotPass } from "./derived-snapshot-pass";
 import { drainPass } from "./drain-pass";
 /**
@@ -28,6 +29,7 @@ import {
 const WORKFLOW_PASSES: readonly Pass[] = [
   shopSyncPass,
   locationInventoryPass,
+  derivedCatchUpPass,
   derivedSnapshotPass,
   drainPass,
   retentionPass,

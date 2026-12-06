@@ -288,7 +288,7 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
                 }),
               )
             : write.columns;
-        if (write.created || changed.length)
+        if (write.created || changed.length) {
           await requestSnapshotForWrite(
             db,
             name,
@@ -296,6 +296,28 @@ export function createKernel(modules: readonly DomainModule[]): Kernel {
             !!write.created,
             (tx) => wakeAfterCommit(tx, { routine: true }),
           );
+          const { searchableEntitySchema } =
+            await import("@cubby/schemas/search");
+          const searchable = write.entity
+            ? searchableEntitySchema.safeParse(write.entity)
+            : null;
+          const needsRecipeTotalsCatchUp =
+            name === "Recipe" ||
+            name === "RecipeSection" ||
+            name === "RecipeSectionIngredient";
+          if (searchable?.success || needsRecipeTotalsCatchUp) {
+            const { requestDerivedCatchUp } =
+              await import("~/server/generic/derived/repo/rebuild");
+            const dirtySearchRefs =
+              searchable?.success && !write.created && write.ids.length <= 20
+                ? write.ids.map((entityId) => ({
+                    entityKind: searchable.data,
+                    entityId,
+                  }))
+                : undefined;
+            await requestDerivedCatchUp(db, { dirtySearchRefs });
+          }
+        }
       }
       const read = readsColumns(name, write.columns);
       const capability = write.entity

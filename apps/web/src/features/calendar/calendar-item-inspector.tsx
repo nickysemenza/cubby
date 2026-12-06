@@ -1,5 +1,6 @@
 import { calendarItemKey, type CalendarItem } from "@cubby/schemas/calendar";
 import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/csr/ArrowSquareOut";
+import { CircleDashedIcon } from "@phosphor-icons/react/dist/csr/CircleDashed";
 import { PackageIcon } from "@phosphor-icons/react/dist/csr/Package";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -348,6 +349,7 @@ function EditableCalendarItem({
           step="0.01"
         />
       )}
+      {item.kind === "meal" && <MealTotalsPendingNotice item={item} />}
       {item.kind === "meal" && (
         <DuplicateMealButton mealId={item.id} onDuplicated={onSaved} />
       )}
@@ -368,6 +370,21 @@ function EditableCalendarItem({
     </Overlay>
   ) : (
     content
+  );
+}
+
+function MealTotalsPendingNotice({ item }: { item: CalendarItem }) {
+  if (
+    item.kind !== "meal" ||
+    (item.mealTotals.cost.status !== "pending" &&
+      item.mealTotals.kcal.status !== "pending")
+  )
+    return null;
+  return (
+    <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+      <CircleDashedIcon className="size-3.5 shrink-0" aria-hidden />
+      <span>Calculating cost and nutrition totals…</span>
+    </p>
   );
 }
 
@@ -432,6 +449,7 @@ function ReadOnlyCalendarItem({
           <CalendarItemPresentation item={item} variant="card" />
         </div>
       )}
+      {item.kind === "meal" && <MealTotalsPendingNotice item={item} />}
       {facts.length > 0 && (
         <FactsDensityProvider density="compact">
           <Facts layout="list" facts={facts} />

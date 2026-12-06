@@ -2524,6 +2524,13 @@ export class HouseholdMachineryDurableObject
           now,
         },
         {
+          name: "derived.catch-up",
+          key: "default",
+          routine: false,
+          activeStart: "restart",
+          now,
+        },
+        {
           name: "derived.snapshot",
           key: "default",
           routine: true,

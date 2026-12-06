@@ -124,6 +124,37 @@ it("rebases the waterfall to the earliest active fetch after a delayed refetch w
     expect(lexicalBar?.style.width).toBe("50%");
     expect(semanticBar?.style.left).toBe("min(100% - 1px, 5%)");
     expect(semanticBar?.style.width).toBe("95%");
+    expect(screen.queryByText(/not yet indexed/i)).toBeNull();
+  } finally {
+    ui.unmount();
+  }
+});
+
+it("shows unindexed count in SearchDiagnosticsBar only when above zero", () => {
+  const diagnostics: SearchDiagnostics = {
+    totalMs: 22,
+    readPolicy: "cached",
+    returnedCount: 0,
+    unindexedCount: 12,
+    stages: [],
+  };
+  const ui = render(
+    <SearchDiagnosticsBar
+      lanes={[
+        {
+          id: "lexical",
+          label: "Lexical",
+          state: "ready",
+          startedAtOffsetMs: 0,
+          clientMs: 30,
+          resultCount: 0,
+          diagnostics,
+        },
+      ]}
+    />,
+  );
+  try {
+    expect(screen.getByText("12 not yet indexed")).toBeVisible();
   } finally {
     ui.unmount();
   }

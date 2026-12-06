@@ -152,6 +152,7 @@ const syntheticSnapshot: SchedulerStatus = {
       nextTickSlots: 4,
       lastDurationMs: 420,
       lastDoneAt: at(-1),
+      detail: "facts · product.readFacts (12 pages)",
       actionTarget: {
         name: "image.metadata",
         key: "00000000-0000-0000-0000-000000000001:rev1",
@@ -280,6 +281,9 @@ describe("QueueSchedulerPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Passes" }));
     expect(
       screen.getByText("Next Durable Object pass tick (8-slot WDRR)"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("facts · product.readFacts (12 pages)"),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Promote" }));
     await waitFor(() =>

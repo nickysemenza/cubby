@@ -33,6 +33,7 @@ import {
   searchMatchFieldSql,
   searchMatchKindSql,
   searchRequestedRows,
+  unindexedSearchDocumentsSql,
 } from "~/server/generic/search/repo/search-document";
 import {
   buildPrefixTsQuery,
@@ -161,6 +162,7 @@ const groupedLexicalBatchSchema = z.object({
   countsByKind: groupedSearchOutSchema.shape.countsByKind,
   directCount: z.number().int().nonnegative(),
   fuzzyCount: z.number().int().nonnegative(),
+  unindexedCount: z.number().int().nonnegative(),
 });
 
 const textArray = (values: string[]) =>
@@ -184,6 +186,7 @@ async function findGroupedLexicalCandidates(
   countsByKind: Record<string, number>;
   directCount: number;
   fuzzyCount: number;
+  unindexedCount: number;
   candidates: InternalSearchCandidate[];
   preloadedProducts: Map<string, PreloadedProductProjection>;
 }> {
@@ -195,6 +198,7 @@ async function findGroupedLexicalCandidates(
       countsByKind: {},
       directCount: 0,
       fuzzyCount: 0,
+      unindexedCount: 0,
     };
   const entityKinds = input.entityKinds?.length
     ? input.entityKinds
@@ -410,7 +414,12 @@ async function findGroupedLexicalCandidates(
     SELECT
       facets."countsByKind", facets."directCount",
       (SELECT count(*)::integer FROM fuzzy) AS "fuzzyCount",
-      (SELECT coalesce(jsonb_agg(hits), '[]'::jsonb) FROM hits) AS hits
+      (SELECT coalesce(jsonb_agg(hits), '[]'::jsonb) FROM hits) AS hits,
+      CASE
+        WHEN ${entityKinds.length === 1 ? sql`TRUE` : sql`facets."directCount" < 12`}
+          THEN ${unindexedSearchDocumentsSql(entityKinds)}
+        ELSE 0
+      END AS "unindexedCount"
     FROM facets
   `,
       );
@@ -427,7 +436,7 @@ async function findGroupedLexicalCandidates(
 
   const preloadedProducts = new Map<string, PreloadedProductProjection>();
   const candidates: InternalSearchCandidate[] = [];
-  const { hits, countsByKind, directCount, fuzzyCount } = batch;
+  const { hits, countsByKind, directCount, fuzzyCount, unindexedCount } = batch;
   for (const row of hits) {
     const projected = row.fieldFacts !== null;
     candidates.push({
@@ -487,6 +496,7 @@ async function findGroupedLexicalCandidates(
     countsByKind,
     directCount,
     fuzzyCount,
+    unindexedCount,
   };
 }
 
@@ -999,6 +1009,7 @@ export async function findGroupedSearchHits(
     countsByKind,
     directCount,
     fuzzyCount,
+    unindexedCount,
   } = await timings.measure("sql", () =>
     findGroupedLexicalCandidates(db, input, tsQuery),
   );
@@ -1020,6 +1031,7 @@ export async function findGroupedSearchHits(
       usedFuzzy: fuzzyCount > 0,
       candidateCount: candidates.length,
       returnedCount: groups.length,
+      ...(unindexedCount > 0 ? { unindexedCount } : {}),
     }),
   };
 }

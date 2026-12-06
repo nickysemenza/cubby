@@ -1,0 +1,190 @@
+import type { KernelJson } from "@cubby/schemas/kernel/machinery";
+import {
+  isEmbeddableEntity,
+  searchableEntitySchema,
+} from "@cubby/schemas/search";
+
+import type { Database } from "~/server/db/database";
+import {
+  isDerivedSink,
+  type DerivedComputes,
+} from "~/server/generic/derived/repo/compute";
+import {
+  enumerateStaleRecipeTotals,
+  enumerateUnindexedSearchEntities,
+  rebuildDeclarations,
+} from "~/server/generic/derived/repo/rebuild";
+import {
+  catchUpCursor,
+  type DerivedCatchUpCursor,
+} from "~/server/generic/derived/repo/snapshot-state";
+import {
+  prepareSearchDocuments,
+  publishPreparedSearchDocuments,
+} from "~/server/generic/search/repo/search-document";
+import type { Claim, PassResult } from "~/server/kernel/api";
+import {
+  productionEmbeddingRefreshPort,
+  scheduleEmbeddingSync,
+  schedulePhotoEmbeddingSync,
+} from "~/server/workflows/background-tasks/embedding";
+
+const RECIPE_TOTALS_BATCH_SIZE = 20;
+const SEARCH_CATCH_UP_BATCH_SIZE = 50;
+
+/**
+ * Immediate catalog-lane catch-up for stale `Recipe.totals` and missing
+ * `SearchDocument` rows. Runs ahead of the full `derived.snapshot` cycle so
+ * newly imported recipes and bulk writes become searchable and costed within
+ * seconds instead of waiting behind full quality sweeps.
+ */
+export async function catchUpDerivedPage(
+  db: Database,
+  computes: DerivedComputes,
+  raw: KernelJson | null,
+  _claim: Claim,
+): Promise<PassResult> {
+  const cursor = catchUpCursor(raw);
+
+  if (cursor.dirtySearchRefs.length > 0) {
+    const batch = cursor.dirtySearchRefs.slice(0, SEARCH_CATCH_UP_BATCH_SIZE);
+    const remaining = cursor.dirtySearchRefs.slice(batch.length);
+    const prepared = await prepareSearchDocuments(db, batch);
+    const hasEmbeddable = batch.some((ref) =>
+      isEmbeddableEntity(ref.entityKind),
+    );
+    const hasImage = batch.some((ref) => ref.entityKind === "image");
+    const nextCursor: DerivedCatchUpCursor = {
+      phase: "recipe_totals",
+      afterRecipeId: null,
+      kindIndex: 0,
+      skippedIds: [],
+      dirtySearchRefs: remaining,
+      processed: cursor.processed + prepared.entries.length,
+    };
+    return {
+      cursor: nextCursor,
+      done: false,
+      async publish(tx) {
+        await publishPreparedSearchDocuments(tx, prepared);
+        if (
+          productionEmbeddingRefreshPort.configured() &&
+          (prepared.entries.length > 0 || prepared.missing.length > 0)
+        ) {
+          if (hasEmbeddable) {
+            await scheduleEmbeddingSync(tx);
+          }
+          if (hasImage) {
+            await schedulePhotoEmbeddingSync(tx);
+          }
+        }
+      },
+    };
+  }
+
+  if (cursor.phase === "recipe_totals") {
+    const ids = await enumerateStaleRecipeTotals(
+      db,
+      cursor.afterRecipeId,
+      RECIPE_TOTALS_BATCH_SIZE,
+    );
+    if (ids.length > 0) {
+      const compute = computes["recipe.totals"];
+      if (!compute || !isDerivedSink(compute)) {
+        throw new Error("Rebuild compute missing or not a sink: recipe.totals");
+      }
+      const prepared = await compute.prepare(db, ids);
+      const moreRecipes = ids.length === RECIPE_TOTALS_BATCH_SIZE;
+      const nextCursor: DerivedCatchUpCursor = {
+        phase: moreRecipes ? "recipe_totals" : "search",
+        afterRecipeId: moreRecipes ? (ids.at(-1) ?? null) : null,
+        kindIndex: 0,
+        skippedIds: [],
+        dirtySearchRefs: [],
+        processed: cursor.processed + ids.length,
+      };
+      return {
+        cursor: nextCursor,
+        done: false,
+        async publish(tx) {
+          await compute.publish(tx, ids, prepared, 0);
+        },
+      };
+    }
+  }
+
+  const searchDeclarations = rebuildDeclarations().filter(
+    (entry) => entry.rebuildPhase === "search",
+  );
+  let kindIndex = cursor.phase === "search" ? cursor.kindIndex : 0;
+  let skippedIds = cursor.phase === "search" ? cursor.skippedIds : [];
+
+  while (kindIndex < searchDeclarations.length) {
+    const declaration = searchDeclarations[kindIndex]!;
+    const entity = searchableEntitySchema.parse(declaration.entity);
+    const ids = await enumerateUnindexedSearchEntities(
+      db,
+      entity,
+      declaration.table,
+      skippedIds,
+      SEARCH_CATCH_UP_BATCH_SIZE,
+    );
+    if (ids.length === 0) {
+      kindIndex += 1;
+      skippedIds = [];
+      continue;
+    }
+
+    const prepared = await prepareSearchDocuments(
+      db,
+      ids.map((entityId) => ({ entityKind: entity, entityId })),
+    );
+    const nextSkipped = [
+      ...skippedIds,
+      ...prepared.missing.map((ref) => ref.entityId),
+    ];
+    const moreInKind =
+      ids.length === SEARCH_CATCH_UP_BATCH_SIZE && prepared.entries.length > 0;
+    const nextKindIndex = moreInKind ? kindIndex : kindIndex + 1;
+    const done = nextKindIndex >= searchDeclarations.length;
+    const nextCursor: DerivedCatchUpCursor = {
+      phase: "search",
+      afterRecipeId: null,
+      kindIndex: nextKindIndex,
+      skippedIds: moreInKind ? nextSkipped : [],
+      dirtySearchRefs: [],
+      processed: cursor.processed + prepared.entries.length,
+    };
+
+    return {
+      cursor: nextCursor,
+      done,
+      async publish(tx) {
+        await publishPreparedSearchDocuments(tx, prepared);
+        if (
+          productionEmbeddingRefreshPort.configured() &&
+          (prepared.entries.length > 0 || prepared.missing.length > 0)
+        ) {
+          if (isEmbeddableEntity(entity)) {
+            await scheduleEmbeddingSync(tx);
+          }
+          if (entity === "image") {
+            await schedulePhotoEmbeddingSync(tx);
+          }
+        }
+      },
+    };
+  }
+
+  return {
+    cursor: {
+      phase: "search",
+      afterRecipeId: null,
+      kindIndex: searchDeclarations.length,
+      skippedIds: [],
+      dirtySearchRefs: [],
+      processed: cursor.processed,
+    },
+    done: true,
+  };
+}

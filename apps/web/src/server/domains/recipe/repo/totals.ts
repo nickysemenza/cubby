@@ -106,7 +106,7 @@ const markRecipeTotalsFresh = async (
   return changed.rows.filter((row) => row.changed).map((row) => row.id);
 };
 
-/** Persist stale totals; the next hourly pass rebuilds them from current sources. */
+/** Persist stale totals; the next catch-up or snapshot pass rebuilds them from current sources. */
 export const markRecipesStale = async (
   db: Database | DrizzleTransaction,
   ids: RecipeId[],

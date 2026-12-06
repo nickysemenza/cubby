@@ -1,4 +1,6 @@
+import { entitySchema } from "@cubby/schemas/entity";
 import type { KernelJson } from "@cubby/schemas/kernel/machinery";
+import type { SearchableEntity } from "@cubby/schemas/search";
 import { workQueueGapViews } from "@cubby/schemas/work-queue";
 import { workQueueGapChecks } from "@cubby/schemas/work-queue-policy";
 import { sql, type SQL } from "drizzle-orm";
@@ -9,6 +11,7 @@ import {
   type EntityStoredDerivedDeclaration,
 } from "~/server/db/derived-declarations";
 import { textArrayParam } from "~/server/db/helpers/array-param";
+import { runAfterCommit } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { researchQualityGapWhere } from "~/server/db/quality-snapshot-schema";
@@ -24,9 +27,13 @@ import {
   type DerivedComputed,
 } from "~/server/generic/derived/repo/compute";
 import {
+  catchUpCursor,
+  DERIVED_CATCH_UP_KEY,
+  DERIVED_CATCH_UP_PASS,
   DERIVED_SNAPSHOT_KEY,
   DERIVED_SNAPSHOT_PASS,
   snapshotCursor,
+  type DirtySearchRef,
   type SnapshotCursor,
 } from "~/server/generic/derived/repo/snapshot-state";
 import { ClaimLapsedError } from "~/server/kernel/claim";
@@ -275,6 +282,99 @@ export async function requestDerivedRebuild(
   return { existing };
 }
 
+const MAX_DIRTY_SEARCH_REFS = 100;
+
+type CatchUpRequestItem = {
+  memberRequested: boolean;
+  dirtySearchRefs: readonly DirtySearchRef[];
+};
+
+function mergeDirtySearchRefs(
+  ...lists: readonly (readonly DirtySearchRef[])[]
+): DirtySearchRef[] {
+  const seen = new Set<string>();
+  const merged: DirtySearchRef[] = [];
+  for (const list of lists) {
+    for (const ref of list) {
+      const key = `${ref.entityKind}:${ref.entityId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(ref);
+      if (merged.length >= MAX_DIRTY_SEARCH_REFS) return merged;
+    }
+  }
+  return merged;
+}
+
+/**
+ * Schedule the immediate catalog-lane catch-up for updated `SearchDocument`
+ * rows, stale `Recipe.totals`, and missing `SearchDocument` rows. Coalesces
+ * per transaction via `runAfterCommit` and adds zero SQL statements to the
+ * caller's write transaction.
+ */
+export async function requestDerivedCatchUp(
+  db: RepositoryQueryInput,
+  options: {
+    memberRequested?: boolean;
+    dirtySearchRefs?: readonly DirtySearchRef[];
+  } = {},
+): Promise<boolean> {
+  let scheduled = false;
+  await runAfterCommit<CatchUpRequestItem>(db, {
+    key: DERIVED_CATCH_UP_PASS,
+    items: [
+      {
+        memberRequested: options.memberRequested === true,
+        dirtySearchRefs: options.dirtySearchRefs ?? [],
+      },
+    ],
+    flush: async (_committedDb, items) => {
+      const memberRequested = items.some((item) => item.memberRequested);
+      const requestedDirty = mergeDirtySearchRefs(
+        ...items.map((item) => item.dirtySearchRefs),
+      );
+      const existing = await getScheduledMachineryPassRpc(
+        DERIVED_CATCH_UP_PASS,
+        DERIVED_CATCH_UP_KEY,
+      );
+      if (
+        !memberRequested &&
+        requestedDirty.length === 0 &&
+        existing &&
+        existing.state !== "idle" &&
+        (existing.restartPending ||
+          (existing.state === "due" && !existing.routine))
+      ) {
+        return;
+      }
+      const existingCursorDirty =
+        existing && existing.state !== "idle" && existing.state !== "running"
+          ? catchUpCursor(existing.cursor).dirtySearchRefs
+          : [];
+      const existingRestartDirty =
+        existing && existing.restartPending
+          ? catchUpCursor(existing.restartCursor).dirtySearchRefs
+          : [];
+      const mergedDirty = mergeDirtySearchRefs(
+        existingCursorDirty,
+        existingRestartDirty,
+        requestedDirty,
+      );
+      const result = await scheduleMachineryPassRpc({
+        name: DERIVED_CATCH_UP_PASS,
+        key: DERIVED_CATCH_UP_KEY,
+        cursor: mergedDirty.length > 0 ? { dirtySearchRefs: mergedDirty } : {},
+        routine: false,
+        memberRequested,
+        activeStart: mergedDirty.length > 0 ? "restart-now" : "restart",
+        priority: 0,
+      });
+      scheduled = result?.scheduled ?? false;
+    },
+  });
+  return scheduled;
+}
+
 let rebuildInputs: Map<string, Set<string> | null> | undefined;
 
 /** Only declared inputs of a bulk computation can owe a new snapshot. */
@@ -395,6 +495,59 @@ export async function carrySnapshotHistoryIntoRestart(
     },
     `${DERIVED_SNAPSHOT_PASS}:carry-history`,
   );
+}
+
+/** Enumerate stale recipes (`totalsComputedAt IS NULL OR totals IS NULL`) via partial index. */
+export async function enumerateStaleRecipeTotals(
+  db: Database,
+  afterRecipeId: string | null,
+  limit: number,
+): Promise<string[]> {
+  const { rows } = await getDb(db).execute<{ id: string }>(sql`
+    SELECT r.id::text AS id
+    FROM "Recipe" r
+    JOIN "Entity" e ON e.id = r.id AND e.kind = ${entitySchema.enum.recipe}
+    WHERE ${notDeleted("r")}
+      AND ${notDeleted("e")}
+      AND e."mergedIntoId" IS NULL
+      AND (r."totalsComputedAt" IS NULL OR r.totals IS NULL)
+      ${afterRecipeId ? sql`AND r.id > ${afterRecipeId}::uuid` : sql``}
+    ORDER BY r.id
+    LIMIT ${limit}
+  `);
+  return rows.map((row) => row.id);
+}
+
+/** Enumerate live unmerged rows of one searchable entity missing a live SearchDocument. */
+export async function enumerateUnindexedSearchEntities(
+  db: Database,
+  entity: SearchableEntity,
+  table: string,
+  skippedIds: readonly string[],
+  limit: number,
+): Promise<string[]> {
+  const { rows } = await getDb(db).execute<{ id: string }>(sql`
+    SELECT source.id::text AS id
+    FROM ${sql.identifier(table)} source
+    JOIN "Entity" e ON e.id = source.id AND e.kind = ${entity}
+    WHERE ${notDeleted("source")}
+      AND ${notDeleted("e")}
+      AND e."mergedIntoId" IS NULL
+      ${
+        skippedIds.length > 0
+          ? sql`AND source.id <> ALL(${uuidArrayParam(skippedIds)})`
+          : sql``
+      }
+      AND NOT EXISTS (
+        SELECT 1
+        FROM "SearchDocument" sd
+        WHERE sd."entityKind" = ${entity}
+          AND sd."entityId" = source.id
+          AND ${notDeleted("sd")}
+      )
+    LIMIT ${limit}
+  `);
+  return rows.map((row) => row.id);
 }
 
 /** Isolate failed publication and its queued effects in the page's savepoint. */
