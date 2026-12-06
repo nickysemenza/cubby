@@ -58,7 +58,6 @@ import {
 import {
   HouseholdWriteBusyError,
   householdWrite,
-  type GateLane,
   type WriteMode,
 } from "./gate";
 import {
@@ -758,11 +757,6 @@ function supersededBy(
     : null;
 }
 
-function driftGateLane(registry: KernelRegistry, scopeKind: string): GateLane {
-  if (scopeKind === "emailState") return "mail";
-  return registry.laneOf(scopeKind);
-}
-
 async function approveOne(
   db: Database,
   registry: KernelRegistry,
@@ -781,7 +775,6 @@ async function approveOne(
   },
 ): Promise<ApprovalOutcome> {
   const of = { scope, proposalHash };
-  const lane = driftGateLane(registry, scope.kind);
   try {
     return await householdWrite(
       db,
@@ -982,7 +975,7 @@ async function approveOne(
         ]);
         return { ...of, status: "applied", rule };
       },
-      { mode: options.mode, lane },
+      { mode: options.mode },
     );
   } catch (error) {
     if (error instanceof RefusedApproval) return { ...of, ...error.outcome };
@@ -1063,7 +1056,6 @@ export async function approveByCubby(
   // Only a proposal still waiting on Cubby's check becomes a Member hold;
   // the scope's other gaps stay. The write gate orders it with any refresh,
   // so it never names a hash a refresh has replaced.
-  const lane = driftGateLane(registry, scope.kind);
   let held: { rows: { found: number }[] };
   try {
     held = await householdWrite(
@@ -1095,7 +1087,7 @@ export async function approveByCubby(
           );
         return updated;
       },
-      { mode: "background", lane },
+      { mode: "background" },
     );
   } catch (error) {
     if (error instanceof HouseholdWriteBusyError) {

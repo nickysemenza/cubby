@@ -736,6 +736,7 @@ export class HouseholdMachineryDurableObject
         lastDrainedAtMs: now,
         immediateDirty,
         routineDirty,
+        dirtySeq: current.dirtySeq + 1,
         nextImmediateWakeAtMs,
         nextRoutineWakeAtMs,
       })

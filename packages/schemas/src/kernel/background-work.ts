@@ -33,12 +33,11 @@ export const drainProgress = z.object({
   processed: z.number().int().nonnegative(),
 });
 
-export const backgroundWorkSources = z.object({
+const backgroundWorkSources = z.object({
   passesAvailable: z.boolean(),
   runsAvailable: z.boolean(),
   runsTruncated: z.boolean(),
 });
-export type BackgroundWorkSources = z.infer<typeof backgroundWorkSources>;
 
 /** A bounded observation of work, with public identities and no frozen inputs. */
 export const backgroundWork = z.object({

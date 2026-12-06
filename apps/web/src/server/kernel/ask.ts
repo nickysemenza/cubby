@@ -2464,33 +2464,33 @@ async function settleUnavailableRoute(
   const changed = sql`id = ${claim.id}::uuid AND state = ${ASK.queued} AND "claimToken" = ${claim.token}::uuid
     AND "claimDeadline" > clock_timestamp() AND "cancelledAt" IS NULL
     AND "includedRoute" IS NOT NULL AND "includedRoute" IS DISTINCT FROM ${route}`;
-  const held = await repositoryQueries(db).execute<{ exists: number }>(
-    sql`SELECT 1 AS exists FROM "Ask" WHERE ${changed}`,
+  const held = await repositoryQueries(db).execute<{ feature: string }>(
+    sql`SELECT feature FROM "Ask" WHERE ${changed}`,
   );
-  if (!held.rows.length) return null;
+  if (!held.rows[0]) return null;
   const kinds =
     registry ?? (await (await import("./kernel")).productionKernel()).registry;
-  return runInBatchGate(() =>
-    repositoryTransactionDatabase(db, async (tx) => {
-      await enterHouseholdGate(tx);
-      const { rows } = await repositoryQueries(tx).execute<{
-        inputHash: string;
-      }>(sql`UPDATE "Ask" SET "includedRoute" = NULL, executor = NULL
-        WHERE ${changed} RETURNING "inputHash"`);
-      if (!rows[0]) return null;
-      const error = new AskUnknownError(
-        "The included retry route is unavailable",
-        rows[0].inputHash,
-      );
-      await settleUncertainSends(
-        tx,
-        kinds,
-        sql`a.id = ${claim.id}::uuid AND a."claimToken" = ${claim.token}::uuid`,
-        rawError(error),
-      );
-      return error;
-    }),
-  );
+  const registered = kinds.asks.get(held.rows[0].feature);
+  const lane: GateLane = registered ? askGateLane(kinds, registered) : "money";
+  return repositoryTransactionDatabase(db, async (tx) => {
+    await enterHouseholdGate(tx, "member", undefined, lane);
+    const { rows } = await repositoryQueries(tx).execute<{
+      inputHash: string;
+    }>(sql`UPDATE "Ask" SET "includedRoute" = NULL, executor = NULL
+      WHERE ${changed} RETURNING "inputHash"`);
+    if (!rows[0]) return null;
+    const error = new AskUnknownError(
+      "The included retry route is unavailable",
+      rows[0].inputHash,
+    );
+    await settleUncertainSends(
+      tx,
+      kinds,
+      sql`a.id = ${claim.id}::uuid AND a."claimToken" = ${claim.token}::uuid`,
+      rawError(error),
+    );
+    return error;
+  });
 }
 
 /** Fence a producer's handoff to transport after its local preparation and admission. */

@@ -2,7 +2,7 @@ import type { ScheduledJob } from "@cubby/schemas/scheduled-jobs";
 
 export const STALE_RUN_CHECK_INTERVAL_MS = 15 * 60_000;
 
-export const SCHEDULE_LABELS = {
+const SCHEDULE_LABELS = {
   hourly: "Hourly 07:00–22:00 PT",
   watchdog: "Every 15m 07:00–22:00 PT",
   twiceDaily: "07:00 & 19:00 PT",

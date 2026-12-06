@@ -779,10 +779,9 @@ async function fetchOrLoadBufferedPage(params: {
   }
   const fetched = await retryDoCall<ShopRead<ShopOrders>>(
     async () =>
-      await account.searchOrders(
-        request,
-        input.mode === "backfill" ? { paced: true } : undefined,
-      ),
+      input.mode === "backfill"
+        ? await account.searchOrders(request, { paced: true })
+        : await account.searchOrders(request),
     { maxAttempts: 2 },
   );
   if (fetched.ok) {

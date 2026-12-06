@@ -313,7 +313,7 @@ async function publishPassPage<T>(
  * `effectKey` is provided so a crash between Neon commit and DO checkpoint or
  * settlement acknowledgment cannot double-apply non-idempotent effects.
  */
-export async function runIdempotentPassEffect(
+async function runIdempotentPassEffect(
   tx: Database,
   passName: string,
   passKey: string,
