@@ -30,6 +30,7 @@ import type { IndexedSection } from "~/ui/data-table/indexed-sections";
 import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { Panel } from "~/ui/layout/panel";
 import { Button } from "~/ui/primitives/button";
+import { RecordPillHost } from "~/ui/records/record-pill";
 
 import type { GenericDetailEntity } from "./detail-record";
 
@@ -255,17 +256,19 @@ function ConnectionMap({
         </span>
       </Panel>
       {linked.length > 0 ? (
-        <ul className="relative min-w-0 pl-4 before:absolute before:top-2.75 before:bottom-2.75 before:left-0 before:border-l before:border-hairline-strong before:content-['']">
-          {mapRows(linked, relations).map((row) => (
-            <ConnectionRow
-              key={row.view.viewKey}
-              row={row}
-              entity={entity}
-              recordId={recordId}
-              onJump={jump}
-            />
-          ))}
-        </ul>
+        <RecordPillHost host="strip">
+          <ul className="relative min-w-0 pl-4 before:absolute before:top-2.75 before:bottom-2.75 before:left-0 before:border-l before:border-hairline-strong before:content-['']">
+            {mapRows(linked, relations).map((row) => (
+              <ConnectionRow
+                key={row.view.viewKey}
+                row={row}
+                entity={entity}
+                recordId={recordId}
+                onJump={jump}
+              />
+            ))}
+          </ul>
+        </RecordPillHost>
       ) : null}
       {unlinked.length > 0 ? (
         <div className="flex min-w-0 flex-wrap items-center gap-1 @min-[47.5rem]/record:col-start-2">
