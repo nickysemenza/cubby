@@ -25,10 +25,10 @@ import {
   terminalAskRecoveryAt,
 } from "~/server/kernel/ask-rejection";
 import { isoText } from "~/server/kernel/sql-time";
+import { askWork, claimWork } from "~/server/kernel/work-state";
 
 import type { KernelRegistry } from "./registry";
 import { NO_COST_ASK_ROUTES, noCostAskRoute, RECORD_WAITER } from "./vocab";
-import { askWork, claimWork } from "./work-state";
 
 export const ASK_OUTCOME_FIELD = "outcome";
 export const askOutcomes = ["retry", "abandoned"] as const;

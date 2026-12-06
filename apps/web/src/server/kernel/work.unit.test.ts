@@ -14,10 +14,12 @@ const runSummary = (
   overrides: Partial<ActiveRunSummary> = {},
 ): ActiveRunSummary => ({
   runId: "00000000-0000-0000-0000-000000000001",
+  shortcode: null,
   purpose: "mail_import",
   status: "running",
   waitingCause: null,
   waitingDetail: null,
+  waitingGateKey: null,
   retryAt: null,
   yieldedToDaylight: false,
   updatedAt: "2026-12-01T10:00:00.000Z",

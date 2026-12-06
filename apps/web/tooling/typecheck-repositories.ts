@@ -25,6 +25,8 @@ export const repositoryOwners = [
   "src/server/kernel/failure.ts",
   "src/server/kernel/page-work.ts",
   "src/server/kernel/ask-rejection.ts",
+  "src/server/kernel/work-state.ts",
+  "src/server/kernel/work-state-read.ts",
   "src/server/domains/work/repo/retailer-shortlist.ts",
   "src/server/domains/run/repo/work-attention.ts",
   "src/server/domains/run/repo/import-review-read.ts",

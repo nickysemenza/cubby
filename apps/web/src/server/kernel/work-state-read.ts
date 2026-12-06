@@ -4,15 +4,16 @@
  * claimable item of each), scope history, and how many scopes depend on
  * indexed keys.
  */
+import { kernelStage } from "@cubby/schemas/kernel/stage";
 import { sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 
 import { isoText } from "./sql-time";
-import { ASK, STAGE } from "./vocab";
 import { askWork, scopeWork } from "./work-state";
 
 export type ScopeBacklog = {
@@ -61,7 +62,7 @@ export async function readWorkBacklog(db: Database): Promise<{
       ) dirty
       FULL JOIN (
         SELECT "scopeKind" AS kind, count(*)::int AS n FROM "ScopeState"
-        WHERE stage = ${STAGE.stuck} GROUP BY "scopeKind"
+        WHERE stage = ${sqlEnumConstant(kernelStage, "stuck")} GROUP BY "scopeKind"
       ) stuck USING (kind)`),
     q.execute<AskBacklog>(sql`
       SELECT a.feature,
@@ -71,7 +72,7 @@ export async function readWorkBacklog(db: Database): Promise<{
         count(*) FILTER (WHERE ${askWork.external.sql(a)})::int AS external,
         ${isoText(sql`min(a."availableAt") FILTER (WHERE ${askWork.ready.sql(a)})`)} AS "oldestQueuedAt"
       FROM "Ask" a
-      WHERE a.state IN (${ASK.queued}, ${ASK.sent}) AND a."cancelledAt" IS NULL
+      WHERE ${askWork.open.sql(a)}
       GROUP BY a.feature`),
   ]);
   return { scopes: scopes.rows, asks: asks.rows };

@@ -29,9 +29,8 @@ describe("Answer request identity", () => {
       outputRevision: "rev-1",
     });
     // Producer policy is not part of the identity; the request is.
-    expect(requestIdentityOf({ ...asked, tier: "fast" })).toBe(
-      requestIdentityOf(asked),
-    );
+    const withFastTier: AskEnvelope = { ...asked, tier: "fast" };
+    expect(requestIdentityOf(withFastTier)).toBe(requestIdentityOf(asked));
     expect(requestIdentityOf(envelope({ field: "color" }))).not.toBe(
       requestIdentityOf(asked),
     );

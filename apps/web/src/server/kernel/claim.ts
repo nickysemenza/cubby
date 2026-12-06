@@ -71,6 +71,7 @@ import {
   syncWorkItemsForScopes,
   workItemConsumers,
 } from "~/server/kernel/work-item-projection";
+import { askWork, claimWork, scopeWork } from "~/server/kernel/work-state";
 
 import { touchDrainWork, touchedDrainWork } from "./context";
 import type { AskKind, ClaimLimit, Reconciler } from "./define";
@@ -83,7 +84,6 @@ import {
 import type { KernelRegistry } from "./registry";
 import { ASK, UNREGISTERED_ASK_KIND } from "./vocab";
 import { wakeAfterCommit, wakeClaimRecovery } from "./wake";
-import { askWork, claimWork, scopeWork } from "./work-state";
 
 export {
   askEligibleAt,

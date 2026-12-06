@@ -303,7 +303,7 @@ describe("node-postgres tracing adapters", () => {
   });
 
   it("wraps bounded standalone reads with SET LOCAL statement_timeout when origin has no timeout", async () => {
-    const executed = vi.fn(async () => queryResult());
+    const executed = vi.fn(async (_statement?: unknown) => queryResult());
     const release = vi.fn();
     const client = fromPartial<pg.PoolClient>({
       query: executed,

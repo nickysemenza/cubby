@@ -1,6 +1,11 @@
+import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it } from "vitest";
 
-import { runStateReason, sanitizeRunErrorText } from "./run-phrases";
+import {
+  runStateReason,
+  sanitizeRunErrorText,
+  type RunPhraseContext,
+} from "./run-phrases";
 
 describe("sanitizeRunErrorText", () => {
   it("strips raw Drizzle SQL dumps while preserving concise causes", () => {
@@ -38,12 +43,13 @@ describe("sanitizeRunErrorText", () => {
       {
         status: "failed",
         purpose: "mail_import",
+        cause: null,
+        actorUserId: "synthetic-member",
+        actorName: "Member",
+        vendorId: null,
         failureCode: "database_error",
         dispatchError:
           'Failed query: select "id" from "Email" where "ledgerPartyId" = $1 params: ["abc"]',
-        startedAt: new Date("2026-12-01T10:00:00Z"),
-        endedAt: new Date("2026-12-01T10:01:00Z"),
-        retiredAt: null,
         ordersSeen: 0,
         imported: 0,
         updated: 0,
@@ -52,14 +58,14 @@ describe("sanitizeRunErrorText", () => {
         input: null,
         trigger: "member",
       },
-      {
+      fromPartial<RunPhraseContext>({
         displayStatus: "failed",
         stalled: false,
         wallTime: "1m",
         successorCode: null,
         outcomeCounts: null,
         workProgress: null,
-      },
+      }),
     );
     expect(reason).toBe("Database query failed");
     expect(reason).not.toContain("Failed query");

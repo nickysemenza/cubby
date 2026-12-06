@@ -85,6 +85,7 @@ import {
   WorkEvidenceObsoleteError,
   WorkRetryableError,
 } from "~/server/kernel/work-errors";
+import { claimWork } from "~/server/kernel/work-state";
 import { retryDoCall } from "~/server/lib/do-retry";
 import { call, leased, runEffect } from "~/server/lib/effect-runtime";
 import {
@@ -154,7 +155,6 @@ import {
   RUN_WAITER,
 } from "./vocab";
 import { wakeAfterCommit, wakeAtDeadline, wakeClaimRecovery } from "./wake";
-import { claimWork } from "./work-state";
 
 type Q = Pick<RepositoryQueryClient, "execute" | "insert" | "select">;
 const log = createLogger("kernel.ask");

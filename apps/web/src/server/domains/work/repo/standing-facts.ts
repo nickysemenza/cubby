@@ -376,7 +376,7 @@ function kindOf(subject: string, answer: GroupAnswer) {
 export async function recordStandingFact(
   db: Database,
   actor: ActorContext,
-  input: { subject: string; value: unknown },
+  input: { subject: string; value?: unknown },
   options: {
     guard?: (tx: Database) => Promise<void>;
     ports?: StandingFactPorts;

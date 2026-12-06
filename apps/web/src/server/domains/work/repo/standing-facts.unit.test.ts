@@ -1,6 +1,10 @@
-import type { ActorContext } from "@cubby/schemas/context";
+import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
 import { STATEMENT_SELLER_RESEARCH } from "@cubby/schemas/statement-answers";
-import { testEntityId, testShortcode } from "@cubby/schemas/testing";
+import {
+  testEntityId,
+  testShortcode,
+  testUserId,
+} from "@cubby/schemas/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Database } from "~/server/db/database";
@@ -32,7 +36,10 @@ const db = createDatabase(() => {
   const client = query() as DatabaseClient;
   return { client, withConnection: (fn) => fn(client) };
 });
-const actor: ActorContext = { userId: "synthetic-member" };
+const actor: ActorContext = buildActorContext(
+  testUserId("synthetic-member"),
+  "web",
+);
 
 function fakePorts() {
   return {
@@ -189,7 +196,10 @@ describe("recordStandingFact", () => {
       actor,
       {
         subject: offer.subject,
-        value: { ...offer.value, candidates: [coffee.shortcode, bakery] },
+        value: {
+          ...(offer.value as Record<string, unknown>),
+          candidates: [coffee.shortcode, bakery],
+        },
       },
       { ports },
     );
@@ -258,9 +268,14 @@ describe("recordStandingFact", () => {
       },
     );
     await expect(
-      recordStandingFact(db, { ...actor, runId: "synthetic-run" }, offer, {
-        ports,
-      }),
+      recordStandingFact(
+        db,
+        { ...actor, runId: testEntityId("run", "synthetic-run") },
+        offer,
+        {
+          ports,
+        },
+      ),
     ).rejects.toThrow("Refresh the question");
     expect(ports.decide).not.toHaveBeenCalled();
   });
