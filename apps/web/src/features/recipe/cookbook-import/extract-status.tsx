@@ -252,7 +252,7 @@ export function ExtractStageStrip({ book }: { book: Book }) {
 }
 
 /** Derive the import pipeline steps (`Save book -> Import recipes -> Add photos -> Done`). */
-export function deriveImportStages(book: Book): ProgressStepItem[] | null {
+function deriveImportStages(book: Book): ProgressStepItem[] | null {
   const importing =
     book.importStage !== undefined ||
     book.importProgress !== undefined ||

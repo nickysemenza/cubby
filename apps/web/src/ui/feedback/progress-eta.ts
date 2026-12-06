@@ -6,7 +6,7 @@ import { formatMinutesSeconds } from "~/lib/format-duration";
  * `@cubby/schemas/run-work-progress`'s rolling-interval model.
  */
 
-export type ProgressInterval = {
+type ProgressInterval = {
   readonly processed: number;
   readonly elapsedMs: number;
 };
@@ -87,7 +87,7 @@ export function advanceCountedProgress(
  * Estimate remaining seconds from rolling intervals (or overall pace once
  * enough work has settled). Returns `null` when idle, done, or too early.
  */
-export function estimateRemainingSeconds(
+function estimateRemainingSeconds(
   progress: CountedProgressState,
   nowMs = Date.now(),
 ): number | null {
@@ -115,7 +115,7 @@ export function estimateRemainingSeconds(
 }
 
 /** Format an ETA in seconds using the same coarse rounding as Run headers. */
-export function formatShortEta(seconds: number): string {
+function formatShortEta(seconds: number): string {
   if (seconds < 60) return `~${Math.max(1, Math.round(seconds))} s`;
   const minutes = Math.round(seconds / 60);
   if (minutes < 60) return `~${minutes} min`;

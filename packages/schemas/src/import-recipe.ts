@@ -451,9 +451,6 @@ export const reportCookbookRunProgressInput = z.object({
   detail: z.string().max(240).optional(),
   finished: z.boolean().default(false),
 });
-export type ReportCookbookRunProgressInput = z.infer<
-  typeof reportCookbookRunProgressInput
->;
 
 export const reportCookbookRunProgressOut = z.object({
   ok: z.literal(true),
