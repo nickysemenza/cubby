@@ -17,6 +17,7 @@ const log = createLogger("derived-snapshot");
 // Each claim publishes one bounded page and returns to the queue slice.
 export const derivedSnapshotPass = definePass({
   name: DERIVED_SNAPSHOT_PASS,
+  gateLane: "catalog",
   activeStart: "restart",
   routinePriority: true,
   retryExhausted: true,

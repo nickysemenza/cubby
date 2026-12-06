@@ -3,6 +3,7 @@ import type { KernelGap, KernelGapAction } from "@cubby/schemas/kernel/stage";
 /** Owed and settled Ask gaps, and the stuck Asks the runner retries. */
 import { sql, type SQL } from "drizzle-orm";
 
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { openAskWorkWhere } from "~/server/db/kernel-schema";
 import type { RepositoryQueryInput } from "~/server/db/repository-access.boundary";
@@ -27,7 +28,7 @@ import {
 import { isoText } from "~/server/kernel/sql-time";
 
 import type { KernelRegistry } from "./registry";
-import { noCostAskRoute, RECORD_WAITER } from "./vocab";
+import { NO_COST_ASK_ROUTES, noCostAskRoute, RECORD_WAITER } from "./vocab";
 
 export const ASK_OUTCOME_FIELD = "outcome";
 export const askOutcomes = ["retry", "abandoned"] as const;
@@ -233,6 +234,7 @@ export async function readAskRetryWork(
   db: RepositoryQueryInput,
   registry: KernelRegistry,
   memberPartyId: string | null | undefined,
+  options: { automaticOnly?: boolean; limit?: number } = {},
 ) {
   const recovery = askRecoveryPolicies(registry.asks.values());
   const { rows } = await repositoryQueries(db).execute<{
@@ -251,14 +253,21 @@ export async function readAskRetryWork(
     automaticallyRetried: boolean;
   }>(sql`
     SELECT a.feature, a."inputHash", a.state, a.attempts, a."maxAttempts", a.hosted,
-      a."lastError", a."includedRoute",
+      ${options.automaticOnly ? sql`NULL::text` : sql`a."lastError"`} AS "lastError",
+      a."includedRoute",
       ${isoText(sql`coalesce(a."sentAt", a."createdAt")`)} AS since,
       target.kind AS entity, target.shortcode, target.id AS "entityId",
-      ${askAutomaticRetryRecorded(sql`a`)} AS "automaticallyRetried"
+      ${options.automaticOnly ? sql`false` : askAutomaticRetryRecorded(sql`a`)} AS "automaticallyRetried"
     FROM (
       SELECT * FROM "Ask" a
       WHERE ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}
         AND ${askStuckSql(sql`a`)}
+        ${
+          options.automaticOnly
+            ? sql`AND (a."includedRoute" IS NULL OR NOT (a."includedRoute" = ANY(${textArrayParam(NO_COST_ASK_ROUTES)})))
+        AND NOT ${askAutomaticRetryRecorded(sql`a`)}`
+            : sql``
+        }
         AND (a.feature <> ${PURCHASE_AGENT_TURN_FEATURE} OR NOT ${hostedTurnRetiringSql(sql`a.id`)})
         AND NOT (${askFeatureIn(sql`a`, recovery.runOwned)} AND (${askRunPaused(sql`a`, askRunOwnerMode(sql`a`, recovery))} OR ${askRunFinished(sql`a`)}))
         AND NOT (${terminalAskRecovery(sql`a`, recovery)} AND ${terminalAskRecoveryAt(sql`a`)} <= now())
@@ -266,7 +275,8 @@ export async function readAskRetryWork(
       OFFSET 0
     ) a
     CROSS JOIN LATERAL (${askRetryTarget(sql`a.id`, memberPartyId)}) target
-    ORDER BY since, a."inputHash"`);
+    ORDER BY since, a."inputHash"
+    ${options.limit !== undefined ? sql`LIMIT ${options.limit}` : sql``}`);
   const automatic: typeof rows = [];
   const held: ((typeof rows)[number] & { gap: KernelGap })[] = [];
   for (const row of rows) {

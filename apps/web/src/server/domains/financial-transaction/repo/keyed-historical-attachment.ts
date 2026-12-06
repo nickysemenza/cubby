@@ -144,11 +144,13 @@ export const keyedHistoricalAttachment: NonNullable<
       evidence AS (
         SELECT a.source, a.value
         FROM "FinancialEvidenceAlias" a
+        WHERE a."occurrenceId" = ${occurrenceId}::uuid
+          AND ${notDeleted("a")}
+        UNION
+        SELECT a.source, a.value
+        FROM scope_obs s
+        JOIN "FinancialEvidenceAlias" a ON a."observationId" = s."observationId"
         WHERE ${notDeleted("a")}
-          AND (
-            a."occurrenceId" = ${occurrenceId}::uuid
-            OR a."observationId" IN (SELECT "observationId" FROM scope_obs)
-          )
       ),
       historical AS (
         SELECT DISTINCT b."historicalTransactionId" AS id
