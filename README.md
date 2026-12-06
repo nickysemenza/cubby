@@ -174,7 +174,7 @@ flowchart LR
   class Loader,CF platform
 ```
 
-Architecture and workflow guides cover [Cloudflare platform architecture](docs/guide/cloudflare-platform.md), [evidence intake](docs/guide/import-journey.md#evidence-intake), [reconciler publication](docs/guide/work-queue.md#reconciler-publication), [executor authority](docs/guide/work-queue.md#scopes-asks-and-passes), [Work queue routing](docs/guide/work-queue.md#choose-the-executor), [Connect Calendar](docs/guide/caldav.md), and [Burn-down workflow](docs/guide/burn-down.md).
+Architecture and workflow guides cover [Cloudflare platform architecture](docs/guide/cloudflare-platform.md), [evidence intake](docs/guide/import-journey.md#evidence-intake), [reconciler publication](docs/guide/work-queue.md#reconciler-publication), [executor authority](docs/guide/work-queue.md#scopes-asks-run-actors-and-scheduled-passes), [Work queue routing](docs/guide/work-queue.md#choose-the-executor), [Connect Calendar](docs/guide/caldav.md), and [Burn-down workflow](docs/guide/burn-down.md).
 
 ```sh
 pnpm install

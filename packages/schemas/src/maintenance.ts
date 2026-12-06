@@ -171,15 +171,8 @@ export type RepairImageDimensionsOut = z.infer<
 >;
 
 /**
- * One-off repair for live images that never received a SearchDocument (the
- * upload paths did not project on create), which the maintenance embeddings step cannot
- * see because it starts from existing documents. Each page is projected and
- * its embeddings queued in bounded batches.
+ * Queue the search repair pass for live images missing a SearchDocument.
  */
-export const backfillImageSearchInputSchema = z.object({
-  batchSize: z.number().int().positive().max(200).default(100),
-  maxBatches: z.number().int().positive().max(100).default(20),
-});
 export const backfillImageSearchOutSchema = z.object({
   batches: z.number().int().nonnegative(),
   scanned: z.number().int().nonnegative(),
@@ -187,9 +180,6 @@ export const backfillImageSearchOutSchema = z.object({
   remaining: z.number().int().nonnegative(),
   stopped: z.enum(["complete", "limit"]),
 });
-export type BackfillImageSearchInput = z.infer<
-  typeof backfillImageSearchInputSchema
->;
 export type BackfillImageSearchOut = z.infer<
   typeof backfillImageSearchOutSchema
 >;

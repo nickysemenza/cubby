@@ -362,25 +362,6 @@ export const renameFixtureRaw = async (
 };
 
 /**
- * Mint code-less deleted `Entity` identities: the tombstone a hard-deleted
- * payload leaves, and the only identity a projection row may name without a
- * backing payload row (`SearchDocument_entity_fk`).
- */
-export const seedEntityTombstonesFixtureRaw = async (
-  db: Database,
-  kind: SearchableEntity,
-  count: number,
-): Promise<string[]> => {
-  const result = await getDb(db).execute<{ id: string }>(sql`
-    INSERT INTO "Entity" (id, kind, "deletedAt")
-    SELECT gen_random_uuid(), ${kind}, now()
-    FROM generate_series(1, ${count})
-    RETURNING id
-  `);
-  return result.rows.map((row) => row.id);
-};
-
-/**
  * Seed N live `SearchDocument` rows with no backing payload row; each names a
  * tombstone identity.
  *

@@ -950,13 +950,6 @@ export interface EntityDisplayImageChainResult {
 }
 
 /** The display-image chain of one record (including hidden items for explanation UI). */
-export async function resolveEntityDisplayImageChain(
-  db: Database | DrizzleTransaction,
-  ref: EntityDisplayImageRef,
-): Promise<RankedDisplayImage[]> {
-  return [...(await resolveEntityDisplayImageChainDetailed(db, ref)).images];
-}
-
 export async function resolveEntityDisplayImageChainDetailed(
   db: Database | DrizzleTransaction,
   ref: EntityDisplayImageRef,

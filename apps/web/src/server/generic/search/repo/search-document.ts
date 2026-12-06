@@ -664,23 +664,6 @@ async function searchDocumentSourceSql(
   return { sourcePrefix, union, cursor, limit, ports };
 }
 
-/** One COUNT over the sources a repair pass pages, under the same cutoff. */
-export async function countSearchDocumentSources(
-  db: Database | DrizzleTransaction,
-  entityKinds: SearchableEntity[],
-  createdBefore: string,
-): Promise<number> {
-  const query = await searchDocumentSourceSql(entityKinds, undefined, {
-    createdBefore,
-  });
-  if (!query) return 0;
-  const result = await unwrapDb(db).execute<{ count: number }>(sql`
-    ${query.sourcePrefix}
-    SELECT count(*)::int AS count FROM (${query.union}) source
-  `);
-  return result.rows[0]?.count ?? 0;
-}
-
 async function getSearchDocumentSources(
   db: Database | DrizzleTransaction,
   entityKinds: SearchableEntity[],
@@ -718,21 +701,6 @@ async function getSearchDocumentSources(
   });
 }
 
-/** Live membership from the same canonical sources that publish documents. */
-async function getSearchDocumentSourceRefs(
-  db: Database | DrizzleTransaction,
-  entityKinds: SearchableEntity[],
-  entityIds: readonly string[],
-): Promise<SearchableEntityRef[]> {
-  const query = await searchDocumentSourceSql(entityKinds, entityIds);
-  if (!query) return [];
-  const result = await unwrapDb(db).execute<SearchableEntityRef>(sql`
-    ${query.sourcePrefix}
-    SELECT source."entityKind", source."entityId" FROM (${query.union}) source
-  `);
-  return result.rows;
-}
-
 async function getSearchDocumentPage(
   db: Database | DrizzleTransaction,
   options: SearchSourcePage = {},
@@ -759,100 +727,6 @@ async function getSearchDocumentPage(
   return {
     refs: result.rows,
     nextCursor: last && result.rows.length === pageSize ? last : null,
-  };
-}
-
-export async function getSearchDocumentSourceRepairPage(
-  db: Database | DrizzleTransaction,
-  entityKinds: SearchableEntity[],
-  options: SearchSourcePage = {},
-): Promise<{
-  refs: Array<{ entityKind: SearchableEntity; entityId: string }>;
-  nextCursor: SearchDocumentCursor | null;
-  scannedCount: number;
-  missingCount: number;
-  staleCount: number;
-}> {
-  const pageSize = Math.min(Math.max(options.pageSize ?? 250, 1), 250);
-  const sources = await getSearchDocumentSources(db, entityKinds, undefined, {
-    cursor: options.cursor,
-    pageSize,
-    createdBefore: options.createdBefore,
-  });
-  const idsByType = new Map<SearchableEntity, string[]>();
-  for (const source of sources) {
-    idsByType.set(source.entityKind, [
-      ...(idsByType.get(source.entityKind) ?? []),
-      source.entityId,
-    ]);
-  }
-  const [texts, documents] = await Promise.all([
-    getEmbeddingTextsForRefs(db, idsByType),
-    unwrapDb(db).execute<{
-      entityKind: SearchableEntity;
-      entityId: string;
-      sourceHash: string;
-      hasFieldFacts: boolean;
-    }>(
-      sql`
-      SELECT "entityKind", "entityId"::text AS "entityId", "sourceHash",
-        "fieldFacts" IS NOT NULL AS "hasFieldFacts"
-      FROM "SearchDocument"
-      WHERE ${notDeleted("SearchDocument")}
-        AND "entityId" = ANY(${uuidArrayParam(sources.map((source) => source.entityId))})
-    `,
-      "objects",
-    ),
-  ]);
-  const imageTexts = await loadDirectImageSearchText(
-    db,
-    sources.map((source) => ({
-      entityKind: source.entityKind,
-      entityId: source.entityId,
-    })),
-  );
-  const textByRef = new Map(
-    texts.map((text) => [entityRefKey(text.entityKind, text.entityId), text]),
-  );
-  const documentByRef = new Map(
-    documents.map((document) => [
-      entityRefKey(document.entityKind, document.entityId),
-      document,
-    ]),
-  );
-  const refs: Array<{ entityKind: SearchableEntity; entityId: string }> = [];
-  for (const source of sources) {
-    const key = entityRefKey(source.entityKind, source.entityId);
-    const text = textByRef.get(key);
-    if (!text) continue;
-    const document = documentByRef.get(key);
-    if (
-      !document ||
-      !document.hasFieldFacts ||
-      document.sourceHash !==
-        (await searchDocumentSourceHash(
-          source,
-          text.embeddingText,
-          imageTexts.get(key) ?? "",
-        ))
-    ) {
-      refs.push({ entityKind: source.entityKind, entityId: source.entityId });
-    }
-  }
-  const last = sources.at(-1);
-  return {
-    refs,
-    nextCursor:
-      last && sources.length === pageSize
-        ? { entityKind: last.entityKind, entityId: last.entityId }
-        : null,
-    scannedCount: sources.length,
-    missingCount: refs.filter(
-      (ref) => !documentByRef.has(entityRefKey(ref.entityKind, ref.entityId)),
-    ).length,
-    staleCount: refs.filter((ref) =>
-      documentByRef.has(entityRefKey(ref.entityKind, ref.entityId)),
-    ).length,
   };
 }
 
@@ -1178,20 +1052,6 @@ export async function prepareSearchDocuments(
   };
 }
 
-export async function prepareSearchDocumentBodies(
-  db: Database | DrizzleTransaction,
-  refs: readonly SearchableEntityRef[],
-): Promise<
-  Array<{ source: SearchableEntityRef; body: string; imageText: string }>
-> {
-  const prepared = await prepareSearchDocumentContent(
-    db,
-    refs,
-    getSearchDocumentSourceRefs,
-  );
-  return prepared.entries;
-}
-
 async function prepareSearchDocumentContent<Source extends SearchableEntityRef>(
   db: Database | DrizzleTransaction,
   refs: readonly SearchableEntityRef[],
@@ -1316,47 +1176,6 @@ export async function getSearchDocumentEmbeddingText(
   return result.rows[0] ?? null;
 }
 
-/**
- * The embedding bodies for a whole wave of refs in one round trip.
- *
- * Shaped like `hydrateSearchHitRefs`: a VALUES-joined ref table rather than an
- * `IN` list, so the pair `(entityKind, entityId)` is matched as a pair and the
- * result comes back in the caller's own order. Refs with no live document are
- * simply absent — the batch embedding path treats that as nothing to embed,
- * exactly as the single-ref loader's `null` does.
- */
-export async function getSearchDocumentEmbeddingTexts(
-  db: Database | DrizzleTransaction,
-  refs: ReadonlyArray<{ entityKind: SearchableEntity; entityId: string }>,
-): Promise<SearchableEntityText[]> {
-  if (refs.length === 0) return [];
-  const values = sql.join(
-    refs.map(
-      (ref, index) =>
-        sql`(${ref.entityKind}::text, ${ref.entityId}::uuid, ${index}::integer)`,
-    ),
-    sql`, `,
-  );
-  const result = await unwrapDb(db).execute<{
-    entityKind: SearchableEntity;
-    entityId: string;
-    embeddingText: string;
-  }>(sql`
-    WITH refs("entityKind", "entityId", ordinal) AS (VALUES ${values})
-    SELECT sd."entityKind", sd."entityId"::text AS "entityId",
-      concat_ws(E'\\n', nullif(sd.body, ''), nullif(sd."imageText", '')) AS "embeddingText"
-    FROM refs
-    JOIN "SearchDocument" sd
-      ON sd."entityKind" = refs."entityKind"
-      AND sd."entityId" = refs."entityId"
-      AND ${notDeleted("sd")}
-    ORDER BY refs.ordinal
-  `);
-  return result.rows;
-}
-
-const SEARCH_DOCUMENT_WORKFLOW_PAGE_SIZE = 250;
-
 // Bound as individual parameters, joined by a literal comma — never a JS
 // array interpolated directly into `IN (...)`, which drizzle would render as
 // a row constructor rather than a list (the `no-unsafe-sql-array-interpolation`
@@ -1388,45 +1207,6 @@ export async function countUnembeddedSearchDocuments(
     SELECT count(*)::int AS count ${unembeddedDocumentsSql(updatedBefore)}
   `);
   return result.rows[0]?.count ?? 0;
-}
-
-/** One keyset page of unembedded refs. */
-export async function selectUnembeddedSearchDocumentRefs(
-  db: Database | DrizzleTransaction,
-  options: {
-    cursor?: SearchDocumentCursor;
-    pageSize?: number;
-    updatedBefore?: string;
-  } = {},
-): Promise<{
-  refs: Array<{ entityKind: SearchableEntity; entityId: string }>;
-  nextCursor: SearchDocumentCursor | null;
-}> {
-  const pageSize = Math.min(
-    Math.max(options.pageSize ?? SEARCH_DOCUMENT_WORKFLOW_PAGE_SIZE, 1),
-    SEARCH_DOCUMENT_WORKFLOW_PAGE_SIZE,
-  );
-  const cursor = options.cursor
-    ? sql`AND (sd."entityKind", sd."entityId") > (${options.cursor.entityKind}, ${options.cursor.entityId}::uuid)`
-    : sql``;
-  const result = await unwrapDb(db).execute<{
-    entityKind: SearchableEntity;
-    entityId: string;
-  }>(sql`
-    SELECT sd."entityKind", sd."entityId"::text AS "entityId"
-    ${unembeddedDocumentsSql(options.updatedBefore)}
-    ${cursor}
-    ORDER BY sd."entityKind", sd."entityId"
-    LIMIT ${pageSize}
-  `);
-  const last = result.rows.at(-1);
-  return {
-    refs: result.rows,
-    nextCursor:
-      last && result.rows.length === pageSize
-        ? { entityKind: last.entityKind, entityId: last.entityId }
-        : null,
-  };
 }
 
 export interface PendingEmbeddingRow {

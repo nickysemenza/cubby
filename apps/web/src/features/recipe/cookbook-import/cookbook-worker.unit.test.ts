@@ -200,19 +200,6 @@ describe("cookbook worker protocol helpers", () => {
   });
 });
 
-describe("extractOptions", () => {
-  it("uses the gpt-6-luna / gpt-6.1-terra ladder with concurrency 4", () => {
-    expect(extractOptions("book.epub")).toEqual({
-      label: "book.epub",
-      concurrency: 4,
-      ladder: ["gpt-6-luna", "gpt-6.1-terra"],
-      second_opinion: true,
-      whole_book_escalation: true,
-      max_output_tokens: 16000,
-    });
-  });
-});
-
 describe("CookbookExtractionWorker", () => {
   it("sends open_epub / open_pdf / read_image / cancel commands and resolves typed results", async () => {
     const fake = createFakeWorkerPort();

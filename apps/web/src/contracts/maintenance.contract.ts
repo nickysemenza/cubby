@@ -6,7 +6,6 @@ import {
   runtimeInfoSchema,
   classifyImageProvenanceInputSchema,
   classifyImageProvenanceOutSchema,
-  backfillImageSearchInputSchema,
   backfillImageSearchOutSchema,
   doSqlReadInputSchema,
   doSqlWriteInputSchema,
@@ -69,7 +68,7 @@ export const maintenanceContract = defineContract(
     backfillImageSearch: mutation({
       description:
         "Backfill image search records from retained images. This changes derived search data; use search_read.debug to inspect index coverage afterward.",
-      input: backfillImageSearchInputSchema,
+      input: z.undefined(),
       output: backfillImageSearchOutSchema,
       invalidates: ["maintenance"],
     }),

@@ -1,6 +1,6 @@
 # ADR 0030 · Quiet hours for automatic work
 
-Status: Accepted. [Work queue routing](../guide/work-queue.md#scopes-asks-and-passes) owns drain and crawl execution. [ADR 0034](0034-durable-object-run-actors-and-provider-gates.md) moves admission and gate checks onto household machinery and provider gate Durable Objects; the quiet-hours policy below stands.
+Status: Accepted. [Work queue routing](../guide/work-queue.md#scopes-asks-run-actors-and-scheduled-passes) owns drain and crawl execution. [ADR 0034](0034-durable-object-run-actors-and-provider-gates.md) moves admission and gate checks onto household machinery and provider gate Durable Objects; the quiet-hours policy below stands.
 
 ## Decision
 

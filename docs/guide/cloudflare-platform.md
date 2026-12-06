@@ -123,12 +123,12 @@ flowchart TD
 
 ### Code Mode sandbox (`env.LOADER`)
 
-Hosted Pi executes multi-step read scripts inside an ephemeral V8 isolate loaded via `env.LOADER` with outbound networking disabled (`globalOutbound: null`). Every call back to Cubby crosses a typed host callback guarded by the coordinator's active Pass claim.
+Hosted Pi executes multi-step read scripts inside an ephemeral V8 isolate loaded via `env.LOADER` with outbound networking disabled (`globalOutbound: null`). Each Run is driven by its `RunDurableObject` (`RUN`) under a `HouseholdMachineryDurableObject` coordinator slot lease, and every call back to Cubby crosses a typed host callback guarded by the coordinator's active claim/generation fence.
 
 ```mermaid
 flowchart LR
-  Pi["PurchaseImportRunAgent DO<br/>holds active Pass claim"] -- "env.LOADER.load()<br/>globalOutbound: null<br/>CPU + subrequest + wall caps" --> Iso["Ephemeral Dynamic Worker<br/>runs agent read script"]
-  Iso -- "typed callback RPC" --> Fence{"Pass claim fence<br/>still active?"}
+  Pi["PurchaseImportRunAgent DO<br/>(driven by RunDO under<br/>coordinator claim / generation fence)"] -- "env.LOADER.load()<br/>globalOutbound: null<br/>CPU + subrequest + wall caps" --> Iso["Ephemeral Dynamic Worker<br/>runs agent read script"]
+  Iso -- "typed callback RPC" --> Fence{"Coordinator claim /<br/>generation fence active?"}
   Fence -- "Yes" --> Tools["Read-only MCP tools<br/>+ public operations"]
   Fence -- "No" --> Abort["Reject call"]
   Tools --> Iso
@@ -144,7 +144,7 @@ flowchart LR
 
 ### Browser Run fallback (`env.BROWSER`)
 
-Recipe scraping (`scrapeToImportRecipe`) and product page Markdown reads (`fetchPageMarkdownWithBrowserFallback`) always run a direct HTTP fetch first and invoke `env.BROWSER` Quick Actions only on bot-block statuses (`402`, `403`, `406`, `429`, `503`) or empty/JS-challenge shells. Initial URLs and final redirect URLs both pass SSRF validation (`validateExternalHttpUrl`).
+Recipe scraping (`fetchRecipePageOrScrape`) and product page Markdown reads (`fetchPageMarkdownWithBrowserFallback`) always run a direct HTTP fetch first and invoke `env.BROWSER` Quick Actions only on bot-block statuses (`402`, `403`, `406`, `429`, `503`) or empty/JS-challenge shells. Initial URLs and final redirect URLs both pass SSRF validation (`validateExternalHttpUrl`).
 
 ```mermaid
 flowchart TD

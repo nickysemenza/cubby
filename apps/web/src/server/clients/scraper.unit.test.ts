@@ -9,7 +9,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   type BrowserRunBinding,
   fetchPageMarkdownWithBrowserFallback,
-  scrapeToImportRecipe,
+  fetchRecipePageOrScrape,
 } from "./scraper";
 
 const SYNTHETIC_RECIPE_HTML = `<!doctype html>
@@ -69,7 +69,7 @@ const createBrowserMock = (
   };
 };
 
-describe("scrapeToImportRecipe", () => {
+describe("fetchRecipePageOrScrape", () => {
   it("uses fast direct fetch without calling Browser Run when JSON-LD is present", async () => {
     const fetchResponse = vi.fn(async () =>
       htmlResponse(SYNTHETIC_RECIPE_HTML),
@@ -78,13 +78,16 @@ describe("scrapeToImportRecipe", () => {
       browserJsonResponse({ success: true, result: "" }),
     );
 
-    const recipe = await scrapeToImportRecipe(
+    const outcome = await fetchRecipePageOrScrape(
       "https://recipes.example.test/pan-bread",
       { fetchResponse, browser: browser.binding },
     );
 
-    expect(recipe.meta.title).toBe("Synthetic Pan Bread");
-    expect(recipe.sections[0]?.ingredients).toEqual([
+    expect(outcome.kind).toBe("scraped");
+    if (outcome.kind !== "scraped") return;
+    expect(outcome.finalUrl).toBe("https://recipes.example.test/pan-bread");
+    expect(outcome.recipe.meta.title).toBe("Synthetic Pan Bread");
+    expect(outcome.recipe.sections[0]?.ingredients).toEqual([
       "2 cups flour",
       "1 cup water",
     ]);
@@ -111,12 +114,14 @@ describe("scrapeToImportRecipe", () => {
         ),
       );
 
-      const recipe = await scrapeToImportRecipe(
+      const outcome = await fetchRecipePageOrScrape(
         "https://recipes.example.test/pan-bread",
         { fetchResponse, browser: browser.binding },
       );
 
-      expect(recipe.meta.title).toBe("Synthetic Pan Bread");
+      expect(outcome.kind).toBe("scraped");
+      if (outcome.kind !== "scraped") return;
+      expect(outcome.recipe.meta.title).toBe("Synthetic Pan Bread");
       expect(browser.quickAction).toHaveBeenCalledTimes(1);
       expect(browser.quickAction).toHaveBeenCalledWith(
         "content",
@@ -141,12 +146,15 @@ describe("scrapeToImportRecipe", () => {
       }),
     );
 
-    const recipe = await scrapeToImportRecipe(
+    const outcome = await fetchRecipePageOrScrape(
       "https://recipes.example.test/tarpit",
       { fetchResponse, browser: browser.binding },
     );
 
-    expect(recipe.meta.title).toBe("Synthetic Pan Bread");
+    expect(outcome.kind).toBe("scraped");
+    if (outcome.kind !== "scraped") return;
+    expect(outcome.recipe.meta.title).toBe("Synthetic Pan Bread");
+    expect(outcome.finalUrl).toBe("https://recipes.example.test/tarpit");
     expect(browser.quickAction).toHaveBeenCalledTimes(1);
   });
 
@@ -166,12 +174,14 @@ describe("scrapeToImportRecipe", () => {
       }),
     );
 
-    const recipe = await scrapeToImportRecipe(
+    const outcome = await fetchRecipePageOrScrape(
       "https://recipes.example.test/pan-bread",
       { fetchResponse, browser: browser.binding },
     );
 
-    expect(recipe.meta.title).toBe("Synthetic Pan Bread");
+    expect(outcome.kind).toBe("scraped");
+    if (outcome.kind !== "scraped") return;
+    expect(outcome.recipe.meta.title).toBe("Synthetic Pan Bread");
     expect(browser.quickAction).toHaveBeenCalledTimes(1);
   });
 
@@ -212,12 +222,14 @@ describe("scrapeToImportRecipe", () => {
       }),
     );
 
-    const recipe = await scrapeToImportRecipe(
+    const outcome = await fetchRecipePageOrScrape(
       "https://recipes.example.test/pan-bread",
       { fetchResponse, browser: browser.binding, parseRecipe },
     );
 
-    expect(recipe.meta.title).toBe("Rendered Bread");
+    expect(outcome.kind).toBe("scraped");
+    if (outcome.kind !== "scraped") return;
+    expect(outcome.recipe.meta.title).toBe("Rendered Bread");
     expect(browser.quickAction).toHaveBeenCalledTimes(1);
   });
 
@@ -228,7 +240,7 @@ describe("scrapeToImportRecipe", () => {
     );
 
     await expect(
-      scrapeToImportRecipe("https://recipes.example.test/missing", {
+      fetchRecipePageOrScrape("https://recipes.example.test/missing", {
         fetchResponse,
         browser: browser.binding,
       }),
@@ -254,7 +266,7 @@ describe("scrapeToImportRecipe", () => {
     );
 
     await expect(
-      scrapeToImportRecipe(url, { fetchResponse, browser: browser.binding }),
+      fetchRecipePageOrScrape(url, { fetchResponse, browser: browser.binding }),
     ).rejects.toMatchObject({
       name: ExternalFetchError.name,
       code: "blocked-url",
@@ -279,7 +291,7 @@ describe("scrapeToImportRecipe", () => {
     );
 
     await expect(
-      scrapeToImportRecipe("https://recipes.example.test/redirect", {
+      fetchRecipePageOrScrape("https://recipes.example.test/redirect", {
         fetchResponse,
         browser: browser.binding,
       }),
@@ -303,7 +315,7 @@ describe("scrapeToImportRecipe", () => {
     );
 
     await expect(
-      scrapeToImportRecipe(
+      fetchRecipePageOrScrape(
         "https://recipes.example.test/blocked?token=secret",
         {
           fetchResponse,
@@ -325,7 +337,7 @@ describe("scrapeToImportRecipe", () => {
     );
 
     await expect(
-      scrapeToImportRecipe("https://recipes.example.test/slow", {
+      fetchRecipePageOrScrape("https://recipes.example.test/slow", {
         fetchResponse,
         browser: browser.binding,
         browserTimeoutMs: 25,
