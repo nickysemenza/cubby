@@ -11,12 +11,84 @@ import {
 import type { z } from "zod";
 
 import { computeParseDrift } from "~/lib/parse-drift";
+import { findExactIngredientCandidatesBatch } from "~/server/domains/ingredient/repo/search";
 import { resolveIngredientLinesBatch } from "~/server/domains/ingredient/service/ingredient-resolver.service";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { executeEntity, executeEntityAs } from "~/server/entity-kernel/execute";
 import { createAppError } from "~/server/errors/app-error";
 
 type LineInput = z.infer<typeof recipeIngredientInput>;
+
+async function autoPairSubRecipePantryOption(
+  db: EntityKernelContext["db"],
+  lookupKeys: string[],
+  existingOptions: RecipeLineOptionInput[],
+): Promise<RecipeLineOptionInput[]> {
+  if (lookupKeys.length === 0) return existingOptions;
+  const candidates = await findExactIngredientCandidatesBatch(db, lookupKeys);
+  const lowerKeys = new Set(lookupKeys.map((key) => key.toLowerCase()));
+  const exactMatch = candidates.find(
+    (row) =>
+      lowerKeys.has(row.name.toLowerCase()) ||
+      (row.aliases ?? []).some((alias) => lowerKeys.has(alias.toLowerCase())),
+  );
+  if (
+    !exactMatch ||
+    existingOptions.some(
+      (opt) =>
+        opt.type === "ingredient" && opt.ingredientId === exactMatch.shortcode,
+    )
+  ) {
+    return existingOptions;
+  }
+  return [
+    ...existingOptions,
+    { type: "ingredient", ingredientId: exactMatch.shortcode },
+  ];
+}
+
+function normalizeDriftAmounts(
+  driftAmounts:
+    | ReadonlyArray<{
+        value: number;
+        unit: string;
+        upper_value?: number | null;
+      }>
+    | null
+    | undefined,
+) {
+  const positive = driftAmounts?.filter((amount) => amount.value > 0) ?? [];
+  if (positive.length === 0) return null;
+  return positive.map((amount) => ({
+    value: amount.value,
+    unit: amount.unit,
+    ...(amount.upper_value != null && amount.upper_value > amount.value
+      ? { upperValue: amount.upper_value }
+      : {}),
+  }));
+}
+
+function hasReparseDelta(params: {
+  changedCount: number;
+  lineVersion: string | null | undefined;
+  freshVersion: string;
+  prevOptions: RecipeLineOptionInput[];
+  nextOptions: RecipeLineOptionInput[];
+  prevQuantity: unknown;
+  freshQuantity: unknown;
+  prevRelation: string | null | undefined;
+  freshRelation: string;
+}): boolean {
+  if (params.changedCount > 0) return true;
+  if (params.lineVersion !== params.freshVersion) return true;
+  if ((params.prevRelation ?? null) !== params.freshRelation) return true;
+  if (JSON.stringify(params.nextOptions) !== JSON.stringify(params.prevOptions))
+    return true;
+  return (
+    JSON.stringify(params.freshQuantity) !==
+    JSON.stringify(params.prevQuantity ?? null)
+  );
+}
 
 /**
  * Re-parse one stored recipe line with the current v2 parser and persist all
@@ -51,10 +123,10 @@ export async function reparseRecipeLine(
       "CONSTRAINT_VIOLATION",
       "This line has no source line to re-parse",
     );
-  if (line.ingredient === null)
+  if (line.ingredient === null && line.recipe === null)
     throw createAppError(
       "CONSTRAINT_VIOLATION",
-      "A sub-recipe line has no ingredient name to re-parse",
+      "This line has no ingredient or sub-recipe target to re-parse",
     );
 
   // The parser is loaded here, not at the top: it stays off the Worker's first-request path.
@@ -63,7 +135,10 @@ export async function reparseRecipeLine(
   const primaryItem = fresh.items[0];
   const primaryName = primaryItem?.name ?? "";
 
-  const knownNames = [line.ingredient.name, ...(line.ingredient.aliases ?? [])];
+  const isSubRecipeLine = line.type === "recipe" && line.recipe !== null;
+  const knownNames = isSubRecipeLine
+    ? [line.recipe.name]
+    : [line.ingredient!.name, ...(line.ingredient!.aliases ?? [])];
   const knownCanonical = new Set(
     knownNames.map((n) => wasm.canonicalize_ingredient_name(n).toLowerCase()),
   );
@@ -85,30 +160,37 @@ export async function reparseRecipeLine(
     },
   );
   // Canonical equality (e.g. "AP flour" -> "all-purpose flour") is NOT name drift.
+  // Existing sub-recipe links are kept intact on reparse rather than replaced.
   const effectiveNameDrift =
-    drift.name !== null && !knownCanonical.has(freshCanonical)
+    !isSubRecipeLine &&
+    drift.name !== null &&
+    !knownCanonical.has(freshCanonical)
       ? drift.name
       : null;
 
-  const freshAmounts =
-    drift.amounts?.filter((amount) => amount.value > 0) ?? [];
-  const nextAmounts =
-    freshAmounts.length > 0
-      ? freshAmounts.map((amount) => ({
-          value: amount.value,
-          unit: amount.unit,
-          ...(amount.upper_value != null && amount.upper_value > amount.value
-            ? { upperValue: amount.upper_value }
-            : {}),
-        }))
-      : null;
+  const nextAmounts = normalizeDriftAmounts(drift.amounts);
 
   const baseInput = recipeLineAsInput(line);
-  let nextIngredientId = line.ingredient.id;
-  let nextSubRecipeId: RecipeShortcode | null = null;
+  let nextIngredientId = isSubRecipeLine ? null : line.ingredient!.id;
+  let nextSubRecipeId: RecipeShortcode | null = isSubRecipeLine
+    ? line.recipe.id
+    : null;
   let nextOptions: RecipeLineOptionInput[] = baseInput.options ?? [];
 
-  if (
+  if (isSubRecipeLine) {
+    const lookupKeys = [
+      ...new Set(
+        [primaryItem?.canonical_name, primaryName, line.recipe.name]
+          .map((s) => s?.trim())
+          .filter((s): s is string => Boolean(s)),
+      ),
+    ];
+    nextOptions = await autoPairSubRecipePantryOption(
+      context.db,
+      lookupKeys,
+      nextOptions,
+    );
+  } else if (
     effectiveNameDrift !== null ||
     (fresh.items_relation === "alternate" && fresh.items.length > 1)
   ) {
@@ -132,13 +214,25 @@ export async function reparseRecipeLine(
     nextOptions = [];
   }
 
-  const versionDrifted = line.parserVersion !== fresh.parser_version;
+  const freshQuantity = storedIngredientQuantitySchema.parse(fresh.quantity);
   const changed = [
     ...(nextAmounts ? (["amount"] as const) : []),
     ...(drift.modifier !== null ? (["modifier"] as const) : []),
     ...(effectiveNameDrift !== null ? (["name"] as const) : []),
   ];
-  if (changed.length === 0 && !versionDrifted) {
+  if (
+    !hasReparseDelta({
+      changedCount: changed.length,
+      lineVersion: line.parserVersion,
+      freshVersion: fresh.parser_version,
+      prevOptions: baseInput.options ?? [],
+      nextOptions,
+      prevQuantity: line.quantity,
+      freshQuantity,
+      prevRelation: line.itemsRelation,
+      freshRelation: fresh.items_relation,
+    })
+  ) {
     return { recipeId: input.recipeId, status: "unchanged" as const, changed };
   }
 
@@ -155,7 +249,7 @@ export async function reparseRecipeLine(
     form: primaryItem?.form ?? null,
     densityQualifier: fresh.density_qualifier ?? null,
     itemsRelation: fresh.items_relation,
-    quantity: storedIngredientQuantitySchema.parse(fresh.quantity),
+    quantity: freshQuantity,
     parseQuality: storedParseQualitySchema.parse(fresh.parse_notes),
   };
   const updatedLine: LineInput = nextSubRecipeId
@@ -168,7 +262,7 @@ export async function reparseRecipeLine(
     : {
         ...sharedV2,
         type: "ingredient",
-        ingredientId: nextIngredientId,
+        ingredientId: nextIngredientId!,
         recipeId: null,
       };
 
