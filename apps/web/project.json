@@ -125,7 +125,10 @@
           "dependentTasksOutputFiles": "packages/wasm/**/*"
         }
       ],
-      "outputs": ["{projectRoot}/.cloudflare/output"]
+      "outputs": [
+        "{projectRoot}/.cloudflare/output",
+        "{projectRoot}/.cloudflare/sourcemaps"
+      ]
     },
     // The required desktop browser lane. CUBBY_E2E_SHARD (`index/count`)
     // splits it across CI runners; the restored run bundle is the evidence of

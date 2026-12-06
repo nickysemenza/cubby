@@ -87,12 +87,23 @@ export async function assertNoDevRoutes(directory: string): Promise<void> {
   }
 }
 
+export function assertNoSourcemapsInClient(clientDirectory: string): void {
+  const leaked = walkFiles(clientDirectory, { includeSymlinks: true }).filter(
+    (file) => file.endsWith(".map"),
+  );
+  if (leaked.length === 0) return;
+  throw new Error(
+    `Client source maps leaked into public assets:\n  ${leaked.slice(0, 10).join("\n  ")}`,
+  );
+}
+
 const invokedPath = process.argv[1]
   ? pathToFileURL(path.resolve(process.argv[1])).href
   : undefined;
 if (invokedPath === import.meta.url) {
   await assertNoServerCodeInClient(CLIENT_DIR);
   await assertWasmSplit(CLIENT_DIR, WORKER_DIR);
+  assertNoSourcemapsInClient(CLIENT_DIR);
   // Dev-only links (sign-in's dev login, the footer's Local Explorer) are gated
   // on import.meta.env.DEV, which every `vite build`, local preview included,
   // replaces with false.

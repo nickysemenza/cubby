@@ -17,8 +17,16 @@ inputs:
     description: 'setup-node-with-deps "wasm" input: restore or false'
     required: false
     default: "false"
+  generate:
+    description: 'setup-node-with-deps "generate" input: true or false'
+    required: false
+    default: "true"
   build-command:
-    description: "Shell command that builds the package. Skipped entirely when empty."
+    description: "Shell command that builds or restores the package. Skipped entirely when empty."
+    required: false
+    default: ""
+  post-deploy-command:
+    description: "Optional shell command run after deploy succeeds (for example Sentry sourcemap upload)."
     required: false
     default: ""
   sentry-auth-token:
@@ -64,27 +72,38 @@ runs:
       if: steps.current_main.outputs.current == 'true'
       with:
         wasm: ${{ inputs.wasm }}
+        generate: ${{ inputs.generate }}
         workspace-filter: ${{ inputs.workspace-filter }}
 
-    - name: Build ${{ inputs.package }}
-      if: steps.current_main.outputs.current == 'true' && inputs.build-command != ''
-      shell: bash
-      env:
-        SENTRY_AUTH_TOKEN: ${{ inputs.sentry-auth-token }}
-      run: ${{ inputs.build-command }}
-
-    - name: Apply production migrations
+    - name: Build ${{ inputs.package }} and apply production migrations
       if: steps.current_main.outputs.current == 'true'
       shell: bash
       env:
+        BUILD_COMMAND: ${{ inputs.build-command }}
+        PACKAGE_NAME: ${{ inputs.package }}
         PRODUCTION_DIRECT_DATABASE_URL: ${{ inputs.production-direct-database-url }}
         PRODUCTION_MIGRATION_THROUGH: ${{ inputs.production-migration-through }}
       run: |
-        args=(--target=production)
+        migrate_args=(--target=production)
         if [[ -n "$PRODUCTION_MIGRATION_THROUGH" ]]; then
-          args+=("--through=$PRODUCTION_MIGRATION_THROUGH")
+          migrate_args+=("--through=$PRODUCTION_MIGRATION_THROUGH")
         fi
-        pnpm --filter "${{ inputs.package }}" db:migrate "${args[@]}"
+
+        if [[ -n "$BUILD_COMMAND" ]]; then
+          bash -e -o pipefail -c "$BUILD_COMMAND" &
+          build_pid=$!
+          pnpm --filter "$PACKAGE_NAME" db:migrate "${migrate_args[@]}" &
+          migrate_pid=$!
+          build_status=0
+          migrate_status=0
+          wait "$build_pid" || build_status=$?
+          wait "$migrate_pid" || migrate_status=$?
+          if (( build_status != 0 || migrate_status != 0 )); then
+            exit 1
+          fi
+        else
+          pnpm --filter "$PACKAGE_NAME" db:migrate "${migrate_args[@]}"
+        fi
 
     # Stops a deploy whose build or migration outlived a newer push.
     - name: Re-check current main before deployment
@@ -111,3 +130,10 @@ runs:
         CLOUDFLARE_API_TOKEN: ${{ inputs.cloudflare-api-token }}
         CLOUDFLARE_ACCOUNT_ID: ${{ inputs.cloudflare-account-id }}
       run: ${{ inputs.deploy-command }}
+
+    - name: Post-deploy tasks
+      if: steps.deploy_current.outputs.current == 'true' && inputs.post-deploy-command != ''
+      shell: bash
+      env:
+        SENTRY_AUTH_TOKEN: ${{ inputs.sentry-auth-token }}
+      run: ${{ inputs.post-deploy-command }}
