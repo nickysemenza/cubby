@@ -177,7 +177,8 @@
   /* Web workspace palette: Cool neutral. The native app keeps tokens.json
      colors. The web runs flat in light or dark appearance: a white or
      near-black working surface, a cool grey sidebar and insets, 1px
-     dividers, one blue for links and primary controls, and colour only where
+     dividers, ink for primary controls, one blue (#2a47c2, shared with the
+     native Interaction asset) for links and interaction, and colour only where
      it means something (running, done, failed, stalled). Every text pair
      clears 4.5:1 on the surface, sidebar, row hover and its own tint; marks
      and fills clear 3:1. The dark block below sets every colour this block
@@ -189,8 +190,9 @@
   --brand-surface: #ffffff;
   --brand-inset: #f4f5f7;
   --brand-hairline: #e5e7eb;
-  --brand-interaction: #2563eb;
-  --brand-interaction-hover: #1d4ed8;
+  --brand-ink: #1d1d1f;
+  --brand-interaction: #2a47c2;
+  --brand-interaction-hover: #2039a3;
   --brand-slate: #656d76;
   --brand-neutral-status: #656d76;
   --brand-positive: #2d6a39;
@@ -210,7 +212,7 @@
     0 12px 32px -8px rgb(0 0 0 / 0.18), 0 2px 6px rgb(0 0 0 / 0.06);
   --brand-focus-ring: 0 0 0 2px var(--brand-surface), 0 0 0 4px var(--link);
   --foreground-strong: #111418;
-  --link: #2563eb;
+  --link: #2a47c2;
   --hairline-soft: #eef0f3;
   /* Dashed empty-state slots: one step stronger than a hairline. */
   --hairline-strong: #d1d5db;
@@ -285,8 +287,9 @@
   --popover: var(--brand-cream);
   --popover-foreground: var(--brand-foreground);
 
-  /* Ink owns controls; citron is a separate sparse focus/attention signal. */
-  --primary: var(--brand-ultramarine);
+  /* Ink owns primary controls; the interaction blue owns links; citron is a
+     separate sparse focus/attention signal. */
+  --primary: var(--brand-ink);
   --primary-foreground: var(--brand-on-accent);
   --signal: var(--brand-signal);
 
@@ -387,7 +390,7 @@
   /* Sidebar */
   --sidebar: #f7f8fa;
   --sidebar-foreground: var(--brand-foreground);
-  --sidebar-primary: var(--brand-ultramarine);
+  --sidebar-primary: var(--brand-ink);
   --sidebar-primary-foreground: var(--brand-on-accent);
   --sidebar-accent: var(--row-current);
   --sidebar-accent-foreground: var(--brand-foreground);
@@ -409,8 +412,9 @@
   --brand-surface: #0d1117;
   --brand-inset: #181e26;
   --brand-hairline: #2a3038;
-  --brand-interaction: #58a6ff;
-  --brand-interaction-hover: #79b8ff;
+  --brand-ink: #f5f5f7;
+  --brand-interaction: #8fa3f0;
+  --brand-interaction-hover: #b0bff5;
   --brand-on-accent: #0d1117;
   --brand-slate: #9198a1;
   --brand-neutral-status: #9198a1;
@@ -430,7 +434,7 @@
     0 12px 32px -8px rgb(0 0 0 / 0.6), 0 2px 6px rgb(0 0 0 / 0.4),
     0 0 0 1px rgb(240 246 252 / 0.06);
   --foreground-strong: #f0f6fc;
-  --link: #58a6ff;
+  --link: #8fa3f0;
   --hairline-soft: #1f252d;
   --hairline-strong: #3d444d;
   --row-current: #1c232c;
@@ -815,8 +819,9 @@
   --brand-surface: #fbf9f5;
   --brand-inset: #efebe3;
   --brand-hairline: #ebebeb;
-  --brand-interaction: #202020;
-  --brand-interaction-hover: #3a3a3a;
+  --brand-ink: #202020;
+  --brand-interaction: #2a47c2;
+  --brand-interaction-hover: #2039a3;
   --brand-slate: #655c52;
   --brand-neutral-status: #655c52;
   --brand-positive-surface: #e2eddb;
@@ -860,8 +865,9 @@
   --brand-surface: #1a1917;
   --brand-inset: #2e2b27;
   --brand-hairline: #3a3631;
-  --brand-interaction: #f2efe9;
-  --brand-interaction-hover: #ddd8cf;
+  --brand-ink: #f2efe9;
+  --brand-interaction: #8fa3f0;
+  --brand-interaction-hover: #b0bff5;
   --brand-on-accent: #1d1d1f;
   --brand-slate: #b0a89c;
   --brand-neutral-status: #b0a89c;
@@ -878,7 +884,7 @@
   --brand-action-create: #91b5ff;
   --brand-action-create-surface: #24344f;
   --foreground-strong: #faf8f4;
-  --link: #91b5ff;
+  --link: #8fa3f0;
   --hairline-soft: #2a2724;
   --hairline-strong: #4d4840;
   --row-current: #2e2b26;
