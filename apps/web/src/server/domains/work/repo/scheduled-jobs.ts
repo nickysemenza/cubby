@@ -32,6 +32,7 @@ import type {
   ScheduleStateSnapshot,
 } from "~/server/machinery/household/rpc";
 import {
+  DAILY_MAINTENANCE_STAGGER_MINUTES,
   LIVE_SCHEDULED_JOB_DESCRIPTORS,
   STALE_RUN_CHECK_INTERVAL_MS,
   STATIC_EVENT_DRIVEN_JOB_DESCRIPTORS,
@@ -196,6 +197,9 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
   const nextUpkeepAt = upkeepAdmitted
     ? householdDateTime(shiftPlainDate(day, 1), QUIET_HOURS_END * 60)
     : nextHourlyTick(now);
+  const nextMaintenanceAt = new Date(
+    nextUpkeepAt.getTime() + DAILY_MAINTENANCE_STAGGER_MINUTES * 60_000,
+  );
 
   const nextWatchdogAt = (() => {
     const lastCheckedMs = machinery.schedule?.lastStaleRunCheckAt
@@ -212,6 +216,7 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
   const nextRunAt = (job: ScheduledJobDescriptor): string | null => {
     if (job.cadence === "event_driven") return null;
     if (job.key === "stall-watchdog") return nextWatchdogAt.toISOString();
+    if (job.key === "daily-maintenance") return nextMaintenanceAt.toISOString();
     if (job.cadence === "hourly") return nextHourlyTick(now).toISOString();
     return (
       job.cadence === "daily_upkeep" ? nextUpkeepAt : nextTickAt

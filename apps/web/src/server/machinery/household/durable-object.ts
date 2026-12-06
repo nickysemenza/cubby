@@ -57,7 +57,10 @@ import {
   createFairShareState,
   type FairShareBucket,
 } from "~/server/kernel/fair-share";
-import { STALE_RUN_CHECK_INTERVAL_MS } from "~/server/machinery/schedule-descriptors";
+import {
+  DAILY_MAINTENANCE_STAGGER_MINUTES,
+  STALE_RUN_CHECK_INTERVAL_MS,
+} from "~/server/machinery/schedule-descriptors";
 
 import { initializeHouseholdMachinery } from "./initialization";
 import { kernelWakeOfferWins, type KernelWakeMarker } from "./kernel-wake";
@@ -2544,6 +2547,8 @@ export class HouseholdMachineryDurableObject
           routine: true,
           revive: true,
           cursor: { householdDate: slotInfo.day },
+          // Stagger 30 minutes past the 07:00 PT mail/Shop/embedding burst.
+          availableAtMs: now + DAILY_MAINTENANCE_STAGGER_MINUTES * 60_000,
           now,
         },
         {

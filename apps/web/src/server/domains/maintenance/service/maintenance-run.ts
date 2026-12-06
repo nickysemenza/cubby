@@ -25,10 +25,14 @@ import {
   type StepContext,
   type StepDriver,
 } from "~/server/domains/run/service/step-run";
+import { isHouseholdWriteBusy } from "~/server/kernel/gate";
 import { runFailureText } from "~/server/workflows/runs/lifecycle";
 
 /** Uploads abandoned after presign; the same threshold the presign cull uses. */
 const PENDING_UPLOAD_HOURS = 24;
+/** Pause briefly and yield the next page when another writer holds the household gate. */
+const GATE_BUSY_WAIT_SECONDS = 15;
+const MAX_GATE_BUSY_RETRIES = 12;
 // Automatic retirement is disabled; the member must explicitly authorize disposal.
 const RETIRE_COORDINATORS_AFTER_MS: number | null = null;
 
@@ -165,14 +169,24 @@ function exifStep(
         return { delta: counts.delta, errors: counts.errors };
       });
       if (retried) return retried;
-      const cursor = z
-        .object({ createdAt: z.string(), id: z.string() })
+      const parsedCursor = z
+        .object({
+          createdAt: z.string(),
+          id: z.string(),
+          gateRetries: z.number().int().nonnegative().default(0),
+        })
+        .or(z.object({ gateRetries: z.number().int().nonnegative() }))
         .nullable()
         .parse(step.cursor ?? null);
+      const keyset =
+        parsedCursor && "createdAt" in parsedCursor
+          ? { createdAt: parsedCursor.createdAt, id: parsedCursor.id }
+          : null;
+      const priorRetries = parsedCursor?.gateRetries ?? 0;
       const rows = await selectImagesForMetadataExtraction(
         db,
         pageSize,
-        cursor,
+        keyset,
         z.iso.datetime().nullable().parse(context.boundary),
       );
       const counts = await extractImages(
@@ -182,15 +196,46 @@ function exifStep(
         { deadline: performance.now() + EXIF_PAGE_TIME_BUDGET_MS },
       );
       const stoppedEarly = counts.processed < rows.length;
-      const nextCursor =
+      const nextKeyset =
         counts.processed > 0
-          ? (rows[counts.processed - 1]?.cursor ?? cursor)
-          : cursor;
+          ? (rows[counts.processed - 1]?.cursor ?? keyset)
+          : keyset;
+      if (counts.gateBusy) {
+        const nextRetries = counts.processed > 0 ? 1 : priorRetries + 1;
+        if (nextRetries <= MAX_GATE_BUSY_RETRIES) {
+          return {
+            kind: "progress",
+            delta: counts.delta,
+            errors: counts.errors,
+            cursor: nextKeyset
+              ? { ...nextKeyset, gateRetries: nextRetries }
+              : { gateRetries: nextRetries },
+            waitSeconds: GATE_BUSY_WAIT_SECONDS,
+            done: false,
+          };
+        }
+        // Retry budget exhausted on a still-busy gate: record a failure without
+        // poisoning the image row's metadataOutcome so the next run can retry it.
+        const busyId = rows[counts.processed]?.id;
+        return {
+          kind: "progress",
+          delta: { ...counts.delta, failed: counts.delta.failed + 1 },
+          errors: [
+            ...counts.errors,
+            failure(
+              "EXIF/GPS extraction deferred after repeated write-gate contention",
+              busyId ? imageRef(busyId) : undefined,
+            ),
+          ],
+          cursor: nextKeyset,
+          done: true,
+        };
+      }
       return {
         kind: "progress",
         delta: counts.delta,
         errors: counts.errors,
-        cursor: nextCursor,
+        cursor: nextKeyset,
         done: !stoppedEarly && rows.length < pageSize,
       };
     },
@@ -211,6 +256,7 @@ async function extractImages(
   const delta = { done: 0, failed: 0, skipped: 0 };
   const errors: RunStepError[] = [];
   let processed = 0;
+  let gateBusy = false;
   for (const id of ids) {
     if (
       processed > 0 &&
@@ -231,6 +277,10 @@ async function extractImages(
         errors.push(failure(outcome.missing, imageRef(id)));
       }
     } catch (error) {
+      if (isHouseholdWriteBusy(error)) {
+        gateBusy = true;
+        break;
+      }
       const message = `EXIF/GPS extraction failed: ${failureText(error)}`;
       await markImageMetadataOutcome(db, id, "extraction_failed", message);
       delta.failed += 1;
@@ -238,7 +288,7 @@ async function extractImages(
     }
     processed += 1;
   }
-  return { delta, errors, processed };
+  return { delta, errors, processed, gateBusy };
 }
 
 const expireRunsCursor = z.object({
@@ -257,6 +307,7 @@ const runsStepCursor = z
     aiUsageRolledUp: z.number().int().nonnegative().default(0),
     runInputsStripped: z.number().int().nonnegative().default(0),
     runProgressCompacted: z.number().int().nonnegative().default(0),
+    gateRetries: z.number().int().nonnegative().default(0),
   })
   .nullable();
 
@@ -286,6 +337,7 @@ async function maintainRunHistory(
   done: number;
   errors: RunStepError[];
   nextState: RunsStepState;
+  waitSeconds?: number;
 }> {
   if (state.phase === "expire") {
     try {
@@ -302,6 +354,39 @@ async function maintainRunHistory(
           `run:${entry.runId}`,
         ),
       );
+      if (expirePage.gateBusy) {
+        const nextRetries = expirePage.expired > 0 ? 1 : state.gateRetries + 1;
+        if (nextRetries <= MAX_GATE_BUSY_RETRIES) {
+          return {
+            done: expirePage.expired,
+            errors,
+            waitSeconds: GATE_BUSY_WAIT_SECONDS,
+            nextState: {
+              ...state,
+              phase: "expire",
+              expireAfter: expirePage.nextAfter,
+              expired: state.expired + expirePage.expired,
+              gateRetries: nextRetries,
+            },
+          };
+        }
+        return {
+          done: expirePage.expired,
+          errors: [
+            ...errors,
+            failure(
+              "Stale Run expiration deferred after repeated write-gate contention",
+            ),
+          ],
+          nextState: {
+            ...state,
+            phase: "reconcile",
+            expireAfter: null,
+            expired: state.expired + expirePage.expired,
+            gateRetries: 0,
+          },
+        };
+      }
       return {
         done: expirePage.expired,
         errors,
@@ -310,9 +395,21 @@ async function maintainRunHistory(
           phase: expirePage.more ? "expire" : "reconcile",
           expireAfter: expirePage.more ? expirePage.nextAfter : null,
           expired: state.expired + expirePage.expired,
+          gateRetries: 0,
         },
       };
     } catch (error) {
+      if (
+        isHouseholdWriteBusy(error) &&
+        state.gateRetries < MAX_GATE_BUSY_RETRIES
+      ) {
+        return {
+          done: 0,
+          errors: [],
+          waitSeconds: GATE_BUSY_WAIT_SECONDS,
+          nextState: { ...state, gateRetries: state.gateRetries + 1 },
+        };
+      }
       return {
         done: 0,
         errors: failuresOf(error),
@@ -320,6 +417,7 @@ async function maintainRunHistory(
           ...state,
           phase: "reconcile",
           expireAfter: null,
+          gateRetries: 0,
         },
       };
     }
@@ -366,6 +464,7 @@ function runsStep(): StepDriver {
         aiUsageRolledUp: 0,
         runInputsStripped: 0,
         runProgressCompacted: 0,
+        gateRetries: 0,
       };
       if (state.phase === "expire" || state.phase === "reconcile") {
         const history = await maintainRunHistory(db, state);
@@ -376,6 +475,9 @@ function runsStep(): StepDriver {
             failed: history.errors.length,
           },
           ...(history.errors.length && { errors: history.errors }),
+          ...(history.waitSeconds !== undefined && {
+            waitSeconds: history.waitSeconds,
+          }),
           cursor: history.nextState,
           meta: runsStepMeta(history.nextState),
           done: false,
@@ -436,6 +538,7 @@ const originalDisposalCursor = z
     unrelatedDone: z.boolean().default(false),
     expiredAfter: z.uuid().nullable().default(null),
     expiredDone: z.boolean().default(false),
+    gateRetries: z.number().int().nonnegative().default(0),
   })
   .nullable();
 
@@ -448,6 +551,7 @@ function originalDisposalStep(): StepDriver {
         unrelatedDone: false,
         expiredAfter: null,
         expiredDone: false,
+        gateRetries: 0,
       };
       const [
         { disposeUnrelatedOriginalsPage, disposeExpiredSearchOriginalsPage },
@@ -466,6 +570,7 @@ function originalDisposalStep(): StepDriver {
               more: false,
               nextAfterId: null,
               nextRetiredAfter: null,
+              gateBusy: false,
             },
           } as const)
         : await disposeUnrelatedOriginalsPage(
@@ -479,29 +584,96 @@ function originalDisposalStep(): StepDriver {
             (value) => ({ status: "fulfilled" as const, value }),
             (reason: unknown) => ({ status: "rejected" as const, reason }),
           );
-      const expiredResult = state.expiredDone
-        ? ({
-            status: "fulfilled",
-            value: { cleared: 0, more: false, nextAfterId: null },
-          } as const)
-        : await disposeExpiredSearchOriginalsPage(
-            db,
-            productionOrderMailAttachmentStorage,
-            new Date(),
-            { afterId: state.expiredAfter },
-          ).then(
-            (value) => ({ status: "fulfilled" as const, value }),
-            (reason: unknown) => ({ status: "rejected" as const, reason }),
-          );
+      const unrelatedBusy =
+        (unrelatedResult.status === "fulfilled" &&
+          unrelatedResult.value.gateBusy === true) ||
+        (unrelatedResult.status === "rejected" &&
+          isHouseholdWriteBusy(unrelatedResult.reason));
+      const expiredResult =
+        state.expiredDone || unrelatedBusy
+          ? ({
+              status: "fulfilled",
+              value: {
+                cleared: 0,
+                more: !state.expiredDone,
+                nextAfterId: state.expiredAfter,
+                gateBusy: false,
+              },
+            } as const)
+          : await disposeExpiredSearchOriginalsPage(
+              db,
+              productionOrderMailAttachmentStorage,
+              new Date(),
+              { afterId: state.expiredAfter },
+            ).then(
+              (value) => ({ status: "fulfilled" as const, value }),
+              (reason: unknown) => ({ status: "rejected" as const, reason }),
+            );
+      const expiredBusy =
+        (expiredResult.status === "fulfilled" &&
+          expiredResult.value.gateBusy === true) ||
+        (expiredResult.status === "rejected" &&
+          isHouseholdWriteBusy(expiredResult.reason));
+      const gateBusy = unrelatedBusy || expiredBusy;
       const results = [unrelatedResult, expiredResult];
       const errors = results.flatMap((result) =>
-        result.status === "rejected" ? failuresOf(result.reason) : [],
+        result.status === "rejected" && !isHouseholdWriteBusy(result.reason)
+          ? failuresOf(result.reason)
+          : [],
       );
       const doneCount = results.reduce(
         (total, result) =>
           total + (result.status === "fulfilled" ? result.value.cleared : 0),
         0,
       );
+      if (gateBusy) {
+        const nextRetries = doneCount > 0 ? 1 : state.gateRetries + 1;
+        if (nextRetries <= MAX_GATE_BUSY_RETRIES) {
+          const nextUnrelatedMore =
+            unrelatedBusy ||
+            (unrelatedResult.status === "fulfilled" &&
+              unrelatedResult.value.more);
+          const nextExpiredMore =
+            expiredBusy ||
+            (expiredResult.status === "fulfilled" && expiredResult.value.more);
+          return {
+            kind: "progress",
+            delta: { done: doneCount, failed: errors.length },
+            ...(errors.length && { errors }),
+            waitSeconds: GATE_BUSY_WAIT_SECONDS,
+            cursor: {
+              unrelatedAfter:
+                unrelatedResult.status === "fulfilled"
+                  ? unrelatedResult.value.nextAfterId
+                  : state.unrelatedAfter,
+              retiredAfter:
+                unrelatedResult.status === "fulfilled"
+                  ? (unrelatedResult.value.nextRetiredAfter ?? null)
+                  : state.retiredAfter,
+              unrelatedDone: !nextUnrelatedMore,
+              expiredAfter:
+                expiredResult.status === "fulfilled"
+                  ? expiredResult.value.nextAfterId
+                  : state.expiredAfter,
+              expiredDone: !nextExpiredMore,
+              gateRetries: nextRetries,
+            },
+            done: false,
+          };
+        }
+        return {
+          kind: "progress",
+          delta: { done: doneCount, failed: errors.length + 1 },
+          errors: [
+            ...errors,
+            failure(
+              "Email original disposal deferred after repeated write-gate contention",
+            ),
+          ],
+          cursor: null,
+          done: true,
+        };
+      }
       const unrelatedMore =
         unrelatedResult.status === "fulfilled" && unrelatedResult.value.more;
       const expiredMore =
@@ -524,6 +696,7 @@ function originalDisposalStep(): StepDriver {
                 ? expiredResult.value.nextAfterId
                 : null,
               expiredDone: !expiredMore,
+              gateRetries: 0,
             }
           : null,
         done: !more,
