@@ -1,0 +1,1 @@
+CREATE INDEX "ManualEntry_financial_transaction_merchant_idx" ON "ManualEntry" ("entity") WHERE "entity" = 'financialTransaction' AND ("payload"->>'merchant') IS NOT NULL;

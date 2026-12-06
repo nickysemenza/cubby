@@ -205,6 +205,12 @@ async function answerAccount(
     },
     actor,
   );
+  const { indexKey, raiseKeys } = await import("~/server/kernel/api");
+  await raiseKeys(
+    db,
+    [indexKey(accountAliases.name, key)],
+    "standing-account-alias",
+  );
 }
 
 /** Both standing answers apply to a charge still seeking its first booking. */
@@ -307,6 +313,12 @@ async function answerVendor(
     parseShortcodeFor("vendor", target.shortcode),
     { aliases: [...target.aliases, key] },
     actor,
+  );
+  const { indexKey, raiseKeys } = await import("~/server/kernel/api");
+  await raiseKeys(
+    db,
+    [indexKey(vendorMerchants.name, key)],
+    "standing-vendor-alias",
   );
 }
 

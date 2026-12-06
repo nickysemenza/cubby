@@ -95,15 +95,24 @@ const emailLinkDecisionProjection = (subjects?: LinkSubjects) => sql`(
     (authority=${feedbackAuthority.enum.member}) DESC, "createdAt" DESC, id DESC
 )`;
 export const emailAutomaticBindingsSql = (filter: SQL) => sql`(
+  WITH email_event_bindings AS MATERIALIZED (
+    SELECT binding."scopeKey",
+      binding."factId"::uuid AS "eventId",
+      binding."scopeKey"::uuid AS "emailId",
+      split_part(binding."eventKey", ':', 1)::uuid AS "targetId",
+      split_part(binding."eventKey", ':', 2) AS checksum
+    FROM "EvidenceBinding" binding
+    WHERE binding."scopeKind"='emailState' AND binding."factKind"='email.order-event'
+      AND binding.basis=${bindingBasis.enum.proven}
+  )
   SELECT e.id AS "emailId", event.id AS "eventId",
     coalesce(target."mergedIntoId", target.id) AS "purchaseId"
-  FROM "EvidenceBinding" binding
-  JOIN "OrderMailEvent" event ON event.id::text=binding."factId" AND event."supersededAt" IS NULL
-  JOIN "Email" e ON e.id::text=binding."scopeKey" AND e."orderMailId"=event."orderMailId"
-    AND e.checksum=split_part(binding."eventKey", ':', 2) AND ${notDeleted("e")}
-  JOIN "Entity" target ON target.id::text=split_part(binding."eventKey", ':', 1)
-  WHERE binding."scopeKind"='emailState' AND binding."factKind"='email.order-event'
-    AND binding.basis=${bindingBasis.enum.proven} AND ${filter}
+  FROM email_event_bindings binding
+  JOIN "OrderMailEvent" event ON event.id=binding."eventId" AND event."supersededAt" IS NULL
+  JOIN "Email" e ON e.id=binding."emailId" AND e."orderMailId"=event."orderMailId"
+    AND e.checksum=binding.checksum AND ${notDeleted("e")}
+  JOIN "Entity" target ON target.id=binding."targetId"
+  WHERE ${filter}
     AND NOT EXISTS (
       SELECT 1 FROM ${emailLinkDecisionProjection({ orderMailId: sql`event."orderMailId"` })} choice
       WHERE choice.active AND (
