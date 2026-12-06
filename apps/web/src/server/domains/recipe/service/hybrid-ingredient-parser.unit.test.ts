@@ -163,7 +163,7 @@ describe("hybrid-ingredient-parser", () => {
     expect(parsed[1]?.effective_amounts).toEqual([{ unit: "cup", value: 2 }]);
   });
 
-  it("flags single-item lines containing unparsed 'or'/'and' cues for repair", () => {
+  it("flags single-item lines containing unparsed 'or'/'and' cues in the item name for repair", () => {
     const sample: WIngredient = {
       parser_version: "2.0.0",
       raw: "1 cup milk or buttermilk",
@@ -193,9 +193,79 @@ describe("hybrid-ingredient-parser", () => {
     expect(
       needsHybridRepair({
         ...sample,
+        raw: "1 tsp salt and pepper",
+        items: [{ name: "salt and pepper", canonical_name: "salt and pepper" }],
+      }),
+    ).toBe(true);
+    expect(
+      needsHybridRepair({
+        ...sample,
         parse_notes: { ...sample.parse_notes, alternate_items: true },
       }),
     ).toBe(false);
+  });
+
+  it("does not trigger Pass B for ambiguous_unit when confidence is high and amounts were parsed", () => {
+    const withAmount: WIngredient = {
+      parser_version: "2.0.0",
+      raw: "4 medium cloves garlic, roughly chopped",
+      items: [{ name: "garlic", canonical_name: "garlic" }],
+      items_relation: "single",
+      quantity: {
+        kind: "measured",
+        value: {
+          equivalents: [{ terms: [{ measure: { unit: "clove", value: 4 } }] }],
+        },
+      },
+      effective_amounts: [{ unit: "clove", value: 4 }],
+      modifier: "medium, roughly chopped",
+      usage: "normal",
+      parse_notes: {
+        confidence: "high",
+        fell_back: false,
+        unparsed_digit: false,
+        ambiguous_unit: true,
+        compound_sum: false,
+        container_size: false,
+        alternate_items: false,
+      },
+    };
+    expect(needsHybridRepair(withAmount)).toBe(false);
+    expect(
+      needsHybridRepair({
+        ...withAmount,
+        effective_amounts: [],
+      }),
+    ).toBe(true);
+    expect(
+      needsHybridRepair({
+        ...withAmount,
+        parse_notes: { ...withAmount.parse_notes, confidence: "medium" },
+      }),
+    ).toBe(true);
+  });
+
+  it("does not trigger Pass B when 'or'/'and' appears only in the modifier", async () => {
+    const runBatchRepair = vi.fn();
+    const parsed = await parseIngredientLinesHybrid(
+      [
+        "4 medium cloves garlic, roughly chopped",
+        "1 1/2 teaspoons (6g) store-bought or homemade spice blend, divided",
+        "2 boneless, skinless chicken breasts, cut into 1-inch cubes or strips",
+      ],
+      {
+        ai: mockAiCtx(true),
+        runBatchRepair,
+      },
+    );
+
+    expect(runBatchRepair).not.toHaveBeenCalled();
+    expect(parsed[0]?.items[0]?.name).toBe("garlic");
+    expect(parsed[0]?.effective_amounts).toEqual([{ unit: "clove", value: 4 }]);
+    expect(parsed[0]?.modifier).toBe("medium, roughly chopped");
+    expect(parsed[1]?.items[0]?.name).toBe("spice blend");
+    expect(parsed[1]?.modifier).toBe("store-bought or homemade, divided");
+    expect(parsed[2]?.items[0]?.name).toBe("chicken breasts");
   });
 
   it("computes effective_amounts for additive sums and container sizes", () => {
