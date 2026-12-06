@@ -15,7 +15,11 @@ import {
 } from "./image-description-inputs";
 import { recipeReadSchemas } from "../recipe-fields";
 import { defineEntity, defineEntityModel } from "./definition.js";
-import { cookbookShortcode, recipeShortcode } from "../identifier-fields.js";
+import {
+  cookbookShortcode,
+  ingredientShortcode,
+  recipeShortcode,
+} from "../identifier-fields.js";
 import { imageOut } from "./field-primitives.js";
 import { labelField } from "./label-field.js";
 import { recipeSectionsInput, recipeSectionsOut } from "../recipe-fields.js";
@@ -233,7 +237,14 @@ export const { definition, readSchemas } = defineEntityModel(
             kind: "fields",
             id: "overview",
             title: "Record",
-            fields: ["meta", "yield", "tags", "notes", "forkedFromRecipeId"],
+            fields: [
+              "meta",
+              "yield",
+              "tags",
+              "notes",
+              "forkedFromRecipeId",
+              "defaultSubstituteIngredientId",
+            ],
           },
           {
             kind: "fields",
@@ -722,6 +733,26 @@ export const { definition, readSchemas } = defineEntityModel(
           { nullable: true },
         ),
         {
+          key: "defaultSubstituteIngredientId",
+          label: "Default substitute",
+          kind: "identifier",
+          nullable: true,
+          reference: { entity: "ingredient" },
+          control: entitySelect(),
+          display: { list: false },
+          validation: {
+            read: rawRecipeTopLevelFields.defaultSubstituteIngredientId,
+            create: ingredientShortcode.nullable().optional(),
+            update: ingredientShortcode.nullable().optional(),
+          },
+        },
+        hiddenField(
+          "defaultSubstituteIngredientName",
+          "text",
+          rawRecipeTopLevelFields.defaultSubstituteIngredientName,
+          { nullable: true },
+        ),
+        {
           output: false,
           key: "totalsComputedAt",
           kind: "timestamp",
@@ -804,6 +835,7 @@ export const { definition, readSchemas } = defineEntityModel(
         "cookbookSourceRecipeId",
         "cookbookExtractionRevision",
         "forkedFromRecipeId",
+        "defaultSubstituteIngredientId",
         {
           key: "yield",
           specialized: "json:yield",
@@ -930,6 +962,18 @@ export const { definition, readSchemas } = defineEntityModel(
               path: [{ table: "RecipeSection", from: "id", to: "recipeId" }],
             },
             {
+              table: "RecipeSectionIngredientOption",
+              match: { recipeSectionIngredientId: "id" },
+              path: [
+                {
+                  table: "RecipeSectionIngredient",
+                  from: "id",
+                  to: "recipeSectionId",
+                },
+                { table: "RecipeSection", from: "id", to: "recipeId" },
+              ],
+            },
+            {
               table: "ProductUnitMapping",
               match: { productId: "id" },
               path: [
@@ -1018,6 +1062,7 @@ export const { definition, readSchemas } = defineEntityModel(
             "notes",
             "sections",
             "forkedFromRecipeId",
+            "defaultSubstituteIngredientId",
           ],
           identity: ["name", "cookbookId", "tags"],
         },
@@ -1110,6 +1155,10 @@ export const { definition, readSchemas } = defineEntityModel(
           relationName: "RecipeForkedFrom",
         },
         forks: { many: "recipe", relationName: "RecipeForkedFrom" },
+        defaultSubstituteIngredient: {
+          field: "defaultSubstituteIngredientId",
+          relationName: "RecipeDefaultSubstitute",
+        },
         images: { many: "entityAttachment" },
         mealRecipes: { many: "mealRecipe" },
       },
@@ -1488,6 +1537,15 @@ export default defineEntity(
             "The recipe page is custom; a recipe's forks are reached from each fork's Forked from field.",
         }),
         "recipe.recipe.forkedFrom",
+      ),
+      r.declare(
+        r
+          .field("defaultSubstituteIngredientId")
+          .named("defaultSubstituteIngredient", "Default substitute", {
+            inverseOmit:
+              "Recipes that default to a store-bought substitute are configured on each sub-recipe.",
+          }),
+        "recipe.ingredient.defaultSubstitute",
       ),
       r.declare(r.images(), "image.recipe.images"),
       r.declare(

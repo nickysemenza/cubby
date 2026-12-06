@@ -132,6 +132,7 @@ async function convertToStoredRecipeOut(
       name: section.name ?? null,
       ingredients: (section.ingredients ?? []).map((ing) => ({
         rawLine: ing.rawLine ?? null,
+        options: ing.options ?? [],
       })),
       instructions: (section.instructions ?? []).map((inst) => ({
         instruction: inst.instruction,

@@ -2,8 +2,10 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { fieldEmptyLabel } from "@cubby/schemas/field-envelope-presentation";
 import type {
   LedgerPartyShortcode,
+  MealRecipeId,
   MealShortcode,
 } from "@cubby/schemas/identifiers";
+import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { addDays, format, parseISO, subDays } from "date-fns";
 import { useState } from "react";
@@ -12,6 +14,7 @@ import { toast } from "sonner";
 import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import { entityFilterOptions } from "~/integrations/tanstack-query/generated/domains/entityFilterOptions.gen";
 import { meal as mealOperations } from "~/integrations/tanstack-query/generated/domains/meal.gen";
+import { showErrorToast } from "~/ui/feedback/error-details";
 
 import type {
   MealPreparationsView,
@@ -174,6 +177,18 @@ export function useMealPreparationController({
       },
     }),
   );
+  const updateDecisionsMutation = useMutation(
+    mealOperations.updateRecipe.mutationOptions({
+      onSuccess: () => {
+        void preparationQuery.refetch();
+        void sourcePreparationQuery.refetch();
+        invalidate();
+      },
+      onError: (error) => {
+        showErrorToast(error);
+      },
+    }),
+  );
 
   return {
     view: preparationQuery.data,
@@ -186,6 +201,7 @@ export function useMealPreparationController({
     isLoadingSourceChoices: sourceMealsQuery.isLoading,
     openMealRecipeId,
     isSaving: savePreparationMutation.isPending,
+    isUpdatingDecisions: updateDecisionsMutation.isPending,
     setSourcePickerOpen,
     setSourceSelectionId,
     openCurrentPreparation: (id: string) => {
@@ -205,6 +221,15 @@ export function useMealPreparationController({
     save: async (request: PreparationSaveRequest) => {
       await savePreparationMutation.mutateAsync(request);
     },
+    updateDecisions: async (
+      mealRecipeId: MealRecipeId,
+      decisions: RecipeDecisions,
+    ) => {
+      await updateDecisionsMutation.mutateAsync({
+        id: mealRecipeId,
+        decisions,
+      });
+    },
     refetchPreparations: () => preparationQuery.refetch(),
   } satisfies {
     view: MealPreparationsView | undefined;
@@ -219,6 +244,7 @@ export function useMealPreparationController({
     isLoadingSourceChoices: boolean;
     openMealRecipeId: string | null;
     isSaving: boolean;
+    isUpdatingDecisions: boolean;
     setSourcePickerOpen: typeof setSourcePickerOpen;
     setSourceSelectionId: typeof setSourceSelectionId;
     openCurrentPreparation: (id: string) => void;
@@ -226,6 +252,10 @@ export function useMealPreparationController({
     chooseSource: () => void;
     closePreparation: () => void;
     save: (request: PreparationSaveRequest) => void;
+    updateDecisions: (
+      mealRecipeId: MealRecipeId,
+      decisions: RecipeDecisions,
+    ) => Promise<void>;
     refetchPreparations: typeof preparationQuery.refetch;
   };
 }

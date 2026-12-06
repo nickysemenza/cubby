@@ -5,12 +5,17 @@ import type {
 } from "@cubby/schemas/identifiers";
 import type { MealRecipeOut } from "@cubby/schemas/meal";
 import { MEAL_KIND_LABELS } from "@cubby/schemas/meal-classification";
+import {
+  recipeDecisions,
+  type RecipeDecisions,
+} from "@cubby/schemas/recipe-shared";
+import { ArrowCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowCounterClockwise";
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { TrashIcon } from "@phosphor-icons/react/dist/csr/Trash";
 import type { QueryKey } from "@tanstack/react-query";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import { entityDetailLink } from "~/entity/entities";
@@ -29,6 +34,7 @@ import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { Overlay } from "~/ui/overlays/overlay";
 import { Button } from "~/ui/primitives/button";
+import { Badge } from "~/ui/reui/badge";
 import { Description } from "~/ui/text/description";
 
 import { AddFoodDialog } from "./add-food-dialog";
@@ -38,6 +44,10 @@ import { MealPortionsSection } from "./meal-preparation/meal-portions-section";
 import { PortionSheet } from "./meal-preparation/portion-sheet";
 import { RecipeFoodDialog } from "./meal-preparation/recipe-food-dialog";
 import { useMealPreparationController } from "./meal-preparation/use-meal-preparation-controller";
+import {
+  formatDecisionBadgeText,
+  summarizeRecipeDecisions,
+} from "./recipe-decision-summary";
 import { useInvalidateMeals } from "./use-meal-mutations";
 
 type MealDetail = EntityDetailByEntity["meal"];
@@ -128,10 +138,21 @@ export const MealNutrition: DetailSlotComponent<"meal"> = ({
     mealDate: meal.date,
     invalidate,
   });
+  const decisionsByMealRecipeId = useMemo(() => {
+    const map = new Map<string, RecipeDecisions>();
+    for (const mr of meal.recipes) {
+      if (mr.decisions) map.set(mr.id, mr.decisions);
+    }
+    for (const prep of preparation.view?.preparations ?? []) {
+      if (prep.decisions) map.set(prep.mealRecipeId, prep.decisions);
+    }
+    return map;
+  }, [meal.recipes, preparation.view?.preparations]);
   return (
     <>
       <MealNutritionSummary
         mealId={meal.id}
+        decisionsByMealRecipeId={decisionsByMealRecipeId}
         onEditRecipe={(mealRecipeId) =>
           preparation.openCurrentPreparation(mealRecipeId)
         }
@@ -200,6 +221,13 @@ function MealPreparationOverlays({
           }}
           isSaving={preparation.isSaving}
           onSave={preparation.save}
+          isUpdatingDecisions={preparation.isUpdatingDecisions}
+          onUpdateDecisions={(decisions) =>
+            preparation.updateDecisions(
+              preparation.selectedPreparation!.mealRecipeId,
+              decisions,
+            )
+          }
         />
       ) : null}
     </>
@@ -222,6 +250,12 @@ function RecipeRow({
   const queryClient = useQueryClient();
   const [scale, setScale] = useState(String(mr.scale));
 
+  const decisionSummary = useMemo(
+    () => summarizeRecipeDecisions(mr.decisions),
+    [mr.decisions],
+  );
+  const decisionBadge = formatDecisionBadgeText(decisionSummary);
+
   const patchMeal = (patch: (meal: MealDetail) => MealDetail) => {
     queryClient.setQueryData<MealDetail | null>(mealKey, (current) =>
       current ? patch(current) : current,
@@ -233,11 +267,21 @@ function RecipeRow({
     onMutate: async (variables) => {
       await queryClient.cancelQueries({ queryKey: mealKey });
       const previous = queryClient.getQueryData<MealDetail | null>(mealKey);
+      const parsedDecisions =
+        variables.decisions !== undefined
+          ? recipeDecisions.parse(variables.decisions)
+          : undefined;
       patchMeal((meal) => ({
         ...meal,
         recipes: meal.recipes.map((recipe) =>
           recipe.id === variables.id
-            ? { ...recipe, scale: variables.scale ?? recipe.scale }
+            ? {
+                ...recipe,
+                scale: variables.scale ?? recipe.scale,
+                ...(parsedDecisions !== undefined
+                  ? { decisions: parsedDecisions }
+                  : {}),
+              }
             : recipe,
         ),
       }));
@@ -292,14 +336,29 @@ function RecipeRow({
   return (
     <Panel tone="default" className="py-2">
       <Row align="center" justify="between" gap="sm">
-        <Link
-          {...entityDetailLink("recipe", mr.recipe.id)}
-          className="min-w-0 flex-1 truncate text-sm font-medium hover:underline"
-          title={mr.recipe.name}
-        >
-          {mr.recipe.name}
-          {ordinal ? ` · ${ordinal}` : null}
-        </Link>
+        <Row align="center" gap="xs" className="min-w-0 flex-1">
+          <Link
+            {...entityDetailLink("recipe", mr.recipe.id)}
+            className="min-w-0 truncate text-sm font-medium hover:underline"
+            title={mr.recipe.name}
+          >
+            {mr.recipe.name}
+            {ordinal ? ` · ${ordinal}` : null}
+          </Link>
+          {decisionBadge ? (
+            <Badge
+              variant={
+                decisionSummary.onHandCount === decisionSummary.total
+                  ? "positive"
+                  : "secondary"
+              }
+              size="sm"
+              className="font-sans tracking-normal normal-case"
+            >
+              {decisionBadge}
+            </Badge>
+          ) : null}
+        </Row>
         {onOpenPreparation ? (
           <Button
             type="button"
@@ -311,7 +370,11 @@ function RecipeRow({
           </Button>
         ) : null}
       </Row>
-      <Disclosure summary="Planning details" className="text-xs">
+      <Disclosure
+        summary="Planning details"
+        meta={decisionBadge || undefined}
+        className="text-xs"
+      >
         <Row
           align="center"
           justify="between"
@@ -336,6 +399,20 @@ function RecipeRow({
             <span className="text-muted-foreground tabular-nums">
               {formatCostEstimate(mr.scaledTotals)}
             </span>
+            {decisionSummary.total > 0 ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={updateRecipe.isPending}
+                onClick={() =>
+                  updateRecipe.mutate({ id: mr.id, decisions: {} })
+                }
+              >
+                <ArrowCounterClockwiseIcon className="size-4" />
+                Reset choices
+              </Button>
+            ) : null}
             <Button
               type="button"
               variant="ghost"

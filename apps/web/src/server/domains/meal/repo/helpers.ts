@@ -10,7 +10,10 @@ import {
   totalsPreview,
   withMacros,
 } from "@cubby/schemas/nutrition";
-import type { StoredRecipeTotals } from "@cubby/schemas/recipe-shared";
+import type {
+  RecipeDecisions,
+  StoredRecipeTotals,
+} from "@cubby/schemas/recipe-shared";
 
 import {
   aggregateTotals,
@@ -81,6 +84,7 @@ type MealRow = {
     sortOrder: number | null;
     estimatedYieldGrams: number | null;
     actualYieldGrams: number | null;
+    decisions: RecipeDecisions | null;
     createdAt: Date;
     updatedAt: Date;
     deletedAt: Date | null;
@@ -112,6 +116,7 @@ export const mealRecipeFields = (
       recipeId: parseShortcodeFor("recipe", mr.recipe.shortcode),
       estimatedYieldGrams: mr.estimatedYieldGrams,
       actualYieldGrams: mr.actualYieldGrams,
+      ...(mr.decisions ? { decisions: mr.decisions } : {}),
       recipe: {
         id: parseShortcodeFor("recipe", mr.recipe.shortcode),
         name: mr.recipe.name,

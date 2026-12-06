@@ -2,6 +2,7 @@ import { z } from "zod";
 import { amount } from "./codec";
 import { ingredientShortcode, recipeShortcode } from "./identifiers";
 import { moneyNullable } from "./money";
+import { subRecipeDecisionMode } from "./recipe-shared";
 
 const ingredientAvailabilityStatus = z.enum([
   "ok",
@@ -52,6 +53,37 @@ export const needViaOut = z.object({
 });
 export type NeedVia = z.infer<typeof needViaOut>;
 
+export const decisionSourceSchema = z.enum([
+  "primary",
+  "recipe_default",
+  "decision",
+]);
+
+export const decisionNodeOptionOut = z.object({
+  optionIndex: z.number().int().nonnegative(),
+  kind: z.enum(["ingredient", "recipe"]),
+  targetId: z.string(),
+  name: z.string(),
+  amount: amount.nullable(),
+  modifier: z.string().nullable(),
+});
+
+const decisionNodeOut = z.object({
+  lineIndex: z.number().int().nonnegative(),
+  linePath: z.string(),
+  lineId: z.string(),
+  via: z.array(needViaOut),
+  name: z.string(),
+  optional: z.boolean(),
+  excluded: z.boolean(),
+  subRecipeId: recipeShortcode.nullable(),
+  subRecipeMode: subRecipeDecisionMode,
+  activeOptionIndex: z.number().int().nonnegative(),
+  decisionSource: decisionSourceSchema,
+  options: z.array(decisionNodeOptionOut),
+});
+export type DecisionNode = z.infer<typeof decisionNodeOut>;
+
 const ingredientAvailabilityOut = z.object({
   ingredientId: ingredientShortcode.nullable(),
   name: z.string(),
@@ -67,6 +99,8 @@ const ingredientAvailabilityOut = z.object({
   via: z.array(needViaOut),
   /** Set only on `subrecipe` rows — why the expansion failed. */
   blockedReason: subRecipeBlockReason.nullable(),
+  /** Option index of the alternate ingredient that satisfied/improved coverage. */
+  satisfiedByOptionIndex: z.number().int().nonnegative().nullable().optional(),
 });
 export type IngredientAvailability = z.infer<typeof ingredientAvailabilityOut>;
 
@@ -91,6 +125,8 @@ export const aggregatedNeedOut = z.object({
    * same lie `shortfall: null` exists to avoid.
    */
   estimatedCost: moneyNullable,
+  /** Option index of the alternate ingredient that satisfied/improved coverage. */
+  satisfiedByOptionIndex: z.number().int().nonnegative().nullable().optional(),
   sources: z.array(
     z.object({
       lineIndex: z.number().int(),

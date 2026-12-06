@@ -390,10 +390,17 @@ export function useIngredientImport(ingredientLines: string[]) {
       if (!match) {
         throw new Error(`No match found for ingredient: ${name}`);
       }
-      const alternateIds = alternateIngredientNames(p.parsed)
-        .map((altName) => matches.get(ingredientNameKey(altName))?.id)
-        .filter((id): id is string => Boolean(id));
-      return parsedIngredientToFormItem(p, match, alternateIds);
+      const options = alternateIngredientNames(p.parsed)
+        .map((altName) => matches.get(ingredientNameKey(altName)))
+        .filter((altMatch): altMatch is NonNullable<typeof altMatch> =>
+          Boolean(altMatch),
+        )
+        .map((altMatch) => ({
+          type: "ingredient" as const,
+          ingredientId: altMatch.id,
+          name: altMatch.name,
+        }));
+      return parsedIngredientToFormItem(p, match, options);
     });
   };
 

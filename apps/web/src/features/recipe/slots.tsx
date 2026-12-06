@@ -1,9 +1,12 @@
 import type { NutritionBasis } from "@cubby/schemas/nutrition";
+import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { PrinterIcon } from "@phosphor-icons/react/dist/csr/Printer";
 import { Link, useMatch, useNavigate } from "@tanstack/react-router";
+import type { FC } from "react";
 import { useState } from "react";
 
 import { DetailAction } from "~/entity/entity-detail/detail-action-bar";
+import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
 import { AddToMeal } from "~/features/meal/add-to-meal";
@@ -14,6 +17,8 @@ import RecipeDetail, {
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
+
+const EMPTY_DECISIONS: RecipeDecisions = {};
 
 interface WorkflowSearch {
   costingGap?: boolean;
@@ -49,6 +54,16 @@ export const RecipeWorkflow: DetailSlotComponent<"recipe"> = ({
 }) => {
   const routed = useRecipeRouteSearch();
   const [local, setLocal] = useState<WorkflowSearch>({});
+  const [decisionsState, setDecisionsState] = useState<{
+    recipeId: string;
+    decisions: RecipeDecisions;
+  }>(() => ({ recipeId: recipe.id, decisions: EMPTY_DECISIONS }));
+  const decisions =
+    decisionsState.recipeId === recipe.id
+      ? decisionsState.decisions
+      : EMPTY_DECISIONS;
+  const setDecisions = (next: RecipeDecisions) =>
+    setDecisionsState({ recipeId: recipe.id, decisions: next });
   const navigate = useNavigate({ from: "/recipes/$shortcode" });
   const update = (patch: WorkflowSearch, replace?: boolean) => {
     if (routed === undefined) {
@@ -80,7 +95,7 @@ export const RecipeWorkflow: DetailSlotComponent<"recipe"> = ({
   return (
     <Stack gap="md">
       <DetailAction>
-        <RecipeActions record={recipe} />
+        <RecipeActions record={recipe} scale={scale} decisions={decisions} />
       </DetailAction>
       <RecipeDetail
         recipe={recipe}
@@ -92,6 +107,8 @@ export const RecipeWorkflow: DetailSlotComponent<"recipe"> = ({
         onNutritionBasisChange={setNutritionBasis}
         scale={scale}
         onScaleChange={setScale}
+        decisions={decisions}
+        onDecisionsChange={setDecisions}
       />
       {/* Cooking reads first; the glance already answers "can I make this?". */}
       <EntityReportSlot slot="recipe.availability" id={recipe.id} />
@@ -99,13 +116,21 @@ export const RecipeWorkflow: DetailSlotComponent<"recipe"> = ({
   );
 };
 
-export const RecipeActions: DetailSlotComponent<"recipe"> = ({
-  record: recipe,
-}) => {
-  const { scale, nutritionBasis } = useRecipeRouteSearch() ?? {};
+export const RecipeActions: FC<{
+  record: DetailRecordOf<"recipe">;
+  scale?: number;
+  decisions?: RecipeDecisions;
+}> = ({ record: recipe, scale: providedScale, decisions }) => {
+  const { scale: routeScale, nutritionBasis } = useRecipeRouteSearch() ?? {};
+  const scale = providedScale ?? routeScale;
   return (
     <Row gap="sm" wrap>
-      <AddToMeal recipeId={recipe.id} recipeName={recipe.name} />
+      <AddToMeal
+        recipeId={recipe.id}
+        recipeName={recipe.name}
+        scale={scale}
+        decisions={decisions}
+      />
       <CopyRecipeParseButton recipe={recipe} />
       <Button
         variant="outline"

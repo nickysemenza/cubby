@@ -244,6 +244,43 @@ describe("AddToMeal", () => {
       { mealId: cornerDeli.id, recipeId, scale: 1, convertToCooked: true },
     ]);
   });
+
+  it("forwards scale and pruned decisions when creating a meal or adding to an existing meal", async () => {
+    render(
+      <AddToMeal
+        recipeId={recipeId}
+        recipeName="Roasted vegetables"
+        scale={2}
+        decisions={{
+          "line-a": { optionIndex: 1 },
+          "line-default": { excluded: false, subRecipeMode: "expand" },
+        }}
+        operations={testOperations}
+      />,
+      { wrapper: harness.wrapper },
+    );
+
+    const picker = await openMealPicker();
+    expect(screen.getByText("2× scale")).toBeVisible();
+    expect(screen.getByText("Includes 1 recipe choice")).toBeVisible();
+
+    await chooseMeal(picker, "Tuesday dinner (0 recipes)");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Add to selected meal" }),
+    );
+
+    await waitFor(() =>
+      expect(addedRecipes).toEqual([
+        {
+          mealId: tuesdayDinner.id,
+          recipeId,
+          scale: 2,
+          convertToCooked: false,
+          decisions: { "line-a": { optionIndex: 1 } },
+        },
+      ]),
+    );
+  });
 });
 
 type MealOut = ListRowOf<"meal">;

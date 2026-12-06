@@ -1,3 +1,4 @@
+import { ArrowsDownUpIcon } from "@phosphor-icons/react/dist/csr/ArrowsDownUp";
 import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/csr/ArrowSquareOut";
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { TrashIcon } from "@phosphor-icons/react/dist/csr/Trash";
@@ -7,7 +8,9 @@ import { useState } from "react";
 import { Controller, type UseFormReturn, useFieldArray } from "react-hook-form";
 
 import { PickerField } from "~/entity/forms/picker-field";
+import { Picker } from "~/entity/picker/picker";
 import { useEntityListSource } from "~/entity/picker/with-search-hook";
+import type { ComboboxItem } from "~/ui/combobox/combobox-types";
 import { QuantityInput } from "~/ui/forms/quantity-input";
 import { RemoveButton } from "~/ui/forms/remove-button";
 import { Row } from "~/ui/layout/row";
@@ -22,7 +25,8 @@ import {
 import { Input } from "~/ui/primitives/input";
 
 import { IngredientReparse } from "./ingredient-reparse";
-import type { IngItem, RecipeFormValues } from "./types";
+import { normalizeAmounts } from "./recipe-form-utils";
+import type { IngItem, IngOptionDraft, RecipeFormValues } from "./types";
 
 interface IngredientFieldArrayProps {
   form: UseFormReturn<RecipeFormValues>;
@@ -202,11 +206,210 @@ const RecipeEntityPicker: FC<{
   );
 };
 
+const OptionIngredientPicker: FC<{
+  value: ComboboxItem | null;
+  onSelect: (item: ComboboxItem | null) => void;
+}> = ({ value, onSelect }) => {
+  const {
+    dialog,
+    items,
+    onSearchChange,
+    isLoading,
+    onCreateNew,
+    onOpenChange,
+    ...paging
+  } = useEntityListSource("ingredient");
+  return (
+    <>
+      {dialog}
+      <Picker
+        mode="search"
+        entity="ingredient"
+        items={items}
+        {...paging}
+        value={value}
+        setValue={onSelect}
+        onSearchChange={onSearchChange}
+        isLoading={isLoading}
+        onCreateNew={onCreateNew}
+        onOpenChange={onOpenChange}
+        placeholder="Alternative ingredient…"
+      />
+    </>
+  );
+};
+
+const OptionRecipePicker: FC<{
+  value: ComboboxItem | null;
+  onSelect: (item: ComboboxItem | null) => void;
+}> = ({ value, onSelect }) => {
+  const { dialog, items, onSearchChange, isLoading, onOpenChange, ...paging } =
+    useEntityListSource("recipe");
+  return (
+    <>
+      {dialog}
+      <Picker
+        mode="search"
+        entity="recipe"
+        items={items}
+        {...paging}
+        value={value}
+        setValue={onSelect}
+        onSearchChange={onSearchChange}
+        isLoading={isLoading}
+        onOpenChange={onOpenChange}
+        placeholder="Alternative sub-recipe…"
+      />
+    </>
+  );
+};
+
+const IngredientOptionRow: FC<{
+  option: IngOptionDraft;
+  onChange: (next: IngOptionDraft) => void;
+  onMakePrimary: () => void;
+  onRemove: () => void;
+}> = ({ option, onChange, onMakePrimary, onRemove }) => {
+  const selectedItem: ComboboxItem | null =
+    option.type === "ingredient"
+      ? option.ingredientId
+        ? { id: option.ingredientId, name: option.name ?? option.ingredientId }
+        : null
+      : option.recipeId
+        ? { id: option.recipeId, name: option.name ?? option.recipeId }
+        : null;
+
+  const firstAmount = option.amounts?.[0] ?? { value: null, unit: "" };
+
+  const updateAmount = (patch: {
+    value?: number | null;
+    unit?: string | null;
+  }) => {
+    const merged = { ...firstAmount, ...patch };
+    const rest = option.amounts?.slice(1) ?? [];
+    onChange({
+      ...option,
+      amounts: [merged, ...rest],
+    });
+  };
+
+  return (
+    <div className="mt-1.5 ml-4 space-y-1 border-l-2 border-border/70 pl-2.5">
+      <div className="grid grid-cols-[auto_auto_minmax(0,1fr)_auto_auto] items-center gap-1.5">
+        <span className="font-mono text-2xs text-muted-foreground">or</span>
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          className="h-6 px-1.5 font-mono text-2xs text-muted-foreground"
+          title={
+            option.type === "ingredient"
+              ? "Switch option to sub-recipe"
+              : "Switch option to ingredient"
+          }
+          onClick={() =>
+            onChange(
+              option.type === "ingredient"
+                ? {
+                    type: "recipe",
+                    recipeId: "",
+                    name: "",
+                    amounts: option.amounts,
+                    modifier: option.modifier ?? null,
+                  }
+                : {
+                    type: "ingredient",
+                    ingredientId: "",
+                    name: "",
+                    amounts: option.amounts,
+                    modifier: option.modifier ?? null,
+                  },
+            )
+          }
+        >
+          {option.type === "ingredient" ? "Ing" : "Recipe"}
+        </Button>
+
+        <div className="min-w-0">
+          {option.type === "ingredient" ? (
+            <OptionIngredientPicker
+              value={selectedItem}
+              onSelect={(item) =>
+                onChange({
+                  ...option,
+                  ingredientId: item?.id ?? "",
+                  name: item?.name ?? "",
+                })
+              }
+            />
+          ) : (
+            <OptionRecipePicker
+              value={selectedItem}
+              onSelect={(item) =>
+                onChange({
+                  ...option,
+                  recipeId: item?.id ?? "",
+                  name: item?.name ?? "",
+                })
+              }
+            />
+          )}
+        </div>
+
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          disabled={!selectedItem}
+          title="Swap with primary option"
+          onClick={onMakePrimary}
+          className="h-7 px-1.5 text-2xs text-muted-foreground"
+        >
+          <ArrowsDownUpIcon className="size-3" />
+          Make primary
+        </Button>
+
+        <RemoveButton
+          type="button"
+          size="icon-sm"
+          aria-label="Remove alternative option"
+          onClick={onRemove}
+        />
+      </div>
+
+      <div className="grid grid-cols-[4.5rem_4rem_minmax(0,1fr)] items-center gap-1.5 pl-5">
+        <QuantityInput
+          value={firstAmount.value ?? null}
+          onChange={(val) => updateAmount({ value: val })}
+          aria-label="Option amount"
+          placeholder="same qty"
+        />
+        <Input
+          aria-label="Option unit"
+          placeholder="unit"
+          className="font-mono"
+          value={firstAmount.unit ?? ""}
+          onChange={(e) => updateAmount({ unit: e.target.value })}
+        />
+        <Input
+          aria-label="Option modifier"
+          placeholder="note (optional)"
+          className="min-w-0 border-transparent bg-transparent text-muted-foreground italic hover:border-border hover:bg-input/20"
+          value={option.modifier ?? ""}
+          onChange={(e) =>
+            onChange({ ...option, modifier: e.target.value || null })
+          }
+        />
+      </div>
+    </div>
+  );
+};
+
 /**
  * Ledger-style ingredient editor: one line per ingredient
  * ([qty][unit][name][⋮]), dashed rules between rows. Type switching, extra
- * amounts, the entity link, and row moves live in the ⋮ menu; Enter in the
- * qty/unit of the last row appends the next one.
+ * amounts, alternative options, optional toggle, the entity link, and row moves
+ * live in the ⋮ menu; Enter in the qty/unit of the last row appends the next one.
  */
 export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
   form,
@@ -358,6 +561,31 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                       >
                         Add second amount
                       </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onClick={() => {
+                          const current = form.getValues(path);
+                          form.setValue(`${path}.options`, [
+                            ...(current.options ?? []),
+                            {
+                              type: "ingredient",
+                              ingredientId: "",
+                              name: "",
+                              amounts: [{ value: null, unit: "" }],
+                              modifier: null,
+                            },
+                          ]);
+                        }}
+                      >
+                        Add alternative option
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onClick={() => {
+                          const current = form.getValues(path);
+                          form.setValue(`${path}.optional`, !current.optional);
+                        }}
+                      >
+                        {row.optional ? "Mark as required" : "Mark as optional"}
+                      </DropdownMenuItem>
                       {!showUpper && (
                         <DropdownMenuItem onClick={() => revealUpper(field.id)}>
                           Add upper amount (range)
@@ -424,6 +652,116 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                     </div>
                   );
                 })}
+
+                {row.optional && (
+                  <label className="mt-1 inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(row.optional)}
+                      onChange={(e) =>
+                        form.setValue(`${path}.optional`, e.target.checked)
+                      }
+                      className="size-3.5 cursor-pointer accent-primary"
+                    />
+                    Optional ingredient
+                  </label>
+                )}
+
+                {(row.options ?? []).map((opt, optionIndex) => (
+                  <IngredientOptionRow
+                    key={opt.id ?? `${field.id}-opt-${optionIndex}`}
+                    option={opt}
+                    onChange={(nextOpt) => {
+                      const currentOpts = [
+                        ...(form.getValues(`${path}.options`) ?? []),
+                      ];
+                      currentOpts[optionIndex] = nextOpt;
+                      form.setValue(`${path}.options`, currentOpts);
+                    }}
+                    onMakePrimary={() => {
+                      const current = form.getValues(path);
+                      const opts = [...(current.options ?? [])];
+                      const chosen = opts[optionIndex];
+                      if (!chosen) return;
+                      const chosenHasAmounts =
+                        normalizeAmounts(chosen.amounts ?? []).length > 0;
+                      const primaryAmounts = current.amounts;
+                      const nextPrimaryAmounts = chosenHasAmounts
+                        ? (chosen.amounts ?? [{ value: null, unit: "" }])
+                        : primaryAmounts;
+                      const demotedOption: IngOptionDraft =
+                        current.type === "ingredient"
+                          ? {
+                              type: "ingredient",
+                              ingredientId: current.ingredient.id,
+                              name: current.ingredient.name,
+                              amounts: chosenHasAmounts
+                                ? primaryAmounts
+                                : undefined,
+                              quantity: chosenHasAmounts
+                                ? (current.quantity ?? null)
+                                : null,
+                              modifier: current.modifier ?? null,
+                            }
+                          : {
+                              type: "recipe",
+                              recipeId: current.recipe.id,
+                              name: current.recipe.name,
+                              amounts: chosenHasAmounts
+                                ? primaryAmounts
+                                : undefined,
+                              quantity: chosenHasAmounts
+                                ? (current.quantity ?? null)
+                                : null,
+                              modifier: current.modifier ?? null,
+                            };
+                      opts[optionIndex] = demotedOption;
+                      const nextModifier =
+                        chosen.modifier ?? current.modifier ?? null;
+                      const nextPrimary: IngItem =
+                        chosen.type === "ingredient"
+                          ? {
+                              ...current,
+                              type: "ingredient",
+                              ingredient: {
+                                id: chosen.ingredientId,
+                                name: chosen.name ?? "",
+                              },
+                              recipe: null,
+                              amounts: nextPrimaryAmounts,
+                              quantity: chosenHasAmounts
+                                ? (chosen.quantity ?? null)
+                                : current.quantity,
+                              modifier: nextModifier,
+                              options: opts,
+                            }
+                          : {
+                              ...current,
+                              type: "recipe",
+                              ingredient: null,
+                              recipe: {
+                                id: chosen.recipeId,
+                                name: chosen.name ?? "",
+                              },
+                              amounts: nextPrimaryAmounts,
+                              quantity: chosenHasAmounts
+                                ? (chosen.quantity ?? null)
+                                : current.quantity,
+                              modifier: nextModifier,
+                              options: opts,
+                            };
+                      update(ingredientIndex, nextPrimary);
+                    }}
+                    onRemove={() => {
+                      const currentOpts =
+                        form.getValues(`${path}.options`) ?? [];
+                      form.setValue(
+                        `${path}.options`,
+                        currentOpts.filter((_, i) => i !== optionIndex),
+                      );
+                    }}
+                  />
+                ))}
 
                 <IngredientReparse
                   form={form}

@@ -1,6 +1,7 @@
 import type {
   AggregatedNeed,
   BlockedSubRecipe,
+  DecisionNode,
 } from "@cubby/schemas/availability";
 import type {
   MealPreparationNutritionDetail,
@@ -23,6 +24,7 @@ import {
   type NutritionTotals,
   type NutritionTotalsPartial,
 } from "@cubby/schemas/nutrition";
+import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { sumBy } from "es-toolkit";
 import type { z } from "zod";
 
@@ -109,6 +111,7 @@ export async function addRecipeToMealWorkflow(
           recipeId: input.recipeId,
           scale: input.scale,
           sortOrder: input.sortOrder,
+          decisions: input.decisions,
         },
         context.actorContext,
       );
@@ -166,7 +169,11 @@ export async function updateMealRecipeWorkflow(
   const updated = await updateMealRecipeWithEntityId(
     context.db,
     input.id,
-    { scale: input.scale, sortOrder: input.sortOrder },
+    {
+      scale: input.scale,
+      sortOrder: input.sortOrder,
+      decisions: input.decisions,
+    },
     context.actorContext,
   );
   return updated.output;
@@ -202,10 +209,10 @@ const selectShoppingRequirements = (
   meals: ShoppingMeals,
 ) => {
   const publicLines: PlannedLine[] = [];
-  const lineMeta: Omit<
+  const lineMeta: (Omit<
     ShoppingListContribution,
     "needValue" | "lineIndex" | "via" | "amount"
-  >[] = [];
+  > & { currentDecisions: RecipeDecisions })[] = [];
   const cookedMeals = meals.filter((m) =>
     contributesToShoppingList(m.mealKind),
   );
@@ -223,14 +230,20 @@ const selectShoppingRequirements = (
   const excluded = new Set(input.excludedMealIds ?? []);
   for (const m of cookedMeals.filter((meal) => !excluded.has(meal.id)))
     for (const mr of m.recipes) {
-      publicLines.push({ recipeId: mr.recipeId, scale: mr.scale });
+      publicLines.push({
+        recipeId: mr.recipeId,
+        scale: mr.scale,
+        ...(mr.decisions ? { decisions: mr.decisions } : {}),
+      });
       lineMeta.push({
         mealId: m.id,
         mealName: m.name,
         date: m.date,
+        mealRecipeId: mr.id,
         recipeId: mr.recipeId,
         recipeName: mr.recipe.name,
         scale: mr.scale,
+        currentDecisions: mr.decisions ?? {},
       });
     }
   return { input, cookedMeals, omittedMeals, publicLines, lineMeta };
@@ -243,6 +256,7 @@ const presentShoppingRequirements = ({
   lineMeta,
   needs,
   unexpanded,
+  decisionNodes,
 }: ReturnType<typeof selectShoppingRequirements> &
   Awaited<ReturnType<AvailabilityService["getAggregatedNeeds"]>>) => {
   const items = needs
@@ -258,6 +272,7 @@ const presentShoppingRequirements = ({
       covered: n.covered,
       availabilitySource: n.availabilitySource,
       quantityIssues: n.quantityIssues,
+      satisfiedByOptionIndex: n.satisfiedByOptionIndex ?? null,
       membership: n.usuallyOnHand
         ? ("usuallyOnHand" as const)
         : n.covered && n.quantityIssues.length === 0
@@ -266,17 +281,17 @@ const presentShoppingRequirements = ({
       estimatedCost: n.usuallyOnHand ? null : n.estimatedCost,
       perMeal: n.sources.flatMap((s) => {
         const meta = lineMeta[s.lineIndex];
-        return meta
-          ? [
-              {
-                ...meta,
-                needValue: s.needValue,
-                amount: s.amount,
-                lineIndex: s.lineIndex,
-                via: s.via,
-              },
-            ]
-          : [];
+        if (!meta) return [];
+        const { currentDecisions: _decisions, ...contributionMeta } = meta;
+        return [
+          {
+            ...contributionMeta,
+            needValue: s.needValue,
+            amount: s.amount,
+            lineIndex: s.lineIndex,
+            via: s.via,
+          },
+        ];
       }),
     }))
     .sort(
@@ -315,6 +330,33 @@ const presentShoppingRequirements = ({
           ]
         : [];
     }),
+    decisionNodes: decisionNodes.flatMap((node: DecisionNode) => {
+      const meta = lineMeta[node.lineIndex];
+      return meta
+        ? [
+            {
+              mealId: meta.mealId,
+              mealName: meta.mealName,
+              date: meta.date,
+              mealRecipeId: meta.mealRecipeId,
+              recipeId: meta.recipeId,
+              recipeName: meta.recipeName,
+              linePath: node.linePath,
+              lineId: node.lineId,
+              via: node.via,
+              name: node.name,
+              optional: node.optional,
+              excluded: node.excluded,
+              subRecipeId: node.subRecipeId,
+              subRecipeMode: node.subRecipeMode,
+              activeOptionIndex: node.activeOptionIndex,
+              decisionSource: node.decisionSource,
+              options: node.options,
+              currentDecisions: meta.currentDecisions,
+            },
+          ]
+        : [];
+    }),
   };
 };
 
@@ -345,7 +387,12 @@ async function readMeals(
 
 export const mealHandlers = implementOperationDomain(mealContract, {
   getNutrition: (context, input) =>
-    getMealNutrition(context.db, input, context.usdaClient),
+    getMealNutrition(
+      context.db,
+      input,
+      context.usdaClient,
+      context.services.recipeCosting,
+    ),
   saveFood: (context, input) =>
     saveMealFood(context.db, input, context.actorContext),
   removeFood: (context, input) =>
@@ -362,7 +409,8 @@ export const mealHandlers = implementOperationDomain(mealContract, {
       schema: upcomingMealSummaryOut.element,
       rows: await getUpcomingMealSummary(context.db, input.from, input.to),
     }),
-  getPreparations: (context, input) => getMealPreparations(context.db, input),
+  getPreparations: (context, input) =>
+    getMealPreparations(context.db, input, context.services.recipeCosting),
   getShoppingList: (context, input) =>
     getShoppingListWorkflow(context.db, input, context.services.availability),
   addRecipe: async (context, input) =>
@@ -405,12 +453,17 @@ export const mealHandlers = implementOperationDomain(mealContract, {
         context.db,
         { date: input.date },
         context.usdaClient,
+        context.services.recipeCosting,
       ),
       input,
     ),
   preparationsDetail: async (context, input) =>
     mealPreparations(
-      await getMealPreparations(context.db, { mealId: input.mealId }),
+      await getMealPreparations(
+        context.db,
+        { mealId: input.mealId },
+        context.services.recipeCosting,
+      ),
       input.nutrition,
     ),
   planRecipe: async (context, input) =>
@@ -420,6 +473,7 @@ export const mealHandlers = implementOperationDomain(mealContract, {
         recipeId: input.recipeId,
         scale: input.scale,
         sortOrder: input.sortOrder,
+        decisions: input.decisions,
       }),
       input.nutrition,
     ),

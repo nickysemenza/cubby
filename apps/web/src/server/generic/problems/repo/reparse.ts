@@ -9,11 +9,7 @@
 
 import type { WAmount } from "@cubby/recipebridge";
 import type { Amount } from "@cubby/schemas/codec";
-import type {
-  IngredientId,
-  IngredientShortcode,
-  RecipeId,
-} from "@cubby/schemas/identifiers";
+import type { IngredientId, RecipeId } from "@cubby/schemas/identifiers";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { StaleIngredientParse } from "@cubby/schemas/problems-raw-read";
 import {
@@ -210,7 +206,6 @@ export interface ReparsedStaleLineWrite {
     form?: string | null;
     densityQualifier?: DensityQualifier | null;
     itemsRelation?: ItemsRelation | null;
-    alternateIngredientIds?: IngredientShortcode[] | null;
     quantity?: StoredIngredientQuantity | null;
     parseQuality?: StoredParseQuality | null;
   };

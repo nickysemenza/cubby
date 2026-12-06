@@ -43,6 +43,7 @@ mod ai_usage;
 mod availability;
 mod conversion;
 mod costing;
+mod decisions;
 mod display_format;
 #[cfg(feature = "html")]
 mod email;
@@ -64,6 +65,7 @@ pub use ai_usage::*;
 pub use availability::*;
 pub use conversion::*;
 pub use costing::*;
+pub use decisions::*;
 pub use display_format::*;
 #[cfg(feature = "html")]
 pub use email::*;

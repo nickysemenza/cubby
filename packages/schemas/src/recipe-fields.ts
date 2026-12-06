@@ -8,6 +8,7 @@ import {
   itemsRelation,
   rawRecipeTopLevel,
   recipeRefOut,
+  recipeYieldSchema,
   storedIngredientQuantitySchema,
   storedParseQualitySchema,
 } from "./recipe-shared";
@@ -21,7 +22,6 @@ const ingredientProvenance = {
   form: z.string().nullish(),
   densityQualifier: densityQualifier.nullish(),
   itemsRelation: itemsRelation.nullish(),
-  alternateIngredientIds: z.array(ingredientShortcode).nullish(),
   quantity: storedIngredientQuantitySchema.nullish(),
   parseQuality: storedParseQualitySchema.nullish(),
 };
@@ -38,6 +38,29 @@ const LINE_TARGET = { ingredientId: "ingredient", recipeId: "recipe" } as const;
 const readFrom = (input: keyof typeof LINE_TARGET) =>
   `${LINE_TARGET[input]}.id`;
 
+const optionSharedInputFields = {
+  id: id.optional(),
+  amounts: z.array(positiveAmount).optional(),
+  quantity: storedIngredientQuantitySchema.nullish(),
+  modifier: z.string().nullish(),
+};
+
+export const recipeLineOptionInput = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("ingredient"),
+    ingredientId: ingredientShortcode.meta({
+      readFrom: readFrom("ingredientId"),
+    }),
+    ...optionSharedInputFields,
+  }),
+  z.object({
+    type: z.literal("recipe"),
+    recipeId: recipeShortcode.meta({ readFrom: readFrom("recipeId") }),
+    ...optionSharedInputFields,
+  }),
+]);
+export type RecipeLineOptionInput = z.infer<typeof recipeLineOptionInput>;
+
 export const recipeIngredientInput = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("ingredient"),
@@ -47,6 +70,7 @@ export const recipeIngredientInput = z.discriminatedUnion("type", [
     recipeId: z.null(),
     amounts: z.array(positiveAmount),
     id: id.optional(),
+    options: z.array(recipeLineOptionInput).optional(),
     ...ingredientProvenance,
   }),
   z.object({
@@ -55,6 +79,7 @@ export const recipeIngredientInput = z.discriminatedUnion("type", [
     ingredientId: z.null(),
     amounts: z.array(positiveAmount),
     id: id.optional(),
+    options: z.array(recipeLineOptionInput).optional(),
     ...ingredientProvenance,
   }),
 ]);
@@ -73,13 +98,6 @@ export const recipeSectionInput = z.object({
 
 export const recipeSectionsInput = z.array(recipeSectionInput);
 
-const sectionLineFields = {
-  // Section and line rows have UUIDs, not public entity shortcodes.
-  id: z.uuid(),
-  amounts: z.array(amount),
-  ...ingredientProvenance,
-  ...timestampedFields,
-};
 const sectionIngredientRef = z.object({
   id: ingredientShortcode,
   name: z.string(),
@@ -87,6 +105,43 @@ const sectionIngredientRef = z.object({
   // The editor needs aliases to distinguish parser drift from a valid alias.
   aliases: z.array(z.string()).optional(),
 });
+const sectionSubRecipeOptionRef = recipeRefOut.extend({
+  yield: recipeYieldSchema.nullish(),
+  defaultSubstituteIngredientId: ingredientShortcode.nullish(),
+});
+const optionSharedOutFields = {
+  id: z.uuid(),
+  sortOrder: z.number().int(),
+  amounts: z.array(amount),
+  quantity: storedIngredientQuantitySchema.nullish(),
+  modifier: z.string().nullish(),
+};
+const ingredientLineOptionOut = z.object({
+  ...optionSharedOutFields,
+  type: z.literal("ingredient"),
+  ingredient: sectionIngredientRef,
+  recipe: z.null(),
+});
+const recipeSubRecipeLineOptionOut = z.object({
+  ...optionSharedOutFields,
+  type: z.literal("recipe"),
+  recipe: sectionSubRecipeOptionRef,
+  ingredient: z.null(),
+});
+const recipeLineOptionOut = z.discriminatedUnion("type", [
+  ingredientLineOptionOut,
+  recipeSubRecipeLineOptionOut,
+]);
+export type RecipeLineOptionOut = z.infer<typeof recipeLineOptionOut>;
+
+const sectionLineFields = {
+  // Section and line rows have UUIDs, not public entity shortcodes.
+  id: z.uuid(),
+  amounts: z.array(amount),
+  options: z.array(recipeLineOptionOut).optional(),
+  ...ingredientProvenance,
+  ...timestampedFields,
+};
 export const ingredientSectionLineOut = z.object({
   ...sectionLineFields,
   type: z.literal("ingredient"),
@@ -126,14 +181,40 @@ export type RecipeSectionLineRead =
       recipe: Pick<z.output<typeof rawRecipeTopLevel>, "id" | "name" | "yield">;
     });
 
+export const recipeLineOptionAsInput = (
+  option: RecipeLineOptionOut,
+): RecipeLineOptionInput =>
+  option.type === "ingredient"
+    ? recipeLineOptionInput.parse({
+        type: "ingredient",
+        id: option.id,
+        ingredientId: option.ingredient.id,
+        amounts: option.amounts,
+        quantity: option.quantity,
+        modifier: option.modifier,
+      })
+    : recipeLineOptionInput.parse({
+        type: "recipe",
+        id: option.id,
+        recipeId: option.recipe.id,
+        amounts: option.amounts,
+        quantity: option.quantity,
+        modifier: option.modifier,
+      });
+
 export const recipeLineAsInput = (
   line: RecipeSectionLineRead,
-): z.infer<typeof recipeIngredientInput> =>
-  recipeIngredientInput.parse({
-    ...line,
+): z.infer<typeof recipeIngredientInput> => {
+  const { options, ...rest } = line;
+  return recipeIngredientInput.parse({
+    ...rest,
     ingredientId: line[LINE_TARGET.ingredientId]?.id ?? null,
     recipeId: line[LINE_TARGET.recipeId]?.id ?? null,
+    ...(options && options.length > 0
+      ? { options: options.map(recipeLineOptionAsInput) }
+      : {}),
   });
+};
 
 export const recipeUsageOut = z.object({
   id: z.uuid(),

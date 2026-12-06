@@ -108,9 +108,16 @@ export function IngredientReparse({
       if (!resolved) {
         throw new Error(`Failed to resolve ingredient: ${freshName}`);
       }
-      const alternateIds = alternateNames
-        .map((altName) => matches.get(ingredientNameKey(altName))?.id)
-        .filter((id): id is string => Boolean(id));
+      const options = alternateNames
+        .map((altName) => matches.get(ingredientNameKey(altName)))
+        .filter((altMatch): altMatch is NonNullable<typeof altMatch> =>
+          Boolean(altMatch),
+        )
+        .map((altMatch) => ({
+          type: "ingredient" as const,
+          ingredientId: altMatch.id,
+          name: altMatch.name,
+        }));
 
       const current = form.getValues(
         `sections.${sectionIndex}.ingredients.${ingredientIndex}`,
@@ -118,7 +125,7 @@ export function IngredientReparse({
       const reparsed = parsedIngredientToFormItem(
         { raw: rawLine, parsed: fresh },
         resolved,
-        alternateIds,
+        options,
       );
       // Replace the whole row so the nested amounts field array re-mounts.
       onApply({

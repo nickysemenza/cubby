@@ -17,6 +17,7 @@ import {
 import type { MealKind } from "@cubby/schemas/meal-classification";
 import { type NutritionTotals } from "@cubby/schemas/nutrition";
 import type {
+  RecipeDecisions,
   RecipeYield,
   StoredRecipeTotals,
 } from "@cubby/schemas/recipe-shared";
@@ -31,6 +32,7 @@ import {
   scaleTotals,
 } from "~/lib/nutrition-estimates";
 import { safeConvertAmount } from "~/lib/recipe-costing";
+import { hasNutritionAffectingDecisions } from "~/lib/recipe-decisions";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -43,6 +45,7 @@ import {
   recipe,
 } from "~/server/db/schema";
 import { lockLedgerPartiesForReference } from "~/server/domains/ledger-party/repo/ledger-party-reference";
+import type { RecipeCostingService } from "~/server/domains/recipe/repo/recipe-costing";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import {
@@ -440,6 +443,7 @@ export const saveMealRecipePreparation = async (
 const getMealPreparationsRaw = async (
   db: Database,
   input: GetMealPreparationsInput,
+  recipeCosting?: Pick<RecipeCostingService, "computeTotalsWithDecisions">,
 ): Promise<GetMealPreparationsOut> => {
   const requestedMealId = await resolveOrThrow(db, "meal", input.mealId);
   const targetMeal = alias(meal, "MealRecipePortionTargetMeal");
@@ -450,6 +454,7 @@ const getMealPreparationsRaw = async (
       sourceMealShortcode: meal.shortcode,
       sourceMealDate: meal.date,
       sourceMealName: meal.name,
+      recipeInternalId: recipe.id,
       recipeShortcode: recipe.shortcode,
       recipeName: recipe.name,
       recipeYield: recipe.yield,
@@ -459,6 +464,7 @@ const getMealPreparationsRaw = async (
       scale: mealRecipe.scale,
       estimatedYieldGrams: mealRecipe.estimatedYieldGrams,
       actualYieldGrams: mealRecipe.actualYieldGrams,
+      decisions: mealRecipe.decisions,
       portionId: mealRecipePortion.id,
       targetMealId: targetMeal.id,
       targetMealShortcode: targetMeal.shortcode,
@@ -514,11 +520,13 @@ const getMealPreparationsRaw = async (
     {
       mealRecipeId: string;
       sourceMealId: string;
+      recipeInternalId: RecipeId;
       sourceMeal: { id: string; date: string; name: string | null };
       recipe: { id: string; name: string };
       scale: number;
       estimatedYieldGrams: number | null;
       actualYieldGrams: number | null;
+      decisions: RecipeDecisions | null;
       yieldBasis: MealPreparationYieldBasis;
       recipeYield: RecipeYield | null;
       recipeServings: number | null;
@@ -538,6 +546,7 @@ const getMealPreparationsRaw = async (
       preparation = {
         mealRecipeId: row.mealRecipeId,
         sourceMealId: row.sourceMealId,
+        recipeInternalId: row.recipeInternalId,
         sourceMeal: {
           id: parseShortcodeFor("meal", row.sourceMealShortcode),
           date: row.sourceMealDate,
@@ -550,6 +559,7 @@ const getMealPreparationsRaw = async (
         scale: row.scale,
         estimatedYieldGrams: row.estimatedYieldGrams,
         actualYieldGrams: row.actualYieldGrams,
+        decisions: row.decisions,
         yieldBasis,
         recipeYield: row.recipeYield,
         recipeServings: row.recipeServings,
@@ -587,6 +597,28 @@ const getMealPreparationsRaw = async (
         ledgerPartyKind: row.ledgerPartyKind,
         amount: row.amount,
         confirmedAt: row.confirmedAt,
+      });
+    }
+  }
+
+  if (recipeCosting) {
+    const decisionPreparations = [...preparations.values()].filter(
+      (preparation) =>
+        hasNutritionAffectingDecisions(preparation.decisions) &&
+        preparation.decisions,
+    );
+    if (decisionPreparations.length > 0) {
+      const computed = await recipeCosting.computeTotalsWithDecisions(
+        decisionPreparations.map((preparation) => ({
+          recipeId: preparation.recipeInternalId,
+          decisions: preparation.decisions!,
+        })),
+      );
+      decisionPreparations.forEach((preparation, index) => {
+        const totals = computed.get(index);
+        if (totals) {
+          preparation.totals = scaleTotals(totals, preparation.scale);
+        }
       });
     }
   }
@@ -663,6 +695,7 @@ const getMealPreparationsRaw = async (
       scale: preparation.scale,
       estimatedYieldGrams: preparation.estimatedYieldGrams,
       actualYieldGrams: preparation.actualYieldGrams,
+      ...(preparation.decisions ? { decisions: preparation.decisions } : {}),
       yieldBasis: preparation.yieldBasis,
       recipeYield: preparation.recipeYield,
       recipeServings: preparation.recipeServings,
@@ -702,4 +735,6 @@ const getMealPreparationsRaw = async (
 export const getMealPreparations = (
   db: Database,
   input: GetMealPreparationsInput,
-): Promise<GetMealPreparationsOut> => getMealPreparationsRaw(db, input);
+  recipeCosting?: Pick<RecipeCostingService, "computeTotalsWithDecisions">,
+): Promise<GetMealPreparationsOut> =>
+  getMealPreparationsRaw(db, input, recipeCosting);

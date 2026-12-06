@@ -2,11 +2,13 @@ import type {
   CookbookExtraction,
   CookbookRecipe,
 } from "@cubby/schemas/cookbook";
+import { entityRefKey } from "@cubby/schemas/entity";
 import { testShortcode } from "@cubby/schemas/testing";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { wasm } from "~/lib/wasm";
 import type { Database } from "~/server/db";
+import * as shortcodeResolver from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import {
   type CookbookImportContext,
@@ -155,7 +157,65 @@ describe("cookbookRecipeToRecipeInput", () => {
       type: "ingredient",
       ingredientId: buttermilkCode,
       itemsRelation: "alternate",
-      alternateIngredientIds: [yogurtCode],
+      options: [{ type: "ingredient", ingredientId: yogurtCode }],
     });
+  });
+
+  it("auto-pairs a cookbook sub-recipe line with an existing pantry ingredient as Option 1", async () => {
+    const subRecipeId =
+      "00000000-0000-4000-8000-000000000111" as unknown as import("@cubby/schemas/identifiers").RecipeId;
+    const subRecipeCode = testShortcode("recipe", "spice-blend-recipe");
+    const pantrySpiceCode = testShortcode("ingredient", "spice-blend-pantry");
+
+    const subRecipe = syntheticCookbookRecipe(["1 tbsp cumin seeds"]);
+    subRecipe.id = "r-sub";
+    subRecipe.title = "SPICE BLEND";
+    subRecipe.name = "SPICE BLEND";
+
+    const parent = syntheticCookbookRecipe(["1 tbsp SPICE BLEND"], {
+      0: [
+        {
+          target_id: "r-sub",
+          text: "SPICE BLEND",
+          kind: "ingredient",
+          method: "title",
+        },
+      ],
+    });
+    parent.sections[0]!.ingredients[0]!.parsed.items = [
+      { name: "spice blend", canonical_name: "spice blend" },
+    ];
+
+    const extraction = {
+      chapters: [{ title: "Spices", items: [subRecipe, parent] }],
+    } as unknown as CookbookExtraction;
+
+    const importCtx: CookbookImportContext = {
+      titleToId: new Map([["spice blend", subRecipeId]]),
+      extraction,
+      ingredientIdByName: new Map([["spice blend", pantrySpiceCode]]),
+    };
+
+    const lookupSpy = vi
+      .spyOn(shortcodeResolver, "lookupShortcodes")
+      .mockResolvedValueOnce(
+        new Map([[entityRefKey("recipe", subRecipeId), subRecipeCode]]),
+      );
+
+    try {
+      const converted = await cookbookRecipeToRecipeInput(
+        parent,
+        "Spices",
+        {} as Database,
+        importCtx,
+      );
+      expect(converted.sections[0]?.ingredients?.[0]).toMatchObject({
+        type: "recipe",
+        recipeId: subRecipeCode,
+        options: [{ type: "ingredient", ingredientId: pantrySpiceCode }],
+      });
+    } finally {
+      lookupSpy.mockRestore();
+    }
   });
 });

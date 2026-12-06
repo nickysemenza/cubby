@@ -1,9 +1,11 @@
 import { z } from "zod";
 import { recipeAvailabilityListOut } from "./availability";
 import { recipeShortcode } from "./identifiers";
+import { recipeDecisions } from "./recipe-shared";
 
 export const recipeAvailabilityInput = z.object({
   recipeId: recipeShortcode,
+  decisions: recipeDecisions.optional(),
 });
 
 export const makeableRecipesInput = z.object({

@@ -12,6 +12,7 @@ mod types;
 pub use consumption::*;
 pub use types::*;
 
+use crate::WRecipeDecisions;
 use engine::Engine;
 pub(crate) use engine::resolve_mapped_food;
 pub(crate) use graphs::ProductGraphs;
@@ -23,12 +24,14 @@ use wasm_bindgen::prelude::*;
 /// closure); per-row conversion failures are in-band `{ok:false}` results.
 pub fn cost_recipes_impl(input: &WCostingInput) -> Result<WCostingResult, String> {
     let engine = Engine::new(input);
+    let empty_decisions = WRecipeDecisions::new();
     let mut recipes = Vec::with_capacity(input.root_ids.len());
-    for root_id in &input.root_ids {
+    for (idx, root_id) in input.root_ids.iter().enumerate() {
         let recipe = engine
             .recipe(root_id)
             .ok_or_else(|| format!("unknown root recipe id: {root_id}"))?;
-        recipes.push(engine.cost_recipe(recipe, input.explain));
+        let decisions = input.root_decisions.get(idx).unwrap_or(&empty_decisions);
+        recipes.push(engine.cost_recipe_with_decisions(recipe, input.explain, decisions));
     }
     Ok(WCostingResult { recipes })
 }

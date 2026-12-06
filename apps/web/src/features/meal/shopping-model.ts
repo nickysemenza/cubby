@@ -1,9 +1,24 @@
-import type { IngredientAvailabilityStatus } from "@cubby/schemas/availability";
+import type {
+  IngredientAvailabilityStatus,
+  NeedVia,
+} from "@cubby/schemas/availability";
+import type {
+  MealRecipeId,
+  MealShortcode,
+  RecipeShortcode,
+} from "@cubby/schemas/identifiers";
 import type {
   ShoppingListContribution,
+  ShoppingListDecisionNode,
   ShoppingListItem,
   ShoppingListOut,
 } from "@cubby/schemas/meal";
+import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
+
+import {
+  applySubRecipeDecision,
+  type RecipeLineDecisionPatch,
+} from "~/lib/recipe-decisions";
 
 import { needText, shortText } from "./meal-format";
 
@@ -139,6 +154,171 @@ export const buildShoppingColumns = (
   }
 
   return { columns, groups };
+};
+
+export type ShoppingDecisionGroup = {
+  mealRecipeId: MealRecipeId;
+  mealId: MealShortcode;
+  mealName: string | null;
+  date: string;
+  recipeId: RecipeShortcode;
+  recipeName: string;
+  nodes: ShoppingListDecisionNode[];
+};
+
+/** Group active shopping-list decision nodes by planned `(meal, recipe)` occurrence. */
+export const groupShoppingDecisionNodes = (
+  data: Pick<ShoppingListOut, "meals" | "decisionNodes">,
+  excluded: ReadonlySet<string>,
+): ShoppingDecisionGroup[] => {
+  const mealOrder = new Map<string, number>(
+    data.meals.map((m, i) => [m.id, i] as const),
+  );
+  const byMealRecipe = new Map<string, ShoppingDecisionGroup>();
+
+  for (const node of data.decisionNodes) {
+    if (excluded.has(node.mealId)) continue;
+    const existing = byMealRecipe.get(node.mealRecipeId);
+    if (existing) {
+      existing.nodes.push(node);
+      continue;
+    }
+    byMealRecipe.set(node.mealRecipeId, {
+      mealRecipeId: node.mealRecipeId,
+      mealId: node.mealId,
+      mealName: node.mealName,
+      date: node.date,
+      recipeId: node.recipeId,
+      recipeName: node.recipeName,
+      nodes: [node],
+    });
+  }
+
+  return [...byMealRecipe.values()].sort(
+    (a, b) =>
+      (mealOrder.get(a.mealId) ?? Number.MAX_SAFE_INTEGER) -
+        (mealOrder.get(b.mealId) ?? Number.MAX_SAFE_INTEGER) ||
+      a.recipeName.localeCompare(b.recipeName) ||
+      a.mealRecipeId.localeCompare(b.mealRecipeId),
+  );
+};
+
+/** All line paths in `nodes` targeting the same sub-recipe on the same `mealRecipeId`. */
+export const siblingSubRecipeLinePaths = (
+  nodes: readonly ShoppingListDecisionNode[],
+  node: Pick<
+    ShoppingListDecisionNode,
+    "mealRecipeId" | "subRecipeId" | "linePath"
+  >,
+): string[] => {
+  if (node.subRecipeId == null) return [node.linePath];
+  const seen = new Set<string>();
+  const paths: string[] = [];
+  for (const candidate of nodes) {
+    if (
+      candidate.mealRecipeId === node.mealRecipeId &&
+      candidate.subRecipeId === node.subRecipeId &&
+      !seen.has(candidate.linePath)
+    ) {
+      seen.add(candidate.linePath);
+      paths.push(candidate.linePath);
+    }
+  }
+  return paths.length > 0 ? paths : [node.linePath];
+};
+
+/** Compute updated `RecipeDecisions` after picking an option chip on a decision node. */
+export const buildDecisionUpdateForOption = (
+  node: ShoppingListDecisionNode,
+  optionIndex: number,
+  siblingPaths: readonly string[],
+  scope: "all" | "single",
+): RecipeDecisions => {
+  const selectedOption = node.options.find(
+    (option) => option.optionIndex === optionIndex,
+  );
+  const patch: RecipeLineDecisionPatch = {
+    optionIndex,
+    ...(selectedOption?.kind === "ingredient"
+      ? { subRecipeMode: undefined }
+      : {}),
+  };
+  return applySubRecipeDecision(
+    node.currentDecisions,
+    siblingPaths,
+    node.linePath,
+    patch,
+    scope,
+  );
+};
+
+/** Compute updated `RecipeDecisions` after toggling sub-recipe `"Already made"` (`on_hand`). */
+export const buildDecisionUpdateForSubRecipeOnHand = (
+  node: ShoppingListDecisionNode,
+  onHand: boolean,
+  siblingPaths: readonly string[],
+  scope: "all" | "single",
+): RecipeDecisions => {
+  if (!onHand) {
+    return applySubRecipeDecision(
+      node.currentDecisions,
+      siblingPaths,
+      node.linePath,
+      { subRecipeMode: "expand" },
+      scope,
+    );
+  }
+  const recipeOption = node.options.find(
+    (option) =>
+      option.kind === "recipe" &&
+      (node.subRecipeId == null || option.targetId === node.subRecipeId),
+  );
+  const patch: RecipeLineDecisionPatch = {
+    subRecipeMode: "on_hand",
+    optionIndex:
+      recipeOption && recipeOption.optionIndex > 0
+        ? recipeOption.optionIndex
+        : undefined,
+  };
+  return applySubRecipeDecision(
+    node.currentDecisions,
+    siblingPaths,
+    node.linePath,
+    patch,
+    scope,
+  );
+};
+
+/** Compute updated `RecipeDecisions` after toggling an optional line's exclusion. */
+export const buildDecisionUpdateForExcluded = (
+  node: ShoppingListDecisionNode,
+  excluded: boolean,
+): RecipeDecisions =>
+  applySubRecipeDecision(
+    node.currentDecisions,
+    [node.linePath],
+    node.linePath,
+    { excluded },
+    "single",
+  );
+
+/** Find the innermost sub-recipe `via` entry on a contribution that matches active decision nodes. */
+export const findSubRecipeDecisionNodesForContribution = (
+  contribution: Pick<ShoppingListContribution, "mealRecipeId" | "via">,
+  decisionNodes: readonly ShoppingListDecisionNode[],
+): { via: NeedVia; nodes: ShoppingListDecisionNode[] } | null => {
+  for (let i = contribution.via.length - 1; i >= 0; i -= 1) {
+    const via = contribution.via[i]!;
+    const matching = decisionNodes.filter(
+      (node) =>
+        node.mealRecipeId === contribution.mealRecipeId &&
+        node.subRecipeId === via.recipeId,
+    );
+    if (matching.length > 0) {
+      return { via, nodes: matching };
+    }
+  }
+  return null;
 };
 
 /** Immutable Set toggle, shared by the exclude and check-off controls. */

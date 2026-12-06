@@ -251,6 +251,46 @@ export const recipeSourceRelations = {
   cookbook: { columns: { shortcode: true, name: true } },
 } as const;
 
+const recipeSectionsRelation = {
+  orderBy: sectionOrder,
+  with: {
+    ingredients: {
+      orderBy: sectionOrder,
+      with: {
+        ingredient: {
+          with: {
+            recipe: {
+              with: {
+                ...recipeSourceRelations,
+                defaultSubstituteIngredient: {
+                  columns: { shortcode: true, name: true },
+                },
+              },
+            },
+          },
+        },
+        options: {
+          orderBy: sectionOrder,
+          with: {
+            ingredient: {
+              with: {
+                recipe: {
+                  with: {
+                    ...recipeSourceRelations,
+                    defaultSubstituteIngredient: {
+                      columns: { shortcode: true, name: true },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+} as const;
+
 export const relations = {
   ingredient: {
     full: {
@@ -424,21 +464,10 @@ export const relations = {
         // Shortcode + name — the lineage pointer's link needs a real label to
         // show, not just a code (same reasoning as `cookbook` above, plus a name).
         forkedFrom: { columns: { shortcode: true, name: true } },
-        sections: {
-          orderBy: sectionOrder,
-          with: {
-            ingredients: {
-              orderBy: sectionOrder,
-              with: {
-                ingredient: {
-                  with: {
-                    recipe: { with: recipeSourceRelations },
-                  },
-                },
-              },
-            },
-          },
+        defaultSubstituteIngredient: {
+          columns: { shortcode: true, name: true },
         },
+        sections: recipeSectionsRelation,
         images: {
           orderBy: sectionOrder,
           with: {
@@ -458,21 +487,10 @@ export const relations = {
         // Shortcode + name — the lineage pointer's link needs a real label to
         // show, not just a code (same reasoning as `cookbook` above, plus a name).
         forkedFrom: { columns: { shortcode: true, name: true } },
-        sections: {
-          orderBy: sectionOrder,
-          with: {
-            ingredients: {
-              orderBy: sectionOrder,
-              with: {
-                ingredient: {
-                  with: {
-                    recipe: { with: recipeSourceRelations },
-                  },
-                },
-              },
-            },
-          },
+        defaultSubstituteIngredient: {
+          columns: { shortcode: true, name: true },
         },
+        sections: recipeSectionsRelation,
       },
     },
   },

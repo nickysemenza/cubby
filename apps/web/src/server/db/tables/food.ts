@@ -1,7 +1,6 @@
 import type { Amount } from "@cubby/schemas/codec";
 import type {
   IngredientId,
-  IngredientShortcode,
   LedgerPartyId,
   MealFoodEntryId,
   MealId,
@@ -15,6 +14,7 @@ import type {
   DensityQualifier,
   IngredientUsage,
   ItemsRelation,
+  RecipeDecisions,
   StoredIngredientQuantity,
   StoredParseQuality,
   StoredRecipeInstruction,
@@ -177,9 +177,6 @@ export const recipeSectionIngredient = pgTable(
     form: text("form"),
     densityQualifier: text("densityQualifier").$type<DensityQualifier>(),
     itemsRelation: text("itemsRelation").$type<ItemsRelation>(),
-    alternateIngredientIds: jsonb("alternateIngredientIds").$type<
-      IngredientShortcode[]
-    >(),
     quantity: jsonb("quantity").$type<StoredIngredientQuantity>(),
     parseQuality: jsonb("parseQuality").$type<StoredParseQuality>(),
     sortOrder: integer("sortOrder"),
@@ -225,6 +222,67 @@ export const recipeSectionIngredient = pgTable(
   ],
 );
 
+export const recipeSectionIngredientOption = pgTable(
+  "RecipeSectionIngredientOption",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
+    recipeSectionIngredientId: uuid("recipeSectionIngredientId").notNull(),
+    sortOrder: integer("sortOrder").notNull().default(0),
+    ingredientId: uuid("ingredientId").notNull().$type<IngredientId>(),
+    amounts: jsonb("amounts")
+      .notNull()
+      .$type<Amount[]>()
+      .default(sql`'[]'::jsonb`),
+    quantity: jsonb("quantity").$type<StoredIngredientQuantity>(),
+    modifier: text("modifier"),
+    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updatedAt", { mode: "date" })
+      .notNull()
+      .defaultNow()
+      .$onUpdate(() => new Date()),
+    deletedAt: timestamp("deletedAt", { mode: "date" }),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: [
+        "RecipeSectionIngredientOption",
+        "recipeSectionIngredientId",
+        getTableName(recipeSectionIngredient),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.recipeSectionIngredientId],
+      foreignColumns: [recipeSectionIngredient.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: [
+        "RecipeSectionIngredientOption",
+        "ingredientId",
+        getTableName(ingredient),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.ingredientId],
+      foreignColumns: [ingredient.id],
+    }),
+    index("RecipeSectionIngredientOption_lineId_idx").on(
+      table.recipeSectionIngredientId,
+    ),
+    index("RecipeSectionIngredientOption_ingredientId_idx").on(
+      table.ingredientId,
+    ),
+    uniqueIndex("RecipeSectionIngredientOption_line_ingredient_key")
+      .on(table.recipeSectionIngredientId, table.ingredientId)
+      .where(sql`${table.deletedAt} IS NULL`),
+  ],
+);
+
 export const mealRecipe = pgTable(
   "MealRecipe",
   {
@@ -238,6 +296,7 @@ export const mealRecipe = pgTable(
     sortOrder: integer("sortOrder"),
     estimatedYieldGrams: integer("estimatedYieldGrams"),
     actualYieldGrams: integer("actualYieldGrams"),
+    decisions: jsonb("decisions").$type<RecipeDecisions>(),
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
     updatedAt: timestamp("updatedAt", { mode: "date" })
       .notNull()

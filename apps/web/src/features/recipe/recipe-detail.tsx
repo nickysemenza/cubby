@@ -1,16 +1,32 @@
+import type { RecipeAvailability } from "@cubby/schemas/availability";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import type {
+  IngredientShortcode,
+  RecipeShortcode,
+} from "@cubby/schemas/identifiers";
+import type { RecipeGraphOut } from "@cubby/schemas/recipe";
+import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
+import { countLabel } from "@cubby/shared/pluralize";
+import { ArrowCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowCounterClockwise";
 import { BookOpenIcon } from "@phosphor-icons/react/dist/csr/BookOpen";
 import { CoffeeIcon } from "@phosphor-icons/react/dist/csr/Coffee";
 import { ListChecksIcon } from "@phosphor-icons/react/dist/csr/ListChecks";
 import { PrinterIcon } from "@phosphor-icons/react/dist/csr/Printer";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import type React from "react";
 import { lazy, Suspense, useMemo, useState } from "react";
+import { toast } from "sonner";
 
 import { DetailAction } from "~/entity/entity-detail/detail-action-bar";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { MarkdownText } from "~/entity/prose/markdown";
+import { ripple } from "~/integrations/tanstack-query/cache-tags";
+import { entityMutation } from "~/integrations/tanstack-query/generated/domains/entityMutation.gen";
+import { recipe as recipeOperations } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
+import { recipeAvailability } from "~/integrations/tanstack-query/generated/domains/recipeAvailability.gen";
+import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { scaleNutrition } from "~/lib/nutrition-estimates";
 import { formatEstimate } from "~/lib/nutrition-format";
 import { PerfProfiler } from "~/lib/perf/perf-profiler";
@@ -21,6 +37,10 @@ import {
   computeRecipeCosting,
   flattenSections,
 } from "~/lib/recipe-costing";
+import {
+  collectSubRecipeLinePaths,
+  pruneDefaultDecisions,
+} from "~/lib/recipe-decisions";
 import { deriveRecipeTotalsGaps } from "~/lib/recipe-totals-gaps";
 import { Picker } from "~/ui/combobox/picker";
 import type { PickerOption } from "~/ui/combobox/picker-option";
@@ -30,6 +50,8 @@ import { useWakeLock } from "~/ui/hooks/use-wake-lock";
 import { Row } from "~/ui/layout/row";
 import { Section } from "~/ui/layout/section";
 import { Stack } from "~/ui/layout/stack";
+import { Button } from "~/ui/primitives/button";
+import { Badge } from "~/ui/reui/badge";
 
 import EntityImageList from "../../entity/components/entity-image-list";
 import { useRecipeCostingData } from "../../entity/hooks/use-recipe-costing-data";
@@ -81,6 +103,66 @@ const NUTRITION_BASIS_OPTIONS: readonly (PickerOption & {
   { value: "serving", label: "Per serving" },
 ];
 
+function ActiveDecisionsBar({
+  activeCount,
+  availability,
+  availabilityPending,
+  onReset,
+}: {
+  activeCount: number;
+  availability: RecipeAvailability | undefined;
+  availabilityPending: boolean;
+  onReset: () => void;
+}) {
+  if (activeCount === 0) return null;
+  const missingPreview = availability?.missing.slice(0, 3) ?? [];
+  const remainingMissing =
+    (availability?.missing.length ?? 0) - missingPreview.length;
+  const isReady =
+    availability != null &&
+    availability.missing.length === 0 &&
+    availability.unexpandedSubRecipes === 0;
+
+  return (
+    <Row
+      align="center"
+      justify="between"
+      wrap
+      gap="sm"
+      className="border border-primary/30 bg-primary/5 px-3 py-2 text-xs print:hidden"
+    >
+      <Row align="center" wrap gap="sm" className="min-w-0">
+        <Badge variant="secondary">
+          {countLabel(activeCount, "active choice")}
+        </Badge>
+        {availabilityPending ? (
+          <span className="text-muted-foreground">Checking pantry…</span>
+        ) : availability ? (
+          <Row align="center" wrap gap="xs" className="text-muted-foreground">
+            <span className="font-mono text-foreground tabular-nums">
+              {availability.availableIngredients}/
+              {availability.totalIngredients} on hand (
+              {Math.round(availability.coverage * 100)}%)
+            </span>
+            {isReady ? (
+              <Badge variant="positive">Ready to make</Badge>
+            ) : missingPreview.length > 0 ? (
+              <span className="truncate">
+                · Missing: {missingPreview.join(", ")}
+                {remainingMissing > 0 ? ` +${remainingMissing}` : ""}
+              </span>
+            ) : null}
+          </Row>
+        ) : null}
+      </Row>
+      <Button type="button" variant="outline" size="xs" onClick={onReset}>
+        <ArrowCounterClockwiseIcon className="size-3.5" />
+        Reset choices
+      </Button>
+    </Row>
+  );
+}
+
 function RecipeViewContent({
   viewMode,
   recipe,
@@ -92,6 +174,12 @@ function RecipeViewContent({
   recipeImages,
   ingredients,
   ingMap,
+  recipeMap,
+  decisions,
+  onDecisionsChange,
+  onPromoteOption,
+  onSetSubRecipeDefault,
+  isMutating,
   totalsGaps,
   nutrition,
   nutritionBasisLabel,
@@ -107,6 +195,19 @@ function RecipeViewContent({
   recipeImages: NonNullable<ReturnType<typeof recipeImagesFor>>;
   ingredients: CostingRow[];
   ingMap: Parameters<typeof RecipeIngredientList>[0]["ingMap"];
+  recipeMap: Record<string, RecipeGraphOut>;
+  decisions: RecipeDecisions;
+  onDecisionsChange: (next: RecipeDecisions) => void;
+  onPromoteOption: (
+    ownerRecipeId: RecipeShortcode,
+    lineId: string,
+    optionIndex: number,
+  ) => void;
+  onSetSubRecipeDefault: (
+    subRecipeId: RecipeShortcode,
+    ingredientId: IngredientShortcode | null,
+  ) => void;
+  isMutating: boolean;
   totalsGaps: React.ComponentProps<typeof RecipeTotalsCoverageButton>["gaps"];
   nutrition: React.ComponentProps<typeof NutritionLabel>["estimates"] | null;
   nutritionBasisLabel: string;
@@ -114,7 +215,17 @@ function RecipeViewContent({
 }) {
   if (viewMode === "prep") {
     if (!tree) return <LoadingRecipeView />;
-    return <RecipePrepSheetView tree={tree} />;
+    return (
+      <RecipePrepSheetView
+        tree={tree}
+        recipeMap={recipeMap}
+        decisions={decisions}
+        onDecisionsChange={onDecisionsChange}
+        onPromoteOption={onPromoteOption}
+        onSetSubRecipeDefault={onSetSubRecipeDefault}
+        isMutating={isMutating}
+      />
+    );
   }
   return (
     <RecipeStandardView
@@ -124,6 +235,12 @@ function RecipeViewContent({
       recipeImages={recipeImages}
       ingredients={ingredients}
       ingMap={ingMap}
+      recipeMap={recipeMap}
+      decisions={decisions}
+      onDecisionsChange={onDecisionsChange}
+      onPromoteOption={onPromoteOption}
+      onSetSubRecipeDefault={onSetSubRecipeDefault}
+      isMutating={isMutating}
       costing={costing}
       totalsGaps={totalsGaps}
       recipeShortcode={recipe.id}
@@ -149,6 +266,12 @@ function RecipeStandardView({
   recipeImages,
   ingredients,
   ingMap,
+  recipeMap,
+  decisions,
+  onDecisionsChange,
+  onPromoteOption,
+  onSetSubRecipeDefault,
+  isMutating,
   costing,
   totalsGaps,
   recipeShortcode,
@@ -162,6 +285,19 @@ function RecipeStandardView({
   recipeImages: NonNullable<ReturnType<typeof recipeImagesFor>>;
   ingredients: CostingRow[];
   ingMap: Parameters<typeof RecipeIngredientList>[0]["ingMap"];
+  recipeMap: Record<string, RecipeGraphOut>;
+  decisions: RecipeDecisions;
+  onDecisionsChange: (next: RecipeDecisions) => void;
+  onPromoteOption: (
+    ownerRecipeId: RecipeShortcode,
+    lineId: string,
+    optionIndex: number,
+  ) => void;
+  onSetSubRecipeDefault: (
+    subRecipeId: RecipeShortcode,
+    ingredientId: IngredientShortcode | null,
+  ) => void;
+  isMutating: boolean;
   costing: RecipeCosting | null;
   totalsGaps: React.ComponentProps<typeof RecipeTotalsCoverageButton>["gaps"];
   recipeShortcode: RecipeOut["id"];
@@ -184,6 +320,13 @@ function RecipeStandardView({
         gaps={totalsGaps}
         recipeShortcode={recipeShortcode}
         nutritionFactor={nutritionFactor}
+        rootRecipe={scaledRecipe}
+        recipeMap={recipeMap}
+        decisions={decisions}
+        onDecisionsChange={onDecisionsChange}
+        onPromoteOption={onPromoteOption}
+        onSetSubRecipeDefault={onSetSubRecipeDefault}
+        isMutating={isMutating}
       />
       <Section headingAs="h2" title="Method">
         <RecipeInstructions recipe={scaledRecipe} />
@@ -298,6 +441,14 @@ function RecipeWorkflowContent({
   ingredientDataItems,
   ingredients,
   ingMap,
+  recipeMap,
+  decisions,
+  onDecisionsChange,
+  onPromoteOption,
+  onSetSubRecipeDefault,
+  isMutating,
+  liveAvailability,
+  liveAvailabilityPending,
   nutritionNutrients,
   nutritionServingLabel,
   nutritionBasis,
@@ -324,6 +475,21 @@ function RecipeWorkflowContent({
   ingredientDataItems: RecipeCosting["rows"];
   ingredients: CostingRow[];
   ingMap: Parameters<typeof RecipeIngredientList>[0]["ingMap"];
+  recipeMap: Record<string, RecipeGraphOut>;
+  decisions: RecipeDecisions;
+  onDecisionsChange: (next: RecipeDecisions) => void;
+  onPromoteOption: (
+    ownerRecipeId: RecipeShortcode,
+    lineId: string,
+    optionIndex: number,
+  ) => void;
+  onSetSubRecipeDefault: (
+    subRecipeId: RecipeShortcode,
+    ingredientId: IngredientShortcode | null,
+  ) => void;
+  isMutating: boolean;
+  liveAvailability: RecipeAvailability | undefined;
+  liveAvailabilityPending: boolean;
   nutritionNutrients:
     | React.ComponentProps<typeof NutritionLabel>["estimates"]
     | null;
@@ -337,6 +503,7 @@ function RecipeWorkflowContent({
   onCostingGapOpenChange?: (open: boolean) => void;
   costingCoverageResolved: boolean;
 }) {
+  const activeDecisionCount = Object.keys(decisions).length;
   return (
     <Stack gap="lg">
       <RecipeWorkflowControls
@@ -356,6 +523,12 @@ function RecipeWorkflowContent({
         onNutritionBasisChange={onNutritionBasisChange}
         hasServingBasis={hasServingBasis}
       />
+      <ActiveDecisionsBar
+        activeCount={activeDecisionCount}
+        availability={liveAvailability}
+        availabilityPending={liveAvailabilityPending}
+        onReset={() => onDecisionsChange({})}
+      />
       <RecipeViewContent
         viewMode={viewMode}
         recipe={recipe}
@@ -367,6 +540,12 @@ function RecipeWorkflowContent({
         recipeImages={recipeImages}
         ingredients={ingredients}
         ingMap={ingMap}
+        recipeMap={recipeMap}
+        decisions={decisions}
+        onDecisionsChange={onDecisionsChange}
+        onPromoteOption={onPromoteOption}
+        onSetSubRecipeDefault={onSetSubRecipeDefault}
+        isMutating={isMutating}
         totalsGaps={totalsGaps}
         nutrition={nutritionNutrients}
         nutritionBasisLabel={nutritionServingLabel}
@@ -567,6 +746,9 @@ const RecipeDetailInner: React.FC<{
   /** Opens the live totals-gap popover for a Problems drill-down. */
   openCostingGap?: boolean;
   onCostingGapOpenChange?: (open: boolean) => void;
+  /** Controlled cook/plan line decisions; falls back to local state when omitted. */
+  decisions?: RecipeDecisions;
+  onDecisionsChange?: (decisions: RecipeDecisions) => void;
 }> = ({
   recipe,
   view: controlledView,
@@ -577,7 +759,10 @@ const RecipeDetailInner: React.FC<{
   onNutritionBasisChange,
   openCostingGap,
   onCostingGapOpenChange,
+  decisions: controlledDecisions,
+  onDecisionsChange,
 }) => {
+  const queryClient = useQueryClient();
   const effectiveRecipeImages = fieldValueOf(recipe.fields.images);
 
   // Controlled when the parent supplies view/onViewChange; otherwise self-managed
@@ -587,6 +772,9 @@ const RecipeDetailInner: React.FC<{
   const [internalNutritionBasis, setInternalNutritionBasis] = useState<
     "whole" | "serving"
   >("whole");
+  const [internalDecisions, setInternalDecisions] = useState<RecipeDecisions>(
+    {},
+  );
   const { isDebugEnabled } = useDebug();
   // Kitchen mode: keep the screen awake while the recipe is propped on the
   // counter (iOS auto-locks after ~30s mid-cook). Off by default.
@@ -595,6 +783,8 @@ const RecipeDetailInner: React.FC<{
   const setViewMode = onViewChange ?? setInternalView;
   const factor = controlledScale ?? internalScale;
   const setFactor = onScaleChange ?? setInternalScale;
+  const decisions = controlledDecisions ?? internalDecisions;
+  const setDecisions = onDecisionsChange ?? setInternalDecisions;
 
   // Derived scaled recipe: every amount (plus yield/servings) multiplied by the
   // factor. All downstream views + the costing engine consume this, so scaling
@@ -617,7 +807,7 @@ const RecipeDetailInner: React.FC<{
   // recipe here to avoid refetch churn on scale.
   const recipesForData = useMemo(() => [recipe], [recipe]);
   const recipesForCosting = useMemo(() => [scaledRecipe], [scaledRecipe]);
-  const { ingMap, recipeMap } = useRecipeCostingData(recipesForData);
+  const { ingMap, recipeMap } = useRecipeCostingData(recipesForData, decisions);
 
   // The prep view needs every sub-recipe costed as its own root (the
   // closure-as-roots call) to expand the tree — so gate it on prep mode
@@ -628,6 +818,7 @@ const RecipeDetailInner: React.FC<{
     ingMap,
     recipeMap,
     treeEnabled,
+    decisions,
   );
 
   const costing = useMemo(() => {
@@ -638,11 +829,103 @@ const RecipeDetailInner: React.FC<{
           ingMap,
           getIngredientName,
           recipeMap,
+          { decisions },
         ).get(recipe.id) ?? null)
       : null;
-  }, [costingById, recipesForCosting, ingMap, recipeMap, recipe.id]);
+  }, [costingById, recipesForCosting, ingMap, recipeMap, recipe.id, decisions]);
   const totals = costing?.totals ?? null;
   const ingredientDataItems = costing?.rows ?? [];
+
+  const hasActiveDecisions = Object.keys(decisions).length > 0;
+  const liveAvailabilityQuery = useQuery({
+    ...recipeAvailability.getRecipeAvailability.queryOptions({
+      recipeId: recipe.id,
+      decisions,
+    }),
+    enabled: hasActiveDecisions,
+  });
+
+  const patchLineMutation = useMutation(
+    recipeOperations.patchLine.mutationOptions(),
+  );
+  const updateSubRecipeDefaultMutation = useMutation(
+    entityMutation.mutate.forEntity("recipe").mutationOptions(),
+  );
+
+  const handlePromoteOption = (
+    ownerRecipeId: RecipeShortcode,
+    lineId: string,
+    optionIndex: number,
+  ) => {
+    patchLineMutation.mutate(
+      {
+        recipeId: ownerRecipeId,
+        lineId,
+        patch: { promoteOptionIndex: optionIndex },
+      },
+      {
+        onSuccess: () => {
+          const next: RecipeDecisions = {};
+          for (const [path, entry] of Object.entries(decisions)) {
+            if (path === lineId || path.endsWith(`/${lineId}`)) {
+              const { optionIndex: _dropped, ...rest } = entry;
+              if (Object.keys(rest).length > 0) next[path] = rest;
+            } else {
+              next[path] = entry;
+            }
+          }
+          setDecisions(pruneDefaultDecisions(next));
+          void invalidateOperationTags(queryClient, ripple.recipe);
+          toast.success("Updated recipe default option");
+        },
+      },
+    );
+  };
+
+  const handleSetSubRecipeDefault = (
+    subRecipeId: RecipeShortcode,
+    ingredientId: IngredientShortcode | null,
+  ) => {
+    updateSubRecipeDefaultMutation.mutate(
+      {
+        action: "update",
+        entity: "recipe",
+        id: subRecipeId,
+        data: { defaultSubstituteIngredientId: ingredientId },
+      },
+      {
+        onSuccess: () => {
+          const paths = new Set(
+            collectSubRecipeLinePaths(
+              recipe,
+              recipeMap,
+              subRecipeId,
+              decisions,
+            ),
+          );
+          const next: RecipeDecisions = {};
+          for (const [path, entry] of Object.entries(decisions)) {
+            if (paths.has(path)) {
+              const { optionIndex: _dropped, ...rest } = entry;
+              if (Object.keys(rest).length > 0) next[path] = rest;
+            } else {
+              next[path] = entry;
+            }
+          }
+          setDecisions(pruneDefaultDecisions(next));
+          void invalidateOperationTags(queryClient, ripple.recipe);
+          toast.success(
+            ingredientId
+              ? "Saved store-bought substitute as default"
+              : "Cleared store-bought default",
+          );
+        },
+      },
+    );
+  };
+
+  const isMutating =
+    patchLineMutation.isPending || updateSubRecipeDefaultMutation.isPending;
 
   // A serving requires a serving count; a mass/volume yield is not a serving.
   const requestedNutritionBasis =
@@ -704,6 +987,14 @@ const RecipeDetailInner: React.FC<{
       ingredientDataItems={ingredientDataItems}
       ingredients={ingredients}
       ingMap={ingMap ?? undefined}
+      recipeMap={recipeMap}
+      decisions={decisions}
+      onDecisionsChange={setDecisions}
+      onPromoteOption={handlePromoteOption}
+      onSetSubRecipeDefault={handleSetSubRecipeDefault}
+      isMutating={isMutating}
+      liveAvailability={liveAvailabilityQuery.data}
+      liveAvailabilityPending={liveAvailabilityQuery.isPending}
       nutritionNutrients={nutritionNutrients}
       nutritionServingLabel={nutritionServingLabel}
       nutritionBasis={nutritionBasis}

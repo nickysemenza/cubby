@@ -11,7 +11,7 @@ import {
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
 import { type MergeSummaryOut } from "@cubby/schemas/ingredient";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { uniq } from "es-toolkit";
 
@@ -26,6 +26,7 @@ import {
   recipe,
   recipeSection,
   recipeSectionIngredient,
+  recipeSectionIngredientOption,
 } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import {
@@ -51,24 +52,52 @@ export type MergeSummary = MergeSummaryOut & {
 };
 
 /**
- * Distinct recipe ids that use any of the given ingredients (via any section).
- * Read with the same `tx`/db client the caller is on so a dry-run and the
- * transactional path share one query shape.
+ * Distinct recipe ids that use any of the given ingredients (directly on a
+ * section line, as an alternative option on a section line, or as a recipe's
+ * `defaultSubstituteIngredientId`). Read with the same `tx`/db client the
+ * caller is on so a dry-run and the transactional path share one query shape.
  */
 const recipeIdsUsingIngredients = async (
   conn: Pick<ReturnType<typeof getDb>, "selectDistinct">,
   ingredientIds: IngredientId[],
 ): Promise<RecipeId[]> => {
   if (ingredientIds.length === 0) return [];
-  const rows = await conn
-    .selectDistinct({ recipeId: recipeSection.recipeId })
-    .from(recipeSectionIngredient)
-    .innerJoin(
-      recipeSection,
-      eq(recipeSectionIngredient.recipeSectionId, recipeSection.id),
-    )
-    .where(inArray(recipeSectionIngredient.ingredientId, ingredientIds));
-  return rows.map((r) => r.recipeId);
+  const [directRows, optionRows, defaultSubRows] = await Promise.all([
+    conn
+      .selectDistinct({ recipeId: recipeSection.recipeId })
+      .from(recipeSectionIngredient)
+      .innerJoin(
+        recipeSection,
+        eq(recipeSectionIngredient.recipeSectionId, recipeSection.id),
+      )
+      .where(inArray(recipeSectionIngredient.ingredientId, ingredientIds)),
+    conn
+      .selectDistinct({ recipeId: recipeSection.recipeId })
+      .from(recipeSectionIngredientOption)
+      .innerJoin(
+        recipeSectionIngredient,
+        eq(
+          recipeSectionIngredientOption.recipeSectionIngredientId,
+          recipeSectionIngredient.id,
+        ),
+      )
+      .innerJoin(
+        recipeSection,
+        eq(recipeSectionIngredient.recipeSectionId, recipeSection.id),
+      )
+      .where(
+        inArray(recipeSectionIngredientOption.ingredientId, ingredientIds),
+      ),
+    conn
+      .selectDistinct({ recipeId: recipe.id })
+      .from(recipe)
+      .where(inArray(recipe.defaultSubstituteIngredientId, ingredientIds)),
+  ]);
+  return uniq([
+    ...directRows.map((r) => r.recipeId),
+    ...optionRows.map((r) => r.recipeId),
+    ...defaultSubRows.map((r) => r.recipeId),
+  ]);
 };
 
 /**
@@ -212,6 +241,86 @@ export const mergeIngredients = async (
       keepId: target,
       loserIds: uniqueAliases,
       liveOnly: false,
+      overrides: {
+        "RecipeSectionIngredientOption.ingredientId": async (
+          mergeTx,
+          loserIds,
+        ) => {
+          const allMergedIds = [target, ...loserIds];
+          // Lines that already have the survivor (or a loser being repointed to
+          // it) as either the primary line target or an existing live option
+          // cannot keep another live option pointing to the survivor.
+          const [existingOptionLines, primaryTargetLines] = await Promise.all([
+            mergeTx
+              .select({
+                lineId: recipeSectionIngredientOption.recipeSectionIngredientId,
+              })
+              .from(recipeSectionIngredientOption)
+              .where(
+                and(
+                  eq(recipeSectionIngredientOption.ingredientId, target),
+                  notDeleted(recipeSectionIngredientOption),
+                ),
+              ),
+            mergeTx
+              .select({ lineId: recipeSectionIngredient.id })
+              .from(recipeSectionIngredient)
+              .where(
+                and(
+                  inArray(recipeSectionIngredient.ingredientId, allMergedIds),
+                  notDeleted(recipeSectionIngredient),
+                ),
+              ),
+          ]);
+          const occupiedLines = new Set<string>([
+            ...existingOptionLines.map((row) => row.lineId),
+            ...primaryTargetLines.map((row) => row.lineId),
+          ]);
+
+          const liveLoserOptions = await mergeTx
+            .select({
+              id: recipeSectionIngredientOption.id,
+              lineId: recipeSectionIngredientOption.recipeSectionIngredientId,
+            })
+            .from(recipeSectionIngredientOption)
+            .where(
+              and(
+                inArray(recipeSectionIngredientOption.ingredientId, [
+                  ...loserIds,
+                ]),
+                notDeleted(recipeSectionIngredientOption),
+              ),
+            )
+            .orderBy(
+              asc(recipeSectionIngredientOption.sortOrder),
+              asc(recipeSectionIngredientOption.createdAt),
+              asc(recipeSectionIngredientOption.id),
+            );
+
+          const collidingIds: string[] = [];
+          for (const opt of liveLoserOptions) {
+            if (occupiedLines.has(opt.lineId)) {
+              collidingIds.push(opt.id);
+            } else {
+              occupiedLines.add(opt.lineId);
+            }
+          }
+          if (collidingIds.length > 0) {
+            await mergeTx
+              .delete(recipeSectionIngredientOption)
+              .where(inArray(recipeSectionIngredientOption.id, collidingIds));
+          }
+
+          await mergeTx
+            .update(recipeSectionIngredientOption)
+            .set({ ingredientId: target })
+            .where(
+              inArray(recipeSectionIngredientOption.ingredientId, [
+                ...loserIds,
+              ]),
+            );
+        },
+      },
     });
 
     // Delete the absorbed ingredients AND cascade their search embeddings, as

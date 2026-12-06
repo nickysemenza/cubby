@@ -18,6 +18,7 @@ import {
 import { formatAmounts } from "../../ui/text/format-amount";
 import { CopyCorpusButton } from "./copy-corpus-button";
 import {
+  alternateIngredientNames,
   parseIngredientLines,
   primaryIngredientName,
 } from "./recipe-form/ingredient-line-utils";
@@ -46,6 +47,8 @@ export type ParsedLineRow = {
     name: string;
     amounts: readonly ReadonlyDeep<WAmount>[];
     modifier?: string | null;
+    alternatives?: readonly string[];
+    optional?: boolean;
   };
   link?: SubRecipeLink;
 };
@@ -81,14 +84,19 @@ export function ParsedIngredientTable({
     const occurrences = new Map<string, number>();
     const source: readonly ParsedLineRow[] =
       providedRows ??
-      parseIngredientLines(lines ?? []).map((row) => ({
-        raw: row.raw,
-        parsed: {
-          name: primaryIngredientName(row.parsed),
-          amounts: row.parsed.effective_amounts,
-          modifier: row.parsed.modifier ?? null,
-        },
-      }));
+      parseIngredientLines(lines ?? []).map((row) => {
+        const alternatives = alternateIngredientNames(row.parsed);
+        return {
+          raw: row.raw,
+          parsed: {
+            name: primaryIngredientName(row.parsed),
+            amounts: row.parsed.effective_amounts,
+            modifier: row.parsed.modifier ?? null,
+            ...(alternatives.length > 0 ? { alternatives } : {}),
+            ...(row.parsed.optional ? { optional: true } : {}),
+          },
+        };
+      });
     return source.map((row) => {
       const occurrence = occurrences.get(row.raw) ?? 0;
       occurrences.set(row.raw, occurrence + 1);
@@ -195,6 +203,20 @@ export function ParsedIngredientTable({
                   </Row>
                 )}
                 {link && <SubRecipeChip link={link} />}
+                {parsed.alternatives?.map((alt, idx) => (
+                  <span
+                    // oxlint-disable-next-line react/no-array-index-key -- Parsed alternative names are positional display pills without stable ids.
+                    key={`${alt}-${idx}`}
+                    className={badgeVariants({ variant: "outline" })}
+                  >
+                    or {alt}
+                  </span>
+                ))}
+                {parsed.optional && (
+                  <span className="font-mono text-2xs text-muted-foreground">
+                    optional
+                  </span>
+                )}
               </Row>
             ),
         },

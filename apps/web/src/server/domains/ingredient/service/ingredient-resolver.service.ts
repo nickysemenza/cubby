@@ -1,4 +1,5 @@
 import type { WIngredient } from "@cubby/recipebridge";
+import type { Amount } from "@cubby/schemas/codec";
 import { entityRefKey } from "@cubby/schemas/entity";
 import {
   type CookbookId,
@@ -9,6 +10,10 @@ import {
   type RecipeId,
   type RecipeShortcode,
 } from "@cubby/schemas/identifiers";
+import {
+  type StoredIngredientQuantity,
+  storedIngredientQuantitySchema,
+} from "@cubby/schemas/recipe-shared";
 import { getErrorMessage } from "@cubby/shared";
 import { type SupportedDecisionModel } from "@cubby/shared/ai/models";
 import { createLogger } from "@cubby/worker-tracing";
@@ -66,6 +71,8 @@ interface ResolvableParsedIngredient {
     readonly name: string;
     readonly canonical_name: string;
     readonly form?: string | null;
+    readonly modifier?: string | null;
+    readonly quantity?: unknown;
   }[];
   readonly items_relation?: WIngredient["items_relation"];
   readonly sub_recipe_hint?: {
@@ -86,6 +93,67 @@ interface ResolverCookbookContext {
   extractionNameById?: ReadonlyMap<string, string>;
 }
 
+export type ResolvedIngredientOption = {
+  type: "ingredient";
+  ingredientId: IngredientShortcode;
+  amounts?: Amount[];
+  quantity?: StoredIngredientQuantity | null;
+  modifier?: string | null;
+};
+
+/**
+ * Extract per-item `amounts` and structured `quantity` from an `IngredientItem`'s
+ * optional `quantity` field (ready for PR-1's quantified `"or"` branches).
+ */
+const extractItemQuantityAndAmounts = (
+  rawQuantity: unknown,
+): { amounts?: Amount[]; quantity?: StoredIngredientQuantity } => {
+  if (!rawQuantity) return {};
+  const parsed = storedIngredientQuantitySchema.safeParse(rawQuantity);
+  if (!parsed.success || parsed.data.kind !== "measured") return {};
+  const amounts: Amount[] = [];
+  for (const expr of parsed.data.value.equivalents) {
+    for (const term of expr.terms) {
+      const pushMeasure = (
+        value: number,
+        unit: string,
+        upperValue: number | undefined,
+      ) => {
+        if (value <= 0 || !unit) return;
+        amounts.push({
+          value,
+          unit,
+          ...(upperValue != null && upperValue > value ? { upperValue } : {}),
+        });
+      };
+      if (term.per_unit) {
+        pushMeasure(
+          term.measure.value,
+          term.measure.unit,
+          term.measure.upper_value,
+        );
+        pushMeasure(
+          term.measure.value * term.per_unit.value,
+          term.per_unit.unit,
+          term.measure.upper_value != null
+            ? term.measure.upper_value * term.per_unit.value
+            : undefined,
+        );
+      } else {
+        pushMeasure(
+          term.measure.value,
+          term.measure.unit,
+          term.measure.upper_value,
+        );
+      }
+    }
+  }
+  return {
+    ...(amounts.length > 0 ? { amounts } : {}),
+    quantity: parsed.data,
+  };
+};
+
 export type ResolvedIngredientLine =
   | {
       kind: "recipe";
@@ -95,7 +163,7 @@ export type ResolvedIngredientLine =
         | "sub_recipe_hint"
         | "household_exact"
         | "household_ai";
-      alternateIngredientIds: IngredientShortcode[];
+      options: ResolvedIngredientOption[];
     }
   | {
       kind: "ingredient";
@@ -107,7 +175,7 @@ export type ResolvedIngredientLine =
         | "ai_merge_escalated"
         | "created";
       createdName?: string;
-      alternateIngredientIds: IngredientShortcode[];
+      options: ResolvedIngredientOption[];
     };
 
 export interface IngredientResolverPorts {
@@ -883,10 +951,18 @@ export async function resolveIngredientLinesBatch(
   const { recipeMatchByLine, ambiguousRecipeLines } =
     await resolveStage0ExactRecipes(lines, options, ports);
 
-  // Collect primary items (for lines not yet matched as sub-recipes) plus all
-  // alternate items (`items.slice(1)` when `items_relation === "alternate"`).
+  // Collect primary items (for ALL lines — including sub-recipe lines, so we
+  // can perform a read-only Stage-1 exact lookup for cookbook sub-recipe +
+  // pantry ingredient auto-pairing without ever creating missing pantry rows)
+  // plus all alternate items (`items.slice(1)` when `items_relation === "alternate"`).
   const primarySpecByLine = new Map<number, ItemSpec>();
-  const alternateSpecsByLine = new Map<number, ItemSpec[]>();
+  const alternateSpecsByLine = new Map<
+    number,
+    Array<{
+      spec: ItemSpec;
+      item: ResolvableParsedIngredient["items"][number];
+    }>
+  >();
   const uniqueSpecs = new Map<string, ItemSpec>();
 
   const registerSpec = (spec: ItemSpec) => {
@@ -897,22 +973,23 @@ export async function resolveIngredientLinesBatch(
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
-    if (!recipeMatchByLine.has(i)) {
-      const spec = buildItemSpec(primaryItemOf(line), ports.canonicalize);
-      primarySpecByLine.set(i, spec);
-      registerSpec(spec);
-    }
+    const primarySpec = buildItemSpec(primaryItemOf(line), ports.canonicalize);
+    primarySpecByLine.set(i, primarySpec);
+    registerSpec(primarySpec);
     if (
       line.parsed.items_relation === "alternate" &&
       line.parsed.items.length > 1
     ) {
-      const altSpecs = line.parsed.items
+      const altEntries = line.parsed.items
         .slice(1)
-        .map((item) => buildItemSpec(item, ports.canonicalize))
-        .filter((spec) => spec.dedupeKey.length > 0);
-      if (altSpecs.length > 0) {
-        alternateSpecsByLine.set(i, altSpecs);
-        for (const altSpec of altSpecs) registerSpec(altSpec);
+        .map((item) => ({
+          spec: buildItemSpec(item, ports.canonicalize),
+          item,
+        }))
+        .filter((entry) => entry.spec.dedupeKey.length > 0);
+      if (altEntries.length > 0) {
+        alternateSpecsByLine.set(i, altEntries);
+        for (const entry of altEntries) registerSpec(entry.spec);
       }
     }
   }
@@ -921,6 +998,11 @@ export async function resolveIngredientLinesBatch(
     uniqueSpecs,
     options.sharedIngredientCache,
     ports,
+  );
+  // Snapshot pre-existing Stage-1 pantry hits so sub-recipe auto-pairing never
+  // pairs with an ingredient created later in Stage 2b for another line.
+  const stage1PantryHits = new Map<string, IngredientShortcode>(
+    [...resolvedAtoms.entries()].map(([key, atom]) => [key, atom.ingredientId]),
   );
 
   if (aiEnabled) {
@@ -936,6 +1018,8 @@ export async function resolveIngredientLinesBatch(
   }
 
   // Remaining misses needed by non-sub-recipe lines and alternate items.
+  // Sub-recipe primary items are deliberately excluded so auto-pairing stays
+  // strictly read-only and never creates missing pantry ingredients.
   const activeMissKeys = new Set<string>();
   for (let i = 0; i < lines.length; i++) {
     if (!recipeMatchByLine.has(i)) {
@@ -945,8 +1029,8 @@ export async function resolveIngredientLinesBatch(
       }
     }
     for (const alt of alternateSpecsByLine.get(i) ?? []) {
-      if (alt.dedupeKey && !resolvedAtoms.has(alt.dedupeKey)) {
-        activeMissKeys.add(alt.dedupeKey);
+      if (alt.spec.dedupeKey && !resolvedAtoms.has(alt.spec.dedupeKey)) {
+        activeMissKeys.add(alt.spec.dedupeKey);
       }
     }
   }
@@ -982,36 +1066,57 @@ export async function resolveIngredientLinesBatch(
   }
 
   return lines.map((line, i): ResolvedIngredientLine => {
-    const rawAlternates = (alternateSpecsByLine.get(i) ?? [])
-      .map((altSpec) => resolvedAtoms.get(altSpec.dedupeKey)?.ingredientId)
-      .filter((id): id is IngredientShortcode => Boolean(id));
+    const buildExplicitOptions = (
+      excludeIds: ReadonlySet<IngredientShortcode>,
+    ): ResolvedIngredientOption[] => {
+      const seen = new Set<IngredientShortcode>(excludeIds);
+      const out: ResolvedIngredientOption[] = [];
+      for (const { spec, item } of alternateSpecsByLine.get(i) ?? []) {
+        const ingredientId = resolvedAtoms.get(spec.dedupeKey)?.ingredientId;
+        if (!ingredientId || seen.has(ingredientId)) continue;
+        seen.add(ingredientId);
+        out.push({
+          type: "ingredient",
+          ingredientId,
+          ...extractItemQuantityAndAmounts(item.quantity),
+          ...(item.modifier ? { modifier: item.modifier } : {}),
+        });
+      }
+      return out;
+    };
 
+    const primarySpec = primarySpecByLine.get(i);
     const recipeMatch = recipeMatchByLine.get(i);
     if (recipeMatch) {
+      const pantryCode = primarySpec
+        ? stage1PantryHits.get(primarySpec.dedupeKey)
+        : undefined;
+      const autoPaired: ResolvedIngredientOption[] = pantryCode
+        ? [{ type: "ingredient", ingredientId: pantryCode }]
+        : [];
+      const explicitOptions = buildExplicitOptions(
+        new Set(pantryCode ? [pantryCode] : []),
+      );
       return {
         kind: "recipe",
         recipeId: recipeMatch.recipeId,
         matchStage: recipeMatch.matchStage,
-        alternateIngredientIds: [...new Set(rawAlternates)],
+        options: [...autoPaired, ...explicitOptions],
       };
     }
 
-    const primarySpec = primarySpecByLine.get(i);
     const atom = primarySpec
       ? resolvedAtoms.get(primarySpec.dedupeKey)
       : undefined;
     if (!atom) {
       throw new Error(`Failed to resolve ingredient line: "${line.raw}"`);
     }
-    const alternateIngredientIds = [
-      ...new Set(rawAlternates.filter((id) => id !== atom.ingredientId)),
-    ];
     return {
       kind: "ingredient",
       ingredientId: atom.ingredientId,
       matchStage: atom.matchStage,
       ...(atom.createdName ? { createdName: atom.createdName } : {}),
-      alternateIngredientIds,
+      options: buildExplicitOptions(new Set([atom.ingredientId])),
     };
   });
 }

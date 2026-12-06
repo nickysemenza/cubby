@@ -9,10 +9,17 @@ import { z } from "zod";
 export * from "./meal-nutrition";
 export * from "./meal-amount";
 import { mealFoodAmount } from "./meal-amount";
-import { recipeYieldSchema, recipeRefOut } from "./recipe-shared";
+import {
+  recipeDecisions,
+  recipeYieldSchema,
+  recipeRefOut,
+  subRecipeDecisionMode,
+} from "./recipe-shared";
 import { uniqueBy } from "./base-entity";
 import {
   aggregatedNeedOut,
+  decisionNodeOptionOut,
+  decisionSourceSchema,
   needViaOut,
   subRecipeBlockReason,
 } from "./availability";
@@ -53,6 +60,9 @@ export const mealAddRecipeInput = z.object({
     .nullable()
     .optional()
     .describe("Sort order within the meal"),
+  decisions: recipeDecisions
+    .optional()
+    .describe("Per-line cook/plan decisions keyed by transitive line path"),
 });
 
 // mealRecipe.id is a declared exception to shortcode-only ids: the meal-recipe
@@ -65,6 +75,9 @@ export const mealUpdateRecipeInput = z.object({
   id: mealRecipeOccurrenceId,
   scale: mealScale.optional().describe("New scale multiplier (e.g. 1.5)"),
   sortOrder: z.number().int().nullable().optional().describe("New sort order"),
+  decisions: recipeDecisions
+    .optional()
+    .describe("Per-line cook/plan decisions keyed by transitive line path"),
 });
 
 export const mealRecipeIdInput = z.object({
@@ -198,6 +211,7 @@ const mealRecipePreparationFields = {
   recipeYield: recipeYieldSchema.nullable(),
   estimatedYieldGrams: mealYieldGrams.nullable(),
   actualYieldGrams: mealYieldGrams.nullable(),
+  decisions: recipeDecisions.optional(),
   yieldBasis: mealPreparationYieldBasis,
   totals: nutritionTotals,
   sourceSummary: mealRecipePreparationSourceSummaryOut.nullable(),
@@ -303,6 +317,7 @@ export const shoppingListContribution = z.object({
   mealId: mealShortcode,
   mealName: z.string().nullable(),
   date: mealDate,
+  mealRecipeId,
   recipeId: recipeShortcode,
   recipeName: z.string(),
   scale: mealScale,
@@ -312,6 +327,28 @@ export const shoppingListContribution = z.object({
   via: z.array(needViaOut),
 });
 export type ShoppingListContribution = z.infer<typeof shoppingListContribution>;
+
+export const shoppingListDecisionNode = z.object({
+  mealId: mealShortcode,
+  mealName: z.string().nullable(),
+  date: mealDate,
+  mealRecipeId,
+  recipeId: recipeShortcode,
+  recipeName: z.string(),
+  linePath: z.string(),
+  lineId: z.string(),
+  via: z.array(needViaOut),
+  name: z.string(),
+  optional: z.boolean(),
+  excluded: z.boolean(),
+  subRecipeId: recipeShortcode.nullable(),
+  subRecipeMode: subRecipeDecisionMode,
+  activeOptionIndex: z.number().int().nonnegative(),
+  decisionSource: decisionSourceSchema,
+  options: z.array(decisionNodeOptionOut),
+  currentDecisions: recipeDecisions,
+});
+export type ShoppingListDecisionNode = z.infer<typeof shoppingListDecisionNode>;
 
 /**
  * A sub-recipe whose ingredients are NOT in `items`. Server-enforced disclosure
@@ -366,6 +403,8 @@ export const shoppingListOut = z.object({
   pricedItems: z.number().int(),
   /** Sub-recipes whose ingredients this list could NOT account for. */
   unexpanded: z.array(unexpandedSubRecipeOut),
+  /** Interactive choice / sub-recipe / optional decision points for planned meals. */
+  decisionNodes: z.array(shoppingListDecisionNode),
   /**
    * Meals inside the range that contribute nothing because of their
    * `mealKind` — you aren't shopping for a night you're eating out, and a

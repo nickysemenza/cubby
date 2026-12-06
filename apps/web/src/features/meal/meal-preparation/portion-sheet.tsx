@@ -2,8 +2,10 @@ import type {
   MealFoodAmount,
   MealPreparationYieldBasis,
 } from "@cubby/schemas/meal";
+import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { countLabel } from "@cubby/shared/pluralize";
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
+import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 
@@ -21,10 +23,16 @@ import { Stack } from "~/ui/layout/stack";
 import { Overlay } from "~/ui/overlays/overlay";
 import { Button } from "~/ui/primitives/button";
 import { Label } from "~/ui/primitives/label";
+import { Badge } from "~/ui/reui/badge";
 import { Description } from "~/ui/text/description";
 
 import { FoodAmountEditor, formatFoodAmount } from "../food-amount-editor";
 import { MealNutritionEstimates } from "../meal-nutrition";
+import {
+  formatLineDecisionLabel,
+  removeLineDecision,
+  summarizeRecipeDecisions,
+} from "../recipe-decision-summary";
 import {
   mealLabel,
   type MealPreparation,
@@ -98,6 +106,8 @@ export function PortionSheet({
   onOpenChange,
   onSave,
   isSaving = false,
+  onUpdateDecisions,
+  isUpdatingDecisions = false,
 }: {
   source: MealPreparation;
   currentMealId: PreparationTargetOption["id"];
@@ -107,6 +117,8 @@ export function PortionSheet({
   onOpenChange: (open: boolean) => void;
   onSave: (request: PreparationSaveRequest) => void | Promise<void>;
   isSaving?: boolean;
+  onUpdateDecisions?: (decisions: RecipeDecisions) => void | Promise<void>;
+  isUpdatingDecisions?: boolean;
 }) {
   const firstTarget =
     targetMeals.find(
@@ -238,6 +250,8 @@ export function PortionSheet({
           actualIsValid={yieldIsValid}
           onExpectedChange={setExpectedYield}
           onActualChange={setActualYield}
+          onUpdateDecisions={onUpdateDecisions}
+          isUpdatingDecisions={isUpdatingDecisions}
         />
         <PeopleFields
           source={source}
@@ -268,6 +282,8 @@ function YieldFields({
   actualIsValid,
   onExpectedChange,
   onActualChange,
+  onUpdateDecisions,
+  isUpdatingDecisions = false,
 }: {
   source: MealPreparation;
   expectedYield: string;
@@ -278,7 +294,13 @@ function YieldFields({
   actualIsValid: boolean;
   onExpectedChange: (value: string) => void;
   onActualChange: (value: string) => void;
+  onUpdateDecisions?: (decisions: RecipeDecisions) => void | Promise<void>;
+  isUpdatingDecisions?: boolean;
 }) {
+  const decisionSummary = useMemo(
+    () => summarizeRecipeDecisions(source.decisions),
+    [source.decisions],
+  );
   return (
     <Stack gap="sm">
       <Row align="center" justify="between" gap="sm">
@@ -347,7 +369,72 @@ function YieldFields({
           .
         </Description>
       )}
-      <Disclosure summary="Recipe nutrition details" className="text-xs">
+      {decisionSummary.total > 0 && (
+        <Panel tone="muted" className="py-2">
+          <Stack gap="xs">
+            <Row align="center" justify="between" gap="sm">
+              <span className="text-xs font-medium text-foreground">
+                Active recipe choices ({decisionSummary.total})
+              </span>
+              {onUpdateDecisions ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 px-1.5 text-2xs"
+                  disabled={isUpdatingDecisions}
+                  onClick={() => void onUpdateDecisions({})}
+                >
+                  Reset choices
+                </Button>
+              ) : null}
+            </Row>
+            <Row gap="xs" wrap align="center">
+              {decisionSummary.entries.map(([linePath, entry]) => {
+                const label = formatLineDecisionLabel(entry);
+                return (
+                  <Badge
+                    key={linePath}
+                    variant={
+                      entry.subRecipeMode === "on_hand"
+                        ? "positive"
+                        : entry.excluded
+                          ? "outline"
+                          : "secondary"
+                    }
+                    size="sm"
+                    className="gap-1 font-sans tracking-normal normal-case"
+                  >
+                    <span>{label}</span>
+                    {onUpdateDecisions ? (
+                      <button
+                        type="button"
+                        aria-label={`Clear ${label}`}
+                        disabled={isUpdatingDecisions}
+                        onClick={() =>
+                          void onUpdateDecisions(
+                            removeLineDecision(source.decisions, linePath),
+                          )
+                        }
+                        className="inline-flex items-center rounded-sm hover:text-foreground disabled:opacity-50"
+                      >
+                        <XIcon className="size-3" />
+                      </button>
+                    ) : null}
+                  </Badge>
+                );
+              })}
+            </Row>
+          </Stack>
+        </Panel>
+      )}
+      <Disclosure
+        summary="Recipe nutrition details"
+        meta={
+          decisionSummary.affectsNutrition ? "Adjusted for choices" : undefined
+        }
+        className="text-xs"
+      >
         <div className="border-t pt-2">
           <MealNutritionEstimates totals={source.totals} />
         </div>

@@ -7,6 +7,7 @@ import type {
 } from "@cubby/schemas/meal";
 import { MEAL_TYPE_LABELS } from "@cubby/schemas/meal-classification";
 import type { NutritionTotals } from "@cubby/schemas/nutrition";
+import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { getErrorMessage } from "@cubby/shared";
 import { PencilIcon } from "@phosphor-icons/react/dist/csr/Pencil";
 import { TrashIcon } from "@phosphor-icons/react/dist/csr/Trash";
@@ -22,10 +23,12 @@ import {
   estimateStatusText,
   formatEstimate,
 } from "~/lib/nutrition-format";
+import { hasNutritionAffectingDecisions } from "~/lib/recipe-decisions";
 import { Disclosure } from "~/ui/layout/disclosure";
 import { Row } from "~/ui/layout/row";
 import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
+import { Badge } from "~/ui/reui/badge";
 import { Description } from "~/ui/text/description";
 
 import { AddFoodDialog } from "./add-food-dialog";
@@ -105,6 +108,7 @@ function NutritionPeople({
   people,
   compact = false,
   showMeals = false,
+  decisionsByMealRecipeId,
   onEdit,
   onRemove,
   recipeEditingAvailable = false,
@@ -113,6 +117,7 @@ function NutritionPeople({
   compact?: boolean;
   recipeEditingAvailable?: boolean;
   showMeals?: boolean;
+  decisionsByMealRecipeId?: ReadonlyMap<string, RecipeDecisions>;
   onEdit?: (person: MealNutritionPerson, food: MealNutritionFood) => void;
   onRemove?: (
     food: Exclude<MealNutritionFood, { sourceKind: "recipe" }>,
@@ -198,6 +203,18 @@ function NutritionPeople({
                       >
                         <div className="min-w-0 text-sm font-medium break-words">
                           <FoodName food={food} />
+                          {food.sourceKind === "recipe" &&
+                          hasNutritionAffectingDecisions(
+                            decisionsByMealRecipeId?.get(food.mealRecipeId),
+                          ) ? (
+                            <Badge
+                              variant="secondary"
+                              size="xs"
+                              className="ml-1.5 align-middle font-sans tracking-normal normal-case"
+                            >
+                              Custom choices
+                            </Badge>
+                          ) : null}
                         </div>
                         <span className="shrink-0">
                           <FoodAmountReadout
@@ -290,21 +307,31 @@ function NutritionPeople({
 
 export function MealNutritionSummary({
   mealId,
+  decisionsByMealRecipeId,
   onEditRecipe,
 }: {
   mealId: MealShortcode;
+  decisionsByMealRecipeId?: ReadonlyMap<string, RecipeDecisions>;
   onEditRecipe?: (id: MealRecipeId) => void;
 }) {
-  return <NutritionSummary input={{ mealId }} onEditRecipe={onEditRecipe} />;
+  return (
+    <NutritionSummary
+      input={{ mealId }}
+      decisionsByMealRecipeId={decisionsByMealRecipeId}
+      onEditRecipe={onEditRecipe}
+    />
+  );
 }
 
 export function NutritionSummary({
   input,
   compact,
+  decisionsByMealRecipeId,
   onEditRecipe,
 }: {
   input: MealNutritionInput;
   compact?: boolean;
+  decisionsByMealRecipeId?: ReadonlyMap<string, RecipeDecisions>;
   onEditRecipe?: (id: MealRecipeId) => void;
 }) {
   const query = useQuery(meal.getNutrition.queryOptions(input));
@@ -339,6 +366,7 @@ export function NutritionSummary({
         compact={compact}
         recipeEditingAvailable={onEditRecipe != null}
         showMeals={"date" in input}
+        decisionsByMealRecipeId={decisionsByMealRecipeId}
         onEdit={(person, food) => {
           if (food.sourceKind === "recipe") onEditRecipe?.(food.mealRecipeId);
           else setEditing({ food, eaterId: person.eater.id });

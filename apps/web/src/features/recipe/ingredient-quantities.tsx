@@ -29,8 +29,9 @@ const isCookingQuantity = (a: WAmount): boolean =>
  * True when the written amounts already carry a weight (e.g. "240 g"), so we
  * don't append the engine's derived grams on top and print "240 g / 240 g".
  */
-const hasWrittenWeight = (ing: SectionIngredientOut): boolean =>
-  ing.amounts.some((a) => wasm.amount_kind(a) === "weight");
+const hasWrittenWeight = (
+  ing: Pick<SectionIngredientOut, "amounts">,
+): boolean => ing.amounts.some((a) => wasm.amount_kind(a) === "weight");
 
 /**
  * Ingredient id → derived gram weight, from the costing engine. The magazine
@@ -59,7 +60,7 @@ export function gramMapFromCosting(
  * plus the engine's derived grams when the line carries no weight of its own.
  */
 export function buildDisplayQuantities(
-  ing: SectionIngredientOut,
+  ing: Pick<SectionIngredientOut, "id" | "amounts">,
   gramById: Map<string, GramInfo>,
 ): DisplayQuantity[] {
   const written: DisplayQuantity[] = ing.amounts

@@ -109,13 +109,24 @@ export const parsedLinesFor = (
   linkFor: (line: CookbookIngredientLine) => SubRecipeLink | undefined,
 ): ParsedLineRow[][] =>
   item.sections.map((section) =>
-    section.ingredients.map((line) => ({
-      raw: line.raw,
-      parsed: {
-        name: line.parsed.items[0]?.name ?? "",
-        amounts: cookbookLineAmounts(line.parsed),
-        modifier: line.parsed.modifier ?? null,
-      },
-      link: linkFor(line),
-    })),
+    section.ingredients.map((line) => {
+      const alternatives =
+        line.parsed.items_relation === "alternate"
+          ? line.parsed.items
+              .slice(1)
+              .map((alt) => alt.name.trim())
+              .filter((name) => name.length > 0)
+          : [];
+      return {
+        raw: line.raw,
+        parsed: {
+          name: line.parsed.items[0]?.name ?? "",
+          amounts: cookbookLineAmounts(line.parsed),
+          modifier: line.parsed.modifier ?? null,
+          ...(alternatives.length > 0 ? { alternatives } : {}),
+          ...(line.parsed.optional ? { optional: true } : {}),
+        },
+        link: linkFor(line),
+      };
+    }),
   );

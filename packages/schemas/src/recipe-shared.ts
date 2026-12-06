@@ -1,9 +1,13 @@
 import { timestampedFields } from "./base-entity";
 import { fdcId } from "@cubby/usda";
 import { z } from "zod";
-import { dateTime } from "./codec";
+import { amount, dateTime } from "./codec";
 import { optionalFieldResolutionsSchema } from "./field-resolution";
-import { cookbookShortcode, recipeShortcode } from "./identifier-fields";
+import {
+  cookbookShortcode,
+  ingredientShortcode,
+  recipeShortcode,
+} from "./identifier-fields";
 import {
   nutritionTotals,
   nutrientKey,
@@ -180,6 +184,24 @@ export const storedParseQualitySchema = z.object({
   alternate_items: z.boolean().default(false),
 });
 export type StoredParseQuality = z.infer<typeof storedParseQualitySchema>;
+
+/** How a sub-recipe line is handled during planning/shopping: expand ingredients or already on hand. */
+export const subRecipeDecisionMode = z.enum(["expand", "on_hand"]);
+export type SubRecipeDecisionMode = z.infer<typeof subRecipeDecisionMode>;
+
+/** Per-line cook/plan decision keyed by transitive line path (`<lineId>` or `<parentLineId>/<childLineId>`). */
+const recipeLineDecision = z.strictObject({
+  optionIndex: z.number().int().nonnegative().optional(),
+  excluded: z.boolean().optional(),
+  subRecipeMode: subRecipeDecisionMode.optional(),
+  substituteIngredientId: ingredientShortcode.optional(),
+  amountsOverride: z.array(amount).min(1).optional(),
+});
+export type RecipeLineDecision = z.infer<typeof recipeLineDecision>;
+
+/** Map of transitive line path keys to cook/plan decisions. */
+export const recipeDecisions = z.record(z.string().min(1), recipeLineDecision);
+export type RecipeDecisions = z.infer<typeof recipeDecisions>;
 
 const componentSource = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("own-full") }),
@@ -383,6 +405,9 @@ export const rawRecipeTopLevelFields = {
   // Derived from the joined parent recipe's name, same "<ref>Id" +
   // "<ref>Name" pairing as Task.parentTaskId/parentTaskName.
   forkedFromRecipeName: z.string().nullable(),
+  // Optional household default store-bought substitute when this recipe is used as a sub-recipe.
+  defaultSubstituteIngredientId: ingredientShortcode.nullable().optional(),
+  defaultSubstituteIngredientName: z.string().nullable().optional(),
 };
 
 export const rawRecipeTopLevel = z.object(rawRecipeTopLevelFields);

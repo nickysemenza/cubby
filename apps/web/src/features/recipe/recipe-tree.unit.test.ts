@@ -356,6 +356,111 @@ describe("buildRecipeTree", () => {
     if (row?.kind !== "stub") return;
     expect(row.reason).toBe("missing");
   });
+
+  it("tracks nested linePath and prunes sub-recipe children for ingredient option, excluded, and on_hand", () => {
+    const spiceId = ingredientKey("i-store-spice");
+    const spiceBlend = recipe("r-spice", "Spice Blend", [
+      ing("sp-cumin", "i-cumin", "cumin"),
+    ]);
+    const sauce = recipe("r-sauce", "Sauce", [
+      {
+        ...sub("sc-spice", "r-spice", "Spice Blend", [
+          { value: 1, unit: "tsp" },
+        ]),
+        options: [
+          {
+            id: testEntityId("recipe", "opt-spice"),
+            sortOrder: 0,
+            type: "ingredient" as const,
+            ingredient: {
+              id: spiceId,
+              name: "store spice blend",
+              aliases: [],
+              createdAt: new Date("2026-01-01"),
+              updatedAt: new Date("2026-01-01"),
+            },
+            recipe: null,
+            amounts: [],
+            quantity: null,
+            modifier: null,
+          },
+        ],
+      },
+    ]);
+    const root = recipe("r-root", "Dish", [
+      sub("rt-sauce", "r-sauce", "Sauce", [{ value: 100, unit: "g" }]),
+    ]);
+    const recipeMap = {
+      [recipeKey("r-sauce")]: sauce,
+      [recipeKey("r-spice")]: spiceBlend,
+    };
+    const costingById = new Map<string, RecipeCosting>([
+      [recipeKey("r-root"), mkCosting({ "rt-sauce": 100 }, 100)],
+      [recipeKey("r-sauce"), mkCosting({ "sc-spice": 5 }, 5)],
+      [recipeKey("r-spice"), mkCosting({ "sp-cumin": 5 }, 5)],
+    ]);
+
+    // Default: nested linePath is `<sauceLineId>/<spiceLineId>` and expands Spice Blend
+    const expanded = buildRecipeTree(
+      root,
+      costingById,
+      recipeMap,
+      WASM_YIELD_PORTS,
+    );
+    const sauceRow = firstRows(expanded)[0];
+    if (sauceRow?.kind !== "subrecipe") throw new Error("expected subrecipe");
+    const nestedSpiceRow = firstRows(sauceRow.child)[0];
+    expect(nestedSpiceRow?.linePath).toBe(
+      `${rowKey("rt-sauce")}/${rowKey("sc-spice")}`,
+    );
+    expect(nestedSpiceRow?.kind).toBe("subrecipe");
+    expect(flattenComponents(expanded).map((n) => n.recipe.id)).toEqual([
+      recipeKey("r-spice"),
+      recipeKey("r-sauce"),
+      recipeKey("r-root"),
+    ]);
+
+    // Switching nested line to store-bought option prunes Spice Blend and puts store spice in matrix
+    const withStoreBought = buildRecipeTree(
+      root,
+      costingById,
+      recipeMap,
+      WASM_YIELD_PORTS,
+      { [`${rowKey("rt-sauce")}/${rowKey("sc-spice")}`]: { optionIndex: 1 } },
+    );
+    expect(flattenComponents(withStoreBought).map((n) => n.recipe.id)).toEqual([
+      recipeKey("r-sauce"),
+      recipeKey("r-root"),
+    ]);
+    expect(
+      buildIngredientMatrix(withStoreBought).map((r) => r.ingredientId),
+    ).toEqual([spiceId]);
+
+    // Marking Sauce as already made (`on_hand`) prunes Sauce & Spice Blend from components and shopping
+    const withOnHand = buildRecipeTree(
+      root,
+      costingById,
+      recipeMap,
+      WASM_YIELD_PORTS,
+      { [rowKey("rt-sauce")]: { subRecipeMode: "on_hand" } },
+    );
+    expect(flattenComponents(withOnHand).map((n) => n.recipe.id)).toEqual([
+      recipeKey("r-root"),
+    ]);
+    expect(buildIngredientMatrix(withOnHand)).toEqual([]);
+
+    // Excluding Sauce prunes it too
+    const withExcluded = buildRecipeTree(
+      root,
+      costingById,
+      recipeMap,
+      WASM_YIELD_PORTS,
+      { [rowKey("rt-sauce")]: { excluded: true } },
+    );
+    expect(flattenComponents(withExcluded).map((n) => n.recipe.id)).toEqual([
+      recipeKey("r-root"),
+    ]);
+  });
 });
 
 describe("batchYieldGrams", () => {

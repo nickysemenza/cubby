@@ -1,3 +1,4 @@
+import type { Amount } from "@cubby/schemas/codec";
 import type { SectionIngredientOut } from "@cubby/schemas/recipe";
 import { match } from "ts-pattern";
 
@@ -67,6 +68,16 @@ export const resolveScaleFactor = (
     )
     .exhaustive();
 
+const scaleAmountList = (amounts: readonly Amount[], factor: number) =>
+  amounts.map((a) => ({
+    ...a,
+    // Multiplying `value` here would resize the pan: a "(9-inch)" crust, a
+    // 350°F oven and a 20-minute rest are amounts too, and none of them
+    // scale. `scale_amount` applies the kind rule (and carries the range
+    // upper bound, else "2–3 cups" would scale to "4–3 cups").
+    ...fromWAmount(wasm.scale_amount(toWAmount(a), factor)),
+  }));
+
 /**
  * Produce a derived recipe with every amount (and yield/servings) multiplied by
  * `factor`. IDs are preserved so strike-through state and the costing data fetch
@@ -79,14 +90,15 @@ export const scaleRecipe = (recipe: RecipeOut, factor: number): RecipeOut => {
     ...section,
     ingredients: section.ingredients.map((row) => ({
       ...row,
-      amounts: row.amounts.map((a) => ({
-        ...a,
-        // Multiplying `value` here would resize the pan: a "(9-inch)" crust, a
-        // 350°F oven and a 20-minute rest are amounts too, and none of them
-        // scale. `scale_amount` applies the kind rule (and carries the range
-        // upper bound, else "2–3 cups" would scale to "4–3 cups").
-        ...fromWAmount(wasm.scale_amount(toWAmount(a), factor)),
-      })),
+      amounts: scaleAmountList(row.amounts, factor),
+      ...(row.options
+        ? {
+            options: row.options.map((opt) => ({
+              ...opt,
+              amounts: scaleAmountList(opt.amounts, factor),
+            })),
+          }
+        : {}),
     })),
   }));
 

@@ -98,7 +98,15 @@ describe("replaceRecipeSections sub-recipe link deduplication", () => {
                   rawLine: string | null;
                 }>,
               );
-              return Promise.resolve([]);
+              const returned = rows.map((_, idx) => ({
+                id: `line-${insertedSectionIngredients.length}-${idx}`,
+              }));
+              return {
+                returning: async () => {
+                  await Promise.resolve();
+                  return returned;
+                },
+              };
             }
             return {
               returning: async () => {

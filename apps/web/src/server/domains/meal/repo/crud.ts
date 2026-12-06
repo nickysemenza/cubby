@@ -13,6 +13,7 @@ import {
   type RawMealOutput,
   type RawUpcomingMealSummary,
 } from "@cubby/schemas/meal-raw-read";
+import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { and, asc, eq, gte, inArray, lte, type SQL, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 
@@ -314,6 +315,7 @@ export const createMealWithEntityId = defineMutationWriter({
             recipeId: recipeIds[i]!,
             scale: r.scale,
             sortOrder: r.sortOrder ?? null,
+            decisions: r.decisions ?? null,
           })),
         );
       }
@@ -458,6 +460,7 @@ export const addRecipeToMeal = async (
       recipeId,
       scale: input.scale,
       sortOrder: input.sortOrder ?? null,
+      decisions: input.decisions ?? null,
     });
     await logAuditEntry(tx, actor, {
       entityKind: "meal",
@@ -496,7 +499,11 @@ const getMealIdForRecipe = async (
 const updateMealRecipe = async (
   db: Database,
   id: MealRecipeId,
-  data: { scale?: number; sortOrder?: number | null },
+  data: {
+    scale?: number;
+    sortOrder?: number | null;
+    decisions?: RecipeDecisions;
+  },
   actor: ActorContext,
 ): Promise<RawMealOutput> => {
   const mealId = await getMealIdForRecipe(db, id);
@@ -504,6 +511,7 @@ const updateMealRecipe = async (
     const recipePatch: typeof data = {};
     if (data.scale !== undefined) recipePatch.scale = data.scale;
     if (data.sortOrder !== undefined) recipePatch.sortOrder = data.sortOrder;
+    if (data.decisions !== undefined) recipePatch.decisions = data.decisions;
     await updateAndReturn(tx, mealRecipe, recipePatch, eq(mealRecipe.id, id));
     await logAuditEntry(tx, actor, {
       entityKind: "meal",
@@ -517,7 +525,11 @@ const updateMealRecipe = async (
 export const updateMealRecipeWithEntityId = async (
   db: Database,
   id: MealRecipeId,
-  data: { scale?: number; sortOrder?: number | null },
+  data: {
+    scale?: number;
+    sortOrder?: number | null;
+    decisions?: RecipeDecisions;
+  },
   actor: ActorContext,
 ): Promise<MealMutationResult> => {
   const output = await updateMealRecipe(db, id, data, actor);

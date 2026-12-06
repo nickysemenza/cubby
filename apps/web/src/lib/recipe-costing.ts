@@ -5,7 +5,9 @@ import type {
   WAvailabilityInput,
   WAvailabilityResult,
   WCostingInput,
+  WCostingRecipe,
   WCostingRow,
+  WLineOption,
   WMeasureResult,
   WNeedsInput,
   WNeedsResult,
@@ -22,12 +24,18 @@ import {
   withMacros,
 } from "@cubby/schemas/nutrition";
 import type { RawProductWithMappingsAndFood } from "@cubby/schemas/product-raw-read";
-import type { RecipeSectionLineRead as SectionIngredientOut } from "@cubby/schemas/recipe";
+import type {
+  RecipeLineOptionOut,
+  RecipeSectionLineRead as SectionIngredientOut,
+} from "@cubby/schemas/recipe";
 import type {
   RawRecipeGraph,
   RawRecipeSection,
 } from "@cubby/schemas/recipe-raw-read";
-import type { RowDiagnosticOut } from "@cubby/schemas/recipe-shared";
+import type {
+  RecipeDecisions,
+  RowDiagnosticOut,
+} from "@cubby/schemas/recipe-shared";
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import {
   getNutrientUnitString,
@@ -43,6 +51,7 @@ import {
   fromWMeasureEstimate,
   nutrientOptOutCodes,
 } from "~/lib/nutrition-estimates";
+import { toWRecipeDecisions } from "~/lib/recipe-decisions";
 import type { Result } from "~/lib/result-types";
 import { productWasmInputs } from "~/lib/unit-mapping-utils";
 import { wasm } from "~/lib/wasm";
@@ -82,11 +91,17 @@ export type { IngredientUsage };
  * `flattenSections` so every costing entry point agrees.
  */
 export type CostingRow = SectionIngredientOut & { sectionName: string | null };
-export type RecipeCostingInput = Pick<RawRecipeGraph, "id" | "yield"> & {
-  sections: (Pick<RawRecipeSection, "name"> & {
-    ingredients: SectionIngredientOut[];
-  })[];
-};
+export type RecipeCostingInput = Pick<RawRecipeGraph, "id" | "yield"> &
+  Partial<
+    Pick<
+      RawRecipeGraph,
+      "defaultSubstituteIngredientId" | "defaultSubstituteIngredientName"
+    >
+  > & {
+    sections: (Pick<RawRecipeSection, "name"> & {
+      ingredients: SectionIngredientOut[];
+    })[];
+  };
 
 /** Flatten a recipe's sections into costing rows, attaching each section name. */
 export const flattenSections = (
@@ -190,6 +205,12 @@ export type IngredientDataItem = CostingRow & {
   };
   /** Canonical estimate for every tier-1 nutrient on this row. */
   nutrition: NutritionEstimate;
+  /** True when excluded via cook/plan decision. */
+  excluded?: boolean;
+  /** Resolved option index (`0` = primary, `1..` = option, `null` = ad-hoc/default sub). */
+  activeOptionIndex?: number | null;
+  /** Effective resolved target id (ingredient or sub-recipe) after decision/default resolution. */
+  effectiveTargetId?: string;
 };
 
 /**
@@ -277,26 +298,64 @@ export const fromWAmount = (a: WAmount): Amount => {
   return amount;
 };
 
+export const toWLineOption = (opt: RecipeLineOptionOut): WLineOption => ({
+  kind: opt.type,
+  target_id: opt.type === "ingredient" ? opt.ingredient.id : opt.recipe.id,
+  name: opt.type === "ingredient" ? opt.ingredient.name : opt.recipe.name,
+  amounts: opt.amounts.map(toWAmount),
+  ...(opt.quantity ? { quantity: opt.quantity } : {}),
+  ...(opt.modifier != null ? { modifier: opt.modifier } : {}),
+});
+
 const toWRow = (
   row: CostingRow,
   getIngredientName: (i: SectionIngredientOut) => string,
-): WCostingRow => ({
-  id: row.id,
-  kind: row.type,
-  target_id: row.type === "ingredient" ? row.ingredient.id : row.recipe.id,
-  name: getIngredientName(row),
-  amounts: row.amounts.map(toWAmount),
-  modifier: row.modifier ?? null,
-  raw_line: row.rawLine ?? null,
-  section_name: row.sectionName,
-});
+): WCostingRow => {
+  const options = (row.options ?? []).map(toWLineOption);
+  return {
+    id: row.id,
+    kind: row.type,
+    target_id: row.type === "ingredient" ? row.ingredient.id : row.recipe.id,
+    name: getIngredientName(row),
+    amounts: row.amounts.map(toWAmount),
+    ...(row.quantity ? { quantity: row.quantity } : {}),
+    modifier: row.modifier ?? null,
+    raw_line: row.rawLine ?? null,
+    section_name: row.sectionName,
+    optional: row.optional ?? false,
+    ...(row.usage ? { usage: row.usage } : {}),
+    ...(row.densityQualifier
+      ? { density_qualifier: row.densityQualifier }
+      : {}),
+    ...(options.length > 0 ? { options } : {}),
+  };
+};
 
-const recipeWasmInput = (
+/**
+ * Build a `WCostingRecipe` carrying v2 structured `quantity`, `optional`,
+ * `usage`, `density_qualifier`, ordered `options`, `recipe_yield_equivalents`,
+ * and `default_substitute_ingredient_id`.
+ */
+export const recipeWasmInput = (
   recipe: RecipeCostingInput,
   getIngredientName: (ingredient: SectionIngredientOut) => string,
-) => ({
+): WCostingRecipe => ({
   id: recipe.id,
-  recipe_yield: recipe.yield,
+  recipe_yield: recipe.yield ? toWAmount(recipe.yield) : null,
+  ...(recipe.yield?.equivalents && recipe.yield.equivalents.length > 0
+    ? { recipe_yield_equivalents: recipe.yield.equivalents.map(toWAmount) }
+    : {}),
+  ...(recipe.defaultSubstituteIngredientId
+    ? {
+        default_substitute_ingredient_id: recipe.defaultSubstituteIngredientId,
+      }
+    : {}),
+  ...(recipe.defaultSubstituteIngredientName
+    ? {
+        default_substitute_ingredient_name:
+          recipe.defaultSubstituteIngredientName,
+      }
+    : {}),
   rows: flattenSections(recipe.sections).map((row) =>
     toWRow(row, getIngredientName),
   ),
@@ -342,11 +401,13 @@ const nutrientsToResult = (n: WNutrientsResult): Result<NutrientsPer100> => {
  * case reports "no known nutrition" rather than a source it can't back up).
  */
 const rowNutritionSource = (
-  row: CostingRow | undefined,
+  r: WRowResult,
   ingMap: Record<string, RecipeCostingIngredient>,
 ): RowDiagnostic["nutritionSource"] => {
-  if (!row || row.type !== "ingredient") return null;
-  const ing = ingMap[row.ingredient.id];
+  if (r.excluded || r.kind !== "ingredient") return null;
+  const targetId = r.effective_target_id;
+  if (!targetId) return "none";
+  const ing = ingMap[targetId];
   if (!ing) return "none";
   const sources = ing.product.map((p) => productNutritionSource(p));
   const hasLabel = sources.includes("label");
@@ -359,7 +420,6 @@ const rowNutritionSource = (
 
 const toRowDiagnostic = (
   r: WRowResult,
-  row: CostingRow | undefined,
   ingMap: Record<string, RecipeCostingIngredient>,
 ): RowDiagnostic => {
   const diagnostic: RowDiagnostic = {
@@ -386,7 +446,7 @@ const toRowDiagnostic = (
           nutrientCount: r.nutrients.entries.length,
         }
       : { ok: false, error: r.nutrients.error },
-    nutritionSource: rowNutritionSource(row, ingMap),
+    nutritionSource: rowNutritionSource(r, ingMap),
     missing: r.missing,
   };
   if (r.paths) {
@@ -430,7 +490,7 @@ const projectRecipeCosting = (
       weight: [...w.missing_by_type.weight],
       nutrients: [...w.missing_by_type.nutrients],
     },
-    diagnostics: w.rows.map((r, i) => toRowDiagnostic(r, rows[i], ingMap)),
+    diagnostics: w.rows.map((r) => toRowDiagnostic(r, ingMap)),
     estimates: withMacros({
       cost: fromWMeasureEstimate(w.estimates.cost),
       nutrition: fromNamedEstimates(w.estimates.nutrition),
@@ -457,6 +517,9 @@ const projectRecipeCosting = (
           nutrients: true,
         },
         nutrition: r ? fromNamedEstimates(r.nutrition) : fromNamedEstimates([]),
+        excluded: r?.excluded ?? false,
+        activeOptionIndex: r?.active_option_index ?? null,
+        effectiveTargetId: r?.effective_target_id,
       };
     }),
     estimatedRows: new Map(
@@ -467,6 +530,68 @@ const projectRecipeCosting = (
     ),
     isFlourRows: new Map(w.rows.map((r) => [r.id, r.is_flour] as const)),
   };
+};
+
+export type ComputeRecipeCostingOpts = {
+  explain?: boolean;
+  decisions?: RecipeDecisions;
+  rootDecisions?: RecipeDecisions[];
+};
+
+/**
+ * Index-aligned batch recipe costing: returns one `RecipeCosting` per input
+ * entry in `recipes` order, allowing duplicate recipe IDs with differing
+ * per-root `rootDecisions` in a single WASM call.
+ */
+export const computeRecipeCostingList = (
+  recipes: RecipeCostingInput[],
+  ingMap: Record<string, RecipeCostingIngredient>,
+  getIngredientName: (ingredient: SectionIngredientOut) => string,
+  recipeMap: Record<string, RecipeCostingInput> = {},
+  opts: ComputeRecipeCostingOpts = {},
+): RecipeCosting[] => {
+  // The closure: roots + every fetched sub-recipe, each serialized once.
+  const closure = new Map<string, RecipeCostingInput>();
+  for (const r of Object.values(recipeMap)) closure.set(r.id, r);
+  for (const r of recipes) closure.set(r.id, r);
+
+  const ingNameMap: Record<string, string> = {};
+  for (const [id, ing] of Object.entries(ingMap)) {
+    ingNameMap[id] = ing.name;
+  }
+
+  const rootDecisions = opts.rootDecisions
+    ? opts.rootDecisions.map((d) => toWRecipeDecisions(d, ingNameMap))
+    : opts.decisions
+      ? (() => {
+          const wDec = toWRecipeDecisions(opts.decisions, ingNameMap);
+          return recipes.map(() => wDec);
+        })()
+      : undefined;
+
+  const input: WCostingInput = {
+    root_ids: recipes.map((r) => r.id),
+    recipes: [...closure.values()].map((recipe) =>
+      recipeWasmInput(recipe, getIngredientName),
+    ),
+    ingredients: Object.entries(ingMap).map(([id, ing]) => ({
+      id,
+      products: ing.product.map(toWProductInput),
+      nutrient_opt_out_codes: nutrientOptOutCodes(ing.naKinds ?? []),
+    })),
+    nutrient_targets: nutrientTargets(),
+    explain: opts.explain ?? false,
+    ...(rootDecisions ? { root_decisions: rootDecisions } : {}),
+  };
+
+  const result = wasm.cost_recipes(input);
+  return result.recipes.map((w, i) =>
+    projectRecipeCosting(
+      w,
+      flattenSections(recipes[i]?.sections ?? []),
+      ingMap,
+    ),
+  );
 };
 
 /**
@@ -485,37 +610,19 @@ export const computeRecipeCosting = (
   ingMap: Record<string, RecipeCostingIngredient>,
   getIngredientName: (ingredient: SectionIngredientOut) => string,
   recipeMap: Record<string, RecipeCostingInput> = {},
-  opts: { explain?: boolean } = {},
+  opts: ComputeRecipeCostingOpts = {},
 ): Map<string, RecipeCosting> => {
-  // The closure: roots + every fetched sub-recipe, each serialized once.
-  const closure = new Map<string, RecipeCostingInput>();
-  for (const r of Object.values(recipeMap)) closure.set(r.id, r);
-  for (const r of recipes) closure.set(r.id, r);
-
-  const input: WCostingInput = {
-    root_ids: recipes.map((r) => r.id),
-    recipes: [...closure.values()].map((recipe) =>
-      recipeWasmInput(recipe, getIngredientName),
-    ),
-    ingredients: Object.entries(ingMap).map(([id, ing]) => ({
-      id,
-      products: ing.product.map(toWProductInput),
-      nutrient_opt_out_codes: nutrientOptOutCodes(ing.naKinds ?? []),
-    })),
-    nutrient_targets: nutrientTargets(),
-    explain: opts.explain ?? false,
-  };
-
-  const result = wasm.cost_recipes(input);
-
+  const list = computeRecipeCostingList(
+    recipes,
+    ingMap,
+    getIngredientName,
+    recipeMap,
+    opts,
+  );
   const out = new Map<string, RecipeCosting>();
-  result.recipes.forEach((w, i) => {
+  list.forEach((costing, i) => {
     const recipe = recipes[i];
-    if (recipe)
-      out.set(
-        recipe.id,
-        projectRecipeCosting(w, flattenSections(recipe.sections), ingMap),
-      );
+    if (recipe) out.set(recipe.id, costing);
   });
   return out;
 };

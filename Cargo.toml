@@ -26,13 +26,13 @@ publish = false
 # strips `source =` from Cargo.lock on every build, which dirties the tree,
 # and local builds silently diverge from the pinned rev CI uses.
 [workspace.dependencies]
-ingredient = { git = "https://github.com/nickysemenza/ingredient-parser", rev = "c40802cd281115786945400f5e15b4344d69353d" }
-recipe-types = { git = "https://github.com/nickysemenza/ingredient-parser", rev = "c40802cd281115786945400f5e15b4344d69353d" }
-recipe-scraper = { git = "https://github.com/nickysemenza/ingredient-parser", rev = "c40802cd281115786945400f5e15b4344d69353d" }
+ingredient = { git = "https://github.com/nickysemenza/ingredient-parser", rev = "cf0315fb910b72c5069fa6ee5cfc2a8edd738ab9" }
+recipe-types = { git = "https://github.com/nickysemenza/ingredient-parser", rev = "cf0315fb910b72c5069fa6ee5cfc2a8edd738ab9" }
+recipe-scraper = { git = "https://github.com/nickysemenza/ingredient-parser", rev = "cf0315fb910b72c5069fa6ee5cfc2a8edd738ab9" }
 # No default features: upstream's default `native` pulls reqwest, tokio and the
 # filesystem store, none of which any Cubby build uses. A member cannot turn
 # workspace defaults back off, so they stay off here.
-cookbook = { git = "https://github.com/nickysemenza/ingredient-parser", rev = "c40802cd281115786945400f5e15b4344d69353d", default-features = false }
+cookbook = { git = "https://github.com/nickysemenza/ingredient-parser", rev = "cf0315fb910b72c5069fa6ee5cfc2a8edd738ab9", default-features = false }
 console_error_panic_hook = "0.1.7"
 serde = { version = "1.0", features = ["derive"] }
 wasm-bindgen = "0.2"

@@ -13,6 +13,7 @@ import {
 import {
   recipeServingsForRead,
   type RecipeCostingExplain,
+  type RecipeDecisions,
 } from "@cubby/schemas/recipe-shared";
 import type { makeableRecipesInput } from "@cubby/schemas/suggestions";
 import { uniq } from "es-toolkit";
@@ -280,10 +281,13 @@ export async function getMakeableWorkflow(
 
 export async function explainCostingWorkflow(
   db: Database,
-  input: typeof recipeIdInput._output,
+  input: typeof recipeIdInput._output & { decisions?: RecipeDecisions },
   costing: Costing,
 ) {
-  return costing.explainRecipe(await recipeShortcodes.one(db, input.id));
+  return costing.explainRecipe(
+    await recipeShortcodes.one(db, input.id),
+    input.decisions,
+  );
 }
 
 const COVERAGE_GAPS = ["price", "weight", "nutrients"] as const;
@@ -389,7 +393,7 @@ export const recipeHandlers = implementOperationDomain(recipeContract, {
     costingExplanation(
       await explainCostingWorkflow(
         context.db,
-        { id: input.id },
+        { id: input.id, decisions: input.decisions },
         context.services.recipeCosting,
       ),
       input.detail,
@@ -537,7 +541,11 @@ export const recipeAvailabilityHandlers = implementOperationDomain(
   recipeAvailabilityContract,
   {
     getRecipeAvailability: (context, input) =>
-      context.services.availability.getRecipeAvailability(input.recipeId),
+      context.services.availability.getRecipeAvailability(
+        input.recipeId,
+        undefined,
+        input.decisions,
+      ),
     getMakeable: (context, input) =>
       getMakeableWorkflow(context.db, input, context.services.availability),
   },

@@ -127,6 +127,59 @@ export const { definition, readSchemas } = defineEntityModel(
             "A merged ingredient's recipe lines are re-pointed onto the surviving ingredient.",
         },
       }),
+      fkEdge({
+        column: "Recipe.defaultSubstituteIngredientId",
+        from: "recipe",
+        to: "ingredient",
+        toEnd: {
+          role: "reference",
+          label: "default substitute for recipes",
+          description:
+            "A sub-recipe that defaults to using this store-bought ingredient instead of expanding its own ingredients.",
+        },
+        order: 4,
+        onDelete: {
+          code: "clearFk",
+          effect: "detach",
+          description:
+            "Deleting an ingredient clears any recipe's defaultSubstituteIngredientId pointing to it.",
+        },
+        onMerge: {
+          code: "repoint-to-survivor",
+          effect: "repoint",
+          description:
+            "Recipes whose default substitute was a merged ingredient move to the surviving ingredient.",
+        },
+      }),
+      fkEdge({
+        column: "RecipeSectionIngredientOption.ingredientId",
+        from: "row:RecipeSectionIngredientOption",
+        to: "ingredient",
+        ownership: {
+          kind: "excluded",
+          reason:
+            "Option rows belong to their parent RecipeSectionIngredient line.",
+        },
+        toEnd: {
+          role: "usage",
+          label: "recipe line options",
+          description:
+            "An alternative ingredient or sub-recipe option attached to a recipe section line.",
+        },
+        order: 5,
+        onDelete: {
+          code: "hard-delete-option",
+          effect: "hard-delete",
+          description:
+            "Deleting an ingredient removes option rows that point to it so parent lines stay clean.",
+        },
+        onMerge: {
+          code: "repoint-to-survivor",
+          effect: "repoint",
+          description:
+            "Option rows pointing to a merged ingredient move to the surviving ingredient, deduplicating collisions.",
+        },
+      }),
     ],
 
     names: { singular: "Ingredient", plural: "Ingredients" },
@@ -486,6 +539,13 @@ export const { definition, readSchemas } = defineEntityModel(
       relations: {
         recipe: "recipeId",
         recipeSectionIngredient: { many: "recipeSectionIngredient" },
+        recipeSectionIngredientOptions: {
+          many: "recipeSectionIngredientOption",
+        },
+        defaultSubstituteForRecipes: {
+          many: "recipe",
+          relationName: "RecipeDefaultSubstitute",
+        },
         product: { many: "product", relationName: "ProductIngredient" },
         plants: { many: "plant" },
         mealFoodEntries: { many: "mealFoodEntry" },

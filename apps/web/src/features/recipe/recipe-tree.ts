@@ -6,9 +6,15 @@ import type {
   RecipeGraphOut,
   SectionIngredientOut,
 } from "@cubby/schemas/recipe";
+import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import type { RecipeCosting } from "~/lib/recipe-costing";
+import {
+  joinLinePath,
+  type ResolvedLineChoice,
+  resolveLineChoice,
+} from "~/lib/recipe-decisions";
 
 import {
   computeScalingPercentages,
@@ -35,14 +41,18 @@ export type RecipeTreeRow =
   | {
       kind: "ingredient";
       id: string;
+      linePath: string;
       row: SectionIngredientOut;
+      resolved: ResolvedLineChoice;
       grams: number | null;
       pct: number | null;
     }
   | {
       kind: "subrecipe";
       id: string;
+      linePath: string;
       row: SectionIngredientOut;
+      resolved: ResolvedLineChoice;
       grams: number | null;
       pct: number | null;
       child: RecipeTreeNode;
@@ -50,6 +60,9 @@ export type RecipeTreeRow =
   | {
       kind: "stub";
       id: string;
+      linePath: string;
+      row: SectionIngredientOut;
+      resolved: ResolvedLineChoice;
       recipeId: RecipeShortcode;
       name: string;
       reason: "cycle" | "missing";
@@ -66,6 +79,7 @@ export type RecipeTreeNode = {
   recipe: RecipeTreeRecipe;
   costing: RecipeCosting | null;
   depth: number;
+  pathPrefix: string;
   cumulativeFactor: number;
   batchEstimated: boolean;
   batchEstimatedReason: SubRecipeBlockReason | null;
@@ -83,10 +97,11 @@ const numericGrams = (
   return gram?.isOk() ? gram.value.value : null;
 };
 
-type UnitAmount = { value: number; unit: string };
+type UnitAmount = { value: number; unit: string; upperValue?: number };
+type YieldAmountInput = UnitAmount & { equivalents?: readonly UnitAmount[] };
 
 export type YieldFractionPort = (
-  recipeYield: UnitAmount | null,
+  recipeYield: YieldAmountInput | null,
   amounts: readonly UnitAmount[],
 ) => { fraction: number | null; reason: SubRecipeBlockReason | null };
 
@@ -102,12 +117,15 @@ export const buildRecipeTree = (
   costingById: Map<string, RecipeCosting>,
   recipeMap: Record<string, RecipeTreeRecipe>,
   ports: YieldPorts,
+  decisions?: RecipeDecisions,
+  substituteNames?: Map<string, string> | Readonly<Record<string, string>>,
 ): RecipeTreeNode => {
   const buildNode = (
     recipe: RecipeTreeRecipe,
     depth: number,
     cumulativeFactor: number,
     visited: ReadonlySet<RecipeShortcode>,
+    pathPrefix: string,
   ): RecipeTreeNode => {
     const costing = costingById.get(recipe.id) ?? null;
     const baseRowId = costing ? pickDefaultBaseRowId(costing) : null;
@@ -122,18 +140,43 @@ export const buildRecipeTree = (
         text: ins.instruction,
       }));
       const rows: RecipeTreeRow[] = section.ingredients.map((ing) => {
-        const grams = numericGrams(costing, ing.id);
-        const pct = pctMap.get(ing.id) ?? null;
-        if (ing.type !== "recipe") {
-          return { kind: "ingredient", id: ing.id, row: ing, grams, pct };
+        const linePath = joinLinePath(pathPrefix, ing.id);
+        const resolved = resolveLineChoice(
+          ing,
+          linePath,
+          recipeMap,
+          decisions,
+          substituteNames,
+        );
+        const grams = resolved.excluded ? null : numericGrams(costing, ing.id);
+        const pct = resolved.excluded ? null : (pctMap.get(ing.id) ?? null);
+        // Prune nested sub-recipe children when switched to an ingredient
+        // option, excluded, or marked already-made (`on_hand`).
+        if (
+          resolved.excluded ||
+          resolved.kind !== "recipe" ||
+          resolved.subRecipeMode === "on_hand"
+        ) {
+          return {
+            kind: "ingredient",
+            id: ing.id,
+            linePath,
+            row: ing,
+            resolved,
+            grams,
+            pct,
+          };
         }
-        const childId = ing.recipe.id;
+        const childId = resolved.targetId;
         if (visited.has(childId)) {
           return {
             kind: "stub",
             id: ing.id,
+            linePath,
+            row: ing,
+            resolved,
             recipeId: childId,
-            name: ing.recipe.name,
+            name: resolved.name,
             reason: "cycle",
           };
         }
@@ -142,8 +185,11 @@ export const buildRecipeTree = (
           return {
             kind: "stub",
             id: ing.id,
+            linePath,
+            row: ing,
+            resolved,
             recipeId: childId,
-            name: ing.recipe.name,
+            name: resolved.name,
             reason: "missing",
           };
         }
@@ -154,7 +200,7 @@ export const buildRecipeTree = (
         // prep sheet ("~130 g, estimated") in a way it isn't in a store aisle.
         const verdict = ports.yieldFraction(
           childRecipe.yield ?? null,
-          ing.amounts,
+          resolved.amounts,
         );
         let ratio = verdict.fraction;
         let estimated = false;
@@ -175,10 +221,20 @@ export const buildRecipeTree = (
           depth + 1,
           childFactor,
           new Set([...visited, childId]),
+          linePath,
         );
         child.batchEstimated = estimated;
         child.batchEstimatedReason = estimateReason;
-        return { kind: "subrecipe", id: ing.id, row: ing, grams, pct, child };
+        return {
+          kind: "subrecipe",
+          id: ing.id,
+          linePath,
+          row: ing,
+          resolved,
+          grams,
+          pct,
+          child,
+        };
       });
       return { id: section.id, name: section.name, rows, steps };
     });
@@ -187,6 +243,7 @@ export const buildRecipeTree = (
       recipe,
       costing,
       depth,
+      pathPrefix,
       cumulativeFactor,
       // Both are overwritten by the parent once it knows how its reference
       // resolved; a root has no reference, so it keeps these.
@@ -198,7 +255,7 @@ export const buildRecipeTree = (
     };
   };
 
-  return buildNode(root, 0, 1, new Set<RecipeShortcode>([root.id]));
+  return buildNode(root, 0, 1, new Set<RecipeShortcode>([root.id]), "");
 };
 
 export const flattenComponents = (root: RecipeTreeNode): RecipeTreeNode[] => {
@@ -282,18 +339,24 @@ export const buildIngredientMatrix = (root: RecipeTreeNode): MatrixRow[] => {
   for (const node of flattenComponents(root)) {
     for (const section of node.sections) {
       for (const row of section.rows) {
-        // Only direct leaves — a sub-recipe is its own column, counted once.
-        if (row.kind !== "ingredient" || row.row.type !== "ingredient")
+        // Only active leaf ingredients — sub-recipes (and already-made or
+        // excluded rows) aren't raw shopping ingredients here.
+        if (
+          row.kind !== "ingredient" ||
+          row.resolved.excluded ||
+          row.resolved.kind !== "ingredient"
+        ) {
           continue;
-        const ingredientId = row.row.ingredient.id;
+        }
+        const ingredientId = row.resolved.targetId;
         const grams = row.grams; // native full-batch grams
 
         let r = byId.get(ingredientId);
         if (!r) {
           r = {
             ingredientId,
-            ingredientShortcode: row.row.ingredient.id,
-            name: row.row.ingredient.name,
+            ingredientShortcode: row.resolved.targetId,
+            name: row.resolved.name,
             byComponent: new Map(),
             total: 0,
             estimated: false,
@@ -370,7 +433,13 @@ export const fullBatchCostByComponent = (root: RecipeTreeNode) => {
     let has = false;
     for (const section of node.sections) {
       for (const row of section.rows) {
-        if (row.kind !== "ingredient") continue;
+        if (
+          row.kind !== "ingredient" ||
+          row.resolved.excluded ||
+          row.resolved.kind !== "ingredient"
+        ) {
+          continue;
+        }
         const price = costing.rows.find((r) => r.id === row.id)?.priceInfo
           ?.price;
         if (price?.isOk()) {

@@ -52,6 +52,7 @@ import {
   recipeGraphListOut,
   recipeIdInput,
   recipeIdsInput,
+  recipeLineOptionInput,
   recipeRecomputeAllOut,
   recipeTagsOut,
   recipeWithSideEffectsOut,
@@ -61,7 +62,10 @@ import {
   recipeFlowArtifactSchema,
   recipeFlowGenerateInputSchema,
 } from "@cubby/schemas/recipe-flow";
-import { recipeCostingExplain } from "@cubby/schemas/recipe-shared";
+import {
+  recipeCostingExplain,
+  recipeDecisions,
+} from "@cubby/schemas/recipe-shared";
 import {
   makeableRecipesInput,
   makeableRecipesOut,
@@ -113,10 +117,37 @@ export const recipeLinePatchFields = z
       .describe("Point the line at this sub-recipe instead"),
     rawLine: z.string().optional().describe("Replacement source line text"),
     modifier: z.string().optional().describe("Replacement prep modifier"),
+    optional: z
+      .boolean()
+      .optional()
+      .describe("Whether this ingredient line is optional"),
+    options: z
+      .array(recipeLineOptionInput)
+      .optional()
+      .describe("Replacement ordered alternative options"),
+    promoteOptionIndex: z
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .describe(
+        "1-based option index to promote to Option 0 (swaps with the current primary)",
+      ),
   })
   .refine((patch) => !(patch.ingredientId && patch.subRecipeId), {
     message: "Give ingredientId or subRecipeId, not both",
   })
+  .refine(
+    (patch) =>
+      !(
+        patch.promoteOptionIndex !== undefined &&
+        (patch.ingredientId || patch.subRecipeId)
+      ),
+    {
+      message:
+        "Do not combine promoteOptionIndex with ingredientId or subRecipeId",
+    },
+  )
   .refine((patch) => Object.values(patch).some((v) => v !== undefined), {
     message: "Give at least one field to change",
   });
@@ -267,7 +298,9 @@ export const recipeContract = defineContract(
       cache: { tags: [["recipe", "dryRun"]] },
     }),
     explainCosting: query({
-      input: recipeIdInput,
+      input: recipeIdInput.extend({
+        decisions: recipeDecisions.optional(),
+      }),
       output: recipeCostingExplain,
       cache: { tags: [["recipe", "costing"]] },
     }),
@@ -309,6 +342,7 @@ export const recipeContract = defineContract(
       input: z.object({
         id: recipeShortcode,
         detail: recipeCostingExplainDetail.default("lines"),
+        decisions: recipeDecisions.optional(),
       }),
       output: recipeCostingExplainMcpOut,
     }),

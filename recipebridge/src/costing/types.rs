@@ -13,7 +13,10 @@ use super::consumption::PlanTrio;
 use ingredient::DensityQualifier;
 use ingredient::usage::IngredientUsage;
 
-use crate::{WAmount, WConversionStep, WNamedEstimate, WNutritionTotals, WProductInput, WQuantity};
+use crate::{
+    WAmount, WConversionStep, WLineOption, WNamedEstimate, WNutritionTotals, WProductInput,
+    WQuantity, WRecipeDecisions,
+};
 
 /// Row kind (the zod `kind: "ingredient" | "recipe"`).
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -73,10 +76,10 @@ pub struct WCostingRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional, type = "DensityQualifier | null"))]
     pub density_qualifier: Option<DensityQualifier>,
-    /// Optional alternate ingredient ids for `"X or Y"` lines.
+    /// Ordered alternative options (`options[0]` is Option 1; Option 0 is the primary row).
     #[serde(default)]
     #[cfg_attr(feature = "wasm", tsify(optional))]
-    pub alternate_ingredient_ids: Vec<String>,
+    pub options: Vec<WLineOption>,
 }
 
 /// One recipe in the costing closure (a root or a transitively-reached sub).
@@ -93,6 +96,13 @@ pub struct WCostingRecipe {
     #[serde(default)]
     #[cfg_attr(feature = "wasm", tsify(optional))]
     pub recipe_yield_equivalents: Vec<WAmount>,
+    /// Optional household default store-bought substitute when this recipe is used as a sub-recipe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
+    pub default_substitute_ingredient_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
+    pub default_substitute_ingredient_name: Option<String>,
     pub rows: Vec<WCostingRow>,
 }
 
@@ -134,6 +144,10 @@ pub struct WCostingInput {
     pub nutrient_targets: Vec<WNutrientTarget>,
     /// Attach unit-graph conversion paths to root rows (the explain surfaces).
     pub explain: bool,
+    /// Per-root cook/plan decisions, parallel to `root_ids`. Missing entries default to empty.
+    #[serde(default)]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "WRecipeDecisions[]"))]
+    pub root_decisions: Vec<WRecipeDecisions>,
 }
 
 /// One resolved measure: the zod `measureDiagnostic` union,
@@ -301,6 +315,17 @@ pub struct WRowResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional))]
     pub paths: Option<WRowPaths>,
+    /// True when the line was excluded via cook/plan decision.
+    #[serde(default)]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub excluded: bool,
+    /// Active option index (`0` = primary, `1..` = `options[idx-1]`, `None` = ad-hoc/default sub).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub active_option_index: Option<u32>,
+    /// Effective resolved target id (ingredient or sub-recipe) after decision/default resolution.
+    #[serde(default)]
+    pub effective_target_id: String,
 }
 
 /// Baker's percentage per row: own grams ÷ total flour grams × 100. None when

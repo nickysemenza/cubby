@@ -168,7 +168,7 @@ describe("parsedIngredientToFormItem", () => {
     });
   });
 
-  it("resolves alternateIngredientIds and persists every v2 ingredient field on create", async () => {
+  it("resolves alternate options and persists every v2 ingredient field on create", async () => {
     const flourId = testShortcode("ingredient", "flour");
     const sourCreamId = testShortcode("ingredient", "sour-cream");
     const yogurtId = testShortcode("ingredient", "plain-yogurt");
@@ -224,7 +224,7 @@ describe("parsedIngredientToFormItem", () => {
       usage: "normal",
       densityQualifier: "sifted",
       itemsRelation: "single",
-      alternateIngredientIds: null,
+      options: [],
     });
     expect(flour!.quantity).toMatchObject({ kind: "measured" });
     expect(flour!.parseQuality).toMatchObject({ confidence: "high" });
@@ -234,7 +234,7 @@ describe("parsedIngredientToFormItem", () => {
       ingredientId: sourCreamId,
       parserVersion: wasm.parser_version(),
       itemsRelation: "alternate",
-      alternateIngredientIds: [yogurtId],
+      options: [{ type: "ingredient", ingredientId: yogurtId }],
     });
   });
 
@@ -254,7 +254,24 @@ describe("parsedIngredientToFormItem", () => {
       form: "unsalted",
       densityQualifier: "melted" as const,
       itemsRelation: "alternate" as const,
-      alternateIngredientIds: [altId],
+      options: [
+        {
+          id: "33333333-3333-4333-8333-333333333333",
+          sortOrder: 0,
+          type: "ingredient" as const,
+          ingredient: {
+            id: altId,
+            name: "Margarine",
+            aliases: [],
+            createdAt: new Date("2026-01-01T00:00:00.000Z"),
+            updatedAt: new Date("2026-01-01T00:00:00.000Z"),
+          },
+          recipe: null,
+          amounts: [],
+          quantity: null,
+          modifier: null,
+        },
+      ],
       quantity: {
         kind: "measured" as const,
         value: {
@@ -345,13 +362,94 @@ describe("parsedIngredientToFormItem", () => {
       {},
       false,
     );
+    const { options: _readOptions, ...storedV2Scalars } = storedV2;
     expect(update?.data.sections?.[0]?.ingredients?.[0]).toMatchObject({
       id: lineId,
       type: "ingredient",
       ingredientId: primaryId,
       amounts: [{ value: 3, unit: "tbsp" }],
-      ...storedV2,
+      ...storedV2Scalars,
+      options: [
+        {
+          id: "33333333-3333-4333-8333-333333333333",
+          type: "ingredient",
+          ingredientId: altId,
+          quantity: null,
+          modifier: null,
+        },
+      ],
     });
+  });
+
+  it("maps defaultSubstituteIngredient across recipeToFormValues, create, and update diffing", () => {
+    const recipeId = testShortcode("recipe", "sub-default");
+    const subId = testShortcode("ingredient", "store-blend");
+    const nextSubId = testShortcode("ingredient", "store-blend-2");
+
+    const existing = {
+      id: recipeId,
+      name: "Synthetic Spice Blend",
+      meta: null,
+      yield: null,
+      servings: null,
+      tags: [],
+      notes: null,
+      defaultSubstituteIngredientId: subId,
+      defaultSubstituteIngredientName: "Store spice blend",
+      fields: {
+        source: { result: { kind: "missing" }, current: { assignment: null } },
+        servings: {
+          result: { kind: "missing" },
+          current: { assignment: null },
+        },
+        tags: {
+          result: {
+            kind: "present",
+            decision: { outcome: { kind: "value", value: [] } },
+          },
+          current: { assignment: { kind: "value", value: [] } },
+        },
+      },
+      sections: [
+        {
+          id: "11111111-1111-4111-8111-111111111111",
+          name: null,
+          ingredients: [],
+          instructions: [],
+        },
+      ],
+    } as unknown as DetailRecordOf<"recipe">;
+
+    const initialForm = formSchema.parse(recipeToFormValues(existing));
+    expect(initialForm.defaultSubstituteIngredient).toEqual({
+      id: subId,
+      name: "Store spice blend",
+    });
+    expect(
+      recipeFormValuesToUpdateInput(initialForm, existing, {}, false),
+    ).toBeNull();
+
+    const createInput = recipeFormValuesToCreateInput(initialForm, {});
+    expect(createInput.defaultSubstituteIngredientId).toBe(subId);
+
+    const changed = recipeFormValuesToUpdateInput(
+      {
+        ...initialForm,
+        defaultSubstituteIngredient: { id: nextSubId, name: "Store blend 2" },
+      },
+      existing,
+      {},
+      false,
+    );
+    expect(changed?.data.defaultSubstituteIngredientId).toBe(nextSubId);
+
+    const cleared = recipeFormValuesToUpdateInput(
+      { ...initialForm, defaultSubstituteIngredient: null },
+      existing,
+      {},
+      false,
+    );
+    expect(cleared?.data.defaultSubstituteIngredientId).toBeNull();
   });
 });
 
